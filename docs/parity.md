@@ -44,6 +44,7 @@ To keep comparisons deterministic, `r-object compare` freezes `Beam.TextureSpeed
 - Studio captures are cached in `<state dir>/captures` keyed by model, lighting, camera, resolution, Studio version, and material generation, so reruns only re-render `r-object`.
 - Set `R_OBJECT_RECAPTURE=1` to force fresh Studio captures.
 - Set `R_OBJECT_CAPTURE_OFFLINE="<version>|<materials>"` to replay cached captures without Studio open.
+- `r-object`'s side draws GUIs (`BillboardGui` offsets, `SurfaceGui` layout) at the capture Studio's DPI scale, its window's DPI / 96, as Studio does; replayed offline, at `r-object`'s default (the image's height / 744).
 - `tools/parity.py` runs a fixed benchmark (R15/R6 rigs and four classic catalog items by asset ID). `tools/survey.py` compares many instances from one place. Combine `r-object render --ids` with `tools/analysis/part_errors.py` to rank parts by pixel error.
 
 ## Measured parity
