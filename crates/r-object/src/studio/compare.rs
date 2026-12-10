@@ -255,7 +255,42 @@ return tostring(r.MeshPartDetailLevel) .. \" \" .. tostring(r.EditQualityLevel)"
 	)
 }
 
-/// Puts back the capture Studio's settings [`game_lod_on`] changed.
+/// The edit quality `r-object compare` captures at without levels of detail: r-object draws as Studio does at
+/// its highest quality, and Studio's default, Automatic, draws lower (no neon glow, on an
+/// unfocused window too).
+pub const CAPTURE_QUALITY: u32 = 21;
+
+/// Luau that sets the capture Studio's edit quality to `quality`, the value before kept in `_G`
+/// until [`GAME_LOD_OFF`] puts it back (Studio keeps it for every place it opens); returns the
+/// quality Studio reads back ([`check_quality`]).
+pub fn quality_on(quality: u32) -> String {
+	format!(
+		"local r = settings().Rendering
+_G.RObjectQuality = _G.RObjectQuality or r.EditQualityLevel
+r.EditQualityLevel = {quality}
+return tostring(r.EditQualityLevel)"
+	)
+}
+
+/// The Luau `r-object compare` sets the capture Studio's quality with: as a game draws with levels of
+/// detail ([`game_lod_on`]), else [`CAPTURE_QUALITY`]; and that quality.
+pub fn capture_quality(lod: Option<crate::lod::Lod>) -> (String, u32) {
+	match lod {
+		Some(lod) => (game_lod_on(lod.quality), lod.quality),
+		None => (quality_on(CAPTURE_QUALITY), CAPTURE_QUALITY),
+	}
+}
+
+/// Fails unless what [`quality_on`] or [`game_lod_on`] returned ends in the edit quality `quality`.
+pub fn check_quality(read: &str, quality: u32) -> Result<()> {
+	let expected = format!("Enum.QualityLevel.Level{quality:02}");
+	if read.split_whitespace().last() != Some(expected.as_str()) {
+		bail!("the capture Studio's EditQualityLevel reads {:?} after setting it, not {expected}", read.trim());
+	}
+	Ok(())
+}
+
+/// Puts back the capture Studio's settings [`game_lod_on`] or [`quality_on`] changed.
 pub const GAME_LOD_OFF: &str = "local r = settings().Rendering
 if _G.RObjectDetail then r.MeshPartDetailLevel = _G.RObjectDetail end
 if _G.RObjectQuality then r.EditQualityLevel = _G.RObjectQuality end
@@ -633,19 +668,19 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 	session.set_environment(&scene.environment)?;
 	scene.materials.use_2022 = session.materials_2022;
 	let (width, height) = (session.width, session.height);
-	// captured as a game draws: keyed apart from full-detail captures of the same model and camera
-	if let Some(lod) = options.lod {
-		let code = game_lod_on(lod.quality);
+	// every capture at a known edit quality, read back (Studio's default, Automatic, draws lower than
+	// r-object); captured as a game draws: keyed apart from full-detail captures of the same model and camera
+	let (code, quality) = capture_quality(options.lod);
+	if options.lod.is_some() {
 		session.key_setup(&code);
-		if let Some(studio) = session.studio.as_deref_mut() {
-			studio.luau(&code).context("setting the capture Studio's levels of detail")?;
-		}
 	}
-	let compared = compare_views(renderer, options, &scene, &mut session, width, height);
-	if options.lod.is_some()
-		&& let Some(studio) = session.studio.as_deref_mut()
-	{
-		studio.luau(GAME_LOD_OFF).context("putting back the capture Studio's levels of detail")?;
+	let set = match session.studio.as_deref_mut() {
+		Some(studio) => studio.luau(&code).context("setting the capture Studio's quality").and_then(|read| check_quality(&read, quality)),
+		None => Ok(()),
+	};
+	let compared = set.and_then(|()| compare_views(renderer, options, &scene, &mut session, width, height));
+	if let Some(studio) = session.studio.as_deref_mut() {
+		studio.luau(GAME_LOD_OFF).context("putting back the capture Studio's quality")?;
 	}
 	let (reports, mut missing) = compared?;
 	missing.sort();
@@ -741,5 +776,29 @@ mod tests {
 		let look = -Vec3::from(camera.world.matrix3.z_axis);
 		assert!((from_eye.length() - FOCUS_AHEAD).abs() < 1e-4, "{from_eye:?}");
 		assert!(from_eye.normalize().dot(look) > 0.99999, "{from_eye:?} against the look {look:?}");
+	}
+
+	/// `r-object compare` without levels of detail captures at edit quality 21, not at whatever the capture
+	/// Studio was left at (its default, Automatic, draws no neon glow), and keeps the value before for
+	/// [`GAME_LOD_OFF`].
+	#[test]
+	fn compare_captures_at_quality_21() {
+		let (code, quality) = capture_quality(None);
+		assert_eq!(quality, 21);
+		assert!(code.lines().any(|line| line.trim() == "r.EditQualityLevel = 21"), "{code}");
+		assert!(code.contains("_G.RObjectQuality = _G.RObjectQuality or r.EditQualityLevel"), "{code}");
+		assert!(GAME_LOD_OFF.contains("r.EditQualityLevel = _G.RObjectQuality"));
+		let lod = crate::lod::Lod { quality: 4, ..Default::default() };
+		assert_eq!(capture_quality(Some(lod)), (game_lod_on(4), 4));
+	}
+
+	/// The quality Studio reads back must be the one set: a Studio that ignores it fails the comparison.
+	#[test]
+	fn the_capture_quality_is_read_back() {
+		assert!(check_quality("Enum.QualityLevel.Level21", 21).is_ok());
+		assert!(check_quality("Enum.MeshPartDetailLevel.DistanceBased Enum.QualityLevel.Level04\n", 4).is_ok());
+		assert!(check_quality("Enum.QualityLevel.Automatic", 21).is_err());
+		assert!(check_quality("Enum.QualityLevel.Level02", 21).is_err());
+		assert!(check_quality("Enum.QualityLevel.Level2", 2).is_err());
 	}
 }
