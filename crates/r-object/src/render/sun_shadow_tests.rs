@@ -369,3 +369,18 @@ fn each_map_blurs_as_a_clients_does() {
 		}
 	}
 }
+
+/// Past ShadowSoftness 0.2, where the client's blur was read from its targets, a map's blur widens as softness^0.45, not
+/// √softness (SUN_SOFTNESS_POWER, fitted on the scene board's client frames, Roblox client 0.747.0.7471481: the √ law drew
+/// shadows/softness-1-pole's shadow 18 levels deep where the client's is 28). In the cascade round the camera at a field
+/// of view of 55 (texels of 0.1244 studs): sigma 3.89 texels at ShadowSoftness 1 and 2.85 at 0.5, where the √ law gave
+/// 4.21 and 2.98; at 0.2 and below the law as read (1.88 at 0.2, 1.33 at 0.1).
+#[test]
+fn the_blur_widens_past_softness_0_2_as_the_boards_client_frames_do() {
+	// (ShadowSoftness, sigma in texels, taps a side)
+	for (softness, sigma, taps) in [(1.0f32, 3.887f32, 8u32), (0.5, 2.846, 7), (0.2, 1.884, 4), (0.1, 1.332, 3)] {
+		let (drawn, drawn_taps) = SunCascade::blur(0.1244, softness, &SUN_SHADOWS);
+		assert!((drawn / sigma - 1.0).abs() < 0.01, "ShadowSoftness {softness}: a Gaussian of sigma {drawn} texels, the board's client frames' {sigma}");
+		assert_eq!(drawn_taps, taps, "ShadowSoftness {softness}: {drawn_taps} taps a side");
+	}
+}

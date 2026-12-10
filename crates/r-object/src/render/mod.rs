@@ -758,7 +758,8 @@ pub(crate) struct SunShadowQuality {
 	pub splits: &'static [f32],
 	/// Texels across each cascade's diameter
 	pub texels: &'static [u32],
-	/// The blur, by sigma = `filter.0` · √(ShadowSoftness / texel in studs) texels ([`SunCascade::blur`]): [1, 4, 1] / 6
+	/// The blur, by sigma = `filter.0` · √(ShadowSoftness / texel in studs) texels up to ShadowSoftness 0.2, wider more
+	/// slowly past it (SUN_SOFTNESS_POWER; [`SunCascade::blur`]): [1, 4, 1] / 6
 	/// where 2 sigma² is under `filter.1`, else the binomial row of 2 sigma² rounded taps a side where it is under
 	/// `filter.2`, else the Gaussian of sigma cut 2.5 sigmas out, at most `filter.3` taps a side
 	pub filter: (f32, f32, f32, u32),
@@ -827,6 +828,23 @@ fn sun_shadow_tune() -> (f32, f32) {
 	})
 }
 
+/// The ShadowSoftness the client's blur was read at from its targets (SunShadowQuality::filter): its sigma there is the
+/// filter's law, √(softness / texel); past it the law's width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
+const SUN_SOFTNESS_READ: f32 = 0.2;
+/// How the blur widens with ShadowSoftness past SUN_SOFTNESS_READ: sigma ∝ softness^this. Fitted on the scene board's
+/// client frames (tools/board, Roblox client 0.747.0.7471481, quality 21; its stored take-1 frames, the shadows and
+/// ambient groups' 187 cases, r-object's frames scored by their pixels more than 6 of 255 from the client's): the √ law blurred
+/// a shadow wider and shallower than the client from 0.3 up (shadows/softness-1-pole's 0.4-stud pole 18 levels deep
+/// where the client's is 28). On the 34 cases at ShadowSoftness 0.6-1 the √ law left 67,639 such pixels, 0.45 59,273
+/// and 0.4 58,409 (0.25 92,922; one sigma at every softness 162,671); on the 27 at 0.3-0.6, 43,937, 43,623 and 45,009.
+/// `R_OBJECT_TUNE_SUN_SOFTNESS` replaces it, for fits.
+const SUN_SOFTNESS_POWER: f32 = 0.45;
+
+fn sun_softness_power() -> f32 {
+	static POWER: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+	*POWER.get_or_init(|| std::env::var("R_OBJECT_TUNE_SUN_SOFTNESS").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(SUN_SOFTNESS_POWER))
+}
+
 /// One cascade of a view's sun shadow.
 struct SunCascade {
 	/// Its place in the view's order (the shader picks the first sphere holding a point)
@@ -850,11 +868,17 @@ impl SunCascade {
 		2.0 * self.radius / self.texels as f32
 	}
 
-	/// The blur a client gives texels of `texel` studs at ShadowSoftness `softness` (SunShadowQuality::filter): the
-	/// Gaussian's sigma (0 for [1, 4, 1] / 6 or a binomial row) and the taps on each side.
+	/// The blur a client gives texels of `texel` studs at ShadowSoftness `softness` (SunShadowQuality::filter, widening
+	/// as softness^SUN_SOFTNESS_POWER past SUN_SOFTNESS_READ): the Gaussian's sigma (0 for [1, 4, 1] / 6 or a binomial
+	/// row) and the taps on each side.
 	fn blur(texel: f32, softness: f32, quality: &SunShadowQuality) -> (f32, u32) {
 		let (scale, floor, binomial, most) = quality.filter;
-		let sigma = scale * (softness.max(0.0) / texel).sqrt();
+		let softness = softness.max(0.0);
+		let sigma = if softness > SUN_SOFTNESS_READ {
+			scale * (SUN_SOFTNESS_READ / texel).sqrt() * (softness / SUN_SOFTNESS_READ).powf(sun_softness_power())
+		} else {
+			scale * (softness / texel).sqrt()
+		};
 		let row = 2.0 * sigma * sigma;
 		if row < floor {
 			(0.0, 1)
