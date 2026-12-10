@@ -523,6 +523,17 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 	(*sum).glint += lit.glint;
 }
 
+// How much of the lights' voxels a surface takes of its albedo: its diffuse's share, and a metal's metalness too, so a
+// metal takes them as a surface of its colour that is not metal does, where the diffuse alone left it black. The scene
+// board's technology group in a Roblox client (0.747, level 21; Technology Compatibility, Voxel, ShadowMap, Future and
+// Legacy alike): under LightingStyle Soft a red Metal ball (0.9, 0.3, 0.2) 2 studs from a PointLight of Brightness 3
+// reads (217, 44, 12) of 255 at night and at dusk where r-object's read (96, 14, 6), and (224, 67, 32) by day where
+// r-object's read (141, 41, 27); with this (211, 40, 11) and (219, 64, 31). Under Realistic, lit per pixel, the ball is
+// as before. The far surfaces and the lower levels' voxels take the same rule (not measured on a metal).
+fn surface_voxel_weight(surface: Surface) -> vec3<f32> {
+	return surface.diffuse_weight + surface.metalness;
+}
+
 // The local lights' light on a surface, and with `bare` their glint (`direct_light`: the lights' voxels give a
 // black albedo nothing)
 fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, pixel: vec2<f32>, bare: bool) -> Lit {
@@ -545,7 +556,8 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	// surface takes them the same way, whatever its distance (fixtures/lighting-style.luau: the engine's
 	// frames of Point-, Spot- and SurfaceLights over floors, walls and a ball 40 studs from the camera,
 	// with Shadows or not, 89-98 % of the lit pixels within 2 of 255 and 99.8-100 % within 8 where
-	// nothing stands near the light; no shadow maps, no n·l, no specular)
+	// nothing stands near the light; no shadow maps, no n·l, no specular). A metal takes them as a surface of its colour
+	// that is not metal does (`surface_voxel_weight`)
 	let reach = local_light_reach(world_position);
 	let far = reach.x;
 	let distant = reach.y;
@@ -556,7 +568,7 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	if (lights_from_voxels() && far <= 0.0) {
 		let field = voxel_field_light(read_at);
 		if (field.w > 0.0) {
-			sum.light = surface.diffuse_weight * surface.albedo * field.rgb * VOXEL_LIGHT_SURFACES;
+			sum.light = surface_voxel_weight(surface) * surface.albedo * field.rgb * VOXEL_LIGHT_SURFACES;
 			return sum;
 		}
 	}
@@ -576,7 +588,7 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 			local_light(i, surface, world_position, n, v, geometric_normal, far, distant, read_at, bare, &sum, &voxels);
 		}
 	}
-	sum.light = sum.light * (1.0 - far) + surface.diffuse_weight * surface.albedo * voxels * (VOXEL_LIGHT_SURFACES * select(far, 1.0, lights_from_voxels()));
+	sum.light = sum.light * (1.0 - far) + surface_voxel_weight(surface) * surface.albedo * voxels * (VOXEL_LIGHT_SURFACES * select(far, 1.0, lights_from_voxels()));
 	sum.glint = sum.glint * (1.0 - far);
 	return sum;
 }

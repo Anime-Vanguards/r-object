@@ -12567,6 +12567,47 @@ mod lighting_style_tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// Under Soft a metal takes the lights' voxels as a surface of its colour that is not metal does (mesh.wgsl
+	/// `surface_voxel_weight`; the scene board's technology group in a 0.747 client: a red Metal ball by a PointLight
+	/// under Soft reads (217, 44, 12) of 255 at night, where r-object drew it (96, 14, 6) with the voxels' light on its
+	/// diffuse alone). An unshadowed PointLight 3 studs over a red Metal floor and over a red SmoothPlastic one, no sun,
+	/// ambient or sky light, seen straight down from 10 studs: what the light adds is about the same on both, read in
+	/// radiance.
+	#[test]
+	fn soft_lighting_style_lights_a_metal_from_the_voxels_as_its_colour() {
+		let state = std::env::temp_dir().join(format!("r-object-soft-metal-test-{}", std::process::id()));
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let scene = |material: u32, light: bool| {
+			let mut model = ModelBuilder::new("Metal");
+			model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(20.0, 1.0, 20.0), color: [230, 77, 51], material, cast_shadow: false, ..Default::default() });
+			if light {
+				let carrier = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 3.0, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+				model.child(carrier, rbx_dom_weak::InstanceBuilder::new("PointLight").with_property("Shadows", false).with_property("Range", 12.0f32).with_property("Brightness", 3.0f32));
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let environment = &mut scene.environment;
+			// (EnvironmentSpecularScale left at 1: it is what makes a metal metallic)
+			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+			environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+			scene
+		};
+		// without the tone curve the image is the square root of the exposed radiance times the view's scale
+		let view = ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0, 10.0, -0.05], target: [0.0; 3], fov: 10.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, linear_scale: Some(0.1), ..Default::default() };
+		let radiance = |material: u32, light: bool| -> f32 {
+			let (images, _) = renderer.render(&scene(material, light), std::slice::from_ref(&view)).unwrap();
+			assert!(images[0].rgba.chunks(4).all(|pixel| pixel[..3].iter().all(|&channel| channel < 250)), "material {material}: read unclipped");
+			images[0].rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| (channel as f32 / 255.0).powi(2)).sum::<f32>()).sum::<f32>() / (images[0].rgba.len() / 4) as f32
+		};
+		let plastic = radiance(272, true) - radiance(272, false);
+		let metal = radiance(1088, true) - radiance(1088, false);
+		assert!(plastic > 0.05, "the voxels light the plastic floor ({plastic})");
+		assert!(metal > 0.9 * plastic && metal < 1.15 * plastic, "the voxels light the metal floor as the plastic one ({metal} against {plastic})");
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	/// A graphics quality level's per-pixel reach for local lights (crate::quality::Quality::light_reach; the
 	/// client's `lightline`): the same shadowed PointLight and plate under Realistic, seen from 100 studs up.
 	/// Without a level and at 17 (per pixel to 275 studs) the plate's shadow is dark; at 14 (per pixel to ~55)
