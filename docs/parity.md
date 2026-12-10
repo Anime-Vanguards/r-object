@@ -40,6 +40,8 @@ r-object compare Map.rbxm --camera-from out/map-cost --views path1-0-far --lod r
 
 To keep comparisons deterministic, `r-object compare` freezes `Beam.TextureSpeed` to `0` and disables Terrain `Clouds` on both sides (Studio clouds drift continuously). Every capture also sets Studio's `Camera.Focus` 1 stud in front of the camera on its view line: Studio's edit camera turns to look at `Focus` before it draws, so one left elsewhere would turn the capture away from the view.
 
+Before and after each capture, `r-object compare` reads back the capture Studio's camera (`CFrame`, `FieldOfView`, `CameraType`) and fails the capture, without caching it, when Studio has moved it from the camera `r-object` set (more than 0.001 studs, about 0.01° of rotation or 0.001° of field of view): Studio's edit camera can turn the camera toward a stray `Camera.Focus` after the camera script returns.
+
 **Batch comparison and caching:**
 - Studio captures are cached in `<state dir>/captures` keyed by model, lighting, camera, resolution, Studio version, and material generation, so reruns only re-render `r-object`.
 - Set `R_OBJECT_RECAPTURE=1` to force fresh Studio captures.
