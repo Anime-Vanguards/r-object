@@ -373,14 +373,33 @@ fn each_map_blurs_as_a_clients_does() {
 /// Past ShadowSoftness 0.2, the highest the client's blur weights were read at from its targets, a map's blur widens as
 /// softness^0.45, not √softness (SUN_SOFTNESS_POWER, measured on Studio's edges, Studio 0.750, shadow-softness: the √
 /// law's 10-90 % widths at 0.3-1 0.049 studs off Studio's on average, 0.45's 0.032). In the cascade round the camera at a
-/// field of view of 55 (texels of 0.1244 studs): sigma 3.89 texels at ShadowSoftness 1 and 2.85 at 0.5, where the √ law
-/// gave 4.21 and 2.98; at 0.2 and below the law as read (1.88 at 0.2, 1.33 at 0.1).
+/// field of view of 55 (texels of 0.1244 studs): sigma 3.09 texels at ShadowSoftness 0.6 and 2.85 at 0.5, where the √ law
+/// gave 3.26 and 2.98; at 0.2 and below the law as read (1.88 at 0.2, 1.33 at 0.1). (Past 0.6 the sigma reaches its cap,
+/// SUN_SIGMA_MOST.)
 #[test]
 fn the_blur_widens_past_softness_0_2_as_studios_edges_do() {
 	// (ShadowSoftness, sigma in texels, taps a side)
-	for (softness, sigma, taps) in [(1.0f32, 3.887f32, 8u32), (0.5, 2.846, 7), (0.2, 1.884, 4), (0.1, 1.332, 3)] {
+	for (softness, sigma, taps) in [(0.6f32, 3.090f32, 7u32), (0.5, 2.846, 7), (0.2, 1.884, 4), (0.1, 1.332, 3)] {
 		let (drawn, drawn_taps) = SunCascade::blur(0.1244, softness, &SUN_SHADOWS);
 		assert!((drawn / sigma - 1.0).abs() < 0.01, "ShadowSoftness {softness}: a Gaussian of sigma {drawn} texels, the law's {sigma}");
 		assert_eq!(drawn_taps, taps, "ShadowSoftness {softness}: {drawn_taps} taps a side");
 	}
+}
+
+/// A map's blur stops widening at a sigma of 3.5 of its texels (SUN_SIGMA_MOST), as Studio's edges do (Studio 0.750,
+/// shadow-softness, its maps of 0.0697, 0.104 and 0.190-stud texels round pillars 58, 20 and 110 studs from the camera):
+/// the second map's edges drawn alike at ShadowSoftness 0.5, 0.75 and 1, the first's at 0.75 and 1, the third's still
+/// widening to 1. Without the cap they drew 0.09-0.13 studs too wide at 0.75 and 1.
+#[test]
+fn the_blur_stops_widening_at_a_sigma_of_3_5_texels_as_studios_edges_do() {
+	let sigma = |texel: f32, softness: f32| SunCascade::blur(texel, softness, &SUN_SHADOWS).0;
+	for softness in [0.5f32, 0.75, 1.0] {
+		assert_eq!(sigma(0.0697, softness), 3.5, "texels of 0.0697 studs at ShadowSoftness {softness}");
+	}
+	assert!(sigma(0.0697, 0.3) < 3.5, "texels of 0.0697 studs at ShadowSoftness 0.3: {}", sigma(0.0697, 0.3));
+	assert_eq!(sigma(0.104, 0.75), 3.5);
+	assert_eq!(sigma(0.104, 1.0), 3.5);
+	assert!(sigma(0.104, 0.5) < 3.5, "texels of 0.104 studs at ShadowSoftness 0.5: {}", sigma(0.104, 0.5));
+	let (wide, wider) = (sigma(0.190, 0.75), sigma(0.190, 1.0));
+	assert!(wide < wider && wider < 3.5, "texels of 0.190 studs: sigma {wide} at ShadowSoftness 0.75, {wider} at 1");
 }
