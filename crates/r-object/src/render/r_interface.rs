@@ -1271,13 +1271,14 @@ fn render_atlas_with<T>(
 		}
 		report_problems(summary, &mut report, "");
 		report.reaches = reaches(summary, requests.len(), || None);
+		let stable = keepable(summary);
 		return match drawn {
 			InMemory::Direct { textures, .. } => {
 				report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-				Ok((textures.into_iter().map(|texture| Rendered::Direct { texture, stable: true }).collect(), report))
+				Ok((textures.into_iter().map(|texture| Rendered::Direct { texture, stable }).collect(), report))
 			}
 			InMemory::Atlas { texture, .. } => {
-				let (images, report) = atlas_cells(texture, sizes, cells, &vec![true; requests.len()], (width, height), report, started)?;
+				let (images, report) = atlas_cells(texture, sizes, cells, &vec![stable; requests.len()], (width, height), report, started)?;
 				Ok((images.into_iter().map(Rendered::Image).collect(), report))
 			}
 		};
@@ -1333,6 +1334,8 @@ fn render_atlas_with<T>(
 	}
 	report_problems(&summary, &mut report, "");
 	report.reaches = if requests.iter().any(|request| request.world.is_some() && request.margins != [0; 4]) { reaches(&summary, requests.len(), || std::fs::read(out.join("scene.json")).ok()) } else { vec![None; requests.len()] };
+	// (nothing of it kept when a font was missing)
+	let stable: Vec<bool> = stable.into_iter().map(|stable| stable && keepable(&summary)).collect();
 	if let Some(texture) = texture {
 		let (images, report) = atlas_cells(texture, sizes, cells, &stable, (width, height), report, started)?;
 		return Ok((images.into_iter().map(Rendered::Image).collect(), report));
@@ -1495,6 +1498,15 @@ pub(crate) fn chrome_timing(r_interface: &Installation, base: &Path, offline: bo
 	Ok(timing)
 }
 
+/// Whether what a call drew may be kept under its GUIs' keys (on disk, in the store and in the GPU cache): not when
+/// r-interface found no font for some of its text. That text is left out of the image, and a key says what the GUI is,
+/// not which fonts the machine had: kept, the image without its text would stand for the GUI once its fonts are found
+/// (a BillboardGui's label drawn blank with no Roblox content folder stayed blank after `R_OBJECT_ROBLOX_CONTENT` was
+/// set).
+fn keepable(summary: &serde_json::Value) -> bool {
+	summary["missingFonts"].as_array().is_none_or(Vec::is_empty)
+}
+
 /// What a call's summary says went wrong, as a report's warnings (`of`: in what, after script errors).
 fn report_problems(summary: &serde_json::Value, report: &mut Report, of: &str) {
 	for (key, label) in [("missingImages", "missing image"), ("missingFonts", "missing font"), ("renderErrors", "render error")] {
@@ -1550,7 +1562,7 @@ pub fn render_chrome(r_interface: &Installation, chrome: &Chrome, base: &Path, o
 		bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 	}
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-	Ok((Image { width, height, rgba, texture: None, stable: true }, report))
+	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary) }, report))
 }
 
 /// Several states of Roblox's own GUI for r-interface to draw in one run ([`render_chrome_run`]): the fixture that goes through them
@@ -1607,6 +1619,7 @@ pub(crate) fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, 
 		bail!("r-interface drew Roblox's own GUI at {}, expected {width}x{height}", summary["size"]);
 	}
 	report_problems(&summary, &mut report, " in Roblox's own GUI");
+	let stable = keepable(&summary);
 	let decode = Instant::now();
 	use rayon::prelude::*;
 	let images: Vec<Result<Image>> = chrome
@@ -1618,7 +1631,7 @@ pub(crate) fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, 
 			if (drawn_width, drawn_height) != (width, height) {
 				bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 			}
-			Ok(Image { width, height, rgba, texture: None, stable: true })
+			Ok(Image { width, height, rgba, texture: None, stable })
 		})
 		.collect();
 	let _ = std::fs::remove_dir_all(&out);
@@ -2324,6 +2337,89 @@ mod tests {
 		assert_eq!((cut.width, cut.height, cut.stable), (5, 2, true));
 		let expected: Vec<u8> = (1..3u8).flat_map(|y| (2..7u8).flat_map(move |x| [x, y, 0, 255])).collect();
 		assert_eq!(cut.rgba, expected);
+	}
+
+	/// A stand-in r-interface checkout whose `r-interface render` draws the atlas fully transparent and prints a
+	/// summary naming `missing_fonts`, as r-interface does when it finds no font for a GUI's text.
+	fn stand_in_r_interface(root: &Path, missing_fonts: &[&str]) -> PathBuf {
+		let r_interface = root.join(if missing_fonts.is_empty() { "fonts" } else { "no-fonts" });
+		std::fs::create_dir_all(r_interface.join("cli")).unwrap();
+		let script = r#"import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+const argv = process.argv.slice(2);
+const option = (name) => argv[argv.indexOf(name) + 1];
+const [w, h] = option("--viewport").split("x").map(Number);
+const scale = Number(option("--scale"));
+const [width, height] = [Math.round(w * scale), Math.round(h * scale)];
+const table = Array.from({ length: 256 }, (_, n) => {
+	for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+	return n >>> 0;
+});
+const crc = (bytes) => {
+	let c = 0xffffffff;
+	for (const b of bytes) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+	return (c ^ 0xffffffff) >>> 0;
+};
+const chunk = (type, data) => {
+	const head = Buffer.alloc(8);
+	head.writeUInt32BE(data.length, 0);
+	head.write(type, 4, "ascii");
+	const sum = Buffer.alloc(4);
+	sum.writeUInt32BE(crc(Buffer.concat([head.subarray(4), data])), 0);
+	return Buffer.concat([head, data, sum]);
+};
+const ihdr = Buffer.alloc(13);
+ihdr.writeUInt32BE(width, 0);
+ihdr.writeUInt32BE(height, 4);
+ihdr.set([8, 6, 0, 0, 0], 8);
+const rows = Buffer.alloc((width * 4 + 1) * height);
+const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+const out = option("--out");
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "render.png"), png);
+fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify({ background: null }));
+const missingFonts = JSON.parse(fs.readFileSync(new URL("missing-fonts.json", import.meta.url), "utf8"));
+console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scriptErrors: 0, renderErrors: [], glyphScale: null, worldGuis: true }));
+"#;
+		std::fs::write(r_interface.join("cli").join("r-interface.mjs"), script).unwrap();
+		std::fs::write(r_interface.join("cli").join("missing-fonts.json"), serde_json::to_vec(missing_fonts).unwrap()).unwrap();
+		r_interface
+	}
+
+	/// A GUI drawn while r-interface found no font for its text is drawn without that text, and the key it would be
+	/// kept under says nothing of the fonts: it is not kept (`stable` false), so the GUI is drawn again, with its text,
+	/// once its fonts are there. Drawn with every font, it is kept as before. (Needs Node; skipped without it.)
+	#[test]
+	fn a_gui_drawn_without_its_fonts_is_not_kept() {
+		if Command::new(node()).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+			eprintln!("skipped: no Node");
+			return;
+		}
+		let root = std::env::temp_dir().join(format!("r-object-r-interface-missing-fonts-{}", std::process::id()));
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let gui = dom.insert(dom.root_ref(), InstanceBuilder::new("BillboardGui").with_name("Tag"));
+		dom.insert(gui, InstanceBuilder::new("TextLabel").with_name("Label").with_property("Text", "RUNNER").with_property("TextScaled", true));
+		let mut content = Vec::new();
+		rbx_binary::to_writer(&mut content, &dom, &[gui]).unwrap();
+		let request = Request {
+			content: Arc::new(content),
+			dom: None,
+			canvas: [160.0, 50.0],
+			margins: [0; 4],
+			z_index_behavior: 1,
+			local_snaps: Arc::from(Vec::new()),
+			world: Some("BillboardGui"),
+		};
+		let kept = |r_interface: &Path| {
+			let (images, report) = render(&Installation::checkout(r_interface.to_path_buf()), std::slice::from_ref(&request), 1.0, None, &root.join("base"), true).unwrap();
+			(images.iter().map(|image| (image.width, image.height, image.stable)).collect::<Vec<_>>(), report.warnings)
+		};
+		let (images, warnings) = kept(&stand_in_r_interface(&root, &["rbxasset://fonts/families/LegacyArial.json"]));
+		assert_eq!(images, vec![(160, 50, false)]);
+		assert!(warnings.iter().any(|warning| warning == "r-interface: missing font: rbxasset://fonts/families/LegacyArial.json"), "{warnings:?}");
+		assert_eq!(kept(&stand_in_r_interface(&root, &[])).0, vec![(160, 50, true)]);
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	/// A ScreenGui laid out in the top bar's band keeps its GUI objects in a Frame of the band that draws
