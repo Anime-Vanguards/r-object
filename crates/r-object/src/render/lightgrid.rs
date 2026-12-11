@@ -1279,6 +1279,29 @@ impl LocalGrid {
 	}
 }
 
+/// The share of the voxel from `at` (its least corner) that a part filling `lo`..`hi` of it leaves lit from a local light
+/// at `light`, across X and Z: what lies on the light's side of the part or beside it, and half the part's own room
+/// (render::voxel_field::Visibility). Up and down the part is taken to fill the voxel's layer: a surface reads the
+/// voxels 6 studs out along its normal, so a floor or a ceiling reads those over or under it, not those beside it.
+fn lit_share(at: Vec3A, lo: Vec3A, hi: Vec3A, light: Vec3A) -> f32 {
+	let (lo, hi) = (lo.max(at), hi.min(at + VOXEL));
+	// along each axis, the share of the voxel that is not on the light's side of the part (the light past its low or
+	// high side), or the part's own (the light level with it: what lies beside it is lit)
+	let (mut shaded, mut own) = (1.0f32, 1.0f32);
+	for axis in [0, 2] {
+		let span = ((hi[axis] - lo[axis]) / VOXEL).clamp(0.0, 1.0);
+		shaded *= if light[axis] < lo[axis] {
+			1.0 - ((lo[axis] - at[axis]) / VOXEL).clamp(0.0, 1.0)
+		} else if light[axis] > hi[axis] {
+			1.0 - ((at[axis] + VOXEL - hi[axis]) / VOXEL).clamp(0.0, 1.0)
+		} else {
+			span
+		};
+		own *= span;
+	}
+	(1.0 - shaded + 0.5 * own).clamp(0.0, 1.0)
+}
+
 pub(super) struct LocalFillers {
 	fillers: Vec<LocalFiller>,
 	grid: LocalGrid,
@@ -1395,9 +1418,10 @@ impl LocalFillers {
 		self.transmission_candidates(&candidates, min, dims, centre, radius).0
 	}
 
-	/// [`transmission`] restricted to pre-queried `candidates`, also reporting whether any voxel ended
-	/// up with transmission != 1.0.
-	pub(super) fn transmission_candidates(&self, candidates: &[u32], min: Vec3, dims: [usize; 3], centre: Vec3, radius: f32) -> (Vec<f32>, bool) {
+	/// [`transmission`] restricted to pre-queried `candidates`, with the share of each voxel its parts leave lit from
+	/// `centre` ([`lit_share`]: 0 where they let all of it through) and whether any voxel ended up with transmission
+	/// != 1.0.
+	pub(super) fn transmission_candidates(&self, candidates: &[u32], min: Vec3, dims: [usize; 3], centre: Vec3, radius: f32) -> (Vec<f32>, Vec<f32>, bool) {
 		let [nx, ny, nz] = dims;
 		let count = nx * ny * nz;
 		// per voxel: what the parts covering it let through, whether one covers all of its cross-section, else the
@@ -1405,6 +1429,14 @@ impl LocalFillers {
 		let mut through = vec![1.0f32; count];
 		let mut full = vec![false; count];
 		let mut open: foldhash::HashMap<usize, [f32; CELLS * CELLS]> = foldhash::HashMap::with_hasher(Default::default());
+		// per voxel darkened: the most of it any one of its parts leaves lit ([`lit_share`])
+		let mut lit_by: foldhash::HashMap<usize, f32> = foldhash::HashMap::with_hasher(Default::default());
+		let light = Vec3A::from(centre);
+		let mut hold = |voxel: usize, lo: Vec3A, hi: Vec3A| {
+			let at = Vec3A::from(min) + Vec3A::new((voxel % nx) as f32, (voxel / (nx * nz)) as f32, ((voxel / nx) % nz) as f32) * VOXEL;
+			let share = lit_by.entry(voxel).or_insert(0.0);
+			*share = share.max(lit_share(at, lo, hi, light));
+		};
 		let reach_sq = radius * radius;
 		let cell = VOXEL / CELLS as f32;
 		let overlap = |lo: f32, hi: f32, start: f32| (hi.min(start + cell) - lo.max(start)).clamp(0.0, cell) / cell;
@@ -1467,6 +1499,7 @@ impl LocalFillers {
 							if across_x >= 1.0 && full_z {
 								full[voxel] = true;
 								through[voxel] *= factor;
+								hold(voxel, lo, hi);
 								continue;
 							}
 							if across_x <= 0.0 || oz_sum <= 0.0 {
@@ -1489,6 +1522,7 @@ impl LocalFillers {
 								}
 							}
 							through[voxel] *= factor;
+							hold(voxel, lo, hi);
 						}
 					}
 				}
@@ -1558,6 +1592,7 @@ impl LocalFillers {
 							}
 							let deep = (deep_cells.iter().sum::<f32>() / covered).min(1.0);
 							through[voxel] *= 1.0 - filler.opacity * deep;
+							hold(voxel, lo, hi);
 						}
 					}
 				}
@@ -1600,6 +1635,7 @@ impl LocalFillers {
 							if filler.sheet.is_none() && (abs_c + lf.voxel_proj + Vec3A::splat(margin) - filler.half).max_element() < 0.0 {
 								full[voxel] = true;
 								through[voxel] *= 1.0 - filler.opacity;
+								hold(voxel, lo, hi);
 								continue;
 							}
 							let box_deep = filler.turned_box_cells(at, lf.up);
@@ -1624,6 +1660,7 @@ impl LocalFillers {
 							}
 							let deep = (deep_cells.iter().sum::<f32>() / covered).min(1.0);
 							through[voxel] *= 1.0 - filler.opacity * deep;
+							hold(voxel, lo, hi);
 						}
 					}
 				}
@@ -1635,7 +1672,13 @@ impl LocalFillers {
 			}
 		}
 		let any_blocked = through.iter().any(|&v| v != 1.0);
-		(through, any_blocked)
+		let mut lit = vec![0.0f32; if any_blocked { count } else { 0 }];
+		if any_blocked {
+			for (voxel, share) in lit_by {
+				lit[voxel] = share;
+			}
+		}
+		(through, lit, any_blocked)
 	}
 }
 
