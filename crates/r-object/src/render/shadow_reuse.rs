@@ -157,7 +157,7 @@ pub(super) fn local_key(lights: &[super::ShadowLight], size: u32) -> Vec<u8> {
 	key.extend_from_slice(&size.to_le_bytes());
 	for light in lights {
 		let (origin, aim) = (light.origin, light.aim);
-		key.extend_from_slice(bytemuck::cast_slice(&[origin.x, origin.y, origin.z, light.reach, aim.x, aim.y, aim.z, aim.w, light.near, light.face, light.range]));
+		key.extend_from_slice(bytemuck::cast_slice(&[origin.x, origin.y, origin.z, light.reach, aim.x, aim.y, aim.z, aim.w, light.near, light.face, light.range, light.blur]));
 	}
 	key
 }
@@ -183,7 +183,7 @@ mod tests {
 
 	#[test]
 	fn local_maps_follow_order_origin_reach_aim_range_and_resolution() {
-		let light = |origin: Vec3, reach: f32| super::super::ShadowLight { origin, reach, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: reach };
+		let light = |origin: Vec3, reach: f32| super::super::ShadowLight { origin, reach, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: reach, blur: 0.01463 };
 		let lights = [light(Vec3::ZERO, 10.0), light(Vec3::X, 20.0)];
 		let key = local_key(&lights, 128);
 		assert_ne!(key, local_key(&[lights[1], lights[0]], 128));
@@ -192,6 +192,7 @@ mod tests {
 		assert_ne!(key, local_key(&[super::super::ShadowLight { aim: glam::Vec4::new(0.0, 0.0, 1.0, 0.1), ..lights[0] }, lights[1]], 128));
 		// the Range a point light's moments go over: two lights at one place share the longest (shared_graze_ranges)
 		assert_ne!(key, local_key(&[super::super::ShadowLight { range: 40.0, ..lights[0] }, lights[1]], 128));
+		assert_ne!(key, local_key(&[super::super::ShadowLight { blur: 0.025, ..lights[0] }, lights[1]], 128));
 		assert_ne!(key, local_key(&lights, 256));
 	}
 

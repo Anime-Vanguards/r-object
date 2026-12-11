@@ -1738,6 +1738,61 @@ pub fn light_graze_kinds() -> Experiment {
 	Experiment { name: "light-graze-kinds".into(), model, probes, runs }
 }
 
+/// Where a point or spot light's shadow edge falls and how wide it is: a light (Brightness 0.5, Range 30) 8 studs over a
+/// white floor and a board 0.2 thick half as high, its straight edge (along Z) placed so that the edge's shadow falls 4
+/// studs out along +X: the light over the floor's origin (a PointLight, also of Range 60, and a SpotLight of Angle
+/// 120 facing down), and the light straight over the edge (a PointLight, and SpotLights facing down of Angle 30-180),
+/// the PointLight and the SpotLight of Angle 90 over the edge also 4 and 16 studs up, each also unshadowed; in the
+/// dark, seen straight down from 10 studs up (the edge across the image; over the edge from 1 stud past it, the board
+/// short of the view's floor round the edge).
+pub fn light_knife_edge() -> Experiment {
+	let mut model = ModelBuilder::new("LightKnifeEdge");
+	let mut probes = Vec::new();
+	let mut runs = Vec::new();
+	let point = |range: f32, shadows: bool| Light { shadows, ..Light::point(0.5, range) };
+	let spot = |angle: f32, shadows: bool| Light { class: "SpotLight", angle, face: 4, shadows, ..Light::point(0.5, 30.0) };
+	// (label, light, the light's x and height)
+	let mut cases: Vec<(String, Light, f32, f32)> = Vec::new();
+	for shadows in [true, false] {
+		let tail = if shadows { "" } else { "-u" };
+		cases.push((format!("point{tail}"), point(30.0, shadows), 0.0, 8.0));
+		cases.push((format!("point-r60{tail}"), point(60.0, shadows), 0.0, 8.0));
+		cases.push((format!("spot120{tail}"), spot(120.0, shadows), 0.0, 8.0));
+		cases.push((format!("over-point{tail}"), point(30.0, shadows), 4.0, 8.0));
+		for angle in [30.0f32, 60.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 170.0, 180.0] {
+			cases.push((format!("over-spot{angle}{tail}"), spot(angle, shadows), 4.0, 8.0));
+		}
+		for lamp in [4.0f32, 16.0] {
+			cases.push((format!("over-point-up{lamp}{tail}"), point(30.0, shadows), 4.0, lamp));
+			cases.push((format!("over-spot90-up{lamp}{tail}"), spot(90.0, shadows), 4.0, lamp));
+		}
+	}
+	for (index, (label, light, lamp_x, lamp)) in cases.into_iter().enumerate() {
+		let board = lamp * 0.5;
+		let origin = Vec3::new(index as f32 * 150.0, 0.0, 2000.0);
+		floor(&mut model, &format!("Floor-{index}"), origin, -20.0, 20.0, -20.0, 20.0, 255);
+		carrier(&mut model, &format!("Light-{index}"), Affine3A::from_translation(origin + Vec3::new(lamp_x, lamp, 0.0)), Vec3::splat(0.2), light);
+		let edge = lamp_x + (4.0 - lamp_x) * (lamp - board) / lamp;
+		model.part(&PartSpec {
+			name: format!("Board-{index}"),
+			cframe: Affine3A::from_translation(origin + Vec3::new(edge - 6.0, board - 0.1, 0.0)),
+			size: Vec3::new(12.0, 0.2, 20.0),
+			color: [255; 3],
+			material: 272,
+			..Default::default()
+		});
+		let look = if lamp_x > 0.0 { 5.0 } else { 4.0 };
+		let mut inputs = light_inputs(&light);
+		inputs["origin"] = serde_json::json!(origin.to_array());
+		inputs["lamp"] = serde_json::json!([lamp_x, lamp]);
+		inputs["board"] = serde_json::json!(board);
+		inputs["look"] = serde_json::json!(look);
+		probes.push(Probe { label: label.clone(), position: (origin + Vec3::X * look).into(), inputs });
+		runs.push(Run { label, environment: dark(), camera: down(origin + Vec3::X * look, 10.0) });
+	}
+	Experiment { name: "light-knife-edge".into(), model, probes, runs }
+}
+
 /// What spared an effect's clash floor the grazing darkening (light-attack 6-clash: its shadowed
 /// PointLight of Brightness 100 and Range 25, 3 studs up beside a shadowed one of Range 120 and an
 /// unshadowed one of Range 42 on the same part, darkens nothing at 22 studs out where the rule takes

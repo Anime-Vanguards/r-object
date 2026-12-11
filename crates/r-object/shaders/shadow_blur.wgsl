@@ -154,16 +154,20 @@ fn fs_surface_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
 
 // Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): a Roblox client's shadow of a point
 // or spot light is a variance shadow map of the negatively warped depth, w = -e^(-c z), z the face's planar
-// depth over the light's Range (1 where the map holds nothing), and w², averaged over a box
-// POINT_SHADOW_BOX wide in a face's tangent (7 texels of a 90-degree face of 512) at each moment texel's
-// centre, rows then columns. Reuses `SunBlur`:
-//   params = (near, far, Range, layer), depth = (the face's tangent span, 0, 0, 0), region = (map size, moment size, 0, 0)
-const POINT_SHADOW_WARP: f32 = 16.7;
-const POINT_SHADOW_BOX: f32 = 0.02734;
+// depth over the light's Range (1 where the map holds nothing), and w², each moment texel's depth texels
+// averaged, then blurred with a Gaussian (render::point_shadow_blur) along rows, then along columns, the
+// moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:
+//   params = (near, far, Range, layer), depth = (the Gaussian's sigma in moment texels, 0, 0, 0), region = (map size, moment size, 0, 0)
+// (point_shadow_moments.wgsl's compute pass does the same in one)
+const POINT_SHADOW_WARP: f32 = 11.5;
 
-// The box's width in the depth map's texels
-fn point_shadow_width() -> f32 {
-	return POINT_SHADOW_BOX * blur.region.x / blur.depth.x;
+fn point_shadow_reach(sigma: f32) -> i32 {
+	return i32(ceil(2.4 * sigma));
+}
+
+fn point_shadow_gauss(offset: i32, sigma: f32) -> f32 {
+	let d = f32(offset) / sigma;
+	return exp(-0.5 * d * d);
 }
 
 fn point_shadow_warp(stored: f32) -> vec2<f32> {
@@ -174,22 +178,36 @@ fn point_shadow_warp(stored: f32) -> vec2<f32> {
 	return vec2<f32>(w, w * w);
 }
 
-// A row of the map into a moment texel's column: (moment column, map row)
+// The warped moments averaged over the depth texels moment texel `texel` covers
+fn point_shadow_texel(texel: vec2<i32>) -> vec2<f32> {
+	let scale = i32(blur.region.x) / i32(blur.region.y);
+	let last = i32(blur.region.x) - 1;
+	let layer = i32(blur.params.w);
+	var sum = vec2<f32>(0.0);
+	for (var y = 0; y < scale; y++) {
+		for (var x = 0; x < scale; x++) {
+			let at = clamp(texel * scale + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(last));
+			sum += point_shadow_warp(textureLoad(light_depth_array, at, layer, 0));
+		}
+	}
+	return sum / f32(scale * scale);
+}
+
+// A moment texel's row blurred (a target of the moments' size)
 @fragment
 fn fs_point_shadow_rows(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = vec2<i32>(floor(input.clip.xy));
-	let last = i32(blur.region.x) - 1;
-	let layer = i32(blur.params.w);
-	let width = point_shadow_width();
-	let centre = (f32(texel.x) + 0.5) * blur.region.x / blur.region.y;
-	let lo = centre - 0.5 * width;
-	let hi = centre + 0.5 * width;
+	let last = i32(blur.region.y) - 1;
+	let sigma = max(blur.depth.x, 1e-3);
+	let reach = point_shadow_reach(sigma);
 	var sum = vec2<f32>(0.0);
-	for (var x = i32(floor(lo)); x <= i32(floor(hi)); x++) {
-		let weight = max(min(hi, f32(x + 1)) - max(lo, f32(x)), 0.0);
-		sum += weight * point_shadow_warp(textureLoad(light_depth_array, vec2<i32>(clamp(x, 0, last), texel.y), layer, 0));
+	var norm = 0.0;
+	for (var d = -reach; d <= reach; d++) {
+		let weight = point_shadow_gauss(d, sigma);
+		sum += weight * point_shadow_texel(vec2<i32>(clamp(texel.x + d, 0, last), texel.y));
+		norm += weight;
 	}
-	return vec4<f32>(sum / width, 0.0, 0.0);
+	return vec4<f32>(sum / norm, 0.0, 0.0);
 }
 
 // A face no caster was drawn into: the moments of what it leaves empty
@@ -202,17 +220,17 @@ fn fs_point_shadow_empty(input: FullscreenOutput) -> @location(0) vec4<f32> {
 @fragment
 fn fs_point_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = vec2<i32>(floor(input.clip.xy));
-	let last = i32(blur.region.x) - 1;
-	let width = point_shadow_width();
-	let centre = (f32(texel.y) + 0.5) * blur.region.x / blur.region.y;
-	let lo = centre - 0.5 * width;
-	let hi = centre + 0.5 * width;
+	let last = i32(blur.region.y) - 1;
+	let sigma = max(blur.depth.x, 1e-3);
+	let reach = point_shadow_reach(sigma);
 	var sum = vec2<f32>(0.0);
-	for (var y = i32(floor(lo)); y <= i32(floor(hi)); y++) {
-		let weight = max(min(hi, f32(y + 1)) - max(lo, f32(y)), 0.0);
-		sum += weight * textureLoad(sun_rows, vec2<i32>(texel.x, clamp(y, 0, last)), 0).xy;
+	var norm = 0.0;
+	for (var d = -reach; d <= reach; d++) {
+		let weight = point_shadow_gauss(d, sigma);
+		sum += weight * textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + d, 0, last)), 0).xy;
+		norm += weight;
 	}
-	return vec4<f32>(sum / width, 0.0, 0.0);
+	return vec4<f32>(sum / norm, 0.0, 0.0);
 }
 
 // A live view's kept local-light shadows (render::kept_shadows): a face's depth put back under a scissor from

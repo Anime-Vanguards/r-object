@@ -2963,6 +2963,9 @@ pub(crate) struct ShadowLight {
 	/// A point or spot light's: the Range its moments' depth goes over (LightData extra.y; 0 for a
 	/// SurfaceLight)
 	range: f32,
+	/// A point or spot light's: its moments' Gaussian, sigma in the tangent of its faces ([`point_shadow_blur`]; 0 for
+	/// a SurfaceLight)
+	blur: f32,
 }
 
 impl ShadowLight {
@@ -2984,6 +2987,10 @@ const SHADOWS_FINISHED_APART: usize = 128;
 
 /// A light's shadow faces' directions, in their layers' order ([`light_shadow_matrices_at`]).
 const LIGHT_FACE_AXES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+
+/// The longest reach each way, in moment texels, of a light's Gaussian the fused compute pass takes
+/// (point_shadow_moments.wgsl `POINT_SHADOW_MAX_REACH`)
+const POINT_SHADOW_MAX_REACH: u32 = 13;
 
 /// A light shadow face sees the directions within 59.3 degrees of its axis (the corners of its 100-degree square): that
 /// angle's cosine and sine ([`light_face_holds`]).
@@ -3115,7 +3122,38 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 		near,
 		face: light.shadow[2],
 		range: if point { light.extra[1].max(light.color[3]) } else { 0.0 },
+		blur: if point { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) } else { 0.0 },
 	}
+}
+
+/// A point or spot light's shadow edge in Studio (0.750, quality 21; the light-knife-edge experiment: a board's edge
+/// 4 studs out from under the light, 8 studs over a floor): a variance shadow map blurred with a Gaussian
+/// (lights.wgsl `point_light_shadow`) whose sigma, in the tangent of the face, is this: 0.117 studs across the
+/// floor for a PointLight (0.243 16 studs down: it grows with the depth), and for a SpotLight 0.01727 tan(Angle
+/// / 2) up to Angle 90 (0.037, 0.080 and 0.138 studs at 30, 60 and 90: a blur of a frustum of its Angle), wider
+/// past it (0.162, 0.180 and 0.200 at 100, 110 and 120), and 0.146 past 120 (130-180 alike). The light's own Range,
+/// where the board lies between it and the floor and where the light lies over the floor do not change it. `cos_half`:
+/// a SpotLight's cos(Angle / 2).
+fn point_shadow_blur(spot: bool, cos_half: f32) -> f32 {
+	const POINT: f32 = 0.01463;
+	const SPOT_PER_TANGENT: f32 = 0.01727;
+	// past Angle 90, at 90, 100, 110 and 120, and past 120
+	const SPOT_WIDE: [f32; 4] = [0.01727, 0.02025, 0.0225, 0.025];
+	const SPOT_WIDEST: f32 = 0.01825;
+	if !spot {
+		return POINT;
+	}
+	// (a hair over 120, as Angle 120's cosine comes back)
+	let angle = 2.0 * cos_half.clamp(-1.0, 1.0).acos().to_degrees();
+	if angle > 120.5 {
+		return SPOT_WIDEST;
+	}
+	if angle <= 90.0 {
+		return SPOT_PER_TANGENT * (angle * 0.5).to_radians().tan();
+	}
+	let at = (angle - 90.0) / 10.0;
+	let index = (at.floor() as usize).min(2);
+	SPOT_WIDE[index] + (SPOT_WIDE[index + 1] - SPOT_WIDE[index]) * (at - index as f32)
 }
 
 /// A shadowed light's grazing darkening (mesh.wgsl `light_graze`) goes by the longest Range of the
@@ -7315,11 +7353,11 @@ impl Renderer {
 	}
 
 	/// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): six layers each, for a power
-	/// of two of lights, at half their faces' texels (a Roblox client's warped moments fit a face of 512 texels,
-	/// where these maps hold 1024 while there are 4 lights at most: 12.6 MB a light then). Runs in one fused
-	/// shared-memory compute pass over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter
-	/// supports `Rg32Float` storage textures and the blur footprint fits the tile, falling back to two box
-	/// fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
+	/// of two of lights, at half their faces' texels (12.6 MB a light while there are 4 lights at most), each
+	/// light's blurred with its Gaussian ([`point_shadow_blur`]). Runs in one fused shared-memory compute pass
+	/// over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports `Rg32Float` storage
+	/// textures and every Gaussian reaches at most POINT_SHADOW_MAX_REACH moment texels each way, falling back
+	/// to two Gaussian fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
 	/// `fs_point_shadow_empty`).
 	#[allow(clippy::too_many_arguments)]
 	///
@@ -7346,11 +7384,16 @@ impl Renderer {
 		// room for a power of two of lights, as the depth faces (render_light_shadow_maps)
 		let layers = 6 * count.next_power_of_two();
 		let span = 2.0 * (LIGHT_SHADOW_FOV * 0.5).to_radians().tan();
-		let width = 0.02734_f32 * size as f32 / span;
 		let scale = size as f32 / moment_size as f32;
-		let max_src_w = (31.0 * scale + width).ceil() as u32 + 2;
-		let max_taps = width.ceil() as u32 + 1;
-		let use_compute = self.gpu.supports_point_moments_storage() && scale >= 1.0 && max_src_w <= 80 && max_taps + 3 <= 16;
+		// a light's Gaussian in moment texels, less what averaging a moment texel's depth texels (a box of one, 1/12)
+		// and the bilinear read (1/6) add to its variance, and how far it reaches each way (point_shadow_moments.wgsl)
+		let sigma = |light: &ShadowLight| {
+			let texels = light.blur * moment_size as f32 / span;
+			(texels * texels - 0.25).max(0.09).sqrt()
+		};
+		// (2.4 sigmas: the widest, a SpotLight's of Angle 120 on faces of 1024, reaches 13)
+		let reach = |light: &ShadowLight| (2.4 * sigma(light)).ceil() as u32;
+		let use_compute = self.gpu.supports_point_moments_storage() && size % moment_size == 0 && lights.iter().filter(|light| light.face <= 0.0).all(|light| reach(light) <= POINT_SHADOW_MAX_REACH);
 		let desc = |label, width, height, layers, usage| wgpu::TextureDescriptor {
 			label: Some(label),
 			size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
@@ -7377,6 +7420,8 @@ impl Renderer {
 				Some(kept_shadows::FaceMoments::Kept) => None,
 				Some(kept_shadows::FaceMoments::Whole) => Some(None),
 				Some(kept_shadows::FaceMoments::Texels(rects)) => {
+					// (the depth texels a moment texel's Gaussian spans, with the texel it averages)
+					let width = 2.0 * scale * (reach(&lights[light_index]) + 1) as f32;
 					let mut tiles: Vec<(u32, u32)> = rects.iter().flat_map(|rect| kept_shadows::moment_tiles(*rect, size, moment_size, width, (32, 64))).collect();
 					tiles.sort_unstable();
 					tiles.dedup();
@@ -7395,7 +7440,7 @@ impl Renderer {
 				let far = light.reach.max(light.near + 0.1);
 				for face in 0..6u32 {
 					let entry = PointShadowFace {
-						params: [light.near, far, light.range, span],
+						params: [light.near, far, light.range, sigma(light)],
 						layers: [size, moment_size, (light_index * 6) as u32 + face, layer],
 						tile: [0; 4],
 					};
@@ -7449,7 +7494,7 @@ impl Renderer {
 				pass.dispatch_workgroups(moment_size.div_ceil(16), moment_size.div_ceil(8), empty_faces.len() as u32);
 			}
 		} else {
-			let rows = lease.scratch(&desc("point shadow rows", moment_size, size, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
+			let rows = lease.scratch(&desc("point shadow rows", moment_size, moment_size, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
 			let rows_view = rows.create_view(&Default::default());
 			let passes = self.pipelines.point_shadow_blur(device);
 			let mut layer = 0u32;
@@ -7462,7 +7507,7 @@ impl Renderer {
 					}
 					let uniform = SunBlurUniform {
 						params: [light.near, light.reach.max(light.near + 0.1), light.range, (light_index * 6) as f32 + face as f32],
-						depth: [span, 0.0, 0.0, 0.0],
+						depth: [sigma(light), 0.0, 0.0, 0.0],
 						region: [size as f32, moment_size as f32, 0.0, 0.0],
 						place: [0.0; 4],
 					};
@@ -12607,6 +12652,58 @@ mod point_light_shadow_tests {
 		let far = lit[7] / lit[8];
 		assert!((far - axis).abs() < 0.01, "20,000 studs out the floor keeps {far}, at the origin {axis}");
 		assert!(lit[9] > 0.05 && lit[10] < 0.02 * lit[9], "behind the board the wall keeps {} of {}", lit[10], lit[9]);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Across a knife edge a point or spot light's shadow goes as Studio draws it (0.750, quality 21, the
+	/// light-knife-edge experiment; render::point_shadow_blur): a light of Range 30 8 studs over a floor, a board's
+	/// edge 4 studs up casting its shadow 4 studs out; what the floor keeps of the unshadowed light a little inside
+	/// the edge's shadow, at the edge and out over the lit side. A PointLight over the origin: Studio 0.20, 0.39,
+	/// 0.77 and 0.95 at 3.95, 4.0, 4.1 and 4.2 (the box filter before: 0.23, 0.46, 0.94 and 1.00); SpotLights over
+	/// the edge facing down, Angle 30: 0.00 and 0.89 at 3.95 and 4.05 (before 0.24 and 0.75), Angle 120: 0.15 and 0.80
+	/// at 3.9 and 4.2 (before 0.02 and 1.00)
+	#[test]
+	fn point_light_knife_edges() {
+		let state = std::env::temp_dir().join(format!("r-object-point-knife-test-{}", std::process::id()));
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		// (the light: a SpotLight's Angle or none, over x = 0 or over the edge), each shadowed and not
+		let lamps: [(Option<f32>, f32); 3] = [(None, 0.0), (Some(30.0), 4.0), (Some(120.0), 4.0)];
+		let mut model = ModelBuilder::new("PointKnifeEdges");
+		let origin = |lamp: usize, shadows: bool| Vec3::new(lamp as f32 * 200.0, 0.0, if shadows { 0.0 } else { 200.0 });
+		for (index, &(angle, lamp_x)) in lamps.iter().enumerate() {
+			for shadows in [true, false] {
+				let at = origin(index, shadows);
+				model.part(&PartSpec { name: format!("Floor{index}{shadows}"), cframe: Affine3A::from_translation(at + Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(40.0, 1.0, 40.0), color: [255; 3], material: 272, ..Default::default() });
+				// the board's edge where the line from the light to x = 4 on the floor crosses 4 studs up
+				let edge = lamp_x + (4.0 - lamp_x) * 0.5;
+				model.part(&PartSpec { name: format!("Board{index}{shadows}"), cframe: Affine3A::from_translation(at + Vec3::new(edge - 6.0, 3.9, 0.0)), size: Vec3::new(12.0, 0.2, 20.0), color: [255; 3], material: 272, ..Default::default() });
+				let carrier = model.part(&PartSpec { name: format!("Lamp{index}{shadows}"), cframe: Affine3A::from_translation(at + Vec3::new(lamp_x, 8.0, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+				let light = match angle {
+					None => rbx_dom_weak::InstanceBuilder::new("PointLight"),
+					Some(angle) => rbx_dom_weak::InstanceBuilder::new("SpotLight").with_property("Angle", angle).with_property("Face", rbx_dom_weak::types::Enum::from_u32(4)),
+				};
+				model.child(carrier, light.with_property("Shadows", shadows).with_property("Range", 30.0f32).with_property("Brightness", 0.5f32));
+			}
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+		// what the floor keeps x studs out under a light, straight down from half a stud over the floor (under the board)
+		let keeps = |lamp: usize, xs: &[f32]| -> Vec<f32> {
+			let looks: Vec<([f32; 3], [f32; 3])> = [true, false].iter().flat_map(|&shadows| xs.iter().map(move |&x| (origin(lamp, shadows) + Vec3::new(x, 0.5, 0.001), origin(lamp, shadows) + Vec3::new(x, 0.0, 0.0)))).map(|(eye, target)| (eye.to_array(), target.to_array())).collect();
+			let open = radiances(&renderer, &scene, &looks[xs.len()..xs.len() + 1], 1.0)[0];
+			let read = radiances(&renderer, &scene, &looks, 0.7 / open);
+			(0..xs.len()).map(|index| read[index] / read[xs.len() + index]).collect()
+		};
+		let point = keeps(0, &[3.95, 4.0, 4.1, 4.2]);
+		assert!((0.1..0.3).contains(&point[0]) && (0.3..0.5).contains(&point[1]), "a PointLight's edge keeps {point:?}");
+		assert!((0.68..0.86).contains(&point[2]) && (0.9..0.985).contains(&point[3]), "a PointLight's lit side keeps {point:?}");
+		let narrow = keeps(1, &[3.95, 4.05]);
+		assert!(narrow[0] < 0.08 && narrow[1] > 0.8, "a SpotLight of Angle 30 keeps {narrow:?}");
+		let wide = keeps(2, &[3.9, 4.2]);
+		assert!((0.07..0.25).contains(&wide[0]) && (0.7..0.9).contains(&wide[1]), "a SpotLight of Angle 120 keeps {wide:?}");
 		let _ = std::fs::remove_dir_all(&state);
 	}
 }
