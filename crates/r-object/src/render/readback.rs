@@ -113,7 +113,7 @@ impl<'a> PendingView<'a> {
 			image,
 			submission,
 			rgba: rgba.map(|readback| MappedRows::new(readback, height)),
-			highlight: highlight.map(|(readback, styles)| (MappedRows::new(readback, height * 2), styles)),
+			highlight: highlight.map(|(readback, styles)| (MappedRows::new(readback, height), styles)),
 			gui: gui.map(|readback| MappedRows::new(readback, height)),
 			ids: ids.map(|readback| MappedRows::new(readback, height)),
 			depth: depth.map(|readback| MappedRows::new(readback, height)),
@@ -300,7 +300,7 @@ impl<'a> PendingView<'a> {
 		let (gpu, submission) = (&self.renderer.gpu, self.submission);
 		self.image.rgba = readback.read(gpu, submission, self.image.width * 4)?;
 		if let Some((mask, styles)) = &mut self.highlight {
-			let mask = mask.read(gpu, submission, self.image.width * 2)?;
+			let mask = mask.read(gpu, submission, self.image.width)?;
 			highlights::composite(&mut self.image.rgba, self.image.width, self.image.height, &mask, styles);
 		}
 		if let Some(layer) = &mut self.gui {
