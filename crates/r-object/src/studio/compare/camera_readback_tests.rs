@@ -12,8 +12,8 @@ fn readback(components: [f32; 12], fov: f32, camera_type: &str) -> String {
 }
 
 /// A capture fails, and is not cached, when the capture Studio's camera is not the one r-object set: Studio's
-/// edit camera turned it toward a Camera.Focus left at (0, 30, 30) (Studio 0.750, `r-object compare`'s camera
-/// script, which returns without letting a frame pass).
+/// edit camera turned it toward a Camera.Focus left at (0, 30, 30) (Studio 0.750, a camera script that
+/// returned without letting a frame pass).
 #[test]
 fn a_camera_studio_moved_fails_the_capture() {
 	let eye = [20.0, 10.0, -20.0];
@@ -41,6 +41,21 @@ fn a_camera_studio_moved_fails_the_capture() {
 	assert!(camera_moved(&camera, &readback(set, 70.0, "Custom")).unwrap().unwrap().contains("CameraType Custom"));
 	assert!(camera_moved(&camera, "1 2 3 Fixed").is_err());
 	assert!(camera_moved(&camera, "").is_err());
+}
+
+/// The camera script returns only after Studio drew a frame with the camera Scriptable (or a second
+/// passed): one that returns sooner leaves Studio's edit camera to turn the camera toward Camera.Focus.
+#[test]
+fn the_camera_script_waits_for_a_frame() {
+	let camera = CameraSpec::LookAt { eye: [20.0, 10.0, -20.0], target: [0.0, 2.0, 0.0], fov: 70.0 }.place(None, 1644, 1116);
+	let script = camera_script(&camera);
+	let scriptable = script.find("camera.CameraType = Enum.CameraType.Scriptable").expect("sets the camera Scriptable");
+	let cframe = script.find("camera.CFrame = CFrame.new(").expect("sets the CFrame");
+	let focus = script.find("camera.Focus = CFrame.new(").expect("sets Camera.Focus");
+	let wait = script.find("RenderStepped:Once").expect("waits for a render frame");
+	let end = script.rfind("return 0").expect("returns");
+	assert!(scriptable < cframe && cframe < focus && focus < wait && wait < end, "{script}");
+	assert!(HOLD_CAMERA.contains("waited < 1"), "a Studio that draws no frame holds the script a second at most: {HOLD_CAMERA}");
 }
 
 /// The read-back covers what r-object sets: the CFrame's components, FieldOfView and CameraType.

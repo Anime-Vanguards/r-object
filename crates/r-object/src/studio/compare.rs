@@ -180,7 +180,8 @@ const FOCUS_AHEAD: f32 = 1.0;
 /// and, by the next capture, turns it to look at Camera.Focus from where it stands, so a Focus left elsewhere by
 /// an earlier run turned the capture away from r-object's view (the shapes fixture's default view, Studio 0.750, a
 /// Focus left at (0, 30, 30): 0.08 % of pixels exact, 94.3 % with Focus on the view line). Not at the camera
-/// itself, where r-object's own side keeps its focus (render::view_focus): Studio then turns it another way.
+/// itself, where r-object's own side keeps its focus (render::view_focus): Studio then turns it another way. The
+/// script returns after [`HOLD_CAMERA`].
 pub fn camera_script(camera: &crate::render::camera::Camera) -> String {
 	let c = camera.cframe_components();
 	let focus = camera.eye - Vec3::from(camera.world.matrix3.z_axis) * FOCUS_AHEAD;
@@ -191,10 +192,24 @@ camera.CameraType = Enum.CameraType.Scriptable
 camera.FieldOfView = {}
 camera.CFrame = CFrame.new({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
 camera.Focus = CFrame.new({}, {}, {})
+{HOLD_CAMERA}
 return 0",
 		camera.fov, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], focus.x, focus.y, focus.z
 	)
 }
+
+/// Luau that ends [`camera_script`]: it returns only after Studio has drawn a frame (RenderStepped) with the camera
+/// Scriptable, or after a second without one. Studio's edit camera takes the camera back when the script returns
+/// (CameraType Fixed); if no frame was drawn in between, it turns the camera to look at Camera.Focus from where it
+/// stands, else it keeps the CFrame and moves Focus onto the view line itself (Studio 0.750, measured: a stray Focus
+/// at (0, 30, 30) turned the camera 42.75° without the wait and 0.00° with it). Focus on the view line alone leaves
+/// that look-at to chance: it can reset the roll of a camera set by CFrame, and far from the origin the f32 step
+/// of a Focus 1 stud ahead can turn the camera past [`camera_moved`]'s tolerance.
+pub const HOLD_CAMERA: &str = r#"local drawn = false
+local connection = game:GetService("RunService").RenderStepped:Once(function() drawn = true end)
+local waited = 0
+while not drawn and waited < 1 do waited += task.wait() end
+connection:Disconnect()"#;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
