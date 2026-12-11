@@ -448,7 +448,8 @@ pub enum Geometry {
 	Cone,
 	/// A MeshPart: the mesh asset scaled by `size / initial_size`.
 	MeshPart { mesh: String, initial_size: Vec3, fidelity: u32 },
-	/// A part modified by a SpecialMesh / BlockMesh / CylinderMesh (`mesh_type` is `Enum.MeshType`).
+	/// A part modified by a SpecialMesh / BlockMesh / CylinderMesh (`mesh_type` is `Enum.MeshType`, or
+	/// `extract::mesh_type::CYLINDER_MESH` for a CylinderMesh).
 	Special { mesh_type: u32, mesh: Option<String>, scale: Vec3, offset: Vec3 },
 	/// A union / negate / intersect operation: its mesh data, inline or behind `AssetId`.
 	Union { asset: Option<String>, mesh_data: Option<Arc<Vec<u8>>>, initial_size: Vec3, use_part_color: bool },

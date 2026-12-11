@@ -23,6 +23,10 @@ pub mod mesh_type {
 	pub const CYLINDER: u32 = 4;
 	pub const FILE_MESH: u32 = 5;
 	pub const BRICK: u32 = 6;
+	/// Not an `Enum.MeshType`: a CylinderMesh, the cylinder of the mesh's box standing along its Y, round at the
+	/// smaller of its X and Z, where MeshType Cylinder lies along X (board meshes/cylindermesh: a Roblox client
+	/// draws a 2-stud part at Scale (1, 1.5, 1) as a cylinder 3 tall and 2 across)
+	pub const CYLINDER_MESH: u32 = 0x100;
 }
 
 /// Studio draws at most this many Highlights at once, the first in the file's order
@@ -1103,7 +1107,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				has_mesh_modifier = true;
 				let mesh_type = match child.class.as_str() {
 					"BlockMesh" => mesh_type::BRICK,
-					"CylinderMesh" => mesh_type::CYLINDER,
+					"CylinderMesh" => mesh_type::CYLINDER_MESH,
 					"FileMesh" => mesh_type::FILE_MESH,
 					_ => props::enum_value(child, "MeshType", mesh_type::HEAD),
 				};
