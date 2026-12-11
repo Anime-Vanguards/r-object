@@ -7393,7 +7393,7 @@ impl Renderer {
 		};
 		// (2.4 sigmas: the widest, a SpotLight's of Angle 120 on faces of 1024, reaches 13)
 		let reach = |light: &ShadowLight| (2.4 * sigma(light)).ceil() as u32;
-		let use_compute = self.gpu.supports_point_moments_storage() && size % moment_size == 0 && lights.iter().filter(|light| light.face <= 0.0).all(|light| reach(light) <= POINT_SHADOW_MAX_REACH);
+		let use_compute = self.gpu.supports_point_moments_storage() && size.is_multiple_of(moment_size) && lights.iter().filter(|light| light.face <= 0.0).all(|light| reach(light) <= POINT_SHADOW_MAX_REACH);
 		let desc = |label, width, height, layers, usage| wgpu::TextureDescriptor {
 			label: Some(label),
 			size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
