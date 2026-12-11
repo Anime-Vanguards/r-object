@@ -5,7 +5,8 @@
 //! neighbours one layer up (not the one straight above) of the light entering them times their
 //! transmission, 1 above everything and outside the grid; it stores 1 - (1 - L)^4. A part fills a
 //! voxel by the share of the voxel's horizontal cross-section it covers inside the voxel's layer
-//! (any thickness) for blocks, by volume for balls, cylinders and wedges, times 1 - Transparency; an
+//! for blocks (times the share of the block's height inside the layer, a voxel's height of it counting in full:
+//! [`Filler::deep`]), by volume for balls, cylinders and wedges, times 1 - Transparency; an
 //! upright sheet by the share of the voxel's side it covers (`Filler::sheet_share`), a leaning one by the larger of that and
 //! the share of the cross-section it covers seen from above, by area ([`Slant`]); a SpecialMesh as
 //! the shape it draws in its mesh's box. Parts side by side add up (their union, kept per stud of the
@@ -63,7 +64,7 @@ enum Fill {
 	/// Volume share inside the shape, times a factor fitted per shape (lg-shapes).
 	Volume(Shape, f32),
 	/// Horizontal coverage of the disc a cylinder standing along Y covers (a SpecialMesh head), any thickness inside
-	/// the voxel's layer counting in full as a block's does.
+	/// the voxel's layer counting in full.
 	Disc,
 }
 
@@ -170,8 +171,8 @@ struct Filler {
 	sheet: Option<Sheet>,
 	/// A sheet leaning off upright seen from above.
 	slant: Option<Slant>,
-	/// How deep inside a voxel's layer a block counts in full: 0 at any depth (the sky's and the sun's grid), else
-	/// that share of its depth there (a shadowed local light's voxels: [`LocalFillers`]).
+	/// How deep inside a voxel's layer a block counts in full: 0 by the share of its height there (the sky's and the
+	/// sun's grid: [`Filler::deep`]), else that share of its depth there (a shadowed local light's voxels: [`LocalFillers`]).
 	depth: f32,
 }
 
@@ -363,8 +364,8 @@ impl SheetLayer {
 
 /// A sheet leaning off upright seen from above ([`Filler::cells`]): its level axis and the level direction it leans along
 /// (unit, in X and Z), and its section across the level axis (a rectangle leaning `sin` / `cos` off upright). It covers
-/// each stud cell of a voxel by the area its footprint within the voxel's layer covers (any depth counting in full, as a
-/// block's), not by the vertical lines through the cells' middles a turned block takes: the light-grid fixture's "slant"
+/// each stud cell of a voxel by the area its footprint within the voxel's layer covers (any depth counting in full), not
+/// by the vertical lines through the cells' middles a turned block takes: the light-grid fixture's "slant"
 /// in a Roblox client (0.747, 2026-12-02), rows of sheets 4 x 24 through the layer from 8 to 12, one in the middle of each
 /// column of voxels, leaning 45, 60 and 75 degrees leave the floor at 159, 117 and 45 of 255 when 0.05 thick and 142, 81
 /// and 0 when 0.5 thick: voxels filled by (4 sin + t cos) / 4 (0.72, 0.87 and 0.97; 0.80, 0.93 and 1), each within 2.5
@@ -612,7 +613,7 @@ impl Slant {
 	}
 
 	/// The share of each stud cell of the voxel at `corner` its part covers seen from above within the voxel's layer (any
-	/// depth counting in full, as for blocks): its section cut to the layer, swept along its level axis, by area.
+	/// depth counting in full): its section cut to the layer, swept along its level axis, by area.
 	fn cells(&self, corner: Vec3A) -> [f32; CELLS * CELLS] {
 		self.layer(corner.y).and_then(|layer| self.cells_in_layer(layer, corner.x, corner.z)).map_or([0.0; CELLS * CELLS], |(cells, _)| cells)
 	}
@@ -794,12 +795,12 @@ impl Filler {
 		match self.fill {
 			Fill::Box if self.aligned => {
 				let (lo, hi) = (self.center - self.extent, self.center + self.extent);
-				// any thickness inside the layer counts in full (lg-occupancy t0.2-t4)
+				// the share of the block's height inside the layer, a voxel's height of it in full (lg-layer)
 				let inside = hi.y.min(corner.y + VOXEL) - lo.y.max(corner.y);
 				if inside <= 1e-3 {
 					return cells;
 				}
-				let deep = self.deep(inside);
+				let deep = self.deep(inside, hi.y - lo.y);
 				let overlap = |lo: f32, hi: f32, start: f32| (hi.min(start + cell) - lo.max(start)).clamp(0.0, cell) / cell;
 				for k in 0..CELLS {
 					let z = overlap(lo.z, hi.z, corner.z + k as f32 * cell);
@@ -818,11 +819,12 @@ impl Filler {
 				for k in 0..CELLS {
 					for i in 0..CELLS {
 						let start = self.inverse * (corner + Vec3A::new((i as f32 + 0.5) * cell, 0.0, (k as f32 + 0.5) * cell) - self.center);
-						let (mut t0, mut t1) = (0.0f32, VOXEL);
+						// the vertical line's whole run through the box, then its run within the layer
+						let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
 						for axis in 0..3 {
 							if up[axis].abs() < 1e-6 {
 								if start[axis].abs() > self.half[axis] {
-									t1 = -1.0;
+									t1 = f32::NEG_INFINITY;
 								}
 							} else {
 								let a = (-self.half[axis] - start[axis]) / up[axis];
@@ -831,8 +833,9 @@ impl Filler {
 								t1 = t1.min(a.max(b));
 							}
 						}
-						if t1 > t0 {
-							cells[i + CELLS * k] = self.deep(t1 - t0);
+						let inside = t1.min(VOXEL) - t0.max(0.0);
+						if inside > 0.0 {
+							cells[i + CELLS * k] = self.deep(inside, t1 - t0);
 						}
 					}
 				}
@@ -877,9 +880,17 @@ impl Filler {
 		cells
 	}
 
-	/// What a block `inside` studs deep in a voxel's layer covers of the cells it stands over.
-	fn deep(&self, inside: f32) -> f32 {
-		if self.depth > 0.0 { (inside / self.depth).min(1.0) } else { 1.0 }
+	/// What a block `inside` studs deep in a voxel's layer covers of the cells it stands over, `through` studs of it along
+	/// the same vertical line in all. The sky's and the sun's grid take the share of the block's height inside the layer,
+	/// up to a voxel's height of it: a block within one layer closes it whatever its thickness, one across a grid line
+	/// fills each layer by its share (lg-layer in Studio 0.750, a floor read straight down under 32-stud roofs: slabs 0.4,
+	/// 1, 2 and 4 thick with their top 0.1-1.6 over a grid line, or 2 and 4 thick with their bottom 0.1-2.4 under it, leave
+	/// the floor 181 (shares 0.05-0.4; open 181), 177 (0.5), 171 (0.6), 162 (0.7), 153 (0.75), 142 (0.8), 103 (0.9) and 35
+	/// (0.975) whatever their thickness, r-object 181, 176, 171, 161, 153, 142, 101 and 37; any slab within the layer, 0.1 thick
+	/// on its floor or under its ceiling, 0; a slab 8 thick across two layers closes both). A shadowed local light's voxels
+	/// count `depth` studs of it in full ([`LocalFillers`]).
+	fn deep(&self, inside: f32, through: f32) -> f32 {
+		if self.depth > 0.0 { (inside / self.depth).min(1.0) } else { (inside / through.min(VOXEL)).min(1.0) }
 	}
 
 	/// A volume shape's share of each cell of the voxel at `corner`, counted on points half a stud apart
@@ -943,11 +954,12 @@ impl Filler {
 			let z_off = (k as f32 + 0.5) * cell;
 			for i in 0..CELLS {
 				let start = self.inverse * (corner + Vec3A::new((i as f32 + 0.5) * cell, 0.0, z_off) - self.center);
-				let (mut t0, mut t1) = (0.0f32, VOXEL);
+				// the vertical line's whole run through the box, then its run within the layer
+				let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
 				for axis in 0..3 {
 					if up_tiny[axis] {
 						if start[axis].abs() > self.half[axis] {
-							t1 = -1.0;
+							t1 = f32::NEG_INFINITY;
 							break;
 						}
 					} else {
@@ -960,13 +972,14 @@ impl Filler {
 							t0 = t0.max(b);
 							t1 = t1.min(a);
 						}
-						if t1 <= t0 {
+						if t1.min(VOXEL) <= t0.max(0.0) {
 							break;
 						}
 					}
 				}
-				if t1 > t0 {
-					cells[i + CELLS * k] = self.deep(t1 - t0);
+				let inside = t1.min(VOXEL) - t0.max(0.0);
+				if inside > 0.0 {
+					cells[i + CELLS * k] = self.deep(inside, t1 - t0);
 				}
 			}
 		}
@@ -2190,7 +2203,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 					continue;
 				}
 				let sheet_cap = sheet_layer.map_or(0.0, |sh| if want_sun { sh.max_sky.max(sh.max_sun) } else { sh.max_sky });
-				let deep = if inside > 1e-3 { filler.deep(inside) } else { 0.0 };
+				let deep = if inside > 1e-3 { filler.deep(inside, hi.y - lo.y) } else { 0.0 };
 				let y_off = nz * y;
 				for z in first[2]..=last[2] {
 					let corner_z = min.z + z as f32 * VOXEL;
@@ -3872,6 +3885,36 @@ pub(super) mod tests {
 		assert_eq!(at(&grid, Vec3::new(2.0, 10.0, 2.0)), 1.0);
 	}
 
+	/// A block across a grid line fills each layer by its share of its height there (lg-layer in Studio 0.750; the board's
+	/// camera fuzz cases, a 1-stud floor with its top 0.2-0.8 over a grid line, closed the layer over the line in full and
+	/// left the ball on the floor black underneath), turned a little or not; one within a layer closes it whatever its
+	/// thickness, and one a voxel's height or more in a layer closes that layer.
+	#[test]
+	fn a_block_across_a_grid_line_fills_each_layer_by_its_share() {
+		let roof = |bottom: f32, top: f32, turn: f32| {
+			let mut part = block(Vec3::new(-24.0, bottom, -24.0), Vec3::new(24.0, top, 24.0));
+			part.cframe.matrix3 = Mat3A::from_rotation_y(turn);
+			Scene { parts: vec![Arc::new(part)], ..Default::default() }
+		};
+		let open = |share: f32| 1.0 - share.powi(4);
+		for turn in [0.0, 0.02] {
+			// a 1-stud slab with its top 0.2 over 8: the layer 8-12 lets 0.8 through, 4-8 then 0.2 of that
+			let grid = build(&roof(7.2, 8.2, turn)).unwrap();
+			assert!((at(&grid, Vec3::new(2.0, 6.0, 2.0)) - open(0.2)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 6.0, 2.0)));
+			assert!((at(&grid, Vec3::new(2.0, 2.0, 2.0)) - open(1.0 - 0.8 * 0.2)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 2.0, 2.0)));
+			// its top 0.8 over 8
+			let grid = build(&roof(7.8, 8.8, turn)).unwrap();
+			assert!((at(&grid, Vec3::new(2.0, 6.0, 2.0)) - open(0.8)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 6.0, 2.0)));
+			// within the layer 8-12 it closes it, however thin
+			let grid = build(&roof(8.0, 8.1, turn)).unwrap();
+			assert_eq!(at(&grid, Vec3::new(2.0, 6.0, 2.0)), 0.0, "turn {turn}");
+			// 8 thick across two layers: both closed
+			let grid = build(&roof(4.0, 12.0, turn)).unwrap();
+			assert_eq!(at(&grid, Vec3::new(2.0, 6.0, 2.0)), 0.0, "turn {turn}");
+			assert_eq!(at(&grid, Vec3::new(2.0, 2.0, 2.0)), 0.0, "turn {turn}");
+		}
+	}
+
 	/// A part whose CFrame is not a number (a script's look-at along nothing leaves one) fills no voxel, wherever it comes
 	/// among the parts: the grid is the other parts'. It made the grid's bounds NaN and every dimension 0 (a 0.86 x 0.43 x
 	/// 0.43 part among five), and `corner` divided by zero.
@@ -4971,7 +5014,8 @@ pub(super) mod tests {
 				};
 				let plain = filler.aligned && filler.sheet.is_none();
 				let (lo, hi) = (filler.center - filler.extent, filler.center + filler.extent);
-				let anywhere = Filler { depth: 0.0, ..filler.clone() };
+				// (any depth in the layer counting in full)
+				let anywhere = Filler { depth: f32::MIN_POSITIVE, ..filler.clone() };
 				for y in first[1]..=last[1] {
 					for z in first[2]..=last[2] {
 						for x in first[0]..=last[0] {

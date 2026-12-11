@@ -12441,10 +12441,11 @@ mod shadow_caster_tests {
 			let (images, _) = renderer.render(&scene(roof, maps), &views).unwrap();
 			images[0].rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / (images[0].rgba.len() / 4) as f32
 		};
-		let (lit, dark) = (draw(None, true), draw(Some(20.0), true));
+		// (the high roof within one layer of the grid, 21.5-22.5: one across a grid line fills each layer by its share)
+		let (lit, dark) = (draw(None, true), draw(Some(22.0), true));
 		assert!(lit - dark > 40.0, "with the maps a roof takes the sun off the floor ({lit} lit, {dark} under it)");
 		// (the roof's height, the maps, whether the floor under it is shaded)
-		for (roof, maps, shades) in [(Some(3.0), true, true), (None, false, false), (Some(20.0), false, true), (Some(3.0), false, false)] {
+		for (roof, maps, shades) in [(Some(3.0), true, true), (None, false, false), (Some(22.0), false, true), (Some(3.0), false, false)] {
 			let share = (lit - draw(roof, maps)) / (lit - dark);
 			assert!(if shades { share > 0.9 } else { share < 0.1 }, "roof {roof:?}, shadow maps {maps}: {share} of a roof's shadow on the floor");
 		}

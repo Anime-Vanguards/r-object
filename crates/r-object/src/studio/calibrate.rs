@@ -4398,6 +4398,7 @@ pub fn experiment(name: &str) -> Result<Experiment> {
 		"lg-edge" => lightgrid::lg_edge(),
 		"lg-specular" => lightgrid::lg_specular(),
 		"lg-occupancy" => lightgrid::lg_occupancy(),
+		"lg-layer" => lightgrid::lg_layer(),
 		"lg-terms" => lightgrid::lg_terms(),
 		"lg-sky" => lightgrid::lg_sky(),
 		"lg-walls" => lightgrid::lg_walls(),
