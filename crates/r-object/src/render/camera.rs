@@ -26,6 +26,7 @@ pub enum CameraSpec {
 		#[serde(default = "default_fov")]
 		fov: f32,
 	},
+	/// A client's `CFrame.lookAt(eye, target)`, its near plane a client's ([`CLIENT_NEAR`]).
 	#[serde(rename_all = "camelCase")]
 	LookAt {
 		eye: [f32; 3],
@@ -53,6 +54,13 @@ fn default_pitch() -> f32 {
 fn default_padding() -> f32 {
 	0.08
 }
+
+/// A Roblox client's near plane, studs: `Camera.NearPlaneZ` is -0.1 wherever the camera stands and whatever it looks
+/// at (Studio 0.750: from 6, 11 and 500 studs off its focus alike). A look-at camera had taken a fitted orbit's
+/// (`near_for`: a five-hundredth of the distance to the target, 0.012 from 6 studs), so it drew a face 0.036 studs
+/// in front of the eye that a client clips, and the scene board's `camera/near-plane-0.1` was a red wall where the
+/// client shows the sky behind it.
+pub const CLIENT_NEAR: f32 = 0.1;
 
 pub fn default_fov() -> f32 {
 	70.0
@@ -221,7 +229,7 @@ impl CameraSpec {
 		match *self {
 			CameraSpec::LookAt { eye, target, fov } => {
 				let eye = Vec3::from(eye);
-				look_at(eye, Vec3::from(target), fov, near_for(eye.distance(Vec3::from(target))))
+				look_at(eye, Vec3::from(target), fov, CLIENT_NEAR)
 			}
 			CameraSpec::CFrame { components: c, fov, near } => {
 				let world = Affine3A::from_cols(
@@ -230,7 +238,7 @@ impl CameraSpec {
 					glam::Vec3A::new(c[5], c[8], c[11]),
 					glam::Vec3A::new(c[0], c[1], c[2]),
 				);
-				Camera { eye: Vec3::new(c[0], c[1], c[2]), world, fov, near: near.unwrap_or(0.1) }
+				Camera { eye: Vec3::new(c[0], c[1], c[2]), world, fov, near: near.unwrap_or(CLIENT_NEAR) }
 			}
 			CameraSpec::Orbit { yaw, pitch, distance, padding, target, fov } => {
 				let bounds = bounds.unwrap_or((Vec3::splat(-1.0), Vec3::splat(1.0)));
@@ -333,6 +341,20 @@ mod tests {
 		let right = forward.cross(Vec3::Y).normalize();
 		assert!(right.distance(Vec3::new(oblique[3], oblique[6], oblique[9])) < 1e-6);
 		assert!(right.cross(forward).distance(Vec3::new(oblique[4], oblique[7], oblique[10])) < 1e-6);
+	}
+
+	/// A look-at camera clips at a client's near plane however near its target: a face 0.036 studs in front of the eye
+	/// is not drawn (the board's `camera/near-plane-0.1`, 6.1 studs from its target), nor any point nearer than 0.1
+	#[test]
+	fn a_look_at_camera_clips_at_the_clients_near_plane() {
+		for (eye, target) in [([-2.0, 1.5, 1.1], [-2.0, 1.5, -5.0]), ([6.0, 4.0, 8.0], [0.0, 1.2, 0.0]), ([0.0, 0.0, 0.0], [0.0, 0.0, -0.5])] {
+			let camera = CameraSpec::LookAt { eye, target, fov: 70.0 }.place(None, 640, 360);
+			assert_eq!(camera.near, CLIENT_NEAR, "from {eye:?} to {target:?}");
+			// 0.05 studs ahead of the eye is in front of the near plane: clip z past w (reversed Z: depth above 1)
+			let ahead = camera.eye + (Vec3::from(target) - camera.eye).normalize() * 0.05;
+			let clip = camera.view_projection(640.0 / 360.0) * ahead.extend(1.0);
+			assert!(clip.z > clip.w, "a point 0.05 studs ahead from {eye:?} is drawn (depth {})", clip.z / clip.w);
+		}
 	}
 
 	/// An orbit looking nearly straight down keeps its yaw: the frame's up is the way it looks, as at any other pitch
