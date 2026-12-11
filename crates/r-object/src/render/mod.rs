@@ -828,16 +828,19 @@ fn sun_shadow_tune() -> (f32, f32) {
 	})
 }
 
-/// The ShadowSoftness the client's blur was read at from its targets (SunShadowQuality::filter): its sigma there is the
-/// filter's law, √(softness / texel); past it the law's width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
+/// The highest ShadowSoftness the client's blur weights were read at from its targets (0 and 0.2, SunShadowQuality::filter).
+/// Up to it the blur's sigma is the filter's law, √(softness / texel), which shadow-softness fitted on Studio's edges at
+/// 0-1 (with r-object's older cascades); past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
 const SUN_SOFTNESS_READ: f32 = 0.2;
-/// How the blur widens with ShadowSoftness past SUN_SOFTNESS_READ: sigma ∝ softness^this. Fitted on the scene board's
-/// client frames (tools/board, Roblox client 0.747.0.7471481, quality 21; its stored take-1 frames, the shadows and
-/// ambient groups' 187 cases, r-object's frames scored by their pixels more than 6 of 255 from the client's): the √ law blurred
-/// a shadow wider and shallower than the client from 0.3 up (shadows/softness-1-pole's 0.4-stud pole 18 levels deep
-/// where the client's is 28). On the 34 cases at ShadowSoftness 0.6-1 the √ law left 67,639 such pixels, 0.45 59,273
-/// and 0.4 58,409 (0.25 92,922; one sigma at every softness 162,671); on the 27 at 0.3-0.6, 43,937, 43,623 and 45,009.
-/// `R_OBJECT_TUNE_SUN_SOFTNESS` replaces it, for fits.
+/// How the blur widens with ShadowSoftness past SUN_SOFTNESS_READ: sigma ∝ softness^this. Measured on Studio's edges
+/// (`r-object studio calibrate shadow-softness`, Studio 0.750.0.7502041, EditQualityLevel 21: 24 edges at each of 0.3,
+/// 0.5, 0.75 and 1, pillars 20, 58 and 110 studs from the camera): the √ law drew them wider than Studio, its 10-90 %
+/// widths 0.049 studs off on average (in the map's plane) where 0.45 is 0.032 off (0.4 0.035, 0.3 0.059, 0.6 0.090),
+/// and left 40,172, 43,084 and 56,129 pixels more than 6 of 255 from Studio's at 0.5, 0.75 and 1 where 0.45 leaves
+/// 30,804, 35,537 and 49,854 (26,305 and 26,635 at 0.3). Studio's widths stop growing from 0.5 at 58 studs and from
+/// 0.75 round the camera, which no power draws (0.45 is 0.09-0.13 studs too wide there at 0.75 and 1). The scene
+/// board's client frames (Roblox client 0.747.0.7471481, quality 21) agree: on its 34 cases at 0.6-1 the √ law left
+/// 67,639 pixels more than 6 of 255 from the client's, 0.45 59,273. `R_OBJECT_TUNE_SUN_SOFTNESS` replaces it, for fits.
 const SUN_SOFTNESS_POWER: f32 = 0.45;
 
 fn sun_softness_power() -> f32 {
