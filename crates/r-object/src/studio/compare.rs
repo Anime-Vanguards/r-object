@@ -668,21 +668,16 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 	session.set_environment(&scene.environment)?;
 	scene.materials.use_2022 = session.materials_2022;
 	let (width, height) = (session.width, session.height);
-	// every capture at a known edit quality, read back (Studio's default, Automatic, draws lower than
-	// r-object); captured as a game draws: keyed apart from full-detail captures of the same model and camera
-	let (code, quality) = capture_quality(options.lod);
+	// captured as a game draws: keyed apart from full-detail captures of the same model and camera
 	if options.lod.is_some() {
-		session.key_setup(&code);
+		session.key_setup(&capture_quality(options.lod).0);
 	}
-	let set = match session.studio.as_deref_mut() {
-		Some(studio) => studio.luau(&code).context("setting the capture Studio's quality").and_then(|read| check_quality(&read, quality)),
-		None => Ok(()),
-	};
-	let compared = set.and_then(|()| compare_views(renderer, options, &scene, &mut session, width, height));
+	// every capture at a known edit quality, read back (Studio's default, Automatic, draws lower than
+	// r-object), put back when the capture Studio drops
 	if let Some(studio) = session.studio.as_deref_mut() {
-		studio.luau(GAME_LOD_OFF).context("putting back the capture Studio's quality")?;
+		studio.set_capture_quality(options.lod)?;
 	}
-	let (reports, mut missing) = compared?;
+	let (reports, mut missing) = compare_views(renderer, options, &scene, &mut session, width, height)?;
 	missing.sort();
 	missing.dedup();
 	let report = CompareReport { input: options.input.display().to_string(), out: options.out.clone(), studio: studio_name, views: reports, missing };
