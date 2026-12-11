@@ -433,11 +433,12 @@ pub fn ease(alpha: f32, style: Option<&str>, direction: Option<&str>) -> f32 {
 			}
 			"Circular" => 1.0 - (1.0 - t * t).max(0.0).sqrt(),
 			"Back" => 2.70158 * t * t * t - 1.70158 * t * t,
+			// not Penner's (period 0.3): Studio's GetValue is sin(13π/2·t)·2^(10(t−1)), a period of 4/13
 			"Elastic" => {
 				if t <= 0.0 || t >= 1.0 {
 					t
 				} else {
-					-(2f32.powf(10.0 * t - 10.0)) * ((t * 10.0 - 10.75) * std::f32::consts::TAU / 3.0).sin()
+					(6.5 * std::f32::consts::PI * t).sin() * 2f32.powf(10.0 * t - 10.0)
 				}
 			}
 			"Bounce" => 1.0 - bounce_out(1.0 - t),
@@ -4978,6 +4979,42 @@ mod tests {
 		assert!((ease(0.5, Some("Quad"), Some("Out")) - 0.75).abs() < 1e-6);
 		assert!((ease(0.25, Some("Cubic"), Some("InOut")) - 0.0625).abs() < 1e-6);
 		assert!((ease(1.0, Some("Elastic"), Some("Out")) - 1.0).abs() < 1e-6);
+	}
+
+	/// TweenService:GetValue measured in Studio 0.750 (edit mode).
+	#[test]
+	fn easing_matches_studio_getvalue() {
+		const AT: [f32; 21] = [0.025, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.975];
+		let elastic: [(&str, [f32; 21]); 3] = [
+			("In", [0.000567, 0.001178, 0.001740, 0.000217, -0.003160, -0.005104, -0.001222, 0.008401, 0.014860, 0.005158, -0.022097, -0.042973, -0.019314, 0.057404, 0.123461, 0.067650, -0.146946, -0.352464, -0.226995, 0.369462, 0.733679]),
+			("Out", [0.266321, 0.630538, 1.226995, 1.352463, 1.146946, 0.932351, 0.876539, 0.942596, 1.019314, 1.042973, 1.022097, 0.994842, 0.985140, 0.991599, 1.001222, 1.005104, 1.003160, 0.999783, 0.998260, 0.998822, 0.999433]),
+			("InOut", [0.000589, 0.000870, -0.001580, -0.000611, 0.007430, -0.011049, -0.009657, 0.061731, -0.073473, -0.113498, 0.500000, 1.113498, 1.073473, 0.938269, 1.009657, 1.011049, 0.992570, 1.000611, 1.001580, 0.999130, 0.999411]),
+		];
+		for (direction, values) in elastic {
+			for (t, expected) in AT.into_iter().zip(values) {
+				let got = ease(t, Some("Elastic"), Some(direction));
+				assert!((got - expected).abs() < 1e-5, "Elastic {direction} at {t}: {got}, Studio {expected}");
+			}
+		}
+		// (style, [In, Out, InOut] at 0.3 and 0.7)
+		let others: [(&str, [[f32; 2]; 3]); 8] = [
+			("Back", [[-0.0802, 0.092868], [0.907132, 1.0802], [-0.014514, 1.014514]]),
+			("Bounce", [[0.069375, 0.319375], [0.680625, 0.930625], [0.045, 0.955]]),
+			("Sine", [[0.108993, 0.546009], [0.453991, 0.891007], [0.206107, 0.793893]]),
+			("Quad", [[0.09, 0.49], [0.51, 0.91], [0.18, 0.82]]),
+			("Quart", [[0.0081, 0.2401], [0.7599, 0.9919], [0.0648, 0.9352]]),
+			("Quint", [[0.00243, 0.16807], [0.83193, 0.99757], [0.03888, 0.96112]]),
+			("Exponential", [[0.0078125, 0.125], [0.875, 0.9921875], [0.03125, 0.96875]]),
+			("Circular", [[0.046061, 0.285857], [0.714143, 0.953939], [0.1, 0.9]]),
+		];
+		for (style, rows) in others {
+			for (direction, values) in ["In", "Out", "InOut"].into_iter().zip(rows) {
+				for (t, expected) in [0.3, 0.7].into_iter().zip(values) {
+					let got = ease(t, Some(style), Some(direction));
+					assert!((got - expected).abs() < 1e-5, "{style} {direction} at {t}: {got}, Studio {expected}");
+				}
+			}
+		}
 	}
 
 	#[test]
