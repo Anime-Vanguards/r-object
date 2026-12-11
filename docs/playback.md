@@ -114,6 +114,7 @@ r-object video Effect.rbxm \
 | `NumberRange` | `[min, max]` |
 | `UDim2` / `UDim` | `[xScale, xOffset, yScale, yOffset]` / `[scale, offset]` |
 | `Vector2` / `Rect` | `[x, y]` / `[minX, minY, maxX, maxY]` |
+| `Font` (`FontFace`) | `{"family": "rbxasset://fonts/families/....json", "weight": 400, "style": 0}`: weight the `Enum.FontWeight` value (100 to 900), style the `Enum.FontStyle` value (0 Normal, 1 Italic) |
 | Instance Ref | Dotted path string, or `null` |
 | Relative / Reset | `{"add": 4}` (offset from current value), `{"initial": true}` (file default) |
 
