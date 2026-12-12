@@ -60,7 +60,8 @@ without chat (the inset stays 58). The harness's client draws that top bar only 
 (`board.CORE_FLAGS`): the tooltip lacks its translations there and throws, and the top bar's error boundary then draws
 no top bar at all. r-object draws it with r-interface (machine.json's
 `rInterface`, an r-interface checkout, and `rInterfaceBin`, its built engine) through an r-object service of its own, and its script turns the
-same GUI off. Every other case runs neither, so neither side shows any of Roblox's own GUI. The mark is in a GUI
+same GUI off. The menu button's icon is Roblox's logo, which no published picture may hold, so the boxes of the two icons are
+covered on both sides before a frame is scored or written (`board.load_frame`); nothing in them counts. Every other case runs neither, so neither side shows any of Roblox's own GUI. The mark is in a GUI
 case's key. A case not marked GUI whose GUI r-object skips for want of r-interface fails its render and names itself: a missed
 detection shows instead of dropping the GUI.
 

@@ -683,6 +683,24 @@ def load_rgb(path):
 	return np.asarray(Image.open(path).convert("RGB"), dtype=np.int16)
 
 
+# What a GUI case's client leaves of its own GUI holds Roblox's logo and a glyph of its icon font (README.md "GUI cases"):
+# their boxes, (x, y, width, height) in px, and the colour of the disc and pill around them.
+CLIENT_ICONS = ((26, 22, 24, 24), (82, 24, 26, 20))
+CLIENT_ICON_FILL = (18, 18, 21)
+
+
+def load_frame(c, path):
+	"""A frame of case `c` to score or show: load_rgb, and in a GUI case both sides' icons covered alike, so the board
+	publishes no picture of Roblox's logo and counts nothing there. Every frame scored or written goes through here."""
+	img = load_rgb(path)
+	if not c.get("gui"):
+		return img
+	img = img.copy()
+	for x, y, w, h in CLIENT_ICONS:
+		img[y:y + h, x:x + w] = CLIENT_ICON_FILL
+	return img
+
+
 def grow_max(a, r):
 	"""Each value the largest within r pixels of it (a square; the edges held)."""
 	import numpy as np
@@ -887,9 +905,9 @@ def score_case(c, run, held=None):
 	if not png.exists():
 		out.update(status="differs", reason="r-object drew nothing (render failed)")
 		return out
-	frames = [load_rgb(p) for p in tk]
+	frames = [load_frame(c, p) for p in tk]
 	h, w, _ = frames[0].shape
-	r = load_rgb(png)
+	r = load_frame(c, png)
 	if r.shape != frames[0].shape:
 		out.update(status="differs", reason=f"r-object drew {r.shape[1]}x{r.shape[0]}, the client {w}x{h}")
 		return out
@@ -1009,14 +1027,14 @@ def frame_images(c, run, res, folder, held=None):
 	import numpy as np
 	from PIL import Image
 	tk, png = sides(c, run, held)
-	a = load_rgb(tk[0])
+	a = load_frame(c, tk[0])
 	h, w, _ = a.shape
 	shown = [("client", "Roblox client", a)]
 	box = (0, 0, w, h)
 	if res["status"] != "matches" and png.exists():
-		r = load_rgb(png)
+		r = load_frame(c, png)
 		if r.shape == a.shape:
-			frames = [load_rgb(p) for p in tk]
+			frames = [load_frame(c, p) for p in tk]
 			d = np.min(np.stack([np.abs(r - f).max(axis=2) for f in frames]), axis=0)
 			past = res.get("_bad")
 			past = np.zeros((h, w), dtype=bool) if past is None else past.copy()
