@@ -6358,7 +6358,7 @@ impl Renderer {
 		let prepared::Layout { mut instances, draws, part_draws, draw_parts, drawn, offsets } = laid;
 		cluster_boxes(&mut instances);
 		// the detail normal maps where a part draws one (pre-2022 Plastic, Concrete, Slate and Wood)
-		let detail_maps = (!scene.materials.use_2022 && instances.iter().any(|instance| instance.lobe[2] > 0.0)).then(|| self.detail_maps(&mut stats.missing));
+		let detail_maps = (!scene.materials.use_2022 && instances.iter().any(|instance| instance.lobe[2] > 0.0)).then(|| self.draw_detail_maps(&mut stats.missing)).flatten();
 		if profile {
 			eprintln!("profile: parts {:.1} ms ({} of {} prepared)", phase.elapsed().as_secs_f64() * 1000.0, fresh.len(), scene.parts.len());
 		}

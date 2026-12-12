@@ -21,6 +21,7 @@ enum Key {
 	Image(String, TextureUse),
 	Pack(String),
 	Sky,
+	Detail,
 	Mesh(String),
 	Union(String),
 	InlineUnion(Arc<Vec<u8>>),
@@ -39,6 +40,8 @@ pub(super) struct Loads {
 	images: Mutex<HashSet<String>>,
 	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
+	// A shared material input changed. Unlike a part map this can affect the whole scene.
+	geometry_pending: AtomicBool,
 	#[cfg(test)]
 	done: parking_lot::Condvar,
 }
@@ -68,6 +71,11 @@ impl ClipKept {
 }
 
 impl Renderer {
+	pub(super) fn surface_stream(&self) -> Option<&Arc<Loads>> {
+		static SURFACES: OnceLock<bool> = OnceLock::new();
+		self.stream.as_ref().filter(|_| *SURFACES.get_or_init(|| std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() != Ok("0")))
+	}
+
 	pub(super) fn sky_stream(&self) -> Option<&Arc<Loads>> {
 		static SKY: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *SKY.get_or_init(|| std::env::var("R_OBJECT_STREAM_SKY").as_deref() != Ok("0")))
@@ -137,6 +145,10 @@ impl MapStream {
 		self.loads.get().is_some_and(|loads| !self.active || loads.changed.swap(false, Ordering::AcqRel))
 	}
 
+	pub(super) fn retry_geometry(&self) -> bool {
+		self.loads.get().is_some_and(|loads| loads.geometry_pending.swap(false, Ordering::AcqRel))
+	}
+
 	fn workers(renderer: &Renderer, loads: &Arc<Loads>) -> mpsc::SyncSender<Key> {
 		let (send, receive) = mpsc::sync_channel::<Key>(QUEUE_SIZE);
 		let receive = Arc::new(Mutex::new(receive));
@@ -173,6 +185,9 @@ impl MapStream {
 						}
 						Key::Occluder(uri) => {
 							let _ = worker.cost_mesh(uri, &crate::cost::meshes::canonical(uri));
+						}
+						Key::Detail => {
+							worker.detail_maps(&mut Vec::new());
 						}
 						Key::Sky => {
 							let wanted = loads.sky.lock().wanted.take();
@@ -251,6 +266,11 @@ impl std::fmt::Display for Pending {
 }
 
 impl Loads {
+	pub(super) fn detail(self: &Arc<Self>, renderer: &Renderer) {
+		self.geometry_pending.store(true, Ordering::Release);
+		self.schedule(renderer, Key::Detail);
+	}
+
 	pub(super) fn sky(self: &Arc<Self>, renderer: &Renderer, scene: &Scene) -> Arc<super::EnvironmentMaps> {
 		let last = {
 			let mut sky = self.sky.lock();
@@ -523,6 +543,35 @@ mod tests {
 		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
 		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
 		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
+	}
+
+	#[test]
+	fn a_window_does_not_lock_the_detail_array_while_it_loads() {
+		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
+			return;
+		}
+		let state = std::env::temp_dir().join(format!("r-object-window-detail-{}", std::process::id()));
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let loads = Arc::new(Loads::default());
+		let (send, receive) = mpsc::sync_channel(1);
+		assert!(loads.queue.set(send).is_ok());
+		renderer.stream = Some(loads.clone());
+		let (release, wait) = mpsc::channel();
+		let (ready, start) = mpsc::channel();
+		let loader = renderer.with_assets(renderer.assets.clone());
+		let load = std::thread::spawn(move || {
+			let _held = loader.detail_maps.lock();
+			ready.send(()).unwrap();
+			wait.recv_timeout(Duration::from_secs(10)).expect("window waited for the detail maps");
+		});
+		start.recv().unwrap();
+		for _ in 0..2 {
+			assert!(renderer.draw_detail_maps(&mut Vec::new()).is_none());
+		}
+		release.send(()).unwrap();
+		load.join().unwrap();
+		assert!(matches!(receive.try_recv(), Ok(Key::Detail)));
+		assert!(loads.geometry_pending.load(Ordering::Acquire));
 	}
 
 	#[test]

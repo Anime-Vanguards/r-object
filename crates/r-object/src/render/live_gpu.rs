@@ -1305,6 +1305,9 @@ impl Renderer {
 		let started = Instant::now();
 		let offline_view = self.assets.is_offline_view();
 		if clip.maps.refresh() {
+			if clip.maps.retry_geometry() {
+				return Ok(None);
+			}
 			for (pos, prepared) in cache.geometry.parts.iter().enumerate() {
 				if prepared.streaming {
 					cache.reusable[pos] = false;
@@ -2385,7 +2388,7 @@ impl Renderer {
 		// 4. Detail normal maps check (only when pre-2022 materials).
 		if !scene.materials.use_2022 && !cache.any_detail_lobe && (layout_changed || !full_reprepare.is_empty()) && cache.instances.iter().any(|inst| inst.lobe[2] > 0.0) {
 			cache.any_detail_lobe = true;
-			detail_maps = Some(self.detail_maps(&mut stats.missing));
+			detail_maps = self.draw_detail_maps(&mut stats.missing);
 		}
 
 		// 5. Incremental bit-exact framing bounds + resident material maps check.

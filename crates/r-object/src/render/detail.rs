@@ -33,6 +33,20 @@ pub(super) struct DetailCache {
 }
 
 impl Renderer {
+	pub(super) fn draw_detail_maps(&self, missing: &mut Vec<String>) -> Option<Arc<DetailMaps>> {
+		let Some(stream) = self.surface_stream() else { return Some(self.detail_maps(missing)) };
+		// The worker owns this lock through all its downloads and uploads.
+		if let Some(held) = self.detail_maps.try_lock()
+			&& let Some(cache) = held.as_ref()
+			&& (cache.missing.is_empty() || cache.made.elapsed() < RETRY)
+		{
+			missing.extend(cache.missing.iter().cloned());
+			return Some(cache.maps.clone());
+		}
+		stream.detail(self);
+		None
+	}
+
 	/// The detail maps, made the first time a scene draws a material that has one (and missing layers
 	/// retried past [`RETRY`] in place without recreating or re-uploading already-loaded layers). Each
 	/// missing layer adds why to `missing`.
