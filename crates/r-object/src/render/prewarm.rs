@@ -324,8 +324,9 @@ impl CpuPrewarm {
 				.collect();
 			let bounds = scene.framing_bounds_drawn(&drawn);
 			let sun = super::grid_sun_for(scene, views, bounds);
-			let key = lightgrid::key(scene, sun);
-			lightgrid::build_from(scene, None, true, sun).map(|state| (key, state))
+			let light_box = super::light_box::of_views(scene, views, bounds, None).first().copied().flatten();
+			let key = lightgrid::key(scene, sun, light_box);
+			lightgrid::build_in(scene, None, true, sun, light_box).map(|state| (key, state))
 		} else {
 			None
 		};

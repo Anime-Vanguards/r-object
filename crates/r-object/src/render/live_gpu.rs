@@ -20,7 +20,7 @@ use super::highlights::PreparedHighlights;
 use super::ids::IdPipelines;
 use super::{
 	ClipKept, DrawItem, EffectBindings, GPU_FULL, InstanceData, LightData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer,
-	TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_grid_enabled, lightgrid, names_local_file,
+	TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, names_local_file,
 	particles, prepared, residency, resources, reuse, sort_point, surface_groups, transcode, transformed_bounds,
 };
 use crate::scene::particles::ParticleEmitter;
@@ -1564,6 +1564,7 @@ impl Renderer {
 				&& !cache.any_skin_deferred
 				&& cache.last_global_shadows == scene.environment.global_shadows
 				&& cache.last_grid_sun == sun
+				&& cache.geometry.grid_lies_in(scene, light_box::first(scene, views, cache.geometry.bounds, Some(&clip.light_boxes)), sun.is_some())
 				&& (defer_maps || cache.maps_ready)
 			{
 				if let Some(edits) = live_edits {
@@ -1709,6 +1710,8 @@ impl Renderer {
 				no_lights: arc.no_lights.clone(),
 				light_grid: arc.light_grid.clone(),
 				light_grid_texture: arc.light_grid_texture.clone(),
+				grid_for: arc.grid_for,
+				grid_place: arc.grid_place,
 				bounds: arc.bounds,
 				organic_noise: arc.organic_noise.clone(),
 				surface_maps: arc.surface_maps.clone(),
@@ -1735,6 +1738,8 @@ impl Renderer {
 		let mut detail_maps = prev_geom.detail_maps;
 		let mut light_grid = prev_geom.light_grid;
 		let mut light_grid_texture = prev_geom.light_grid_texture;
+		let grid_for = prev_geom.grid_for;
+		let mut grid_place = prev_geom.grid_place;
 		let prev_families = prev_geom.families;
 		let prev_local_fillers = prev_geom.local_fillers;
 		let prev_frame_views = prev_geom.frame_views;
@@ -2448,16 +2453,24 @@ impl Renderer {
 		// 7. Light grid: skip completely when no dirty part is a lightgrid filler and sun/global_shadows unchanged.
 		let light_grid_start = Instant::now();
 		let grid_sun = (scene.environment.global_shadows && light_grid_enabled()).then(|| grid_sun_for(scene, views, bounds)).flatten();
-		let need_grid = scene.environment.global_shadows != cache.last_global_shadows || grid_sun != cache.last_grid_sun || filler_touched;
+		let light_box = light_box::first(scene, views, bounds, Some(&clip.light_boxes));
+		let lit = scene.environment.global_shadows && light_grid_enabled();
+		let wanted = lit.then_some((light_box, grid_sun.is_some()));
+		let place = || wanted.and_then(|(light_box, sun)| lightgrid::place_in(scene, light_box, sun));
+		let moved = light_box.is_some() && !filler_touched && grid_for != wanted && place() != grid_place;
+		let need_grid = scene.environment.global_shadows != cache.last_global_shadows || grid_sun != cache.last_grid_sun || filler_touched || moved;
 		if need_grid {
 			let grid = if !scene.environment.global_shadows || !light_grid_enabled() {
 				cache.grid = None;
+				grid_place = None;
 				None
 			} else if super::resident_grid_enabled() {
-				cache.grid = super::resident_grid(&self.gpu, lease, scene, grid_sun, cache.grid.take());
+				cache.grid = super::resident_grid(&self.gpu, lease, scene, grid_sun, light_box, cache.grid.take());
+				grid_place = cache.grid.as_ref().map(|grid| grid.state.place());
 				cache.grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {
-				self.light_grid(scene, lease, grid_sun, true)
+				grid_place = place();
+				self.light_grid(scene, lease, grid_sun, light_box, true)
 			};
 			light_grid = grid.as_ref().map(|g| (g.view.clone(), g.origin, g.size, g.sun));
 			light_grid_texture = grid.as_ref().map(|g| g.texture.clone());
@@ -2478,6 +2491,8 @@ impl Renderer {
 			no_lights,
 			light_grid,
 			light_grid_texture,
+			grid_for: wanted,
+			grid_place,
 			bounds,
 			organic_noise,
 			surface_maps,

@@ -75,6 +75,8 @@ pub struct ClipKept {
 	/// A frame of its the GPU has no room for draws what fits, the loads it refused left out and tried again on later
 	/// frames, rather than failing ([`ClipKept::live`], [`Renderer::read_maps`])
 	room_degrades: bool,
+	/// The boxes its last frame's views read the light grid in, which the next frame's go on from
+	light_boxes: Mutex<Vec<light_box::LightBox>>,
 	/// Its last view's camera, to say whether it moved (R_OBJECT_PROFILE's note)
 	last_camera: Mutex<Option<[u32; 14]>>,
 	/// What a client's occlusion culling rasterizes of its parts, kept while they are (hidden_effects)
@@ -112,6 +114,7 @@ impl ClipKept {
 			whole_maps: false,
 			kept_shadows: false,
 			room_degrades: false,
+			light_boxes: Mutex::default(),
 			last_camera: Mutex::new(None),
 			occluders: Default::default(),
 			indirect: indirect::IndirectScene::new(),
@@ -199,6 +202,7 @@ mod highlights;
 mod kept_shadows;
 mod ids;
 mod levels;
+mod light_box;
 mod light_clusters;
 pub(crate) mod nv12;
 pub(crate) use nv12::VideoReadback;
@@ -580,6 +584,9 @@ struct FrameUniform {
 	quality_focus: [f32; 4],
 	/// `sun_color` without ColorShift_Top's tint: the light a joint's back takes (mesh.wgsl SHADING_JOINT)
 	sun_untinted: [f32; 4],
+	/// Where the view reads the light grid ([`light_box::uniform`])
+	light_box_low: [f32; 4],
+	light_box_high: [f32; 4],
 }
 
 #[repr(C)]
@@ -2672,6 +2679,9 @@ struct LightBindings<'a> {
 /// A scene ready to draw from any camera.
 struct Prepared {
 	geometry: Arc<prepared::PreparedGeometry>,
+	/// Each view's light grid, and which of them is drawn now
+	view_lights: Vec<ViewLight>,
+	view: usize,
 	/// While a view draws under levels of detail (`geometry` its copy, render::levels): the shared
 	/// preparation, which its shadow maps draw from, at full detail as Studio draws shadows (a
 	/// Performance mesh at its third level cast its full shadow, notes/cost.md "Levels of detail")
@@ -2697,6 +2707,14 @@ struct Prepared {
 	particles: particles::PreparedParticles,
 }
 
+/// The light grid as one view reads it.
+struct ViewLight {
+	light_box: Option<light_box::LightBox>,
+	/// [`lightgrid::Place::sun_apart`]
+	sun_apart: bool,
+	grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>,
+}
+
 impl std::ops::Deref for Prepared {
 	type Target = prepared::PreparedGeometry;
 
@@ -2706,6 +2724,11 @@ impl std::ops::Deref for Prepared {
 }
 
 impl Prepared {
+	/// The light grid of the view drawn now.
+	fn light(&self) -> Option<&ViewLight> {
+		self.view_lights.get(self.view)
+	}
+
 	/// What shadow maps draw (and the shadow cache keys on): the shared preparation, at full detail.
 	fn casters(&self) -> &Arc<prepared::PreparedGeometry> {
 		self.casters.as_ref().unwrap_or(&self.geometry)
@@ -2829,13 +2852,13 @@ struct LiveGrid {
 	drawn: Arc<prepared::PreparedGrid>,
 }
 
-fn resident_grid(gpu: &Gpu, lease: &reuse::Lease, scene: &Scene, sun: Option<Vec3>, previous: Option<Box<LiveGrid>>) -> Option<Box<LiveGrid>> {
+fn resident_grid(gpu: &Gpu, lease: &reuse::Lease, scene: &Scene, sun: Option<Vec3>, light_box: Option<light_box::LightBox>, previous: Option<Box<LiveGrid>>) -> Option<Box<LiveGrid>> {
 	let (previous, drawn) = previous.map(|grid| (grid.state, grid.drawn)).unzip();
 	let mut patches = lightgrid::Patches::default();
-	let state = lightgrid::build_live(scene, previous, sun, &mut patches)?;
+	let state = lightgrid::build_live(scene, previous, sun, light_box, &mut patches)?;
 	static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	if *CHECK.get_or_init(|| std::env::var("R_OBJECT_CHECK_GRID").as_deref() == Ok("1")) {
-		state.check(scene, sun);
+		state.check(scene, sun, light_box);
 	}
 	static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	if *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE_GEOMETRY").is_some()) {
@@ -2853,7 +2876,7 @@ fn resident_grid(gpu: &Gpu, lease: &reuse::Lease, scene: &Scene, sun: Option<Vec
 
 fn draw_grid(gpu: &Gpu, lease: &reuse::Lease, state: &lightgrid::GridState, sun: Option<Vec3>, drawn: Option<Arc<prepared::PreparedGrid>>, patches: Option<&lightgrid::Patches>) -> Option<Arc<prepared::PreparedGrid>> {
 	let dims = [state.dims[0] as u32, state.dims[1] as u32, state.dims[2] as u32];
-	let size = Vec3::new(dims[0] as f32, dims[1] as f32, dims[2] as f32) * lightgrid::VOXEL;
+	let size = lightgrid::size(state.dims);
 	let carried = state.sun.as_ref().and(sun);
 	// (the grid drawn from the state this one was updated from holds its values outside the change)
 	let drawn = drawn.filter(|drawn| drawn.sun == carried && state.change != lightgrid::Change::Anew);
@@ -4595,7 +4618,7 @@ impl Renderer {
 			groups
 		};
 		let mut images = Vec::with_capacity(views.len());
-		for (view, gui_plan) in views.iter().zip(&gui_plans) {
+		for (index, (view, gui_plan)) in views.iter().zip(&gui_plans).enumerate() {
 			// a view's targets go back once it is submitted, and the next view draws into them (the GPU
 			// runs the submissions in order): each with a set of its own, a unit's three views at 1024²
 			// held three sets, 410 MB, and a group of eight a map's eight
@@ -4632,6 +4655,7 @@ impl Renderer {
 			if let Some(before_draw) = before_draw.take() {
 				before_draw();
 			}
+			prepared.view = index;
 			let pending = self.render_view(scene, &prepared, view, &view_guis, &groups, &mut stats, (&view_lease, video, ao, kept_shadows));
 			if let Some(shared) = prepared.casters.take() {
 				prepared.geometry = shared;
@@ -5701,7 +5725,7 @@ impl Renderer {
 						last.moving = false;
 						*clip.last.lock() = Some(last);
 					}
-					self.under_this_sun(scene, geometry, views, lease)
+					geometry
 				}
 				None => {
 					let failures = self.failures(offline_view);
@@ -5784,6 +5808,7 @@ impl Renderer {
 			};
 			(keyed, has_key, geometry)
 		};
+		let view_lights = self.view_lights(scene, &geometry, views, lease, clip);
 		let assets_start = Instant::now();
 		let environment = match sky {
 			Some((maps, missing, untrusted_hashes)) => {
@@ -5852,7 +5877,7 @@ impl Renderer {
 			);
 		}
 		let immutable = !(scene.live || clip.is_some_and(|c| c.live_gpu && gpu_scene::enabled()));
-		Ok(Prepared { geometry, casters: None, immutable, lights, environment, sun_shadows: scene.environment.global_shadows && scene.environment.sun_shadow_maps && direct.strength.max_element() > 0.0, bounds, sun_direction: direct.direction, sun_strength: direct.strength, beam_textures, trail_textures, highlights, particles })
+		Ok(Prepared { geometry, view_lights, view: 0, casters: None, immutable, lights, environment, sun_shadows: scene.environment.global_shadows && scene.environment.sun_shadow_maps && direct.strength.max_element() > 0.0, bounds, sun_direction: direct.direction, sun_strength: direct.strength, beam_textures, trail_textures, highlights, particles })
 	}
 
 	/// The effects' textures and bind groups ([`EffectBindings`]): the last frames' when they drew the
@@ -6399,13 +6424,18 @@ impl Renderer {
 		self.memory_checkpoint("parts prepared");
 		let light_grid_start = Instant::now();
 		let mut live_grid = None;
+		let mut grid_for = None;
+		let mut grid_place = None;
 		let grid = if scene.environment.global_shadows && light_grid_enabled() {
 			let sun = grid_sun_for(scene, views, bounds);
+			let light_box = light_box::first(scene, views, bounds, clip.map(|clip| &clip.light_boxes));
+			grid_for = Some((light_box, sun.is_some()));
+			grid_place = lightgrid::place_in(scene, light_box, sun.is_some());
 			if clip.is_some_and(|clip| clip.live_gpu) && gpu_scene::enabled() && resident_grid_enabled() {
-				live_grid = resident_grid(&self.gpu, lease, scene, sun, None);
+				live_grid = resident_grid(&self.gpu, lease, scene, sun, light_box, None);
 				live_grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {
-				self.light_grid(scene, lease, sun, clip.is_some())
+				self.light_grid(scene, lease, sun, light_box, clip.is_some())
 			}
 		} else {
 			None
@@ -6424,6 +6454,8 @@ impl Renderer {
 			no_lights,
 			light_grid: grid.as_ref().map(|grid| (grid.view.clone(), grid.origin, grid.size, grid.sun)),
 			light_grid_texture: grid.as_ref().map(|grid| grid.texture.clone()),
+			grid_for,
+			grid_place,
 			bounds,
 			organic_noise,
 			surface_maps,
@@ -6495,32 +6527,37 @@ impl Renderer {
 		self.meshes.dropped_failures_for(offline_view) + self.textures.dropped_failures_for(offline_view) + self.packs.dropped_failures_for(offline_view)
 	}
 
-	/// A kept preparation whose light grid lacks the sun these views read ([`grid_sun_for`]: made for views that saw
-	/// nothing past their sun shadow maps, or under another sun, a clip's ClockTime moving) draws the grid made for
-	/// this sun (kept by its own key); the preparation stays as kept.
-	fn under_this_sun(&self, scene: &Scene, geometry: Arc<prepared::PreparedGeometry>, views: &[ViewRequest], lease: &reuse::Lease) -> Arc<prepared::PreparedGeometry> {
-		let Some((_, _, _, sun)) = &geometry.light_grid else {
-			return geometry;
-		};
-		let wanted = grid_sun_for(scene, views, geometry.bounds);
-		if wanted.is_none() || *sun == wanted {
-			return geometry;
-		}
-		match self.light_grid(scene, lease, wanted, false) {
-			Some(grid) => Arc::new(geometry.with_grid(&grid)),
-			None => geometry,
-		}
+	/// Each view's light grid: the preparation's, where it lies in the view's box and carries the sun these views read. A
+	/// kept preparation may have neither (made for another camera; [`grid_sun_for`]: for views that saw nothing past their
+	/// sun shadow maps, or under another sun, a clip's ClockTime moving), and one for several views is cut to the first's:
+	/// such a view draws the grid made for it (kept by its own key), and the preparation stays as kept.
+	fn view_lights(&self, scene: &Scene, geometry: &prepared::PreparedGeometry, views: &[ViewRequest], lease: &reuse::Lease, clip: Option<&ClipKept>) -> Vec<ViewLight> {
+		let boxes = light_box::of_views(scene, views, geometry.bounds, clip.map(|clip| &clip.light_boxes));
+		let sun = geometry.grid_for.and_then(|_| grid_sun_for(scene, views, geometry.bounds));
+		let sunlit = geometry.light_grid.as_ref().is_none_or(|(_, _, _, carried)| sun.is_none() || *carried == sun);
+		boxes
+			.into_iter()
+			.map(|light_box| {
+				let sun_apart = geometry.placed_in(scene, light_box, sun.is_some()).is_some_and(|place| place.sun_apart);
+				let grid = if sunlit && geometry.grid_lies_in(scene, light_box, sun.is_some()) {
+					geometry.light_grid.clone()
+				} else {
+					self.light_grid(scene, lease, sun, light_box, clip.is_some()).map(|grid| (grid.view.clone(), grid.origin, grid.size, grid.sun))
+				};
+				ViewLight { light_box, sun_apart, grid }
+			})
+			.collect()
 	}
 
 	/// The light grid (`lightgrid::build`), kept by the parts that fill it: a clip whose moving parts
 	/// do not fill it (meshes, invisible or shadowless parts) builds it once. A scene following one
 	/// with as many fillers (a clip's next frame, its limbs moved) is updated from that one's grid
-	/// where they differ (`lightgrid::build_from`, exactly the grid built anew), and drawn as that grid
+	/// where they differ (`lightgrid::build_in`, exactly the grid built anew), and drawn as that grid
 	/// was where none of its voxels changed, else from a copy of its texture with the voxels that changed
 	/// written over it. A scene's first grid keeps only what tells the next one so, a clip's (`clip`) what
 	/// updates it.
-	fn light_grid(&self, scene: &Scene, lease: &reuse::Lease, sun: Option<Vec3>, clip: bool) -> Option<Arc<prepared::PreparedGrid>> {
-		let key = lightgrid::key(scene, sun);
+	fn light_grid(&self, scene: &Scene, lease: &reuse::Lease, sun: Option<Vec3>, light_box: Option<light_box::LightBox>, clip: bool) -> Option<Arc<prepared::PreparedGrid>> {
+		let key = lightgrid::key(scene, sun, light_box);
 		if let Some(grid) = self.preparations.grid(&key) {
 			return Some(grid);
 		}
@@ -6529,7 +6566,7 @@ impl Renderer {
 		} else {
 			let (previous, drawn) = self.preparations.take_grid_state(lightgrid::filler_count(scene)).unzip();
 			let moving = previous.is_some();
-			let state = lightgrid::build_from(scene, previous, moving || clip, sun)?;
+			let state = lightgrid::build_in(scene, previous, moving || clip, sun, light_box)?;
 			(moving, drawn, state)
 		};
 		let prepared = draw_grid(&self.gpu, lease, &state, sun, drawn.flatten(), None)?;
@@ -8342,7 +8379,7 @@ impl Renderer {
 				wgpu::BindGroupEntry { binding: 14, resource: lights.shadow_matrices.as_entire_binding() },
 				wgpu::BindGroupEntry {
 					binding: 15,
-					resource: wgpu::BindingResource::TextureView(prepared.light_grid.as_ref().map(|(view, _, _, _)| view).unwrap_or(&self.defaults.no_light_grid)),
+					resource: wgpu::BindingResource::TextureView(prepared.light().and_then(|light| light.grid.as_ref()).map(|(view, _, _, _)| view).unwrap_or(&self.defaults.no_light_grid)),
 				},
 				wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(occlusion) },
 				wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(scene_color) },
@@ -8676,7 +8713,9 @@ impl Renderer {
 		];
 		// with GlobalShadows on, open OutdoorAmbient reads 0.986 of what it does with them off
 		// (lg-terms: 0.953 / 0.967 open, roofed and not)
-		if let Some((_, origin, size, sun)) = &prepared.light_grid {
+		let light = prepared.light();
+		(frame.light_box_low, frame.light_box_high) = light_box::uniform(light.and_then(|light| light.light_box), light.is_some_and(|light| light.sun_apart), camera.eye);
+		if let Some((_, origin, size, sun)) = light.and_then(|light| light.grid.as_ref()) {
 			// (2: the grid carries the sun's light along its direction, which stops the sun past the view's
 			// shadow maps: lightgrid::grid_sun)
 			frame.light_grid = [origin.x, origin.y, origin.z, if sun.is_some() && *sun == lightgrid::grid_sun(scene) { 2.0 } else { 1.0 }];

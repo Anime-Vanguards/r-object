@@ -90,6 +90,10 @@ struct Frame {
 	quality_focus: vec4<f32>,
 	// xyz sun_color without ColorShift_Top's tint: the light a joint's back takes (mesh.wgsl SHADING_JOINT), w unused
 	sun_untinted: vec4<f32>,
+	// where the view reads the light grid (render::light_box, shadow.wgsl `light_grid_kept`): its lowest and highest corner; the
+	// lowest's w 1 when the sun's light is read only within it too
+	light_box_low: vec4<f32>,
+	light_box_high: vec4<f32>,
 }
 
 

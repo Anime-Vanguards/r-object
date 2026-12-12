@@ -121,6 +121,10 @@ pub(super) struct PreparedGeometry {
 	/// The light grid's view, minimum corner, size and the sun its second channel carries ([`PreparedGrid`])
 	pub light_grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>,
 	pub light_grid_texture: Option<wgpu::Texture>,
+	/// The view's box the grid was made for and whether it was to carry the sun, none without GlobalShadows
+	pub grid_for: Option<(Option<super::light_box::LightBox>, bool)>,
+	/// Where the grid lies (`lightgrid::place_in`)
+	pub grid_place: Option<super::lightgrid::Place>,
 	pub bounds: Option<(Vec3, Vec3)>,
 	pub organic_noise: Option<Arc<GpuTexture>>,
 	pub surface_maps: Option<(Arc<GpuTexture>, Arc<GpuTexture>)>,
@@ -169,10 +173,14 @@ impl PreparedGeometry {
 		self.with(draws, self.light_grid.clone(), self.light_grid_texture.clone())
 	}
 
-	/// The same preparation drawing another light grid (a kept one's parts under another sun: the grid's
-	/// sun channel follows the sun, render::lightgrid::grid_sun); never kept.
-	pub fn with_grid(&self, grid: &PreparedGrid) -> Self {
-		self.with(self.draws.clone(), Some((grid.view.clone(), grid.origin, grid.size, grid.sun)), Some(grid.texture.clone()))
+	/// Where the light grid of its `scene` lies in a view's box, one that carries the sun or not.
+	pub fn placed_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: bool) -> Option<super::lightgrid::Place> {
+		if self.grid_for? == (light_box, sun) { self.grid_place } else { super::lightgrid::place_in(scene, light_box, sun) }
+	}
+
+	/// Whether its own grid lies there.
+	pub fn grid_lies_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: bool) -> bool {
+		light_box.is_none() || self.grid_place == self.placed_in(scene, light_box, sun)
 	}
 
 	fn with(&self, draws: Vec<DrawItem>, light_grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>, light_grid_texture: Option<wgpu::Texture>) -> Self {
@@ -182,6 +190,8 @@ impl PreparedGeometry {
 			no_lights: self.no_lights.clone(),
 			light_grid,
 			light_grid_texture,
+			grid_for: self.grid_for,
+			grid_place: self.grid_place,
 			bounds: self.bounds,
 			organic_noise: self.organic_noise.clone(),
 			surface_maps: self.surface_maps.clone(),
