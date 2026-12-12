@@ -4736,7 +4736,7 @@ impl Renderer {
 			Some((_, snap)) => snap.stamp.stamp_uri(uri),
 			None => canonical.to_owned(),
 		};
-		if let Some(stream) = &self.stream {
+		if let Some(stream) = self.mesh_stream() {
 			return self.cost_meshes.ready(&stamped).unwrap_or_else(|| Err(stream.occluder(self, uri)));
 		}
 		self.cost_meshes.get_or_load_checked(&stamped, self.assets.is_offline_view(), || {
@@ -4782,7 +4782,7 @@ impl Renderer {
 		};
 		let mut fresh_cpu: Option<(geometry::CpuMesh, u32)> = None;
 		let cache_key = format!("mesh:{stamped}");
-		if let Some(stream) = &self.stream {
+		if let Some(stream) = self.mesh_stream() {
 			return self.meshes.ready(&cache_key).unwrap_or_else(|| Err(stream.mesh(self, uri)));
 		}
 		let loaded = self.meshes.get_or_load_checked(&cache_key, self.assets.is_offline_view(), || {
@@ -5014,11 +5014,18 @@ impl Renderer {
 	}
 
 	fn material_bind_group_in(&self, key: &MaterialKey, missing: &mut Vec<String>, stand_ins: Option<&ClipStandIns>) -> Arc<MaterialBinding> {
+		self.bind_material(key, missing, stand_ins, None)
+	}
+
+	fn bind_material(&self, key: &MaterialKey, missing: &mut Vec<String>, stand_ins: Option<&ClipStandIns>, color: Option<Arc<GpuTexture>>) -> Arc<MaterialBinding> {
 		// kept by its files' stamps: the binding of a rewritten image's first version lives on in the
 		// geometry prepared with it, and each later preparation that found it by its path kept it alive
 		let kept = key.stamped();
 		if let Some(material) = self.materials.lock().get(kept.as_ref()).and_then(std::sync::Weak::upgrade) {
 			return material;
+		}
+		if let Some(texture) = &color {
+			missing.extend(texture.stand_in.as_deref().map(str::to_string));
 		}
 		let mut load = |uri: &Option<String>, usage: TextureUse| -> Option<Arc<GpuTexture>> {
 			let uri = uri.as_ref()?;
@@ -5034,7 +5041,8 @@ impl Renderer {
 				}
 			}
 		};
-		let maps = [load(&key.color, TextureUse::Color), load(&key.normal, TextureUse::Normal), load(&key.metalness, TextureUse::Scalar), load(&key.roughness, TextureUse::Scalar), load(&key.emissive, TextureUse::Color)];
+		let color = color.or_else(|| load(&key.color, TextureUse::Color));
+		let maps = [color, load(&key.normal, TextureUse::Normal), load(&key.metalness, TextureUse::Scalar), load(&key.roughness, TextureUse::Scalar), load(&key.emissive, TextureUse::Color)];
 		// each map's full size, what the shader picks its mips by, and its residency slot (mesh.wgsl
 		// MaterialInfo); a missing map's fallback is 1 x 1, held whole
 		let mut info = [0u32; 20];
@@ -5511,7 +5519,7 @@ impl Renderer {
 				// counts as (1, 1, 1) (mesh-origin; notes/mesh.md "Placement in Studio"), and so does an
 				// axis of a flat mesh no deeper than MESH_FLAT_EXTENT
 				let gpu_mesh = self.load_mesh(mesh)?;
-				if self.stream.is_some() && part.skeleton.is_some()
+				if self.mesh_stream().is_some() && part.skeleton.is_some()
 					&& let Err(error) = self.load_skin_source(mesh)
 					&& error.is::<streaming::Pending>()
 				{
@@ -6222,7 +6230,7 @@ impl Renderer {
 				.collect();
 			if !decals.is_empty() {
 				let load_decal = |uri: &String| {
-					if let Ok(texture) = self.load_texture_in(uri, TextureUse::Color, stand_ins) {
+					if let Ok(texture) = self.decal_texture(uri, stand_ins) {
 						preloaded.lock().push(texture);
 					}
 				};
@@ -6650,16 +6658,22 @@ impl Renderer {
 				}
 				// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
 				// on a ball's face, whose far edges r-object's repeating sampler drew red)
-				let decal_key = MaterialKey { color: Some(transcode::image_key(&decal.texture)), clamped: decal.tiling.is_none(), ..MaterialKey::default() };
-				// a decal whose image Studio cannot load draws nothing (texture-missing "decal-*", "texture")
-				if let Some(Err(error)) = decal_key.color.as_deref().map(|uri| self.load_texture_in(uri, TextureUse::Color, context.stand_ins)) {
-					missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));
-					if decal_key.color.as_deref().is_some_and(names_local_file) {
-						stable = false;
+				let uri = transcode::image_key(&decal.texture);
+				// Pin the ready texture through binding. A second cache lookup could start a new load.
+				let texture = match self.decal_texture(&uri, context.stand_ins) {
+					Ok(texture) => texture,
+					Err(error) if error.is::<streaming::Pending>() => {
+						out.streaming = true;
+						continue;
 					}
-					continue;
-				}
-				let decal_material = self.material_bind_group_in(&decal_key, missing, context.stand_ins);
+					Err(error) => {
+						missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));
+						stable &= !names_local_file(&uri);
+						continue;
+					}
+				};
+				let decal_key = MaterialKey { color: Some(uri), clamped: decal.tiling.is_none(), ..MaterialKey::default() };
+				let decal_material = self.bind_material(&decal_key, missing, context.stand_ins, Some(texture));
 				if let (Some(local_keys), Some(uri), Some(tex)) = (local_keys, decal_key.color.as_deref(), decal_material.maps[0].as_ref()) {
 					stable &= proof_matches(uri, &tex.proof, local_keys);
 				}

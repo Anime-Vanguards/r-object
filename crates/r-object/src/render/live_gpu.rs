@@ -2237,7 +2237,7 @@ impl Renderer {
 				if !part.shadow_only {
 					for decal in &part.decals {
 						let uri = transcode::image_key(&decal.texture);
-						if let Ok(tex) = self.load_texture_in(&uri, TextureUse::Color, stand_ins) {
+						if let Ok(tex) = self.decal_texture(&uri, stand_ins) {
 							preloaded.lock().push(tex);
 						}
 					}

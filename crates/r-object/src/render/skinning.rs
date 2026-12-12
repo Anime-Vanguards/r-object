@@ -413,7 +413,7 @@ impl Renderer {
 			Some((_, snap)) => snap.stamp.stamp_uri(uri),
 			None => super::content_key(uri),
 		};
-		let source = if let Some(stream) = &self.stream {
+		let source = if let Some(stream) = self.mesh_stream() {
 			self.skins.sources.ready(&stamped).unwrap_or_else(|| Err(stream.skin(self, uri)))?
 		} else {
 			self.skins.sources.get_or_load_checked(&stamped, self.assets.is_offline_view(), || self.skin_source(uri, local_snap.as_ref(), &stamped))?

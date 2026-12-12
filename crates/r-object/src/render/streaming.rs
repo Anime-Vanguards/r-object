@@ -57,6 +57,21 @@ impl ClipKept {
 }
 
 impl Renderer {
+	pub(super) fn mesh_stream(&self) -> Option<&Arc<Loads>> {
+		static MESHES: OnceLock<bool> = OnceLock::new();
+		self.stream.as_ref().filter(|_| *MESHES.get_or_init(|| std::env::var("R_OBJECT_STREAM_MESHES").as_deref() != Ok("0")))
+	}
+
+	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+		static DECALS: OnceLock<bool> = OnceLock::new();
+		if let Some(stream) = &self.stream
+			&& *DECALS.get_or_init(|| std::env::var("R_OBJECT_STREAM_DECALS").as_deref() != Ok("0"))
+		{
+			return stream.image(self, uri, TextureUse::Color);
+		}
+		self.load_texture_in(uri, TextureUse::Color, stand_ins)
+	}
+
 	/// Draw one frame of an interactive window. A cold image map arrives on a later frame.
 	/// Use `render_kept` for captures, playback and comparisons, even on this same clip.
 	pub fn render_interactive(&self, scene: &Scene, views: &[ViewRequest], kept: &mut ClipKept) -> anyhow::Result<(Vec<ViewImage>, RenderStats)> {
@@ -64,8 +79,7 @@ impl Renderer {
 		// The caller chooses whether to wait. Window playback can draw a Scene with
 		// live=false (immutable geometry), including when a new place opens.
 		kept.maps.active = *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0"));
-		static MESHES: OnceLock<bool> = OnceLock::new();
-		let result = if kept.maps.active && *MESHES.get_or_init(|| std::env::var("R_OBJECT_STREAM_MESHES").as_deref() != Ok("0")) {
+		let result = if kept.maps.active {
 			// A frame has a nonblocking view of the same caches. Workers and captures
 			// keep their ordinary handles, even if they run alongside this draw.
 			let mut window = self.with_assets(self.assets.clone());
@@ -190,6 +204,17 @@ impl std::fmt::Display for Pending {
 }
 
 impl Loads {
+	/// Only a complete upload can be bound without a synchronous read of the mip levels.
+	pub(super) fn image(self: &Arc<Self>, renderer: &Renderer, uri: &str, usage: TextureUse) -> anyhow::Result<Arc<GpuTexture>> {
+		if let Some(result) = renderer.textures.ready(&(super::content_key(uri), usage)) {
+			let texture = result?;
+			if texture.held().is_some_and(|held| held.base == 0) {
+				return Ok(texture);
+			}
+		}
+		Err(self.request(renderer, Key::Image(uri.to_owned(), usage)))
+	}
+
 	fn request(self: &Arc<Self>, renderer: &Renderer, key: Key) -> anyhow::Error {
 		self.schedule(renderer, key);
 		anyhow::Error::msg(Pending)
@@ -265,11 +290,25 @@ mod tests {
 		if !transcode::enabled() || std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
 			return;
 		}
-		draw_during_load(false);
-		draw_during_load(true);
+		draw_during_load(ImageKind::Map);
+		draw_during_load(ImageKind::Pack);
 	}
 
-	fn draw_during_load(pack: bool) {
+	#[test]
+	fn window_draws_without_a_pending_decal_then_shows_it() {
+		if std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0") && std::env::var("R_OBJECT_STREAM_DECALS").as_deref() != Ok("0") {
+			draw_during_load(ImageKind::Decal);
+		}
+	}
+
+	enum ImageKind {
+		Map,
+		Pack,
+		Decal,
+	}
+
+	fn draw_during_load(kind: ImageKind) {
+		let pack = matches!(kind, ImageKind::Pack);
 		let state = std::env::temp_dir().join(format!("r-object-stream-test-{}", std::process::id()));
 		let config = r_object_assets::AssetConfig {
 			store: None,
@@ -292,18 +331,33 @@ mod tests {
 		scene.play = true;
 		let uri = "rbxassetid://7070709";
 		let pack_uri = "rbxassetid://7070710";
-		Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(SurfaceAppearance {
-			color_map: Some(uri.into()),
-			normal_map: None,
-			metalness_map: None,
-			roughness_map: None,
-			texture_pack: pack.then(|| pack_uri.into()),
-			alpha_mode: 0,
-			color: Vec3::ONE,
-			emissive_mask: None,
-			emissive_strength: 0.0,
-			emissive_tint: Vec3::ONE,
-		});
+		let part = Arc::make_mut(&mut scene.parts[0]);
+		match kind {
+			ImageKind::Decal => part.decals.push(crate::scene::Decal {
+				face: 5,
+				texture: uri.into(),
+				color: Vec3::ONE,
+				transparency: 0.0,
+				z_index: 0,
+				tiling: None,
+				uv_offset: [0.0; 2],
+				uv_scale: [1.0; 2],
+			}),
+			ImageKind::Map | ImageKind::Pack => {
+				part.surface_appearance = Some(SurfaceAppearance {
+					color_map: Some(uri.into()),
+					normal_map: None,
+					metalness_map: None,
+					roughness_map: None,
+					texture_pack: pack.then(|| pack_uri.into()),
+					alpha_mode: 0,
+					color: Vec3::ONE,
+					emissive_mask: None,
+					emissive_strength: 0.0,
+					emissive_tint: Vec3::ONE,
+				});
+			}
+		}
 		let views = [ViewRequest {
 			width: 96,
 			height: 96,
@@ -356,7 +410,7 @@ mod tests {
 			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
 			assert!(pending.is_empty());
 		}
-		if !pack {
+		if !pack && transcode::enabled() {
 			assert_eq!(kept.streamed_images(), [uri]);
 		}
 		let resident = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
