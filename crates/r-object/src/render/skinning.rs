@@ -407,10 +407,18 @@ impl Renderer {
 		self.skinned_checked(part, drawn, live).0
 	}
 
-	/// Loads (or returns cached) [`SkinSource`] for a remote URI (caller verified `!names_local_file`).
-	pub(super) fn skin_source_remote(&self, uri: &str) -> Result<Arc<SkinSource>> {
-		let key = super::content_key(uri);
-		self.skins.sources.get_or_load_checked(&key, self.assets.is_offline_view(), || self.skin_source(uri, None, &key))
+	pub(super) fn load_skin_source(&self, uri: &str) -> Result<(Arc<SkinSource>, String)> {
+		let local_snap = super::local_snapshot_for(uri);
+		let stamped = match &local_snap {
+			Some((_, snap)) => snap.stamp.stamp_uri(uri),
+			None => super::content_key(uri),
+		};
+		let source = if let Some(stream) = &self.stream {
+			self.skins.sources.ready(&stamped).unwrap_or_else(|| Err(stream.skin(self, uri)))?
+		} else {
+			self.skins.sources.get_or_load_checked(&stamped, self.assets.is_offline_view(), || self.skin_source(uri, local_snap.as_ref(), &stamped))?
+		};
+		Ok((source, stamped))
 	}
 
 	pub(super) fn record_live_skin_stats(&self, skin_ns: u64, upload_ns: u64, bytes: u64) {
@@ -435,12 +443,7 @@ impl Renderer {
 	}
 
 	fn posed_mesh(&self, uri: &str, skeleton: &Skeleton, part: &Part, bind: &Arc<GpuMesh>, local: &Affine3A, live: Option<usize>) -> Result<(Option<Arc<GpuMesh>>, bool)> {
-		let local_snap = super::local_snapshot_for(uri);
-		let stamped = match &local_snap {
-			Some((_, snap)) => snap.stamp.stamp_uri(uri),
-			None => super::content_key(uri),
-		};
-		let source = self.skins.sources.get_or_load_checked(&stamped, self.assets.is_offline_view(), || self.skin_source(uri, local_snap.as_ref(), &stamped))?;
+		let (source, stamped) = self.load_skin_source(uri)?;
 		// Only cache a posed/live mesh when both the skin source and bind mesh are proven to match
 		// the same local-file stamp (or are both remote).
 		let proof = match (&source.proof, &bind.proof) {

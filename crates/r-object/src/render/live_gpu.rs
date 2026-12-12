@@ -1897,7 +1897,7 @@ impl Renderer {
 					.is_some_and(|c| c.uri == *uri && c.local == parts[pos].local && c.bind.bounds == parts[pos].mesh_bounds);
 				if !ready {
 					let loaded = self.part_mesh(part).and_then(|(bind, local, _)| {
-						let source = self.skin_source_remote(uri)?;
+						let (source, _) = self.load_skin_source(uri)?;
 						Ok((bind, local, source))
 					});
 					match loaded {

@@ -2098,6 +2098,7 @@ pub struct Renderer {
 	pub gpu: Arc<Gpu>,
 	pub assets: r_object_assets::Assets,
 	inner: Arc<RendererInner>,
+	stream: Option<Arc<streaming::Loads>>,
 }
 
 struct CachedCostMesh {
@@ -3599,6 +3600,7 @@ impl Renderer {
 		Ok(Self {
 			gpu,
 			assets,
+			stream: None,
 			inner: Arc::new(RendererInner {
 				pipelines,
 				defaults,
@@ -3812,7 +3814,7 @@ impl Renderer {
 	/// A view of this renderer sharing the GPU device, pipelines and every GPU cache, using `assets`
 	/// for asset lookups (e.g. an offline handle on one shared render service).
 	pub fn with_assets(&self, assets: r_object_assets::Assets) -> Self {
-		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone() }
+		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None }
 	}
 
 	/// A texture a view handed out ([`ViewRequest::texture`]) that its holder is done with: a later
@@ -4712,7 +4714,6 @@ impl Renderer {
 	/// file stamps and offline isolation so occluder meshes are not re-decoded from disk every frame.
 	fn load_cost_meshes(&self, parts: &[Arc<Part>]) -> crate::cost::meshes::Meshes {
 		let mut stats = HashMap::new();
-		let offline = self.assets.is_offline_view();
 		for part in parts {
 			let Geometry::MeshPart { mesh: uri, .. } = &part.geometry else {
 				continue;
@@ -4721,45 +4722,52 @@ impl Renderer {
 			if stats.contains_key(&canonical) {
 				continue;
 			}
-			let local_snap = local_snapshot_for(uri);
-			let stamped = match &local_snap {
-				Some((_, snap)) => snap.stamp.stamp_uri(uri),
-				None => canonical.clone(),
-			};
-			let loaded = self.cost_meshes.get_or_load_checked(&stamped, offline, || {
-				use resources::{LoadError, LoadOutcome};
-				let (fetched, keep) = match &local_snap {
-					Some((path, snap)) => {
-						run_test_read_hook(path);
-						match self.assets.fetch_local_with_snapshot(uri, path, *snap) {
-							Ok((fetched, verified)) => (fetched, verified),
-							Err(error) => {
-								return Err(if snap.still_unchanged(path) { LoadError::Cached(anyhow!("{error}")) } else { LoadError::Uncached(anyhow!("{error}")) });
-							}
-						}
-					}
-					None => match self.assets.fetch_mesh(uri) {
-						Ok(fetched) => (fetched, true),
-						Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
-					},
-				};
-				let len = fetched.bytes.len() as u64;
-				let decoded = match r_object_mesh::decode_mesh(&fetched.bytes) {
-					Ok(mesh) => mesh,
-					Err(error) => {
-						let err = anyhow!("{uri}: {error}");
-						return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
-					}
-				};
-				let mesh_stats = Arc::new(crate::cost::meshes::stats_of(&decoded, len));
-				let bytes = mesh_stats.occluder.as_ref().map_or(0, |tris| tris.len() * std::mem::size_of::<[Vec3; 3]>()) as u64 + 256;
-				Ok(LoadOutcome { value: CachedCostMesh { stats: mesh_stats, bytes }, keep, offline_fallback: false })
-			});
+			let loaded = self.cost_mesh(uri, &canonical);
 			if let Ok(entry) = loaded {
 				stats.insert(canonical, entry.stats.clone());
 			}
 		}
 		crate::cost::meshes::Meshes { stats, missing: Vec::new() }
+	}
+
+	fn cost_mesh(&self, uri: &str, canonical: &str) -> Result<Arc<CachedCostMesh>> {
+		let local_snap = local_snapshot_for(uri);
+		let stamped = match &local_snap {
+			Some((_, snap)) => snap.stamp.stamp_uri(uri),
+			None => canonical.to_owned(),
+		};
+		if let Some(stream) = &self.stream {
+			return self.cost_meshes.ready(&stamped).unwrap_or_else(|| Err(stream.occluder(self, uri)));
+		}
+		self.cost_meshes.get_or_load_checked(&stamped, self.assets.is_offline_view(), || {
+			use resources::{LoadError, LoadOutcome};
+			let (fetched, keep) = match &local_snap {
+				Some((path, snap)) => {
+					run_test_read_hook(path);
+					match self.assets.fetch_local_with_snapshot(uri, path, *snap) {
+						Ok((fetched, verified)) => (fetched, verified),
+						Err(error) => {
+							return Err(if snap.still_unchanged(path) { LoadError::Cached(anyhow!("{error}")) } else { LoadError::Uncached(anyhow!("{error}")) });
+						}
+					}
+				}
+				None => match self.assets.fetch_mesh(uri) {
+					Ok(fetched) => (fetched, true),
+					Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
+				},
+			};
+			let len = fetched.bytes.len() as u64;
+			let decoded = match r_object_mesh::decode_mesh(&fetched.bytes) {
+				Ok(mesh) => mesh,
+				Err(error) => {
+					let err = anyhow!("{uri}: {error}");
+					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
+				}
+			};
+			let mesh_stats = Arc::new(crate::cost::meshes::stats_of(&decoded, len));
+			let bytes = mesh_stats.occluder.as_ref().map_or(0, |tris| tris.len() * std::mem::size_of::<[Vec3; 3]>()) as u64 + 256;
+			Ok(LoadOutcome { value: CachedCostMesh { stats: mesh_stats, bytes }, keep, offline_fallback: false })
+		})
 	}
 
 	fn load_mesh(&self, uri: &str) -> Result<Arc<GpuMesh>> {
@@ -4774,6 +4782,9 @@ impl Renderer {
 		};
 		let mut fresh_cpu: Option<(geometry::CpuMesh, u32)> = None;
 		let cache_key = format!("mesh:{stamped}");
+		if let Some(stream) = &self.stream {
+			return self.meshes.ready(&cache_key).unwrap_or_else(|| Err(stream.mesh(self, uri)));
+		}
 		let loaded = self.meshes.get_or_load_checked(&cache_key, self.assets.is_offline_view(), || {
 			use resources::{LoadError, LoadOutcome, StampProof};
 			if local_snap.is_none()
@@ -5500,6 +5511,12 @@ impl Renderer {
 				// counts as (1, 1, 1) (mesh-origin; notes/mesh.md "Placement in Studio"), and so does an
 				// axis of a flat mesh no deeper than MESH_FLAT_EXTENT
 				let gpu_mesh = self.load_mesh(mesh)?;
+				if self.stream.is_some() && part.skeleton.is_some()
+					&& let Err(error) = self.load_skin_source(mesh)
+					&& error.is::<streaming::Pending>()
+				{
+					return Err(error);
+				}
 				let reference = Vec3::select(initial_size.cmpgt(Vec3::splat(MESH_FLAT_EXTENT)), *initial_size, Vec3::ONE);
 				(gpu_mesh, Affine3A::from_scale(size / reference), true)
 			}
@@ -5566,6 +5583,7 @@ impl Renderer {
 						let vertical = size.y * abs_scale.y;
 						match self.load_mesh(HEAD_MESH) {
 							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal) * HEAD_SCALE)), false),
+							Err(error) if error.is::<streaming::Pending>() => return Err(error),
 							Err(_) => (primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal * 0.958, vertical * 0.962, horizontal * 0.958))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false),
 						}
 					}
@@ -6545,6 +6563,10 @@ impl Renderer {
 						stable &= proof_matches(uri, &mesh.0.proof, local_keys);
 					}
 					mesh
+				}
+				Err(error) if error.is::<streaming::Pending>() => {
+					out.streaming = true;
+					return (out, stable);
 				}
 				// a MeshPart's, a FileMesh's or a union's mesh the client cannot load draws nothing, decals and
 				// all (texture-missing "meshpart-no-mesh", "specialmesh-no-mesh"; a Roblox client 0.747: a

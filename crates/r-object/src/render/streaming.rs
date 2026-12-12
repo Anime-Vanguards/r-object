@@ -1,4 +1,4 @@
-//! A window may draw a material before all its remote images have arrived. A normal render
+//! A window can omit parts and maps while their assets load. A normal render
 //! of the same clip (including a screenshot) always resolves the complete material.
 
 use std::collections::HashSet;
@@ -20,6 +20,9 @@ pub(super) type FrameMaps<'a> = (&'a MapStream, &'a Mutex<Vec<Arc<GpuTexture>>>)
 enum Key {
 	Image(String, TextureUse),
 	Pack(String),
+	Mesh(String),
+	Skin(String),
+	Occluder(String),
 }
 
 fn remote(uri: &str) -> bool {
@@ -27,7 +30,8 @@ fn remote(uri: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Loads {
+pub(super) struct Loads {
+	queue: OnceLock<mpsc::SyncSender<Key>>,
 	pending: Mutex<HashSet<Key>>,
 	images: Mutex<HashSet<String>>,
 	changed: AtomicBool,
@@ -39,7 +43,6 @@ struct Loads {
 pub(super) struct MapStream {
 	active: bool,
 	loads: OnceLock<Arc<Loads>>,
-	queue: OnceLock<mpsc::SyncSender<Key>>,
 }
 
 impl ClipKept {
@@ -64,7 +67,16 @@ impl Renderer {
 			&& !self.assets.config().offline
 			&& !self.assets.is_offline_view()
 			&& *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0"));
-		let result = self.render_kept(scene, views, kept);
+		static MESHES: OnceLock<bool> = OnceLock::new();
+		let result = if kept.maps.active && *MESHES.get_or_init(|| std::env::var("R_OBJECT_STREAM_MESHES").as_deref() != Ok("0")) {
+			// A frame has a nonblocking view of the same caches. Workers and captures
+			// keep their ordinary handles, even if they run alongside this draw.
+			let mut window = self.with_assets(self.assets.clone());
+			window.stream = Some(kept.maps.loads.get_or_init(Default::default).clone());
+			window.render_kept(scene, views, kept)
+		} else {
+			self.render_kept(scene, views, kept)
+		};
 		kept.maps.active = false;
 		result
 	}
@@ -98,6 +110,15 @@ impl MapStream {
 								}
 							}
 							let _ = worker.load_whole(uri, *usage);
+						}
+						Key::Mesh(uri) => {
+							let _ = worker.load_mesh(uri);
+						}
+						Key::Skin(uri) => {
+							let _ = worker.load_skin_source(uri);
+						}
+						Key::Occluder(uri) => {
+							let _ = worker.cost_mesh(uri, &crate::cost::meshes::canonical(uri));
 						}
 						Key::Pack(uri) => {
 							let _ = worker.texture_pack(uri);
@@ -154,8 +175,40 @@ impl MapStream {
 
 	fn schedule(&self, renderer: &Renderer, key: Key) -> bool {
 		let loads = self.loads.get_or_init(Default::default);
-		let queue = self.queue.get_or_init(|| Self::workers(renderer, loads));
-		let mut pending = loads.pending.lock();
+		loads.schedule(renderer, key)
+	}
+}
+
+#[derive(Debug)]
+pub(super) struct Pending;
+
+impl std::fmt::Display for Pending {
+	fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		out.write_str("asset still loading")
+	}
+}
+
+impl Loads {
+	fn request(self: &Arc<Self>, renderer: &Renderer, key: Key) -> anyhow::Error {
+		self.schedule(renderer, key);
+		anyhow::Error::msg(Pending)
+	}
+
+	pub(super) fn mesh(self: &Arc<Self>, renderer: &Renderer, uri: &str) -> anyhow::Error {
+		self.request(renderer, Key::Mesh(uri.to_owned()))
+	}
+
+	pub(super) fn skin(self: &Arc<Self>, renderer: &Renderer, uri: &str) -> anyhow::Error {
+		self.request(renderer, Key::Skin(uri.to_owned()))
+	}
+
+	pub(super) fn occluder(self: &Arc<Self>, renderer: &Renderer, uri: &str) -> anyhow::Error {
+		self.request(renderer, Key::Occluder(uri.to_owned()))
+	}
+
+	fn schedule(self: &Arc<Self>, renderer: &Renderer, key: Key) -> bool {
+		let queue = self.queue.get_or_init(|| MapStream::workers(renderer, self));
+		let mut pending = self.pending.lock();
 		if pending.insert(key.clone()) {
 			match queue.try_send(key) {
 				Ok(()) => {}
@@ -171,7 +224,9 @@ impl MapStream {
 		}
 		true
 	}
+}
 
+impl MapStream {
 	pub(super) fn stream(&self, renderer: &Renderer, material: &mut PartMaterial, held: &Mutex<Vec<Arc<GpuTexture>>>) {
 		if !self.active {
 			return;
@@ -308,5 +363,103 @@ mod tests {
 		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
 		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
 		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
+	}
+
+	#[test]
+	fn a_cold_mesh_only_queues_work_even_without_a_worker() {
+		let state = std::env::temp_dir().join(format!("r-object-queue-test-{}", std::process::id()));
+		let config = r_object_assets::AssetConfig::new(&state);
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+		let loads = Arc::new(Loads::default());
+		let (send, receive) = mpsc::sync_channel(3);
+		assert!(loads.queue.set(send).is_ok());
+		renderer.stream = Some(loads.clone());
+		// No disk, network or worker is needed. A fourth, distinct key finds the queue full.
+		for _ in 0..2 {
+			assert!(renderer.load_mesh("rbxasset://missing.mesh").err().unwrap().is::<Pending>());
+			assert!(renderer.load_skin_source("rbxasset://missing.mesh").err().unwrap().is::<Pending>());
+			assert!(renderer.cost_mesh("rbxasset://missing.mesh", "missing").err().unwrap().is::<Pending>());
+			assert!(renderer.load_mesh("rbxasset://full.mesh").err().unwrap().is::<Pending>());
+		}
+		assert_eq!(renderer.meshes.misses.load(Ordering::Relaxed), 0);
+		assert_eq!(renderer.skins.sources.misses.load(Ordering::Relaxed), 0);
+		assert_eq!(renderer.cost_meshes.misses.load(Ordering::Relaxed), 0);
+		assert_eq!(loads.pending.lock().len(), 3);
+		assert_eq!(receive.try_iter().count(), 3);
+	}
+
+	#[test]
+	fn window_switches_meshes_while_requests_are_in_flight() {
+		if std::env::var("R_OBJECT_STREAM_MESHES").as_deref() == Ok("0") || std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
+			return;
+		}
+		use crate::render::resources::LoadError;
+		use crate::scene::Geometry;
+
+		let state = std::env::temp_dir().join(format!("r-object-stream-mesh-{}", std::process::id()));
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig {
+			store: None,
+			offline: false,
+			studio_content: Some(state.join("no-install")),
+			..r_object_assets::AssetConfig::new(&state)
+		})).unwrap();
+		let mut model = ModelBuilder::new("Preview");
+		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None });
+		scene.live = true;
+		scene.play = true;
+		let views = [ViewRequest {
+			width: 96,
+			height: 96,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 65.0 },
+			..Default::default()
+		}];
+		let mut kept = ClipKept::live();
+		renderer.render_kept(&scene, &views, &kept).unwrap();
+		for idx in 0..3 {
+			let uri = format!("rbxassetid://{}", 7033001 + idx);
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			part.class = "MeshPart".into();
+			part.geometry = match idx {
+				1 => Geometry::Special { mesh_type: crate::scene::extract::mesh_type::FILE_MESH, mesh: Some(uri.clone()), scale: Vec3::splat(4.0), offset: Vec3::ZERO },
+				_ => Geometry::MeshPart { mesh: uri.clone(), initial_size: Vec3::ONE, fidelity: 0 },
+			};
+			let key = format!("mesh:{uri}");
+			let loader = renderer.with_assets(renderer.assets.clone());
+			let (ready, start) = mpsc::channel();
+			let (release, wait) = mpsc::channel();
+			let worker = std::thread::spawn(move || {
+				let value = crate::render::GpuMesh::upload(&loader.gpu, "preview", &crate::render::geometry::block());
+				let loaded = loader.meshes.get_or_load_checked(&key, false, || {
+					ready.send(()).unwrap();
+					if wait.recv_timeout(Duration::from_secs(10)).is_err() {
+						return Err(LoadError::Cached(anyhow::anyhow!("window blocked on an uncached mesh")));
+					}
+					if idx == 2 {
+						return Err(LoadError::Cached(anyhow::anyhow!("refused")));
+					}
+					Ok(LoadOutcome { value, keep: true, offline_fallback: false })
+				});
+				assert_eq!(loaded.is_err(), idx == 2);
+			});
+			start.recv().unwrap();
+			let first = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
+			let again = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
+			assert!(first[0].rgba == again[0].rgba);
+			release.send(()).expect("window waited for the mesh");
+			worker.join().unwrap();
+			let loads = kept.maps.loads.get().unwrap();
+			let mut pending = loads.pending.lock();
+			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
+			assert!(pending.is_empty());
+			drop(pending);
+			let misses = renderer.meshes.misses.load(Ordering::Relaxed);
+			let complete = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
+			let reference = renderer.render_kept(&scene, &views, &ClipKept::live()).unwrap().0;
+			assert_eq!(renderer.meshes.misses.load(Ordering::Relaxed), misses);
+			assert_eq!(first[0].rgba == reference[0].rgba, idx == 2);
+			assert!(complete[0].rgba == reference[0].rgba, "preview {idx} never settled");
+		}
 	}
 }

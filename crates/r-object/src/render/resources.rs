@@ -887,16 +887,26 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 
 	/// The loaded value for `key`, without loading it (callers that load many at once).
 	pub fn get(&self, key: &K) -> Option<Arc<V>> {
+		self.lookup(key, false)?.ok()
+	}
+
+	/// A completed lookup only. In particular an occupied cell may still be loading.
+	pub(super) fn ready(&self, key: &K) -> Option<Result<Arc<V>>> {
+		self.lookup(key, true)
+	}
+
+	fn lookup(&self, key: &K, failures: bool) -> Option<Result<Arc<V>>> {
 		let tick = self.tick.fetch_add(1, Ordering::Relaxed);
 		let mut entries = self.entries.lock();
 		let entry = entries.get_mut(key)?;
 		if entry.stale_stand_in() {
 			return None;
 		}
-		let CellState::Cached(value) = entry.cell.get()? else {
-			return None;
+		let value = match entry.cell.get()? {
+			CellState::Cached(value) => Ok(value.clone()),
+			CellState::CachedErr(error) if failures && entry.created.elapsed() <= FAILURE_TTL => Err(anyhow!(error.clone())),
+			_ => return None,
 		};
-		let value = value.clone();
 		entry.last_used = tick;
 		self.hits.fetch_add(1, Ordering::Relaxed);
 		Some(value)
@@ -1038,6 +1048,21 @@ mod tests {
 		cache.fit();
 		assert_eq!(cache.failures(), (None, 1), "let go of, and counted");
 		assert!(cache.get(&2).is_none() && cache.get(&3).is_some());
+	}
+
+	#[test]
+	fn nonblocking_lookups_never_join_a_load_and_retry_expired_failures() {
+		let cache: Cache<u32, Blob> = Cache::new(100);
+		let result = cache.get_or_load(&1, || {
+			assert!(cache.ready(&1).is_none());
+			Err(anyhow!("refused"))
+		});
+		assert!(result.is_err());
+		assert_eq!(cache.ready(&1).unwrap().err().unwrap().to_string(), "refused");
+		cache.entries.lock().get_mut(&1).unwrap().created -= FAILURE_TTL;
+		assert!(cache.ready(&1).is_none());
+		cache.get_or_load(&1, || Ok(Blob(20))).unwrap();
+		assert_eq!(cache.ready(&1).unwrap().unwrap().0, 20);
 	}
 
 	#[test]
