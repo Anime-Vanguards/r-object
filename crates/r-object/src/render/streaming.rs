@@ -721,6 +721,15 @@ mod tests {
 
 	#[test]
 	fn window_switches_meshes_while_requests_are_in_flight() {
+		check_meshes(0..3);
+	}
+
+	#[test]
+	fn window_loads_a_union_while_its_mesh_is_in_flight() {
+		check_meshes(3..4);
+	}
+
+	fn check_meshes(indices: std::ops::Range<u32>) {
 		if std::env::var("R_OBJECT_STREAM_MESHES").as_deref() == Ok("0") || std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
 			return;
 		}
@@ -750,7 +759,7 @@ mod tests {
 		let mut kept = ClipKept::live();
 		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
 		renderer.render_kept(&scene, &views, &kept).unwrap();
-		for idx in 0..4 {
+		for idx in indices {
 			let union = idx == 3;
 			if union && std::env::var("R_OBJECT_STREAM_UNIONS").as_deref() == Ok("0") {
 				continue;
