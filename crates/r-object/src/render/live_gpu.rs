@@ -2248,7 +2248,7 @@ impl Renderer {
 			}
 			if !cache.any_organic && keys.iter().any(|m| m.flags & TEX_ORGANIC != 0) {
 				cache.any_organic = true;
-				organic_noise = self.load_whole(ORGANIC_NOISE, TextureUse::Data).map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok();
+				organic_noise = self.surface_image(ORGANIC_NOISE).map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok();
 			}
 			let inputs: Vec<PartInput> = full_reprepare.iter().copied().zip(meshes).zip(keys).zip(material_missing).zip(plain).map(|((((pos, mesh), mat), mat_missing), plain)| (pos, mesh, mat, mat_missing, plain)).collect();
 			let mut reported_guard = clip.reported_parts.lock();

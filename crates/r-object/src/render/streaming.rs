@@ -71,6 +71,15 @@ impl ClipKept {
 }
 
 impl Renderer {
+	pub(super) fn surface_image(&self, uri: &str) -> anyhow::Result<Arc<GpuTexture>> {
+		let Some(stream) = self.surface_stream() else { return self.load_whole(uri, TextureUse::Data) };
+		let result = stream.image(self, uri, TextureUse::Data);
+		if result.as_ref().is_err_and(|error| error.is::<Pending>()) {
+			stream.geometry_pending.store(true, Ordering::Release);
+		}
+		result
+	}
+
 	pub(super) fn surface_stream(&self) -> Option<&Arc<Loads>> {
 		static SURFACES: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *SURFACES.get_or_init(|| std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() != Ok("0")))
@@ -215,12 +224,12 @@ impl MapStream {
 	/// Wait for the pack description before choosing which layers to stream. A failed layer
 	/// takes the normal fallback path, including streaming the individual maps it selects.
 	pub(super) fn pack_pending(&self, renderer: &Renderer, uri: &str, appearance: bool, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
-		if !self.active || !remote(uri) {
+		if !self.active || (renderer.surface_stream().is_none() && !remote(uri)) {
 			return false;
 		}
-		let pack = uri.to_owned();
+		let pack = super::content_key(uri);
 		let layers = match renderer.packs.get(&pack) {
-			None if !renderer.packs.failed(&pack) => return self.schedule(renderer, Key::Pack(pack)),
+			None if !renderer.packs.failed(&pack) => return self.schedule(renderer, Key::Pack(uri.to_owned())),
 			_ if !transcode::enabled() => return false,
 			Some(xml) if !appearance => xml.material_maps(uri),
 			Some(xml) if xml.usage != 0 => return false,
@@ -234,7 +243,19 @@ impl MapStream {
 		waiting
 	}
 
-	fn pending(&self, renderer: &Renderer, uri: &str, usage: TextureUse, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
+	pub(super) fn pending(&self, renderer: &Renderer, uri: &str, usage: TextureUse, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
+		if !self.active {
+			return false;
+		}
+		if let Some(stream) = renderer.surface_stream() {
+			return match stream.image(renderer, uri, usage) {
+				Ok(texture) => {
+					held.lock().push(texture);
+					false
+				}
+				Err(error) => error.is::<Pending>(),
+			};
+		}
 		let source = uri.strip_prefix(super::texels::MASK_PREFIX).unwrap_or_else(|| transcode::key_source(uri));
 		if !remote(source) {
 			return false;
@@ -543,6 +564,30 @@ mod tests {
 		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
 		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
 		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
+	}
+
+	#[test]
+	fn window_queues_local_material_files_and_shared_atlases() {
+		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
+			return;
+		}
+		let state = std::env::temp_dir().join(format!("r-object-window-surfaces-{}", std::process::id()));
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let loads = Arc::new(Loads::default());
+		let (send, receive) = mpsc::sync_channel(3);
+		assert!(loads.queue.set(send).is_ok());
+		let maps = MapStream { active: true, loads: OnceLock::from(loads.clone()) };
+		renderer.stream = Some(loads);
+		let held = Mutex::default();
+		for _ in 0..2 {
+			assert!(maps.pending(&renderer, "rbxasset://missing.png", TextureUse::Color, &held));
+			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml", true, &held));
+			assert!(renderer.surface_image(super::super::SURFACE_ALBEDO).err().unwrap().is::<Pending>());
+		}
+		assert_eq!(receive.try_iter().count(), 3);
+		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);
+		assert_eq!(renderer.packs.misses.load(Ordering::Relaxed), 0);
+		assert!(maps.retry_geometry());
 	}
 
 	#[test]

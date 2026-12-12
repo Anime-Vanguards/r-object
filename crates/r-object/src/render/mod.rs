@@ -6042,8 +6042,8 @@ impl Renderer {
 			.iter()
 			.any(|part| surface_groups(part) != 0)
 			.then(|| {
-				let albedo = self.load_whole(SURFACE_ALBEDO, TextureUse::Data);
-				let normal = self.load_whole(SURFACE_NORMAL, TextureUse::Data);
+				let albedo = self.surface_image(SURFACE_ALBEDO);
+				let normal = self.surface_image(SURFACE_NORMAL);
 				remembered &= self.remembered(&albedo, SURFACE_ALBEDO) && self.remembered(&normal, SURFACE_NORMAL);
 				albedo.and_then(|albedo| normal.map(|normal| (albedo, normal))).map_err(|error| surface_missing = Some(format!("surface atlas: {error:#}"))).ok()
 			})
@@ -6273,7 +6273,7 @@ impl Renderer {
 		self.memory_checkpoint("textures");
 		// without the noise texture (no Studio install) Organic materials tile regularly
 		let organic = kept.iter().flatten().any(|part| part.organic) || keys.iter().any(|material| material.flags & TEX_ORGANIC != 0);
-		let organic_noise = organic.then(|| self.load_whole(ORGANIC_NOISE, TextureUse::Data)).and_then(|noise| {
+		let organic_noise = organic.then(|| self.surface_image(ORGANIC_NOISE)).and_then(|noise| {
 			remembered &= self.remembered(&noise, ORGANIC_NOISE);
 			noise.map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok()
 		});
@@ -6474,6 +6474,9 @@ impl Renderer {
 	/// remembers (not its levels: the GPU's memory, its file), so a kept preparation may stand on the
 	/// failure until it is retried (prepared::Retry).
 	fn remembered<T>(&self, loaded: &Result<T>, uri: &str) -> bool {
+		if self.surface_stream().is_some() {
+			return loaded.is_ok() || self.textures.failed(&(content_key(uri), TextureUse::Data));
+		}
 		loaded.is_ok() || self.load_texture(uri, TextureUse::Data).is_err()
 	}
 
@@ -10659,7 +10662,13 @@ impl Renderer {
 		{
 			missing.push(why);
 		}
-		let composite_key = part.composite.as_ref().map(composite::key).filter(|key| self.composite_loads(key, &part.path, missing, stand_ins));
+		let composite_key = part.composite.as_ref().map(composite::key).filter(|key| {
+			if self.surface_stream().is_some() && streaming.is_some_and(|(maps, held)| maps.pending(self, key, TextureUse::Color, held)) {
+				material.streaming = true;
+				return false;
+			}
+			self.composite_loads(key, &part.path, missing, stand_ins)
+		});
 		let mut pack_proofs: Vec<(String, resources::StampProof)> = Vec::new();
 		let mut pack_or = |pack: Option<&String>, maps: [Option<String>; 5]| -> [Option<String>; 5] {
 			// the per-map properties win; a published pack fills in when they are all empty
