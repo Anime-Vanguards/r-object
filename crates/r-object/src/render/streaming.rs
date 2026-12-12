@@ -41,6 +41,9 @@ pub(super) struct Loads {
 	images: Mutex<HashSet<String>>,
 	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
+	// A request during this draw makes its picture incomplete even if the worker has
+	// finished by the time the capture checks the queue.
+	requested: AtomicBool,
 	// A shared material input changed. Unlike a part map this can affect the whole scene.
 	geometry_pending: AtomicBool,
 	#[cfg(test)]
@@ -128,6 +131,29 @@ impl Renderer {
 	/// Draw one frame of an interactive window. A cold image map arrives on a later frame.
 	/// Use `render_kept` for captures, playback and comparisons, even on this same clip.
 	pub fn render_interactive(&self, scene: &Scene, views: &[ViewRequest], kept: &mut ClipKept) -> anyhow::Result<(Vec<ViewImage>, RenderStats)> {
+		self.with_window(kept, |renderer, kept| renderer.render_kept(scene, views, kept))
+	}
+
+	/// A profiler shot may be deferred, unlike an explicit screenshot. A pipelined
+	/// window may already be on a different scene from the last draw, so check both
+	/// for outstanding work and for requests made while preparing this exact view.
+	pub fn try_capture_interactive(&self, scene: &Scene, view: ViewRequest, kept: &mut ClipKept) -> anyhow::Result<Option<(impl FnOnce() -> anyhow::Result<ViewImage> + Send + use<>, RenderStats)>> {
+		if kept.maps.loads.get().is_some_and(|loads| !loads.pending.lock().is_empty()) {
+			return Ok(None);
+		}
+		self.with_window(kept, |renderer, kept| {
+			if let Some(loads) = &renderer.stream {
+				loads.requested.store(false, Ordering::Release);
+			}
+			let shot = renderer.capture_kept(scene, view, kept)?;
+			if renderer.stream.as_ref().is_some_and(|loads| loads.requested.load(Ordering::Acquire)) {
+				return Ok(None);
+			}
+			Ok(Some(shot))
+		})
+	}
+
+	fn with_window<T>(&self, kept: &mut ClipKept, draw: impl FnOnce(&Self, &ClipKept) -> anyhow::Result<T>) -> anyhow::Result<T> {
 		static ENABLED: OnceLock<bool> = OnceLock::new();
 		// The caller chooses whether to wait. Window playback can draw a Scene with
 		// live=false (immutable geometry), including when a new place opens.
@@ -146,12 +172,12 @@ impl Renderer {
 				loads.worker_assets.get_or_init(|| self.assets.clone());
 				window.assets = self.assets.without_fetches();
 			}
-			let drawn = window.render_kept(scene, views, kept);
+			let drawn = draw(&window, kept);
 			#[cfg(test)]
 			assert_eq!(window.assets.blocked_fetch(), None, "a window draw reached a blocking asset lookup");
 			drawn
 		} else {
-			self.render_kept(scene, views, kept)
+			draw(self, kept)
 		};
 		kept.maps.active = false;
 		result
@@ -354,6 +380,7 @@ impl Loads {
 	}
 
 	fn schedule(self: &Arc<Self>, renderer: &Renderer, key: Key) -> bool {
+		self.requested.store(true, Ordering::Release);
 		let queue = self.queue.get_or_init(|| MapStream::workers(renderer, self));
 		let mut pending = self.pending.lock();
 		if pending.insert(key.clone()) {
@@ -554,8 +581,11 @@ mod tests {
 			}
 		});
 		ready.recv().unwrap();
+		// A new scene can arrive between the last window draw and the profiler shot.
+		assert!(renderer.try_capture_interactive(&scene, views[0].clone(), &mut capture).unwrap().is_none());
 		let cold = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
 		let again = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
+		assert!(renderer.try_capture_interactive(&scene, views[0].clone(), &mut kept).unwrap().is_none());
 		renderer.render_interactive(&scene, &views, &mut capture).unwrap();
 		assert!(cold[0].rgba == again[0].rgba);
 		let loads = kept.maps.loads.get().unwrap();
@@ -572,7 +602,7 @@ mod tests {
 			assert_eq!(kept.streamed_images(), [uri]);
 		}
 		let resident = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-		let (read, _) = renderer.capture_kept(&scene, views[0].clone(), &kept).unwrap();
+		let (read, _) = renderer.try_capture_interactive(&scene, views[0].clone(), &mut kept).unwrap().expect("a resident view can be captured");
 		let fresh = renderer.render_kept(&scene, &views, &ClipKept::live()).unwrap().0;
 		let captured = std::thread::spawn(read).join().unwrap().unwrap();
 		assert!(captured.rgba == fresh[0].rgba, "a later frame changed the queued capture");
