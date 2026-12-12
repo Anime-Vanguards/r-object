@@ -5130,6 +5130,12 @@ impl Renderer {
 		if let Some(maps) = self.environments.get(&key) {
 			return maps;
 		}
+		if let Some(stream) = self.sky_stream() {
+			if self.environments.failed(&key) {
+				return self.gradient_environment();
+			}
+			return stream.sky(self, scene);
+		}
 		if let Some(pre) = self.prewarm.take_environment(&key) {
 			let maps = self.upload_prewarmed_environment(pre);
 			self.environments.insert_cached(key.clone(), maps);
@@ -10491,7 +10497,12 @@ impl Renderer {
 			return bodies;
 		}
 		let optional = lighting.default_sky_unused();
-		let mut load = |uri: &str| match self.load_whole(uri, TextureUse::Color) {
+		let image = |uri: &str| match self.sky_stream() {
+			Some(stream) => stream.image(self, uri, TextureUse::Color),
+			None => self.load_whole(uri, TextureUse::Color),
+		};
+		let mut load = |uri: &str| match image(uri) {
+			Err(error) if error.is::<streaming::Pending>() => None,
 			Ok(texture) => Some(texture),
 			Err(error) => {
 				if !optional {

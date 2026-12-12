@@ -20,6 +20,7 @@ pub(super) type FrameMaps<'a> = (&'a MapStream, &'a Mutex<Vec<Arc<GpuTexture>>>)
 enum Key {
 	Image(String, TextureUse),
 	Pack(String),
+	Sky,
 	Mesh(String),
 	Union(String),
 	InlineUnion(Arc<Vec<u8>>),
@@ -36,9 +37,17 @@ pub(super) struct Loads {
 	queue: OnceLock<mpsc::SyncSender<Key>>,
 	pending: Mutex<HashSet<Key>>,
 	images: Mutex<HashSet<String>>,
+	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
 	#[cfg(test)]
 	done: parking_lot::Condvar,
+}
+
+/// Only keep the newest lighting request when the time of day changes every frame.
+#[derive(Default)]
+struct WindowSky {
+	wanted: Option<crate::scene::Environment>,
+	last: std::sync::Weak<super::EnvironmentMaps>,
 }
 
 #[derive(Default)]
@@ -59,6 +68,11 @@ impl ClipKept {
 }
 
 impl Renderer {
+	pub(super) fn sky_stream(&self) -> Option<&Arc<Loads>> {
+		static SKY: OnceLock<bool> = OnceLock::new();
+		self.stream.as_ref().filter(|_| *SKY.get_or_init(|| std::env::var("R_OBJECT_STREAM_SKY").as_deref() != Ok("0")))
+	}
+
 	pub(super) fn mesh_stream(&self) -> Option<&Arc<Loads>> {
 		static MESHES: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *MESHES.get_or_init(|| std::env::var("R_OBJECT_STREAM_MESHES").as_deref() != Ok("0")))
@@ -160,6 +174,14 @@ impl MapStream {
 						Key::Occluder(uri) => {
 							let _ = worker.cost_mesh(uri, &crate::cost::meshes::canonical(uri));
 						}
+						Key::Sky => {
+							let wanted = loads.sky.lock().wanted.take();
+							if let Some(environment) = wanted {
+								let scene = Scene { environment, ..Default::default() };
+								let maps = worker.environment(&scene, &mut Vec::new(), &mut 0);
+								loads.sky.lock().last = Arc::downgrade(&maps);
+							}
+						}
 						Key::Pack(uri) => {
 							let _ = worker.texture_pack(uri);
 						}
@@ -229,6 +251,16 @@ impl std::fmt::Display for Pending {
 }
 
 impl Loads {
+	pub(super) fn sky(self: &Arc<Self>, renderer: &Renderer, scene: &Scene) -> Arc<super::EnvironmentMaps> {
+		let last = {
+			let mut sky = self.sky.lock();
+			sky.wanted = Some(scene.environment.clone());
+			sky.last.upgrade()
+		};
+		self.schedule(renderer, Key::Sky);
+		last.unwrap_or_else(|| renderer.gradient_environment())
+	}
+
 	/// Only a complete upload can be bound without a synchronous read of the mip levels.
 	pub(super) fn image(self: &Arc<Self>, renderer: &Renderer, uri: &str, usage: TextureUse) -> anyhow::Result<Arc<GpuTexture>> {
 		if let Some(result) = renderer.textures.ready(&(super::content_key(uri), usage)) {
@@ -434,6 +466,9 @@ mod tests {
 		let mut kept = ClipKept::live();
 		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
 		let mut capture = ClipKept::live();
+		// Only the image under test should be in flight.
+		let _ = renderer.prepare_environment(&scene);
+		let _ = renderer.celestial_bodies(&scene.environment, &mut Vec::new());
 		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
 		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
 		let key = (transcode::image_key(uri), TextureUse::Color);
@@ -488,6 +523,37 @@ mod tests {
 		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
 		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
 		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
+	}
+
+	#[test]
+	fn a_window_queues_the_sky_and_sun_without_reading_their_sources() {
+		if std::env::var("R_OBJECT_STREAM_SKY").as_deref() == Ok("0") {
+			return;
+		}
+		let state = std::env::temp_dir().join(format!("r-object-window-sky-{}", std::process::id()));
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let mut scene = Scene::default();
+		scene.environment.clock_time = 12.0;
+		scene.environment.sky = Some(crate::scene::environment::Sky {
+			skybox: std::array::from_fn(|i| format!("rbxasset://missing-{i}.png")),
+			sun_texture: "rbxasset://missing-sun.png".into(),
+			moon_angular_size: 0.0,
+			..Default::default()
+		});
+		let loads = Arc::new(Loads::default());
+		let (send, receive) = mpsc::sync_channel(2);
+		assert!(loads.queue.set(send).is_ok());
+		renderer.stream = Some(loads);
+		for _ in 0..2 {
+			let maps = renderer.environment(&scene, &mut Vec::new(), &mut 0);
+			assert!(Arc::ptr_eq(&maps, &renderer.gradient_environment()));
+			let bodies = renderer.celestial_bodies(&scene.environment, &mut Vec::new());
+			assert!(bodies.sun_texture.is_none());
+		}
+		assert!(matches!(receive.try_recv(), Ok(Key::Sky)));
+		assert!(matches!(receive.try_recv(), Ok(Key::Image(uri, TextureUse::Color)) if uri.ends_with("missing-sun.png")));
+		assert_eq!(renderer.skies.misses.load(Ordering::Relaxed), 0);
+		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);
 	}
 
 	#[test]
