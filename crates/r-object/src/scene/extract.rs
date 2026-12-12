@@ -493,6 +493,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let unchanged: Signature = Vec::new();
 	let signature_of = |index: usize| changes.as_ref().and_then(|c| c.units.get(&index)).unwrap_or(&unchanged);
 	let mut scene = Scene { environment: environment(document).unwrap_or_default(), setting: document.setting.as_deref().map(super::load::path_segment), play: document.play, ..Default::default() };
+	scene.folder = document.relative_to.clone();
 	scene.materials = match document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 		Some(service) => read_material_service(document, service),
 		None => without_material_service(document),

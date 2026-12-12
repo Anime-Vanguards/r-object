@@ -1,5 +1,6 @@
 //! End-to-end check that `r-interface` is discovered through `R_INTERFACE_HOME` and that `summary.json` records
-//! every drawn and skipped GUI (with its skip reason) for both `r-object render` and `r-object video`.
+//! every drawn and skipped GUI (with its skip reason) for both `r-object render` and `r-object video`; and that its release
+//! program draws a BillboardGui without a checkout or Node.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,6 +103,12 @@ fn write_gui_model(path: &Path) {
 	std::fs::write(path, bytes).unwrap();
 }
 
+/// This process's `PATH` without the folders that hold an r-interface.
+fn path_without_r_interface() -> Vec<PathBuf> {
+	let paths = std::env::var_os("PATH").unwrap_or_default();
+	std::env::split_paths(&paths).filter(|dir| !["r-interface", "r-interface.mjs", "r-interface.cmd", "r-interface.bat", "r-interface.exe"].iter().any(|name| dir.join(name).is_file())).collect()
+}
+
 #[test]
 fn summary_records_drawn_and_skipped_guis_and_finds_r_interface_via_r_interface_home() {
 	let root = std::env::temp_dir().join(format!("r-object-gui-report-test-{}", std::process::id()));
@@ -122,14 +129,7 @@ fn summary_records_drawn_and_skipped_guis_and_finds_r_interface_via_r_interface_
 		let mut cmd = Command::new(&binary);
 		cmd.env("R_OBJECT_STATE_DIR", &state).env("R_OBJECT_STORE", "0").env("R_OBJECT_R_INTERFACE_DIRECT", "0");
 		cmd.env_remove("R_OBJECT_R_INTERFACE").env_remove("R_INTERFACE_HOME").env_remove("R_OBJECT_NO_GUIS");
-		if let Some(paths) = std::env::var_os("PATH") {
-			let filtered: Vec<PathBuf> = std::env::split_paths(&paths)
-				.filter(|dir| !["r-interface", "r-interface.mjs", "r-interface.cmd", "r-interface.bat", "r-interface.exe"].iter().any(|name| dir.join(name).is_file()))
-				.collect();
-			if let Ok(joined) = std::env::join_paths(filtered) {
-				cmd.env("PATH", joined);
-			}
-		}
+		cmd.env("PATH", std::env::join_paths(path_without_r_interface()).unwrap());
 		if let Some(dir) = r_interface_home {
 			cmd.env("R_INTERFACE_HOME", dir);
 		}
@@ -213,6 +213,162 @@ fn summary_records_drawn_and_skipped_guis_and_finds_r_interface_via_r_interface_
 	assert_eq!(summary["frames"].as_u64(), Some(5));
 	assert_eq!(summary["guis"]["drawn"], serde_json::json!([]));
 	assert!(reason_of(&summary, "Board.Visible").as_deref().is_some_and(|r| r.contains("R_OBJECT_R_INTERFACE points at")), "{summary}");
+
+	let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A stand-in for r-interface's release program, as it is called without a checkout: `--version`, and `render ... --dir <output>`,
+/// which writes a solid image of the size asked for and prints its result. It notes the folder it was started in and its
+/// arguments in the file `STUB_LOG` names, and refuses the options only r-interface's Node command line knows.
+const PROGRAM: &str = r##"
+use std::io::Write;
+
+fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+	png.extend((data.len() as u32).to_be_bytes());
+	let start = png.len();
+	png.extend(kind);
+	png.extend(data);
+	let mut crc = u32::MAX;
+	for byte in &png[start..] {
+		crc ^= u32::from(*byte);
+		for _ in 0..8 {
+			crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+		}
+	}
+	png.extend((!crc).to_be_bytes());
+}
+
+fn main() {
+	let args: Vec<String> = std::env::args().skip(1).collect();
+	if args == ["--version"] {
+		println!("r-interface 1.2.3");
+		return;
+	}
+	let flag = |name: &str| args.iter().position(|arg| arg == name).map(|index| args[index + 1].clone());
+	assert!(args[0] == "render" && flag("--out").is_none() && !args.contains(&"--json".to_string()), "{args:?}");
+	let mut log = std::fs::File::options().create(true).append(true).open(std::env::var_os("STUB_LOG").unwrap()).unwrap();
+	writeln!(log, "{}\t{}", std::env::current_dir().unwrap().display(), args.join(" ")).unwrap();
+	let scale: f64 = flag("--scale").unwrap().parse().unwrap();
+	let size: Vec<u32> = flag("--viewport").unwrap().split('x').map(|side| (side.parse::<f64>().unwrap() * scale).round() as u32).collect();
+	let mut rows = Vec::new();
+	for _ in 0..size[1] {
+		rows.push(0);
+		for _ in 0..size[0] {
+			rows.extend([40, 200, 60, 255]);
+		}
+	}
+	// zlib, its blocks stored
+	let mut data = vec![0x78, 1];
+	let blocks: Vec<&[u8]> = rows.chunks(65535).collect();
+	for (index, block) in blocks.iter().enumerate() {
+		data.push(u8::from(index + 1 == blocks.len()));
+		data.extend((block.len() as u16).to_le_bytes());
+		data.extend((!(block.len() as u16)).to_le_bytes());
+		data.extend(*block);
+	}
+	let (mut a, mut b) = (1u32, 0u32);
+	for byte in &rows {
+		a = (a + u32::from(*byte)) % 65521;
+		b = (b + a) % 65521;
+	}
+	data.extend((b << 16 | a).to_be_bytes());
+	let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+	let mut header = Vec::new();
+	header.extend(size[0].to_be_bytes());
+	header.extend(size[1].to_be_bytes());
+	header.extend([8, 6, 0, 0, 0]);
+	chunk(&mut png, b"IHDR", &header);
+	chunk(&mut png, b"IDAT", &data);
+	chunk(&mut png, b"IEND", &[]);
+	let out = std::path::PathBuf::from(flag("--dir").unwrap());
+	std::fs::create_dir_all(&out).unwrap();
+	std::fs::write(out.join("render.png"), png).unwrap();
+	std::fs::write(out.join("scene.json"), r#"{"background":null,"status":"ok"}"#).unwrap();
+	std::fs::write(out.join("manifest.json"), r#"{"images":{}}"#).unwrap();
+	println!(r#"{{"nodes":1,"phases":{{}},"renderErrors":[],"status":"ok"}}"#);
+}
+"##;
+
+/// The release program alone, with no checkout and no Node, draws a BillboardGui: named by `R_OBJECT_R_INTERFACE`, found on
+/// `PATH`, and through r-object's render service, each time started in the folder r-object was called from (where a tool
+/// manager's shim looks for the version to run). Without one, the warning says how to get it.
+#[test]
+fn the_r_interface_program_draws_a_billboard_without_a_checkout() {
+	let root = std::env::temp_dir().join(format!("r-object-gui-program-test-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&root);
+	let (bin, installed, project) = (root.join("bin"), root.join("installed"), root.join("project"));
+	for dir in [&bin, &installed, &project] {
+		std::fs::create_dir_all(dir).unwrap();
+	}
+	let binary = bin.join(executable("r-object"));
+	std::fs::copy(env!("CARGO_BIN_EXE_r-object"), &binary).unwrap();
+	let source = root.join("program.rs");
+	std::fs::write(&source, PROGRAM).unwrap();
+	let program = installed.join(executable("r-interface"));
+	let compiled = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())).args(["--edition", "2021", "-o"]).arg(&program).arg(&source).output().unwrap();
+	assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+
+	let mut model = ModelBuilder::new("Scene");
+	let part = model.part(&PartSpec { name: "Post".into(), cframe: Affine3A::IDENTITY, size: Vec3::ONE, ..Default::default() });
+	let label = model.child(part, InstanceBuilder::new("BillboardGui").with_name("Label").with_property("AlwaysOnTop", true).with_property("Size", UDim2::new(UDim::new(0.0, 24), UDim::new(0.0, 24))));
+	model.child(label, InstanceBuilder::new("Frame").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0))));
+	let document = model.into_document();
+	let mut bytes = Vec::new();
+	rbx_binary::to_writer(&mut bytes, &document.dom, &document.roots).unwrap();
+	std::fs::write(project.join("scene.rbxm"), bytes).unwrap();
+
+	let log = root.join("calls.txt");
+	let camera = r#"{"mode":"lookAt","eye":[0,0,-10],"target":[0,0,0],"fov":50}"#;
+	// the case's name, the variable, whether the program is on the PATH, and whether the render service draws
+	let render = |case: &str, named: Option<&Path>, on_path: bool, service: bool| {
+		// (nothing here may need Node)
+		let mut paths: Vec<PathBuf> = path_without_r_interface().into_iter().filter(|dir| !["node", "node.exe"].iter().any(|name| dir.join(name).is_file())).collect();
+		if on_path {
+			paths.push(installed.clone());
+		}
+		let (state, out) = (root.join(format!("state-{case}")), root.join(format!("out-{case}")));
+		let command = || {
+			let mut command = Command::new(&binary);
+			command.current_dir(&project).env("PATH", std::env::join_paths(&paths).unwrap()).env("STUB_LOG", &log);
+			command.env("R_OBJECT_STATE_DIR", &state).env("R_OBJECT_STORE", "0").env("R_OBJECT_NODE", root.join("no-node"));
+			command.env_remove("R_OBJECT_R_INTERFACE").env_remove("R_INTERFACE_HOME").env_remove("R_OBJECT_NO_GUIS").env_remove("R_OBJECT_NO_SERVICE");
+			if let Some(program) = named {
+				command.env("R_OBJECT_R_INTERFACE", program);
+			}
+			command
+		};
+		let _ = std::fs::remove_file(&log);
+		let mut drawing = command();
+		drawing.args(["render", "scene.rbxm", "--camera", camera, "--size", "64x64@1", "--msaa", "1", "--no-bloom", "--offline", "--out"]).arg(&out);
+		if !service {
+			drawing.arg("--no-service");
+		}
+		let output = drawing.output().unwrap();
+		if service {
+			let stopped = command().args(["service", "stop"]).output().unwrap();
+			assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+		}
+		assert!(output.status.success(), "{case}: {}", String::from_utf8_lossy(&output.stderr));
+		let summary: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("summary.json")).unwrap()).unwrap();
+		(summary, std::fs::read_to_string(&log).unwrap_or_default())
+	};
+
+	let (summary, calls) = render("none", None, false, false);
+	assert_eq!((&summary["guis"]["drawn"], calls.as_str()), (&serde_json::json!([]), ""));
+	let warning = summary["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).find(|warning| warning.contains("GUIs not drawn")).unwrap_or_else(|| panic!("{summary}"));
+	assert!(warning.contains("release program `r-interface` on PATH") && warning.contains("R_OBJECT_R_INTERFACE"), "{warning}");
+
+	let here = std::fs::canonicalize(&project).unwrap();
+	for (case, named, on_path, service) in [("named", Some(program.as_path()), false, false), ("path", None, true, false), ("service", None, true, true)] {
+		let (summary, calls) = render(case, named, on_path, service);
+		assert!(summary["guis"]["drawn"].as_array().unwrap().iter().any(|path| path.as_str().is_some_and(|path| path.ends_with("Post.Label"))), "{case}: {summary}");
+		assert!(!calls.is_empty(), "{case}: the program was never started");
+		for call in calls.lines() {
+			let (folder, arguments) = call.split_once('\t').unwrap();
+			assert_eq!(std::fs::canonicalize(folder).unwrap(), here, "{case}: {call}");
+			assert!(arguments.starts_with("render --model ") && arguments.contains(" --dir "), "{case}: {call}");
+		}
+	}
 
 	let _ = std::fs::remove_dir_all(&root);
 }

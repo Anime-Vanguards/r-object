@@ -92,11 +92,11 @@ the same checkout, or lack of one, as the process that started it.
   place. On macOS that is `~/.cache/r-object/store`, not the `~/Library/Caches` folder in the table above.
 - A standalone binary never loads a `.env` or looks for helper checkouts beside its executable or
   in the current directory. Name them instead: `R_OBJECT_COOKIE_ENV` for a cookie file (or
-  `R_OBJECT_STUDIO_COOKIE=1` for Roblox Studio's signed-in account), `R_OBJECT_R_INTERFACE` for a
-  r-interface checkout and `R_OBJECT_R_ENGINE` for a built r-engine checkout.
-- Without r-interface, GUIs are skipped with a warning. Without r-engine, `.luau` input reports that a built r-engine
-  checkout is needed. Installing their native binaries is not enough: r-object also uses r-interface's Node
-  scripts and r-engine's build output.
+  `R_OBJECT_STUDIO_COOKIE=1` for Roblox Studio's signed-in account), `R_OBJECT_R_INTERFACE` for
+  r-interface (its release binary or a checkout; the binary is also found on `PATH`) and `R_OBJECT_R_ENGINE` for a built r-engine checkout.
+- Without r-interface, GUIs are skipped with a warning; its release binary is enough to draw them. Without
+  r-engine, `.luau` input reports that a built r-engine checkout is needed: installing its native binary is not
+  enough, as r-object also uses r-engine's build output.
 - Building, the example tools and the development fixtures need a source checkout. Studio comparison
   and calibration need the Windows Studio setup described in [parity.md](parity.md).
 
@@ -125,10 +125,10 @@ does not, and keeps the library's original defaults:
   (`r-object compare`, `r-object studio`, `r-object cost --check`).
 - Optional: ffmpeg for WebM, GIF and MP4 without the `x264` feature (`R_OBJECT_FFMPEG`, else the PATH,
   else winget's `Gyan.FFmpeg`).
-- Optional, for SurfaceGuis, BillboardGuis and ScreenGuis: a checkout of
-  [r-interface](https://github.com/Anime-Vanguards/r-interface) (`R_OBJECT_R_INTERFACE`, or `../r-interface`
-  beside this checkout) and Node 18+; r-interface builds its native app on first use. Without it GUIs are
-  skipped with a warning.
+- Optional, for SurfaceGuis, BillboardGuis and ScreenGuis:
+  [r-interface](https://github.com/Anime-Vanguards/r-interface), either its release binary (on `PATH`, or named by
+  `R_OBJECT_R_INTERFACE`) or a checkout (`R_OBJECT_R_INTERFACE`, or `../r-interface` beside this checkout) with
+  Node 18+, which builds its native app on first use. Without it GUIs are skipped with a warning.
 - Optional, for `.luau` inputs: a checkout of
   [r-engine](https://github.com/Anime-Vanguards/r-engine) (`R_OBJECT_R_ENGINE`, or
   `../r-engine`) built with `cargo build --release` ([scripts.md](scripts.md)).

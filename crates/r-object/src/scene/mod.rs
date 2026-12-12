@@ -183,6 +183,9 @@ pub struct Scene {
 	/// (measured in a playtest 2026-10-16: refused, unauthorized and missing Color, Normal and Metalness
 	/// maps all draw; notes/render.md "SurfaceAppearance").
 	pub play: bool,
+	/// The folder its job's caller works in ([`load::Document::relative_to`]): r-interface's release program is started
+	/// there (render::r_interface). None: the process's own.
+	pub folder: Option<std::path::PathBuf>,
 	/// Incremental per-frame part edit list populated by [`extract::kept::KeptWalk`] for O(dirty) live GPU updates.
 	#[doc(hidden)]
 	pub live_edits: SceneLiveEdits,

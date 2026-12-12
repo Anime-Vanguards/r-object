@@ -117,6 +117,8 @@ const UNBUILT: &str = "unbuilt";
 const FAILURE_TTL: Duration = Duration::from_secs(60);
 
 pub(crate) const R_INTERFACE_NOT_FOUND_PREFIX: &str = "r-interface not found";
+/// Why GUIs are not drawn without an r-interface ([`r_interface::locate_from`]), and what to do about it.
+const R_INTERFACE_NOT_FOUND: &str = "r-interface not found (put its release program `r-interface` on PATH, or set R_OBJECT_R_INTERFACE to that program or to a source checkout)";
 pub(crate) const R_OBJECT_R_INTERFACE_INVALID_PREFIX: &str = "R_OBJECT_R_INTERFACE points at ";
 
 /// Whether a GUI skip reason is a permanent configuration/environment cause (missing `r-interface` or an
@@ -1850,8 +1852,8 @@ impl Renderer {
 	/// as when every frame asked for its own: r-interface draws a GUI a little differently by what shares its
 	/// atlas (render::r_interface). The batches of all the frames are drawn R_INTERFACE_WORKERS at a time, each written
 	/// to disk and mip-mapped as it arrives. Roblox's own GUI is drawn in runs of its states, a `clip`'s frames to come with
-	/// those missed. Problems go into `warnings`.
-	fn resolve_guis(&self, frames: &[Members], mut clip: Option<&mut ClipGuis>, warnings: &mut Vec<String>, skipped: &mut HashMap<GuiKey, String>) -> (GuiTextures, HashMap<GuiKey, (Arc<GuiImage>, bool)>) {
+	/// those missed. An r-interface program is started in `folder` ([`Scene::folder`]). Problems go into `warnings`.
+	fn resolve_guis(&self, frames: &[Members], folder: Option<&std::path::Path>, mut clip: Option<&mut ClipGuis>, warnings: &mut Vec<String>, skipped: &mut HashMap<GuiKey, String>) -> (GuiTextures, HashMap<GuiKey, (Arc<GuiImage>, bool)>) {
 		let mut textures = HashMap::new();
 		let mut images: HashMap<GuiKey, (Arc<GuiImage>, bool)> = HashMap::new();
 		let mut seen = std::collections::HashSet::new();
@@ -1888,12 +1890,12 @@ impl Renderer {
 		if missing.is_empty() {
 			return (textures, images);
 		}
-		let r_interface = match r_interface::locate_diagnosed() {
+		let r_interface = match r_interface::locate_from(folder) {
 			Ok(Some(r_interface)) => r_interface,
 			Ok(None) => {
-				warnings.push(format!("{} GUIs not drawn: r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to an r-interface source checkout, or put one beside this one; an r-interface on PATH counts only when it is inside a checkout, so a release binary alone doesn't draw them)", missing.len()));
+				warnings.push(format!("{} GUIs not drawn: {R_INTERFACE_NOT_FOUND}", missing.len()));
 				for (_, key, ..) in &missing {
-					skipped.insert(*key, "r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to a source checkout)".into());
+					skipped.insert(*key, R_INTERFACE_NOT_FOUND.into());
 				}
 				return (textures, images);
 			}
@@ -2506,7 +2508,7 @@ impl Renderer {
 	/// The textures `draws` need: from memory, from disk, else drawn by r-interface. Problems go into
 	/// `warnings`, and per-key failure reasons into `skipped`.
 	pub(super) fn gui_textures_reported(&self, scene: &Scene, draws: &[&GuiDraw], warnings: &mut Vec<String>, skipped: &mut HashMap<GuiKey, String>) -> GuiTextures {
-		let (mut textures, images) = self.resolve_guis(&[wanted(scene, draws)], None, warnings, skipped);
+		let (mut textures, images) = self.resolve_guis(&[wanted(scene, draws)], scene.folder.as_deref(), None, warnings, skipped);
 		// a still's stable images are kept: the render after the service's prefetch finds them in the GPU cache
 		self.upload_guis(images.into_iter().map(|(key, (image, stable))| (key, image, stable)).collect(), &mut textures, warnings, skipped);
 		textures
@@ -2556,7 +2558,7 @@ impl Renderer {
 		let wanted: Vec<Members> = frames.iter().zip(&plans).map(|((scene, _), plan)| wanted(scene, &plan.iter().collect::<Vec<_>>())).collect();
 		let mut warnings = Vec::new();
 		let mut skipped = HashMap::new();
-		let (textures, images) = if wanted.iter().all(Vec::is_empty) { Default::default() } else { self.resolve_guis(&wanted, clip, &mut warnings, &mut skipped) };
+		let (textures, images) = if wanted.iter().all(Vec::is_empty) { Default::default() } else { self.resolve_guis(&wanted, frames.first().and_then(|(scene, _)| scene.folder.as_deref()), clip, &mut warnings, &mut skipped) };
 		// the GPU cache keeps an image other frames of these draw too; an animated GUI's image, a
 		// frame's own, leaves the GPU once its frame has drawn
 		let mut frames_drawing: HashMap<GuiKey, usize> = HashMap::new();
@@ -4264,8 +4266,8 @@ mod tests {
 		// Permanent/unrecoverable causes (missing r-interface or stale R_OBJECT_R_INTERFACE) must NOT be retried at
 		// draw time even if the key is missing from `ready`.
 		for cause in [
-			"r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to a source checkout)",
-			"R_OBJECT_R_INTERFACE points at /no/such/r-interface, which is not an r-interface checkout (expected cli/r-interface.mjs)",
+			R_INTERFACE_NOT_FOUND,
+			"R_OBJECT_R_INTERFACE points at /no/such/r-interface, which is neither an r-interface program nor an r-interface checkout (expected cli/r-interface.mjs)",
 		] {
 			assert!(is_unrecoverable_gui_skip(cause));
 			let unrecoverable = (GuiTextures::new(), HashMap::from([(key, cause.to_string())]));
@@ -4291,7 +4293,7 @@ mod tests {
 		}
 		let sink = std::rc::Rc::new(NoteSink(parking_lot::Mutex::new(Vec::new())));
 		let mut report = crate::scene::guis::GuiReport::default();
-		report.record_skipped("Board.Sign", "R_OBJECT_R_INTERFACE points at /stale/r-interface, which is not an r-interface checkout (expected cli/r-interface.mjs)");
+		report.record_skipped("Board.Sign", "R_OBJECT_R_INTERFACE points at /stale/r-interface, which is neither an r-interface program nor an r-interface checkout (expected cli/r-interface.mjs)");
 		let mut warned = std::collections::HashSet::new();
 		crate::for_caller(sink.clone(), || {
 			for _ in 0..10 {

@@ -7,7 +7,11 @@
 //!
 //! r-interface is found through `R_OBJECT_R_INTERFACE`, then `R_INTERFACE_HOME` (each a checkout directory or its `cli/r-interface.mjs`),
 //! then beside this checkout (`../r-interface`), then an `r-interface` / `r-interface.mjs` on `PATH` that is inside a checkout; Node through
-//! `R_OBJECT_NODE`, else `node` on the PATH. An atlas goes straight
+//! `R_OBJECT_NODE`, else `node` on the PATH. Without a checkout, r-interface's release program draws ([`Installation`]):
+//! the one `R_OBJECT_R_INTERFACE` names, else the first `r-interface` on `PATH`, started once a call (`r-interface render --dir`,
+//! [`through_program`]: about 0.5 s a call on 2026-12-12, its start-up included) with neither Node nor a service.
+//!
+//! A checkout's atlas goes straight
 //! to r-interface's render service (`r-interface serve`, the same engine arguments `r-interface render --model` sends
 //! it) once an `r-interface render` through Node has started that service and it answers as this checkout's,
 //! running the current engine build: Node's start-up and r-interface.mjs's checks cost 170-870 ms a call,
@@ -100,64 +104,140 @@ fn checkout_from_path_entry(dir: &Path) -> Option<PathBuf> {
 	None
 }
 
+/// An r-interface found to draw with: a source checkout, drawn with through Node and its render service, or the release
+/// program alone, whose own `render` and `sequence` commands draw without either. Reads as its path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installation {
+	/// The checkout's root, or the program's file.
+	path: PathBuf,
+	program: bool,
+	/// The folder the program is started in: the job's caller's, as the r-object service runs in its state dir and a tool
+	/// manager's shim picks the version it runs by the folder it is started in. None: this process's own.
+	folder: Option<PathBuf>,
+}
+
+impl Installation {
+	fn checkout(path: PathBuf) -> Self {
+		Self { path, program: false, folder: None }
+	}
+
+	fn program(path: PathBuf, folder: Option<&Path>) -> Self {
+		Self { path, program: true, folder: folder.map(plain) }
+	}
+
+	/// Whether it is the release program on its own, not a checkout.
+	pub fn is_program(&self) -> bool {
+		self.program
+	}
+
+	/// Its program, to be started where its caller works.
+	fn command(&self) -> Command {
+		let mut command = Command::new(&self.path);
+		if let Some(folder) = self.folder.as_deref().filter(|folder| folder.is_dir()) {
+			command.current_dir(folder);
+		}
+		command
+	}
+}
+
+impl std::ops::Deref for Installation {
+	type Target = Path;
+
+	fn deref(&self) -> &Path {
+		&self.path
+	}
+}
+
+/// The folders of a `PATH`, the relative ones taken from `cwd`. Its empty segments (such as a trailing `;` / `:`) are
+/// left out, so the working directory is never probed for them.
+fn path_folders(paths: &std::ffi::OsStr, cwd: Option<&Path>) -> Vec<PathBuf> {
+	std::env::split_paths(paths)
+		.filter(|dir| !dir.as_os_str().is_empty())
+		.map(|dir| match cwd {
+			Some(base) if dir.is_relative() => base.join(&dir),
+			_ => dir,
+		})
+		.collect()
+}
+
+/// The first file called `name` in the `PATH`'s folders, as r-interface looks r-object up (its native/src/viewports.rs): on
+/// Windows a name without an extension is an `.exe`'s first.
+fn program_on_path(name: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+	let mut names = vec![name.to_path_buf()];
+	if cfg!(windows) && name.extension().is_none() {
+		names.insert(0, name.with_extension("exe"));
+	}
+	folders.iter().flat_map(|folder| names.iter().map(move |name| folder.join(name))).find(|file| file.is_file()).map(|file| plain(&file))
+}
+
+/// The program `R_OBJECT_R_INTERFACE` names: a file (from `cwd` when relative), else a bare name looked up on the `PATH`.
+fn named_program(value: &Path, folders: &[PathBuf], cwd: Option<&Path>) -> Option<PathBuf> {
+	// (a script outside a checkout is no program)
+	if value.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mjs")) {
+		return None;
+	}
+	let file = cwd.map_or_else(|| value.to_path_buf(), |base| base.join(value));
+	if file.is_file() {
+		return Some(plain(&file));
+	}
+	(value.components().count() == 1).then(|| program_on_path(value, folders)).flatten()
+}
+
 fn locate_with_diagnosed(
 	r_object_r_interface: Option<std::ffi::OsString>,
 	r_interface_home: Option<std::ffi::OsString>,
 	checkout: Option<PathBuf>,
 	path_env: Option<std::ffi::OsString>,
 	cwd: Option<&Path>,
-) -> std::result::Result<Option<PathBuf>, String> {
+) -> std::result::Result<Option<Installation>, String> {
+	let folders = path_env.map(|paths| path_folders(&paths, cwd)).unwrap_or_default();
 	if let Some(value) = r_object_r_interface.filter(|value| !value.is_empty()) {
-		return match checkout_root(Path::new(&value)) {
-			Some(root) => Ok(Some(root)),
-			None => Err(format!("R_OBJECT_R_INTERFACE points at {}, which is not an r-interface checkout (expected cli/r-interface.mjs)", Path::new(&value).display())),
+		let value = Path::new(&value);
+		return match checkout_root(value) {
+			Some(root) => Ok(Some(Installation::checkout(root))),
+			None => match named_program(value, &folders, cwd) {
+				Some(program) => Ok(Some(Installation::program(program, cwd))),
+				None => Err(format!("R_OBJECT_R_INTERFACE points at {}, which is neither an r-interface program nor an r-interface checkout (expected cli/r-interface.mjs)", value.display())),
+			},
 		};
 	}
 	if let Some(value) = r_interface_home.filter(|value| !value.is_empty())
 		&& let Some(root) = checkout_root(Path::new(&value))
 	{
-		return Ok(Some(root));
+		return Ok(Some(Installation::checkout(root)));
 	}
 	if let Some(sibling) = checkout.map(|dir| dir.join("..").join("r-interface"))
 		&& let Some(root) = checkout_root(&sibling)
 	{
-		return Ok(Some(root));
+		return Ok(Some(Installation::checkout(root)));
 	}
-	if let Some(paths) = path_env {
-		for dir in std::env::split_paths(&paths) {
-			// Skip empty PATH segments (such as a trailing `;` / `:`) so we never probe cwd.
-			if dir.as_os_str().is_empty() {
-				continue;
-			}
-			let dir = if dir.is_relative() {
-				match cwd {
-					Some(base) => base.join(&dir),
-					None => dir,
-				}
-			} else {
-				dir
-			};
-			if let Some(root) = checkout_from_path_entry(&dir) {
-				return Ok(Some(root));
-			}
-		}
+	// (a checkout anywhere on the PATH before a program on its own)
+	if let Some(root) = folders.iter().find_map(|dir| checkout_from_path_entry(dir)) {
+		return Ok(Some(Installation::checkout(root)));
 	}
-	Ok(None)
+	Ok(program_on_path(Path::new(if cfg!(windows) { "r-interface.exe" } else { "r-interface" }), &folders).map(|program| Installation::program(program, cwd)))
 }
 
-/// The r-interface checkout to use, if there is one: `R_OBJECT_R_INTERFACE`, then `R_INTERFACE_HOME`, then a sibling
-/// `../r-interface` beside an `r-object` checkout, then an `r-interface` / `r-interface.mjs` on `PATH` that is inside a checkout.
-/// Returns `Err` when `R_OBJECT_R_INTERFACE` is explicitly set to a path that is not an r-interface checkout instead of
+/// The r-interface to use, if there is one: the checkout or program `R_OBJECT_R_INTERFACE` names, then the checkout
+/// `R_INTERFACE_HOME` names, then a sibling `../r-interface` beside an `r-object` checkout, then an `r-interface` /
+/// `r-interface.mjs` on `PATH` that is inside a checkout, then the `r-interface` program on `PATH`. `folder` is the job's
+/// caller's working directory, when this process works elsewhere (the service): a program is started there.
+/// Returns `Err` when `R_OBJECT_R_INTERFACE` is explicitly set to a path that is neither, instead of
 /// silently falling through to another installation.
-pub fn locate_diagnosed() -> std::result::Result<Option<PathBuf>, String> {
+pub fn locate_from(folder: Option<&Path>) -> std::result::Result<Option<Installation>, String> {
 	if let Some(drawer) = IN_PROCESS.get() {
-		return Ok(Some(PathBuf::from(drawer.name())));
+		return Ok(Some(Installation::checkout(PathBuf::from(drawer.name()))));
 	}
-	locate_with_diagnosed(std::env::var_os("R_OBJECT_R_INTERFACE"), std::env::var_os("R_INTERFACE_HOME"), crate::output::checkout_dir(), std::env::var_os("PATH"), None)
+	locate_with_diagnosed(std::env::var_os("R_OBJECT_R_INTERFACE"), std::env::var_os("R_INTERFACE_HOME"), crate::output::checkout_dir(), std::env::var_os("PATH"), folder)
 }
 
-/// The r-interface checkout to use, if there is one (`None` when absent or when `R_OBJECT_R_INTERFACE` is invalid).
-pub fn locate() -> Option<PathBuf> {
+/// [`locate_from`] this process's working directory.
+pub fn locate_diagnosed() -> std::result::Result<Option<Installation>, String> {
+	locate_from(None)
+}
+
+/// The r-interface to use, if there is one (`None` when absent or when `R_OBJECT_R_INTERFACE` is invalid).
+pub fn locate() -> Option<Installation> {
 	locate_diagnosed().ok().flatten()
 }
 
@@ -294,15 +374,66 @@ fn native_manifest(r_interface: &Path) -> Option<serde_json::Value> {
 
 /// Which r-interface draws: its native app's build fingerprint (`native-app/manifest.json` in r-interface's state dir,
 /// R_INTERFACE_STATE_DIR or its checkout's `.cache`), so images cached on disk follow r-interface's updates; "unbuilt"
-/// before its first build.
-pub fn revision(r_interface: &Path) -> String {
+/// before its first build. A program's is [`program_revision`].
+pub fn revision(r_interface: &Installation) -> String {
 	if let Some(drawer) = IN_PROCESS.get() {
 		return drawer.revision();
+	}
+	if r_interface.is_program() {
+		return program_revision(r_interface);
 	}
 	match native_manifest(r_interface).and_then(|manifest| manifest["buildFingerprint"].as_str().map(str::to_string)) {
 		Some(fingerprint) => fingerprint.chars().take(16).collect(),
 		None => "unbuilt".into(),
 	}
+}
+
+/// How long a program's [`revision`] is believed: a tool manager's shim runs another version, its own file unchanged, once
+/// the project it is started in names one.
+const PROGRAM_REVISION_TTL: Duration = Duration::from_secs(10);
+
+/// What tells a program from another: the version it says it is, in the folder it is started in (a shim's answer is that of
+/// the version it runs), with its file's size and time (two builds of one version). "unbuilt" when it does not say.
+fn program_revision(r_interface: &Installation) -> String {
+	type Known = Vec<(Installation, Instant, String)>;
+	static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+	let mut known = KNOWN.lock();
+	known.retain(|(_, asked, _)| asked.elapsed() < PROGRAM_REVISION_TTL);
+	if let Some((_, _, revision)) = known.iter().find(|(of, _, _)| of == r_interface) {
+		return revision.clone();
+	}
+	let revision = match program_version(r_interface) {
+		Some(version) => {
+			let stamp = std::fs::metadata(&r_interface.path).ok().map(|file| (file.len(), file.modified().ok()));
+			let digest = crate::service::token::sha256(format!("{version}\0{stamp:?}").as_bytes());
+			digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+		}
+		None => "unbuilt".to_string(),
+	};
+	known.push((r_interface.clone(), Instant::now(), revision.clone()));
+	revision
+}
+
+/// What `r-interface --version` prints.
+fn program_version(r_interface: &Installation) -> Option<String> {
+	let mut command = r_interface.command();
+	r_object_assets::hide_api_key(&mut command);
+	command.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
+	no_window(&mut command);
+	let output = command.output().ok().filter(|output| output.status.success())?;
+	Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|version| !version.is_empty())
+}
+
+/// The render service has no console: without this every program it starts gets a new one (400-500 ms a call).
+fn no_window(command: &mut Command) {
+	#[cfg(windows)]
+	{
+		use std::os::windows::process::CommandExt;
+		const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+		command.creation_flags(CREATE_NO_WINDOW);
+	}
+	#[cfg(not(windows))]
+	let _ = command;
 }
 
 fn node() -> PathBuf {
@@ -556,7 +687,7 @@ type DirectConsumer<'a, T> = &'a mut dyn FnMut(Option<&mut wgpu::CommandEncoder>
 /// sharp at it (`--glyph-scale`), as a Roblox client draws a SurfaceGui; an r-interface without the option draws
 /// as without it, and the report says so ([`OLD_R_INTERFACE_GLYPHS`]). `base` holds the work directories
 /// (`<base>/work`).
-pub fn render(r_interface: &Path, requests: &[Request], scale: f32, glyph_scale: Option<f32>, base: &Path, offline: bool) -> Result<(Vec<Image>, Report)> {
+pub fn render(r_interface: &Installation, requests: &[Request], scale: f32, glyph_scale: Option<f32>, base: &Path, offline: bool) -> Result<(Vec<Image>, Report)> {
 	let mut none: Option<DirectConsumer<'_, ()>> = None;
 	let (rendered, report) = render_with_offset(r_interface, requests, 0, scale, glyph_scale, base, offline, &mut none)?;
 	let images = rendered
@@ -572,7 +703,7 @@ pub fn render(r_interface: &Path, requests: &[Request], scale: f32, glyph_scale:
 /// [`render`], letting `consume` read each atlas's cells straight from an in-process `r-interface`'s borrowed frame target
 /// when [`InProcess::render_guis_into`] or [`InProcess::render_dom_into`] is supported.
 pub(super) fn render_with<T>(
-	r_interface: &Path,
+	r_interface: &Installation,
 	requests: &[Request],
 	scale: f32,
 	glyph_scale: Option<f32>,
@@ -586,7 +717,7 @@ pub(super) fn render_with<T>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_with_offset<T>(
-	r_interface: &Path,
+	r_interface: &Installation,
 	requests: &[Request],
 	offset: usize,
 	scale: f32,
@@ -1104,7 +1235,7 @@ fn atlas_cells(texture: Arc<wgpu::Texture>, sizes: &[(u32, u32)], cells: &[(u32,
 
 #[allow(clippy::too_many_arguments)]
 fn render_atlas_with<T>(
-	r_interface: &Path,
+	r_interface: &Installation,
 	requests: &[Request],
 	offset: usize,
 	sizes: &[(u32, u32)],
@@ -1322,7 +1453,7 @@ fn timing_of(repeats: &[u32]) -> Option<Timing> {
 /// What `r-interface` does with a run's calls and hits, `None` when it draws no Roblox GUI in play mode (v0.14.0 and older:
 /// [`OLD_R_INTERFACE_CHROME`]). r-interface's builds differ in it and its version and scene.json do not say so: one short run does, once a
 /// build (kept in `base` and by this process).
-pub(crate) fn chrome_timing(r_interface: &Path, base: &Path, offline: bool) -> Result<Option<Timing>> {
+pub(crate) fn chrome_timing(r_interface: &Installation, base: &Path, offline: bool) -> Result<Option<Timing>> {
 	let mut known = TIMINGS.lock();
 	let find = |known: &[(String, Option<Timing>)], build: &str| known.iter().find(|(of, _)| of == build).map(|(_, timing)| *timing);
 	let build = revision(r_interface);
@@ -1347,14 +1478,7 @@ pub(crate) fn chrome_timing(r_interface: &Path, base: &Path, offline: bool) -> R
 	let play = Play { device: "desktop", sequence: Some(Sequence { frames: TIMING_FRAMES, images: false }) };
 	let run = Atlas { model: &fixture, viewport: "640x360".into(), scale: "1".into(), glyph_scale: None, empty: &empty, out: &out, offline, play: Some(play) };
 	let call = Instant::now();
-	let (summary, how) = match direct::sequence(r_interface, &run) {
-		Some(summary) => (summary, "service"),
-		None => {
-			let summary = through_node(r_interface, &run)?;
-			direct::found_after_node(r_interface);
-			(summary, "node")
-		}
-	};
+	let (summary, how) = draw_sequence(r_interface, &run)?;
 	let _ = std::fs::remove_dir_all(&out);
 	let repeats: Vec<u32> = summary["repeats"].as_array().context("r-interface's sequence said nothing of its frames")?.iter().filter_map(|index| Some(index.as_u64()? as u32)).collect();
 	let timing = timing_of(&repeats);
@@ -1385,7 +1509,7 @@ fn report_problems(summary: &serde_json::Value, report: &mut Report, of: &str) {
 /// Roblox's own GUI drawn by r-interface as a play-mode client running `chrome`'s fixture draws it, alone over a transparent
 /// background: the image of the view (`canvas` at `scale`, straight alpha). `base` holds the work directories
 /// (`<base>/work`).
-pub fn render_chrome(r_interface: &Path, chrome: &Chrome, base: &Path, offline: bool) -> Result<(Image, Report)> {
+pub fn render_chrome(r_interface: &Installation, chrome: &Chrome, base: &Path, offline: bool) -> Result<(Image, Report)> {
 	let started = Instant::now();
 	let mut report = Report::default();
 	let slot = Slot::take();
@@ -1448,7 +1572,7 @@ pub(crate) fn draws_runs(canvas: [f32; 2], scale: f32) -> bool {
 
 /// Roblox's own GUI in several states, drawn by one `r-interface sequence` of a run that goes through them: the wanted frames'
 /// images, each as [`render_chrome`] of its state draws it (r-interface's frames are its renders of their moments).
-pub(crate) fn render_chrome_run(r_interface: &Path, chrome: &ChromeRun, base: &Path, offline: bool) -> Result<(Vec<Image>, Report)> {
+pub(crate) fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, base: &Path, offline: bool) -> Result<(Vec<Image>, Report)> {
 	let started = Instant::now();
 	let mut report = Report::default();
 	let slot = Slot::take();
@@ -1473,14 +1597,7 @@ pub(crate) fn render_chrome_run(r_interface: &Path, chrome: &ChromeRun, base: &P
 		play: Some(Play { device: chrome.device, sequence: Some(Sequence { frames: chrome.frames, images: true }) }),
 	};
 	let call = Instant::now();
-	let (summary, how) = match direct::sequence(r_interface, &run) {
-		Some(summary) => (summary, "service"),
-		None => {
-			let summary = through_node(r_interface, &run)?;
-			direct::found_after_node(r_interface);
-			(summary, "node")
-		}
-	};
+	let (summary, how) = draw_sequence(r_interface, &run)?;
 	let profile = std::env::var_os("R_OBJECT_PROFILE").is_some();
 	if profile {
 		eprintln!("profile: r-interface chrome run of {} frames, {} wanted, {width}x{height} {:.1} ms ({how}) seconds {}", chrome.frames, chrome.wanted.len(), call.elapsed().as_secs_f64() * 1000.0, summary["seconds"]);
@@ -1596,28 +1713,45 @@ fn render_through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::
 	Ok(summary)
 }
 
-/// `r-interface render --model` (or a run's `r-interface sequence`) through Node (which starts or replaces r-interface's render service as
-/// needed); the summary it prints.
-fn through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::Value> {
-	let mut command = Command::new(node());
-	// r-interface finds its credentials itself, through the env files' paths it inherits: never the API key's value
-	r_object_assets::hide_api_key(&mut command);
+/// A run's frames ([`Sequence`]) drawn into its output directory: what its summary says of them, and what drew it.
+fn draw_sequence(r_interface: &Installation, atlas: &Atlas) -> Result<(serde_json::Value, &'static str)> {
+	if r_interface.is_program() {
+		return Ok((through_program(r_interface, atlas)?, "program"));
+	}
+	if let Some(summary) = direct::sequence(r_interface, atlas) {
+		return Ok((summary, "service"));
+	}
+	let summary = through_node(r_interface, atlas)?;
+	direct::found_after_node(r_interface);
+	Ok((summary, "node"))
+}
+
+/// `r-interface render --model` (or a run's `r-interface sequence`) by the release program itself, in a process of its own: the
+/// summary cli/r-interface.mjs would print, made from the result it prints and the files it wrote. Fails on a render not
+/// drawn over a transparent background.
+fn through_program(r_interface: &Installation, atlas: &Atlas) -> Result<serde_json::Value> {
+	let started = Instant::now();
+	let mut command = r_interface.command();
+	draw_arguments(&mut command, atlas);
+	command.arg("--dir").arg(atlas.out);
+	let result = run(command, r_interface)?;
+	let seconds = started.elapsed().as_secs_f64();
+	match atlas.sequence() {
+		Some(_) => Ok(direct::sequence_summary(&result, seconds)),
+		None => direct::summary(r_interface, atlas.out, &result, seconds),
+	}
+}
+
+/// The command, the source, the view and the empty project of `atlas`, the same through Node and to the program.
+fn draw_arguments(command: &mut Command, atlas: &Atlas) {
 	command
-		.arg(r_interface.join("cli").join("r-interface.mjs"))
 		.arg(if atlas.sequence().is_some() { "sequence" } else { "render" })
 		.arg(atlas.source_flag())
 		.arg(atlas.model)
 		.args(atlas.draw_args())
 		.arg("--roots")
 		.arg(atlas.empty)
-		.arg("--no-snapshots")
-		.arg("--out")
-		.arg(atlas.out)
-		.arg("--json")
-		.current_dir(r_interface)
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped());
+		.arg("--no-snapshots");
 	if let Some(sequence) = atlas.sequence() {
 		command.args(["--from", CHROME_TIME, "--fps", "60", "--no-video", "--frames"]).arg(sequence.frames.to_string());
 		if !sequence.images {
@@ -1627,6 +1761,23 @@ fn through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::Value> 
 	if atlas.offline {
 		command.arg("--offline");
 	}
+}
+
+/// `r-interface render --model` (or a run's `r-interface sequence`) through Node (which starts or replaces r-interface's render service as
+/// needed); the summary it prints.
+fn through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::Value> {
+	let mut command = Command::new(node());
+	command.arg(r_interface.join("cli").join("r-interface.mjs"));
+	draw_arguments(&mut command, atlas);
+	command.arg("--out").arg(atlas.out).arg("--json").current_dir(r_interface);
+	run(command, &node())
+}
+
+/// Runs a `command` of r-interface's (`by`: the program it starts) and returns the JSON line it prints.
+fn run(mut command: Command, by: &Path) -> Result<serde_json::Value> {
+	// r-interface finds its credentials itself, through the env files' paths it inherits: never the API key's value
+	r_object_assets::hide_api_key(&mut command);
+	command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 	// the Vulkan drivers a render service was started with are its own (service::RememberedGpu): r-interface
 	// chooses its GPU among all of them, as always
 	if std::env::var_os("R_OBJECT_VULKAN_ADAPTER").is_some() {
@@ -1642,16 +1793,10 @@ fn through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::Value> 
 	{
 		command.env("R_INTERFACE_COOKIE_ENV", path);
 	}
-	// the render service has no console: without this every Node gets a new one (400-500 ms a call)
-	#[cfg(windows)]
-	{
-		use std::os::windows::process::CommandExt;
-		const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-		command.creation_flags(CREATE_NO_WINDOW);
-	}
+	no_window(&mut command);
 	// r-interface's native helper outlives the call: it must not take this process's stdout along
 	crate::private_std_handles();
-	let mut child = command.spawn().with_context(|| format!("starting {} for r-interface", node().display()))?;
+	let mut child = command.spawn().with_context(|| format!("starting {} for r-interface", by.display()))?;
 	// a first run after an r-interface update builds its native app (minutes)
 	let deadline = Instant::now() + Duration::from_secs(600);
 	let mut stdout = child.stdout.take().context("r-interface stdout")?;
@@ -1699,6 +1844,8 @@ mod direct {
 
 	/// An image's width, height and straight-alpha RGBA rows.
 	type Rows = (u32, u32, Vec<u8>);
+	/// An atlas drawn: its summary, its pixels where they came back with it (else in its render.png), and what drew it.
+	type Drawn = (serde_json::Value, Option<Rows>, &'static str);
 	use crate::service::{http, token};
 
 	/// Environment variables r-interface's engine reads (cli/client.mjs ENGINE_ENV): sent as they are in this
@@ -1784,7 +1931,7 @@ mod direct {
 
 	/// Renders via r-interface's running service (discovering an already-running one on first call without
 	/// spawning Node), falling back to a single serialized Node invocation to start or replace it.
-	pub(super) fn render_or_node(r_interface: &Path, atlas: &Atlas) -> Result<(serde_json::Value, Option<(u32, u32, Vec<u8>)>, &'static str)> {
+	pub(super) fn render_or_node(r_interface: &Installation, atlas: &Atlas) -> Result<Drawn> {
 		if let Some(drawer) = super::IN_PROCESS.get() {
 			if atlas.sequence().is_some() {
 				bail!("{} draws no sequences", drawer.name());
@@ -1795,6 +1942,9 @@ mod direct {
 			let (summary, pixels) = pixel_summary(&result, rows, started.elapsed().as_secs_f64()).with_context(|| format!("{} drew no transparent image of the expected size", drawer.name()))?;
 			return Ok((summary, Some(pixels), "in process"));
 		}
+		if r_interface.is_program() {
+			return Ok((through_program(r_interface, atlas)?, None, "program"));
+		}
 		if let Some((summary, pixels)) = render(r_interface, atlas) {
 			return Ok((summary, pixels, "service"));
 		}
@@ -1804,7 +1954,7 @@ mod direct {
 		}
 		let _guard = STARTUP.lock();
 		// Another worker may have started the service while we waited.
-		let known = FOUND.lock().as_ref().and_then(|map| map.get(r_interface).cloned());
+		let known = FOUND.lock().as_ref().and_then(|map| map.get(&r_interface.path).cloned());
 		if let Some(found) = known
 			&& let Some((summary, pixels)) = render_with_found(r_interface, atlas, found)
 		{
@@ -2054,7 +2204,11 @@ mod direct {
 			forget(r_interface);
 			return None;
 		}
-		let result = &json["result"];
+		Some(sequence_summary(&json["result"], started.elapsed().as_secs_f64()))
+	}
+
+	/// What a sequence's result says of its frames, as cli/r-interface.mjs's summary names it.
+	pub(super) fn sequence_summary(result: &serde_json::Value, seconds: f64) -> serde_json::Value {
 		let mut missing: Vec<serde_json::Value> = Vec::new();
 		for entry in ["missingImages", "assetErrors"].into_iter().flat_map(|key| result[key].as_array().cloned().unwrap_or_default()) {
 			if !missing.contains(&entry) {
@@ -2063,15 +2217,15 @@ mod direct {
 		}
 		let diagnostics = &result["diagnostics"];
 		let script_errors = diagnostics["output"].as_array().into_iter().flatten().filter(|entry| entry["kind"] == "error").count();
-		Some(serde_json::json!({
+		serde_json::json!({
 			"status": result["status"],
 			"size": result["size"],
 			"repeats": result["repeats"],
 			"missingImages": missing,
 			"missingFonts": diagnostics["missingFontAssets"].as_array().cloned().unwrap_or_default(),
 			"scriptErrors": script_errors,
-			"seconds": (started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
-		}))
+			"seconds": (seconds * 1000.0).round() / 1000.0,
+		})
 	}
 
 	/// The engine arguments cli/r-interface.mjs builds for `r-interface render --model` of `atlas`.
@@ -2087,7 +2241,7 @@ mod direct {
 	/// cli/r-interface.mjs's summary of a render from the service's result and the files it wrote: missing
 	/// images (the manifest's entries with an error), missing fonts and script errors (the scene's
 	/// diagnostics), render errors. Fails, as Node does, on a scene drawn over a background.
-	fn summary(r_interface: &Path, out: &Path, result: &serde_json::Value, seconds: f64) -> Result<serde_json::Value> {
+	pub(super) fn summary(r_interface: &Path, out: &Path, result: &serde_json::Value, seconds: f64) -> Result<serde_json::Value> {
 		let scene: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("scene.json")).context("r-interface's scene.json")?).context("r-interface's scene.json")?;
 		if !scene.get("background").is_some_and(serde_json::Value::is_null) {
 			bail!("r-interface at {} has no transparent backgrounds (update it)", r_interface.display());
@@ -2440,18 +2594,18 @@ mod tests {
 		// beside r-object's checkout
 		let beside = locate_with_diagnosed(None, None, Some(checkout.clone()), None, None).unwrap().unwrap();
 		assert!(direct(&beside), "{}", beside.display());
-		assert_eq!(beside, name);
+		assert_eq!(beside, Installation::checkout(name.clone()));
 		// R_OBJECT_R_INTERFACE and R_INTERFACE_HOME given through `..` and `.`, as a directory or as cli/r-interface.mjs
 		let through = checkout.join("..").join(".").join("r-interface");
-		assert_eq!(locate_with_diagnosed(Some(through.clone().into_os_string()), None, None, None, None), Ok(Some(name.clone())));
-		assert_eq!(locate_with_diagnosed(None, Some(through.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(name.clone())));
+		assert_eq!(locate_with_diagnosed(Some(through.clone().into_os_string()), None, None, None, None), Ok(Some(Installation::checkout(name.clone()))));
+		assert_eq!(locate_with_diagnosed(None, Some(through.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(Installation::checkout(name.clone()))));
 		// through a symbolic link, as Node resolves the path it loads r-interface.mjs from
 		#[cfg(unix)]
 		{
 			let link = root.join("link");
 			std::os::unix::fs::symlink(&r_interface, &link).unwrap();
-			assert_eq!(locate_with_diagnosed(Some(link.clone().into_os_string()), None, None, None, None), Ok(Some(name.clone())));
-			assert_eq!(locate_with_diagnosed(None, Some(link.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(name.clone())));
+			assert_eq!(locate_with_diagnosed(Some(link.clone().into_os_string()), None, None, None, None), Ok(Some(Installation::checkout(name.clone()))));
+			assert_eq!(locate_with_diagnosed(None, Some(link.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(Installation::checkout(name.clone()))));
 		}
 
 		let _ = std::fs::remove_dir_all(&root);
@@ -2478,14 +2632,14 @@ mod tests {
 		let path_env = std::env::join_paths([on_path.join("cli")]).unwrap();
 
 		// R_OBJECT_R_INTERFACE wins over R_INTERFACE_HOME, sibling, and PATH
-		assert_eq!(locate_with_diagnosed(Some(env_r_object.as_os_str().to_os_string()), Some(env_home.as_os_str().to_os_string()), Some(checkout.clone()), Some(path_env.clone()), None), Ok(Some(env_r_object.clone())));
+		assert_eq!(locate_with_diagnosed(Some(env_r_object.as_os_str().to_os_string()), Some(env_home.as_os_str().to_os_string()), Some(checkout.clone()), Some(path_env.clone()), None), Ok(Some(Installation::checkout(env_r_object.clone()))));
 		// R_INTERFACE_HOME works when R_OBJECT_R_INTERFACE is unset (directory or direct cli/r-interface.mjs path)
-		assert_eq!(locate_with_diagnosed(None, Some(env_home.as_os_str().to_os_string()), Some(checkout.clone()), Some(path_env.clone()), None), Ok(Some(env_home.clone())));
-		assert_eq!(locate_with_diagnosed(None, Some(env_home.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(env_home.clone())));
+		assert_eq!(locate_with_diagnosed(None, Some(env_home.as_os_str().to_os_string()), Some(checkout.clone()), Some(path_env.clone()), None), Ok(Some(Installation::checkout(env_home.clone()))));
+		assert_eq!(locate_with_diagnosed(None, Some(env_home.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(Installation::checkout(env_home.clone()))));
 		// Explicit stale/invalid R_OBJECT_R_INTERFACE must error loudly and NOT silently fall through to R_INTERFACE_HOME, sibling, or PATH
 		let missing = root.join("missing");
 		let err = locate_with_diagnosed(Some(missing.clone().into_os_string()), Some(env_home.as_os_str().to_os_string()), Some(checkout.clone()), Some(path_env.clone()), None).expect_err("stale R_OBJECT_R_INTERFACE must error");
-		assert!(err.contains("R_OBJECT_R_INTERFACE") && err.contains("not an r-interface checkout"), "unexpected stale R_OBJECT_R_INTERFACE error: {err}");
+		assert!(err.contains("R_OBJECT_R_INTERFACE") && err.contains("neither an r-interface program nor an r-interface checkout"), "unexpected stale R_OBJECT_R_INTERFACE error: {err}");
 		// Sibling beside checkout wins over PATH when env vars are unset
 		let found_sibling = locate_with_diagnosed(None, None, Some(checkout), Some(path_env.clone()), None).unwrap().unwrap();
 		assert_eq!(found_sibling.canonicalize().unwrap(), sibling.canonicalize().unwrap());
@@ -2504,5 +2658,79 @@ mod tests {
 		assert_eq!(locate_with_diagnosed(None, None, None, None, None), Ok(None));
 
 		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// The release program draws where no checkout is found: the one R_OBJECT_R_INTERFACE names (a path, or a name on the PATH),
+	/// else the first on the PATH, after every checkout there.
+	#[test]
+	fn locate_falls_back_to_the_release_program() {
+		let root = std::env::temp_dir().join(format!("r-object-r-interface-program-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let file = if cfg!(windows) { "r-interface.exe" } else { "r-interface" };
+		let program = |folder: &str| {
+			let dir = root.join(folder);
+			std::fs::create_dir_all(&dir).unwrap();
+			std::fs::write(dir.join(file), "").unwrap();
+			plain(&dir.join(file))
+		};
+		let checkout = |folder: &str| {
+			let cli = root.join(folder).join("cli");
+			std::fs::create_dir_all(&cli).unwrap();
+			std::fs::write(cli.join("r-interface.mjs"), "").unwrap();
+			named(&root.join(folder))
+		};
+		let (installed, first, second) = (program("installed"), program("first"), program("second"));
+		// a folder of that name is not the program
+		std::fs::create_dir_all(root.join("folder").join(file)).unwrap();
+		let path = std::env::join_paths([root.join("folder"), root.join("first"), root.join("second")]).unwrap();
+		let found = |path: &Path| Ok(Some(Installation::program(path.to_path_buf(), None)));
+
+		// named: a path before the PATH's, a bare name on the PATH, a relative path from the caller's folder
+		assert_eq!(locate_with_diagnosed(Some(installed.clone().into_os_string()), None, None, Some(path.clone()), None), found(&installed));
+		assert_eq!(locate_with_diagnosed(Some("r-interface".into()), None, None, Some(path.clone()), None), found(&first));
+		let here = locate_with_diagnosed(Some(Path::new("second").join(file).into_os_string()), None, None, None, Some(&root)).unwrap().unwrap();
+		assert_eq!(here, Installation::program(second, Some(&root)));
+		// it is started in the folder it was found for, or where this process works when that one is gone
+		assert_eq!(here.command().get_current_dir(), Some(plain(&root).as_path()));
+		assert_eq!(Installation::program(first.clone(), Some(&root.join("gone"))).command().get_current_dir(), None);
+		// a script outside a checkout, and a folder without one, are neither
+		std::fs::write(root.join("r-interface.mjs"), "").unwrap();
+		for neither in [root.join("r-interface.mjs"), root.join("folder"), root.join("missing")] {
+			let error = locate_with_diagnosed(Some(neither.into_os_string()), None, None, Some(path.clone()), None).unwrap_err();
+			assert!(error.starts_with("R_OBJECT_R_INTERFACE points at ") && error.contains("neither an r-interface program nor an r-interface checkout"), "{error}");
+		}
+
+		// nothing named: the first on the PATH
+		assert_eq!(locate_with_diagnosed(None, Some(root.join("missing").into_os_string()), Some(root.join("missing")), Some(path.clone()), None), found(&first));
+		// a checkout wins: R_INTERFACE_HOME's, the one beside r-object's, and one on the PATH behind the program
+		let at_home = checkout("home");
+		assert_eq!(locate_with_diagnosed(None, Some(at_home.clone().into_os_string()), None, Some(path.clone()), None), Ok(Some(Installation::checkout(at_home))));
+		let beside = checkout("workspace/r-interface");
+		std::fs::create_dir_all(root.join("workspace").join("r-object")).unwrap();
+		assert_eq!(locate_with_diagnosed(None, None, Some(root.join("workspace").join("r-object")), Some(path.clone()), None), Ok(Some(Installation::checkout(beside))));
+		let on_path = checkout("behind");
+		let behind = std::env::join_paths(std::env::split_paths(&path).chain([on_path.join("cli")])).unwrap();
+		let wins = locate_with_diagnosed(None, None, None, Some(behind), None).unwrap().unwrap();
+		assert!(!wins.is_program() && wins.canonicalize().unwrap() == on_path.canonicalize().unwrap(), "{wins:?}");
+
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// The program takes what Node takes but for the name of its output directory, and no option only Node knows.
+	#[test]
+	fn the_program_is_asked_for_what_node_is() {
+		let (model, empty, out) = (Path::new("atlas.rbxm"), Path::new("project"), Path::new("out"));
+		let arguments = |atlas: &Atlas| {
+			let mut command = Command::new("r-interface");
+			draw_arguments(&mut command, atlas);
+			command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+		};
+		let atlas = Atlas { model, viewport: "64x40".into(), scale: "6".into(), glyph_scale: Some("1".into()), empty, out, offline: true, play: None };
+		assert_eq!(arguments(&atlas), "render --model atlas.rbxm --viewport 64x40 --scale 6 --glyph-scale 1 --time 0 --background transparent --roots project --no-snapshots --offline");
+		let run = Atlas { glyph_scale: None, offline: false, play: Some(Play { device: "desktop", sequence: Some(Sequence { frames: 40, images: false }) }), ..atlas };
+		assert_eq!(
+			arguments(&run),
+			"sequence --fixture atlas.rbxm --viewport 64x40 --scale 6 --background transparent --mode play --device desktop --roots project --no-snapshots --from 1 --fps 60 --no-video --frames 40 --no-png"
+		);
 	}
 }

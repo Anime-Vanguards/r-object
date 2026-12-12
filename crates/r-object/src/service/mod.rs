@@ -116,8 +116,14 @@ pub fn build_id() -> String {
 /// Online and `--offline` clients of the same build share one service; offline requests pass
 /// `X-R-Object-Offline: 1` and run on an offline handle sharing the GPU device, pipelines and caches.
 pub fn service_id(build: &str, offline: bool) -> String {
-	id_of(build, offline, std::env::vars())
+	// (with an r-interface program installed or named since, a command gets a service of its own: the one running has the
+	// environment it was started in, and would go on saying that there is none)
+	let program = crate::render::r_interface::locate().filter(|found| found.is_program()).map(|found| (R_INTERFACE_PROGRAM.to_string(), found.display().to_string()));
+	id_of(build, offline, std::env::vars().chain(program))
 }
+
+/// What [`service_id`] calls the r-interface program its service draws GUIs with (render::r_interface), beside the settings.
+const R_INTERFACE_PROGRAM: &str = "r-interface program";
 
 /// The binary of a [`service_id`].
 pub fn build_of(id: &str) -> &str {
@@ -165,7 +171,7 @@ fn id_of(build: &str, _offline: bool, environment: impl Iterator<Item = (String,
 /// ([`crate::CALLER_SETTINGS`], `R_OBJECT_PARTICLE_SALT`).
 fn changes_output(name: &str) -> bool {
 	const NAMES: [&str; 14] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MESH_LODS", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_SCENE_REUSE", "R_OBJECT_TRANSCODES", "R_OBJECT_TRANSCODE_VERSION", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264"];
-	NAMES.contains(&name) || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
+	NAMES.contains(&name) || name == R_INTERFACE_PROGRAM || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
 }
 
 pub struct ServeOptions {
@@ -1459,6 +1465,8 @@ mod tests {
 		// the command's own business leaves a service shareable
 		assert_eq!(id_of("0.1.0-1-2", false, set("R_OBJECT_STATE_DIR", "x")), online);
 		assert_eq!(id_of("0.1.0-1-2", false, set("R_OBJECT_NO_SERVICE", "1")), online);
+		// another r-interface program draws other GUIs
+		assert_ne!(id_of("0.1.0-1-2", false, set(R_INTERFACE_PROGRAM, "r-interface")), online);
 	}
 
 	/// One online service answers `X-R-Object-Offline: 1` requests without touching the network, serves

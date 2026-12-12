@@ -4224,8 +4224,13 @@ impl Renderer {
 		if !ahead {
 			return None;
 		}
-		// Only `guis` and `play` are read by `guis_ahead` (never `parts`, `particles`, `beams`, etc.).
-		let gui_scene = Scene { guis: scene.guis.clone(), play: scene.play, ..Scene::default() };
+		// Only `guis`, `play` and `folder` are read by `guis_ahead` (never `parts`, `particles`, `beams`, etc.).
+		let gui_scene = Scene {
+			guis: scene.guis.clone(),
+			play: scene.play,
+			folder: scene.folder.clone(),
+			..Scene::default()
+		};
 		let views = views.to_vec();
 		let renderer = Arc::clone(self);
 		let (send, found) = std::sync::mpsc::sync_channel(1);
