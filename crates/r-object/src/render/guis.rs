@@ -1891,9 +1891,9 @@ impl Renderer {
 		let r_interface = match r_interface::locate_diagnosed() {
 			Ok(Some(r_interface)) => r_interface,
 			Ok(None) => {
-				warnings.push(format!("{} GUIs not drawn: r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to an r-interface checkout, put one beside this one, or put r-interface on PATH)", missing.len()));
+				warnings.push(format!("{} GUIs not drawn: r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to an r-interface source checkout, or put one beside this one; an r-interface on PATH counts only when it is inside a checkout, so a release binary alone doesn't draw them)", missing.len()));
 				for (_, key, ..) in &missing {
-					skipped.insert(*key, "r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME)".into());
+					skipped.insert(*key, "r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to a source checkout)".into());
 				}
 				return (textures, images);
 			}
@@ -4264,7 +4264,7 @@ mod tests {
 		// Permanent/unrecoverable causes (missing r-interface or stale R_OBJECT_R_INTERFACE) must NOT be retried at
 		// draw time even if the key is missing from `ready`.
 		for cause in [
-			"r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME)",
+			"r-interface not found (set R_OBJECT_R_INTERFACE or R_INTERFACE_HOME to a source checkout)",
 			"R_OBJECT_R_INTERFACE points at /no/such/r-interface, which is not an r-interface checkout (expected cli/r-interface.mjs)",
 		] {
 			assert!(is_unrecoverable_gui_skip(cause));

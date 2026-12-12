@@ -6,7 +6,7 @@
 //! background, and it is cut back into one image per GUI.
 //!
 //! r-interface is found through `R_OBJECT_R_INTERFACE`, then `R_INTERFACE_HOME` (each a checkout directory or its `cli/r-interface.mjs`),
-//! then beside this checkout (`../r-interface`), then `r-interface` / `r-interface.mjs` on `PATH`; Node through
+//! then beside this checkout (`../r-interface`), then an `r-interface` / `r-interface.mjs` on `PATH` that is inside a checkout; Node through
 //! `R_OBJECT_NODE`, else `node` on the PATH. An atlas goes straight
 //! to r-interface's render service (`r-interface serve`, the same engine arguments `r-interface render --model` sends
 //! it) once an `r-interface render` through Node has started that service and it answers as this checkout's,
@@ -146,7 +146,7 @@ fn locate_with_diagnosed(
 }
 
 /// The r-interface checkout to use, if there is one: `R_OBJECT_R_INTERFACE`, then `R_INTERFACE_HOME`, then a sibling
-/// `../r-interface` beside an `r-object` checkout, then `r-interface` / `r-interface.mjs` on `PATH`.
+/// `../r-interface` beside an `r-object` checkout, then an `r-interface` / `r-interface.mjs` on `PATH` that is inside a checkout.
 /// Returns `Err` when `R_OBJECT_R_INTERFACE` is explicitly set to a path that is not an r-interface checkout instead of
 /// silently falling through to another installation.
 pub fn locate_diagnosed() -> std::result::Result<Option<PathBuf>, String> {
