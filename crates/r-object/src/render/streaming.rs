@@ -21,6 +21,8 @@ enum Key {
 	Image(String, TextureUse),
 	Pack(String),
 	Mesh(String),
+	Union(String),
+	InlineUnion(Arc<Vec<u8>>),
 	Skin(String),
 	Occluder(String),
 }
@@ -60,6 +62,11 @@ impl Renderer {
 	pub(super) fn mesh_stream(&self) -> Option<&Arc<Loads>> {
 		static MESHES: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *MESHES.get_or_init(|| std::env::var("R_OBJECT_STREAM_MESHES").as_deref() != Ok("0")))
+	}
+
+	pub(super) fn union_stream(&self) -> Option<&Arc<Loads>> {
+		static UNIONS: OnceLock<bool> = OnceLock::new();
+		self.stream.as_ref().filter(|_| *UNIONS.get_or_init(|| std::env::var("R_OBJECT_STREAM_UNIONS").as_deref() != Ok("0")))
 	}
 
 	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
@@ -128,6 +135,12 @@ impl MapStream {
 						}
 						Key::Mesh(uri) => {
 							let _ = worker.load_mesh(uri);
+						}
+						Key::Union(uri) => {
+							let _ = worker.load_union(Some(uri), None);
+						}
+						Key::InlineUnion(data) => {
+							let _ = worker.load_union(None, Some(data));
 						}
 						Key::Skin(uri) => {
 							let _ = worker.load_skin_source(uri);
@@ -222,6 +235,14 @@ impl Loads {
 
 	pub(super) fn mesh(self: &Arc<Self>, renderer: &Renderer, uri: &str) -> anyhow::Error {
 		self.request(renderer, Key::Mesh(uri.to_owned()))
+	}
+
+	pub(super) fn union(self: &Arc<Self>, renderer: &Renderer, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>) -> anyhow::Error {
+		let key = match data {
+			Some(data) => Key::InlineUnion(data.clone()),
+			None => Key::Union(asset.expect("union cache key requires an asset or data").to_owned()),
+		};
+		self.request(renderer, key)
 	}
 
 	pub(super) fn skin(self: &Arc<Self>, renderer: &Renderer, uri: &str) -> anyhow::Error {
@@ -477,15 +498,20 @@ mod tests {
 		let mut kept = ClipKept::live();
 		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
 		renderer.render_kept(&scene, &views, &kept).unwrap();
-		for idx in 0..3 {
+		for idx in 0..4 {
+			let union = idx == 3;
+			if union && std::env::var("R_OBJECT_STREAM_UNIONS").as_deref() == Ok("0") {
+				continue;
+			}
 			let uri = format!("rbxassetid://{}", 7033001 + idx);
 			let part = Arc::make_mut(&mut scene.parts[0]);
 			part.class = "MeshPart".into();
 			part.geometry = match idx {
 				1 => Geometry::Special { mesh_type: crate::scene::extract::mesh_type::FILE_MESH, mesh: Some(uri.clone()), scale: Vec3::splat(4.0), offset: Vec3::ZERO },
+				3 => Geometry::Union { asset: Some(uri.clone()), mesh_data: None, initial_size: Vec3::ONE, use_part_color: true },
 				_ => Geometry::MeshPart { mesh: uri.clone(), initial_size: Vec3::ONE, fidelity: 0 },
 			};
-			let key = format!("mesh:{uri}");
+			let key = if union { format!("union:{uri}") } else { format!("mesh:{uri}") };
 			let loader = renderer.with_assets(renderer.assets.clone());
 			let (ready, start) = mpsc::channel();
 			let (release, wait) = mpsc::channel();

@@ -4859,6 +4859,9 @@ impl Renderer {
 			(None, Some(stamped)) => format!("union:{stamped}"),
 			(None, None) => return Err(anyhow!("union without mesh data or AssetId")),
 		};
+		if let Some(stream) = self.union_stream() {
+			return self.meshes.ready(&key).unwrap_or_else(|| Err(stream.union(self, asset, data)));
+		}
 		let mut fresh_cpu: Option<geometry::CpuMesh> = None;
 		let loaded = self.meshes.get_or_load_checked(&key, self.assets.is_offline_view(), || {
 			use resources::{LoadError, LoadOutcome, StampProof};
