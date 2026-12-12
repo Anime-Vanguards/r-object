@@ -29,7 +29,7 @@ pub struct PendingWorldGuis {
 /// them in place of planning and resolving them itself.
 struct AheadGuis {
 	plans: Vec<(Vec<guis::GuiDraw>, Vec<crate::scene::guis::SkippedGui>)>,
-	resolved: Option<(guis::GuiTextures, Vec<String>, HashMap<guis::GuiKey, String>)>,
+	resolved: Option<guis::ResolvedGuis>,
 	/// How long they took on their thread
 	took: std::time::Duration,
 }
@@ -54,6 +54,7 @@ pub struct ClipKept {
 	/// Persistent live-frame GPU scene state (`R_OBJECT_GPU_SCENE=0` disables)
 	live_cache: Mutex<Option<live_gpu::LiveGpuCache>>,
 	maps: streaming::MapStream,
+	window_guis: Mutex<guis::WindowGuis>,
 	/// Persistent per-clip live particle simulation cache (birth-time invariants + LUTs)
 	particle_sim: Mutex<particles::LiveParticleSimCache>,
 	/// Uses the persistent live-frame `GpuScene` fast path ([`ClipKept::live`])
@@ -104,6 +105,7 @@ impl ClipKept {
 			highlights_cache: Mutex::default(),
 			live_cache: Mutex::default(),
 			maps: Default::default(),
+			window_guis: Mutex::default(),
 			particle_sim: Mutex::default(),
 			live_gpu: false,
 			stand_ins: Default::default(),
@@ -2747,6 +2749,15 @@ fn guis_ahead_pool() -> Option<&'static rayon::ThreadPool> {
 	POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(1).thread_name(|_| "r-object-guis-ahead".into()).build().ok()).as_ref()
 }
 
+fn spawn_gui_work(run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+	if let Some(pool) = guis_ahead_pool() {
+		pool.spawn(run);
+	} else {
+		std::thread::Builder::new().name("r-object-guis-ahead".into()).spawn(run)?;
+	}
+	Ok(())
+}
+
 /// A thread pool for parallel work inside cache loaders (see [`Renderer::environment`]).
 pub(crate) fn inner_pool() -> &'static rayon::ThreadPool {
 	INNER_POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(crate::worker_threads()).thread_name(|index| format!("r-object-inner-{index}")).build().expect("inner thread pool"))
@@ -4251,12 +4262,17 @@ impl Renderer {
 		Ok((view.into_reader(stats.room_refused > 0), stats))
 	}
 
+	fn gui_stream(&self) -> Option<&streaming::Loads> {
+		static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+		self.stream.as_deref().filter(|_| *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_GUIS").as_deref() != Ok("0")))
+	}
+
 	fn submit_kept(&self, scene: &Scene, views: &[ViewRequest], kept: &ClipKept) -> Result<(Vec<PendingView<'_>>, RenderStats)> {
 		// (its GUIs on a thread of their own while the scene is prepared, a frame's longest wait (r-interface drawing an animated
 		// GUI) beside its preparation: where no view's camera is placed by the scene's bounds, which the preparation finds,
 		// and the scene is drawn as it is)
 		let ahead = !Self::draws_apart(scene) && views.iter().all(|view| view.layers_alone() || matches!(view.camera, camera::CameraSpec::CFrame { .. } | camera::CameraSpec::LookAt { .. }));
-		if ahead { self.submit_views_guis_ahead(scene, views, kept) } else { self.submit_views(scene, views, None, None, None, None, Some((kept, true))) }
+		if ahead && self.gui_stream().is_none() { self.submit_views_guis_ahead(scene, views, kept) } else { self.submit_views(scene, views, None, None, None, None, Some((kept, true))) }
 	}
 
 	/// Starts planning and resolving `scene`'s GUIs for `views` on the dedicated GUI-ahead thread so they overlap
@@ -4280,11 +4296,7 @@ impl Renderer {
 		let run = move || {
 			let _ = send.send(renderer.guis_ahead(&gui_scene, &views));
 		};
-		if let Some(pool) = guis_ahead_pool() {
-			pool.spawn(run);
-		} else {
-			std::thread::Builder::new().name("r-object-guis-ahead".into()).spawn(run).ok()?;
-		}
+		spawn_gui_work(run).ok()?;
 		Some(PendingWorldGuis { found })
 	}
 
@@ -4558,6 +4570,11 @@ impl Renderer {
 				stats.gui_report.record_skipped(skip.path, skip.reason);
 			}
 			gui_plans.push(draws);
+		}
+		// Window views use the same current plan, including cameras placed from
+		// prepared bounds. Only complete renders join the GUI worker.
+		if let (Some(loads), Some((clip, true))) = (self.gui_stream(), kept) {
+			found_resolved = Some(clip.window_guis.lock().resolve(self, scene, &mut gui_plans, loads, Instant::now()));
 		}
 		let gui_draws: Vec<&guis::GuiDraw> = gui_plans.iter().flatten().collect();
 		if !gui_draws.is_empty() {

@@ -455,6 +455,10 @@ impl Loads {
 		self.done.notify_all();
 	}
 
+	pub(super) fn defer_capture(&self) {
+		self.requested.store(true, Ordering::Release);
+	}
+
 	pub(super) fn detail(self: &Arc<Self>, renderer: &Renderer) {
 		self.geometry_pending.store(true, Ordering::Release);
 		self.schedule(renderer, Key::Detail);
@@ -507,7 +511,7 @@ impl Loads {
 	}
 
 	fn schedule(self: &Arc<Self>, renderer: &Renderer, key: Key) -> bool {
-		self.requested.store(true, Ordering::Release);
+		self.defer_capture();
 		let queue = self.queue.get_or_init(|| MapStream::workers(renderer, self));
 		let mut pending = self.pending.lock();
 		if pending.insert(key.clone(), Instant::now()).is_none() {

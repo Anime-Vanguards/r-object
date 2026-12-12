@@ -779,6 +779,7 @@ pub struct GuiFailures {
 }
 
 /// A GUI as a view draws it.
+#[derive(Clone)]
 pub(super) struct GuiDraw {
 	/// The GUI's index in `Scene::guis`.
 	pub(super) gui: usize,
@@ -807,6 +808,7 @@ pub(super) struct GuiDraw {
 /// A framed ViewportFrame of a GUI draw (scene::guis::Framed): its world drawn by its own camera at
 /// about the size the view shows the frame, laid inside the frame's rect under what the GUI draws over
 /// it (`over`'s image; none when nothing does).
+#[derive(Clone)]
 struct FramedDraw {
 	/// Its index in the GUI's viewports.
 	viewport: usize,
@@ -855,11 +857,15 @@ impl GuiDraw {
 		if *fit == self.key.fit() {
 			return self.corners;
 		}
+		self.corners_in(fit.extent(self.key.canvas()))
+	}
+
+	fn corners_in(&self, extent: [f32; 4]) -> [Vec3; 4] {
 		let [left, top, right, bottom] = self.key.extent();
 		let [a, b, c, _] = self.corners;
 		let (across, down) = ((b - a) / (right - left), (c - a) / (bottom - top));
 		let at = |x: f32, y: f32| a + across * (x - left) + down * (y - top);
-		let [left, top, right, bottom] = fit.extent(self.key.canvas());
+		let [left, top, right, bottom] = extent;
 		[at(left, top), at(right, top), at(left, bottom), at(right, bottom)]
 	}
 
@@ -1595,6 +1601,213 @@ fn frame_batches<'a>(guis: Vec<FrameImage<'a>>, fits: &HashMap<GuiKey, Fit>) -> 
 /// The GUI textures a render draws with, by key: resolved ahead of it so that its GPU slot never
 /// waits on r-interface ([`Renderer::resolve_frame_guis`], [`Renderer::upload_frame_guis`]).
 pub type GuiTextures = HashMap<GuiKey, Arc<GuiTexture>>;
+
+pub(super) type ResolvedGuis = (GuiTextures, Vec<String>, HashMap<GuiKey, String>);
+
+/// Only a picture travels between frames. The view always plans the visible
+/// quads, their corners, clipping, sort order and ViewportFrames anew.
+#[derive(Default)]
+pub(super) struct WindowGuis {
+	pending: Option<std::sync::mpsc::Receiver<ResolvedGuis>>,
+	displays: HashMap<Display, DisplayState>,
+}
+
+// Paths need not be unique. Count equal names in scene order, before culling.
+// Keep views separate and never carry overflowing pixels into a clipped canvas.
+#[derive(PartialEq, Eq, Hash)]
+struct Display {
+	path: String,
+	ordinal: usize,
+	view: usize,
+	surface: bool,
+	clips: bool,
+}
+
+#[derive(Default)]
+struct DisplayState {
+	picture: Option<Moment>,
+	request: Option<Moment>,
+	/// Its last update could not be drawn.
+	failed: bool,
+}
+
+/// One moment of a display: its image and what it draws over each framed
+/// ViewportFrame. They change together, so they are shown together. The worlds
+/// in the frames are always the current ones.
+struct Moment {
+	key: GuiKey,
+	/// By the frame's index in the GUI's viewports.
+	overs: Vec<(usize, Option<GuiKey>)>,
+	textures: Vec<(GuiKey, Arc<GuiTexture>)>,
+	sampled: Instant,
+}
+
+impl Moment {
+	fn of(draw: &GuiDraw, sampled: Instant) -> Self {
+		Self { key: draw.key, overs: draw.framed.iter().map(|framed| (framed.viewport, framed.over)).collect(), textures: Vec::new(), sampled }
+	}
+
+	/// Takes its images out of `found`; whether its own is there. What draws
+	/// over a frame can be missing only where drawing it failed.
+	fn fill(&mut self, found: &GuiTextures) -> bool {
+		let keys = std::iter::once(self.key).chain(self.overs.iter().filter_map(|(_, over)| *over));
+		self.textures = keys.filter_map(|key| Some((key, found.get(&key)?.clone()))).collect();
+		found.contains_key(&self.key)
+	}
+
+	/// `draw` with these images: on today's quad, over today's worlds. Every
+	/// frame's world stays in view: one the picture does not know yet has nothing
+	/// drawn over it until the next.
+	fn put_on(&self, draw: &mut GuiDraw, textures: &mut GuiTextures) {
+		// A moving billboard can change resolution every frame. Map the
+		// picture's margins onto today's canvas.
+		if draw.key.extent() != self.key.extent() {
+			draw.corners = draw.corners_in(self.key.extent());
+		}
+		draw.key = self.key;
+		for framed in &mut draw.framed {
+			framed.over = self.overs.iter().find(|(viewport, _)| *viewport == framed.viewport).and_then(|(_, over)| *over);
+		}
+		textures.extend(self.textures.iter().cloned());
+	}
+}
+
+// A display keeps its picture for as long as the next one loads. Never leave an
+// old one up indefinitely if its update fails or the worker stops.
+const MAX_PICTURE_AGE: Duration = Duration::from_secs(1);
+
+impl WindowGuis {
+	fn collect(&mut self) -> ResolvedGuis {
+		use std::sync::mpsc::TryRecvError;
+		let Some(pending) = &self.pending else { return Default::default() };
+		let result = match pending.try_recv() {
+			Ok(result) => result,
+			Err(TryRecvError::Empty) => return Default::default(),
+			Err(TryRecvError::Disconnected) => (HashMap::new(), vec!["GUI worker stopped".into()], HashMap::new()),
+		};
+		self.pending = None;
+		for display in self.displays.values_mut() {
+			// Publish even if the animation has already moved on. Requiring
+			// the current hash here would starve a continuously changing GUI.
+			if let Some(mut picture) = display.request.take() {
+				display.failed = !picture.fill(&result.0);
+				if !display.failed {
+					display.picture = Some(picture);
+				}
+			}
+		}
+		result
+	}
+
+	/// At most one batch per clip. While it runs there is no queue of
+	/// intermediate animation frames. Its successor samples the latest scene.
+	pub(super) fn resolve(&mut self, renderer: &Renderer, scene: &Scene, plans: &mut [Vec<GuiDraw>], loads: &super::streaming::Loads, now: Instant) -> ResolvedGuis {
+		let (mut textures, mut warnings, failures) = self.collect();
+		let mut next = HashMap::new();
+		let mut counts = HashMap::new();
+		let ordinals: Vec<_> = scene.guis.iter().map(|gui| {
+			let count = counts.entry(gui.path.as_str()).or_insert(0);
+			*count += 1;
+			*count
+		}).collect();
+		let mut missing = Vec::new();
+		let mut behind = 0;
+		let mut oldest = Duration::ZERO;
+		let mut reused = 0;
+		let mut shown = Vec::new();
+		for (view, draw) in plans.iter_mut().enumerate().flat_map(|(view, draws)| draws.iter_mut().map(move |draw| (view, draw))) {
+			let gui = &scene.guis[draw.gui];
+			let mut cold = false;
+			for key in draw.keys() {
+				if let std::collections::hash_map::Entry::Vacant(entry) = textures.entry(key) {
+					if let Some(texture) = renderer.gui_textures.get(&key) {
+						entry.insert(texture);
+					} else {
+						cold = true;
+					}
+				}
+			}
+			if cold {
+				behind += 1;
+				if self.pending.is_none() {
+					missing.push(draw.clone());
+				}
+			}
+			let there = |key: &GuiKey| textures.contains_key(key) || failures.contains_key(key);
+			shown.push(draw.keys().all(|key| there(&key)));
+			if world_kind(gui).is_none() {
+				continue;
+			}
+			let id = Display {
+				path: gui.path.clone(),
+				ordinal: ordinals[draw.gui],
+				view,
+				surface: matches!(gui.kind, GuiKind::Surface(_)),
+				clips: draw.key.clips,
+			};
+			let display = next.entry(id).or_insert_with_key(|id| self.displays.remove(id).unwrap_or_default());
+			if !cold {
+				let mut picture = Moment::of(draw, now);
+				if picture.fill(&textures) {
+					display.picture = Some(picture);
+				}
+				display.request = None;
+				display.failed = false;
+			} else {
+				if self.pending.is_none() {
+					display.request = Some(Moment::of(draw, now));
+				}
+				if let Some(picture) = &display.picture {
+					let age = now.duration_since(picture.sampled);
+					if !display.failed || age <= MAX_PICTURE_AGE {
+						reused += 1;
+						oldest = oldest.max(age);
+						// Two displays asking for the same new content may
+						// have different previous pictures. Keep their real keys.
+						picture.put_on(draw, &mut textures);
+						*shown.last_mut().expect("pushed above") = true;
+					} else {
+						display.picture = None;
+					}
+				}
+			}
+		}
+		self.displays = next;
+		if behind != 0 {
+			// A cold display is not a failed draw. Leave it out of the
+			// geometry and fault report until it has an image or an error.
+			let mut shown = shown.into_iter();
+			for draws in plans {
+				draws.retain(|_| shown.next().expect("one for each draw"));
+			}
+			loads.defer_capture();
+		}
+		if !missing.is_empty() {
+			let worker = renderer.with_assets(renderer.assets.clone());
+			let mut guis = Scene { play: scene.play, ..Scene::default() };
+			for draw in &mut missing {
+				guis.guis.push(scene.guis[draw.gui].clone());
+				draw.gui = guis.guis.len() - 1;
+			}
+			let (send, receive) = std::sync::mpsc::sync_channel(1);
+			let run = move || {
+				let draws: Vec<_> = missing.iter().collect();
+				let mut warnings = Vec::new();
+				let mut failures = HashMap::new();
+				let textures = worker.gui_textures_reported(&guis, &draws, &mut warnings, &mut failures);
+				let _ = send.send((textures, warnings, failures));
+			};
+			if let Err(error) = super::spawn_gui_work(run) {
+				warnings.push(format!("GUI worker: {error}"));
+			}
+			self.pending = Some(receive);
+		}
+		if std::env::var_os("R_OBJECT_PROFILE").is_some() {
+			eprintln!("profile: GUIs window {behind} updating, {reused} previous, {:.2} ms oldest picture", oldest.as_secs_f64() * 1000.0);
+		}
+		(textures, warnings, failures)
+	}
+}
 
 /// One cell to premultiply out of an atlas: its key and fit, pixel size, and top-left origin in the atlas.
 type AtlasCellSpec<'a> = ((&'a GuiKey, Fit), (u32, u32), [u32; 2]);
@@ -4711,6 +4924,216 @@ mod tests {
 		assert_eq!(diffs, 0, "GPU gui_composite differed from CPU composite_overlays on {diffs} channels (max_diff={max_diff})");
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Hold a real cache insertion across window draws. The normal resolver joins
+	/// that insertion even for a solid fill, so this needs no external GUI service.
+	#[test]
+	fn window_does_not_wait_for_an_animated_surface() {
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ClipKept};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::{InstanceBuilder, types::Enum};
+		use std::sync::mpsc;
+
+		let dir = std::env::temp_dir().join(format!("r-object-window-guis-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let mut model = ModelBuilder::new("Displays");
+		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), transparency: 1.0, ..Default::default() });
+		let gui = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(5)).with_property("AlwaysOnTop", true));
+		model.child(gui, InstanceBuilder::new("Frame"));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let views = [ViewRequest {
+			width: 64,
+			height: 64,
+			msaa: 1,
+			bloom: false,
+			background: Background::Color([0.0; 3]),
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 50.0 },
+			..Default::default()
+		}];
+		let mut kept = ClipKept::live();
+		let complete = |scene: &Scene| renderer.render_kept(scene, &views, &ClipKept::live()).unwrap().0.remove(0).rgba;
+		let window = |scene: &Scene, kept: &mut ClipKept| renderer.render_interactive(scene, &views, kept).unwrap().0.remove(0).rgba;
+		scene.guis[0].solid = Some([255, 0, 0, 255]);
+		let first = complete(&scene);
+		assert!(window(&scene, &mut kept) == first);
+		let GuiKind::Surface(board) = &mut scene.guis[0].kind else { panic!() };
+		board.cframe.translation.x += 1.0;
+		board.size.y *= 0.5;
+		let moved = complete(&scene);
+		assert!(moved != first);
+		scene.guis[0].base_content_hash ^= 1;
+		let green = [0, 255, 0, 255];
+		scene.guis[0].solid = Some(green);
+		let camera = views[0].camera.place(None, 64, 64);
+		let key = plan(&scene, &camera, &views[0])[0].key;
+		let mut textures = GuiTextures::new();
+		let image = Arc::new(GuiImage::from_rgba(1, 1, green.to_vec()).unwrap());
+		renderer.upload_guis(vec![(key, image, false)], &mut textures, &mut Vec::new(), &mut HashMap::new());
+		let texture = Arc::into_inner(textures.remove(&key).unwrap()).unwrap();
+		let (started, ready) = mpsc::channel();
+		let (release, held) = mpsc::channel();
+		let cache = &renderer.gui_textures;
+		std::thread::scope(|scope| {
+			let load = scope.spawn(move || {
+				cache.get_or_load(&key, || {
+					started.send(()).unwrap();
+					held.recv_timeout(Duration::from_secs(10)).expect("window waited for a GUI atlas");
+					Ok(texture)
+				}).unwrap();
+			});
+			ready.recv().unwrap();
+			assert!(window(&scene, &mut kept) == moved);
+			assert!(renderer.try_capture_interactive(&scene, views[0].clone(), &mut kept).unwrap().is_none());
+			let mut cold = ClipKept::live();
+			let blank = window(&scene, &mut cold);
+			assert!(blank != moved);
+			scene.guis[0].max_distance = 1.0;
+			assert!(window(&scene, &mut cold) == blank);
+			scene.guis[0].max_distance = 0.0;
+			release.send(()).unwrap();
+			load.join().unwrap();
+		});
+		let current = complete(&scene);
+		assert!(current != moved);
+		assert!(window(&scene, &mut kept) == current);
+	}
+
+	/// A display with a ViewportFrame changes its image and what it draws over
+	/// the frame on every draw. It must stay in view between two atlases, its
+	/// image and overlay of one moment, its world the current one.
+	#[test]
+	fn window_keeps_a_viewport_display_between_atlases() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::guis::{Framed, Placement, Viewport, ViewportKind};
+		use rbx_dom_weak::{InstanceBuilder, types::Enum};
+		use std::sync::mpsc;
+
+		let dir = std::env::temp_dir().join(format!("r-object-viewport-display-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let mut model = ModelBuilder::new("Displays");
+		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
+		model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(5)));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let view = ViewRequest {
+			width: 64,
+			height: 64,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 50.0 },
+			..Default::default()
+		};
+		let camera = view.camera.place(None, 64, 64);
+		let image = || Arc::new(GuiImage::from_rgba(1, 1, vec![255; 4]).unwrap());
+		let frames = |count: u64, over: u64| -> Vec<Viewport> {
+			(0..count)
+				.map(|_| Viewport {
+					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None }),
+					placement: vec![Placement { size: [1.0, 0.0, 1.0, 0.0], position: [0.0; 4], anchor: [0.0; 2] }],
+					tint: [1.0; 4],
+					scene: Arc::new(Scene::default()),
+					corner_radius: None,
+					rotation: 0.0,
+				})
+				.collect()
+		};
+		let loads = super::super::streaming::Loads::default();
+		let mut window = WindowGuis::default();
+		let now = Instant::now();
+		let keys = |draw: &GuiDraw| draw.keys().collect::<Vec<_>>();
+		let mut previous: Option<Vec<GuiKey>> = None;
+		for frame in 0..4u64 {
+			scene.guis[0].base_content_hash = 100 + frame;
+			scene.guis[0].content_hash = 100 + frame;
+			// (a second frame joins in the last draw: the first one's picture does not know it)
+			scene.guis[0].viewports = frames(if frame == 3 { 2 } else { 1 }, 200 + frame);
+			let mut plans = [plan(&scene, &camera, &view)];
+			let current = keys(&plans[0][0]);
+			assert_eq!(current.len(), if frame == 3 { 3 } else { 2 });
+			let (textures, _, _) = window.resolve(&renderer, &scene, &mut plans, &loads, now);
+			assert_eq!(plans[0].first().map(keys), previous, "draw {frame}");
+			assert!(previous.iter().flatten().all(|key| textures.contains_key(key)));
+			assert!(plans[0].iter().all(|draw| draw.framed.len() == scene.guis[0].viewports.len()), "every world stays in view");
+			// (the atlas worker's answer: this draw's images)
+			window.pending.take().expect("asked for");
+			let mut made = GuiTextures::new();
+			renderer.upload_guis(current.iter().map(|key| (*key, image(), false)).collect(), &mut made, &mut Vec::new(), &mut HashMap::new());
+			let (send, receive) = mpsc::channel();
+			send.send((made, Vec::new(), HashMap::new())).unwrap();
+			window.pending = Some(receive);
+			previous = Some(current);
+		}
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// Every update misses. Each completed atlas must still be shown while
+	/// the next one is in flight, however long that takes. One whose update
+	/// fails stays through the age limit but never beyond it.
+	#[test]
+	fn window_publishes_intermediate_animation_frames() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::{InstanceBuilder, types::Enum};
+		use std::sync::mpsc;
+
+		let dir = std::env::temp_dir().join(format!("r-object-gui-animation-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let mut model = ModelBuilder::new("Displays");
+		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
+		model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(5)));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let view = ViewRequest {
+			width: 64,
+			height: 64,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 50.0 },
+			..Default::default()
+		};
+		let camera = view.camera.place(None, 64, 64);
+		let loads = super::super::streaming::Loads::default();
+		let mut window = WindowGuis::default();
+		let mut now = Instant::now();
+		let mut previous = None;
+		for frame in 0..8 {
+			scene.guis[0].base_content_hash = frame;
+			scene.guis[0].solid = Some([frame as u8, 0, 0, 255]);
+			let mut plans = [plan(&scene, &camera, &view)];
+			let current = plans[0][0].key;
+			let (textures, warnings, failures) = window.resolve(&renderer, &scene, &mut plans, &loads, now);
+			assert!(warnings.is_empty() && failures.is_empty());
+			assert_eq!(plans[0].first().map(|draw| draw.key), previous);
+			assert!(previous.is_none_or(|key| textures.contains_key(&key)));
+			// Complete deterministically between two draws, without a sleep.
+			let done = window.pending.take().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+			let (send, receive) = mpsc::channel();
+			send.send(done).unwrap();
+			window.pending = Some(receive);
+			now += if frame == 3 { MAX_PICTURE_AGE * 5 } else { Duration::from_millis(16) };
+			previous = Some(current);
+		}
+		let published = now;
+		for (frame, late) in [(100, MAX_PICTURE_AGE), (101, MAX_PICTURE_AGE + Duration::from_nanos(1))] {
+			scene.guis[0].base_content_hash = frame;
+			scene.guis[0].solid = Some([frame as u8, 0, 0, 255]);
+			let mut plans = [plan(&scene, &camera, &view)];
+			window.resolve(&renderer, &scene, &mut plans, &loads, published);
+			// The worker's answer holds no image for it.
+			let (send, receive) = mpsc::channel();
+			send.send(Default::default()).unwrap();
+			window.pending = Some(receive);
+			scene.guis[0].base_content_hash = frame + 100;
+			let mut plans = [plan(&scene, &camera, &view)];
+			window.resolve(&renderer, &scene, &mut plans, &loads, published + late - Duration::from_millis(16));
+			assert_eq!(plans[0].is_empty(), late > MAX_PICTURE_AGE, "{late:?}");
+			window.pending = None;
+		}
+		scene.guis[0].clips = !scene.guis[0].clips;
+		let mut plans = [plan(&scene, &camera, &view)];
+		window.resolve(&renderer, &scene, &mut plans, &loads, now);
+		assert!(plans[0].is_empty(), "a change in clipping needs a new picture");
+		window.pending.take().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
 	}
 
 	/// `kick_world_guis` + `render_kept_with_guis` must produce byte-exact RGBA matching `render_kept`.
