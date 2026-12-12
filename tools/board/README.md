@@ -155,6 +155,9 @@ python tools/board/board.py score --run <name> --frames --write --r-object-sha <
 python tools/board/board.py check                               # board.json is for the cases as they are (CI runs it)
 ```
 
+`render` waits while an exclusive session of the session queue runs, before it starts and between cases, for at most 20
+minutes a session; `BOARD_WAIT_EXCLUSIVE=0` draws at once.
+
 `capture` takes only what the cache lacks, so a new case costs two client frames. It captures in batches of 200 cases,
 each batch's two takes side by side, so every round of two sessions leaves a batch ready to score. `--takes 3
 --extra-every 4` adds a third take for one case in four, after the rest: `score --client-take 3` then scores that take

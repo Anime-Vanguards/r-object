@@ -64,11 +64,12 @@ jobs:
       # failed step too.
       - name: CI tool tests
         if: ${{ !cancelled() }}
-        # (bash, so the step fails when any of the three does)
+        # (bash, so the step fails when any of them does)
         shell: bash
         run: |
           node --test tools/ci/test.mjs
           node --test tools/board/test.mjs
+          python tools/board/test_board.py
           python tools/board/board.py check
 
   # Everything of r-object's but its library's unit tests: the binary's tests, the integration tests, the

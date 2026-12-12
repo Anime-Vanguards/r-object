@@ -655,7 +655,72 @@ def render_case(c, r_object, out):
 		return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
 
 
+# --- exclusive sessions ----------------------------------------------------------------------------------------
+# A board takes every core and the GPU for minutes, which spoils a timing another session holds the machine for. So render
+# waits while the capture machine's session queue says one runs: before it starts, and between its cases.
+
+EXCLUSIVE_EVERY_S = 5  # how old a status may be
+EXCLUSIVE_CAP_S = 20 * 60  # the longest wait for one session
+
+
+def session_queue():
+	"""The session queue's script, from machine.json; None without one."""
+	if MACHINE.get("sessionQueue"):
+		return MACHINE["sessionQueue"]
+	return None
+
+
+def exclusive_sessions():
+	"""The sessions that have a lane of the queue to themselves, each as (its process, its name); none when the queue cannot
+	be read."""
+	script = session_queue()
+	if not script:
+		return []
+	try:
+		status = subprocess.run(["node", script, "status", "--json"], capture_output=True, text=True, encoding="utf-8", timeout=30)
+		holders = [lane.get("holder") for lane in json.loads(status.stdout)["kinds"].values()]
+		return [(holder.get("pid"), holder.get("who") or "a session") for holder in holders if holder and holder.get("shared") is False]
+	except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+		return []
+
+
+class ExclusiveGate:
+	"""Holds every case back while an exclusive session runs. BOARD_WAIT_EXCLUSIVE=0 turns it off, and a board started inside
+	a session never waits for that session: the queue names its holder to the session's command (AV_SESSION_LEASE_<KIND>,
+	"<pid>:<lock file>"), and one started inside a session that names none (AV_SESSION_DRAIN alone) waits for nothing."""
+
+	def __init__(self, read=exclusive_sessions, sleep=time.sleep, clock=time.monotonic, env=os.environ):
+		self.sleep, self.clock = sleep, clock
+		inside = {value.split(":", 1)[0] for key, value in env.items() if key.startswith("AV_SESSION_LEASE_")}
+		self.read = lambda: next((session for session in read() if str(session[0]) not in inside), None)
+		self.off = env.get("BOARD_WAIT_EXCLUSIVE") == "0" or (bool(env.get("AV_SESSION_DRAIN")) and not inside)
+		self.lock = threading.Lock()
+		self.looked = None
+		self.outwaited = None
+
+	def wait(self):
+		if self.off:
+			return
+		# (the first case to find a session waits with the lock held, and the others behind it)
+		with self.lock:
+			if self.looked is not None and self.clock() - self.looked < EXCLUSIVE_EVERY_S:
+				return
+			since, session = self.clock(), self.read()
+			if session and session != self.outwaited:
+				log(f"board: waiting for the exclusive session '{session[1]}' to end")
+			while session and session != self.outwaited:
+				if self.clock() - since >= EXCLUSIVE_CAP_S:
+					log(f"board: warning: '{session[1]}' still runs after {EXCLUSIVE_CAP_S // 60} min; drawing beside it")
+					self.outwaited = session
+					break
+				self.sleep(EXCLUSIVE_EVERY_S)
+				session = self.read()
+			self.looked = self.clock()
+
+
 def cmd_render(a):
+	gate = ExclusiveGate()
+	gate.wait()
 	out = run_dir(a.run)
 	cases = all_cases(a.groups, a.per_group)
 	if a.limit:
@@ -663,7 +728,11 @@ def cmd_render(a):
 	fails = {}
 	t0 = time.time()
 	with futures.ThreadPoolExecutor(max_workers=a.parallel) as pool:
-		for c, err in pool.map(lambda c: render_case(c, a.r_object, out), cases):
+		def draw(c):
+			gate.wait()
+			return render_case(c, a.r_object, out)
+
+		for c, err in pool.map(draw, cases):
 			if err:
 				fails[f"{c['group']}/{c['name']}"] = err
 				log(f"board: {c['group']}/{c['name']}: {err}")
