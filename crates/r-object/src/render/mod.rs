@@ -5904,7 +5904,19 @@ impl Renderer {
 		// the effects' textures loaded on every core first (as the parts' are, prepare_geometry), held
 		// until their bind groups hold them; one after another, a recorded fight's 145 particle and beam
 		// textures took 160 ms of its first frame. A failed one fails again below, where it is reported
-		let preload = |uris: std::collections::HashSet<String>, usage: TextureUse| -> HashMap<String, Arc<GpuTexture>> {
+		let mut waiting = false;
+		let mut preload = |uris: std::collections::HashSet<String>, usage: TextureUse| -> HashMap<String, Arc<GpuTexture>> {
+			if let Some(stream) = self.effect_stream() {
+				return uris.into_iter().filter_map(|uri| {
+					match stream.image(self, &uri, usage) {
+						Ok(texture) => Some((uri, texture)),
+						Err(error) => {
+							waiting |= error.is::<streaming::Pending>();
+							None
+						}
+					}
+				}).collect();
+			}
 			// those already loaded found here, the rest loaded together (a clip's frames find them all)
 			let mut found: Vec<(String, Arc<GpuTexture>)> = Vec::new();
 			let wanted: Vec<&String> = uris
@@ -5958,7 +5970,9 @@ impl Renderer {
 		let retry = had_failures.then(|| prepared::Retry::of(failures_before, self.failures(offline_view))).flatten();
 		let offline_only = offline_view && had_failures;
 		let made = Arc::new(EffectBindings { hash, held, particles, beams, trails, missing: effect_missing, retry, offline_only });
-		if all_stable {
+		// An absent image is not a failed image. Never memoize a partial set in the
+		// per-URI, clip or renderer caches, even if an unrelated failure has a retry time.
+		if all_stable && !waiting {
 			let mut stored_in_fast = false;
 			if let Some(clip) = clip {
 				let keep_in_clip = !had_failures || retry.is_some() || offline_view;

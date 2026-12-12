@@ -57,7 +57,7 @@ impl super::Renderer {
 							let key = super::transcode::image_key(uri);
 							match preloaded.get(&key) {
 								Some(tex) => Ok(tex.clone()),
-								None => self.load_whole(&key, TextureUse::Color),
+								None => self.effect_image(&key, TextureUse::Color),
 							}
 						}) {
 							None => None,
@@ -66,6 +66,7 @@ impl super::Renderer {
 								missing.extend(texture.stand_in.as_deref().map(|why| format!("{}: {why}", trail.path)));
 								Some(texture)
 							}
+							Some(Err(error)) if error.is::<super::streaming::Pending>() => return None,
 							Some(Err(error)) => {
 								missing.push(format!("{}: {error:#} (not drawn)", trail.path));
 								return None;

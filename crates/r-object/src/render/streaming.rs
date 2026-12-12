@@ -69,6 +69,18 @@ impl Renderer {
 		self.stream.as_ref().filter(|_| *UNIONS.get_or_init(|| std::env::var("R_OBJECT_STREAM_UNIONS").as_deref() != Ok("0")))
 	}
 
+	pub(super) fn effect_stream(&self) -> Option<&Arc<Loads>> {
+		static EFFECTS: OnceLock<bool> = OnceLock::new();
+		self.stream.as_ref().filter(|_| *EFFECTS.get_or_init(|| std::env::var("R_OBJECT_STREAM_EFFECTS").as_deref() != Ok("0")))
+	}
+
+	pub(super) fn effect_image(&self, uri: &str, usage: TextureUse) -> anyhow::Result<Arc<GpuTexture>> {
+		match self.effect_stream() {
+			Some(stream) => stream.image(self, uri, usage),
+			None => self.load_whole(uri, usage),
+		}
+	}
+
 	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
 		static DECALS: OnceLock<bool> = OnceLock::new();
 		if let Some(stream) = &self.stream
@@ -322,7 +334,15 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn window_draws_while_a_beam_image_loads() {
+		if std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0") && std::env::var("R_OBJECT_STREAM_EFFECTS").as_deref() != Ok("0") {
+			draw_during_load(ImageKind::Beam);
+		}
+	}
+
 	enum ImageKind {
+		Beam,
 		Map,
 		Pack,
 		Decal,
@@ -341,12 +361,15 @@ mod tests {
 		let mut model = ModelBuilder::new("Streaming");
 		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.in_viewport_frame(ViewportLighting {
-			ambient: Vec3::ONE,
-			light_color: Vec3::ZERO,
-			light_direction: Vec3::NEG_Y,
-			sky: None,
-		});
+		// A ViewportFrame deliberately removes beams before drawing them.
+		if !matches!(kind, ImageKind::Beam) {
+			scene.in_viewport_frame(ViewportLighting {
+				ambient: Vec3::ONE,
+				light_color: Vec3::ZERO,
+				light_direction: Vec3::NEG_Y,
+				sky: None,
+			});
+		}
 		// Window playback extracts an ordinary scene. It reserves live for mutable geometry.
 		assert!(!scene.live);
 		scene.play = true;
@@ -354,6 +377,29 @@ mod tests {
 		let pack_uri = "rbxassetid://7070710";
 		let part = Arc::make_mut(&mut scene.parts[0]);
 		match kind {
+			ImageKind::Beam => scene.beams.push(crate::scene::beams::Beam {
+				path: "Workspace.Ribbon".into(),
+				referent: rbx_dom_weak::types::Ref::none(),
+				attachment0: glam::Affine3A::from_translation(Vec3::new(-3.0, 0.0, -3.0)),
+				attachment1: glam::Affine3A::from_translation(Vec3::new(3.0, 0.0, -3.0)),
+				color: vec![(0.0, Vec3::ONE), (1.0, Vec3::ONE)],
+				transparency: vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+				brightness: 1.0,
+				light_emission: 0.0,
+				light_influence: 0.0,
+				texture: Some(uri.to_string()),
+				texture_length: 1.0,
+				texture_mode: 0,
+				texture_speed: 0.0,
+				texture_offset: 0.0,
+				width0: 1.5,
+				width1: 1.5,
+				curve_size0: 0.0,
+				curve_size1: 0.0,
+				segments: 4,
+				face_camera: true,
+				z_offset: 0.0,
+			}),
 			ImageKind::Decal => part.decals.push(crate::scene::Decal {
 				face: 5,
 				texture: uri.into(),

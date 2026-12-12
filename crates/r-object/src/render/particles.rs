@@ -2048,8 +2048,11 @@ impl super::Renderer {
 				.or_insert_with_key(|(usage, key)| {
 					let loaded = match ahead.get(key) {
 						Some(texture) => Ok(texture.clone()),
-						None => self.load_whole(key, usage.unwrap_or(TextureUse::Color)),
+						None => self.effect_image(key, usage.unwrap_or(TextureUse::Color)),
 					};
+					if loaded.as_ref().is_err_and(|error| error.is::<super::streaming::Pending>()) {
+						return Err(String::new());
+					}
 					let load: Load = loaded.map_err(|error| format!("{error:#} ({not_drawn} not drawn)"));
 					missing.extend(reason(&load).map(|why| format!("{}: {why}", emitter.path)));
 					load
