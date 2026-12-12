@@ -887,8 +887,9 @@ impl Filler {
 	/// 1, 2 and 4 thick with their top 0.1-1.6 over a grid line, or 2 and 4 thick with their bottom 0.1-2.4 under it, leave
 	/// the floor 181 (shares 0.05-0.4; open 181), 177 (0.5), 171 (0.6), 162 (0.7), 153 (0.75), 142 (0.8), 103 (0.9) and 35
 	/// (0.975) whatever their thickness, r-object 181, 176, 171, 161, 153, 142, 101 and 37; any slab within the layer, 0.1 thick
-	/// on its floor or under its ceiling, 0; a slab 8 thick across two layers closes both). A shadowed local light's voxels
-	/// count `depth` studs of it in full ([`LocalFillers`]).
+	/// on its floor or under its ceiling, 0; a slab 8 thick across two layers closes both; the floor of a gap a voxel wide
+	/// between blocks rising 0, 0.4, 1, 2, 3, 3.6 and 4 over a grid line, 154, 150, 143, 128, 107, 91 and 76, r-object 153, 149,
+	/// 142, 128, 107, 89 and 75). A shadowed local light's voxels count `depth` studs of it in full ([`LocalFillers`]).
 	fn deep(&self, inside: f32, through: f32) -> f32 {
 		if self.depth > 0.0 { (inside / self.depth).min(1.0) } else { (inside / through.min(VOXEL)).min(1.0) }
 	}

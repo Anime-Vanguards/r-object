@@ -209,7 +209,9 @@ pub fn lg_occupancy() -> Experiment {
 /// thick, 48 wide, open on the -Z side (edge at z = 0) with their bottom 0-1.6 under the grid line at 24, and one filling
 /// 20-28, over a floor at 12, seen from under each looking out across the edge; and the board's camera case (a 1-stud
 /// floor 48 across, a 2-stud ball on it) with the floor's top 0-1 over the grid line at 16; last, roofs 4 thick (and one 2
-/// thick) with their bottom 0.1-2.4 under the grid line at 8, the rest of them in the layer 8-12. OutdoorAmbient alone.
+/// thick) with their bottom 0.1-2.4 under the grid line at 8, the rest of them in the layer 8-12; and a gap a voxel wide
+/// between two blocks rising from the floor to 0-4 studs over the grid line at 12, straight down into it. OutdoorAmbient
+/// alone.
 pub fn lg_layer() -> Experiment {
 	let mut model = ModelBuilder::new("LgLayer");
 	let mut probes = Vec::new();
@@ -271,6 +273,18 @@ pub fn lg_layer() -> Experiment {
 		slab(&mut model, &format!("Roof-{label}"), Vec3::new(x - 16.0, bottom, z - 16.0), Vec3::new(x + 16.0, top, z + 16.0));
 		probes.push(probe(label, x, z, serde_json::json!({"kind": "roof", "bottom": bottom, "top": top})));
 		runs.push(Run { label: label.into(), environment: outdoor(), camera: down(x, z, bottom - 0.5, 70.0) });
+	}
+	// tall blocks across a grid line at their top: two blocks 16 wide from the floor at 0 to 12 + `top`, a gap of a
+	// voxel's width between them (x 16-20), seen straight down into the gap
+	for top in [0.0f32, 0.4, 1.0, 2.0, 3.0, 3.6, 4.0] {
+		let label = format!("gap-d{top}");
+		let (x, z) = spot();
+		floor(&mut model, &format!("Floor-{label}"), x + 18.0, z, 32.0, 0.0);
+		for (index, from) in [0.0f32, 20.0].iter().enumerate() {
+			slab(&mut model, &format!("Block-{label}-{index}"), Vec3::new(x + from, 0.0, z - 32.0), Vec3::new(x + from + 16.0, 12.0 + top, z + 32.0));
+		}
+		probes.push(probe(&label, x + 18.0, z, serde_json::json!({"kind": "gap", "top": top})));
+		runs.push(Run { label, environment: outdoor(), camera: down(x + 18.0, z, 40.0, 20.0) });
 	}
 	Experiment { name: "lg-layer".into(), model, probes, runs }
 }
