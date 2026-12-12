@@ -14,9 +14,11 @@
 --
 -- Measured in a Roblox client (0.747, quality level 21) in the dark (Brightness, Ambient, OutdoorAmbient
 -- and the environment scales 0) and under a lit Lighting, every case seen straight down from 40 studs
--- under each style in turn. A client takes Realistic whatever the place file says, and LightingStyle is
--- written only with capability PluginOrOpenCloud, so the job that switches it runs at identity 4. Against
--- r-object's render of the same, from a place file with the style:
+-- under each style in turn. A client takes the style of a place file only when the file's Lighting has the
+-- attribute RBX_LightingTechnologyUnifiedMigration = true, as places Studio saves have; else it takes what
+-- the file's Technology becomes (docs/rendering.md "Lighting style"). LightingStyle is written only with
+-- capability PluginOrOpenCloud, so the job that switches it runs at identity 4. Against r-object's render of
+-- the same, from a place file with the style and that attribute:
 -- r-object render fixtures/lighting-style.luau --lighting-from <the place> --size 1600x900 --no-service --   --camera '{"mode":"lookAt","eye":[<x>,40,-0.05],"target":[<x>,0,0],"fov":40}'   --context '{"Phase":"lights","Mesh":"file:///<Studio>/content/avatar/compositing/CompositQuad.mesh"}'
 -- (docs/rendering.md "Lighting style"; R_OBJECT_R_ENGINE: the engine emulator's checkout). It returns each case's
 -- name, its floor's middle and its light's position.

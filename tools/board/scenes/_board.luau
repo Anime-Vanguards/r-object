@@ -80,7 +80,8 @@ function board.reset(Context)
 	for name, value in board.LIGHTING do
 		Lighting[name] = value
 	end
-	-- (a client draws Realistic with PrioritizeLightingQuality whatever a place says; these need identity 8 there)
+	-- (the board's place saves no Lighting: a client starts it in Realistic with PrioritizeLightingQuality on 0.747, in Soft
+	-- without it on 0.750, so every case gets the board's; these need identity 8 there)
 	pcall(function()
 		Lighting.LightingStyle = Enum.LightingStyle.Realistic
 	end)

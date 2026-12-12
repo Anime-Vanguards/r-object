@@ -107,6 +107,11 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 	fold_content_ids(&mut dom, reading);
 	let mut document = Document::new(dom);
 	document.notes = notes;
+	if document.is_place
+		&& let Some(lighting) = document.lighting.and_then(|lighting| document.dom.get_by_ref_mut(lighting))
+	{
+		super::environment::migrate_lighting_style(lighting);
+	}
 	Ok(document)
 }
 
@@ -964,6 +969,55 @@ mod tests {
 		assert!(error.starts_with("Roblox archive: "), "{error}");
 		let error = super::read_bytes(b"version 4.00\n").err().unwrap().to_string();
 		assert!(error.starts_with("not a Roblox model, place or archive"), "{error}");
+	}
+
+	/// A place file's Lighting is drawn in the LightingStyle and PrioritizeLightingQuality that Studio and a client have of it:
+	/// what its Technology becomes when it lacks the engine's migration marker, whatever it saves of the two, and the file's
+	/// with the marker, which the places Studio saves have. A model file's Lighting (a recording's scene states the one its
+	/// client had) keeps its values, marker or not.
+	#[test]
+	fn a_place_without_the_migration_marker_is_lit_by_its_technology() {
+		use rbx_dom_weak::types::{Attributes, Enum, Variant};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+		let read = |place: bool, technology: Option<u32>, (soft, prioritize): (u32, bool), marker: Option<bool>| -> (u32, bool) {
+			let mut lighting = InstanceBuilder::new("Lighting").with_property("LightingStyle", Variant::Enum(Enum::from_u32(soft))).with_property("PrioritizeLightingQuality", prioritize);
+			if let Some(technology) = technology {
+				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
+			}
+			if let Some(marker) = marker {
+				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", marker));
+			}
+			let mut root = InstanceBuilder::new("DataModel").with_child(lighting);
+			if place {
+				root = root.with_child(InstanceBuilder::new("Workspace"));
+			}
+			let dom = WeakDom::new(root);
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
+			let document = super::read_bytes(&bytes).unwrap();
+			assert_eq!(document.is_place, place);
+			let environment = crate::scene::extract::environment(&document).unwrap();
+			(environment.lighting_style, environment.prioritize_lighting_quality)
+		};
+		const REALISTIC: u32 = 0;
+		const SOFT: u32 = crate::scene::environment::LIGHTING_STYLE_SOFT;
+		for saved in [(SOFT, true), (REALISTIC, false)] {
+			for (technology, drawn) in [
+				(None, (SOFT, false)),
+				(Some(0), (SOFT, false)),
+				(Some(1), (SOFT, false)),
+				(Some(2), (SOFT, false)),
+				(Some(3), (SOFT, true)),
+				(Some(4), (REALISTIC, true)),
+				(Some(5), (SOFT, false)),
+			] {
+				assert_eq!(read(true, technology, saved, None), drawn, "Technology {technology:?}, saved {saved:?}");
+				assert_eq!(read(true, technology, saved, Some(false)), drawn, "Technology {technology:?}, saved {saved:?}, the marker false");
+				assert_eq!(read(true, technology, saved, Some(true)), saved, "Technology {technology:?}, the marker");
+				assert_eq!(read(false, technology, saved, None), saved, "Technology {technology:?}, a model file");
+			}
+		}
 	}
 
 	/// What an archive's reader could not give back is a note on the document and the first of its

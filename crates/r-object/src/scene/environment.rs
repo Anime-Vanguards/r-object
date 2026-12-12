@@ -66,6 +66,30 @@ pub struct ViewportLighting {
 /// where without one it is lit as any surface).
 pub const VIEWPORT_SKY: f32 = 0.5;
 
+/// The attribute the engine leaves on a place's Lighting whose Technology it has turned into a LightingStyle.
+const MIGRATED_LIGHTING: &str = "RBX_LightingTechnologyUnifiedMigration";
+
+/// Gives a place file's `lighting` the LightingStyle and PrioritizeLightingQuality that Studio and a client have of it. Without
+/// [`MIGRATED_LIGHTING`] (or with it false) they are what its Technology becomes, whatever the file saves of the two: Future
+/// Realistic and true, ShadowMap Soft and true, any other and none saved Soft and false. With it, as in the places Studio saves,
+/// the file's. Measured on 0.750 (Studio's edit view and a Roblox client, Technology 0 to 5 and none, both saved pairs alike; a
+/// 0.747 client the same, but Realistic and true where the file saves no Technology).
+pub(crate) fn migrate_lighting_style(lighting: &mut Instance) {
+	use rbx_dom_weak::types::{Enum, Variant};
+	if props::attribute_flag(lighting, MIGRATED_LIGHTING) {
+		return;
+	}
+	let (style, prioritize_quality) = match lighting.properties.get(&rbx_dom_weak::ustr("Technology")) {
+		// (Future)
+		Some(Variant::Enum(technology)) if technology.to_u32() == 4 => (0, true),
+		// (ShadowMap)
+		Some(Variant::Enum(technology)) if technology.to_u32() == 3 => (LIGHTING_STYLE_SOFT, true),
+		_ => (LIGHTING_STYLE_SOFT, false),
+	};
+	lighting.properties.insert(rbx_dom_weak::ustr("LightingStyle"), Variant::Enum(Enum::from_u32(style)));
+	lighting.properties.insert(rbx_dom_weak::ustr("PrioritizeLightingQuality"), Variant::Bool(prioritize_quality));
+}
+
 /// `Enum.LightingStyle.Soft`'s value.
 pub const LIGHTING_STYLE_SOFT: u32 = 1;
 
