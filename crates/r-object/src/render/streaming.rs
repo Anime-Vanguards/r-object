@@ -61,12 +61,9 @@ impl Renderer {
 	/// Use `render_kept` for captures, playback and comparisons, even on this same clip.
 	pub fn render_interactive(&self, scene: &Scene, views: &[ViewRequest], kept: &mut ClipKept) -> anyhow::Result<(Vec<ViewImage>, RenderStats)> {
 		static ENABLED: OnceLock<bool> = OnceLock::new();
-		kept.maps.active = scene.live
-			&& scene.play
-			&& kept.live_gpu
-			&& !self.assets.config().offline
-			&& !self.assets.is_offline_view()
-			&& *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0"));
+		// The caller chooses whether to wait. Window playback can draw a Scene with
+		// live=false (immutable geometry), including when a new place opens.
+		kept.maps.active = *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0"));
 		static MESHES: OnceLock<bool> = OnceLock::new();
 		let result = if kept.maps.active && *MESHES.get_or_init(|| std::env::var("R_OBJECT_STREAM_MESHES").as_deref() != Ok("0")) {
 			// A frame has a nonblocking view of the same caches. Workers and captures
@@ -83,6 +80,10 @@ impl Renderer {
 }
 
 impl MapStream {
+	pub(super) fn active(&self) -> bool {
+		self.active
+	}
+
 	/// The next regular render must also revisit any incomplete parts, even if their loads
 	/// are still in flight. Its normal cache lookup waits for the worker in that case.
 	pub(super) fn refresh(&self) -> bool {
@@ -286,7 +287,8 @@ mod tests {
 			light_direction: Vec3::NEG_Y,
 			sky: None,
 		});
-		scene.live = true;
+		// Window playback extracts an ordinary scene. It reserves live for mutable geometry.
+		assert!(!scene.live);
 		scene.play = true;
 		let uri = "rbxassetid://7070709";
 		let pack_uri = "rbxassetid://7070710";
@@ -309,6 +311,7 @@ mod tests {
 			..Default::default()
 		}];
 		let mut kept = ClipKept::live();
+		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
 		let mut capture = ClipKept::live();
 		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
 		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
@@ -320,7 +323,8 @@ mod tests {
 		let load = std::thread::spawn(move || {
 			let hold = || {
 				started.send(()).unwrap();
-				wait.recv_timeout(Duration::from_secs(60)).expect("window waited for the map");
+				// Even a regressed window must never fall through to a real download.
+				let _ = wait.recv_timeout(Duration::from_secs(10));
 			};
 			if pack {
 				// Usage 3 makes the appearance select its own colour map once the XML arrives.
@@ -407,7 +411,8 @@ mod tests {
 		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None });
-		scene.live = true;
+		// Window playback extracts an ordinary scene. It reserves live for mutable geometry.
+		assert!(!scene.live);
 		scene.play = true;
 		let views = [ViewRequest {
 			width: 96,
@@ -416,6 +421,7 @@ mod tests {
 			..Default::default()
 		}];
 		let mut kept = ClipKept::live();
+		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
 		renderer.render_kept(&scene, &views, &kept).unwrap();
 		for idx in 0..3 {
 			let uri = format!("rbxassetid://{}", 7033001 + idx);

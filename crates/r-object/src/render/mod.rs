@@ -5659,7 +5659,9 @@ impl Renderer {
 		let (keyed, has_key, geometry) = if let Some(geometry) = fast_geometry {
 			(prepare_start, false, geometry)
 		} else {
-			let key = key.or_else(|| scene_key(scene));
+			// Streaming geometry can be incomplete. Never share it with a capture
+			// through an immutable scene key, even when the scene itself isn't mutable.
+			let key = if clip.is_some_and(|clip| clip.maps.active()) { None } else { key.or_else(|| scene_key(scene)) };
 			let keyed = Instant::now();
 			let has_key = key.is_some();
 			stats.untrusted_stamp_hashes += key.as_ref().map_or(0, |key| key.untrusted_hashes);
