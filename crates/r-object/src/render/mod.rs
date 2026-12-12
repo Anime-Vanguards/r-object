@@ -4739,7 +4739,7 @@ impl Renderer {
 		if let Some(stream) = self.mesh_stream() {
 			return self.cost_meshes.ready(&stamped).unwrap_or_else(|| Err(stream.occluder(self, uri)));
 		}
-		self.cost_meshes.get_or_load_checked(&stamped, self.assets.is_offline_view(), || {
+		self.cost_meshes.get_or_load_checked(&stamped, &self.assets, || {
 			use resources::{LoadError, LoadOutcome};
 			let (fetched, keep) = match &local_snap {
 				Some((path, snap)) => {
@@ -4785,7 +4785,7 @@ impl Renderer {
 		if let Some(stream) = self.mesh_stream() {
 			return self.meshes.ready(&cache_key).unwrap_or_else(|| Err(stream.mesh(self, uri)));
 		}
-		let loaded = self.meshes.get_or_load_checked(&cache_key, self.assets.is_offline_view(), || {
+		let loaded = self.meshes.get_or_load_checked(&cache_key, &self.assets, || {
 			use resources::{LoadError, LoadOutcome, StampProof};
 			if local_snap.is_none()
 				&& let Some(pre) = self.prewarm.take_mesh(&cache_key)
@@ -4863,7 +4863,7 @@ impl Renderer {
 			return self.meshes.ready(&key).unwrap_or_else(|| Err(stream.union(self, asset, data)));
 		}
 		let mut fresh_cpu: Option<geometry::CpuMesh> = None;
-		let loaded = self.meshes.get_or_load_checked(&key, self.assets.is_offline_view(), || {
+		let loaded = self.meshes.get_or_load_checked(&key, &self.assets, || {
 			use resources::{LoadError, LoadOutcome, StampProof};
 			if local_snap.is_none()
 				&& let Some(pre) = self.prewarm.take_mesh(&key)
@@ -4957,7 +4957,7 @@ impl Renderer {
 				return Ok(hit);
 			}
 		}
-		let result = self.textures.get_or_load_checked(&(cache_key.clone(), usage), offline_view, || self.make_texture_verified(uri, usage, local_snap.as_ref(), composite_snaps.as_ref()));
+		let result = self.textures.get_or_load_checked(&(cache_key.clone(), usage), &self.assets, || self.make_texture_verified(uri, usage, local_snap.as_ref(), composite_snaps.as_ref()));
 		if offline_view
 			&& let (Ok(texture), Some(stand_ins)) = (&result, stand_ins)
 			&& texture.stand_in.is_some()
@@ -4986,7 +4986,7 @@ impl Renderer {
 			Some((_, snap)) => snap.stamp.stamp_uri(uri),
 			None => content_key(uri),
 		};
-		self.packs.get_or_load_checked(&stamped, self.assets.is_offline_view(), || {
+		self.packs.get_or_load_checked(&stamped, &self.assets, || {
 			use resources::{LoadError, LoadOutcome, StampProof};
 			let (fetched, proof, keep) = match &local_snap {
 				Some((path, snap)) => {
@@ -5150,12 +5150,11 @@ impl Renderer {
 		// new service hung so, at 0 % CPU). And a sky's work on the main pool could find every worker
 		// waiting for these maps. Here neither the initialiser's thread nor the inner pool's work
 		// waits on a cache.
-		let transient_failure = self.assets.is_offline_view();
 		let result = std::thread::scope(|scope| {
 			scope
 				.spawn(|| {
-					let base = self.skies.get_or_load_checked(&sky_key, transient_failure, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
-					self.environments.get_or_load_checked(&key, transient_failure, || {
+					let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
+					self.environments.get_or_load_checked(&key, &self.assets, || {
 						let base = match base {
 							Ok(base) => base,
 							Err(error) => {

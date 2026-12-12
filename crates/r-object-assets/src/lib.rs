@@ -450,6 +450,7 @@ struct Inner {
 pub struct Assets {
 	inner: Arc<Inner>,
 	offline: bool,
+	blocked: Option<Arc<OnceLock<String>>>,
 }
 
 impl Assets {
@@ -481,13 +482,38 @@ impl Assets {
 				config,
 			}),
 			offline,
+			blocked: None,
 		}
 	}
 
 	/// A view of these assets sharing the same memory cache, disk cache, credentials and HTTP client,
 	/// with network access allowed (`false`) or forbidden (`true`).
 	pub fn with_offline(&self, offline: bool) -> Self {
-		Self { inner: self.inner.clone(), offline }
+		Self { offline, ..self.clone() }
+	}
+
+	/// A nonblocking view for a window drawing from prepared GPU resources. Unlike
+	/// an offline view this also rejects local reads and joins on in-flight requests.
+	pub fn without_fetches(&self) -> Self {
+		Self { blocked: Some(Arc::default()), ..self.clone() }
+	}
+
+	/// The first attempted blocking lookup through this view or any of its clones.
+	pub fn blocked_fetch(&self) -> Option<&str> {
+		self.blocked.as_ref()?.get().map(String::as_str)
+	}
+
+	/// Check before entering a cache that may wait for a fetch on another thread.
+	pub fn require_fetch(&self, source: &str) -> Result<(), AssetError> {
+		if let Some(blocked) = &self.blocked {
+			blocked.get_or_init(|| source.to_owned());
+			return Err(AssetError::Io(format!("blocking asset lookup during draw: {source}")));
+		}
+		Ok(())
+	}
+
+	pub fn allows_fetches(&self) -> bool {
+		self.blocked.is_none()
 	}
 
 	/// What tells this handle from every other: the state it shares with its views (its caches, its
@@ -678,6 +704,7 @@ impl Assets {
 
 	/// Fetches a content URI (blocking). Concurrent calls for the same URI share one download.
 	pub fn fetch(&self, uri: &str) -> Result<Arc<Fetched>, AssetError> {
+		self.require_fetch(uri)?;
 		let id = ContentId::parse(uri)?;
 		let key = id.canonical();
 		if let ContentId::File(path) = &id {
@@ -690,6 +717,7 @@ impl Assets {
 	/// when `uri` names a local file (`None` for non-file URIs, or when a local file moved while
 	/// being read so the bytes were not cached).
 	pub fn fetch_checked(&self, uri: &str) -> Result<(Arc<Fetched>, Option<FileStamp>), AssetError> {
+		self.require_fetch(uri)?;
 		let id = ContentId::parse(uri)?;
 		let key = id.canonical();
 		if let ContentId::File(path) = &id {
@@ -703,6 +731,7 @@ impl Assets {
 	/// under `snapshot.stamp`), or `(fetched, false)` when the file moved while being read (never
 	/// caching the moving bytes).
 	pub fn fetch_local_with_snapshot(&self, uri: &str, path: &Path, snapshot: FileSnapshot) -> Result<(Arc<Fetched>, bool), AssetError> {
+		self.require_fetch(uri)?;
 		let key = ContentId::File(path.to_path_buf()).canonical();
 		if let Some(hit) = self.inner.memory.lock().get(&key, Some(snapshot.stamp)) {
 			return Ok((respell(hit, uri), true));
@@ -763,6 +792,7 @@ impl Assets {
 	/// or the older one standing in for it. Whoever keeps something made from the pack under a name
 	/// saying which version it is of must look at it.
 	pub fn fetch_transcode_versioned(&self, uri: &str, transcode: Transcode, pack: u32) -> Result<(Arc<Fetched>, TranscodeVersion), AssetError> {
+		self.require_fetch(uri)?;
 		let id = ContentId::parse(uri)?;
 		let ContentId::Asset { id: asset, version } = id else {
 			return Err(AssetError::NoTranscode(uri.to_string()));
@@ -826,6 +856,7 @@ impl Assets {
 	/// draws, so meshes that were ever drawn have it); one the servers do not answer about (an error, a
 	/// timeout) is not asked for again for ten minutes.
 	pub fn fetch_mesh(&self, uri: &str) -> Result<Arc<Fetched>, AssetError> {
+		self.require_fetch(uri)?;
 		let id = ContentId::parse(uri)?;
 		let ContentId::Asset { id: asset, version } = id else {
 			return self.fetch(uri);
@@ -853,6 +884,7 @@ impl Assets {
 	/// for content that is not an asset id; offline, a 404 remembered from an earlier fetch answers so
 	/// too. One being made is not waited for.
 	pub fn fetch_original(&self, uri: &str) -> Result<Arc<Fetched>, AssetError> {
+		self.require_fetch(uri)?;
 		let id = ContentId::parse(uri)?;
 		let ContentId::Asset { id: asset, version } = id else {
 			return Err(AssetError::NotFound(uri.to_string()));

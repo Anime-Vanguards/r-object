@@ -616,7 +616,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	/// in-flight loads and [`FAILURE_TTL`] failures stay in `offline` so they deduplicate across
 	/// concurrent offline threads and repeat frames without poisoning online loads.
 	pub fn get_or_load_for(&self, key: &K, offline_view: bool, load: impl FnOnce() -> Result<V>) -> Result<Arc<V>> {
-		self.get_or_load_checked(key, offline_view, || load().map(|value| LoadOutcome { value, keep: true, offline_fallback: false }).map_err(LoadError::Cached))
+		self.load_checked(key, offline_view, || load().map(|value| LoadOutcome { value, keep: true, offline_fallback: false }).map_err(LoadError::Cached))
 	}
 
 	/// Like [`Cache::get_or_load_for`], where `load` also signals `offline_fallback` (`true` when an
@@ -625,7 +625,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	/// shared cache or keeping GPU bytes in `offline`, and increments [`Cache::offline_errors`].
 	#[cfg(test)]
 	pub fn get_or_load_isolated(&self, key: &K, offline_view: bool, load: impl FnOnce() -> Result<(V, bool)>) -> Result<Arc<V>> {
-		self.get_or_load_checked(key, offline_view, || {
+		self.load_checked(key, offline_view, || {
 			load()
 				.map(|(value, offline_fallback)| LoadOutcome { value, keep: !offline_fallback, offline_fallback })
 				.map_err(LoadError::Cached)
@@ -636,7 +636,17 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	/// `key`. When `keep` is `false` (e.g. a local file moved while being read) or `LoadError::Uncached`
 	/// is returned, the entry is removed immediately and any concurrent waiter retries rather than
 	/// inheriting the moving read.
-	pub fn get_or_load_checked(&self, key: &K, offline_view: bool, load: impl FnOnce() -> std::result::Result<LoadOutcome<V>, LoadError>) -> Result<Arc<V>> {
+	pub fn get_or_load_checked(&self, key: &K, assets: &r_object_assets::Assets, load: impl FnOnce() -> std::result::Result<LoadOutcome<V>, LoadError>) -> Result<Arc<V>> {
+		if !assets.allows_fetches() {
+			if let Some(result) = self.ready(key) {
+				return result;
+			}
+			assets.require_fetch(std::any::type_name::<V>())?;
+		}
+		self.load_checked(key, assets.is_offline_view(), load)
+	}
+
+	fn load_checked(&self, key: &K, offline_view: bool, load: impl FnOnce() -> std::result::Result<LoadOutcome<V>, LoadError>) -> Result<Arc<V>> {
 		let mut load = Some(load);
 		loop {
 			let tick = self.tick.fetch_add(1, Ordering::Relaxed);
@@ -1139,7 +1149,7 @@ mod tests {
 		std::thread::scope(|scope| {
 			let leader = scope.spawn(|| {
 				cache
-					.get_or_load_checked(&1, false, || {
+					.load_checked(&1, false, || {
 						entered.wait();
 						release.wait();
 						Ok(LoadOutcome { value: Blob(99), keep: false, offline_fallback: false })
@@ -1149,7 +1159,7 @@ mod tests {
 			entered.wait();
 			let waiter = scope.spawn(|| {
 				cache
-					.get_or_load_checked(&1, false, || Ok(LoadOutcome { value: Blob(42), keep: true, offline_fallback: false }))
+					.load_checked(&1, false, || Ok(LoadOutcome { value: Blob(42), keep: true, offline_fallback: false }))
 					.unwrap()
 			});
 			// Let the waiter attach to the leader's in-flight cell before releasing the leader.

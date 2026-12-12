@@ -36,6 +36,7 @@ fn remote(uri: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Loads {
 	queue: OnceLock<mpsc::SyncSender<Key>>,
+	worker_assets: OnceLock<r_object_assets::Assets>,
 	pending: Mutex<HashSet<Key>>,
 	images: Mutex<HashSet<String>>,
 	sky: Mutex<WindowSky>,
@@ -112,11 +113,13 @@ impl Renderer {
 		}
 	}
 
-	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+	fn decal_stream(&self) -> Option<&Arc<Loads>> {
 		static DECALS: OnceLock<bool> = OnceLock::new();
-		if let Some(stream) = &self.stream
-			&& *DECALS.get_or_init(|| std::env::var("R_OBJECT_STREAM_DECALS").as_deref() != Ok("0"))
-		{
+		self.stream.as_ref().filter(|_| *DECALS.get_or_init(|| std::env::var("R_OBJECT_STREAM_DECALS").as_deref() != Ok("0")))
+	}
+
+	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+		if let Some(stream) = self.decal_stream() {
 			return stream.image(self, uri, TextureUse::Color);
 		}
 		self.load_texture_in(uri, TextureUse::Color, stand_ins)
@@ -133,8 +136,20 @@ impl Renderer {
 			// A frame has a nonblocking view of the same caches. Workers and captures
 			// keep their ordinary handles, even if they run alongside this draw.
 			let mut window = self.with_assets(self.assets.clone());
-			window.stream = Some(kept.maps.loads.get_or_init(Default::default).clone());
-			window.render_kept(scene, views, kept)
+			let loads = kept.maps.loads.get_or_init(Default::default);
+			window.stream = Some(loads.clone());
+			// An explicit rollback can restore a synchronous loader. In ordinary play
+			// only the workers have a handle that can fetch or join a cache load.
+			if window.mesh_stream().is_some() && window.union_stream().is_some() && window.surface_stream().is_some()
+				&& window.decal_stream().is_some() && window.effect_stream().is_some() && window.sky_stream().is_some()
+			{
+				loads.worker_assets.get_or_init(|| self.assets.clone());
+				window.assets = self.assets.without_fetches();
+			}
+			let drawn = window.render_kept(scene, views, kept);
+			#[cfg(test)]
+			assert_eq!(window.assets.blocked_fetch(), None, "a window draw reached a blocking asset lookup");
+			drawn
 		} else {
 			self.render_kept(scene, views, kept)
 		};
@@ -163,8 +178,8 @@ impl MapStream {
 		let receive = Arc::new(Mutex::new(receive));
 		for _ in 0..WORKERS {
 			let receive = receive.clone();
+			let worker = renderer.with_assets(loads.worker_assets.get().unwrap_or(&renderer.assets).clone());
 			let loads = Arc::downgrade(loads);
-			let worker = renderer.with_assets(renderer.assets.clone());
 			let _ = std::thread::Builder::new().name("r-object-map".into()).spawn(move || {
 				loop {
 					let Ok(key) = receive.lock().recv() else { break };
@@ -526,13 +541,13 @@ mod tests {
 			if pack {
 				// Usage 3 makes the appearance select its own colour map once the XML arrives.
 				loader.textures.insert_cached(key, color);
-				loader.packs.get_or_load_checked(&pack_uri.to_string(), false, || {
+				loader.packs.get_or_load_checked(&pack_uri.to_string(), &loader.assets, || {
 					hold();
 					let value = crate::render::TexturePack { usage: 3, ..Default::default() };
 					Ok(LoadOutcome { value, keep: true, offline_fallback: false })
 				}).unwrap();
 			} else {
-				loader.textures.get_or_load_checked(&key, false, || {
+				loader.textures.get_or_load_checked(&key, &loader.assets, || {
 					hold();
 					Ok(LoadOutcome { value: color, keep: true, offline_fallback: false })
 				}).unwrap();
@@ -564,6 +579,37 @@ mod tests {
 		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
 		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
 		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
+	}
+
+	#[test]
+	fn a_new_draw_lookup_cannot_fetch_or_join_an_in_flight_cache_cell() {
+		let state = std::env::temp_dir().join(format!("r-object-window-guard-{}", std::process::id()));
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let uri = "rbxasset://missing.mesh";
+		let assets = renderer.assets.without_fetches();
+		assert!(assets.with_offline(true).fetch_mesh(uri).is_err());
+		assert_eq!(assets.blocked_fetch(), Some(uri));
+		assert!(renderer.assets.blocked_fetch().is_none());
+
+		let window = renderer.assets.without_fetches();
+		let (release, wait) = mpsc::channel();
+		let (ready, start) = mpsc::channel();
+		let loader = renderer.with_assets(renderer.assets.clone());
+		let key = uri.to_owned();
+		let load = std::thread::spawn(move || {
+			loader.packs.get_or_load_checked(&key, &loader.assets, || {
+				ready.send(()).unwrap();
+				wait.recv_timeout(Duration::from_secs(10)).expect("window joined a blocking load");
+				Ok(LoadOutcome { value: super::super::TexturePack::default(), keep: true, offline_fallback: false })
+			}).unwrap();
+		});
+		start.recv().unwrap();
+		let lookup = || renderer.packs.get_or_load_checked(&uri.to_owned(), &window, || panic!("window started a blocking load"));
+		assert!(lookup().is_err());
+		release.send(()).unwrap();
+		load.join().unwrap();
+		assert!(window.blocked_fetch().is_some());
+		assert!(lookup().is_ok());
 	}
 
 	#[test]
@@ -723,7 +769,7 @@ mod tests {
 			let (release, wait) = mpsc::channel();
 			let worker = std::thread::spawn(move || {
 				let value = crate::render::GpuMesh::upload(&loader.gpu, "preview", &crate::render::geometry::block());
-				let loaded = loader.meshes.get_or_load_checked(&key, false, || {
+				let loaded = loader.meshes.get_or_load_checked(&key, &loader.assets, || {
 					ready.send(()).unwrap();
 					if wait.recv_timeout(Duration::from_secs(10)).is_err() {
 						return Err(LoadError::Cached(anyhow::anyhow!("window blocked on an uncached mesh")));
