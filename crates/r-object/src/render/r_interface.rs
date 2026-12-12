@@ -130,9 +130,11 @@ impl Installation {
 		self.program
 	}
 
-	/// Its program, to be started where its caller works.
+	/// Its program, to be started where its caller works. It finds its credentials itself, through the env files' paths it
+	/// inherits: never the API key's value.
 	fn command(&self) -> Command {
 		let mut command = Command::new(&self.path);
+		r_object_assets::hide_api_key(&mut command);
 		if let Some(folder) = self.folder.as_deref().filter(|folder| folder.is_dir()) {
 			command.current_dir(folder);
 		}
@@ -417,7 +419,6 @@ fn program_revision(r_interface: &Installation) -> String {
 /// What `r-interface --version` prints.
 fn program_version(r_interface: &Installation) -> Option<String> {
 	let mut command = r_interface.command();
-	r_object_assets::hide_api_key(&mut command);
 	command.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
 	no_window(&mut command);
 	let output = command.output().ok().filter(|output| output.status.success())?;
@@ -1767,6 +1768,7 @@ fn draw_arguments(command: &mut Command, atlas: &Atlas) {
 /// needed); the summary it prints.
 fn through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::Value> {
 	let mut command = Command::new(node());
+	r_object_assets::hide_api_key(&mut command);
 	command.arg(r_interface.join("cli").join("r-interface.mjs"));
 	draw_arguments(&mut command, atlas);
 	command.arg("--out").arg(atlas.out).arg("--json").current_dir(r_interface);
@@ -1775,8 +1777,6 @@ fn through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::Value> 
 
 /// Runs a `command` of r-interface's (`by`: the program it starts) and returns the JSON line it prints.
 fn run(mut command: Command, by: &Path) -> Result<serde_json::Value> {
-	// r-interface finds its credentials itself, through the env files' paths it inherits: never the API key's value
-	r_object_assets::hide_api_key(&mut command);
 	command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 	// the Vulkan drivers a render service was started with are its own (service::RememberedGpu): r-interface
 	// chooses its GPU among all of them, as always
