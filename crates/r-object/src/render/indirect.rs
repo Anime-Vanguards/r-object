@@ -577,11 +577,15 @@ pub struct SyncedOccluders {
 	pub count: u32,
 }
 
+/// Adds `idx` to the ranges to upload, joining the last range when it lies within [`COALESCE_GAP`] after its start. Parts'
+/// draws are not in part order (prepared::draw_order), so an index can come before the last range's start: it then starts
+/// a range of its own.
 fn push_dirty(ranges: &mut Vec<Range<usize>>, idx: usize) {
 	if let Some(last) = ranges.last_mut()
+		&& idx >= last.start
 		&& idx <= last.end + COALESCE_GAP
 	{
-		last.end = idx + 1;
+		last.end = last.end.max(idx + 1);
 	} else {
 		ranges.push(idx..idx + 1);
 	}

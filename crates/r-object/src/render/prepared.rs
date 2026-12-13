@@ -882,16 +882,18 @@ impl Layout {
 		// each part's main draw (instance, index into draws), for its Highlights
 		let mut part_draws: Vec<Option<(u32, usize)>> = Vec::with_capacity(parts.len());
 		let mut draw_parts: Vec<u32> = Vec::with_capacity(draws.capacity());
-		let mut drawn = Vec::with_capacity(parts.len());
-		let mut offsets = Vec::with_capacity(parts.len());
-		for (index, part) in parts.iter().enumerate() {
+		part_draws.resize(parts.len(), None);
+		let mut drawn = vec![None; parts.len()];
+		let mut offsets = vec![(0, 0); parts.len()];
+		for index in draw_order(parts) {
+			let part = &parts[index];
 			let (instance, draw) = (instances.len() as u32, draws.len());
-			offsets.push((instance, draw as u32));
+			offsets[index] = (instance, draw as u32);
 			instances.extend_from_slice(&part.instances);
 			draw_parts.extend(std::iter::repeat_n(index as u32, part.draws.len()));
 			draws.extend(part.draws.iter().map(|item| placed(item, instance, draw)));
-			part_draws.push(part.main.map(|(main, index)| (main + instance, index + draw)));
-			drawn.push(part.drawn);
+			part_draws[index] = part.main.map(|(main, index)| (main + instance, index + draw));
+			drawn[index] = part.drawn;
 		}
 		Self { instances, draws, part_draws, draw_parts, drawn, offsets }
 	}
@@ -906,6 +908,19 @@ impl Layout {
 		}
 		self.draws.iter().zip(&other.draws).position(|(a, b)| !a.same(b)).map(|index| format!("draw {index}"))
 	}
+}
+
+/// The order parts' draws go down in, and so which of two opaque faces in one plane shows where they overlap: the later
+/// draw, as the depth test keeps the later of equal depths. A Roblox client shows the same face whichever part was
+/// made first where their centres differ along X: the one further along +X (the scene board's coplanar group:
+/// 10 pairs of panels whose overlapping front faces share a plane, each made in both orders, the +X panel in every
+/// one in two sessions of a 0.747 client; notes/render.md "Coplanar faces"). Parts with their centres at one X (two
+/// in one place) keep the order of the scene, the later over the earlier, as the client draws them.
+pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
+	let along = |part: &PreparedPart| part.draws.first().map_or(f32::NEG_INFINITY, |draw| draw.center.x);
+	let mut order: Vec<(f32, usize)> = parts.iter().enumerate().map(|(index, part)| (along(part), index)).collect();
+	order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+	order.into_iter().map(|(_, index)| index).collect()
 }
 
 /// A part's draw placed after the instances and draws before its part.

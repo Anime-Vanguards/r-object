@@ -174,4 +174,20 @@ def cases():
 		out.append(case(f"fov-{fov}-d400", world=apart, cam=camera((0, 2, 400), (0, 2, 0), fov)))
 	for fov in (120, 130):
 		out.append(case(f"fov-{fov}-d6", world=apart, cam=camera((0, 2, 6), (0, 2, 0), fov)))
+	# The same order test where the client's choice is the same in every session: the camera off to either side (the
+	# panel whose box is nearer shows), and panels at one distance from it one above the other, both at +X and both at
+	# -X (the one made last shows). Seen from behind, in a plane along X, off the view's middle or with one panel
+	# turned, the client's choice changes from session to session, so those are not cases (notes/render.md "Coplanar
+	# faces").
+	panels = {
+		"cam-left": ((-1, 2, -0.2), (1, 2, -0.2), camera((-6, 2, 10), (0, 2, 0), 33.3086)),
+		"cam-right": ((-1, 2, -0.2), (1, 2, -0.2), camera((6, 2, 10), (0, 2, 0), 33.3086)),
+		"stacked": ((0, 3, -0.2), (0, 5, -0.2), camera((0, 4, 10), (0, 4, 0), 43.6028)),
+		"plus-x": ((5, 2, -0.2), (7, 2, -0.2), camera((6, 2, 10), (6, 2, 0), 33.3985)),
+		"minus-x": ((-21, 2, -0.2), (-19, 2, -0.2), camera((-20, 2, 10), (-20, 2, 0), 33.3985)),
+	}
+	for arm, (red_at, blue_at, cam) in panels.items():
+		red, blue = blk(RED, red_at, (4, 4, 0.4)), blk(BLUE, blue_at, (4, 4, 0.4))
+		out.append(case(f"order-{arm}-red-first", world=[floor(), red, blue], cam=cam))
+		out.append(case(f"order-{arm}-blue-first", world=[floor(), blue, red], cam=cam))
 	return out
