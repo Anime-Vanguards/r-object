@@ -41,6 +41,16 @@ fn a_camera_studio_moved_fails_the_capture() {
 	assert!(camera_moved(&camera, &readback(set, 70.0, "Custom")).unwrap().unwrap().contains("CameraType Custom"));
 	assert!(camera_moved(&camera, "1 2 3 Fixed").is_err());
 	assert!(camera_moved(&camera, "").is_err());
+	// numbers that are none: one entry, the field of view, or all of them
+	for index in [0, 3, 11] {
+		for value in [f32::NAN, f32::INFINITY] {
+			let mut broken = set;
+			broken[index] = value;
+			assert!(camera_moved(&camera, &readback(broken, 70.0, "Fixed")).is_err(), "{value} at {index}");
+		}
+	}
+	assert!(camera_moved(&camera, &readback(set, f32::NAN, "Fixed")).is_err());
+	assert!(camera_moved(&camera, &format!("{}Fixed", "nan ".repeat(13))).is_err());
 }
 
 /// The camera script returns only after Studio drew a frame with the camera Scriptable (or a second

@@ -657,6 +657,10 @@ pub fn camera_moved(camera: &crate::render::camera::Camera, read: &str) -> Resul
 		*value = word.parse().with_context(|| format!("the capture Studio's camera read back as {read:?}"))?;
 	}
 	let fov: f32 = fov.parse().with_context(|| format!("the capture Studio's camera read back as {read:?}"))?;
+	// `nan` parses, and every comparison below is false for it
+	if !got.iter().chain([&fov]).all(|value| value.is_finite()) {
+		bail!("the capture Studio's camera read back as {read:?}");
+	}
 	let set = camera.cframe_components();
 	let mut moved = Vec::new();
 	let (got_position, set_position) = (Vec3::new(got[0], got[1], got[2]), Vec3::new(set[0], set[1], set[2]));
