@@ -2,7 +2,7 @@
 //! of the same clip (including a screenshot) always resolves the complete material.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Instant;
 
@@ -82,6 +82,8 @@ pub(super) struct Loads {
 	// A request during this draw makes its picture incomplete even if the worker has
 	// finished by the time the capture checks the queue.
 	requested: AtomicBool,
+	/// Every request a draw made, whether or not it was queued already.
+	requests: AtomicU64,
 	// A shared material input changed. Unlike a part map this can affect the whole scene.
 	geometry_pending: AtomicBool,
 	#[cfg(test)]
@@ -97,7 +99,7 @@ struct WindowSky {
 
 #[derive(Default)]
 pub(super) struct MapStream {
-	active: bool,
+	active: AtomicBool,
 	loads: OnceLock<Arc<Loads>>,
 }
 
@@ -163,6 +165,23 @@ impl Renderer {
 		}
 	}
 
+	/// The worlds in ViewportFrames stream as the window's own does.
+	fn world_stream(&self) -> Option<&Arc<Loads>> {
+		static WORLDS: OnceLock<bool> = OnceLock::new();
+		self.stream.as_ref().filter(|_| *WORLDS.get_or_init(|| std::env::var("R_OBJECT_STREAM_WORLDS").as_deref() != Ok("0")))
+	}
+
+	/// What the world of one of a view's ViewportFrames keeps between frames. In a window's draw it loads
+	/// beside the frames too, on the window's workers; a capture of the same clip waits for it.
+	pub(super) fn world_clip(&self, clip: &ClipKept, key: String) -> Arc<ClipKept> {
+		let world = clip.worlds.lock().entry(key).or_insert_with(|| Arc::new(ClipKept::new())).clone();
+		world.maps.active.store(clip.maps.active() && self.world_stream().is_some(), Ordering::Release);
+		if let Some(loads) = clip.maps.loads.get() {
+			let _ = world.maps.loads.set(loads.clone());
+		}
+		world
+	}
+
 	fn decal_stream(&self) -> Option<&Arc<Loads>> {
 		static DECALS: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *DECALS.get_or_init(|| std::env::var("R_OBJECT_STREAM_DECALS").as_deref() != Ok("0")))
@@ -204,8 +223,9 @@ impl Renderer {
 		static ENABLED: OnceLock<bool> = OnceLock::new();
 		// The caller chooses whether to wait. Window playback can draw a Scene with
 		// live=false (immutable geometry), including when a new place opens.
-		kept.maps.active = *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0"));
-		let result = if kept.maps.active {
+		let active = *ENABLED.get_or_init(|| std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0"));
+		kept.maps.active.store(active, Ordering::Release);
+		let result = if active {
 			// A frame has a nonblocking view of the same caches. Workers and captures
 			// keep their ordinary handles, even if they run alongside this draw.
 			let mut window = self.with_assets(self.assets.clone());
@@ -215,31 +235,48 @@ impl Renderer {
 			// only the workers have a handle that can fetch or join a cache load.
 			if window.mesh_stream().is_some() && window.union_stream().is_some() && window.surface_stream().is_some()
 				&& window.decal_stream().is_some() && window.effect_stream().is_some() && window.sky_stream().is_some()
+				&& window.world_stream().is_some()
 			{
 				loads.worker_assets.get_or_init(|| self.assets.clone());
 				window.assets = self.assets.without_fetches();
 			}
 			let drawn = draw(&window, kept);
-			#[cfg(test)]
-			assert_eq!(window.assets.blocked_fetch(), None, "a window draw reached a blocking asset lookup");
+			// Every lookup of a window's draw goes through its stream. One that does not is a bug: it fails
+			// a test, and in an app its asset is missing from this picture, which the log says once.
+			if let Some(asset) = window.assets.blocked_fetch() {
+				#[cfg(test)]
+				panic!("a window draw reached a blocking asset lookup: {asset}");
+				#[cfg(not(test))]
+				{
+					static SAID: AtomicBool = AtomicBool::new(false);
+					if !SAID.swap(true, Ordering::Relaxed) {
+						eprintln!("r-object: a window draw reached a blocking asset lookup: {asset}");
+					}
+				}
+			}
 			drawn
 		} else {
 			draw(self, kept)
 		};
-		kept.maps.active = false;
+		kept.maps.active.store(false, Ordering::Release);
 		result
 	}
 }
 
 impl MapStream {
 	pub(super) fn active(&self) -> bool {
-		self.active
+		self.active.load(Ordering::Acquire)
+	}
+
+	/// The requests draws have made so far. A preparation that added none is complete.
+	pub(super) fn requests(&self) -> u64 {
+		self.loads.get().map_or(0, |loads| loads.requests.load(Ordering::Acquire))
 	}
 
 	/// The next regular render must also revisit any incomplete parts, even if their loads
 	/// are still in flight. Its normal cache lookup waits for the worker in that case.
 	pub(super) fn refresh(&self) -> bool {
-		self.loads.get().is_some_and(|loads| !self.active || loads.changed.swap(false, Ordering::AcqRel))
+		self.loads.get().is_some_and(|loads| !self.active() || loads.changed.swap(false, Ordering::AcqRel))
 	}
 
 	pub(super) fn retry_geometry(&self) -> bool {
@@ -326,7 +363,7 @@ impl MapStream {
 	/// Wait for the pack description before choosing which layers to stream. A failed layer
 	/// takes the normal fallback path, including streaming the individual maps it selects.
 	pub(super) fn pack_pending(&self, renderer: &Renderer, uri: &str, appearance: bool, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
-		if !self.active || (renderer.surface_stream().is_none() && !remote(uri)) {
+		if !self.active() || (renderer.surface_stream().is_none() && !remote(uri)) {
 			return false;
 		}
 		let pack = super::content_key(uri);
@@ -346,7 +383,7 @@ impl MapStream {
 	}
 
 	pub(super) fn pending(&self, renderer: &Renderer, uri: &str, usage: TextureUse, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
-		if !self.active {
+		if !self.active() {
 			return false;
 		}
 		if let Some(stream) = renderer.surface_stream() {
@@ -456,6 +493,7 @@ impl Loads {
 	}
 
 	pub(super) fn defer_capture(&self) {
+		self.requests.fetch_add(1, Ordering::AcqRel);
 		self.requested.store(true, Ordering::Release);
 	}
 
@@ -533,7 +571,7 @@ impl Loads {
 
 impl MapStream {
 	pub(super) fn stream(&self, renderer: &Renderer, material: &mut PartMaterial, held: &Mutex<Vec<Arc<GpuTexture>>>) {
-		if !self.active {
+		if !self.active() {
 			return;
 		}
 		let mut omit = |slot: &mut Option<String>, usage, flags: u32| {
@@ -678,7 +716,7 @@ mod tests {
 			..Default::default()
 		}];
 		let mut kept = ClipKept::live();
-		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
+		assert!(!kept.maps.active() && kept.live_gpu && !renderer.assets.config().offline);
 		let mut capture = ClipKept::live();
 		// Only the image under test should be in flight.
 		let _ = renderer.prepare_environment(&scene);
@@ -740,6 +778,77 @@ mod tests {
 		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
 		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
 		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
+	}
+
+	/// The world in a ViewportFrame loads beside the window's frames as the rest of the window does, and
+	/// once it is there its preparation is kept.
+	#[test]
+	fn window_draws_while_a_viewport_frames_world_loads() {
+		if ["R_OBJECT_STREAM_MAPS", "R_OBJECT_STREAM_WORLDS"].iter().any(|name| std::env::var(name).as_deref() == Ok("0")) {
+			return;
+		}
+		let state = std::env::temp_dir().join(format!("r-object-stream-world-{}", std::process::id()));
+		let config = r_object_assets::AssetConfig { store: None, offline: false, studio_content: Some(state.join("no-install")), ..r_object_assets::AssetConfig::new(&state) };
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+		let uri = "rbxassetid://7070719";
+		let mut model = ModelBuilder::new("World");
+		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
+		let mut world = crate::scene::extract::extract(&model.into_document());
+		world.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None });
+		Arc::make_mut(&mut world.parts[0]).surface_appearance = Some(SurfaceAppearance {
+			color_map: Some(uri.into()),
+			normal_map: None,
+			metalness_map: None,
+			roughness_map: None,
+			texture_pack: None,
+			alpha_mode: 0,
+			color: Vec3::ONE,
+			emissive_mask: None,
+			emissive_strength: 0.0,
+			emissive_tint: Vec3::ONE,
+		});
+		let view = ViewRequest { width: 96, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 65.0 }, ..Default::default() };
+		// Only the map under test should be in flight.
+		let _ = renderer.prepare_environment(&world);
+		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
+		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
+		let key = (transcode::image_key(uri), TextureUse::Color);
+		let (started, ready) = mpsc::channel();
+		let (release, wait) = mpsc::channel();
+		let loader = renderer.with_assets(renderer.assets.clone());
+		let load = std::thread::spawn(move || {
+			loader.textures.get_or_load_checked(&key, &loader.assets, || {
+				started.send(()).unwrap();
+				wait.recv_timeout(Duration::from_secs(10)).expect("the window waited for its ViewportFrame's map");
+				Ok(LoadOutcome { value: color, keep: true, offline_fallback: false })
+			}).unwrap();
+		});
+		ready.recv().unwrap();
+		let mut kept = ClipKept::live();
+		let draw = |kept: &mut ClipKept| {
+			renderer.with_window(kept, |window, kept| {
+				let clip = window.world_clip(kept, "Board#f0".into());
+				let (mut images, stats) = window.render_viewport(&world, &view, Some(&clip))?;
+				assert_eq!(window.assets.blocked_fetch(), None, "the world asked for its map in the draw");
+				Ok((images.remove(0).rgba, stats.geometry_reused))
+			}).unwrap()
+		};
+		let cold = draw(&mut kept);
+		let again = draw(&mut kept);
+		assert!(cold.0 == again.0 && !again.1, "an incomplete preparation was kept");
+		release.send(()).unwrap();
+		load.join().unwrap();
+		{
+			let loads = kept.maps.loads.get().unwrap();
+			let mut pending = loads.pending.lock();
+			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
+			assert!(pending.is_empty());
+		}
+		let whole = draw(&mut kept);
+		let fresh = renderer.render_viewport(&world, &view, None).unwrap().0.remove(0).rgba;
+		assert!(whole.0 == fresh, "the loaded map did not replace the pending one");
+		assert!(cold.0 != fresh, "the map should change the picture");
+		assert!(draw(&mut kept) == (fresh, true), "a complete world was prepared again");
 	}
 
 	#[test]
@@ -833,7 +942,7 @@ mod tests {
 		let loads = Arc::new(Loads::default());
 		let (send, receive) = mpsc::sync_channel(3);
 		assert!(loads.queue.set(send).is_ok());
-		let maps = MapStream { active: true, loads: OnceLock::from(loads.clone()) };
+		let maps = MapStream { active: AtomicBool::new(true), loads: OnceLock::from(loads.clone()) };
 		renderer.stream = Some(loads);
 		let held = Mutex::default();
 		for _ in 0..2 {
@@ -968,7 +1077,7 @@ mod tests {
 			..Default::default()
 		}];
 		let mut kept = ClipKept::live();
-		assert!(!kept.maps.active && kept.live_gpu && !renderer.assets.config().offline);
+		assert!(!kept.maps.active() && kept.live_gpu && !renderer.assets.config().offline);
 		renderer.render_kept(&scene, &views, &kept).unwrap();
 		for idx in indices {
 			let union = idx == 3;

@@ -5743,7 +5743,8 @@ impl Renderer {
 		} else {
 			// Streaming geometry can be incomplete. Never share it with a capture
 			// through an immutable scene key, even when the scene itself isn't mutable.
-			let key = if clip.is_some_and(|clip| clip.maps.active()) { None } else { key.or_else(|| scene_key(scene)) };
+			// (a ViewportFrame's world keeps what it prepared completely: prepare_geometry)
+			let key = if scene.environment.viewport.is_none() && clip.is_some_and(|clip| clip.maps.active()) { None } else { key.or_else(|| scene_key(scene)) };
 			let keyed = Instant::now();
 			let has_key = key.is_some();
 			stats.untrusted_stamp_hashes += key.as_ref().map_or(0, |key| key.untrusted_hashes);
@@ -6094,6 +6095,7 @@ impl Renderer {
 	fn prepare_geometry(&self, scene: &Scene, stats: &mut RenderStats, neon_share: f32, key: Option<&prepared::SceneKey>, lease: &reuse::Lease, views: &[ViewRequest], defer_maps: bool, last: Option<prepared::LastFrame>, clip: Option<&ClipKept>) -> Result<GeometryOutcome> {
 		let stand_ins = clip.map(|clip| &clip.stand_ins);
 		let assets_start = Instant::now();
+		let requests_before = clip.map(|clip| clip.maps.requests());
 		let profile = std::env::var_os("R_OBJECT_PROFILE").is_some();
 		let missing_before = stats.missing.len();
 		let offline_view = self.assets.is_offline_view();
@@ -6367,8 +6369,8 @@ impl Renderer {
 					}
 				}
 				stats.missing.extend(part.missing.iter().cloned());
+				fresh_stable.push(stable && !(part.streaming && key.is_some()));
 				prepared.push(part);
-				fresh_stable.push(stable);
 			}
 		}
 		let all_stable = fresh_stable.iter().all(|&stable| stable);
@@ -6528,7 +6530,9 @@ impl Renderer {
 				(Instant::now() - buffers_at).as_secs_f64() * 1000.0 - stats.light_grid_ms
 			);
 		}
-		Ok((prepared, moving, frame, remembered, offline_fallback, all_stable, skipped_missing, live_grid))
+		// What it asked for may be shared by every part (an atlas): the next frame prepares it again.
+		let whole = key.is_none() || clip.is_none_or(|clip| !clip.maps.active()) || clip.map(|clip| clip.maps.requests()) == requests_before;
+		Ok((prepared, moving, frame, remembered, offline_fallback, all_stable && whole, skipped_missing, live_grid))
 	}
 
 	/// The pipeline cache to disk at a clip's end, its frames having left it ([`ClipKept`]).

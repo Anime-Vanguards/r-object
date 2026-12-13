@@ -2823,9 +2823,7 @@ impl Renderer {
 	/// ViewportFrame's by its own camera, at the size the view shows it. Problems go into `warnings`.
 	pub(super) fn render_worlds(&self, scene: &Scene, draws: &[GuiDraw], request: &ViewRequest, bounds: Option<(Vec3, Vec3)>, clip: Option<&super::ClipKept>, warnings: &mut Vec<String>) -> HashMap<usize, Worlds> {
 		let mut worlds: HashMap<usize, Worlds> = HashMap::new();
-		let world_clip = |key: String| -> Option<Arc<super::ClipKept>> {
-			clip.map(|clip| clip.worlds.lock().entry(key).or_insert_with(|| Arc::new(super::ClipKept::new())).clone())
-		};
+		let world_clip = |key: String| clip.map(|clip| self.world_clip(clip, key));
 		for (index, draw) in draws.iter().enumerate() {
 			let Some(gui) = scene.guis.get(draw.gui) else {
 				continue;
