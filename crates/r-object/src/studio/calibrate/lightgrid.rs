@@ -202,6 +202,93 @@ pub fn lg_occupancy() -> Experiment {
 	Experiment { name: "lg-occupancy".into(), model, probes, runs }
 }
 
+/// Which voxel layers a part closes where it crosses a grid line (lg-occupancy's roofs all stood on the layer's floor;
+/// the board's camera case darkened a ball with its floor's top 0.2-0.8 over one). Roofs 32 studs square over a floor at
+/// 0, straight down from under each: thin ones within the layer 8-12 (0.1 on its floor and under its ceiling, 0.2 in its
+/// middle), and slabs 0.4, 1, 2 and 4 thick with their top 0.1-1.6 over the grid line at 8 (the rest below it); roofs 4
+/// thick, 48 wide, open on the -Z side (edge at z = 0) with their bottom 0-1.6 under the grid line at 24, and one filling
+/// 20-28, over a floor at 12, seen from under each looking out across the edge; and the board's camera case (a 1-stud
+/// floor 48 across, a 2-stud ball on it) with the floor's top 0-1 over the grid line at 16; last, roofs 4 thick (and one 2
+/// thick) with their bottom 0.1-2.4 under the grid line at 8, the rest of them in the layer 8-12; and a gap a voxel wide
+/// between two blocks rising from the floor to 0-4 studs over the grid line at 12, straight down into it. OutdoorAmbient
+/// alone.
+pub fn lg_layer() -> Experiment {
+	let mut model = ModelBuilder::new("LgLayer");
+	let mut probes = Vec::new();
+	let mut runs = Vec::new();
+	// cases in rows of 8, inside r-object's grid of 384 voxels across
+	let mut index = 0;
+	let mut spot = || {
+		let at = ((index % 8) as f32 * 80.0, (index / 8) as f32 * 100.0);
+		index += 1;
+		at
+	};
+	// (label, bottom, top) of a roof over 8
+	let mut roofs: Vec<(String, f32, f32)> = vec![("open".into(), 0.0, 0.0), ("o0-t0.1".into(), 8.0, 8.1), ("o3.9-t0.1".into(), 11.9, 12.0), ("o1.6-t0.2".into(), 9.6, 9.8)];
+	for (thickness, tops) in [(0.4f32, &[0.1f32, 0.2, 0.3][..]), (1.0, &[0.1, 0.2, 0.4, 0.6, 0.7, 0.8, 0.9]), (2.0, &[0.2, 0.4, 0.8, 1.2]), (4.0, &[0.2, 0.4, 0.8, 1.2, 1.6])] {
+		for top in tops {
+			roofs.push((format!("u{thickness}-d{top}"), 8.0 + top - thickness, 8.0 + top));
+		}
+	}
+	for (label, bottom, top) in &roofs {
+		let (x, z) = spot();
+		floor(&mut model, &format!("Floor-{label}"), x, z, 32.0, 0.0);
+		if top > bottom {
+			slab(&mut model, &format!("Roof-{label}"), Vec3::new(x - 16.0, *bottom, z - 16.0), Vec3::new(x + 16.0, *top, z + 16.0));
+		}
+		probes.push(probe(label, x, z, serde_json::json!({"kind": "roof", "bottom": bottom, "top": top})));
+		let height = if top > bottom { (bottom - 0.5).min(7.5) } else { 7.5 };
+		runs.push(Run { label: label.clone(), environment: outdoor(), camera: down(x, z, height, 70.0) });
+	}
+	// (label, bottom, top) of a roof open on its -Z side over a floor at 12
+	let edges = [("e-b0", 24.0f32, 28.0f32), ("e-b0.1", 23.9, 27.9), ("e-b0.2", 23.8, 27.8), ("e-b0.4", 23.6, 27.6), ("e-b0.8", 23.2, 27.2), ("e-b1.6", 22.4, 26.4), ("e-two", 20.0, 28.0)];
+	for (label, bottom, top) in edges {
+		let (x, z) = spot();
+		floor(&mut model, &format!("Floor-{label}"), x, z + 8.0, 32.0, 12.0);
+		slab(&mut model, &format!("Roof-{label}"), Vec3::new(x - 24.0, bottom, z), Vec3::new(x + 24.0, top, z + 40.0));
+		for along in [-4.0f32, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0] {
+			probes.push(Probe { label: format!("{label}-z{along}"), position: [x, 12.0, z + along], inputs: serde_json::json!({"kind": "edge", "bottom": bottom, "top": top, "z": along}) });
+		}
+		let camera = CameraSpec::LookAt { eye: Vec3::new(x, 15.0, z + 10.0).into(), target: Vec3::new(x, 12.0, z - 6.0).into(), fov: 70.0 };
+		runs.push(Run { label: label.into(), environment: outdoor(), camera });
+	}
+	for top in [0.0f32, 0.2, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0] {
+		let label = format!("floor{top}");
+		let (x, z) = spot();
+		let y = 16.0 + top;
+		floor(&mut model, &format!("Floor-{label}"), x, z, 24.0, y);
+		model.part(&PartSpec { name: format!("Ball-{label}"), cframe: Affine3A::from_translation(Vec3::new(x, y + 1.0, z)), size: Vec3::splat(2.0), color: [255; 3], shape: Some(0), ..Default::default() });
+		let inputs = serde_json::json!({"kind": "floor", "top": top});
+		// the ball's lower half and the floor in front of it, facing the camera
+		probes.push(Probe { label: format!("{label}-ball-low"), position: [x, y + 0.4, z - 0.8], inputs: inputs.clone() });
+		probes.push(Probe { label: format!("{label}-ball-mid"), position: [x, y + 1.0, z - 1.0], inputs: inputs.clone() });
+		probes.push(Probe { label: format!("{label}-floor"), position: [x, y, z - 2.5], inputs });
+		let camera = CameraSpec::LookAt { eye: Vec3::new(x, y + 3.0, z - 6.0).into(), target: Vec3::new(x, y + 0.6, z).into(), fov: 50.0 };
+		runs.push(Run { label, environment: outdoor(), camera });
+	}
+	// roofs 4 thick (and one 2 thick) with their bottom 0.1-2.4 under the grid line at 8, the rest of them in the layer 8-12
+	for (label, bottom, top) in [("d4-b0.1", 7.9f32, 11.9f32), ("d4-b0.4", 7.6, 11.6), ("d4-b0.8", 7.2, 11.2), ("d4-b1.6", 6.4, 10.4), ("d4-b2.4", 5.6, 9.6), ("d2-b0.4", 7.6, 9.6)] {
+		let (x, z) = spot();
+		floor(&mut model, &format!("Floor-{label}"), x, z, 32.0, 0.0);
+		slab(&mut model, &format!("Roof-{label}"), Vec3::new(x - 16.0, bottom, z - 16.0), Vec3::new(x + 16.0, top, z + 16.0));
+		probes.push(probe(label, x, z, serde_json::json!({"kind": "roof", "bottom": bottom, "top": top})));
+		runs.push(Run { label: label.into(), environment: outdoor(), camera: down(x, z, bottom - 0.5, 70.0) });
+	}
+	// tall blocks across a grid line at their top: two blocks 16 wide from the floor at 0 to 12 + `top`, a gap of a
+	// voxel's width between them (x 16-20), seen straight down into the gap
+	for top in [0.0f32, 0.4, 1.0, 2.0, 3.0, 3.6, 4.0] {
+		let label = format!("gap-d{top}");
+		let (x, z) = spot();
+		floor(&mut model, &format!("Floor-{label}"), x + 18.0, z, 32.0, 0.0);
+		for (index, from) in [0.0f32, 20.0].iter().enumerate() {
+			slab(&mut model, &format!("Block-{label}-{index}"), Vec3::new(x + from, 0.0, z - 32.0), Vec3::new(x + from + 16.0, 12.0 + top, z + 32.0));
+		}
+		probes.push(probe(&label, x + 18.0, z, serde_json::json!({"kind": "gap", "top": top})));
+		runs.push(Run { label, environment: outdoor(), camera: down(x + 18.0, z, 40.0, 20.0) });
+	}
+	Experiment { name: "lg-layer".into(), model, probes, runs }
+}
+
 /// Which terms the grid scales: under a 48-stud roof filling 8-12 studs and on open floor beside
 /// it, OutdoorAmbient, Ambient, the sky's diffuse and specular light (EV +2), OutdoorAmbient with
 /// GlobalShadows off, and a PointLight (Range 6) alone; straight down from 7.5 studs.
