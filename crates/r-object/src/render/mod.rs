@@ -1326,8 +1326,25 @@ const TEX_GLASS_VERTEX_SKY: u32 = 1073741824;
 const TEX_FLAT_NORMAL: u32 = 2147483648;
 
 /// Colour textures land this much darker than their decode (texture-decode; the shader's
-/// TEXTURE_ALBEDO_SCALE), and so do Humanoid body parts' colours.
+/// TEXTURE_ALBEDO_SCALE), and so do the colours of Humanoid body parts a client draws through their composited texture
+/// ([`drawn_composited`]).
 const COMPOSITED_ALBEDO: f32 = materials::TEXTURE_ALBEDO;
+
+/// Whether a client draws a Humanoid's body part through its composited texture, darker by [`COMPOSITED_ALBEDO`] and
+/// without Plastic's grain: an R6 rig's limbs, an R15 rig's MeshParts, and a head wearing a mesh (a SpecialMesh or a
+/// MeshPart's). A Part-built R15 rig's limbs and a plain block head draw as any Plastic block (notes/render.md
+/// "Characters": a 0.747 client under flat Ambient 0.7, white, orange and blue 2 x 2 x 1 parts beside Plastic blocks:
+/// R6 Torso and Left Arm 181.00 against the block's 182.26, with BodyColors too; an R15 UpperTorso, LowerTorso and
+/// LeftUpperArm Part 182.25-182.26 with or without a Humanoid or BodyColors, and a Part Head in either rig 182.25).
+fn drawn_composited(part: &Part) -> bool {
+	let Some(rig) = part.body_part else {
+		return false;
+	};
+	if part.path.rsplit('.').next() == Some("Head") {
+		return !matches!(part.geometry, Geometry::Block);
+	}
+	rig == 0 || part.class == "MeshPart"
+}
 
 /// The Organic pattern's noise: Studio's 32 x 32 gray noise (notes/materials.md "Organic pattern").
 const ORGANIC_NOISE: &str = "rbxasset://textures/noise.dds";
@@ -7156,7 +7173,7 @@ impl Renderer {
 				// 2.9 % darker (character-light: r-object / Studio 0.996-1.002 with it, 1.023-1.032 without,
 				// under flat Ambient, OutdoorAmbient and the sun alone; humanoid-parts: "Torso" flat-lit
 				// 143.8 against a Plastic block's 146.0)
-				_ if part.body_part.is_some() && part.material == 256 => linear(part.color) * COMPOSITED_ALBEDO,
+				_ if part.material == 256 && drawn_composited(part) => linear(part.color) * COMPOSITED_ALBEDO,
 				_ => linear(part.color) * albedo,
 			} * box_albedo;
 			// a MeshPart's own texture replaces its colour, its box's too (its vertex colours tint the texture:
@@ -11112,10 +11129,10 @@ impl Renderer {
 					srgb = false;
 				}
 				keys
-			} else if part.body_part.is_some() && part.material == 256 {
-				// a Humanoid's Plastic body part shows no Plastic texture (humanoid-parts: R6 "Torso"
+			} else if part.material == 256 && drawn_composited(part) {
+				// a Humanoid's composited Plastic body part shows no Plastic texture (humanoid-parts: R6 "Torso"
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
-				// limbs in the R15 compare); other materials keep theirs ("Left Arm" in Brick)
+				// MeshPart limbs in the R15 compare); other materials keep theirs ("Left Arm" in Brick)
 				[None, None, None, None, None]
 			} else if let Some(textures) = materials::built_in_textures(part.material, materials.use_2022) {
 				material.studs_per_tile = textures.studs_per_tile;
@@ -14886,5 +14903,90 @@ mod adornment_tests {
 		}
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
+	}
+}
+
+#[cfg(test)]
+mod composited_body_part_tests {
+	use super::*;
+
+	/// Under flat Ambient a Part-built R15 torso draws as bright as a Plastic block beside it, as a Roblox client draws it
+	/// (no composited texture), while an R6 torso stays COMPOSITED_ALBEDO darker (drawn_composited).
+	#[test]
+	fn only_composited_body_parts_draw_darker() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+
+		let state = std::env::temp_dir().join(format!("r-object-composited-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let size = 32u32;
+		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -12.0], target: [0.0, 0.0, 0.0], fov: 12.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		// the middle of a white 2 x 2 x 1 face: a Plastic block, or the named limb of a rig of `rig_type`
+		let middle = |limb: Option<(&str, u32)>| -> f32 {
+			let mut model = crate::scene::build::ModelBuilder::new("Rig");
+			let root = model.model;
+			let spec = crate::scene::build::PartSpec { name: limb.map_or("Block", |(name, _)| name).into(), size: Vec3::new(2.0, 2.0, 1.0), color: [255, 255, 255], material: 256, cast_shadow: false, ..Default::default() };
+			model.part(&spec);
+			if let Some((_, rig_type)) = limb {
+				model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig_type)));
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			images[0].rgba[(((size / 2) * size + size / 2) * 4) as usize] as f32
+		};
+		let block = middle(None);
+		let r15 = middle(Some(("UpperTorso", 1)));
+		assert!((r15 - block).abs() <= 0.5, "an R15 Part torso {r15} against the block's {block}");
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Which body parts count as composited: an R6 limb, an R15 MeshPart, a head wearing a mesh; not an R15 rig's Part
+	/// limb, a plain block head, nor a part outside a rig.
+	#[test]
+	fn composited_body_parts_are_r6_limbs_r15_meshparts_and_meshed_heads() {
+		let part = |name: &str, class: &str, rig: Option<u32>, geometry: Geometry| crate::scene::Part {
+			path: format!("Rig.{name}"),
+			class: class.into(),
+			cframe: Affine3A::IDENTITY,
+			size: Vec3::new(2.0, 2.0, 1.0),
+			geometry,
+			color: Vec3::ONE,
+			material: 256,
+			material_variant: String::new(),
+			transparency: 0.0,
+			reflectance: 0.0,
+			cast_shadow: true,
+			shadow_only: false,
+			double_sided: false,
+			texture: None,
+			vertex_color: Vec3::ONE,
+			surface_appearance: None,
+			decals: Vec::new(),
+			surfaces: [0; 6],
+			skeleton: None,
+			body_part: rig,
+			in_character: rig.is_some(),
+			composite: None,
+			seed: 0,
+			collision: None,
+			referent: None,
+		};
+		let mesh = || Geometry::MeshPart { mesh: "rbxasset://avatar/meshes/torso.mesh".into(), initial_size: Vec3::new(2.0, 2.0, 1.0), fidelity: 0 };
+		let head_mesh = || Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, mesh: None, scale: Vec3::ONE, offset: Vec3::ZERO };
+		assert!(drawn_composited(&part("Torso", "Part", Some(0), mesh())));
+		assert!(drawn_composited(&part("Left Arm", "Part", Some(0), Geometry::Block)));
+		assert!(drawn_composited(&part("UpperTorso", "MeshPart", Some(1), mesh())));
+		assert!(drawn_composited(&part("Head", "Part", Some(0), head_mesh())));
+		assert!(drawn_composited(&part("Head", "Part", Some(1), head_mesh())));
+		assert!(!drawn_composited(&part("UpperTorso", "Part", Some(1), Geometry::Block)));
+		assert!(!drawn_composited(&part("LeftUpperArm", "Part", Some(1), Geometry::Block)));
+		assert!(!drawn_composited(&part("Head", "Part", Some(0), Geometry::Block)));
+		assert!(!drawn_composited(&part("Head", "Part", Some(1), Geometry::Block)));
+		assert!(!drawn_composited(&part("Torso", "Part", None, Geometry::Block)));
 	}
 }

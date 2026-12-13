@@ -1,7 +1,7 @@
 """Characters: R6 and R15-layout rigs built from parts with a Humanoid, BodyColors, a face, a ShirtGraphic, a hat,
 frozen poses, Model:ScaleTo, name display on and off, and several rigs at once."""
 
-from kit import KEPT_AT_TEXTURED, c3, camera, case, e, floor, lighting, rgb, rng, textured, v3
+from kit import KEPT_AT_TEXTURED, c3, camera, case, cf, e, floor, inst, lighting, part, rgb, rng, textured, v3
 
 TITLE = "Characters"
 ORDER = 26
@@ -64,7 +64,7 @@ def cases():
 			spec["hat"] = {"color": c3(round(r.random(), 2), 0.3, 0.3)}
 		out.append(case(f"fuzz-{seed:02d}", scene="character", world=[floor(Material=e("Material.Grass"),
 			Color=c3(0.3, 0.6, 0.3))], rigs=[spec], cam=VIEW, light=lighting(ClockTime=round(r.uniform(7, 18), 2))))
-	return out + more()
+	return out + more() + composited()
 
 
 # --- lane 2: more of the same rigs (scenes/character.luau unchanged, so the cases above keep their references):
@@ -121,3 +121,65 @@ def more():
 		if textured(c["context"]) is None and any("hat" in r for r in c["context"]["rigs"]):
 			c["settle"] = KEPT_AT_TEXTURED - 30 * (c["frames"] - 1)
 	return out
+
+
+# Which Part-built body parts a client draws through a composited texture, darker and without Plastic's grain: flat
+# Ambient 0.7 on white and orange 2 x 2 x 1 parts in a row (from +X to -X on screen right to left: SmoothPlastic and
+# Plastic blocks, an R6 Torso with a Humanoid, an R15 UpperTorso with one, without one, in SmoothPlastic, with BodyColors,
+# an R6 Torso with BodyColors, one without a Humanoid, an R15 UpperTorso and an R6 Torso with a Shirt, a "Torso" in an
+# R15 rig); heads and arms of both rigs; and a low sun on the grain (notes/render.md "Characters")
+FLAT = lighting(Ambient=c3(0.7, 0.7, 0.7), OutdoorAmbient=c3(0, 0, 0), Brightness=0, EnvironmentDiffuseScale=0,
+	EnvironmentSpecularScale=0, GlobalShadows=False)
+SHIRT = "rbxasset://textures/SurfacesDefault.png"
+
+
+def limb(x, name, color, material="Plastic", rig=None, colors=False, shirt=False):
+	kids = [part(Name=name, Size=v3(2, 2, 1), CFrame=cf(x, 1, 0), Color=c3(*color), Material=e(f"Material.{material}"))]
+	if rig:
+		kids.append(inst("Humanoid", {"RigType": e(f"HumanoidRigType.{rig}"), "DisplayDistanceType": e("HumanoidDisplayDistanceType.None")}))
+	if colors:
+		kids.append(inst("BodyColors", {"TorsoColor3": c3(*color)}))
+	if shirt:
+		kids.append(inst("Shirt", {"ShirtTemplate": SHIRT}))
+	return inst("Model", {"Name": f"M{x}"}, kids)
+
+
+def composited():
+	out = []
+	for name, color in (("white", (1, 1, 1)), ("orange", (0.8, 0.45, 0.25))):
+		row = [
+			part(Size=v3(2, 2, 1), CFrame=cf(0, 1, 0), Color=c3(*color), Material=e("Material.SmoothPlastic")),
+			part(Size=v3(2, 2, 1), CFrame=cf(3, 1, 0), Color=c3(*color), Material=e("Material.Plastic")),
+			limb(6, "Torso", color, rig="R6"),
+			limb(9, "UpperTorso", color, rig="R15"),
+			limb(12, "UpperTorso", color),
+			limb(15, "UpperTorso", color, "SmoothPlastic", rig="R15"),
+			limb(18, "UpperTorso", color, rig="R15", colors=True),
+			limb(21, "Torso", color, rig="R6", colors=True),
+			limb(24, "Torso", color),
+			limb(27, "UpperTorso", color, rig="R15", shirt=True),
+			limb(30, "Torso", color, rig="R6", shirt=True),
+			limb(33, "Torso", color, rig="R15"),
+		]
+		out.append(case(f"composited-{name}", world=row, light=FLAT, cam=camera((16.5, 1, -60), (16.5, 1, 0), 22), size=(1280, 720),
+			gui=False))
+	white = (1, 1, 1)
+	limbs = [
+		part(Size=v3(2, 2, 1), CFrame=cf(0, 1, 0), Color=c3(*white), Material=e("Material.Plastic")),
+		limb(3, "Head", white, rig="R6"),
+		limb(6, "Head", white, rig="R15"),
+		limb(9, "Left Arm", white, rig="R6"),
+		limb(12, "LeftUpperArm", white, rig="R15"),
+		limb(15, "LowerTorso", white, rig="R15"),
+		limb(18, "Head", white),
+	]
+	out.append(case("composited-limbs", world=limbs, light=FLAT, cam=camera((9, 1, -40), (9, 1, 0), 22), size=(1280, 720), gui=False))
+	grain = [
+		part(Size=v3(2, 2, 1), CFrame=cf(0, 1, 0), Material=e("Material.Plastic")),
+		limb(3, "UpperTorso", (0.64, 0.64, 0.64), rig="R15"),
+		limb(6, "Torso", (0.64, 0.64, 0.64), rig="R6"),
+	]
+	out.append(case("composited-grain", world=grain, light=lighting(ClockTime=7, GeographicLatitude=0), cam=camera((3, 1, -14), (3, 1, 0),
+		30), size=(1280, 720), gui=False))
+	return out
+
