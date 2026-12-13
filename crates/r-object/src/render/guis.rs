@@ -1610,6 +1610,10 @@ pub(super) type ResolvedGuis = (GuiTextures, Vec<String>, HashMap<GuiKey, String
 pub(super) struct WindowGuis {
 	pending: Option<std::sync::mpsc::Receiver<ResolvedGuis>>,
 	displays: HashMap<Display, DisplayState>,
+	/// Images the GPU cache does not keep (one drawn without some of its fonts),
+	/// held while a view still asks for them: drawn anew for every frame, a
+	/// window would never be done with them, and a ScreenGui would flicker.
+	unkept: GuiTextures,
 }
 
 // Paths need not be unique. Count equal names in scene order, before culling.
@@ -1703,6 +1707,9 @@ impl WindowGuis {
 	/// intermediate animation frames. Its successor samples the latest scene.
 	pub(super) fn resolve(&mut self, renderer: &Renderer, scene: &Scene, plans: &mut [Vec<GuiDraw>], loads: &super::streaming::Loads, now: Instant) -> ResolvedGuis {
 		let (mut textures, mut warnings, failures) = self.collect();
+		self.unkept.extend(textures.iter().filter(|(key, _)| renderer.gui_textures.get(key).is_none()).map(|(key, texture)| (*key, texture.clone())));
+		let wanted: std::collections::HashSet<GuiKey> = plans.iter().flatten().flat_map(GuiDraw::keys).collect();
+		self.unkept.retain(|key, _| wanted.contains(key));
 		let mut next = HashMap::new();
 		let mut counts = HashMap::new();
 		let ordinals: Vec<_> = scene.guis.iter().map(|gui| {
@@ -1720,7 +1727,7 @@ impl WindowGuis {
 			let mut cold = false;
 			for key in draw.keys() {
 				if let std::collections::hash_map::Entry::Vacant(entry) = textures.entry(key) {
-					if let Some(texture) = renderer.gui_textures.get(&key) {
+					if let Some(texture) = renderer.gui_textures.get(&key).or_else(|| self.unkept.get(&key).cloned()) {
 						entry.insert(texture);
 					} else {
 						cold = true;
@@ -5063,6 +5070,57 @@ mod tests {
 			window.pending = Some(receive);
 			previous = Some(current);
 		}
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// An image the GPU cache does not keep (drawn without some of its fonts)
+	/// stays up in a window, and is not asked for again, until its GUI changes.
+	#[test]
+	fn window_holds_an_image_the_cache_does_not_keep() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::{InstanceBuilder, types::Enum};
+		use std::sync::mpsc;
+
+		let dir = std::env::temp_dir().join(format!("r-object-unkept-gui-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let mut model = ModelBuilder::new("Displays");
+		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
+		model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(5)));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let view = ViewRequest {
+			width: 64,
+			height: 64,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 50.0 },
+			..Default::default()
+		};
+		let camera = view.camera.place(None, 64, 64);
+		let loads = super::super::streaming::Loads::default();
+		let mut window = WindowGuis::default();
+		let now = Instant::now();
+		scene.guis[0].base_content_hash = 1;
+		scene.guis[0].content_hash = 1;
+		let key = plan(&scene, &camera, &view)[0].key;
+		// (the atlas worker's answer: an image not to be kept)
+		let mut made = GuiTextures::new();
+		let image = Arc::new(GuiImage::from_rgba(1, 1, vec![255; 4]).unwrap());
+		renderer.upload_guis(vec![(key, image, false)], &mut made, &mut Vec::new(), &mut HashMap::new());
+		let (send, receive) = mpsc::channel();
+		send.send((made, Vec::new(), HashMap::new())).unwrap();
+		window.pending = Some(receive);
+		for frame in 0..3 {
+			let mut plans = [plan(&scene, &camera, &view)];
+			let (textures, _, _) = window.resolve(&renderer, &scene, &mut plans, &loads, now);
+			assert_eq!(plans[0].first().map(|draw| draw.key), Some(key), "draw {frame}");
+			assert!(textures.contains_key(&key), "draw {frame}");
+			assert!(window.pending.is_none(), "asked for again in draw {frame}");
+		}
+		assert!(renderer.gui_textures.get(&key).is_none());
+		scene.guis[0].base_content_hash = 2;
+		scene.guis[0].content_hash = 2;
+		window.resolve(&renderer, &scene, &mut [plan(&scene, &camera, &view)], &loads, now);
+		assert!(window.unkept.is_empty() && window.pending.is_some(), "a changed GUI is asked for");
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
