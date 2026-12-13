@@ -459,13 +459,19 @@ fn walk_all(document: &Document, root: Ref) -> Vec<Ref> {
 /// by its own model, the parts' indices, the Highlights) is carried as the whole walk carries it.
 pub fn extract_reusing(document: &Document, reuse: &mut RootReuse, undo: &super::playback::Undo) -> Scene {
 	let changes = reuse.changes(document, undo);
-	noted(document, extract_with(document, &document.roots, Some((reuse, changes))))
+	noted(document, extract_with(document, &document.roots, Some((reuse, changes)), None))
 }
 
 /// The scene of what is at or under `roots` (a ViewportFrame's world: scene::guis), lit by the
 /// document's Lighting.
 pub fn extract_roots(document: &Document, roots: &[Ref]) -> Scene {
-	extract_with(document, roots, None)
+	extract_with(document, roots, None, None)
+}
+
+/// [`extract_roots`] with the `skeletons` a walk of the document shares: finding the joints reads every instance in the
+/// place, and a ViewportFrame's world is a few hundred of them.
+pub(crate) fn extract_roots_with(document: &Document, roots: &[Ref], skeletons: &mut Skeletons) -> Scene {
+	extract_with(document, roots, None, Some(skeletons))
 }
 
 fn walk_order_skipping_leaves(document: &Document, root: Ref, leaf_parts: &FastMap<Ref, Option<(Ref, Signature, LeafPiece)>>, non_leaf: &FastSet<Ref>, out: &mut Vec<Ref>) {
@@ -485,7 +491,7 @@ fn walk_order_skipping_leaves(document: &Document, root: Ref, leaf_parts: &FastM
 	}
 }
 
-fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReuse, FrameChanges)>) -> Scene {
+fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReuse, FrameChanges)>, shared: Option<&mut Skeletons>) -> Scene {
 	let (mut reuse, changes) = match reuse {
 		Some((reuse, changes)) => (Some(reuse), Some(changes)),
 		None => (None, None),
@@ -499,10 +505,11 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		None => without_material_service(document),
 	};
 	// (the joints a clip's base document has, while the moment changes none)
-	let mut skeletons = match (&reuse, &changes) {
+	let mut own = match (&reuse, &changes) {
 		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.joints),
 		_ => Skeletons::default(),
 	};
+	let skeletons = shared.unwrap_or(&mut own);
 	let mut characters = Characters::default();
 	// each drawn part's index by its referent, and the Highlights met on the way (the enabled ones,
 	// and all of them)
@@ -653,7 +660,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					let before_part = scene.parts.len();
 					let before_lights = scene.lights.len();
 					let before_warnings = scene.warnings.len();
-					walk_one(document, referent, &mut scene, &mut skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+					walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
 					let leaf = LeafPiece {
 						part: (scene.parts.len() > before_part).then(|| scene.parts[before_part].clone()),
 						invisible_glass: invisible_glass.get(&referent).cloned(),
@@ -664,7 +671,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					continue;
 				}
 			}
-			walk_one(document, referent, &mut scene, &mut skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+			walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
 		}
 		if keep && let Some(reuse) = reuse.as_deref_mut() {
 			let base = before.0;
@@ -716,7 +723,7 @@ fn walk_one(
 		// screen (render::guis)
 		if props::class_is_a(class, "LayerCollector") {
 			if matches!(class, "SurfaceGui" | "BillboardGui" | "ScreenGui")
-				&& let Some(gui) = super::guis::read(document, referent, instance, &mut scene.warnings, &mut scene.skipped_guis)
+				&& let Some(gui) = super::guis::read_with(document, referent, instance, skeletons, &mut scene.warnings, &mut scene.skipped_guis)
 			{
 				scene.guis.push(gui);
 			}

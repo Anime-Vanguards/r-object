@@ -118,12 +118,23 @@ struct Entries {
 	glass: Option<Part>,
 	/// Incremental property-patch state when this slot extracted a pure 2D direct-DOM world GUI.
 	gui_patch: Option<guis::GuiPatchCache>,
+	/// What its ViewportFrames' worlds were read from, when this slot is a GUI with some
+	gui_worlds: Option<guis::GuiWorlds>,
 	part: bool,
 	highlight: Option<bool>,
 	skinned: bool,
 }
 
 impl Entries {
+	/// The layered clothing's warnings put apart ([`Entries::unfitted`]).
+	fn set_unfitted_apart(&mut self) {
+		if self.warnings.iter().any(|warning| warning.ends_with(UNFITTED)) {
+			let (unfitted, warnings): (Vec<String>, Vec<String>) = std::mem::take(&mut self.warnings).into_iter().partition(|warning| warning.ends_with(UNFITTED));
+			self.warnings = warnings;
+			self.unfitted = unfitted.into_iter().map(|warning| warning.strip_suffix(UNFITTED).unwrap_or(&warning).to_string()).collect();
+		}
+	}
+
 	fn counts(&self) -> [u32; LISTS] {
 		let mut counts = [0; LISTS];
 		counts[PARTS] = self.parts.len() as u32;
@@ -153,6 +164,16 @@ impl Context {
 	}
 }
 
+/// The skeletons a frame's steps share: the document's, found by the kept `joints`, when `joined` (what is read holds a
+/// skinned part), else ones that look for none.
+fn shared_skeletons<'a>(joints: &mut Option<Joints>, context: &'a mut Context, document: &Document, joined: bool) -> &'a mut Skeletons {
+	if !joined {
+		return &mut context.plain;
+	}
+	let joints = joints.get_or_insert_with(|| Joints::new(document));
+	context.skeletons.get_or_insert_with(|| Skeletons::with_joints(joints))
+}
+
 /// Partitioned per-frame dirty sets populated during the mark pass.
 #[derive(Default)]
 struct FastMarks {
@@ -163,6 +184,8 @@ struct FastMarks {
 	skeleton_only: FastSet<Ref>,
 	gui_frame_only: FastSet<Ref>,
 	gui_prop_only: FastMap<Ref, Vec<(Ref, rbx_dom_weak::Ustr)>>,
+	/// Each GUI's ViewportFrames whose worlds alone changed
+	gui_world_only: FastMap<Ref, FastSet<Ref>>,
 	beam_only: FastSet<Ref>,
 	trail_only: FastSet<Ref>,
 	emitter_frame_only: FastSet<Ref>,
@@ -177,6 +200,7 @@ impl FastMarks {
 		self.skeleton_only.clear();
 		self.gui_frame_only.clear();
 		self.gui_prop_only.clear();
+		self.gui_world_only.clear();
 		self.beam_only.clear();
 		self.trail_only.clear();
 		self.emitter_frame_only.clear();
@@ -217,6 +241,11 @@ pub(crate) struct KeptWalk {
 	gui_patches: FastMap<Ref, guis::GuiPatchCache>,
 	/// Reverse index from pure-2D world-GUI descendant `Ref` to its enclosing GUI root `Ref`.
 	gui_descendant_owner: FastMap<Ref, Ref>,
+	/// What each GUI's ViewportFrame worlds were read from, by the GUI, and the GUI of each instance in one
+	gui_worlds: FastMap<Ref, guis::GuiWorlds>,
+	gui_world_owner: FastMap<Ref, Ref>,
+	/// The ViewportFrames whose worlds changed while their GUI was out of view, by the GUI: read when it comes into view
+	gui_worlds_behind: FastMap<Ref, FastSet<Ref>>,
 	/// Stable walk ID, monotonic update generation, and per-part UIDs parallel to `scene.parts`
 	/// for O(dirty) zero-clone live GPU scene synchronization.
 	walk_id: u64,
@@ -281,6 +310,9 @@ impl KeptWalk {
 			bone_host: FastMap::default(),
 			gui_patches: FastMap::default(),
 			gui_descendant_owner: FastMap::default(),
+			gui_worlds: FastMap::default(),
+			gui_world_owner: FastMap::default(),
+			gui_worlds_behind: FastMap::default(),
 			walk_id: next_walk_id(),
 			generation: 0,
 			part_uids: Vec::new(),
@@ -381,6 +413,21 @@ impl KeptWalk {
 		}
 	}
 
+	fn set_gui_worlds(&mut self, gui_root: Ref, worlds: Option<guis::GuiWorlds>) {
+		self.gui_worlds_behind.remove(&gui_root);
+		if let Some(old) = self.gui_worlds.remove(&gui_root) {
+			for inside in old.inside.keys() {
+				if self.gui_world_owner.get(inside) == Some(&gui_root) {
+					self.gui_world_owner.remove(inside);
+				}
+			}
+		}
+		if let Some(worlds) = worlds {
+			self.gui_world_owner.extend(worlds.inside.keys().map(|&inside| (inside, gui_root)));
+			self.gui_worlds.insert(gui_root, worlds);
+		}
+	}
+
 	/// Detaches `NameTag.occluders` once per frame before mutating `self.occluders` so `Arc::make_mut`
 	/// updates the vector in place without cloning.
 	fn occluders_mut(&mut self) -> &mut Vec<Occluder> {
@@ -406,7 +453,9 @@ impl KeptWalk {
 
 	/// Brings the scene to `document`'s state after `changes` (made to it since the last update), up to the history
 	/// ([`super::super::playback::Resolved::apply_history`]), which comes after.
-	pub(crate) fn update(&mut self, document: &Document, changes: &Changes) {
+	/// For a frame drawn by a camera that may show what `view` holds (none: anything): what changed in the ViewportFrame
+	/// worlds of a GUI outside it is read when the GUI comes into it (the GUI keeps what it showed).
+	pub(crate) fn update_seen(&mut self, document: &Document, changes: &Changes, view: Option<guis::ViewCone>) {
 		self.stepped = 0;
 		self.moved = 0;
 		self.frame_edits.clear();
@@ -417,7 +466,17 @@ impl KeptWalk {
 		// the Roblox GUI history adds over the GUIs, and the ForceFields' fades
 		self.scene.guis.truncate((self.bases[GUIS] + self.totals[GUIS]) as usize + self.starter_guis);
 		self.unfade();
-		if changes.props.is_empty() && changes.parents.is_empty() && changes.orders.is_empty() && changes.came.is_empty() {
+		// (the GUIs come into view whose worlds changed while out of it)
+		let woken: Vec<(Ref, FastSet<Ref>)> = match view {
+			Some(view) if !self.gui_worlds_behind.is_empty() => {
+				let behind: Vec<Ref> = self.gui_worlds_behind.keys().copied().collect();
+				let shown: Vec<Ref> = behind.into_iter().filter(|&gui| self.gui_shows(gui, view)).collect();
+				shown.into_iter().filter_map(|gui| self.gui_worlds_behind.remove_entry(&gui)).collect()
+			}
+			Some(_) => Vec::new(),
+			None => self.gui_worlds_behind.drain().collect(),
+		};
+		if changes.props.is_empty() && changes.parents.is_empty() && changes.orders.is_empty() && changes.came.is_empty() && woken.is_empty() {
 			self.generation += 1;
 			self.scene.live_edits = SceneLiveEdits(Some(LiveSceneEdits {
 				walk_id: self.walk_id,
@@ -432,6 +491,9 @@ impl KeptWalk {
 		}
 		let mut marks = std::mem::take(&mut self.scratch_marks);
 		marks.clear();
+		for (gui, frames) in woken {
+			marks.gui_world_only.entry(gui).or_default().extend(frames);
+		}
 		let mut moved: Vec<Ref> = Vec::new();
 		let mut environment = false;
 		let mut joints = true;
@@ -464,6 +526,20 @@ impl KeptWalk {
 			let Some(inst) = document.dom.get_by_ref(referent) else {
 				continue;
 			};
+			// What is in a ViewportFrame's world is drawn there alone: that world is read again, not its GUI. (What names,
+			// joins or skins it goes the long way, as does what something outside reads.)
+			if let Some(&gui_root) = self.gui_world_owner.get(&referent)
+				&& !matches!(name_str, "Name" | "Part0" | "Part1" | "HasSkinnedMesh")
+				&& !matches!(inst.properties.get(&name), Some(Variant::Ref(_)))
+				&& self.index(referent).is_none()
+				// (the GUI itself reads its rigs' parts by their joints' names)
+				&& self.readers.get(&referent).is_none_or(|readers| readers.iter().all(|&reader| reader == gui_root))
+				&& let Some(&frame) = self.gui_worlds.get(&gui_root).and_then(|worlds| worlds.inside.get(&referent))
+				&& (!refs_or_tree_changed || is_under(document, referent, frame))
+			{
+				marks.gui_world_only.entry(gui_root).or_default().insert(frame);
+				continue;
+			}
 			if matches!(inst.class.as_str(), "Humanoid" | "Player" | "Players" | "Team" | "Teams") {
 				self.name_tags_dirty = true;
 			}
@@ -648,6 +724,27 @@ impl KeptWalk {
 					marks.marked.insert(gui_root);
 				} else {
 					self.stepped += 1;
+				}
+			}
+		}
+		// A GUI's ViewportFrame worlds read again where only what is in them changed
+		if !marks.gui_world_only.is_empty() {
+			self.settle(self.slots.len());
+			let changed: Vec<(Ref, FastSet<Ref>)> = marks.gui_world_only.drain().collect();
+			for (gui_root, frames) in changed {
+				if marks.marked.contains(&gui_root) || fresh.contains(&gui_root) {
+					continue;
+				}
+				if let Some(view) = view.filter(|_| guis::worlds_lazy())
+					&& !self.gui_shows(gui_root, view)
+				{
+					self.gui_worlds_behind.entry(gui_root).or_default().extend(frames);
+					continue;
+				}
+				if self.index(gui_root).is_some_and(|index| self.update_gui_worlds(document, index, gui_root, &frames, &mut context)) {
+					self.stepped += 1;
+				} else {
+					marks.marked.insert(gui_root);
 				}
 			}
 		}
@@ -1363,6 +1460,34 @@ impl KeptWalk {
 		patch.patch_props(document, &mut self.scene.guis[gui_idx], props)
 	}
 
+	/// Whether the GUI at `referent` may show in a frame `view` draws (a GUI the walk holds no one of: yes).
+	fn gui_shows(&mut self, referent: Ref, view: guis::ViewCone) -> bool {
+		let Some(index) = self.index(referent) else {
+			return true;
+		};
+		self.settle(index);
+		let slot = self.slots[index];
+		if slot.counts[GUIS] != 1 {
+			return true;
+		}
+		view.shows(&self.scene.guis[(self.bases[GUIS] + self.offsets[index][GUIS]) as usize])
+	}
+
+	/// Reads a GUI's changed ViewportFrame worlds again ([`guis::GuiWorlds::update`]). Returns `false` to fall back to a full
+	/// `step()`.
+	fn update_gui_worlds(&mut self, document: &Document, index: usize, referent: Ref, frames: &FastSet<Ref>, context: &mut Context) -> bool {
+		let slot = self.slots[index];
+		if slot.counts[GUIS] != 1 || slot.counts[WARNINGS] != 0 || slot.counts[SKIPPED] != 0 {
+			return false;
+		}
+		let gui_idx = (self.bases[GUIS] + self.offsets[index][GUIS]) as usize;
+		let Some(worlds) = self.gui_worlds.get(&referent) else {
+			return false;
+		};
+		let skeletons = shared_skeletons(&mut self.joints, context, document, guis::reads_joints(document, referent));
+		frames.iter().all(|&frame| worlds.update(document, &mut self.scene.guis[gui_idx], frame, skeletons))
+	}
+
 	/// Updates a `Beam`'s attachment CFrames and scalar visual properties in place without re-reading
 	/// `path_of`, `Color`/`Transparency` sequences, `Texture`, or running `overwrite()`.
 	fn update_beam(&mut self, document: &Document, index: usize, referent: Ref) -> bool {
@@ -1521,15 +1646,23 @@ impl KeptWalk {
 		{
 			return Entries::default();
 		}
-		if self.without_screen
+		let direct = self.without_screen
 			&& matches!(class, "SurfaceGui" | "BillboardGui")
 			&& crate::render::r_interface::world_gui_direct()
-			&& !crate::render::r_interface::world_guis_through_disk()
-		{
+			&& !crate::render::r_interface::world_guis_through_disk();
+		if direct || (guis::worlds_kept() && matches!(class, "SurfaceGui" | "BillboardGui" | "ScreenGui")) {
 			let mut entries = Entries::default();
-			if let Some((gui, patch)) = guis::read_direct_with_patch(document, referent, instance, &mut entries.warnings, &mut entries.skipped) {
-				entries.guis.push(gui);
-				entries.gui_patch = patch;
+			let mut own = Skeletons::default();
+			let skeletons = if guis::worlds_kept() { shared_skeletons(&mut self.joints, context, document, guis::reads_joints(document, referent)) } else { &mut own };
+			if let Some(read) = guis::read_kept(document, referent, instance, direct, skeletons, &mut entries.warnings, &mut entries.skipped)
+				&& !(self.without_screen && matches!(read.gui.kind, GuiKind::Screen(_) | GuiKind::Chrome(_)))
+			{
+				entries.guis.push(read.gui);
+				entries.gui_patch = read.patch;
+				entries.gui_worlds = read.worlds;
+			}
+			if !direct {
+				entries.set_unfitted_apart();
 			}
 			step_occluders(document, referent, instance, &mut entries.occluders);
 			if update_reads {
@@ -1583,11 +1716,7 @@ impl KeptWalk {
 		self.scratch_any_highlights = any_highlights;
 		self.scratch_invisible_glass = invisible_glass;
 		self.scratch_emitters = emitters;
-		if entries.warnings.iter().any(|warning| warning.ends_with(UNFITTED)) {
-			let (unfitted, warnings): (Vec<String>, Vec<String>) = std::mem::take(&mut entries.warnings).into_iter().partition(|warning| warning.ends_with(UNFITTED));
-			entries.warnings = warnings;
-			entries.unfitted = unfitted.into_iter().map(|warning| warning.strip_suffix(UNFITTED).unwrap_or(&warning).to_string()).collect();
-		}
+		entries.set_unfitted_apart();
 		if self.without_screen {
 			entries.guis.retain(|gui| !matches!(gui.kind, GuiKind::Screen(_) | GuiKind::Chrome(_)));
 		}
@@ -1885,6 +2014,7 @@ impl KeptWalk {
 		let mut slots = Vec::with_capacity(block.len());
 		for (referent, depth, mut entries) in block {
 			let gui_patch = entries.gui_patch.take();
+			let gui_worlds = entries.gui_worlds.take();
 			let id = match self.free.pop() {
 				Some(id) => id,
 				None => {
@@ -1917,6 +2047,9 @@ impl KeptWalk {
 			self.keep_aside(referent, &entries);
 			if gui_patch.is_some() {
 				self.set_gui_patch(referent, gui_patch);
+			}
+			if gui_worlds.is_some() {
+				self.set_gui_worlds(referent, gui_worlds);
 			}
 			if entries.particles.iter().chain(&lists.particles).next().is_some() || !entries.beams.is_empty() || !entries.trails.is_empty() {
 				self.lineage_stale = true;
@@ -1988,6 +2121,14 @@ impl KeptWalk {
 			self.glass.remove(&slot.referent);
 			self.unfitted.remove(&slot.referent);
 			self.faded.remove(&slot.referent);
+			self.gui_worlds_behind.remove(&slot.referent);
+			if let Some(old) = self.gui_worlds.remove(&slot.referent) {
+				for inside in old.inside.keys() {
+					if self.gui_world_owner.get(inside) == Some(&slot.referent) {
+						self.gui_world_owner.remove(inside);
+					}
+				}
+			}
 			if let Some(old) = self.gui_patches.remove(&slot.referent) {
 				for &doc_ref in old.doc_to_order.keys() {
 					if doc_ref != slot.referent && self.gui_descendant_owner.get(&doc_ref) == Some(&slot.referent) {
@@ -2011,10 +2152,14 @@ impl KeptWalk {
 		let counts = entries.counts();
 		let referent = old_slot.referent;
 		let gui_patch = entries.gui_patch.take();
+		let gui_worlds = entries.gui_worlds.take();
 		let had_glass = self.glass.contains_key(&referent);
 		self.keep_aside(referent, &entries);
 		if gui_patch.is_some() || self.gui_patches.contains_key(&referent) {
 			self.set_gui_patch(referent, gui_patch);
+		}
+		if gui_worlds.is_some() || self.gui_worlds.contains_key(&referent) {
+			self.set_gui_worlds(referent, gui_worlds);
 		}
 		let had_highlight = old_slot.highlight.is_some();
 		let has_highlight = entries.highlight.is_some();
@@ -2613,6 +2758,18 @@ fn above(document: &Document, referent: Ref, marked: &mut FastSet<Ref>) {
 	}
 }
 
+/// Whether `referent` is below `ancestor` now.
+fn is_under(document: &Document, referent: Ref, ancestor: Ref) -> bool {
+	let mut current = referent;
+	while let Some(instance) = document.dom.get_by_ref(current) {
+		current = instance.parent();
+		if current == ancestor {
+			return true;
+		}
+	}
+	false
+}
+
 /// `child` when it is in the document, else `parent` (what a change below `parent` starts from).
 fn child_or(parent: Ref, child: Ref, document: &Document) -> Ref {
 	if document.dom.get_by_ref(child).is_some_and(|instance| instance.parent() == parent) { child } else { parent }
@@ -3025,7 +3182,7 @@ mod fuzz_tests {
 				}
 				_ => {}
 			}
-			kept.update(&doc, &changes);
+			kept.update_seen(&doc, &changes, None);
 			let reference = super::super::extract(&doc);
 			assert_eq!(
 				normalize_occluders(kept.scene()),
@@ -3066,7 +3223,7 @@ mod fuzz_tests {
 		doc.dom.get_by_ref_mut(lbl).unwrap().properties.insert(ustr("Text"), Variant::String("00:58".into()));
 		let mut ch1 = Changes::default();
 		ch1.props.push((lbl, ustr("Text")));
-		kept.update(&doc, &ch1);
+		kept.update_seen(&doc, &ch1, None);
 		let h1 = kept.scene().guis[0].base_content_hash;
 		assert_ne!(h0, h1, "changing GUI text must change direct base_content_hash");
 
@@ -3074,7 +3231,7 @@ mod fuzz_tests {
 		doc.dom.get_by_ref_mut(lbl).unwrap().properties.insert(ustr("Text"), Variant::String("00:59".into()));
 		let mut ch2 = Changes::default();
 		ch2.props.push((lbl, ustr("Text")));
-		kept.update(&doc, &ch2);
+		kept.update_seen(&doc, &ch2, None);
 		let h2 = kept.scene().guis[0].base_content_hash;
 		assert_eq!(h0, h2, "restoring GUI text must reproduce identical direct base_content_hash");
 	}

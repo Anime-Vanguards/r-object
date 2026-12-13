@@ -577,6 +577,12 @@ impl Live {
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
 		let started = std::time::Instant::now();
+		// (a frame drawn by the latest camera: a ViewportFrame's world in a GUI out of its view is read when it comes into view; a
+		// checked one reads everything, as the scene resolved anew does)
+		let view = match (self.mode, self.camera()) {
+			(Mode::Kept, CameraSpec::CFrame { components, fov, .. }) => super::guis::ViewCone::of(components, fov),
+			_ => None,
+		};
 		let grafted = std::mem::take(&mut self.grafted);
 		let file_refs = std::mem::take(&mut self.file_refs);
 		let touched_motion = std::mem::take(&mut self.touched_motion);
@@ -604,7 +610,7 @@ impl Live {
 					return Err(error);
 				}
 				applied_at = started.elapsed();
-				walk.update(applied, &changes);
+				walk.update_seen(applied, &changes, view);
 			}
 			None => {
 				let scans = self.kept.take().map(|(state, _, _)| state.into_scans());
@@ -845,16 +851,27 @@ fn compared(scene: &Scene) -> String {
 		}
 	}
 	// (a skeleton's bones as a set: a map's order is its own)
-	let parts: Vec<_> = scene
-		.parts
-		.iter()
-		.map(|part| {
-			let bones = part.skeleton.as_ref().map(|skeleton| (skeleton.bones.iter().collect::<std::collections::BTreeMap<_, _>>(), skeleton.face));
-			let mut part = Part::clone(part);
-			part.skeleton = None;
-			(part, bones)
-		})
-		.collect();
+	let bare = |parts: &[std::sync::Arc<Part>]| -> Vec<(Part, String)> {
+		parts
+			.iter()
+			.map(|part| {
+				let bones = part.skeleton.as_ref().map(|skeleton| (skeleton.bones.iter().collect::<std::collections::BTreeMap<_, _>>(), skeleton.face));
+				let mut bare = Part::clone(part);
+				bare.skeleton = None;
+				(bare, format!("{bones:?}"))
+			})
+			.collect()
+	};
+	for gui in &mut guis {
+		for viewport in &mut gui.viewports {
+			let mut world = Scene::clone(&viewport.scene);
+			let parts = bare(&world.parts);
+			world.parts = parts.iter().map(|(part, _)| std::sync::Arc::new(part.clone())).collect();
+			viewport.scene = std::sync::Arc::new(world);
+			gui.path.push_str(&format!(" bones {:?}", parts.iter().map(|(_, bones)| bones).collect::<Vec<_>>()));
+		}
+	}
+	let parts = bare(&scene.parts);
 	let mut text = String::new();
 	let _ = write!(text, "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {lineage:?}", parts, scene.lights, scene.beams, scene.highlights, scene.kept_glass, scene.particles, scene.trails, guis, scene.skipped_guis, scene.environment, scene.materials, scene.warnings);
 	let _ = write!(text, " {:?} {:?} {:?} {:?}", scene.live, scene.setting, scene.time, scene.play);
@@ -1315,6 +1332,239 @@ mod tests {
 			}
 			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "seed {seed}");
 		}
+	}
+
+	/// A board of ViewportFrames on a part in the world, as a shop's billboard shows its units: a skinned rig whose Bones and
+	/// parts move, one in a frame the GUI hides, one that fades away whole, a camera in a frame's world, a joint that takes
+	/// another part, parts that come into a world and leave it for the place's; and a label beside them.
+	struct Board {
+		seed: u64,
+		frame: u32,
+		/// What the next takes may change besides the rigs' motion
+		events: bool,
+		added: u32,
+		out: bool,
+		/// Where the camera looks in each frame: at the board, or away from it (none: no camera keys)
+		look: Option<fn(u32) -> bool>,
+	}
+
+	impl Board {
+		fn next(&mut self) -> u64 {
+			self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+			self.seed >> 33
+		}
+
+		fn chance(&mut self, percent: u64) -> bool {
+			self.events && self.next() % 100 < percent
+		}
+
+		fn frame(name: &str, class: &str) -> InstanceBuilder {
+			let place = CFrame::new(Vector3::new(0.0, 1.0, 12.0), Matrix3::identity());
+			let body = InstanceBuilder::new("MeshPart").with_name("Body").with_property("MeshId", rbx_dom_weak::types::ContentId::from("rbxassetid://1")).with_property("HasSkinnedMesh", true).with_property("Size", Vector3::new(2.0, 3.0, 1.0)).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()));
+			let hip = InstanceBuilder::new("Bone").with_name("Hip").with_child(InstanceBuilder::new("Bone").with_name("Knee"));
+			let root = InstanceBuilder::new("Part").with_name("Root").with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_child(hip);
+			let spare = InstanceBuilder::new("Part").with_name("Spare").with_property("CFrame", CFrame::new(Vector3::new(3.0, 0.0, 0.0), Matrix3::identity())).with_child(InstanceBuilder::new("Bone").with_name("Wing"));
+			let joint = InstanceBuilder::new("Motor6D").with_name("Joint").with_property("Part0", root.referent()).with_property("Part1", body.referent());
+			let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(body).with_child(root).with_child(spare).with_child(joint);
+			InstanceBuilder::new(class)
+				.with_name(name)
+				.with_property("CameraCFrame", place)
+				.with_property("CameraFieldOfView", 50.0f32)
+				.with_child(InstanceBuilder::new("WorldModel").with_name("World").with_child(rig))
+				.with_child(InstanceBuilder::new("UICorner").with_name("Corner"))
+		}
+
+		fn take(&mut self) -> Take {
+			let frame = self.frame;
+			self.frame += 1;
+			let t = at(frame);
+			let (mut roots, mut actions, mut motion) = (Vec::new(), Vec::new(), Vec::new());
+			if frame == 0 {
+				let hidden = InstanceBuilder::new("Frame").with_name("Panel").with_property("Visible", false).with_child(Self::frame("Hidden", "ViewportFrame"));
+				let label = InstanceBuilder::new("TextLabel").with_name("Label").with_property("Text", "Units").with_property("ZIndex", 3i32);
+				let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_child(Self::frame("Shown", "ViewportFrame")).with_child(Self::frame("Fading", "ViewportFrame")).with_child(hidden).with_child(label);
+				let sign = InstanceBuilder::new("BillboardGui").with_name("Sign").with_child(Self::frame("Shown", "ViewportFrame"));
+				let post = InstanceBuilder::new("Part").with_name("Post").with_property("Size", Vector3::new(8.0, 6.0, 1.0)).with_child(board).with_child(sign);
+				roots.push((InstanceBuilder::new("Folder").with_name("World").with_child(post), String::new()));
+				// a menu's, on the screen (a live scene without its screen leaves it out)
+				let menu = InstanceBuilder::new("ScreenGui").with_name("Menu").with_child(Self::frame("Shown", "ViewportFrame")).with_child(InstanceBuilder::new("TextLabel").with_name("Label"));
+				roots.push((InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(menu), String::new()));
+			}
+			// (moved, not turned: a turn's keys rounded to f32 are not quite a rotation, which a kept and a fresh document
+			// round apart)
+			let (sin, cos) = (frame as f64 * 0.07).sin_cos();
+			let turned = |x: f64| serde_json::json!([x + sin, cos, 0.25 * sin, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+			for (at_frame, x) in [("World.Post.Board.Shown", 0.0), ("World.Post.Board.Fading", 0.5), ("World.Post.Board.Panel.Hidden", 1.0), ("World.Post.Sign.Shown", 1.5), ("PlayerGui.Menu.Shown", 2.0)] {
+				for (what, x) in [("Root", x), ("Root.Hip", x + 0.1), ("Root.Hip.Knee", x + 0.2), ("Body", x + 0.3)] {
+					if !self.events || self.next() % 100 < 70 {
+						motion.push(serde_json::json!({"keys": [{"at": t, "cframe": turned(x)}], "target": format!("{at_frame}.World.Rig.{what}")}));
+					}
+				}
+			}
+			if self.chance(10) {
+				let visible = self.next().is_multiple_of(2);
+				actions.push(serde_json::json!({"at": t, "set": {"Visible": visible}, "target": "World.Post.Board.Panel"}));
+			}
+			if self.chance(12) {
+				let gone = if self.next().is_multiple_of(2) { 1.0 } else { 0.0 };
+				for part in ["Body", "Root", "Spare"] {
+					actions.push(serde_json::json!({"at": t, "set": {"Transparency": gone}, "target": format!("World.Post.Board.Fading.World.Rig.{part}")}));
+				}
+			}
+			if self.chance(10) {
+				let text = format!("Units {frame}");
+				actions.push(serde_json::json!({"at": t, "set": {"Text": text}, "target": "World.Post.Board.Label"}));
+			}
+			if self.chance(10) {
+				let opacity = (self.next() % 3) as f64 * 0.5;
+				actions.push(serde_json::json!({"at": t, "set": {"ImageTransparency": opacity}, "target": "World.Post.Board.Shown"}));
+			}
+			if self.chance(10) {
+				actions.push(serde_json::json!({"at": t, "set": {"Enabled": !self.next().is_multiple_of(3)}, "target": "World.Post.Sign"}));
+			}
+			if self.chance(10) {
+				let text = format!("Menu {frame}");
+				actions.push(serde_json::json!({"at": t, "set": {"Text": text}, "target": "PlayerGui.Menu.Label"}));
+			}
+			// the joint takes another part, whose Bones are others
+			if self.chance(10) {
+				let part = if self.next().is_multiple_of(2) { "Root" } else { "Spare" };
+				actions.push(serde_json::json!({"at": t, "set": {"Part0": format!("World.Post.Board.Shown.World.Rig.{part}")}, "target": "World.Post.Board.Shown.World.Rig.Joint"}));
+			}
+			// a part that comes: into a frame's world, or into the place (which changes nothing in the GUIs)
+			if self.chance(12) {
+				self.added += 1;
+				let part = InstanceBuilder::new("Part").with_name(format!("Extra{}", self.added)).with_property("CFrame", CFrame::new(Vector3::new(1.0, 2.0, 0.0), Matrix3::identity()));
+				roots.push((part, if self.next().is_multiple_of(2) { "World.Post.Board.Shown.World.Rig".to_string() } else { "World".to_string() }));
+			}
+			// the spare part leaves its rig for the place and comes back, moving all the while (not with a camera: a scene
+			// resolved anew, which that test compares with, walks a moved stretch where the file has it)
+			if self.look.is_none() && self.chance(10) {
+				self.out = !self.out;
+				actions.push(serde_json::json!({"at": t, "parent": if self.out { "World" } else { "World.Post.Sign.Shown.World.Rig" }, "target": "World.Post.Sign.Shown.World.Rig.Spare"}));
+			}
+			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": [t]});
+			// the board (the post at the origin) seen from 30 studs in front, or the camera turned round
+			let camera = match self.look {
+				Some(look) => {
+					let turn = if look(frame) { 1.0 } else { -1.0 };
+					serde_json::json!([{"at": t, "cframe": [0.0, 3.0, -30.0, -turn, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -turn], "fov": 70.0}])
+				}
+				None => serde_json::json!([]),
+			};
+			(roots, Vec::new(), playback, camera)
+		}
+
+		fn run(seed: u64, events: bool, screen: bool, frames: u32, each: impl FnMut(u32, &Scene)) {
+			Self::run_with(seed, events, screen, frames, super::Mode::Check, None, each);
+		}
+
+		#[allow(clippy::too_many_arguments)]
+		fn run_with(seed: u64, events: bool, screen: bool, frames: u32, mode: super::Mode, look: Option<fn(u32) -> bool>, mut each: impl FnMut(u32, &Scene)) {
+			let live = Live::new().with_mode(mode);
+			let mut live = if screen { live } else { live.without_screen() };
+			let mut board = Board { seed, frame: 0, events, added: 0, out: false, look };
+			while board.frame < frames {
+				let (roots, refs, playback, camera) = board.take();
+				let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
+				let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
+				let playback = serde_json::to_vec(&playback).unwrap();
+				let camera = serde_json::to_vec(&camera).unwrap();
+				live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &refs, playback: &playback, camera: &camera }).unwrap();
+				each(board.frame, &live.scene().unwrap());
+			}
+			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "seed {seed}, screen {screen}");
+		}
+	}
+
+	/// What a GUI's ViewportFrames show is, whatever changes in and around them, what a GUI read anew shows.
+	#[test]
+	fn a_guis_viewport_worlds_kept_are_the_worlds_read_anew() {
+		for seed in [3u64, 11, 77, 2026] {
+			for screen in [false, true] {
+				Board::run(seed, true, screen, 150, |_, _| {});
+			}
+		}
+	}
+
+	/// While only what is in its ViewportFrames moves, a GUI is not read again: its content stays the one it had.
+	#[test]
+	fn a_rig_moving_in_a_viewport_frame_leaves_its_guis_content_alone() {
+		// (the world's two; and the screen's, in a live scene that keeps its screen)
+		for (screen, guis) in [(false, 2), (true, 3)] {
+			let mut first: Vec<std::sync::Arc<Vec<u8>>> = Vec::new();
+			let mut bones = vec![std::collections::BTreeSet::new(); guis];
+			Board::run(5, false, screen, 40, |frame, scene| {
+				// (the GUIs with ViewportFrames: a scene with its screen holds Roblox's own too)
+				let shown: Vec<_> = scene.guis.iter().filter(|gui| !gui.viewports.is_empty()).collect();
+				let content: Vec<_> = shown.iter().map(|gui| gui.content.clone()).collect();
+				assert_eq!(content.len(), guis);
+				if frame == 2 {
+					first = content;
+				} else if frame > 2 {
+					assert!(content.iter().zip(&first).all(|(now, then)| std::sync::Arc::ptr_eq(now, then)), "frame {frame}, screen {screen}");
+				}
+				for (gui, places) in shown.iter().zip(&mut bones) {
+					// (a bone of the part joined to the skinned one: the joints are found)
+					let skeleton = gui.viewports[0].scene.parts.iter().find_map(|part| part.skeleton.as_ref()).expect("a skinned part");
+					places.insert(format!("{:?}", skeleton.bones.get("Hip").expect("the joined part's bone")));
+				}
+			});
+			assert!(bones.iter().all(|bones| bones.len() == 40), "and the rigs moved in every frame");
+		}
+	}
+
+	/// While the camera looks away from a board its ViewportFrames keep what they showed, however their rigs move; when it
+	/// turns back they show at once what a GUI read anew shows.
+	#[test]
+	fn a_guis_viewport_worlds_out_of_view_wait_until_it_comes_into_view() {
+		fn look(frame: u32) -> bool {
+			!(10..30).contains(&frame) && !(45..47).contains(&frame)
+		}
+		// (two loads of the file: their referents differ)
+		let compared = |scene: &Scene| {
+			let text = super::compared(scene);
+			let mut out = String::with_capacity(text.len());
+			let mut rest = text.as_str();
+			while let Some(found) = rest.find("Ref(Some(") {
+				out.push_str(&rest[..found]);
+				out.push_str("Ref(Some)");
+				let after = &rest[found + "Ref(Some(".len()..];
+				rest = &after[after.find("))").map_or(after.len(), |end| end + 2)..];
+			}
+			out.push_str(rest);
+			out
+		};
+		let mut anew = Vec::new();
+		// (as a checked live scene compares it: without the screen's GUIs, which a scene without its screen leaves out)
+		Board::run_with(9, true, false, 60, super::Mode::Anew, Some(look), |_, scene| {
+			let mut scene = scene.clone();
+			scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
+			anew.push(compared(&scene));
+		});
+		let mut held = None;
+		Board::run_with(9, true, false, 60, super::Mode::Kept, Some(look), |frame, scene| {
+			// (a GUI read whole, as a change in its own content reads it, shows its worlds as they are: what is held starts again)
+			let worlds: Vec<_> = scene.guis.iter().flat_map(|gui| gui.viewports.iter().map(move |viewport| (gui.content.clone(), viewport.scene.clone()))).collect();
+			if look(frame - 1) {
+				let (kept, fresh) = (compared(scene), &anew[frame as usize - 1]);
+				if &kept != fresh {
+					let at = kept.bytes().zip(fresh.bytes()).take_while(|(x, y)| x == y).count();
+					panic!("frame {frame}, in view, at byte {at}:\n  kept: {}\n  anew: {}", &kept[at.saturating_sub(200)..(at + 300).min(kept.len())], &fresh[at.saturating_sub(200)..(at + 300).min(fresh.len())]);
+				}
+				held = None;
+			} else if let Some(held) = &held {
+				type Held = Vec<(std::sync::Arc<Vec<u8>>, std::sync::Arc<Scene>)>;
+				let read_whole = |a: &Held, b: &Held| a.len() != b.len() || a.iter().zip(b).any(|(a, b)| !std::sync::Arc::ptr_eq(&a.0, &b.0));
+				let same = |a: &Held, b: &Held| a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(&a.1, &b.1));
+				if !read_whole(&worlds, held) {
+					assert!(same(&worlds, held), "frame {frame}, out of view");
+				}
+			}
+			if !look(frame - 1) && held.as_ref().is_none_or(|held| held.len() != worlds.len() || held.iter().zip(&worlds).any(|(a, b)| !std::sync::Arc::ptr_eq(&a.0, &b.0))) {
+				held = Some(worlds);
+			}
+		});
 	}
 
 	/// A long session of moving emitters ([`fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions`]): a

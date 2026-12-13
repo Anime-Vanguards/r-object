@@ -10,6 +10,8 @@ use rbx_dom_weak::types::{BrickColor, ContentType, Ref, Variant};
 use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
 use serde::Serialize;
 
+use super::bones::Skeletons;
+
 /// A GUI skipped during extraction, view planning, or rendering, with the reason why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1962,7 +1964,8 @@ fn skewed_camera(document: &Document, frame: Ref) -> bool {
 /// framed ones in the order the GUI draws them, each with what the GUI draws over it. A framed one
 /// drawing nothing (no camera, no parts, its image transparent) is left to r-interface, which draws its
 /// background.
-fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, warnings: &mut Vec<String>) -> Vec<Viewport> {
+fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeletons: &mut Skeletons, warnings: &mut Vec<String>) -> (Vec<Viewport>, Frames) {
+	let mut frames = Frames::default();
 	let mut found = Vec::new();
 	let mut framed = Vec::new();
 	let mut stack = vec![(gui, Vec::new())];
@@ -1988,49 +1991,18 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, warning
 				stack.push((child, own));
 				continue;
 			}
-			let color = props::color(item, "ImageColor3", Vec3::ONE);
-			let opacity = 1.0 - props::f32(item, "ImageTransparency", 0.0).clamp(0.0, 1.0);
-			// a window, else the frame's own camera (what draws over it is found once its world draws)
-			let window = is_window(document, child);
-			let camera = if window {
-				if !windows {
-					continue;
-				}
-				None
-			} else {
-				let Some(camera) = frame_camera(document, item).filter(|_| opacity > 0.0) else {
-					continue;
-				};
-				Some(camera)
+			frames.reached.push(child);
+			let Some((scene, camera)) = frame_world(document, child, item, windows, skeletons, warnings) else {
+				continue;
 			};
-			let lighting = ViewportLighting {
-				ambient: props::color(item, "Ambient", Vec3::splat(200.0 / 255.0)),
-				light_color: props::color(item, "LightColor", Vec3::splat(140.0 / 255.0)),
-				light_direction: props::vec3(item, "LightDirection", Vec3::NEG_ONE),
-				// a Sky child: the sky's light and reflections in its world (fixtures/screen-guis.luau
-				// "vp-sky": in a Roblox client balls under a sky white above read up to 38 levels brighter
-				// than without its light)
-				sky: super::environment::Environment::from_lighting(&document.dom, item).sky,
-			};
-			let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();
-			let mut scene = super::extract::extract_roots(document, &roots);
-			scene.in_viewport_frame(lighting);
-			warnings.append(&mut scene.warnings);
-			// Glass draws as in the world, opaque at Transparency 0 (Studio captures: Glass, Plastic,
-			// Neon and five more materials alike in a window). What hides the walls of an
-			// effect's rift and crater is their meshes' vertex alpha 0: a hole through the frame's
-			// background that still hides what is behind it, their decals drawn over it (render::guis)
-			scene.parts.retain(|part| part.transparency < 1.0 || !part.decals.is_empty());
-			let (placement, tint, scene) = (own, [color.x, color.y, color.z, opacity], Arc::new(scene));
+			let (placement, tint) = (own, frame_tint(item));
 			let corner_radius = corner_radius(document, item);
 			let rotation = props::f32(item, "Rotation", 0.0);
 			let Some((camera, fov)) = camera else {
 				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, rotation });
+				frames.drawn.push(child);
 				continue;
 			};
-			if scene.parts.is_empty() {
-				continue;
-			}
 			let (over, over_local_files) = match over_content(document, gui, child, global) {
 				Some(Ok((bytes, local_files))) => (Some((Arc::new(bytes.clone()), fnv1a(&bytes))), local_files),
 				Some(Err(error)) => {
@@ -2046,9 +2018,208 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, warning
 	if !framed.is_empty() {
 		let order = draw_order(&document.dom, gui, global);
 		framed.sort_by_key(|(frame, _)| order.iter().position(|referent| referent == frame));
-		found.extend(framed.into_iter().map(|(_, viewport)| viewport));
+		for (frame, viewport) in framed {
+			frames.drawn.push(frame);
+			found.push(viewport);
+		}
 	}
-	found
+	(found, frames)
+}
+
+/// The ViewportFrames [`viewports`] met: the ones it read a viewport from, in their order, and every one its place in the
+/// GUI shows.
+#[derive(Default)]
+struct Frames {
+	drawn: Vec<Ref>,
+	reached: Vec<Ref>,
+}
+
+/// A ViewportFrame's `ImageColor3` and its image's opacity.
+fn frame_tint(frame: &Instance) -> [f32; 4] {
+	let color = props::color(frame, "ImageColor3", Vec3::ONE);
+	[color.x, color.y, color.z, 1.0 - props::f32(frame, "ImageTransparency", 0.0).clamp(0.0, 1.0)]
+}
+
+/// A ViewportFrame's world as it draws it, and the camera it shows it by (its place and field of view; none for a window, in
+/// a GUI that draws `windows`). `None` when the frame draws no world.
+#[allow(clippy::type_complexity)]
+fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, skeletons: &mut Skeletons, warnings: &mut Vec<String>) -> Option<(Arc<Scene>, Option<([f32; 12], f32)>)> {
+	// a window, else the frame's own camera (what draws over it is found once its world draws)
+	let camera = if is_window(document, frame) {
+		if !windows {
+			return None;
+		}
+		None
+	} else {
+		Some(frame_camera(document, item).filter(|_| frame_tint(item)[3] > 0.0)?)
+	};
+	let lighting = ViewportLighting {
+		ambient: props::color(item, "Ambient", Vec3::splat(200.0 / 255.0)),
+		light_color: props::color(item, "LightColor", Vec3::splat(140.0 / 255.0)),
+		light_direction: props::vec3(item, "LightDirection", Vec3::NEG_ONE),
+		// a Sky child: the sky's light and reflections in its world (fixtures/screen-guis.luau
+		// "vp-sky": in a Roblox client balls under a sky white above read up to 38 levels brighter
+		// than without its light)
+		sky: super::environment::Environment::from_lighting(&document.dom, item).sky,
+	};
+	let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();
+	let mut scene = super::extract::extract_roots_with(document, &roots, skeletons);
+	scene.in_viewport_frame(lighting);
+	warnings.append(&mut scene.warnings);
+	// Glass draws as in the world, opaque at Transparency 0 (Studio captures: Glass, Plastic,
+	// Neon and five more materials alike in a window). What hides the walls of an
+	// effect's rift and crater is their meshes' vertex alpha 0: a hole through the frame's
+	// background that still hides what is behind it, their decals drawn over it (render::guis)
+	scene.parts.retain(|part| part.transparency < 1.0 || !part.decals.is_empty());
+	if camera.is_some() && scene.parts.is_empty() {
+		return None;
+	}
+	Some((Arc::new(scene), camera))
+}
+
+/// Whether a live scene keeps its GUIs' ViewportFrame worlds apart ([`GuiWorlds`]) and reads them with its own joints.
+/// `R_OBJECT_GUI_WORLDS=0`: a change in one reads its whole GUI again, and the joints of the whole place for each.
+pub(crate) fn worlds_kept() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_GUI_WORLDS").map_or(true, |value| value != "0"))
+}
+
+/// What a GUI's ViewportFrames were read from, so that a change in one's world reads that world again and nothing else of
+/// the GUI: the GUI's own content leaves every world out ([`content`]), and a world changes nothing else of its frame but the
+/// camera in it.
+pub(crate) struct GuiWorlds {
+	frames: Frames,
+	/// What is in a ViewportFrame's world, and the frame
+	pub(crate) inside: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState>,
+}
+
+impl GuiWorlds {
+	fn new(document: &Document, gui: Ref, frames: Frames) -> Self {
+		let mut inside: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState> = Default::default();
+		// (each instance with the frame whose world it is in)
+		let mut stack = vec![(gui, None)];
+		while let Some((referent, world)) = stack.pop() {
+			let Some(instance) = document.dom.get_by_ref(referent) else {
+				continue;
+			};
+			if let Some(frame) = world {
+				inside.insert(referent, frame);
+			}
+			for &child in instance.children() {
+				let entered = instance.class == "ViewportFrame" && document.dom.get_by_ref(child).is_some_and(|child| !is_gui(child));
+				stack.push((child, world.or(entered.then_some(referent))));
+			}
+		}
+		Self { frames, inside }
+	}
+
+	/// `gui` with the world of `frame` read again. False when that changes more than the frame's world and its camera (what
+	/// the GUI draws of it comes or goes, a problem to report): the GUI is to be read whole.
+	pub(crate) fn update(&self, document: &Document, gui: &mut Gui, frame: Ref, skeletons: &mut Skeletons) -> bool {
+		// (a frame its GUI hides: what shows it again reads the GUI)
+		if !self.frames.reached.contains(&frame) {
+			return true;
+		}
+		let Some(item) = document.dom.get_by_ref(frame) else {
+			return false;
+		};
+		let mut warnings = Vec::new();
+		let world = frame_world(document, frame, item, matches!(gui.kind, GuiKind::Surface(_)), skeletons, &mut warnings);
+		if !warnings.is_empty() {
+			return false;
+		}
+		match (self.frames.drawn.iter().position(|&drawn| drawn == frame), world) {
+			(None, None) => true,
+			(Some(at), Some((scene, camera))) => {
+				let viewport = &mut gui.viewports[at];
+				match (&mut viewport.kind, camera) {
+					(ViewportKind::Window, None) => {}
+					(ViewportKind::Framed(framed), Some((camera, fov))) => (framed.camera, framed.fov) = (camera, fov),
+					_ => return false,
+				}
+				viewport.scene = scene;
+				true
+			}
+			_ => false,
+		}
+	}
+}
+
+/// What a frame's camera may show, wider than any view of it: its eye, the way it looks and the half angle of a cone round
+/// that holding the whole view at any window shape up to 3:1, and a margin. A GUI wholly outside it draws nothing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewCone {
+	eye: Vec3,
+	forward: Vec3,
+	cos: f32,
+}
+
+impl ViewCone {
+	/// The cone of a camera at `cframe` (a CFrame's 12 components) and vertical field of view `fov` (degrees); `None` for
+	/// one that is not a camera.
+	pub(crate) fn of(cframe: [f32; 12], fov: f32) -> Option<Self> {
+		let c = cframe;
+		let eye = Vec3::new(c[0], c[1], c[2]);
+		// (looks down -Z)
+		let forward = -Vec3::new(c[5], c[8], c[11]);
+		let half = ((fov.to_radians() * 0.5).tan() * (1.0f32 + 9.0).sqrt()).atan() + 10f32.to_radians();
+		(eye.is_finite() && forward.is_finite() && forward.length() > 0.5 && half.is_finite()).then(|| Self { eye, forward: forward.normalize(), cos: half.min(std::f32::consts::FRAC_PI_2).cos() })
+	}
+
+	/// Whether a sphere at `center` of `radius` may be in view.
+	fn sees(&self, center: Vec3, radius: f32) -> bool {
+		let to = center - self.eye;
+		let distance = to.length();
+		// (inside the sphere, or a distance or radius that is no number: it may show)
+		if distance <= radius || !distance.is_finite() || !radius.is_finite() {
+			return true;
+		}
+		// (the angle to the centre less the sphere's angular radius, within the cone's half angle)
+		let angle = (to.dot(self.forward) / distance).clamp(-1.0, 1.0).acos() - (radius / distance).asin();
+		angle <= self.cos.acos()
+	}
+
+	/// Whether `gui` may show in this frame: a SurfaceGui by its face, a BillboardGui by its adornee and a box as large as it
+	/// may be drawn; anything else (a ScreenGui) always.
+	pub(crate) fn shows(&self, gui: &Gui) -> bool {
+		match &gui.kind {
+			GuiKind::Surface(surface) => {
+				let center = surface.point(0.5, 0.5);
+				self.sees(center, surface.point(0.0, 0.0).distance(center) + 1.0)
+			}
+			GuiKind::Billboard(billboard) => {
+				let adornee: f32 = billboard.half_axes.iter().map(|axis| axis.length()).sum();
+				let [x_studs, _, y_studs, _] = billboard.size;
+				// (pixel sizes and offsets grow as the camera nears: the cone's margin and the near side, where it shows anyway)
+				let radius = adornee + (x_studs.abs() + y_studs.abs()) + billboard.camera_offset.length() + billboard.extents_offset.length() * adornee.max(1.0) + billboard.world_offset.length() + 8.0;
+				self.sees(billboard.anchor, radius)
+			}
+			_ => true,
+		}
+	}
+}
+
+/// Whether a live scene leaves the worlds of GUIs out of view as they were until they come into view (`R_OBJECT_GUI_WORLDS_LAZY=0`:
+/// read in every frame they change).
+pub(crate) fn worlds_lazy() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_GUI_WORLDS_LAZY").map_or(true, |value| value != "0"))
+}
+
+/// Whether a ViewportFrame in `gui` holds a skinned part, which reads the joints.
+pub(crate) fn reads_joints(document: &Document, gui: Ref) -> bool {
+	let mut stack = vec![(gui, false)];
+	while let Some((referent, in_frame)) = stack.pop() {
+		let Some(instance) = document.dom.get_by_ref(referent) else {
+			continue;
+		};
+		if in_frame && instance.class == "MeshPart" && props::bool(instance, "HasSkinnedMesh", false) {
+			return true;
+		}
+		let in_frame = in_frame || instance.class == "ViewportFrame";
+		stack.extend(instance.children().iter().map(|&child| (child, in_frame)));
+	}
+	false
 }
 
 /// A ViewportFrame's first UICorner's radius (scale, offset): its TopLeftRadius, which files from a
@@ -2184,36 +2355,51 @@ pub(super) fn world_gui_kind(document: &Document, instance: &Instance) -> Option
 /// A SurfaceGui, BillboardGui or ScreenGui as drawn, or `None` when Studio draws nothing for it
 /// (recording why in `skipped`).
 pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &mut Vec<String>, skipped: &mut Vec<SkippedGui>) -> Option<Gui> {
-	read_inner(document, referent, instance, warnings, skipped, false, false).map(|(gui, _)| gui)
+	read_with(document, referent, instance, &mut Skeletons::default(), warnings, skipped)
 }
 
-/// Like [`read`], skipping `.rbxm` LZ4 serialization for world GUIs (`SurfaceGui` / `BillboardGui`)
-/// with no `ViewportFrame`s when an in-process `r-interface` draws them directly from [`GuiDom`].
-pub(crate) fn read_direct(document: &Document, referent: Ref, instance: &Instance, warnings: &mut Vec<String>, skipped: &mut Vec<SkippedGui>) -> Option<Gui> {
-	read_inner(document, referent, instance, warnings, skipped, true, false).map(|(gui, _)| gui)
+/// [`read`], its ViewportFrames' worlds read with the `skeletons` a walk shares.
+pub(crate) fn read_with(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, warnings: &mut Vec<String>, skipped: &mut Vec<SkippedGui>) -> Option<Gui> {
+	read_inner(document, referent, instance, skeletons, warnings, skipped, false, false).map(|read| read.gui)
 }
 
-/// Like [`read_direct`], also returning an incremental [`GuiPatchCache`] for pure 2D world GUIs
-/// so subsequent descendant property changes patch `GuiDom` and `base_content_hash` in place.
-pub(crate) fn read_direct_with_patch(
+/// A GUI read, with what a kept walk keeps of it to take its changes in place.
+pub(crate) struct ReadGui {
+	pub(crate) gui: Gui,
+	/// Of a GUI without ViewportFrames that r-interface draws in process
+	pub(crate) patch: Option<GuiPatchCache>,
+	/// Of a GUI with ViewportFrames
+	pub(crate) worlds: Option<GuiWorlds>,
+}
+
+
+/// Like [`read`], also returning an incremental [`GuiPatchCache`] for pure 2D world GUIs
+/// so subsequent descendant property changes patch `GuiDom` and `base_content_hash` in place, and the [`GuiWorlds`] of one
+/// with `ViewportFrame`s. `direct`: a world GUI without ViewportFrames is kept as its pruned DOM's hash, without its
+/// serialised bytes, for an in-process `r-interface` that draws it from [`GuiDom`].
+pub(crate) fn read_kept(
 	document: &Document,
 	referent: Ref,
 	instance: &Instance,
+	direct: bool,
+	skeletons: &mut Skeletons,
 	warnings: &mut Vec<String>,
 	skipped: &mut Vec<SkippedGui>,
-) -> Option<(Gui, Option<GuiPatchCache>)> {
-	read_inner(document, referent, instance, warnings, skipped, true, true)
+) -> Option<ReadGui> {
+	read_inner(document, referent, instance, skeletons, warnings, skipped, direct, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_inner(
 	document: &Document,
 	referent: Ref,
 	instance: &Instance,
+	skeletons: &mut Skeletons,
 	warnings: &mut Vec<String>,
 	skipped: &mut Vec<SkippedGui>,
 	direct_world: bool,
-	build_patch: bool,
-) -> Option<(Gui, Option<GuiPatchCache>)> {
+	keep: bool,
+) -> Option<ReadGui> {
 	let path = document.path_of(referent);
 	if !props::bool(instance, "Enabled", true) {
 		skipped.push(SkippedGui { path, reason: "disabled".into() });
@@ -2302,11 +2488,12 @@ fn read_inner(
 	// windows are a SurfaceGui's alone; a ScreenGui's frames are framed as a billboard's are, its world
 	// through the frame's own camera (a portal arm drawn over the screen by a camera that follows the
 	// player's)
-	let viewports = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, warnings);
+	let (viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
+	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
 	let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
 	let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
 	let GuiContent { bytes: content, base_hash: base_content_hash, dom, local_files, solid, scale_invariant, patch } =
-		match content(document, referent, allow_solid_fill, allow_scale_invariant, direct_dom_only, build_patch) {
+		match content(document, referent, allow_solid_fill, allow_scale_invariant, direct_dom_only, keep && direct_world) {
 		Ok(result) => result,
 		Err(error) => {
 			warnings.push(format!("{path}: could not serialise the GUI (not drawn): {error}"));
@@ -2315,8 +2502,8 @@ fn read_inner(
 		}
 	};
 	let (content_hash, _) = stamp_gui_hash(base_content_hash, &local_files);
-	Some((
-		Gui {
+	Some(ReadGui {
+		gui: Gui {
 			viewports,
 			path,
 			kind,
@@ -2335,7 +2522,8 @@ fn read_inner(
 			scale_invariant,
 		},
 		patch,
-	))
+		worlds,
+	})
 }
 
 #[cfg(test)]
