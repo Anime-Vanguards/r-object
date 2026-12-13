@@ -150,7 +150,8 @@ pub struct CostOptions {
 	pub client_quality: Option<u32>,
 	/// Frustum culling only.
 	pub no_occlusion: bool,
-	/// Every mesh at full detail, as Studio draws by default (its MeshPartDetailLevel setting);
+	/// Every mesh at full detail, as Studio draws at MeshPartDetailLevel Level00 (`cost --check` without `--lod`
+	/// sets it; a fresh Studio profile starts at DistanceBased);
 	/// otherwise each MeshPart at the level of detail its distance and RenderFidelity give
 	/// (crate::lod: Performance its whole chain past 250, 500, 2,000 and 3,000 studs to its box at a
 	/// 70-degree field of view, Automatic its high-quality levels).

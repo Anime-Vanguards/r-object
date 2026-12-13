@@ -223,6 +223,9 @@ pub struct CompareReport {
 	pub input: String,
 	pub out: PathBuf,
 	pub studio: String,
+	/// The capture Studio's MeshPartDetailLevel while it captured, as read back after setting it ("offline": replayed
+	/// from the cache)
+	pub studio_detail: String,
 	pub views: Vec<ViewReport>,
 	pub missing: Vec<String>,
 }
@@ -240,27 +243,44 @@ pub struct CompareOptions {
 	pub lod: Option<crate::lod::Lod>,
 }
 
-/// Luau that has the capture Studio draw as a game does at a graphics quality: its MeshPartDetailLevel
-/// DistanceBased (Studio's default, Level00, draws every mesh at full detail) and its edit quality,
-/// the values before kept in `_G` until [`GAME_LOD_OFF`] puts them back (Studio keeps these settings
-/// for every place it opens).
-pub fn game_lod_on(quality: u32) -> String {
+/// Luau that sets the capture Studio's MeshPartDetailLevel to `detail` (an `Enum.MeshPartDetailLevel` name) and, when
+/// given, its edit quality, the values before kept in `_G` until [`SETTINGS_BACK`] puts them back (Studio keeps these
+/// settings for every place it opens, and the owner's Studio shares them). Returns the level read back, then the quality.
+/// A capture never takes the level the profile happens to hold: a fresh Studio profile starts at DistanceBased
+/// (notes/cost.md "Levels of detail"), and a probe or a session may have left any other.
+fn detail_on(detail: &str, quality: Option<u32>) -> String {
+	let quality = quality.map(|quality| format!("r.EditQualityLevel = {quality}\n")).unwrap_or_default();
 	format!(
 		"local r = settings().Rendering
 _G.RObjectDetail = _G.RObjectDetail or r.MeshPartDetailLevel
 _G.RObjectQuality = _G.RObjectQuality or r.EditQualityLevel
-r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.DistanceBased
-r.EditQualityLevel = {quality}
-return tostring(r.MeshPartDetailLevel) .. \" \" .. tostring(r.EditQualityLevel)"
+r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.{detail}
+{quality}return tostring(r.MeshPartDetailLevel) .. \" \" .. tostring(r.EditQualityLevel)"
 	)
 }
 
-/// Puts back the capture Studio's settings [`game_lod_on`] changed.
-pub const GAME_LOD_OFF: &str = "local r = settings().Rendering
+/// The capture Studio's MeshPartDetailLevel for a capture at full detail, r-object's side without levels of detail:
+/// Level00, every mesh at full detail whatever its distance.
+pub const FULL_DETAIL: &str = "Level00";
+
+/// Luau that has the capture Studio draw as a game does at a graphics quality: its MeshPartDetailLevel
+/// DistanceBased and its edit quality ([`detail_on`]).
+pub fn game_lod_on(quality: u32) -> String {
+	detail_on("DistanceBased", Some(quality))
+}
+
+/// Puts back the capture Studio's settings [`detail_on`] changed.
+pub const SETTINGS_BACK: &str = "local r = settings().Rendering
 if _G.RObjectDetail then r.MeshPartDetailLevel = _G.RObjectDetail end
 if _G.RObjectQuality then r.EditQualityLevel = _G.RObjectQuality end
 _G.RObjectDetail, _G.RObjectQuality = nil, nil
 return tostring(r.MeshPartDetailLevel) .. \" \" .. tostring(r.EditQualityLevel)";
+
+/// The level of detail setting a [`detail_on`] read back (its first word), e.g. `Enum.MeshPartDetailLevel.Level00`.
+#[cfg(any(windows, test))]
+fn read_detail(reply: &str) -> String {
+	reply.split_whitespace().next().unwrap_or_default().to_string()
+}
 
 /// The binary model of the instances a document draws (for SerializationService).
 pub fn model_bytes(document: &scene::load::Document) -> Result<Vec<u8>> {
@@ -319,6 +339,9 @@ pub struct CaptureSession<'a> {
 	/// The capture Studio's DPI scale (its window's DPI / 96), the scale it draws GUIs at: r-object's side of a
 	/// comparison draws them at it too. None offline, where r-object's default stands.
 	pub gui_scale: Option<f32>,
+	/// The capture Studio's MeshPartDetailLevel as read back after the session set it ([`FULL_DETAIL`], or
+	/// DistanceBased after [`CaptureSession::set_lod`]); "offline" without a Studio
+	pub detail: String,
 }
 
 fn fnv(bytes: &[u8], seed: u64) -> u64 {
@@ -347,7 +370,7 @@ impl<'a> CaptureSession<'a> {
 	pub fn offline(model: &[u8], identity: &str) -> Self {
 		let model_key = fnv(model, fnv(identity.as_bytes(), 0));
 		let materials_2022 = identity.rsplit('|').next().is_none_or(|materials| materials.trim() != "pre2022");
-		Self { studio: None, width: 1644, height: 1116, model_key, lighting_key: 0, reuse: true, reused: 0, materials_2022, gui_scale: None }
+		Self { studio: None, width: 1644, height: 1116, model_key, lighting_key: 0, reuse: true, reused: 0, materials_2022, gui_scale: None, detail: "offline".to_string() }
 	}
 
 	/// Uploads `model` (binary rbxm) into the capture place's `Workspace.RObjectCapture`.
@@ -385,24 +408,44 @@ return provider.RequestQueueSize",
 			)
 			.context("waiting for the capture Studio's assets")?;
 		std::thread::sleep(std::time::Duration::from_millis(settle_ms));
-		Ok(Self::over(studio, model, width, height))
+		Self::over(studio, model, width, height)
 	}
 
 	/// A session over what the capture Studio holds already (`model`: its bytes, for the capture key),
 	/// its window sized for captures.
 	pub fn attach(studio: &'a mut CaptureStudio, model: &[u8]) -> Result<Self> {
 		let (width, height) = Self::size_window(studio)?;
-		Ok(Self::over(studio, model, width, height))
+		Self::over(studio, model, width, height)
 	}
 
-	fn over(studio: &'a mut CaptureStudio, model: &[u8], width: u32, height: u32) -> Self {
+	fn over(studio: &'a mut CaptureStudio, model: &[u8], width: u32, height: u32) -> Result<Self> {
 		let version = studio.luau("return version()").unwrap_or_default();
 		// the material generation changes how textured materials look
 		let materials = studio.luau(&format!("return tostring(workspace:GetAttribute(\"{}\"))", super::place::MATERIALS_ATTRIBUTE)).unwrap_or_default();
+		// every mesh at full detail, set rather than taken from the profile (put back when the session ends)
+		let detail = read_detail(&studio.luau(&detail_on(FULL_DETAIL, None)).context("setting the capture Studio's MeshPartDetailLevel")?);
+		if !detail.ends_with(FULL_DETAIL) {
+			bail!("the capture Studio's MeshPartDetailLevel reads {detail} after setting {FULL_DETAIL}");
+		}
 		let model_key = fnv(model, fnv(format!("{version}|{materials}").as_bytes(), 0));
 		let materials_2022 = materials.trim() != "pre2022";
 		let gui_scale = studio.window().ok().map(|window| window.dpi as f32 / 96.0);
-		Self { studio: Some(studio), width, height, model_key, lighting_key: 0, reuse: std::env::var("R_OBJECT_RECAPTURE").is_err(), reused: 0, materials_2022, gui_scale }
+		Ok(Self { studio: Some(studio), width, height, model_key, lighting_key: 0, reuse: std::env::var("R_OBJECT_RECAPTURE").is_err(), reused: 0, materials_2022, gui_scale, detail })
+	}
+
+	/// Has the capture Studio draw as a game does at `lod`'s quality from here on ([`game_lod_on`]), its captures keyed
+	/// apart from full-detail ones; [`CaptureSession::detail`] holds the level read back. After `set_environment`.
+	pub fn set_lod(&mut self, lod: crate::lod::Lod) -> Result<()> {
+		let code = game_lod_on(lod.quality);
+		self.key_setup(&code);
+		if let Some(studio) = self.studio.as_deref_mut() {
+			let detail = read_detail(&studio.luau(&code).context("setting the capture Studio's levels of detail")?);
+			if !detail.ends_with("DistanceBased") {
+				bail!("the capture Studio's MeshPartDetailLevel reads {detail} after setting DistanceBased");
+			}
+			self.detail = detail;
+		}
+		Ok(())
 	}
 
 	/// Puts the capture Studio's window back to the capture viewport; the viewport's size in physical
@@ -639,24 +682,26 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 	let (width, height) = (session.width, session.height);
 	// captured as a game draws: keyed apart from full-detail captures of the same model and camera
 	if let Some(lod) = options.lod {
-		let code = game_lod_on(lod.quality);
-		session.key_setup(&code);
-		if let Some(studio) = session.studio.as_deref_mut() {
-			studio.luau(&code).context("setting the capture Studio's levels of detail")?;
-		}
+		session.set_lod(lod)?;
 	}
-	let compared = compare_views(renderer, options, &scene, &mut session, width, height);
-	if options.lod.is_some()
-		&& let Some(studio) = session.studio.as_deref_mut()
-	{
-		studio.luau(GAME_LOD_OFF).context("putting back the capture Studio's levels of detail")?;
-	}
-	let (reports, mut missing) = compared?;
+	let (reports, mut missing) = compare_views(renderer, options, &scene, &mut session, width, height)?;
 	missing.sort();
 	missing.dedup();
-	let report = CompareReport { input: options.input.display().to_string(), out: options.out.clone(), studio: studio_name, views: reports, missing };
+	let report = CompareReport { input: options.input.display().to_string(), out: options.out.clone(), studio: studio_name, studio_detail: session.detail.clone(), views: reports, missing };
 	output::write_atomic(&options.out.join("report.json"), serde_json::to_string_pretty(&report)?.as_bytes())?;
 	Ok(report)
+}
+
+/// Puts back the capture Studio's settings the session set ([`SETTINGS_BACK`]).
+#[cfg(windows)]
+impl Drop for CaptureSession<'_> {
+	fn drop(&mut self) {
+		if let Some(studio) = self.studio.as_deref_mut()
+			&& let Err(error) = studio.luau(SETTINGS_BACK)
+		{
+			eprintln!("r-object: putting back the capture Studio's MeshPartDetailLevel and quality: {error:#}");
+		}
+	}
 }
 
 /// The view r-object draws against a capture: at the capture's size, over the sky, and with GUIs at the capture Studio's
@@ -754,6 +799,35 @@ mod tests {
 		let look = -Vec3::from(camera.world.matrix3.z_axis);
 		assert!((from_eye.length() - FOCUS_AHEAD).abs() < 1e-4, "{from_eye:?}");
 		assert!(from_eye.normalize().dot(look) > 0.99999, "{from_eye:?} against the look {look:?}");
+	}
+
+	/// A capture session sets the capture Studio's MeshPartDetailLevel and reads it back, never taking the profile's
+	/// ([`detail_on`]): Level00 for full detail, DistanceBased and the quality under levels of detail, each value saved
+	/// once for [`SETTINGS_BACK`]. The level read back is the reply's first word.
+	#[test]
+	fn a_capture_sets_its_level_of_detail_and_reads_it_back() {
+		let full = detail_on(FULL_DETAIL, None);
+		assert!(full.contains("r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level00\n"), "{full}");
+		assert!(full.contains("_G.RObjectDetail = _G.RObjectDetail or r.MeshPartDetailLevel"), "{full}");
+		assert!(!full.contains("r.EditQualityLevel = "), "{full}");
+		let game = game_lod_on(12);
+		assert!(game.contains("r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.DistanceBased\nr.EditQualityLevel = 12\n"), "{game}");
+		assert!(SETTINGS_BACK.contains("r.MeshPartDetailLevel = _G.RObjectDetail") && SETTINGS_BACK.contains("_G.RObjectDetail, _G.RObjectQuality = nil, nil"));
+		assert_eq!(read_detail("Enum.MeshPartDetailLevel.DistanceBased Enum.QualityLevel.Level12"), "Enum.MeshPartDetailLevel.DistanceBased");
+		assert_eq!(read_detail(""), "");
+	}
+
+	/// Captures taken at another level of detail are kept under other keys: a session counted as a game draws
+	/// ([`CaptureSession::set_lod`]) never reads a full-detail capture of the same model and view.
+	#[cfg(windows)]
+	#[test]
+	fn captures_at_another_level_of_detail_have_their_own_key() {
+		let camera = CameraSpec::LookAt { eye: [10.0, 9.0, -17.7], target: [0.8, 2.1, -1.5], fov: 70.0 }.place(None, 1644, 1116);
+		let mut session = CaptureSession::offline(b"model", "0.750.0.7502041|2022");
+		assert_eq!(session.detail, "offline");
+		let full = session.cache_path(&camera);
+		session.set_lod(crate::lod::Lod { quality: 21, cull: true }).expect("an offline session takes a level");
+		assert_ne!(session.cache_path(&camera), full);
 	}
 }
 

@@ -152,12 +152,14 @@ struct CostArgs {
 	/// Frustum culling only (no occlusion culling)
 	#[arg(long)]
 	no_occlusion: bool,
-	/// Every mesh at full detail, as Studio draws by default
+	/// Every mesh at full detail, as Studio draws at MeshPartDetailLevel Level00 (a fresh Studio profile starts at
+	/// DistanceBased, as games draw)
 	#[arg(long)]
 	full_detail: bool,
 	/// Count at a graphics quality as a game draws (roblox[:1-21] or client[:1-10], as render --lod):
 	/// sets --quality, and with --check has the capture Studio count at the levels of detail too (its
-	/// MeshPartDetailLevel DistanceBased and edit quality set while it measures), not at full detail
+	/// MeshPartDetailLevel DistanceBased and edit quality set while it measures); without it --check sets Studio's
+	/// MeshPartDetailLevel to Level00 and both sides count at full detail
 	#[arg(long, value_name = "roblox[:QUALITY]|client[:1-10]", conflicts_with_all = ["full_detail", "quality", "client_quality"])]
 	lod: Option<String>,
 	/// Numbers only: no draws.png and heat.png
@@ -2044,8 +2046,8 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			quality: client_quality.map(r_object::lod::client_to_engine_quality).or(lod.map(|lod| lod.quality)).or(args.quality).or(preset.as_ref().map(|preset| preset.quality)),
 			client_quality,
 			no_occlusion: args.no_occlusion,
-			// the capture Studio draws every mesh at full detail (its MeshPartDetailLevel setting)
-			// unless told to count as a game does
+			// --check without --lod sets the capture Studio's MeshPartDetailLevel to Level00, every mesh at full
+			// detail (studio::compare::FULL_DETAIL), so r-object counts at full detail too
 			full_detail: args.full_detail || (args.check && lod.is_none()),
 			studio_lod: args.check && lod.is_some(),
 			top: args.top,
@@ -2235,16 +2237,16 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	let mut session = CaptureSession::attach(&mut studio, &model)?;
 	session.set_materials(material_bytes(document, &scene.materials)?.as_ref())?;
 	session.set_environment(&scene.environment)?;
-	// counted as a game draws (--lod): Studio's levels of detail and quality while it measures
+	// counted as a game draws (--lod): Studio's levels of detail and quality while it measures; else every mesh at
+	// full detail, as r-object counts then (the session sets Studio's MeshPartDetailLevel either way, never the profile's)
 	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
-	if let (Some(lod), Some(studio)) = (lod, session.studio.as_deref_mut()) {
-		studio.luau(&r_object::studio::compare::game_lod_on(lod.quality)).context("setting the capture Studio's levels of detail")?;
+	if let Some(lod) = lod {
+		session.set_lod(lod)?;
 	}
-	let measured = r_object::cost::studio::measure(&mut session, &cameras, args.profile);
-	if let (Some(_), Some(studio)) = (lod, session.studio.as_deref_mut()) {
-		studio.luau(r_object::studio::compare::GAME_LOD_OFF).context("putting back the capture Studio's levels of detail")?;
-	}
-	let measured = measured?;
+	eprintln!("r-object: the capture Studio counts at MeshPartDetailLevel {}", session.detail);
+	let detail = session.detail.clone();
+	let measured = r_object::cost::studio::measure(&mut session, &cameras, args.profile)?;
+	drop(session);
 	let views = report.get("views").and_then(|views| views.as_array()).cloned().unwrap_or_default();
 	let mut rows = Vec::new();
 	for (name, studio) in &measured {
@@ -2281,7 +2283,7 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 				profile.renders
 			);
 		}
-		rows.push(serde_json::json!({"view": name, "studio": studio, "r_object": model.and_then(|view| view.get("passes")).cloned()}));
+		rows.push(serde_json::json!({"view": name, "studio": studio, "studioDetail": detail, "r_object": model.and_then(|view| view.get("passes")).cloned()}));
 	}
 	output::write_atomic(&out.join("cost-check.json"), serde_json::to_string_pretty(&rows)?.as_bytes())?;
 	Ok(())
