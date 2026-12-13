@@ -183,10 +183,15 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		None if !rerender => Some(CaptureStudio::connect()?),
 		_ => None,
 	};
+	// captured at edit quality 21, read back, as `r-object compare` captures; put back when the capture Studio drops
+	if let Some(studio) = studio.as_mut() {
+		studio.set_capture_quality(None)?;
+	}
 	let mut session = match studio.as_mut() {
 		Some(studio) => CaptureSession::start(studio, &bytes)?,
 		None => CaptureSession::offline(&bytes, &super::compare::offline_studio().unwrap_or_default()),
 	};
+	session.key_quality(None);
 	base_scene.materials.use_2022 = session.materials_2022;
 	// offline the setup is part of the model the capture cache keys on
 	if let Some(code) = &setup

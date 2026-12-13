@@ -2241,7 +2241,7 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	// full detail, as r-object counts then (the session sets Studio's MeshPartDetailLevel either way, never the profile's)
 	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
 	if let Some(lod) = lod {
-		session.set_lod(lod)?;
+		session.set_capture_quality(Some(lod))?;
 	}
 	eprintln!("r-object: the capture Studio counts at MeshPartDetailLevel {}", session.detail);
 	let detail = session.detail.clone();

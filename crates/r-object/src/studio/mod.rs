@@ -23,6 +23,9 @@ pub struct CaptureStudio {
 	pub mcp: Mcp,
 	pub id: String,
 	pub name: String,
+	/// Whether [`CaptureStudio::set_capture_quality`] or a capture session changed Studio's quality and level of detail
+	/// settings: put back when this value drops.
+	restore_settings: bool,
 	/// Held while this value lives: the capture Studio serves one process at a time.
 	_lock: std::fs::File,
 }
@@ -32,7 +35,19 @@ impl CaptureStudio {
 		let lock = lock_capture_studio()?;
 		let mut mcp = Mcp::connect()?;
 		let studio = mcp.find_studio(&place::place_file_name()).context("the capture Studio is not open (run `r-object studio open`)")?;
-		Ok(Self { mcp, id: studio.id, name: studio.name.unwrap_or_default(), _lock: lock })
+		Ok(Self { mcp, id: studio.id, name: studio.name.unwrap_or_default(), restore_settings: false, _lock: lock })
+	}
+
+	/// Sets the quality Studio captures at ([`compare::capture_quality`]: edit quality 21 at full detail, or as a game
+	/// draws at `lod`'s), fails unless Studio reads it back ([`compare::check_quality`]), and puts the settings
+	/// before back ([`compare::SETTINGS_BACK`]) when this value drops, after an error too. Studio keeps them
+	/// for every place it opens, and its default, Automatic, draws lower than r-object. Returns what Studio read back.
+	pub fn set_capture_quality(&mut self, lod: Option<crate::lod::Lod>) -> Result<String> {
+		let (code, quality) = compare::capture_quality(lod);
+		self.restore_settings = true;
+		let read = self.luau(&code).context("setting the capture Studio's quality")?;
+		compare::check_quality(&read, quality)?;
+		Ok(read)
 	}
 
 	pub fn luau(&mut self, code: &str) -> Result<String> {
@@ -72,6 +87,16 @@ impl CaptureStudio {
 			anyhow!("no viewport child of {physical_width}x{physical_height} (children: {})", sizes.join(", "))
 		})?;
 		capture::capture(viewport.hwnd)
+	}
+}
+
+impl Drop for CaptureStudio {
+	fn drop(&mut self) {
+		if self.restore_settings
+			&& let Err(error) = self.luau(compare::SETTINGS_BACK)
+		{
+			eprintln!("r-object: putting back the capture Studio's quality and level of detail: {error:#}");
+		}
 	}
 }
 
