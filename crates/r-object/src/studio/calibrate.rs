@@ -191,6 +191,7 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		Some(studio) => CaptureSession::start(studio, &bytes)?,
 		None => CaptureSession::offline(&bytes, &super::compare::offline_studio().unwrap_or_default()),
 	};
+	session.key_quality(None);
 	base_scene.materials.use_2022 = session.materials_2022;
 	// offline the setup is part of the model the capture cache keys on
 	if let Some(code) = &setup

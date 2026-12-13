@@ -43,7 +43,7 @@ To keep comparisons deterministic, `r-object compare` freezes `Beam.TextureSpeed
 `r-object compare` and `r-object studio calibrate` set the capture Studio's `settings().Rendering.EditQualityLevel` to 21 (with `r-object compare --lod`, the level's quality) for their captures, read it back and fail if Studio reports another value, and put the previous value back when they finish, after an error too. Studio's default, `Automatic`, draws lower than `r-object` (no neon glow, for example).
 
 **Batch comparison and caching:**
-- Studio captures are cached in `<state dir>/captures` keyed by model, lighting, camera, resolution, Studio version, and material generation, so reruns only re-render `r-object`.
+- Studio captures are cached in `<state dir>/captures` keyed by model, lighting, camera, resolution, edit quality, Studio version, and material generation, so reruns only re-render `r-object` and a capture taken at another quality is not reused.
 - Set `R_OBJECT_RECAPTURE=1` to force fresh Studio captures.
 - Set `R_OBJECT_CAPTURE_OFFLINE="<version>|<materials>"` to replay cached captures without Studio open.
 - `tools/parity.py` runs a fixed benchmark (R15/R6 rigs and four classic catalog items by asset ID). `tools/survey.py` compares many instances from one place. Combine `r-object render --ids` with `tools/analysis/part_errors.py` to rank parts by pixel error.

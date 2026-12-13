@@ -509,6 +509,13 @@ _G.__r_object_materials = nil
 		Ok(())
 	}
 
+	/// Makes the quality the captures are taken at ([`capture_quality`]) part of the capture key, so one
+	/// cached at another quality is not reused; offline too, for a replay to find the same captures.
+	/// Before [`CaptureSession::set_environment`].
+	pub fn key_quality(&mut self, lod: Option<crate::lod::Lod>) {
+		self.model_key = fnv(capture_quality(lod).0.as_bytes(), self.model_key);
+	}
+
 	pub fn set_environment(&mut self, environment: &Environment) -> Result<()> {
 		let script = lighting_script(environment);
 		if let Some(studio) = self.studio.as_mut() {
@@ -667,14 +674,12 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 		Some(studio) => CaptureSession::start(studio, &bytes)?,
 		None => CaptureSession::offline(&bytes, &offline_studio().unwrap_or_default()),
 	};
+	// keyed on the quality: apart from captures of the same model and camera at another one
+	session.key_quality(options.lod);
 	session.set_materials(material_bytes(&document, &scene.materials)?.as_ref())?;
 	session.set_environment(&scene.environment)?;
 	scene.materials.use_2022 = session.materials_2022;
 	let (width, height) = (session.width, session.height);
-	// captured as a game draws: keyed apart from full-detail captures of the same model and camera
-	if options.lod.is_some() {
-		session.key_setup(&capture_quality(options.lod).0);
-	}
 	// every capture at a known edit quality, read back (Studio's default, Automatic, draws lower than
 	// r-object), put back when the capture Studio drops
 	if let Some(studio) = session.studio.as_deref_mut() {
