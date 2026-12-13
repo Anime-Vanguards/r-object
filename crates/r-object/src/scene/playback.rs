@@ -888,7 +888,7 @@ fn recorded_device(folder: &std::path::Path) -> Option<String> {
 /// where `Size = "big"` is an error: a value its type cannot take is one here too, never stored (r-object's
 /// readers would draw the property's default, and rbx_binary refuses a GUI holding it: guis::content).
 fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
-	use rbx_dom_weak::types::{BrickColor, Color3, Color3uint8, ColorSequence, ColorSequenceKeypoint, Content, ContentId, EnumItem, NumberRange, NumberSequence, NumberSequenceKeypoint, Rect, UDim, UDim2, Vector2, Vector3};
+	use rbx_dom_weak::types::{BrickColor, Color3, Color3uint8, ColorSequence, ColorSequenceKeypoint, Content, ContentId, EnumItem, Font, FontStyle, FontWeight, NumberRange, NumberSequence, NumberSequenceKeypoint, Rect, UDim, UDim2, Vector2, Vector3};
 	let numbers = |value: &serde_json::Value| -> Option<Vec<f32>> { value.as_array().map(|array| array.iter().filter_map(nonfinite::number).map(|item| item as f32).collect()) };
 	// "nan", "inf" and "-inf" are numbers where the property is one
 	let spelled = match (value, existing) {
@@ -971,6 +971,16 @@ fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Vari
 				(count, None) => bail!("playback: a value of {count} numbers"),
 			}
 		}
+		// a FontFace, as r-engine records one: {"family": uri, "weight": 100..900, "style": 0 or 1}
+		(serde_json::Value::Object(map), Some(font @ Variant::Font(_))) => {
+			let family = map.get("family").and_then(|family| family.as_str());
+			let weight = map.get("weight").and_then(|weight| weight.as_u64()).and_then(|weight| u16::try_from(weight).ok()).and_then(FontWeight::from_u16);
+			let style = map.get("style").and_then(|style| style.as_u64()).and_then(|style| u8::try_from(style).ok()).and_then(FontStyle::from_u8);
+			match (family, weight, style) {
+				(Some(family), Some(weight), Some(style)) => Font { family: family.to_string(), weight, style, cached_face_id: None }.into(),
+				_ => bail!("{} is not {}", shown(value), takes(font)),
+			}
+		}
 		(other, _) => bail!("playback: cannot set {other}"),
 	};
 	if let Some(existing) = existing
@@ -1017,6 +1027,7 @@ fn takes(existing: &Variant) -> String {
 		Variant::Enum(_) | Variant::EnumItem(_) => "an enum (its item's number)".into(),
 		Variant::String(_) => "text".into(),
 		Variant::Content(_) | Variant::ContentId(_) => "content (a URI, \"\" for none)".into(),
+		Variant::Font(_) => "a Font ({\"family\": URI, \"weight\": 100 to 900, \"style\": 0 or 1})".into(),
 		other => format!("a {:?}", other.ty()),
 	}
 }
@@ -5123,6 +5134,22 @@ mod tests {
 		assert!(matches!(&pivot, Variant::OptionalCFrame(Some(CFrame { position, .. })) if *position == Vector3::new(1.0, 2.0, 3.0)), "{pivot:?}");
 		// with nothing to go by (a property no class gives), as before
 		assert_eq!(variant(&serde_json::json!("big"), None).unwrap(), Variant::String("big".into()));
+	}
+
+	#[test]
+	fn a_font_face_set_is_a_font() {
+		use rbx_dom_weak::types::{Font, FontStyle, FontWeight};
+		// as r-engine records a FontFace change: the family, the Enum.FontWeight and Enum.FontStyle values
+		let existing: Variant = Font::new("rbxasset://fonts/families/SourceSansPro.json", FontWeight::Regular, FontStyle::Normal).into();
+		let set = serde_json::json!({"family": "rbxasset://fonts/families/PressStart2P.json", "weight": 700, "style": 1});
+		let expected = Font { family: "rbxasset://fonts/families/PressStart2P.json".into(), weight: FontWeight::Bold, style: FontStyle::Italic, cached_face_id: None };
+		assert_eq!(variant(&set, Some(&existing)).unwrap(), Variant::Font(expected));
+		// a weight or style Roblox has not, or no family, names the form a Font takes
+		let error = |value: serde_json::Value| variant(&value, Some(&existing)).err().map(|error| error.to_string()).unwrap_or_default();
+		let form = "is not a Font ({\"family\": URI, \"weight\": 100 to 900, \"style\": 0 or 1})";
+		assert!(error(serde_json::json!({"family": "a.json", "weight": 450, "style": 0})).ends_with(form));
+		assert!(error(serde_json::json!({"family": "a.json", "weight": 400, "style": 2})).ends_with(form));
+		assert!(error(serde_json::json!({"weight": 400, "style": 0})).ends_with(form));
 	}
 
 	/// An effect as effect bundles carry one: a part with a PointLight and an emitter, and a
