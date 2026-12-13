@@ -768,7 +768,8 @@ pub(crate) struct SunShadowQuality {
 	pub splits: &'static [f32],
 	/// Texels across each cascade's diameter
 	pub texels: &'static [u32],
-	/// The blur, by sigma = `filter.0` · √(ShadowSoftness / texel in studs) texels ([`SunCascade::blur`]): [1, 4, 1] / 6
+	/// The blur, by sigma = `filter.0` · √(ShadowSoftness / texel in studs) texels up to ShadowSoftness 0.2, wider more
+	/// slowly past it (SUN_SOFTNESS_POWER) to SUN_SIGMA_MOST texels ([`SunCascade::blur`]): [1, 4, 1] / 6
 	/// where 2 sigma² is under `filter.1`, else the binomial row of 2 sigma² rounded taps a side where it is under
 	/// `filter.2`, else the Gaussian of sigma cut 2.5 sigmas out, at most `filter.3` taps a side
 	pub filter: (f32, f32, f32, u32),
@@ -837,6 +838,43 @@ fn sun_shadow_tune() -> (f32, f32) {
 	})
 }
 
+/// The highest ShadowSoftness the client's blur weights were read at from its targets (0 and 0.2, SunShadowQuality::filter).
+/// Up to it the blur's sigma is the filter's law, √(softness / texel), which shadow-softness fitted on Studio's edges at
+/// 0-1 (with r-object's older cascades); past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
+const SUN_SOFTNESS_READ: f32 = 0.2;
+/// How the blur widens with ShadowSoftness past SUN_SOFTNESS_READ: sigma ∝ softness^this. Measured on Studio's edges
+/// (`r-object studio calibrate shadow-softness`, Studio 0.750.0.7502041, EditQualityLevel 21: 24 edges at each of 0.3,
+/// 0.5, 0.75 and 1, pillars 20, 58 and 110 studs from the camera): the √ law drew them wider than Studio, its 10-90 %
+/// widths 0.049 studs off on average (in the map's plane) where 0.45 is 0.032 off (0.4 0.035, 0.3 0.059, 0.6 0.090),
+/// and left 40,172, 43,084 and 56,129 pixels more than 6 of 255 from Studio's at 0.5, 0.75 and 1 where 0.45 leaves
+/// 30,804, 35,537 and 49,854 (26,305 and 26,635 at 0.3). Studio's widths stop growing from 0.5 at 58 studs and from
+/// 0.75 round the camera, which no power draws: the blur's sigma stops at SUN_SIGMA_MOST texels. The scene board's
+/// client frames (Roblox client 0.747.0.7471481, quality 21) agree: on its 34 cases at 0.6-1 the √ law left 67,639
+/// pixels more than 6 of 255 from the client's, 0.45 59,273. `R_OBJECT_TUNE_SUN_SOFTNESS` replaces it, for fits.
+const SUN_SOFTNESS_POWER: f32 = 0.45;
+
+fn sun_softness_power() -> f32 {
+	static POWER: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+	*POWER.get_or_init(|| std::env::var("R_OBJECT_TUNE_SUN_SOFTNESS").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(SUN_SOFTNESS_POWER))
+}
+
+/// The blur's widest sigma, in its map's texels, at any ShadowSoftness: past it the blur stops widening. Measured on
+/// Studio's edges (`r-object studio calibrate shadow-softness`, Studio 0.750.0.7502041, EditQualityLevel 21; pillars
+/// 20, 58 and 110 studs from the camera, in the maps of 0.104, 0.070 and 0.190-stud texels): Studio draws the edges in
+/// the second map to the pixel alike at 0.5, 0.75 and 1 and those in the first alike at 0.75 and 1 (5 of 255 apart at
+/// most), while those in the third widen to 1; by the law above their sigmas there are 3.76, 3.73 and 3.13 texels and
+/// the last ones below the cap 2.99 and 3.11, so the cap lies in 3.13-3.73 texels, and no cap in studs fits (the
+/// second map's would be under 0.262, the first's over 0.324). 3.5 fits best: 10-90 % widths at 0.3-1 0.012 studs
+/// off Studio's on average where none is 0.032 (3.2 0.023, 3.4 0.015, 3.6 0.012, 3.8 0.017), pixels more than 6 of
+/// 255 from Studio's at 0.5 / 0.75 / 1 30,519 / 27,035 / 27,221 where none leaves 30,804 / 35,537 / 49,854.
+/// `R_OBJECT_TUNE_SUN_SIGMA_MOST` replaces it, for fits.
+const SUN_SIGMA_MOST: f32 = 3.5;
+
+fn sun_sigma_most() -> f32 {
+	static MOST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+	*MOST.get_or_init(|| std::env::var("R_OBJECT_TUNE_SUN_SIGMA_MOST").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(SUN_SIGMA_MOST))
+}
+
 /// One cascade of a view's sun shadow.
 struct SunCascade {
 	/// Its place in the view's order (the shader picks the first sphere holding a point)
@@ -860,11 +898,18 @@ impl SunCascade {
 		2.0 * self.radius / self.texels as f32
 	}
 
-	/// The blur a client gives texels of `texel` studs at ShadowSoftness `softness` (SunShadowQuality::filter): the
-	/// Gaussian's sigma (0 for [1, 4, 1] / 6 or a binomial row) and the taps on each side.
+	/// The blur a client gives texels of `texel` studs at ShadowSoftness `softness` (SunShadowQuality::filter, widening
+	/// as softness^SUN_SOFTNESS_POWER past SUN_SOFTNESS_READ, to SUN_SIGMA_MOST texels at most): the Gaussian's sigma (0
+	/// for [1, 4, 1] / 6 or a binomial row) and the taps on each side.
 	fn blur(texel: f32, softness: f32, quality: &SunShadowQuality) -> (f32, u32) {
 		let (scale, floor, binomial, most) = quality.filter;
-		let sigma = scale * (softness.max(0.0) / texel).sqrt();
+		let softness = softness.max(0.0);
+		let sigma = if softness > SUN_SOFTNESS_READ {
+			scale * (SUN_SOFTNESS_READ / texel).sqrt() * (softness / SUN_SOFTNESS_READ).powf(sun_softness_power())
+		} else {
+			scale * (softness / texel).sqrt()
+		}
+		.min(sun_sigma_most());
 		let row = 2.0 * sigma * sigma;
 		if row < floor {
 			(0.0, 1)
