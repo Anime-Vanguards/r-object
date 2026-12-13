@@ -643,7 +643,18 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 			}
 			assets.require_fetch(std::any::type_name::<V>())?;
 		}
-		self.load_checked(key, assets.is_offline_view(), load)
+		if !assets.is_local_only() {
+			return self.load_checked(key, assets.is_offline_view(), load);
+		}
+		// a load that must not wait joins nobody's, and what it made without a file it lacked is never kept
+		if self.entries.lock().get(key).is_some_and(|entry| entry.cell.get().is_none()) {
+			assets.note_local_miss();
+			return Err(anyhow!("loading on another thread"));
+		}
+		self.load_checked(key, assets.is_offline_view(), || {
+			let made = load();
+			if assets.local_missed() { Err(LoadError::Uncached(anyhow!("not on disk"))) } else { made }
+		})
 	}
 
 	fn load_checked(&self, key: &K, offline_view: bool, load: impl FnOnce() -> std::result::Result<LoadOutcome<V>, LoadError>) -> Result<Arc<V>> {

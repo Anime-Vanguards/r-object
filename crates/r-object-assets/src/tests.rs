@@ -1940,6 +1940,29 @@ fn child_processes_never_get_the_key() {
 }
 
 #[test]
+fn a_local_only_view_reads_the_disk_and_never_waits_for_the_network() {
+	let cdn = MockServer::start(|_| Reply::bytes(PNG));
+	let url = cdn.url("/cdn");
+	let ad = MockServer::start(move |r| if r.path.contains("/404") { Reply::status(404) } else { Reply::json(&format!(r#"{{"location":"{url}"}}"#)) });
+	let online = assets(AssetConfig::new(temp_state("local-only")), endpoints(&ad, &cdn), false);
+	online.fetch("rbxassetid://500").unwrap();
+	assert!(online.fetch("rbxassetid://404").is_err());
+	online.release_memory();
+	let before = ad.requests().len();
+
+	let local = online.local_only();
+	assert_eq!(local.fetch("rbxassetid://500").unwrap().source, Source::DiskCache);
+	// a remembered refusal is the answer the network would get, so it is no miss
+	assert!(!matches!(local.fetch("rbxassetid://404"), Err(AssetError::Offline { .. }) | Ok(_)));
+	assert!(!local.local_missed());
+	assert!(matches!(local.fetch("rbxassetid://501"), Err(AssetError::Offline { .. })));
+	assert!(local.local_missed() && !online.local_missed() && !online.local_only().local_missed());
+	assert_eq!(ad.requests().len(), before);
+	// the miss is the view's alone
+	assert_eq!(online.fetch("rbxassetid://501").unwrap().source, Source::Network);
+}
+
+#[test]
 fn with_offline_shares_caches_and_isolates_inflight_misses() {
 	let cdn = MockServer::start(|r| {
 		if r.path == "/cdn/slow" {

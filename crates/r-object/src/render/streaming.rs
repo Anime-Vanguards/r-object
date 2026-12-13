@@ -10,8 +10,11 @@ use parking_lot::Mutex;
 use super::resources::{GpuTexture, TextureUse};
 use super::{ClipKept, PartMaterial, RenderStats, Renderer, Scene, ViewImage, ViewRequest, transcode};
 
+/// Threads that download, and threads that only load what is on disk: a download never stands in
+/// front of those.
 const WORKERS: usize = 3;
-const QUEUE_SIZE: usize = 128;
+const LOCAL_WORKERS: usize = 4;
+const QUEUE_SIZE: usize = 512;
 const HISTORY_LIMIT: usize = 4096;
 
 pub(super) type FrameMaps<'a> = (&'a MapStream, &'a Mutex<Vec<Arc<GpuTexture>>>);
@@ -31,6 +34,12 @@ enum Key {
 
 fn remote(uri: &str) -> bool {
 	matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }))
+}
+
+/// `R_OBJECT_STREAM_LOCAL=0`: every load on the downloading threads, in the order asked for.
+fn local_lane() -> bool {
+	static LOCAL: OnceLock<bool> = OnceLock::new();
+	*LOCAL.get_or_init(|| std::env::var("R_OBJECT_STREAM_LOCAL").as_deref() != Ok("0"))
 }
 
 #[derive(Default)]
@@ -199,67 +208,53 @@ impl MapStream {
 		self.loads.get().is_some_and(|loads| loads.geometry_pending.swap(false, Ordering::AcqRel))
 	}
 
+	/// The threads behind the queue. Each key is first loaded from disk alone, on threads that never
+	/// wait for the network; the ones that lack a file go on to the threads that download.
 	fn workers(renderer: &Renderer, loads: &Arc<Loads>) -> mpsc::SyncSender<Key> {
 		let (send, receive) = mpsc::sync_channel::<Key>(QUEUE_SIZE);
+		let assets = loads.worker_assets.get().unwrap_or(&renderer.assets).clone();
+		let downloader = renderer.with_assets(assets.clone());
+		if !local_lane() {
+			Self::spawn(WORKERS, "r-object-map", receive, loads, move |loads, key| {
+				loads.load(&downloader, &key);
+				loads.finish(&key);
+			});
+			return send;
+		}
+		// unbounded: what it holds is in `pending`, each key once
+		let (download, downloads) = mpsc::channel::<Key>();
+		Self::spawn(WORKERS, "r-object-map", downloads, loads, move |loads, key| {
+			loads.load(&downloader, &key);
+			loads.finish(&key);
+		});
+		let reader = renderer.with_assets(assets);
+		Self::spawn(LOCAL_WORKERS, "r-object-disk", receive, loads, move |loads, key| {
+			// (the detail maps are read past the caches that drop an unfinished load)
+			let done = !matches!(key, Key::Detail) && {
+				let local = reader.with_assets(reader.assets.local_only());
+				loads.load(&local, &key);
+				!local.assets.local_missed()
+			};
+			if done || download.send(key.clone()).is_err() {
+				loads.finish(&key);
+			}
+		});
+		send
+	}
+
+	fn spawn(threads: usize, name: &str, receive: mpsc::Receiver<Key>, loads: &Arc<Loads>, work: impl Fn(&Loads, Key) + Send + Sync + 'static) {
 		let receive = Arc::new(Mutex::new(receive));
-		for _ in 0..WORKERS {
-			let receive = receive.clone();
-			let worker = renderer.with_assets(loads.worker_assets.get().unwrap_or(&renderer.assets).clone());
-			let loads = Arc::downgrade(loads);
-			let _ = std::thread::Builder::new().name("r-object-map".into()).spawn(move || {
+		let work = Arc::new(work);
+		for _ in 0..threads {
+			let (receive, work, loads) = (receive.clone(), work.clone(), Arc::downgrade(loads));
+			let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
 				loop {
 					let Ok(key) = receive.lock().recv() else { break };
 					let Some(loads) = loads.upgrade() else { break };
-					// The normal texture cache owns both the result and the retry policy for failures.
-					match &key {
-						Key::Image(uri, usage) => {
-							if let Some((r_object_assets::Transcode::Image, source)) = transcode::parse_layer_key(uri) {
-								let mut images = loads.images.lock();
-								if images.len() < HISTORY_LIMIT {
-									images.insert(source.to_owned());
-								}
-							}
-							let _ = worker.load_whole(uri, *usage);
-						}
-						Key::Mesh(uri) => {
-							let _ = worker.load_mesh(uri);
-						}
-						Key::Union(uri) => {
-							let _ = worker.load_union(Some(uri), None);
-						}
-						Key::InlineUnion(data) => {
-							let _ = worker.load_union(None, Some(data));
-						}
-						Key::Skin(uri) => {
-							let _ = worker.load_skin_source(uri);
-						}
-						Key::Occluder(uri) => {
-							let _ = worker.cost_mesh(uri, &crate::cost::meshes::canonical(uri));
-						}
-						Key::Detail => {
-							worker.detail_maps(&mut Vec::new());
-						}
-						Key::Sky => {
-							let wanted = loads.sky.lock().wanted.take();
-							if let Some(environment) = wanted {
-								let scene = Scene { environment, ..Default::default() };
-								let maps = worker.environment(&scene, &mut Vec::new(), &mut 0);
-								loads.sky.lock().last = Arc::downgrade(&maps);
-							}
-						}
-						Key::Pack(uri) => {
-							let _ = worker.texture_pack(uri);
-						}
-					}
-					let mut pending = loads.pending.lock();
-					pending.remove(&key);
-					loads.changed.store(true, Ordering::Release);
-					#[cfg(test)]
-					loads.done.notify_all();
+					work(&loads, key);
 				}
 			});
 		}
-		send
 	}
 
 	/// Wait for the pack description before choosing which layers to stream. A failed layer
@@ -328,6 +323,65 @@ impl std::fmt::Display for Pending {
 }
 
 impl Loads {
+	/// Loads `key` into the renderer's caches: the normal texture cache owns both the result and the
+	/// retry policy for failures.
+	fn load(&self, worker: &Renderer, key: &Key) {
+		match key {
+			Key::Image(uri, usage) => {
+				if let Some((r_object_assets::Transcode::Image, source)) = transcode::parse_layer_key(uri) {
+					let mut images = self.images.lock();
+					if images.len() < HISTORY_LIMIT {
+						images.insert(source.to_owned());
+					}
+				}
+				let _ = worker.load_whole(uri, *usage);
+			}
+			Key::Mesh(uri) => {
+				let _ = worker.load_mesh(uri);
+			}
+			Key::Union(uri) => {
+				let _ = worker.load_union(Some(uri), None);
+			}
+			Key::InlineUnion(data) => {
+				let _ = worker.load_union(None, Some(data));
+			}
+			Key::Skin(uri) => {
+				let _ = worker.load_skin_source(uri);
+			}
+			Key::Occluder(uri) => {
+				let _ = worker.cost_mesh(uri, &crate::cost::meshes::canonical(uri));
+			}
+			Key::Detail => {
+				worker.detail_maps(&mut Vec::new());
+			}
+			Key::Sky => {
+				let wanted = self.sky.lock().wanted.take();
+				if let Some(environment) = wanted {
+					let scene = Scene { environment, ..Default::default() };
+					let maps = worker.environment(&scene, &mut Vec::new(), &mut 0);
+					let mut sky = self.sky.lock();
+					if worker.assets.local_missed() {
+						// made without a file it lacks: made again, unless a newer one is wanted by now
+						sky.wanted.get_or_insert(scene.environment);
+					} else {
+						sky.last = Arc::downgrade(&maps);
+					}
+				}
+			}
+			Key::Pack(uri) => {
+				let _ = worker.texture_pack(uri);
+			}
+		}
+	}
+
+	fn finish(&self, key: &Key) {
+		let mut pending = self.pending.lock();
+		pending.remove(key);
+		self.changed.store(true, Ordering::Release);
+		#[cfg(test)]
+		self.done.notify_all();
+	}
+
 	pub(super) fn detail(self: &Arc<Self>, renderer: &Renderer) {
 		self.geometry_pending.store(true, Ordering::Release);
 		self.schedule(renderer, Key::Detail);
@@ -640,6 +694,56 @@ mod tests {
 		load.join().unwrap();
 		assert!(window.blocked_fetch().is_some());
 		assert!(lookup().is_ok());
+	}
+
+	#[test]
+	fn a_file_on_disk_never_waits_behind_downloads() {
+		if !local_lane() {
+			return;
+		}
+		let state = std::env::temp_dir().join(format!("r-object-window-local-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let file = state.join("map.png");
+		crate::output::write_png(&file, 4, 4, &[240, 16, 8, 255].repeat(16), true).unwrap();
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		// More downloads than there are threads for them, all stuck.
+		let stuck: Vec<String> = (0..WORKERS + LOCAL_WORKERS + 1).map(|i| format!("rbxassetid://70080{i}")).collect();
+		let (ready, start) = mpsc::channel();
+		let gate = Arc::new(parking_lot::RwLock::new(()));
+		let closed = gate.write();
+		let holders: Vec<_> = stuck.iter().cloned().map(|uri| {
+			let (loader, ready, gate) = (renderer.with_assets(renderer.assets.clone()), ready.clone(), gate.clone());
+			std::thread::spawn(move || {
+				loader.packs.get_or_load_checked(&uri, &loader.assets, || {
+					ready.send(()).unwrap();
+					drop(gate.try_read_for(Duration::from_secs(30)));
+					Ok(LoadOutcome { value: super::super::TexturePack::default(), keep: true, offline_fallback: false })
+				}).unwrap();
+			})
+		}).collect();
+		for _ in &stuck {
+			start.recv().unwrap();
+		}
+		let loads = Arc::new(Loads::default());
+		for uri in &stuck {
+			loads.schedule(&renderer, Key::Pack(uri.clone()));
+		}
+		let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
+		let image = Key::Image(uri, TextureUse::Color);
+		loads.schedule(&renderer, image.clone());
+		{
+			let mut pending = loads.pending.lock();
+			loads.done.wait_while_for(&mut pending, |keys| keys.contains(&image), Duration::from_secs(20));
+			assert!(!pending.contains(&image), "a local file waited behind a download");
+			assert_eq!(pending.len(), stuck.len());
+		}
+		drop(closed);
+		for holder in holders {
+			holder.join().unwrap();
+		}
+		let mut pending = loads.pending.lock();
+		loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(20));
+		assert!(pending.is_empty(), "the downloads' threads never took the rest");
 	}
 
 	#[test]

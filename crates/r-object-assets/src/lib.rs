@@ -58,6 +58,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::{Condvar, Mutex};
@@ -451,6 +452,8 @@ pub struct Assets {
 	inner: Arc<Inner>,
 	offline: bool,
 	blocked: Option<Arc<OnceLock<String>>>,
+	/// [`Assets::local_only`]: set once its loads needed more than the disk.
+	local: Option<Arc<AtomicBool>>,
 }
 
 impl Assets {
@@ -483,6 +486,7 @@ impl Assets {
 			}),
 			offline,
 			blocked: None,
+			local: None,
 		}
 	}
 
@@ -514,6 +518,31 @@ impl Assets {
 
 	pub fn allows_fetches(&self) -> bool {
 		self.blocked.is_none()
+	}
+
+	/// A view for one load that must not wait for the network. It reads like the handle it is made of,
+	/// remembered refusals included, up to the first file that has to be downloaded: from there every
+	/// lookup fails and [`Assets::local_missed`] is true. What was made after a miss may be a stand-in,
+	/// so nobody may keep it.
+	pub fn local_only(&self) -> Self {
+		Self { local: Some(Arc::default()), ..self.clone() }
+	}
+
+	/// Whether this is an [`Assets::local_only`] view.
+	pub fn is_local_only(&self) -> bool {
+		self.local.is_some()
+	}
+
+	/// Whether this [`Assets::local_only`] view needed something that is not on disk.
+	pub fn local_missed(&self) -> bool {
+		self.local.as_ref().is_some_and(|missed| missed.load(Ordering::Acquire))
+	}
+
+	/// Marks this [`Assets::local_only`] view's load as one it cannot finish without waiting.
+	pub fn note_local_miss(&self) {
+		if let Some(missed) = &self.local {
+			missed.store(true, Ordering::Release);
+		}
 	}
 
 	/// What tells this handle from every other: the state it shares with its views (its caches, its
@@ -923,8 +952,8 @@ impl Assets {
 		if let Some(hit) = self.inner.memory.lock().get(&key, stamp) {
 			return Ok(respell(hit, uri));
 		}
-		if self.offline {
-			// Offline lookups only touch local files and disk cache; bypass `inflight` so an offline
+		if self.offline || self.is_local_only() {
+			// These lookups only touch local files and disk cache; bypass `inflight` so their
 			// miss never fails a concurrent online caller (or waits on one) sharing the same `Assets`.
 			let result = load().map(Arc::new);
 			if let Ok(fetched) = &result {
@@ -1057,7 +1086,7 @@ impl Assets {
 		{
 			return Ok(Fetched { uri: uri.to_string(), bytes, source: Source::DiskCache });
 		}
-		if self.offline {
+		if self.offline || self.local_missed() {
 			return Err(AssetError::Offline { uri: uri.to_string() });
 		}
 		let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -1065,6 +1094,10 @@ impl Assets {
 			&& let Some(refusal) = self.inner.disk.read_refusal(key, now)
 		{
 			return Err(refused(uri, refusal));
+		}
+		if self.is_local_only() {
+			self.note_local_miss();
+			return Err(AssetError::Offline { uri: uri.to_string() });
 		}
 
 		let (bytes, host) = match download() {
