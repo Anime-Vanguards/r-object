@@ -1419,7 +1419,8 @@ impl LocalFillers {
 	}
 
 	/// [`transmission`] restricted to pre-queried `candidates`, with the share of each voxel its parts leave lit from
-	/// `centre` ([`lit_share`]: 0 where they let all of it through) and whether any voxel ended up with transmission
+	/// `centre` (the least any one of them leaves, in whatever order they come: [`lit_share`]; 0 where they let all of it
+	/// through) and whether any voxel ended up with transmission
 	/// != 1.0.
 	pub(super) fn transmission_candidates(&self, candidates: &[u32], min: Vec3, dims: [usize; 3], centre: Vec3, radius: f32) -> (Vec<f32>, Vec<f32>, bool) {
 		let [nx, ny, nz] = dims;
@@ -1429,14 +1430,17 @@ impl LocalFillers {
 		let mut through = vec![1.0f32; count];
 		let mut full = vec![false; count];
 		let mut open: foldhash::HashMap<usize, [f32; CELLS * CELLS]> = foldhash::HashMap::with_hasher(Default::default());
-		// per voxel darkened: the most of it any one of its parts leaves lit ([`lit_share`])
+		// per voxel darkened: the least of it any one of its parts leaves lit ([`lit_share`]): a part never gives back what
+		// another one shades
 		let mut lit_by: foldhash::HashMap<usize, f32> = foldhash::HashMap::with_hasher(Default::default());
 		let light = Vec3A::from(centre);
-		let mut hold = |voxel: usize, lo: Vec3A, hi: Vec3A| {
-			let at = Vec3A::from(min) + Vec3A::new((voxel % nx) as f32, (voxel / (nx * nz)) as f32, ((voxel / nx) % nz) as f32) * VOXEL;
-			let share = lit_by.entry(voxel).or_insert(0.0);
-			*share = share.max(lit_share(at, lo, hi, light));
+		let corner = |voxel: usize| Vec3A::from(min) + Vec3A::new((voxel % nx) as f32, (voxel / (nx * nz)) as f32, ((voxel / nx) % nz) as f32) * VOXEL;
+		let hold = |lit_by: &mut foldhash::HashMap<usize, f32>, voxel: usize, lo: Vec3A, hi: Vec3A| {
+			let share = lit_by.entry(voxel).or_insert(1.0);
+			*share = share.min(lit_share(corner(voxel), lo, hi, light));
 		};
+		// whether a part in a voxel others close already still lowers its lit share (else it changes nothing there)
+		let lowers = |lit_by: &foldhash::HashMap<usize, f32>, voxel: usize, lo: Vec3A, hi: Vec3A| lit_by.get(&voxel).is_none_or(|&share| lit_share(corner(voxel), lo, hi, light) < share);
 		let reach_sq = radius * radius;
 		let cell = VOXEL / CELLS as f32;
 		let overlap = |lo: f32, hi: f32, start: f32| (hi.min(start + cell) - lo.max(start)).clamp(0.0, cell) / cell;
@@ -1492,14 +1496,14 @@ impl LocalFillers {
 								continue;
 							}
 							let voxel = x + row_off;
-							if full[voxel] && through[voxel] == 0.0 {
+							if full[voxel] && through[voxel] == 0.0 && !lowers(&lit_by, voxel, lo, hi) {
 								continue;
 							}
 							let across_x = (hi.x.min(at_x + VOXEL) - lo.x.max(at_x)).clamp(0.0, VOXEL) / VOXEL;
 							if across_x >= 1.0 && full_z {
 								full[voxel] = true;
 								through[voxel] *= factor;
-								hold(voxel, lo, hi);
+								hold(&mut lit_by, voxel, lo, hi);
 								continue;
 							}
 							if across_x <= 0.0 || oz_sum <= 0.0 {
@@ -1522,7 +1526,7 @@ impl LocalFillers {
 								}
 							}
 							through[voxel] *= factor;
-							hold(voxel, lo, hi);
+							hold(&mut lit_by, voxel, lo, hi);
 						}
 					}
 				}
@@ -1558,7 +1562,7 @@ impl LocalFillers {
 								continue;
 							}
 							let voxel = x + row_off;
-							if full[voxel] && through[voxel] == 0.0 {
+							if full[voxel] && through[voxel] == 0.0 && !lowers(&lit_by, voxel, lo, hi) {
 								continue;
 							}
 							let ox: [f32; CELLS] = std::array::from_fn(|i| overlap(lo.x, hi.x, at_x + i as f32 * cell));
@@ -1592,7 +1596,7 @@ impl LocalFillers {
 							}
 							let deep = (deep_cells.iter().sum::<f32>() / covered).min(1.0);
 							through[voxel] *= 1.0 - filler.opacity * deep;
-							hold(voxel, lo, hi);
+							hold(&mut lit_by, voxel, lo, hi);
 						}
 					}
 				}
@@ -1623,7 +1627,7 @@ impl LocalFillers {
 								continue;
 							}
 							let voxel = x + row_off;
-							if full[voxel] && through[voxel] == 0.0 {
+							if full[voxel] && through[voxel] == 0.0 && !lowers(&lit_by, voxel, lo, hi) {
 								continue;
 							}
 							let at = Vec3A::new(at_x, at_y, at_z);
@@ -1635,7 +1639,7 @@ impl LocalFillers {
 							if filler.sheet.is_none() && (abs_c + lf.voxel_proj + Vec3A::splat(margin) - filler.half).max_element() < 0.0 {
 								full[voxel] = true;
 								through[voxel] *= 1.0 - filler.opacity;
-								hold(voxel, lo, hi);
+								hold(&mut lit_by, voxel, lo, hi);
 								continue;
 							}
 							let box_deep = filler.turned_box_cells(at, lf.up);
@@ -1660,7 +1664,7 @@ impl LocalFillers {
 							}
 							let deep = (deep_cells.iter().sum::<f32>() / covered).min(1.0);
 							through[voxel] *= 1.0 - filler.opacity * deep;
-							hold(voxel, lo, hi);
+							hold(&mut lit_by, voxel, lo, hi);
 						}
 					}
 				}

@@ -86,7 +86,7 @@ impl Extent {
 /// voxel is from their middle along that axis, and passes on that times what the voxel's parts let through
 /// ([`LocalFillers`]). A voxel keeps the light reaching it on the share of it its parts leave lit, across X and Z,
 /// and what they let through on the rest: what lies on the light's side of a part or beside it, and half the part's own
-/// room, the most any one of its parts leaves (lightgrid's `lit_share`; a block filling the voxel keeps half). Keeping
+/// room, the least any one of its parts leaves (lightgrid's `lit_share`; a block filling the voxel keeps half). Keeping
 /// only what passed its parts, the voxels holding a lamp's ceiling, the floor under it and a shelf beside it left a room
 /// lit by a lamp 16-33 and lamps at dusk 11 levels of 255 darker than the client (the scene board's Soft cases, mean
 /// |d| 21.3 and 10.8; 10.9 and 7.3 now); keeping half of each wherever the part stood, a 1-stud wall at the near side
@@ -600,6 +600,37 @@ mod tests {
 		// voxel beside it lit and half its own room
 		let beside = kept(Vec3::new(10.0, 8.0, 2.0), Vec3::new(4.0, 16.0, 2.0), IVec3::new(2, 2, 0));
 		assert!((beside - 0.75).abs() < 0.01, "{beside}");
+	}
+
+	/// A second part in a voxel gives back none of the light another one shades there, and the parts' order changes
+	/// nothing: a 1-stud wall at the near side of its voxel keeps an eighth with a small block behind it or a floor
+	/// reaching into its layer, and a block filling the voxel keeps half with a small block in it, whichever comes first.
+	#[test]
+	fn a_second_part_gives_back_no_light_whatever_the_order() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let light = Vec3::new(2.0, 10.0, 2.0);
+		let kept = |parts: &[(Vec3, Vec3)]| -> f32 {
+			let mut model = ModelBuilder::new("Visibility");
+			for &(centre, size) in parts {
+				model.part(&PartSpec { cframe: glam::Affine3A::from_translation(centre), size, ..Default::default() });
+			}
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let seen = visibility(&LocalFillers::new(&scene), std::iter::once(Some((light, 16.0)))).expect("one light");
+			let [x, y, z, first, nx, _, nz, _] = seen.table[0];
+			let p = IVec3::new(2, 2, 0) - IVec3::new(x, y, z);
+			seen.bytes[first as usize + (p.x + nx * (p.z + nz * p.y)) as usize] as f32 / 255.0
+		};
+		// all in the voxel (8..12, 8..12, 0..4)
+		let wall = (Vec3::new(8.5, 8.0, 2.0), Vec3::new(1.0, 16.0, 40.0));
+		let behind = (Vec3::new(11.5, 10.0, 0.5), Vec3::ONE);
+		let floor = (Vec3::new(10.0, 8.5, 2.0), Vec3::new(40.0, 1.0, 40.0));
+		let block = (Vec3::new(10.0, 10.0, 2.0), Vec3::splat(4.0));
+		for (parts, share, name) in [([wall, behind], 0.125, "a wall and a block behind it"), ([wall, floor], 0.125, "a wall and a floor"), ([block, behind], 0.5, "a filling block and a small one"), ([block, wall], 0.125, "a filling block and a wall")] {
+			let [a, b] = parts;
+			let (one, other) = (kept(&[a, b]), kept(&[b, a]));
+			assert!((one - share).abs() < 0.01, "{name}: {one}");
+			assert_eq!(one, other, "{name}: the order of the parts");
+		}
 	}
 
 	#[test]
