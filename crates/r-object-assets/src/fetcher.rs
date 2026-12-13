@@ -2,7 +2,8 @@
 //! beforehand, for requests that keep coming, each told of as soon as its own files are there.
 //!
 //! Waiting files are located together, up to [`BATCH`] in one request, and downloaded side by side (up
-//! to [`crate::AssetConfig::max_concurrent_downloads`]), the ones its caller ranks highest first.
+//! to [`crate::AssetConfig::max_concurrent_downloads`]), the ones its caller ranks highest first. A file
+//! that a rate limit holds back goes on waiting, and is asked for again once the limit has passed.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,7 +19,8 @@ use crate::warm::{BATCH, Download, Item, Outcome, Place, WarmReport};
 const GATHER: Duration = Duration::from_millis(3);
 /// Lookups in flight at once. While these are out, further files gather for the next.
 const LOOKUPS: usize = 3;
-/// How often a background fetcher looks whether a window still waits for a download.
+/// How often a fetcher looks whether what holds it back has passed: a rate limit, or for a background one
+/// a window that waits for a download.
 const YIELD: Duration = Duration::from_millis(50);
 
 /// Reads from a transcode's pack 0 how many packs it has (as [`Assets::warm`] takes it).
@@ -73,14 +75,17 @@ impl<T: Send + 'static> Fetcher<T> {
 	}
 
 	/// One for what may be wanted later, with `threads` downloads at once: it starts nothing while a
-	/// [`Fetcher::new`] of the same [`Assets`] has requests left.
+	/// [`Fetcher::new`] of the same [`Assets`] has requests left, or a request that met a rate limit is
+	/// still to be answered. It asks the public route alone: what that refuses is left to a window.
 	pub fn background(assets: &Assets, packs: Packs, threads: usize, done: impl Fn(T) + Send + Sync + 'static) -> Self {
 		Self::start(assets, packs, threads, true, |_| None, done)
 	}
 
 	fn start(assets: &Assets, packs: Packs, threads: usize, background: bool, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
 		let state = State { jobs: HashMap::new(), next: 0, files: HashMap::new(), waiting: Vec::new(), located: Vec::new(), lookups: 0, joined: Instant::now(), closed: false };
-		let shared = Arc::new(Shared { assets: assets.clone(), packs, rank: Box::new(rank), done: Box::new(done), background, totals: Mutex::default(), state: Mutex::new(state), wake: Condvar::new() });
+		let assets = assets.given_back_when_limited();
+		let assets = if background { assets.public_only() } else { assets };
+		let shared = Arc::new(Shared { assets, packs, rank: Box::new(rank), done: Box::new(done), background, totals: Mutex::default(), state: Mutex::new(state), wake: Condvar::new() });
 		for _ in 0..threads {
 			let shared = shared.clone();
 			let _ = std::thread::Builder::new().name("r-object-fetch".into()).spawn(move || shared.run());
@@ -162,8 +167,11 @@ impl<T> Shared<T> {
 					self.wake.notify_all();
 				}
 				Some(Work::Download(item, place)) => {
-					let outcome = self.assets.download_item(&item, place, &self.packs, &self.totals);
-					self.finish(&item, outcome);
+					match self.assets.download_item(&item, place, &self.packs, &self.totals) {
+						// (looked up again too: its location may no longer hold by then)
+						Outcome::Limited => self.state.lock().waiting.insert(0, item),
+						outcome => self.finish(&item, outcome),
+					}
 				}
 			}
 		}
@@ -186,7 +194,9 @@ impl<T> Shared<T> {
 				return None;
 			}
 			let idle = state.located.is_empty() && state.waiting.is_empty();
-			if self.background && !idle && self.assets.inner.awaited.load(Ordering::Acquire) > 0 {
+			let client = &self.assets.inner.client;
+			let yields = || self.background && (self.assets.inner.awaited.load(Ordering::Acquire) > 0 || client.awaits_limit());
+			if !idle && (client.limited() || yields()) {
 				self.wake.wait_for(&mut state, YIELD);
 				continue;
 			}

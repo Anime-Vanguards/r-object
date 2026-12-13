@@ -1,23 +1,37 @@
-//! Pacing the requests made with an Open Cloud API key by what Roblox says of its rate limit
-//! (documented as 1000 requests a minute per key owner): every request with the key in a process
-//! waits its turn here.
+//! Pacing requests by what Roblox says of its rate limits: the ones made with an Open Cloud API key
+//! (documented as 1000 requests a minute per key owner) by one [`RateLimit`], all others by another.
+//! Every request waits its turn here.
 //!
 //! - A reply's `x-ratelimit-remaining` and `x-ratelimit-reset` (seconds) say what is left of the
 //!   window and when it starts again; each request sent counts against what is left until the next
 //!   reply says otherwise, and none goes while nothing is left before the reset.
-//! - A 429 holds back every request until its `Retry-After`, else the window's reset, else for 1 s,
-//!   doubling with each 429 in a row; the request is then sent again ([`crate::http`]'s retries).
-//! - No wait is longer than a window (60 s), whatever a reply says.
+//! - A 429, or a 503 with a `Retry-After`, holds back every request until its `Retry-After`, else the
+//!   window's reset, else for 1 s and some jitter, doubling with each one in a row; the request is then
+//!   sent again ([`crate::http`]'s retries). Refusals of requests sent before the pause count as one.
+//! - A wait no `Retry-After` asked for is a window (60 s) at most.
 //!
 //! The state changes only through [`RateLimit::admit`] and [`RateLimit::observe`], which take the
 //! time as an argument, so the rules are tested without waiting.
+//!
+//! The requests without a key share one [`RateLimit`] in a process ([`RateLimit::shared`]): every
+//! [`crate::Assets`] made for Roblox's own services, and any other downloader in the program that asks
+//! asset delivery or the CDN (r-interface's), so a limit one of them meets holds all of them.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-/// The rate limit's window: the longest wait.
+/// The rate limit's window: the longest wait no `Retry-After` asked for.
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
+/// The longest `Retry-After` taken at its word.
+const DAY: Duration = Duration::from_secs(24 * 3600);
+
+/// Whether a reply says to come back later.
+pub(crate) fn limited(status: u16, retry_after: Option<Duration>) -> bool {
+	status == 429 || (status == 503 && retry_after.is_some())
+}
 
 /// What a reply said of the rate limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,31 +68,64 @@ struct State {
 	reset_at: Option<Instant>,
 	/// 429s in a row
 	refused: u32,
+	/// When the last of them came: the refusal of a request sent before is the same burst
+	refused_at: Option<Instant>,
 }
 
-/// The shared pace of one key's requests.
+/// The pace requests share.
 #[derive(Debug, Default)]
-pub(crate) struct RateLimit {
+pub struct RateLimit {
 	state: Mutex<State>,
+	/// Requests that wait for a limit to pass, or were sent again after one ([`RateLimit::waiting`])
+	waiting: AtomicUsize,
+}
+
+/// A request counted as waiting for a rate limit while this lives ([`RateLimit::waiting`]).
+#[derive(Debug)]
+pub struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+	fn drop(&mut self) {
+		self.0.fetch_sub(1, Ordering::AcqRel);
+	}
 }
 
 impl RateLimit {
+	/// The process's pace of the requests to Roblox without an API key, public or with the account.
+	pub fn shared() -> Arc<RateLimit> {
+		static SHARED: OnceLock<Arc<RateLimit>> = OnceLock::new();
+		SHARED.get_or_init(Arc::default).clone()
+	}
+
+	/// Counts a request as waiting for a limit until the guard drops: one that met a limit and is not yet
+	/// answered. Background downloads hold back while any is ([`RateLimit::awaited`]).
+	pub fn waiting(&self) -> Waiting<'_> {
+		self.waiting.fetch_add(1, Ordering::AcqRel);
+		Waiting(&self.waiting)
+	}
+
+	/// Whether a request that met a limit is still to be answered.
+	pub fn awaited(&self) -> bool {
+		self.waiting.load(Ordering::Acquire) > 0
+	}
+
+	/// [`RateLimit::observe`] of a reply whose `x-ratelimit-*` headers are not read: a 429, or a 503
+	/// with a `Retry-After`, pauses every request; any other answer ends a run of them.
+	pub fn observe_status(&self, sent: Instant, now: Instant, status: u16, retry_after: Option<Duration>, jitter: f64) {
+		self.observe(sent, now, status, &Headers::default(), retry_after, jitter);
+	}
+
 	/// How long a request at `now` must wait first; `None`: it may go now, and is counted against what
 	/// is left of the window.
-	pub(crate) fn admit(&self, now: Instant) -> Option<Duration> {
+	pub fn admit(&self, now: Instant) -> Option<Duration> {
 		let mut state = self.state.lock();
-		if let Some(until) = state.paused_until {
-			if until > now {
-				return Some(until - now);
-			}
-			state.paused_until = None;
+		if let Some(wait) = state.pause(now) {
+			return Some(wait);
 		}
+		state.paused_until = None;
 		if state.remaining == Some(0) {
-			match state.reset_at {
-				Some(at) if at > now => return Some(at - now),
-				// a new window: what is left of it is not known until a reply says
-				_ => (state.remaining, state.reset_at) = (None, None),
-			}
+			// a new window: what is left of it is not known until a reply says
+			(state.remaining, state.reset_at) = (None, None);
 		}
 		if let Some(remaining) = state.remaining.as_mut() {
 			*remaining -= 1;
@@ -86,8 +133,15 @@ impl RateLimit {
 		None
 	}
 
-	/// Takes in what a reply with `status` received at `now` said ([`Headers`], `Retry-After`).
-	pub(crate) fn observe(&self, now: Instant, status: u16, headers: &Headers, retry_after: Option<Duration>) {
+	/// Whether a request at `now` would have to wait.
+	pub fn paused(&self, now: Instant) -> bool {
+		self.state.lock().pause(now).is_some()
+	}
+
+	/// Takes in what a reply with `status` received at `now`, to a request sent at `sent`, said
+	/// ([`Headers`], `Retry-After`). `jitter` (0 to 1) lengthens a pause whose end it did not say by up
+	/// to a quarter.
+	pub(crate) fn observe(&self, sent: Instant, now: Instant, status: u16, headers: &Headers, retry_after: Option<Duration>, jitter: f64) {
 		let mut state = self.state.lock();
 		if let Some(remaining) = headers.remaining {
 			state.remaining = Some(remaining);
@@ -95,28 +149,42 @@ impl RateLimit {
 			let reset = headers.reset.or((remaining == 0).then_some(Duration::from_secs(1)));
 			state.reset_at = reset.map(|reset| now + reset.min(WINDOW));
 		}
-		if status != 429 {
-			state.refused = 0;
+		let same_burst = state.refused_at.is_some_and(|at| sent < at);
+		let limited = limited(status, retry_after);
+		if !same_burst {
+			state.refused = if limited { state.refused + 1 } else { 0 };
+			state.refused_at = if limited { Some(now) } else { state.refused_at };
+		}
+		if !limited {
 			return;
 		}
-		state.refused += 1;
-		let doubling = Duration::from_secs(1 << (state.refused - 1).min(6));
-		let wait = retry_after.or(headers.reset).unwrap_or(doubling).min(WINDOW);
+		let wait = match retry_after.map(|wait| wait.min(DAY)).or(headers.reset) {
+			Some(wait) => wait,
+			// the burst's first refusal has set the pause
+			None if same_burst => return,
+			None => Duration::from_secs(1 << (state.refused - 1).min(6)).min(WINDOW).mul_f64(1.0 + jitter / 4.0),
+		};
 		let until = now + wait;
 		state.paused_until = Some(state.paused_until.map_or(until, |paused| paused.max(until)));
 	}
+}
 
-	/// Blocks until a request may go ([`RateLimit::admit`]).
-	pub(crate) fn wait(&self) {
-		while let Some(wait) = self.admit(Instant::now()) {
-			std::thread::sleep(wait);
-		}
+impl State {
+	fn pause(&self, now: Instant) -> Option<Duration> {
+		let reset = self.reset_at.filter(|at| self.remaining == Some(0) && *at > now);
+		let until = self.paused_until.filter(|until| *until > now).or(reset)?;
+		Some(until - now)
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// [`RateLimit::observe`] of a request answered as it was sent, without jitter.
+	fn observe(limit: &RateLimit, now: Instant, status: u16, headers: &Headers, retry_after: Option<Duration>) {
+		limit.observe(now, now, status, headers, retry_after, 0.0);
+	}
 
 	fn headers(remaining: Option<u64>, reset: Option<u64>) -> Headers {
 		Headers { remaining, reset: reset.map(Duration::from_secs) }
@@ -148,7 +216,7 @@ mod tests {
 		assert_eq!(limit.admit(t0), None);
 		assert_eq!(limit.admit(t0), None);
 		// two left for 10 s: two go, the third waits for the reset
-		limit.observe(t0, 200, &headers(Some(2), Some(10)), None);
+		observe(&limit, t0, 200, &headers(Some(2), Some(10)), None);
 		assert_eq!(limit.admit(t0), None);
 		assert_eq!(limit.admit(t0 + Duration::from_secs(1)), None);
 		assert_eq!(limit.admit(t0 + Duration::from_secs(4)), Some(Duration::from_secs(6)));
@@ -156,10 +224,10 @@ mod tests {
 		assert_eq!(limit.admit(t0 + Duration::from_secs(10)), None);
 		assert_eq!(limit.admit(t0 + Duration::from_secs(10)), None);
 		// nothing left and no reset said: a second
-		limit.observe(t0, 200, &headers(Some(0), None), None);
+		observe(&limit, t0, 200, &headers(Some(0), None), None);
 		assert_eq!(limit.admit(t0), Some(Duration::from_secs(1)));
 		// a reply saying more is left lets requests go again
-		limit.observe(t0, 200, &headers(Some(500), Some(30)), None);
+		observe(&limit, t0, 200, &headers(Some(500), Some(30)), None);
 		assert_eq!(limit.admit(t0), None);
 	}
 
@@ -168,7 +236,7 @@ mod tests {
 		let limit = RateLimit::default();
 		let t0 = Instant::now();
 		// Retry-After first
-		limit.observe(t0, 429, &headers(Some(0), Some(20)), Some(Duration::from_secs(5)));
+		observe(&limit, t0, 429, &headers(Some(0), Some(20)), Some(Duration::from_secs(5)));
 		assert_eq!(limit.admit(t0 + Duration::from_secs(1)), Some(Duration::from_secs(4)));
 		// then the reset of the window (nothing left until then)
 		assert_eq!(limit.admit(t0 + Duration::from_secs(5)), Some(Duration::from_secs(15)));
@@ -178,21 +246,53 @@ mod tests {
 		let limit = RateLimit::default();
 		let mut now = t0;
 		for (refusal, wait) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
-			limit.observe(now, 429, &Headers::default(), None);
+			observe(&limit, now, 429, &Headers::default(), None);
 			assert_eq!(limit.admit(now), Some(Duration::from_secs(wait)), "429 number {}", refusal + 1);
 			now += Duration::from_secs(wait);
 			assert_eq!(limit.admit(now), None);
 		}
 		// an answer ends the run
-		limit.observe(now, 200, &Headers::default(), None);
-		limit.observe(now, 429, &Headers::default(), None);
+		observe(&limit, now, 200, &Headers::default(), None);
+		observe(&limit, now, 429, &Headers::default(), None);
 		assert_eq!(limit.admit(now), Some(Duration::from_secs(1)));
 		// a later, shorter pause never shortens one already set
-		limit.observe(now, 429, &Headers::default(), Some(Duration::ZERO));
+		observe(&limit, now, 429, &Headers::default(), Some(Duration::ZERO));
 		assert_eq!(limit.admit(now), Some(Duration::from_secs(1)));
-		// a Retry-After beyond the window is a window
+		// a Retry-After beyond the window is kept too
 		let limit = RateLimit::default();
-		limit.observe(t0, 429, &Headers::default(), Some(Duration::from_secs(3600)));
-		assert_eq!(limit.admit(t0), Some(WINDOW));
+		observe(&limit, t0, 429, &Headers::default(), Some(Duration::from_secs(3600)));
+		assert_eq!(limit.admit(t0), Some(Duration::from_secs(3600)));
+		assert!(limit.paused(t0) && !limit.paused(t0 + Duration::from_secs(3600)));
+	}
+
+	#[test]
+	fn a_burst_of_429s_is_one() {
+		let limit = RateLimit::default();
+		let t0 = Instant::now();
+		let (second, none) = (Duration::from_secs(1), Headers::default());
+		// sixteen requests sent together, all refused: a second's pause, not a minute's
+		for reply in 0..16 {
+			limit.observe(t0, t0 + Duration::from_millis(100 + reply), 429, &none, None, 0.0);
+		}
+		assert_eq!(limit.admit(t0 + Duration::from_millis(100)), Some(second));
+		// one of them answered late ends nothing: the next refusal doubles the pause
+		limit.observe(t0, t0 + second, 200, &none, None, 0.0);
+		let t1 = t0 + 2 * second;
+		limit.observe(t1, t1, 429, &none, None, 1.0);
+		assert_eq!(limit.admit(t1), Some(Duration::from_millis(2500)), "doubled, and a quarter longer at most");
+		// a Retry-After in the burst is kept, though another reply had none
+		limit.observe(t0, t1, 429, &none, Some(9 * second), 0.0);
+		assert_eq!(limit.admit(t1), Some(9 * second));
+		// a refusal that comes after a later request was answered
+		let t2 = t1 + 10 * second;
+		limit.observe(t2, t2, 200, &none, None, 0.0);
+		limit.observe(t0, t2, 429, &none, None, 0.0);
+		assert_eq!(limit.admit(t2), None);
+		// a 503 is a rate limit when it says when to come back
+		let limit = RateLimit::default();
+		limit.observe(t0, t0, 503, &none, None, 0.0);
+		assert_eq!(limit.admit(t0), None);
+		limit.observe(t0, t0, 503, &none, Some(second), 0.0);
+		assert_eq!(limit.admit(t0), Some(second));
 	}
 }

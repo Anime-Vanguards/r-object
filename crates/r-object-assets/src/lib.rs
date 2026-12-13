@@ -66,6 +66,7 @@ use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub use fetcher::Fetcher;
+pub use ratelimit::{RateLimit, Waiting};
 pub use sniff::sniff_kind;
 pub use stamp::{FileSnapshot, FileStamp};
 pub use transcode::{Transcode, TranscodeTarget, TranscodeVersion};
@@ -73,7 +74,7 @@ pub use uri::{ContentId, Thumbnail, ThumbnailKind};
 pub use warm::{BATCH, Download, WarmReport};
 
 use cache::{DiskCache, MemoryCache, Meta, Refusal};
-use http::{Client, Credential, Endpoints, Reply};
+use http::{Client, Credential, Endpoints, Reply, WhenLimited};
 
 #[derive(Clone, Debug)]
 pub struct AssetConfig {
@@ -458,6 +459,9 @@ pub struct Assets {
 	blocked: Option<Arc<OnceLock<String>>>,
 	/// [`Assets::local_only`]: the first thing its loads needed more than the disk for.
 	local: Option<Arc<OnceLock<LocalMiss>>>,
+	when_limited: WhenLimited,
+	/// [`Assets::public_only`]
+	public_only: bool,
 }
 
 /// Why a load through [`Assets::local_only`] could not finish.
@@ -501,7 +505,19 @@ impl Assets {
 			offline,
 			blocked: None,
 			local: None,
+			when_limited: WhenLimited::Wait,
+			public_only: false,
 		}
+	}
+
+	/// A view whose requests come back at once when a rate limit holds them ([`WhenLimited::GiveBack`]).
+	pub(crate) fn given_back_when_limited(&self) -> Self {
+		Self { when_limited: WhenLimited::GiveBack, ..self.clone() }
+	}
+
+	/// A view that asks the public route alone: never with the API key, the account or its broker.
+	pub(crate) fn public_only(&self) -> Self {
+		Self { public_only: true, ..self.clone() }
 	}
 
 	/// A view of these assets sharing the same memory cache, disk cache, credentials and HTTP client,
@@ -704,6 +720,9 @@ impl Assets {
 	}
 
 	fn credential(&self) -> Option<&Credential> {
+		if self.public_only {
+			return None;
+		}
 		self.account().credential.as_ref()
 	}
 
@@ -712,6 +731,9 @@ impl Assets {
 	}
 
 	fn api_key(&self) -> Option<&Credential> {
+		if self.public_only {
+			return None;
+		}
 		self.key().credential.as_ref()
 	}
 
@@ -1252,7 +1274,8 @@ impl Assets {
 						None => return Err(http(uri, status, reason)),
 					}
 				}
-				Err(error) if matches!(route, Route::Key(_)) && !matches!(error, AssetError::NoTranscode(_)) => match self.next_route(route) {
+				// (the key's rate limit is never got around with the account)
+				Err(error) if matches!(route, Route::Key(_)) && !matches!(error, AssetError::NoTranscode(_) | AssetError::Http { status: 429, .. }) => match self.next_route(route) {
 					Some(next) => route = next,
 					None => return Err(after_key(error, &refusal)),
 				},
@@ -1375,7 +1398,7 @@ impl Assets {
 	/// [`Assets::get`] waiting for a server that does not answer only `patience` attempts (a download
 	/// something stands in for, [`Assets::fetch_mesh`]).
 	fn get_patient(&self, url: &str, credential: Option<&Credential>, accept: &str, uri: &str, patience: u32) -> Result<Reply, AssetError> {
-		let reply = self.inner.client.get_retrying(url, credential, accept, patience).map_err(|f| AssetError::Network { uri: uri.to_string(), detail: f.describe() })?;
+		let reply = self.inner.client.get_retrying(url, credential, accept, patience, self.when_limited).map_err(|f| AssetError::Network { uri: uri.to_string(), detail: f.describe() })?;
 		match &reply.broker_error {
 			Some(said) => Err(AssetError::Network { uri: uri.to_string(), detail: format!("account broker: {said} (HTTP {})", reply.status) }),
 			None => Ok(reply),

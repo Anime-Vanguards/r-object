@@ -107,17 +107,20 @@ pub(crate) enum Place {
 	Refused(u16, Option<RefusalReason>),
 	/// A transcode assetdelivery is still making (406): asked again while the wait for it lasts.
 	Generating,
+	/// Not answered for a rate limit: to be asked again once it has passed.
+	Limited,
 	/// Not known: the request failed, the reply was odd.
 	Unknown,
 }
 
 /// What became of an item: downloaded (with the packs a pack 0 lists), without a transcode, still
-/// being made, failed.
+/// being made, held back by a rate limit, failed.
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome {
 	Downloaded { packs: u32 },
 	NoTranscode,
 	Generating,
+	Limited,
 	Failed,
 }
 
@@ -265,7 +268,7 @@ impl Assets {
 					self.consider(Item { key, at: older, ..item.clone() }, seen, next, report);
 				}
 			}
-			(Kind::Mesh, Outcome::Downloaded { .. }) => {}
+			(Kind::Mesh, Outcome::Downloaded { .. }) | (_, Outcome::Limited) => {}
 			// a mesh without its levels' representation (refused, being made, failed) is drawn from its upload
 			(Kind::Mesh, _) => {
 				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
@@ -374,6 +377,9 @@ impl Assets {
 							}
 							Some(Job::Download((index, place))) => {
 								let outcome = self.download_item(&items[index], place, packs, &totals);
+								if matches!(outcome, Outcome::Limited) {
+									totals.lock().failed += 1;
+								}
 								*outcomes[index].lock() = Some(outcome);
 							}
 							None => break,
@@ -437,6 +443,7 @@ impl Assets {
 			Ok(Located::Unauthorized(status, reason)) => Place::Refused(status, reason),
 			Ok(Located::Generating) => Place::Generating,
 			Err(AssetError::NoTranscode(_)) => Place::NoTranscode,
+			Err(AssetError::Http { status: 429, .. }) => Place::Limited,
 			Err(_) => Place::Unknown,
 		}
 	}
@@ -468,9 +475,13 @@ impl Assets {
 		let url = format!("{}/v1/assets/batch", self.inner.client.endpoints().assetdelivery);
 		// one attempt at a server that does not answer, where what the batch asks for has a stand-in
 		let patience = items.iter().map(Item::patience).min().unwrap_or(http::MAX_ATTEMPTS);
-		let Ok(reply) = self.inner.client.post_json_retrying(&url, &body, credential, patience) else {
+		let sent = std::time::Instant::now();
+		let Ok(reply) = self.inner.client.post_json_retrying(&url, &body, credential, patience, self.when_limited) else {
 			return unknown();
 		};
+		if reply.limited() {
+			return items.iter().map(|_| Place::Limited).collect();
+		}
 		// an account broker's own refusal is left to a fetch, like any failure: it says why
 		if reply.status != 200 || reply.broker_error.is_some() {
 			return unknown();
@@ -500,6 +511,10 @@ impl Assets {
 					let error = reply.errors.as_ref().and_then(|errors| errors.first());
 					match error.and_then(|error| error.code).filter(|code| (100..600).contains(code)).map(|code| code as u16) {
 						Some(406) => Place::Generating,
+						Some(429) => {
+							self.inner.client.note_limit(sent);
+							Place::Limited
+						}
 						Some(code) => Place::Refused(code, RefusalReason::of(error, code)),
 						None => Place::Unknown,
 					}
@@ -519,6 +534,7 @@ impl Assets {
 			Place::Url(location) => location,
 			Place::NoTranscode => return Outcome::NoTranscode,
 			Place::Generating => return Outcome::Generating,
+			Place::Limited => return Outcome::Limited,
 			Place::Refused(status, reason) => {
 				// remembered only when final: an authorisation refusal once a credential was tried
 				if !matches!(status, 401 | 403 | 409) || self.tried_credentials() {
@@ -531,6 +547,9 @@ impl Assets {
 		let Ok(reply) = self.get(&location, None, "*/*", &item.uri) else {
 			return failed();
 		};
+		if reply.limited() {
+			return Outcome::Limited;
+		}
 		if reply.status != 200 {
 			return failed();
 		}

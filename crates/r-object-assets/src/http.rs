@@ -15,8 +15,8 @@
 //!   broker's own refusal is not, but for its rate limit.
 //! - Concurrent requests per client are bounded.
 
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -29,6 +29,10 @@ use crate::ratelimit::{self, RateLimit};
 const MAX_BODY: u64 = 1 << 30;
 const MAX_REDIRECTS: usize = 5;
 pub(crate) const MAX_ATTEMPTS: u32 = 5;
+/// Attempts a request that is rate limited gets.
+const LIMITED_ATTEMPTS: u32 = 8;
+/// The longest a request waits for a rate limit. One that lasts longer is its answer, without asking again.
+const LONGEST_WAIT: Duration = Duration::from_secs(120);
 const USER_AGENT: &str = "r-object-assets/0.1 (Roblox object renderer)";
 
 /// Service origins (scheme://host[:port], no trailing slash).
@@ -41,6 +45,9 @@ pub(crate) struct Endpoints {
 	pub open_cloud: String,
 	/// Plain http allowed (tests only)
 	pub allow_http: bool,
+	/// The pace of the requests without an API key, the public route's and the account's alike: a limit
+	/// met as one is never got around as the other. Roblox's services: the process's ([`RateLimit::shared`])
+	pub limit: Arc<RateLimit>,
 }
 
 impl Endpoints {
@@ -51,8 +58,18 @@ impl Endpoints {
 			universes: "https://apis.roblox.com".into(),
 			open_cloud: apikey::ORIGIN.into(),
 			allow_http: false,
+			limit: RateLimit::shared(),
 		}
 	}
+}
+
+/// What a request does about a rate limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WhenLimited {
+	/// Waits for it to pass, then goes.
+	Wait,
+	/// Is answered 429 at once, for its caller to send again when [`Client::limited`] no longer holds.
+	GiveBack,
 }
 
 /// What authenticates a request: to the assetdelivery origin (the account's cookie or broker), or to
@@ -95,6 +112,18 @@ pub(crate) struct Reply {
 	/// The account broker refused the request itself (`X-Broker-Error`): what it said. The status is
 	/// then the broker's, not Roblox's, and the body is dropped.
 	pub broker_error: Option<String>,
+}
+
+impl Reply {
+	/// Whether it says to come back later, and so nothing about what was asked for.
+	pub(crate) fn limited(&self) -> bool {
+		ratelimit::limited(self.status, self.retry_after)
+	}
+
+	/// The answer to a request that is not sent: a rate limit has `wait` to go.
+	fn unsent(wait: Duration) -> Reply {
+		Reply { status: 429, body: Vec::new(), host: String::new(), retry_after: Some(wait), limits: ratelimit::Headers::default(), broker_error: None }
+	}
 }
 
 /// A failed request (no response).
@@ -246,6 +275,22 @@ impl Client {
 			assetdelivery_headers,
 			key_limit: RateLimit::default(),
 		}
+	}
+
+	/// Whether a rate limit holds requests back now.
+	pub(crate) fn limited(&self) -> bool {
+		let now = Instant::now();
+		self.endpoints.limit.paused(now) || self.key_limit.paused(now)
+	}
+
+	/// Whether a request that met a rate limit is still to be answered.
+	pub(crate) fn awaits_limit(&self) -> bool {
+		self.endpoints.limit.awaited() || self.key_limit.awaited()
+	}
+
+	/// Takes in a rate limit that the body of a reply told of.
+	pub(crate) fn note_limit(&self, sent: Instant) {
+		self.endpoints.limit.observe_status(sent, Instant::now(), 429, None, random());
 	}
 
 	pub(crate) fn endpoints(&self) -> &Endpoints {
@@ -402,59 +447,68 @@ impl Client {
 	}
 
 	/// [`Client::post_json`] with [`Client::get_retrying`]'s retries.
-	pub(crate) fn post_json_retrying(&self, url: &str, body: &[u8], credential: Option<&Credential>, patience: u32) -> Result<Reply, Failure> {
-		self.retrying(None, patience, || self.post_json(url, body, credential))
+	pub(crate) fn post_json_retrying(&self, url: &str, body: &[u8], credential: Option<&Credential>, patience: u32, when: WhenLimited) -> Result<Reply, Failure> {
+		self.retrying(false, patience, when, || self.post_json(url, body, credential))
 	}
 
-	/// [`Client::get`] with retries: 429 and 5xx responses and transport failures are retried with
-	/// exponential backoff (0.25 s doubling, `Retry-After` honoured up to 30 s), 5 attempts; `patience`
-	/// caps the attempts a 5xx or a transport failure gets (1: the first failure is the answer). What a
-	/// broker refuses itself is the answer at once (a signed-out account stays signed out), but for
-	/// its rate limit. Requests with an API key go at the pace of its rate limit ([`crate::ratelimit`]),
-	/// which a 429 sets for all of them.
-	pub(crate) fn get_retrying(&self, url: &str, credential: Option<&Credential>, accept: &str, patience: u32) -> Result<Reply, Failure> {
-		let limit = credential.and_then(Credential::api_key).map(|_| &self.key_limit);
-		self.retrying(limit, patience, || self.get(url, credential, accept))
+	/// [`Client::get`] with retries. A rate limit (429, or a 503 with a `Retry-After`) pauses every request
+	/// that shares it ([`crate::ratelimit`]: the API key's, or the one of all others), and `when` says what
+	/// this one does meanwhile. Other 5xx responses and transport failures are retried with exponential
+	/// backoff (0.25 s doubling), `patience` attempts (1: the first failure is the answer). What a broker
+	/// refuses itself is the answer at once (a signed-out account stays signed out), but for its rate limit.
+	pub(crate) fn get_retrying(&self, url: &str, credential: Option<&Credential>, accept: &str, patience: u32, when: WhenLimited) -> Result<Reply, Failure> {
+		self.retrying(credential.and_then(Credential::api_key).is_some(), patience, when, || self.get(url, credential, accept))
 	}
 
-	fn retrying(&self, limit: Option<&RateLimit>, patience: u32, request: impl Fn() -> Result<Reply, Failure>) -> Result<Reply, Failure> {
+	fn retrying(&self, with_key: bool, patience: u32, when: WhenLimited, request: impl Fn() -> Result<Reply, Failure>) -> Result<Reply, Failure> {
+		let limit = if with_key { &self.key_limit } else { &*self.endpoints.limit };
+		let started = Instant::now();
+		let mut waiting = None;
 		let mut attempt = 0u32;
 		loop {
+			while let Some(wait) = limit.admit(Instant::now()) {
+				if when == WhenLimited::GiveBack || started.elapsed() + wait > LONGEST_WAIT {
+					return Ok(Reply::unsent(wait));
+				}
+				waiting.get_or_insert_with(|| limit.waiting());
+				// (not all at the same moment)
+				std::thread::sleep(wait + Duration::from_millis(250).mul_f64(random()));
+			}
 			attempt += 1;
-			if let Some(limit) = limit {
-				limit.wait();
-			}
+			let sent = Instant::now();
 			let result = request();
-			if let (Some(limit), Ok(reply)) = (limit, &result) {
-				limit.observe(std::time::Instant::now(), reply.status, &reply.limits, reply.retry_after);
+			if let Ok(reply) = &result {
+				// what is left of a window is the key's: the others ask several services
+				let limits = ratelimit::Headers { remaining: reply.limits.remaining.filter(|_| with_key), ..reply.limits };
+				limit.observe(sent, Instant::now(), reply.status, &limits, reply.retry_after, random());
 			}
-			let retry_after = match &result {
-				Ok(reply) if reply.broker_error.is_some() && reply.status != 429 => None,
-				Ok(reply) if matches!(reply.status, 429 | 500 | 502 | 503 | 504) => Some(reply.retry_after),
-				Err(Failure::Transport(_)) => Some(None),
-				_ => None,
-			};
-			let Some(retry_after) = retry_after else {
-				return result;
+			let limited = matches!(&result, Ok(reply) if reply.limited());
+			let again = match &result {
+				Ok(reply) if reply.status == 429 => true,
+				Ok(reply) => reply.broker_error.is_none() && matches!(reply.status, 500 | 502 | 503 | 504),
+				Err(Failure::Transport(_)) => true,
+				Err(Failure::BadUrl(_)) => false,
 			};
 			// a rate limit passes on its own; a server that does not answer is waited for as long as `patience` says
-			let attempts = if matches!(&result, Ok(reply) if reply.status == 429) { MAX_ATTEMPTS } else { patience };
-			if attempt >= attempts {
+			let attempts = if matches!(&result, Ok(reply) if reply.status == 429) { LIMITED_ATTEMPTS } else { patience };
+			if !again || attempt >= attempts || (limited && when == WhenLimited::GiveBack) {
 				return result;
 			}
-			// the rate limit's pause is the wait (limit.wait above), shared by every request with the key
-			if limit.is_some() && matches!(&result, Ok(reply) if reply.status == 429) {
+			if limited {
+				// the pause above is the wait
+				waiting.get_or_insert_with(|| limit.waiting());
 				continue;
 			}
-			let backoff = Duration::from_millis(250u64 << (attempt - 1).min(6)) + jitter();
-			std::thread::sleep(retry_after.map_or(backoff, |d| d.min(Duration::from_secs(30))));
+			std::thread::sleep(Duration::from_millis(250u64 << (attempt - 1).min(6)) + Duration::from_millis(100).mul_f64(random()));
 		}
 	}
 }
 
-fn jitter() -> Duration {
-	let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-	Duration::from_millis((nanos % 100) as u64)
+/// A number from 0 to 1, another for every thread and call.
+fn random() -> f64 {
+	use std::hash::{BuildHasher, Hasher};
+	let bits = std::hash::RandomState::new().build_hasher().finish();
+	(bits >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Short description of a transport error: no URLs, no header values.
