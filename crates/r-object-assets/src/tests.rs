@@ -2266,7 +2266,7 @@ fn a_rate_limit_holds_back_every_request() {
 		std::thread::scope(|scope| {
 			let fetch = |id: u64| a.fetch(&format!("rbxassetid://{id}")).unwrap();
 			let first = scope.spawn(move || fetch(1));
-			while !a.inner.client.limited() {
+			while !a.inner.client.limited(true) {
 				std::thread::sleep(Duration::from_millis(1));
 			}
 			// others, wanted meanwhile, wait with it
@@ -2281,19 +2281,33 @@ fn a_rate_limit_holds_back_every_request() {
 }
 
 #[test]
-fn a_long_rate_limit_is_waited_out_and_no_file_is_remembered_as_refused() {
+fn a_long_rate_limit_holds_the_download_ahead_to_its_end_and_a_window_until_one_probe() {
 	let cdn = MockServer::start(|_| Reply::bytes(MESH));
-	let ad = MockServer::start(|_| limited(Some(3600)));
-	let state = temp_state("limit-long");
-	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), true);
-	for id in [1, 1, 2] {
-		assert!(matches!(a.fetch(&format!("rbxassetid://{id}")), Err(AssetError::Http { status: 429, .. })));
-	}
-	assert_eq!(ad.requests().len(), 1, "asked once, then not for an hour, nor with the account");
-	// the limit has passed: the file is to be had
 	let location = cdn.url("/obj");
-	let ad = MockServer::start(move |_| Reply::json(&format!("{{\"location\":\"{location}\"}}")));
-	assert_eq!(assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false).fetch("rbxassetid://1").unwrap().bytes, MESH);
+	let calls = AtomicUsize::new(0);
+	// an hour's Retry-After, then answers
+	let ad = MockServer::start(move |_| if calls.fetch_add(1, Ordering::SeqCst) == 0 { limited(Some(3600)) } else { Reply::json(&format!("{{\"location\":\"{location}\"}}")) });
+	// (the window's minute, shortened)
+	let limit = Arc::new(crate::RateLimit::probing_after(Duration::from_millis(300)));
+	let a = assets(AssetConfig::new(temp_state("limit-long")), Endpoints { limit: limit.clone(), ..endpoints(&ad, &cdn) }, true);
+	let (done, finished) = std::sync::mpsc::channel();
+	let ahead = crate::Fetcher::background(&a, |_| 0, 2, move |ticket: u64| _ = done.send(ticket));
+	// a window's file: the 429, then after the shortened minute one probe, which is answered
+	assert_eq!(a.fetch("rbxassetid://1").unwrap().bytes, MESH);
+	let requests = ad.requests();
+	assert_eq!(requests.len(), 2, "the 429 and one probe");
+	let gap = requests[1].at.duration_since(requests[0].at);
+	assert!((Duration::from_millis(300)..Duration::from_secs(5)).contains(&gap), "probed after {gap:?}");
+	// the window's requests go now; the download ahead waits out the hour, asking nothing
+	assert!(!a.inner.client.limited(false) && a.inner.client.limited(true));
+	ahead.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
+	assert!(finished.recv_timeout(Duration::from_millis(500)).is_err());
+	assert_eq!(ad.requests().len(), 2, "the download ahead asked");
+	// and its file is not refused: a window has it
+	assert_eq!(a.fetch("rbxassetid://2").unwrap().bytes, MESH);
+	assert_eq!(ad.requests().len(), 3);
+	// never with the account
+	no_cookie_anywhere(&[&ad, &cdn]);
 }
 
 #[test]
@@ -2314,7 +2328,7 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 		for id in 1..=40 {
 			ahead.request(id, &[asset(id)]);
 		}
-		while !a.inner.client.limited() {
+		while !a.inner.client.limited(true) {
 			std::thread::sleep(Duration::from_millis(1));
 		}
 		for id in 101..=105 {
@@ -2409,7 +2423,7 @@ fn one_rate_limit_holds_every_downloader_in_the_process() {
 	// a 429 that one meets holds the other's requests, and the other counts as waiting for it
 	std::thread::scope(|scope| {
 		let first = scope.spawn(|| a.fetch("rbxassetid://1").unwrap());
-		while !b.inner.client.limited() {
+		while !b.inner.client.limited(true) {
 			std::thread::sleep(Duration::from_millis(1));
 		}
 		let second = scope.spawn(|| b.fetch("rbxassetid://2").unwrap());
@@ -2424,7 +2438,7 @@ fn one_rate_limit_holds_every_downloader_in_the_process() {
 	// one a downloader outside this crate met (r-interface's) holds them as well
 	let sent = Instant::now();
 	limit.observe_status(sent, sent, 429, Some(Duration::from_secs(1)), 0.0);
-	assert!(b.inner.client.limited());
+	assert!(b.inner.client.limited(true));
 	assert_eq!(b.fetch("rbxassetid://3").unwrap().bytes, MESH);
 	assert!(serving.requests()[1].at.duration_since(sent) >= Duration::from_millis(950));
 }

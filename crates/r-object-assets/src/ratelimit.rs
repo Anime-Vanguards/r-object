@@ -9,6 +9,10 @@
 //!   window's reset, else for 1 s and some jitter, doubling with each one in a row; the request is then
 //!   sent again ([`crate::http`]'s retries). Refusals of requests sent before the pause count as one.
 //! - A wait no `Retry-After` asked for is a window (60 s) at most.
+//! - The download ahead keeps a pause to its end. A window's requests wait [`PROBE_AFTER`] at most:
+//!   then one of them goes (a probe) while the others wait for its answer. Another 429 pauses them
+//!   again the same way; any other answer lets the window's requests go, while the pause still
+//!   holds the download ahead. A pause cut short this way is told of once (on stderr).
 //!
 //! The state changes only through [`RateLimit::admit`] and [`RateLimit::observe`], which take the
 //! time as an argument, so the rules are tested without waiting.
@@ -27,6 +31,13 @@ use parking_lot::Mutex;
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 /// The longest `Retry-After` taken at its word.
 const DAY: Duration = Duration::from_secs(24 * 3600);
+/// The longest a window's request waits for a pause before one of them asks again: a long `Retry-After`
+/// must not keep a game's assets away for an hour.
+pub const PROBE_AFTER: Duration = Duration::from_secs(60);
+/// A probe not answered in this long is taken as lost (its request failed): another may go.
+const PROBE_LOST: Duration = Duration::from_secs(30);
+/// How often a window's request looks whether the probe has been answered.
+const PROBE_POLL: Duration = Duration::from_millis(100);
 
 /// Whether a reply says to come back later.
 pub(crate) fn limited(status: u16, retry_after: Option<Duration>) -> bool {
@@ -70,14 +81,28 @@ struct State {
 	refused: u32,
 	/// When the last of them came: the refusal of a request sent before is the same burst
 	refused_at: Option<Instant>,
+	/// When a window's request may go as the probe during the pause
+	probe_at: Option<Instant>,
+	/// The probe on its way, since
+	probing: Option<Instant>,
+	/// The probe was answered with no limit: a window's requests go while the pause lasts
+	through: bool,
 }
 
 /// The pace requests share.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RateLimit {
 	state: Mutex<State>,
 	/// Requests that wait for a limit to pass, or were sent again after one ([`RateLimit::waiting`])
 	waiting: AtomicUsize,
+	/// [`PROBE_AFTER`] (shorter in tests)
+	probe_after: Duration,
+}
+
+impl Default for RateLimit {
+	fn default() -> Self {
+		Self { state: Mutex::default(), waiting: AtomicUsize::new(0), probe_after: PROBE_AFTER }
+	}
 }
 
 /// A request counted as waiting for a rate limit while this lives ([`RateLimit::waiting`]).
@@ -92,6 +117,17 @@ impl Drop for Waiting<'_> {
 
 impl RateLimit {
 	/// The process's pace of the requests to Roblox without an API key, public or with the account.
+	/// One whose window's requests probe a pause after `probe_after` rather than [`PROBE_AFTER`].
+	#[cfg(test)]
+	pub(crate) fn probing_after(probe_after: Duration) -> Self {
+		Self { probe_after, ..Self::default() }
+	}
+
+	/// One whose every pause is waited out to its end: the API key's, whose limit is its own quota.
+	pub(crate) fn never_probed() -> Self {
+		Self { probe_after: DAY, ..Self::default() }
+	}
+
 	pub fn shared() -> Arc<RateLimit> {
 		static SHARED: OnceLock<Arc<RateLimit>> = OnceLock::new();
 		SHARED.get_or_init(Arc::default).clone()
@@ -116,13 +152,21 @@ impl RateLimit {
 	}
 
 	/// How long a request at `now` must wait first; `None`: it may go now, and is counted against what
-	/// is left of the window.
-	pub fn admit(&self, now: Instant) -> Option<Duration> {
+	/// is left of the window. `ahead`: one of the download ahead, which waits a pause out to its end; a
+	/// window's waits [`PROBE_AFTER`] at most, and may be the probe.
+	pub fn admit(&self, now: Instant, ahead: bool) -> Option<Duration> {
 		let mut state = self.state.lock();
-		if let Some(wait) = state.pause(now) {
+		if let Some(wait) = state.wait(now, ahead) {
 			return Some(wait);
 		}
-		state.paused_until = None;
+		if state.paused_until.is_some_and(|until| until > now) {
+			// a window's request in a pause: the probe, unless one went through
+			if !state.through {
+				state.probing = Some(now);
+			}
+		} else {
+			(state.paused_until, state.probe_at, state.probing, state.through) = (None, None, None, false);
+		}
 		if state.remaining == Some(0) {
 			// a new window: what is left of it is not known until a reply says
 			(state.remaining, state.reset_at) = (None, None);
@@ -133,9 +177,9 @@ impl RateLimit {
 		None
 	}
 
-	/// Whether a request at `now` would have to wait.
-	pub fn paused(&self, now: Instant) -> bool {
-		self.state.lock().pause(now).is_some()
+	/// Whether a request at `now` would have to wait (`ahead`: one of the download ahead, [`RateLimit::admit`]).
+	pub fn paused(&self, now: Instant, ahead: bool) -> bool {
+		self.state.lock().wait(now, ahead).is_some()
 	}
 
 	/// Takes in what a reply with `status` received at `now`, to a request sent at `sent`, said
@@ -156,6 +200,10 @@ impl RateLimit {
 			state.refused_at = if limited { Some(now) } else { state.refused_at };
 		}
 		if !limited {
+			// the probe's answer: the window's requests go
+			if state.probing.is_some_and(|since| sent >= since) {
+				(state.probing, state.through) = (None, true);
+			}
 			return;
 		}
 		let wait = match retry_after.map(|wait| wait.min(DAY)).or(headers.reset) {
@@ -164,16 +212,35 @@ impl RateLimit {
 			None if same_burst => return,
 			None => Duration::from_secs(1 << (state.refused - 1).min(6)).min(WINDOW).mul_f64(1.0 + jitter / 4.0),
 		};
+		let paused = state.paused_until.is_some_and(|until| until > now);
+		if wait > self.probe_after && !paused {
+			eprintln!(
+				"r-object-assets: Roblox asked to wait {} s before more downloads (Retry-After); the download ahead waits it out, a window's files ask again after {} s",
+				wait.as_secs(),
+				self.probe_after.as_secs()
+			);
+		}
 		let until = now + wait;
-		state.paused_until = Some(state.paused_until.map_or(until, |paused| paused.max(until)));
+		state.paused_until = Some(state.paused_until.filter(|_| paused).map_or(until, |paused| paused.max(until)));
+		(state.probe_at, state.probing, state.through) = (Some(now + wait.min(self.probe_after)), None, false);
 	}
 }
 
 impl State {
-	fn pause(&self, now: Instant) -> Option<Duration> {
-		let reset = self.reset_at.filter(|at| self.remaining == Some(0) && *at > now);
-		let until = self.paused_until.filter(|until| *until > now).or(reset)?;
-		Some(until - now)
+	/// How long a request at `now` waits: for a pause (to its end ahead, else until the probe may go or has
+	/// been answered), else for the window's reset.
+	fn wait(&self, now: Instant, ahead: bool) -> Option<Duration> {
+		let reset = self.reset_at.filter(|at| self.remaining == Some(0) && *at > now).map(|at| at - now);
+		let paused = self.paused_until.filter(|until| *until > now).and_then(|until| match () {
+			_ if ahead => Some(until - now),
+			_ if self.through => None,
+			_ => match (self.probe_at.filter(|at| *at > now), self.probing.filter(|since| now < *since + PROBE_LOST)) {
+				(Some(at), _) => Some(at - now),
+				(None, Some(since)) => Some(PROBE_POLL.min(since + PROBE_LOST - now)),
+				(None, None) => None,
+			},
+		});
+		paused.or(reset)
 	}
 }
 
@@ -213,22 +280,56 @@ mod tests {
 		let limit = RateLimit::default();
 		let t0 = Instant::now();
 		// nothing said yet: every request goes
-		assert_eq!(limit.admit(t0), None);
-		assert_eq!(limit.admit(t0), None);
+		assert_eq!(limit.admit(t0, true), None);
+		assert_eq!(limit.admit(t0, true), None);
 		// two left for 10 s: two go, the third waits for the reset
 		observe(&limit, t0, 200, &headers(Some(2), Some(10)), None);
-		assert_eq!(limit.admit(t0), None);
-		assert_eq!(limit.admit(t0 + Duration::from_secs(1)), None);
-		assert_eq!(limit.admit(t0 + Duration::from_secs(4)), Some(Duration::from_secs(6)));
+		assert_eq!(limit.admit(t0, true), None);
+		assert_eq!(limit.admit(t0 + Duration::from_secs(1), true), None);
+		assert_eq!(limit.admit(t0 + Duration::from_secs(4), true), Some(Duration::from_secs(6)));
 		// a new window: requests go until a reply says what is left
-		assert_eq!(limit.admit(t0 + Duration::from_secs(10)), None);
-		assert_eq!(limit.admit(t0 + Duration::from_secs(10)), None);
+		assert_eq!(limit.admit(t0 + Duration::from_secs(10), true), None);
+		assert_eq!(limit.admit(t0 + Duration::from_secs(10), true), None);
 		// nothing left and no reset said: a second
 		observe(&limit, t0, 200, &headers(Some(0), None), None);
-		assert_eq!(limit.admit(t0), Some(Duration::from_secs(1)));
+		assert_eq!(limit.admit(t0, true), Some(Duration::from_secs(1)));
 		// a reply saying more is left lets requests go again
 		observe(&limit, t0, 200, &headers(Some(500), Some(30)), None);
-		assert_eq!(limit.admit(t0), None);
+		assert_eq!(limit.admit(t0, true), None);
+	}
+
+	#[test]
+	fn a_long_pause_holds_the_download_ahead_to_its_end_and_a_window_for_a_minute_and_a_probe() {
+		let limit = RateLimit::default();
+		let t0 = Instant::now();
+		let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+		observe(&limit, t0, 429, &Headers::default(), Some(Duration::from_secs(3600)));
+		assert_eq!((limit.admit(at(1), true), limit.admit(at(1), false)), (Some(Duration::from_secs(3599)), Some(Duration::from_secs(59))));
+		// a minute on: one of the window's requests goes, the others wait for its answer
+		assert_eq!(limit.admit(at(60), false), None);
+		assert_eq!(limit.admit(at(60), false), Some(PROBE_POLL));
+		assert!(limit.paused(at(60), false) && limit.paused(at(60), true));
+		// another 429: the window waits a minute more, then probes again
+		limit.observe(at(60), at(61), 429, &Headers::default(), Some(Duration::from_secs(3600)), 0.0);
+		assert_eq!(limit.admit(at(62), false), Some(Duration::from_secs(59)));
+		assert_eq!(limit.admit(at(121), false), None);
+		// its answer lets the window's requests go; the download ahead waits to the pause's end
+		limit.observe(at(121), at(122), 200, &Headers::default(), None, 0.0);
+		assert_eq!((limit.admit(at(122), false), limit.admit(at(122), false)), (None, None));
+		assert!(!limit.paused(at(122), false));
+		assert_eq!(limit.admit(at(122), true), Some(Duration::from_secs(3661 - 122)));
+		assert_eq!(limit.admit(at(3661), true), None);
+		// a probe whose answer never comes: another goes once it is taken as lost
+		let lost = RateLimit::default();
+		observe(&lost, t0, 429, &Headers::default(), Some(Duration::from_secs(3600)));
+		assert_eq!(lost.admit(at(60), false), None);
+		assert_eq!(lost.admit(at(89), false), Some(PROBE_POLL));
+		assert_eq!(lost.admit(at(90), false), None);
+		// a short one is the same for both
+		let short = RateLimit::default();
+		observe(&short, t0, 429, &Headers::default(), Some(Duration::from_secs(5)));
+		assert_eq!((short.admit(at(1), false), short.admit(at(1), true)), (Some(Duration::from_secs(4)), Some(Duration::from_secs(4))));
+		assert_eq!((short.admit(at(5), false), short.admit(at(5), false), short.admit(at(5), true)), (None, None, None));
 	}
 
 	#[test]
@@ -237,32 +338,32 @@ mod tests {
 		let t0 = Instant::now();
 		// Retry-After first
 		observe(&limit, t0, 429, &headers(Some(0), Some(20)), Some(Duration::from_secs(5)));
-		assert_eq!(limit.admit(t0 + Duration::from_secs(1)), Some(Duration::from_secs(4)));
+		assert_eq!(limit.admit(t0 + Duration::from_secs(1), true), Some(Duration::from_secs(4)));
 		// then the reset of the window (nothing left until then)
-		assert_eq!(limit.admit(t0 + Duration::from_secs(5)), Some(Duration::from_secs(15)));
-		assert_eq!(limit.admit(t0 + Duration::from_secs(20)), None);
+		assert_eq!(limit.admit(t0 + Duration::from_secs(5), true), Some(Duration::from_secs(15)));
+		assert_eq!(limit.admit(t0 + Duration::from_secs(20), true), None);
 
 		// with neither: 1 s, doubling with each 429 in a row, a window at most
 		let limit = RateLimit::default();
 		let mut now = t0;
 		for (refusal, wait) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
 			observe(&limit, now, 429, &Headers::default(), None);
-			assert_eq!(limit.admit(now), Some(Duration::from_secs(wait)), "429 number {}", refusal + 1);
+			assert_eq!(limit.admit(now, true), Some(Duration::from_secs(wait)), "429 number {}", refusal + 1);
 			now += Duration::from_secs(wait);
-			assert_eq!(limit.admit(now), None);
+			assert_eq!(limit.admit(now, true), None);
 		}
 		// an answer ends the run
 		observe(&limit, now, 200, &Headers::default(), None);
 		observe(&limit, now, 429, &Headers::default(), None);
-		assert_eq!(limit.admit(now), Some(Duration::from_secs(1)));
+		assert_eq!(limit.admit(now, true), Some(Duration::from_secs(1)));
 		// a later, shorter pause never shortens one already set
 		observe(&limit, now, 429, &Headers::default(), Some(Duration::ZERO));
-		assert_eq!(limit.admit(now), Some(Duration::from_secs(1)));
+		assert_eq!(limit.admit(now, true), Some(Duration::from_secs(1)));
 		// a Retry-After beyond the window is kept too
 		let limit = RateLimit::default();
 		observe(&limit, t0, 429, &Headers::default(), Some(Duration::from_secs(3600)));
-		assert_eq!(limit.admit(t0), Some(Duration::from_secs(3600)));
-		assert!(limit.paused(t0) && !limit.paused(t0 + Duration::from_secs(3600)));
+		assert_eq!(limit.admit(t0, true), Some(Duration::from_secs(3600)));
+		assert!(limit.paused(t0, true) && !limit.paused(t0 + Duration::from_secs(3600), true));
 	}
 
 	#[test]
@@ -274,25 +375,25 @@ mod tests {
 		for reply in 0..16 {
 			limit.observe(t0, t0 + Duration::from_millis(100 + reply), 429, &none, None, 0.0);
 		}
-		assert_eq!(limit.admit(t0 + Duration::from_millis(100)), Some(second));
+		assert_eq!(limit.admit(t0 + Duration::from_millis(100), true), Some(second));
 		// one of them answered late ends nothing: the next refusal doubles the pause
 		limit.observe(t0, t0 + second, 200, &none, None, 0.0);
 		let t1 = t0 + 2 * second;
 		limit.observe(t1, t1, 429, &none, None, 1.0);
-		assert_eq!(limit.admit(t1), Some(Duration::from_millis(2500)), "doubled, and a quarter longer at most");
+		assert_eq!(limit.admit(t1, true), Some(Duration::from_millis(2500)), "doubled, and a quarter longer at most");
 		// a Retry-After in the burst is kept, though another reply had none
 		limit.observe(t0, t1, 429, &none, Some(9 * second), 0.0);
-		assert_eq!(limit.admit(t1), Some(9 * second));
+		assert_eq!(limit.admit(t1, true), Some(9 * second));
 		// a refusal that comes after a later request was answered
 		let t2 = t1 + 10 * second;
 		limit.observe(t2, t2, 200, &none, None, 0.0);
 		limit.observe(t0, t2, 429, &none, None, 0.0);
-		assert_eq!(limit.admit(t2), None);
+		assert_eq!(limit.admit(t2, true), None);
 		// a 503 is a rate limit when it says when to come back
 		let limit = RateLimit::default();
 		limit.observe(t0, t0, 503, &none, None, 0.0);
-		assert_eq!(limit.admit(t0), None);
+		assert_eq!(limit.admit(t0, true), None);
 		limit.observe(t0, t0, 503, &none, Some(second), 0.0);
-		assert_eq!(limit.admit(t0), Some(second));
+		assert_eq!(limit.admit(t0, true), Some(second));
 	}
 }

@@ -84,7 +84,7 @@ impl<T: Send + 'static> Fetcher<T> {
 	fn start(assets: &Assets, packs: Packs, threads: usize, background: bool, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
 		let state = State { jobs: HashMap::new(), next: 0, files: HashMap::new(), waiting: Vec::new(), located: Vec::new(), lookups: 0, joined: Instant::now(), closed: false };
 		let assets = assets.given_back_when_limited();
-		let assets = if background { assets.public_only() } else { assets };
+		let assets = if background { assets.ahead() } else { assets };
 		let shared = Arc::new(Shared { assets, packs, rank: Box::new(rank), done: Box::new(done), background, totals: Mutex::default(), state: Mutex::new(state), wake: Condvar::new() });
 		for _ in 0..threads {
 			let shared = shared.clone();
@@ -196,7 +196,7 @@ impl<T> Shared<T> {
 			let idle = state.located.is_empty() && state.waiting.is_empty();
 			let client = &self.assets.inner.client;
 			let yields = || self.background && (self.assets.inner.awaited.load(Ordering::Acquire) > 0 || client.awaits_limit());
-			if !idle && (client.limited() || yields()) {
+			if !idle && (client.limited(self.background) || yields()) {
 				self.wake.wait_for(&mut state, YIELD);
 				continue;
 			}

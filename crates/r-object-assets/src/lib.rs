@@ -66,7 +66,7 @@ use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub use fetcher::Fetcher;
-pub use ratelimit::{RateLimit, Waiting};
+pub use ratelimit::{PROBE_AFTER, RateLimit, Waiting};
 pub use sniff::sniff_kind;
 pub use stamp::{FileSnapshot, FileStamp};
 pub use transcode::{Transcode, TranscodeTarget, TranscodeVersion};
@@ -460,7 +460,7 @@ pub struct Assets {
 	/// [`Assets::local_only`]: the first thing its loads needed more than the disk for.
 	local: Option<Arc<OnceLock<LocalMiss>>>,
 	when_limited: WhenLimited,
-	/// [`Assets::public_only`]
+	/// [`Assets::ahead`]
 	public_only: bool,
 }
 
@@ -515,9 +515,10 @@ impl Assets {
 		Self { when_limited: WhenLimited::GiveBack, ..self.clone() }
 	}
 
-	/// A view that asks the public route alone: never with the API key, the account or its broker.
-	pub(crate) fn public_only(&self) -> Self {
-		Self { public_only: true, ..self.clone() }
+	/// The download ahead's view: it asks the public route alone (never with the API key, the account or its
+	/// broker), and a rate limit's pause holds it to its end ([`WhenLimited::Ahead`]).
+	pub(crate) fn ahead(&self) -> Self {
+		Self { public_only: true, when_limited: WhenLimited::Ahead, ..self.clone() }
 	}
 
 	/// A view of these assets sharing the same memory cache, disk cache, credentials and HTTP client,

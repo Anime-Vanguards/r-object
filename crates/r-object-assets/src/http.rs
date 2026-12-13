@@ -70,6 +70,8 @@ pub(crate) enum WhenLimited {
 	Wait,
 	/// Is answered 429 at once, for its caller to send again when [`Client::limited`] no longer holds.
 	GiveBack,
+	/// [`WhenLimited::GiveBack`] for the download ahead: a pause holds it to its end, never [`ratelimit::PROBE_AFTER`].
+	Ahead,
 }
 
 /// What authenticates a request: to the assetdelivery origin (the account's cookie or broker), or to
@@ -267,20 +269,21 @@ impl Client {
 			.collect();
 		// Tests talk to 127.0.0.1
 		let agent = agent(endpoints.allow_http);
+		let key_limit = RateLimit::never_probed();
 		Client {
 			agent,
 			loopback: OnceLock::new(),
 			endpoints,
 			permits: Permits { free: Mutex::new(max_concurrent.max(1)), cond: Condvar::new() },
 			assetdelivery_headers,
-			key_limit: RateLimit::default(),
+			key_limit,
 		}
 	}
 
-	/// Whether a rate limit holds requests back now.
-	pub(crate) fn limited(&self) -> bool {
+	/// Whether a rate limit holds requests back now (`ahead`: the download ahead's, [`RateLimit::admit`]).
+	pub(crate) fn limited(&self, ahead: bool) -> bool {
 		let now = Instant::now();
-		self.endpoints.limit.paused(now) || self.key_limit.paused(now)
+		self.endpoints.limit.paused(now, ahead) || self.key_limit.paused(now, ahead)
 	}
 
 	/// Whether a request that met a rate limit is still to be answered.
@@ -466,8 +469,8 @@ impl Client {
 		let mut waiting = None;
 		let mut attempt = 0u32;
 		loop {
-			while let Some(wait) = limit.admit(Instant::now()) {
-				if when == WhenLimited::GiveBack || started.elapsed() + wait > LONGEST_WAIT {
+			while let Some(wait) = limit.admit(Instant::now(), when == WhenLimited::Ahead) {
+				if when != WhenLimited::Wait || started.elapsed() + wait > LONGEST_WAIT {
 					return Ok(Reply::unsent(wait));
 				}
 				waiting.get_or_insert_with(|| limit.waiting());
@@ -491,7 +494,7 @@ impl Client {
 			};
 			// a rate limit passes on its own; a server that does not answer is waited for as long as `patience` says
 			let attempts = if matches!(&result, Ok(reply) if reply.status == 429) { LIMITED_ATTEMPTS } else { patience };
-			if !again || attempt >= attempts || (limited && when == WhenLimited::GiveBack) {
+			if !again || attempt >= attempts || (limited && when != WhenLimited::Wait) {
 				return result;
 			}
 			if limited {
