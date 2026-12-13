@@ -472,6 +472,8 @@ fn geometry_label(part: &Part) -> String {
 		Geometry::MeshPart { mesh, .. } => format!("MeshPart {}", short(mesh)),
 		Geometry::Special { mesh_type: kind, mesh, .. } => match (*kind, mesh) {
 			(mesh_type::FILE_MESH, Some(mesh)) => format!("SpecialMesh {}", short(mesh)),
+			// the same cylinder turned upright: labelled (and batched) as before it stood up
+			(mesh_type::CYLINDER_MESH, _) => "SpecialMesh Cylinder".into(),
 			(kind, _) => format!("SpecialMesh {}", props::enum_name("MeshType", kind).unwrap_or("?")),
 		},
 		Geometry::Union { .. } => format!("Union {}", meshes::mesh_key(&part.geometry).unwrap_or_default()),
@@ -519,7 +521,7 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 		Geometry::Special { mesh_type: kind, .. } if *kind != mesh_type::FILE_MESH => match *kind {
 			mesh_type::SPHERE => vec![432],
 			mesh_type::HEAD => vec![846],
-			mesh_type::CYLINDER => vec![96],
+			mesh_type::CYLINDER | mesh_type::CYLINDER_MESH => vec![96],
 			mesh_type::WEDGE => vec![10],
 			_ => vec![12],
 		},

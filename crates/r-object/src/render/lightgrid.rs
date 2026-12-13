@@ -76,6 +76,8 @@ enum Shape {
 	Cylinder,
 	Wedge,
 	CornerWedge,
+	/// A CylinderMesh: the cylinder standing along Y, round at the smaller of X and Z.
+	Upright,
 }
 
 pub(crate) fn is_filler(part: &Part) -> bool {
@@ -119,6 +121,8 @@ fn fill(part: &Part) -> Option<Fill> {
 		Geometry::Special { mesh_type: mesh_type::SPHERE, .. } => Some(Fill::Volume(Shape::Ellipsoid, 0.89)),
 		Geometry::Special { mesh_type: mesh_type::WEDGE, .. } => Some(Fill::Volume(Shape::Wedge, 1.0)),
 		Geometry::Special { mesh_type: mesh_type::CYLINDER, .. } => Some(Fill::Volume(Shape::Cylinder, 0.93)),
+		// a CylinderMesh stands along Y (board meshes/cylindermesh); the Part Cylinder's fit, not measured on its own
+		Geometry::Special { mesh_type: mesh_type::CYLINDER_MESH, .. } => Some(Fill::Volume(Shape::Upright, 0.93)),
 		Geometry::Special { mesh_type: mesh_type::HEAD, .. } => Some(Fill::Disc),
 		Geometry::Block | Geometry::Truss { .. } | Geometry::Special { .. } => Some(Fill::Box),
 		Geometry::Ball => Some(Fill::Volume(Shape::Ball, 0.79)),
@@ -145,6 +149,12 @@ fn inside(shape: Shape, u: Vec3A, size: Vec3) -> bool {
 			let y = u.y * size.y * 0.5;
 			let z = u.z * size.z * 0.5;
 			y * y + z * z <= radius * radius
+		}
+		Shape::Upright => {
+			let radius = size.x.min(size.z) * 0.5;
+			let x = u.x * size.x * 0.5;
+			let z = u.z * size.z * 0.5;
+			x * x + z * z <= radius * radius
 		}
 		// full height at +Z, the slope down to the front (-Z) edge
 		Shape::Wedge => u.y <= u.z,
@@ -4085,7 +4095,8 @@ pub(super) mod tests {
 
 	/// The light-grid fixture's "shapes" in the engine (0.747), floors under 24 x 4 x 24 parts drawn by SpecialMeshes, 10 studs
 	/// up: a Brick at Scale 0.5 across leaves the floor nearly open (the part's box closed it), a Cylinder (along X,
-	/// 4 across) leaves it open, a Wedge closes the floor under its high side and not its low one, a Head closes a disc.
+	/// 4 across) leaves it open, a Wedge closes the floor under its high side and not its low one, a Head closes a disc;
+	/// a CylinderMesh, standing along Y 24 across, closes most of the floor under its middle and not its box's corners.
 	#[test]
 	fn special_meshes_fill_the_shapes_they_draw() {
 		let special = |mesh_type: u32, size: Vec3, scale: Vec3| {
@@ -4097,6 +4108,11 @@ pub(super) mod tests {
 		assert_eq!(at(&special(mesh_type::BRICK, slab, Vec3::ONE), Vec3::new(2.0, 6.0, 2.0)), 0.0, "a Brick fills its box");
 		assert!(at(&special(mesh_type::BRICK, slab, Vec3::new(0.5, 1.0, 0.5)), Vec3::new(2.0, 6.0, 2.0)) > 0.5, "a Brick at Scale 0.5 fills half its part across");
 		assert!(at(&special(mesh_type::CYLINDER, slab, Vec3::ONE), Vec3::new(2.0, 6.0, 2.0)) > 0.99, "a Cylinder 4 across along X");
+		// a CylinderMesh stands along Y: 24 across, it closes most of the floor under its middle (the Cylinder above, lying
+		// along X 4 across, leaves it open) and leaves its box's corners open (below)
+		let upright = special(mesh_type::CYLINDER_MESH, slab, Vec3::ONE);
+		let under = at(&upright, Vec3::new(2.0, 6.0, 2.0));
+		assert!(under < 0.5, "a CylinderMesh 24 across over the floor: {under}");
 		let wedge = special(mesh_type::WEDGE, Vec3::new(24.0, 12.0, 24.0), Vec3::ONE);
 		assert!(at(&wedge, Vec3::new(2.0, 2.0, 6.0)) < at(&wedge, Vec3::new(2.0, 2.0, -10.0)), "a Wedge rises towards +Z");
 		let head = special(mesh_type::HEAD, slab, Vec3::ONE);
@@ -4104,6 +4120,7 @@ pub(super) mod tests {
 		let block_roof = build(&Scene { parts: vec![Arc::new(block(Vec3::new(-12.0, 8.0, -12.0), Vec3::new(12.0, 12.0, 12.0)))], ..Default::default() }).unwrap();
 		let open = |grid: &LightGrid| grid.values.iter().map(|&value| value as u32).sum::<u32>();
 		assert!(open(&head) > open(&block_roof), "a Head's disc leaves its box's corners open");
+		assert!(open(&upright) > open(&block_roof), "a CylinderMesh leaves its box's corners open");
 	}
 
 	/// The grid's sun read as a surface reads it (shaders/shadow.wgsl `light_grid_sun`): trilinear between voxel
