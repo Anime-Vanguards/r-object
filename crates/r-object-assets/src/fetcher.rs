@@ -31,10 +31,13 @@ pub struct Fetcher<T> {
 	shared: Arc<Shared<T>>,
 }
 
+/// When a job's window last asked for it ([`Fetcher::request`]): the latest goes first.
+type Rank<T> = Box<dyn Fn(&T) -> Option<Instant> + Send + Sync>;
+
 struct Shared<T> {
 	assets: Assets,
 	packs: Packs,
-	rank: Box<dyn Fn(&T) -> Option<Instant> + Send + Sync>,
+	rank: Rank<T>,
 	done: Box<dyn Fn(T) + Send + Sync>,
 	background: bool,
 	totals: Mutex<WarmReport>,
