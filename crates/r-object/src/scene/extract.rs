@@ -27,6 +27,9 @@ pub mod mesh_type {
 	/// smaller of its X and Z, where MeshType Cylinder lies along X (board meshes/cylindermesh: a Roblox client
 	/// draws a 2-stud part at Scale (1, 1.5, 1) as a cylinder 3 tall and 2 across)
 	pub const CYLINDER_MESH: u32 = 0x100;
+	/// Not an `Enum.MeshType` either: a SpecialMesh whose file stores a value the enum has no item for, drawn as its
+	/// mesh's box
+	pub const UNKNOWN: u32 = u32::MAX;
 }
 
 /// Studio draws at most this many Highlights at once, the first in the file's order
@@ -1109,7 +1112,11 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 					"BlockMesh" => mesh_type::BRICK,
 					"CylinderMesh" => mesh_type::CYLINDER_MESH,
 					"FileMesh" => mesh_type::FILE_MESH,
-					_ => props::enum_value(child, "MeshType", mesh_type::HEAD),
+					// a file can store any number: only a CylinderMesh extracts as CYLINDER_MESH
+					_ => match props::enum_value(child, "MeshType", mesh_type::HEAD) {
+						value if props::enum_name("MeshType", value).is_some() => value,
+						_ => mesh_type::UNKNOWN,
+					},
 				};
 				let mesh = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["MeshContent", "MeshId"]) } else { None };
 				texture = props::content(child, &["TextureContent", "TextureId"]);
@@ -1642,6 +1649,33 @@ mod tests {
 			}
 			other => panic!("drawn as {other:?}"),
 		}
+	}
+
+	/// A SpecialMesh keeps the MeshType its file stores when the enum has it; any other number, the one CylinderMesh
+	/// takes included, is an unknown mesh, drawn as a box and not as a CylinderMesh
+	#[test]
+	fn a_special_mesh_never_extracts_as_a_cylinder_mesh() {
+		use crate::scene::build::PartSpec;
+		use rbx_dom_weak::types::Enum;
+
+		let extracted = |mesh: InstanceBuilder| {
+			let mut model = ModelBuilder::new("Meshes");
+			let part = model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+			model.child(part, mesh);
+			match &super::extract(&model.into_document()).parts[0].geometry {
+				Geometry::Special { mesh_type, .. } => *mesh_type,
+				other => panic!("drawn as {other:?}"),
+			}
+		};
+		let special = |value: u32| extracted(InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(value)));
+		for value in 0..=11 {
+			assert_eq!(special(value), value);
+		}
+		assert_eq!(super::mesh_type::CYLINDER_MESH, 256);
+		for value in [12, 256, u32::MAX] {
+			assert_eq!(special(value), super::mesh_type::UNKNOWN, "MeshType {value}");
+		}
+		assert_eq!(extracted(InstanceBuilder::new("CylinderMesh")), super::mesh_type::CYLINDER_MESH);
 	}
 
 	/// Studio draws at most 255 Highlights at once: the first 255 in the file are kept, with a warning
