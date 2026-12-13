@@ -44,10 +44,11 @@ fn local_lane() -> bool {
 	*LOCAL.get_or_init(|| std::env::var("R_OBJECT_STREAM_LOCAL").as_deref() != Ok("0"))
 }
 
-/// `R_OBJECT_STREAM_BATCH=0`: each download is looked up and fetched by the thread that loads it.
+/// `R_OBJECT_STREAM_BATCH=1`: a window's downloads are looked up together and made side by side. Off until
+/// its memory and load runs are approved: each download is looked up and fetched by the thread that loads it.
 fn batched() -> bool {
 	static BATCHED: OnceLock<bool> = OnceLock::new();
-	*BATCHED.get_or_init(|| std::env::var("R_OBJECT_STREAM_BATCH").as_deref() != Ok("0"))
+	*BATCHED.get_or_init(|| std::env::var("R_OBJECT_STREAM_BATCH").as_deref() == Ok("1"))
 }
 
 impl Key {
