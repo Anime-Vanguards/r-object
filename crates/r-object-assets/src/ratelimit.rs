@@ -38,6 +38,14 @@ pub const PROBE_AFTER: Duration = Duration::from_secs(60);
 const PROBE_LOST: Duration = Duration::from_secs(30);
 /// How often a window's request looks whether the probe has been answered.
 const PROBE_POLL: Duration = Duration::from_millis(100);
+/// How far apart the download ahead's lookups go at least: assetdelivery answered its batch lookups 429
+/// at about 40 to 60 a minute, which then paused every download, a window's too, for 20 s. At this pace
+/// it asks for at most 15 batches (1500 files) a minute, and leaves the rest to the window.
+pub const AHEAD_APART: Duration = Duration::from_secs(4);
+/// The furthest apart they go after 429s, each of which doubles the spacing
+const AHEAD_APART_MOST: Duration = Duration::from_secs(60);
+/// A minute without a 429 halves the spacing again, down to [`AHEAD_APART`]
+const AHEAD_CALM: Duration = Duration::from_secs(60);
 
 /// Whether a reply says to come back later.
 pub(crate) fn limited(status: u16, retry_after: Option<Duration>) -> bool {
@@ -87,6 +95,13 @@ struct State {
 	probing: Option<Instant>,
 	/// The probe was answered with no limit: a window's requests go while the pause lasts
 	through: bool,
+	/// The download ahead's next lookup, not before ([`RateLimit::lookup_ahead`])
+	ahead_next: Option<Instant>,
+	/// How far apart its lookups go now
+	ahead_apart: Option<Duration>,
+	/// The last refusal its spacing has taken in, and when the spacing last changed
+	ahead_seen: Option<Instant>,
+	ahead_changed: Option<Instant>,
 }
 
 /// The pace requests share.
@@ -97,11 +112,13 @@ pub struct RateLimit {
 	waiting: AtomicUsize,
 	/// [`PROBE_AFTER`] (shorter in tests)
 	probe_after: Duration,
+	/// [`AHEAD_APART`] (shorter in tests)
+	ahead_apart: Duration,
 }
 
 impl Default for RateLimit {
 	fn default() -> Self {
-		Self { state: Mutex::default(), waiting: AtomicUsize::new(0), probe_after: PROBE_AFTER }
+		Self { state: Mutex::default(), waiting: AtomicUsize::new(0), probe_after: PROBE_AFTER, ahead_apart: AHEAD_APART }
 	}
 }
 
@@ -121,6 +138,12 @@ impl RateLimit {
 	#[cfg(test)]
 	pub(crate) fn probing_after(probe_after: Duration) -> Self {
 		Self { probe_after, ..Self::default() }
+	}
+
+	/// One whose download ahead looks up `apart` apart at least rather than [`AHEAD_APART`].
+	#[cfg(test)]
+	pub(crate) fn ahead_apart(apart: Duration) -> Self {
+		Self { ahead_apart: apart, ..Self::default() }
 	}
 
 	/// One whose every pause is waited out to its end: the API key's, whose limit is its own quota.
@@ -143,6 +166,30 @@ impl RateLimit {
 	/// Whether a request that met a limit is still to be answered.
 	pub fn awaited(&self) -> bool {
 		self.waiting.load(Ordering::Acquire) > 0
+	}
+
+	/// How long the download ahead's next lookup at `now` waits first; `None`: it may go now, and the one
+	/// after waits its spacing. Every download ahead of the process shares the spacing: [`AHEAD_APART`],
+	/// doubled by each 429 anyone met (up to [`AHEAD_APART_MOST`]), halved by each calm minute.
+	pub fn lookup_ahead(&self, now: Instant) -> Option<Duration> {
+		let mut state = self.state.lock();
+		let base = self.ahead_apart;
+		let mut apart = state.ahead_apart.unwrap_or(base);
+		let refused = state.refused_at.filter(|at| state.ahead_seen.is_none_or(|seen| *at > seen));
+		if let Some(refused) = refused {
+			apart = (apart * 2).min(AHEAD_APART_MOST.max(base));
+			(state.ahead_seen, state.ahead_changed) = (Some(refused), Some(now));
+			state.ahead_next = state.ahead_next.max(Some(refused + apart));
+		} else if apart > base && state.ahead_changed.is_none_or(|at| now >= at + AHEAD_CALM) {
+			apart = (apart / 2).max(base);
+			state.ahead_changed = Some(now);
+		}
+		state.ahead_apart = Some(apart);
+		if let Some(next) = state.ahead_next.filter(|next| *next > now) {
+			return Some(next - now);
+		}
+		state.ahead_next = Some(now + apart);
+		None
 	}
 
 	/// [`RateLimit::observe`] of a reply whose `x-ratelimit-*` headers are not read: a 429, or a 503
@@ -395,5 +442,35 @@ mod tests {
 		assert_eq!(limit.admit(t0, true), None);
 		limit.observe(t0, t0, 503, &none, Some(second), 0.0);
 		assert_eq!(limit.admit(t0, true), Some(second));
+	}
+
+	#[test]
+	fn the_download_aheads_lookups_keep_apart_and_a_429_spaces_them_further_until_a_calm_minute() {
+		let s = Duration::from_secs;
+		let limit = RateLimit::default();
+		let apart = || limit.state.lock().ahead_apart;
+		let t0 = Instant::now();
+		assert_eq!(limit.lookup_ahead(t0), None);
+		assert_eq!(limit.lookup_ahead(t0 + s(1)), Some(s(3)), "four seconds apart");
+		assert_eq!(limit.lookup_ahead(t0 + s(4)), None);
+		// a 429 (anyone's) doubles it, counted from the refusal
+		observe(&limit, t0 + s(5), 429, &Headers::default(), Some(s(1)));
+		assert_eq!(limit.lookup_ahead(t0 + s(6)), Some(s(7)));
+		assert_eq!(apart(), Some(s(8)));
+		assert_eq!(limit.lookup_ahead(t0 + s(13)), None);
+		// the same refusal once; each new one doubles again, up to a minute
+		assert_eq!(limit.lookup_ahead(t0 + s(21)), None);
+		assert_eq!(apart(), Some(s(8)));
+		for k in 0..5 {
+			let at = t0 + s(30 + 100 * k);
+			observe(&limit, at, 429, &Headers::default(), Some(s(1)));
+			limit.lookup_ahead(at + s(1));
+		}
+		assert_eq!(apart(), Some(s(60)));
+		// a minute without one halves it, down to four seconds
+		// (the last change: the lookup a second after the last 429)
+		let calm = t0 + s(431);
+		let halved: Vec<_> = (1..=5).map(|k| { limit.lookup_ahead(calm + s(60 * k)); apart().unwrap().as_secs() }).collect();
+		assert_eq!(halved, [30, 15, 7, 4, 4]);
 	}
 }

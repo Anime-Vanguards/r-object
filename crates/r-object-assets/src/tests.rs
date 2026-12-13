@@ -177,7 +177,7 @@ fn temp_state(name: &str) -> std::path::PathBuf {
 }
 
 fn endpoints(assetdelivery: &MockServer, thumbnails: &MockServer) -> Endpoints {
-	Endpoints { assetdelivery: assetdelivery.origin(), thumbnails: thumbnails.origin(), universes: thumbnails.origin(), open_cloud: thumbnails.origin(), allow_http: true, limit: Default::default() }
+	Endpoints { assetdelivery: assetdelivery.origin(), thumbnails: thumbnails.origin(), universes: thumbnails.origin(), open_cloud: thumbnails.origin(), allow_http: true, limit: Arc::new(crate::RateLimit::ahead_apart(Duration::from_millis(20))) }
 }
 
 fn assets(config: AssetConfig, endpoints: Endpoints, cookie: bool) -> Assets {
@@ -1058,6 +1058,13 @@ fn batch_server_at(path: String, cdn: String, transcodes: Vec<u64>, refuse: Vec<
 		if r.method != "POST" || r.path != path {
 			return Reply::status(404);
 		}
+		batch_reply(r, &cdn, &transcodes, &refuse)
+	})
+}
+
+/// What [`batch_server`] answers a batch lookup.
+fn batch_reply(r: &Recorded, cdn: &str, transcodes: &[u64], refuse: &[(u64, u16)]) -> Reply {
+	{
 		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
 		let replies: Vec<serde_json::Value> = requests
 			.iter()
@@ -1078,7 +1085,7 @@ fn batch_server_at(path: String, cdn: String, transcodes: Vec<u64>, refuse: Vec<
 			})
 			.collect();
 		Reply::json(&serde_json::to_string(&replies).unwrap())
-	})
+	}
 }
 
 #[test]
@@ -2467,4 +2474,53 @@ fn a_file_a_rate_limit_held_back_is_drawn_once_it_passes() {
 		// (a download held back is looked up again: its location may not last the wait)
 		assert_eq!((ad.requests().len(), cdn.requests().len()), (3, 2), "{name}: the lookup again after each 429, the download once more");
 	}
+}
+
+#[test]
+fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_in() {
+	// assetdelivery: a 429 for the fifth lookup within half a second (unpaced, the download ahead's three at once
+	// met it at once; in the owner's lobby it met Roblox's at about 40 a minute, and every download waited 20 s)
+	let cdn = MockServer::start(|_| Reply::bytes(MESH));
+	let origin = cdn.origin();
+	let (sent, refused) = (Mutex::new(Vec::<Instant>::new()), Arc::new(AtomicUsize::new(0)));
+	let ad = {
+		let refused = refused.clone();
+		MockServer::start(move |r| {
+			let now = Instant::now();
+			let mut sent = sent.lock();
+			sent.retain(|at| now.duration_since(*at) < Duration::from_millis(500));
+			sent.push(now);
+			if sent.len() > 4 {
+				refused.fetch_add(1, Ordering::SeqCst);
+				return limited(None);
+			}
+			batch_reply(r, &origin, &[], &[])
+		})
+	};
+	let limit = Arc::new(crate::RateLimit::ahead_apart(Duration::from_millis(250)));
+	let a = assets(AssetConfig::new(temp_state("ahead-paced")), Endpoints { limit, ..endpoints(&ad, &cdn) }, true);
+	let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
+	let (done, finished) = std::sync::mpsc::channel();
+	let ahead = crate::Fetcher::background(&a, |_| 0, 8, move |ticket: u64| _ = done.send(ticket));
+	// as play/ahead.rs asks: one file a request, many at once
+	for id in 1..=1000 {
+		ahead.request(id, &[asset(id)]);
+	}
+	while finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped") < 150 {}
+	// a window's file, wanted while the download ahead is under way, is not held back by it
+	let (window, on_screen) = fetcher(&a, |_| 0);
+	let asked = Instant::now();
+	window.request(5000, &[asset(5000)]);
+	assert_eq!(next_ticket(&on_screen), 5000);
+	let waited = asked.elapsed();
+	assert!(waited < Duration::from_secs(2), "a window's file waited {waited:?} behind the download ahead");
+	let mut told = 1;
+	while told < 1000 - 150 && finished.recv_timeout(Duration::from_secs(20)).is_ok() {
+		told += 1;
+	}
+	assert_eq!(refused.load(Ordering::SeqCst), 0, "a lookup met the limit");
+	assert_eq!(ahead.report().failed, 0);
+	// one lookup at a time, a quarter second apart at least
+	let lookups: Vec<Instant> = ad.requests().iter().map(|r| r.at).collect();
+	assert!(lookups.len() >= 10, "{} lookups for 1000 files", lookups.len());
 }

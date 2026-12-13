@@ -286,6 +286,11 @@ impl Client {
 		self.endpoints.limit.paused(now, ahead) || self.key_limit.paused(now, ahead)
 	}
 
+	/// How long the download ahead's next lookup waits first ([`RateLimit::lookup_ahead`]); `None`: it goes now.
+	pub(crate) fn lookup_ahead(&self) -> Option<Duration> {
+		self.endpoints.limit.lookup_ahead(Instant::now())
+	}
+
 	/// Whether a request that met a rate limit is still to be answered.
 	pub(crate) fn awaits_limit(&self) -> bool {
 		self.endpoints.limit.awaited() || self.key_limit.awaited()

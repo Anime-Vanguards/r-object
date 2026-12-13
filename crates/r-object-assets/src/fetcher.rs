@@ -17,7 +17,8 @@ use crate::warm::{BATCH, Download, Item, Outcome, Place, WarmReport};
 
 /// How long a lookup waits for more files to ask for with it: a frame asks for its assets one by one.
 const GATHER: Duration = Duration::from_millis(3);
-/// Lookups in flight at once. While these are out, further files gather for the next.
+/// Lookups in flight at once. While these are out, further files gather for the next. The download
+/// ahead's go one at a time, [`crate::ratelimit::AHEAD_APART`] apart at least.
 const LOOKUPS: usize = 3;
 /// How often a fetcher looks whether what holds it back has passed: a rate limit, or for a background one
 /// a window that waits for a download.
@@ -208,13 +209,20 @@ impl<T> Shared<T> {
 				let (item, place) = state.located.remove(best);
 				return Some(Work::Download(item, place));
 			}
-			if state.waiting.is_empty() || state.lookups == LOOKUPS {
+			if state.waiting.is_empty() || state.lookups == if self.background { 1 } else { LOOKUPS } {
 				self.wake.wait(&mut state);
 				continue;
 			}
 			let quiet = state.joined.elapsed();
 			if state.waiting.len() < BATCH && quiet < GATHER {
 				self.wake.wait_for(&mut state, GATHER - quiet);
+				continue;
+			}
+			// the download ahead's lookups keep to their pace, its files gathering meanwhile
+			if self.background
+				&& let Some(wait) = client.lookup_ahead()
+			{
+				self.wake.wait_for(&mut state, wait);
 				continue;
 			}
 			let mut waiting = std::mem::take(&mut state.waiting);
