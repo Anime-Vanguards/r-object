@@ -193,8 +193,15 @@ struct Jobs {
 }
 
 const NONE: Need = Need { resident: 0, commit: 0 };
-static JOBS: Mutex<Jobs> = parking_lot::const_mutex(Jobs { running: 0, needs: NONE, baseline: NONE, peak: NONE, overlaps: 0, baselines: 0, queued: 0 });
-static JOB_ENDED: Condvar = Condvar::new();
+/// The jobs one budget admits ([`admit`]): the process has one, [`BUDGET`]. A test makes its own, so that the
+/// jobs of the process's other tests (renders that queue while memory is short) are not counted in it.
+struct Budget {
+	jobs: Mutex<Jobs>,
+	ended: Condvar,
+	watching: std::sync::Once,
+}
+
+static BUDGET: Budget = Budget::new();
 /// What each job (by its caller's key) took the last time it ran alone: its peak over the process's
 /// before it
 static LEARNED: LazyLock<Mutex<HashMap<String, Need>>> = LazyLock::new(Default::default);
@@ -248,6 +255,7 @@ pub fn file_bytes<P: AsRef<std::path::Path>>(paths: impl IntoIterator<Item = P>)
 
 /// A job's admission: given back when it ends, which lets queued jobs start.
 pub struct JobGuard {
+	budget: &'static Budget,
 	need: Need,
 	key: Option<String>,
 	/// [`Jobs::overlaps`] at its start, `None` when another job was running then
@@ -264,7 +272,7 @@ impl JobGuard {
 
 impl Drop for JobGuard {
 	fn drop(&mut self) {
-		let mut jobs = JOBS.lock();
+		let mut jobs = self.budget.jobs.lock();
 		if let (true, Some(key), Some(overlaps)) = (self.finished, &self.key, self.alone_from)
 			&& overlaps == jobs.overlaps
 		{
@@ -278,7 +286,7 @@ impl Drop for JobGuard {
 		jobs.running = jobs.running.saturating_sub(1);
 		jobs.needs = jobs.needs.less(self.need);
 		drop(jobs);
-		JOB_ENDED.notify_all();
+		self.budget.ended.notify_all();
 	}
 }
 
@@ -288,15 +296,14 @@ fn unrealized(jobs: &Jobs, now: Need) -> Need {
 	jobs.needs.less(now.less(jobs.baseline))
 }
 
-/// Samples this process's memory while jobs run, for what a job alone took ([`JobGuard`]'s drop).
-fn watch() {
-	static STARTED: std::sync::Once = std::sync::Once::new();
-	STARTED.call_once(|| {
-		let _ = std::thread::Builder::new().name("r-object-jobs-memory".into()).spawn(|| {
+/// Samples this process's memory while `budget`'s jobs run, for what a job alone took ([`JobGuard`]'s drop).
+fn watch(budget: &'static Budget) {
+	budget.watching.call_once(|| {
+		let _ = std::thread::Builder::new().name("r-object-jobs-memory".into()).spawn(move || {
 			loop {
 				std::thread::sleep(SAMPLE);
 				let baselines = {
-					let jobs = JOBS.lock();
+					let jobs = budget.jobs.lock();
 					if jobs.running == 0 {
 						continue;
 					}
@@ -304,7 +311,7 @@ fn watch() {
 				};
 				// read outside the lock: one read across a new baseline is the memory of the jobs before it
 				let now = Need::now();
-				let mut jobs = JOBS.lock();
+				let mut jobs = budget.jobs.lock();
 				if jobs.running > 0 && jobs.baselines == baselines {
 					jobs.peak = jobs.peak.most(now);
 				}
@@ -329,11 +336,16 @@ fn ceiling() -> Option<u64> {
 /// caller has gone: the jobs that started 12-29 minutes after they came (2026-10-23) had lost their callers
 /// long before.
 pub fn admit(what: &str, key: Option<String>, heuristic: Need, relieve: &dyn Fn(u64) -> u64) -> anyhow::Result<JobGuard> {
+	admit_in(&BUDGET, what, key, heuristic, relieve)
+}
+
+/// [`admit`] into `budget`.
+fn admit_in(budget: &'static Budget, what: &str, key: Option<String>, heuristic: Need, relieve: &dyn Fn(u64) -> u64) -> anyhow::Result<JobGuard> {
 	let need = key.as_ref().and_then(|key| LEARNED.lock().get(key).copied()).unwrap_or(heuristic).at_least(MIN_JOB);
 	let ceiling = ceiling();
 	let (started, limit) = (Instant::now(), crate::memory_wait());
 	let (mut told, mut relieved_at) = (false, None::<Instant>);
-	let mut jobs = JOBS.lock();
+	let mut jobs = budget.jobs.lock();
 	let floor = floor();
 	loop {
 		let now = Need::now();
@@ -346,9 +358,9 @@ pub fn admit(what: &str, key: Option<String>, heuristic: Need, relieve: &dyn Fn(
 			jobs.needs = need;
 			(jobs.baseline, jobs.peak) = (now, now);
 			jobs.baselines += 1;
-			let guard = JobGuard { need, key, alone_from: Some(jobs.overlaps), finished: false };
+			let guard = JobGuard { budget, need, key, alone_from: Some(jobs.overlaps), finished: false };
 			drop(jobs);
-			watch();
+			watch(budget);
 			if told {
 				crate::say(&format!("{what} starts after {:.1} s in the queue", started.elapsed().as_secs_f64()));
 			}
@@ -371,14 +383,14 @@ pub fn admit(what: &str, key: Option<String>, heuristic: Need, relieve: &dyn Fn(
 			if told {
 				crate::say(&format!("{what} starts after {:.1} s in the queue", started.elapsed().as_secs_f64()));
 			}
-			return Ok(JobGuard { need, key, alone_from: None, finished: false });
+			return Ok(JobGuard { budget, need, key, alone_from: None, finished: false });
 		}
 		// first the caches (again each few seconds while it waits: the running jobs keep adding to them)
 		if relieved_at.is_none_or(|at| at.elapsed() > RELIEVE_AGAIN) {
 			relieved_at = Some(Instant::now());
 			drop(jobs);
 			let freed = relieve(short);
-			jobs = JOBS.lock();
+			jobs = budget.jobs.lock();
 			if freed > 0 {
 				continue;
 			}
@@ -422,10 +434,16 @@ pub fn admit(what: &str, key: Option<String>, heuristic: Need, relieve: &dyn Fn(
 			let line = format!("{what} waits for memory: {}. It starts when they end or memory frees, and gives up after {:.0} s. {}", why(), limit.as_secs_f64(), crate::MEMORY_ADVICE);
 			drop(jobs);
 			crate::say(&line);
-			jobs = JOBS.lock();
+			jobs = budget.jobs.lock();
 			continue;
 		}
-		JOB_ENDED.wait_for(&mut jobs, RECHECK);
+		budget.ended.wait_for(&mut jobs, RECHECK);
+	}
+}
+
+impl Budget {
+	const fn new() -> Self {
+		Self { jobs: parking_lot::const_mutex(Jobs { running: 0, needs: NONE, baseline: NONE, peak: NONE, overlaps: 0, baselines: 0, queued: 0 }), ended: Condvar::new(), watching: std::sync::Once::new() }
 	}
 }
 
@@ -678,8 +696,13 @@ impl GpuGate {
 /// The jobs running and queued, what they were admitted for and have yet to grow into, and the jobs whose
 /// needs were learned (the service's health).
 pub fn jobs() -> serde_json::Value {
+	status(&BUDGET)
+}
+
+/// [`jobs`] of `budget`.
+fn status(budget: &Budget) -> serde_json::Value {
 	let now = Need::now();
-	let jobs = JOBS.lock();
+	let jobs = budget.jobs.lock();
 	let pending = if jobs.running > 0 { unrealized(&jobs, now) } else { NONE };
 	serde_json::json!({
 		"running": jobs.running,
@@ -698,7 +721,7 @@ pub fn jobs() -> serde_json::Value {
 mod tests {
 	use super::*;
 
-	// the budget is one for the process: these tests take turns
+	// the loads' budget is one for the process: these tests take turns
 	static TURN: Mutex<()> = parking_lot::const_mutex(());
 
 	#[test]
@@ -734,6 +757,11 @@ mod tests {
 		assert_eq!(estimate(20 << 20), 2000 << 20);
 	}
 
+	/// A budget of a test's own: the jobs other tests run meanwhile are not in it
+	fn own() -> &'static Budget {
+		Box::leak(Box::new(Budget::new()))
+	}
+
 	/// A need of `n` bytes, resident and committed.
 	fn bytes(n: u64) -> Need {
 		Need { resident: n, commit: n }
@@ -741,15 +769,16 @@ mod tests {
 
 	#[test]
 	fn a_job_that_does_not_fit_has_the_caches_relieved_then_queues_until_the_running_ones_end() {
-		let _turn = TURN.lock();
-		let first = admit("first", None, bytes(MIN_JOB), &|_| 0).unwrap();
+		let budget = own();
+		let first = admit_in(budget, "first", None, bytes(MIN_JOB), &|_| 0).unwrap();
 		let relieved = std::sync::atomic::AtomicUsize::new(0);
 		let (started, admitted) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));
 		std::thread::scope(|scope| {
 			scope.spawn(|| {
 				started.store(true, std::sync::atomic::Ordering::SeqCst);
-				// more than any machine has: it fits only once it is the process's first job
-				let _second = admit(
+				// more than any machine has: it fits only once it is the budget's first job
+				let _second = admit_in(
+					budget,
 					"second",
 					None,
 					bytes(u64::MAX / 4),
@@ -766,19 +795,19 @@ mod tests {
 			}
 			std::thread::sleep(Duration::from_millis(400));
 			assert!(!admitted.load(std::sync::atomic::Ordering::SeqCst), "admitted beside a running job it does not fit beside");
-			assert_eq!(jobs()["queued"], 1);
+			assert_eq!(status(budget)["queued"], 1);
 			assert!(relieved.load(std::sync::atomic::Ordering::SeqCst) >= 1, "queued without relieving the caches first");
 			drop(first);
 		});
 		assert!(admitted.load(std::sync::atomic::Ordering::SeqCst));
-		assert_eq!(jobs()["queued"], 0);
+		assert_eq!(status(budget)["queued"], 0);
 	}
 
 	#[test]
 	fn a_job_that_ran_alone_to_its_end_is_admitted_for_what_it_took_next_time() {
-		let _turn = TURN.lock();
+		let budget = own();
 		let key = "test: a job alone".to_string();
-		let mut job = admit("alone", Some(key.clone()), bytes(1 << 40), &|_| 0).unwrap();
+		let mut job = admit_in(budget, "alone", Some(key.clone()), bytes(1 << 40), &|_| 0).unwrap();
 		// written to, so resident as well as committed
 		let held = vec![1u8; 128 << 20];
 		std::thread::sleep(SAMPLE * 3);
@@ -789,7 +818,7 @@ mod tests {
 		assert!((MIN_JOB..1 << 40).contains(&learned.resident) && (MIN_JOB..1 << 40).contains(&learned.commit), "{learned:?}");
 		// one that failed part way teaches nothing
 		let failed = "test: a job that failed".to_string();
-		drop(admit("failed", Some(failed.clone()), bytes(1 << 40), &|_| 0).unwrap());
+		drop(admit_in(budget, "failed", Some(failed.clone()), bytes(1 << 40), &|_| 0).unwrap());
 		assert!(!LEARNED.lock().contains_key(&failed));
 	}
 
@@ -814,12 +843,12 @@ mod tests {
 
 	#[test]
 	fn a_job_short_of_memory_tells_its_caller_why_once_and_gives_up_after_the_wait() {
-		let _turn = TURN.lock();
-		let first = admit("first", None, bytes(MIN_JOB), &|_| 0).unwrap();
+		let budget = own();
+		let first = admit_in(budget, "first", None, bytes(MIN_JOB), &|_| 0).unwrap();
 		let caller = std::rc::Rc::new(Listening { heard: Mutex::new(Vec::new()), wait: "0.6", gone: false });
 		let started = Instant::now();
 		// more than any machine has, behind a job that does not end
-		let error = crate::for_caller(caller.clone(), || admit("the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
+		let error = crate::for_caller(caller.clone(), || admit_in(budget, "the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
 		let waited = started.elapsed();
 		drop(first);
 		assert!(waited >= Duration::from_millis(600) && waited < Duration::from_secs(10), "{waited:?}");
@@ -833,20 +862,20 @@ mod tests {
 		}
 		assert!(heard[0].starts_with("the second waits for memory: ") && heard[0].contains("gives up after 1 s"), "{}", heard[0]);
 		assert!(format!("{error:#}").starts_with("the second gave up after waiting 1 s for memory: "), "{error:#}");
-		assert_eq!(jobs()["queued"], 0);
+		assert_eq!(status(budget)["queued"], 0);
 	}
 
 	#[test]
 	fn a_job_whose_caller_has_gone_stops_waiting_for_memory() {
-		let _turn = TURN.lock();
-		let first = admit("first", None, bytes(MIN_JOB), &|_| 0).unwrap();
+		let budget = own();
+		let first = admit_in(budget, "first", None, bytes(MIN_JOB), &|_| 0).unwrap();
 		let caller = std::rc::Rc::new(Listening { heard: Mutex::new(Vec::new()), wait: "60", gone: true });
 		let started = Instant::now();
-		let error = crate::for_caller(caller, || admit("the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
+		let error = crate::for_caller(caller, || admit_in(budget, "the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
 		drop(first);
 		assert!(started.elapsed() < Duration::from_secs(5));
 		assert!(format!("{error:#}").contains("its caller went away while it waited for memory"), "{error:#}");
-		assert_eq!(jobs()["queued"], 0);
+		assert_eq!(status(budget)["queued"], 0);
 	}
 
 	const GB: u64 = 1 << 30;
