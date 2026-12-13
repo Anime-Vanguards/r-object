@@ -469,9 +469,10 @@ pub fn extract_roots(document: &Document, roots: &[Ref]) -> Scene {
 }
 
 /// [`extract_roots`] with the `skeletons` a walk of the document shares: finding the joints reads every instance in the
-/// place, and a ViewportFrame's world is a few hundred of them.
-pub(crate) fn extract_roots_with(document: &Document, roots: &[Ref], skeletons: &mut Skeletons) -> Scene {
-	extract_with(document, roots, None, Some(skeletons))
+/// place, and a ViewportFrame's world is a few hundred of them. `parts_only`: its ParticleEmitters are not read (a
+/// ViewportFrame draws none; what reading them would warn of goes unsaid).
+pub(crate) fn extract_roots_with(document: &Document, roots: &[Ref], skeletons: &mut Skeletons, parts_only: bool) -> Scene {
+	extract_with(document, roots, None, Some((skeletons, parts_only)))
 }
 
 fn walk_order_skipping_leaves(document: &Document, root: Ref, leaf_parts: &FastMap<Ref, Option<(Ref, Signature, LeafPiece)>>, non_leaf: &FastSet<Ref>, out: &mut Vec<Ref>) {
@@ -491,7 +492,7 @@ fn walk_order_skipping_leaves(document: &Document, root: Ref, leaf_parts: &FastM
 	}
 }
 
-fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReuse, FrameChanges)>, shared: Option<&mut Skeletons>) -> Scene {
+fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReuse, FrameChanges)>, shared: Option<(&mut Skeletons, bool)>) -> Scene {
 	let (mut reuse, changes) = match reuse {
 		Some((reuse, changes)) => (Some(reuse), Some(changes)),
 		None => (None, None),
@@ -509,7 +510,10 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.joints),
 		_ => Skeletons::default(),
 	};
-	let skeletons = shared.unwrap_or(&mut own);
+	let (skeletons, parts_only) = match shared {
+		Some((skeletons, parts_only)) => (skeletons, parts_only),
+		None => (&mut own, false),
+	};
 	let mut characters = Characters::default();
 	// each drawn part's index by its referent, and the Highlights met on the way (the enabled ones,
 	// and all of them)
@@ -568,8 +572,13 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		let mut warnings = Vec::new();
 		Some((referent, (super::particles::read(document, referent, instance, &mut warnings), warnings)))
 	};
-	let mut emitters: FastMap<Ref, (Option<super::particles::ParticleEmitter>, Vec<String>)> =
-		if crate::par::spread(order.len(), 4096) { order.par_iter().filter_map(read).collect() } else { order.iter().filter_map(read).collect() };
+	let mut emitters: FastMap<Ref, (Option<super::particles::ParticleEmitter>, Vec<String>)> = if parts_only {
+		FastMap::default()
+	} else if crate::par::spread(order.len(), 4096) {
+		order.par_iter().filter_map(read).collect()
+	} else {
+		order.iter().filter_map(read).collect()
+	};
 	scene.particles.reserve_exact(emitters.len());
 	let mut spans = spans.into_iter().peekable();
 	// the kept pieces' parts' indices, wanted only by Highlights (finish_walk): a map's thousands of

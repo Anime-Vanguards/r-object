@@ -1476,8 +1476,9 @@ impl KeptWalk {
 	/// Reads a GUI's changed ViewportFrame worlds again ([`guis::GuiWorlds::update`]). Returns `false` to fall back to a full
 	/// `step()`.
 	fn update_gui_worlds(&mut self, document: &Document, index: usize, referent: Ref, frames: &FastSet<Ref>, context: &mut Context) -> bool {
+		// (a GUI with warnings keeps those of its last whole read)
 		let slot = self.slots[index];
-		if slot.counts[GUIS] != 1 || slot.counts[WARNINGS] != 0 || slot.counts[SKIPPED] != 0 {
+		if slot.counts[GUIS] != 1 || slot.counts[SKIPPED] != 0 {
 			return false;
 		}
 		let gui_idx = (self.bases[GUIS] + self.offsets[index][GUIS]) as usize;

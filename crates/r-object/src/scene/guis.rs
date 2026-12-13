@@ -1992,7 +1992,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				continue;
 			}
 			frames.reached.push(child);
-			let Some((scene, camera)) = frame_world(document, child, item, windows, skeletons, warnings) else {
+			let Some((scene, camera)) = frame_world(document, child, item, windows, skeletons, false, warnings) else {
 				continue;
 			};
 			let (placement, tint) = (own, frame_tint(item));
@@ -2043,7 +2043,9 @@ fn frame_tint(frame: &Instance) -> [f32; 4] {
 /// A ViewportFrame's world as it draws it, and the camera it shows it by (its place and field of view; none for a window, in
 /// a GUI that draws `windows`). `None` when the frame draws no world.
 #[allow(clippy::type_complexity)]
-fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, skeletons: &mut Skeletons, warnings: &mut Vec<String>) -> Option<(Arc<Scene>, Option<([f32; 12], f32)>)> {
+/// `parts_only`: as [`super::extract::extract_roots_with`] (the world as drawn, without what its emitters would warn of).
+#[allow(clippy::too_many_arguments)]
+fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, skeletons: &mut Skeletons, parts_only: bool, warnings: &mut Vec<String>) -> Option<(Arc<Scene>, Option<([f32; 12], f32)>)> {
 	// a window, else the frame's own camera (what draws over it is found once its world draws)
 	let camera = if is_window(document, frame) {
 		if !windows {
@@ -2063,8 +2065,10 @@ fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, 
 		sky: super::environment::Environment::from_lighting(&document.dom, item).sky,
 	};
 	let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();
-	let mut scene = super::extract::extract_roots_with(document, &roots, skeletons);
+	let mut scene = super::extract::extract_roots_with(document, &roots, skeletons, parts_only);
 	scene.in_viewport_frame(lighting);
+	// (the emitters' names and families, which a ViewportFrame draws none of)
+	scene.lineage.clear();
 	warnings.append(&mut scene.warnings);
 	// Glass draws as in the world, opaque at Transparency 0 (Studio captures: Glass, Plastic,
 	// Neon and five more materials alike in a window). What hides the walls of an
@@ -2124,7 +2128,8 @@ impl GuiWorlds {
 			return false;
 		};
 		let mut warnings = Vec::new();
-		let world = frame_world(document, frame, item, matches!(gui.kind, GuiKind::Surface(_)), skeletons, &mut warnings);
+		// (its emitters unread: what they warn of was said when the GUI was read whole)
+		let world = frame_world(document, frame, item, matches!(gui.kind, GuiKind::Surface(_)), skeletons, true, &mut warnings);
 		if !warnings.is_empty() {
 			return false;
 		}

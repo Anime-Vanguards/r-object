@@ -1365,6 +1365,9 @@ mod tests {
 			let root = InstanceBuilder::new("Part").with_name("Root").with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_child(hip);
 			let spare = InstanceBuilder::new("Part").with_name("Spare").with_property("CFrame", CFrame::new(Vector3::new(3.0, 0.0, 0.0), Matrix3::identity())).with_child(InstanceBuilder::new("Bone").with_name("Wing"));
 			let joint = InstanceBuilder::new("Motor6D").with_name("Joint").with_property("Part0", root.referent()).with_property("Part1", body.referent());
+			// (an emitter on the rig: a ViewportFrame draws none)
+			let aura = InstanceBuilder::new("ParticleEmitter").with_name("Aura").with_property("Rate", 20.0f32);
+			let root = root.with_child(aura);
 			let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(body).with_child(root).with_child(spare).with_child(joint);
 			InstanceBuilder::new(class)
 				.with_name(name)
