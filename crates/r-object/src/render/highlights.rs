@@ -1,10 +1,23 @@
 //! Highlights (notes/render.md "Highlights"): a fill and an outline over the adornee's parts, blended
-//! into the finished (display-space) image. The parts' ids are drawn at twice the output resolution;
-//! a pixel belongs to a Highlight when two of its four samples do, the outline is the two-pixel band
-//! across that mask's edge (a cross dilation minus a cross erosion), the fill the mask inside it.
+//! into the finished (display-space) image. The parts' ids are drawn at the output resolution, one
+//! sample per pixel, [`MASK_OFFSET`] off the picture's own pixel grid; a pixel belongs to a Highlight
+//! when its mask texel does, the outline is the two-pixel band across that mask's edge (a cross
+//! dilation minus a cross erosion), the fill the mask inside it.
 
 use super::ids::{self, IdPipelines, MASK_FORMAT, Readback};
 use crate::scene::Highlight;
+
+/// Where a Roblox client draws a Highlight's silhouette, in output pixels right and down of the part's own
+/// silhouette in the picture: its fill and outline sit 1/8 px right and 3/8 px down, as if each pixel took the
+/// mask at one point (1/2 - 1/8, 1/2 - 3/8) into it. Measured on the scene board's 44 Highlight cases (a Roblox
+/// client 0.747 at 640 x 360: cubes, a ball, a cylinder, a wedge and a model under every fill and outline
+/// transparency, AlwaysOnTop and Occluded, before and behind a wall), r-object's frame against the client's in the
+/// board page's crop, both through the page's WebP: pixels more than 40/255 apart, 4,709 in all with two of four
+/// samples at twice the resolution; one sample a pixel at (0, 0) 4,311, at (1/16, 7/16) 919, at (1/8, 5/16) 464,
+/// at (3/16, 3/8) 525, at (1/8, 3/8) none. The picture's own silhouettes there sit within 0.2 px of the client's,
+/// and the top and bottom, left and right halves of the frame each chose the same offset (8 x 8 samples a pixel,
+/// moved in 1/8 px steps), so it is the Highlight pass's own and not the camera's.
+pub const MASK_OFFSET: [f32; 2] = [0.125, 0.375];
 
 /// What one view needs to draw the scene's Highlights.
 pub struct PreparedHighlights {
@@ -37,8 +50,8 @@ impl PreparedHighlights {
 	}
 }
 
-/// Encodes the id mask (twice `width` x `height`) and its copy into a readback buffer. `draws` are
-/// the scene's draws: the opaque ones give the depth that Occluded Highlights test against.
+/// Encodes the id mask (`width` x `height`) and its copy into a readback buffer. `draws` are the
+/// scene's draws: the opaque ones give the depth that Occluded Highlights test against.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_mask(
 	device: &wgpu::Device,
@@ -51,15 +64,16 @@ pub fn encode_mask(
 	height: u32,
 	profile: &super::profile::Profile,
 ) -> Readback {
-	let (mask_width, mask_height) = (width * 2, height * 2);
-	let (mask, mask_view, depth_view, readback) = ids::targets(device, "highlight mask", MASK_FORMAT, mask_width, mask_height);
-	draw_mask(encoder, pipelines, prepared, frame_group, draws, (&mask_view, &depth_view), profile);
-	ids::copy_out(encoder, &mask, &readback, mask_width, mask_height);
+	let (mask, mask_view, depth_view, readback) = ids::targets(device, "highlight mask", MASK_FORMAT, width, height);
+	draw_mask(encoder, pipelines, prepared, frame_group, draws, (&mask_view, &depth_view), (width, height), profile);
+	ids::copy_out(encoder, &mask, &readback, width, height);
 	readback
 }
 
-/// Draws the id mask into `mask_view` (cleared first; its depth into `depth_view`).
-fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepared: &PreparedHighlights, frame_group: &wgpu::BindGroup, draws: &[super::DrawItem], (mask_view, depth_view): (&wgpu::TextureView, &wgpu::TextureView), profile: &super::profile::Profile) {
+/// Draws the id mask (`width` x `height`, moved by [`MASK_OFFSET`]) into `mask_view` (cleared first; its depth into
+/// `depth_view`).
+#[allow(clippy::too_many_arguments)]
+fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepared: &PreparedHighlights, frame_group: &wgpu::BindGroup, draws: &[super::DrawItem], (mask_view, depth_view): (&wgpu::TextureView, &wgpu::TextureView), (width, height): (u32, u32), profile: &super::profile::Profile) {
 	let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 		label: Some("highlight mask"),
 		color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -76,6 +90,8 @@ fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepar
 		timestamp_writes: profile.pass("highlight mask"),
 		occlusion_query_set: None,
 	});
+	// (a viewport may reach past its target: only the target's own pixels are drawn)
+	pass.set_viewport(MASK_OFFSET[0], MASK_OFFSET[1], width as f32, height as f32, 0.0, 1.0);
 	pass.set_bind_group(0, frame_group, &[]);
 	pass.set_bind_group(1, &prepared.ids, &[]);
 	let draw = |pass: &mut wgpu::RenderPass, item: &super::DrawItem| {
@@ -181,7 +197,7 @@ impl GpuComposite {
 		let target = |format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
 				label: Some("highlight mask"),
-				size: wgpu::Extent3d { width: width * 2, height: height * 2, depth_or_array_layers: 1 },
+				size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
@@ -192,7 +208,7 @@ impl GpuComposite {
 		};
 		let mask = target(MASK_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
 		let depth = target(super::pipelines::DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
-		draw_mask(encoder, pipelines, prepared, frame_group, draws, (&mask, &depth), profile);
+		draw_mask(encoder, pipelines, prepared, frame_group, draws, (&mask, &depth), (width, height), profile);
 		let table = lease.buffer("highlight styles", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&style_table(&prepared.styles)));
 		let group = lease.device().create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("highlight composite"),
@@ -282,30 +298,9 @@ fn band(style: &Highlight) -> (glam::Vec3, f32) {
 /// outline).
 pub fn composite(rgba: &mut [u8], width: u32, height: u32, mask: &[u8], styles: &[Highlight]) {
 	let (w, h) = (width as usize, height as usize);
-	// the Highlight owning each output pixel: two of its four samples (highlights: the edge pixels
-	// Studio counts in; 4-sample coverage over 0.3 fits best)
 	use rayon::prelude::*;
-	let mut owner = vec![0u8; w * h];
-	// row by row on every core (each row its own: a 1080p frame's two passes took ~4 ms on one)
-	owner.par_chunks_mut(w.max(1)).enumerate().for_each(|(y, owner_row)| {
-		for (x, owned) in owner_row.iter_mut().enumerate() {
-			let row = 2 * w;
-			let samples = [(2 * y) * row + 2 * x, (2 * y) * row + 2 * x + 1, (2 * y + 1) * row + 2 * x, (2 * y + 1) * row + 2 * x + 1].map(|index| mask[index]);
-			let mut best = (0u8, 0usize);
-			for &id in &samples {
-				if id == 0 {
-					continue;
-				}
-				let count = samples.iter().filter(|&&other| other == id).count();
-				if count > best.1 {
-					best = (id, count);
-				}
-			}
-			if best.1 >= 2 {
-				*owned = best.0;
-			}
-		}
-	});
+	// the Highlight owning each output pixel: its mask texel's (one sample, [`MASK_OFFSET`] off the pixel grid)
+	let owner = &mask[..w * h];
 	let at = |x: isize, y: isize| -> u8 {
 		if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
 			return 0;
@@ -343,16 +338,14 @@ mod tests {
 
 	#[test]
 	fn fill_inside_and_a_two_pixel_outline_across_the_edge() {
-		// a 6 x 6 image; the mask (12 x 12) covers output pixels 1..=4 in both directions, and one
-		// sample of four of pixel (5, 2) (outside)
+		// a 6 x 6 image; the mask covers pixels 1..=4 in both directions
 		let (w, h) = (6usize, 6usize);
-		let mut mask = vec![0u8; 4 * w * h];
-		for y in 2..10 {
-			for x in 2..10 {
-				mask[y * 2 * w + x] = 1;
+		let mut mask = vec![0u8; w * h];
+		for y in 1..5 {
+			for x in 1..5 {
+				mask[y * w + x] = 1;
 			}
 		}
-		mask[4 * 2 * w + 10] = 1;
 		let style = Highlight { parts: vec![0], fill_color: glam::Vec3::new(1.0, 0.0, 0.0), fill_transparency: 0.5, outline_color: glam::Vec3::ONE, outline_transparency: 0.0, depth_mode: 0 };
 		let mut rgba = vec![100u8; w * h * 4];
 		for pixel in rgba.chunks_exact_mut(4) {
@@ -375,10 +368,10 @@ mod tests {
 	#[test]
 	fn an_almost_transparent_outline_shows_the_fill_under_its_band() {
 		let (w, h) = (6usize, 6usize);
-		let mut mask = vec![0u8; 4 * w * h];
-		for y in 2..10 {
-			for x in 2..10 {
-				mask[y * 2 * w + x] = 1;
+		let mut mask = vec![0u8; w * h];
+		for y in 1..5 {
+			for x in 1..5 {
+				mask[y * w + x] = 1;
 			}
 		}
 		let run = |background: u8, fill: [f32; 3], fill_transparency: f32, outline: [f32; 3], outline_transparency: f32| {
@@ -408,6 +401,56 @@ mod tests {
 		assert!(near(run(77, red, 0.5, green, 0.5).0, [38, 166, 38]));
 		let (band, inside) = run(57, red, 0.5, green, 1.0);
 		assert!(near(band, [156, 28, 28]) && band == inside, "{band:?} {inside:?}");
+	}
+
+	/// A Highlight's silhouette sits MASK_OFFSET (1/8 px right, 3/8 px down) off the part's own, as a Roblox client
+	/// 0.747 draws it (the scene board's Highlight cases): a block's top and left edges are moved across one pixel in
+	/// 16 steps, and each step's first row and column of the Highlight's mask (an opaque fill, no outline: its band is the
+	/// fill, one pixel past the mask) are set against the part's own in the id output. The mask's top edge is a row
+	/// behind the part's for 3/8 of the steps and its left edge a column behind for 1/8, and never ahead. Before, two
+	/// of four samples at twice the resolution put the mask a row and a column ahead for a quarter of the steps.
+	#[test]
+	fn a_highlights_silhouette_sits_an_eighth_right_and_three_eighths_down() {
+		use glam::{Affine3A, Vec3};
+
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, Renderer, ViewRequest};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let state = std::env::temp_dir().join(format!("r-object-highlight-offset-test-{}", std::process::id()));
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let size = 64u32;
+		let (eye, fov) = (20.0f32, 30.0f32);
+		// a pixel's size at the block's front face (z = 0.5)
+		let pixel = 2.0 * (eye - 0.5) * (fov.to_radians() * 0.5).tan() / size as f32;
+		let view = ViewRequest { width: size, height: size, msaa: 1, bloom: false, ids: true, background: Background::Color([0.0; 3]), camera: CameraSpec::LookAt { eye: [0.0, 0.0, eye], target: [0.0; 3], fov }, ..Default::default() };
+		let (mut behind, mut ahead) = ([0; 2], [0; 2]);
+		for step in 0..16 {
+			// its top-left corner at pixel (20, 20), moved right and down by (step + 1/2) / 16 px
+			let shift = (step as f32 + 0.5) / 16.0 * pixel;
+			let mut model = ModelBuilder::new("Offset");
+			model.part(&PartSpec { name: "Block".into(), size: Vec3::new(40.0 * pixel, 40.0 * pixel, 1.0), cframe: Affine3A::from_translation(Vec3::new(8.0 * pixel + shift, -8.0 * pixel - shift, 0.0)), color: [40, 40, 40], ..Default::default() });
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.highlights = vec![Highlight { parts: vec![0], fill_color: Vec3::new(1.0, 0.0, 0.0), fill_transparency: 0.0, outline_color: Vec3::ONE, outline_transparency: 1.0, depth_mode: 0 }];
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&view)).expect("a render");
+			let (rgba, ids) = (&images[0].rgba, images[0].ids.as_ref().expect("the id output"));
+			let red = |x: usize, y: usize| rgba[(y * size as usize + x) * 4..][..3] == [255, 0, 0];
+			let part = |x: usize, y: usize| ids[y * size as usize + x] != 0;
+			let first = |at: &dyn Fn(usize) -> bool| (0..size as usize).find(|&i| at(i)).expect("the block in view") as i32;
+			// down column 40 and along row 40, away from the corner; the band reaches one pixel past the mask
+			let mask = [first(&|x| red(x, 40)) + 1, first(&|y| red(40, y)) + 1];
+			let own = [first(&|x| part(x, 40)), first(&|y| part(40, y))];
+			for axis in 0..2 {
+				behind[axis] += (mask[axis] == own[axis] + 1) as u32;
+				ahead[axis] += (mask[axis] < own[axis]) as u32;
+				assert!(mask[axis] - own[axis] <= 1, "step {step}: the mask's edge {} px behind on axis {axis}", mask[axis] - own[axis]);
+			}
+		}
+		assert_eq!(ahead, [0, 0], "the mask's edge ahead of the part's");
+		assert_eq!(behind, [2, 6], "steps whose mask edge is a pixel behind the part's, left edge and top edge (of 16)");
+		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A kept image (ViewRequest::texture: r-interface play's window draws the world so) shows its Highlights as the same view

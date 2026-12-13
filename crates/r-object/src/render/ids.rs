@@ -1,5 +1,5 @@
 //! Per-part ids drawn into integer targets (`shaders/ids.wgsl`): each instance writes the id a
-//! storage buffer gives it. Highlights use 8-bit ids at twice the output resolution
+//! storage buffer gives it. Highlights use 8-bit ids at the output resolution
 //! ([`super::highlights`]); `ViewRequest::ids` reads back which part is in front at every pixel.
 
 use wgpu::util::DeviceExt;

@@ -1,9 +1,10 @@
 // Lays a view's Highlights over its finished straight-alpha display image on the GPU, as
 // `highlights::composite` does after a readback, pixel for pixel: a view kept on the GPU
 // (ViewRequest::texture, r-interface play's window) is never read back. The mask is the parts' Highlight ids
-// at twice the image's size; `styles` holds each Highlight's fill and band as `highlights::style_table`
-// makes them: `blend`'s result for every opaque pixel value and for a clear pixel, then the colour
-// and opacity for a see-through pixel's blend, worked out here as `blend` does.
+// at the image's size, highlights::MASK_OFFSET off its pixel grid; `styles` holds each Highlight's
+// fill and band as `highlights::style_table` makes them: `blend`'s result for every opaque pixel
+// value and for a clear pixel, then the colour and opacity for a see-through pixel's blend, worked
+// out here as `blend` does.
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var mask: texture_2d<u32>;
 @group(0) @binding(2) var<storage, read> styles: array<u32>;
@@ -18,34 +19,12 @@ fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 	return vec4<f32>(x, y, 0.0, 1.0);
 }
 
-// the Highlight owning pixel (x, y): the id two of its four samples hold, the first such in sample order
+// the Highlight owning pixel (x, y): its mask texel's id
 fn owner(x: i32, y: i32, size: vec2<i32>) -> u32 {
 	if x < 0 || y < 0 || x >= size.x || y >= size.y {
 		return 0u;
 	}
-	var samples = array<u32, 4>(
-		textureLoad(mask, vec2<i32>(2 * x, 2 * y), 0).r,
-		textureLoad(mask, vec2<i32>(2 * x + 1, 2 * y), 0).r,
-		textureLoad(mask, vec2<i32>(2 * x, 2 * y + 1), 0).r,
-		textureLoad(mask, vec2<i32>(2 * x + 1, 2 * y + 1), 0).r,
-	);
-	var best = 0u;
-	var best_count = 0u;
-	for (var i = 0u; i < 4u; i++) {
-		let id = samples[i];
-		if id == 0u {
-			continue;
-		}
-		var count = 0u;
-		for (var j = 0u; j < 4u; j++) {
-			count += u32(samples[j] == id);
-		}
-		if count > best_count {
-			best = id;
-			best_count = count;
-		}
-	}
-	return select(0u, best, best_count >= 2u);
+	return textureLoad(mask, vec2<i32>(x, y), 0).r;
 }
 
 // f32::round for a value >= 0 (half away from zero)
