@@ -75,6 +75,8 @@ pub(super) struct Loads {
 	/// What is on its way, and when a draw last asked for it: the latest is downloaded first.
 	pending: Mutex<HashMap<Key, Instant>>,
 	images: Mutex<HashSet<String>>,
+	/// Every download a load so far is made of, and when it was first loaded.
+	downloads: Mutex<HashMap<Download, Instant>>,
 	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
 	// A request during this draw makes its picture incomplete even if the worker has
@@ -107,6 +109,15 @@ impl ClipKept {
 		let mut images: Vec<_> = loads.images.lock().iter().cloned().collect();
 		images.sort_unstable();
 		images
+	}
+
+	/// The downloads that what this window has drawn is made of, the first wanted first, and when that
+	/// was: to have them on disk before a later window asks ([`r_object_assets::Fetcher::background`]).
+	pub fn streamed_downloads(&self) -> Vec<(Download, Instant)> {
+		let Some(loads) = self.maps.loads.get() else { return Vec::new() };
+		let mut downloads: Vec<_> = loads.downloads.lock().iter().map(|(download, at)| (download.clone(), *at)).collect();
+		downloads.sort_unstable_by_key(|(_, at)| *at);
+		downloads
 	}
 }
 
@@ -381,6 +392,13 @@ impl Loads {
 	/// Loads `key` into the renderer's caches: the normal texture cache owns both the result and the
 	/// retry policy for failures.
 	fn load(&self, worker: &Renderer, key: &Key) {
+		{
+			let now = Instant::now();
+			let mut downloads = self.downloads.lock();
+			for download in key.downloads() {
+				downloads.entry(download).or_insert(now);
+			}
+		}
 		match key {
 			Key::Image(uri, usage) => {
 				if let Some((r_object_assets::Transcode::Image, source)) = transcode::parse_layer_key(uri) {
