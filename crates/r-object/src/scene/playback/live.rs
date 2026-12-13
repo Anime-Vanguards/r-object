@@ -164,6 +164,264 @@ pub(crate) struct Grown {
 	refs: Vec<usize>,
 	file_refs: Vec<(Ref, &'static str)>,
 	grafted: Vec<Ref>,
+	/// Moving `Attachment` mover indices reparented in this take (parent-track cache updated during `grow`).
+	reparented_atts: Vec<usize>,
+}
+
+/// Sparse delta between the file [`Document`] and the latest applied frame state over a single
+/// shared `Document`, avoiding duplicating untouched instances and properties in [`crate::scene::live::Live`].
+pub(crate) struct FileOverlay {
+	/// True while `document` holds the applied frame state (and `props`/`seeds` hold file values).
+	/// False while `document` holds the file state (and `props`/`seeds`/`applied_*` hold applied values).
+	in_applied: bool,
+	/// When `in_applied == true`: original file value (`None` = unset in file) for each modified `(Ref, prop)`.
+	/// When `in_applied == false`: saved applied value (`None` = unset in applied) for each modified `(Ref, prop)`.
+	props: HashMap<(Ref, rbx_dom_weak::Ustr), Option<Variant>, foldhash::fast::RandomState>,
+	/// Original file parent for every instance playback has ever reparented.
+	file_parent: HashMap<Ref, Ref, foldhash::fast::RandomState>,
+	/// Original file children order for every non-null parent that has ever lost or gained a reparented child.
+	file_orders: HashMap<Ref, Vec<Ref>, foldhash::fast::RandomState>,
+	/// Saved applied parents while `in_applied == false` (only entries where `applied_parent != file_parent`).
+	applied_parent: HashMap<Ref, Ref, foldhash::fast::RandomState>,
+	/// Saved applied moved-in child orders per non-null target parent while `in_applied == false`.
+	applied_moved_in_orders: HashMap<Ref, Vec<Ref>, foldhash::fast::RandomState>,
+	/// Swapped with `document.seeds` on `switch_to_file` / `switch_to_applied` (empty while `in_applied == true`).
+	seeds: HashMap<Ref, u64>,
+}
+
+impl FileOverlay {
+	fn from_undo(undo: super::Undo, applied_doc: &Document) -> Self {
+		let mut props: HashMap<(Ref, rbx_dom_weak::Ustr), Option<Variant>, foldhash::fast::RandomState> = HashMap::default();
+		for was in undo.changes {
+			if let super::Was::Property(referent, name, old) = was {
+				props.entry((referent, name)).or_insert(old);
+			}
+		}
+		let mut file_parent: HashMap<Ref, Ref, foldhash::fast::RandomState> = HashMap::default();
+		for (referent, orig_parent) in undo.reparented {
+			file_parent.insert(referent, orig_parent);
+		}
+		let mut file_orders: HashMap<Ref, Vec<Ref>, foldhash::fast::RandomState> = undo.parent_orders.into_iter().collect();
+		// Any non-null target parent that received a moved-in child without losing any of its own
+		// file children is not in `undo.parent_orders`; derive its pristine file children by omitting
+		// children whose file parent is elsewhere.
+		for (&referent, &orig_parent) in &file_parent {
+			if let Some(cur_parent) = applied_doc.dom.get_by_ref(referent).map(|instance| instance.parent())
+				&& cur_parent.is_some()
+				&& cur_parent != orig_parent
+				&& !file_orders.contains_key(&cur_parent)
+			{
+				let orig_children: Vec<Ref> = applied_doc
+					.dom
+					.get_by_ref(cur_parent)
+					.map(|instance| {
+						instance
+							.children()
+							.iter()
+							.copied()
+							.filter(|child| file_parent.get(child).copied().unwrap_or(cur_parent) == cur_parent)
+							.collect()
+					})
+					.unwrap_or_default();
+				file_orders.insert(cur_parent, orig_children);
+			}
+		}
+		Self {
+			in_applied: true,
+			props,
+			file_parent,
+			file_orders,
+			applied_parent: HashMap::default(),
+			applied_moved_in_orders: HashMap::default(),
+			seeds: HashMap::new(),
+		}
+	}
+
+	/// Restores `doc` to the exact file state, saving the current applied values inside this overlay.
+	pub(crate) fn switch_to_file(&mut self, doc: &mut Document) {
+		if !self.in_applied {
+			return;
+		}
+		for (&(referent, name), other) in &mut self.props {
+			if let Some(instance) = doc.dom.get_by_ref_mut(referent) {
+				let cur = match other.take() {
+					Some(value) => instance.properties.insert(name, value),
+					None => instance.properties.remove(&name),
+				};
+				*other = cur;
+			}
+		}
+		doc.swap_seeds(&mut self.seeds);
+		self.applied_parent.clear();
+		self.applied_moved_in_orders.clear();
+		for (&referent, &orig_parent) in &self.file_parent {
+			let cur = doc.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent());
+			if cur != orig_parent {
+				self.applied_parent.insert(referent, cur);
+			}
+		}
+		for &cur_parent in self.applied_parent.values() {
+			if cur_parent.is_some() && !self.applied_moved_in_orders.contains_key(&cur_parent) {
+				let moved: Vec<Ref> = doc
+					.dom
+					.get_by_ref(cur_parent)
+					.map(|instance| {
+						instance
+							.children()
+							.iter()
+							.copied()
+							.filter(|child| self.applied_parent.get(child) == Some(&cur_parent))
+							.collect()
+					})
+					.unwrap_or_default();
+				self.applied_moved_in_orders.insert(cur_parent, moved);
+			}
+		}
+		let mut remaining: HashMap<Ref, Ref, foldhash::fast::RandomState> = self
+			.applied_parent
+			.keys()
+			.filter_map(|&referent| self.file_parent.get(&referent).map(|&fp| (referent, fp)))
+			.collect();
+		for (&parent, order) in &self.file_orders {
+			if !parent.is_some() {
+				continue;
+			}
+			for &child in order {
+				if remaining.get(&child) == Some(&parent) {
+					doc.dom.transfer_within(child, parent);
+					remaining.remove(&child);
+				}
+			}
+		}
+		for (referent, orig_parent) in remaining {
+			if doc.dom.get_by_ref(referent).is_some() {
+				doc.dom.transfer_within(referent, orig_parent);
+			}
+		}
+		for (&parent, order) in &self.file_orders {
+			if !parent.is_some() {
+				continue;
+			}
+			let prefix = match doc.dom.get_by_ref(parent) {
+				Some(instance) => {
+					let current = instance.children();
+					if current == order.as_slice() {
+						continue;
+					}
+					current.iter().zip(order).take_while(|(a, b)| a == b).count()
+				}
+				None => continue,
+			};
+			for &child in &order[prefix..] {
+				if doc.dom.get_by_ref(child).is_some_and(|instance| instance.parent() == parent) {
+					doc.dom.transfer_within(child, parent);
+				}
+			}
+		}
+		self.in_applied = false;
+	}
+
+	/// Restores `doc` from the file state back to the latest applied frame state (preserving any new
+	/// children grafted while in file state).
+	pub(crate) fn switch_to_applied(&mut self, doc: &mut Document) {
+		if self.in_applied {
+			return;
+		}
+		for (&(referent, name), other) in &mut self.props {
+			if let Some(instance) = doc.dom.get_by_ref_mut(referent) {
+				let cur = match other.take() {
+					Some(value) => instance.properties.insert(name, value),
+					None => instance.properties.remove(&name),
+				};
+				*other = cur;
+			}
+		}
+		doc.swap_seeds(&mut self.seeds);
+		for (&parent, order) in &mut self.file_orders {
+			if let Some(instance) = doc.dom.get_by_ref(parent) {
+				order.clear();
+				order.extend_from_slice(instance.children());
+			}
+		}
+		let mut detached: HashSet<Ref, foldhash::fast::RandomState> = HashSet::default();
+		for (&parent, order) in &self.file_orders {
+			if !parent.is_some() {
+				continue;
+			}
+			for &child in order.iter().rev() {
+				if self.applied_parent.contains_key(&child) && detached.insert(child) {
+					doc.dom.transfer_within(child, Ref::none());
+				}
+			}
+		}
+		for &referent in self.applied_parent.keys() {
+			if detached.insert(referent) && doc.dom.get_by_ref(referent).is_some() {
+				doc.dom.transfer_within(referent, Ref::none());
+			}
+		}
+		for (target, moved) in self.applied_moved_in_orders.drain() {
+			for child in moved {
+				if doc.dom.get_by_ref(child).is_some() && doc.dom.get_by_ref(target).is_some() {
+					doc.dom.transfer_within(child, target);
+				}
+			}
+		}
+		self.applied_parent.clear();
+		self.in_applied = true;
+	}
+
+	#[inline]
+	fn record_prop(&mut self, referent: Ref, name: rbx_dom_weak::Ustr, current: Option<Variant>) {
+		debug_assert!(self.in_applied);
+		self.props.entry((referent, name)).or_insert(current);
+	}
+
+	#[inline]
+	fn file_prop<'a>(&'a self, applied_doc: &'a Document, referent: Ref, name: rbx_dom_weak::Ustr) -> Option<&'a Variant> {
+		debug_assert!(self.in_applied);
+		match self.props.get(&(referent, name)) {
+			Some(saved) => saved.as_ref(),
+			None => applied_doc.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name)),
+		}
+	}
+
+	#[inline]
+	fn file_parent(&self, applied_doc: &Document, referent: Ref) -> Ref {
+		debug_assert!(self.in_applied);
+		self.file_parent
+			.get(&referent)
+			.copied()
+			.unwrap_or_else(|| applied_doc.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()))
+	}
+
+	#[inline]
+	fn file_children<'a>(&'a self, applied_doc: &'a Document, parent: Ref) -> &'a [Ref] {
+		debug_assert!(self.in_applied);
+		match self.file_orders.get(&parent) {
+			Some(order) => order.as_slice(),
+			None => applied_doc.dom.get_by_ref(parent).map_or(&[], |instance| instance.children()),
+		}
+	}
+
+	fn record_reparent(&mut self, applied_doc: &Document, referent: Ref, now_parent: Ref, target: Ref) {
+		debug_assert!(self.in_applied);
+		self.file_parent.entry(referent).or_insert(now_parent);
+		if now_parent.is_some() {
+			self.file_orders.entry(now_parent).or_insert_with(|| {
+				applied_doc.dom.get_by_ref(now_parent).map(|instance| instance.children().to_vec()).unwrap_or_default()
+			});
+		}
+		if target.is_some() {
+			self.file_orders.entry(target).or_insert_with(|| {
+				applied_doc.dom.get_by_ref(target).map(|instance| instance.children().to_vec()).unwrap_or_default()
+			});
+		}
+	}
+}
+
+enum FileView<'a> {
+	Dual(&'a Document),
+	Single(&'a mut FileOverlay),
 }
 
 /// What [`LiveState::apply`] changed in the document drawn.
@@ -246,10 +504,26 @@ pub(crate) struct LiveState {
 impl LiveState {
 	/// The recording resolved at its latest frame, and `applied`, a copy of `file`, brought to that frame's state.
 	pub(crate) fn new(playback: &Playback, file: &Document, time: f32, no_chrome: bool, fast: bool, applied: &mut Document) -> Result<Self> {
+		let mut state = Self::build_on_file(playback, file, time, no_chrome, fast)?;
+		let _ = state.resolved.apply_state(applied)?;
+		state.resolved.moving.get_mut().clear();
+		Ok(state)
+	}
+
+	/// Like [`LiveState::new`], but mutates `document` in place from file state to applied state and
+	/// returns the sparse [`FileOverlay`] capturing the file baseline without cloning `document`.
+	pub(crate) fn new_in_place(playback: &Playback, document: &mut Document, time: f32, no_chrome: bool, fast: bool) -> Result<(Self, FileOverlay)> {
+		let mut state = Self::build_on_file(playback, document, time, no_chrome, fast)?;
+		let undo = state.resolved.apply_state(document)?;
+		state.resolved.moving.get_mut().clear();
+		let overlay = FileOverlay::from_undo(undo, document);
+		Ok((state, overlay))
+	}
+
+	fn build_on_file(playback: &Playback, file: &Document, time: f32, no_chrome: bool, fast: bool) -> Result<Self> {
 		let paths = Paths::new(file);
 		let mut resolved = playback.resolve_with(file, time, &paths)?;
 		resolved.for_live(fast);
-		let _ = resolved.apply_state(applied)?;
 		let prepared_viewer = resolved.playback.viewer.iter().map(PreparedViewer::of).collect();
 		resolved.live = Some(Box::new(Extra {
 			no_chrome,
@@ -326,6 +600,16 @@ impl LiveState {
 		state.unsettled_tracks = state.resolved.tracks.iter().enumerate().filter_map(|(i, track)| track.keys.last().is_some_and(|k| k.0 >= state.resolved.time).then_some(i)).collect();
 		state.find_movers(file);
 		Ok(state)
+	}
+
+	/// Whether [`LiveState::grow`] will read file-state properties or parents from `file` for this take.
+	/// Pure-motion / camera-only / idle takes do not touch `file`, so single-document mode skips
+	/// switching to file state entirely on those frames.
+	pub(crate) fn needs_file_for_grow(&self, playback: &Playback, grafted: &[Ref], file_refs: &[(Ref, &'static str)]) -> bool {
+		!grafted.is_empty()
+			|| !file_refs.is_empty()
+			|| playback.actions.len() > self.actions
+			|| playback.motion.len() > self.keys.len()
 	}
 
 	/// The resolution at the latest frame.
@@ -416,6 +700,10 @@ impl LiveState {
 	/// The playback's motion `index` forgot its first `count` keys ([`crate::scene::live::Live::forget_before`]): its tracks
 	/// forget theirs before `cut` too ([`forget_track`]). Returns the tracks' keys forgotten.
 	pub(crate) fn forget_motion(&mut self, index: usize, count: usize, cut: f32) -> usize {
+		self.forget_motion_mode(index, count, cut, false)
+	}
+
+	pub(crate) fn forget_motion_mode(&mut self, index: usize, count: usize, cut: f32, eager: bool) -> usize {
 		if let Some(taken) = self.keys.get_mut(index) {
 			*taken -= count.min(*taken);
 		}
@@ -426,7 +714,7 @@ impl LiveState {
 		let floor = |track: usize| needs.as_ref().map_or(cut, |needs| needs.floor(cut, Some(track), Some(self.resolved.tracks[track].referent)));
 		let floors: Vec<(usize, f32)> = tracks.map(|track| (track, floor(track))).collect();
 		drop(needs);
-		floors.into_iter().map(|(track, floor)| forget_track(&mut self.resolved.tracks[track], floor)).sum()
+		floors.into_iter().map(|(track, floor)| forget_track(&mut self.resolved.tracks[track], floor, eager)).sum()
 	}
 
 	/// How far back the playback's motion `index` is read ([`Needs`]): `cut`, or its tracks' oldest live birth.
@@ -452,11 +740,15 @@ impl LiveState {
 
 	/// Channel `index` forgets its states before `cut` ([`forget_channel`]). Returns the states forgotten.
 	pub(crate) fn forget_channel(&mut self, index: usize, cut: f32) -> usize {
+		self.forget_channel_mode(index, cut, false)
+	}
+
+	pub(crate) fn forget_channel_mode(&mut self, index: usize, cut: f32, eager: bool) -> usize {
 		let floor = match (self.resolved.live.as_ref(), self.resolved.channels.get(index)) {
 			(Some(live), Some(channel)) => live.needs.lock().floor(cut, None, Some(channel.referent)),
 			_ => cut,
 		};
-		self.resolved.channels.get_mut(index).map_or(0, |channel| forget_channel(channel, floor))
+		self.resolved.channels.get_mut(index).map_or(0, |channel| forget_channel(channel, floor, eager))
 	}
 
 	/// The playback's actions were kept as `kept` says (by their index before; [`crate::scene::live::Live::forget_before`]): the
@@ -738,6 +1030,25 @@ impl LiveState {
 				}
 			}
 		}
+		if !grown.parents.is_empty() && !grown.movers {
+			self.resolved.moving.get_mut().clear();
+			let mut updates: Vec<(usize, Ref, usize)> = Vec::new();
+			if let Some(movers) = self.resolved.movers.get() {
+				for &pidx in &grown.parents {
+					let referent = self.resolved.parents[pidx].0;
+					if let Some(&mover_idx) = self.mover_index.get(&referent)
+						&& let Mover::Attachment(_, track) = movers.list[mover_idx]
+					{
+						updates.push((mover_idx, referent, track));
+						grown.reparented_atts.push(mover_idx);
+					}
+				}
+			}
+			for (mover_idx, referent, track) in updates {
+				self.index_attachment_parent(file, mover_idx, referent, track);
+			}
+		}
+		let r = &mut self.resolved;
 		r.playback.events = !playback.actions.is_empty();
 		if let Some(latest) = new_actions.iter().map(|action| action.at + 10.0).reduce(f32::max) {
 			r.playback.events_latest = Some(r.playback.events_latest.map_or(latest, |kept| kept.max(latest)));
@@ -1293,45 +1604,55 @@ impl LiveState {
 	/// every property, parent and reference the take changed, set as [`Resolved::apply_state`] sets them on the file's
 	/// document. What it changed goes in `changes`.
 	pub(crate) fn apply(&mut self, file: &Document, applied: &mut Document, grown: &Grown, changes: &mut Changes) -> Result<()> {
+		self.apply_with(FileView::Dual(file), applied, grown, changes)
+	}
+
+	/// Single-document variant of [`LiveState::apply`]: mutates `applied` in place while recording
+	/// original file properties and parents in `overlay`.
+	pub(crate) fn apply_single(&mut self, applied: &mut Document, overlay: &mut FileOverlay, grown: &Grown, changes: &mut Changes) -> Result<()> {
+		self.apply_with(FileView::Single(overlay), applied, grown, changes)
+	}
+
+	fn apply_with(&mut self, mut file_view: FileView<'_>, applied: &mut Document, grown: &Grown, changes: &mut Changes) -> Result<()> {
 		// the new instances, under their parents where they are now
-		for &top in &grown.grafted {
-			copy_into(file, top, applied);
-			changes.came.push(top);
-		}
-		if !grown.grafted.is_empty() {
-			applied.roots = file.roots.clone();
-			applied.lighting = file.lighting;
-			applied.material_service = file.material_service;
-			applied.notes = file.notes.clone();
-			let parents: Vec<Ref> = grown.grafted.iter().filter_map(|&top| file.dom.get_by_ref(top).map(|instance| instance.parent())).collect();
-			for parent in parents {
-				if self.moved_in.get(&parent).is_some_and(|moved| !moved.is_empty()) {
-					self.order(file, applied, parent, changes);
+		match &mut file_view {
+			FileView::Dual(file) => {
+				for &top in &grown.grafted {
+					copy_into(file, top, applied);
+					changes.came.push(top);
+				}
+				if !grown.grafted.is_empty() {
+					applied.roots = file.roots.clone();
+					applied.lighting = file.lighting;
+					applied.material_service = file.material_service;
+					applied.notes = file.notes.clone();
+					let parents: Vec<Ref> = grown.grafted.iter().filter_map(|&top| file.dom.get_by_ref(top).map(|instance| instance.parent())).collect();
+					for parent in parents {
+						if self.moved_in.get(&parent).is_some_and(|moved| !moved.is_empty()) {
+							self.order_with(&file_view, applied, parent, changes);
+						}
+					}
+				}
+			}
+			FileView::Single(overlay) => {
+				for &top in &grown.grafted {
+					changes.came.push(top);
+				}
+				if !grown.grafted.is_empty() {
+					let parents: Vec<Ref> = grown.grafted.iter().map(|&top| overlay.file_parent(applied, top)).collect();
+					for parent in parents {
+						if self.moved_in.get(&parent).is_some_and(|moved| !moved.is_empty()) {
+							self.order_with(&file_view, applied, parent, changes);
+							if !changes.orders.contains(&parent) {
+								changes.orders.push(parent);
+							}
+						}
+					}
 				}
 			}
 		}
 		// (Roblox's own GUI is read over the frames so far: anew each frame, as a resolution made anew reads it)
 		*self.resolved.chrome.get_mut() = None;
-		// Update attachment parent-track index when any moving attachment was reparented in this take.
-		let mut reparented_atts: Vec<usize> = Vec::new();
-		if !grown.parents.is_empty() && !grown.movers {
-			self.resolved.moving.get_mut().clear();
-			let mut updates: Vec<(usize, Ref, usize)> = Vec::new();
-			if let Some(movers) = self.resolved.movers.get() {
-				for &pidx in &grown.parents {
-					let referent = self.resolved.parents[pidx].0;
-					if let Some(&mover_idx) = self.mover_index.get(&referent)
-						&& let Mover::Attachment(_, track) = movers.list[mover_idx]
-					{
-						updates.push((mover_idx, referent, track));
-						reparented_atts.push(mover_idx);
-					}
-				}
-			}
-			for (mover_idx, referent, track) in updates {
-				self.index_attachment_parent(file, mover_idx, referent, track);
-			}
-		}
 		// Keep `MoverCache::has_override` accurate when any new channel, alias, or ref targets a mover's property.
 		if let Some(movers) = self.resolved.movers.get() {
 			for &index in &grown.channels {
@@ -1383,7 +1704,7 @@ impl LiveState {
 			let time = r.time;
 			let mover_cache = &self.mover_cache;
 			let delta_cache = &mut self.delta_cache;
-			let mut eval_and_apply = |mover_idx: usize| {
+			let mut eval_and_apply = |mover_idx: usize, file_view: &mut FileView<'_>| {
 				let mover = movers.list[mover_idx];
 				let mc = mover_cache[mover_idx];
 				let delta_of = |delta_cache: &mut [(u64, Affine3A)], track: usize| -> Affine3A {
@@ -1421,6 +1742,11 @@ impl LiveState {
 					if applied.dom.get_by_ref(referent).is_some_and(|instance| instance.properties.get(&prop_ustr) != Some(&val)) {
 						applied.keep_seed(referent);
 						if let Some(instance) = applied.dom.get_by_ref_mut(referent) {
+							if let FileView::Single(overlay) = file_view
+								&& !overlay.props.contains_key(&(referent, prop_ustr))
+							{
+								overlay.record_prop(referent, prop_ustr, instance.properties.get(&prop_ustr).cloned());
+							}
 							if let Some(slot) = instance.properties.get_mut(&prop_ustr) {
 								*slot = val;
 							} else {
@@ -1433,10 +1759,20 @@ impl LiveState {
 					let changed = match instance.properties.get_mut(&prop_ustr) {
 						Some(slot) if *slot == val => false,
 						Some(slot) => {
+							if let FileView::Single(overlay) = file_view
+								&& !overlay.props.contains_key(&(referent, prop_ustr))
+							{
+								overlay.record_prop(referent, prop_ustr, Some(slot.clone()));
+							}
 							*slot = val;
 							true
 						}
 						None => {
+							if let FileView::Single(overlay) = file_view
+								&& !overlay.props.contains_key(&(referent, prop_ustr))
+							{
+								overlay.record_prop(referent, prop_ustr, None);
+							}
 							instance.properties.insert(prop_ustr, val);
 							true
 						}
@@ -1448,7 +1784,7 @@ impl LiveState {
 			};
 			if grown.movers {
 				for mover_idx in 0..movers.list.len() {
-					eval_and_apply(mover_idx);
+					eval_and_apply(mover_idx, &mut file_view);
 				}
 			} else {
 				let first_new = movers.list.len() - grown.new_movers;
@@ -1478,11 +1814,11 @@ impl LiveState {
 					}
 				}
 				dirty_movers.extend(first_new..movers.list.len());
-				dirty_movers.extend(reparented_atts);
+				dirty_movers.extend_from_slice(&grown.reparented_atts);
 				dirty_movers.sort_unstable();
 				dirty_movers.dedup();
 				for &mover_idx in &dirty_movers {
-					eval_and_apply(mover_idx);
+					eval_and_apply(mover_idx, &mut file_view);
 				}
 				self.scratch_dirty_movers = dirty_movers;
 			}
@@ -1491,27 +1827,27 @@ impl LiveState {
 			let mut settled: std::collections::HashSet<(Ref, &'static str), foldhash::fast::RandomState> = std::collections::HashSet::default();
 			for (referent, property, mover) in override_keys {
 				settled.insert((referent, property));
-				self.settle(file, applied, referent, property, mover, changes)?;
+				self.settle(&mut file_view, applied, referent, property, mover, changes)?;
 			}
 			for &index in &grown.channels {
 				let channel = &self.resolved.channels[index];
 				let (referent, property, alias) = (channel.referent, channel.property, channel.alias);
 				for name in std::iter::once(property).chain(alias) {
 					if settled.insert((referent, name)) {
-						let mover = self.mover_value(file, referent, name);
-						self.settle(file, applied, referent, name, mover, changes)?;
+						let mover = self.mover_value(referent, name);
+						self.settle(&mut file_view, applied, referent, name, mover, changes)?;
 					}
 				}
 			}
 			for &index in &grown.refs {
 				let (referent, property, _) = self.resolved.refs[index];
 				if settled.insert((referent, property)) {
-					self.settle(file, applied, referent, property, None, changes)?;
+					self.settle(&mut file_view, applied, referent, property, None, changes)?;
 				}
 			}
 			for &(referent, property) in &grown.file_refs {
 				if settled.insert((referent, property)) {
-					self.settle(file, applied, referent, property, None, changes)?;
+					self.settle(&mut file_view, applied, referent, property, None, changes)?;
 				}
 			}
 		}
@@ -1520,11 +1856,17 @@ impl LiveState {
 		for &index in &grown.parents {
 			let referent = self.resolved.parents[index].0;
 			let target = self.targets[index];
-			let home = file.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent());
+			let home = match &file_view {
+				FileView::Dual(file) => file.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()),
+				FileView::Single(overlay) => overlay.file_parent(applied, referent),
+			};
 			let now = applied.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent());
 			// (a parent not in the document leaves it where the file has it)
 			let target = if target.is_some() && applied.dom.get_by_ref(target).is_none() { home } else { target };
 			if target != now {
+				if let FileView::Single(overlay) = &mut file_view {
+					overlay.record_reparent(applied, referent, now, target);
+				}
 				applied.dom.transfer_within(referent, target);
 				changes.parents.push((referent, now));
 				if target.is_some() {
@@ -1535,51 +1877,42 @@ impl LiveState {
 		orders.sort_unstable_by_key(|parent| format!("{parent:?}"));
 		orders.dedup();
 		for parent in orders {
-			self.order(file, applied, parent, changes);
+			self.order_with(&file_view, applied, parent, changes);
 		}
 		Ok(())
 	}
 
 	/// A moving instance's CFrame or pivot as its mover sets it at the latest frame, when it has one.
-	fn mover_value(&self, file: &Document, referent: Ref, property: &str) -> Option<Variant> {
+	fn mover_value(&self, referent: Ref, property: &str) -> Option<Variant> {
 		if !matches!(property, "CFrame" | "WorldPivotData") {
 			return None;
 		}
 		let r = &self.resolved;
 		let movers = r.movers.get()?;
 		let time = r.time;
-		let mover = movers.list[*self.mover_index.get(&referent)?];
-		{
-			match mover {
-				Mover::Part(of, track) if of == referent && property == "CFrame" => {
-					let rest = file.dom.get_by_ref(referent).and_then(|instance| props::cframe(instance, "CFrame"))?;
-					let moving = &r.tracks[track];
-					return Some(crate::scene::build::cframe(if moving.referent == referent { moving.pose(time) } else { moving.delta(time) * rest }).into());
-				}
-				Mover::Model(of, track) if of == referent && property == "WorldPivotData" => {
-					let rest = file.dom.get_by_ref(referent).and_then(|instance| props::cframe(instance, "WorldPivotData"))?;
-					let moving = &r.tracks[track];
-					return Some(Variant::OptionalCFrame(Some(crate::scene::build::cframe(if moving.referent == referent { moving.pose(time) } else { moving.delta(time) * rest }))));
-				}
-				Mover::Attachment(of, track) if of == referent && property == "CFrame" => {
-					let parent = r
-						.parent_by_ref
-						.get(&referent)
-						.and_then(|&index| {
-							let events = &r.parents[index].1;
-							let pos = events.partition_point(|(at, _)| *at <= time + 1e-6);
-							(pos > 0).then(|| events[pos - 1].1)
-						})
-						.unwrap_or_else(|| file.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none));
-					let parent_now = match (crate::scene::beams::parent_frame(file, parent), r.track_of(file, parent)) {
-						(Some(rest), Some(moving)) => r.tracks[moving].delta(time) * rest,
-						(Some(rest), None) => rest,
-						_ => Affine3A::IDENTITY,
-					};
-					return Some(crate::scene::build::cframe(parent_now.inverse() * r.tracks[track].pose(time)).into());
-				}
-				_ => {}
+		let mover_idx = *self.mover_index.get(&referent)?;
+		let mover = movers.list[mover_idx];
+		let mc = self.mover_cache[mover_idx];
+		match mover {
+			Mover::Part(of, track) if of == referent && property == "CFrame" => {
+				let rest = mc.rest?;
+				let moving = &r.tracks[track];
+				return Some(crate::scene::build::cframe(if mc.is_self { moving.pose(time) } else { moving.delta(time) * rest }).into());
 			}
+			Mover::Model(of, track) if of == referent && property == "WorldPivotData" => {
+				let rest = mc.rest?;
+				let moving = &r.tracks[track];
+				return Some(Variant::OptionalCFrame(Some(crate::scene::build::cframe(if mc.is_self { moving.pose(time) } else { moving.delta(time) * rest }))));
+			}
+			Mover::Attachment(of, track) if of == referent && property == "CFrame" => {
+				let parent_inv = match (mc.rest, mc.att_parent_track) {
+					(Some(rest), Some(moving)) => (r.tracks[moving].delta(time) * rest).inverse(),
+					(Some(_), None) => mc.rest_inv.expect("precomputed for static parent"),
+					_ => Affine3A::IDENTITY,
+				};
+				return Some(crate::scene::build::cframe(parent_inv * r.tracks[track].pose(time)).into());
+			}
+			_ => {}
 		}
 		None
 	}
@@ -1587,13 +1920,24 @@ impl LiveState {
 	/// Sets one property of one instance in `applied` as [`Resolved::apply_state`] leaves it at the latest frame: the
 	/// file's value, its mover's (`mover`), its channel's or its alias channel's, its reference's, the last of these that
 	/// sets it.
-	fn settle(&self, file: &Document, applied: &mut Document, referent: Ref, property: &'static str, mover: Option<Variant>, changes: &mut Changes) -> Result<()> {
+	fn settle(&self, file_view: &mut FileView<'_>, applied: &mut Document, referent: Ref, property: &'static str, mover: Option<Variant>, changes: &mut Changes) -> Result<()> {
 		let r = &self.resolved;
 		let time = r.time;
-		let Some(file_instance) = file.dom.get_by_ref(referent) else {
-			return Ok(());
-		};
 		let name = rbx_dom_weak::ustr(property);
+		let (class, file_value_owned) = match &*file_view {
+			FileView::Dual(file) => {
+				let Some(file_instance) = file.dom.get_by_ref(referent) else {
+					return Ok(());
+				};
+				(file_instance.class, file_instance.properties.get(&name).cloned())
+			}
+			FileView::Single(overlay) => {
+				let Some(instance) = applied.dom.get_by_ref(referent) else {
+					return Ok(());
+				};
+				(instance.class, overlay.file_prop(applied, referent, name).cloned())
+			}
+		};
 		let moved = mover.is_some();
 		let mut value: Option<Variant> = None;
 		let mut value_set = false;
@@ -1604,14 +1948,18 @@ impl LiveState {
 		if let Some(&index) = r.channel_by_key.get(&(referent, property)) {
 			let channel = &r.channels[index];
 			// (what the document holds there then: the mover's value, else the file's or its class's default)
-			let existing = if moved { value.as_ref() } else { props::get(file_instance, property) };
+			let existing = if moved {
+				value.as_ref()
+			} else {
+				file_value_owned.as_ref().or_else(|| props::default(class, name))
+			};
 			if let Some(converted) = channel_value(applied, channel, time, existing)? {
 				value = Some(converted);
 				value_set = true;
 			}
 		} else if let Some(&index) = self.alias_of.get(&(referent, property)) {
 			let channel = &r.channels[index];
-			if let Some(old) = file_instance.properties.get(&name)
+			if let Some(old) = file_value_owned.as_ref()
 				&& let Some(converted) = alias_value(applied, channel, time, old)?
 			{
 				value = Some(converted);
@@ -1631,7 +1979,7 @@ impl LiveState {
 			}
 		}
 		if !value_set {
-			value = file_instance.properties.get(&name).cloned();
+			value = file_value_owned;
 		}
 		let Some(instance) = applied.dom.get_by_ref(referent) else {
 			return Ok(());
@@ -1644,6 +1992,11 @@ impl LiveState {
 			applied.keep_seed(referent);
 		}
 		if let Some(instance) = applied.dom.get_by_ref_mut(referent) {
+			if let FileView::Single(overlay) = file_view
+				&& !overlay.props.contains_key(&(referent, name))
+			{
+				overlay.record_prop(referent, name, instance.properties.get(&name).cloned());
+			}
 			match value {
 				Some(value) => {
 					if let Some(slot) = instance.properties.get_mut(&name) {
@@ -1663,18 +2016,20 @@ impl LiveState {
 
 	/// Puts `parent`'s children in the order [`Resolved::apply_state`] leaves them in: the file's that are still there, in
 	/// the file's order, then those the playback put there, in the order it first parents them.
-	fn order(&self, file: &Document, applied: &mut Document, parent: Ref, changes: &mut Changes) {
+	fn order_with(&self, file_view: &FileView<'_>, applied: &mut Document, parent: Ref, changes: &mut Changes) {
 		let r = &self.resolved;
 		let mut desired: Vec<Ref> = Vec::new();
-		if let Some(instance) = file.dom.get_by_ref(parent) {
-			for &child in instance.children() {
-				let stays = match r.parent_by_ref.get(&child) {
-					Some(&index) => self.targets[index] == parent || (self.targets[index].is_some() && applied.dom.get_by_ref(self.targets[index]).is_none()),
-					None => true,
-				};
-				if stays {
-					desired.push(child);
-				}
+		let file_children: &[Ref] = match file_view {
+			FileView::Dual(file) => file.dom.get_by_ref(parent).map_or(&[], |instance| instance.children()),
+			FileView::Single(overlay) => overlay.file_children(applied, parent),
+		};
+		for &child in file_children {
+			let stays = match r.parent_by_ref.get(&child) {
+				Some(&index) => self.targets[index] == parent || (self.targets[index].is_some() && applied.dom.get_by_ref(self.targets[index]).is_none()),
+				None => true,
+			};
+			if stays {
+				desired.push(child);
 			}
 		}
 		if let Some(moved) = self.moved_in.get(&parent) {
@@ -1910,16 +2265,19 @@ const FORGET_MARGIN: f32 = 1e-3;
 /// Forgets a track's keys before its last one before `cut` ([`FORGET_MARGIN`]), when they are at least half as many as
 /// those kept (so each key is moved about once and the track holds at most half again what it needs): its pose at `cut` and
 /// after is what it was ([`Track::pose`] holds the first key before it). Returns the keys forgotten.
-pub(super) fn forget_track(track: &mut Track, cut: f32) -> usize {
+pub(super) fn forget_track(track: &mut Track, cut: f32, eager: bool) -> usize {
 	let before = track.keys.partition_point(|key| key.0 < cut - FORGET_MARGIN);
 	if before < 2 {
 		return 0;
 	}
 	let forgotten = before - 1;
-	if forgotten * 2 < track.keys.len() - forgotten || !track.keys[..before].windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+	if (!eager && forgotten * 2 < track.keys.len() - forgotten) || !track.keys[..before].windows(2).all(|pair| pair[0].0 <= pair[1].0) {
 		return 0;
 	}
 	track.keys.drain(..forgotten);
+	if eager {
+		track.keys.shrink_to_fit();
+	}
 	forgotten
 }
 
@@ -1927,7 +2285,7 @@ pub(super) fn forget_track(track: &mut Track, cut: f32) -> usize {
 /// one set of its value at its moment (what [`Channel::finalize`] works out again on from there), when they are at least half
 /// as many as those kept: its value at `cut` and after is what it was. A keyframe tween's channel, or one a tween plays,
 /// keeps all. Returns the states forgotten.
-pub(super) fn forget_channel(channel: &mut Channel, cut: f32) -> usize {
+pub(super) fn forget_channel(channel: &mut Channel, cut: f32, eager: bool) -> usize {
 	if channel.keyframes.is_some() || channel.tweens {
 		return 0;
 	}
@@ -1936,7 +2294,7 @@ pub(super) fn forget_channel(channel: &mut Channel, cut: f32) -> usize {
 		return 0;
 	}
 	let forgotten = before - 1;
-	if forgotten * 2 < channel.states.len() - forgotten {
+	if !eager && forgotten * 2 < channel.states.len() - forgotten {
 		return 0;
 	}
 	let (at, ChannelState::Value { json: Some(value), .. }) = &channel.states[forgotten] else {
@@ -1951,6 +2309,10 @@ pub(super) fn forget_channel(channel: &mut Channel, cut: f32) -> usize {
 	channel.states.drain(..forgotten);
 	channel.events.splice(..through, [(at, Event::Set(value))]).for_each(drop);
 	channel.done = done - through + 1;
+	if eager {
+		channel.states.shrink_to_fit();
+		channel.events.shrink_to_fit();
+	}
 	forgotten
 }
 

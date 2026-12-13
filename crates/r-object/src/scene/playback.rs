@@ -2064,7 +2064,7 @@ impl Undo {
 
 mod live;
 mod live_emitters;
-pub(crate) use live::{Changes, LiveState};
+pub(crate) use live::{Changes, FileOverlay, LiveState};
 
 /// A property's name for as long as the process runs: a resolution keys its channels by it without
 /// borrowing the playback ([`Resolved`] outlives the playback's growth in a live scene).

@@ -373,6 +373,19 @@ impl GpuTexture {
 		self.source.as_ref()
 	}
 
+	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
+	pub(super) fn repack_strings(&mut self) {
+		if let Some(source) = self.source.as_mut() {
+			source.repack_strings();
+		}
+		if let StampProof::Proven(s) = &mut self.proof {
+			*s = s.as_str().to_owned();
+		}
+		if let Some(stand_in) = &mut self.stand_in {
+			*stand_in = Arc::from(stand_in.as_ref());
+		}
+	}
+
 	/// `held` (read from its source, its copies submitted) is what it holds now, unless it holds finer
 	/// levels already.
 	pub(super) fn hold(&self, held: Held) {

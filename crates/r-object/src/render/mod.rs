@@ -2821,6 +2821,20 @@ pub fn inner_pool_started() -> bool {
 	INNER_POOL.get().is_some()
 }
 
+/// Runs `f` on every worker thread of [`inner_pool`] if it has been started (never starting it).
+/// Used by standby hosts to run allocator collection (`mi_collect`) on `inner_pool` worker threads.
+pub fn broadcast_inner_pool(f: impl Fn() + Sync) {
+	if let Some(pool) = INNER_POOL.get() {
+		pool.broadcast(|_| f());
+	}
+}
+
+/// Drops the process-wide interned `PART_KEYS` table (used by standby hosts after shedding `KeptWalk`,
+/// where every weak `Part` reference in `PART_KEYS` is already dead). Returns estimated freed bytes.
+pub fn release_part_keys() -> u64 {
+	prepared::release_part_keys()
+}
+
 /// Keeps the GPU-driven draws' cached records of the ids parts had before they were prepared again (`keep`), as before
 /// they were forgotten: a host's own kill switch for that (r-object's: `R_OBJECT_KEEP_REPLACED_DRAWS=1`). Kept, a kept view's caches
 /// grow by every moving part's draws each frame.
@@ -2906,6 +2920,10 @@ fn resident_grid_enabled() -> bool {
 struct LiveGrid {
 	state: lightgrid::GridState,
 	drawn: Arc<prepared::PreparedGrid>,
+	/// Light-grid key when `state` has no incremental `Detail` (built by `CpuPrewarm` with
+	/// `keep = false`): while subsequent frames produce the same key, `drawn` is reused directly;
+	/// on the first filler change, `build_live` lazily builds full `Detail`.
+	key: Option<Vec<u8>>,
 }
 
 #[cfg(test)]
@@ -2922,18 +2940,35 @@ fn resident_grid_with_prewarm(
 	light_box: Option<light_box::LightBox>,
 	previous: Option<Box<LiveGrid>>,
 ) -> Option<Box<LiveGrid>> {
-	let (previous, drawn) = previous.map(|grid| (grid.state, grid.drawn)).unzip();
-	let mut patches = lightgrid::Patches::default();
-	let state = if previous.is_none()
-		&& let Some(prewarm) = prewarm
-		&& let Some(prewarmed) = prewarm.take_light_grid(&lightgrid::key(scene, sun, light_box))
+	if let Some(prev) = previous.as_ref()
+		&& !prev.state.kept()
+		&& let Some(prev_key) = prev.key.as_deref()
+		&& lightgrid::key(scene, sun, light_box).as_slice() == prev_key
 	{
-		prewarmed
+		lease.hand_out(&prev.drawn.texture);
+		return previous;
+	}
+	let (previous_state, drawn) = previous.map(|grid| (grid.state, grid.drawn)).unzip();
+	let mut patches = lightgrid::Patches::default();
+	let mut prewarm_key: Option<Vec<u8>> = None;
+	let mut state = if previous_state.is_none()
+		&& let Some(prewarm) = prewarm
+	{
+		let key = lightgrid::key(scene, sun, light_box);
+		if let Some(prewarmed) = prewarm.take_light_grid(&key) {
+			if !prewarmed.kept() {
+				prewarm_key = Some(key);
+			}
+			prewarmed
+		} else {
+			lightgrid::build_live(scene, None, sun, light_box, &mut patches)?
+		}
 	} else {
-		lightgrid::build_live(scene, previous, sun, light_box, &mut patches)?
+		let prev_with_detail = previous_state.filter(lightgrid::GridState::kept);
+		lightgrid::build_live(scene, prev_with_detail, sun, light_box, &mut patches)?
 	};
 	static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	if *CHECK.get_or_init(|| std::env::var("R_OBJECT_CHECK_GRID").as_deref() == Ok("1")) {
+	if *CHECK.get_or_init(|| std::env::var("R_OBJECT_CHECK_GRID").as_deref() == Ok("1")) && state.kept() {
 		state.check(scene, sun, light_box);
 	}
 	static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2947,7 +2982,10 @@ fn resident_grid_with_prewarm(
 	}
 	let drawn = draw_grid(gpu, lease, &state, sun, drawn, Some(&patches))?;
 	lease.hand_out(&drawn.texture);
-	Some(Box::new(LiveGrid { state, drawn }))
+	if prewarm_key.is_some() {
+		state.forget();
+	}
+	Some(Box::new(LiveGrid { state, drawn, key: prewarm_key }))
 }
 
 fn draw_grid(gpu: &Gpu, lease: &reuse::Lease, state: &lightgrid::GridState, sun: Option<Vec3>, drawn: Option<Arc<prepared::PreparedGrid>>, patches: Option<&lightgrid::Patches>) -> Option<Arc<prepared::PreparedGrid>> {
@@ -5541,20 +5579,27 @@ impl Renderer {
 		})
 	}
 
-	fn upload_prewarmed_environment(&self, pre: prewarm::PrewarmedEnvironment) -> EnvironmentMaps {
+	fn upload_prewarmed_environment(&self, mut pre: prewarm::PrewarmedEnvironment) -> EnvironmentMaps {
+		pre.decompress_in_place();
 		let images = pre.images.map(|img| {
 			let (view, bytes) = match img {
 				prewarm::PrewarmedSkyImages::Blocks { blocks, size } => self.upload_sky_blocks(&blocks, size),
 				prewarm::PrewarmedSkyImages::Rgba { levels, width, height } => self.upload_sky_rgba_levels(&levels, width, height),
+				prewarm::PrewarmedSkyImages::CompressedBlocks { .. } | prewarm::PrewarmedSkyImages::CompressedRgba { .. } => {
+					unreachable!("decompressed above")
+				}
 			};
 			SkyImages { view, bytes, rotation: pre.rotation, tint: pre.tint, atmosphere: pre.atmosphere }
 		});
+		let sky_halves = pre.sky_halves.into_raw();
+		let specular_levels: Vec<SpecularLevel> = pre.specular_levels.into_iter().map(|(s, h)| (s, h.into_raw())).collect();
+		let faded: Option<SpecularChain> = pre.faded.map(|(s, lvls)| (s, lvls.into_iter().map(|(sz, h)| (sz, h.into_raw())).collect()));
 		self.upload_environment_halves(EnvironmentUpload {
 			sky_size: pre.sky_size,
-			sky_halves: &pre.sky_halves,
+			sky_halves: &sky_halves,
 			chain_size: pre.specular_size,
-			specular_levels: &pre.specular_levels,
-			faded_chain: pre.faded.as_ref().map(|(s, l)| (*s, l.as_slice())),
+			specular_levels: &specular_levels,
+			faded_chain: faded.as_ref().map(|(s, l)| (*s, l.as_slice())),
 			images,
 			sh: pre.sh,
 			cube_light: pre.cube,

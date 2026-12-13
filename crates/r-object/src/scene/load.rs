@@ -525,6 +525,12 @@ impl Document {
 		}
 	}
 
+	/// Swaps the loaded-seed map with `other` (used by [`super::playback::FileOverlay`] when
+	/// toggling a single live [`Document`] between file and applied states).
+	pub(crate) fn swap_seeds(&mut self, other: &mut HashMap<Ref, u64>) {
+		std::mem::swap(&mut self.seeds, other);
+	}
+
 	/// A copy of the document with the same referents, so a scene extracted from this one names the
 	/// copy's instances too (a clip's threads each change a copy of the document its scene came
 	/// from; a file read again gets new referents).

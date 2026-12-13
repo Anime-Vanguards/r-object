@@ -22,6 +22,210 @@ pub fn enabled() -> bool {
 	*ENABLED.get_or_init(|| std::env::var("R_OBJECT_LIVE_TYPED_DELTA").ok().as_deref().map(str::trim) != Some("0"))
 }
 
+/// `R_OBJECT_LIVE_STRIP_DEFAULTS=0` disables stripping reflection-default property entries from
+/// non-GUI visual instances ingested into `Live::document`.
+pub fn strip_defaults_enabled() -> bool {
+	static ENABLED: OnceLock<bool> = OnceLock::new();
+	*ENABLED.get_or_init(|| std::env::var("R_OBJECT_LIVE_STRIP_DEFAULTS").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+/// Non-GUI visual/structural classes whose readers always fall back to `props::default` for
+/// properties not listed in [`preserve_property`].
+fn can_strip_defaults(class: &str) -> bool {
+	matches!(
+		class,
+		"Part"
+			| "MeshPart"
+			| "WedgePart"
+			| "CornerWedgePart"
+			| "TrussPart"
+			| "UnionOperation"
+			| "IntersectOperation"
+			| "NegateOperation"
+			| "SpawnLocation"
+			| "Seat"
+			| "VehicleSeat"
+			| "Model"
+			| "Folder"
+			| "Configuration"
+			| "Attachment"
+			| "Bone"
+			| "SurfaceAppearance"
+			| "Decal"
+			| "Texture"
+			| "SpecialMesh"
+			| "BlockMesh"
+			| "CylinderMesh"
+			| "FileMesh"
+			| "CharacterMesh"
+			| "ParticleEmitter"
+			| "Beam"
+			| "Trail"
+			| "Smoke"
+			| "Fire"
+			| "Sparkles"
+			| "Explosion"
+			| "ForceField"
+			| "PointLight"
+			| "SpotLight"
+			| "SurfaceLight"
+			| "Highlight"
+			| "Motor6D"
+			| "Weld"
+			| "WeldConstraint"
+			| "Accessory"
+			| "Hat"
+			| "Tool"
+			| "Shirt"
+			| "Pants"
+			| "ShirtGraphic"
+			| "BodyColors"
+			| "WrapLayer"
+			| "WrapTarget"
+			| "Humanoid"
+			| "Animator"
+			| "Sound"
+			| "ClickDetector"
+			| "ProximityPrompt"
+			| "StringValue"
+			| "IntValue"
+			| "NumberValue"
+			| "BoolValue"
+			| "ObjectValue"
+			| "CFrameValue"
+			| "Color3Value"
+			| "Vector3Value"
+			| "Sky"
+			| "Atmosphere"
+			| "BloomEffect"
+			| "BlurEffect"
+			| "ColorCorrectionEffect"
+			| "DepthOfFieldEffect"
+			| "SunRaysEffect"
+	)
+}
+
+/// Physics-only or Studio-only properties never read by `r-object` scene extraction/rendering
+/// (non-default values like `Anchored = true` or `UniqueId` can be dropped unconditionally on
+/// non-GUI live instances). Note: `CanCollide`, `CanQuery`, `CanTouch`, `CollisionFidelity`,
+/// `PhysicalConfigData`, and `PhysicsData` are kept because name-tag occlusion and the light
+/// grid read them.
+fn non_visual_property(name: &str) -> bool {
+	matches!(
+		name,
+		"Anchored"
+			| "Massless"
+			| "RootPriority"
+			| "Locked"
+			| "Archivable"
+			| "CollisionGroup"
+			| "CollisionGroupId"
+			| "CustomPhysicalProperties"
+			| "EnableFluidForces"
+			| "FluidFidelityInternal"
+			| "AeroMeshData"
+			| "SourceAssetId"
+			| "HistoryId"
+			| "UniqueId"
+			| "SmoothNoOutlines"
+			| "AssemblyLinearVelocity"
+			| "AssemblyAngularVelocity"
+			| "Velocity"
+			| "RotVelocity"
+			| "BackParamA"
+			| "BackParamB"
+			| "BottomParamA"
+			| "BottomParamB"
+			| "FrontParamA"
+			| "FrontParamB"
+			| "LeftParamA"
+			| "LeftParamB"
+			| "RightParamA"
+			| "RightParamB"
+			| "TopParamA"
+			| "TopParamB"
+			| "BackSurfaceInput"
+			| "BottomSurfaceInput"
+			| "FrontSurfaceInput"
+			| "LeftSurfaceInput"
+			| "RightSurfaceInput"
+			| "TopSurfaceInput"
+	)
+}
+
+/// Properties checked directly via `.properties.get` / `.contains_key` (or distinguishing absent
+/// from explicitly empty, like content URIs and aliases) that must never be stripped.
+fn preserve_property(name: &str) -> bool {
+	matches!(
+		name,
+		"Attributes"
+			| "Tags"
+			| "PhysicalConfigData"
+			| "PhysicsData"
+			| "CollisionFidelity"
+			| "HasSkinnedMesh"
+			| "PrimaryPart"
+			| "Part0"
+			| "Part1"
+			| "Attachment0"
+			| "Attachment1"
+			| "TextureSpeed"
+			| "CFrame"
+			| "Size"
+			| "Color"
+			| "Color3"
+			| "Color3uint8"
+			| "BrickColor"
+			| "ColorMap"
+			| "NormalMap"
+			| "MetalnessMap"
+			| "RoughnessMap"
+			| "EmissiveMask"
+			| "Texture"
+			| "TextureID"
+			| "TextureId"
+			| "MeshId"
+			| "Graphic"
+			| "ShirtTemplate"
+			| "PantsTemplate"
+			| "Image"
+			| "ClockTime"
+			| "Technology"
+			| "LightingStyle"
+			| "PrioritizeLightingQuality"
+			| "Source"
+	) || name.ends_with("Content")
+		|| name.ends_with("AssetId")
+}
+
+/// Removes reflection-default and non-visual properties from a normalized non-GUI instance so
+/// `Live::document` does not retain hundreds of thousands of redundant `Variant` values while parked.
+pub(crate) fn strip_default_properties(instance: &mut rbx_dom_weak::Instance) {
+	let class = instance.class;
+	let class_str = class.as_str();
+	if !can_strip_defaults(class_str) {
+		return;
+	}
+	instance.properties.retain(|&name, value| {
+		let name_str = name.as_str();
+		if matches!(value, Variant::Tags(tags) if tags.is_empty())
+			|| matches!(value, Variant::Attributes(attrs) if attrs.is_empty())
+		{
+			return false;
+		}
+		if matches!(value, Variant::Ref(_)) || super::nonfinite::matters(class_str, name_str, value) {
+			return true;
+		}
+		if non_visual_property(name_str) {
+			return false;
+		}
+		if preserve_property(name_str) {
+			return true;
+		}
+		super::props::default(class, name) != Some(value)
+	});
+}
+
 /// Whether a recording's path is in its `PlayerGui` (ScreenGuis omitted when `screen == false`).
 #[inline]
 pub fn in_player_gui(path: &str) -> bool {
@@ -278,6 +482,10 @@ impl RecordTable {
 			let r = document.dom.insert(parent, InstanceBuilder::new(inst.class_name.as_str()).with_name(inst.name.as_str()).with_properties(props));
 			if let Some(inserted) = document.dom.get_by_ref_mut(r) {
 				super::load::normalize_typed_instance(inserted);
+				if strip_defaults_enabled() {
+					strip_default_properties(inserted);
+				}
+				inserted.properties.shrink_to_fit();
 			}
 			if parent == root {
 				document.roots.push(r);

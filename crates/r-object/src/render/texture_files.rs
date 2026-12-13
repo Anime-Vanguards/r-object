@@ -221,6 +221,11 @@ pub(crate) struct Source {
 }
 
 impl Source {
+	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
+	pub(super) fn repack_strings(&mut self) {
+		self.label = self.label.as_str().to_owned();
+	}
+
 	/// Its levels from `base` on: their bytes in the file as copied (rows padded) and as held (the
 	/// GPU's).
 	pub(super) fn span(&self, base: u32) -> (u64, u64) {

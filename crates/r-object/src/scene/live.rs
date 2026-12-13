@@ -30,10 +30,25 @@ use rbx_dom_weak::types::Ref;
 use serde::Deserialize;
 
 use super::load::Document;
-use super::playback::{Action, Changes, LiveState, Motion, Playback, Scans, ViewerKey};
+use super::playback::{Action, Changes, FileOverlay, LiveState, Motion, Playback, Scans, ViewerKey};
 use super::{Part, Scene};
 use crate::render::camera::CameraSpec;
 use crate::video::CameraKey;
+
+/// Whether [`Live`] keeps a single [`Document`] with a sparse file-state overlay instead of a
+/// full duplicate `Document` (`R_OBJECT_LIVE_SINGLE_DOC=0` disables and restores the dual-document
+/// layout).
+pub fn single_doc_enabled() -> bool {
+	std::env::var("R_OBJECT_LIVE_SINGLE_DOC").as_deref() != Ok("0")
+}
+
+/// How [`Live`] stores the latest applied frame state alongside the file document.
+enum KeptDoc {
+	/// Full duplicate document (when `R_OBJECT_LIVE_SINGLE_DOC=0`).
+	Dual(Document),
+	/// Sparse file-vs-applied delta over `Live::document` (default).
+	Single(FileOverlay),
+}
 
 /// What one take of a streaming recorder hands over (r-engine's `Streamed`, borrowed).
 #[derive(Clone, Copy, Debug, Default)]
@@ -98,9 +113,12 @@ pub struct Live {
 	grafts: u64,
 	/// Leaves out the recording's `PlayerGui` (its ScreenGuis), which the host draws itself ([`Live::without_screen`])
 	screen: bool,
-	/// The recording's resolution kept at its latest frame, the document at that frame's state and its walk
-	/// ([`super::extract::kept::KeptWalk`]: the scene kept)
-	kept: Option<(LiveState, Document, super::extract::kept::KeptWalk)>,
+	/// The recording's resolution kept at its latest frame, the document at that frame's state
+	/// (or its sparse overlay over `self.document`) and its walk ([`super::extract::kept::KeptWalk`]:
+	/// the scene kept; `None` while shed for idle standby via [`Live::shed_walk`])
+	kept: Option<(LiveState, KeptDoc, Option<super::extract::kept::KeptWalk>)>,
+	/// Whether [`Live::kept`] uses [`KeptDoc::Single`] instead of cloning `self.document`.
+	single_doc: bool,
 	/// The last scene resolved anew ([`Live::frame`])
 	resolved_anew: Option<Scene>,
 	/// What came since the frame last drawn: each new subtree's top, each reference set as the file's
@@ -203,6 +221,7 @@ impl Live {
 			grafts: 0,
 			screen: true,
 			kept: None,
+			single_doc: single_doc_enabled(),
 			resolved_anew: None,
 			grafted: Vec::new(),
 			file_refs: Vec::new(),
@@ -239,10 +258,32 @@ impl Live {
 		self
 	}
 
+	/// Selects single-document overlay or dual-document mode regardless of `R_OBJECT_LIVE_SINGLE_DOC` (tests).
+	#[cfg(test)]
+	fn with_single_doc(mut self, single: bool) -> Self {
+		self.single_doc = single;
+		self
+	}
+
+	/// Ensures `self.document` holds the exact file state when single-document overlay mode is active.
+	fn ensure_file(&mut self) {
+		if let Some((_, KeptDoc::Single(overlay), _)) = self.kept.as_mut() {
+			overlay.switch_to_file(&mut self.document);
+		}
+	}
+
+	/// Ensures `self.document` holds the latest applied state when single-document overlay mode is active.
+	fn ensure_applied(&mut self) {
+		if let Some((_, KeptDoc::Single(overlay), _)) = self.kept.as_mut() {
+			overlay.switch_to_applied(&mut self.document);
+		}
+	}
+
 	/// Leaves the recording's ScreenGuis out (the instances and the changes in its `PlayerGui`): a host that draws the
 	/// screen's GUI over the world itself (r-interface's `play`) spends nothing on them. The world is drawn as before (a clip drawn
 	/// with `R_OBJECT_NO_GUIS=screen`).
 	pub fn without_screen(mut self) -> Self {
+		self.ensure_file();
 		self.screen = false;
 		self.kept = None;
 		self.dirty_since_draw = true;
@@ -276,6 +317,7 @@ impl Live {
 				parents = kept;
 			}
 			if !parents.is_empty() {
+				self.ensure_file();
 				let tops: Vec<Ref> = fragment.dom.root().children().to_vec();
 				self.document.graft(fragment, &parents)?;
 				self.grafted.extend(tops);
@@ -284,6 +326,9 @@ impl Live {
 			}
 		}
 		let screen = self.screen;
+		if !frame.refs.is_empty() {
+			self.ensure_file();
+		}
 		for (instance, property, named) in frame.refs.iter().filter(|(instance, ..)| screen || !in_player_gui(instance)) {
 			let (Some(&instance), Some(&named)) = (super::playback::resolve(&self.document, instance)?.first(), super::playback::resolve(&self.document, named)?.first()) else {
 				continue;
@@ -336,6 +381,7 @@ impl Live {
 		// (a playback that changes the Lighting or the Terrain's Clouds draws them from the recording's own, else r-object's default:
 		// job::SceneCache::give_lighting without another place's; only check the actions added in this take)
 		if !self.lit && self.playback.actions[actions_before..].iter().any(Playback::action_touches_lighting) {
+			self.ensure_file();
 			self.document.give_lighting(None);
 			self.lit = true;
 			self.grafts += 1;
@@ -356,6 +402,7 @@ impl Live {
 	pub fn push_typed_reuse(&mut self, frame: &mut super::typed_delta::TypedDeltaFrame) -> Result<()> {
 		let screen = self.screen;
 		if !frame.instances.is_empty() || !frame.file_roots.is_empty() || !frame.refs.is_empty() {
+			self.ensure_file();
 			let (tops, refs) = self.records.apply_instances(&mut self.document, frame, screen)?;
 			if !tops.is_empty() {
 				self.grafted.extend(tops);
@@ -430,6 +477,7 @@ impl Live {
 			}
 		}
 		if !self.lit && self.playback.actions[actions_before..].iter().any(Playback::action_touches_lighting) {
+			self.ensure_file();
 			self.document.give_lighting(None);
 			self.lit = true;
 			self.grafts += 1;
@@ -450,8 +498,12 @@ impl Live {
 		if !self.playback.tweens.is_empty() || self.playback.texture_streaming > 0.0 {
 			return false;
 		}
-		let Some((state, applied, walk)) = self.kept.as_ref() else {
+		let Some((state, kept_doc, Some(walk))) = self.kept.as_ref() else {
 			return false;
+		};
+		let applied = match kept_doc {
+			KeptDoc::Dual(doc) => doc,
+			KeptDoc::Single(_) => &self.document,
 		};
 		let time = self.time();
 		if !time.is_finite() || time < self.last_drawn_time || self.max_event_at > self.last_drawn_time {
@@ -513,11 +565,14 @@ impl Live {
 			Mode::Check => {
 				let mut kept_document = None;
 				self.scene_kept(Some(&mut kept_document))?;
-				let mut anew = self.scene_anew(kept_document.as_ref())?;
+				self.ensure_file();
+				let anew_result = self.scene_anew(kept_document.as_ref());
+				self.ensure_applied();
+				let mut anew = anew_result?;
 				if !self.screen {
 					anew.guis.retain(|gui| !matches!(gui.kind, super::guis::GuiKind::Screen(_) | super::guis::GuiKind::Chrome(_)));
 				}
-				let kept = &self.kept.as_ref().expect("kept above").2;
+				let kept = self.kept.as_ref().expect("kept above").2.as_ref().expect("walk built above");
 				let (a, b) = (compared(kept.scene()), compared(&anew));
 				if a != b {
 					self.differed += 1;
@@ -542,7 +597,17 @@ impl Live {
 		self.dirty_since_draw = false;
 		self.last_drawn_camera = camera_bits(&self.camera());
 		self.last_drawn_time = self.time();
-		Ok(self.kept.as_ref().expect("kept above").2.scene())
+		Ok(self.kept.as_ref().expect("kept above").2.as_ref().expect("walk built above").scene())
+	}
+
+	/// Drops the extracted `KeptWalk` scene while keeping `LiveState` (including particle/trail
+	/// scans) and the applied `Document`/`FileOverlay`. The next [`Live::frame`] re-extracts the
+	/// scene identically from the applied document (used to cut parked standby commit).
+	pub fn shed_walk(&mut self) {
+		if let Some((_, _, walk)) = self.kept.as_mut() {
+			*walk = None;
+			self.dirty_since_draw = true;
+		}
 	}
 
 	/// The ms the last frame's kept scene took to grow by its take, to apply it, to step the walk and to work out its
@@ -588,46 +653,85 @@ impl Live {
 		let touched_motion = std::mem::take(&mut self.touched_motion);
 		let mut changes = Changes::default();
 		let (grown, reason) = match (self.kept.as_mut(), self.anew) {
-			(Some((state, _, _)), false) => match state.grow(&self.playback, &self.document, &grafted, &file_refs, &touched_motion) {
-				Ok(grown) => {
-					let reason = grown.anew;
-					(reason.is_none().then_some(grown), reason)
+			(Some((state, kept_doc, _)), false) => {
+				if let KeptDoc::Single(overlay) = kept_doc
+					&& state.needs_file_for_grow(&self.playback, &grafted, &file_refs)
+				{
+					overlay.switch_to_file(&mut self.document);
 				}
-				Err(error) => {
-					self.kept = None;
-					return Err(error);
+				match state.grow(&self.playback, &self.document, &grafted, &file_refs, &touched_motion) {
+					Ok(grown) => {
+						let reason = grown.anew;
+						(reason.is_none().then_some(grown), reason)
+					}
+					Err(error) => {
+						self.ensure_file();
+						self.kept = None;
+						return Err(error);
+					}
 				}
-			},
+			}
 			_ => (None, Some(if self.kept.is_none() { "first frame" } else { "the document changed" })),
 		};
 		let grown_at = started.elapsed();
 		let applied_at;
 		match grown {
 			Some(grown) => {
-				let (state, applied, walk) = self.kept.as_mut().expect("grown above");
-				if let Err(error) = state.apply(&self.document, applied, &grown, &mut changes) {
+				let (state, kept_doc, walk) = self.kept.as_mut().expect("grown above");
+				let apply_res = match kept_doc {
+					KeptDoc::Dual(applied) => state.apply(&self.document, applied, &grown, &mut changes),
+					KeptDoc::Single(overlay) => {
+						overlay.switch_to_applied(&mut self.document);
+						state.apply_single(&mut self.document, overlay, &grown, &mut changes)
+					}
+				};
+				if let Err(error) = apply_res {
+					self.ensure_file();
 					self.kept = None;
 					return Err(error);
 				}
 				applied_at = started.elapsed();
-				walk.update_seen(applied, &changes, view);
+				let applied = match kept_doc {
+					KeptDoc::Dual(applied) => &*applied,
+					KeptDoc::Single(_) => &self.document,
+				};
+				match walk {
+					Some(walk) => walk.update_seen(applied, &changes, view),
+					None => *walk = Some(super::extract::kept::KeptWalk::new(applied, !self.screen)),
+				}
 			}
 			None => {
+				self.ensure_file();
 				let scans = self.kept.take().map(|(state, _, _)| state.into_scans());
 				self.remade += u64::from(scans.is_some());
-				let mut applied = self.document.copy();
-				let mut state = LiveState::new(&self.playback, &self.document, time, !self.screen, self.history_fast, &mut applied)?;
+				let (mut state, kept_doc) = if self.single_doc {
+					let (state, overlay) = LiveState::new_in_place(&self.playback, &mut self.document, time, !self.screen, self.history_fast)?;
+					(state, KeptDoc::Single(overlay))
+				} else {
+					let mut applied = self.document.copy();
+					let state = LiveState::new(&self.playback, &self.document, time, !self.screen, self.history_fast, &mut applied)?;
+					(state, KeptDoc::Dual(applied))
+				};
 				if let Some(scans) = scans {
 					state.resume(scans);
 				}
 				applied_at = started.elapsed();
-				let walk = super::extract::kept::KeptWalk::new(&applied, !self.screen);
-				self.kept = Some((state, applied, walk));
+				let applied = match &kept_doc {
+					KeptDoc::Dual(applied) => applied,
+					KeptDoc::Single(_) => &self.document,
+				};
+				let walk = super::extract::kept::KeptWalk::new(applied, !self.screen);
+				self.kept = Some((state, kept_doc, Some(walk)));
 				self.anew = false;
 			}
 		}
 		let extracted_at = started.elapsed();
-		let (state, applied, walk) = self.kept.as_mut().expect("kept above");
+		let (state, kept_doc, walk) = self.kept.as_mut().expect("kept above");
+		let walk = walk.as_mut().expect("walk built above");
+		let applied = match kept_doc {
+			KeptDoc::Dual(applied) => &*applied,
+			KeptDoc::Single(_) => &self.document,
+		};
 		let history = state.resolved().apply_history_timed(applied, walk.scene_mut());
 		let history_at = started.elapsed();
 		self.emitters_drawn += walk.scene().particles.len() as u64;
@@ -766,13 +870,49 @@ impl Live {
 		}
 		self.forgetting.calls += 1;
 		if self.forgetting.calls.is_multiple_of(FORGET_SWEEP as u64) {
-			forgot.actions = self.forget_actions(cut);
+			forgot.actions = self.forget_actions_mode(cut, false);
 		}
 		forgot
 	}
 
+	/// Runs a full, eager sweep of [`Live::forget_before`] across every motion track, channel, and
+	/// action before `cut`, shrinking drained vectors to fit (used before an idle standby parks).
+	/// Honors `Needs::floor` for every live emitter and trail so future frames remain bit-identical.
+	pub fn forget_before_all(&mut self, cut: f32) -> Forgot {
+		let mut forgot = Forgot::default();
+		if self.mode != Mode::Kept || !cut.is_finite() || cut <= 0.0 {
+			return forgot;
+		}
+		let Some((state, _, _)) = self.kept.as_mut() else {
+			return forgot;
+		};
+		if state.unsupported() {
+			return forgot;
+		}
+		for index in 0..self.playback.motion.len() {
+			let Some(taken) = state.keys_taken(index) else { continue };
+			let keys = &mut self.playback.motion[index].keys;
+			let taken = taken.min(keys.len());
+			let floor = state.motion_floor(index, cut);
+			let before = keys[..taken].partition_point(|key| key.at < floor - 1e-3);
+			let count = before.saturating_sub(1);
+			let cut_keys = count > 0 && keys[..before].windows(2).all(|pair| pair[0].at <= pair[1].at);
+			if cut_keys {
+				keys.drain(..count);
+				keys.shrink_to_fit();
+				forgot.keys += count;
+			}
+			forgot.track_keys += state.forget_motion_mode(index, if cut_keys { count } else { 0 }, cut, true);
+		}
+		for index in 0..state.channel_count() {
+			forgot.states += state.forget_channel_mode(index, cut, true);
+		}
+		forgot.actions = self.forget_actions_mode(cut, true);
+		forgot
+	}
+
 	/// The actions before `cut` that hold the latest of nothing they set, forgotten ([`Live::forget_before`]). Returns how many.
-	fn forget_actions(&mut self, cut: f32) -> usize {
+	fn forget_actions_mode(&mut self, cut: f32, eager: bool) -> usize {
 		let Some((state, _, _)) = self.kept.as_mut() else {
 			return 0;
 		};
@@ -817,7 +957,10 @@ impl Live {
 		drop(latest);
 		drop(relative);
 		// (a few, against the actions kept: once their dropping would move as much as it frees)
-		if forgotten * 2 < self.playback.actions.len() - forgotten {
+		if !eager && forgotten * 2 < self.playback.actions.len() - forgotten {
+			return 0;
+		}
+		if forgotten == 0 {
 			return 0;
 		}
 		let mut index = 0;
@@ -825,6 +968,9 @@ impl Live {
 			index += 1;
 			kept[index - 1]
 		});
+		if eager {
+			self.playback.actions.shrink_to_fit();
+		}
 		state.forgot_actions(&kept);
 		forgotten
 	}
@@ -2306,5 +2452,205 @@ mod tests {
 		}
 		assert_eq!(att_check.documents_differed, 0, "attachment document drifted after track stopped receiving keys");
 		assert_eq!(att_check.differed, 0, "attachment scene drifted after track stopped receiving keys");
+	}
+
+	/// Single-document overlay mode (`R_OBJECT_LIVE_SINGLE_DOC`) must produce bit-identical
+	/// documents and scenes to `Mode::Anew` across grafts, reparents, child-order updates,
+	/// property overrides, pure-motion frames, and `anew` rebuilds.
+	#[test]
+	fn single_doc_overlay_matches_anew_across_reparents_grafts_and_motion() {
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			let cf = |x: f64| serde_json::json!([x, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+			let box_a = InstanceBuilder::new("Folder")
+				.with_name("BoxA")
+				.with_children([
+					InstanceBuilder::new("Part")
+						.with_name("First")
+						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+						.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity())),
+					InstanceBuilder::new("Part")
+						.with_name("Second")
+						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+						.with_property("CFrame", CFrame::new(Vector3::new(4.0, 1.0, 0.0), Matrix3::identity())),
+				]);
+			let box_b = InstanceBuilder::new("Folder").with_name("BoxB").with_child(
+				InstanceBuilder::new("Part")
+					.with_name("MovedIn")
+					.with_property("Size", Vector3::new(1.0, 1.0, 1.0))
+					.with_property("CFrame", CFrame::new(Vector3::new(-4.0, 1.0, 0.0), Matrix3::identity())),
+			);
+			let scene0 = model(vec![box_a, box_b]);
+			let pb0 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.0],
+				"actions": [
+					{"at": 0.0, "target": "BoxA.First", "set": {"Transparency": 0.25}},
+					{"at": 0.0, "target": "BoxB.MovedIn", "parent": "BoxA"},
+					{"at": 0.0, "target": "BoxA.First", "parent": ""},
+				],
+				"motion": [
+					{"target": "BoxA.Second", "keys": [{"at": 0.0, "cframe": cf(4.0)}]}
+				]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: Some(&scene0), parents: &[String::new(), String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			// Pure-motion frame (zero file-state swap in single-doc mode).
+			let pb1 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.1],
+				"motion": [{"target": "BoxA.Second", "keys": [{"at": 0.1, "cframe": cf(6.0)}]}]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			// Graft a new child under BoxA while BoxA has both a detached file child and a moved-in child.
+			let grafted = model(vec![
+				InstanceBuilder::new("Part")
+					.with_name("Third")
+					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+					.with_property("CFrame", CFrame::new(Vector3::new(8.0, 1.0, 0.0), Matrix3::identity())),
+			]);
+			let pb2 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.2],
+				"actions": [
+					{"at": 0.2, "target": "BoxA.First", "parent": "BoxA"},
+					{"at": 0.2, "target": "BoxA.Second", "set": {"Transparency": 0.5}},
+				],
+				"motion": [{"target": "BoxA.Second", "keys": [{"at": 0.2, "cframe": cf(8.0)}]}]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: Some(&grafted), parents: &["BoxA".to_string()], refs: &[], playback: &pb2, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			// Trigger an `anew` rebuild via a Lighting action.
+			let pb3 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.3],
+				"actions": [{"at": 0.3, "target": "Lighting", "set": {"Brightness": 3.0}}]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb3, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			assert_eq!(live.documents_differed(), 0, "single={single}: document differed from anew");
+			assert_eq!(live.differed(), 0, "single={single}: scene differed from anew");
+		}
+	}
+
+	/// Stripping reflection-default properties from non-GUI visual instances (`strip_default_properties`)
+	/// must produce an identical extracted `Scene` while dropping redundant default `Variant`s.
+	#[test]
+	fn strip_default_properties_preserves_extracted_scene_identically() {
+		use rbx_dom_weak::types::{Color3, Enum};
+
+		let make_dom = || {
+			rbx_dom_weak::WeakDom::new(
+				InstanceBuilder::new("DataModel").with_child(
+					InstanceBuilder::new("Part")
+						.with_name("Block")
+						.with_property("Size", Vector3::new(4.0, 2.0, 4.0))
+						.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity()))
+						.with_property("Transparency", 0.0f32)
+						.with_property("Reflectance", 0.0f32)
+						.with_property("CastShadow", true)
+						.with_property("Anchored", false)
+						.with_property("Material", Enum::from_u32(256))
+						.with_property("Color", Color3::new(0.5, 0.25, 0.75))
+						.with_child(
+							InstanceBuilder::new("PointLight")
+								.with_name("Lamp")
+								.with_property("Enabled", true)
+								.with_property("Shadows", false)
+								.with_property("Brightness", 1.0f32)
+								.with_property("Range", 8.0f32),
+						),
+				),
+			)
+		};
+		let mut kept_props = make_dom();
+		let mut stripped_dom = make_dom();
+		let mut stack = vec![stripped_dom.root_ref()];
+		let mut before_count = 0usize;
+		let mut after_count = 0usize;
+		while let Some(r) = stack.pop() {
+			if let Some(inst) = stripped_dom.get_by_ref(r) {
+				stack.extend_from_slice(inst.children());
+			}
+			if let Some(inst) = stripped_dom.get_by_ref_mut(r) {
+				super::super::load::normalize_typed_instance(inst);
+				before_count += inst.properties.len();
+				super::super::typed_delta::strip_default_properties(inst);
+				after_count += inst.properties.len();
+			}
+		}
+		let mut kept_stack = vec![kept_props.root_ref()];
+		while let Some(r) = kept_stack.pop() {
+			if let Some(inst) = kept_props.get_by_ref(r) {
+				kept_stack.extend_from_slice(inst.children());
+			}
+			if let Some(inst) = kept_props.get_by_ref_mut(r) {
+				super::super::load::normalize_typed_instance(inst);
+			}
+		}
+		assert!(after_count < before_count, "expected default properties to be stripped ({before_count} -> {after_count})");
+
+		let doc_kept = super::super::load::Document::new(kept_props);
+		let doc_stripped = super::super::load::Document::new(stripped_dom);
+		let scene_kept = super::super::extract::extract(&doc_kept);
+		let scene_stripped = super::super::extract::extract(&doc_stripped);
+		assert_eq!(without_referents(&super::compared(&scene_kept)), without_referents(&super::compared(&scene_stripped)));
+	}
+
+	/// Shedding `KeptWalk` while parked (`Live::shed_walk`) and re-calling `Live::frame` (followed by
+	/// further motion/property takes) must match an uninterrupted `Live` scene byte-for-byte.
+	#[test]
+	fn shed_walk_rebuilds_identical_scene_and_preserves_history() {
+		let scene = model(vec![
+			InstanceBuilder::new("Part")
+				.with_name("Mover")
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity()))
+				.with_child(
+					InstanceBuilder::new("ParticleEmitter")
+						.with_name("Sparks")
+						.with_property("Rate", 20.0f32),
+				),
+		]);
+		let cf = |x: f32| [x, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+		let pb0 = serde_json::to_vec(&serde_json::json!({
+			"frames": [0.0, 0.1, 0.2],
+			"actions": [{"at": 0.1, "target": "Mover", "set": {"Transparency": 0.25}}],
+			"motion": [{"target": "Mover", "keys": [{"at": 0.0, "cframe": cf(0.0)}, {"at": 0.2, "cframe": cf(4.0)}]}]
+		}))
+		.unwrap();
+		let pb1 = serde_json::to_vec(&serde_json::json!({
+			"frames": [0.3],
+			"actions": [{"at": 0.3, "target": "Mover", "set": {"Transparency": 0.5}}],
+			"motion": [{"target": "Mover", "keys": [{"at": 0.3, "cframe": cf(6.0)}]}]
+		}))
+		.unwrap();
+
+		let mut control = Live::new().with_mode(super::Mode::Kept);
+		control.single_doc = true;
+		control.push(LiveFrame { scene: Some(&scene), parents: &[String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
+		let expected_0 = super::compared(control.frame().unwrap());
+		control.forget_before_all(0.2);
+
+		let mut shed = Live::new().with_mode(super::Mode::Kept);
+		shed.single_doc = true;
+		shed.push(LiveFrame { scene: Some(&scene), parents: &[String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
+		let _ = shed.frame().unwrap();
+		shed.forget_before_all(0.2);
+		shed.shed_walk();
+		assert!(!shed.is_still_since_draw());
+		let rebuilt_0 = super::compared(shed.frame().unwrap());
+		assert_eq!(without_referents(&expected_0), without_referents(&rebuilt_0), "rebuilt frame after shed_walk must match");
+
+		control.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
+		shed.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
+		let expected_1 = super::compared(control.frame().unwrap());
+		let rebuilt_1 = super::compared(shed.frame().unwrap());
+		assert_eq!(without_referents(&expected_1), without_referents(&rebuilt_1), "subsequent frame after shed_walk must match");
 	}
 }

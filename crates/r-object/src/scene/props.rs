@@ -22,7 +22,7 @@ pub fn get<'a>(instance: &'a Instance, name: &str) -> Option<&'a Variant> {
 /// A class's default for a property, remembered per thread: the database's walk up the superclasses
 /// took 0.6 us a lookup, a part's extraction a few (a 5,000-part map's MeshParts lack
 /// MaterialVariantSerialized, its Parts a dozen properties).
-fn default(class: rbx_dom_weak::Ustr, name: rbx_dom_weak::Ustr) -> Option<&'static Variant> {
+pub(crate) fn default(class: rbx_dom_weak::Ustr, name: rbx_dom_weak::Ustr) -> Option<&'static Variant> {
 	thread_local! {
 		static DEFAULTS: std::cell::RefCell<std::collections::HashMap<(rbx_dom_weak::Ustr, rbx_dom_weak::Ustr), Option<&'static Variant>>> = Default::default();
 	}
