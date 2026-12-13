@@ -97,6 +97,13 @@ impl<T: Send + 'static> Fetcher<T> {
 		Self { shared }
 	}
 
+	/// The requests, files on their way, waiting and located files it holds: none once every request is told of.
+	#[cfg(test)]
+	pub(crate) fn held(&self) -> [usize; 4] {
+		let state = self.shared.state.lock();
+		[state.jobs.len(), state.files.len(), state.waiting.len(), state.located.len()]
+	}
+
 	/// What it has downloaded so far.
 	pub fn report(&self) -> WarmReport {
 		self.shared.totals.lock().clone()

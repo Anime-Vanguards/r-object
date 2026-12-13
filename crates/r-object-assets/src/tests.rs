@@ -2506,7 +2506,11 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 	for id in 1..=1000 {
 		ahead.request(id, &[asset(id)]);
 	}
-	while finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped") < 150 {}
+	let mut told = 0;
+	while told < 150 {
+		finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped");
+		told += 1;
+	}
 	// a window's file, wanted while the download ahead is under way, is not held back by it
 	let (window, on_screen) = fetcher(&a, |_| 0);
 	let asked = Instant::now();
@@ -2514,11 +2518,13 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 	assert_eq!(next_ticket(&on_screen), 5000);
 	let waited = asked.elapsed();
 	assert!(waited < Duration::from_secs(2), "a window's file waited {waited:?} behind the download ahead");
-	let mut told = 1;
-	while told < 1000 - 150 && finished.recv_timeout(Duration::from_secs(20)).is_ok() {
+	while told < 1000 {
+		finished.recv_timeout(Duration::from_secs(20)).expect("the download ahead stopped");
 		told += 1;
 	}
 	assert_eq!(refused.load(Ordering::SeqCst), 0, "a lookup met the limit");
+	// nothing is held for what has been told of: a window that keeps asking does not grow it
+	assert_eq!((ahead.held(), window.held()), ([0; 4], [0; 4]));
 	assert_eq!(ahead.report().failed, 0);
 	// one lookup at a time, a quarter second apart at least
 	let lookups: Vec<Instant> = ad.requests().iter().map(|r| r.at).collect();
