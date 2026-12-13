@@ -89,7 +89,7 @@ impl Extent {
 /// room, the least any one of its parts leaves (lightgrid's `lit_share`; a block filling the voxel keeps half). Keeping
 /// only what passed its parts, the voxels holding a lamp's ceiling, the floor under it and a shelf beside it left a room
 /// lit by a lamp 16-33 and lamps at dusk 11 levels of 255 darker than the client (the scene board's Soft cases, mean
-/// |d| 21.3 and 10.8; 10.9 and 7.3 now); keeping half of each wherever the part stood, a 1-stud wall at the near side
+/// |d| 21.3 and 10.8; 11.3 and 7.8 now); keeping half of each wherever the part stood, a 1-stud wall at the near side
 /// of its voxel lit the floor behind it (fixtures/lighting-style.luau "visibility" i-wall1 in Studio 0.750, mean |d|
 /// 1.59 with no share kept, 2.84 with half, 1.84 now). Per light a box of voxels round it, one byte each.
 pub(super) struct Visibility {
