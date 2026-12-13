@@ -783,6 +783,10 @@ fn walk_one(
 		if props::class_is_a(class, "Constraint") {
 			scene.parts.extend(super::constraints::parts(document, referent, instance).into_iter().map(Arc::new));
 		}
+		// a SelectionBox's, SelectionSphere's or handle adornment's pieces, as a client draws them
+		if super::adornments::is_drawn_class(class) {
+			scene.parts.extend(super::adornments::parts(document, referent, instance).into_iter().map(Arc::new));
+		}
 		if class == "ParticleEmitter"
 			&& let Some((emitter, warnings)) = emitters.remove(&referent)
 		{

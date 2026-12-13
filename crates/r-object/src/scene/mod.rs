@@ -5,6 +5,7 @@
 //! and the environment (Lighting, Sky, Atmosphere, post effects). Asset URIs stay unresolved here;
 //! the renderer fetches and decodes them through its caches.
 
+pub(crate) mod adornments;
 pub mod bones;
 pub mod beams;
 pub mod build;
@@ -442,6 +443,9 @@ pub enum Geometry {
 	Wedge,
 	CornerWedge,
 	Truss { style: u32 },
+	/// A cone in the part's box, its base the disc on the +Z face, its point the -Z face's middle (a
+	/// ConeHandleAdornment's piece: scene::adornments).
+	Cone,
 	/// A MeshPart: the mesh asset scaled by `size / initial_size`.
 	MeshPart { mesh: String, initial_size: Vec3, fidelity: u32 },
 	/// A part modified by a SpecialMesh / BlockMesh / CylinderMesh (`mesh_type` is `Enum.MeshType`).

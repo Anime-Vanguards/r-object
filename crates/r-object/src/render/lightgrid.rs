@@ -98,7 +98,8 @@ fn fill(part: &Part) -> Option<Fill> {
 	}
 	// A part whose CFrame or size is not a number (a script's look-at along nothing leaves one) fills nothing: its box
 	// would make the grid's bounds NaN.
-	if !part.cframe.is_finite() || !part.size.is_finite() {
+	// (an adornment's pieces are light, not solid: scene::adornments)
+	if !part.cframe.is_finite() || !part.size.is_finite() || crate::scene::adornments::is_piece(part) {
 		return None;
 	}
 	// lg-shapes: a 20-stud ball, a cylinder 12 across and a 24 x 12 x 24 wedge darken the floor
@@ -124,7 +125,7 @@ fn fill(part: &Part) -> Option<Fill> {
 		Geometry::Cylinder => Some(Fill::Volume(Shape::Cylinder, 0.93)),
 		Geometry::Wedge => Some(Fill::Volume(Shape::Wedge, 1.0)),
 		Geometry::CornerWedge => Some(Fill::Volume(Shape::CornerWedge, 1.0)),
-		Geometry::MeshPart { .. } | Geometry::Union { .. } | Geometry::Collision { .. } => None,
+		Geometry::MeshPart { .. } | Geometry::Union { .. } | Geometry::Collision { .. } | Geometry::Cone => None,
 	}
 }
 

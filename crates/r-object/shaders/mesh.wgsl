@@ -1059,7 +1059,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		return vec4<f32>(surface.albedo * surface.albedo * instance.params.w + frame.ambient.w, alpha);
 	}
 	if (shading == SHADING_UNLIT) {
-		return vec4<f32>(surface.albedo, alpha);
+		// an adornment's piece: its colour² at its emission, no light (render::materials::SHADING_UNLIT)
+		return vec4<f32>(surface.albedo * instance.params.w, alpha);
 	}
 	if (shading == SHADING_FORCEFIELD) {
 		// both faces draw; the interpolated normal against the view ray (instance.color.a holds 1 -

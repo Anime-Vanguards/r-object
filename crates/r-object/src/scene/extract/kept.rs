@@ -2621,6 +2621,7 @@ fn slot_can_emit(document: &Document, instance: &Instance) -> bool {
 			"Highlight" | "Beam" | "WrapLayer" | "ParticleEmitter" | "Trail" | "Fire" | "Smoke" | "Sparkles" | "Explosion" | "ForceField" | "MaterialVariant"
 		)
 		|| super::super::constraints::is_drawn_class(class)
+		|| super::super::adornments::is_drawn_class(class)
 	{
 		return true;
 	}

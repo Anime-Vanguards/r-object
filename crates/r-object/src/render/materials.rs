@@ -8,6 +8,9 @@ pub const SHADING_STANDARD: u32 = 0;
 pub const SHADING_NEON: u32 = 1;
 pub const SHADING_GLASS: u32 = 2;
 pub const SHADING_FORCEFIELD: u32 = 3;
+/// A SelectionBox's, SelectionSphere's or HandleAdornment's piece (`scene::adornments`): no light, its albedo times the
+/// instance's emission (shaders/mesh.wgsl).
+pub const SHADING_UNLIT: u32 = 4;
 /// A Hinge's or Motor's pin and disc (`Renderer::push_joints`): their own light (shaders/mesh.wgsl).
 pub const SHADING_JOINT: u32 = 5;
 /// A constraint's pieces (`scene::constraints::is_piece`): a part's light without its specular, and none of the

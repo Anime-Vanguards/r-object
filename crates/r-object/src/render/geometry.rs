@@ -815,6 +815,38 @@ pub fn joint_cylinder() -> CpuMesh {
 	builder.finish()
 }
 
+/// A unit cone (a ConeHandleAdornment's piece): its base the disc of diameter 1 on z = 0.5, its point at (0, 0, -0.5), a
+/// regular ring of `sides` corners, smooth along its side and flat on its base.
+pub fn cone(sides: u32) -> CpuMesh {
+	let mut builder = Builder::new();
+	let point = Vec3::new(0.0, 0.0, -0.5);
+	let ring = |index: u32| {
+		let angle = (index % sides) as f32 * std::f32::consts::TAU / sides as f32;
+		Vec3::new(angle.cos() * 0.5, angle.sin() * 0.5, 0.5)
+	};
+	// the side's normal leans toward the point by the slope (radius 0.5 over height 1)
+	let normal = |index: u32| {
+		let out = ring(index) - Vec3::new(0.0, 0.0, 0.5);
+		(out.normalize() - Vec3::new(0.0, 0.0, 0.5)).normalize()
+	};
+	for index in 0..sides {
+		let (a, b) = (index, index + 1);
+		let tip = builder.vertex(point, (normal(a) + normal(b)).normalize(), Vec2::ZERO);
+		let ia = builder.vertex(ring(a), normal(a), Vec2::ZERO);
+		let ib = builder.vertex(ring(b), normal(b), Vec2::ZERO);
+		builder.triangle(tip, ib, ia);
+	}
+	let centre = builder.vertex(Vec3::new(0.0, 0.0, 0.5), Vec3::Z, Vec2::ZERO);
+	let first = builder.mesh.vertices.len() as u32;
+	for index in 0..=sides {
+		builder.vertex(ring(index), Vec3::Z, Vec2::ZERO);
+	}
+	for index in 0..sides {
+		builder.triangle(centre, first + index, first + index + 1);
+	}
+	builder.finish()
+}
+
 /// Gives vertices without a usable normal the area-weighted normal of their faces.
 fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
 	let broken: Vec<bool> = vertices.iter().map(|vertex| !(Vec3::from(vertex.normal).length_squared() > 1e-8)).collect();

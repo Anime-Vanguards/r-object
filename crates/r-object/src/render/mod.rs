@@ -1627,6 +1627,8 @@ enum Primitive {
 	Cylinder,
 	/// A joint surface's pin and disc (geometry::joint_cylinder)
 	Joint,
+	/// A ConeHandleAdornment's piece (geometry::cone)
+	Cone,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
@@ -3708,6 +3710,7 @@ impl Renderer {
 			(Primitive::CornerWedge, geometry::corner_wedge()),
 			(Primitive::Sphere, geometry::sphere(6)),
 			(Primitive::Cylinder, geometry::cylinder(6)),
+			(Primitive::Cone, geometry::cone(32)),
 			(Primitive::Joint, geometry::joint_cylinder()),
 		] {
 			let uploaded = Arc::new(GpuMesh::upload(&gpu, &format!("{kind:?}"), &mesh));
@@ -5697,6 +5700,7 @@ impl Renderer {
 			}
 			Geometry::Wedge => (primitive(Primitive::Wedge), Affine3A::from_scale(size), false),
 			Geometry::CornerWedge => (primitive(Primitive::CornerWedge), Affine3A::from_scale(size), false),
+			Geometry::Cone => (primitive(Primitive::Cone), Affine3A::from_scale(size), false),
 			Geometry::MeshPart { mesh, initial_size, .. } => {
 				// the mesh's own origin at the part, scaled by Size / InitialSize; an absent InitialSize
 				// counts as (1, 1, 1) (mesh-origin; notes/mesh.md "Placement in Studio"), and so does an
@@ -6783,6 +6787,9 @@ impl Renderer {
 			// a constraint's piece is lit as a part is without its specular (SHADING_ADORN) and leaves the occlusion out
 			// (constraint-visuals in a 0.747 client: the wall behind the pieces stays as bright beside them as away from them)
 			let adornment = crate::scene::constraints::is_piece(part);
+			// a SelectionBox's, SelectionSphere's or HandleAdornment's piece is unlit, its Color² at a skybox texel's radiance
+			// (SHADING_UNLIT, scene::adornments), and leaves the occlusion out
+			let unlit = crate::scene::adornments::is_piece(part);
 			let (mesh, local, is_mesh) = match mesh {
 				Ok((mesh, skin_stable)) => {
 					stable &= skin_stable;
@@ -7085,9 +7092,16 @@ impl Renderer {
 				flags |= TEX_GLASS_VERTEX_SKY;
 			}
 			let opacity = if forcefield || kept_glass { 1.0 - part.transparency } else { 1.0 - transparency.clamp(0.0, 1.0) };
-			let emissive = if params.shading == materials::SHADING_NEON { neon_emission(part.color) * neon_share } else { params.emissive };
+			let emissive = if unlit {
+				SKY_RADIANCE
+			} else if params.shading == materials::SHADING_NEON {
+				neon_emission(part.color) * neon_share
+			} else {
+				params.emissive
+			};
 			let colour = match (&part.surface_appearance, &part.geometry) {
 				_ if black => Vec3::ZERO,
+				_ if unlit => linear(part.color),
 				(Some(appearance), _) if appearance.alpha_mode != 0 => linear(appearance.color),
 				// a SpecialMesh texture replaces the part colour, tinted by VertexColor decoded like a
 				// colour (squared; specialmesh-placement "vc-*"); without a texture VertexColor does nothing; an
@@ -7123,7 +7137,18 @@ impl Renderer {
 				color: [base.x, base.y, base.z, opacity],
 				params: [params.roughness, params.metalness, reflectance, emissive],
 				size: [drawn_size.x, drawn_size.y, drawn_size.z, studs_per_tile],
-				flags: [if adornment { materials::SHADING_ADORN } else { params.shading }, flags, surfaces, uv_mode],
+				flags: [
+					if unlit {
+						materials::SHADING_UNLIT
+					} else if adornment {
+						materials::SHADING_ADORN
+					} else {
+						params.shading
+					},
+					flags,
+					surfaces,
+					uv_mode,
+				],
 				// parts: the material texture offset in tiles and the Organic noise's (decals use these for
 				// their tiling)
 				tiling: [offset[0], offset[1], noise_offset[0], noise_offset[1]],
@@ -7210,7 +7235,7 @@ impl Renderer {
 				glass: params.shading == materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only,
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
-				occludes: !adornment,
+				occludes: !adornment && !unlit,
 			});
 			let draws_before_joints = draws.len();
 			if !highlight_only && !part.shadow_only {
@@ -14670,6 +14695,51 @@ mod coplanar_tests {
 		// in one place: the later
 		assert!(shows_blue(middle(&[red(0.0, 0.4), blue(0.0, 0.4)])));
 		assert!(!shows_blue(middle(&[blue(0.0, 0.4), red(0.0, 0.4)])));
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+}
+
+#[cfg(test)]
+mod adornment_tests {
+	use super::*;
+
+	/// An adornment's pieces are unlit (SHADING_UNLIT): a BoxHandleAdornment of Color 0.5 grey reads 130 and white 223 in
+	/// the dark as under light, as a Roblox client draws them (the scene board's highlight probes), its adornee unseen.
+	#[test]
+	fn adornments_draw_unlit() {
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Vector3};
+
+		let state = std::env::temp_dir().join(format!("r-object-adornment-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let size = 32u32;
+		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0, 0.0, 0.0], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let middle = |grey: f32, lit: bool| -> [u8; 3] {
+			let mut model = crate::scene::build::ModelBuilder::new("Adorned");
+			let root = model.model;
+			let target = model.part(&crate::scene::build::PartSpec { name: "T".into(), size: Vec3::ONE, transparency: 1.0, ..Default::default() });
+			let handle = model.child(root, InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(6.0, 6.0, 0.2)).with_property("Color3", Color3::new(grey, grey, grey)));
+			model.set(handle, "Adornee", target);
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = if lit {
+				crate::scene::Environment { brightness: 3.0, ambient: Vec3::splat(0.5), ..Default::default() }
+			} else {
+				crate::scene::Environment { brightness: 0.0, ambient: Vec3::ZERO, outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() }
+			};
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			let pixel = &images[0].rgba[(((size / 2) * size + size / 2) * 4) as usize..][..3];
+			[pixel[0], pixel[1], pixel[2]]
+		};
+		for lit in [false, true] {
+			let grey = middle(0.5, lit);
+			assert!(grey.iter().all(|&channel| (127..=133).contains(&channel)), "0.5 grey, lit {lit}: {grey:?}");
+			let white = middle(1.0, lit);
+			assert!(white.iter().all(|&channel| (220..=226).contains(&channel)), "white, lit {lit}: {white:?}");
+		}
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
 	}

@@ -467,6 +467,7 @@ fn geometry_label(part: &Part) -> String {
 		Geometry::Wedge => "Wedge".into(),
 		Geometry::CornerWedge => "CornerWedge".into(),
 		Geometry::Truss { style } => format!("Truss {style}"),
+		Geometry::Cone => "Cone".into(),
 		Geometry::MeshPart { mesh, .. } => format!("MeshPart {}", short(mesh)),
 		Geometry::Special { mesh_type: kind, mesh, .. } => match (*kind, mesh) {
 			(mesh_type::FILE_MESH, Some(mesh)) => format!("SpecialMesh {}", short(mesh)),
@@ -510,6 +511,7 @@ fn appearance_label(part: &Part, scene: &Scene) -> String {
 fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 	match &part.geometry {
 		Geometry::Block | Geometry::Truss { .. } => vec![12],
+		Geometry::Cone => vec![64],
 		Geometry::Ball => vec![432],
 		Geometry::Cylinder => vec![96],
 		Geometry::Wedge | Geometry::CornerWedge => vec![10],
@@ -663,7 +665,8 @@ impl Analysis {
 		let mut geometry_meshes = HashMap::new();
 
 		for (index, part) in scene.parts.iter().enumerate() {
-			if kept_glass.contains(&index) {
+			// (an adornment's pieces are counted from its instance below, as a client's draws of it)
+			if kept_glass.contains(&index) || crate::scene::adornments::is_piece(part) {
 				continue;
 			}
 			let bounds = world_box(&part.cframe, part.size);

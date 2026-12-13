@@ -596,6 +596,7 @@ impl Key {
 				self.number(5);
 				self.number(*style as u64);
 			}
+			Geometry::Cone => self.number(10),
 			Geometry::MeshPart { mesh, initial_size, fidelity } => {
 				self.number(6);
 				self.text(&keyed(mesh));
