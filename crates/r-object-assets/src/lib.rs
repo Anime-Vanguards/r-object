@@ -42,6 +42,7 @@ mod apikey;
 mod broker;
 mod cache;
 mod cookie;
+mod fetcher;
 mod http;
 mod ratelimit;
 mod sniff;
@@ -58,12 +59,13 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+pub use fetcher::Fetcher;
 pub use sniff::sniff_kind;
 pub use stamp::{FileSnapshot, FileStamp};
 pub use transcode::{Transcode, TranscodeTarget, TranscodeVersion};
@@ -444,6 +446,8 @@ struct Inner {
 	inflight: Mutex<HashMap<String, Arc<Slot>>>,
 	/// Network URIs already re-downloaded in refresh mode
 	refreshed: Mutex<HashSet<String>>,
+	/// Requests of [`Fetcher::new`]s still downloading: a [`Fetcher::background`] one starts nothing meanwhile
+	awaited: AtomicUsize,
 }
 
 /// The shared asset resolver. Cheap to clone; safe to use from many threads at once.
@@ -452,8 +456,17 @@ pub struct Assets {
 	inner: Arc<Inner>,
 	offline: bool,
 	blocked: Option<Arc<OnceLock<String>>>,
-	/// [`Assets::local_only`]: set once its loads needed more than the disk.
-	local: Option<Arc<AtomicBool>>,
+	/// [`Assets::local_only`]: the first thing its loads needed more than the disk for.
+	local: Option<Arc<OnceLock<LocalMiss>>>,
+}
+
+/// Why a load through [`Assets::local_only`] could not finish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalMiss {
+	/// A file it needs has to be downloaded.
+	Download,
+	/// Another thread is loading the same thing.
+	Busy,
 }
 
 impl Assets {
@@ -482,6 +495,7 @@ impl Assets {
 				key: key_cell,
 				inflight: Mutex::new(HashMap::new()),
 				refreshed: Mutex::new(HashSet::new()),
+				awaited: AtomicUsize::new(0),
 				config,
 			}),
 			offline,
@@ -522,7 +536,7 @@ impl Assets {
 
 	/// A view for one load that must not wait for the network. It reads like the handle it is made of,
 	/// remembered refusals included, up to the first file that has to be downloaded: from there every
-	/// lookup fails and [`Assets::local_missed`] is true. What was made after a miss may be a stand-in,
+	/// lookup fails and [`Assets::local_miss`] says why. What was made after a miss may be a stand-in,
 	/// so nobody may keep it.
 	pub fn local_only(&self) -> Self {
 		Self { local: Some(Arc::default()), ..self.clone() }
@@ -533,15 +547,15 @@ impl Assets {
 		self.local.is_some()
 	}
 
-	/// Whether this [`Assets::local_only`] view needed something that is not on disk.
-	pub fn local_missed(&self) -> bool {
-		self.local.as_ref().is_some_and(|missed| missed.load(Ordering::Acquire))
+	/// Why this [`Assets::local_only`] view cannot finish its load without waiting, if it cannot.
+	pub fn local_miss(&self) -> Option<LocalMiss> {
+		self.local.as_ref()?.get().copied()
 	}
 
-	/// Marks this [`Assets::local_only`] view's load as one it cannot finish without waiting.
-	pub fn note_local_miss(&self) {
-		if let Some(missed) = &self.local {
-			missed.store(true, Ordering::Release);
+	/// Notes why this [`Assets::local_only`] view cannot finish its load (the first reason stays).
+	pub fn note_local_miss(&self, miss: LocalMiss) {
+		if let Some(local) = &self.local {
+			local.get_or_init(|| miss);
 		}
 	}
 
@@ -1086,7 +1100,7 @@ impl Assets {
 		{
 			return Ok(Fetched { uri: uri.to_string(), bytes, source: Source::DiskCache });
 		}
-		if self.offline || self.local_missed() {
+		if self.offline || self.local_miss().is_some() {
 			return Err(AssetError::Offline { uri: uri.to_string() });
 		}
 		let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -1096,7 +1110,7 @@ impl Assets {
 			return Err(refused(uri, refusal));
 		}
 		if self.is_local_only() {
-			self.note_local_miss();
+			self.note_local_miss(LocalMiss::Download);
 			return Err(AssetError::Offline { uri: uri.to_string() });
 		}
 

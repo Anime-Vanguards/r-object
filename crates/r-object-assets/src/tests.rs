@@ -1954,9 +1954,10 @@ fn a_local_only_view_reads_the_disk_and_never_waits_for_the_network() {
 	assert_eq!(local.fetch("rbxassetid://500").unwrap().source, Source::DiskCache);
 	// a remembered refusal is the answer the network would get, so it is no miss
 	assert!(!matches!(local.fetch("rbxassetid://404"), Err(AssetError::Offline { .. }) | Ok(_)));
-	assert!(!local.local_missed());
+	assert_eq!(local.local_miss(), None);
 	assert!(matches!(local.fetch("rbxassetid://501"), Err(AssetError::Offline { .. })));
-	assert!(local.local_missed() && !online.local_missed() && !online.local_only().local_missed());
+	assert_eq!(local.local_miss(), Some(crate::LocalMiss::Download));
+	assert_eq!((online.local_miss(), online.local_only().local_miss()), (None, None));
 	assert_eq!(ad.requests().len(), before);
 	// the miss is the view's alone
 	assert_eq!(online.fetch("rbxassetid://501").unwrap().source, Source::Network);
@@ -2135,4 +2136,111 @@ fn old_avatar_meshes_read_the_files_they_match() {
 		error.to_string(),
 		"rbxasset://fonts/head.mesh: no Roblox Studio or Player install found to read it from (install one, or set R_OBJECT_ROBLOX_CONTENT to a Roblox content folder)"
 	);
+}
+
+// --- Fetcher: downloads for a window that is drawing ----------------------------------------------
+
+/// A fetcher with no ranks whose finished tickets arrive on the receiver.
+fn fetcher(a: &Assets, packs: fn(&[u8]) -> u32) -> (crate::Fetcher<u64>, std::sync::mpsc::Receiver<u64>) {
+	let (done, finished) = std::sync::mpsc::channel();
+	(crate::Fetcher::new(a, packs, |_| None, move |ticket| _ = done.send(ticket)), finished)
+}
+
+fn next_ticket(finished: &std::sync::mpsc::Receiver<u64>) -> u64 {
+	finished.recv_timeout(Duration::from_secs(20)).expect("a request was never told of")
+}
+
+#[test]
+fn a_fetcher_looks_requests_up_together_and_tells_of_each() {
+	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
+	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let a = assets(AssetConfig::new(temp_state("fetcher")), endpoints(&ad, &cdn), true);
+	let (fetcher, finished) = fetcher(&a, |_| 0);
+	let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
+	// (a file two requests want is downloaded once, and a request of two files waits for both)
+	for id in 1..=20 {
+		fetcher.request(id, &[asset(id), asset(1)]);
+	}
+	let mut told: Vec<u64> = (0..20).map(|_| next_ticket(&finished)).collect();
+	told.sort_unstable();
+	assert_eq!(told, (1..=20).collect::<Vec<_>>());
+	assert_eq!(cdn.requests().len(), 20);
+	let asked = ad.requests().len();
+	assert!(asked <= 6, "20 files in a few lookups, not one each: {asked}");
+	for id in 1..=20 {
+		assert_eq!(a.fetch(&format!("rbxassetid://{id}")).unwrap().source, Source::DiskCache);
+	}
+	// on disk already, or nothing to download at all: told of at once, nothing asked
+	fetcher.request(21, &[asset(3)]);
+	fetcher.request(22, &[]);
+	assert_eq!((next_ticket(&finished), next_ticket(&finished)), (21, 22));
+	assert_eq!(ad.requests().len(), asked);
+}
+
+#[test]
+fn a_fetcher_follows_packs_and_stand_ins_before_it_tells() {
+	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
+	let ad = batch_server(cdn.origin(), vec![7], vec![(8, 404)]);
+	let a = assets(AssetConfig::new(temp_state("fetcher-packs")), endpoints(&ad, &cdn), true);
+	let (fetcher, finished) = fetcher(&a, |bytes| if bytes == KTX2 { 3 } else { 0 });
+	let image = |id: u64| crate::Download::Transcode(format!("rbxassetid://{id}"), Transcode::Image);
+	fetcher.request(7, &[image(7)]);
+	assert_eq!(next_ticket(&finished), 7);
+	for pack in 0..3 {
+		assert_eq!(a.fetch_transcode("rbxassetid://7", Transcode::Image, pack).unwrap().source, Source::DiskCache);
+	}
+	// no transcode: its upload
+	fetcher.request(9, &[image(9)]);
+	assert_eq!(next_ticket(&finished), 9);
+	assert_eq!(a.fetch("rbxassetid://9").unwrap().source, Source::DiskCache);
+	// refused: told of all the same
+	fetcher.request(8, &[image(8)]);
+	assert_eq!(next_ticket(&finished), 8);
+}
+
+#[test]
+fn a_fetcher_tells_of_a_small_file_while_a_large_one_downloads() {
+	let (release, gate) = std::sync::mpsc::channel::<()>();
+	let gate = Mutex::new(gate);
+	let cdn = MockServer::start(move |r| {
+		if r.path == "/cdn/1" {
+			let _ = gate.lock().recv_timeout(Duration::from_secs(20));
+		}
+		Reply::bytes(MESH)
+	});
+	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let a = assets(AssetConfig::new(temp_state("fetcher-slow")), endpoints(&ad, &cdn), true);
+	let (fetcher, finished) = fetcher(&a, |_| 0);
+	fetcher.request(1, &[crate::Download::Asset("rbxassetid://1".into())]);
+	fetcher.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
+	assert_eq!(next_ticket(&finished), 2, "a file waited for another's download");
+	release.send(()).unwrap();
+	assert_eq!(next_ticket(&finished), 1);
+}
+
+#[test]
+fn a_background_fetcher_starts_nothing_while_a_window_waits() {
+	let (release, gate) = std::sync::mpsc::channel::<()>();
+	let gate = Mutex::new(gate);
+	let cdn = MockServer::start(move |r| {
+		if r.path == "/cdn/1" {
+			let _ = gate.lock().recv_timeout(Duration::from_secs(20));
+		}
+		Reply::bytes(MESH)
+	});
+	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let a = assets(AssetConfig::new(temp_state("fetcher-background")), endpoints(&ad, &cdn), true);
+	let (window, on_screen) = fetcher(&a, |_| 0);
+	let (done, finished) = std::sync::mpsc::channel();
+	let later = crate::Fetcher::background(&a, |_| 0, 4, move |ticket: u64| _ = done.send(ticket));
+	window.request(1, &[crate::Download::Asset("rbxassetid://1".into())]);
+	later.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
+	assert!(finished.recv_timeout(Duration::from_millis(300)).is_err(), "a background download ran beside a window's");
+	release.send(()).unwrap();
+	assert_eq!((next_ticket(&on_screen), next_ticket(&finished)), (1, 2));
+	// a window closed with a download on its way holds nothing back
+	window.request(3, &[crate::Download::Asset("rbxassetid://1234".into())]);
+	drop(window);
+	later.request(4, &[crate::Download::Asset("rbxassetid://4".into())]);
+	assert_eq!(next_ticket(&finished), 4);
 }

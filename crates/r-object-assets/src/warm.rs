@@ -56,8 +56,8 @@ pub struct WarmReport {
 }
 
 #[derive(Clone, Debug)]
-struct Item {
-	key: String,
+pub(crate) struct Item {
+	pub(crate) key: String,
 	uri: String,
 	canonical: String,
 	id: u64,
@@ -99,7 +99,7 @@ enum Job {
 }
 
 /// Where a batch request placed an item.
-enum Place {
+pub(crate) enum Place {
 	Url(String),
 	/// The asset has no such transcode.
 	NoTranscode,
@@ -114,7 +114,7 @@ enum Place {
 /// What became of an item: downloaded (with the packs a pack 0 lists), without a transcode, still
 /// being made, failed.
 #[derive(Clone, Copy)]
-enum Outcome {
+pub(crate) enum Outcome {
 	Downloaded { packs: u32 },
 	NoTranscode,
 	Generating,
@@ -170,32 +170,9 @@ impl Assets {
 		if self.offline {
 			return report;
 		}
-		let wanted = self.inner.config.transcode_version;
 		let mut seen = HashSet::new();
 		let mut round = Vec::new();
-		for download in downloads {
-			let (uri, transcode, mesh) = match download {
-				Download::Asset(uri) => (uri, None, false),
-				Download::Transcode(uri, transcode) => (uri, Some(*transcode), false),
-				Download::Mesh(uri) => (uri, None, self.inner.config.mesh_lods),
-			};
-			let Ok(ContentId::Asset { id, version }) = ContentId::parse(uri) else {
-				continue;
-			};
-			let canonical = ContentId::Asset { id, version }.canonical();
-			let item = |key: String, kind: Kind| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted };
-			match transcode {
-				None if mesh => {
-					let key = transcode::mesh_cache_key(&canonical);
-					// refused before: its upload is what a fetch draws
-					let refused = !self.inner.config.refresh && !self.on_disk(&key) && self.inner.disk.read_refusal(&key, now()).is_some();
-					let (key, kind) = if refused { (canonical.clone(), Kind::Plain) } else { (key, Kind::Mesh) };
-					self.consider(item(key, kind), &mut seen, &mut round, &mut report);
-				}
-				None => self.consider(item(canonical.clone(), Kind::Plain), &mut seen, &mut round, &mut report),
-				Some(transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain), transcode, packs, &mut seen, &mut round, &mut report),
-			}
-		}
+		self.queue_downloads(downloads, packs, &mut seen, &mut round, &mut report);
 		// 7rdo transcodes being made (where nothing stands in), asked for again together after each wait a
 		// fetch would make
 		let mut pending: Vec<Item> = Vec::new();
@@ -228,43 +205,81 @@ impl Assets {
 			let outcomes = self.fetch_items(&round, packs, &mut report);
 			let mut next = Vec::new();
 			for (item, outcome) in round.iter().zip(outcomes) {
-				match (item.kind, outcome) {
-					(Kind::Pack(transcode, 0), Outcome::Downloaded { packs }) => {
-						for pack in 1..packs.min(MAX_PACKS) {
-							let follow = Item { key: transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, item.at), kind: Kind::Pack(transcode, pack), ..item.clone() };
-							self.consider(follow, &mut seen, &mut next, &mut report);
-						}
-					}
-					// a version-8 pack that is not to be had: the 7rdo one stands in, as assetdelivery answers a
-					// client asking [8, 7rdo]
-					(Kind::Pack(transcode, pack), Outcome::Generating) if item.at.fallback().is_some() => {
-						self.remember_refusal(&item.key, 406, None, now());
-						let older = item.at.fallback().unwrap_or_default();
-						if pack == 0 {
-							self.queue_transcode(&Item { at: older, ..item.clone() }, transcode, packs, &mut seen, &mut next, &mut report);
-						} else {
-							let key = transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, older);
-							self.consider(Item { key, at: older, ..item.clone() }, &mut seen, &mut next, &mut report);
-						}
-					}
-					(Kind::Mesh, Outcome::Downloaded { .. }) => {}
-					// a mesh without its levels' representation (refused, being made, failed) is drawn from its upload
-					(Kind::Mesh, _) => {
-						let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
-						self.consider(upload, &mut seen, &mut next, &mut report);
-					}
-					// an image without a transcode is drawn from its upload
-					(Kind::Pack(Transcode::Image, 0), Outcome::NoTranscode) => {
-						let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
-						self.consider(upload, &mut seen, &mut next, &mut report);
-					}
-					(_, Outcome::Generating) => pending.push(item.clone()),
-					_ => {}
+				if self.follow(item, outcome, packs, &mut seen, &mut next, &mut report) {
+					pending.push(item.clone());
 				}
 			}
 			round = next;
 		}
 		report
+	}
+
+	/// Queues the files `downloads` are made of that are not on disk.
+	pub(crate) fn queue_downloads(&self, downloads: &[Download], packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
+		let wanted = self.inner.config.transcode_version;
+		for download in downloads {
+			let (uri, transcode, mesh) = match download {
+				Download::Asset(uri) => (uri, None, false),
+				Download::Transcode(uri, transcode) => (uri, Some(*transcode), false),
+				Download::Mesh(uri) => (uri, None, self.inner.config.mesh_lods),
+			};
+			let Ok(ContentId::Asset { id, version }) = ContentId::parse(uri) else {
+				continue;
+			};
+			let canonical = ContentId::Asset { id, version }.canonical();
+			let item = |key: String, kind: Kind| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted };
+			match transcode {
+				None if mesh => {
+					let key = transcode::mesh_cache_key(&canonical);
+					// refused before: its upload is what a fetch draws
+					let refused = !self.inner.config.refresh && !self.on_disk(&key) && self.inner.disk.read_refusal(&key, now()).is_some();
+					let (key, kind) = if refused { (canonical.clone(), Kind::Plain) } else { (key, Kind::Mesh) };
+					self.consider(item(key, kind), seen, round, report);
+				}
+				None => self.consider(item(canonical.clone(), Kind::Plain), seen, round, report),
+				Some(transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain), transcode, packs, seen, round, report),
+			}
+		}
+	}
+
+	/// Queues what `item`'s `outcome` leads to: a transcode's other packs, or what stands in for a file that
+	/// is not to be had. True for one still being made with nothing to stand in for it: worth
+	/// asking for again.
+	pub(crate) fn follow(&self, item: &Item, outcome: Outcome, packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, next: &mut Vec<Item>, report: &mut WarmReport) -> bool {
+		match (item.kind, outcome) {
+			(Kind::Pack(transcode, 0), Outcome::Downloaded { packs }) => {
+				for pack in 1..packs.min(MAX_PACKS) {
+					let follow = Item { key: transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, item.at), kind: Kind::Pack(transcode, pack), ..item.clone() };
+					self.consider(follow, seen, next, report);
+				}
+			}
+			// a version-8 pack that is not to be had: the 7rdo one stands in, as assetdelivery answers a
+			// client asking [8, 7rdo]
+			(Kind::Pack(transcode, pack), Outcome::Generating) if item.at.fallback().is_some() => {
+				self.remember_refusal(&item.key, 406, None, now());
+				let older = item.at.fallback().unwrap_or_default();
+				if pack == 0 {
+					self.queue_transcode(&Item { at: older, ..item.clone() }, transcode, packs, seen, next, report);
+				} else {
+					let key = transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, older);
+					self.consider(Item { key, at: older, ..item.clone() }, seen, next, report);
+				}
+			}
+			(Kind::Mesh, Outcome::Downloaded { .. }) => {}
+			// a mesh without its levels' representation (refused, being made, failed) is drawn from its upload
+			(Kind::Mesh, _) => {
+				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
+				self.consider(upload, seen, next, report);
+			}
+			// an image without a transcode is drawn from its upload
+			(Kind::Pack(Transcode::Image, 0), Outcome::NoTranscode) => {
+				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
+				self.consider(upload, seen, next, report);
+			}
+			(_, Outcome::Generating) => return true,
+			_ => {}
+		}
+		false
 	}
 
 	/// Queues every pack of a transcode (`item` names its asset and, as `at`, the version): a cached pack 0
@@ -378,7 +393,7 @@ impl Assets {
 	/// `items`' locations, in their order: one batch request with the account's credential (the cookie
 	/// or the account broker) when there is one; with an API key, a batch without, the key's route for
 	/// each item it refused, then a batch with the account's credential for what is still refused.
-	fn locate(&self, items: &[Item]) -> Vec<Place> {
+	pub(crate) fn locate(&self, items: &[Item]) -> Vec<Place> {
 		let Some(key) = self.api_key() else {
 			return self.locate_batch(items, self.credential());
 		};
@@ -495,7 +510,7 @@ impl Assets {
 	}
 
 	/// Downloads one located item into the disk cache (a refusal is remembered as a fetch would).
-	fn download_item(&self, item: &Item, place: Place, packs: &(dyn Fn(&[u8]) -> u32 + Sync), totals: &Mutex<WarmReport>) -> Outcome {
+	pub(crate) fn download_item(&self, item: &Item, place: Place, packs: &(dyn Fn(&[u8]) -> u32 + Sync), totals: &Mutex<WarmReport>) -> Outcome {
 		let failed = || {
 			totals.lock().failed += 1;
 			Outcome::Failed

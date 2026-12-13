@@ -648,12 +648,12 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		}
 		// a load that must not wait joins nobody's, and what it made without a file it lacked is never kept
 		if self.entries.lock().get(key).is_some_and(|entry| entry.cell.get().is_none()) {
-			assets.note_local_miss();
+			assets.note_local_miss(r_object_assets::LocalMiss::Busy);
 			return Err(anyhow!("loading on another thread"));
 		}
 		self.load_checked(key, assets.is_offline_view(), || {
 			let made = load();
-			if assets.local_missed() { Err(LoadError::Uncached(anyhow!("not on disk"))) } else { made }
+			if assets.local_miss().is_some() { Err(LoadError::Uncached(anyhow!("not on disk"))) } else { made }
 		})
 	}
 

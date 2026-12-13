@@ -1,11 +1,13 @@
 //! A window can omit parts and maps while their assets load. A normal render
 //! of the same clip (including a screenshot) always resolves the complete material.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Instant;
 
 use parking_lot::Mutex;
+use r_object_assets::{Download, LocalMiss, Transcode};
 
 use super::resources::{GpuTexture, TextureUse};
 use super::{ClipKept, PartMaterial, RenderStats, Renderer, Scene, ViewImage, ViewRequest, transcode};
@@ -42,11 +44,35 @@ fn local_lane() -> bool {
 	*LOCAL.get_or_init(|| std::env::var("R_OBJECT_STREAM_LOCAL").as_deref() != Ok("0"))
 }
 
+/// `R_OBJECT_STREAM_BATCH=0`: each download is looked up and fetched by the thread that loads it.
+fn batched() -> bool {
+	static BATCHED: OnceLock<bool> = OnceLock::new();
+	*BATCHED.get_or_init(|| std::env::var("R_OBJECT_STREAM_BATCH").as_deref() != Ok("0"))
+}
+
+impl Key {
+	/// The files a load of this reads from the network, as far as its name says.
+	fn downloads(&self) -> Vec<Download> {
+		match self {
+			Key::Image(uri, _) => match (uri.strip_prefix(super::texels::MASK_PREFIX), transcode::parse_layer_key(uri)) {
+				(Some(mask), _) => vec![Download::Transcode(mask.to_owned(), Transcode::Image)],
+				(None, Some((layer, asset))) => vec![Download::Transcode(asset.to_owned(), layer)],
+				// (a map drawn from its full-size upload is no download the batch can name)
+				(None, None) => vec![Download::Asset(uri.clone())],
+			},
+			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Mesh(uri.clone())],
+			Key::Union(uri) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
+			Key::InlineUnion(_) | Key::Sky | Key::Detail => Vec::new(),
+		}
+	}
+}
+
 #[derive(Default)]
 pub(super) struct Loads {
 	queue: OnceLock<mpsc::SyncSender<Key>>,
 	worker_assets: OnceLock<r_object_assets::Assets>,
-	pending: Mutex<HashSet<Key>>,
+	/// What is on its way, and when a draw last asked for it: the latest is downloaded first.
+	pending: Mutex<HashMap<Key, Instant>>,
 	images: Mutex<HashSet<String>>,
 	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
@@ -223,20 +249,48 @@ impl MapStream {
 		}
 		// unbounded: what it holds is in `pending`, each key once
 		let (download, downloads) = mpsc::channel::<Key>();
+		let reader = renderer.with_assets(assets.clone());
+		let read = move |loads: &Loads, key: &Key| {
+			let local = reader.with_assets(reader.assets.local_only());
+			loads.load(&local, key);
+			local.assets.local_miss()
+		};
+		let read = Arc::new(read);
+		// what the batch has downloaded is on disk: read on threads of its own too, so that a download it
+		// could not make, left to the downloading threads, stands in front of none
+		let fetcher = batched().then(|| {
+			let (ready, landed) = mpsc::channel::<Key>();
+			let (read, download) = (read.clone(), download.clone());
+			Self::spawn(LOCAL_WORKERS, "r-object-landed", landed, loads, move |loads, key| {
+				if read(loads, &key).is_none() || download.send(key.clone()).is_err() {
+					loads.finish(&key);
+				}
+			});
+			let wanted = Arc::downgrade(loads);
+			let rank = move |key: &Key| wanted.upgrade()?.pending.lock().get(key).copied();
+			r_object_assets::Fetcher::new(&assets, transcode::transcode_packs, rank, move |key| {
+				let _ = ready.send(key);
+			})
+		});
 		Self::spawn(WORKERS, "r-object-map", downloads, loads, move |loads, key| {
 			loads.load(&downloader, &key);
 			loads.finish(&key);
 		});
-		let reader = renderer.with_assets(assets);
 		Self::spawn(LOCAL_WORKERS, "r-object-disk", receive, loads, move |loads, key| {
 			// (the detail maps are read past the caches that drop an unfinished load)
-			let done = !matches!(key, Key::Detail) && {
-				let local = reader.with_assets(reader.assets.local_only());
-				loads.load(&local, &key);
-				!local.assets.local_missed()
-			};
-			if done || download.send(key.clone()).is_err() {
-				loads.finish(&key);
+			let miss = if matches!(key, Key::Detail) { Some(LocalMiss::Busy) } else { read(loads, &key) };
+			match (miss, &fetcher) {
+				(None, _) => loads.finish(&key),
+				(Some(LocalMiss::Download), Some(fetcher)) => {
+					let downloads = key.downloads();
+					fetcher.request(key, &downloads);
+				}
+				// (another thread's load of the same thing is joined on the downloading threads)
+				_ => {
+					if download.send(key.clone()).is_err() {
+						loads.finish(&key);
+					}
+				}
 			}
 		});
 		send
@@ -297,7 +351,7 @@ impl MapStream {
 			return false;
 		}
 		let key = (uri.to_string(), usage);
-		if self.loads.get().is_some_and(|loads| loads.pending.lock().contains(&Key::Image(key.0.clone(), usage))) {
+		if self.loads.get().is_some_and(|loads| loads.pending.lock().contains_key(&Key::Image(key.0.clone(), usage))) {
 			return true;
 		}
 		if let Some(texture) = renderer.textures.get(&key) {
@@ -360,7 +414,7 @@ impl Loads {
 					let scene = Scene { environment, ..Default::default() };
 					let maps = worker.environment(&scene, &mut Vec::new(), &mut 0);
 					let mut sky = self.sky.lock();
-					if worker.assets.local_missed() {
+					if worker.assets.local_miss().is_some() {
 						// made without a file it lacks: made again, unless a newer one is wanted by now
 						sky.wanted.get_or_insert(scene.environment);
 					} else {
@@ -437,7 +491,7 @@ impl Loads {
 		self.requested.store(true, Ordering::Release);
 		let queue = self.queue.get_or_init(|| MapStream::workers(renderer, self));
 		let mut pending = self.pending.lock();
-		if pending.insert(key.clone()) {
+		if pending.insert(key.clone(), Instant::now()).is_none() {
 			match queue.try_send(key) {
 				Ok(()) => {}
 				Err(mpsc::TrySendError::Full(key)) => {
@@ -733,8 +787,8 @@ mod tests {
 		loads.schedule(&renderer, image.clone());
 		{
 			let mut pending = loads.pending.lock();
-			loads.done.wait_while_for(&mut pending, |keys| keys.contains(&image), Duration::from_secs(20));
-			assert!(!pending.contains(&image), "a local file waited behind a download");
+			loads.done.wait_while_for(&mut pending, |keys| keys.contains_key(&image), Duration::from_secs(20));
+			assert!(!pending.contains_key(&image), "a local file waited behind a download");
 			assert_eq!(pending.len(), stuck.len());
 		}
 		drop(closed);
