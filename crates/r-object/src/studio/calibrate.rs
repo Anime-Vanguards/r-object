@@ -4541,6 +4541,7 @@ pub fn experiment(name: &str) -> Result<Experiment> {
 		"light-particle-narrow" => lights::light_particle_narrow(),
 		"light-particle-cut" => lights::light_particle_cut(),
 		"light-graze-more" => lights::light_graze_more(),
+		"light-knife-edge" => lights::light_knife_edge(),
 		"gui-surface-basics" => guis::gui_surface_basics(),
 		"gui-billboard-basics" => guis::gui_billboard_basics(),
 		"gui-light" => guis::gui_light(),

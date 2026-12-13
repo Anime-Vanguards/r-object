@@ -1,20 +1,24 @@
 // Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`), fused into one streaming
 // compute pass over all faces in parallel using workgroup shared memory: each workgroup walks down a
-// 32x64 moment tile four depth rows at a time, warping each depth texel once into a small row buffer,
-// row-blurring into a 16-row ring buffer, and column-blurring finished moment rows straight into the
-// output array layer. Matches shadow_blur.wgsl's `fs_point_shadow_rows` + `fs_point_shadow_cols`
-// bit-for-bit without intermediate row-target VRAM traffic or per-face render-pass barriers.
+// 32x64 moment tile four moment rows at a time, averaging each moment texel's depth texels' warped
+// moments once into a small row buffer, blurring the row with the face's Gaussian into a 32-row ring
+// buffer, and blurring finished columns of the ring straight into the output array layer. Matches
+// shadow_blur.wgsl's `fs_point_shadow_rows` + `fs_point_shadow_cols` without intermediate row-target VRAM
+// traffic or per-face render-pass barriers.
 
-const POINT_SHADOW_WARP: f32 = 16.7;
-const POINT_SHADOW_BOX: f32 = 0.02734;
+const POINT_SHADOW_WARP: f32 = 11.5;
 const TILE_W: u32 = 32u;
 const TILE_H: u32 = 64u;
 const STEP_Y: u32 = 4u;
-const MAX_SRC_W: u32 = 80u;
-const RING_H: u32 = 16u;
+// the Gaussian's reach each way in moment texels this pass takes (render::point_light_moments draws a face
+// whose reach is longer with the fragment passes), the row buffer's width TILE_W + 2 POINT_SHADOW_MAX_REACH
+// and the ring's rows, at least 2 POINT_SHADOW_MAX_REACH + 1 + STEP_Y
+const POINT_SHADOW_MAX_REACH: i32 = 13;
+const MAX_SRC_W: u32 = 58u;
+const RING_H: u32 = 32u;
 
 struct PointShadowFace {
-	// near, far, range, face tangent span
+	// near, far, range, the Gaussian's sigma in moment texels
 	params: vec4<f32>,
 	// map_size, moment_size, depth_layer, out_layer
 	layers: vec4<u32>,
@@ -28,8 +32,38 @@ struct PointShadowFace {
 @group(0) @binding(1) var light_depth_array: texture_depth_2d_array;
 @group(0) @binding(2) var point_moments: texture_storage_2d_array<rg32float, write>;
 
-var<workgroup> row_w: array<vec2<f32>, 320>;  // STEP_Y * MAX_SRC_W (2.5 KB)
-var<workgroup> ring: array<vec2<f32>, 512>;   // RING_H * TILE_W (4.0 KB)
+var<workgroup> row_w: array<vec2<f32>, 232>;  // STEP_Y * MAX_SRC_W (1.8 KB)
+var<workgroup> ring: array<vec2<f32>, 1024>;  // RING_H * TILE_W (8.0 KB)
+
+// The Gaussian's reach each way and its weight `offset` moment texels from the middle (shadow_blur.wgsl's alike)
+fn point_shadow_reach(sigma: f32) -> i32 {
+	return i32(ceil(2.4 * sigma));
+}
+
+fn point_shadow_gauss(offset: i32, sigma: f32) -> f32 {
+	let d = f32(offset) / sigma;
+	return exp(-0.5 * d * d);
+}
+
+// The warped moments (w, w²) averaged over the depth texels moment texel `texel` covers
+fn point_shadow_texel(texel: vec2<i32>, face: PointShadowFace) -> vec2<f32> {
+	let scale = i32(face.layers.x / face.layers.y);
+	let last = i32(face.layers.x) - 1;
+	let near = face.params.x;
+	let far = face.params.y;
+	let range = face.params.z;
+	var sum = vec2<f32>(0.0);
+	for (var y = 0; y < scale; y++) {
+		for (var x = 0; x < scale; x++) {
+			let at = clamp(texel * scale + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(last));
+			let stored = textureLoad(light_depth_array, at, i32(face.layers.z), 0);
+			let z = select(min(far * near / (far - stored * (far - near)) / range, 1.0), 1.0, stored >= 1.0);
+			let w = -exp(-POINT_SHADOW_WARP * z);
+			sum += vec2<f32>(w, w * w);
+		}
+	}
+	return sum / f32(scale * scale);
+}
 
 @compute @workgroup_size(32, 4, 1)
 fn cs_point_shadow_moments(
@@ -37,47 +71,25 @@ fn cs_point_shadow_moments(
 	@builtin(local_invocation_id) lid: vec3<u32>,
 ) {
 	let face = faces[wg_id.z];
-	let map_size_i = i32(face.layers.x);
 	let moment_size_i = i32(face.layers.y);
-	let map_size = f32(face.layers.x);
-	let moment_size = f32(face.layers.y);
-	let scale = map_size / moment_size;
-	let last = map_size_i - 1;
-	let depth_layer = i32(face.layers.z);
 	let out_layer = i32(face.layers.w);
-	let width = POINT_SHADOW_BOX * map_size / face.params.w;
-	let half_w = 0.5 * width;
+	let sigma = max(face.params.w, 1e-3);
+	let reach = min(point_shadow_reach(sigma), POINT_SHADOW_MAX_REACH);
+	var norm = 0.0;
+	for (var d = -reach; d <= reach; d++) {
+		norm += point_shadow_gauss(d, sigma);
+	}
 
 	let mx0 = i32((wg_id.x + face.tile.x) * TILE_W);
 	let my0 = i32((wg_id.y + face.tile.y) * TILE_H);
-	let mx_last = min(mx0 + i32(TILE_W) - 1, moment_size_i - 1);
 	let my_end = min(my0 + i32(TILE_H), moment_size_i);
-	let my_last = my_end - 1;
-
-	let x_base = i32(floor((f32(mx0) + 0.5) * scale - half_w));
-	let x_end = i32(floor((f32(mx_last) + 0.5) * scale + half_w));
-	let y_base = i32(floor((f32(my0) + 0.5) * scale - half_w));
-	let y_end = i32(floor((f32(my_last) + 0.5) * scale + half_w));
-	let src_w = u32(x_end - x_base + 1);
-	let src_h = u32(y_end - y_base + 1);
+	let x_base = mx0 - reach;
+	let y_base = my0 - reach;
+	let src_w = TILE_W + u32(2 * reach);
+	let src_h = u32(my_end - my0 + 2 * reach);
 
 	let mx = mx0 + i32(lid.x);
 	let mx_valid = mx < moment_size_i;
-	let cx = (f32(mx) + 0.5) * scale;
-	let lo_x = cx - half_w;
-	let hi_x = cx + half_w;
-	let x0 = i32(floor(lo_x));
-	let x1 = i32(floor(hi_x));
-	let sx0 = u32(x0 - x_base);
-	let sx1 = u32(x1 - x_base);
-	let wx0 = f32(x0 + 1) - lo_x;
-	let wx1 = hi_x - f32(x1);
-	let single_x = x0 == x1;
-	let single_wx = max(min(hi_x, f32(x0 + 1)) - max(lo_x, f32(x0)), 0.0);
-
-	let near = face.params.x;
-	let far = face.params.y;
-	let range = face.params.z;
 	let row_off = lid.y * MAX_SRC_W;
 	let steps = (src_h + STEP_Y - 1u) / STEP_Y;
 	var next_my = my0;
@@ -86,61 +98,35 @@ fn cs_point_shadow_moments(
 		let sy_base = step * STEP_Y;
 		let sy = sy_base + lid.y;
 		if (sy < src_h) {
-			let py = clamp(y_base + i32(sy), 0, last);
+			let py = clamp(y_base + i32(sy), 0, moment_size_i - 1);
 			for (var sx = lid.x; sx < src_w; sx += TILE_W) {
-				let px = clamp(x_base + i32(sx), 0, last);
-				let stored = textureLoad(light_depth_array, vec2<i32>(px, py), depth_layer, 0);
-				let z = select(min(far * near / (far - stored * (far - near)) / range, 1.0), 1.0, stored >= 1.0);
-				let w = -exp(-POINT_SHADOW_WARP * z);
-				row_w[row_off + sx] = vec2<f32>(w, w * w);
+				let px = clamp(x_base + i32(sx), 0, moment_size_i - 1);
+				row_w[row_off + sx] = point_shadow_texel(vec2<i32>(px, py), face);
 			}
 		}
 		workgroupBarrier();
 
 		if (sy < src_h && mx_valid) {
 			var sum = vec2<f32>(0.0);
-			if (single_x) {
-				sum = single_wx * row_w[row_off + sx0];
-			} else {
-				sum = wx0 * row_w[row_off + sx0];
-				for (var s = sx0 + 1u; s < sx1; s++) {
-					sum += row_w[row_off + s];
-				}
-				sum += wx1 * row_w[row_off + sx1];
+			for (var d = -reach; d <= reach; d++) {
+				sum += point_shadow_gauss(d, sigma) * row_w[row_off + u32(i32(lid.x) + reach + d)];
 			}
-			ring[(sy & (RING_H - 1u)) * TILE_W + lid.x] = sum / width;
+			ring[(sy & (RING_H - 1u)) * TILE_W + lid.x] = sum / norm;
 		}
 		workgroupBarrier();
 
 		let y_hi_done = y_base + i32(min(sy_base + STEP_Y, src_h)) - 1;
 		let my = next_my + i32(lid.y);
-		if (my < my_end) {
-			let cy = (f32(my) + 0.5) * scale;
-			let lo_y = cy - half_w;
-			let hi_y = cy + half_w;
-			let y0 = i32(floor(lo_y));
-			let y1 = i32(floor(hi_y));
-			if (y1 <= y_hi_done && mx_valid) {
-				let sy0 = u32(y0 - y_base);
-				let sy1 = u32(y1 - y_base);
-				var sum = vec2<f32>(0.0);
-				if (y0 == y1) {
-					let weight = max(min(hi_y, f32(y0 + 1)) - max(lo_y, f32(y0)), 0.0);
-					sum = weight * ring[(sy0 & (RING_H - 1u)) * TILE_W + lid.x];
-				} else {
-					let wy0 = f32(y0 + 1) - lo_y;
-					let wy1 = hi_y - f32(y1);
-					sum = wy0 * ring[(sy0 & (RING_H - 1u)) * TILE_W + lid.x];
-					for (var s = sy0 + 1u; s < sy1; s++) {
-						sum += ring[(s & (RING_H - 1u)) * TILE_W + lid.x];
-					}
-					sum += wy1 * ring[(sy1 & (RING_H - 1u)) * TILE_W + lid.x];
-				}
-				textureStore(point_moments, vec2<i32>(mx, my), out_layer, vec4<f32>(sum / width, 0.0, 0.0));
+		if (my < my_end && my + reach <= y_hi_done && mx_valid) {
+			var sum = vec2<f32>(0.0);
+			for (var d = -reach; d <= reach; d++) {
+				let s = u32(my + d - y_base);
+				sum += point_shadow_gauss(d, sigma) * ring[(s & (RING_H - 1u)) * TILE_W + lid.x];
 			}
+			textureStore(point_moments, vec2<i32>(mx, my), out_layer, vec4<f32>(sum / norm, 0.0, 0.0));
 		}
 		for (var r = 0; r < 4; r++) {
-			if (next_my < my_end && i32(floor((f32(next_my) + 0.5) * scale + half_w)) <= y_hi_done) {
+			if (next_my < my_end && next_my + reach <= y_hi_done) {
 				next_my += 1;
 			}
 		}

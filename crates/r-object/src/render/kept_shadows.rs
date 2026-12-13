@@ -135,7 +135,7 @@ struct Lights {
 /// What drew a light's maps.
 #[derive(Clone)]
 pub(super) struct KeptLight {
-	light: [u32; 11],
+	light: [u32; 12],
 	casters: HashSet<u64>,
 	cuts: Vec<(Arc<GpuTexture>, Option<u32>)>,
 	pub drawn: [bool; 6],
@@ -320,8 +320,9 @@ impl KeptShadows {
 	}
 }
 
-fn light_bits(light: &ShadowLight) -> [u32; 11] {
-	[light.origin.x, light.origin.y, light.origin.z, light.reach, light.aim.x, light.aim.y, light.aim.z, light.aim.w, light.near, light.face, light.range].map(f32::to_bits)
+/// What a light's maps are drawn and blurred by: a kept light whose bits differ is drawn again.
+fn light_bits(light: &ShadowLight) -> [u32; 12] {
+	[light.origin.x, light.origin.y, light.origin.z, light.reach, light.aim.x, light.aim.y, light.aim.z, light.aim.w, light.near, light.face, light.range, light.blur].map(f32::to_bits)
 }
 
 fn cascade_bits(cascade: &SunCascade, sun: Vec3, whole: bool) -> Vec<u32> {
@@ -806,7 +807,7 @@ impl Face {
 /// drawing every caster at once would. A static caster that changes is taken out of the static depth the same way
 /// (its texels cleared there and the static casters drawn again there).
 pub(super) struct SplitLight {
-	light: [u32; 11],
+	light: [u32; 12],
 	pub faces: [Face; 6],
 	/// By draw: the faces it is a caster of (bits 0-5) and whether it is static (bit 7)
 	masks: Vec<u8>,
@@ -960,8 +961,8 @@ pub(super) enum FaceMoments {
 }
 
 /// The tiles (`tile` moment texels a side, by their place in the grid of them) of a point or spot light's moments of
-/// `moment_size` whose box `width` depth texels wide (point_shadow_moments.wgsl) reaches a texel of `rect` of a face
-/// of `size`: a moment texel's box lies about its centre scaled to the face, and each tile's texels are the same
+/// `moment_size` whose blur, `width` depth texels across (point_shadow_moments.wgsl), reaches a texel of `rect` of a
+/// face of `size`: a moment texel's blur lies about its centre scaled to the face, and each tile's texels are the same
 /// arithmetic whichever tiles a dispatch takes.
 pub(super) fn moment_tiles(rect: Rect, size: u32, moment_size: u32, width: f32, (tile_x, tile_y): (u32, u32)) -> Vec<(u32, u32)> {
 	if rect.is_empty() {
@@ -1524,7 +1525,7 @@ mod tests {
 		use super::super::{ShadowLight, light_shadow_matrices_at};
 		use super::Rect;
 		let size = 512u32;
-		let light = ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0 };
+		let light = ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, blur: 0.01463 };
 		let faces = light_shadow_matrices_at(&light);
 		let mut seed = 0x9e37_79b9u32;
 		let mut next = move || {
@@ -1582,9 +1583,9 @@ mod tests {
 			seed as f32 / u32::MAX as f32
 		};
 		let lights = [
-			ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0 },
-			ShadowLight { origin: Vec3::new(-50.0, 12.0, 8.0), reach: 25.0, aim: glam::Vec4::new(0.0, -1.0, 0.0, 40f32.to_radians().tan()), near: 0.05, face: 0.0, range: 25.0 },
-			ShadowLight { origin: Vec3::new(0.0, 3.0, 90.0), reach: 12.0, aim: glam::Vec4::new(0.6, -0.8, 0.0, 1.2), near: 0.3, face: 0.0, range: 12.0 },
+			ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, blur: 0.01463 },
+			ShadowLight { origin: Vec3::new(-50.0, 12.0, 8.0), reach: 25.0, aim: glam::Vec4::new(0.0, -1.0, 0.0, 40f32.to_radians().tan()), near: 0.05, face: 0.0, range: 25.0, blur: 0.01463 },
+			ShadowLight { origin: Vec3::new(0.0, 3.0, 90.0), reach: 12.0, aim: glam::Vec4::new(0.6, -0.8, 0.0, 1.2), near: 0.3, face: 0.0, range: 12.0, blur: 0.01463 },
 		];
 		for light in &lights {
 			let faces = light_shadow_matrices_at(light);
@@ -1758,6 +1759,44 @@ mod tests {
 			} else if frame == 12 {
 				assert!(counts[1] > 0, "frame {frame}: moving the caster must redraw affected faces");
 			}
+		}
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A SpotLight whose Angle alone changes blurs its moments by another width ([`super::ShadowLight::blur`]), so a live
+	/// view takes them again: each frame is the bytes of a fresh render, and one at the same Angle draws no light again.
+	#[test]
+	fn a_spot_lights_angle_takes_its_moments_again() {
+		let state = std::env::temp_dir().join(format!("r-object-kept-angle-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let views = [ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye: [0.0, 24.0, 0.01], target: [0.0, 0.0, 0.0], fov: 60.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
+		let make_scene = |angle: f32| {
+			let mut model = ModelBuilder::new("SpotAngle");
+			model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(60.0, 1.0, 60.0), color: [255; 3], material: 272, ..Default::default() });
+			let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 12.0, 0.0)), size: Vec3::ONE, transparency: 1.0, cast_shadow: false, ..Default::default() });
+			model.child(lamp, rbx_dom_weak::InstanceBuilder::new("SpotLight").with_property("Shadows", true).with_property("Range", 40.0f32).with_property("Angle", angle).with_property("Face", Enum::from_u32(4)).with_property("Brightness", 4.0f32));
+			model.part(&PartSpec { name: "Caster".into(), cframe: Affine3A::from_translation(Vec3::new(1.0, 5.0, 0.0)), size: Vec3::new(2.0, 0.5, 2.0), color: [255; 3], material: 272, ..Default::default() });
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let environment = &mut scene.environment;
+			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+			scene
+		};
+		let split = ClipKept::live();
+		let whole = ClipKept { shadows: KeptShadows::new(false), ..ClipKept::live() };
+		for (frame, angle) in [60.0, 60.0, 120.0, 120.0, 90.0].into_iter().enumerate() {
+			let scene = make_scene(angle);
+			let (from_split, _) = renderer.render_kept(&scene, &views, &split).unwrap();
+			let (from_whole, _) = renderer.render_kept(&scene, &views, &whole).unwrap();
+			let (fresh, _) = renderer.render(&scene, &views).unwrap();
+			let diff = |other: &[u8]| other.chunks(4).zip(fresh[0].rgba.chunks(4)).filter(|(a, b)| a != b).count();
+			assert_eq!(diff(&from_split[0].rgba), 0, "frame {frame} (Angle {angle}): kept faces differ from a fresh render");
+			assert_eq!(diff(&from_whole[0].rgba), 0, "frame {frame} (Angle {angle}): kept lights differ from a fresh render");
+			let drawn = split.shadows.state.lock().lights.as_ref().expect("kept lights").counts[0];
+			assert_eq!(drawn > 0, matches!(frame, 0 | 2 | 4), "frame {frame} (Angle {angle}): {drawn} lights drawn whole");
 		}
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
