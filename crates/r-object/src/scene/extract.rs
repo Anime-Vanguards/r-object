@@ -1005,7 +1005,10 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		"NegateOperation" => return None,
 		"WedgePart" => Geometry::Wedge,
 		"CornerWedgePart" => Geometry::CornerWedge,
-		"TrussPart" => Geometry::Truss { style: props::enum_value(instance, "Style", 0) },
+		// files keep Style as "style", its serialized name (a place Studio saves, r-engine's recordings)
+		"TrussPart" => Geometry::Truss {
+			style: props::enum_value(instance, if instance.properties.contains_key(&rbx_dom_weak::ustr("style")) { "style" } else { "Style" }, 0),
+		},
 		_ => match props::enum_value(instance, "Shape", 1) {
 			0 => Geometry::Ball,
 			2 => Geometry::Cylinder,
@@ -1031,12 +1034,24 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 	let collision = Some(Arc::new(super::collision::of(instance, shape)));
 	// a MeshPart showing an EditableMesh casts no shadow in a client (scene::is_editable_mesh_uri)
 	let editable_mesh = matches!(&geometry, Geometry::MeshPart { mesh, .. } if super::is_editable_mesh_uri(mesh));
+	// a TrussPart draws a box of whole segments (super::truss_box): the part is that box, where it draws it
+	let seed = document.loaded_seed(referent).unwrap_or_else(|| super::part_seed(Vec3::from(cframe.translation), size));
+	// (its children, lights and attachments, stay on the part's own CFrame)
+	let (drawn_cframe, drawn_size) = match geometry {
+		Geometry::Truss { .. } => {
+			let (drawn, offset, axis, _) = super::truss_box(size);
+			let mut along = Vec3::ZERO;
+			along[axis] = offset;
+			(cframe * Affine3A::from_translation(along), drawn)
+		}
+		_ => (cframe, size),
+	};
 
 	let mut part = Part {
 		path: path.clone(),
 		class,
-		cframe,
-		size,
+		cframe: drawn_cframe,
+		size: drawn_size,
 		geometry,
 		color: props::color(instance, "Color", Vec3::splat(163.0 / 255.0)),
 		material: props::enum_value(instance, "Material", 256),
@@ -1063,7 +1078,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		body_part: character.as_ref().map(|character| character.rig_type),
 		composite: None,
 		in_character: characters.holds(document, instance),
-		seed: document.loaded_seed(referent).unwrap_or_else(|| super::part_seed(Vec3::from(cframe.translation), size)),
+		seed,
 		collision,
 		referent: Some(referent),
 	};
@@ -1403,6 +1418,37 @@ mod tests {
 		assert!(matches!(r15[0].2, Geometry::Block));
 		// an AnimationController named Humanoid is no Humanoid
 		assert!(scene(None, "AnimationController").iter().all(|(_, body, _)| body.is_none()));
+	}
+
+	/// A TrussPart is the box it draws (super::truss_box): whole 2-stud segments from the negative end of its longest
+	/// side, 2 x 2 across, one centred segment when it is shorter; its Style is read from the name files keep it
+	/// under ("style") as well as from "Style".
+	#[test]
+	fn a_truss_is_the_box_of_its_segments() {
+		use crate::scene::build::PartSpec;
+		use glam::{Affine3A, Vec3};
+		use rbx_dom_weak::types::Enum;
+
+		let mut model = ModelBuilder::new("Trusses");
+		let at = Affine3A::from_translation(Vec3::new(1.0, 10.0, -3.0));
+		let tall = model.part(&PartSpec { class: "TrussPart", name: "Tall".into(), size: Vec3::new(2.0, 4.9, 2.0), cframe: at, ..Default::default() });
+		model.set(tall, "style", Enum::from_u32(2));
+		let long = model.part(&PartSpec { class: "TrussPart", name: "Long".into(), size: Vec3::new(5.0, 1.0, 3.0), cframe: at, ..Default::default() });
+		model.set(long, "Style", Enum::from_u32(1));
+		model.part(&PartSpec { class: "TrussPart", name: "Short".into(), size: Vec3::new(2.0, 0.5, 2.0), cframe: at, ..Default::default() });
+		let scene = super::extract(&model.into_document());
+		let part = |name: &str| scene.parts.iter().find(|part| part.path.ends_with(name)).expect(name);
+		let tall = part("Tall");
+		assert_eq!((tall.size, tall.geometry.clone()), (Vec3::new(2.0, 4.0, 2.0), Geometry::Truss { style: 2 }));
+		assert!(Vec3::from(tall.cframe.translation).distance(Vec3::new(1.0, 9.55, -3.0)) < 1e-5, "{:?}", tall.cframe.translation);
+		let long = part("Long");
+		assert_eq!((long.size, long.geometry.clone()), (Vec3::new(4.0, 2.0, 2.0), Geometry::Truss { style: 1 }));
+		assert!(Vec3::from(long.cframe.translation).distance(Vec3::new(0.5, 10.0, -3.0)) < 1e-5, "{:?}", long.cframe.translation);
+		let short = part("Short");
+		assert_eq!((short.size, Vec3::from(short.cframe.translation)), (Vec3::splat(2.0), Vec3::new(1.0, 10.0, -3.0)));
+		assert_eq!(super::super::truss_box(Vec3::new(2.0, 4.0, 4.0)), (Vec3::new(2.0, 4.0, 2.0), 0.0, 1, 2));
+		assert_eq!(super::super::truss_box(Vec3::new(3.0, 3.0, 3.0)), (Vec3::splat(2.0), -0.5, 0, 1));
+		assert_eq!(super::super::truss_box(Vec3::new(2.0, 2.0, 7.0)), (Vec3::new(2.0, 2.0, 6.0), -0.5, 2, 3));
 	}
 
 	#[test]

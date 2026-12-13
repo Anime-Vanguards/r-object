@@ -544,6 +544,174 @@ fn circle_ring(per_side: u32) -> Vec<Vec2> {
 	ring
 }
 
+/// How far in from a TrussPart's faces its beams reach, and how wide its diagonals are, in studs (a Roblox client, 0.747:
+/// a black 2 x 8 x 2 truss against a white wall from 400 studs on each axis, 72-104 pixels a stud: posts and rings
+/// 18 / 27 pixels, 0.25 studs, each 2-stud segment's own; a diagonal 25 pixels across a row at 45 degrees)
+const TRUSS_BEAM: f32 = 0.25;
+/// Where a truss's diagonal lies in depth, from the middle of the truss (the face at 1): half a beam deep, in the middle
+/// of the beams' depth (a client, 0.747: a 2 x 8 x 2 truss from two angles and the board's `shapes` trusses against
+/// r-object's frames for diagonals 0.1-0.25 deep at 0.85-0.9: pixels past the client's floor 0.105 / 0.096 flush and
+/// a beam deep, 0.055 / 0.038 so, the next best 0.051 / 0.035 at 0.15 deep; the board's truss 0.068 -> 0.047)
+const TRUSS_DIAGONAL: (f32, f32) = (1.0 - TRUSS_BEAM * 0.25, 1.0 - TRUSS_BEAM * 0.75);
+
+/// A TrussPart's lattice, in the unit box of its drawn size (`scene::truss_box`: 2 x 2 across, `segments` times 2
+/// along `axis`, 0 X, 1 Y, 2 Z): each 2-stud segment a cube frame of [`TRUSS_BEAM`]-square beams flush with its faces,
+/// the frames of neighbouring segments side by side, and, with two segments or more, diagonals as wide, half as deep
+/// and set in ([`TRUSS_DIAGONAL`]) across the faces' openings, corner to corner, as `style` lays them (`Enum.Style`):
+/// - AlternatingSupports (0): every face, the same seen from outside each: from its top left to its bottom right in
+///   the first segment (from the axis's negative end, up the axis), the other way in the next, and so on;
+/// - BridgeStyleSupports (1): the two faces across the truss's first cross axis (X for a Y truss), from bottom left to
+///   top right in the first half and the other way in the second, the two faces' diagonals over each other seen
+///   along that axis;
+/// - NoSupports (2): none.
+///
+/// A single segment has no diagonals in any style (a client, 0.747: ten trusses 0.5 to 7 studs long, and the board's
+/// `shapes` trusses). Material coordinates are the box's, each face by its normal's main axis, so a material lies on
+/// the beams as on the part's box.
+pub fn truss(segments: u32, axis: usize, style: u32) -> CpuMesh {
+	let segments = segments.max(1);
+	let half = segments as f32;
+	// the truss's own frame: `up` along it, `across` and `side` round it, right-handed (across x up = side)
+	let (across, up, side) = match axis {
+		0 => (Vec3::Z, Vec3::X, Vec3::Y),
+		2 => (Vec3::X, Vec3::Z, Vec3::NEG_Y),
+		_ => (Vec3::X, Vec3::Y, Vec3::Z),
+	};
+	let world = |p: Vec3| across * p.x + up * p.y + side * p.z;
+	let size = world(Vec3::new(2.0, 2.0 * half, 2.0)).abs();
+	let mut builder = Builder::new();
+	let boxed = |builder: &mut Builder, min: Vec3, max: Vec3| {
+		let (a, b) = (world(min), world(max));
+		let (min, max) = (a.min(b) / size, a.max(b) / size);
+		let (centre, extent) = ((min + max) * 0.5, (max - min) * 0.5);
+		builder.interior = centre;
+		for (code, [normal, right, down]) in FACE_BASIS.into_iter().enumerate() {
+			let (normal, right, down) = (Vec3::from(normal), Vec3::from(right), Vec3::from(down));
+			let at = |r: f32, d: f32| centre + (normal + right * r + down * d) * extent;
+			let first = builder.mesh.vertices.len();
+			builder.quad(at(-1.0, -1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0));
+			box_coordinates(&mut builder.mesh.vertices[first..], code as u8);
+		}
+	};
+	let (inner, beam) = (1.0 - TRUSS_BEAM, TRUSS_BEAM);
+	for segment in 0..segments {
+		let y0 = segment as f32 * 2.0 - half;
+		// four posts, then the rings at each end between them
+		for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+			boxed(&mut builder, Vec3::new(x, y0, z), Vec3::new(x * inner, y0 + 2.0, z * inner));
+		}
+		for y in [y0, y0 + 2.0 - beam] {
+			for (min, max) in [
+				(Vec3::new(-inner, y, -1.0), Vec3::new(inner, y + beam, -inner)),
+				(Vec3::new(-inner, y, inner), Vec3::new(inner, y + beam, 1.0)),
+				(Vec3::new(-1.0, y, -inner), Vec3::new(-inner, y + beam, inner)),
+				(Vec3::new(inner, y, -inner), Vec3::new(1.0, y + beam, inner)),
+			] {
+				boxed(&mut builder, min, max);
+			}
+		}
+		if segments < 2 {
+			continue;
+		}
+		// whether a face (by its outward normal in the truss's frame) takes a diagonal, and whether it falls from
+		// top left to bottom right seen from outside
+		let falling = |normal: Vec3| match style {
+			0 => Some(segment % 2 == 0),
+			1 if normal.x != 0.0 => Some((2 * segment >= segments) == (normal.x > 0.0)),
+			_ => None,
+		};
+		for normal in [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z] {
+			let Some(falls) = falling(normal) else {
+				continue;
+			};
+			// seen from outside with the axis up, right is up x normal
+			let right = Vec3::Y.cross(normal);
+			let (bottom, top) = (y0 + beam, y0 + 2.0 - beam);
+			let (from, to) = if falls { (Vec2::new(-inner, top), Vec2::new(inner, bottom)) } else { (Vec2::new(-inner, bottom), Vec2::new(inner, top)) };
+			let place = |p: Vec2, depth: f32| world(right * p.x + Vec3::Y * p.y + normal * depth) / size;
+			diagonal(&mut builder, &place, from, to, (bottom, top));
+		}
+	}
+	builder.finish()
+}
+
+/// One of a truss's diagonals ([`truss`]): a [`TRUSS_BEAM`]-wide band along the line `from` -> `to` (across the face,
+/// up the axis) cut to the face's opening (`1 - TRUSS_BEAM` either side of the middle across, `span` up), at
+/// [`TRUSS_DIAGONAL`]'s depth; `place` puts a point of the face at a depth (1 the face) in the unit box.
+fn diagonal(builder: &mut Builder, place: &impl Fn(Vec2, f32) -> Vec3, from: Vec2, to: Vec2, span: (f32, f32)) {
+	let inner = 1.0 - TRUSS_BEAM;
+	let along = (to - from).normalize();
+	let across = Vec2::new(-along.y, along.x) * (TRUSS_BEAM * 0.5);
+	// the band, long enough to cross the opening, then cut to it
+	let mut polygon = vec![from - along * 4.0 - across, to + along * 4.0 - across, to + along * 4.0 + across, from - along * 4.0 + across];
+	for (axis, bound, keep_below) in [(0, -inner, false), (0, inner, true), (1, span.0, false), (1, span.1, true)] {
+		polygon = clip(&polygon, axis, bound, keep_below);
+	}
+	if polygon.len() < 3 {
+		return;
+	}
+	let centre = polygon.iter().copied().sum::<Vec2>() / polygon.len() as f32;
+	let (outer, deep) = TRUSS_DIAGONAL;
+	builder.interior = place(centre, (outer + deep) * 0.5);
+	let first = builder.mesh.vertices.len();
+	for depth in [outer, deep] {
+		for index in 1..polygon.len() - 1 {
+			builder.flat_triangle(place(polygon[0], depth), place(polygon[index], depth), place(polygon[index + 1], depth));
+		}
+	}
+	// the band's two long sides (its cut ends lie against the frame's beams)
+	for index in 0..polygon.len() {
+		let (p, q) = (polygon[index], polygon[(index + 1) % polygon.len()]);
+		let middle = (p + q) * 0.5;
+		if middle.x.abs() < inner - 1e-4 && middle.y > span.0 + 1e-4 && middle.y < span.1 - 1e-4 {
+			builder.quad(place(p, outer), place(p, deep), place(q, deep), place(q, outer));
+		}
+	}
+	for vertex in &mut builder.mesh.vertices[first..] {
+		let code = box_face(Vec3::from(vertex.normal));
+		box_coordinates(std::slice::from_mut(vertex), code);
+	}
+}
+
+/// The polygon's part on one side of `p[axis] = bound` (below it when `keep_below`).
+fn clip(polygon: &[Vec2], axis: usize, bound: f32, keep_below: bool) -> Vec<Vec2> {
+	let inside = |p: Vec2| if keep_below { p[axis] <= bound } else { p[axis] >= bound };
+	let mut out = Vec::new();
+	for index in 0..polygon.len() {
+		let (p, q) = (polygon[index], polygon[(index + 1) % polygon.len()]);
+		if inside(p) {
+			out.push(p);
+		}
+		if inside(p) != inside(q) {
+			out.push(p + (q - p) * ((bound - p[axis]) / (q[axis] - p[axis])));
+		}
+	}
+	out
+}
+
+/// The box face (`Enum.NormalId` order) of a direction's main axis, as shaders/mesh.wgsl's `box_face` takes it.
+fn box_face(direction: Vec3) -> u8 {
+	let a = direction.abs();
+	if a.x >= a.y && a.x >= a.z {
+		return if direction.x > 0.0 { 0 } else { 3 };
+	}
+	if a.y >= a.z {
+		return if direction.y > 0.0 { 1 } else { 4 };
+	}
+	if direction.z > 0.0 { 2 } else { 5 }
+}
+
+/// Material coordinates of points in the unit box on box face `code`: the face's own (0..1 from its top-left corner),
+/// wherever in the box they lie.
+fn box_coordinates(vertices: &mut [Vertex], code: u8) {
+	let [u, v] = MATERIAL_FACES[code as usize].map(Vec3::from);
+	for vertex in vertices {
+		let position = Vec3::from(vertex.position);
+		vertex.uv = [position.dot(u) + 0.5, position.dot(v) + 0.5];
+		vertex.color[3] = code;
+	}
+}
+
 /// A unit cylinder along X (diameter 1, length 1), as Roblox orients Cylinder parts, with Studio's
 /// 24-point ring. Each side of the pushed square keeps its own vertices, whose material coordinates
 /// are those of the square (the cylinder's box) before the push (material-mapping: 0.9475 of the
@@ -772,6 +940,72 @@ mod tests {
 		let made = from_mesh(&r_object_mesh::decode_mesh(&bytes).expect("a mesh"));
 		assert!(!made.own_tangents);
 		assert!((Vec3::from_slice(&made.vertices[0].tangent[..3]).length() - 1.0).abs() < 1e-4);
+	}
+
+	/// Where a ray from `origin` along `direction` first meets the mesh (either side of a triangle), if it does.
+	fn first_hit(mesh: &CpuMesh, origin: Vec3, direction: Vec3) -> Option<Vec3> {
+		let mut nearest: Option<f32> = None;
+		for triangle in mesh.indices.chunks_exact(3) {
+			let [a, b, c]: [Vec3; 3] = std::array::from_fn(|corner| Vec3::from(mesh.vertices[triangle[corner] as usize].position));
+			let (e1, e2) = (b - a, c - a);
+			let p = direction.cross(e2);
+			let det = e1.dot(p);
+			if det.abs() < 1e-9 {
+				continue;
+			}
+			let s = origin - a;
+			let u = s.dot(p) / det;
+			let q = s.cross(e1);
+			let v = direction.dot(q) / det;
+			let t = e2.dot(q) / det;
+			if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && nearest.is_none_or(|n| t < n) {
+				nearest = Some(t);
+			}
+		}
+		nearest.map(|t| origin + direction * t)
+	}
+
+	/// A TrussPart's lattice ([`truss`]) stays in its unit box, has no diagonals in a single segment, and lays them as a
+	/// client does: AlternatingSupports on all four faces, the near face's falling from top left in the first segment
+	/// and rising in the next (seen through the opening, the far face's crosses it); BridgeStyleSupports on the faces
+	/// across X only; NoSupports none. A 2 x 8 x 2 truss along Y, rays along -Z and -X in studs.
+	#[test]
+	fn a_truss_lays_its_diagonals_as_a_client_does() {
+		let size = Vec3::new(2.0, 8.0, 2.0);
+		let hit = |mesh: &CpuMesh, at: Vec3, direction: Vec3| first_hit(mesh, at / size, direction).map(|point| point * size);
+		let along_z = |x: f32, y: f32| (Vec3::new(x, y, 2.0), Vec3::NEG_Z);
+		let along_x = |z: f32, y: f32| (Vec3::new(2.0, y, z), Vec3::NEG_X);
+		for (style, triangles) in [(0, 4 * (144 + 4 * 12)), (1, 4 * (144 + 2 * 12)), (2, 4 * 144)] {
+			let mesh = truss(4, 1, style);
+			assert_eq!(mesh.indices.len() / 3, triangles, "style {style}");
+			assert!(mesh.vertices.iter().all(|vertex| Vec3::from(vertex.position).abs().max_element() <= 0.5 + 1e-6), "style {style}");
+			for segment in 0..4 {
+				let middle = segment as f32 * 2.0 - 3.0;
+				let (at, direction) = along_z(0.0, middle);
+				assert_eq!(hit(&mesh, at, direction).is_some(), style == 0, "style {style}, segment {segment} along Z");
+				let (at, direction) = along_x(0.0, middle);
+				assert_eq!(hit(&mesh, at, direction).is_some(), style != 2, "style {style}, segment {segment} along X");
+			}
+		}
+		// AlternatingSupports: near the top left of each opening the near face's diagonal in even segments, the far
+		// face's in odd ones (diagonals half a beam deep in the middle of the beams' depth, TRUSS_DIAGONAL)
+		let alternating = truss(4, 1, 0);
+		for segment in 0..4 {
+			let top = segment as f32 * 2.0 - 4.0 + 1.75;
+			let (at, direction) = along_z(-0.55, top - 0.2);
+			let point = hit(&alternating, at, direction).expect("a diagonal near the top left");
+			let expected = if segment % 2 == 0 { TRUSS_DIAGONAL.0 } else { -TRUSS_DIAGONAL.1 };
+			assert!((point.z - expected).abs() < 1e-4, "segment {segment}: {point:?}");
+		}
+		// a single segment: the frame alone
+		let cube = truss(1, 1, 0);
+		assert_eq!(cube.indices.len() / 3, 144);
+		assert!(first_hit(&cube, Vec3::new(0.0, 0.0, 1.0), Vec3::NEG_Z).is_none());
+		// along X and Z the same lattice, turned onto the axis
+		let along = truss(3, 0, 0);
+		assert!(along.vertices.iter().all(|vertex| Vec3::from(vertex.position).abs().max_element() <= 0.5 + 1e-6));
+		assert!(first_hit(&along, Vec3::new(0.0, 0.0, 1.0), Vec3::NEG_Z).is_some() && first_hit(&along, Vec3::new(0.0, 1.0, 0.0), Vec3::NEG_Y).is_some());
+		assert!(first_hit(&along, Vec3::new(1.0, 0.0, 0.0), Vec3::NEG_X).is_none(), "nothing across a truss's end");
 	}
 
 	/// A mesh's hollow ([`CpuMesh::hollow`]) is the distance from its box's middle to its nearest triangle: no point of

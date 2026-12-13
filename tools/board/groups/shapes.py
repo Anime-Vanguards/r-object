@@ -39,6 +39,16 @@ def cases():
 		out.append(case(f"{name}-grazing", world=[floor(), shape(cls, props, (8, 0.4, 8), cf(0, 0.2, 0))],
 			cam=camera((0, 0.45, 14), (0, 0.2, 0), 50)))
 		out.append(case(f"{name}-top", world=[floor(), shape(cls, props, (3, 2, 3), cf(0, 1, 0, 0, 10, 0))], cam=CAM_TOP))
+	# a truss's lattice close up from above and below (its diagonals, how deep they lie), and ten sizes from above (which
+	# side it runs along, how many segments, from which end)
+	lit = part("TrussPart", Size=v3(2, 8, 2), CFrame=cf(0, 4, 0), Style=e("Style.AlternatingSupports"))
+	out.append(case("truss-lattice", world=[floor(), lit], cam=camera((3.2, 5.5, 4.6), (0, 4, 0), 60), size=(1280, 720)))
+	out.append(case("truss-lattice-below", world=[floor(), lit], cam=camera((2.6, 1.2, 3.4), (0, 3, 0), 70), size=(1280, 720)))
+	below = part(Size=v3(600, 2, 600), CFrame=cf(0, -80, 0), Color=c3(1, 1, 1), Material=e("Material.SmoothPlastic"))
+	sizes = ((6, 2, 2), (2, 2, 6), (4, 2, 4), (3, 3, 3), (1, 5, 1), (4, 4, 2), (2, 4, 4), (0.5, 0.5, 0.5), (5, 1, 3), (3, 2, 3))
+	row = [part("TrussPart", Size=v3(*s), CFrame=cf(-27 + 6 * i, 0, 0), Color=c3(0.05, 0.05, 0.05), CastShadow=False,
+		Style=e("Style.AlternatingSupports")) for i, s in enumerate(sizes)]
+	out.append(case("truss-sizes", world=[below] + row, cam=camera((0.001, 400, 0), (0, 0, 0), 4.8315), size=(1280, 720)))
 	# a fuzz set: a few shapes of random size, rotation and colour on the floor
 	for seed in range(24):
 		r = rng("shapes", seed)

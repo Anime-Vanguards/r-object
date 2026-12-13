@@ -5670,7 +5670,26 @@ impl Renderer {
 		let primitive = |kind: Primitive| self.primitives[&kind].clone();
 		let size = part.size;
 		Ok(match &part.geometry {
-			Geometry::Block | Geometry::Truss { .. } => (primitive(Primitive::Block), Affine3A::from_scale(size), false),
+			Geometry::Block => (primitive(Primitive::Block), Affine3A::from_scale(size), false),
+			// its lattice in the box it draws (a scene's trusses are that box already: scene::truss_box)
+			Geometry::Truss { style } => {
+				let (drawn, offset, axis, segments) = crate::scene::truss_box(size);
+				let mut fresh_cpu: Option<geometry::CpuMesh> = None;
+				let gpu_mesh = self.meshes.get_or_load(&format!("truss:{style}:{axis}:{segments}"), || {
+					let cpu = geometry::truss(segments, axis, *style);
+					let uploaded = GpuMesh::upload(&self.gpu, "truss", &cpu);
+					if self.gpu.supports_gpu_driven() {
+						fresh_cpu = Some(cpu);
+					}
+					Ok(uploaded)
+				})?;
+				if let Some(cpu) = fresh_cpu {
+					self.megabuffer.register(&self.gpu, &gpu_mesh, &cpu, 0);
+				}
+				let mut along = Vec3::ZERO;
+				along[axis] = offset;
+				(gpu_mesh, Affine3A::from_translation(along) * Affine3A::from_scale(drawn), false)
+			}
 			Geometry::Ball => (primitive(Primitive::Sphere), Affine3A::from_scale(Vec3::splat(size.min_element())), false),
 			Geometry::Cylinder => {
 				let diameter = size.y.min(size.z);
