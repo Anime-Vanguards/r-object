@@ -324,7 +324,7 @@ impl CpuPrewarm {
 				.collect();
 			let bounds = scene.framing_bounds_drawn(&drawn);
 			let sun = super::grid_sun_for(scene, views, bounds);
-			let light_box = super::light_box::of_views(scene, views, bounds, None).first().copied().flatten();
+			let light_box = super::light_box::first(scene, views, bounds, None);
 			let key = lightgrid::key(scene, sun, light_box);
 			lightgrid::build_in(scene, None, true, sun, light_box).map(|state| (key, state))
 		} else {
@@ -609,6 +609,7 @@ mod tests {
 		let kept_warm = ClipKept::live();
 		let (warm_images, _) = warm.render_kept(&scene, views, &kept_warm).expect("warm render");
 
+		assert!(warm.prewarm.light_grid.lock().is_none(), "resident_grid must consume prewarmed LightGrid on frame 0");
 		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "prewarmed + parallel-PSO render must match cold render pixel-for-pixel");
 		drop((cold, warm));
 		let _ = std::fs::remove_dir_all(&state);

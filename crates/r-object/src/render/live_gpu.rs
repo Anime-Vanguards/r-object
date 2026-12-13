@@ -2465,7 +2465,7 @@ impl Renderer {
 				grid_place = None;
 				None
 			} else if super::resident_grid_enabled() {
-				cache.grid = super::resident_grid(&self.gpu, lease, scene, grid_sun, light_box, cache.grid.take());
+				cache.grid = super::resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, grid_sun, light_box, cache.grid.take());
 				grid_place = cache.grid.as_ref().map(|grid| grid.state.place());
 				cache.grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {

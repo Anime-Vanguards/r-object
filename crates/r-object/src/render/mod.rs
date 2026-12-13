@@ -2852,10 +2852,30 @@ struct LiveGrid {
 	drawn: Arc<prepared::PreparedGrid>,
 }
 
+#[cfg(test)]
 fn resident_grid(gpu: &Gpu, lease: &reuse::Lease, scene: &Scene, sun: Option<Vec3>, light_box: Option<light_box::LightBox>, previous: Option<Box<LiveGrid>>) -> Option<Box<LiveGrid>> {
+	resident_grid_with_prewarm(gpu, lease, None, scene, sun, light_box, previous)
+}
+
+fn resident_grid_with_prewarm(
+	gpu: &Gpu,
+	lease: &reuse::Lease,
+	prewarm: Option<&CpuPrewarm>,
+	scene: &Scene,
+	sun: Option<Vec3>,
+	light_box: Option<light_box::LightBox>,
+	previous: Option<Box<LiveGrid>>,
+) -> Option<Box<LiveGrid>> {
 	let (previous, drawn) = previous.map(|grid| (grid.state, grid.drawn)).unzip();
 	let mut patches = lightgrid::Patches::default();
-	let state = lightgrid::build_live(scene, previous, sun, light_box, &mut patches)?;
+	let state = if previous.is_none()
+		&& let Some(prewarm) = prewarm
+		&& let Some(prewarmed) = prewarm.take_light_grid(&lightgrid::key(scene, sun, light_box))
+	{
+		prewarmed
+	} else {
+		lightgrid::build_live(scene, previous, sun, light_box, &mut patches)?
+	};
 	static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	if *CHECK.get_or_init(|| std::env::var("R_OBJECT_CHECK_GRID").as_deref() == Ok("1")) {
 		state.check(scene, sun, light_box);
@@ -6432,7 +6452,7 @@ impl Renderer {
 			grid_for = Some((light_box, sun.is_some()));
 			grid_place = lightgrid::place_in(scene, light_box, sun.is_some());
 			if clip.is_some_and(|clip| clip.live_gpu) && gpu_scene::enabled() && resident_grid_enabled() {
-				live_grid = resident_grid(&self.gpu, lease, scene, sun, light_box, None);
+				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None);
 				live_grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {
 				self.light_grid(scene, lease, sun, light_box, clip.is_some())
