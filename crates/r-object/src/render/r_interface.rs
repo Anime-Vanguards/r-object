@@ -1714,6 +1714,24 @@ fn render_through_node(r_interface: &Path, atlas: &Atlas) -> Result<serde_json::
 	Ok(summary)
 }
 
+/// The Roblox `content` folder an r-interface that r-object starts reads its fonts and built-in textures from:
+/// r-interface's own `R_INTERFACE_ROBLOX_CONTENT` when it is set (`None`: nothing to add), else r-object's
+/// `R_OBJECT_ROBLOX_CONTENT`, so a content folder named for r-object alone is r-interface's too (without it, GUI text
+/// found no font and was not drawn).
+fn content_for_r_interface(r_interface: Option<std::ffi::OsString>, r_object: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+	if r_interface.is_some_and(|value| !value.is_empty()) {
+		return None;
+	}
+	r_object.filter(|value| !value.is_empty())
+}
+
+/// [`content_for_r_interface`] set on the command that starts r-interface.
+fn pass_content(command: &mut Command, r_interface: Option<std::ffi::OsString>, r_object: Option<std::ffi::OsString>) {
+	if let Some(content) = content_for_r_interface(r_interface, r_object) {
+		command.env("R_INTERFACE_ROBLOX_CONTENT", content);
+	}
+}
+
 /// A run's frames ([`Sequence`]) drawn into its output directory: what its summary says of them, and what drew it.
 fn draw_sequence(r_interface: &Installation, atlas: &Atlas) -> Result<(serde_json::Value, &'static str)> {
 	if r_interface.is_program() {
@@ -1793,6 +1811,7 @@ fn run(mut command: Command, by: &Path) -> Result<serde_json::Value> {
 	{
 		command.env("R_INTERFACE_COOKIE_ENV", path);
 	}
+	pass_content(&mut command, std::env::var_os("R_INTERFACE_ROBLOX_CONTENT"), std::env::var_os("R_OBJECT_ROBLOX_CONTENT"));
 	no_window(&mut command);
 	// r-interface's native helper outlives the call: it must not take this process's stdout along
 	crate::private_std_handles();
@@ -2154,7 +2173,17 @@ mod direct {
 
 	/// The engine's environment as Node sends it.
 	fn engine_env() -> serde_json::Map<String, serde_json::Value> {
-		ENGINE_ENV.iter().filter_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()).map(|value| (name.to_string(), value.into()))).collect()
+		engine_env_from(|name| std::env::var(name).ok())
+	}
+
+	/// [`engine_env`] from the variables `var` reads, with r-object's content folder as r-interface's when
+	/// r-interface's is not set ([`content_for_r_interface`]), as Node gets it.
+	pub(super) fn engine_env_from(var: impl Fn(&str) -> Option<String>) -> serde_json::Map<String, serde_json::Value> {
+		let mut env: serde_json::Map<String, serde_json::Value> = ENGINE_ENV.iter().filter_map(|name| var(name).filter(|value| !value.is_empty()).map(|value| (name.to_string(), value.into()))).collect();
+		if let Some(content) = content_for_r_interface(var("R_INTERFACE_ROBLOX_CONTENT").map(Into::into), var("R_OBJECT_ROBLOX_CONTENT").map(Into::into)) {
+			env.insert("R_INTERFACE_ROBLOX_CONTENT".into(), content.to_string_lossy().into_owned().into());
+		}
+		env
 	}
 
 	/// The service's answer (status, content type, body) to a request; `None` when it cannot be used for it.
@@ -2278,6 +2307,34 @@ mod direct {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// r-interface reads its fonts from `R_INTERFACE_ROBLOX_CONTENT`: the r-interface r-object starts, through Node,
+	/// as the release program or straight through its render service, gets r-object's `R_OBJECT_ROBLOX_CONTENT` as that
+	/// when it is not set, and keeps its own when it is (an empty one counts as not set).
+	#[test]
+	fn the_r_interface_r_object_starts_reads_r_objects_content_folder_unless_given_its_own() {
+		let child = |r_interface: Option<&str>, r_object: Option<&str>| {
+			let mut command = Command::new("node");
+			pass_content(&mut command, r_interface.map(Into::into), r_object.map(Into::into));
+			command.get_envs().map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned()))).collect::<Vec<_>>()
+		};
+		let set = |value: &str| vec![("R_INTERFACE_ROBLOX_CONTENT".to_string(), Some(value.to_string()))];
+		assert_eq!(child(None, Some("r-object-content")), set("r-object-content"));
+		assert_eq!(child(Some(""), Some("r-object-content")), set("r-object-content"));
+		assert_eq!(child(Some("r-interface-content"), Some("r-object-content")), vec![], "(r-interface's own is inherited)");
+		assert_eq!(child(None, None), vec![]);
+		assert_eq!(child(None, Some("")), vec![]);
+
+		let service = |vars: &[(&str, &str)]| {
+			let vars: HashMap<String, String> = vars.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+			direct::engine_env_from(|name| vars.get(name).cloned())
+		};
+		let content = |env: &serde_json::Map<String, serde_json::Value>| env.get("R_INTERFACE_ROBLOX_CONTENT").and_then(|value| value.as_str().map(str::to_string));
+		assert_eq!(content(&service(&[("R_OBJECT_ROBLOX_CONTENT", "r-object-content")])).as_deref(), Some("r-object-content"));
+		assert_eq!(content(&service(&[("R_OBJECT_ROBLOX_CONTENT", "r-object-content"), ("R_INTERFACE_ROBLOX_CONTENT", "r-interface-content")])).as_deref(), Some("r-interface-content"));
+		assert_eq!(service(&[("R_OBJECT_ROBLOX_CONTENT", "r-object-content"), ("R_INTERFACE_VERBOSE", "1")]).len(), 2, "(the other engine variables are sent as before)");
+		assert_eq!(content(&service(&[])), None);
+	}
 
 	/// What overflows a world GUI: its cell has the room its sides ask for, its canvas is marked, and what r-interface says of
 	/// each GUI's reach comes back by the GUI's index, from the service's summary or from the scene; an older one says nothing.

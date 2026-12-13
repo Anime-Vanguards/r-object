@@ -129,6 +129,8 @@ does not, and keeps the library's original defaults:
   [r-interface](https://github.com/Anime-Vanguards/r-interface), either its release binary (on `PATH`, or named by
   `R_OBJECT_R_INTERFACE`) or a checkout (`R_OBJECT_R_INTERFACE`, or `../r-interface` beside this checkout) with
   Node 18+, which builds its native app on first use. Without it GUIs are skipped with a warning.
+  r-interface reads its fonts from the `content` folder `R_INTERFACE_ROBLOX_CONTENT` names; when that is not set,
+  r-object passes its own `R_OBJECT_ROBLOX_CONTENT` on to r-interface as it.
 - Optional, for `.luau` inputs: a checkout of
   [r-engine](https://github.com/Anime-Vanguards/r-engine) (`R_OBJECT_R_ENGINE`, or
   `../r-engine`) built with `cargo build --release` ([scripts.md](scripts.md)).
