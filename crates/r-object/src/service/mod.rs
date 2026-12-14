@@ -261,8 +261,8 @@ impl State {
 		// a lost device (a GPU driver reset) fails every later render: finish the running jobs and exit,
 		// so the next request starts a fresh service
 		let lost = self.me.clone();
-		renderer.gpu.device.set_device_lost_callback(move |reason, message| {
-			eprintln!("r-object: the GPU device was lost ({reason:?}: {message}); exiting once the running jobs end");
+		renderer.gpu.on_lost(move |why| {
+			eprintln!("r-object: the GPU device was lost ({why}); exiting once the running jobs end");
 			if let Some(state) = lost.upgrade() {
 				state.shutting_down.store(true, Ordering::SeqCst);
 			}

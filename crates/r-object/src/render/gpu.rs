@@ -160,7 +160,14 @@ struct Tracker {
 	timeline: Option<Timeline>,
 	/// The timeline is not trusted (a submission panicked half-way): the poller polls on its own
 	timeline_off: std::sync::atomic::AtomicBool,
+	/// The device is lost ([`Tracker::lose`]): nothing polls it again and no one waits for it
+	lost: std::sync::atomic::AtomicBool,
+	/// Called once the device is lost, with why ([`Gpu::on_lost`])
+	on_lost: Mutex<Vec<LostHook>>,
 }
+
+/// A hook told why the device was lost ([`Gpu::on_lost`])
+type LostHook = Box<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Default)]
 struct Track {
@@ -181,6 +188,34 @@ impl Tracker {
 
 	fn timeline(&self) -> Option<&Timeline> {
 		self.timeline.as_ref().filter(|_| !self.timeline_off.load(std::sync::atomic::Ordering::Relaxed))
+	}
+
+	fn is_lost(&self) -> bool {
+		self.lost.load(std::sync::atomic::Ordering::Acquire)
+	}
+
+	/// The device's lost callback: prints what the GPU was given and had not finished ([`super::gpu_lost`]), stops the
+	/// poller, lets every waiter go, then tells [`Gpu::on_lost`]'s hooks.
+	fn lose(&self, reason: wgpu::DeviceLostReason, message: &str) {
+		if self.lost.swap(true, std::sync::atomic::Ordering::AcqRel) {
+			return;
+		}
+		let why = if message.is_empty() { format!("{reason:?}") } else { format!("{reason:?}: {message}") };
+		super::gpu_lost::mark_lost(&why);
+		let (submitted, done) = {
+			let state = self.state.lock();
+			(state.submitted, state.done)
+		};
+		eprintln!("r-object: the GPU device was lost ({why}); r-object's submissions made {submitted}, done {done}. The last submissions:");
+		for line in super::gpu_lost::report() {
+			eprintln!("{line}");
+		}
+		self.state.lock().stopped = true;
+		self.work.notify_all();
+		self.changed.notify_all();
+		for hook in self.on_lost.lock().iter() {
+			hook(&why);
+		}
 	}
 }
 
@@ -279,7 +314,9 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 			None => {
 				{
 					let _one = tracker.poll_lock.lock();
-					let _ = device.poll(wgpu::PollType::Poll);
+					if !poll_quietly(&device, &tracker, wgpu::PollType::Poll) {
+						return;
+					}
 				}
 				if tracker.state.lock().done < next {
 					naps += 1;
@@ -293,13 +330,17 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 			None => {
 				// no timeline: a short wait inside the poll (holding wgpu's fence), as every waiter did
 				let _one = tracker.poll_lock.lock();
-				let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_micros(500)) });
+				if !poll_quietly(&device, &tracker, wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_micros(500)) }) {
+					return;
+				}
 				continue;
 			}
 		};
 		{
 			let _one = tracker.poll_lock.lock();
-			let _ = device.poll(wgpu::PollType::Poll);
+			if !poll_quietly(&device, &tracker, wgpu::PollType::Poll) {
+				return;
+			}
 		}
 		// the semaphore can be signalled a moment before wgpu's own fence of the same batch reads so
 		if reached && tracker.state.lock().done < next {
@@ -312,6 +353,19 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 		} else {
 			early = 0;
 		}
+	}
+}
+
+/// One poll of the poller's; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
+/// device's lost callback, [`Tracker::lose`], has run): the poller ends there instead of with that panic.
+fn poll_quietly(device: &wgpu::Device, tracker: &Tracker, poll_type: wgpu::PollType) -> bool {
+	if tracker.is_lost() {
+		return false;
+	}
+	match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(poll_type))) {
+		Ok(_) => !tracker.is_lost(),
+		Err(_) if tracker.is_lost() => false,
+		Err(panic) => std::panic::resume_unwind(panic),
 	}
 }
 
@@ -748,7 +802,24 @@ impl Gpu {
 			submitting: Mutex::new(0),
 			timeline,
 			timeline_off: std::sync::atomic::AtomicBool::new(false),
+			lost: std::sync::atomic::AtomicBool::new(false),
+			on_lost: Mutex::new(Vec::new()),
 		});
+		// (a lost device names what it was given; every GPU call after it fails, and wgpu's default handler panics on
+		// each: after the loss they are noted once and let go, so each thread stops at its own next check)
+		let losing = tracker.clone();
+		device.set_device_lost_callback(move |reason, message| losing.lose(reason, &message));
+		let erring = tracker.clone();
+		let noted = std::sync::atomic::AtomicBool::new(false);
+		device.on_uncaptured_error(Arc::new(move |error| {
+			if erring.is_lost() {
+				if !noted.swap(true, std::sync::atomic::Ordering::Relaxed) {
+					eprintln!("r-object: GPU calls after the device was lost fail (the first: {})", error.to_string().lines().next().unwrap_or_default());
+				}
+				return;
+			}
+			panic!("wgpu error: {error}\n");
+		}));
 		Ok(Self {
 			adapter_info,
 			instance,
@@ -833,14 +904,17 @@ impl Gpu {
 
 	/// Submits `buffers` (with the writes queued before them): every submission of r-object's goes through
 	/// here, numbered in the queue's order, so that [`Gpu::wait_for`] can wait for it without polling.
+	#[track_caller]
 	pub fn submit(&self, buffers: impl IntoIterator<Item = wgpu::CommandBuffer>) -> Submitted {
 		self.submit_then(buffers, None::<fn()>)
 	}
 
 	/// [`Gpu::submit`], `done` called once the GPU has run the submission (from the thread that polls
 	/// then: keep it short).
+	#[track_caller]
 	pub fn submit_then<F: FnOnce() + Send + 'static>(&self, buffers: impl IntoIterator<Item = wgpu::CommandBuffer>, done: Option<F>) -> Submitted {
 		use std::sync::atomic::Ordering;
+		let site = std::panic::Location::caller();
 		let tracker = &self.tracker;
 		let mut last = tracker.submitting.lock();
 		let number = *last + 1;
@@ -853,6 +927,7 @@ impl Gpu {
 			queue.add_signal_semaphore(timeline.semaphore, Some(number));
 		}
 		let buffers: Vec<wgpu::CommandBuffer> = buffers.into_iter().collect();
+		let ran = super::gpu_lost::record(site, buffers.len(), self.pending_uploads.load(Ordering::Relaxed));
 		if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.queue.submit(buffers))) {
 			// its signal may be left for the next batch: the poller stops trusting the semaphore
 			tracker.timeline_off.store(true, Ordering::Relaxed);
@@ -862,6 +937,7 @@ impl Gpu {
 		*last = number;
 		let marked = tracker.clone();
 		self.queue.on_submitted_work_done(move || {
+			ran.store(true, Ordering::Release);
 			if let Some(done) = done {
 				done();
 			}
@@ -893,6 +969,10 @@ impl Gpu {
 		let deadline = Instant::now() + Duration::from_secs(60);
 		let mut state = self.tracker.state.lock();
 		while state.done < submission.0 {
+			// (a lost device never finishes it)
+			if self.tracker.is_lost() {
+				return Err(wgpu::PollError::Timeout);
+			}
 			if self.tracker.changed.wait_until(&mut state, deadline).timed_out() && state.done < submission.0 {
 				return Err(wgpu::PollError::Timeout);
 			}
@@ -924,8 +1004,23 @@ impl Gpu {
 	/// ("the encoder panicked"). A queue submission still runs its own poll beside these, but only
 	/// right after its own work is queued, which keeps the queue from being empty.
 	pub fn poll(&self, poll_type: wgpu::PollType) -> Result<wgpu::PollStatus, wgpu::PollError> {
+		// (wgpu panics on a poll of a lost device)
+		if self.tracker.is_lost() {
+			return Err(wgpu::PollError::Timeout);
+		}
 		let _one = self.tracker.poll_lock.lock();
 		self.device.poll(poll_type)
+	}
+
+	/// Whether the device is lost (a driver reset, the driver out of memory): every GPU call fails from then on, and the
+	/// log says what the GPU had not finished ([`super::gpu_lost`]).
+	pub fn is_lost(&self) -> bool {
+		self.tracker.is_lost()
+	}
+
+	/// Calls `hook` with why once the device is lost, from the thread that found it (keep it short: set a flag).
+	pub fn on_lost(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+		self.tracker.on_lost.lock().push(Box::new(hook));
 	}
 
 	pub fn supports_bc(&self) -> bool {
@@ -1048,7 +1143,9 @@ impl Gpu {
 			let _ = poller.join();
 		}
 		if let Some(timeline) = &self.tracker.timeline {
-			let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
+			if !self.tracker.is_lost() {
+				let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
+			}
 			// SAFETY: no batch left to signal it (the queue is idle) and no wait on it (the poller ended)
 			unsafe { timeline.device.destroy_semaphore(timeline.semaphore, None) };
 		}
@@ -1384,11 +1481,52 @@ mod cache_tests {
 	}
 }
 
+#[cfg(test)]
+mod lost_tests {
+	use std::sync::Arc;
+	use std::time::{Duration, Instant};
+
+	use super::Gpu;
+
+	/// A lost device (here destroyed) tells its hooks once, and lets its waiters go at once: what is waited for after it
+	/// is never done. The GPU calls made after it fail without a panic (wgpu's default handler panics on each).
+	#[test]
+	fn a_lost_device_lets_its_waiters_go_and_its_calls_fail_quietly() {
+		let gpu = Gpu::new().expect("a GPU");
+		let told = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+		let hook = told.clone();
+		gpu.on_lost(move |why| hook.lock().push(why.to_string()));
+		let encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+		let first = gpu.submit([encoder.finish()]);
+		gpu.wait_for(first).expect("the GPU does it");
+		assert!(!gpu.is_lost());
+		gpu.device.destroy();
+		// (a poll after it finds it: the poller's, or this one, which panics inside wgpu once it has)
+		let started = Instant::now();
+		while !gpu.is_lost() && started.elapsed() < Duration::from_secs(10) {
+			let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.poll(wgpu::PollType::Poll)));
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		assert!(gpu.is_lost(), "the destroyed device is lost");
+		assert_eq!(told.lock().as_slice(), ["Destroyed"]);
+		let _ = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("after the loss"), size: 16, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+		let encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+		let after = gpu.submit([encoder.finish()]);
+		let waited = Instant::now();
+		let _ = gpu.wait_for(after);
+		assert!(waited.elapsed() < Duration::from_secs(1), "a wait on a lost device returns at once: {:?}", waited.elapsed());
+		assert!(gpu.poll(wgpu::PollType::Poll).is_err(), "nothing polls a lost device");
+		assert!(super::super::gpu_lost::any_lost());
+		assert_eq!(told.lock().len(), 1, "told once");
+	}
+}
+
 #[cfg(all(test, target_vendor = "apple"))]
 mod tests {
 	use std::time::{Duration, Instant};
 
 	use super::Gpu;
+
 
 	/// A little work is waited for in a fraction of a millisecond, alone and beside another thread's:
 	/// the poller looks every 50 µs and holds wgpu's fence only while it looks. Waiting inside the

@@ -195,6 +195,7 @@ mod sky_image_tests;
 pub mod environment;
 pub mod geometry;
 pub mod gpu;
+pub mod gpu_lost;
 pub mod gpu_scene;
 pub(crate) mod live_gpu;
 pub mod guis;
