@@ -1219,6 +1219,44 @@ fn warm_deduplicates_identical_cdn_content_hashes() {
 }
 
 #[test]
+fn warm_batches_rbxthumb_thumbnails_by_kind_and_size() {
+	let cdn = MockServer::start(|r| {
+		if let Some(id) = r.path.strip_prefix("/thumb/") {
+			Reply::bytes(format!("PNG-{id}").as_bytes())
+		} else {
+			Reply::status(404)
+		}
+	});
+	let cdn_origin = cdn.origin();
+	let thumbs = MockServer::start(move |r| {
+		let (path, query) = r.path.split_once('?').unwrap_or((&r.path, ""));
+		if r.method != "GET" || path != "/v1/assets" {
+			return Reply::status(404);
+		}
+		let ids = query.split('&').find_map(|kv| kv.strip_prefix("assetIds=")).unwrap_or("");
+		let data: Vec<serde_json::Value> = ids
+			.split(',')
+			.filter_map(|s| s.parse::<u64>().ok())
+			.map(|id| serde_json::json!({ "targetId": id, "state": "Completed", "imageUrl": format!("{cdn_origin}/thumb/{id}") }))
+			.collect();
+		Reply::json(&serde_json::json!({ "data": data }).to_string())
+	});
+	let ad = MockServer::start(|_| Reply::status(404));
+	let a = assets(AssetConfig { max_concurrent_downloads: 8, ..AssetConfig::new(temp_state("warm-thumbs")) }, endpoints(&ad, &thumbs), true);
+	let downloads: Vec<crate::Download> = (1..=12).map(|id| crate::Download::Asset(format!("rbxthumb://type=Asset&id={id}&w=420&h=420"))).collect();
+	let report = a.warm(&downloads, &|_| 0);
+	assert_eq!((report.downloaded, report.failed), (12, 0));
+	assert_eq!(thumbs.requests().len(), 1, "12 same-size thumbnails batched into 1 thumbnails API GET");
+	assert_eq!(cdn.requests().len(), 12, "each thumbnail image downloaded once from CDN");
+	assert_eq!(ad.requests().len(), 0, "assetdelivery untouched for thumbnails");
+	for id in 1..=12 {
+		let fetched = a.fetch(&format!("rbxthumb://type=Asset&id={id}&w=420&h=420")).unwrap();
+		assert_eq!(fetched.source, Source::DiskCache);
+		assert_eq!(fetched.bytes.as_slice(), format!("PNG-{id}").as_bytes());
+	}
+}
+
+#[test]
 fn warm_follows_transcode_packs() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
 	let ad = batch_server(cdn.origin(), vec![7], Vec::new());

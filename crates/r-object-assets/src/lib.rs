@@ -1369,19 +1369,7 @@ impl Assets {
 			target = serde_json::from_slice::<Universe>(&reply.body).ok().and_then(|u| u.universe_id).ok_or_else(|| AssetError::NotFound(uri.to_string()))?;
 		}
 
-		let (path, param) = match thumb.kind {
-			ThumbnailKind::Asset | ThumbnailKind::FontFamily => ("v1/assets", "assetIds"),
-			ThumbnailKind::Avatar => ("v1/users/avatar", "userIds"),
-			ThumbnailKind::AvatarBust => ("v1/users/avatar-bust", "userIds"),
-			ThumbnailKind::AvatarHeadShot => ("v1/users/avatar-headshot", "userIds"),
-			ThumbnailKind::BadgeIcon => ("v1/badges/icons", "badgeIds"),
-			ThumbnailKind::BundleThumbnail => ("v1/bundles/thumbnails", "bundleIds"),
-			ThumbnailKind::GameIcon => ("v1/games/icons", "universeIds"),
-			ThumbnailKind::GamePass => ("v1/game-passes", "gamePassIds"),
-			ThumbnailKind::GameThumbnail => ("v1/games/multiget/thumbnails", "universeIds"),
-			ThumbnailKind::GroupIcon => ("v1/groups/icons", "groupIds"),
-			ThumbnailKind::Outfit => ("v1/users/outfits", "userOutfitIds"),
-		};
+		let (path, param) = thumbnail_endpoint(thumb.kind);
 		let mut url = format!("{}/{path}?{param}={target}&size={size}&format=Png&isCircular={circular}", endpoints.thumbnails);
 		if thumb.kind == ThumbnailKind::GameThumbnail {
 			url.push_str("&countPerUniverse=1");
@@ -1552,26 +1540,44 @@ fn error_status(errors: Option<&[ApiError]>, http_status: u16) -> (u16, Option<R
 	(status, RefusalReason::of(error, status))
 }
 
+pub(crate) fn thumbnail_endpoint(kind: ThumbnailKind) -> (&'static str, &'static str) {
+	match kind {
+		ThumbnailKind::Asset | ThumbnailKind::FontFamily => ("v1/assets", "assetIds"),
+		ThumbnailKind::Avatar => ("v1/users/avatar", "userIds"),
+		ThumbnailKind::AvatarBust => ("v1/users/avatar-bust", "userIds"),
+		ThumbnailKind::AvatarHeadShot => ("v1/users/avatar-headshot", "userIds"),
+		ThumbnailKind::BadgeIcon => ("v1/badges/icons", "badgeIds"),
+		ThumbnailKind::BundleThumbnail => ("v1/bundles/thumbnails", "bundleIds"),
+		ThumbnailKind::GameIcon => ("v1/games/icons", "universeIds"),
+		ThumbnailKind::GamePass => ("v1/game-passes", "gamePassIds"),
+		ThumbnailKind::GameThumbnail => ("v1/games/multiget/thumbnails", "universeIds"),
+		ThumbnailKind::GroupIcon => ("v1/groups/icons", "groupIds"),
+		ThumbnailKind::Outfit => ("v1/users/outfits", "userOutfitIds"),
+	}
+}
+
 #[derive(Deserialize)]
-struct ThumbnailReply {
+pub(crate) struct ThumbnailReply {
 	#[serde(default)]
-	data: Vec<ThumbnailData>,
-	errors: Option<Vec<ApiError>>,
+	pub(crate) data: Vec<ThumbnailData>,
+	pub(crate) errors: Option<Vec<ApiError>>,
 }
 
 #[derive(Deserialize)]
-struct ThumbnailData {
+pub(crate) struct ThumbnailData {
 	#[serde(flatten)]
-	entry: ThumbnailEntry,
+	pub(crate) entry: ThumbnailEntry,
 	/// `games/multiget/thumbnails` nests the entries
-	thumbnails: Option<Vec<ThumbnailEntry>>,
+	pub(crate) thumbnails: Option<Vec<ThumbnailEntry>>,
 }
 
 #[derive(Deserialize)]
-struct ThumbnailEntry {
-	state: Option<String>,
+pub(crate) struct ThumbnailEntry {
+	#[serde(rename = "targetId")]
+	pub(crate) target_id: Option<u64>,
+	pub(crate) state: Option<String>,
 	#[serde(rename = "imageUrl")]
-	image_url: Option<String>,
+	pub(crate) image_url: Option<String>,
 }
 
 #[cfg(test)]

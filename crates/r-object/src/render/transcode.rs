@@ -199,11 +199,15 @@ pub(super) fn emitter_key(emitter: &crate::scene::particles::ParticleEmitter) ->
 pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 	use r_object_assets::Download;
 	let mut out: Vec<Download> = Vec::new();
-	// an image drawn as its transcode (or, without one, its upload)
-	let image = |uri: &str, out: &mut Vec<Download>| {
-		if matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. })) {
+	// an image drawn as its transcode (or, without one, its upload), or an rbxthumb:// thumbnail
+	let image = |uri: &str, out: &mut Vec<Download>| match r_object_assets::ContentId::parse(uri) {
+		Ok(r_object_assets::ContentId::Asset { .. }) => {
 			out.push(if enabled() { Download::Transcode(uri.to_string(), Transcode::Image) } else { Download::Asset(uri.to_string()) });
 		}
+		Ok(r_object_assets::ContentId::Thumbnail(_)) => {
+			out.push(Download::Asset(uri.to_string()));
+		}
+		_ => {}
 	};
 	for part in &scene.parts {
 		match &part.geometry {

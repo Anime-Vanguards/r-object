@@ -15,7 +15,7 @@
 //!
 //! [`AssetConfig::max_concurrent_downloads`]: crate::AssetConfig::max_concurrent_downloads
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
@@ -24,11 +24,14 @@ use serde::{Deserialize, Serialize};
 use crate::cache::Meta;
 use crate::http::Credential;
 use crate::transcode::{self, MAX_PACKS, Transcode, TranscodeVersion};
-use crate::uri::ContentId;
-use crate::{ApiError, AssetError, Assets, Located, RefusalReason, RepresentationSpecifier, TRANSCODE_WAITS_MS, gunzip_if_needed, http, mesh_lods_query, sniff_kind, transcode_query};
+use crate::uri::{ContentId, ThumbnailKind};
+use crate::{ApiError, AssetError, Assets, Located, RefusalReason, RepresentationSpecifier, TRANSCODE_WAITS_MS, ThumbnailReply, gunzip_if_needed, http, mesh_lods_query, sniff_kind, thumbnail_endpoint, transcode_query};
 
 /// Items per batch request (assetdelivery answers up to 256 in one; 257 is refused).
 pub const BATCH: usize = 256;
+
+/// Thumbnails per `thumbnails.roblox.com` batch query.
+const THUMB_BATCH: usize = 100;
 
 /// Prior batch request cap (`R_OBJECT_WARM_LEGACY_BATCH=1`).
 const LEGACY_BATCH: usize = 100;
@@ -50,6 +53,11 @@ pub(crate) fn batch_limit() -> usize {
 /// `R_OBJECT_CDN_DEDUP=0` disables pre-download deduplication of identical CDN content hashes.
 fn cdn_dedup_enabled() -> bool {
 	std::env::var("R_OBJECT_CDN_DEDUP").as_deref() != Ok("0")
+}
+
+/// `R_OBJECT_WARM_THUMBS=0` disables batched `rbxthumb://` resolution during `Assets::warm` and `Fetcher`.
+fn warm_thumbs_enabled() -> bool {
+	std::env::var("R_OBJECT_WARM_THUMBS").as_deref() != Ok("0")
 }
 
 /// A downloaded CDN blob cached under `key` whose content-addressed hash can be hard-linked by
@@ -145,6 +153,8 @@ enum Kind {
 	Pack(Transcode, u32),
 	/// A mesh's level-of-detail representation
 	Mesh,
+	/// An `rbxthumb://` thumbnail resolved in batches via `thumbnails.roblox.com`
+	Thumbnail(ThumbnailKind, u32, u32, bool),
 }
 
 struct Queue {
@@ -253,7 +263,9 @@ impl Assets {
 					None => {
 						// not made in time: remembered as a fetch remembers it, and an image drawn from its upload
 						for item in std::mem::take(&mut pending) {
-							self.remember_refusal(&item.key, 406, None, now());
+							if matches!(item.kind, Kind::Pack(..)) {
+								self.remember_refusal(&item.key, 406, None, now());
+							}
 							if item.kind == Kind::Pack(Transcode::Image, 0) {
 								let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item };
 								self.consider(upload, &mut seen, &mut round, &mut report);
@@ -265,6 +277,7 @@ impl Assets {
 					}
 				}
 			}
+			round.sort_by_key(|item| matches!(item.kind, Kind::Thumbnail(..)));
 			let outcomes = self.fetch_items(&round, packs, &mut report);
 			let mut next = Vec::new();
 			for (item, outcome) in round.iter().zip(outcomes) {
@@ -286,21 +299,36 @@ impl Assets {
 				Download::Transcode(uri, transcode) => (uri, Some(*transcode), false),
 				Download::Mesh(uri) => (uri, None, self.inner.config.mesh_lods),
 			};
-			let Ok(ContentId::Asset { id, version }) = ContentId::parse(uri) else {
-				continue;
-			};
-			let canonical = ContentId::Asset { id, version }.canonical();
-			let item = |key: String, kind: Kind| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted };
-			match transcode {
-				None if mesh => {
-					let key = transcode::mesh_cache_key(&canonical);
-					// refused before: its upload is what a fetch draws
-					let refused = !self.inner.config.refresh && !self.on_disk(&key) && self.inner.disk.read_refusal(&key, now()).is_some();
-					let (key, kind) = if refused { (canonical.clone(), Kind::Plain) } else { (key, Kind::Mesh) };
-					self.consider(item(key, kind), seen, round, report);
+			match ContentId::parse(uri) {
+				Ok(ContentId::Asset { id, version }) => {
+					let canonical = ContentId::Asset { id, version }.canonical();
+					let item = |key: String, kind: Kind| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted };
+					match transcode {
+						None if mesh => {
+							let key = transcode::mesh_cache_key(&canonical);
+							// refused before: its upload is what a fetch draws
+							let refused = !self.inner.config.refresh && !self.on_disk(&key) && self.inner.disk.read_refusal(&key, now()).is_some();
+							let (key, kind) = if refused { (canonical.clone(), Kind::Plain) } else { (key, Kind::Mesh) };
+							self.consider(item(key, kind), seen, round, report);
+						}
+						None => self.consider(item(canonical.clone(), Kind::Plain), seen, round, report),
+						Some(transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain), transcode, packs, seen, round, report),
+					}
 				}
-				None => self.consider(item(canonical.clone(), Kind::Plain), seen, round, report),
-				Some(transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain), transcode, packs, seen, round, report),
+				Ok(ContentId::Thumbnail(thumb)) if transcode.is_none() && !mesh && thumb.kind != ThumbnailKind::GameThumbnail && warm_thumbs_enabled() => {
+					let canonical = ContentId::Thumbnail(thumb.clone()).canonical();
+					let item = Item {
+						key: canonical.clone(),
+						uri: uri.clone(),
+						canonical,
+						id: thumb.id,
+						version: None,
+						kind: Kind::Thumbnail(thumb.kind, thumb.width, thumb.height, thumb.circular),
+						at: wanted,
+					};
+					self.consider(item, seen, round, report);
+				}
+				_ => continue,
 			}
 		}
 	}
@@ -459,10 +487,39 @@ impl Assets {
 		outcomes.into_iter().map(|outcome| outcome.into_inner().unwrap_or(Outcome::Failed)).collect()
 	}
 
-	/// `items`' locations, in their order: one batch request with the account's credential (the cookie
+	/// `items`' locations, in their order: assetdelivery batches for assets/transcodes/meshes and
+	/// grouped `thumbnails.roblox.com` batch GETs (up to 100 IDs per request) for `rbxthumb://` items.
+	pub(crate) fn locate(&self, items: &[Item]) -> Vec<Place> {
+		if !items.iter().any(|item| matches!(item.kind, Kind::Thumbnail(..))) {
+			return self.locate_assets(items);
+		}
+		let mut places: Vec<Place> = (0..items.len()).map(|_| Place::Unknown).collect();
+		let mut asset_indices: Vec<usize> = Vec::new();
+		let mut thumb_groups: HashMap<(ThumbnailKind, u32, u32, bool), Vec<usize>> = HashMap::new();
+		for (index, item) in items.iter().enumerate() {
+			match item.kind {
+				Kind::Thumbnail(kind, width, height, circular) => {
+					thumb_groups.entry((kind, width, height, circular)).or_default().push(index);
+				}
+				_ => asset_indices.push(index),
+			}
+		}
+		if !asset_indices.is_empty() {
+			let subset: Vec<Item> = asset_indices.iter().map(|&index| items[index].clone()).collect();
+			for (index, place) in asset_indices.into_iter().zip(self.locate_assets(&subset)) {
+				places[index] = place;
+			}
+		}
+		for ((kind, width, height, circular), indices) in thumb_groups {
+			self.locate_thumbnails(items, &indices, kind, width, height, circular, &mut places);
+		}
+		places
+	}
+
+	/// `items`' assetdelivery locations, in their order: one batch request with the account's credential (the cookie
 	/// or the account broker) when there is one; with an API key, a batch without, the key's route for
 	/// each item it refused, then a batch with the account's credential for what is still refused.
-	pub(crate) fn locate(&self, items: &[Item]) -> Vec<Place> {
+	fn locate_assets(&self, items: &[Item]) -> Vec<Place> {
 		let Some(key) = self.api_key() else {
 			return self.locate_batch(items, self.credential());
 		};
@@ -490,6 +547,64 @@ impl Assets {
 		places
 	}
 
+	/// Resolves a homogeneous group of `rbxthumb://` items in batches of up to [`THUMB_BATCH`] IDs
+	/// per `thumbnails.roblox.com` GET request.
+	#[allow(clippy::too_many_arguments)]
+	fn locate_thumbnails(&self, items: &[Item], indices: &[usize], kind: ThumbnailKind, width: u32, height: u32, circular: bool, places: &mut [Place]) {
+		let (path, param) = thumbnail_endpoint(kind);
+		let size = format!("{width}x{height}");
+		let circular = if circular { "true" } else { "false" };
+		let base = &self.inner.client.endpoints().thumbnails;
+		for chunk in indices.chunks(THUMB_BATCH) {
+			let mut ids = String::new();
+			let mut seen_ids = HashSet::with_capacity(chunk.len());
+			for &index in chunk {
+				let id = items[index].id;
+				if seen_ids.insert(id) {
+					if !ids.is_empty() {
+						ids.push(',');
+					}
+					ids.push_str(&id.to_string());
+				}
+			}
+			let url = format!("{base}/{path}?{param}={ids}&size={size}&format=Png&isCircular={circular}");
+			let Ok(reply) = self.inner.client.get_retrying(&url, None, "application/json", http::MAX_ATTEMPTS, self.when_limited) else {
+				continue;
+			};
+			if reply.limited() {
+				for &index in chunk {
+					places[index] = Place::Limited;
+				}
+				continue;
+			}
+			if reply.status != 200 || reply.broker_error.is_some() {
+				continue;
+			}
+			let Ok(parsed) = serde_json::from_slice::<ThumbnailReply>(&reply.body) else {
+				continue;
+			};
+			if parsed.errors.as_ref().is_some_and(|e| !e.is_empty()) {
+				continue;
+			}
+			for data in parsed.data {
+				let entry = data.thumbnails.and_then(|t| t.into_iter().next()).unwrap_or(data.entry);
+				let Some(target_id) = entry.target_id else {
+					continue;
+				};
+				for &index in chunk {
+					if items[index].id != target_id {
+						continue;
+					}
+					places[index] = match (entry.state.as_deref(), entry.image_url.as_deref()) {
+						(Some("Completed") | Some("Blocked"), Some(image)) if !image.is_empty() => Place::Url(image.to_string()),
+						(Some("Pending"), _) => Place::Generating,
+						_ => Place::Unknown,
+					};
+				}
+			}
+		}
+	}
+
 	/// One item's location from the API key's route (no batch route takes the key).
 	fn locate_with_key(&self, item: &Item, key: &Credential) -> Place {
 		let config = &self.inner.config;
@@ -501,6 +616,7 @@ impl Assets {
 				self.transcode_location(&self.key_url(item.id, item.version, Some(&query)), Some(key), &item.uri, transcode::FORMAT, patience)
 			}
 			Kind::Mesh => self.transcode_location(&self.key_url(item.id, item.version, Some(&mesh_lods_query())), Some(key), &item.uri, transcode::MESH_FORMAT, patience),
+			Kind::Thumbnail(..) => return Place::Unknown,
 		};
 		match located {
 			Ok(Located::Url(location)) => Place::Url(location),
@@ -519,7 +635,7 @@ impl Assets {
 			.enumerate()
 			.map(|(index, item)| {
 				let representation = match item.kind {
-					Kind::Plain => None,
+					Kind::Plain | Kind::Thumbnail(..) => None,
 					Kind::Pack(transcode, pack) => Some(transcode.priority_list(pack, self.inner.config.transcode_target, item.at)),
 					Kind::Mesh => Some(transcode::mesh_priority_list()),
 				};
@@ -561,7 +677,7 @@ impl Assets {
 				continue;
 			};
 			places[index] = match (reply.location.filter(|location| !location.is_empty()), item.kind) {
-				(Some(location), Kind::Plain) => Place::Url(location),
+				(Some(location), Kind::Plain | Kind::Thumbnail(..)) => Place::Url(location),
 				// only a reply naming the requested representation is the transcode
 				(Some(location), Kind::Pack(..)) => match reply.specifier.as_ref().and_then(|s| s.format.as_deref()) {
 					Some(transcode::FORMAT) => Place::Url(location),
@@ -671,7 +787,8 @@ impl Assets {
 		}
 		let mut cdn_guard = CdnGuard { assets: self, slot: leader_slot };
 
-		let Ok(reply) = self.get(&location, None, "*/*", &item.uri) else {
+		let accept = if matches!(item.kind, Kind::Thumbnail(..)) { "image/png,image/*" } else { "*/*" };
+		let Ok(reply) = self.get(&location, None, accept, &item.uri) else {
 			return failed();
 		};
 		if reply.limited() {
