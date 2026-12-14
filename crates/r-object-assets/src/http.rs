@@ -15,6 +15,7 @@
 //!   broker's own refusal is not, but for its rate limit.
 //! - Concurrent requests per client are bounded.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -227,6 +228,68 @@ impl Drop for PermitGuard<'_> {
 	}
 }
 
+#[derive(Default)]
+struct HostStats {
+	requests: usize,
+	active: usize,
+	peak_concurrent: usize,
+	peak_1s: usize,
+	window: VecDeque<Instant>,
+	r429: usize,
+	bytes: u64,
+	first: Option<Instant>,
+	last: Option<Instant>,
+}
+
+struct StatsGuard<'a> {
+	stats: Option<&'a Mutex<BTreeMap<String, HostStats>>>,
+	host: String,
+	status: u16,
+	bytes: u64,
+}
+
+impl<'a> StatsGuard<'a> {
+	fn start(stats: Option<&'a Mutex<BTreeMap<String, HostStats>>>, host: String) -> Self {
+		if let Some(stats) = stats {
+			let now = Instant::now();
+			let mut map = stats.lock();
+			let entry = map.entry(host.clone()).or_default();
+			entry.requests += 1;
+			entry.active += 1;
+			entry.peak_concurrent = entry.peak_concurrent.max(entry.active);
+			while entry.window.front().is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(1)) {
+				entry.window.pop_front();
+			}
+			entry.window.push_back(now);
+			entry.peak_1s = entry.peak_1s.max(entry.window.len());
+			entry.first.get_or_insert(now);
+		}
+		Self { stats, host, status: 0, bytes: 0 }
+	}
+
+	fn finish(&mut self, status: u16, bytes: usize) {
+		self.status = status;
+		self.bytes = bytes as u64;
+	}
+}
+
+impl Drop for StatsGuard<'_> {
+	fn drop(&mut self) {
+		if let Some(stats) = self.stats {
+			let now = Instant::now();
+			let mut map = stats.lock();
+			if let Some(entry) = map.get_mut(&self.host) {
+				entry.active = entry.active.saturating_sub(1);
+				entry.last = Some(now);
+				entry.bytes += self.bytes;
+				if self.status == 429 {
+					entry.r429 += 1;
+				}
+			}
+		}
+	}
+}
+
 pub(crate) struct Client {
 	agent: ureq::Agent,
 	/// For an account broker on this machine over plain http (a tunnel), made on first use
@@ -237,6 +300,28 @@ pub(crate) struct Client {
 	assetdelivery_headers: Vec<(String, String)>,
 	/// The pace of the requests with an API key
 	key_limit: RateLimit,
+	/// Last `x-csrf-token` accepted by assetdelivery for cookie-authenticated POSTs
+	csrf: Mutex<Option<String>>,
+	/// Opt-in per-host request metrics (`R_OBJECT_HTTP_STATS=1`), printed on drop
+	stats: Option<Mutex<BTreeMap<String, HostStats>>>,
+}
+
+impl Drop for Client {
+	fn drop(&mut self) {
+		let Some(stats) = &self.stats else { return };
+		let map = stats.lock();
+		for (host, entry) in map.iter() {
+			let wall = match (entry.first, entry.last) {
+				(Some(first), Some(last)) => last.saturating_duration_since(first).as_secs_f64(),
+				_ => 0.0,
+			};
+			let req_s = if wall > 0.0 { entry.requests as f64 / wall } else { entry.requests as f64 };
+			eprintln!(
+				"r-object-assets http-stats: host={host} reqs={} peak_conc={} peak_1s={} r429={} bytes={} wall_s={wall:.3} avg_req_s={req_s:.2}",
+				entry.requests, entry.peak_concurrent, entry.peak_1s, entry.r429, entry.bytes
+			);
+		}
+	}
 }
 
 /// An agent that follows no redirects and takes statuses as answers. `local`: plain http allowed and
@@ -282,6 +367,8 @@ impl Client {
 			permits: Permits { free: Mutex::new(max_concurrent.max(1)), cond: Condvar::new() },
 			assetdelivery_headers,
 			key_limit,
+			csrf: Mutex::new(None),
+			stats: http_stats_enabled().then(|| Mutex::new(BTreeMap::new())),
 		}
 	}
 
@@ -392,6 +479,7 @@ impl Client {
 			}
 
 			let _permit = self.permits.acquire();
+			let mut stat = StatsGuard::start(self.stats.as_ref(), host_of(&current));
 			let mut response = request.call().map_err(|e| Failure::Transport(describe(&e)))?;
 			let status = response.status().as_u16();
 			let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -402,10 +490,12 @@ impl Client {
 				&& let Some(code) = header("x-broker-error")
 			{
 				let said = response.body_mut().with_config().limit(MAX_REFUSAL).read_to_vec().unwrap_or_default();
+				stat.finish(status, said.len());
 				return Ok(Reply { status, body: Vec::new(), host: host_of(&current), retry_after, limits, broker_error: Some(broker.refusal(&code, &said)) });
 			}
 
 			if matches!(status, 301 | 302 | 303 | 307 | 308) {
+				stat.finish(status, 0);
 				let Some(location) = header("location") else {
 					return Ok(Reply { status, body: Vec::new(), host: host_of(&current), retry_after: None, limits, broker_error: None });
 				};
@@ -419,6 +509,7 @@ impl Client {
 				.limit(MAX_BODY)
 				.read_to_vec()
 				.map_err(|e| Failure::Transport(describe(&e)))?;
+			stat.finish(status, body.len());
 			return Ok(Reply { status, body, host: host_of(&current), retry_after, limits, broker_error: None });
 		}
 		Err(Failure::Transport("too many redirects".into()))
@@ -436,7 +527,9 @@ impl Client {
 			return Err(Failure::BadUrl("an API key has no batch route"));
 		}
 		let broker = credential.and_then(Credential::broker);
-		let mut csrf: Option<String> = None;
+		let cache_csrf = broker.is_none() && matches!(credential, Some(Credential::Cookie(_))) && !crate::warm::legacy_batch();
+		let mut csrf: Option<String> = if cache_csrf { self.csrf.lock().clone() } else { None };
+		let mut challenged = false;
 		for _ in 0..2 {
 			let mut request = match broker {
 				Some(broker) => self.broker_agent(broker).post(broker.forward(url).ok_or(Failure::BadUrl("not an http(s) URL"))?),
@@ -456,6 +549,7 @@ impl Client {
 				request = request.header("X-CSRF-TOKEN", token.as_str());
 			}
 			let _permit = self.permits.acquire();
+			let mut stat = StatsGuard::start(self.stats.as_ref(), host_of(url));
 			let mut response = request.send(body).map_err(|e| Failure::Transport(describe(&e)))?;
 			let status = response.status().as_u16();
 			let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -465,17 +559,24 @@ impl Client {
 				&& let Some(code) = header("x-broker-error")
 			{
 				let said = response.body_mut().with_config().limit(MAX_REFUSAL).read_to_vec().unwrap_or_default();
+				stat.finish(status, said.len());
 				return Ok(Reply { status, body: Vec::new(), host: host_of(url), retry_after, limits, broker_error: Some(broker.refusal(&code, &said)) });
 			}
 			if status == 403
-				&& csrf.is_none()
+				&& !challenged
 				&& broker.is_none()
 				&& let Some(token) = header("x-csrf-token").filter(|token| !token.is_empty())
 			{
+				stat.finish(status, 0);
+				if cache_csrf {
+					*self.csrf.lock() = Some(token.clone());
+				}
 				csrf = Some(token);
+				challenged = true;
 				continue;
 			}
 			let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(|e| Failure::Transport(describe(&e)))?;
+			stat.finish(status, body.len());
 			return Ok(Reply { status, body, host: host_of(url), retry_after, limits, broker_error: None });
 		}
 		Err(Failure::Transport("CSRF token refused".into()))
@@ -543,6 +644,11 @@ impl Client {
 fn cdn_limit_enabled() -> bool {
 	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*ON.get_or_init(|| std::env::var("R_OBJECT_CDN_LIMIT").as_deref() != Ok("0"))
+}
+
+/// `R_OBJECT_HTTP_STATS=1`: report per-host request counts, peak concurrency and rate on stderr.
+fn http_stats_enabled() -> bool {
+	std::env::var("R_OBJECT_HTTP_STATS").as_deref() == Ok("1")
 }
 
 /// A number from 0 to 1, another for every thread and call.

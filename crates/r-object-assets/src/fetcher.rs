@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use crate::Assets;
-use crate::warm::{BATCH, Download, Item, Outcome, Place, WarmReport};
+use crate::warm::{Download, Item, Outcome, Place, WarmReport, batch_limit};
 
 /// How long a lookup waits for more files to ask for with it: a frame asks for its assets one by one.
 const GATHER: Duration = Duration::from_millis(3);
@@ -229,8 +229,9 @@ impl<T> Shared<T> {
 				}
 				continue;
 			}
+			let batch = batch_limit();
 			let quiet = state.joined.elapsed();
-			if state.waiting.len() < BATCH && quiet < GATHER {
+			if state.waiting.len() < batch && quiet < GATHER {
 				self.wake.wait_for(&mut state, GATHER - quiet);
 				continue;
 			}
@@ -242,9 +243,9 @@ impl<T> Shared<T> {
 				continue;
 			}
 			let mut waiting = std::mem::take(&mut state.waiting);
-			if waiting.len() > BATCH {
+			if waiting.len() > batch {
 				waiting.sort_by_cached_key(|item| std::cmp::Reverse(self.rank(&state, item)));
-				state.waiting = waiting.split_off(BATCH);
+				state.waiting = waiting.split_off(batch);
 			}
 			state.lookups += 1;
 			return Some(Work::Locate(waiting));

@@ -1121,6 +1121,60 @@ fn warm_downloads_through_the_batch_endpoint() {
 }
 
 #[test]
+fn warm_packs_full_batches_and_caps_concurrent_locates() {
+	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
+	let cdn_origin = cdn.origin();
+	let active = Arc::new(AtomicUsize::new(0));
+	let peak = Arc::new(AtomicUsize::new(0));
+	let active_srv = active.clone();
+	let peak_srv = peak.clone();
+	let ad = MockServer::start(move |r| {
+		if r.method != "POST" || r.path != "/v1/assets/batch" {
+			return Reply::status(404);
+		}
+		let cur = active_srv.fetch_add(1, Ordering::SeqCst) + 1;
+		peak_srv.fetch_max(cur, Ordering::SeqCst);
+		std::thread::sleep(Duration::from_millis(25));
+		let reply = batch_reply(r, &cdn_origin, &[], &[]);
+		active_srv.fetch_sub(1, Ordering::SeqCst);
+		reply
+	});
+	let a = assets(AssetConfig { max_concurrent_downloads: 16, ..AssetConfig::new(temp_state("warm-batch-cap")) }, endpoints(&ad, &cdn), true);
+	let downloads: Vec<crate::Download> = (1..=600).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
+	let report = a.warm(&downloads, &|_| 0);
+	assert_eq!((report.downloaded, report.failed, report.cached), (600, 0, 0));
+	assert_eq!(report.batches, 3, "600 items pack into 3 full 256-item batches (256+256+88)");
+	assert!(peak.load(Ordering::SeqCst) <= 3, "concurrent batch locates capped at 3, saw {}", peak.load(Ordering::SeqCst));
+}
+
+#[test]
+fn post_json_caches_csrf_token_across_batches() {
+	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
+	let cdn_origin = cdn.origin();
+	let succeeded = Arc::new(AtomicUsize::new(0));
+	let succeeded_srv = succeeded.clone();
+	let ad = MockServer::start(move |r| {
+		if r.method != "POST" || r.path != "/v1/assets/batch" {
+			return Reply::status(404);
+		}
+		let expected = if succeeded_srv.load(Ordering::SeqCst) < 2 { "tok-1" } else { "tok-2" };
+		if r.header("X-CSRF-TOKEN") != Some(expected) {
+			return Reply { status: 403, headers: vec![("x-csrf-token".into(), expected.into())], body: Vec::new(), delay: Duration::ZERO };
+		}
+		succeeded_srv.fetch_add(1, Ordering::SeqCst);
+		batch_reply(r, &cdn_origin, &[], &[])
+	});
+	let a = assets(AssetConfig { max_concurrent_downloads: 4, ..AssetConfig::new(temp_state("warm-csrf-cache")) }, endpoints(&ad, &cdn), true);
+	for chunk in [(1u64, 2u64), (3, 4), (5, 6)] {
+		let downloads = [crate::Download::Asset(format!("rbxassetid://{}", chunk.0)), crate::Download::Asset(format!("rbxassetid://{}", chunk.1))];
+		let report = a.warm(&downloads, &|_| 0);
+		assert_eq!((report.downloaded, report.failed), (2, 0));
+	}
+	// Batch 1: 403 + 200 (tok-1); Batch 2: 200 directly (cached tok-1); Batch 3: 403 + 200 (refreshed tok-2)
+	assert_eq!(ad.requests().len(), 5, "CSRF token reused across batches and refreshed on rotation");
+}
+
+#[test]
 fn warm_follows_transcode_packs() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
 	let ad = batch_server(cdn.origin(), vec![7], Vec::new());
@@ -2538,7 +2592,8 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 	assert_eq!(ahead.report().failed, 0);
 	// one lookup at a time, a quarter second apart at least
 	let lookups: Vec<Instant> = ad.requests().iter().map(|r| r.at).collect();
-	assert!(lookups.len() >= 10, "{} lookups for 1000 files", lookups.len());
+	let min_lookups = 1000usize.div_ceil(crate::BATCH);
+	assert!(lookups.len() >= min_lookups, "{} lookups for 1000 files", lookups.len());
 }
 
 #[test]

@@ -26,8 +26,25 @@ use crate::transcode::{self, MAX_PACKS, Transcode, TranscodeVersion};
 use crate::uri::ContentId;
 use crate::{ApiError, AssetError, Assets, Located, RefusalReason, RepresentationSpecifier, TRANSCODE_WAITS_MS, gunzip_if_needed, http, mesh_lods_query, sniff_kind, transcode_query};
 
-/// Items per batch request (assetdelivery answers 100 in one).
-pub const BATCH: usize = 100;
+/// Items per batch request (assetdelivery answers up to 256 in one; 257 is refused).
+pub const BATCH: usize = 256;
+
+/// Prior batch request cap (`R_OBJECT_WARM_LEGACY_BATCH=1`).
+const LEGACY_BATCH: usize = 100;
+
+/// Maximum concurrent batch locate requests in [`Assets::warm`] (matches [`crate::Fetcher`]).
+const MAX_LOCATE: usize = 3;
+
+/// `R_OBJECT_WARM_LEGACY_BATCH=1` restores 100-item batches, per-worker small-chunk splitting,
+/// uncapped concurrent locates, and per-request CSRF challenges.
+pub(crate) fn legacy_batch() -> bool {
+	std::env::var("R_OBJECT_WARM_LEGACY_BATCH").as_deref() == Ok("1")
+}
+
+/// Effective items per batch request (`BATCH`, or `100` under `R_OBJECT_WARM_LEGACY_BATCH=1`).
+pub(crate) fn batch_limit() -> usize {
+	if legacy_batch() { LEGACY_BATCH } else { BATCH }
+}
 
 /// Something [`Assets::warm`] downloads.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -339,7 +356,9 @@ impl Assets {
 	/// request (a chunk's locations are used within seconds), so a chunk's files download side by side.
 	fn fetch_items(&self, items: &[Item], packs: &(dyn Fn(&[u8]) -> u32 + Sync), report: &mut WarmReport) -> Vec<Outcome> {
 		let workers = self.inner.config.max_concurrent_downloads.clamp(1, 64);
-		let chunk = items.len().div_ceil(workers).clamp(8, BATCH);
+		let legacy = legacy_batch();
+		let chunk = if legacy { items.len().div_ceil(workers).clamp(8, LEGACY_BATCH) } else { BATCH };
+		let max_locating = if legacy { usize::MAX } else { MAX_LOCATE };
 		let chunks: Vec<&[Item]> = items.chunks(chunk).collect();
 		let outcomes: Vec<Mutex<Option<Outcome>>> = items.iter().map(|_| Mutex::new(None)).collect();
 		let queue = Mutex::new(Queue { next_chunk: 0, locating: 0, located: VecDeque::new() });
@@ -355,7 +374,7 @@ impl Assets {
 								if let Some(located) = queue.located.pop_front() {
 									break Some(Job::Download(located));
 								}
-								if queue.next_chunk < chunks.len() {
+								if queue.next_chunk < chunks.len() && queue.locating < max_locating {
 									queue.next_chunk += 1;
 									queue.locating += 1;
 									break Some(Job::Locate(queue.next_chunk - 1));
