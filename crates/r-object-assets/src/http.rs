@@ -286,6 +286,7 @@ impl Client {
 	}
 
 	/// Whether a rate limit holds requests back now (`ahead`: the download ahead's, [`RateLimit::admit`]).
+	#[cfg(test)]
 	pub(crate) fn limited(&self, ahead: bool) -> bool {
 		self.lookups_limited(ahead) || self.downloads_limited(ahead)
 	}

@@ -230,6 +230,7 @@ mod shadow_reuse;
 pub mod r_interface;
 mod skinning;
 mod streaming;
+pub use streaming::ReadAhead;
 mod texels;
 mod texture_files;
 pub mod texture_pack;

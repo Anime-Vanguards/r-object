@@ -100,6 +100,8 @@ pub(super) struct Loads {
 	images: Mutex<HashSet<String>>,
 	/// Every download a load so far is made of, and when it was first loaded.
 	downloads: Mutex<HashMap<Download, Instant>>,
+	/// Every image and mesh loaded so far ([`load_line`]), and when it first was: what a later window reads ahead.
+	loaded: Mutex<HashMap<String, Instant>>,
 	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
 	// A request during this draw makes its picture incomplete even if the worker has
@@ -134,6 +136,15 @@ impl ClipKept {
 		let mut images: Vec<_> = loads.images.lock().iter().cloned().collect();
 		images.sort_unstable();
 		images
+	}
+
+	/// The images and meshes this window has loaded, the first first, as [`Renderer::read_ahead`] takes them: what a
+	/// later window of the place reads from disk before its draws ask.
+	pub fn streamed_loads(&self) -> Vec<String> {
+		let Some(loads) = self.maps.loads.get() else { return Vec::new() };
+		let mut loaded: Vec<_> = loads.loaded.lock().iter().map(|(line, at)| (line.clone(), *at)).collect();
+		loaded.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+		loaded.into_iter().map(|(line, _)| line).collect()
 	}
 
 	/// The downloads that what this window has drawn is made of, the first wanted first, and when that
@@ -458,6 +469,10 @@ impl Loads {
 			for download in key.downloads() {
 				downloads.entry(download).or_insert(now);
 			}
+			drop(downloads);
+			if let Some(line) = load_line(key) {
+				self.loaded.lock().entry(line).or_insert(now);
+			}
 		}
 		match key {
 			Key::Image(uri, usage) => {
@@ -654,8 +669,131 @@ impl MapStream {
 	}
 }
 
+/// A load as a line of [`ClipKept::streamed_loads`]: `image <use> <uri>` or `mesh <uri>`; the others are not read ahead.
+fn load_line(key: &Key) -> Option<String> {
+	match key {
+		Key::Image(uri, usage) => Some(format!("image {usage:?} {uri}")),
+		Key::Mesh(uri) => Some(format!("mesh {uri}")),
+		_ => None,
+	}
+}
+
+fn parse_load_line(line: &str) -> Option<Key> {
+	let (kind, rest) = line.split_once(' ')?;
+	match kind {
+		"image" => {
+			let (usage, uri) = rest.split_once(' ')?;
+			let usage = match usage {
+				"Color" => TextureUse::Color,
+				"Data" => TextureUse::Data,
+				"Normal" => TextureUse::Normal,
+				"Scalar" => TextureUse::Scalar,
+				_ => return None,
+			};
+			Some(Key::Image(uri.to_owned(), usage))
+		}
+		"mesh" => Some(Key::Mesh(rest.to_owned())),
+		_ => None,
+	}
+}
+
+/// A [`Renderer::read_ahead`] under way: stops when dropped (each thread after the file it is on).
+pub struct ReadAhead {
+	stop: Arc<AtomicBool>,
+	/// Files loaded, not loaded (not on disk, left to the window, or failing), and stopped at the byte cap
+	pub loaded: Arc<AtomicU64>,
+	pub absent: Arc<AtomicU64>,
+	pub capped: Arc<AtomicBool>,
+}
+
+impl Drop for ReadAhead {
+	fn drop(&mut self) {
+		self.stop.store(true, Ordering::Release);
+	}
+}
+
+impl Renderer {
+	/// Loads the images and meshes `lines` name ([`ClipKept::streamed_loads`] of an earlier window) from disk into
+	/// this renderer's caches on `threads` threads of their own, the first first, so that a window's draw finds them
+	/// ready: a file on disk drawn in the frame that asks for it. Reads nothing from the network (a file not on disk
+	/// is the window's to download), and stops once the caches have grown by `most_bytes`.
+	pub fn read_ahead(&self, lines: Vec<String>, threads: usize, most_bytes: u64) -> ReadAhead {
+		let keys: Arc<Vec<Key>> = Arc::new(lines.iter().filter_map(|line| parse_load_line(line)).collect());
+		let ahead = ReadAhead { stop: Arc::default(), loaded: Arc::default(), absent: Arc::default(), capped: Arc::default() };
+		let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let start = self.textures.bytes() + self.meshes.bytes();
+		for index in 0..threads.max(1) {
+			let (keys, next, renderer) = (keys.clone(), next.clone(), self.with_assets(self.assets.clone()));
+			let (stop, loaded, absent, capped) = (ahead.stop.clone(), ahead.loaded.clone(), ahead.absent.clone(), ahead.capped.clone());
+			let _ = std::thread::Builder::new().name(format!("r-object-ahead-{index}")).spawn(move || {
+				while !stop.load(Ordering::Acquire) {
+					let Some(key) = keys.get(next.fetch_add(1, Ordering::AcqRel)) else { break };
+					if (renderer.textures.bytes() + renderer.meshes.bytes()).saturating_sub(start) > most_bytes {
+						capped.store(true, Ordering::Release);
+						break;
+					}
+					// (a fresh local view a file: its miss is the file's)
+					let local = renderer.with_assets(renderer.assets.local_only());
+					let ok = match key {
+						Key::Image(uri, usage) => local.load_whole(uri, *usage).is_ok(),
+						Key::Mesh(uri) => local.load_mesh(uri).is_ok(),
+						_ => continue,
+					};
+					let counter = if ok && local.assets.local_miss().is_none() { &loaded } else { &absent };
+					counter.fetch_add(1, Ordering::Relaxed);
+				}
+			});
+		}
+		ahead
+	}
+}
+
 #[cfg(test)]
 mod tests {
+	/// What an earlier window loaded is read from disk into the caches before a draw asks: the draw finds it ready.
+	/// A file not on disk is left to the window, and the byte cap stops it.
+	#[test]
+	fn read_ahead_loads_what_an_earlier_window_loaded() {
+		let state = std::env::temp_dir().join(format!("r-object-read-ahead-{}", std::process::id()));
+		let content = state.join("content");
+		std::fs::create_dir_all(content.join("textures")).unwrap();
+		for name in ["first", "second"] {
+			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[90, 160, 30, 255].repeat(16), true).unwrap()).unwrap();
+		}
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let lines = |names: &[&str]| names.iter().map(|name| format!("image Color rbxasset://textures/{name}.png")).collect::<Vec<_>>();
+		let wait = |ahead: &ReadAhead, files: u64| {
+			let deadline = Instant::now() + Duration::from_secs(20);
+			while ahead.loaded.load(Ordering::Acquire) + ahead.absent.load(Ordering::Acquire) < files && !ahead.capped.load(Ordering::Acquire) && Instant::now() < deadline {
+				std::thread::sleep(Duration::from_millis(5));
+			}
+		};
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config.clone())).unwrap();
+		let ahead = renderer.read_ahead(lines(&["first", "missing", "second"]), 2, u64::MAX);
+		wait(&ahead, 3);
+		assert_eq!((ahead.loaded.load(Ordering::Acquire), ahead.absent.load(Ordering::Acquire)), (2, 1));
+		for name in ["first", "second"] {
+			let key = (super::super::content_key(&format!("rbxasset://textures/{name}.png")), TextureUse::Color);
+			assert!(renderer.textures.ready(&key).is_some_and(|ready| ready.is_ok()), "{name} was not read ahead");
+		}
+		// a cap of nothing: the first file, then no more
+		let capped = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+		let ahead = capped.read_ahead(lines(&["first", "second"]), 1, 0);
+		wait(&ahead, 2);
+		assert_eq!(ahead.loaded.load(Ordering::Acquire), 1);
+		assert!(ahead.capped.load(Ordering::Acquire));
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// The lines a window records are the ones read-ahead takes back.
+	#[test]
+	fn a_load_line_reads_back_as_its_key() {
+		for key in [Key::Image("rbxassetid://7".into(), TextureUse::Normal), Key::Image("rbxasset://a b.png".into(), TextureUse::Scalar), Key::Mesh("rbxassetid://9#lod=1".into())] {
+			assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "a load line did not read back");
+		}
+		assert!(load_line(&Key::Sky).is_none() && parse_load_line("sky").is_none() && parse_load_line("image Bogus x").is_none());
+	}
+
 	thread_local! {
 		/// This test thread's draws only ask, as `R_OBJECT_INLINE_LOCAL=0` has them ([`inline_local`]).
 		pub(super) static QUEUE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
