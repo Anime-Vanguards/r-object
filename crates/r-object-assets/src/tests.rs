@@ -1254,6 +1254,7 @@ fn warm_batches_rbxthumb_thumbnails_by_kind_and_size() {
 		assert_eq!(fetched.source, Source::DiskCache);
 		assert_eq!(fetched.bytes.as_slice(), format!("PNG-{id}").as_bytes());
 	}
+	assert!(a.memory_cache_bytes() > 0, "warmed bytes handed off to in-memory LRU cache");
 }
 
 #[test]

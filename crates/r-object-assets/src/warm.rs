@@ -25,7 +25,7 @@ use crate::cache::Meta;
 use crate::http::Credential;
 use crate::transcode::{self, MAX_PACKS, Transcode, TranscodeVersion};
 use crate::uri::{ContentId, ThumbnailKind};
-use crate::{ApiError, AssetError, Assets, Located, RefusalReason, RepresentationSpecifier, TRANSCODE_WAITS_MS, ThumbnailReply, gunzip_if_needed, http, mesh_lods_query, sniff_kind, thumbnail_endpoint, transcode_query};
+use crate::{ApiError, AssetError, Assets, Fetched, Located, RefusalReason, RepresentationSpecifier, Source, TRANSCODE_WAITS_MS, ThumbnailReply, gunzip_if_needed, http, mesh_lods_query, sniff_kind, thumbnail_endpoint, transcode_query};
 
 /// Items per batch request (assetdelivery answers up to 256 in one; 257 is refused).
 pub const BATCH: usize = 256;
@@ -58,6 +58,12 @@ fn cdn_dedup_enabled() -> bool {
 /// `R_OBJECT_WARM_THUMBS=0` disables batched `rbxthumb://` resolution during `Assets::warm` and `Fetcher`.
 fn warm_thumbs_enabled() -> bool {
 	std::env::var("R_OBJECT_WARM_THUMBS").as_deref() != Ok("0")
+}
+
+/// `R_OBJECT_WARM_MEMORY=0` disables inserting newly warmed bytes into the in-memory LRU cache
+/// (leaving the following `Assets::fetch` to reopen and read the `.bin` file back from disk).
+fn warm_memory_enabled() -> bool {
+	std::env::var("R_OBJECT_WARM_MEMORY").as_deref() != Ok("0")
 }
 
 /// A downloaded CDN blob cached under `key` whose content-addressed hash can be hard-linked by
@@ -809,16 +815,21 @@ impl Assets {
 			return failed();
 		}
 		let pack_count = if matches!(item.kind, Kind::Pack(_, 0)) { packs(&bytes) } else { 0 };
+		let byte_len = bytes.len();
 		if let Some((_, slot)) = cdn_guard.slot.take() {
-			*slot.result.lock() = Some(Some(CdnEntry { key: item.key.clone(), host: reply.host, kind: kind.to_string(), size: bytes.len(), packs: pack_count }));
+			*slot.result.lock() = Some(Some(CdnEntry { key: item.key.clone(), host: reply.host, kind: kind.to_string(), size: byte_len, packs: pack_count }));
 			slot.ready.notify_all();
 		}
 		if self.inner.config.refresh {
 			self.inner.refreshed.lock().insert(item.key.clone());
 		}
+		if warm_memory_enabled() {
+			let fetched = Arc::new(Fetched { uri: item.uri.clone(), bytes, source: Source::DiskCache });
+			self.inner.memory.lock().insert(&item.key, fetched, None);
+		}
 		let mut totals = totals.lock();
 		totals.downloaded += 1;
-		totals.bytes += bytes.len() as u64;
+		totals.bytes += byte_len as u64;
 		drop(totals);
 		Outcome::Downloaded { packs: pack_count }
 	}

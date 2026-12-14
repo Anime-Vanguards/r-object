@@ -5869,7 +5869,8 @@ impl Renderer {
 		let images: Vec<String> = scene
 			.parts
 			.iter()
-			.flat_map(|part| part.decals.iter().map(|decal| transcode::image_key(&decal.texture)))
+			.filter(|part| !part.shadow_only)
+			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0).map(|decal| transcode::image_key(&decal.texture)))
 			.chain(scene.particles.iter().filter_map(transcode::emitter_key))
 			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(transcode::image_key))
 			.collect::<std::collections::HashSet<_>>()
@@ -6494,6 +6495,7 @@ impl Renderer {
 					(!part.shadow_only && !part.decals.is_empty()).then_some(&part.decals)
 				})
 				.flatten()
+				.filter(|decal| decal.transparency < 1.0)
 				.map(|decal| transcode::image_key(&decal.texture))
 				.collect::<std::collections::HashSet<_>>()
 				.into_iter()
@@ -6940,7 +6942,7 @@ impl Renderer {
 			// projection of the box face reached the silhouette; a Top one lies turned half round from the
 			// box's, as the material textures' faces are; a Texture tiles that face in its studs)
 			let face_only = !mesh_uv && matches!(part.geometry, Geometry::Ball | Geometry::Cylinder);
-			for (decal_index, decal) in part.decals.iter().enumerate().filter(|_| !part.shadow_only) {
+			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && decal.transparency < 1.0) {
 				use crate::scene::extract::mesh_type;
 				// without the head mesh (a cylinder) a classic head shows its Front decal only
 				if !mesh_uv && matches!(special_mesh, Some(mesh_type::HEAD | mesh_type::FILE_MESH)) && decal.face != 5 {

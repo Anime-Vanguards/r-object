@@ -2243,7 +2243,7 @@ impl Renderer {
 			for &pos in &full_reprepare {
 				let part = &scene.parts[pos];
 				if !part.shadow_only {
-					for decal in &part.decals {
+					for decal in part.decals.iter().filter(|decal| decal.transparency < 1.0) {
 						let uri = transcode::image_key(&decal.texture);
 						if let Ok(tex) = self.decal_texture(&uri, stand_ins) {
 							preloaded.lock().push(tex);

@@ -191,6 +191,13 @@ pub(super) fn emitter_key(emitter: &crate::scene::particles::ParticleEmitter) ->
 	emitter.texture.as_deref().map(|uri| if emitter.first_pack { first_pack_key(uri) } else { image_key(uri) })
 }
 
+/// `R_OBJECT_PRUNE_DOWNLOADS=0` disables static pruning of shadowed/invisible material textures in
+/// [`downloads`] (restoring the prior behavior of warming ForceField materials, `part.texture`
+/// overridden by `SurfaceAppearance`/`composite`, and fully transparent decals).
+fn prune_downloads_enabled() -> bool {
+	std::env::var("R_OBJECT_PRUNE_DOWNLOADS").as_deref() != Ok("0")
+}
+
 /// Everything drawing `scene` downloads: meshes and unions, SurfaceAppearance TexturePacks (their
 /// description and transcoded layers) or maps, textures, decals, clothing templates, the built-in
 /// materials' packs (or the public maps standing in for a private one), particle, beam and trail
@@ -198,6 +205,7 @@ pub(super) fn emitter_key(emitter: &crate::scene::particles::ParticleEmitter) ->
 /// content and local files are left out.
 pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 	use r_object_assets::Download;
+	let prune = prune_downloads_enabled();
 	let mut out: Vec<Download> = Vec::new();
 	// an image drawn as its transcode (or, without one, its upload), or an rbxthumb:// thumbnail
 	let image = |uri: &str, out: &mut Vec<Download>| match r_object_assets::ContentId::parse(uri) {
@@ -217,47 +225,55 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 			Geometry::Union { asset: Some(asset), .. } => out.push(Download::Asset(asset.clone())),
 			_ => {}
 		}
-		if let Some(appearance) = &part.surface_appearance {
-			match appearance.texture_pack.as_ref().filter(|_| enabled()) {
-				// the pack's layers are drawn (Renderer::pack_layers)
-				Some(pack) => {
-					out.push(Download::Asset(pack.clone()));
+		let forcefield = prune && super::materials::params(part.material).shading == super::materials::SHADING_FORCEFIELD;
+		if !forcefield {
+			if let Some(appearance) = &part.surface_appearance {
+				match appearance.texture_pack.as_ref().filter(|_| enabled()) {
+					// the pack's layers are drawn (Renderer::pack_layers)
+					Some(pack) => {
+						out.push(Download::Asset(pack.clone()));
+						for layer in [Transcode::PackColor, Transcode::PackNormal, Transcode::PackMetalnessRoughness] {
+							out.push(Download::Transcode(pack.clone(), layer));
+						}
+					}
+					None => {
+						for map in [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask].into_iter().flatten() {
+							image(map, &mut out);
+						}
+					}
+				}
+			}
+			// `part_material` ignores `part.texture` whenever `surface_appearance` or `composite` wins
+			let texture_used = !prune || (part.surface_appearance.is_none() && part.composite.is_none());
+			if texture_used && let Some(texture) = &part.texture {
+				image(texture, &mut out);
+			}
+			if let Some(composite) = &part.composite {
+				for layer in composite.layers() {
+					out.push(Download::Asset(layer.image.clone()));
+				}
+			}
+			// a plain part's built-in material: its pack's description and layers, and the public maps a
+			// private pack lists (shared by every scene: fetched once)
+			let plain = part.surface_appearance.is_none() && part.texture.is_none() && part.composite.is_none() && !matches!(part.geometry, Geometry::Special { .. });
+			if let Some(textures) = super::materials::built_in_textures(part.material, scene.materials.use_2022).filter(|_| plain) {
+				let pack = format!("rbxassetid://{}", textures.pack);
+				if enabled() {
 					for layer in [Transcode::PackColor, Transcode::PackNormal, Transcode::PackMetalnessRoughness] {
 						out.push(Download::Transcode(pack.clone(), layer));
 					}
 				}
-				None => {
-					for map in [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask].into_iter().flatten() {
-						image(map, &mut out);
-					}
+				for map in super::materials::public_maps(textures.pack).into_iter().flatten().flatten() {
+					out.push(Download::Asset(format!("rbxassetid://{map}")));
 				}
+				out.push(Download::Asset(pack));
 			}
-		}
-		if let Some(texture) = &part.texture {
-			image(texture, &mut out);
 		}
 		for decal in &part.decals {
+			if prune && (part.shadow_only || decal.transparency >= 1.0) {
+				continue;
+			}
 			image(&decal.texture, &mut out);
-		}
-		if let Some(composite) = &part.composite {
-			for layer in composite.layers() {
-				out.push(Download::Asset(layer.image.clone()));
-			}
-		}
-		// a plain part's built-in material: its pack's description and layers, and the public maps a
-		// private pack lists (shared by every scene: fetched once)
-		let plain = part.surface_appearance.is_none() && part.texture.is_none() && part.composite.is_none() && !matches!(part.geometry, Geometry::Special { .. });
-		if let Some(textures) = super::materials::built_in_textures(part.material, scene.materials.use_2022).filter(|_| plain) {
-			let pack = format!("rbxassetid://{}", textures.pack);
-			if enabled() {
-				for layer in [Transcode::PackColor, Transcode::PackNormal, Transcode::PackMetalnessRoughness] {
-					out.push(Download::Transcode(pack.clone(), layer));
-				}
-			}
-			for map in super::materials::public_maps(textures.pack).into_iter().flatten().flatten() {
-				out.push(Download::Asset(format!("rbxassetid://{map}")));
-			}
-			out.push(Download::Asset(pack));
 		}
 	}
 	let effects = scene.particles.iter().map(|emitter| &emitter.texture).chain(scene.beams.iter().map(|beam| &beam.texture)).chain(scene.trails.iter().map(|trail| &trail.texture));
@@ -505,6 +521,36 @@ mod tests {
 		for uri in ["rbxassetid://10", "rbxassetid://11", "rbxassetid://12"] {
 			assert!(downloads.contains(&image(uri)), "{uri}: {downloads:?}");
 		}
+	}
+
+	#[test]
+	fn downloads_prunes_shadowed_textures_forcefield_and_invisible_decals() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{ContentId, Enum};
+		let mut model = ModelBuilder::new("Prune");
+		let mesh = InstanceBuilder::new("MeshPart")
+			.with_property("MeshId", ContentId::from("rbxassetid://100"))
+			.with_property("TextureID", ContentId::from("rbxassetid://101"))
+			.with_child(InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", ContentId::from("rbxassetid://102")))
+			.with_child(InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://103")).with_property("Transparency", 0.0_f32))
+			.with_child(InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://104")).with_property("Transparency", 1.0_f32));
+		model.child(model.model, mesh);
+		let ff = model.part(&PartSpec { name: "ForceFieldPart".into(), material: 1584, ..Default::default() });
+		model.child(ff, InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", ContentId::from("rbxassetid://202")));
+		let ff_mesh = InstanceBuilder::new("MeshPart")
+			.with_property("Material", Enum::from_u32(1584))
+			.with_property("MeshId", ContentId::from("rbxassetid://200"))
+			.with_property("TextureID", ContentId::from("rbxassetid://201"));
+		model.child(model.model, ff_mesh);
+		let list = downloads(&crate::scene::extract::extract(&model.into_document()));
+		let has = |id: &str| list.iter().any(|d| matches!(d, r_object_assets::Download::Asset(u) | r_object_assets::Download::Transcode(u, _) | r_object_assets::Download::Mesh(u) if u == id));
+		assert!(has("rbxassetid://100"), "mesh still downloaded");
+		assert!(has("rbxassetid://102"), "SurfaceAppearance color_map still downloaded");
+		assert!(has("rbxassetid://103"), "visible decal still downloaded");
+		assert!(!has("rbxassetid://101"), "part.texture shadowed by SurfaceAppearance pruned");
+		assert!(!has("rbxassetid://104"), "invisible decal (transparency >= 1) pruned");
+		assert!(!has("rbxassetid://201") && !has("rbxassetid://202"), "ForceField material maps pruned");
 	}
 
 	#[test]
