@@ -69,6 +69,14 @@ thread_local! {
 	static INLINE_SPENT: std::cell::Cell<(Option<Instant>, Duration)> = const { std::cell::Cell::new((None, Duration::ZERO)) };
 }
 
+/// A window's list ([`Renderer::window_loads`]) holds what its draws found loaded already too (an earlier window's or a
+/// warm-up's), and its skins: in the owner's lobby 47 images a window drew were loaded before it asked, so no later
+/// window read them ahead. `R_OBJECT_LIST_USED=0`: the list is only the images and meshes the window loaded, as before.
+fn list_used() -> bool {
+	static ON: OnceLock<bool> = OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_LIST_USED").as_deref() != Ok("0"))
+}
+
 fn batched() -> bool {
 	static BATCHED: OnceLock<bool> = OnceLock::new();
 	*BATCHED.get_or_init(|| std::env::var("R_OBJECT_STREAM_BATCH").as_deref() != Ok("0"))
@@ -102,6 +110,9 @@ pub(super) struct Loads {
 	downloads: Mutex<HashMap<Download, Instant>>,
 	/// Every image and mesh loaded so far ([`load_line`]), and when it first was: what a later window reads ahead.
 	loaded: Mutex<HashMap<String, Instant>>,
+	/// Where the window's lookups began in the texture, mesh and skin caches ([`super::resources::Cache::mark`]): what
+	/// its draws found there is on its list ([`Renderer::window_loads`]) whoever loaded it
+	asked_from: OnceLock<[u64; 3]>,
 	sky: Mutex<WindowSky>,
 	changed: AtomicBool,
 	// A request during this draw makes its picture incomplete even if the worker has
@@ -158,6 +169,30 @@ impl ClipKept {
 }
 
 impl Renderer {
+	/// The images, meshes and skins `kept`'s window drew, the first loaded first, as [`Renderer::read_ahead`] takes them:
+	/// what it loaded ([`ClipKept::streamed_loads`]) and what its draws found loaded already, by an earlier window or a
+	/// warm-up ([`list_used`]). Only what a file or a download names: a local file's key stamps its state on disk.
+	pub fn window_loads(&self, kept: &ClipKept) -> Vec<String> {
+		let Some(loads) = kept.maps.loads.get() else { return Vec::new() };
+		let mut lines = loads.loaded.lock().clone();
+		if let Some(&[textures, meshes, skins]) = loads.asked_from.get().filter(|_| list_used()) {
+			// (a key that names its asset as the window asked for it: a read-ahead of it fills this same entry)
+			let named = |uri: &str| !uri.starts_with(super::composite::KEY_PREFIX) && super::local_snapshot_for(uri).is_none() && super::content_key(uri) == uri;
+			let mut found = Vec::new();
+			found.extend(self.textures.asked_since(textures).into_iter().filter(|((uri, _), _)| named(uri)).map(|((uri, usage), at)| (Key::Image(uri, usage), at)));
+			found.extend(self.meshes.asked_since(meshes).into_iter().filter_map(|(key, at)| Some((Key::Mesh(key.strip_prefix("mesh:").filter(|uri| named(uri))?.to_owned()), at))));
+			found.extend(self.skins.sources.asked_since(skins).into_iter().filter(|(uri, _)| named(uri)).map(|(uri, at)| (Key::Skin(uri), at)));
+			for (key, at) in found {
+				if let Some(line) = load_line(&key) {
+					lines.entry(line).and_modify(|first| *first = (*first).min(at)).or_insert(at);
+				}
+			}
+		}
+		let mut lines: Vec<_> = lines.into_iter().collect();
+		lines.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+		lines.into_iter().map(|(line, _)| line).collect()
+	}
+
 	pub(super) fn surface_image(&self, uri: &str) -> anyhow::Result<Arc<GpuTexture>> {
 		let Some(stream) = self.surface_stream() else { return self.load_whole(uri, TextureUse::Data) };
 		let result = stream.image(self, uri, TextureUse::Data);
@@ -264,6 +299,7 @@ impl Renderer {
 			// keep their ordinary handles, even if they run alongside this draw.
 			let mut window = self.with_assets(self.assets.clone());
 			let loads = kept.maps.loads.get_or_init(Default::default);
+			loads.asked_from.get_or_init(|| [self.textures.mark(), self.meshes.mark(), self.skins.sources.mark()]);
 			window.stream = Some(loads.clone());
 			// An explicit rollback can restore a synchronous loader. In ordinary play
 			// only the workers have a handle that can fetch or join a cache load.
@@ -669,11 +705,13 @@ impl MapStream {
 	}
 }
 
-/// A load as a line of [`ClipKept::streamed_loads`]: `image <use> <uri>` or `mesh <uri>`; the others are not read ahead.
+/// A load as a line of [`ClipKept::streamed_loads`]: `image <use> <uri>`, `mesh <uri>` or `skin <uri>` ([`list_used`]);
+/// the others are not read ahead (the sky is made of a scene's lighting, not a file).
 fn load_line(key: &Key) -> Option<String> {
 	match key {
 		Key::Image(uri, usage) => Some(format!("image {usage:?} {uri}")),
 		Key::Mesh(uri) => Some(format!("mesh {uri}")),
+		Key::Skin(uri) if list_used() => Some(format!("skin {uri}")),
 		_ => None,
 	}
 }
@@ -693,6 +731,7 @@ fn parse_load_line(line: &str) -> Option<Key> {
 			Some(Key::Image(uri.to_owned(), usage))
 		}
 		"mesh" => Some(Key::Mesh(rest.to_owned())),
+		"skin" => Some(Key::Skin(rest.to_owned())),
 		_ => None,
 	}
 }
@@ -784,6 +823,8 @@ impl Renderer {
 							held.textures.push(texture);
 						}),
 						Key::Mesh(uri) => local.load_mesh(uri).map(|mesh| held.lock().meshes.push(mesh)),
+						// (not held: a place's skin sources fit well inside their cache's 512 MiB)
+						Key::Skin(uri) => local.load_skin_source(uri).map(drop),
 						_ => continue,
 					}
 					.is_ok();
@@ -850,9 +891,12 @@ mod tests {
 			}
 		};
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config.clone())).unwrap();
-		let ahead = renderer.read_ahead(lines(&["first", "missing", "second"]), 2, u64::MAX);
-		wait(&ahead, 3);
-		assert_eq!((ahead.loaded.load(Ordering::Acquire), ahead.absent.load(Ordering::Acquire)), (2, 1));
+		let mut listed = lines(&["first", "missing", "second"]);
+		// (a skin is read as its source is: one not on disk is left to the window too)
+		listed.push("skin rbxasset://missing-skin.mesh".into());
+		let ahead = renderer.read_ahead(listed, 2, u64::MAX);
+		wait(&ahead, 4);
+		assert_eq!((ahead.loaded.load(Ordering::Acquire), ahead.absent.load(Ordering::Acquire)), (2, 2));
 		for name in ["first", "second"] {
 			let key = (super::super::content_key(&format!("rbxasset://textures/{name}.png")), TextureUse::Color);
 			assert!(renderer.textures.ready(&key).is_some_and(|ready| ready.is_ok()), "{name} was not read ahead");
@@ -866,10 +910,49 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// A window's list holds what its draws found loaded already (by a warm-up here) beside what it loaded itself, so a
+	/// later window reads both ahead; what was loaded and no draw of the window asked for is not on it.
+	#[test]
+	fn a_window_lists_what_its_draws_found_loaded_already() {
+		let state = std::env::temp_dir().join(format!("r-object-window-loads-{}", std::process::id()));
+		let content = state.join("content");
+		std::fs::create_dir_all(content.join("textures")).unwrap();
+		for name in ["warm", "unasked", "read"] {
+			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[60, 120, 240, 255].repeat(16), true).unwrap()).unwrap();
+		}
+		let uri = |name: &str| format!("rbxasset://textures/{name}.png");
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+		// a warm-up loads two before the window opens; its draw asks for one of them and for one on disk only
+		for name in ["warm", "unasked"] {
+			renderer.load_whole(&uri(name), TextureUse::Color).unwrap();
+		}
+		let mut kept = ClipKept::new();
+		renderer
+			.with_window(&mut kept, |window, _| {
+				let stream = window.surface_stream().expect("a window streams");
+				for name in ["warm", "read"] {
+					let deadline = Instant::now() + Duration::from_secs(10);
+					while stream.image(window, &uri(name), TextureUse::Color).is_err() && Instant::now() < deadline {
+						std::thread::sleep(Duration::from_millis(5));
+					}
+				}
+				Ok(())
+			})
+			.unwrap();
+		let listed = renderer.window_loads(&kept);
+		let line = |name: &str| format!("image Color {}", uri(name));
+		assert!(listed.contains(&line("warm")) && listed.contains(&line("read")), "{listed:?}");
+		assert!(!listed.contains(&line("unasked")), "{listed:?}");
+		// what it loaded itself is the old list
+		assert_eq!(kept.streamed_loads(), vec![line("read")]);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	/// The lines a window records are the ones read-ahead takes back.
 	#[test]
 	fn a_load_line_reads_back_as_its_key() {
-		for key in [Key::Image("rbxassetid://7".into(), TextureUse::Normal), Key::Image("rbxasset://a b.png".into(), TextureUse::Scalar), Key::Mesh("rbxassetid://9#lod=1".into())] {
+		for key in [Key::Image("rbxassetid://7".into(), TextureUse::Normal), Key::Image("rbxasset://a b.png".into(), TextureUse::Scalar), Key::Mesh("rbxassetid://9#lod=1".into()), Key::Skin("rbxassetid://11".into())] {
 			assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "a load line did not read back");
 		}
 		assert!(load_line(&Key::Sky).is_none() && parse_load_line("sky").is_none() && parse_load_line("image Bogus x").is_none());

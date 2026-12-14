@@ -526,6 +526,8 @@ struct Entry<V> {
 	cell: Arc<OnceLock<CellState<V>>>,
 	last_used: u64,
 	created: std::time::Instant,
+	/// One past the tick of the last lookup that found it ([`Cache::get`], [`Cache::ready`]); 0: none has
+	asked: u64,
 }
 
 impl<V: Weighed> Entry<V> {
@@ -703,7 +705,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 						}
 						_ => {
 							let cell = Arc::new(OnceLock::new());
-							offline.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now() });
+							offline.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now(), asked: 0 });
 							cell
 						}
 					}
@@ -748,12 +750,12 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 								let mut entries = self.entries.lock();
 								match entries.get(key) {
 									None => {
-										entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now() });
+										entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now(), asked: 0 });
 										false
 									}
 									Some(entry) => match entry.cell.get() {
 										Some(CellState::CachedErr(_) | CellState::Uncached | CellState::UncachedErr) => {
-											entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now() });
+											entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now(), asked: 0 });
 											false
 										}
 										// An online load is in flight: keep our Ok cell in `offline` until online
@@ -816,7 +818,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 					}
 					_ => {
 						let cell = Arc::new(OnceLock::new());
-						entries.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now() });
+						entries.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now(), asked: 0 });
 						cell
 					}
 				}
@@ -909,7 +911,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		}
 		let cell = Arc::new(OnceLock::new());
 		let _ = cell.set(CellState::Cached(Arc::new(value)));
-		entries.insert(key, Entry { cell, last_used: tick, created: std::time::Instant::now() });
+		entries.insert(key, Entry { cell, last_used: tick, created: std::time::Instant::now(), asked: 0 });
 	}
 
 	/// A failed load that a synchronous lookup would still return without starting a new load.
@@ -942,8 +944,21 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 			_ => return None,
 		};
 		entry.last_used = tick;
+		entry.asked = tick + 1;
 		self.hits.fetch_add(1, Ordering::Relaxed);
 		Some(value)
+	}
+
+	/// Where [`Cache::asked_since`] begins: the lookups from now on.
+	pub(super) fn mark(&self) -> u64 {
+		self.tick.load(Ordering::Relaxed)
+	}
+
+	/// The values a lookup has found since `mark` ([`Cache::mark`]), each with when it was loaded: what the draws
+	/// that look their values up (a window's) drew with, whoever loaded it.
+	pub(super) fn asked_since(&self, mark: u64) -> Vec<(K, std::time::Instant)> {
+		let entries = self.entries.lock();
+		entries.iter().filter(|(_, entry)| entry.asked > mark && matches!(entry.cell.get(), Some(CellState::Cached(_))) && !entry.holds_stand_in()).map(|(key, entry)| (key.clone(), entry.created)).collect()
 	}
 
 	pub fn bytes(&self) -> u64 {
