@@ -2751,3 +2751,60 @@ fn a_paused_assetdelivery_does_not_hold_back_a_download_from_the_cdn() {
 		assert!(client.downloads_limited(true));
 	});
 }
+
+#[test]
+fn fetcher_coalesces_followup_packs_while_busy() {
+	let cdn = MockServer::start(|r| {
+		if r.path.starts_with("/cdn/") {
+			std::thread::sleep(Duration::from_millis(12));
+			Reply::bytes(KTX2)
+		} else {
+			Reply::status(404)
+		}
+	});
+	let ad = batch_server(cdn.origin(), (1..=48).collect(), Vec::new());
+	let a = assets(AssetConfig { max_concurrent_downloads: 16, ..AssetConfig::new(temp_state("fetcher-busy-gather")) }, endpoints(&ad, &cdn), true);
+	let (tx, rx) = std::sync::mpsc::channel();
+	let fetcher = crate::Fetcher::new(&a, |_| 5, |_| None, move |ticket: u64| _ = tx.send(ticket));
+	fetcher.set_busy_gather(true);
+	let downloads: Vec<crate::Download> = (1..=48).map(|id| crate::Download::Transcode(format!("rbxassetid://{id}"), Transcode::Image)).collect();
+	fetcher.request(1, &downloads);
+	assert_eq!(next_ticket(&rx), 1);
+	let report = fetcher.report();
+	assert_eq!((report.downloaded, report.failed), (48 * 5, 0));
+	let lookups = ad.requests().len();
+	assert!(lookups <= 4, "48 pack-0s + 192 follow-up packs should coalesce into <=4 batch POSTs, sent {lookups}");
+}
+
+#[test]
+fn client_caps_assetdelivery_concurrency_across_fetches() {
+	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
+	let cdn_origin = cdn.origin();
+	let active = Arc::new(AtomicUsize::new(0));
+	let peak = Arc::new(AtomicUsize::new(0));
+	let active_srv = active.clone();
+	let peak_srv = peak.clone();
+	let ad = MockServer::start(move |r| {
+		if !r.path.starts_with("/v1/assetId/") {
+			return Reply::status(404);
+		}
+		let cur = active_srv.fetch_add(1, Ordering::SeqCst) + 1;
+		peak_srv.fetch_max(cur, Ordering::SeqCst);
+		std::thread::sleep(Duration::from_millis(35));
+		let id = r.path.trim_start_matches("/v1/assetId/").split(['/', '?']).next().unwrap_or("1");
+		active_srv.fetch_sub(1, Ordering::SeqCst);
+		Reply::json(&format!(r#"{{"location":"{cdn_origin}/cdn/{id}"}}"#))
+	});
+	let a = assets(AssetConfig { max_concurrent_downloads: 16, ..AssetConfig::new(temp_state("ad-conc-cap")) }, endpoints(&ad, &cdn), true);
+	a.set_locate_cap(true);
+	std::thread::scope(|scope| {
+		for id in 1..=10u64 {
+			let a = a.clone();
+			scope.spawn(move || {
+				let fetched = a.fetch(&format!("rbxassetid://{id}")).unwrap();
+				assert_eq!(fetched.bytes, MESH);
+			});
+		}
+	});
+	assert!(peak.load(Ordering::SeqCst) <= 3, "concurrent assetdelivery fetches capped at 3, saw {}", peak.load(Ordering::SeqCst));
+}

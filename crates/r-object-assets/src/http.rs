@@ -16,6 +16,7 @@
 //! - Concurrent requests per client are bounded.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -332,6 +333,9 @@ pub(crate) struct Client {
 	loopback: OnceLock<ureq::Agent>,
 	endpoints: Endpoints,
 	permits: Permits,
+	/// Opt-in cap on concurrent requests to the assetdelivery origin across `Fetcher`, `Assets::warm`, and direct `Assets::fetch`.
+	locate_permits: Permits,
+	cap_locate: AtomicBool,
 	/// Extra headers for assetdelivery requests (first hop only)
 	assetdelivery_headers: Vec<(String, String)>,
 	/// The pace of the requests with an API key
@@ -418,11 +422,18 @@ impl Client {
 			loopback: OnceLock::new(),
 			endpoints,
 			permits: Permits { free: Mutex::new(max_concurrent), cond: Condvar::new() },
+			locate_permits: Permits { free: Mutex::new(max_concurrent.min(3)), cond: Condvar::new() },
+			cap_locate: AtomicBool::new(assetdelivery_cap_env()),
 			assetdelivery_headers,
 			key_limit,
 			csrf: Mutex::new(None),
 			stats,
 		}
+	}
+
+	/// Enables or disables the client-wide concurrency cap of 3 on assetdelivery requests.
+	pub(crate) fn set_locate_cap(&self, enabled: bool) {
+		self.cap_locate.store(enabled, Ordering::Relaxed);
 	}
 
 	/// Whether a rate limit holds requests back now (`ahead`: the download ahead's, [`RateLimit::admit`]).
@@ -531,6 +542,8 @@ impl Client {
 				request = request.header("x-api-key", key.expose());
 			}
 
+			let limit_locate = to_assetdelivery && self.cap_locate.load(Ordering::Relaxed) && !crate::warm::legacy_batch() && (!self.endpoints.allow_http || current.contains("/v1/asset"));
+			let _locate = limit_locate.then(|| self.locate_permits.acquire());
 			let _permit = self.permits.acquire();
 			let mut stat = StatsGuard::start(self.stats.as_deref(), host_of(&current));
 			let mut response = request.call().map_err(|e| Failure::Transport(describe(&e)))?;
@@ -601,6 +614,7 @@ impl Client {
 			if let Some(token) = &csrf {
 				request = request.header("X-CSRF-TOKEN", token.as_str());
 			}
+			let _locate = (self.cap_locate.load(Ordering::Relaxed) && !crate::warm::legacy_batch()).then(|| self.locate_permits.acquire());
 			let _permit = self.permits.acquire();
 			let mut stat = StatsGuard::start(self.stats.as_deref(), host_of(url));
 			let mut response = request.send(body).map_err(|e| Failure::Transport(describe(&e)))?;
@@ -707,6 +721,12 @@ fn http_stats_enabled() -> bool {
 /// `R_OBJECT_HTTP_LEGACY_POOL=1`: restore ureq's default 3-per-host / 10-total idle connection pool.
 fn legacy_pool_enabled() -> bool {
 	std::env::var("R_OBJECT_HTTP_LEGACY_POOL").as_deref() == Ok("1")
+}
+
+/// `R_OBJECT_ASSETDELIVERY_CAP=1`: opt into capping concurrent assetdelivery requests at 3 across
+/// `Fetcher`, `Assets::warm`, and direct `Assets::fetch` (off by default).
+fn assetdelivery_cap_env() -> bool {
+	std::env::var("R_OBJECT_ASSETDELIVERY_CAP").as_deref() == Ok("1")
 }
 
 /// A number from 0 to 1, another for every thread and call.

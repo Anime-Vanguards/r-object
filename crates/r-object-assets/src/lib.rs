@@ -630,6 +630,13 @@ impl Assets {
 		used
 	}
 
+	/// Enables or disables the client-wide concurrency cap of 3 on assetdelivery requests across
+	/// `Fetcher`, `Assets::warm`, and direct `Assets::fetch` (off by default unless
+	/// `R_OBJECT_ASSETDELIVERY_CAP=1`).
+	pub fn set_locate_cap(&self, enabled: bool) {
+		self.inner.client.set_locate_cap(enabled);
+	}
+
 	/// Whether the account can be used: a cookie, or an account broker's credentials, is configured
 	/// (reads the sources; never reveals a value).
 	pub fn has_cookie(&self) -> bool {

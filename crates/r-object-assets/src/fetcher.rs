@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
@@ -15,14 +15,27 @@ use parking_lot::{Condvar, Mutex};
 use crate::Assets;
 use crate::warm::{Download, Item, Outcome, Place, WarmReport, batch_limit};
 
-/// How long a lookup waits for more files to ask for with it: a frame asks for its assets one by one.
+/// How long a lookup waits for more files to ask for with it when idle: a frame asks for its assets one by one.
 const GATHER: Duration = Duration::from_millis(3);
+/// Quiet wait for a partial lookup batch while another lookup or several downloads are already active,
+/// letting follow-up transcode packs coalesce into full `BATCH`-sized POSTs.
+const GATHER_BUSY_QUIET: Duration = Duration::from_millis(40);
+/// Hard cap on how long a partial lookup batch waits while busy, preventing trickle starvation.
+const GATHER_BUSY_MAX: Duration = Duration::from_millis(180);
+/// Minimum active downloads considered busy enough to gather follow-up items before locating.
+const BUSY_DOWNLOADS: usize = 8;
 /// Lookups in flight at once. While these are out, further files gather for the next. The download
 /// ahead's go one at a time, [`crate::ratelimit::AHEAD_APART`] apart at least.
 const LOOKUPS: usize = 3;
 /// How often a fetcher looks whether what holds it back has passed: a rate limit, or for a background one
 /// a window that waits for a download.
 const YIELD: Duration = Duration::from_millis(50);
+
+/// `R_OBJECT_FETCHER_BUSY_GATHER=1`: opt into busy-gather coalescing of partial follow-up lookup
+/// batches while other lookups or downloads are active (off by default).
+fn busy_gather_env() -> bool {
+	std::env::var("R_OBJECT_FETCHER_BUSY_GATHER").as_deref() == Ok("1")
+}
 
 /// Reads from a transcode's pack 0 how many packs it has (as [`Assets::warm`] takes it).
 pub type Packs = fn(&[u8]) -> u32;
@@ -41,6 +54,7 @@ struct Shared<T> {
 	rank: Rank<T>,
 	done: Box<dyn Fn(T) + Send + Sync>,
 	background: bool,
+	busy_gather: AtomicBool,
 	totals: Mutex<WarmReport>,
 	state: Mutex<State<T>>,
 	wake: Condvar,
@@ -57,6 +71,9 @@ struct State<T> {
 	waiting: Vec<Item>,
 	located: Vec<(Item, Place)>,
 	lookups: usize,
+	active_downloads: usize,
+	/// When `waiting` became non-empty (cleared once drained).
+	first_waiting: Option<Instant>,
 	/// When a file last joined `waiting`.
 	joined: Instant,
 	closed: bool,
@@ -88,10 +105,32 @@ impl<T: Send + 'static> Fetcher<T> {
 	}
 
 	fn start(assets: &Assets, packs: Packs, threads: usize, background: bool, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
-		let state = State { jobs: HashMap::new(), next: 0, files: HashMap::new(), follow_all: HashSet::new(), waiting: Vec::new(), located: Vec::new(), lookups: 0, joined: Instant::now(), closed: false };
+		let state = State {
+			jobs: HashMap::new(),
+			next: 0,
+			files: HashMap::new(),
+			follow_all: HashSet::new(),
+			waiting: Vec::new(),
+			located: Vec::new(),
+			lookups: 0,
+			active_downloads: 0,
+			first_waiting: None,
+			joined: Instant::now(),
+			closed: false,
+		};
 		let assets = assets.given_back_when_limited();
 		let assets = if background { assets.ahead() } else { assets };
-		let shared = Arc::new(Shared { assets, packs, rank: Box::new(rank), done: Box::new(done), background, totals: Mutex::default(), state: Mutex::new(state), wake: Condvar::new() });
+		let shared = Arc::new(Shared {
+			assets,
+			packs,
+			rank: Box::new(rank),
+			done: Box::new(done),
+			background,
+			busy_gather: AtomicBool::new(busy_gather_env()),
+			totals: Mutex::default(),
+			state: Mutex::new(state),
+			wake: Condvar::new(),
+		});
 		for _ in 0..threads {
 			let shared = shared.clone();
 			let _ = std::thread::Builder::new().name("r-object-fetch".into()).spawn(move || shared.run());
@@ -104,6 +143,13 @@ impl<T: Send + 'static> Fetcher<T> {
 	pub(crate) fn held(&self) -> [usize; 4] {
 		let state = self.shared.state.lock();
 		[state.jobs.len(), state.files.len(), state.waiting.len(), state.located.len()]
+	}
+
+	/// Enables or disables busy-gather coalescing of partial follow-up lookup batches while other
+	/// lookups or downloads are active (off by default unless `R_OBJECT_FETCHER_BUSY_GATHER=1`).
+	pub fn set_busy_gather(&self, enabled: bool) {
+		self.shared.busy_gather.store(enabled, Ordering::Relaxed);
+		self.shared.wake.notify_all();
 	}
 
 	/// What it has downloaded so far.
@@ -160,6 +206,9 @@ impl<T> State<T> {
 			match self.files.get_mut(&item.key) {
 				Some(waiting) => waiting.extend_from_slice(jobs),
 				None => {
+					if self.waiting.is_empty() {
+						self.first_waiting = Some(Instant::now());
+					}
 					self.files.insert(item.key.clone(), jobs.to_vec());
 					self.waiting.push(item);
 					self.joined = Instant::now();
@@ -185,7 +234,17 @@ impl<T> Shared<T> {
 				Some(Work::Download(item, place)) => {
 					match self.assets.download_item(&item, place, &self.packs, &self.totals) {
 						// (looked up again too: its location may no longer hold by then)
-						Outcome::Limited => self.state.lock().waiting.insert(0, item),
+						Outcome::Limited => {
+							let mut state = self.state.lock();
+							state.active_downloads -= 1;
+							if state.waiting.is_empty() {
+								state.first_waiting = Some(Instant::now());
+							}
+							state.waiting.insert(0, item);
+							state.joined = Instant::now();
+							drop(state);
+							self.wake.notify_all();
+						}
 						outcome => self.finish(&item, outcome),
 					}
 				}
@@ -222,6 +281,7 @@ impl<T> Shared<T> {
 			if !state.located.is_empty() && !downloads_held {
 				let best = (0..state.located.len()).max_by_key(|&index| (self.rank(&state, &state.located[index].0), std::cmp::Reverse(index)))?;
 				let (item, place) = state.located.remove(best);
+				state.active_downloads += 1;
 				return Some(Work::Download(item, place));
 			}
 			let lookups_full = state.lookups == if self.background { 1 } else { LOOKUPS };
@@ -235,10 +295,20 @@ impl<T> Shared<T> {
 				continue;
 			}
 			let batch = batch_limit();
-			let quiet = state.joined.elapsed();
-			if state.waiting.len() < batch && quiet < GATHER {
-				self.wake.wait_for(&mut state, GATHER - quiet);
-				continue;
+			if state.waiting.len() < batch {
+				let quiet = state.joined.elapsed();
+				let busy = !self.background && self.busy_gather.load(Ordering::Relaxed) && (state.lookups > 0 || state.active_downloads >= BUSY_DOWNLOADS);
+				let wait = if busy {
+					let quiet_left = GATHER_BUSY_QUIET.saturating_sub(quiet);
+					let max_left = state.first_waiting.map_or(Duration::ZERO, |first| GATHER_BUSY_MAX.saturating_sub(first.elapsed()));
+					quiet_left.min(max_left)
+				} else {
+					GATHER.saturating_sub(quiet)
+				};
+				if !wait.is_zero() {
+					self.wake.wait_for(&mut state, wait);
+					continue;
+				}
 			}
 			// the download ahead's lookups keep to their pace, its files gathering meanwhile
 			if self.background
@@ -251,6 +321,9 @@ impl<T> Shared<T> {
 			if waiting.len() > batch {
 				waiting.sort_by_cached_key(|item| std::cmp::Reverse(self.rank(&state, item)));
 				state.waiting = waiting.split_off(batch);
+				state.first_waiting = Some(Instant::now());
+			} else {
+				state.first_waiting = None;
 			}
 			state.lookups += 1;
 			return Some(Work::Locate(waiting));
@@ -272,6 +345,7 @@ impl<T> Shared<T> {
 		let mut finished = Vec::new();
 		{
 			let mut state = self.state.lock();
+			state.active_downloads -= 1;
 			let jobs = state.files.remove(&item.key).unwrap_or_default();
 			state.add(&jobs, follow);
 			for number in jobs {
