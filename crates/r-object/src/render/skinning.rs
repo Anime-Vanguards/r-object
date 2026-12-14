@@ -240,10 +240,28 @@ fn is_identity(matrix: &Affine3A) -> bool {
 	largest < BIND_TOLERANCE
 }
 
+/// `R_OBJECT_SKIN_CACHE_QUANTIZED=1`: restore 1/65536 quantization of `SkinCache` keys
+/// (instead of exact IEEE-754 bits, which prevents order-dependent cache reuse across near-equal poses).
+fn skin_cache_quantized() -> bool {
+	std::env::var("R_OBJECT_SKIN_CACHE_QUANTIZED").as_deref() == Ok("1")
+}
+
 fn hash_values(hash: &mut u64, values: impl IntoIterator<Item = f32>) {
 	for value in values {
 		// 1/65536 resolution: finer than any visible difference
 		for byte in ((value as f64 * 65536.0).round() as i64).to_le_bytes() {
+			*hash ^= byte as u64;
+			*hash = hash.wrapping_mul(0x100000001b3);
+		}
+	}
+}
+
+fn hash_values_exact(hash: &mut u64, values: impl IntoIterator<Item = f32>) {
+	for value in values {
+		// Exact IEEE-754 bits (with -0.0 canonicalized to +0.0) so parallel renders never collide
+		// on a sibling pose whose bone matrices differ by less than 1/65536.
+		let bits = if value == 0.0 { 0u32 } else { value.to_bits() };
+		for byte in bits.to_le_bytes() {
 			*hash ^= byte as u64;
 			*hash = hash.wrapping_mul(0x100000001b3);
 		}
@@ -465,12 +483,21 @@ impl Renderer {
 		// where the world origin is in the part (unweighted vertices land there)
 		let origin = part.cframe.inverse().translation;
 		let mut hash = 0xcbf29ce484222325u64;
-		hash_values(&mut hash, mesh_scale.scale.to_array().into_iter().chain(mesh_scale.centre.to_array()));
+		let quantized = live.is_some() || skin_cache_quantized();
+		let mix = |hash: &mut u64, values: &[f32]| {
+			if quantized {
+				hash_values(hash, values.iter().copied());
+			} else {
+				hash_values_exact(hash, values.iter().copied());
+			}
+		};
+		mix(&mut hash, &mesh_scale.scale.to_array());
+		mix(&mut hash, &mesh_scale.centre.to_array());
 		if source.unweighted {
-			hash_values(&mut hash, origin.to_array());
+			mix(&mut hash, &origin.to_array());
 		}
 		for matrix in &matrices {
-			hash_values(&mut hash, matrix.to_cols_array());
+			mix(&mut hash, &matrix.to_cols_array());
 		}
 		if let Some(index) = live {
 			return Ok((Some(self.live_mesh(&stamped, index, hash, &source, &matrices, mesh_scale, origin, bind, proof)), stable));
@@ -1254,5 +1281,25 @@ mod tests {
 		let empty_skel = skeleton(&[]);
 		let third = super::skin_live_pose_into(&source, &empty_skel, &part, &local, Some(pose), false, &mut out);
 		assert!(matches!(third, super::SkinLiveOutcome::BindPose));
+	}
+
+	#[test]
+	fn skin_cache_keys_distinguish_sub_quantization_poses() {
+		let mut h_a = 0xcbf29ce484222325u64;
+		let mut h_b = 0xcbf29ce484222325u64;
+		let mut h_neg0 = 0xcbf29ce484222325u64;
+		let mut h_pos0 = 0xcbf29ce484222325u64;
+		super::hash_values_exact(&mut h_a, [1.0f32, 0.0, 0.5]);
+		super::hash_values_exact(&mut h_b, [1.0f32, 1e-6, 0.5]);
+		super::hash_values_exact(&mut h_neg0, [-0.0f32, 1.0]);
+		super::hash_values_exact(&mut h_pos0, [0.0f32, 1.0]);
+		assert_ne!(h_a, h_b, "exact keys must not collide across poses differing by < 1/65536");
+		assert_eq!(h_neg0, h_pos0, "-0.0 and +0.0 must canonicalize to the same key");
+
+		let mut q_a = 0xcbf29ce484222325u64;
+		let mut q_b = 0xcbf29ce484222325u64;
+		super::hash_values(&mut q_a, [1.0f32, 0.0, 0.5]);
+		super::hash_values(&mut q_b, [1.0f32, 1e-6, 0.5]);
+		assert_eq!(q_a, q_b, "legacy quantized keys collide on 1e-6 delta");
 	}
 }
