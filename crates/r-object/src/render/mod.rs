@@ -4023,6 +4023,18 @@ impl Renderer {
 		self.reuse.give_back(texture);
 	}
 
+	fn prune_bindless(&self) {
+		if !megabuffer::bindless_prune_enabled() {
+			return;
+		}
+		if let Some(table) = &self.bindless {
+			table.prune();
+		}
+		if let Some(table) = &self.cutout_bindless {
+			table.prune();
+		}
+	}
+
 	/// Lets go of the GPU memory kept from renders that has gone unused a while (each render does so
 	/// itself): for a caller gone idle, a window between previews.
 	pub fn trim(&self) {
@@ -4035,6 +4047,7 @@ impl Renderer {
 		self.meshes.fit();
 		self.cost_meshes.fit();
 		self.megabuffer.prune();
+		self.prune_bindless();
 	}
 
 	/// Lets go of what only the renders just before drew with, for a service gone quiet: the targets
@@ -4055,6 +4068,7 @@ impl Renderer {
 		self.textures.fit();
 		self.meshes.fit();
 		self.megabuffer.prune();
+		self.prune_bindless();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		Released { kept, guis, skins, assets }
 	}
@@ -4066,6 +4080,7 @@ impl Renderer {
 		let freed = self.textures.shrink_to(0) + self.meshes.shrink_to(0) + self.cost_meshes.shrink_to(0) + self.packs.shrink_to(0) + self.environments.shrink_to(0) + self.skies.shrink_to(0);
 		self.materials.lock().retain(|_, material| material.strong_count() > 0);
 		self.megabuffer.prune();
+		self.prune_bindless();
 		let _ = self.gpu.poll(wgpu::PollType::Poll);
 		freed
 	}

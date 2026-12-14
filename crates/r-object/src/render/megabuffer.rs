@@ -397,6 +397,13 @@ pub struct BindlessMaterial {
 	pub ids: [[u32; 4]; 2],
 }
 
+/// `R_OBJECT_BINDLESS_PRUNE=0` disables pruning dead texture views and material slots from
+/// `BindlessTable` on `Renderer::trim`, `release_idle`, and `release_assets` (kill switch).
+pub(super) fn bindless_prune_enabled() -> bool {
+	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ENABLED.get_or_init(|| std::env::var("R_OBJECT_BINDLESS_PRUNE").as_deref() != Ok("0"))
+}
+
 /// Bindless texture descriptor array + material table, cached across frames when unchanged.
 pub struct BindlessTable {
 	pub capacity: u32,
@@ -584,6 +591,45 @@ impl BindlessTable {
 		Some(id)
 	}
 
+	/// Releases `wgpu::TextureView` handles and material slots whose owning `GpuTexture` /
+	/// `MaterialBinding` have been dropped, dropping `cached_group` so evicted textures actually
+	/// free VRAM instead of staying pinned until all `capacity` bindless slots fill up.
+	pub fn prune(&self) -> usize {
+		let mut guard = self.inner.lock();
+		let inner = &mut *guard;
+		let fallback = inner.views[SLOT_WHITE as usize].clone();
+		let mut reclaimed = 0usize;
+		for (dyn_idx, slot_guard) in inner.tex_guards.iter_mut().enumerate() {
+			if let Some((weak, old_ptr)) = slot_guard.as_ref()
+				&& weak.strong_count() == 0
+			{
+				let slot = FIRST_DYNAMIC_TEXTURE_SLOT + dyn_idx as u32;
+				inner.tex_slots.remove(old_ptr);
+				inner.views[slot as usize] = fallback.clone();
+				*slot_guard = None;
+				inner.free_tex_slots.push(slot);
+				reclaimed += 1;
+			}
+		}
+		let mut dead_mats = Vec::new();
+		inner.mat_slots.retain(|_, (weak, id, _)| {
+			if weak.strong_count() == 0 {
+				dead_mats.push(*id);
+				false
+			} else {
+				true
+			}
+		});
+		if !dead_mats.is_empty() {
+			inner.free_mat_slots.extend(dead_mats);
+		}
+		if reclaimed > 0 {
+			inner.views_dirty = true;
+			inner.cached_group = None;
+		}
+		reclaimed
+	}
+
 	/// Re-checks live registered materials when residency promotes texture mip levels.
 	/// Returns `false` only if texture slots overflow `self.capacity`.
 	pub fn refresh_materials(&self) -> bool {
@@ -739,5 +785,75 @@ mod tests {
 		assert_eq!(alloc.free_blocks(), 1);
 		assert_eq!(alloc.free[0], (0, alloc.capacity()));
 		assert!(peak_used > 10_000 && max_blocks < 2000, "peak_used={peak_used}, max_blocks={max_blocks}");
+	}
+
+	#[test]
+	fn bindless_table_prune_reclaims_dead_and_preserves_live_slots() {
+		let gpu = super::super::test_gpu();
+		let dummy = || {
+			let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+				label: Some("bindless-prune-test"),
+				size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+				mip_level_count: 1,
+				sample_count: 1,
+				dimension: wgpu::TextureDimension::D2,
+				format: wgpu::TextureFormat::Rgba8Unorm,
+				usage: wgpu::TextureUsages::TEXTURE_BINDING,
+				view_formats: &[],
+			});
+			tex.create_view(&wgpu::TextureViewDescriptor::default())
+		};
+		let empty_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] });
+		let make_mat = |tex: Arc<GpuTexture>| {
+			let info = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+				label: None,
+				size: 64,
+				usage: wgpu::BufferUsages::UNIFORM,
+				mapped_at_creation: false,
+			});
+			let feedback = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &empty_layout, entries: &[] });
+			Arc::new(super::super::MaterialBinding {
+				maps: [Some(tex), None, None, None, None],
+				clamped: false,
+				info,
+				feedback,
+				group: parking_lot::Mutex::new(None),
+			})
+		};
+		let table = BindlessTable::new(16, true, false, dummy(), dummy(), dummy());
+		let image = r_object_image::Image::from_rgba8(4, 4, vec![255; 4 * 4 * 4]);
+		let tex_live = Arc::new(GpuTexture::upload(&gpu, "live", &image, super::super::texels::TextureUse::Color).unwrap());
+		let tex_dead = Arc::new(GpuTexture::upload(&gpu, "dead", &image, super::super::texels::TextureUse::Color).unwrap());
+		let mat_live = make_mat(tex_live.clone());
+		let mat_dead = make_mat(tex_dead.clone());
+		let live_id = table.register_material(&mat_live).expect("live material");
+		let dead_id = table.register_material(&mat_dead).expect("dead material");
+		let live_tex_slot = table.inner.lock().materials[live_id as usize].tex0[0];
+		let dead_tex_slot = table.inner.lock().materials[dead_id as usize].tex0[0];
+		assert_ne!(live_id, dead_id);
+		assert_ne!(live_tex_slot, dead_tex_slot);
+
+		assert_eq!(table.prune(), 0, "live texture and material slots stay pinned");
+		drop(mat_dead);
+		drop(tex_dead);
+		assert_eq!(table.prune(), 1, "dropped texture slot is reclaimed and its TextureView released");
+		{
+			let inner = table.inner.lock();
+			assert_eq!(inner.tex_slots.len(), 1, "live texture stays registered");
+			assert_eq!(inner.tex_slots.get(&(Arc::as_ptr(&tex_live) as usize)).map(|&(slot, _)| slot), Some(live_tex_slot));
+			assert_eq!(inner.free_tex_slots, vec![dead_tex_slot]);
+			assert_eq!(inner.free_mat_slots, vec![dead_id]);
+			assert!(inner.cached_group.is_none());
+		}
+		// Live material keeps its exact ID and texture slot across prune.
+		assert_eq!(table.register_material(&mat_live), Some(live_id));
+		assert_eq!(table.inner.lock().materials[live_id as usize].tex0[0], live_tex_slot);
+
+		// A new material reuses both reclaimed slots cleanly.
+		let tex_reused = Arc::new(GpuTexture::upload(&gpu, "reused", &image, super::super::texels::TextureUse::Color).unwrap());
+		let mat_reused = make_mat(tex_reused.clone());
+		let reused_id = table.register_material(&mat_reused).expect("reused material");
+		assert_eq!(reused_id, dead_id);
+		assert_eq!(table.inner.lock().materials[reused_id as usize].tex0[0], dead_tex_slot);
 	}
 }
