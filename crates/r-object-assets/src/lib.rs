@@ -860,6 +860,29 @@ impl Assets {
 	/// [`AssetConfig::transcode_version`]; a version-8 pack that cannot be had (being made, not cached
 	/// offline, no such representation) is fetched at 7rdo instead, as a client asking `[8, 7rdo]` is
 	/// answered, and not waited for.
+	/// Whether `pack` of `uri`'s `transcode` is already present in memory or the disk cache
+	/// (at the configured transcode version or its fallback when not refreshing).
+	pub fn transcode_pack_cached(&self, uri: &str, transcode: Transcode, pack: u32) -> bool {
+		let Ok(id @ ContentId::Asset { .. }) = ContentId::parse(uri) else {
+			return false;
+		};
+		let canonical = id.canonical();
+		let target = self.inner.config.transcode_target;
+		let wanted = self.inner.config.transcode_version;
+		let cached_at = |at: TranscodeVersion| {
+			let key = transcode.cache_key(&canonical, pack, target, at);
+			if self.inner.memory.lock().get(&key, None).is_some() {
+				return true;
+			}
+			let use_disk = !self.inner.config.refresh || self.inner.refreshed.lock().contains(&key);
+			use_disk && self.inner.disk.contains(&key)
+		};
+		if cached_at(wanted) {
+			return true;
+		}
+		wanted.fallback().is_some_and(cached_at)
+	}
+
 	pub fn fetch_transcode(&self, uri: &str, transcode: Transcode, pack: u32) -> Result<Arc<Fetched>, AssetError> {
 		self.fetch_transcode_versioned(uri, transcode, pack).map(|(fetched, _)| fetched)
 	}

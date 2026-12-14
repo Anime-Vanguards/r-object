@@ -25,6 +25,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
@@ -207,11 +208,45 @@ pub(super) fn max_base(format: r_object_image::PixelFormat, width: u32, height: 
 	base
 }
 
-/// A kept texture's file, held open (its levels read from it as views need them, whatever prunes or
-/// rewrites the folder meanwhile: Windows keeps a file open for reading readable once removed), and
-/// what its header says.
+/// Backing storage for a resident texture's mip levels.
+enum Backing {
+	/// A pre-cooked `.tex` file kept open on disk.
+	TexFile(Mutex<std::fs::File>),
+	/// Progressive KTX2 transcode packs decoded on demand straight into GPU staging (no `.tex` write).
+	Ktx2Packs(Ktx2Source),
+}
+
+pub(super) struct Ktx2Source {
+	assets: r_object_assets::Assets,
+	uri: String,
+	transcode: r_object_assets::Transcode,
+	pack_table: Vec<(u32, u32)>,
+	pack0: Arc<r_object_image::Image>,
+	lock: Mutex<()>,
+}
+
+pub(super) enum SourceGuard<'a> {
+	TexFile(parking_lot::MutexGuard<'a, std::fs::File>),
+	Ktx2Packs { ktx: &'a Ktx2Source, _lock: parking_lot::MutexGuard<'a, ()> },
+}
+
+pub(super) enum SourceAccess<'a> {
+	TexFile(&'a mut std::fs::File),
+	Ktx2Packs(&'a Ktx2Source),
+}
+
+impl SourceGuard<'_> {
+	pub(super) fn access(&mut self) -> SourceAccess<'_> {
+		match self {
+			SourceGuard::TexFile(file) => SourceAccess::TexFile(file),
+			SourceGuard::Ktx2Packs { ktx, .. } => SourceAccess::Ktx2Packs(ktx),
+		}
+	}
+}
+
+/// A kept texture's source (an open `.tex` file or on-demand progressive KTX2 packs) and its header.
 pub(crate) struct Source {
-	pub(super) file: Mutex<std::fs::File>,
+	backing: Backing,
 	format: r_object_image::PixelFormat,
 	width: u32,
 	height: u32,
@@ -224,6 +259,34 @@ impl Source {
 	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
 	pub(super) fn repack_strings(&mut self) {
 		self.label = self.label.as_str().to_owned();
+		if let Backing::Ktx2Packs(ktx) = &mut self.backing {
+			ktx.uri = ktx.uri.as_str().to_owned();
+		}
+	}
+
+	/// Whether this source fetches progressive KTX2 packs on demand rather than reading a whole `.tex`.
+	pub(super) fn is_partial(&self) -> bool {
+		matches!(self.backing, Backing::Ktx2Packs(_))
+	}
+
+	/// Appends every pack (`pack > 0`) intersecting mip levels `[base, levels)` that is not yet cached.
+	pub(super) fn collect_missing_packs(&self, base: u32, out: &mut Vec<r_object_assets::Download>) {
+		let Backing::Ktx2Packs(ktx) = &self.backing else {
+			return;
+		};
+		let base = base.min(self.max_base);
+		for (pack_idx, &(start, count)) in ktx.pack_table.iter().enumerate() {
+			if pack_idx > 0 && start + count > base && !ktx.assets.transcode_pack_cached(&ktx.uri, ktx.transcode, pack_idx as u32) {
+				out.push(r_object_assets::Download::TranscodePack(ktx.uri.clone(), ktx.transcode, pack_idx as u32));
+			}
+		}
+	}
+
+	pub(super) fn lock(&self) -> SourceGuard<'_> {
+		match &self.backing {
+			Backing::TexFile(file) => SourceGuard::TexFile(file.lock()),
+			Backing::Ktx2Packs(ktx) => SourceGuard::Ktx2Packs { ktx, _lock: ktx.lock.lock() },
+		}
 	}
 
 	/// Its levels from `base` on: their bytes in the file as copied (rows padded) and as held (the
@@ -235,12 +298,59 @@ impl Source {
 	}
 
 	/// Reads its levels from `base` on into `staging` (as long as their span).
-	pub(super) fn read_into(&self, file: &mut std::fs::File, base: u32, staging: &mut [u8]) -> Result<()> {
+	pub(super) fn read_into(&self, mut access: SourceAccess<'_>, base: u32, staging: &mut [u8]) -> Result<()> {
 		use std::io::Seek;
 		let (levels, _) = layout(self.format, self.width, self.height, self.levels);
-		file.seek(std::io::SeekFrom::Start(HEADER as u64 + levels[base as usize].offset))
-			.and_then(|_| file.read_exact(staging))
-			.map_err(|error| anyhow::anyhow!("{}: reading its kept levels: {error}", self.label))
+		match &mut access {
+			SourceAccess::TexFile(file) => file
+				.seek(std::io::SeekFrom::Start(HEADER as u64 + levels[base as usize].offset))
+				.and_then(|_| file.read_exact(staging))
+				.map_err(|error| anyhow::anyhow!("{}: reading its kept levels: {error}", self.label)),
+			SourceAccess::Ktx2Packs(ktx) => {
+				let base_offset = levels[base as usize].offset;
+				for (pack_idx, &(start, count)) in ktx.pack_table.iter().enumerate() {
+					if start + count <= base {
+						continue;
+					}
+					let owned;
+					let decoded: &r_object_image::Image = if pack_idx == 0 {
+						&ktx.pack0
+					} else {
+						let (fetched, _) = ktx.assets.fetch_transcode_versioned(&ktx.uri, ktx.transcode, pack_idx as u32).map_err(|error| anyhow::anyhow!("{}: transcode pack {pack_idx}: {error}", self.label))?;
+						owned = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{}: transcode pack {pack_idx}: {error}", self.label))?;
+						&owned
+					};
+					let converted;
+					let img = if self.format == r_object_image::PixelFormat::Rgba8 && decoded.format != r_object_image::PixelFormat::Rgba8 {
+						converted = r_object_image::to_rgba8(decoded);
+						&converted
+					} else {
+						decoded
+					};
+					for level in start.max(base)..(start + count).min(self.levels) {
+						let local = (level - start) as usize;
+						let lv = &levels[level as usize];
+						let src = img.levels.get(local).ok_or_else(|| anyhow::anyhow!("{}: pack {pack_idx} missing level {level}", self.label))?;
+						let expected = (lv.row * lv.rows) as usize;
+						if src.len() < expected {
+							anyhow::bail!("{}: pack {pack_idx} level {level} truncated ({} < {expected})", self.label, src.len());
+						}
+						let dst_level = (lv.offset - base_offset) as usize;
+						let row_len = lv.row as usize;
+						let padded_len = lv.padded as usize;
+						for row in 0..lv.rows as usize {
+							let s = row * row_len;
+							let d = dst_level + row * padded_len;
+							staging[d..d + row_len].copy_from_slice(&src[s..s + row_len]);
+							if padded_len > row_len {
+								staging[d + row_len..d + padded_len].fill(0);
+							}
+						}
+					}
+				}
+				Ok(())
+			}
+		}
 	}
 
 	/// A texture of its levels from `base` on, copied by `encoder` from `staging` at `offset` (where
@@ -272,11 +382,20 @@ impl Source {
 
 	/// Its levels from `base` on, read straight into a staging buffer of their own and copied level
 	/// by level into a texture of their own.
-	pub(super) fn read(&self, gpu: &Gpu, file: &mut std::fs::File, base: u32, room: &dyn Fn(u64) -> Result<()>) -> Result<super::resources::Held> {
+	pub(super) fn read(&self, gpu: &Gpu, guard: &mut SourceGuard<'_>, base: u32, room: &dyn Fn(u64) -> Result<()>) -> Result<super::resources::Held> {
+		if let SourceGuard::Ktx2Packs { ktx, .. } = guard
+			&& !ktx.assets.offline()
+		{
+			let mut missing = Vec::new();
+			self.collect_missing_packs(base, &mut missing);
+			if !missing.is_empty() {
+				ktx.assets.warm(&missing, &super::transcode_packs);
+			}
+		}
 		let (span, bytes) = self.span(base);
 		room(bytes)?;
 		let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("texture staging"), size: span.max(4), usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
-		let read = self.read_into(file, base, &mut staging.slice(..span.max(4)).get_mapped_range_mut()[..span as usize]);
+		let read = self.read_into(guard.access(), base, &mut staging.slice(..span.max(4)).get_mapped_range_mut()[..span as usize]);
 		staging.unmap();
 		read?;
 		let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture upload") });
@@ -339,7 +458,7 @@ impl Staging {
 			}
 			let (batch, next) = rest.split_at(count);
 			rest = next;
-			let mut files: Vec<_> = batch.iter().map(|(_, source, _)| source.file.lock()).collect();
+			let mut guards: Vec<SourceGuard<'_>> = batch.iter().map(|(_, source, _)| source.lock()).collect();
 			let todo: Vec<usize> = (0..batch.len()).filter(|&index| batch[index].0.held().is_none_or(|held| held.base > batch[index].2)).collect();
 			if todo.is_empty() {
 				continue;
@@ -376,12 +495,12 @@ impl Staging {
 					slices.push((index, &mut slice[..span]));
 					free = after;
 				}
-				let mut jobs: Vec<(&mut std::fs::File, u32, &Source, &mut [u8])> = Vec::with_capacity(todo.len());
-				let mut by_index: Vec<Option<&mut std::fs::File>> = files.iter_mut().map(|file| Some(&mut **file)).collect();
+				let mut jobs: Vec<(SourceAccess<'_>, u32, &Source, &mut [u8])> = Vec::with_capacity(todo.len());
+				let mut by_index: Vec<Option<SourceAccess<'_>>> = guards.iter_mut().map(|guard| Some(guard.access())).collect();
 				for (index, slice) in slices {
-					jobs.push((by_index[index].take().expect("one read per file"), batch[index].2, batch[index].1, slice));
+					jobs.push((by_index[index].take().expect("one read per source"), batch[index].2, batch[index].1, slice));
 				}
-				jobs.into_par_iter().try_for_each(|(file, base, source, slice)| source.read_into(file, base, slice))
+				jobs.into_par_iter().try_for_each(|(access, base, source, slice)| source.read_into(access, base, slice))
 			};
 			staging.unmap();
 			read?;
@@ -392,7 +511,7 @@ impl Staging {
 			for (&index, held) in todo.iter().zip(made) {
 				batch[index].0.hold(held);
 			}
-			drop(files);
+			drop(guards);
 			buffers[slot] = Some((staging, copied));
 		}
 		// let go of once their copies are done: kept, they took 32 MB of a service between its jobs
@@ -415,7 +534,7 @@ pub(super) fn open(path: &Path, label: &str) -> Option<GpuTexture> {
 	let _ = file.set_modified(SystemTime::now());
 	let flag = |bit: u32| header.flags & bit != 0;
 	let source = Source {
-		file: Mutex::new(file),
+		backing: Backing::TexFile(Mutex::new(file)),
 		format: header.format,
 		width: header.width,
 		height: header.height,
@@ -440,9 +559,10 @@ pub(super) fn open_prewarmed_remote(uri: &str, usage: TextureUse, bc: bool, conf
 	let own = dir.join(&name);
 	let texture = open(&own, uri).or_else(|| take_kept_for(state_dir, store_root, &name, &own, uri))?;
 	mark_used_in(&dir);
-	if let Some(source) = texture.source() {
+	if let Some(source) = texture.source()
+		&& let SourceGuard::TexFile(mut file) = source.lock()
+	{
 		use std::io::Seek;
-		let mut file = source.file.lock();
 		let mut scratch = [0u8; 64 << 10];
 		while let Ok(read) = file.read(&mut scratch) {
 			if read == 0 {
@@ -564,11 +684,17 @@ impl super::Renderer {
 				return Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false });
 			}
 		}
+		if self.partial_packs_enabled()
+			&& let Some(texture) = self.open_partial_ktx2(uri, usage)?
+		{
+			return Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false });
+		}
 		// what stands in (an upload for a transcode, an older transcode for the one asked for) is drawn
 		// but never kept on disk (texels::Made::kept): the right one is drawn once it is there
 		let made = self.texture_image(uri, usage).map_err(LoadError::Cached)?;
 		let offline_fallback = !made.exact() && self.assets.is_offline_view();
-		if let Some(name) = &kept
+		if !self.partial_packs_enabled()
+			&& let Some(name) = &kept
 			&& let Some(file) = made.kept(usage, self.gpu.supports_bc())
 		{
 			let own = dir.join(name);
@@ -584,6 +710,97 @@ impl super::Renderer {
 		let mut texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
 		texture.stand_in = stand_in.map(std::sync::Arc::from);
 		Ok(LoadOutcome { value: texture, keep: true, offline_fallback })
+	}
+
+	/// Opens a KTX2 transcode directly from pack 0 without downloading packs `1..N` or writing a
+	/// `.tex` file on disk. Multi-pack transcodes return a resident `GpuTexture` backed by
+	/// [`Backing::Ktx2Packs`]; single-pack transcodes upload straight to the GPU. Returns `Ok(None)`
+	/// when the asset has no transcode or lacks pack-0 dimension metadata (falling back to the full
+	/// path).
+	fn open_partial_ktx2(&self, uri: &str, usage: TextureUse) -> std::result::Result<Option<GpuTexture>, super::resources::LoadError> {
+		use r_object_assets::Transcode;
+		use r_object_image::PixelFormat;
+		use super::resources::LoadError;
+		let Some((layer, asset_uri)) = super::transcode::parse_layer_key(uri) else {
+			return Ok(None);
+		};
+		if super::transcode::is_first_pack(uri) {
+			return Ok(None);
+		}
+		let Ok((fetched, _version)) = self.assets.fetch_transcode_versioned(asset_uri, layer, 0) else {
+			return Ok(None);
+		};
+		let Ok(mut pack0) = r_object_image::decode(&fetched.bytes) else {
+			return Ok(None);
+		};
+		if pack0.depth != 1 || pack0.layers != 1 || pack0.levels.is_empty() {
+			return Ok(None);
+		}
+		let pack_table = r_object_image::ktx2_pack_table(&pack0);
+		if pack_table.len() <= 1 {
+			if layer == Transcode::Image && pack0.dxt5nm {
+				pack0.dxt5nm = false;
+				pack0.has_alpha = pack0.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_none_or(|alpha| alpha < 255);
+			}
+			let bytes: u64 = pack0.levels.iter().map(|level| level.len() as u64).sum();
+			self.gpu_room(bytes).map_err(LoadError::Cached)?;
+			let texture = GpuTexture::upload(&self.gpu, uri, &pack0, usage).map_err(LoadError::Cached)?;
+			return Ok(Some(texture));
+		}
+		let Some(width) = pack0.meta("transcodedWidth").and_then(|v| v.trim().parse::<u32>().ok()).filter(|&w| w > 0) else {
+			return Ok(None);
+		};
+		let Some(height) = pack0.meta("transcodedHeight").and_then(|v| v.trim().parse::<u32>().ok()).filter(|&h| h > 0) else {
+			return Ok(None);
+		};
+		let max_dim = self.gpu.device.limits().max_texture_dimension_2d;
+		if width > max_dim || height > max_dim {
+			return Ok(None);
+		}
+		let total_levels = pack_table.iter().map(|&(start, count)| start + count).max().unwrap_or(0);
+		let full_chain = 32 - width.max(height).leading_zeros();
+		if total_levels == 0 || total_levels > 32 || total_levels > full_chain {
+			return Ok(None);
+		}
+		for level in 0..total_levels {
+			if !pack_table.iter().any(|&(start, count)| (start..start + count).contains(&level)) {
+				return Ok(None);
+			}
+		}
+		let bc = self.gpu.supports_bc();
+		let block_aligned = width % 4 == 0 && height % 4 == 0;
+		let upload_format = if pack0.format != PixelFormat::Rgba8 && (!bc || !block_aligned) { PixelFormat::Rgba8 } else { pack0.format };
+		if upload_format != PixelFormat::Rgba8 && upload_format.block_bytes().is_none() {
+			return Ok(None);
+		}
+		let dxt5nm = if layer == Transcode::Image { false } else { pack0.dxt5nm };
+		let normal_rg = usage.is_normal() && upload_format == PixelFormat::Bc5;
+		let has_alpha = if layer == Transcode::Image && pack0.dxt5nm {
+			pack0.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_none_or(|alpha| alpha < 255)
+		} else if dxt5nm {
+			false
+		} else {
+			pack0.has_alpha || pack0.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_some_and(|alpha| alpha < 255)
+		};
+		let (levels, _) = layout(upload_format, width, height, total_levels);
+		let full_bytes: u64 = levels.iter().map(|lv| lv.row * lv.rows).sum();
+		let source = Source {
+			backing: Backing::Ktx2Packs(Ktx2Source {
+				assets: self.assets.clone(),
+				uri: asset_uri.to_string(),
+				transcode: layer,
+				pack_table,
+				pack0: Arc::new(pack0),
+				lock: Mutex::new(()),
+			}),
+			format: upload_format,
+			width,
+			height,
+			levels: total_levels,
+			max_base: max_base(upload_format, width, height, total_levels),
+			label: uri.to_string(),
+		};
+		Ok(Some(GpuTexture::on_disk(source, width, height, [has_alpha, dxt5nm, normal_rg], full_bytes)))
 	}
 }
 

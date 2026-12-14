@@ -198,19 +198,40 @@ fn prune_downloads_enabled() -> bool {
 	std::env::var("R_OBJECT_PRUNE_DOWNLOADS").as_deref() != Ok("0")
 }
 
+/// `R_OBJECT_PARTIAL_PACKS=1` warms only pack 0 of material KTX2 transcodes up front and fetches
+/// only the finer packs that residency feedback reports as sampled (skipping `.tex` disk writes
+/// for partial transcodes).
+pub fn partial_packs_enabled() -> bool {
+	std::env::var("R_OBJECT_PARTIAL_PACKS").as_deref() == Ok("1")
+}
+
 /// Everything drawing `scene` downloads: meshes and unions, SurfaceAppearance TexturePacks (their
 /// description and transcoded layers) or maps, textures, decals, clothing templates, the built-in
 /// materials' packs (or the public maps standing in for a private one), particle, beam and trail
 /// textures, as [`r_object_assets::Assets::warm`] takes them, to fetch ahead of a render. Studio's own
 /// content and local files are left out.
 pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
+	downloads_with_partial(scene, partial_packs_enabled())
+}
+
+/// [`downloads`] with pack-0-only warming for material maps (`partial = true` emits
+/// [`r_object_assets::Download::TranscodePack`] for pack 0 on material maps while keeping full
+/// [`r_object_assets::Download::Transcode`] on particle/beam/trail effects).
+pub fn downloads_partial(scene: &Scene) -> Vec<r_object_assets::Download> {
+	downloads_with_partial(scene, true)
+}
+
+fn downloads_with_partial(scene: &Scene, partial: bool) -> Vec<r_object_assets::Download> {
 	use r_object_assets::Download;
 	let prune = prune_downloads_enabled();
 	let mut out: Vec<Download> = Vec::new();
+	let transcode_req = |uri: &str, layer: Transcode, only_pack0: bool| {
+		if only_pack0 { Download::TranscodePack(uri.to_string(), layer, 0) } else { Download::Transcode(uri.to_string(), layer) }
+	};
 	// an image drawn as its transcode (or, without one, its upload), or an rbxthumb:// thumbnail
-	let image = |uri: &str, out: &mut Vec<Download>| match r_object_assets::ContentId::parse(uri) {
+	let image = |uri: &str, only_pack0: bool, out: &mut Vec<Download>| match r_object_assets::ContentId::parse(uri) {
 		Ok(r_object_assets::ContentId::Asset { .. }) => {
-			out.push(if enabled() { Download::Transcode(uri.to_string(), Transcode::Image) } else { Download::Asset(uri.to_string()) });
+			out.push(if enabled() { transcode_req(uri, Transcode::Image, only_pack0) } else { Download::Asset(uri.to_string()) });
 		}
 		Ok(r_object_assets::ContentId::Thumbnail(_)) => {
 			out.push(Download::Asset(uri.to_string()));
@@ -233,12 +254,12 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 					Some(pack) => {
 						out.push(Download::Asset(pack.clone()));
 						for layer in [Transcode::PackColor, Transcode::PackNormal, Transcode::PackMetalnessRoughness] {
-							out.push(Download::Transcode(pack.clone(), layer));
+							out.push(transcode_req(pack, layer, partial));
 						}
 					}
 					None => {
 						for map in [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask].into_iter().flatten() {
-							image(map, &mut out);
+							image(map, partial, &mut out);
 						}
 					}
 				}
@@ -246,7 +267,7 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 			// `part_material` ignores `part.texture` whenever `surface_appearance` or `composite` wins
 			let texture_used = !prune || (part.surface_appearance.is_none() && part.composite.is_none());
 			if texture_used && let Some(texture) = &part.texture {
-				image(texture, &mut out);
+				image(texture, partial, &mut out);
 			}
 			if let Some(composite) = &part.composite {
 				for layer in composite.layers() {
@@ -260,7 +281,7 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 				let pack = format!("rbxassetid://{}", textures.pack);
 				if enabled() {
 					for layer in [Transcode::PackColor, Transcode::PackNormal, Transcode::PackMetalnessRoughness] {
-						out.push(Download::Transcode(pack.clone(), layer));
+						out.push(transcode_req(&pack, layer, partial));
 					}
 				}
 				for map in super::materials::public_maps(textures.pack).into_iter().flatten().flatten() {
@@ -273,18 +294,21 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 			if prune && (part.shadow_only || decal.transparency >= 1.0) {
 				continue;
 			}
-			image(&decal.texture, &mut out);
+			image(&decal.texture, partial, &mut out);
 		}
 	}
-	let effects = scene.particles.iter().map(|emitter| &emitter.texture).chain(scene.beams.iter().map(|beam| &beam.texture)).chain(scene.trails.iter().map(|trail| &trail.texture));
-	for texture in effects.flatten() {
-		image(texture, &mut out);
-	}
-	for texture in scene.particles.iter().flat_map(|emitter| {
+	for emitter in &scene.particles {
+		if let Some(texture) = &emitter.texture {
+			image(texture, partial && emitter.first_pack, &mut out);
+		}
 		let (detail, warp) = emitter.layer_textures();
-		detail.into_iter().chain(warp)
-	}) {
-		image(texture, &mut out);
+		for texture in detail.into_iter().chain(warp) {
+			image(texture, false, &mut out);
+		}
+	}
+	let effects = scene.beams.iter().map(|beam| &beam.texture).chain(scene.trails.iter().map(|trail| &trail.texture));
+	for texture in effects.flatten() {
+		image(texture, false, &mut out);
 	}
 	let mut seen = std::collections::HashSet::new();
 	out.retain(|download| seen.insert(download.clone()));

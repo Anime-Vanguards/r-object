@@ -216,6 +216,10 @@ pub(super) fn worth_feedback(draws: &[DrawItem], instances: &[super::InstanceDat
 	if !enabled() || views.is_empty() || views.iter().any(|view| view.lod.is_some() || view.quality.is_some()) {
 		return false;
 	}
+	// partial KTX2 maps must always run residency feedback so unsampled fine packs are never fetched
+	if draws.iter().flat_map(|draw| draw.material.maps.iter().flatten()).any(|map| map.is_partial() && map.held().is_none_or(|held| held.base > 0)) {
+		return true;
+	}
 	// per map: its whole bytes, coarsest allowed level and the finest level estimated
 	let mut finest: HashMap<u32, (u64, u32, u32)> = HashMap::new();
 	for draw in draws {
@@ -259,6 +263,8 @@ pub(super) fn worth_feedback(draws: &[DrawItem], instances: &[super::InstanceDat
 		.sum();
 	saved >= from && saved * 4 >= total
 }
+
+type PlannedBases<'a> = (Vec<&'a MaterialBinding>, Vec<(&'a Arc<GpuTexture>, u32)>);
 
 impl Renderer {
 	/// How `request` draws `prepared` (as render_view does: its camera, frustum, size and samples).
@@ -324,11 +330,16 @@ impl Renderer {
 		texels
 	}
 
-	/// The bind groups of the materials `plans` draw, their maps' levels read first: from [`MARGIN`]
-	/// levels finer than the finest any fragment of the views picks, or whole where that would save
-	/// little.
-	pub(super) fn view_groups(&self, prepared: &Prepared, plans: &[ViewPlan], report: &mut Report, clip: Option<(&ClipResidency, bool)>, whole: bool, degrade: bool) -> Result<ViewGroups> {
-		let start = Instant::now();
+	/// Computes the materials drawn by `plans` and the `(map, base)` levels that need reading
+	/// (running `fs_residency` feedback when partial KTX2 maps are present or enough bytes can be saved).
+	fn plan_bases<'a>(
+		&self,
+		prepared: &'a Prepared,
+		plans: &[ViewPlan<'a>],
+		report: &mut Report,
+		clip: Option<(&ClipResidency, bool)>,
+		whole: bool,
+	) -> Result<PlannedBases<'a>> {
 		let mut materials: Vec<&MaterialBinding> = Vec::new();
 		let mut seen = std::collections::HashSet::new();
 		for draw in plans.iter().flat_map(|plan| plan.rasters.iter().flat_map(|raster| &raster.draws)) {
@@ -367,7 +378,9 @@ impl Renderer {
 				maps.push(map);
 			}
 		}
+		let mut wanted = Vec::new();
 		if !maps.is_empty() {
+			let has_partial = maps.iter().any(|map| map.is_partial());
 			// the maps a view's own passes sample
 			let sampled: std::collections::HashSet<u32> = plans.iter().flat_map(|plan| plan.rasters.iter().flat_map(|raster| &raster.draws)).flat_map(|draw| draw.material.maps.iter().flatten()).map(|map| map.id).collect();
 			// at most the shadows' level of a map they cut casters by
@@ -379,11 +392,11 @@ impl Renderer {
 			let open: u64 = maps.iter().map(|map| map.full_bytes.saturating_sub(map.bytes())).sum();
 			// a clip's frame under the view of an earlier one's feedback: the parts it saw need nothing more
 			// (ClipResidency), the others' maps go up whole
-			let unseen = clip.filter(|_| enabled() && !whole && open >= from).and_then(|(clip, _)| clip.unseen_maps(prepared, plans));
+			let unseen = clip.filter(|_| !has_partial && enabled() && !whole && open >= from).and_then(|(clip, _)| clip.unseen_maps(prepared, plans));
 			let bases: Vec<u32> = if let Some(unseen) = unseen {
 				// a map only the shadows read: from their level
 				maps.iter().map(|map| if unseen.contains(&map.id) { 0 } else { with_shadow(map, map.held().map_or(if sampled.contains(&map.id) { 0 } else { map.max_base() }, |held| held.base)) }).collect()
-			} else if enabled() && !whole && open >= from {
+			} else if enabled() && !whole && (has_partial || open >= from) {
 				let start = Instant::now();
 				let codes = self.residency_feedback(prepared, plans, slots)?;
 				report.feedback_ms += start.elapsed().as_secs_f64() * 1000.0;
@@ -401,12 +414,40 @@ impl Renderer {
 				// what the levels from those leave out, about (a level a quarter of the one before)
 				let saved: u64 = maps.iter().zip(&bases).map(|(map, &base)| map.full_bytes - (map.full_bytes >> (2 * base.min(16)))).sum();
 				// little to save: whole, at once (read a second time later, a map's finer levels took GPU
-				// memory blocks of their own, which stay: a map's frames, 64 MB more)
-				if saved < from { whole_but_shadows(&maps) } else { bases }
+				// memory blocks of their own, which stay: a map's frames, 64 MB more); partial KTX2 maps
+				// always honour residency bases so unsampled fine packs are never downloaded.
+				if !has_partial && saved < from { whole_but_shadows(&maps) } else { bases }
 			} else {
 				whole_but_shadows(&maps)
 			};
-			let wanted: Vec<(&Arc<GpuTexture>, u32)> = maps.into_iter().zip(bases).filter(|(map, base)| map.held().is_none_or(|held| held.base > *base)).collect();
+			wanted = maps.into_iter().zip(bases).filter(|(map, base)| map.held().is_none_or(|held| held.base > *base)).collect();
+		}
+		Ok((materials, wanted))
+	}
+
+	/// Collects the exact uncached `Download::TranscodePack`s needed to render `plans` without
+	/// downloading or uploading any texture levels.
+	pub(super) fn needed_packs_for_plans(&self, prepared: &Prepared, plans: &[ViewPlan], whole: bool) -> Result<Vec<r_object_assets::Download>> {
+		let mut report = Report::default();
+		let (_, wanted) = self.plan_bases(prepared, plans, &mut report, None, whole)?;
+		let mut missing = Vec::new();
+		for (map, base) in wanted {
+			map.collect_missing_packs(base, &mut missing);
+		}
+		if !missing.is_empty() {
+			let mut dedup = std::collections::HashSet::with_capacity(missing.len());
+			missing.retain(|download| dedup.insert(download.clone()));
+		}
+		Ok(missing)
+	}
+
+	/// The bind groups of the materials `plans` draw, their maps' levels read first: from [`MARGIN`]
+	/// levels finer than the finest any fragment of the views picks, or whole where that would save
+	/// little.
+	pub(super) fn view_groups(&self, prepared: &Prepared, plans: &[ViewPlan], report: &mut Report, clip: Option<(&ClipResidency, bool)>, whole: bool, degrade: bool) -> Result<ViewGroups> {
+		let start = Instant::now();
+		let (materials, wanted) = self.plan_bases(prepared, plans, report, clip, whole)?;
+		if !wanted.is_empty() {
 			// (left short, the next frame's feedback asks for them again)
 			self.read_levels(&wanted, report, degrade)?;
 		}
@@ -514,6 +555,17 @@ impl Renderer {
 	/// refusal for room in a live view's frame (`degrade`, [`super::ClipKept::live`]) leaves them at the levels they
 	/// hold, its reason in `report`; any other failure, or any other render's, fails.
 	fn read_levels(&self, wanted: &[(&Arc<GpuTexture>, u32)], report: &mut Report, degrade: bool) -> Result<bool> {
+		if !self.assets.offline() {
+			let mut missing = Vec::new();
+			for &(map, base) in wanted {
+				map.collect_missing_packs(base, &mut missing);
+			}
+			if !missing.is_empty() {
+				let mut dedup = std::collections::HashSet::with_capacity(missing.len());
+				missing.retain(|download| dedup.insert(download.clone()));
+				self.assets.warm(&missing, &super::transcode_packs);
+			}
+		}
 		let room = |bytes: u64| self.gpu_room(bytes);
 		let before: u64 = wanted.iter().map(|(map, _)| map.bytes()).sum();
 		match self.staging.read(&self.gpu, wanted, &room) {
@@ -717,5 +769,152 @@ mod tests {
 		drop((still_map, mover_map));
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Builds an uncompressed RGBA8 KTX2 file (vkFormat 37, scheme 0) holding `levels` with `kv` metadata.
+	fn build_rgba8_ktx2(width: u32, height: u32, levels: &[Vec<u8>], kv: &[(&str, &str)]) -> Vec<u8> {
+		let mut kvd = Vec::new();
+		for (k, v) in kv {
+			let entry_len = k.len() + 1 + v.len() + 1;
+			kvd.extend_from_slice(&(entry_len as u32).to_le_bytes());
+			kvd.extend_from_slice(k.as_bytes());
+			kvd.push(0);
+			kvd.extend_from_slice(v.as_bytes());
+			kvd.push(0);
+			while !kvd.len().is_multiple_of(4) {
+				kvd.push(0);
+			}
+		}
+		let index_end = 80 + levels.len() * 24;
+		let kvd_offset = index_end as u32;
+		let mut data_offset = index_end + kvd.len();
+		while !data_offset.is_multiple_of(16) {
+			data_offset += 1;
+		}
+		let mut out = Vec::new();
+		out.extend_from_slice(b"\xabKTX 20\xbb\r\n\x1a\n");
+		for word in [37u32, 1, width, height, 0, 0, 1, levels.len() as u32, 0, 0, 0, kvd_offset, kvd.len() as u32] {
+			out.extend_from_slice(&word.to_le_bytes());
+		}
+		out.extend_from_slice(&0u64.to_le_bytes());
+		out.extend_from_slice(&0u64.to_le_bytes());
+		let mut cursor = data_offset as u64;
+		for level in levels {
+			let len = level.len() as u64;
+			out.extend_from_slice(&cursor.to_le_bytes());
+			out.extend_from_slice(&len.to_le_bytes());
+			out.extend_from_slice(&len.to_le_bytes());
+			cursor += len;
+		}
+		out.extend_from_slice(&kvd);
+		out.resize(data_offset, 0);
+		for level in levels {
+			out.extend_from_slice(level);
+		}
+		out
+	}
+
+	/// Partial KTX2 mode opens pack 0 alone, reports only the packs intersecting `[base, levels)` via
+	/// `needed_transcode_packs`, renders bit-identically to an all-packs render without packs 2..3
+	/// even present on disk, and writes no `.tex` file.
+	#[test]
+	fn partial_ktx2_fetches_only_sampled_packs_and_matches_whole_render() {
+		if !transcode::enabled() {
+			return;
+		}
+		let state_partial = std::env::temp_dir().join(format!("r-object-partial-ktx2-p-{}", std::process::id()));
+		let state_full = std::env::temp_dir().join(format!("r-object-partial-ktx2-f-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&state_partial);
+		let _ = std::fs::remove_dir_all(&state_full);
+		std::fs::create_dir_all(&state_partial).unwrap();
+		std::fs::create_dir_all(&state_full).unwrap();
+
+		let rgba: Vec<u8> = (0..256u32 * 256 * 4).map(|index| (index.wrapping_mul(2654435761) >> 13) as u8).collect();
+		let mut image = r_object_image::Image::from_rgba8(256, 256, rgba);
+		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
+		// 9 levels (256..1): pack 0 = levels 3..9 (32..1), pack 1 = level 2 (64), pack 2 = level 1 (128), pack 3 = level 0 (256)
+		let pack_specs: &[(u32, u32)] = &[(3, 6), (2, 1), (1, 1), (0, 1)];
+		let packs: Vec<Vec<u8>> = pack_specs
+			.iter()
+			.enumerate()
+			.map(|(idx, &(start, count))| {
+				let w = (256u32 >> start).max(1);
+				let h = (256u32 >> start).max(1);
+				let idx_str = idx.to_string();
+				let kv = [
+					("transcodedWidth", "256"),
+					("transcodedHeight", "256"),
+					("colorSpace", "Linear"),
+					("packIndex", idx_str.as_str()),
+					("pack_0", "3,6"),
+					("pack_1", "2,1"),
+					("pack_2", "1,1"),
+					("pack_3", "0,1"),
+				];
+				build_rgba8_ktx2(w, h, &image.levels[start as usize..(start + count) as usize], &kv)
+			})
+			.collect();
+
+		let seed_pack = |state: &std::path::Path, key: &str, bytes: &[u8]| {
+			let mut hash = 0x6c62272e07bb014262b821756295c58du128;
+			for byte in key.as_bytes() {
+				hash ^= *byte as u128;
+				hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+			}
+			let hex = format!("{hash:032x}");
+			let dir = state.join("assets").join(&hex[..2]);
+			std::fs::create_dir_all(&dir).unwrap();
+			std::fs::write(dir.join(format!("{hex}.bin")), bytes).unwrap();
+			std::fs::write(dir.join(format!("{hex}.json")), serde_json::json!({"uri": key, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "ktx2"}).to_string()).unwrap();
+		};
+
+		let uri = "rbxassetid://919191";
+		let target = transcode::transcode_target();
+		let version = transcode::transcode_version();
+		// Full state gets all 4 packs; partial state starts with ONLY pack 0.
+		for (pack_idx, bytes) in packs.iter().enumerate() {
+			let key = r_object_assets::Transcode::Image.cache_key(uri, pack_idx as u32, target, version);
+			seed_pack(&state_full, &key, bytes);
+			if pack_idx == 0 {
+				seed_pack(&state_partial, &key, bytes);
+			}
+		}
+
+		let mut model = crate::scene::build::ModelBuilder::new("Plate");
+		model.part(&crate::scene::build::PartSpec { name: "Plate".into(), size: glam::Vec3::new(8.0, 8.0, 1.0), ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		std::sync::Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
+		// 8-stud plate 40 studs away in 64x64 view -> ~9 px across -> samples level ~4-5 -> minus MARGIN=2 -> base >= 2 (pack 0 + pack 1 at most; NEVER pack 3!)
+		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
+
+		let gpu = crate::render::test_gpu();
+		let assets_partial = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, transcode_target: target, transcode_version: version, ..r_object_assets::AssetConfig::new(&state_partial) });
+		let renderer_partial = Renderer::new(gpu.clone(), assets_partial).expect("partial renderer");
+		renderer_partial.set_partial_packs(true);
+		let needed = renderer_partial.needed_transcode_packs(&scene, std::slice::from_ref(&request)).unwrap();
+		// Must never ask for the 256x256 finest pack (pack 3) at 9 px on screen!
+		assert!(!needed.contains(&r_object_assets::Download::TranscodePack(uri.into(), r_object_assets::Transcode::Image, 3)), "unexpectedly asked for pack 3: {needed:?}");
+		// Seed only the packs `needed_transcode_packs` actually requested!
+		for download in &needed {
+			if let r_object_assets::Download::TranscodePack(_, tc, pack_idx) = download {
+				let key = tc.cache_key(uri, *pack_idx, target, version);
+				seed_pack(&state_partial, &key, &packs[*pack_idx as usize]);
+			}
+		}
+		let (partial_imgs, _) = renderer_partial.render(&scene, std::slice::from_ref(&request)).unwrap();
+		// Zero `.tex` files written in partial mode.
+		assert!(!state_partial.join("textures").exists(), "partial mode should not write .tex files");
+
+		let assets_full = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, transcode_target: target, transcode_version: version, ..r_object_assets::AssetConfig::new(&state_full) });
+		let renderer_full = Renderer::new(gpu, assets_full).expect("full renderer");
+		renderer_full.set_partial_packs(false);
+		let (full_imgs, _) = renderer_full.render(&scene, std::slice::from_ref(&request)).unwrap();
+
+		assert!(partial_imgs[0].rgba.chunks(4).any(|p| p != full_imgs[0].rgba[..4].as_ref()), "decal is visible");
+		assert_eq!(partial_imgs[0].rgba, full_imgs[0].rgba, "partial KTX2 render must be bit-identical to full render");
+
+		drop((renderer_partial, renderer_full));
+		let _ = std::fs::remove_dir_all(&state_partial);
+		let _ = std::fs::remove_dir_all(&state_full);
 	}
 }

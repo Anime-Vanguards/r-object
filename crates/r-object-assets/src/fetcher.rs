@@ -52,6 +52,8 @@ struct State<T> {
 	next: u64,
 	/// Every file on its way, by cache key: the jobs waiting for it.
 	files: HashMap<String, Vec<u64>>,
+	/// Pack 0 cache keys for which at least one waiting job requested full-chain expansion.
+	follow_all: HashSet<String>,
 	waiting: Vec<Item>,
 	located: Vec<(Item, Place)>,
 	lookups: usize,
@@ -86,7 +88,7 @@ impl<T: Send + 'static> Fetcher<T> {
 	}
 
 	fn start(assets: &Assets, packs: Packs, threads: usize, background: bool, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
-		let state = State { jobs: HashMap::new(), next: 0, files: HashMap::new(), waiting: Vec::new(), located: Vec::new(), lookups: 0, joined: Instant::now(), closed: false };
+		let state = State { jobs: HashMap::new(), next: 0, files: HashMap::new(), follow_all: HashSet::new(), waiting: Vec::new(), located: Vec::new(), lookups: 0, joined: Instant::now(), closed: false };
 		let assets = assets.given_back_when_limited();
 		let assets = if background { assets.ahead() } else { assets };
 		let shared = Arc::new(Shared { assets, packs, rank: Box::new(rank), done: Box::new(done), background, totals: Mutex::default(), state: Mutex::new(state), wake: Condvar::new() });
@@ -151,6 +153,9 @@ impl<T> State<T> {
 				if let Some(job) = self.jobs.get_mut(job) {
 					job.left += 1;
 				}
+			}
+			if item.follow_packs {
+				self.follow_all.insert(item.key.clone());
 			}
 			match self.files.get_mut(&item.key) {
 				Some(waiting) => waiting.extend_from_slice(jobs),
@@ -258,9 +263,12 @@ impl<T> Shared<T> {
 
 	/// Has the jobs waiting for `item` wait for what `outcome` leads to, and tells of the ones with nothing left.
 	fn finish(&self, item: &Item, outcome: Outcome) {
+		let should_follow = item.follow_packs || self.state.lock().follow_all.remove(&item.key);
+		let mut effective = item.clone();
+		effective.follow_packs = should_follow;
 		let mut follow = Vec::new();
 		// (a transcode still being made, with nothing to stand in for it: left to a fetch, which waits for it)
-		self.assets.follow(item, outcome, &self.packs, &mut HashSet::new(), &mut follow, &mut WarmReport::default());
+		self.assets.follow(&effective, outcome, &self.packs, &mut HashSet::new(), &mut follow, &mut WarmReport::default());
 		let mut finished = Vec::new();
 		{
 			let mut state = self.state.lock();

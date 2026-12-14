@@ -373,6 +373,18 @@ impl GpuTexture {
 		self.source.as_ref()
 	}
 
+	/// Whether this texture is backed by on-demand progressive KTX2 packs.
+	pub(super) fn is_partial(&self) -> bool {
+		self.source.as_ref().is_some_and(super::texture_files::Source::is_partial)
+	}
+
+	/// Appends uncached KTX2 transcode packs needed to hold levels from `base` down.
+	pub(super) fn collect_missing_packs(&self, base: u32, out: &mut Vec<r_object_assets::Download>) {
+		if let Some(source) = &self.source {
+			source.collect_missing_packs(base, out);
+		}
+	}
+
 	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
 	pub(super) fn repack_strings(&mut self) {
 		if let Some(source) = self.source.as_mut() {
@@ -425,12 +437,12 @@ impl GpuTexture {
 			return self.held().ok_or_else(|| anyhow!("a texture without levels"));
 		};
 		let base = base.min(source.max_base);
-		let mut file = source.file.lock();
+		let mut guard = source.lock();
 		// read meanwhile by another view
 		if let Some(held) = self.held.read().as_ref().filter(|held| held.base <= base) {
 			return Ok(held.clone());
 		}
-		let held = source.read(gpu, &mut file, base, room)?;
+		let held = source.read(gpu, &mut guard, base, room)?;
 		*self.held.write() = Some(held.clone());
 		LEVELS_VERSION.fetch_add(1, Ordering::Release);
 		Ok(held)

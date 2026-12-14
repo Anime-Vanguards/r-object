@@ -237,7 +237,7 @@ pub mod texture_pack;
 pub mod trails;
 mod transcode;
 mod voxel_field;
-pub use transcode::{downloads, mesh_lods, transcode_packs, transcode_target, transcode_version};
+pub use transcode::{downloads, downloads_partial, mesh_lods, partial_packs_enabled, transcode_packs, transcode_target, transcode_version};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -2257,6 +2257,8 @@ pub struct RendererInner {
 	/// The bytes of material maps a render's views must be able to save for their levels to be read
 	/// by the views' feedback (render::residency), not whole
 	residency_from: std::sync::atomic::AtomicU64,
+	/// Whether material KTX2 transcodes open from pack 0 and fetch only residency-sampled packs
+	partial_packs: std::sync::atomic::AtomicBool,
 	/// The effects' bindings of the last frames drawn ([`EffectBindings`])
 	effect_bindings: Mutex<Vec<Arc<EffectBindings>>>,
 	/// Scene keys frames made ahead still hold ([`Renderer::prepare_environment`]), shared by equal ones
@@ -3845,6 +3847,7 @@ impl Renderer {
 				staging: texture_files::Staging::new(),
 				recent_keys: Mutex::default(),
 				residency_from: std::sync::atomic::AtomicU64::new(residency::FEEDBACK_FROM),
+				partial_packs: std::sync::atomic::AtomicBool::new(transcode::partial_packs_enabled()),
 				megabuffer,
 				bindless,
 				cutout_bindless,
@@ -4370,6 +4373,40 @@ impl Renderer {
 	/// Renders every view of a scene.
 	pub fn render(&self, scene: &Scene, views: &[ViewRequest]) -> Result<(Vec<ViewImage>, RenderStats)> {
 		self.render_gated(scene, views, None)
+	}
+
+	/// Enables or disables residency-guided partial KTX2 pack fetching on this renderer
+	/// (initialized from `R_OBJECT_PARTIAL_PACKS=1`).
+	pub fn set_partial_packs(&self, enabled: bool) {
+		self.partial_packs.store(enabled, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	pub(super) fn partial_packs_enabled(&self) -> bool {
+		self.partial_packs.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Runs only `prepare` + residency feedback for `scene` and `views` (without fetching finer
+	/// packs, uploading material levels, or shading), returning the exact uncached
+	/// [`r_object_assets::Download::TranscodePack`]s that rendering `views` will sample.
+	pub fn needed_transcode_packs(&self, scene: &Scene, views: &[ViewRequest]) -> Result<Vec<r_object_assets::Download>> {
+		if views.is_empty() {
+			return Ok(Vec::new());
+		}
+		let parts_only;
+		let scene = if scene.environment.viewport.is_some() && scene.has_more_than_parts() {
+			let mut copy = scene.clone();
+			copy.keep_parts_only();
+			parts_only = copy;
+			&parts_only
+		} else {
+			scene
+		};
+		let lease = self.reuse.lease(&self.gpu);
+		let mut stats = RenderStats { parts: scene.parts.len(), ..Default::default() };
+		let prepared = self.prepare(scene, &mut stats, &lease, None, views, true, None)?;
+		let whole = views.iter().any(|view| view.lod.is_some() || view.quality.is_some());
+		let plans: Vec<residency::ViewPlan> = views.iter().map(|view| self.residency_plan(scene, &prepared, view)).collect();
+		self.needed_packs_for_plans(&prepared, &plans, whole)
 	}
 
 	/// Whether a frame draws its views on the GPU-driven path, which fills a kept view's indirect draw caches: the device

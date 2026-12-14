@@ -111,6 +111,9 @@ pub enum Download {
 	/// Every pack of an asset's transcode, as [`Assets::fetch_transcode`] fetches them; for an image
 	/// asset without a transcode, its upload (what a renderer draws instead).
 	Transcode(String, Transcode),
+	/// One specific pack of an asset's transcode without expanding `1..N` on pack 0 (an image
+	/// without a transcode still falls back to its upload on pack 0).
+	TranscodePack(String, Transcode, u32),
 	/// A mesh as [`Assets::fetch_mesh`] fetches it: its level-of-detail representation, else its upload.
 	Mesh(String),
 }
@@ -139,6 +142,8 @@ pub(crate) struct Item {
 	kind: Kind,
 	/// The version of the transcode a [`Kind::Pack`] is.
 	at: TranscodeVersion,
+	/// Whether downloading pack 0 should automatically queue packs `1..packs`.
+	pub(crate) follow_packs: bool,
 }
 
 impl Item {
@@ -300,28 +305,43 @@ impl Assets {
 	pub(crate) fn queue_downloads(&self, downloads: &[Download], packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
 		let wanted = self.inner.config.transcode_version;
 		for download in downloads {
-			let (uri, transcode, mesh) = match download {
-				Download::Asset(uri) => (uri, None, false),
-				Download::Transcode(uri, transcode) => (uri, Some(*transcode), false),
-				Download::Mesh(uri) => (uri, None, self.inner.config.mesh_lods),
+			enum Req<'a> {
+				Asset(&'a String),
+				Transcode(&'a String, Transcode),
+				TranscodePack(&'a String, Transcode, u32),
+				Mesh(&'a String),
+			}
+			let req = match download {
+				Download::Asset(uri) => Req::Asset(uri),
+				Download::Transcode(uri, transcode) => Req::Transcode(uri, *transcode),
+				Download::TranscodePack(uri, transcode, pack) => Req::TranscodePack(uri, *transcode, *pack),
+				Download::Mesh(uri) if self.inner.config.mesh_lods => Req::Mesh(uri),
+				Download::Mesh(uri) => Req::Asset(uri),
+			};
+			let uri = match req {
+				Req::Asset(uri) | Req::Transcode(uri, _) | Req::TranscodePack(uri, _, _) | Req::Mesh(uri) => uri,
 			};
 			match ContentId::parse(uri) {
 				Ok(ContentId::Asset { id, version }) => {
 					let canonical = ContentId::Asset { id, version }.canonical();
-					let item = |key: String, kind: Kind| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted };
-					match transcode {
-						None if mesh => {
+					let item = |key: String, kind: Kind, follow_packs: bool| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted, follow_packs };
+					match req {
+						Req::Mesh(_) => {
 							let key = transcode::mesh_cache_key(&canonical);
 							// refused before: its upload is what a fetch draws
 							let refused = !self.inner.config.refresh && !self.on_disk(&key) && self.inner.disk.read_refusal(&key, now()).is_some();
 							let (key, kind) = if refused { (canonical.clone(), Kind::Plain) } else { (key, Kind::Mesh) };
-							self.consider(item(key, kind), seen, round, report);
+							self.consider(item(key, kind, false), seen, round, report);
 						}
-						None => self.consider(item(canonical.clone(), Kind::Plain), seen, round, report),
-						Some(transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain), transcode, packs, seen, round, report),
+						Req::Asset(_) => self.consider(item(canonical.clone(), Kind::Plain, false), seen, round, report),
+						Req::Transcode(_, transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain, true), transcode, packs, seen, round, report),
+						Req::TranscodePack(_, transcode, pack) if pack < MAX_PACKS => {
+							self.queue_transcode_pack(&item(canonical.clone(), Kind::Plain, false), transcode, pack, seen, round, report);
+						}
+						Req::TranscodePack(..) => {}
 					}
 				}
-				Ok(ContentId::Thumbnail(thumb)) if transcode.is_none() && !mesh && thumb.kind != ThumbnailKind::GameThumbnail && warm_thumbs_enabled() => {
+				Ok(ContentId::Thumbnail(thumb)) if matches!(req, Req::Asset(_)) && thumb.kind != ThumbnailKind::GameThumbnail && warm_thumbs_enabled() => {
 					let canonical = ContentId::Thumbnail(thumb.clone()).canonical();
 					let item = Item {
 						key: canonical.clone(),
@@ -331,6 +351,7 @@ impl Assets {
 						version: None,
 						kind: Kind::Thumbnail(thumb.kind, thumb.width, thumb.height, thumb.circular),
 						at: wanted,
+						follow_packs: false,
 					};
 					self.consider(item, seen, round, report);
 				}
@@ -344,9 +365,14 @@ impl Assets {
 	/// asking for again.
 	pub(crate) fn follow(&self, item: &Item, outcome: Outcome, packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, next: &mut Vec<Item>, report: &mut WarmReport) -> bool {
 		match (item.kind, outcome) {
-			(Kind::Pack(transcode, 0), Outcome::Downloaded { packs }) => {
+			(Kind::Pack(transcode, 0), Outcome::Downloaded { packs }) if item.follow_packs => {
 				for pack in 1..packs.min(MAX_PACKS) {
-					let follow = Item { key: transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, item.at), kind: Kind::Pack(transcode, pack), ..item.clone() };
+					let follow = Item {
+						key: transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, item.at),
+						kind: Kind::Pack(transcode, pack),
+						follow_packs: false,
+						..item.clone()
+					};
 					self.consider(follow, seen, next, report);
 				}
 			}
@@ -355,7 +381,7 @@ impl Assets {
 			(Kind::Pack(transcode, pack), Outcome::Generating) if item.at.fallback().is_some() => {
 				self.remember_refusal(&item.key, 406, None, now());
 				let older = item.at.fallback().unwrap_or_default();
-				if pack == 0 {
+				if pack == 0 && item.follow_packs {
 					self.queue_transcode(&Item { at: older, ..item.clone() }, transcode, packs, seen, next, report);
 				} else {
 					let key = transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, older);
@@ -365,12 +391,12 @@ impl Assets {
 			(Kind::Mesh, Outcome::Downloaded { .. }) | (_, Outcome::Limited) => {}
 			// a mesh without its levels' representation (refused, being made, failed) is drawn from its upload
 			(Kind::Mesh, _) => {
-				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
+				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, follow_packs: false, ..item.clone() };
 				self.consider(upload, seen, next, report);
 			}
 			// an image without a transcode is drawn from its upload
 			(Kind::Pack(Transcode::Image, 0), Outcome::NoTranscode) => {
-				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item.clone() };
+				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, follow_packs: false, ..item.clone() };
 				self.consider(upload, seen, next, report);
 			}
 			(_, Outcome::Generating) => return true,
@@ -379,12 +405,26 @@ impl Assets {
 		false
 	}
 
+	/// Queues one specific pack of a transcode without expanding `1..N`.
+	fn queue_transcode_pack(&self, item: &Item, transcode: Transcode, pack: u32, seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
+		let target = self.inner.config.transcode_target;
+		let mut at = item.at;
+		if let Some(older) = at.fallback() {
+			let first = transcode.cache_key(&item.canonical, 0, target, at);
+			if !self.inner.config.refresh && !self.on_disk(&first) && self.inner.disk.read_refusal(&first, now()).is_some() {
+				at = older;
+			}
+		}
+		let key = transcode.cache_key(&item.canonical, pack, target, at);
+		self.consider(Item { key, kind: Kind::Pack(transcode, pack), at, follow_packs: false, ..item.clone() }, seen, round, report);
+	}
+
 	/// Queues every pack of a transcode (`item` names its asset and, as `at`, the version): a cached pack 0
 	/// tells which packs follow; a pack 0 refused before at a version with a stand-in queues the stand-in's.
 	fn queue_transcode(&self, item: &Item, transcode: Transcode, packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
 		let target = self.inner.config.transcode_target;
 		let first = transcode.cache_key(&item.canonical, 0, target, item.at);
-		let pack = |pack: u32| Item { key: transcode.cache_key(&item.canonical, pack, target, item.at), kind: Kind::Pack(transcode, pack), ..item.clone() };
+		let pack = |pack: u32| Item { key: transcode.cache_key(&item.canonical, pack, target, item.at), kind: Kind::Pack(transcode, pack), follow_packs: pack == 0, ..item.clone() };
 		match self.on_disk(&first).then(|| self.inner.disk.read(&first)).flatten() {
 			Some(bytes) => {
 				seen.insert(first);
@@ -408,6 +448,11 @@ impl Assets {
 	/// refusal queues its stand-in's).
 	fn consider(&self, item: Item, seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
 		if !seen.insert(item.key.clone()) {
+			if item.follow_packs
+				&& let Some(existing) = round.iter_mut().find(|existing| existing.key == item.key)
+			{
+				existing.follow_packs = true;
+			}
 			return;
 		}
 		let refused = !self.inner.config.refresh && self.refusal_of(&item.key, now()).is_some();

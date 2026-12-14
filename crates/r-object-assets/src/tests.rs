@@ -1274,6 +1274,28 @@ fn warm_follows_transcode_packs() {
 }
 
 #[test]
+fn warm_transcode_pack_fetches_only_requested_pack() {
+	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
+	let ad = batch_server(cdn.origin(), vec![7], Vec::new());
+	let a = assets(AssetConfig::new(temp_state("warm-single-pack")), endpoints(&ad, &cdn), true);
+	// Pack 0 lists 3 packs, but TranscodePack(..., 0) downloads only pack 0.
+	let report0 = a.warm(&[crate::Download::TranscodePack("rbxassetid://7".into(), Transcode::Image, 0)], &|bytes| if bytes == KTX2 { 3 } else { 0 });
+	assert_eq!(report0.downloaded, 1);
+	assert!(a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 0));
+	assert!(!a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 1));
+	assert!(!a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 2));
+	// Requesting pack 2 directly fetches only pack 2 without touching pack 1.
+	let report2 = a.warm(&[crate::Download::TranscodePack("rbxassetid://7".into(), Transcode::Image, 2)], &|_| 3);
+	assert_eq!(report2.downloaded, 1);
+	assert!(a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 2));
+	assert!(!a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 1));
+	// A full Transcode request later still fills the remaining pack 1.
+	let report_all = a.warm(&[crate::Download::Transcode("rbxassetid://7".into(), Transcode::Image)], &|_| 3);
+	assert_eq!((report_all.downloaded, report_all.cached), (1, 2));
+	assert!(a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 1));
+}
+
+#[test]
 fn warm_takes_7rdo_packs_while_version_8_is_being_made() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
 	let origin = cdn.origin();

@@ -159,7 +159,7 @@ impl Transcode {
 
 	/// The cache key of `pack` of this transcode (made for `target`, at `version`) of the content with
 	/// canonical URI `canonical`: never the uploaded image's key.
-	pub(crate) fn cache_key(self, canonical: &str, pack: u32, target: TranscodeTarget, version: TranscodeVersion) -> String {
+	pub fn cache_key(self, canonical: &str, pack: u32, target: TranscodeTarget, version: TranscodeVersion) -> String {
 		format!("{canonical}#{FORMAT}/{}/{}", version.name(), self.fidelity_for(pack, target))
 	}
 }
