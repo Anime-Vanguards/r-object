@@ -231,6 +231,18 @@ impl DiskCache {
 		Ok(())
 	}
 
+	/// Links `key`'s content from an already-cached `source_key` in this state dir (same CDN content
+	/// hash), writes `key`'s metadata atomically, and publishes to the content store.
+	pub(crate) fn link_from(&self, source_key: &str, key: &str, meta: &Meta) -> std::io::Result<()> {
+		let (src_bin, _) = self.paths(source_key);
+		let (bin, json) = self.paths(key);
+		link_atomic(&src_bin, &bin)?;
+		let text = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
+		write_atomic(&json, &text)?;
+		self.publish(&hash_key(key));
+		Ok(())
+	}
+
 	/// Where a refusal of `key` is remembered: this state dir, then the content store (which every
 	/// state dir's refusals go to: a fresh one need not ask again, nor wait out a transcode being made).
 	fn refusal_paths(&self, key: &str) -> impl Iterator<Item = PathBuf> {

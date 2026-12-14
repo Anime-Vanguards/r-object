@@ -231,6 +231,8 @@ impl Drop for PermitGuard<'_> {
 #[derive(Default)]
 struct HostStats {
 	requests: usize,
+	conns: usize,
+	tls: usize,
 	active: usize,
 	peak_concurrent: usize,
 	peak_1s: usize,
@@ -239,6 +241,40 @@ struct HostStats {
 	bytes: u64,
 	first: Option<Instant>,
 	last: Option<Instant>,
+}
+
+struct CountingConnector {
+	inner: ureq::unversioned::transport::DefaultConnector,
+	stats: Arc<Mutex<BTreeMap<String, HostStats>>>,
+}
+
+impl std::fmt::Debug for CountingConnector {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("CountingConnector").finish()
+	}
+}
+
+impl ureq::unversioned::transport::Connector<()> for CountingConnector {
+	type Out = Box<dyn ureq::unversioned::transport::Transport>;
+
+	fn connect(
+		&self,
+		details: &ureq::unversioned::transport::ConnectionDetails,
+		chained: Option<()>,
+	) -> Result<Option<Self::Out>, ureq::Error> {
+		let res = self.inner.connect(details, chained)?;
+		if let Some(transport) = &res {
+			let authority = details.uri.authority().map_or("", |a| a.as_str()).to_ascii_lowercase();
+			let host = authority.strip_suffix(":443").or_else(|| authority.strip_suffix(":80")).unwrap_or(&authority).to_string();
+			let mut map = self.stats.lock();
+			let entry = map.entry(host).or_default();
+			entry.conns += 1;
+			if transport.is_tls() {
+				entry.tls += 1;
+			}
+		}
+		Ok(res)
+	}
 }
 
 struct StatsGuard<'a> {
@@ -303,7 +339,7 @@ pub(crate) struct Client {
 	/// Last `x-csrf-token` accepted by assetdelivery for cookie-authenticated POSTs
 	csrf: Mutex<Option<String>>,
 	/// Opt-in per-host request metrics (`R_OBJECT_HTTP_STATS=1`), printed on drop
-	stats: Option<Mutex<BTreeMap<String, HostStats>>>,
+	stats: Option<Arc<Mutex<BTreeMap<String, HostStats>>>>,
 }
 
 impl Drop for Client {
@@ -317,8 +353,8 @@ impl Drop for Client {
 			};
 			let req_s = if wall > 0.0 { entry.requests as f64 / wall } else { entry.requests as f64 };
 			eprintln!(
-				"r-object-assets http-stats: host={host} reqs={} peak_conc={} peak_1s={} r429={} bytes={} wall_s={wall:.3} avg_req_s={req_s:.2}",
-				entry.requests, entry.peak_concurrent, entry.peak_1s, entry.r429, entry.bytes
+				"r-object-assets http-stats: host={host} reqs={} conns={} tls={} peak_conc={} peak_1s={} r429={} bytes={} wall_s={wall:.3} avg_req_s={req_s:.2}",
+				entry.requests, entry.conns, entry.tls, entry.peak_concurrent, entry.peak_1s, entry.r429, entry.bytes
 			);
 		}
 	}
@@ -328,7 +364,7 @@ impl Drop for Client {
 /// never through a proxy from the environment. Sizes the keep-alive pool to `max_concurrent` so
 /// parallel CDN downloads reuse connections instead of repeating TCP+TLS handshakes per file
 /// (`R_OBJECT_HTTP_LEGACY_POOL=1` restores ureq's 3-per-host / 10-total defaults).
-fn agent(local: bool, max_concurrent: usize) -> ureq::Agent {
+fn agent(local: bool, max_concurrent: usize, stats: Option<&Arc<Mutex<BTreeMap<String, HostStats>>>>) -> ureq::Agent {
 	let mut builder = ureq::Agent::config_builder()
 		.max_redirects(0)
 		.http_status_as_error(false)
@@ -345,7 +381,16 @@ fn agent(local: bool, max_concurrent: usize) -> ureq::Agent {
 	if local {
 		builder = builder.proxy(None);
 	}
-	builder.build().into()
+	let config = builder.build();
+	if let Some(stats) = stats {
+		ureq::Agent::with_parts(
+			config,
+			CountingConnector { inner: ureq::unversioned::transport::DefaultConnector::default(), stats: stats.clone() },
+			ureq::unversioned::resolver::DefaultResolver::default(),
+		)
+	} else {
+		config.into()
+	}
 }
 
 /// Largest body read of a broker's refusal.
@@ -365,7 +410,8 @@ impl Client {
 			.collect();
 		// Tests talk to 127.0.0.1
 		let max_concurrent = max_concurrent.max(1);
-		let agent = agent(endpoints.allow_http, max_concurrent);
+		let stats = http_stats_enabled().then(|| Arc::new(Mutex::new(BTreeMap::new())));
+		let agent = agent(endpoints.allow_http, max_concurrent, stats.as_ref());
 		let key_limit = RateLimit::never_probed();
 		Client {
 			agent,
@@ -375,7 +421,7 @@ impl Client {
 			assetdelivery_headers,
 			key_limit,
 			csrf: Mutex::new(None),
-			stats: http_stats_enabled().then(|| Mutex::new(BTreeMap::new())),
+			stats,
 		}
 	}
 
@@ -428,7 +474,7 @@ impl Client {
 
 	/// The agent that reaches `broker`: its URL is https, or http on this machine ([`crate::broker::base_url`]).
 	fn broker_agent(&self, broker: &Broker) -> &ureq::Agent {
-		if broker.base.starts_with("https://") { &self.agent } else { self.loopback.get_or_init(|| agent(true, 16)) }
+		if broker.base.starts_with("https://") { &self.agent } else { self.loopback.get_or_init(|| agent(true, 16, self.stats.as_ref())) }
 	}
 
 	/// Whether the cookie may be sent to `url`: exactly the assetdelivery origin.
@@ -486,7 +532,7 @@ impl Client {
 			}
 
 			let _permit = self.permits.acquire();
-			let mut stat = StatsGuard::start(self.stats.as_ref(), host_of(&current));
+			let mut stat = StatsGuard::start(self.stats.as_deref(), host_of(&current));
 			let mut response = request.call().map_err(|e| Failure::Transport(describe(&e)))?;
 			let status = response.status().as_u16();
 			let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -556,7 +602,7 @@ impl Client {
 				request = request.header("X-CSRF-TOKEN", token.as_str());
 			}
 			let _permit = self.permits.acquire();
-			let mut stat = StatsGuard::start(self.stats.as_ref(), host_of(url));
+			let mut stat = StatsGuard::start(self.stats.as_deref(), host_of(url));
 			let mut response = request.send(body).map_err(|e| Failure::Transport(describe(&e)))?;
 			let status = response.status().as_u16();
 			let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);

@@ -16,6 +16,7 @@
 //! [`AssetConfig::max_concurrent_downloads`]: crate::AssetConfig::max_concurrent_downloads
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,48 @@ pub(crate) fn legacy_batch() -> bool {
 /// Effective items per batch request (`BATCH`, or `100` under `R_OBJECT_WARM_LEGACY_BATCH=1`).
 pub(crate) fn batch_limit() -> usize {
 	if legacy_batch() { LEGACY_BATCH } else { BATCH }
+}
+
+/// `R_OBJECT_CDN_DEDUP=0` disables pre-download deduplication of identical CDN content hashes.
+fn cdn_dedup_enabled() -> bool {
+	std::env::var("R_OBJECT_CDN_DEDUP").as_deref() != Ok("0")
+}
+
+/// A downloaded CDN blob cached under `key` whose content-addressed hash can be hard-linked by
+/// other asset keys pointing to the exact same CDN hash.
+#[derive(Clone)]
+pub(crate) struct CdnEntry {
+	pub(crate) key: String,
+	pub(crate) host: String,
+	pub(crate) kind: String,
+	pub(crate) size: usize,
+	pub(crate) packs: u32,
+}
+
+pub(crate) struct CdnSlot {
+	pub(crate) result: Mutex<Option<Option<CdnEntry>>>,
+	pub(crate) ready: Condvar,
+}
+
+/// Extracts the 32-hex content MD5 from a content-addressed Roblox CDN URL
+/// (`https://fts.rbxcdn.com/sc<N>/<32-hex>?...`, or `http://127.0.0.1:.../sc<N>/<32-hex>` in tests).
+pub(crate) fn cdn_content_id(url: &str, allow_http: bool) -> Option<String> {
+	let origin = http::origin_of(url)?;
+	let host = origin.split_once("://")?.1;
+	let host_only = host.split(':').next().unwrap_or(host);
+	let trusted_cdn = (host_only == "fts.rbxcdn.com" || (host_only.ends_with(".rbxcdn.com") && host_only != "tr.rbxcdn.com")) || (allow_http && host_only == "127.0.0.1");
+	if !trusted_cdn {
+		return None;
+	}
+	let without_query = url.split(['?', '#']).next()?;
+	let after_origin = without_query.split_once("://")?.1;
+	let path = after_origin.split_once('/')?.1;
+	let last = path.rsplit('/').find(|seg| !seg.is_empty())?;
+	if last.len() == 32 && last.bytes().all(|b| b.is_ascii_hexdigit()) {
+		Some(last.to_ascii_lowercase())
+	} else {
+		None
+	}
 }
 
 /// Something [`Assets::warm`] downloads.
@@ -409,6 +452,7 @@ impl Assets {
 		});
 		let totals = totals.into_inner();
 		report.downloaded += totals.downloaded;
+		report.cached += totals.cached;
 		report.bytes += totals.bytes;
 		report.failed += totals.failed;
 		report.batches += totals.batches;
@@ -564,6 +608,69 @@ impl Assets {
 			}
 			Place::Unknown => return failed(),
 		};
+
+		// Deduplicate identical CDN content hashes (`/sc<N>/<32-hex>`) across distinct asset keys
+		// before hitting the CDN: followers wait for the leader and hard-link its `.bin`.
+		let mut leader_slot: Option<(String, Arc<CdnSlot>)> = None;
+		if cdn_dedup_enabled()
+			&& let Some(md5) = cdn_content_id(&location, self.inner.client.endpoints().allow_http)
+		{
+			let (slot, leader) = {
+				let mut map = self.inner.cdn_dedup.lock();
+				match map.get(&md5) {
+					Some(existing) => (existing.clone(), false),
+					None => {
+						let slot = Arc::new(CdnSlot { result: Mutex::new(None), ready: Condvar::new() });
+						map.insert(md5.clone(), slot.clone());
+						(slot, true)
+					}
+				}
+			};
+			if !leader {
+				let mut guard = slot.result.lock();
+				while guard.is_none() {
+					slot.ready.wait(&mut guard);
+				}
+				let cached = guard.as_ref().and_then(|opt| opt.clone());
+				drop(guard);
+				if let Some(entry) = cached {
+					if (matches!(item.kind, Kind::Pack(..)) && entry.kind != transcode::FORMAT) || (item.kind == Kind::Mesh && !entry.kind.starts_with("mesh")) {
+						return Outcome::NoTranscode;
+					}
+					let meta = Meta { uri: item.key.clone(), fetched_at: now(), source_host: entry.host.clone(), size: entry.size, kind: entry.kind.clone() };
+					if self.inner.disk.link_from(&entry.key, &item.key, &meta).is_ok() {
+						if self.inner.config.refresh {
+							self.inner.refreshed.lock().insert(item.key.clone());
+						}
+						totals.lock().cached += 1;
+						let pack_count = if matches!(item.kind, Kind::Pack(_, 0)) {
+							if entry.packs > 0 { entry.packs } else { self.inner.disk.read(&item.key).map_or(0, |b| packs(&b)) }
+						} else {
+							0
+						};
+						return Outcome::Downloaded { packs: pack_count };
+					}
+				}
+			} else {
+				leader_slot = Some((md5, slot));
+			}
+		}
+
+		struct CdnGuard<'a> {
+			assets: &'a Assets,
+			slot: Option<(String, Arc<CdnSlot>)>,
+		}
+		impl Drop for CdnGuard<'_> {
+			fn drop(&mut self) {
+				if let Some((md5, slot)) = self.slot.take() {
+					self.assets.inner.cdn_dedup.lock().remove(&md5);
+					*slot.result.lock() = Some(None);
+					slot.ready.notify_all();
+				}
+			}
+		}
+		let mut cdn_guard = CdnGuard { assets: self, slot: leader_slot };
+
 		let Ok(reply) = self.get(&location, None, "*/*", &item.uri) else {
 			return failed();
 		};
@@ -580,9 +687,14 @@ impl Assets {
 		if (matches!(item.kind, Kind::Pack(..)) && kind != transcode::FORMAT) || (item.kind == Kind::Mesh && !kind.starts_with("mesh")) {
 			return Outcome::NoTranscode;
 		}
-		let meta = Meta { uri: item.key.clone(), fetched_at: now(), source_host: reply.host, size: bytes.len(), kind: kind.to_string() };
+		let meta = Meta { uri: item.key.clone(), fetched_at: now(), source_host: reply.host.clone(), size: bytes.len(), kind: kind.to_string() };
 		if self.inner.disk.write(&item.key, &bytes, &meta).is_err() {
 			return failed();
+		}
+		let pack_count = if matches!(item.kind, Kind::Pack(_, 0)) { packs(&bytes) } else { 0 };
+		if let Some((_, slot)) = cdn_guard.slot.take() {
+			*slot.result.lock() = Some(Some(CdnEntry { key: item.key.clone(), host: reply.host, kind: kind.to_string(), size: bytes.len(), packs: pack_count }));
+			slot.ready.notify_all();
 		}
 		if self.inner.config.refresh {
 			self.inner.refreshed.lock().insert(item.key.clone());
@@ -591,6 +703,6 @@ impl Assets {
 		totals.downloaded += 1;
 		totals.bytes += bytes.len() as u64;
 		drop(totals);
-		Outcome::Downloaded { packs: if matches!(item.kind, Kind::Pack(_, 0)) { packs(&bytes) } else { 0 } }
+		Outcome::Downloaded { packs: pack_count }
 	}
 }

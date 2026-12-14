@@ -452,6 +452,8 @@ struct Inner {
 	key: OnceLock<Key>,
 	memory: Mutex<MemoryCache>,
 	inflight: Mutex<HashMap<String, Arc<Slot>>>,
+	/// CDN content-hash dedup across distinct asset keys in this process (`R_OBJECT_CDN_DEDUP=0` disables)
+	cdn_dedup: Mutex<HashMap<String, Arc<warm::CdnSlot>>>,
 	/// Network URIs already re-downloaded in refresh mode
 	refreshed: Mutex<HashSet<String>>,
 	/// Requests of [`Fetcher::new`]s still downloading: a [`Fetcher::background`] one starts nothing meanwhile
@@ -505,6 +507,7 @@ impl Assets {
 				account: account_cell,
 				key: key_cell,
 				inflight: Mutex::new(HashMap::new()),
+				cdn_dedup: Mutex::new(HashMap::new()),
 				refreshed: Mutex::new(HashSet::new()),
 				awaited: AtomicUsize::new(0),
 				config,

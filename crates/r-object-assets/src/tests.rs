@@ -1175,6 +1175,50 @@ fn post_json_caches_csrf_token_across_batches() {
 }
 
 #[test]
+fn warm_deduplicates_identical_cdn_content_hashes() {
+	const HASH_A: &str = "0123456789abcdef0123456789abcdef";
+	const HASH_B: &str = "fedcba9876543210fedcba9876543210";
+	const BODY_A: &[u8] = b"version 4.01\nshared-content-a";
+	const BODY_B: &[u8] = b"version 4.01\nshared-content-b";
+
+	let cdn = MockServer::start(|r| {
+		if r.path.contains(HASH_A) {
+			Reply::bytes(BODY_A)
+		} else if r.path.contains(HASH_B) {
+			Reply::bytes(BODY_B)
+		} else {
+			Reply::status(404)
+		}
+	});
+	let origin = cdn.origin();
+	let ad = MockServer::start(move |r| {
+		if r.method != "POST" || r.path != "/v1/assets/batch" {
+			return Reply::status(404);
+		}
+		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
+		let replies: Vec<serde_json::Value> = requests
+			.iter()
+			.map(|req| {
+				let id = req["assetId"].as_u64().unwrap_or(0);
+				let hash = if id <= 10 { HASH_A } else { HASH_B };
+				serde_json::json!({ "requestId": req["requestId"], "location": format!("{origin}/sc5/{hash}?Expires=999999") })
+			})
+			.collect();
+		Reply::json(&serde_json::to_string(&replies).unwrap())
+	});
+	let a = assets(AssetConfig { max_concurrent_downloads: 8, ..AssetConfig::new(temp_state("warm-cdn-dedup")) }, endpoints(&ad, &cdn), true);
+	let downloads: Vec<crate::Download> = (1..=15).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
+	let report = a.warm(&downloads, &|_| 0);
+	assert_eq!((report.downloaded, report.cached, report.failed), (2, 13, 0), "only 2 unique CDN blobs fetched, 13 linked");
+	assert_eq!(cdn.requests().len(), 2, "CDN hit once per unique MD5");
+	for id in 1..=15 {
+		let fetched = a.fetch(&format!("rbxassetid://{id}")).unwrap();
+		assert_eq!(fetched.source, Source::DiskCache);
+		assert_eq!(fetched.bytes.as_slice(), if id <= 10 { BODY_A } else { BODY_B });
+	}
+}
+
+#[test]
 fn warm_follows_transcode_packs() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
 	let ad = batch_server(cdn.origin(), vec![7], Vec::new());
