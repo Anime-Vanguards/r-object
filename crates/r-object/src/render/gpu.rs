@@ -409,7 +409,42 @@ fn boot_timings_enabled() -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Vram {
 	pub usage: u64,
+	/// What every decision reads: the system's grant, or the pinned budget ([`pinned_budget`])
 	pub budget: u64,
+	/// What the system grants this process now (the budget unless it is pinned)
+	pub granted: u64,
+}
+
+/// A pinned GPU memory budget ([`pinned_budget`])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+	/// This many bytes
+	Bytes(u64),
+	/// The GPU's own memory ([`Gpu::vram_total`])
+	Total,
+}
+
+/// `R_OBJECT_VRAM_BUDGET_MB`: a fixed GPU memory budget in MB (or `total`, the GPU's own memory) that every decision reads (what
+/// is left out for room, what kept renders let go, how far streaming reads ahead) instead of the one the system grants, which
+/// moves with what other programs use. A replay sets it (r-interface profile replay), so it leaves out the same assets
+/// whatever else runs; the live app never does. Unset, 0 or anything else: the system's.
+pub fn pinned_budget() -> Option<Pin> {
+	static PIN: std::sync::OnceLock<Option<Pin>> = std::sync::OnceLock::new();
+	*PIN.get_or_init(|| parse_pin(std::env::var("R_OBJECT_VRAM_BUDGET_MB").ok().as_deref()))
+}
+
+/// [`pinned_budget`]'s reading of the variable
+pub fn parse_pin(value: Option<&str>) -> Option<Pin> {
+	let value = value?.trim();
+	if value.eq_ignore_ascii_case("total") {
+		return Some(Pin::Total);
+	}
+	value.parse::<u64>().ok().filter(|mb| *mb > 0).map(|mb| Pin::Bytes(mb << 20))
+}
+
+/// The memory measured, with its budget pinned when one is ([`pinned_budget`]), the system's grant kept beside it
+pub fn pin(measured: Vram, pinned: Option<u64>) -> Vram {
+	Vram { usage: measured.usage, budget: pinned.unwrap_or(measured.budget), granted: measured.budget }
 }
 
 /// Canonical path of the persisted pipeline cache file for `name` under `state` or the shared store.
@@ -1069,6 +1104,34 @@ impl Gpu {
 
 	#[cfg(not(target_vendor = "apple"))]
 	pub fn vram(&self) -> Option<Vram> {
+		let pinned = match pinned_budget() {
+			Some(Pin::Bytes(bytes)) => Some(bytes),
+			Some(Pin::Total) => self.vram_total(),
+			None => None,
+		};
+		self.measured_vram().map(|measured| pin(measured, pinned))
+	}
+
+	/// The largest device-local heap: the GPU's own memory, whatever is granted (a replay's default pin)
+	#[cfg(target_vendor = "apple")]
+	pub fn vram_total(&self) -> Option<u64> {
+		None
+	}
+
+	#[cfg(not(target_vendor = "apple"))]
+	pub fn vram_total(&self) -> Option<u64> {
+		// SAFETY: the adapter's own instance and physical device, read without changing anything
+		unsafe {
+			let adapter = self.adapter.as_hal::<wgpu::hal::api::Vulkan>()?;
+			let instance = adapter.shared_instance().raw_instance();
+			let memory = instance.get_physical_device_memory_properties(adapter.raw_physical_device());
+			memory.memory_heaps[..memory.memory_heap_count as usize].iter().filter(|heap| heap.flags.contains(ash::vk::MemoryHeapFlags::DEVICE_LOCAL)).map(|heap| heap.size).max()
+		}
+	}
+
+	/// What VK_EXT_memory_budget says now ([`Gpu::vram`])
+	#[cfg(not(target_vendor = "apple"))]
+	fn measured_vram(&self) -> Option<Vram> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
 			let adapter = self.adapter.as_hal::<wgpu::hal::api::Vulkan>()?;
@@ -1087,6 +1150,7 @@ impl Gpu {
 					vram.budget += budget.heap_budget[index];
 				}
 			}
+			vram.granted = vram.budget;
 			(vram.budget > 0).then_some(vram)
 		}
 	}
@@ -1098,6 +1162,10 @@ impl Gpu {
 	/// drawing by it would take the same memory twice. None when neither is known.
 	pub fn free_memory(&self) -> Option<crate::budget::GpuFree> {
 		let budget = self.vram().map(|vram| crate::budget::GpuFree { free: vram.budget.saturating_sub(vram.usage), total: vram.budget });
+		// (a pinned budget is the whole answer: the adapter's free memory counts other programs' use, which a pin leaves out)
+		if pinned_budget().is_some() {
+			return budget;
+		}
 		let adapter = self.adapter_memory.get_or_init(|| self.open_adapter_memory()).as_ref().and_then(|memory| Some(crate::budget::GpuFree { free: memory.free()?, total: memory.size }));
 		match (budget, adapter) {
 			(Some(budget), Some(adapter)) => Some(crate::budget::GpuFree { free: budget.free.min(adapter.free), total: adapter.total }),
@@ -1558,5 +1626,28 @@ mod tests {
 		});
 		assert!(alone < Duration::from_micros(600), "half of 200 waits took {alone:?} or more");
 		assert!(beside.0.max(beside.1) < Duration::from_micros(600), "half of 200 waits took {beside:?} or more beside another thread's");
+	}
+}
+
+#[cfg(test)]
+mod vram_pin_tests {
+	use super::*;
+
+	const MB: u64 = 1 << 20;
+
+	/// LOAD-1's replay of 000923 was granted 5,178 MB while other programs used the GPU and left the Ghoul's textures out at 4,721
+	/// MB in use; pinned, the room decisions read the same budget whatever is granted, and the grant is kept to report
+	#[test]
+	fn a_pinned_budget_is_read_whatever_the_system_grants() {
+		let measured = Vram { usage: 4721 * MB, budget: 5178 * MB, granted: 5178 * MB };
+		assert_eq!(pin(measured, None), measured);
+		let pinned = pin(measured, Some(16376 * MB));
+		assert_eq!(pinned, Vram { usage: 4721 * MB, budget: 16376 * MB, granted: 5178 * MB });
+		assert!(pinned.granted < pinned.budget, "a grant under the pin is what a replay reports");
+		assert_eq!(parse_pin(Some("16376")), Some(Pin::Bytes(16376 * MB)));
+		assert_eq!(parse_pin(Some(" total ")), Some(Pin::Total));
+		assert_eq!(parse_pin(Some("0")), None);
+		assert_eq!(parse_pin(Some("lots")), None);
+		assert_eq!(parse_pin(None), None);
 	}
 }

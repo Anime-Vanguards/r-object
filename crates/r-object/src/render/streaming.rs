@@ -991,13 +991,13 @@ mod tests {
 		use super::super::gpu::Vram;
 		const GIB: u64 = 1 << 30;
 		// the owner's 16 GB card: the caller's 1 GiB; a 4 GB card's ~3.5 GiB budget: under half a GiB
-		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 15 * GIB })), GIB);
-		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 7 * GIB / 2 })), 7 * GIB / 16);
+		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 15 * GIB, ..Default::default() })), GIB);
+		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 7 * GIB / 2, ..Default::default() })), 7 * GIB / 16);
 		// no budget known (another backend): the caller's cap
 		assert_eq!(read_ahead_cap(GIB, None), GIB);
-		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 0 })), GIB);
-		assert!(!gpu_pressed(Some(&Vram { usage: 3 * GIB, budget: 4 * GIB })));
-		assert!(gpu_pressed(Some(&Vram { usage: 33 * GIB / 10, budget: 4 * GIB })));
+		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 0, ..Default::default() })), GIB);
+		assert!(!gpu_pressed(Some(&Vram { usage: 3 * GIB, budget: 4 * GIB, ..Default::default() })));
+		assert!(gpu_pressed(Some(&Vram { usage: 33 * GIB / 10, budget: 4 * GIB, ..Default::default() })));
 		assert!(!gpu_pressed(None));
 	}
 

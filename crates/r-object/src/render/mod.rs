@@ -14174,7 +14174,7 @@ mod camera_reuse_tests {
 		let reuse_before = renderer.reuse.stats().0;
 		assert!(prep_before > 0 && reuse_before > 0, "render must populate idle caches (prep={prep_before}, reuse={reuse_before})");
 
-		let ample_vram = Some(super::gpu::Vram { usage: GIB, budget: 16 * GIB });
+		let ample_vram = Some(super::gpu::Vram { usage: GIB, budget: 16 * GIB, ..Default::default() });
 		let healthy_free = Some(crate::budget::GpuFree { free: 10 * GIB, total: 16 * GIB });
 		let low_free = Some(crate::budget::GpuFree { free: 512 << 20, total: 16 * GIB });
 
@@ -14202,7 +14202,7 @@ mod camera_reuse_tests {
 		// Process VRAM budget threshold (> 85% usage) still relieves when adapter counter is absent.
 		let _ = renderer.render_gated(&scene, std::slice::from_ref(&request), Some(&gate)).unwrap();
 		assert!(renderer.preparations.stats().0 > 0);
-		let high_vram = Some(super::gpu::Vram { usage: 15 * GIB, budget: 16 * GIB });
+		let high_vram = Some(super::gpu::Vram { usage: 15 * GIB, budget: 16 * GIB, ..Default::default() });
 		assert_eq!(renderer.fit_vram_with(high_vram, None), high_vram);
 		assert_eq!(renderer.preparations.stats().0, 0, "process budget over 85% must still relieve idle caches");
 

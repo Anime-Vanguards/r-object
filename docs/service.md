@@ -40,6 +40,8 @@ Idle assets remain resident on the GPU up to per-cache budgets (LRU eviction whe
 
 Between renders the service also keeps the render targets it drew into for the next render, up to 256 MiB (48 MiB on a software adapter, where a texture is the process's own memory).
 
+`R_OBJECT_VRAM_BUDGET_MB` (MB, or `total` for the GPU's own memory) fixes the GPU memory budget every one of these decisions reads (what a render leaves out for room, what kept renders let go, how far streaming reads ahead) instead of the one the system grants, which moves with other programs' use; the adapter's free counter is then not read either. r-interface's profile replay sets it so a replay leaves out the same assets whatever else runs; nothing else does. `Vram.granted` keeps the system's grant beside it.
+
 Before each job, the service checks both adapter-wide free VRAM (when available on Windows) and Vulkan's `VK_EXT_memory_budget` (reported under `caches.vram` in `/health`), trimming idle caches if adapter-wide free VRAM drops below 10% or process usage passes 85% of budget (down to 70%). This never blocks a job or changes rendered output. (On Windows, GPU allocations also count against system commit.)
 
 ## Memory admission and concurrency limits
