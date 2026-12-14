@@ -48,6 +48,10 @@ pub(crate) struct Endpoints {
 	/// The pace of the requests without an API key, the public route's and the account's alike: a limit
 	/// met as one is never got around as the other. Roblox's services: the process's ([`RateLimit::shared`])
 	pub limit: Arc<RateLimit>,
+	/// The pace of the downloads from where those services point (the CDN): a limit of its own. A 429 from
+	/// assetdelivery held every CDN download for its pause too, so a window's file whose location was known
+	/// waited 41.9 s for an asset that had nothing to do with it ([`RateLimit::shared_cdn`]).
+	pub cdn_limit: Arc<RateLimit>,
 }
 
 impl Endpoints {
@@ -59,6 +63,7 @@ impl Endpoints {
 			open_cloud: apikey::ORIGIN.into(),
 			allow_http: false,
 			limit: RateLimit::shared(),
+			cdn_limit: RateLimit::shared_cdn(),
 		}
 	}
 }
@@ -282,8 +287,29 @@ impl Client {
 
 	/// Whether a rate limit holds requests back now (`ahead`: the download ahead's, [`RateLimit::admit`]).
 	pub(crate) fn limited(&self, ahead: bool) -> bool {
+		self.lookups_limited(ahead) || self.downloads_limited(ahead)
+	}
+
+	/// Whether a limit holds back a request to Roblox's services: a lookup.
+	pub(crate) fn lookups_limited(&self, ahead: bool) -> bool {
 		let now = Instant::now();
 		self.endpoints.limit.paused(now, ahead) || self.key_limit.paused(now, ahead)
+	}
+
+	/// Whether a limit holds back a download from the CDN.
+	pub(crate) fn downloads_limited(&self, ahead: bool) -> bool {
+		self.endpoints.cdn_limit.paused(Instant::now(), ahead)
+	}
+
+	/// The limit a request without the API key to `url` keeps to: Roblox's services', or the CDN's for any
+	/// other origin ([`Endpoints::cdn_limit`]).
+	fn limit_for(&self, url: &str) -> &RateLimit {
+		if !cdn_limit_enabled() {
+			return &self.endpoints.limit;
+		}
+		let origin = origin_of(url);
+		let services = [&self.endpoints.assetdelivery, &self.endpoints.thumbnails, &self.endpoints.universes, &self.endpoints.open_cloud];
+		if origin.is_none() || services.iter().any(|service| origin_of(service) == origin) { &self.endpoints.limit } else { &self.endpoints.cdn_limit }
 	}
 
 	/// How long the download ahead's next lookup waits first ([`RateLimit::lookup_ahead`]); `None`: it goes now.
@@ -293,7 +319,7 @@ impl Client {
 
 	/// Whether a request that met a rate limit is still to be answered.
 	pub(crate) fn awaits_limit(&self) -> bool {
-		self.endpoints.limit.awaited() || self.key_limit.awaited()
+		self.endpoints.limit.awaited() || self.endpoints.cdn_limit.awaited() || self.key_limit.awaited()
 	}
 
 	/// Takes in a rate limit that the body of a reply told of.
@@ -456,7 +482,7 @@ impl Client {
 
 	/// [`Client::post_json`] with [`Client::get_retrying`]'s retries.
 	pub(crate) fn post_json_retrying(&self, url: &str, body: &[u8], credential: Option<&Credential>, patience: u32, when: WhenLimited) -> Result<Reply, Failure> {
-		self.retrying(false, patience, when, || self.post_json(url, body, credential))
+		self.retrying(false, url, patience, when, || self.post_json(url, body, credential))
 	}
 
 	/// [`Client::get`] with retries. A rate limit (429, or a 503 with a `Retry-After`) pauses every request
@@ -465,11 +491,11 @@ impl Client {
 	/// backoff (0.25 s doubling), `patience` attempts (1: the first failure is the answer). What a broker
 	/// refuses itself is the answer at once (a signed-out account stays signed out), but for its rate limit.
 	pub(crate) fn get_retrying(&self, url: &str, credential: Option<&Credential>, accept: &str, patience: u32, when: WhenLimited) -> Result<Reply, Failure> {
-		self.retrying(credential.and_then(Credential::api_key).is_some(), patience, when, || self.get(url, credential, accept))
+		self.retrying(credential.and_then(Credential::api_key).is_some(), url, patience, when, || self.get(url, credential, accept))
 	}
 
-	fn retrying(&self, with_key: bool, patience: u32, when: WhenLimited, request: impl Fn() -> Result<Reply, Failure>) -> Result<Reply, Failure> {
-		let limit = if with_key { &self.key_limit } else { &*self.endpoints.limit };
+	fn retrying(&self, with_key: bool, url: &str, patience: u32, when: WhenLimited, request: impl Fn() -> Result<Reply, Failure>) -> Result<Reply, Failure> {
+		let limit = if with_key { &self.key_limit } else { self.limit_for(url) };
 		let started = Instant::now();
 		let mut waiting = None;
 		let mut attempt = 0u32;
@@ -510,6 +536,12 @@ impl Client {
 			std::thread::sleep(Duration::from_millis(250u64 << (attempt - 1).min(6)) + Duration::from_millis(100).mul_f64(random()));
 		}
 	}
+}
+
+/// On unless `R_OBJECT_CDN_LIMIT=0`, which has the CDN's downloads keep to the services' pause as before.
+fn cdn_limit_enabled() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_CDN_LIMIT").as_deref() != Ok("0"))
 }
 
 /// A number from 0 to 1, another for every thread and call.

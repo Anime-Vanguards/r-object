@@ -156,6 +156,13 @@ impl RateLimit {
 		SHARED.get_or_init(Arc::default).clone()
 	}
 
+	/// The process's pace of the downloads from the CDN, which keeps a limit of its own: in the owner's lobby
+	/// assetdelivery answered 429 at about one lookup a second while the CDN served 100 files a second.
+	pub fn shared_cdn() -> Arc<RateLimit> {
+		static SHARED: OnceLock<Arc<RateLimit>> = OnceLock::new();
+		SHARED.get_or_init(Arc::default).clone()
+	}
+
 	/// Counts a request as waiting for a limit until the guard drops: one that met a limit and is not yet
 	/// answered. Background downloads hold back while any is ([`RateLimit::awaited`]).
 	pub fn waiting(&self) -> Waiting<'_> {

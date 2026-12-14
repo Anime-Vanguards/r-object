@@ -207,17 +207,26 @@ impl<T> Shared<T> {
 			let idle = state.located.is_empty() && state.waiting.is_empty();
 			let client = &self.assets.inner.client;
 			let yields = || self.background && (self.assets.inner.awaited.load(Ordering::Acquire) > 0 || client.awaits_limit());
-			if !idle && (client.limited(self.background) || yields()) {
+			if !idle && yields() {
 				self.wake.wait_for(&mut state, YIELD);
 				continue;
 			}
-			if !state.located.is_empty() {
+			// a limit holds back the lookups or the downloads, each its own: a paused assetdelivery does not keep a
+			// located file from the CDN
+			let (lookups_held, downloads_held) = (client.lookups_limited(self.background), client.downloads_limited(self.background));
+			if !state.located.is_empty() && !downloads_held {
 				let best = (0..state.located.len()).max_by_key(|&index| (self.rank(&state, &state.located[index].0), std::cmp::Reverse(index)))?;
 				let (item, place) = state.located.remove(best);
 				return Some(Work::Download(item, place));
 			}
-			if state.waiting.is_empty() || state.lookups == if self.background { 1 } else { LOOKUPS } {
-				self.wake.wait(&mut state);
+			let lookups_full = state.lookups == if self.background { 1 } else { LOOKUPS };
+			if state.waiting.is_empty() || lookups_full || lookups_held {
+				// held back by a limit: look again soon; else until woken
+				if (!state.located.is_empty() && downloads_held) || (!state.waiting.is_empty() && !lookups_full && lookups_held) {
+					self.wake.wait_for(&mut state, YIELD);
+				} else {
+					self.wake.wait(&mut state);
+				}
 				continue;
 			}
 			let quiet = state.joined.elapsed();

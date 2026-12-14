@@ -316,7 +316,7 @@ impl Assets {
 		if !seen.insert(item.key.clone()) {
 			return;
 		}
-		let refused = !self.inner.config.refresh && self.inner.disk.read_refusal(&item.key, now()).is_some();
+		let refused = !self.inner.config.refresh && self.refusal_of(&item.key, now()).is_some();
 		if self.on_disk(&item.key) || refused {
 			report.cached += 1;
 			if refused && let (Kind::Pack(transcode, pack), Some(older)) = (item.kind, item.at.fallback()) {
@@ -403,7 +403,8 @@ impl Assets {
 		let Some(key) = self.api_key() else {
 			return self.locate_batch(items, self.credential());
 		};
-		let refused = |place: &Place| matches!(place, Place::Refused(401 | 403 | 409, _));
+		// (one refused alike for every account, as moderation's, is not asked again by another route)
+		let refused = |place: &Place| matches!(place, Place::Refused(401 | 403 | 409, reason) if !RefusalReason::final_at_once(reason));
 		let mut places = self.locate_batch(items, None);
 		let mut again = Vec::new();
 		for (index, place) in places.iter_mut().enumerate() {
@@ -536,8 +537,8 @@ impl Assets {
 			Place::Generating => return Outcome::Generating,
 			Place::Limited => return Outcome::Limited,
 			Place::Refused(status, reason) => {
-				// remembered only when final: an authorisation refusal once a credential was tried
-				if !matches!(status, 401 | 403 | 409) || self.tried_credentials() {
+				// remembered only when final: an authorisation refusal once a credential was tried, one refused alike for every account at once
+				if !matches!(status, 401 | 403 | 409) || RefusalReason::final_at_once(&reason) || self.tried_credentials() {
 					self.remember_refusal(&item.key, status, reason, now());
 				}
 				return failed();

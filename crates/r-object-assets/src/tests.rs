@@ -177,7 +177,7 @@ fn temp_state(name: &str) -> std::path::PathBuf {
 }
 
 fn endpoints(assetdelivery: &MockServer, thumbnails: &MockServer) -> Endpoints {
-	Endpoints { assetdelivery: assetdelivery.origin(), thumbnails: thumbnails.origin(), universes: thumbnails.origin(), open_cloud: thumbnails.origin(), allow_http: true, limit: Arc::new(crate::RateLimit::ahead_apart(Duration::from_millis(20))) }
+	Endpoints { assetdelivery: assetdelivery.origin(), thumbnails: thumbnails.origin(), universes: thumbnails.origin(), open_cloud: thumbnails.origin(), allow_http: true, limit: Arc::new(crate::RateLimit::ahead_apart(Duration::from_millis(20))), cdn_limit: Default::default() }
 }
 
 fn assets(config: AssetConfig, endpoints: Endpoints, cookie: bool) -> Assets {
@@ -466,8 +466,10 @@ fn refusals_say_why() {
 	}
 	assert!([RefusalReason::Unreviewed, RefusalReason::Moderated, RefusalReason::Archived].iter().all(RefusalReason::universal));
 	assert!(![RefusalReason::NotAuthorized, RefusalReason::AuthenticationRequired, RefusalReason::Other(String::new())].iter().any(RefusalReason::universal));
-	// a refusal still tries the cookie (the asset's owner may be served), then is the answer
-	assert_eq!(ad.requests().iter().filter(|r| r.path == "/v1/assetId/19").count(), 2);
+	// a refusal for this account tries the cookie too (the asset's owner may be served), then is the answer; one
+	// refused alike for every account (moderated, as the lobby's Kazzy aura 15789102687) is asked for once
+	let asked_for = |id: &str| ad.requests().iter().filter(|r| r.path == format!("/v1/assetId/{id}")).count();
+	assert_eq!([asked_for("1"), asked_for("18"), asked_for("19"), asked_for("22")], [2, 1, 1, 1]);
 
 	// another instance answers with the remembered reasons, without asking
 	let asked = ad.requests().len();
@@ -478,9 +480,17 @@ fn refusals_say_why() {
 	}
 	assert_eq!(ad.requests().len(), asked);
 
-	// a transcode of a moderated image is refused alike
+	// a transcode of a moderated image is refused alike, without asking: the refusal is the asset's
+	let asked = ad.requests().len();
 	let error = a.fetch_transcode("rbxassetid://19", Transcode::Image, 0).unwrap_err();
 	assert!(matches!(error, AssetError::Http { status: 403, reason: Some(RefusalReason::Moderated), .. }), "{error:?}");
+	assert_eq!(ad.requests().len(), asked);
+	// and the other way round: a refused transcode, then the upload (as the lobby's fog, 111564993816968)
+	let fresh = assets(AssetConfig::new(temp_state("reasons-transcode-first")), endpoints(&ad, &ad), true);
+	assert!(fresh.fetch_transcode("rbxassetid://22", Transcode::Image, 0).is_err());
+	let asked = ad.requests().len();
+	assert!(fresh.fetch("rbxassetid://22").is_err());
+	assert_eq!(ad.requests().len(), asked, "the upload of an archived asset was asked for after its transcode was refused");
 
 	// a deleted asset is still not found
 	assert!(matches!(a.fetch("rbxassetid://2"), Err(AssetError::NotFound(_))));
@@ -2529,4 +2539,55 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 	// one lookup at a time, a quarter second apart at least
 	let lookups: Vec<Instant> = ad.requests().iter().map(|r| r.at).collect();
 	assert!(lookups.len() >= 10, "{} lookups for 1000 files", lookups.len());
+}
+
+#[test]
+fn the_lobbys_moderated_aura_is_asked_for_once() {
+	// SummonScene.Kazzy.Torso.Aura: assetdelivery answers every requester that it is rejected by moderation; the
+	// lobby asked the public route, then the account, and in a busy minute both asks met a 429 (a 41.9 s wait)
+	let ad = MockServer::start(|r| {
+		if r.path.starts_with("/v1/assetId/15789102687") {
+			return Reply::json(r#"{"errors":[{"code":403,"message":"Asset is not approved for the requester","customErrorCode":19}],"isArchived":false}"#);
+		}
+		Reply::status(404)
+	});
+	let state = temp_state("moderated-once");
+	let a = assets(AssetConfig::new(&state), endpoints(&ad, &ad), true);
+	for _ in 0..2 {
+		let error = a.fetch("http://www.roblox.com/asset/?id=15789102687").unwrap_err();
+		assert_eq!(error.to_string(), "http://www.roblox.com/asset/?id=15789102687: HTTP 403, rejected by Roblox moderation");
+	}
+	assert_eq!(ad.requests().len(), 1, "asked twice, one request: the public route's, never the account's");
+	assert!(ad.requests().iter().all(|r| r.header("cookie").is_none()));
+	// and the next run of the game asks nothing: remembered for the cache's day
+	let next = assets(AssetConfig::new(&state), endpoints(&ad, &ad), true);
+	assert!(next.fetch("rbxassetid://15789102687").is_err());
+	assert_eq!(ad.requests().len(), 1);
+}
+
+#[test]
+fn a_paused_assetdelivery_does_not_hold_back_a_download_from_the_cdn() {
+	let cdn = MockServer::start(|r| if r.path == "/limited" { limited(Some(1)) } else { Reply::bytes(MESH) });
+	// assetdelivery pauses everything for 5 s
+	let calls = AtomicUsize::new(0);
+	let ad = MockServer::start(move |_| if calls.fetch_add(1, Ordering::SeqCst) == 0 { limited(Some(5)) } else { Reply::status(404) });
+	let services = |ad: &MockServer| Endpoints { thumbnails: ad.origin(), universes: ad.origin(), open_cloud: ad.origin(), cdn_limit: Default::default(), ..endpoints(ad, ad) };
+	let a = assets(AssetConfig::new(temp_state("cdn-own-limit")), services(&ad), false);
+	let client = &a.inner.client;
+	std::thread::scope(|scope| {
+		scope.spawn(|| a.fetch("rbxassetid://1"));
+		while !client.lookups_limited(false) {
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		// a file whose location is known downloads at once
+		let asked = Instant::now();
+		let reply = client.get_retrying(&cdn.url("/file"), None, "*/*", 1, crate::http::WhenLimited::Wait).unwrap();
+		assert_eq!((reply.status, reply.body.as_slice()), (200, MESH));
+		assert!(asked.elapsed() < Duration::from_secs(1), "a CDN download waited {:?} for assetdelivery's pause", asked.elapsed());
+		assert!(client.lookups_limited(false) && !client.downloads_limited(false));
+		// and a 429 from the CDN pauses the downloads alone
+		let reply = client.get_retrying(&cdn.url("/limited"), None, "*/*", 1, crate::http::WhenLimited::GiveBack).unwrap();
+		assert_eq!(reply.status, 429);
+		assert!(client.downloads_limited(true));
+	});
 }

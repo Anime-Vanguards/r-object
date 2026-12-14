@@ -274,6 +274,13 @@ impl RefusalReason {
 	pub fn universal(&self) -> bool {
 		matches!(self, RefusalReason::Unreviewed | RefusalReason::Moderated | RefusalReason::Archived)
 	}
+
+	/// Whether `reason` is the answer for every route at once: [`RefusalReason::universal`], unless
+	/// `R_OBJECT_REFUSAL_ACCOUNT=1`, which has the account asked too as before.
+	pub(crate) fn final_at_once(reason: &Option<RefusalReason>) -> bool {
+		static ASK_ACCOUNT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+		reason.as_ref().is_some_and(RefusalReason::universal) && !*ASK_ACCOUNT.get_or_init(|| std::env::var("R_OBJECT_REFUSAL_ACCOUNT").as_deref() == Ok("1"))
+	}
 }
 
 impl std::fmt::Display for RefusalReason {
@@ -980,7 +987,24 @@ impl Assets {
 		} else {
 			(ttl, None)
 		};
-		let _ = self.inner.disk.write_refusal(key, &Refusal { status, until: now + ttl, reason, since });
+		let refusal = Refusal { status, until: now + ttl, reason, since };
+		// one every account gets is the asset's, whichever representation met it: its upload, a transcode, a mesh's
+		// levels are not asked for either (the lobby's fog asked the transcode, then the upload)
+		if RefusalReason::final_at_once(&refusal.reason)
+			&& let Some((asset, _)) = key.split_once('#')
+		{
+			let _ = self.inner.disk.write_refusal(asset, &refusal);
+		}
+		let _ = self.inner.disk.write_refusal(key, &refusal);
+	}
+
+	/// The refusal remembered for `key`, or the one its asset was given that every account and representation gets
+	/// alike ([`RefusalReason::final_at_once`]).
+	pub(crate) fn refusal_of(&self, key: &str, now: u64) -> Option<Refusal> {
+		self.inner.disk.read_refusal(key, now).or_else(|| {
+			let (asset, _) = key.split_once('#')?;
+			self.inner.disk.read_refusal(asset, now).filter(|refusal| RefusalReason::final_at_once(&refusal.reason))
+		})
 	}
 
 	/// The memory cache, then one shared load per key (concurrent callers wait for the first).
@@ -1128,7 +1152,7 @@ impl Assets {
 		}
 		let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
 		if !config.refresh
-			&& let Some(refusal) = self.inner.disk.read_refusal(key, now)
+			&& let Some(refusal) = self.refusal_of(key, now)
 		{
 			return Err(refused(uri, refusal));
 		}
@@ -1145,10 +1169,10 @@ impl Assets {
 					AssetError::NotFound(_) => Some((404, None)),
 					_ => None,
 				};
-				// an authorisation refusal is only final once a credential was tried too
-				let final_refusal = |status: u16| !matches!(status, 401 | 403 | 409) || self.tried_credentials();
+				// an authorisation refusal is only final once a credential was tried too; one refused alike for every account at once
+				let final_refusal = |status: u16, reason: &Option<RefusalReason>| !matches!(status, 401 | 403 | 409) || RefusalReason::final_at_once(reason) || self.tried_credentials();
 				if let Some((status, reason)) = refusal
-					&& final_refusal(status)
+					&& final_refusal(status, &reason)
 				{
 					self.remember_refusal(key, status, reason, now);
 				}
@@ -1265,6 +1289,8 @@ impl Assets {
 					Some(&ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
 					None => return Err(http(uri, 406, None)),
 				},
+				// refused alike for every account (unreviewed, moderated, archived): no other route asks again
+				Ok(Located::Unauthorized(status, reason)) if RefusalReason::final_at_once(&reason) => return Err(http(uri, status, reason)),
 				Ok(Located::Unauthorized(status, reason)) => {
 					if matches!(route, Route::Public) {
 						refusal = (status, reason.clone());
