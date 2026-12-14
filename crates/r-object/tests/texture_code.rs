@@ -13,7 +13,9 @@ const OUTSIDE: &[&str] = &[
 	"Renderer",
 	"ClipStandIns",
 	// what to download ahead of a render, and which textures a material has (transcode.rs): names, not texels
+	"materials::SHADING_FORCEFIELD",
 	"materials::built_in_textures",
+	"materials::params",
 	"materials::public_maps",
 	"scene::Geometry",
 	"scene::Scene",
