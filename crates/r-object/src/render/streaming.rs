@@ -704,6 +704,27 @@ pub struct ReadAhead {
 	pub loaded: Arc<AtomicU64>,
 	pub absent: Arc<AtomicU64>,
 	pub capped: Arc<AtomicBool>,
+	/// What it loaded, held until a draw asks for it (the draw holds it then) or [`HOLD_FOR`] after it began: a cache
+	/// drops what nothing holds once past its budget, least recently used first, and what was read ahead is used least
+	/// recently until a draw asks (the lobby's images, read 5 s in and asked for 50 s in, were gone by then).
+	_held: Arc<Mutex<Held>>,
+	/// What a draw asked for while held, and what it let go of unasked at [`HOLD_FOR`]
+	pub asked: Arc<AtomicU64>,
+	pub never_asked: Arc<AtomicU64>,
+}
+
+/// How long a read-ahead holds what no draw has asked for: the first minutes of a visit, where what the place's last
+/// window drew is drawn again.
+const HOLD_FOR: Duration = if cfg!(test) { Duration::from_millis(1500) } else { Duration::from_secs(120) };
+
+/// How often it looks for what a draw has asked for.
+const HOLD_LOOK: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct Held {
+	textures: Vec<Arc<GpuTexture>>,
+	meshes: Vec<Arc<super::GpuMesh>>,
+	bytes: u64,
 }
 
 impl Drop for ReadAhead {
@@ -716,29 +737,56 @@ impl Renderer {
 	/// Loads the images and meshes `lines` name ([`ClipKept::streamed_loads`] of an earlier window) from disk into
 	/// this renderer's caches on `threads` threads of their own, the first first, so that a window's draw finds them
 	/// ready: a file on disk drawn in the frame that asks for it. Reads nothing from the network (a file not on disk
-	/// is the window's to download), and stops once the caches have grown by `most_bytes`.
+	/// is the window's to download), holds what it loaded while it lives, and stops once the textures it holds weigh
+	/// `most_bytes`.
 	pub fn read_ahead(&self, lines: Vec<String>, threads: usize, most_bytes: u64) -> ReadAhead {
 		let keys: Arc<Vec<Key>> = Arc::new(lines.iter().filter_map(|line| parse_load_line(line)).collect());
-		let ahead = ReadAhead { stop: Arc::default(), loaded: Arc::default(), absent: Arc::default(), capped: Arc::default() };
+		let ahead = ReadAhead { stop: Arc::default(), loaded: Arc::default(), absent: Arc::default(), capped: Arc::default(), _held: Arc::default(), asked: Arc::default(), never_asked: Arc::default() };
+		{
+			// (a draw that has asked holds its own: more than the cache's and this one's)
+			let (held, stop, asked, never) = (ahead._held.clone(), ahead.stop.clone(), ahead.asked.clone(), ahead.never_asked.clone());
+			let _ = std::thread::Builder::new().name("r-object-ahead-hold".into()).spawn(move || {
+				let began = Instant::now();
+				while !stop.load(Ordering::Acquire) && began.elapsed() < HOLD_FOR {
+					std::thread::sleep(HOLD_LOOK);
+					let mut held = held.lock();
+					let before = held.textures.len() + held.meshes.len();
+					held.textures.retain(|texture| Arc::strong_count(texture) <= 2);
+					held.meshes.retain(|mesh| Arc::strong_count(mesh) <= 2);
+					asked.fetch_add((before - held.textures.len() - held.meshes.len()) as u64, Ordering::Relaxed);
+				}
+				let mut held = held.lock();
+				never.fetch_add((held.textures.len() + held.meshes.len()) as u64, Ordering::Relaxed);
+				let (left, asked) = (held.textures.len() + held.meshes.len(), asked.load(Ordering::Relaxed));
+				*held = Held::default();
+				if asked + left as u64 > 0 {
+					eprintln!("r-object: read ahead {asked} images and meshes a draw asked for; {left} not asked for in {} s, let go", HOLD_FOR.as_secs());
+				}
+			});
+		}
 		let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-		let start = self.textures.bytes() + self.meshes.bytes();
 		for index in 0..threads.max(1) {
 			let (keys, next, renderer) = (keys.clone(), next.clone(), self.with_assets(self.assets.clone()));
-			let (stop, loaded, absent, capped) = (ahead.stop.clone(), ahead.loaded.clone(), ahead.absent.clone(), ahead.capped.clone());
+			let (stop, loaded, absent, capped, held) = (ahead.stop.clone(), ahead.loaded.clone(), ahead.absent.clone(), ahead.capped.clone(), ahead._held.clone());
 			let _ = std::thread::Builder::new().name(format!("r-object-ahead-{index}")).spawn(move || {
 				while !stop.load(Ordering::Acquire) {
 					let Some(key) = keys.get(next.fetch_add(1, Ordering::AcqRel)) else { break };
-					if (renderer.textures.bytes() + renderer.meshes.bytes()).saturating_sub(start) > most_bytes {
+					if held.lock().bytes > most_bytes {
 						capped.store(true, Ordering::Release);
 						break;
 					}
 					// (a fresh local view a file: its miss is the file's)
 					let local = renderer.with_assets(renderer.assets.local_only());
 					let ok = match key {
-						Key::Image(uri, usage) => local.load_whole(uri, *usage).is_ok(),
-						Key::Mesh(uri) => local.load_mesh(uri).is_ok(),
+						Key::Image(uri, usage) => local.load_whole(uri, *usage).map(|texture| {
+							let mut held = held.lock();
+							held.bytes += texture.bytes();
+							held.textures.push(texture);
+						}),
+						Key::Mesh(uri) => local.load_mesh(uri).map(|mesh| held.lock().meshes.push(mesh)),
 						_ => continue,
-					};
+					}
+					.is_ok();
 					let counter = if ok && local.assets.local_miss().is_none() { &loaded } else { &absent };
 					counter.fetch_add(1, Ordering::Relaxed);
 				}
@@ -750,6 +798,39 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
+	/// What was read ahead is held until a draw asks for it (the draw holds it then), and what no draw asked for is let go
+	/// at [`HOLD_FOR`] (1.5 s in tests): the cache does not drop the one, and nothing stays pinned past the first minutes.
+	#[test]
+	fn read_ahead_holds_what_no_draw_has_asked_for_and_lets_go_once_one_has() {
+		let state = std::env::temp_dir().join(format!("r-object-read-ahead-hold-{}", std::process::id()));
+		let content = state.join("content");
+		std::fs::create_dir_all(content.join("textures")).unwrap();
+		for name in ["asked", "unasked"] {
+			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[30, 90, 200, 255].repeat(16), true).unwrap()).unwrap();
+		}
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
+		let lines = ["asked", "unasked"].map(|name| format!("image Color rbxasset://textures/{name}.png")).to_vec();
+		let ahead = renderer.read_ahead(lines, 1, u64::MAX);
+		let until = |done: &dyn Fn() -> bool| {
+			let deadline = Instant::now() + Duration::from_secs(10);
+			while !done() && Instant::now() < deadline {
+				std::thread::sleep(Duration::from_millis(20));
+			}
+		};
+		until(&|| ahead.loaded.load(Ordering::Acquire) == 2);
+		// a draw asks for one: it holds it from then on, and the read-ahead lets go of it
+		let key = (super::super::content_key("rbxasset://textures/asked.png"), TextureUse::Color);
+		let drawn = renderer.textures.ready(&key).expect("read ahead").expect("loaded");
+		until(&|| ahead.asked.load(Ordering::Acquire) == 1);
+		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 0));
+		// the other, asked for by none, is let go at HOLD_FOR
+		until(&|| ahead.never_asked.load(Ordering::Acquire) == 1);
+		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 1));
+		drop(drawn);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	/// What an earlier window loaded is read from disk into the caches before a draw asks: the draw finds it ready.
 	/// A file not on disk is left to the window, and the byte cap stops it.
 	#[test]

@@ -574,11 +574,12 @@ impl Live {
 				}
 				let kept = self.kept.as_ref().expect("kept above").2.as_ref().expect("walk built above");
 				let (a, b) = (compared(kept.scene()), compared(&anew));
-				if a != b {
+				let same = same_at_recording_precision(&a, &b);
+				if !same {
 					self.differed += 1;
 				}
 				// (the first few)
-				if a != b && self.differed <= 3 {
+				if !same && self.differed <= 3 {
 					let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
 					let from = at.saturating_sub(300);
 					let around = |text: &str| text.get(from..(at + 300).min(text.len())).unwrap_or("").to_string();
@@ -1024,6 +1025,62 @@ fn compared(scene: &Scene) -> String {
 	text
 }
 
+/// Whether two property values are the same: equal, or written the same (a NaN equals a NaN: a CFrame whose position is
+/// NaN is the same CFrame, which `==` says is not).
+fn same_variant(a: &rbx_dom_weak::types::Variant, b: &rbx_dom_weak::types::Variant) -> bool {
+	// (and at the recording's precision: a part's frame the kept document works out through its joints is the recorded one
+	// but for the recording's rounding, as in the scene: [`same_at_recording_precision`])
+	a == b || same_at_recording_precision(&format!("{a:?}"), &format!("{b:?}"))
+}
+
+/// How far apart two of a scene's numbers may be and be the same: the recording keeps five decimals (r-engine
+/// `record::encode::round`), so a value the kept walk works out from it (a part's frame through its joints) and the
+/// recorded one may part in the fifth decimal.
+const RECORDED_PRECISION: f64 = 2e-5;
+
+/// Whether two scenes as text ([`compared`]) are the same at the recording's precision: the same text, but for numbers
+/// [`RECORDED_PRECISION`] apart or less.
+fn same_at_recording_precision(a: &str, b: &str) -> bool {
+	if a == b {
+		return true;
+	}
+	let number_at = |text: &[u8], at: usize| -> Option<(f64, usize)> {
+		let mut end = at;
+		if end < text.len() && text[end] == b'-' {
+			end += 1;
+		}
+		let digits = end;
+		while end < text.len() && (text[end].is_ascii_digit() || text[end] == b'.' || ((text[end] == b'e' || text[end] == b'E') && end > digits) || ((text[end] == b'-' || text[end] == b'+') && end > digits && matches!(text[end - 1], b'e' | b'E'))) {
+			end += 1;
+		}
+		if end == digits || !text[digits].is_ascii_digit() {
+			return None;
+		}
+		std::str::from_utf8(&text[at..end]).ok()?.parse::<f64>().ok().map(|value| (value, end))
+	};
+	let (a, b) = (a.as_bytes(), b.as_bytes());
+	let (mut i, mut j) = (0, 0);
+	while i < a.len() && j < b.len() {
+		// (a number starts where the text before it is not part of a name: what follows a letter or `_` is a name's)
+		let starts = |text: &[u8], at: usize| at == 0 || !(text[at - 1].is_ascii_alphanumeric() || text[at - 1] == b'_' || text[at - 1] == b'.');
+		if starts(a, i) && starts(b, j)
+			&& let (Some((x, end_a)), Some((y, end_b))) = (number_at(a, i), number_at(b, j))
+		{
+			if (x - y).abs() > RECORDED_PRECISION && !(x.is_nan() && y.is_nan()) {
+				return false;
+			}
+			(i, j) = (end_a, end_b);
+			continue;
+		}
+		if a[i] != b[j] {
+			return false;
+		}
+		i += 1;
+		j += 1;
+	}
+	i == a.len() && j == b.len()
+}
+
 /// Where two documents of the same referents differ: an instance's parent, children's order or a property; None when
 /// they do not.
 fn differs(a: &Document, b: &Document) -> Option<String> {
@@ -1039,7 +1096,7 @@ fn differs(a: &Document, b: &Document) -> Option<String> {
 			return Some(format!("{}: children {:?}, kept {:?}", a.path_of(referent), instance.children(), other.children()));
 		}
 		for (name, value) in &instance.properties {
-			if other.properties.get(name) != Some(value) {
+			if !other.properties.get(name).is_some_and(|other| same_variant(value, other)) {
 				return Some(format!("{}.{name}: {value:?}, kept {:?}", a.path_of(referent), other.properties.get(name)));
 			}
 		}
@@ -1057,6 +1114,36 @@ fn differs(a: &Document, b: &Document) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+	/// The live check compares at the recording's precision: a frame worked out from five-decimal values and the recorded
+	/// one are the same; a sixth of a stud is not (000923's NPC torso: -0.05610001 kept, -0.0561 resolved anew).
+	#[test]
+	fn the_live_check_compares_at_the_recordings_precision() {
+		use super::same_at_recording_precision;
+		let kept = "Part { cframe: Affine3A { x_axis: Vec3A(-0.05610001, -0.008889962, -0.9983858) }, size: Vec3(2.0, 2.0, 1.000002) }";
+		let anew = "Part { cframe: Affine3A { x_axis: Vec3A(-0.0561, -0.00889, -0.99839) }, size: Vec3(2.0, 2.0, 1.000002) }";
+		assert!(same_at_recording_precision(kept, anew));
+		assert!(!same_at_recording_precision(kept, &anew.replace("-0.0561,", "-0.0571,")));
+		assert!(!same_at_recording_precision(kept, &anew.replace("size", "scale")));
+		assert!(same_at_recording_precision("path: \"Part2\", 1e-6", "path: \"Part2\", 0.0"));
+		assert!(!same_at_recording_precision("path: \"Part2\"", "path: \"Part3\""));
+	}
+
+	/// A property whose value has a NaN in it is the same as itself: the check reported a CFrame with a NaN position as
+	/// different in every frame (a lobby model's ModelMeshCFrame).
+	#[test]
+	fn a_nan_property_is_the_same_as_itself() {
+		use super::same_variant;
+		use rbx_dom_weak::types::{CFrame, Matrix3, Variant, Vector3};
+		let nan = Variant::CFrame(CFrame::new(Vector3::new(f32::NAN, f32::NAN, f32::NAN), Matrix3::identity()));
+		assert!(nan != nan.clone(), "(as == has it)");
+		assert!(same_variant(&nan, &nan.clone()));
+		assert!(!same_variant(&nan, &Variant::CFrame(CFrame::new(Vector3::new(0.0, f32::NAN, 0.0), Matrix3::identity()))));
+		// and a frame worked out through joints is the recorded one at the recording's five decimals (000923's NPC torso)
+		let at = |x: f32| Variant::CFrame(CFrame::new(Vector3::new(216.93982, -126.84431, -34.42862), Matrix3::new(Vector3::new(x, 0.05101, 0.99712), Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0))));
+		assert!(same_variant(&at(-0.05610001), &at(-0.0561)));
+		assert!(!same_variant(&at(-0.0571), &at(-0.0561)));
+	}
+
 	use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
 	use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
