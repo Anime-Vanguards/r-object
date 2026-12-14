@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use r_object_assets::{Download, LocalMiss, Transcode};
@@ -47,6 +47,28 @@ fn local_lane() -> bool {
 /// A window's downloads are looked up together and made side by side: in the owner's lobby a file that
 /// had to be downloaded was drawn 1.2 s after it was asked for (p50), against 3.6 s one at a time.
 /// `R_OBJECT_STREAM_BATCH=0`: each download is looked up and fetched by the thread that loads it, as before.
+/// A draw that asks for an image or a mesh whose file is on disk reads it itself and draws it in the same frame. In
+/// the owner's lobby such a file was ready 12 ms after a draw asked (p50) and drawn 141 ms after: by the next draw,
+/// one that re-prepared every part that had waited. `R_OBJECT_INLINE_LOCAL=0`: the draw only asks, as before.
+fn inline_local() -> bool {
+	static ON: OnceLock<bool> = OnceLock::new();
+	#[cfg(test)]
+	if tests::QUEUE_ONLY.with(std::cell::Cell::get) {
+		return false;
+	}
+	*ON.get_or_init(|| std::env::var("R_OBJECT_INLINE_LOCAL").as_deref() != Ok("0"))
+}
+
+/// What one thread spends reading files its draws asked for, in any [`INLINE_WINDOW`]: past it, the draw asks the
+/// threads behind the queue, as before, so a frame that meets many new files is not held up by them.
+const INLINE_BUDGET: Duration = Duration::from_millis(2);
+const INLINE_WINDOW: Duration = Duration::from_millis(16);
+
+thread_local! {
+	/// This thread's [`INLINE_WINDOW`]: when it began, and what was spent in it
+	static INLINE_SPENT: std::cell::Cell<(Option<Instant>, Duration)> = const { std::cell::Cell::new((None, Duration::ZERO)) };
+}
+
 fn batched() -> bool {
 	static BATCHED: OnceLock<bool> = OnceLock::new();
 	*BATCHED.get_or_init(|| std::env::var("R_OBJECT_STREAM_BATCH").as_deref() != Ok("0"))
@@ -515,13 +537,53 @@ impl Loads {
 
 	/// Only a complete upload can be bound without a synchronous read of the mip levels.
 	pub(super) fn image(self: &Arc<Self>, renderer: &Renderer, uri: &str, usage: TextureUse) -> anyhow::Result<Arc<GpuTexture>> {
-		if let Some(result) = renderer.textures.ready(&(super::content_key(uri), usage)) {
-			let texture = result?;
-			if texture.held().is_some_and(|held| held.base == 0) {
-				return Ok(texture);
-			}
+		let ready = || match renderer.textures.ready(&(super::content_key(uri), usage)) {
+			Some(Ok(texture)) if texture.held().is_none_or(|held| held.base != 0) => None,
+			ready => ready,
+		};
+		if let Some(result) = ready() {
+			return result;
 		}
-		Err(self.request(renderer, Key::Image(uri.to_owned(), usage)))
+		// (read here, a file that failed is asked for as before: its failure reaches the draw the way it always did)
+		let key = Key::Image(uri.to_owned(), usage);
+		if self.inline(renderer, &key)
+			&& let Some(Ok(texture)) = ready()
+		{
+			return Ok(texture);
+		}
+		Err(self.request(renderer, key))
+	}
+
+	/// [`Loads::inline`] for a mesh: true when it is ready now.
+	pub(super) fn inline_mesh(&self, renderer: &Renderer, uri: &str) -> bool {
+		self.inline(renderer, &Key::Mesh(uri.to_owned()))
+	}
+
+	/// Reads `key` on this thread when its file is on disk and the thread's [`INLINE_BUDGET`] allows ([`inline_local`]):
+	/// true when it loaded. Not one a thread behind the queue has already (it is joined there), nor a download.
+	fn inline(&self, renderer: &Renderer, key: &Key) -> bool {
+		if !inline_local() || !local_lane() || !matches!(key, Key::Image(..) | Key::Mesh(_)) || self.pending.lock().contains_key(key) {
+			return false;
+		}
+		let now = Instant::now();
+		let allowed = INLINE_SPENT.with(|spent| match spent.get() {
+			(Some(began), used) if now.duration_since(began) < INLINE_WINDOW => used < INLINE_BUDGET,
+			_ => {
+				spent.set((Some(now), Duration::ZERO));
+				true
+			}
+		});
+		if !allowed {
+			return false;
+		}
+		let local = renderer.with_assets(self.worker_assets.get().unwrap_or(&renderer.assets).local_only());
+		self.load(&local, key);
+		let used = now.elapsed();
+		INLINE_SPENT.with(|spent| {
+			let (began, spent_so_far) = spent.get();
+			spent.set((began, spent_so_far + used));
+		});
+		local.assets.local_miss().is_none()
 	}
 
 	fn request(self: &Arc<Self>, renderer: &Renderer, key: Key) -> anyhow::Error {
@@ -594,6 +656,37 @@ impl MapStream {
 
 #[cfg(test)]
 mod tests {
+	thread_local! {
+		/// This test thread's draws only ask, as `R_OBJECT_INLINE_LOCAL=0` has them ([`inline_local`]).
+		pub(super) static QUEUE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+	}
+
+	/// A file on disk is read by the draw that asks for it and drawn by it, nothing queued; with the draws only asking,
+	/// it is queued for the next one, as before.
+	#[test]
+	fn a_draw_reads_a_file_on_disk_itself_and_draws_it() {
+		let state = std::env::temp_dir().join(format!("r-object-inline-{}", std::process::id()));
+		let content = state.join("content");
+		std::fs::create_dir_all(content.join("textures")).unwrap();
+		std::fs::write(content.join("textures").join("on-disk.png"), crate::output::encode_png(4, 4, &[200, 40, 10, 255].repeat(16), true).unwrap()).unwrap();
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		for queue_only in [false, true] {
+			QUEUE_ONLY.with(|cell| cell.set(queue_only));
+			let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config.clone())).unwrap();
+			let loads = Arc::new(Loads::default());
+			let (send, receive) = mpsc::sync_channel(4);
+			assert!(loads.queue.set(send).is_ok());
+			let maps = MapStream { active: AtomicBool::new(true), loads: OnceLock::from(loads.clone()) };
+			renderer.stream = Some(loads);
+			let held = Mutex::default();
+			let pending = maps.pending(&renderer, "rbxasset://textures/on-disk.png", TextureUse::Color, &held);
+			let queued = receive.try_iter().count();
+			assert_eq!((pending, queued, held.lock().len()), if queue_only { (true, 1, 0) } else { (false, 0, 1) }, "queue only: {queue_only}");
+		}
+		QUEUE_ONLY.with(|cell| cell.set(false));
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	use super::*;
 	use crate::render::camera::CameraSpec;
 	use crate::render::resources::LoadOutcome;
@@ -935,6 +1028,8 @@ mod tests {
 
 	#[test]
 	fn window_queues_local_material_files_and_shared_atlases() {
+		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
+		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
 		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
 			return;
 		}
@@ -988,6 +1083,8 @@ mod tests {
 
 	#[test]
 	fn a_window_queues_the_sky_and_sun_without_reading_their_sources() {
+		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
+		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
 		if std::env::var("R_OBJECT_STREAM_SKY").as_deref() == Ok("0") {
 			return;
 		}
@@ -1019,6 +1116,8 @@ mod tests {
 
 	#[test]
 	fn a_cold_mesh_only_queues_work_even_without_a_worker() {
+		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
+		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
 		let state = std::env::temp_dir().join(format!("r-object-queue-test-{}", std::process::id()));
 		let config = r_object_assets::AssetConfig::new(&state);
 		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();

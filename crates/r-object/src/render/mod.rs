@@ -4990,7 +4990,9 @@ impl Renderer {
 		let mut fresh_cpu: Option<(geometry::CpuMesh, u32)> = None;
 		let cache_key = format!("mesh:{stamped}");
 		if let Some(stream) = self.mesh_stream() {
-			return self.meshes.ready(&cache_key).unwrap_or_else(|| Err(stream.mesh(self, uri)));
+			// (one on disk is read here when the draw's budget allows: drawn in this frame)
+			let ready = self.meshes.ready(&cache_key).or_else(|| stream.inline_mesh(self, uri).then(|| self.meshes.ready(&cache_key)).flatten().filter(Result::is_ok));
+			return ready.unwrap_or_else(|| Err(stream.mesh(self, uri)));
 		}
 		let loaded = self.meshes.get_or_load_checked(&cache_key, &self.assets, || {
 			use resources::{LoadError, LoadOutcome, StampProof};
