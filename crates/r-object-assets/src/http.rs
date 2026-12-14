@@ -325,8 +325,10 @@ impl Drop for Client {
 }
 
 /// An agent that follows no redirects and takes statuses as answers. `local`: plain http allowed and
-/// never through a proxy from the environment.
-fn agent(local: bool) -> ureq::Agent {
+/// never through a proxy from the environment. Sizes the keep-alive pool to `max_concurrent` so
+/// parallel CDN downloads reuse connections instead of repeating TCP+TLS handshakes per file
+/// (`R_OBJECT_HTTP_LEGACY_POOL=1` restores ureq's 3-per-host / 10-total defaults).
+fn agent(local: bool, max_concurrent: usize) -> ureq::Agent {
 	let mut builder = ureq::Agent::config_builder()
 		.max_redirects(0)
 		.http_status_as_error(false)
@@ -336,6 +338,10 @@ fn agent(local: bool) -> ureq::Agent {
 		.timeout_send_request(Some(Duration::from_secs(30)))
 		.timeout_recv_response(Some(Duration::from_secs(60)))
 		.timeout_recv_body(Some(Duration::from_secs(300)));
+	if !legacy_pool_enabled() {
+		let per_host = max_concurrent.clamp(16, 64);
+		builder = builder.max_idle_connections_per_host(per_host).max_idle_connections(per_host * 2).max_idle_age(Duration::from_secs(60));
+	}
 	if local {
 		builder = builder.proxy(None);
 	}
@@ -358,13 +364,14 @@ impl Client {
 			.cloned()
 			.collect();
 		// Tests talk to 127.0.0.1
-		let agent = agent(endpoints.allow_http);
+		let max_concurrent = max_concurrent.max(1);
+		let agent = agent(endpoints.allow_http, max_concurrent);
 		let key_limit = RateLimit::never_probed();
 		Client {
 			agent,
 			loopback: OnceLock::new(),
 			endpoints,
-			permits: Permits { free: Mutex::new(max_concurrent.max(1)), cond: Condvar::new() },
+			permits: Permits { free: Mutex::new(max_concurrent), cond: Condvar::new() },
 			assetdelivery_headers,
 			key_limit,
 			csrf: Mutex::new(None),
@@ -421,7 +428,7 @@ impl Client {
 
 	/// The agent that reaches `broker`: its URL is https, or http on this machine ([`crate::broker::base_url`]).
 	fn broker_agent(&self, broker: &Broker) -> &ureq::Agent {
-		if broker.base.starts_with("https://") { &self.agent } else { self.loopback.get_or_init(|| agent(true)) }
+		if broker.base.starts_with("https://") { &self.agent } else { self.loopback.get_or_init(|| agent(true, 16)) }
 	}
 
 	/// Whether the cookie may be sent to `url`: exactly the assetdelivery origin.
@@ -651,6 +658,11 @@ fn http_stats_enabled() -> bool {
 	std::env::var("R_OBJECT_HTTP_STATS").as_deref() == Ok("1")
 }
 
+/// `R_OBJECT_HTTP_LEGACY_POOL=1`: restore ureq's default 3-per-host / 10-total idle connection pool.
+fn legacy_pool_enabled() -> bool {
+	std::env::var("R_OBJECT_HTTP_LEGACY_POOL").as_deref() == Ok("1")
+}
+
 /// A number from 0 to 1, another for every thread and call.
 fn random() -> f64 {
 	use std::hash::{BuildHasher, Hasher};
@@ -743,5 +755,68 @@ mod tests {
 		// a POST never carries it
 		let key = Credential::ApiKey(Secret::plain("TEST-API-KEY-0123456789").unwrap());
 		assert!(matches!(client.post_json("https://assetdelivery.roblox.com/v1/assets/batch", b"[]", Some(&key)), Err(Failure::BadUrl(_))));
+	}
+
+	#[test]
+	fn keep_alive_pool_reuses_connections_across_concurrent_waves() {
+		use std::io::{Read, Write};
+		use std::net::TcpListener;
+		use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let accepts = Arc::new(AtomicUsize::new(0));
+		let stop = Arc::new(AtomicBool::new(false));
+		let accepts_srv = accepts.clone();
+		let stop_srv = stop.clone();
+		let srv = std::thread::spawn(move || {
+			for stream in listener.incoming() {
+				if stop_srv.load(Ordering::SeqCst) {
+					break;
+				}
+				let Ok(mut stream) = stream else { continue };
+				accepts_srv.fetch_add(1, Ordering::SeqCst);
+				std::thread::spawn(move || {
+					let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+					let mut buf = [0u8; 4096];
+					let mut pending = Vec::new();
+					loop {
+						while !pending.windows(4).any(|w| w == b"\r\n\r\n") {
+							match stream.read(&mut buf) {
+								Ok(0) | Err(_) => return,
+								Ok(n) => pending.extend_from_slice(&buf[..n]),
+							}
+						}
+						let end = pending.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+						pending.drain(..end);
+						let body = b"ok";
+						let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
+						if stream.write_all(resp.as_bytes()).is_err() || stream.write_all(body).is_err() {
+							return;
+						}
+					}
+				});
+			}
+		});
+
+		let url = format!("http://127.0.0.1:{port}/file");
+		let client = Client::new(Endpoints { allow_http: true, ..Endpoints::production() }, 16, &[]);
+		// Two waves of 8 concurrent requests: with per-host pool >= 16, wave 2 reuses wave 1's sockets
+		// (default pool of 3 would open 5 new sockets in wave 2).
+		for _wave in 0..2 {
+			std::thread::scope(|scope| {
+				for _ in 0..8 {
+					scope.spawn(|| {
+						let reply = client.get(&url, None, "*/*").unwrap();
+						assert_eq!(reply.status, 200);
+					});
+				}
+			});
+		}
+		let opened = accepts.load(Ordering::SeqCst);
+		assert!(opened <= 8, "expected <= 8 TCP connections across 2 waves of 8 concurrent GETs, got {opened}");
+		stop.store(true, Ordering::SeqCst);
+		let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+		let _ = srv.join();
 	}
 }
