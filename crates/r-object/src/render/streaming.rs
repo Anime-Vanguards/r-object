@@ -759,6 +759,33 @@ const HOLD_FOR: Duration = if cfg!(test) { Duration::from_millis(1500) } else { 
 /// How often it looks for what a draw has asked for.
 const HOLD_LOOK: Duration = Duration::from_millis(500);
 
+/// A read-ahead sized by the GPU it loads into ([`read_ahead_cap`], [`gpu_pressed`]): at most an eighth of the
+/// memory budget the system gives the process, meshes counted beside textures, and what no draw has asked for let go
+/// once the GPU is past [`PRESSED_PERCENT`] of that budget. The owner's lobby read ahead 0.62 GiB more with a window's
+/// whole list; on a 4 GB card that is a quarter of the GPU. `R_OBJECT_READ_AHEAD_VRAM=0`: only the caller's byte cap,
+/// on textures, held for [`HOLD_FOR`] whatever the GPU holds, as before.
+fn ahead_by_vram() -> bool {
+	static ON: OnceLock<bool> = OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_READ_AHEAD_VRAM").as_deref() != Ok("0"))
+}
+
+/// The share of the GPU's budget past which a read-ahead lets go of what no draw has asked for: under the point where
+/// the renderer refuses new loads ([`super::Renderer::gpu_room`], 90 % by default), so a draw's own load never is.
+const PRESSED_PERCENT: u64 = 80;
+
+/// The bytes a read-ahead may hold: the caller's cap, and at most an eighth of the GPU's budget where it is known.
+fn read_ahead_cap(most_bytes: u64, vram: Option<&super::gpu::Vram>) -> u64 {
+	match vram.filter(|vram| vram.budget > 0 && ahead_by_vram()) {
+		Some(vram) => most_bytes.min(vram.budget / 8),
+		None => most_bytes,
+	}
+}
+
+/// Whether the GPU is past [`PRESSED_PERCENT`] of its budget.
+fn gpu_pressed(vram: Option<&super::gpu::Vram>) -> bool {
+	vram.is_some_and(|vram| ahead_by_vram() && vram.budget > 0 && vram.usage > vram.budget / 100 * PRESSED_PERCENT)
+}
+
 #[derive(Default)]
 struct Held {
 	textures: Vec<Arc<GpuTexture>>,
@@ -776,17 +803,19 @@ impl Renderer {
 	/// Loads the images and meshes `lines` name ([`ClipKept::streamed_loads`] of an earlier window) from disk into
 	/// this renderer's caches on `threads` threads of their own, the first first, so that a window's draw finds them
 	/// ready: a file on disk drawn in the frame that asks for it. Reads nothing from the network (a file not on disk
-	/// is the window's to download), holds what it loaded while it lives, and stops once the textures it holds weigh
-	/// `most_bytes`.
+	/// is the window's to download), holds what it loaded while it lives, and stops once what it holds weighs
+	/// `most_bytes` or an eighth of the GPU's budget ([`read_ahead_cap`]).
 	pub fn read_ahead(&self, lines: Vec<String>, threads: usize, most_bytes: u64) -> ReadAhead {
 		let keys: Arc<Vec<Key>> = Arc::new(lines.iter().filter_map(|line| parse_load_line(line)).collect());
 		let ahead = ReadAhead { stop: Arc::default(), loaded: Arc::default(), absent: Arc::default(), capped: Arc::default(), _held: Arc::default(), asked: Arc::default(), never_asked: Arc::default() };
 		{
 			// (a draw that has asked holds its own: more than the cache's and this one's)
 			let (held, stop, asked, never) = (ahead._held.clone(), ahead.stop.clone(), ahead.asked.clone(), ahead.never_asked.clone());
+			let gpu = self.gpu.clone();
 			let _ = std::thread::Builder::new().name("r-object-ahead-hold".into()).spawn(move || {
 				let began = Instant::now();
-				while !stop.load(Ordering::Acquire) && began.elapsed() < HOLD_FOR {
+				// (a GPU past PRESSED_PERCENT of its budget ends the hold now: the cache drops what no draw holds)
+				while !stop.load(Ordering::Acquire) && began.elapsed() < HOLD_FOR && !gpu_pressed(gpu.vram().as_ref()) {
 					std::thread::sleep(HOLD_LOOK);
 					let mut held = held.lock();
 					let before = held.textures.len() + held.meshes.len();
@@ -799,11 +828,12 @@ impl Renderer {
 				let (left, asked) = (held.textures.len() + held.meshes.len(), asked.load(Ordering::Relaxed));
 				*held = Held::default();
 				if asked + left as u64 > 0 {
-					eprintln!("r-object: read ahead {asked} images and meshes a draw asked for; {left} not asked for in {} s, let go", HOLD_FOR.as_secs());
+					eprintln!("r-object: read ahead {asked} images and meshes a draw asked for; {left} not asked for in {} s, let go", began.elapsed().as_secs());
 				}
 			});
 		}
 		let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let most_bytes = read_ahead_cap(most_bytes, self.gpu.vram().as_ref());
 		for index in 0..threads.max(1) {
 			let (keys, next, renderer) = (keys.clone(), next.clone(), self.with_assets(self.assets.clone()));
 			let (stop, loaded, absent, capped, held) = (ahead.stop.clone(), ahead.loaded.clone(), ahead.absent.clone(), ahead.capped.clone(), ahead._held.clone());
@@ -822,7 +852,13 @@ impl Renderer {
 							held.bytes += texture.bytes();
 							held.textures.push(texture);
 						}),
-						Key::Mesh(uri) => local.load_mesh(uri).map(|mesh| held.lock().meshes.push(mesh)),
+						Key::Mesh(uri) => local.load_mesh(uri).map(|mesh| {
+							let mut held = held.lock();
+							if ahead_by_vram() {
+								held.bytes += super::resources::Weighed::bytes(&*mesh);
+							}
+							held.meshes.push(mesh);
+						}),
 						// (not held: a place's skin sources fit well inside their cache's 512 MiB)
 						Key::Skin(uri) => local.load_skin_source(uri).map(drop),
 						_ => continue,
@@ -947,6 +983,22 @@ mod tests {
 		// what it loaded itself is the old list
 		assert_eq!(kept.streamed_loads(), vec![line("read")]);
 		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A read-ahead takes at most an eighth of the GPU's budget, and lets go of what no draw asked for past 80 % of it.
+	#[test]
+	fn a_read_ahead_is_sized_by_the_gpu() {
+		use super::super::gpu::Vram;
+		const GIB: u64 = 1 << 30;
+		// the owner's 16 GB card: the caller's 1 GiB; a 4 GB card's ~3.5 GiB budget: under half a GiB
+		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 15 * GIB })), GIB);
+		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 7 * GIB / 2 })), 7 * GIB / 16);
+		// no budget known (another backend): the caller's cap
+		assert_eq!(read_ahead_cap(GIB, None), GIB);
+		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 0 })), GIB);
+		assert!(!gpu_pressed(Some(&Vram { usage: 3 * GIB, budget: 4 * GIB })));
+		assert!(gpu_pressed(Some(&Vram { usage: 33 * GIB / 10, budget: 4 * GIB })));
+		assert!(!gpu_pressed(None));
 	}
 
 	/// The lines a window records are the ones read-ahead takes back.
