@@ -960,10 +960,20 @@ impl Gpu {
 
 	/// Writes `data` to `buffer` at `offset` through the queue, taking a shared read lock against
 	/// [`Gpu::submit_then`] so concurrent uploads cannot race with wgpu-core's submit-time memory
-	/// initialization and tracker barriers.
+	/// initialization and tracker barriers. Its staging memory is allocated and filled before the lock is
+	/// taken, which then covers the queueing of the copy alone: a submit (the draw's) waits for no other
+	/// thread's allocation, which the driver can take tens of milliseconds over.
 	pub fn write_buffer(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]) {
-		let _guard = sync_queue_writes_enabled().then(|| self.queue_lock.read());
-		self.queue.write_buffer(buffer, offset, data);
+		let size = wgpu::BufferSize::new(data.len() as u64).filter(|_| sync_queue_writes_enabled());
+		let Some(size) = size else {
+			self.queue.write_buffer(buffer, offset, data);
+			return;
+		};
+		// (none: the write is invalid, and wgpu has reported it)
+		let Some(mut staged) = self.queue.write_buffer_with(buffer, offset, size) else { return };
+		staged.copy_from_slice(data);
+		let _guard = self.queue_lock.read();
+		drop(staged);
 	}
 
 	/// Writes `data` to `texture` through the queue, taking a shared read lock against
@@ -989,7 +999,6 @@ impl Gpu {
 		let site = std::panic::Location::caller();
 		let tracker = &self.tracker;
 		let mut last = tracker.submitting.lock();
-		let _writes = sync_queue_writes_enabled().then(|| self.queue_lock.write());
 		let number = *last + 1;
 		#[cfg(not(target_vendor = "apple"))]
 		if let Some(timeline) = tracker.timeline()
@@ -1001,7 +1010,10 @@ impl Gpu {
 		}
 		let buffers: Vec<wgpu::CommandBuffer> = buffers.into_iter().collect();
 		let ran = super::gpu_lost::record(site, buffers.len(), self.pending_uploads.load(Ordering::Relaxed));
-		if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.queue.submit(buffers))) {
+		let writes = sync_queue_writes_enabled().then(|| self.queue_lock.write());
+		let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.queue.submit(buffers)));
+		drop(writes);
+		if let Err(panic) = submitted {
 			// its signal may be left for the next batch: the poller stops trusting the semaphore
 			tracker.timeline_off.store(true, Ordering::Relaxed);
 			drop(last);
