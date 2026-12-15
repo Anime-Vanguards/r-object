@@ -188,6 +188,12 @@ impl GeometryMegabuffer {
 				usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
 				mapped_at_creation: false,
 			});
+			if super::gpu::sync_queue_writes_enabled() {
+				let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("megabuffer init clear") });
+				encoder.clear_buffer(&vertex_buffer, 0, None);
+				encoder.clear_buffer(&index_buffer, 0, None);
+				gpu.submit([encoder.finish()]);
+			}
 			let mut inner = MegabufferInner {
 				vertex_buffer,
 				index_buffer,
@@ -261,8 +267,8 @@ impl GeometryMegabuffer {
 		};
 		let v_bytes = bytemuck::cast_slice(vertices);
 		let i_bytes = bytemuck::cast_slice(indices);
-		gpu.queue.write_buffer(&inner.vertex_buffer, v_off as u64 * v_stride, v_bytes);
-		gpu.queue.write_buffer(&inner.index_buffer, i_off as u64 * 4, i_bytes);
+		gpu.write_buffer(&inner.vertex_buffer, v_off as u64 * v_stride, v_bytes);
+		gpu.write_buffer(&inner.index_buffer, i_off as u64 * 4, i_bytes);
 		gpu.uploaded((v_bytes.len() + i_bytes.len()) as u64);
 		Some(MeshSlice { vertex_offset: v_off, vertex_count: v_count, index_offset: i_off, index_count: i_count, lod0_positions })
 	}
@@ -278,6 +284,9 @@ impl GeometryMegabuffer {
 		});
 		let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("megabuffer grow vertices") });
 		encoder.copy_buffer_to_buffer(&inner.vertex_buffer, 0, &new_buf, 0, old_bytes);
+		if super::gpu::sync_queue_writes_enabled() {
+			encoder.clear_buffer(&new_buf, old_bytes, None);
+		}
 		gpu.submit([encoder.finish()]);
 		inner.vertex_buffer = new_buf;
 		inner.vertex_alloc.grow(new_capacity);
@@ -293,6 +302,9 @@ impl GeometryMegabuffer {
 		});
 		let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("megabuffer grow indices") });
 		encoder.copy_buffer_to_buffer(&inner.index_buffer, 0, &new_buf, 0, old_bytes);
+		if super::gpu::sync_queue_writes_enabled() {
+			encoder.clear_buffer(&new_buf, old_bytes, None);
+		}
 		gpu.submit([encoder.finish()]);
 		inner.index_buffer = new_buf;
 		inner.index_alloc.grow(new_capacity);
@@ -688,7 +700,7 @@ impl BindlessTable {
 		if inner.materials_dirty {
 			let buf = inner.materials_buffer.as_ref().expect("materials buffer");
 			if !inner.materials.is_empty() {
-				gpu.queue.write_buffer(buf, 0, bytemuck::cast_slice(&inner.materials));
+				gpu.write_buffer(buf, 0, bytemuck::cast_slice(&inner.materials));
 			}
 			inner.materials_dirty = false;
 		}
@@ -855,5 +867,203 @@ mod tests {
 		let reused_id = table.register_material(&mat_reused).expect("reused material");
 		assert_eq!(reused_id, dead_id);
 		assert_eq!(table.inner.lock().materials[reused_id as usize].tex0[0], dead_tex_slot);
+	}
+
+	/// Concurrent `GeometryMegabuffer::register` (background prefetch/streaming calling
+	/// `queue.write_buffer` on a freshly grown megabuffer) and `Gpu::submit` (render thread
+	/// binding the full megabuffer slice) must never lose or zero out uploaded mesh vertices/indices.
+	#[test]
+	fn concurrent_register_and_submit_preserves_mesh_data() {
+		use std::sync::atomic::{AtomicBool, Ordering};
+		let gpu = super::super::test_gpu();
+
+		// Build 512 distinct static meshes (~600 verts, 1800 indices each) so total vertices exceed
+		// 300k and indices exceed 900k (triggering 4+ grow_vertices and 3+ grow_indices doublings).
+		let meshes: Vec<(Arc<GpuMesh>, CpuMesh)> = (1u32..=512)
+			.map(|id| {
+				let v_count = 600usize;
+				let i_count = 1800usize;
+				let vertices: Vec<Vertex> = (0..v_count)
+					.map(|v| Vertex {
+						position: [id as f32, (v + 1) as f32, 42.5],
+						normal: [0.0, 1.0, 0.0],
+						uv: [0.25, 0.75],
+						tangent: [1.0, 0.0, 0.0, 1.0],
+						color: [255, 128, 64, 255],
+					})
+					.collect();
+				let indices: Vec<u32> = (0..i_count).map(|i| ((i as u32) % (v_count as u32)) + 1).collect();
+				let cpu = CpuMesh {
+					vertices,
+					indices,
+					lods: std::iter::once(0..i_count as u32).collect(),
+					high_quality: 0,
+					bounds: (glam::Vec3::ZERO, glam::Vec3::ONE),
+					own_tangents: true,
+				};
+				let gpu_mesh = Arc::new(GpuMesh::upload(&gpu, "repro", &cpu));
+				(gpu_mesh, cpu)
+			})
+			.collect();
+
+		for round in 0..5 {
+			let mega = Arc::new(GeometryMegabuffer::new());
+			let _ = mega.buffers(&gpu);
+			let done = Arc::new(AtomicBool::new(false));
+			let slices: Arc<Mutex<Vec<(u32, MeshSlice)>>> = Arc::new(Mutex::new(Vec::with_capacity(meshes.len())));
+
+			std::thread::scope(|outer| {
+				let gpu_ref = &gpu;
+				let mega_ref = &mega;
+				let done_ref = &done;
+				let submitter = outer.spawn(move || {
+					let dummy_textures: Vec<wgpu::Texture> = (0..16)
+						.map(|_| {
+							gpu_ref.device.create_texture(&wgpu::TextureDescriptor {
+								label: Some("repro-dummy"),
+								size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+								mip_level_count: 1,
+								sample_count: 1,
+								dimension: wgpu::TextureDimension::D2,
+								format: wgpu::TextureFormat::Rgba8Unorm,
+								usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+								view_formats: &[],
+							})
+						})
+						.collect();
+					let mut sink_v = gpu_ref.device.create_buffer(&wgpu::BufferDescriptor {
+						label: Some("repro-sink-v"),
+						size: 4,
+						usage: wgpu::BufferUsages::COPY_DST,
+						mapped_at_creation: false,
+					});
+					let mut sink_i = gpu_ref.device.create_buffer(&wgpu::BufferDescriptor {
+						label: Some("repro-sink-i"),
+						size: 4,
+						usage: wgpu::BufferUsages::COPY_DST,
+						mapped_at_creation: false,
+					});
+					let mut iter = 0usize;
+					while !done_ref.load(Ordering::Relaxed) {
+						let (vb, ib, _) = mega_ref.buffers(gpu_ref);
+						if sink_v.size() < vb.size() {
+							sink_v = gpu_ref.device.create_buffer(&wgpu::BufferDescriptor {
+								label: Some("repro-sink-v"),
+								size: vb.size(),
+								usage: wgpu::BufferUsages::COPY_DST,
+								mapped_at_creation: false,
+							});
+						}
+						if sink_i.size() < ib.size() {
+							sink_i = gpu_ref.device.create_buffer(&wgpu::BufferDescriptor {
+								label: Some("repro-sink-i"),
+								size: ib.size(),
+								usage: wgpu::BufferUsages::COPY_DST,
+								mapped_at_creation: false,
+							});
+						}
+						let mut enc = gpu_ref.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("repro-view") });
+						enc.copy_buffer_to_buffer(&vb, 0, &sink_v, 0, vb.size());
+						enc.copy_buffer_to_buffer(&ib, 0, &sink_i, 0, ib.size());
+						let tex = &dummy_textures[iter % dummy_textures.len()];
+						let view = tex.create_view(&Default::default());
+						{
+							let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+								label: Some("repro-pass"),
+								color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+									view: &view,
+									depth_slice: None,
+									resolve_target: None,
+									ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+								})],
+								depth_stencil_attachment: None,
+								timestamp_writes: None,
+								occlusion_query_set: None,
+							});
+						}
+						let sub = gpu_ref.submit([enc.finish()]);
+						if iter.is_multiple_of(16) {
+							let _ = gpu_ref.wait_for(sub);
+						}
+						iter += 1;
+					}
+					iter
+				});
+
+				std::thread::scope(|loaders| {
+					for chunk in meshes.chunks(128) {
+						let gpu_ref = &gpu;
+						let mega_ref = &mega;
+						let slices_ref = &slices;
+						loaders.spawn(move || {
+							for (handle, cpu) in chunk {
+								let id = cpu.vertices[0].position[0] as u32;
+								let slice = mega_ref.register(gpu_ref, handle, cpu, 0).expect("register");
+								slices_ref.lock().push((id, slice));
+							}
+						});
+					}
+				});
+				done.store(true, Ordering::Relaxed);
+				let _submits = submitter.join().expect("submitter");
+			});
+
+			let (vb, ib, _) = mega.buffers(&gpu);
+			let read_v = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+				label: Some("repro-read-v"),
+				size: vb.size(),
+				usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+				mapped_at_creation: false,
+			});
+			let read_i = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+				label: Some("repro-read-i"),
+				size: ib.size(),
+				usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+				mapped_at_creation: false,
+			});
+			let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("repro-readback") });
+			enc.copy_buffer_to_buffer(&vb, 0, &read_v, 0, vb.size());
+			enc.copy_buffer_to_buffer(&ib, 0, &read_i, 0, ib.size());
+			let sub = gpu.submit([enc.finish()]);
+			let (tx_v, rx_v) = std::sync::mpsc::channel();
+			let (tx_i, rx_i) = std::sync::mpsc::channel();
+			read_v.slice(..).map_async(wgpu::MapMode::Read, move |r| { let _ = tx_v.send(r); });
+			read_i.slice(..).map_async(wgpu::MapMode::Read, move |r| { let _ = tx_i.send(r); });
+			gpu.wait_mapped(sub, &rx_v).unwrap().unwrap();
+			gpu.wait_mapped(sub, &rx_i).unwrap().unwrap();
+			let v_mapped = read_v.slice(..).get_mapped_range();
+			let i_mapped = read_i.slice(..).get_mapped_range();
+			let all_verts: &[Vertex] = bytemuck::cast_slice(&v_mapped);
+			let all_indices: &[u32] = bytemuck::cast_slice(&i_mapped);
+
+			let mut zeroed_verts = 0usize;
+			let mut zeroed_indices = 0usize;
+			let mut bad_examples = Vec::new();
+			for &(id, slice) in slices.lock().iter() {
+				let v0 = all_verts[slice.vertex_offset as usize];
+				let i0 = all_indices[slice.index_offset as usize];
+				if v0.position != [id as f32, 1.0, 42.5] {
+					zeroed_verts += 1;
+					if bad_examples.len() < 10 {
+						bad_examples.push(format!("round {round} mesh {id} v_off={} got pos={:?}", slice.vertex_offset, v0.position));
+					}
+				}
+				if i0 != 1 {
+					zeroed_indices += 1;
+					if bad_examples.len() < 10 {
+						bad_examples.push(format!("round {round} mesh {id} i_off={} got idx0={i0}", slice.index_offset));
+					}
+				}
+			}
+			drop(v_mapped);
+			drop(i_mapped);
+			read_v.unmap();
+			read_i.unmap();
+			assert_eq!(
+				(zeroed_verts, zeroed_indices),
+				(0, 0),
+				"round {round}: megabuffer lost data under concurrent register+submit: zeroed_verts={zeroed_verts}, zeroed_indices={zeroed_indices}, examples={bad_examples:?}"
+			);
+		}
 	}
 }

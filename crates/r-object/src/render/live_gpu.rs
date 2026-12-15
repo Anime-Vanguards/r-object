@@ -983,7 +983,7 @@ impl LiveGpuCache {
 			usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
 			mapped_at_creation: false,
 		});
-		gpu.queue.write_buffer(&no_lights, 0, bytemuck::bytes_of(&LightData::zeroed()));
+		gpu.write_buffer(&no_lights, 0, bytemuck::bytes_of(&LightData::zeroed()));
 		geometry.instances = instance_buffer;
 		geometry.no_lights = no_lights.clone();
 		let has_flags = flags.iter().any(|&f| f != 0);
@@ -1923,7 +1923,7 @@ impl Renderer {
 								usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
 								mapped_at_creation: false,
 							});
-							self.gpu.queue.write_buffer(&vertex_buffer, 0, bind_bytes);
+							self.gpu.write_buffer(&vertex_buffer, 0, bind_bytes);
 							let scratch_verts = source.bind_vertices().to_vec();
 							cache.skinned_cache[pos] = Some(CachedSkin { uri: uri.clone(), bind, local, source, vertex_buffer, scratch_verts, pose: None, mesh: None });
 						}
@@ -2049,7 +2049,7 @@ impl Renderer {
 							let bytes_len = bytes.len() as u64;
 							let t_up = Instant::now();
 							if !bytes.is_empty() {
-								self.gpu.queue.write_buffer(&cached.vertex_buffer, 0, bytes);
+								self.gpu.write_buffer(&cached.vertex_buffer, 0, bytes);
 							}
 							let up_ns = t_up.elapsed().as_nanos() as u64;
 							self.record_live_skin_stats(skin_ns, up_ns, bytes_len);

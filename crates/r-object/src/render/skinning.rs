@@ -510,7 +510,7 @@ impl Renderer {
 			let bytes: &[u8] = bytemuck::cast_slice(&vertices);
 			let (vertex_buffer, guard) = if pooled {
 				let buffer = self.skins.scratch.take(&self.gpu.device, bytes.len() as u64);
-				self.gpu.queue.write_buffer(&buffer, 0, bytes);
+				self.gpu.write_buffer(&buffer, 0, bytes);
 				let guard = PooledVertexBuffer::new(self.skins.scratch.clone(), buffer.clone());
 				(buffer, Some(guard))
 			} else {
@@ -611,7 +611,7 @@ impl Renderer {
 			None => self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("live skinned mesh"), size: bytes.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
 		};
 		// ordered after the draws already submitted with it, before the next submit's
-		self.gpu.queue.write_buffer(&vertex_buffer, 0, bytes);
+		self.gpu.write_buffer(&vertex_buffer, 0, bytes);
 		// the part's one buffer, with this pose's box
 		let mesh = Arc::new(GpuMesh {
 			vertex_buffer,

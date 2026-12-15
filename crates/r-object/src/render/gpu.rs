@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, RwLock};
 
 pub struct Gpu {
 	pub instance: wgpu::Instance,
@@ -37,6 +37,11 @@ pub struct Gpu {
 	pending_uploads: std::sync::atomic::AtomicU64,
 	/// Non-blocking upload batches in flight ([`Gpu::uploaded`], `R_OBJECT_ASYNC_UPLOAD=1`)
 	upload_ring: Mutex<UploadRing>,
+	/// Serializes [`Gpu::submit_then`] (writer) against concurrent [`Gpu::write_buffer`] /
+	/// [`Gpu::write_texture`] calls (readers) so queue writes cannot interleave with wgpu-core's
+	/// `Queue::submit` between `initialize_buffer_memory` / tracker barriers and
+	/// `pending_writes.lock()`. Kill switch: `R_OBJECT_SYNC_QUEUE_WRITES=0`.
+	queue_lock: RwLock<()>,
 	/// The submissions made through [`Gpu::submit`] and which the GPU has done, and the one thread that
 	/// polls the device for them ([`Tracker`])
 	tracker: Arc<Tracker>,
@@ -398,6 +403,14 @@ struct UploadRing {
 pub(super) fn async_upload_enabled() -> bool {
 	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*ON.get_or_init(|| std::env::var("R_OBJECT_ASYNC_UPLOAD").as_deref() != Ok("0"))
+}
+
+/// `R_OBJECT_SYNC_QUEUE_WRITES=0` disables serializing `queue.write_buffer` / `queue.write_texture`
+/// against `queue.submit` (and eager megabuffer tail clearing) — kill switch for the wgpu-core
+/// `Queue::submit` vs `pending_writes` race fix.
+pub(super) fn sync_queue_writes_enabled() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_SYNC_QUEUE_WRITES").as_deref() != Ok("0"))
 }
 
 fn boot_timings_enabled() -> bool {
@@ -868,6 +881,7 @@ impl Gpu {
 			cache_saves: CacheSaves::new(written),
 			pending_uploads: std::sync::atomic::AtomicU64::new(0),
 			upload_ring: Mutex::default(),
+			queue_lock: RwLock::new(()),
 			tracker,
 			poller: Mutex::new(None),
 			adapter_memory: std::sync::OnceLock::new(),
@@ -944,6 +958,29 @@ impl Gpu {
 		self.submit_then(buffers, None::<fn()>)
 	}
 
+	/// Writes `data` to `buffer` at `offset` through the queue, taking a shared read lock against
+	/// [`Gpu::submit_then`] so concurrent uploads cannot race with wgpu-core's submit-time memory
+	/// initialization and tracker barriers.
+	pub fn write_buffer(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]) {
+		let _guard = sync_queue_writes_enabled().then(|| self.queue_lock.read());
+		self.queue.write_buffer(buffer, offset, data);
+	}
+
+	/// Writes `data` to `texture` through the queue, taking a shared read lock against
+	/// [`Gpu::submit_then`].
+	pub fn write_texture(&self, texture: wgpu::TexelCopyTextureInfo<'_>, data: &[u8], data_layout: wgpu::TexelCopyBufferLayout, size: wgpu::Extent3d) {
+		let _guard = sync_queue_writes_enabled().then(|| self.queue_lock.read());
+		self.queue.write_texture(texture, data, data_layout, size);
+	}
+
+	/// Creates and populates a texture with `data`, taking a shared read lock against
+	/// [`Gpu::submit_then`] while `create_texture_with_data` issues `queue.write_texture`.
+	pub fn create_texture_with_data(&self, desc: &wgpu::TextureDescriptor<'_>, order: wgpu::util::TextureDataOrder, data: &[u8]) -> wgpu::Texture {
+		use wgpu::util::DeviceExt;
+		let _guard = sync_queue_writes_enabled().then(|| self.queue_lock.read());
+		self.device.create_texture_with_data(&self.queue, desc, order, data)
+	}
+
 	/// [`Gpu::submit`], `done` called once the GPU has run the submission (from the thread that polls
 	/// then: keep it short).
 	#[track_caller]
@@ -952,6 +989,7 @@ impl Gpu {
 		let site = std::panic::Location::caller();
 		let tracker = &self.tracker;
 		let mut last = tracker.submitting.lock();
+		let _writes = sync_queue_writes_enabled().then(|| self.queue_lock.write());
 		let number = *last + 1;
 		#[cfg(not(target_vendor = "apple"))]
 		if let Some(timeline) = tracker.timeline()

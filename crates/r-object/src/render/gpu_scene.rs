@@ -573,17 +573,17 @@ impl GpuScene {
 		let buffer = self.instance_buffer.as_ref().expect("allocated above");
 		if instances.is_empty() {
 			let zero = InstanceData::zeroed();
-			gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&zero));
+			gpu.write_buffer(buffer, 0, bytemuck::bytes_of(&zero));
 			self.dirty_instances.clear();
 			return buffer.clone();
 		}
 		if reallocated {
-			gpu.queue.write_buffer(buffer, 0, bytemuck::cast_slice(instances));
+			gpu.write_buffer(buffer, 0, bytemuck::cast_slice(instances));
 		} else if !self.dirty_instances.is_empty() {
 			self.dirty_instances.coalesced_ranges(instances.len(), COALESCE_GAP_SLOTS, &mut self.ranges_scratch);
 			for range in &self.ranges_scratch {
 				let offset = range.start as u64 * stride;
-				gpu.queue.write_buffer(buffer, offset, bytemuck::cast_slice(&instances[range.clone()]));
+				gpu.write_buffer(buffer, offset, bytemuck::cast_slice(&instances[range.clone()]));
 			}
 		}
 		self.dirty_instances.clear();
@@ -618,13 +618,13 @@ impl GpuScene {
 		let bounds_buf = self.bounds_buffer.as_ref().expect("allocated above");
 		if !self.slots.is_empty() {
 			if reallocated {
-				gpu.queue.write_buffer(slots_buf, 0, bytemuck::cast_slice(&self.slots));
-				gpu.queue.write_buffer(bounds_buf, 0, bytemuck::cast_slice(&self.bounds));
+				gpu.write_buffer(slots_buf, 0, bytemuck::cast_slice(&self.slots));
+				gpu.write_buffer(bounds_buf, 0, bytemuck::cast_slice(&self.bounds));
 			} else if !self.dirty_slots.is_empty() {
 				self.dirty_slots.coalesced_ranges(self.slots.len(), COALESCE_GAP_SLOTS, &mut self.ranges_scratch);
 				for range in &self.ranges_scratch {
-					gpu.queue.write_buffer(slots_buf, range.start as u64 * slot_stride, bytemuck::cast_slice(&self.slots[range.clone()]));
-					gpu.queue.write_buffer(bounds_buf, range.start as u64 * bound_stride, bytemuck::cast_slice(&self.bounds[range.clone()]));
+					gpu.write_buffer(slots_buf, range.start as u64 * slot_stride, bytemuck::cast_slice(&self.slots[range.clone()]));
+					gpu.write_buffer(bounds_buf, range.start as u64 * bound_stride, bytemuck::cast_slice(&self.bounds[range.clone()]));
 				}
 			}
 		}

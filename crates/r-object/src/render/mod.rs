@@ -3060,7 +3060,7 @@ fn light_grid_texture(gpu: &Gpu, make: impl FnOnce(&wgpu::TextureDescriptor) -> 
 			// (submitted before the voxels are written: a queue's writes go before the next submission's commands)
 			let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light grid kept") });
 			encoder.copy_texture_to_texture(from.as_image_copy(), texture.as_image_copy(), size);
-			gpu.queue.submit([encoder.finish()]);
+			gpu.submit([encoder.finish()]);
 			if let Some(patches) = patches.filter(|p| !p.boxes.is_empty()) {
 				for &region in patches.boxes.values() {
 					if let lightgrid::Change::Within { min, max } = region {
@@ -3088,7 +3088,7 @@ fn write_grid(gpu: &Gpu, texture: &wgpu::Texture, values: &[u8], sun: Option<&[u
 				texels.extend((row + min[0]..row + max[0]).flat_map(texel));
 			}
 		}
-		gpu.queue.write_texture(
+		gpu.write_texture(
 			wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: min[0] as u32, y: min[1] as u32, z: min[2] as u32 }, aspect: wgpu::TextureAspect::All },
 			&texels,
 			wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((max[0] - min[0]) as u32 * 2), rows_per_image: Some((max[1] - min[1]) as u32) },
@@ -3576,8 +3576,7 @@ impl Renderer {
 				(size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [half(*a), half(*b)]).collect())
 			})
 		});
-		let brdf_texture = device.create_texture_with_data(
-			&gpu.queue,
+		let brdf_texture = gpu.create_texture_with_data(
 			&wgpu::TextureDescriptor {
 				label: Some("brdf lut"),
 				size: wgpu::Extent3d { width: lut_size, height: lut_size, depth_or_array_layers: 1 },
@@ -3721,9 +3720,8 @@ impl Renderer {
 				mipmap_filter: wgpu::FilterMode::Linear,
 				..Default::default()
 			}),
-			no_voxel_field: device
+			no_voxel_field: gpu
 				.create_texture_with_data(
-					&gpu.queue,
 					&wgpu::TextureDescriptor {
 						label: Some("no voxel field"),
 						size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
@@ -5615,7 +5613,7 @@ impl Renderer {
 		for (level, faces) in levels.iter().enumerate() {
 			let (wide, high) = ((width >> level).max(1), (height >> level).max(1));
 			for (layer, face) in faces.iter().enumerate() {
-				self.gpu.queue.write_texture(
+				self.gpu.write_texture(
 					wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
 					face,
 					wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 4), rows_per_image: Some(high) },
@@ -5650,7 +5648,7 @@ impl Renderer {
 			let blocks = width.div_ceil(4);
 			for (layer, face) in images.iter().enumerate() {
 				// levels below 4 x 4 still occupy whole blocks: the copy is the block-rounded size
-				self.gpu.queue.write_texture(
+				self.gpu.write_texture(
 					wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: (level - first) as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
 					&face[level],
 					wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(blocks * 8), rows_per_image: Some(blocks) },
@@ -5724,8 +5722,7 @@ impl Renderer {
 	fn upload_environment_halves(&self, data: EnvironmentUpload<'_>) -> EnvironmentMaps {
 		let EnvironmentUpload { sky_size, sky_halves, chain_size, specular_levels, faded_chain, images, sh, cube_light, haze } = data;
 		let device = &self.gpu.device;
-		let sky_texture = device.create_texture_with_data(
-			&self.gpu.queue,
+		let sky_texture = self.gpu.create_texture_with_data(
 			&wgpu::TextureDescriptor {
 				label: Some("sky"),
 				size: wgpu::Extent3d { width: sky_size, height: sky_size, depth_or_array_layers: 6 },
@@ -5751,7 +5748,7 @@ impl Renderer {
 				view_formats: &[],
 			});
 			for (level, (size, halves)) in chain.iter().enumerate() {
-				self.gpu.queue.write_texture(
+				self.gpu.write_texture(
 					wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
 					bytemuck::cast_slice(halves),
 					wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*size * 8), rows_per_image: Some(*size) },

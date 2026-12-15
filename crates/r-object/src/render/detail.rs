@@ -68,7 +68,7 @@ impl Renderer {
 		let mut bytes = 0u64;
 		for (level, data) in levels.iter().enumerate() {
 			let side = SIDE >> level;
-			self.gpu.queue.write_texture(
+			self.gpu.write_texture(
 				wgpu::TexelCopyTextureInfo { texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
 				data,
 				wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },

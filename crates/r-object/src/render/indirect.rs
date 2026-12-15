@@ -594,7 +594,7 @@ fn push_dirty(ranges: &mut Vec<Range<usize>>, idx: usize) {
 fn upload_ranges<T: Pod>(gpu: &Gpu, buf: &wgpu::Buffer, slice: &[T], ranges: &[Range<usize>]) {
 	let stride = std::mem::size_of::<T>() as u64;
 	for range in ranges {
-		gpu.queue.write_buffer(buf, range.start as u64 * stride, bytemuck::cast_slice(&slice[range.clone()]));
+		gpu.write_buffer(buf, range.start as u64 * stride, bytemuck::cast_slice(&slice[range.clone()]));
 	}
 }
 
@@ -639,7 +639,7 @@ impl IndirectScene {
 				*beam_vb_cap = cap;
 			}
 			let b = beam_vb.as_ref().unwrap();
-			gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(beam_scratch));
+			gpu.write_buffer(b, 0, bytemuck::cast_slice(beam_scratch));
 			Some(b.clone())
 		};
 		(ret, buf)
@@ -670,7 +670,7 @@ impl IndirectScene {
 				*particle_vb_cap = cap;
 			}
 			let b = particle_vb.as_ref().unwrap();
-			gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(particle_scratch));
+			gpu.write_buffer(b, 0, bytemuck::cast_slice(particle_scratch));
 			Some(b.clone())
 		};
 		(ret, buf)
@@ -687,7 +687,7 @@ impl IndirectScene {
 				mapped_at_creation: false,
 			})
 		});
-		gpu.queue.write_buffer(buf, 0, bytes);
+		gpu.write_buffer(buf, 0, bytes);
 		buf.clone()
 	}
 
@@ -702,7 +702,7 @@ impl IndirectScene {
 				mapped_at_creation: false,
 			})
 		});
-		gpu.queue.write_buffer(buf, 0, bytes);
+		gpu.write_buffer(buf, 0, bytes);
 		buf.clone()
 	}
 
@@ -717,7 +717,7 @@ impl IndirectScene {
 				mapped_at_creation: false,
 			})
 		});
-		gpu.queue.write_buffer(buf, 0, bytes);
+		gpu.write_buffer(buf, 0, bytes);
 		buf.clone()
 	}
 
@@ -741,7 +741,7 @@ impl IndirectScene {
 					mapped_at_creation: false,
 				})
 			});
-			gpu.queue.write_buffer(u_buf, 0, bytemuck::bytes_of(uniforms));
+			gpu.write_buffer(u_buf, 0, bytemuck::bytes_of(uniforms));
 			let u_buf = u_buf.clone();
 			let hit = st
 				.cull_bg
@@ -826,7 +826,7 @@ impl IndirectScene {
 					mapped_at_creation: false,
 				})
 			});
-			gpu.queue.write_buffer(u_buf, 0, bytemuck::bytes_of(&uniforms));
+			gpu.write_buffer(u_buf, 0, bytemuck::bytes_of(&uniforms));
 			let u_buf = u_buf.clone();
 
 			let boxes_need = effect_boxes.len().max(1);
@@ -842,7 +842,7 @@ impl IndirectScene {
 			}
 			let boxes_buf = st.occ_boxes_buf.as_ref().unwrap().clone();
 			if !effect_boxes.is_empty() {
-				gpu.queue.write_buffer(&boxes_buf, 0, bytemuck::cast_slice(effect_boxes));
+				gpu.write_buffer(&boxes_buf, 0, bytemuck::cast_slice(effect_boxes));
 			}
 
 			if st.occ_vis_buf.is_none() || boxes_need > st.occ_vis_cap {
@@ -932,7 +932,7 @@ impl IndirectScene {
 					st.gate_in_cap = cap;
 				}
 				let gate_in_buf = st.gate_in_buf.as_ref().unwrap().clone();
-				gpu.queue.write_buffer(&gate_in_buf, 0, bytemuck::cast_slice(gates));
+				gpu.write_buffer(&gate_in_buf, 0, bytemuck::cast_slice(gates));
 
 				if st.gate_draw_ind_buf.is_none() || g_need > st.gate_draw_ind_cap {
 					let cap = g_need.next_power_of_two().max(64);
@@ -972,7 +972,7 @@ impl IndirectScene {
 						st.gate_cap_vb_cap = cap;
 					}
 					let vb = st.gate_cap_vb.as_ref().unwrap().clone();
-					gpu.queue.write_buffer(&vb, 0, bytemuck::cast_slice(cap_verts));
+					gpu.write_buffer(&vb, 0, bytemuck::cast_slice(cap_verts));
 					Some(vb)
 				} else {
 					None
@@ -1476,7 +1476,7 @@ impl IndirectScene {
 					mapped_at_creation: false,
 				}));
 				st.draws_cap = cap;
-				gpu.queue.write_buffer(st.draws_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.draw_meta));
+				gpu.write_buffer(st.draws_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.draw_meta));
 			} else if !dirty_draws.is_empty() {
 				let buf = st.draws_buf.as_ref().unwrap().clone();
 				upload_ranges(gpu, &buf, &st.draw_meta, &dirty_draws);
@@ -1497,8 +1497,8 @@ impl IndirectScene {
 					mapped_at_creation: false,
 				}));
 				st.instance_materials_cap = cap;
-				gpu.queue.write_buffer(st.instance_materials_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.instance_materials));
-				gpu.queue.write_buffer(st.cutout_instance_materials_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.cutout_instance_materials));
+				gpu.write_buffer(st.instance_materials_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.instance_materials));
+				gpu.write_buffer(st.cutout_instance_materials_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.cutout_instance_materials));
 			} else {
 				if !dirty_insts.is_empty() {
 					let buf = st.instance_materials_buf.as_ref().unwrap().clone();
@@ -1775,7 +1775,7 @@ impl IndirectScene {
 					}));
 				}
 				st.occ_cap = cap;
-				gpu.queue.write_buffer(st.occ_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.occ_data));
+				gpu.write_buffer(st.occ_buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&st.occ_data));
 			} else if !dirty.is_empty() {
 				let buf = st.occ_buf.as_ref().unwrap().clone();
 				upload_ranges(gpu, &buf, &st.occ_data, &dirty);

@@ -377,11 +377,11 @@ impl Lease<'_> {
 		let buffer = self.empty_buffer(label, usage | wgpu::BufferUsages::COPY_DST, contents.len() as u64);
 		if !contents.is_empty() {
 			if contents.len().is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize) {
-				self.gpu.queue.write_buffer(&buffer, 0, contents);
+				self.gpu.write_buffer(&buffer, 0, contents);
 			} else {
 				let mut padded = contents.to_vec();
 				padded.resize(contents.len().next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize), 0);
-				self.gpu.queue.write_buffer(&buffer, 0, &padded);
+				self.gpu.write_buffer(&buffer, 0, &padded);
 			}
 		}
 		buffer

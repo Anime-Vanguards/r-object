@@ -2589,7 +2589,7 @@ impl Renderer {
 				for (level, (w, h, row, offset)) in layout.into_iter().enumerate() {
 					let start = offset as usize;
 					let end = (start + row as usize * h as usize).min(bytes.len());
-					self.gpu.queue.write_texture(
+					self.gpu.write_texture(
 						wgpu::TexelCopyTextureInfo { texture: &raw, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
 						&bytes[start..end],
 						wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },

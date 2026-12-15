@@ -339,7 +339,7 @@ impl GpuTexture {
 				Some(_) => wgpu::Extent3d { width: width.div_ceil(4) * 4, height: height.div_ceil(4) * 4, depth_or_array_layers: 1 },
 				None => wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
 			};
-			gpu.queue.write_texture(
+			gpu.write_texture(
 				wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
 				data,
 				wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(rows) },

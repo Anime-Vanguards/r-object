@@ -270,7 +270,7 @@ fn upload_r8(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3
 	});
 	for (level, texels) in levels.iter().enumerate() {
 		let size = [(width >> level).max(1), (height >> level).max(1), (depth >> level).max(1)];
-		gpu.queue.write_texture(
+		gpu.write_texture(
 			wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
 			texels,
 			wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0]), rows_per_image: Some(size[1]) },
