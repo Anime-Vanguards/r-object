@@ -68,6 +68,9 @@ pub const AO_HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The ambient occlusion's multisampled prepass (render::ao, `samples` in R_OBJECT_TUNE_AO)
 pub const AO_SAMPLES: u32 = 4;
 
+/// The fragment entry of [`Key::OnTop`].
+const ON_TOP: &str = "fs_on_top";
+
 /// One of the renderer's own render pipelines, made the first time something draws with it
 /// ([`Pipelines::get`]). A device's first renderer made every one of them, and the effects' beside
 /// (82 in all: 3.7-5.1 s of a GPU driver's compiles on a new pipeline cache, minutes of a software
@@ -131,6 +134,8 @@ pub enum Key {
 	/// The parts, per MSAA sample count: (samples, double-sided parts'?)
 	Opaque(u32, bool),
 	Transparent(u32, bool),
+	/// As Transparent, over the world without a depth test.
+	OnTop(u32, bool),
 	/// Transparent Glass (`fs_glass`, replacing what is behind it, writing its depth)
 	Glass(u32, bool),
 	/// Depth alone where a transparent part is opaque (`fs_cutout_depth`), after its colour
@@ -147,7 +152,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 77;
+	const COUNT: usize = 83;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -156,6 +161,7 @@ impl Key {
 		match self {
 			Key::Opaque(samples, double_sided) => Key::Opaque(listed(samples), double_sided),
 			Key::Transparent(samples, double_sided) => Key::Transparent(listed(samples), double_sided),
+			Key::OnTop(samples, double_sided) => Key::OnTop(listed(samples), double_sided),
 			Key::Glass(samples, double_sided) => Key::Glass(listed(samples), double_sided),
 			Key::CutoutDepth(samples, double_sided) => Key::CutoutDepth(listed(samples), double_sided),
 			Key::Coverage(samples, double_sided) => Key::Coverage(listed(samples), double_sided),
@@ -198,6 +204,7 @@ impl Key {
 			Key::OpaqueShare(multisampled) => 28 + multisampled as usize,
 			Key::Opaque(samples, double_sided) => family(30, 62, samples, double_sided),
 			Key::Transparent(samples, double_sided) => family(34, 64, samples, double_sided),
+			Key::OnTop(samples, double_sided) => family(77, 81, samples, double_sided),
 			Key::Glass(samples, double_sided) => family(38, 66, samples, double_sided),
 			Key::CutoutDepth(samples, double_sided) => family(42, 68, samples, double_sided),
 			Key::Coverage(samples, double_sided) => family(46, 70, samples, double_sided),
@@ -247,7 +254,7 @@ impl Key {
 		for flag in [false, true] {
 			keys.extend([Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
 			for samples in SAMPLE_COUNTS {
-				keys.extend([Key::Opaque(samples, flag), Key::Transparent(samples, flag), Key::Glass(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
+				keys.extend([Key::Opaque(samples, flag), Key::Transparent(samples, flag), Key::OnTop(samples, flag), Key::Glass(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
 			}
 		}
 		keys.extend(SAMPLE_COUNTS.map(Key::Sky));
@@ -903,6 +910,7 @@ impl Pipelines {
 			Key::AoPrepassCoverageSamples(double_sided) => self.ao_prepass_pipeline(cull(double_sided), &self.mesh_pipeline_layout, "fs_ao_prepass_coverage_samples", AO_SAMPLES),
 			Key::OpaqueShare(multisampled) => self.opaque_share_pipeline(multisampled),
 			Key::Opaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque", cull(double_sided), None, true, all),
+			Key::OnTop(samples, double_sided) => self.mesh_pipeline(samples, ON_TOP, cull(double_sided), Some(premultiplied), false, all),
 			Key::Transparent(samples, double_sided) => self.mesh_pipeline(samples, "fs_transparent", cull(double_sided), Some(premultiplied), false, all),
 			Key::Glass(samples, double_sided) => self.mesh_pipeline(samples, "fs_glass", cull(double_sided), None, true, all),
 			Key::CutoutDepth(samples, double_sided) => self.mesh_pipeline(samples, "fs_cutout_depth", cull(double_sided), None, true, wgpu::ColorWrites::empty()),
@@ -1026,7 +1034,7 @@ impl Pipelines {
 
 	#[allow(clippy::too_many_arguments)]
 	fn mesh_pipeline_from(&self, vertex: &str, buffers: &[wgpu::VertexBufferLayout], samples: u32, entry: &str, cull: Option<wgpu::Face>, blend: Option<wgpu::BlendState>, write_depth: bool, write_mask: wgpu::ColorWrites) -> wgpu::RenderPipeline {
-		let depth_compare = wgpu::CompareFunction::GreaterEqual;
+		let depth_compare = if entry == ON_TOP { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::GreaterEqual };
 		let module = self.module(Module::Mesh);
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some(entry),
@@ -1453,6 +1461,10 @@ impl Pipelines {
 
 	pub fn opaque(&self, samples: u32, double_sided: bool) -> &wgpu::RenderPipeline {
 		self.get(Key::Opaque(samples, double_sided))
+	}
+
+	pub fn on_top(&self, samples: u32, double_sided: bool) -> &wgpu::RenderPipeline {
+		self.get(Key::OnTop(samples, double_sided))
 	}
 
 	pub fn transparent(&self, samples: u32, double_sided: bool) -> &wgpu::RenderPipeline {

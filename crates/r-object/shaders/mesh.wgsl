@@ -146,9 +146,33 @@ fn joint_light(normal: vec3<f32>) -> vec3<f32> {
 	return frame.ambient.rgb + LIGHT_GRID_SKY_CLOSED * (JOINT_SKY_SHARE * frame.environment.x) + sun;
 }
 
+// Where the two adornments that look to the camera put a vertex: a line instance.texture.x pixels wide along its Z, and a ball's
+// outline, the circle at which the camera's rays touch it
+fn adorned_position(position: vec3<f32>, instance: Instance) -> vec3<f32> {
+	let eye = frame.camera_position.xyz;
+	if (instance.texture.y > 0.0) {
+		let center = instance.model[3].xyz;
+		let radius = 0.5 * length(instance.model[0].xyz);
+		let away = max(distance(eye, center), radius * 1.001);
+		let toward = normalize(eye - center);
+		let right = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(toward.y) > 0.99), toward));
+		let up = cross(toward, right);
+		let touching = radius * sqrt(1.0 - (radius / away) * (radius / away));
+		return center + toward * (radius * radius / away) + (right * position.x + up * position.y) * (2.0 * touching);
+	}
+	let axis = (instance.model * vec4<f32>(0.0, 0.0, position.z, 1.0)).xyz;
+	let depth = max((frame.view_proj * vec4<f32>(axis, 1.0)).w, 0.0);
+	let tall = length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y));
+	let pixel = 2.0 * depth * frame.viewport.w / tall;
+	return axis + (instance.model * vec4<f32>(position.xy, 0.0, 0.0)).xyz * (pixel * instance.texture.x);
+}
+
 fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	let instance = instances[instance_index];
-	let world = instance.model * vec4<f32>(input.position, 1.0);
+	var world = instance.model * vec4<f32>(input.position, 1.0);
+	if (instance.flags.x == SHADING_UNLIT && (instance.texture.x > 0.0 || instance.texture.y > 0.0)) {
+		world = vec4<f32>(adorned_position(input.position, instance), 1.0);
+	}
 	var output: VertexOutput;
 	output.clip = frame.view_proj * world;
 	output.world_position = world.xyz;
@@ -1381,6 +1405,12 @@ fn fs_decal(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	let shaded = shade(input, front_facing, false, true);
 	let alpha = saturate(shaded.a);
 	return vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))) * alpha, alpha);
+}
+
+@fragment
+fn fs_on_top(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	let shaded = shade(input, front_facing, false, false);
+	return vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))) * shaded.a, shaded.a);
 }
 
 @fragment

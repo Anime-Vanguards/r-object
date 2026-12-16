@@ -207,6 +207,7 @@ impl Pieces<'_> {
 			in_character: false,
 			seed: super::part_seed(Vec3::from(cframe.translation), size),
 			collision: None,
+			adorned: None,
 			referent: None,
 		});
 	}

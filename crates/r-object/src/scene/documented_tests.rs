@@ -338,3 +338,173 @@ fn a_place_takes_its_variants_from_material_service() {
 	let names: Vec<String> = extract(&document).materials.variants.iter().map(|variant| variant.name.clone()).collect();
 	assert_eq!(names, ["Kept"]);
 }
+
+/// The pieces `builder` draws about a 2 x 4 x 2 stud part standing at (0, 5, 0).
+fn adorning(builder: InstanceBuilder) -> Vec<std::sync::Arc<Part>> {
+	let mut model = ModelBuilder::new("Docs");
+	let root = model.model;
+	let target = model.part(&PartSpec { name: "Target".into(), size: Vec3::new(2.0, 4.0, 2.0), cframe: Affine3A::from_translation(Vec3::Y * 5.0), ..Default::default() });
+	let adornment = model.child(root, builder.with_name("Adornment"));
+	model.set(adornment, "Adornee", target);
+	extract(&model.into_document()).parts.into_iter().filter(|part| part.path.ends_with("Adornment")).collect()
+}
+
+/// What a piece's triangles reach, in the space of its adornee.
+fn reach(part: &Part) -> (Vec3, Vec3) {
+	let super::Geometry::Collision { mesh, .. } = &part.geometry else { panic!("{:?}", part.geometry) };
+	mesh.positions.iter().map(|&at| part.cframe.transform_point3(Vec3::from(at) * part.size) - Vec3::Y * 5.0).fold((Vec3::MAX, Vec3::MIN), |(low, high), at| (low.min(at), high.max(at)))
+}
+
+/// HandleAdornment.SizeRelativeOffset: "a value of 1 will move the adornment to the corresponding edge of the adornee. For example, a
+/// value of Vector3.new(0, 1, 0) will shift the adornment to the exact top of its adornee."; CFrame: "applied after any translations due
+/// to SizeRelativeOffset".
+#[test]
+fn a_size_relative_offset_moves_a_handle_to_the_adornees_edge() {
+	let handle = |offset: Vector3| Vec3::from(adorning(InstanceBuilder::new("BoxHandleAdornment").with_property("SizeRelativeOffset", offset).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X))))[0].cframe.translation);
+	assert_eq!(handle(Vector3::new(0.0, 1.0, 0.0)), Vec3::new(1.0, 7.0, 0.0));
+	assert_eq!(handle(Vector3::new(0.0, 0.0, -1.0)), Vec3::new(1.0, 5.0, -1.0));
+}
+
+/// HandleAdornment.AlwaysOnTop and ZIndex: "setting ZIndex to -1 will override an AlwaysOnTop value of true"; AdornShading: "Shaded: Draws
+/// the adornment lit by scene lighting and occluded by scene geometry.", "XRay: ... unlit and visible through geometry", "The legacy
+/// HandleAdornment.AlwaysOnTop property only takes effect while Shading is Default".
+#[test]
+fn shading_and_always_on_top_pick_how_a_handle_is_drawn() {
+	let drawn = |on_top: bool, z_index: i32, shading: u32| {
+		let adorned = adorning(InstanceBuilder::new("SphereHandleAdornment").with_property("AlwaysOnTop", on_top).with_property("ZIndex", z_index).with_property("Shading", Enum::from_u32(shading)))[0].adorned.expect("a piece");
+		(adorned.lit, adorned.on_top)
+	};
+	assert_eq!(drawn(false, 3, 0), (false, None));
+	assert_eq!(drawn(true, 3, 0), (false, Some(3)));
+	assert_eq!(drawn(true, -1, 0), (false, None));
+	assert_eq!(drawn(true, 3, 1), (true, None));
+	assert!(matches!(drawn(false, 0, 2), (false, Some(_))) && matches!(drawn(false, 0, 3), (true, Some(_))) && matches!(drawn(false, 2, 4), (false, Some(2))));
+	assert!(drawn(false, 0, 2).1 < drawn(false, 0, 4).1, "XRay under AlwaysOnTop");
+}
+
+/// DoubleSided: "This property determines whether to render both faces of polygons in the adornment."
+#[test]
+fn a_handle_is_double_sided_when_told() {
+	for double_sided in [false, true] {
+		assert_eq!(adorning(InstanceBuilder::new("ConeHandleAdornment").with_property("DoubleSided", double_sided))[0].double_sided, double_sided);
+	}
+}
+
+/// CylinderHandleAdornment.Angle: "if set to 90, a quarter cylinder will render instead of a full cylinder"; InnerRadius: "if Radius is 2
+/// and InnerRadius is 1, the adornment will be a hollow cylinder with a wall thickness of 1 stud".
+#[test]
+fn a_cylinder_handle_can_be_hollow_and_partial() {
+	let cylinder = |angle: f32, inner: f32| adorning(InstanceBuilder::new("CylinderHandleAdornment").with_property("Radius", 2.0f32).with_property("Height", 3.0f32).with_property("Angle", angle).with_property("InnerRadius", inner)).remove(0);
+	let (low, high) = reach(&cylinder(90.0, 0.0));
+	let extent = high - low;
+	assert!((extent - Vec3::new(2.0, 2.0, 3.0)).abs().max_element() < 1e-3, "a quarter of a 4 stud circle, 3 deep: {extent}");
+	let hollow = cylinder(360.0, 1.0);
+	let super::Geometry::Collision { mesh, .. } = &hollow.geometry else { panic!() };
+	let radii: Vec<f32> = mesh.positions.iter().map(|&[x, y, _]| x.hypot(y) * hollow.size.x).collect();
+	assert!(radii.iter().all(|radius| (radius - 1.0).abs() < 1e-3 || (radius - 2.0).abs() < 1e-3) && radii.iter().any(|radius| *radius < 1.5));
+}
+
+/// ConeHandleAdornment.Hollow: "When Hollow is true, the cone is drawn as an open shell without its base cap".
+#[test]
+fn a_hollow_cone_has_no_base() {
+	let cone = adorning(InstanceBuilder::new("ConeHandleAdornment").with_property("Hollow", true).with_property("Radius", 1.0f32).with_property("Height", 2.0f32)).remove(0);
+	let super::Geometry::Collision { mesh, .. } = &cone.geometry else { panic!() };
+	assert!(mesh.indices.chunks_exact(3).all(|triangle| triangle.iter().any(|&index| mesh.positions[index as usize][2] < 0.0)), "every triangle reaches the point");
+}
+
+/// PyramidHandleAdornment.Sides: "The number of sides for the pyramid adornment. Default is 4, minimum is 3, and maximum is 32."; Size:
+/// "The size of the pyramid adornment's base in studs."; Height.
+#[test]
+fn a_pyramid_handle_has_its_sides() {
+	let sides = |sides: Option<i32>| {
+		let mut builder = InstanceBuilder::new("PyramidHandleAdornment").with_property("Size", 3.0f32).with_property("Height", 2.0f32);
+		if let Some(sides) = sides {
+			builder = builder.with_property("Sides", sides);
+		}
+		let pyramid = adorning(builder).remove(0);
+		let super::Geometry::Collision { mesh, .. } = &pyramid.geometry else { panic!() };
+		let count = mesh.indices.chunks_exact(3).filter(|triangle| triangle.iter().any(|&index| mesh.positions[index as usize][2] < 0.0)).count();
+		(count, reach(&pyramid))
+	};
+	let (count, (low, high)) = sides(None);
+	assert_eq!(count, 4);
+	assert!((high - low - Vec3::new(3.0, 3.0, 2.0)).abs().max_element() < 1e-3, "{}", high - low);
+	assert_eq!((sides(Some(1)).0, sides(Some(7)).0, sides(Some(90)).0), (3, 7, 32));
+}
+
+/// ImageHandleAdornment: "The image to draw for the adornment.", "The size of the image in studs.", "The rendered image is tinted by the
+/// inherited HandleAdornment.Color3 property and affected by HandleAdornment.Transparency."
+#[test]
+fn an_image_handle_shows_its_image() {
+	let pieces = adorning(
+		InstanceBuilder::new("ImageHandleAdornment")
+			.with_property("Image", ContentId::from("rbxassetid://5"))
+			.with_property("Size", rbx_dom_weak::types::Vector2::new(3.0, 2.0))
+			.with_property("Color3", rbx_dom_weak::types::Color3::new(1.0, 0.0, 0.0))
+			.with_property("Transparency", 0.25f32),
+	);
+	assert_eq!((pieces.len(), pieces[0].decals.len(), pieces[0].transparency), (1, 1, 1.0));
+	let image = &pieces[0].decals[0];
+	assert_eq!((image.texture.as_str(), image.color, image.transparency), ("rbxassetid://5", Vec3::X, 0.25));
+	assert_eq!((pieces[0].size.x, pieces[0].size.y), (3.0, 2.0));
+}
+
+/// SurfaceSelection: "highlights a particular face (TargetSurface) of its Adornee."
+#[test]
+fn a_surface_selection_covers_its_face() {
+	let face = |surface: u32| adorning(InstanceBuilder::new("SurfaceSelection").with_property("TargetSurface", Enum::from_u32(surface))).remove(0);
+	let (right, top) = (face(0), face(1));
+	assert!(Vec3::from(right.cframe.translation).distance(Vec3::new(1.0, 5.0, 0.0)) < 1e-3 && right.size.x < 0.1 && (right.size.y, right.size.z) == (4.0, 2.0));
+	assert!(Vec3::from(top.cframe.translation).distance(Vec3::new(0.0, 7.0, 0.0)) < 1e-3 && top.size.y < 0.1 && (top.size.x, top.size.z) == (2.0, 2.0));
+}
+
+/// Handles.Faces: "Sets which sides the GUI handles will appear."; HandlesStyle: "Renders Handles as sphere shapes" or "as directional arrow
+/// shapes"; ArcHandles.Axes: "Sets the current Axes ArcHandles will show."
+#[test]
+fn handles_stand_at_the_faces_and_axes_they_name() {
+	use rbx_dom_weak::types::{Axes, Faces};
+	let handles = |style: u32| adorning(InstanceBuilder::new("Handles").with_property("Faces", Faces::from_bits(Faces::TOP.bits() | Faces::LEFT.bits()).unwrap()).with_property("Style", Enum::from_u32(style)));
+	for (style, shape) in [(0, super::Geometry::Ball), (1, super::Geometry::Cone)] {
+		let pieces = handles(style);
+		assert!(pieces.len() == 2 && pieces.iter().all(|piece| piece.geometry == shape), "style {style}");
+		let out: Vec<Vec3> = pieces.iter().map(|piece| (Vec3::from(piece.cframe.translation) - Vec3::Y * 5.0).normalize()).collect();
+		assert!(out.iter().any(|out| out.distance(Vec3::Y) < 1e-3) && out.iter().any(|out| out.distance(Vec3::NEG_X) < 1e-3));
+	}
+	assert_eq!(adorning(InstanceBuilder::new("ArcHandles").with_property("Axes", Axes::from_bits(Axes::X.bits() | Axes::Y.bits()).unwrap())).len(), 2);
+}
+
+/// SelectionSphere: "The sphere's geometry consists of a ring/outline in addition to a surface."; SurfaceTransparency: "By default, this
+/// property is 1 which causes the surfaces to be invisible."
+#[test]
+fn a_selection_sphere_is_an_outline_until_its_surface_shows() {
+	let bare = adorning(InstanceBuilder::new("SelectionSphere"));
+	assert!(bare.len() == 1 && bare[0].adorned.is_some_and(|adorned| adorned.outline));
+	let surfaced = adorning(InstanceBuilder::new("SelectionSphere").with_property("SurfaceTransparency", 0.5f32).with_property("SurfaceColor3", rbx_dom_weak::types::Color3::new(0.0, 1.0, 0.0)));
+	assert!(surfaced.iter().any(|piece| piece.geometry == super::Geometry::Ball && piece.transparency == 0.5 && piece.color == Vec3::Y));
+}
+
+/// GuiBase3d.Visible: "Determines whether this GuiBase3d object and its descendants will be displayed."
+#[test]
+fn a_hidden_adornment_hides_those_below_it() {
+	for visible in [true, false] {
+		let mut model = ModelBuilder::new("Docs");
+		let root = model.model;
+		let target = model.part(&PartSpec { name: "Target".into(), ..Default::default() });
+		let above = model.child(root, InstanceBuilder::new("BoxHandleAdornment").with_name("Above").with_property("Visible", visible));
+		let below = model.child(above, InstanceBuilder::new("BoxHandleAdornment").with_name("Below"));
+		model.set(below, "Adornee", target);
+		assert_eq!(extract(&model.into_document()).parts.iter().any(|part| part.path.ends_with("Below")), visible);
+	}
+}
+
+/// SelectionBox: "renders a 3D box around its Adornee when it is a descendant of the Workspace or anywhere where GUI objects are rendered."
+#[test]
+fn a_selection_box_in_starter_gui_draws() {
+	for (service, drawn) in [("StarterGui", true), ("ReplicatedStorage", false)] {
+		let document = place(|dom, root, _, post| {
+			let service = dom.insert(root, InstanceBuilder::new(service));
+			dom.insert(service, InstanceBuilder::new("SelectionBox").with_property("Adornee", Variant::Ref(post)));
+		});
+		assert_eq!(extract(&document).parts.iter().any(|part| part.class == "SelectionBox"), drawn, "{service}");
+	}
+}

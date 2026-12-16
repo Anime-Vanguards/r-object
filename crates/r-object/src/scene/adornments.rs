@@ -5,18 +5,36 @@
 //! class; notes/render.md "Adornments"). One that is not Visible, has no Adornee, or whose Adornee is neither a part nor
 //! a model of parts draws nothing.
 
+use std::sync::Arc;
+
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Axes, Faces, Ref, Variant};
 
 use super::load::Document;
-use super::{Geometry, Part, props};
+use super::collision::Triangles;
+use super::{Decal, Geometry, Part, props};
 
 /// `Enum.Material.SmoothPlastic`
 const SMOOTH_PLASTIC: u32 = 272;
 
 /// The classes drawn
-const DRAWN: [&str; 7] = ["SelectionBox", "SelectionSphere", "BoxHandleAdornment", "SphereHandleAdornment", "CylinderHandleAdornment", "ConeHandleAdornment", "LineHandleAdornment"];
+const DRAWN: [&str; 14] = [
+	"SelectionBox",
+	"SelectionSphere",
+	"SurfaceSelection",
+	"SelectionPartLasso",
+	"SelectionPointLasso",
+	"Handles",
+	"ArcHandles",
+	"BoxHandleAdornment",
+	"SphereHandleAdornment",
+	"CylinderHandleAdornment",
+	"ConeHandleAdornment",
+	"PyramidHandleAdornment",
+	"LineHandleAdornment",
+	"ImageHandleAdornment",
+];
 
 /// An AlwaysOnTop handle adornment, and a SelectionSphere, draw eight times as bright (they bloom): Color (1, 0.2, 0.6)
 /// reads 255 / 147 / 250 where it reads 223 / 31 / 158 without (the tone curve gives 255 / 148 / 250 at 8 times the
@@ -28,10 +46,6 @@ const BRIGHT: f32 = 2.828_427;
 const SPHERE_PER_SIDE: f32 = 0.5;
 const SPHERE_ADDS: f32 = 0.2;
 
-/// A LineHandleAdornment's width per unit of Thickness, in studs: 4 pixels at Thickness 12 and 1.3 at 4 seen from 12 studs
-/// at 112 pixels a stud (720 tall); nothing to see at 1. A client draws it so many pixels wide wherever it is; drawn as a
-/// bar it is that width only near 12 studs (not measured elsewhere).
-const LINE_PER_THICKNESS: f32 = 0.003;
 
 /// Whether `class` is one of the adornment classes a client draws.
 pub(super) fn is_drawn_class(class: &str) -> bool {
@@ -73,23 +87,243 @@ fn adornee(document: &Document, adornee: Ref) -> Option<(Affine3A, Vec3)> {
 	(low.x <= high.x).then(|| (Affine3A::from_translation((low + high) * 0.5), high - low))
 }
 
-/// The pieces a client draws of the adornment `instance` (none when it draws none).
+/// One way a piece differs from an ordinary part: what an adornment's Shading, AlwaysOnTop and ZIndex ask for, and the two shapes
+/// whose place depends on the camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Adorned {
+	/// Lit by the scene instead of drawn in its plain colour.
+	pub lit: bool,
+	/// Drawn over the world without a depth test, higher ones later.
+	pub on_top: Option<i32>,
+	/// The width of a line in pixels of the view, or 0: the piece is then a box one stud wide, narrowed as it is drawn.
+	pub pixels: f32,
+	/// A ball's outline: a ring drawn where the camera sees the ball's edge.
+	pub outline: bool,
+}
+
+/// The order of what XRay and XRayShaded draw: over the world, below every AlwaysOnTop.
+const XRAY: i32 = -1;
+
+/// The piece's ZIndex, Shading and AlwaysOnTop as the docs of HandleAdornment and AdornShading have them.
+fn shown(instance: &Instance) -> Adorned {
+	let z_index = props::i32(instance, "ZIndex", -1).min(10);
+	match props::enum_value(instance, "Shading", 0) {
+		0 => Adorned { on_top: (props::bool(instance, "AlwaysOnTop", false) && z_index >= 0).then_some(z_index), ..Default::default() },
+		1 => Adorned { lit: true, ..Default::default() },
+		2 => Adorned { on_top: Some(XRAY), ..Default::default() },
+		3 => Adorned { lit: true, on_top: Some(XRAY), ..Default::default() },
+		_ => Adorned { on_top: Some(z_index.max(0)), ..Default::default() },
+	}
+}
+
+/// GuiBase3d.Visible hides an adornment and those below it.
+fn visible(document: &Document, instance: &Instance) -> bool {
+	let mut current = Some(instance);
+	while let Some(adornment) = current.filter(|instance| props::is_a(instance, "GuiBase3d")) {
+		if !props::bool(adornment, "Visible", true) {
+			return false;
+		}
+		current = document.dom.get_by_ref(adornment.parent());
+	}
+	true
+}
+
+/// Triangles in the space of a unit box, as the other shapes are, its Z along a handle's own.
+#[derive(Default)]
+struct Shape {
+	mesh: Triangles,
+	key: u64,
+}
+
+impl Shape {
+	fn new(parameters: &[u32]) -> Self {
+		let key = parameters.iter().flat_map(|value| value.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3));
+		Self { mesh: Triangles::default(), key }
+	}
+
+	/// A flat polygon with at least three corners, facing `outwards`.
+	fn face(&mut self, corners: &[Vec3], outwards: Vec3) {
+		let Some(normal) = (2..corners.len()).map(|index| (corners[1] - corners[0]).cross(corners[index] - corners[0])).find(|normal| normal.length_squared() > 1e-12).map(Vec3::normalize) else {
+			return;
+		};
+		let turned = normal.dot(outwards) < 0.0;
+		let normal = if turned { -normal } else { normal };
+		let first = self.mesh.positions.len() as u32;
+		for &corner in corners {
+			self.mesh.positions.push(corner.into());
+			self.mesh.normals.push(normal.into());
+			self.mesh.colors.push([255; 4]);
+		}
+		for index in 1..corners.len() as u32 - 1 {
+			let (b, c) = if turned { (index + 1, index) } else { (index, index + 1) };
+			self.mesh.indices.extend([first, first + b, first + c]);
+		}
+	}
+
+	fn geometry(self) -> Geometry {
+		Geometry::Collision { mesh: Arc::new(self.mesh), key: self.key, initial_size: Vec3::ONE }
+	}
+}
+
+fn around(angle: f32, radius: f32, z: f32) -> Vec3 {
+	Vec3::new(angle.cos() * radius, angle.sin() * radius, z)
+}
+
+/// A cylinder along Z with a hole `inner` of its radius wide, over `angle` degrees.
+fn sector(angle: f32, inner: f32) -> Geometry {
+	const FULL: f32 = 48.0;
+	let angle = angle.clamp(0.0, 360.0);
+	let inner = inner.clamp(0.0, 1.0) * 0.5;
+	let mut shape = Shape::new(&[1, angle.to_bits(), inner.to_bits()]);
+	let steps = (angle / 360.0 * FULL).ceil().max(1.0) as u32;
+	let at = |step: u32| (angle * step as f32 / steps as f32).to_radians();
+	for step in 0..steps {
+		let (a, b) = (at(step), at(step + 1));
+		let middle = around((a + b) * 0.5, 1.0, 0.0);
+		shape.face(&[around(a, 0.5, -0.5), around(b, 0.5, -0.5), around(b, 0.5, 0.5), around(a, 0.5, 0.5)], middle);
+		if inner > 0.0 {
+			shape.face(&[around(a, inner, -0.5), around(b, inner, -0.5), around(b, inner, 0.5), around(a, inner, 0.5)], -middle);
+		}
+		for (z, out) in [(-0.5, Vec3::NEG_Z), (0.5, Vec3::Z)] {
+			shape.face(&[around(a, inner, z), around(a, 0.5, z), around(b, 0.5, z), around(b, inner, z)], out);
+		}
+	}
+	if angle < 360.0 {
+		for (end, out) in [(0.0, Vec3::NEG_Y), (angle.to_radians(), around(angle.to_radians() + std::f32::consts::FRAC_PI_2, 1.0, 0.0))] {
+			shape.face(&[around(end, inner, -0.5), around(end, 0.5, -0.5), around(end, 0.5, 0.5), around(end, inner, 0.5)], out);
+		}
+	}
+	shape.geometry()
+}
+
+/// Sides rising from a base at +Z to a point at -Z, as many as the base has, with the base itself unless it's open.
+fn spike(sides: u32, turned: f32, open: bool) -> Geometry {
+	let mut shape = Shape::new(&[2, sides, turned.to_bits(), open as u32]);
+	let at = |side: u32| around(std::f32::consts::TAU * side as f32 / sides as f32 + turned, 0.5, 0.5);
+	for side in 0..sides {
+		let (a, b) = (at(side), at(side + 1));
+		shape.face(&[a, b, Vec3::new(0.0, 0.0, -0.5)], (a + b) * 0.5 - Vec3::new(0.0, 0.0, 0.5));
+		if open {
+			// the inside of a shell shows through its missing base
+			shape.face(&[a, b, Vec3::new(0.0, 0.0, -0.5)], Vec3::new(0.0, 0.0, 0.5) - (a + b) * 0.5);
+		}
+	}
+	if !open {
+		shape.face(&(0..sides).map(at).collect::<Vec<_>>(), Vec3::Z);
+	}
+	shape.geometry()
+}
+
+/// A flat ring one stud across, both ways, in a box one stud deep: what a camera-facing outline needs at any turn.
+fn ring() -> Geometry {
+	const STEPS: u32 = 64;
+	const INNER: f32 = 0.5 * 0.97;
+	let mut shape = Shape::new(&[3]);
+	for step in 0..STEPS {
+		let (a, b) = (std::f32::consts::TAU * step as f32 / STEPS as f32, std::f32::consts::TAU * (step + 1) as f32 / STEPS as f32);
+		for out in [Vec3::Z, Vec3::NEG_Z] {
+			shape.face(&[around(a, INNER, 0.0), around(a, 0.5, 0.0), around(b, 0.5, 0.0), around(b, INNER, 0.0)], out);
+		}
+	}
+	for z in [-0.5f32, 0.5] {
+		let first = shape.mesh.positions.len() as u32;
+		shape.mesh.positions.push([0.0, 0.0, z]);
+		shape.mesh.normals.push([0.0, 0.0, 1.0]);
+		shape.mesh.colors.push([255; 4]);
+		shape.mesh.indices.extend([first; 3]);
+	}
+	shape.geometry()
+}
+
+/// The middles of a box's faces, by NormalId: the way out and its axis.
+const FACES: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
+
+/// How far a Handles' arrows and spheres and an ArcHandles' arcs stand off their adornee, and how big they are, in studs: the docs
+/// name no sizes.
+const HANDLE_GAP: f32 = 1.5;
+const HANDLE_SIZE: f32 = 0.75;
+const ARC_WIDTH: f32 = 0.12;
+
+/// The frame whose -Z points along `direction` from `at`.
+fn towards(at: Vec3, direction: Vec3) -> Affine3A {
+	Affine3A::from_rotation_translation(Quat::from_rotation_arc(Vec3::NEG_Z, direction), at)
+}
+
+fn adorned_handles(pieces: &mut Pieces, instance: &Instance, frame: Affine3A, size: Vec3, color: Vec3, transparency: f32) {
+	let half = size * 0.5;
+	if instance.class == "ArcHandles" {
+		let axes = match props::get(instance, "Axes") {
+			Some(Variant::Axes(axes)) => *axes,
+			_ => Axes::all(),
+		};
+		let across = 2.0 * (half.max_element() + HANDLE_GAP);
+		for (axis, shown) in [(Vec3::X, axes.contains(Axes::X)), (Vec3::Y, axes.contains(Axes::Y)), (Vec3::Z, axes.contains(Axes::Z))] {
+			if shown {
+				pieces.piece(frame * towards(Vec3::ZERO, axis), Vec3::new(across, across, ARC_WIDTH), sector(360.0, 1.0 - 2.0 * ARC_WIDTH / across), color, transparency, 1.0);
+			}
+		}
+		return;
+	}
+	let faces = match props::get(instance, "Faces") {
+		Some(Variant::Faces(faces)) => *faces,
+		_ => Faces::all(),
+	};
+	let arrows = props::enum_value(instance, "Style", 0) == 1;
+	for (face, out) in [Faces::RIGHT, Faces::TOP, Faces::BACK, Faces::LEFT, Faces::BOTTOM, Faces::FRONT].into_iter().zip(FACES) {
+		if !faces.contains(face) {
+			continue;
+		}
+		let at = out * (half.dot(out.abs()) + HANDLE_GAP);
+		if arrows {
+			pieces.piece(frame * towards(at, out), Vec3::new(HANDLE_SIZE, HANDLE_SIZE, 1.5 * HANDLE_SIZE), Geometry::Cone, color, transparency, 1.0);
+		} else {
+			pieces.piece(frame * Affine3A::from_translation(at), Vec3::splat(HANDLE_SIZE), Geometry::Ball, color, transparency, 1.0);
+		}
+	}
+}
+
+/// What a SelectionLasso runs from: the torso of its Humanoid's character.
+fn lasso_start(document: &Document, instance: &Instance) -> Option<Vec3> {
+	let humanoid = document.dom.get_by_ref(props::reference(instance, "Humanoid")?)?;
+	let character = document.dom.get_by_ref(humanoid.parent())?;
+	let parts: Vec<&Instance> = character.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| props::is_a(child, "BasePart")).collect();
+	let torso = ["Torso", "UpperTorso", "HumanoidRootPart"].into_iter().find_map(|name| parts.iter().find(|part| part.name == name))?;
+	Some(props::cframe(torso, "CFrame")?.translation.into())
+}
+
+fn lasso(pieces: &mut Pieces, document: &Document, instance: &Instance, color: Vec3) {
+	let end = match instance.class.as_str() {
+		"SelectionPointLasso" => Some(props::vec3(instance, "Point", Vec3::ZERO)),
+		_ => props::reference(instance, "Part").and_then(|part| adornee(document, part)).map(|(frame, _)| Vec3::from(frame.translation)),
+	};
+	let (Some(start), Some(end)) = (lasso_start(document, instance), end) else {
+		return;
+	};
+	let length = start.distance(end);
+	pieces.adorned.pixels = LASSO_PIXELS;
+	pieces.piece(towards((start + end) * 0.5, (end - start).normalize_or(Vec3::NEG_Z)), Vec3::new(1.0, 1.0, length), Geometry::Block, color, 0.0, 1.0);
+}
+
+const LASSO_PIXELS: f32 = 2.0;
+
+/// Every piece of the adornment `instance`.
 pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
 	let class = instance.class.as_str();
-	if !DRAWN.contains(&class) || !props::bool(instance, "Visible", true) {
+	if !DRAWN.contains(&class) || !visible(document, instance) {
 		return Vec::new();
+	}
+	let path = document.path_of(referent);
+	let color = props::color(instance, "Color3", Vec3::new(13.0, 105.0, 172.0) / 255.0);
+	let transparency = props::f32(instance, "Transparency", 0.0);
+	let mut pieces = Pieces { path: &path, class, adorned: Adorned::default(), double_sided: props::bool(instance, "DoubleSided", false), parts: Vec::new() };
+	if matches!(class, "SelectionPartLasso" | "SelectionPointLasso") {
+		lasso(&mut pieces, document, instance, color);
+		return pieces.parts;
 	}
 	let Some((frame, size)) = props::reference(instance, "Adornee").and_then(|target| adornee(document, target)) else {
 		return Vec::new();
 	};
-	let path = document.path_of(referent);
-	let color = props::color(instance, "Color3", Vec3::new(13.0, 105.0, 172.0) / 255.0);
-	let transparency = props::f32(instance, "Transparency", 0.0);
-	let mut pieces = Pieces { path: &path, class, parts: Vec::new() };
 	match class {
-		// the twelve edges of the adornee's box, bars 2 x LineThickness square on them, each reaching past the corners
-		// by as much (2 x 2 x 2 cube at 0.3 from 12 studs: the frame 326 pixels across, the cube's face 172 inside it);
-		// the box's faces in SurfaceColor3 at SurfaceTransparency
 		"SelectionBox" => {
 			let thickness = props::f32(instance, "LineThickness", 0.15).max(0.0);
 			let surface = props::f32(instance, "SurfaceTransparency", 1.0);
@@ -111,37 +345,68 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 				}
 			}
 		}
-		// a ball about the adornee's middle ([`SPHERE_PER_SIDE`]), bright ([`BRIGHT`])
 		"SelectionSphere" => {
 			let radius = SPHERE_PER_SIDE * size.min_element() + SPHERE_ADDS;
-			pieces.piece(Affine3A::from_translation(frame.translation.into()), Vec3::splat(2.0 * radius), Geometry::Ball, color, transparency, BRIGHT);
+			let at = Affine3A::from_translation(frame.translation.into());
+			pieces.piece(at, Vec3::splat(2.0 * radius), Geometry::Ball, props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
+			pieces.adorned.outline = true;
+			pieces.piece(at, Vec3::splat(2.0 * radius), ring(), color, transparency, BRIGHT);
+		}
+		"SurfaceSelection" => {
+			let out = FACES[props::enum_value(instance, "TargetSurface", 0).min(5) as usize];
+			let across = Vec3::ONE - out.abs();
+			pieces.piece(frame * Affine3A::from_translation(out * (size * 0.5).dot(out.abs())), size * across + out.abs() * FACE_DEPTH, Geometry::Block, color, transparency, 1.0);
+		}
+		"Handles" | "ArcHandles" => {
+			pieces.adorned.on_top = Some(0);
+			adorned_handles(&mut pieces, instance, frame, size, color, transparency);
 		}
 		_ => {
-			// a handle adornment: in its CFrame from the adornee's, bright when AlwaysOnTop
-			let at = frame * props::cframe(instance, "CFrame").unwrap_or(Affine3A::IDENTITY);
+			let shift = props::vec3(instance, "SizeRelativeOffset", Vec3::ZERO) * size * 0.5;
+			let at = frame * Affine3A::from_translation(shift) * props::cframe(instance, "CFrame").unwrap_or(Affine3A::IDENTITY);
 			let bright = if props::bool(instance, "AlwaysOnTop", false) { BRIGHT } else { 1.0 };
+			pieces.adorned = shown(instance);
+			let bright = if pieces.adorned.lit { 1.0 } else { bright };
 			match class {
 				"BoxHandleAdornment" => pieces.piece(at, props::vec3(instance, "Size", Vec3::ONE), Geometry::Block, color, transparency, bright),
 				"SphereHandleAdornment" => {
 					let radius = props::f32(instance, "Radius", 1.0);
 					pieces.piece(at, Vec3::splat(2.0 * radius), Geometry::Ball, color, transparency, bright);
 				}
-				// along its Z axis, about its origin
 				"CylinderHandleAdornment" => {
 					let (radius, height) = (props::f32(instance, "Radius", 1.0), props::f32(instance, "Height", 1.0));
-					let turn = Affine3A::from_quat(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
-					pieces.piece(at * turn, Vec3::new(height, 2.0 * radius, 2.0 * radius), Geometry::Cylinder, color, transparency, bright);
+					let (angle, inner) = (props::f32(instance, "Angle", 360.0), props::f32(instance, "InnerRadius", 0.0));
+					if angle >= 360.0 && inner <= 0.0 {
+						let turn = Affine3A::from_quat(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
+						pieces.piece(at * turn, Vec3::new(height, 2.0 * radius, 2.0 * radius), Geometry::Cylinder, color, transparency, bright);
+					} else if angle > 0.0 && inner < radius {
+						pieces.piece(at, Vec3::new(2.0 * radius, 2.0 * radius, height), sector(angle, inner / radius), color, transparency, bright);
+					}
 				}
-				// its base about its origin, its point Height along -Z, its look (Radius 1, Height 2 from 12 studs: the base
-				// 224 pixels across, the point away from the camera)
 				"ConeHandleAdornment" => {
 					let (radius, height) = (props::f32(instance, "Radius", 0.5), props::f32(instance, "Height", 2.0));
-					pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -height * 0.5)), Vec3::new(2.0 * radius, 2.0 * radius, height), Geometry::Cone, color, transparency, bright);
+					let shape = if props::bool(instance, "Hollow", false) { spike(32, 0.0, true) } else { Geometry::Cone };
+					pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -height * 0.5)), Vec3::new(2.0 * radius, 2.0 * radius, height), shape, color, transparency, bright);
 				}
-				// from its origin Length along -Z ([`LINE_PER_THICKNESS`])
+				"PyramidHandleAdornment" => {
+					let sides = props::i32(instance, "Sides", 4).clamp(3, 32) as u32;
+					let (across, height) = (props::f32(instance, "Size", 1.0), props::f32(instance, "Height", 1.0));
+					// Size is the base's width from one side to the one across: a square's own side
+					let half_turn = std::f32::consts::PI / sides as f32;
+					let width = across / half_turn.cos();
+					pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -height * 0.5)), Vec3::new(width, width, height), spike(sides, half_turn, false), color, transparency, bright);
+				}
 				"LineHandleAdornment" => {
-					let (length, width) = (props::f32(instance, "Length", 5.0), props::f32(instance, "Thickness", 1.0) * LINE_PER_THICKNESS);
-					pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(width, width, length), Geometry::Block, color, transparency, bright);
+					let length = props::f32(instance, "Length", 5.0);
+					pieces.adorned.pixels = props::f32(instance, "Thickness", 1.0).max(0.0);
+					if pieces.adorned.pixels > 0.0 {
+						pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(1.0, 1.0, length), Geometry::Block, color, transparency, bright);
+					}
+				}
+				"ImageHandleAdornment" => {
+					let [width, height] = props::vec2(instance, "Size", [1.0, 1.0]);
+					let image = props::content(instance, &["ImageContent", "Image"]).unwrap_or_else(|| DEFAULT_IMAGE.into());
+					pieces.image(at, Vec3::new(width, height, FACE_DEPTH), image, color, transparency);
 				}
 				_ => {}
 			}
@@ -150,13 +415,33 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 	pieces.parts
 }
 
+/// How deep the flat pieces are: an image, a selected face.
+const FACE_DEPTH: f32 = 0.02;
+/// ImageHandleAdornment.ImageContent "defaults to" this one.
+const DEFAULT_IMAGE: &str = "rbxasset://textures/SurfacesDefault.png";
+
 struct Pieces<'a> {
 	path: &'a str,
 	class: &'a str,
+	adorned: Adorned,
+	double_sided: bool,
 	parts: Vec<Part>,
 }
 
 impl Pieces<'_> {
+	/// An image on the front of a flat piece that itself doesn't show, and on its back where the adornment is double-sided.
+	fn image(&mut self, cframe: Affine3A, size: Vec3, texture: String, color: Vec3, transparency: f32) {
+		let count = self.parts.len();
+		self.piece(cframe, size, Geometry::Block, color, 0.0, 1.0);
+		let double_sided = self.double_sided;
+		for part in &mut self.parts[count..] {
+			part.transparency = 1.0;
+			for face in [5, 2].into_iter().take(1 + double_sided as usize) {
+				part.decals.push(Decal { face, texture: texture.clone(), color, transparency, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2], surface: Default::default() });
+			}
+		}
+	}
+
 	fn piece(&mut self, cframe: Affine3A, size: Vec3, geometry: Geometry, color: Vec3, transparency: f32, bright: f32) {
 		if !size.is_finite() || size.min_element() <= 0.0 || !cframe.is_finite() || transparency >= 1.0 {
 			return;
@@ -174,7 +459,8 @@ impl Pieces<'_> {
 			reflectance: 0.0,
 			cast_shadow: false,
 			shadow_only: false,
-			double_sided: false,
+			double_sided: self.double_sided,
+			adorned: Some(self.adorned),
 			texture: None,
 			vertex_color: Vec3::ONE,
 			surface_appearance: None,
@@ -248,7 +534,7 @@ mod tests {
 		}), "on the cube's edges");
 
 		let sphere = pieces("Sphere");
-		assert_eq!((sphere.len(), sphere[0].geometry.clone()), (1, Geometry::Ball));
+		assert!(sphere.len() == 1 && sphere[0].adorned.is_some_and(|adorned| adorned.outline), "an outline, its surface unseen");
 		assert!((sphere[0].size - Vec3::splat(2.4)).abs().max_element() < 1e-5 && (sphere[0].color.y - super::BRIGHT).abs() < 1e-5);
 
 		let handle = &pieces("Handle")[0];
@@ -261,7 +547,7 @@ mod tests {
 		assert_eq!((cone.geometry.clone(), cone.size), (Geometry::Cone, Vec3::new(2.0, 2.0, 2.0)));
 		assert!((at(cone) - Vec3::new(0.0, 1.5, -1.0)).length() < 1e-5, "its middle halfway to its point: {:?}", at(cone));
 		let line = &pieces("Line")[0];
-		assert!((at(line) - Vec3::new(0.0, 1.5, -2.0)).length() < 1e-5 && (line.size.z - 4.0).abs() < 1e-5 && (line.size.x - 10.0 * super::LINE_PER_THICKNESS).abs() < 1e-6);
+		assert!((at(line) - Vec3::new(0.0, 1.5, -2.0)).length() < 1e-5 && (line.size.z - 4.0).abs() < 1e-5 && line.adorned.is_some_and(|adorned| adorned.pixels == 10.0));
 		assert!(pieces("Hidden").is_empty() && pieces("Unadorned").is_empty());
 		assert!(scene.parts.iter().filter(|part| super::is_piece(part)).all(|part| !part.cast_shadow));
 	}

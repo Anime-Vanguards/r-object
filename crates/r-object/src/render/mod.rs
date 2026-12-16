@@ -1571,6 +1571,7 @@ mod surface_tests {
 			composite: None,
 			seed: 0,
 			collision: None,
+			adorned: None,
 			referent: None,
 		};
 		assert_eq!(surface_groups(&block(256, Geometry::Block)), 2 | 1 << 4 | 2 << 8 | 3 << 12 | 4 << 16);
@@ -2404,6 +2405,12 @@ fn cache_budget(name: &str, default_mb: u64) -> u64 {
 	std::env::var(format!("R_OBJECT_{name}_CACHE_MB")).ok().and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(default_mb) << 20
 }
 
+/// How far back a see-through part sorts: one drawn over the world comes after everything in it, a higher order after a lower.
+fn part_depth(camera: &camera::Camera, draw: &DrawItem) -> f32 {
+	let depth = camera.depth(draw.center) + PART_SORT_BACK;
+	draw.on_top.map_or(depth, |order| -1e6 * (order + 2) as f32 + depth.clamp(0.0, 1e5))
+}
+
 /// A part's draw: which mesh and index range, its instance slot and material bind group.
 #[derive(Clone)]
 struct DrawItem {
@@ -2444,6 +2451,8 @@ struct DrawItem {
 	/// An invisible part a Highlight covers, drawn only into the Highlights' mask, or a shadow-only
 	/// part, drawn only into the shadow maps
 	highlight_only: bool,
+	/// Drawn over the world without a depth test, in this order.
+	on_top: Option<i32>,
 	/// Drawn into the ambient occlusion's depth and normals when opaque (not a joint's pin and disc:
 	/// [`Renderer::push_joints`])
 	occludes: bool,
@@ -2465,6 +2474,7 @@ impl DrawItem {
 			&& self.instance == other.instance
 			&& (self.transparent, self.double_sided, self.casts_shadow, self.casts_light_shadow, self.shadow_cutout, self.decal, self.forcefield, self.write_depth, self.glass, self.highlight_only, self.occludes)
 				== (other.transparent, other.double_sided, other.casts_shadow, other.casts_light_shadow, other.shadow_cutout, other.decal, other.forcefield, other.write_depth, other.glass, other.highlight_only, other.occludes)
+			&& self.on_top == other.on_top
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
 			&& self.bound.0.to_array().map(f32::to_bits) == other.bound.0.to_array().map(f32::to_bits)
 			&& self.bound.1.to_bits() == other.bound.1.to_bits()
@@ -6930,7 +6940,12 @@ impl Renderer {
 			let adornment = crate::scene::constraints::is_piece(part);
 			// a SelectionBox's, SelectionSphere's or HandleAdornment's piece is unlit, its Color² at a skybox texel's radiance
 			// (SHADING_UNLIT, scene::adornments), and leaves the occlusion out
-			let unlit = crate::scene::adornments::is_piece(part);
+			let piece = crate::scene::adornments::is_piece(part);
+			let adorned = part.adorned.unwrap_or_default();
+			let (unlit, on_top) = (piece && !adorned.lit, adorned.on_top);
+			if piece {
+				flags &= !TEX_VERTEX_COLOR;
+			}
 			let (mesh, local, is_mesh) = match mesh {
 				Ok((mesh, skin_stable)) => {
 					stable &= skin_stable;
@@ -7154,6 +7169,7 @@ impl Renderer {
 					glass: false,
 					decal_order: (part_index, decal.z_index, decal_index as u32),
 					highlight_only: false,
+					on_top: None,
 					occludes: true,
 				});
 			}
@@ -7313,7 +7329,7 @@ impl Renderer {
 				specular: [specular[0], detail.map_or(0.0, |detail| detail.layer as f32), if normal_linear { 1.0 } else { 0.0 }, normal_strength],
 				material: [emission.x, emission.y, emission.z, noise_frequency],
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
-				texture: [far[0], far[1], if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
+				texture: [if unlit { adorned.pixels } else { far[0] }, if unlit { adorned.outline as u32 as f32 } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
 				tint: [tint.x, tint.y, tint.z, normal_falloff.0],
 				lobe: [lobe.1, lobe.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
@@ -7330,7 +7346,7 @@ impl Renderer {
 			// OPAQUE_TRANSPARENCY it draws like any part, a SpecialMesh's triangles depth-tested among themselves
 			// (the classic red cap's raised logo before the patch behind it, drawn later in its mesh)
 			let texture_alpha = flags & TEX_ALPHA_TRANSPARENCY != 0;
-			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only;
+			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some();
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
 			let casts = part.cast_shadow && (part.shadow_only || (crate::scene::casts_shadow(part.transparency) && !highlight_only));
@@ -7391,7 +7407,8 @@ impl Renderer {
 				glass: params.shading == materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only,
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
-				occludes: !adornment && !unlit,
+				on_top,
+				occludes: !adornment && !piece,
 			});
 			let draws_before_joints = draws.len();
 			if !highlight_only && !part.shadow_only {
@@ -7475,6 +7492,7 @@ impl Renderer {
 					glass: false,
 					decal_order: (0, 0, 0),
 					highlight_only: false,
+					on_top: None,
 					// the client's occlusion leaves joints out: the face round a pin stays as bright as the
 					// rest of it, and the pin as its top (geo1 top and side views: 182 and 127 to the edge)
 					occludes: false,
@@ -9641,12 +9659,12 @@ impl Renderer {
 				if draw.decal {
 					st_decals.push(draw);
 				} else {
-					trans.push((camera.depth(draw.center) + PART_SORT_BACK, Blended::Part(draw)));
+					trans.push((part_depth(&camera, draw), Blended::Part(draw)));
 				}
 			}
 			(trans, st_decals)
 		} else {
-			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.decal && (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (camera.depth(draw.center) + PART_SORT_BACK, Blended::Part(draw))).collect();
+			let trans = visible_draws.iter().copied().filter(|draw| draw.transparent && !draw.decal && (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth)).map(|draw| (part_depth(&camera, draw), Blended::Part(draw))).collect();
 			let st_decals = visible_draws.iter().copied().filter(|draw| draw.decal && draw.transparent).collect();
 			(trans, st_decals)
 		};
@@ -10215,7 +10233,7 @@ impl Renderer {
 							pass.set_pipeline(self.pipelines.cutout_depth(samples, draw.double_sided));
 							pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
 						}
-						pass.set_pipeline(self.pipelines.transparent(samples, draw.double_sided));
+						pass.set_pipeline(if draw.on_top.is_some() { self.pipelines.on_top(samples, draw.double_sided) } else { self.pipelines.transparent(samples, draw.double_sided) });
 						pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
 					}
 					Blended::Decal(draw) => {
@@ -12427,7 +12445,7 @@ mod vertex_colour_tests {
 			scene.environment.global_shadows = false;
 			if let Some((map, alpha_mode)) = appearance {
 				Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
+					pixelated: false,
 					color_map: Some(map),
 					normal_map: None,
 					metalness_map: None,
@@ -13903,7 +13921,7 @@ mod camera_reuse_tests {
 		model.part(&PartSpec { name: "Block".into(), size: Vec3::splat(4.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
+			pixelated: false,
 			color_map: Some(png_uri),
 			normal_map: None,
 			metalness_map: None,
@@ -14124,7 +14142,7 @@ mod camera_reuse_tests {
 				let p = Arc::make_mut(part);
 				p.surfaces = [0; 6];
 				p.surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
+					pixelated: false,
 					color_map: Some("rbxassetid://86255662727309".into()),
 					normal_map: None,
 					metalness_map: Some("rbxassetid://86255662727310".into()),
@@ -14299,7 +14317,7 @@ mod camera_reuse_tests {
 		model.part(&PartSpec { name: "Panel".into(), size: Vec3::new(6.0, 6.0, 1.0), color: [255, 255, 255], ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
+			pixelated: false,
 			color_map: Some(tex_uri),
 			normal_map: None,
 			metalness_map: None,
@@ -15094,6 +15112,7 @@ mod composited_body_part_tests {
 			composite: None,
 			seed: 0,
 			collision: None,
+			adorned: None,
 			referent: None,
 		};
 		let mesh = || Geometry::MeshPart { mesh: "rbxasset://avatar/meshes/torso.mesh".into(), initial_size: Vec3::new(2.0, 2.0, 1.0), fidelity: 0 };

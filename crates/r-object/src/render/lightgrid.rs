@@ -3893,6 +3893,7 @@ pub(super) mod tests {
 			composite: None,
 			seed: 0,
 			collision: None,
+			adorned: None,
 			referent: None,
 		}
 	}

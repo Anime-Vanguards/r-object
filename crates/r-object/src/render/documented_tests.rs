@@ -373,3 +373,67 @@ fn a_beam_or_trail_without_its_image_is_solid() {
 		assert!(solid == broken, "{class}: a texture that doesn't load draws as none");
 	}
 }
+
+/// The red picture of a part 6 studs wide standing in front of one adornment of a small part behind it.
+fn behind_a_wall(studio: &Studio, builder: InstanceBuilder) -> Vec<u8> {
+	let mut model = ModelBuilder::new("Docs");
+	let root = model.model;
+	model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(6.0, 6.0, 0.5), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -3.0)), color: [0; 3], ..Default::default() });
+	let target = model.part(&PartSpec { name: "Target".into(), size: Vec3::splat(0.2), color: [0; 3], ..Default::default() });
+	let adornment = model.child(root, builder.with_property("Color3", Color3::new(1.0, 1.0, 1.0)));
+	model.set(adornment, "Adornee", target);
+	studio.red(model, 0.0, |_| {})
+}
+
+/// HandleAdornment.AlwaysOnTop: "If true, forces this adornment to render on top of all 3D objects in the workspace."; ZIndex: "higher values
+/// drawing on top (in front) of lesser values. This drawing order will be respected even if an adornment is in front of or behind another
+/// adornment in the 3D space."
+#[test]
+fn an_adornment_always_on_top_shows_through_a_wall() {
+	let studio = Studio::new("on-top");
+	let ball = |on_top: bool| InstanceBuilder::new("SphereHandleAdornment").with_property("AlwaysOnTop", on_top).with_property("ZIndex", 1i32);
+	assert!(pixel(&behind_a_wall(&studio, ball(false)), 48, 48) < 10);
+	assert!(pixel(&behind_a_wall(&studio, ball(true)), 48, 48) > 120);
+	let nearer_wins = |near: i32, far: i32| {
+		let mut model = ModelBuilder::new("Docs");
+		let root = model.model;
+		let target = model.part(&PartSpec { name: "Target".into(), size: Vec3::splat(0.2), ..Default::default() });
+		for (z, z_index, color) in [(-2.0f32, near, 1.0f32), (2.0, far, 0.0)] {
+			let adornment = model.child(root, ball(true).with_property("ZIndex", z_index).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Z * z))).with_property("Color3", Color3::new(color, 0.0, 0.0)));
+			model.set(adornment, "Adornee", target);
+		}
+		pixel(&studio.red(model, 0.0, |_| {}), 48, 48) > 120
+	};
+	assert!(nearer_wins(2, 1) && !nearer_wins(1, 2));
+}
+
+/// LineHandleAdornment.Thickness: "The thickness of the line in pixels."
+#[test]
+fn a_line_is_as_many_pixels_wide_near_and_far() {
+	let studio = Studio::new("line");
+	for away in [0.0f32, 40.0] {
+		let mut model = ModelBuilder::new("Docs");
+		let root = model.model;
+		let target = model.part(&PartSpec { name: "Target".into(), size: Vec3::splat(0.2), transparency: 1.0, cframe: Affine3A::from_translation(Vec3::Z * away), ..Default::default() });
+		let upright = Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2) * Affine3A::from_translation(Vec3::Z * 50.0);
+		let line = model.child(root, InstanceBuilder::new("LineHandleAdornment").with_property("Length", 100.0f32).with_property("Thickness", 6.0f32).with_property("CFrame", cframe(upright)).with_property("Color3", Color3::new(1.0, 1.0, 1.0)));
+		model.set(line, "Adornee", target);
+		let picture = studio.red(model, 0.0, |_| {});
+		let wide = (0..SIDE).filter(|&x| pixel(&picture, x, 48) > 100).count() as i32;
+		assert!((wide - 6).abs() <= 1, "{wide} pixels wide, {away} studs further away");
+	}
+}
+
+/// SelectionSphere: "a ring/outline in addition to a surface": the outline's middle is empty.
+#[test]
+fn a_selection_spheres_outline_is_a_ring() {
+	let studio = Studio::new("ring");
+	let mut model = ModelBuilder::new("Docs");
+	let root = model.model;
+	let target = model.part(&PartSpec { name: "Target".into(), size: Vec3::splat(3.0), transparency: 1.0, ..Default::default() });
+	let sphere = model.child(root, InstanceBuilder::new("SelectionSphere").with_property("Color3", Color3::new(1.0, 1.0, 1.0)));
+	model.set(sphere, "Adornee", target);
+	let picture = studio.red(model, 0.0, |_| {});
+	assert!(pixel(&picture, 48, 48) < 10);
+	assert!((0..48).any(|x| pixel(&picture, x, 48) > 100) && (49..SIDE).any(|x| pixel(&picture, x, 48) > 100));
+}

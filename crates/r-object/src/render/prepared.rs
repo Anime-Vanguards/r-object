@@ -653,6 +653,7 @@ impl Key {
 			seed,
 			// read by the collisions-only view, which makes parts of its own: no pixel of this part
 			collision: _,
+			adorned,
 			// which instance it came from: no pixel either
 			referent: _,
 		} = part;
@@ -709,6 +710,13 @@ impl Key {
 		});
 		self.optional(*body_part, |key, part| key.number(part as u64));
 		self.number(*in_character as u64);
+		self.optional(adorned.as_ref(), |key, adorned| {
+			let crate::scene::Adorned { lit, on_top, pixels, outline } = adorned;
+			key.number(*lit as u64);
+			key.number(*outline as u64);
+			key.floats(&[*pixels]);
+			key.optional(*on_top, |key, order| key.number(order as i64 as u64));
+		});
 		self.optional(composite.as_ref(), |key, composite| {
 			let crate::scene::character::Composite { layout, colors, pants, shirt, graphic, overlay } = composite;
 			key.number(*layout as u64);

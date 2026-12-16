@@ -1068,7 +1068,7 @@ impl CachedBirth {
 			stream: birth.stream,
 			index: birth.index,
 			cframe: birth.cframe,
-				inherited: inherited(emitter, birth),
+			inherited: inherited(emitter, birth),
 			size: birth.size,
 			lifetime,
 			start,

@@ -1133,6 +1133,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		body_part: character.as_ref().map(|character| character.rig_type),
 		composite: None,
 		in_character: characters.holds(document, instance),
+		adorned: None,
 		seed,
 		collision,
 		referent: Some(referent),

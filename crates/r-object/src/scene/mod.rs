@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use glam::{Affine3A, Vec3};
 
+pub use adornments::Adorned;
 pub use bones::Skeleton;
 pub use beams::Beam;
 pub use environment::Environment;
@@ -412,6 +413,8 @@ pub struct Part {
 	/// A part of a Humanoid's model, at any depth (its body parts, its accessories' handles, anything else in it;
 	/// [`character::Characters::holds`]): see [`opaque_transparency`].
 	pub in_character: bool,
+	/// What an adornment's piece has that a part doesn't.
+	pub adorned: Option<Adorned>,
 	/// Stands in for what Studio draws at random per part (some materials' texture offset, the
 	/// Organic noise offset; notes/materials.md "Random offsets"): [`part_seed`] of the part's position
 	/// and size as loaded. Studio draws them once per part and load (material-offsets), not again as

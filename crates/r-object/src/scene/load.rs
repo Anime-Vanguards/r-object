@@ -71,7 +71,19 @@ impl LightingCopy {
 
 /// Where a playback finds the Terrain's Clouds: their path in a place (a recording's target).
 /// The services besides the Workspace from which a Highlight lights its Adornee.
-const ADORNING_SERVICES: [&str; 4] = ["StarterPlayer", "StarterGui", "StarterPack", "ReplicatedStorage"];
+const ADORNING_SERVICES: [&str; 6] = ["StarterPlayer", "StarterGui", "StarterPack", "ReplicatedStorage", "PlayerGui", "Players"];
+/// Whether a 3D adornment sits where GUI objects are drawn from, besides the Workspace.
+fn drawn_from_gui(dom: &WeakDom, instance: &rbx_dom_weak::Instance) -> bool {
+	let mut current = dom.get_by_ref(instance.parent());
+	while let Some(above) = current {
+		if matches!(above.class.as_str(), "StarterGui" | "PlayerGui") {
+			return true;
+		}
+		current = dom.get_by_ref(above.parent());
+	}
+	false
+}
+
 pub const CLOUDS_PATH: [&str; 3] = ["Workspace", "Terrain", "Clouds"];
 
 /// The first child of `parent` of class `class`.
@@ -445,7 +457,8 @@ impl Document {
 			let services = dom.root().children().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|service| ADORNING_SERVICES.contains(&service.class.as_str())));
 			let mut stack: Vec<Ref> = services.collect();
 			while let Some(instance) = stack.pop().and_then(|referent| dom.get_by_ref(referent)) {
-				if instance.class == "Highlight" && super::props::reference(instance, "Adornee").is_some() {
+				let adorns = instance.class == "Highlight" || super::adornments::is_drawn_class(instance.class.as_str()) && drawn_from_gui(&dom, instance);
+				if adorns && super::props::reference(instance, "Adornee").is_some() {
 					roots.push(instance.referent());
 				} else {
 					stack.extend(instance.children().iter().rev().copied());

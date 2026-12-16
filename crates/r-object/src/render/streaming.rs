@@ -1145,7 +1145,7 @@ mod tests {
 			}),
 			ImageKind::Map | ImageKind::Pack => {
 				part.surface_appearance = Some(SurfaceAppearance {
-				pixelated: false,
+					pixelated: false,
 					color_map: Some(uri.into()),
 					normal_map: None,
 					metalness_map: None,
@@ -1246,7 +1246,7 @@ mod tests {
 		let mut world = crate::scene::extract::extract(&model.into_document());
 		world.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None });
 		Arc::make_mut(&mut world.parts[0]).surface_appearance = Some(SurfaceAppearance {
-				pixelated: false,
+			pixelated: false,
 			color_map: Some(uri.into()),
 			normal_map: None,
 			metalness_map: None,
