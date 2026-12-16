@@ -1,0 +1,317 @@
+//! What Roblox's public documentation (Roblox/creator-docs at 922ac3d7) says about how Lighting, its children and light
+//! sources look, one test per quoted sentence. What is read from the properties: `scene/docs_light_tests.rs`.
+
+use rbx_dom_weak::InstanceBuilder;
+use rbx_dom_weak::types::{Color3, Enum, Variant};
+
+use super::*;
+use crate::scene::build::{ModelBuilder, PartSpec};
+use crate::scene::environment::{Atmosphere, Sky};
+
+struct Views {
+	renderer: Renderer,
+	state: std::path::PathBuf,
+}
+
+impl Views {
+	fn new() -> Self {
+		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		let state = std::env::temp_dir().join(format!("r-object-docs-light-test-{}-{id}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+	}
+
+	fn draw(&self, scene: &Scene, view: &ViewRequest) -> Vec<[f32; 3]> {
+		let (images, _) = self.renderer.render(scene, std::slice::from_ref(view)).expect("a render");
+		images[0].rgba.chunks(4).map(|pixel| [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32]).collect()
+	}
+
+	/// The picture's middle pixel, 0 to 255.
+	fn middle(&self, scene: &Scene, view: &ViewRequest) -> [f32; 3] {
+		self.draw(scene, view)[((view.height / 2) * view.width + view.width / 2) as usize]
+	}
+}
+
+impl Drop for Views {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.state);
+	}
+}
+
+fn view(eye: Vec3, target: Vec3) -> ViewRequest {
+	ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 }, background: Background::Color([0.0, 0.0, 0.0]), bloom: false, ..Default::default() }
+}
+
+const UP: Vec3 = Vec3::new(0.0, 40.0, 1.0);
+
+/// `parts` under a Lighting without any light but what `properties` and `children` give it.
+fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> Scene {
+	let mut model = ModelBuilder::new("Docs");
+	for part in parts {
+		model.part(part);
+	}
+	let root = model.dom.root_ref();
+	let dark: [(&'static str, Variant); 7] = [
+		("LightingStyle", Enum::from_u32(0).into()),
+		("PrioritizeLightingQuality", true.into()),
+		("Brightness", 0.0f32.into()),
+		("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()),
+		("GlobalShadows", false.into()),
+		("EnvironmentDiffuseScale", 0.0f32.into()),
+		("EnvironmentSpecularScale", 0.0f32.into()),
+	];
+	let lighting = InstanceBuilder::new("Lighting").with_properties(dark).with_properties(properties.iter().cloned()).with_children(children);
+	model.child(root, lighting);
+	crate::scene::extract::extract(&model.into_document())
+}
+
+fn grey(level: f32) -> Variant {
+	Color3::new(level, level, level).into()
+}
+
+/// A slab whose top is at the origin's height, drawn whole by a [`view`] of the origin.
+fn slab(color: [u8; 3]) -> PartSpec {
+	PartSpec { name: "Slab".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -2.0, 0.0)), size: Vec3::new(80.0, 4.0, 80.0), color, cast_shadow: false, ..Default::default() }
+}
+
+#[test]
+fn outdoor_ambient_is_ignored_without_global_shadows() {
+	// reference/engine/classes/Lighting: "when `Class.Lighting.GlobalShadows|GlobalShadows` is disabled, there is no distinction
+	// between areas occluded from the sky and non-occluded areas. In this case, `OutdoorAmbient` will be ignored and the hue
+	// from the `Class.Lighting.Ambient|Ambient` property will be applied everywhere."
+	let views = Views::new();
+	let shown = |outdoor: f32, shadows: bool| views.middle(&scene(&[slab([200; 3])], &[("Ambient", Color3::new(0.6, 0.45, 0.3).into()), ("OutdoorAmbient", grey(outdoor)), ("GlobalShadows", shadows.into())], vec![]), &view(UP, Vec3::ZERO));
+	let alone = shown(0.0, false);
+	assert!(alone[0] > alone[1] && alone[1] > alone[2] && alone[2] > 5.0, "Ambient's own hue: {alone:?}");
+	assert_eq!(shown(0.8, false), alone, "OutdoorAmbient does nothing");
+	assert!(shown(0.8, true)[2] > alone[2] + 40.0, "and lights the open with GlobalShadows on");
+}
+
+#[test]
+fn outdoor_ambient_is_at_least_ambient() {
+	// reference/engine/classes/Lighting, OutdoorAmbient: "The effective `OutdoorAmbient` value is clamped to be greater than or
+	// equal to `Class.Lighting.Ambient|Ambient` in all channels"
+	let views = Views::new();
+	let shown = |ambient: [f32; 3], outdoor: [f32; 3]| {
+		let color = |[r, g, b]: [f32; 3]| Variant::from(Color3::new(r, g, b));
+		views.middle(&scene(&[slab([200; 3])], &[("Ambient", color(ambient)), ("OutdoorAmbient", color(outdoor)), ("GlobalShadows", true.into())], vec![]), &view(UP, Vec3::ZERO))
+	};
+	let (clamped, effective) = (shown([0.6, 0.1, 0.3], [0.2, 0.5, 0.3]), shown([0.0; 3], [0.6, 0.5, 0.3]));
+	assert!(clamped.iter().zip(effective).all(|(a, b)| (a - b).abs() <= 1.0), "{clamped:?} against {effective:?}");
+}
+
+/// The level of a flat wall's face towards the sun and of its other face.
+fn faces(views: &Views, properties: &[(&'static str, Variant)]) -> [[f32; 3]; 2] {
+	// noon at the latitude of the earth's tilt: the sun is overhead
+	let mut all = vec![("ClockTime", Variant::from(12.0f32)), ("GeographicLatitude", 23.5f32.into()), ("Brightness", 1.0f32.into())];
+	all.extend(properties.iter().cloned());
+	let scene = scene(&[PartSpec { cframe: Affine3A::IDENTITY, size: Vec3::new(80.0, 4.0, 80.0), ..slab([200; 3]) }], &all, vec![]);
+	[Vec3::new(0.0, 40.0, 1.0), Vec3::new(0.0, -40.0, 1.0)].map(|eye| views.middle(&scene, &view(eye, Vec3::ZERO)))
+}
+
+#[test]
+fn color_shift_top_colours_the_faces_towards_the_sun_only() {
+	// reference/engine/classes/Lighting, ColorShift_Top: "Where the sun is directly overhead a `Class.BasePart`, the shift in
+	// color will only apply to the top surface."
+	let views = Views::new();
+	// (this style lights the faces turned away from the sun too)
+	let style = [("LightingStyle", Variant::from(Enum::from_u32(1))), ("PrioritizeLightingQuality", false.into())];
+	let [plain_top, plain_bottom] = faces(&views, &style);
+	assert!(plain_bottom[0] > 10.0, "{plain_bottom:?}");
+	let [soft, quality] = style;
+	let [top, bottom] = faces(&views, &[soft, quality, ("ColorShift_Top", Color3::new(1.0, 0.0, 0.0).into())]);
+	assert!(top[0] - top[2] > plain_top[0] - plain_top[2] + 20.0, "{top:?} against {plain_top:?}");
+	assert_eq!(bottom, plain_bottom);
+}
+
+#[test]
+fn color_shift_bottom_colours_the_faces_away_from_the_sun_only() {
+	// reference/engine/classes/Lighting, ColorShift_Bottom: "The hue represented in light reflected in the opposite surfaces to
+	// those facing the sun or moon."; "Where the sun is directly overhead a `Class.BasePart`, the shift in color will only apply
+	// to the bottom surface. This effect can be increased or reduced by altering `Class.Lighting.Brightness|Brightness`."; "the
+	// influence of `ColorShift_Bottom` can be very hard to identify when `Class.Lighting.GlobalShadows|GlobalShadows` is enabled"
+	let views = Views::new();
+	let blue = ("ColorShift_Bottom", Variant::from(Color3::new(0.0, 0.0, 1.0)));
+	let tint = |pixel: [f32; 3]| pixel[2] - pixel[0];
+	let [plain_top, _] = faces(&views, &[]);
+	let [top, bottom] = faces(&views, std::slice::from_ref(&blue));
+	assert_eq!(top, plain_top);
+	assert!(tint(bottom) > 20.0, "{bottom:?}");
+	let [_, dimmer] = faces(&views, &[blue.clone(), ("Brightness", 0.25f32.into())]);
+	assert!(tint(dimmer) < tint(bottom) - 5.0 && tint(dimmer) > 0.0, "Brightness 0.25: {dimmer:?}, 1: {bottom:?}");
+	let [_, shadowed] = faces(&views, &[blue, ("GlobalShadows", true.into())]);
+	assert!(tint(shadowed) > 0.0 && tint(shadowed) < tint(bottom) * 0.6, "GlobalShadows on: {shadowed:?}, off: {bottom:?}");
+}
+
+#[test]
+fn exposure_compensation_doubles_per_step_and_stops_at_5() {
+	// reference/engine/classes/Lighting, ExposureCompensation: "has a range from `-5` to `5`. A value of `1` indicates twice as
+	// much exposure and `-1` means half as much exposure."
+	let views = Views::new();
+	let light = |exposure: f32, scale: f32| {
+		let request = ViewRequest { linear_scale: Some(scale), ..view(UP, Vec3::ZERO) };
+		let shown = views.middle(&scene(&[slab([200; 3])], &[("Ambient", grey(0.5)), ("ExposureCompensation", exposure.into())], vec![]), &request)[0] / 255.0;
+		shown * shown
+	};
+	let one = light(0.0, 1.0);
+	assert!(one > 0.02 && one < 0.4, "{one}");
+	assert!((light(1.0, 1.0) / one - 2.0).abs() < 0.06 && (light(-1.0, 1.0) / one - 0.5).abs() < 0.03, "{} {one} {}", light(1.0, 1.0), light(-1.0, 1.0));
+	assert_eq!(light(7.0, 0.05), light(5.0, 0.05));
+	assert_eq!(light(-7.0, 20.0), light(-5.0, 20.0));
+	assert!(light(5.0, 0.05) > light(4.5, 0.05) && light(-5.0, 20.0) < light(-4.5, 20.0));
+}
+
+#[test]
+fn ambient_occlusion_intensity_scales_the_darkening() {
+	// reference/engine/classes/Lighting, AmbientOcclusionIntensity: "The range is `0` to `1` with a default of `1`. This property
+	// scales all ambient occlusion equally: `0` turns ambient occlusion off on all devices and `1` applies it fully."
+	let views = Views::new();
+	let floor = PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(100.0, 1.0, 100.0), color: [220; 3], ..Default::default() };
+	let block = PartSpec { name: "Box".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 4.0, 0.0)), size: Vec3::splat(8.0), color: [220; 3], ..Default::default() };
+	let corner = |intensity: Option<f32>| {
+		let mut properties = vec![("Ambient", grey(0.6))];
+		properties.extend(intensity.map(|intensity| ("AmbientOcclusionIntensity", Variant::from(intensity))));
+		let request = ViewRequest { width: 320, height: 180, ..view(Vec3::new(0.0, 20.0, 30.0), Vec3::new(0.0, 0.0, 4.3)) };
+		views.middle(&scene(&[floor.clone(), block.clone()], &properties, vec![]), &request)[0]
+	};
+	let (full, none) = (corner(None), corner(Some(0.0)));
+	assert!(full < none - 6.0, "by default the floor by the box is darkened: {full} against {none}");
+	assert_eq!((corner(Some(1.0)), corner(Some(3.0)), corner(Some(-1.0))), (full, full, none));
+	let half = corner(Some(0.5));
+	assert!(half > full + 2.0 && half < none - 2.0, "half of it: {full}, {half}, {none}");
+}
+
+/// Two boards 2 apart across the view, a black one and a white one, facing the camera at the origin `distance` away.
+fn boards(distance: f32) -> [PartSpec; 2] {
+	let width = distance * 0.2;
+	[(-0.5, [0; 3]), (0.5, [255; 3])].map(|(side, color)| PartSpec {
+		name: format!("Board{side}"),
+		cframe: Affine3A::from_translation(Vec3::new(side * width, 0.0, -distance - 0.5)),
+		size: Vec3::new(width, width, 1.0),
+		color,
+		cast_shadow: false,
+		..Default::default()
+	})
+}
+
+/// The [`boards`]' levels, black first.
+fn board_levels(views: &Views, distance: f32, properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> [f32; 2] {
+	let mut all = vec![("Ambient", grey(0.5))];
+	all.extend(properties.iter().cloned());
+	let pixels = views.draw(&scene(&boards(distance), &all, children), &ViewRequest { width: 65, height: 65, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+	// (right of the picture is +X here: the camera looks along -Z)
+	[65 * 32 + 28, 65 * 32 + 36].map(|at| pixels[at][0])
+}
+
+#[test]
+fn fog_starts_at_fog_start_and_is_opaque_at_fog_end() {
+	// reference/engine/classes/Lighting: FogStart, "The depth ... at which fog begins to show"; FogEnd, "at which fog will be
+	// completely opaque"
+	let views = Views::new();
+	let fog = |start: f32, end: f32| board_levels(&views, 100.0, &[("FogColor", grey(0.6)), ("FogStart", start.into()), ("FogEnd", end.into())], vec![]);
+	let clear = fog(1.0e5, 2.0e5);
+	assert!(clear[0] < 10.0 && clear[1] > 60.0, "{clear:?}");
+	assert_eq!(fog(105.0, 300.0), clear, "nearer than FogStart");
+	let opaque = fog(10.0, 95.0);
+	assert!(opaque[0] > 60.0 && (opaque[0] - opaque[1]).abs() <= 1.0, "past FogEnd both boards are the fog: {opaque:?}");
+	let between = fog(10.0, 250.0);
+	assert!(between[0] > clear[0] + 10.0 && between[1] - between[0] > 5.0, "{between:?}");
+}
+
+/// The share of a surface's own light that reaches the camera through an Atmosphere: the light between the two [`boards`].
+fn through_atmosphere(views: &Views, distance: f32, properties: &[(&'static str, f32)]) -> f32 {
+	let atmosphere = InstanceBuilder::new("Atmosphere").with_properties(properties.iter().map(|&(name, value)| (name, Variant::from(value))));
+	let difference = |children: Vec<InstanceBuilder>| {
+		let mut scene = scene(&boards(distance), &[("Ambient", grey(0.5))], children);
+		// (a black sky: no textures to load, and no light of its own)
+		scene.environment.sky = scene.environment.sky.take().map(|sky| Sky { celestial_bodies_shown: false, ..sky });
+		let pixels = views.draw(&scene, &ViewRequest { width: 65, height: 65, linear_scale: Some(1.0), ..view(Vec3::ZERO, Vec3::NEG_Z) });
+		let light = |at: usize| (pixels[at][0] / 255.0).powi(2);
+		light(65 * 32 + 36) - light(65 * 32 + 28)
+	};
+	difference(vec![InstanceBuilder::new("Sky"), atmosphere]) / difference(vec![InstanceBuilder::new("Sky")])
+}
+
+#[test]
+fn a_denser_atmosphere_obscures_more() {
+	// reference/engine/classes/Atmosphere, Density: "The higher the density, the more particles and the more in-game
+	// objects/terrain will be obscured by them."
+	let views = Views::new();
+	let shares = [0.0, 0.3, 0.4, 0.6].map(|density| through_atmosphere(&views, 200.0, &[("Density", density)]));
+	assert!((shares[0] - 1.0).abs() < 0.03 && shares.windows(2).all(|pair| pair[1] < pair[0] - 0.01), "{shares:?}");
+}
+
+#[test]
+fn atmosphere_fog_begins_at_start_distance() {
+	// reference/engine/classes/Atmosphere, StartDistance: "In-game objects/terrain closer than this distance are not obscured by
+	// fog. Beyond it, fog builds up just as it does from the camera when this value is `0`"; "The default of `0` starts the fog
+	// at the camera. Negative values are clamped to `0`, and values above `100000` have the same effect as `100000`."
+	let views = Views::new();
+	let share = |distance: f32, start: f32| through_atmosphere(&views, distance, &[("Density", 0.45), ("StartDistance", start)]);
+	let near = share(100.0, 0.0);
+	assert!(near < 0.9, "{near}");
+	assert!((share(100.0, 150.0) - 1.0).abs() < 0.03, "closer than the start: {}", share(100.0, 150.0));
+	assert!((share(350.0, 250.0) - near).abs() < 0.03, "100 studs past the start: {} against {near}", share(350.0, 250.0));
+	assert!((through_atmosphere(&views, 100.0, &[("Density", 0.45)]) - near).abs() < 1e-6, "the default");
+	assert_eq!(share(100.0, -50.0), near);
+	let start = |start: f32| crate::scene::Environment { atmosphere_start_distance: start, ..Default::default() }.atmosphere_start();
+	assert_eq!((start(250_000.0), start(100_000.0), start(-1.0), start(f32::NAN)), (100_000.0, 100_000.0, 0.0, 0.0));
+}
+
+#[test]
+fn glare_and_decay_need_haze() {
+	// reference/engine/classes/Atmosphere: Glare, "Must be used with a `Class.Atmosphere.Haze` level higher than 0 to see any
+	// effect."; Decay, "Must be used with `Class.Atmosphere.Haze` and `Class.Atmosphere.Glare` levels higher than 0"
+	let sun = Vec3::new(0.0, 0.6, 0.8);
+	let sky = |haze: f32, glare: f32, decay: Vec3| {
+		let atmosphere = Atmosphere { density: 0.3, offset: 0.0, color: Vec3::ONE, decay, glare, haze };
+		let drawn = environment::AtmosphereSky::new(&atmosphere, [Vec3::splat(0.2); 6], (sun, Vec3::ONE), 2.0, Vec3::ONE);
+		[sun, Vec3::new(0.0, 0.3, -0.95).normalize()].map(|direction| drawn.sky(direction, Vec3::new(0.1, 0.2, 0.3)))
+	};
+	let (grey, red) = (Vec3::splat(0.5), Vec3::new(1.0, 0.2, 0.2));
+	assert_eq!(sky(0.0, 5.0, red), [Vec3::new(0.1, 0.2, 0.3); 2], "no Haze: the skybox as it is");
+	assert_eq!(sky(2.0, 0.0, red), sky(2.0, 0.0, grey), "no Glare: Decay changes nothing");
+	assert!(sky(2.0, 5.0, grey)[0].x > sky(2.0, 0.0, grey)[0].x, "the glare round the sun");
+	assert_ne!(sky(2.0, 5.0, red), sky(2.0, 5.0, grey));
+}
+
+#[test]
+fn the_sun_and_moon_are_at_most_60_degrees_wide() {
+	// reference/engine/classes/Sky: SunAngularSize and MoonAngularSize are "clamped to the range `[0, 60]`";
+	// environment/skybox.md: "you can disable only the sun and/or moon (while keeping the stars) by setting
+	// `Class.Sky.SunAngularSize|SunAngularSize` or `Class.Sky.MoonAngularSize|MoonAngularSize` to `0`"
+	let views = Views::new();
+	let widths = |size: f32, clock_time: f32| {
+		let environment = crate::scene::Environment { clock_time, sky: Some(Sky { sun_angular_size: size, moon_angular_size: size, ..Sky::default() }), ..Default::default() };
+		let bodies = views.renderer.celestial_bodies(&environment, &mut Vec::new());
+		let stars = star_uniform(&environment, Default::default(), 1)[0];
+		([bodies.sun[3], bodies.moon[3]].map(|half| half.atan().to_degrees() * 2.0), stars)
+	};
+	for (size, shown) in [(0.0, 0.0), (-5.0, 0.0), (30.0, 30.0), (60.0, 60.0), (90.0, 60.0), (500.0, 60.0)] {
+		let ((day, _), (night, stars)) = (widths(size, 12.0), widths(size, 0.0));
+		assert!((day[0] - shown).abs() < 1e-3, "a sun of {size}: {day:?}");
+		assert!((night[1] - shown).abs() < 1e-3, "a moon of {size}: {night:?}");
+		assert!(stars > 0.0, "the stars stay");
+	}
+}
+
+#[test]
+fn the_skybox_turns_about_y_then_x_then_z() {
+	// environment/skybox.md: "rotation is **applied** first around the **Y** axis, then **X**, and then **Z**"
+	let degrees = Vec3::new(30.0, 75.0, 20.0);
+	let turned = |v: Vec3| glam::Mat3::from_rotation_z(degrees.z.to_radians()) * (glam::Mat3::from_rotation_x(degrees.x.to_radians()) * (glam::Mat3::from_rotation_y(degrees.y.to_radians()) * v));
+	// (the sky looks the other way round: which way of the image a direction shows)
+	let image = environment::sky_rotation(degrees);
+	for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+		assert!((image * turned(axis)).distance(axis) < 1e-5, "{axis}");
+	}
+}
+
+#[test]
+fn the_near_plane_is_within_the_documented_range() {
+	// reference/engine/classes/Camera, NearPlaneZ: "is currently always between `-0.1` and `-0.5`"
+	assert!((0.1..=0.5).contains(&camera::CLIENT_NEAR));
+}

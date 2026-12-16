@@ -88,6 +88,12 @@ A `SurfaceGui` or `BillboardGui` with `ClipsDescendants` off shows what runs pas
 
 It needs an r-interface that reports how far the content reaches. With an older one, content is cut a quarter of the canvas plus 8 px past each side, and objects past the canvas are drawn.
 
+## Choices of our own
+
+Where Roblox's documentation names an effect and gives no strength or formula, `r-object` draws something that agrees with every documented sentence. These values are ours. They aren't measured or documented Roblox behavior:
+
+- **`ColorShift_Bottom`:** documented are the surfaces it colors (those facing away from the sun or moon), that `Brightness` scales it, and that it is very hard to identify under `GlobalShadows`. Our strength: the light the sun gives a surface that faces it, and a tenth of that under `GlobalShadows` (`COLOR_SHIFT_BOTTOM_SHADOWED`).
+
 ## Drawing a scene again
 
 `Renderer::render` keeps what does not depend on the camera between calls, so a host drawing the same `Scene` again and again from a moving camera (an editor's viewport) pays for it once:

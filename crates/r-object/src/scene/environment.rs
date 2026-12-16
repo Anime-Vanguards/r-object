@@ -27,6 +27,8 @@ pub struct Environment {
 	pub environment_diffuse_scale: f32,
 	pub environment_specular_scale: f32,
 	pub exposure_compensation: f32,
+	/// How much of the ambient occlusion is applied, 0 (none) to 1 (all of it).
+	pub ambient_occlusion_intensity: f32,
 	pub shadow_softness: f32,
 	pub global_shadows: bool,
 	/// The sun's shadow maps are drawn (off by the Lighting attribute [`super::NO_SUN_SHADOW_MAPS`]: a
@@ -37,6 +39,8 @@ pub struct Environment {
 	pub fog_end: f32,
 	pub sky: Option<Sky>,
 	pub atmosphere: Option<Atmosphere>,
+	/// The Atmosphere's `StartDistance`: how far from the camera its fog begins, in studs ([`Environment::atmosphere_start`]).
+	pub atmosphere_start_distance: f32,
 	pub effects: Vec<PostEffect>,
 	/// `Workspace.Terrain`'s Clouds, when enabled (not part of Lighting, but a place's look).
 	pub clouds: Option<Clouds>,
@@ -176,6 +180,7 @@ impl Default for Environment {
 			environment_diffuse_scale: 1.0,
 			environment_specular_scale: 1.0,
 			exposure_compensation: 0.0,
+			ambient_occlusion_intensity: 1.0,
 			shadow_softness: 0.2,
 			global_shadows: true,
 			sun_shadow_maps: true,
@@ -184,6 +189,7 @@ impl Default for Environment {
 			fog_end: 100000.0,
 			sky: None,
 			atmosphere: None,
+			atmosphere_start_distance: 0.0,
 			effects: Vec::new(),
 			clouds: None,
 			viewport: None,
@@ -272,28 +278,35 @@ impl Environment {
 	/// Reads a Lighting instance and its children (Sky, Atmosphere, enabled post effects).
 	pub fn from_lighting(dom: &WeakDom, lighting: &Instance) -> Self {
 		let fallback = Self::default();
+		// what a Lighting that doesn't hold the property has, where the documentation states it: the property database's
+		// Ambient, GlobalShadows and ShadowSoftness are others (https://create.roblox.com/docs/reference/engine/classes/Lighting)
+		let holds = |name: &str| lighting.properties.contains_key(&rbx_dom_weak::ustr(name));
+		let color = |name: &str, documented: Vec3| if holds(name) { props::color(lighting, name, documented) } else { documented };
+		let number = |name: &str, documented: f32| if holds(name) { props::f32(lighting, name, documented) } else { documented };
 		let mut environment = Self {
 			technology: props::enum_value(lighting, "Technology", fallback.technology),
 			lighting_style: props::enum_value(lighting, "LightingStyle", fallback.lighting_style),
 			prioritize_lighting_quality: props::bool(lighting, "PrioritizeLightingQuality", fallback.prioritize_lighting_quality),
-			ambient: props::color(lighting, "Ambient", fallback.ambient),
-			outdoor_ambient: props::color(lighting, "OutdoorAmbient", fallback.outdoor_ambient),
+			ambient: color("Ambient", Vec3::ZERO),
+			outdoor_ambient: color("OutdoorAmbient", Vec3::splat(127.0 / 255.0)),
 			brightness: props::f32(lighting, "Brightness", fallback.brightness),
 			clock_time: clock_time(lighting).unwrap_or(fallback.clock_time),
 			geographic_latitude: props::f32(lighting, "GeographicLatitude", fallback.geographic_latitude),
 			color_shift_top: props::color(lighting, "ColorShift_Top", fallback.color_shift_top),
 			color_shift_bottom: props::color(lighting, "ColorShift_Bottom", fallback.color_shift_bottom),
-			environment_diffuse_scale: props::f32(lighting, "EnvironmentDiffuseScale", fallback.environment_diffuse_scale),
-			environment_specular_scale: props::f32(lighting, "EnvironmentSpecularScale", fallback.environment_specular_scale),
-			exposure_compensation: props::f32(lighting, "ExposureCompensation", fallback.exposure_compensation),
-			shadow_softness: props::f32(lighting, "ShadowSoftness", fallback.shadow_softness),
-			global_shadows: props::bool(lighting, "GlobalShadows", fallback.global_shadows),
+			environment_diffuse_scale: number("EnvironmentDiffuseScale", 0.0),
+			environment_specular_scale: number("EnvironmentSpecularScale", 0.0),
+			exposure_compensation: number("ExposureCompensation", 0.0),
+			ambient_occlusion_intensity: props::f32(lighting, "AmbientOcclusionIntensity", 1.0),
+			shadow_softness: number("ShadowSoftness", 0.2),
+			global_shadows: !holds("GlobalShadows") || props::bool(lighting, "GlobalShadows", true),
 			sun_shadow_maps: !props::attribute_flag(lighting, super::NO_SUN_SHADOW_MAPS),
 			fog_color: props::color(lighting, "FogColor", fallback.fog_color),
 			fog_start: props::f32(lighting, "FogStart", fallback.fog_start),
 			fog_end: props::f32(lighting, "FogEnd", fallback.fog_end),
 			sky: None,
 			atmosphere: None,
+			atmosphere_start_distance: 0.0,
 			effects: Vec::new(),
 			clouds: None,
 			viewport: None,
@@ -327,6 +340,7 @@ impl Environment {
 			("EnvironmentDiffuseScale", self.environment_diffuse_scale.into()),
 			("EnvironmentSpecularScale", self.environment_specular_scale.into()),
 			("ExposureCompensation", self.exposure_compensation.into()),
+			("AmbientOcclusionIntensity", self.ambient_occlusion_intensity.into()),
 			("ShadowSoftness", self.shadow_softness.into()),
 			("GlobalShadows", self.global_shadows.into()),
 			("FogColor", color(self.fog_color)),
@@ -343,6 +357,16 @@ impl Environment {
 		self.atmosphere.filter(|_| self.sky.is_some())
 	}
 
+	/// `AmbientOcclusionIntensity` within its range, 0 to 1 (0 for a NaN).
+	pub fn ambient_occlusion_share(&self) -> f32 {
+		if self.ambient_occlusion_intensity.is_nan() { 0.0 } else { self.ambient_occlusion_intensity.clamp(0.0, 1.0) }
+	}
+
+	/// `Atmosphere.StartDistance` within its range, 0 to 100,000 studs (0 for a NaN).
+	pub fn atmosphere_start(&self) -> f32 {
+		if self.atmosphere_start_distance.is_nan() { 0.0 } else { self.atmosphere_start_distance.clamp(0.0, 100_000.0) }
+	}
+
 	/// Applies a Lighting child (Sky, Atmosphere, a post effect); other classes are ignored, and so is
 	/// one whose `Enabled` is false (a playback's way to keep a Sky or an Atmosphere, which have no
 	/// such property in Roblox, out until an effect brings it).
@@ -353,6 +377,7 @@ impl Environment {
 		match child.class.as_str() {
 			"Sky" => self.sky = Some(read_sky(child)),
 			"Atmosphere" => {
+				self.atmosphere_start_distance = props::f32(child, "StartDistance", 0.0);
 				self.atmosphere = Some(Atmosphere {
 					density: props::f32(child, "Density", 0.395),
 					offset: props::f32(child, "Offset", 0.0),

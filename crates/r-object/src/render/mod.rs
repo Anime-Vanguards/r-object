@@ -192,6 +192,8 @@ mod quality_tests;
 mod tone_tests;
 #[cfg(test)]
 mod sky_image_tests;
+#[cfg(test)]
+mod docs_light_tests;
 pub mod environment;
 pub mod geometry;
 pub mod gpu;
@@ -591,6 +593,8 @@ struct FrameUniform {
 	/// Where the view reads the light grid ([`light_box::uniform`])
 	light_box_low: [f32; 4],
 	light_box_high: [f32; 4],
+	/// The light ColorShift_Bottom adds to surfaces that face away from the sun or moon.
+	color_shift_bottom: [f32; 4],
 }
 
 #[repr(C)]
@@ -705,6 +709,8 @@ const SUN_WEIGHT: f32 = 1.109;
 const MOON_WEIGHT: f32 = 1.30;
 const SUN_ATMOSPHERE_WEIGHT: f32 = 2.82;
 const SUN_HAZE_LOSS: f32 = 0.39;
+/// The widest SunAngularSize and MoonAngularSize, in degrees.
+const BODY_WIDEST: f32 = 60.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -8979,6 +8985,8 @@ impl Renderer {
 		let sun_radiance = sun_strength * (environment.brightness * std::f32::consts::PI);
 		frame.sun_color = Vec4::from((sun_radiance, 0.0)).into();
 		frame.sun_untinted = Vec4::from((prepared.sun_strength * (environment.brightness * std::f32::consts::PI), 0.0)).into();
+		let shift_bottom = linear(environment.color_shift_bottom) * prepared.sun_strength * (environment.brightness * std::f32::consts::PI);
+		frame.color_shift_bottom = Vec4::from((shift_bottom * if environment.global_shadows { COLOR_SHIFT_BOTTOM_SHADOWED } else { 1.0 }, 0.0)).into();
 		// Terrain Clouds dim it by their cover towards it from the camera (notes/render.md "Clouds")
 		if environment.viewport.is_none() {
 			frame.cloud_sun = [clouds::sun_cover(&self.assets, camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
@@ -8989,7 +8997,10 @@ impl Renderer {
 		// (w: the light every surface shows at least, in a ViewportFrame's world alone)
 		let floor = environment.viewport.as_ref().map_or(0.0, |_| environment::viewport_floor());
 		frame.ambient = Vec4::from((ambient, floor)).into();
-		frame.outdoor_ambient = Vec4::from((linear(environment.outdoor_ambient) * AMBIENT_SCALE, 0.0)).into();
+		// (without GlobalShadows OutdoorAmbient is ignored and Ambient lights everything:
+		// https://create.roblox.com/docs/reference/engine/classes/Lighting#OutdoorAmbient)
+		let outdoor = if environment.global_shadows { linear(environment.outdoor_ambient) * AMBIENT_SCALE } else { ambient };
+		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
 		for (index, coefficient) in prepared.environment.sh.iter().enumerate() {
 			frame.sky_sh[index] = [coefficient.x, coefficient.y, coefficient.z, 0.0];
 		}
@@ -9008,7 +9019,7 @@ impl Renderer {
 		frame.environment = [
 			environment.environment_diffuse_scale,
 			environment.environment_specular_scale,
-			2f32.powf(environment.exposure_compensation),
+			2f32.powf(environment.exposure_compensation.clamp(-5.0, 5.0)),
 			(prepared.environment.specular_levels - 1) as f32,
 		];
 		// with GlobalShadows on, open OutdoorAmbient reads 0.986 of what it does with them off
@@ -9053,6 +9064,7 @@ impl Renderer {
 				frame.haze_light = light.map(|face| face.extend(0.0).to_array());
 				frame.haze_shape = [0.0, 0.0, 0.0, 1.0];
 			}
+			frame.haze_shape[0] = environment.atmosphere_start();
 		}
 
 		// the effects this view shows (the particles' notes kept for where they were made before)
@@ -9296,7 +9308,7 @@ impl Renderer {
 		let scene_depth_on = has_forcefield_or_glass || !particle_view.draws.is_empty() || depth_of_field.is_some() || sun_rays.is_some();
 		// the ambient occlusion, when the flat ambient or the sky's diffuse light shows (not in a
 		// ViewportFrame; from graphics quality level 20)
-		let ambient_lit = (environment.ambient.max_element() > 0.0 || environment.outdoor_ambient.max_element() > 0.0 || environment.environment_diffuse_scale > 0.0) && ambient_occlusion_enabled() && quality.ambient_occlusion && environment.viewport.is_none();
+		let ambient_lit = (environment.ambient.max_element() > 0.0 || environment.outdoor_ambient.max_element() > 0.0 || environment.environment_diffuse_scale > 0.0) && environment.ambient_occlusion_share() > 0.0 && ambient_occlusion_enabled() && quality.ambient_occlusion && environment.viewport.is_none();
 		let ao_on = ambient_lit && has_ao_surface;
 		let scene_depth = scene_depth_on.then(|| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
@@ -10866,7 +10878,7 @@ impl Renderer {
 				}
 				None => SUN_WEIGHT,
 			};
-			bodies.sun = [sun.x, sun.y, sun.z, (sky.sun_angular_size.min(179.0) * 0.5).to_radians().tan()];
+			bodies.sun = [sun.x, sun.y, sun.z, (sky.sun_angular_size.min(BODY_WIDEST) * 0.5).to_radians().tan()];
 			bodies.sun_texture = load(&sky.sun_texture);
 		}
 		let moon = environment::moon_direction(lighting.clock_time, lighting.geographic_latitude);
@@ -10875,7 +10887,7 @@ impl Renderer {
 		let moon_size = if lighting.sky.is_some() { sky.moon_angular_size } else { sky.moon_angular_size * 0.963 };
 		if moon.y > 0.0 && moon_size > 0.0 {
 			bodies.weights[1] = MOON_WEIGHT;
-			bodies.moon = [moon.x, moon.y, moon.z, (moon_size.min(179.0) * 0.5).to_radians().tan()];
+			bodies.moon = [moon.x, moon.y, moon.z, (moon_size.min(BODY_WIDEST) * 0.5).to_radians().tan()];
 			bodies.moon_texture = load(&sky.moon_texture);
 		}
 		bodies
@@ -10895,6 +10907,12 @@ fn tone_curve(environment: &crate::scene::Environment) -> f32 {
 
 /// `Enum.Technology.Compatibility`'s value.
 const TECHNOLOGY_COMPATIBILITY: u32 = 2;
+
+/// The share of ColorShift_Bottom's light that is drawn under GlobalShadows, where the documentation calls it "very hard to
+/// identify". OUR OWN CHOICE, like its strength without them (as much light as the sun gives the faces towards it): the
+/// documentation says which surfaces it colours and that Brightness scales it, and gives no strength
+/// (docs/rendering.md, "Choices of our own").
+const COLOR_SHIFT_BOTTOM_SHADOWED: f32 = 0.1;
 
 /// Whether the scene's Technology is Compatibility, which a Roblox client draws as Future through
 /// ColorGradingEffect's Retro tone curve: the scene board's technology and lighting-style groups (client 0.747,

@@ -142,7 +142,7 @@ fn vertex_glint(world: vec3<f32>, normal: vec3<f32>, instance: Instance) -> vec3
 // colour as shown, √albedo, times it (SHADING_JOINT).
 fn joint_light(normal: vec3<f32>) -> vec3<f32> {
 	let towards = dot(normal, frame.sun_direction.xyz);
-	let sun = (frame.sun_color.rgb * max(towards, 0.0) + frame.sun_untinted.rgb * sun_back_share(towards)) / PI;
+	let sun = (frame.sun_color.rgb * max(towards, 0.0) + frame.sun_untinted.rgb * sun_back_share(towards) + frame.color_shift_bottom.rgb * max(-towards, 0.0)) / PI;
 	return frame.ambient.rgb + LIGHT_GRID_SKY_CLOSED * (JOINT_SKY_SHARE * frame.environment.x) + sun;
 }
 
@@ -1100,7 +1100,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// faces turned from the sun, past the near sun's radius of the focus
 	let back = back_sun(input.world_position, geometric_normal, n, instance);
 	if (back > 0.0) {
-		color += surface.diffuse_weight * surface.albedo / PI * back * frame.sun_color.rgb * SURFACE_SUN;
+		// (untinted: ColorShift_Top is for the surfaces towards the sun)
+		color += surface.diffuse_weight * surface.albedo / PI * back * frame.sun_untinted.rgb * SURFACE_SUN;
+	}
+	let away = -dot(n, frame.sun_direction.xyz);
+	if (away > 0.0) {
+		color += surface.diffuse_weight * surface.albedo / PI * away * frame.color_shift_bottom.rgb;
 	}
 	let local = local_lights(surface, input.world_position, n, v, geometric_normal, input.clip.xy, bare);
 	color += local.light;
@@ -1122,6 +1127,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// 0.2 % off where it darkens by a third)
 		occlusion = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
 		occlusion *= occlusion;
+		// (outdoor_ambient.w: AmbientOcclusionIntensity)
+		occlusion = mix(1.0, occlusion, frame.outdoor_ambient.w);
 	}
 	let flat_light = surface.albedo * flat_ambient;
 	// the sky specular keeps 0.12 of itself where the grid is closed; with GlobalShadows on the open grid

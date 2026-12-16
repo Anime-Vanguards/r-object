@@ -94,6 +94,8 @@ struct Frame {
 	// lowest's w 1 when the sun's light is read only within it too
 	light_box_low: vec4<f32>,
 	light_box_high: vec4<f32>,
+	// the light ColorShift_Bottom adds to surfaces that face away from the sun or moon
+	color_shift_bottom: vec4<f32>,
 }
 
 
@@ -437,7 +439,8 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 // widest blur and the farthest the sky right behind them (atmosphere-mips), Offset keeping the
 // level from getting sharper than it allows (atmosphere-objects2).
 fn atmosphere_transmission(frame: Frame, distance: f32) -> f32 {
-	return exp(-frame.atmosphere.x * distance);
+	// (haze_shape.x: the Atmosphere's StartDistance, where its fog begins)
+	return exp(-frame.atmosphere.x * max(distance - frame.haze_shape.x, 0.0));
 }
 
 fn atmosphere_fog(frame: Frame, sky: texture_cube<f32>, sky_sampler: sampler, position: vec3<f32>, color: vec3<f32>, additive: f32) -> vec3<f32> {

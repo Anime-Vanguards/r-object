@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, bail};
 use rbx_dom_weak::types::{ContentType, Ref, Variant, VariantType};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
-use rbx_reflection::{ClassDescriptor, DataType, PropertyKind, PropertyMigration, PropertySerialization, ReflectionDatabase};
+use rbx_reflection::{ClassDescriptor, DataType, PropertyDescriptor, PropertyKind, PropertyMigration, PropertySerialization, ReflectionDatabase};
 
 /// A loaded file: the DOM and the instances to draw.
 pub struct Document {
@@ -172,6 +172,12 @@ fn reading() -> &'static Reading {
 			}
 		}
 		// each class with its superclasses' (a Texture's Decal.Texture, a Tool's BackpackItem.TextureId)
+		// documented properties newer than the database: an XML file's would be dropped
+		for (class_name, name) in [("Lighting", "AmbientOcclusionIntensity"), ("Atmosphere", "StartDistance")] {
+			if let Some(class) = database.classes.get_mut(class_name) {
+				class.properties.entry(name).or_insert_with(|| PropertyDescriptor::new(name, DataType::Value(VariantType::Float32)));
+			}
+		}
 		let mut content_ids: HashMap<&'static str, Vec<(Ustr, PropertyMigration<'static>)>> = HashMap::new();
 		let mut color3uint8_props: HashMap<&'static str, Vec<Ustr>> = HashMap::new();
 		let mut serializes_as: HashMap<&'static str, Vec<(Ustr, Ustr)>> = HashMap::new();
@@ -642,7 +648,9 @@ impl Document {
 	/// The Terrain's Clouds it draws: a Clouds in its Workspace's Terrain.
 	pub fn clouds(&self) -> Option<Ref> {
 		let dom = &self.dom;
-		child_of_class(dom, dom.root_ref(), "Workspace").and_then(|workspace| child_of_class(dom, workspace, "Terrain")).and_then(|terrain| child_of_class(dom, terrain, "Clouds"))
+		let terrain = child_of_class(dom, dom.root_ref(), "Workspace").and_then(|workspace| child_of_class(dom, workspace, "Terrain"))?;
+		let on = dom.get_by_ref(terrain)?.children().iter().copied().find(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "Clouds" && super::props::bool(child, "Enabled", true)));
+		on.or_else(|| child_of_class(dom, terrain, "Clouds"))
 	}
 
 	/// Its Workspace's Terrain, made (and a Workspace for a model, which is not drawn) when there is none.
