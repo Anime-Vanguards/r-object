@@ -1092,7 +1092,7 @@ impl KeptWalk {
 		if !props::is_a(instance, "BasePart") || instance.class == "Terrain" {
 			return false;
 		}
-		if matches!(name, "Color" | "Color3" | "Transparency" | "Reflectance" | "Material" | "MaterialVariant" | "MaterialVariantSerialized" | "CastShadow" | "DoubleSided") {
+		if matches!(name, "Color" | "Color3" | "Transparency" | "LocalTransparencyModifier" | "Reflectance" | "Material" | "MaterialVariant" | "MaterialVariantSerialized" | "CastShadow" | "DoubleSided") {
 			let slot_idx = self.index(referent);
 			let in_env = match slot_idx {
 				Some(idx) => self.slots[idx].in_env,
@@ -1102,7 +1102,7 @@ impl KeptWalk {
 			let in_character = self.humanoid_parents.contains_key(&instance.parent());
 			if !in_env
 				&& !in_character
-				&& matches!(name, "Color" | "Color3" | "Transparency" | "Reflectance")
+				&& matches!(name, "Color" | "Color3" | "Transparency" | "LocalTransparencyModifier" | "Reflectance")
 				&& let Some(idx) = slot_idx
 			{
 				let slot = self.slots[idx];
@@ -1232,7 +1232,7 @@ impl KeptWalk {
 				continue;
 			};
 			if matches!(child.class.as_str(), "Decal" | "Texture") {
-				if props::content(child, &["TextureContent", "Texture"]).is_none() {
+				if super::decal_image(child).is_none() {
 					continue;
 				}
 				if decal_i >= expected {
@@ -1255,7 +1255,7 @@ impl KeptWalk {
 				continue;
 			};
 			if matches!(child.class.as_str(), "Decal" | "Texture") {
-				if props::content(child, &["TextureContent", "Texture"]).is_none() {
+				if super::decal_image(child).is_none() {
 					continue;
 				}
 				if let Some(tiling) = &existing.decals[check_di].tiling
@@ -1280,7 +1280,7 @@ impl KeptWalk {
 				continue;
 			};
 			if matches!(child.class.as_str(), "Decal" | "Texture") {
-				if props::content(child, &["TextureContent", "Texture"]).is_none() {
+				if super::decal_image(child).is_none() {
 					continue;
 				}
 				if let Some(tiling) = &mut part.decals[di].tiling {
@@ -1314,7 +1314,7 @@ impl KeptWalk {
 		if existing.shadow_only || existing.in_character || existing.body_part.is_some() {
 			return false;
 		}
-		let new_transparency = props::f32(instance, "Transparency", 0.0);
+		let new_transparency = props::transparency(instance);
 		let still_visible = new_transparency < 1.0 || !existing.decals.is_empty() || document.keep_invisible;
 		if !still_visible {
 			return false;
@@ -1518,7 +1518,7 @@ impl KeptWalk {
 		let beam = &mut self.scene.beams[beam_idx];
 		beam.attachment0 = a0;
 		beam.attachment1 = a1;
-		beam.brightness = props::f32(instance, "Brightness", 1.0);
+		beam.brightness = super::super::beams::brightness(instance);
 		beam.light_emission = props::f32(instance, "LightEmission", 0.0);
 		beam.light_influence = props::f32(instance, "LightInfluence", 0.0);
 		beam.texture = props::content(instance, &["TextureContent", "Texture"]);
@@ -2438,10 +2438,9 @@ impl KeptWalk {
 					}
 				}
 			}
-			scene.highlights = highlights.iter().filter(|(_, enabled)| *enabled).filter_map(|&(referent, _)| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
-			if scene.highlights.len() > MAX_HIGHLIGHTS {
-				self.highlight_overflow_warning = Some(format!("{} Highlights: Studio draws at most {MAX_HIGHLIGHTS} at once (the first {MAX_HIGHLIGHTS} in the file drawn)", scene.highlights.len()));
-				scene.highlights.truncate(MAX_HIGHLIGHTS);
+			scene.highlights = highlights.iter().take(MAX_HIGHLIGHTS).filter(|(_, enabled)| *enabled).filter_map(|&(referent, _)| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
+			if highlights.len() > MAX_HIGHLIGHTS {
+				self.highlight_overflow_warning = Some(super::highlight_overflow(highlights.len()));
 			} else {
 				self.highlight_overflow_warning = None;
 			}

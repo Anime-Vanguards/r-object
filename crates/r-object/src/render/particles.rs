@@ -880,6 +880,7 @@ struct EmitterSimKey {
 	spread_angle: [u32; 2],
 	acceleration: [u32; 3],
 	drag: u32,
+	velocity_inheritance: u32,
 	wind: [u32; 3],
 	locked_to_part: bool,
 	emission_direction: u32,
@@ -912,6 +913,7 @@ impl EmitterSimKey {
 			spread_angle: [e.spread_angle.x.to_bits(), e.spread_angle.y.to_bits()],
 			acceleration: [e.acceleration.x.to_bits(), e.acceleration.y.to_bits(), e.acceleration.z.to_bits()],
 			drag: e.drag.to_bits(),
+			velocity_inheritance: e.velocity_inheritance.to_bits(),
 			wind: [e.wind.x.to_bits(), e.wind.y.to_bits(), e.wind.z.to_bits()],
 			locked_to_part: e.locked_to_part,
 			emission_direction: e.emission_direction,
@@ -943,6 +945,7 @@ impl EmitterSimKey {
 			&& self.spread_angle == [e.spread_angle.x.to_bits(), e.spread_angle.y.to_bits()]
 			&& self.acceleration == [e.acceleration.x.to_bits(), e.acceleration.y.to_bits(), e.acceleration.z.to_bits()]
 			&& self.drag == e.drag.to_bits()
+			&& self.velocity_inheritance == e.velocity_inheritance.to_bits()
 			&& self.wind == [e.wind.x.to_bits(), e.wind.y.to_bits(), e.wind.z.to_bits()]
 			&& self.locked_to_part == e.locked_to_part
 			&& self.emission_direction == e.emission_direction
@@ -973,10 +976,22 @@ impl EmitterSimKey {
 
 /// Birth-time invariant draws and transforms for one living particle (`Birth`), eliminating
 /// per-frame `Rng`, `spawn`, `spread`, `flipbook` birth draws, and `birth.cframe.inverse()`.
+/// How far a particle is turned, in degrees anticlockwise: a ParticleEmitter's Rotation and RotSpeed go clockwise, from its birth on.
+fn turned(emitter: &ParticleEmitter, rotation: f32, rot_speed: f32, age: f32) -> f32 {
+	let angle = rotation + rot_speed * age;
+	if emitter.mount.is_none() { -angle } else { angle }
+}
+
+/// The velocity a particle takes over from the part it left; one that moves with the part takes none.
+fn inherited(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> Vec3 {
+	if emitter.locked_to_part || emitter.velocity_inheritance == 0.0 { Vec3::ZERO } else { birth.velocity * emitter.velocity_inheritance }
+}
+
 struct CachedBirth {
 	stream: u64,
 	index: u64,
 	cframe: glam::Affine3A,
+	inherited: Vec3,
 	size: Vec3,
 	lifetime: f32,
 	start: Vec3,
@@ -1004,6 +1019,7 @@ impl CachedBirth {
 				stream: birth.stream,
 				index: birth.index,
 				cframe: birth.cframe,
+				inherited: inherited(emitter, birth),
 				size: birth.size,
 				lifetime,
 				start: Vec3::ZERO,
@@ -1027,8 +1043,8 @@ impl CachedBirth {
 		let direction = spread(direction, emitter.spread_angle, &mut rng);
 		let rotation = birth.cframe.matrix3;
 		let start = Vec3::from(birth.cframe.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
-		let init_vel = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + Vec3::ZERO;
-		let acceleration = if emitter.locked_to_part { Vec3::from(rotation * glam::Vec3A::from(emitter.acceleration)) } else { emitter.acceleration };
+		let init_vel = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited(emitter, birth);
+		let acceleration = emitter.acceleration;
 		let terminal = if sim.has_drag { if emitter.locked_to_part { acceleration / sim.k } else { sim.terminal_world } } else { Vec3::ZERO };
 		let rot_base = rng.range(emitter.rotation);
 		let rot_speed = rng.range(emitter.rot_speed);
@@ -1052,6 +1068,7 @@ impl CachedBirth {
 			stream: birth.stream,
 			index: birth.index,
 			cframe: birth.cframe,
+				inherited: inherited(emitter, birth),
 			size: birth.size,
 			lifetime,
 			start,
@@ -1072,11 +1089,12 @@ impl CachedBirth {
 	}
 
 	#[inline]
-	fn matches_birth(&self, birth: &crate::scene::playback::Birth) -> bool {
+	fn matches_birth(&self, emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> bool {
 		self.stream == birth.stream
 			&& self.index == birth.index
 			&& affine_bits_eq_p(self.cframe, birth.cframe)
 			&& vec3_bits_eq_p(self.size, birth.size)
+			&& vec3_bits_eq_p(self.inherited, inherited(emitter, birth))
 	}
 
 	#[inline]
@@ -1086,8 +1104,7 @@ impl CachedBirth {
 			return None;
 		}
 		let (position, velocity) = sim.motion_with_terminal(self.start, self.init_vel, self.acceleration, self.terminal, emitter.wind, age);
-		let turned = if emitter.mount.is_none() { lifetime - age } else { age };
-		let spin = self.rot_base + self.rot_speed * turned;
+				let spin = turned(emitter, self.rot_base, self.rot_speed, age);
 		let life = (age / lifetime).clamp(0.0, 1.0);
 		let frames = eval_flipbook_cached(emitter, age, lifetime, self.index, self.fb_count, self.fb_framerate, self.fb_start, self.fb_phase);
 		let position_seq = life * (SEQUENCE_SAMPLES - 1) as f32;
@@ -1249,7 +1266,7 @@ impl CachedEmitterSlot {
 				}
 				if let Some(slot) = self.rate.get_mut(rate_cursor) {
 					if slot.stream == birth.stream {
-						if !slot.matches_birth(birth) {
+						if !slot.matches_birth(emitter, birth) {
 							*slot = CachedBirth::build(emitter, sim, birth);
 						}
 					} else {
@@ -1265,7 +1282,7 @@ impl CachedEmitterSlot {
 			} else {
 				if let Some(slot) = self.bursts.get_mut(burst_cursor) {
 					if slot.stream == birth.stream {
-						if !slot.matches_birth(birth) {
+						if !slot.matches_birth(emitter, birth) {
 							*slot = CachedBirth::build(emitter, sim, birth);
 						}
 					} else {
@@ -1418,10 +1435,10 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	let rotation = frame.matrix3;
 	let start = Vec3::from(frame.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
 	let velocity = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited;
-	let acceleration = if emitter.locked_to_part { Vec3::from(rotation * glam::Vec3A::from(emitter.acceleration)) } else { emitter.acceleration };
+	let acceleration = emitter.acceleration;
 	let (position, velocity) = sim.motion(start, velocity, acceleration, emitter.wind, age, emitter.locked_to_part);
-	let turned = if emitter.mount.is_none() { lifetime - age } else { age };
-	let spin = rng.range(emitter.rotation) + rng.range(emitter.rot_speed) * turned;
+		let (rotation, rot_speed) = (rng.range(emitter.rotation), rng.range(emitter.rot_speed));
+	let spin = turned(emitter, rotation, rot_speed, age);
 	let size_share = rng.unit();
 	let transparency_share = rng.unit();
 	let squash_share = rng.unit();
@@ -1475,7 +1492,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			let Some(mut particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: Vec3::ZERO, age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index },
+				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index },
 				&mut rng,
 			) else {
 				continue;
@@ -2879,7 +2896,7 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 			}
 			_ => (camera_right, camera_up),
 		};
-		// Rotation turns the image counterclockwise on screen (particle-basic: arrow-rot45)
+		// anticlockwise on the screen ([`turned`])
 		let (sin, cos) = particle.rotation.to_radians().sin_cos();
 		// the quad's axes before its turn: what its layers lie along
 		let (upright_right, upright_up) = (right, up);
@@ -3899,50 +3916,6 @@ mod tests {
 	}
 
 	#[test]
-	fn rot_speed_turns_by_the_lifetime_left() {
-		// the particle's angle (degrees, counterclockwise on screen) at `age`, for one draw of the emitter; at
-		// its death, just before it (an age on the Lifetime draws nothing)
-		let angle = |emitter: &ParticleEmitter, age: f32, seed: u64| {
-			let mut rng = Rng::new(seed, 1);
-			let age = age.min(emitter.lifetime.0 - 2.0 * AGE_EDGE);
-			particle(emitter, &glam::Affine3A::IDENTITY, Vec3::ZERO, Vec3::ZERO, age, age, 0, &mut rng).expect("alive").rotation
-		};
-		let fixed = |rotation: f32, rot_speed: f32, lifetime: f32| ParticleEmitter { rotation: (rotation, rotation), rot_speed: (rot_speed, rot_speed), lifetime: (lifetime, lifetime), ..emitter() };
-		let near = |drawn: f32, measured: f32| ((drawn - measured + 180.0).rem_euclid(360.0) - 180.0).abs() < 2.5;
-		// a client's angles (a line fitted to 18-60 frames of each particle's life, against an arrow at
-		// Rotation 0) at birth, during the life and at death: (Rotation, RotSpeed, Lifetime, [(age, angle)])
-		type Measured = (f32, f32, f32, &'static [(f32, f32)]);
-		let measured: [Measured; 6] = [
-			(0.0, 180.0, 1.0, &[(0.0, -178.9), (0.25, 135.9), (1.0, 0.5)]),
-			(40.0, 90.0, 1.0, &[(0.0, 131.1), (1.0, 40.6)]),
-			(-70.0, -120.0, 1.0, &[(0.0, 170.2), (1.0, -71.1)]),
-			(0.0, 800.0, 0.3, &[(0.0, -118.5), (0.3, 1.9)]),
-			(0.0, -800.0, 0.3, &[(0.0, 119.4), (0.3, -2.3)]),
-			(0.0, 30.0, 10.0, &[(0.0, -59.8), (2.5, -134.6), (10.0, 1.4)]),
-		];
-		for (rotation, rot_speed, lifetime, points) in measured {
-			let emitter = fixed(rotation, rot_speed, lifetime);
-			for &(age, expected) in points {
-				let drawn = angle(&emitter, age, 1);
-				assert!(near(drawn, expected), "Rotation {rotation}, RotSpeed {rot_speed}, Lifetime {lifetime} at {age} s: {drawn}, measured {expected}");
-			}
-		}
-		// ranges: each particle by its own draws; with RotSpeed -200..200 they all die at Rotation, born apart
-		let ranged = ParticleEmitter { rotation: (20.0, 20.0), rot_speed: (-200.0, 200.0), lifetime: (1.0, 1.0), ..emitter() };
-		let born: Vec<f32> = (1..40).map(|seed| angle(&ranged, 0.0, seed)).collect();
-		assert!((1..40).all(|seed| near(angle(&ranged, 1.0, seed), 20.0)));
-		assert!(born.iter().cloned().fold(f32::MIN, f32::max) - born.iter().cloned().fold(f32::MAX, f32::min) > 300.0, "{born:?}");
-		// with Lifetime 0.5..1.5 a particle is born at RotSpeed times its own lifetime
-		let lives = ParticleEmitter { rot_speed: (180.0, 180.0), lifetime: (0.5, 1.5), ..emitter() };
-		let born: Vec<f32> = (1..40).map(|seed| angle(&lives, 0.0, seed)).collect();
-		assert!(born.iter().all(|angle| (90.0 - 1e-3..=270.0 + 1e-3).contains(angle)), "{born:?}");
-		assert!(born.iter().cloned().fold(f32::MIN, f32::max) - born.iter().cloned().fold(f32::MAX, f32::min) > 120.0, "{born:?}");
-		// a legacy effect's systems keep turning by their age
-		let legacy = ParticleEmitter { mount: Some(rbx_dom_weak::types::Ref::none()), ..fixed(0.0, 180.0, 1.0) };
-		assert!(near(angle(&legacy, 0.25, 1), 45.0));
-	}
-
-	#[test]
 	fn spread_stays_within_its_angles() {
 		let mut rng = Rng::new(3, 3);
 		for _ in 0..1000 {
@@ -4472,8 +4445,7 @@ mod tests {
 
 	/// A particle's layers turn by Rotation + RotSpeed · age and scroll by their speeds' integral over its age, and its
 	/// strengths and AlphaErosion are its sequences at its life (particle-layers' detail-turn, DetailRotation 90 and
-	/// DetailRotSpeed 45 a second at ages 0 and 2: 0.88 / 0.87 → 1.00 / 0.95; at age 0 it lies at its Rotation, where
-	/// a turn by the life left, as a particle's own RotSpeed counts, would add 45 · 10)
+	/// DetailRotSpeed 45 a second at ages 0 and 2: 0.88 / 0.87 → 1.00 / 0.95; at age 0 it lies at its Rotation)
 	#[test]
 	fn a_particles_layers_turn_and_scroll_by_its_age() {
 		use crate::scene::particles::{Layer, Layers};

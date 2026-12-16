@@ -70,6 +70,8 @@ impl LightingCopy {
 }
 
 /// Where a playback finds the Terrain's Clouds: their path in a place (a recording's target).
+/// The services besides the Workspace from which a Highlight lights its Adornee.
+const ADORNING_SERVICES: [&str; 4] = ["StarterPlayer", "StarterGui", "StarterPack", "ReplicatedStorage"];
 pub const CLOUDS_PATH: [&str; 3] = ["Workspace", "Terrain", "Clouds"];
 
 /// The first child of `parent` of class `class`.
@@ -438,6 +440,18 @@ impl Document {
 				.unwrap_or_default(),
 			None => root.children().to_vec(),
 		};
+		let mut roots: Vec<Ref> = roots;
+		if is_place {
+			let services = dom.root().children().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|service| ADORNING_SERVICES.contains(&service.class.as_str())));
+			let mut stack: Vec<Ref> = services.collect();
+			while let Some(instance) = stack.pop().and_then(|referent| dom.get_by_ref(referent)) {
+				if instance.class == "Highlight" && super::props::reference(instance, "Adornee").is_some() {
+					roots.push(instance.referent());
+				} else {
+					stack.extend(instance.children().iter().rev().copied());
+				}
+			}
+		}
 		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, seeds: HashMap::new(), play: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 

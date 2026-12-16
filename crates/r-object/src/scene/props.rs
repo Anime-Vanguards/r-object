@@ -44,6 +44,40 @@ pub fn f32(instance: &Instance, name: &str, fallback: f32) -> f32 {
 	}
 }
 
+/// The transparency an instance draws with: its Transparency under its LocalTransparencyModifier.
+pub fn transparency(instance: &Instance) -> f32 {
+	faded(f32(instance, "Transparency", 0.0), local_transparency(instance))
+}
+
+pub fn local_transparency(instance: &Instance) -> f32 {
+	f32(instance, "LocalTransparencyModifier", 0.0)
+}
+
+/// `1 - (1 - transparency) * (1 - modifier)`, from 0 to 1: the formula BasePart.LocalTransparencyModifier documents. A modifier of 0
+/// leaves the transparency as it is, also outside 0 to 1.
+pub fn faded(transparency: f32, modifier: f32) -> f32 {
+	if modifier == 0.0 || modifier.is_nan() {
+		return transparency;
+	}
+	(1.0 - (1.0 - transparency) * (1.0 - modifier)).clamp(0.0, 1.0)
+}
+
+/// A NumberSequence of transparencies under a LocalTransparencyModifier.
+pub fn fade_keys(keys: &mut [(f32, f32, f32)], modifier: f32) {
+	if modifier == 0.0 || modifier.is_nan() {
+		return;
+	}
+	for key in keys {
+		key.1 = faded(key.1, modifier);
+		key.2 *= (1.0 - modifier).clamp(0.0, 1.0);
+	}
+}
+
+/// An effect's TimeScale: from 0, frozen, to 1, its normal speed.
+pub fn time_scale(instance: &Instance) -> f32 {
+	f32(instance, "TimeScale", 1.0).clamp(0.0, 1.0)
+}
+
 pub fn i32(instance: &Instance, name: &str, fallback: i32) -> i32 {
 	match get(instance, name) {
 		Some(Variant::Int32(value)) => *value,

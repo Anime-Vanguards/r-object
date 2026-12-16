@@ -74,6 +74,7 @@ pub fn of(instance: &Instance, shape: Option<Geometry>) -> PartCollision {
 
 /// Decoded collision triangles with a colour per hull, in the mesh's unscaled space centred on its box
 #[derive(Clone, Debug, PartialEq)]
+#[derive(Default)]
 pub struct Triangles {
 	pub positions: Vec<[f32; 3]>,
 	pub normals: Vec<[f32; 3]>,

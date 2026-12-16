@@ -15,6 +15,8 @@ pub mod collision;
 pub(crate) mod constraints;
 #[cfg(test)]
 mod docs_light_tests;
+#[cfg(test)]
+mod documented_tests;
 pub mod environment;
 pub mod extract;
 pub mod follow;

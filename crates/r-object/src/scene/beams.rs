@@ -50,6 +50,13 @@ impl Beam {
 	}
 }
 
+/// Beam.Brightness and Trail.Brightness go from 0 to this.
+const MAX_BRIGHTNESS: f32 = 10_000.0;
+
+pub(crate) fn brightness(instance: &Instance) -> f32 {
+	props::f32(instance, "Brightness", 1.0).clamp(0.0, MAX_BRIGHTNESS)
+}
+
 fn sample<K, V: Copy>(keypoints: &[K], t: f32, unpack: impl Fn(&K) -> (f32, V), fallback: V, lerp: impl Fn(V, V, f32) -> V) -> V {
 	let Some(first) = keypoints.first() else {
 		return fallback;
@@ -90,11 +97,12 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		return None;
 	};
 	let color = super::particles::color_keys(instance, "Color");
-	let transparency = match props::get(instance, "Transparency") {
+	let mut transparency: Vec<(f32, f32, f32)> = match props::get(instance, "Transparency") {
 		Some(Variant::NumberSequence(sequence)) => sequence.keypoints.iter().map(|key| (key.time, key.value, key.envelope)).collect(),
 		Some(Variant::Float32(value)) => vec![(0.0, *value, 0.0)],
 		_ => vec![(0.0, 0.5, 0.0)],
 	};
+	props::fade_keys(&mut transparency, props::local_transparency(instance));
 	Some(Beam {
 		path,
 		referent,
@@ -102,7 +110,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		attachment1,
 		color,
 		transparency,
-		brightness: props::f32(instance, "Brightness", 1.0),
+		brightness: brightness(instance),
 		light_emission: props::f32(instance, "LightEmission", 0.0),
 		light_influence: props::f32(instance, "LightInfluence", 0.0),
 		texture: props::content(instance, &["TextureContent", "Texture"]),

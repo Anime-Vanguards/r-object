@@ -126,7 +126,7 @@ pub struct ParticleEmitter {
 	/// streams the larger packs in only once a texture is drawn ([`super::Playback::texture_streaming`]).
 	pub first_pack: bool,
 	/// World studs per second its Drag pulls the particles' velocity towards: Workspace.GlobalWind with
-	/// WindAffectsDrag, else none (and none in a file without a Workspace).
+	/// WindAffectsDrag and a Drag over 0, else none (and none in a file without a Workspace).
 	pub wind: Vec3,
 	/// Its Detail and Warp layers and AlphaErosion (Studio 0.749's beta), None where it uses none of them.
 	pub layers: Option<Box<Layers>>,
@@ -142,8 +142,7 @@ pub struct ParticleEmitter {
 ///   same particle warped: 0.12 / 0.12 → 0.99 / 1.00). Each is its texture once over the quad at Size 1, repeating
 ///   (detail: 0.87 / 0.87 → 1.00 / 1.00), scaled about the quad's middle by Size (detail-size, 0.5: 0.96 / 0.96 → 1.00
 ///   / 1.00) and squashed as Squash squashes a particle (detail-squash, 1: half as wide, twice as tall: 0.96 / 0.95 →
-///   1.00 / 0.99), then turned clockwise on screen by Rotation + RotSpeed · age, the age, not the life left that a
-///   particle's own RotSpeed counts (detail-turn, 90 and 45 a second: 0.88 / 0.87 → 1.00 / 0.95), then scrolled by the
+///   1.00 / 0.99), then turned clockwise on screen by Rotation + RotSpeed · age, as a particle by its own (detail-turn, 90 and 45 a second: 0.88 / 0.87 → 1.00 / 0.95), then scrolled by the
 ///   integral of ScrollSpeedX and Y over the age, in the texture's widths a second, left and up for positive speeds
 ///   (detail-scroll, X 0.2 and Y ramping to -1: 0.87 / 0.99 → 1.00 / 0.99).
 /// - A detail lies over the texture's colour by its own alpha, mix(texture, detail, detail alpha), the texture's alpha
@@ -486,27 +485,26 @@ fn range(instance: &Instance, name: &str, fallback: (f32, f32)) -> (f32, f32) {
 	}
 }
 
-/// The volume an emitter outside any part or attachment spawns in, about the world's origin
-/// (vfx-model-emitter: 30 still particles of an emitter under a Model spread over ±1 stud on every
-/// axis, std 0.55-0.64 against a uniform box's 0.58).
-const ORPHAN_SIZE: Vec3 = Vec3::splat(2.0);
+/// FlipbookFramerate goes no higher.
+const MAX_FLIPBOOK_FRAMERATE: f32 = 30.0;
 
-/// A ParticleEmitter instance, or `None` when it has no parent.
-pub fn read(document: &Document, referent: Ref, instance: &Instance, _warnings: &mut Vec<String>) -> Option<ParticleEmitter> {
+/// A ParticleEmitter instance, or `None` outside a part or attachment: "To emit and render particles, it must be parented to" one.
+pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &mut Vec<String>) -> Option<ParticleEmitter> {
 	let path = document.path_of(referent);
 	let parent = document.dom.get_by_ref(instance.parent())?;
-	// outside a part or an attachment (a Model's, a Folder's) it emits from a 2-stud box at the world's
-	// origin along the world's axes (vfx-model-emitter: emitters under a Model whose part stands 8
-	// studs aside, under a Folder and under the model itself sent their particles off the origin along
-	// their EmissionDirection; an effect's BackWind crack, a child of its Model, showed there in Studio)
 	let (cframe, size, attachment) = if props::is_a(parent, "Attachment") {
 		(super::beams::world_cframe(document, instance.parent())?, Vec3::ZERO, true)
 	} else if props::is_a(parent, "BasePart") {
 		(props::cframe(parent, "CFrame")?, props::vec3(parent, "Size", Vec3::new(4.0, 1.0, 2.0)), false)
 	} else {
-		(glam::Affine3A::IDENTITY, ORPHAN_SIZE, false)
+		warnings.push(format!("{path}: ParticleEmitter outside a part or attachment (not drawn)"));
+		return None;
 	};
 	let color = color_keys(instance, "Color");
+	let mut transparency = number_keys(instance, "Transparency", 0.0);
+	props::fade_keys(&mut transparency, props::local_transparency(instance));
+	let framerate = range(instance, "FlipbookFramerate", (1.0, 1.0));
+	let drag = props::f32(instance, "Drag", 0.0);
 	let spread = match props::get(instance, "SpreadAngle") {
 		Some(Variant::Vector2(value)) => Vec2::new(value.x, value.y),
 		_ => Vec2::ZERO,
@@ -522,7 +520,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, _warnings: 
 		speed: range(instance, "Speed", (5.0, 5.0)),
 		spread_angle: spread,
 		acceleration: props::vec3(instance, "Acceleration", Vec3::ZERO),
-		drag: props::f32(instance, "Drag", 0.0),
+		drag,
 		velocity_inheritance: props::f32(instance, "VelocityInheritance", 0.0),
 		locked_to_part: props::bool(instance, "LockedToPart", false),
 		emission_direction: props::enum_value(instance, "EmissionDirection", 1),
@@ -534,7 +532,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, _warnings: 
 		rot_speed: range(instance, "RotSpeed", (0.0, 0.0)),
 		size_keys: number_keys(instance, "Size", 1.0),
 		squash: number_keys(instance, "Squash", 0.0),
-		transparency: number_keys(instance, "Transparency", 0.0),
+		transparency,
 		color,
 		light_emission: props::f32(instance, "LightEmission", 0.0),
 		light_influence: props::f32(instance, "LightInfluence", 0.0),
@@ -542,10 +540,10 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, _warnings: 
 		texture: props::content(instance, &["TextureContent", "Texture"]),
 		orientation: props::enum_value(instance, "Orientation", 0),
 		z_offset: props::f32(instance, "ZOffset", 0.0),
-		time_scale: props::f32(instance, "TimeScale", 1.0),
+		time_scale: props::time_scale(instance),
 		flipbook_layout: props::enum_value(instance, "FlipbookLayout", 0),
 		flipbook_mode: props::enum_value(instance, "FlipbookMode", 0),
-		flipbook_framerate: range(instance, "FlipbookFramerate", (1.0, 1.0)),
+		flipbook_framerate: (framerate.0.min(MAX_FLIPBOOK_FRAMERATE), framerate.1.min(MAX_FLIPBOOK_FRAMERATE)),
 		flipbook_start_random: props::bool(instance, "FlipbookStartRandom", false),
 		flipbook_blend_frames: props::bool(instance, "FlipbookBlendFrames", true),
 		// a Custom grid's columns and rows, at most MAX_FLIPBOOK_SIZE each (frames past a pixel of a
@@ -566,13 +564,13 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, _warnings: 
 		alpha_ramp: (0.0, 0.0),
 		spin_texture: false,
 		first_pack: false,
-		wind: if props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
+		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
 		layers: layers(instance),
 	})
 }
 
 /// Workspace.GlobalWind of a place (a model file has no Workspace: no wind).
-fn global_wind(document: &Document) -> Vec3 {
+pub(super) fn global_wind(document: &Document) -> Vec3 {
 	let dom = &document.dom;
 	dom.root().children().iter().filter_map(|&child| dom.get_by_ref(child)).find(|instance| instance.class == "Workspace").map_or(Vec3::ZERO, |workspace| props::vec3(workspace, "GlobalWind", Vec3::ZERO))
 }

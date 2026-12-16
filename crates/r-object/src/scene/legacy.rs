@@ -456,17 +456,18 @@ fn explosion_systems() -> Vec<System> {
 /// redder: its centre's green and blue 0.24 and 0.07 of its red).
 const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.73, 0.92, 1.0), Vec3::new(1.0, 0.95, 0.92), Vec3::ONE, Vec3::new(1.0, 0.47, 0.24), Vec3::new(1.0, 0.92, 0.8)];
 
-/// Where a ForceField draws (legacy-forcefield-where): about the Torso (R6) or UpperTorso (R15) of
-/// the Humanoid model it is in, 0.3 studs under its centre (legacy-forcefield-mean: the shield's
-/// centre 0.25 to 0.4 below, in step left and right); else at the world's origin (a ForceField in a
-/// model without a Humanoid, or in a part). The torso, or none.
+/// Where a ForceField draws: in a part, about its Position; in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and
+/// else the Torso, 0.3 studs under its centre (legacy-forcefield-mean: the shield's centre 0.25 to 0.4 below); without one, at the
+/// world's origin. The part it stands on, or none.
 fn forcefield_mount(document: &Document, parent: Ref) -> (Vec3, Ref) {
+	if let Some(part) = document.dom.get_by_ref(parent).filter(|part| props::is_a(part, "BasePart")) {
+		return (props::cframe(part, "CFrame").map_or(Vec3::ZERO, |cframe| cframe.translation.into()), parent);
+	}
 	let torso = document.dom.get_by_ref(parent).filter(|model| props::is_a(model, "Model")).and_then(|model| {
 		let children: Vec<&Instance> = model.children().iter().filter_map(|child| document.dom.get_by_ref(*child)).collect();
-		if !children.iter().any(|child| child.class == "Humanoid") {
-			return None;
-		}
-		children.into_iter().find(|child| matches!(child.name.as_str(), "Torso" | "UpperTorso") && props::is_a(child, "BasePart")).map(|torso| torso.referent())
+		let r15 = children.iter().any(|child| child.class == "Humanoid" && child.name == "Humanoid" && props::enum_value(child, "RigType", 0) == 1);
+		let name = if r15 { "UpperTorso" } else { "Torso" };
+		children.into_iter().find(|child| child.name == name && props::is_a(child, "BasePart")).map(|torso| torso.referent())
 	});
 	match torso.and_then(|torso| Some((props::cframe(document.dom.get_by_ref(torso)?, "CFrame")?, torso))) {
 		Some((cframe, torso)) => (Vec3::from(cframe.translation) - Vec3::Y * 0.3, torso),
@@ -476,6 +477,8 @@ fn forcefield_mount(document: &Document, parent: Ref) -> (Vec3, Ref) {
 
 /// The world CFrame an effect parented to `parent` emits from: a part's CFrame or an attachment's
 /// (bone's) world CFrame; None elsewhere.
+const WIND_DRAG: f32 = 0.397;
+
 fn emitter_frame(document: &Document, parent: Ref) -> Option<Affine3A> {
 	let instance = document.dom.get_by_ref(parent)?;
 	if props::is_a(instance, "Attachment") {
@@ -503,13 +506,19 @@ struct Placement {
 	rise: f32,
 	enabled: bool,
 	time_scale: f32,
+	/// The instance's LocalTransparencyModifier.
+	faded: f32,
+	wind: Vec3,
 }
 
 /// A ParticleEmitter drawing `system` of the effect `referent` at `placement` in `color` (sRGB).
 fn emitter(document: &Document, referent: Ref, class: &str, system: System, placement: &Placement, color: Vec3) -> ParticleEmitter {
 	let system = tune(class, system);
 	let path = format!("{}#{}", document.path_of(referent), system.name);
-	let Placement { frame, mount, scale, speed, rise, enabled, time_scale } = *placement;
+	let Placement { frame, mount, scale, speed, rise, enabled, time_scale, faded, wind } = *placement;
+	let mut transparency = keys(&system.transparency);
+	props::fade_keys(&mut transparency, faded);
+	let drag = if wind != Vec3::ZERO && system.drag <= 0.0 { WIND_DRAG } else { system.drag };
 	let up = Vec3::from(frame.matrix3.y_axis).normalize_or(Vec3::Y);
 	let frame = frame * Affine3A::from_translation(Vec3::Y * system.offset);
 	// outwards: a cylinder about the frame's up axis (a ParticleEmitter's cylinder runs along its
@@ -534,7 +543,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		speed: (system.speed.0 * speed, system.speed.1 * speed),
 		spread_angle: Vec2::splat(system.spread),
 		acceleration: up * system.rise * rise,
-		drag: system.drag,
+		drag,
 		velocity_inheritance: 0.0,
 		locked_to_part: false,
 		emission_direction: 1,
@@ -552,7 +561,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		rot_speed: system.rot_speed,
 		size_keys: system.size.iter().map(|&(time, value)| (time, value * scale, 0.0)).collect(),
 		squash: keys(&[(0.0, system.squash), (1.0, system.squash)]),
-		transparency: keys(&system.transparency),
+		transparency,
 		color: if system.colors.is_empty() { vec![(0.0, color)] } else { system.colors.iter().map(|&(time, value)| (time, value * color)).collect() },
 		light_emission: system.light_emission,
 		light_influence: system.light_influence,
@@ -582,7 +591,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		alpha_ramp: system.alpha_ramp,
 		spin_texture: system.spin_texture,
 		first_pack: false,
-		wind: Vec3::ZERO,
+		wind,
 		layers: None,
 	}
 }
@@ -610,7 +619,9 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				speed,
 				rise,
 				enabled: props::bool(instance, "Enabled", true),
-				time_scale: props::f32(instance, "TimeScale", 1.0),
+				time_scale: props::time_scale(instance),
+				faded: props::local_transparency(instance),
+				wind: super::particles::global_wind(document),
 			};
 			let colors = [props::color(instance, "Color", Vec3::new(236.0, 139.0, 70.0) / 255.0), props::color(instance, "SecondaryColor", Vec3::new(139.0, 80.0, 55.0) / 255.0)];
 			fire_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "fire", system, &placement, color)).collect()
@@ -628,7 +639,9 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				speed: 1.0,
 				rise: 1.0,
 				enabled: props::bool(instance, "Enabled", true),
-				time_scale: props::f32(instance, "TimeScale", 1.0),
+				time_scale: props::time_scale(instance),
+				faded: 0.0,
+				wind: Vec3::ZERO,
 			};
 			// SparkleColor tints the stars; their cores stay white
 			let colors = [sparkle_color(props::color(instance, "SparkleColor", Vec3::new(144.0, 25.0, 255.0) / 255.0)), Vec3::ONE];
@@ -649,7 +662,9 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				speed: rise,
 				rise: 0.0,
 				enabled: props::bool(instance, "Enabled", true),
-				time_scale: props::f32(instance, "TimeScale", 1.0),
+				time_scale: props::time_scale(instance),
+				faded: 0.0,
+				wind: super::particles::global_wind(document),
 			};
 			let system = smoke_system(props::f32(instance, "Size", 1.0).clamp(0.1, 100.0), props::f32(instance, "Opacity", 0.5).clamp(0.0, 1.0));
 			vec![emitter(document, referent, "smoke", system, &placement, props::color(instance, "Color", Vec3::ONE))]
@@ -660,7 +675,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				return Vec::new();
 			}
 			let (center, mount) = forcefield_mount(document, instance.parent());
-			let placement = Placement { frame: Affine3A::from_translation(center), mount, scale: 1.0, speed: 1.0, rise: 1.0, enabled: true, time_scale: 1.0 };
+			let placement = Placement { frame: Affine3A::from_translation(center), mount, scale: 1.0, speed: 1.0, rise: 1.0, enabled: true, time_scale: 1.0, faded: 0.0, wind: Vec3::ZERO };
 			forcefield_systems().into_iter().zip(FORCEFIELD_COLORS).map(|(system, color)| emitter(document, referent, "forcefield", system, &placement, color)).collect()
 		}
 		"Explosion" => {
@@ -678,7 +693,9 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				speed: 1.0,
 				rise: 1.0,
 				enabled: false,
-				time_scale: props::f32(instance, "TimeScale", 1.0),
+				time_scale: props::time_scale(instance),
+				faded: props::local_transparency(instance).clamp(0.0, 1.0),
+				wind: Vec3::ZERO,
 			};
 			explosion_systems().into_iter().zip(EXPLOSION_COLORS).map(|(system, color)| emitter(document, referent, "explosion", system, &placement, color)).collect()
 		}

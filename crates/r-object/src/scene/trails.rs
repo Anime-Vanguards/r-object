@@ -59,6 +59,10 @@ pub struct Trail {
 	pub dropped_length: f32,
 }
 
+/// Trail.Lifetime goes from this many seconds to [`LONGEST_LIFE`].
+const SHORTEST_LIFE: f32 = 0.01;
+const LONGEST_LIFE: f32 = 20.0;
+
 fn sequence(instance: &Instance, name: &str, fallback: f32) -> Vec<(f32, f32, f32)> {
 	match props::get(instance, name) {
 		Some(Variant::NumberSequence(sequence)) => sequence.keypoints.iter().map(|key| (key.time, key.value, key.envelope)).collect(),
@@ -84,6 +88,8 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		return None;
 	};
 	let color = super::particles::color_keys(instance, "Color");
+	let mut transparency = sequence(instance, "Transparency", 0.5);
+	props::fade_keys(&mut transparency, props::local_transparency(instance));
 	Some(Trail {
 		path,
 		referent,
@@ -92,12 +98,12 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		cframe0,
 		cframe1,
 		color,
-		transparency: sequence(instance, "Transparency", 0.5),
+		transparency,
 		width_scale: sequence(instance, "WidthScale", 1.0),
-		brightness: props::f32(instance, "Brightness", 1.0),
+		brightness: super::beams::brightness(instance),
 		light_emission: props::f32(instance, "LightEmission", 0.0),
 		light_influence: props::f32(instance, "LightInfluence", 1.0),
-		lifetime: props::f32(instance, "Lifetime", 2.0),
+		lifetime: props::f32(instance, "Lifetime", 2.0).clamp(SHORTEST_LIFE, LONGEST_LIFE),
 		min_length: props::f32(instance, "MinLength", 0.1),
 		max_length: props::f32(instance, "MaxLength", 0.0),
 		face_camera: props::bool(instance, "FaceCamera", false),

@@ -814,8 +814,9 @@ fn walk_one(
 			let emitters = super::legacy::read(document, referent, instance, &mut scene.warnings);
 			scene.particles.extend(emitters);
 		}
-		// variants exported along with a model (outside a MaterialService) apply after the place's own
-		if class == "MaterialVariant" {
+		// a place's variants work in its MaterialService alone; those exported along with a model, shown by itself or set in a place,
+		// apply after the place's own
+		if class == "MaterialVariant" && (!document.is_place || document.setting.is_some()) {
 			scene.materials.variants.push(read_material_variant(instance));
 		}
 	}
@@ -840,11 +841,14 @@ fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap
 	if document.is_place && document.material_service.is_none() && !scene.parts.is_empty() {
 		scene.warnings.push("the place has no MaterialService: its parts draw with the pre-2022 materials, as Roblox loads such a file (a MaterialService with Use2022Materials on draws the 2022 ones)".into());
 	}
+	let highlights: Vec<Ref> = if any_highlights.len() > MAX_HIGHLIGHTS {
+		scene.warnings.push(highlight_overflow(any_highlights.len()));
+		let slots: FastSet<Ref> = any_highlights.iter().take(MAX_HIGHLIGHTS).copied().collect();
+		highlights.into_iter().filter(|referent| slots.contains(referent)).collect()
+	} else {
+		highlights
+	};
 	scene.highlights = highlights.into_iter().filter_map(|referent| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
-	if scene.highlights.len() > MAX_HIGHLIGHTS {
-		scene.warnings.push(format!("{} Highlights: Studio draws at most {MAX_HIGHLIGHTS} at once (the first {MAX_HIGHLIGHTS} in the file drawn)", scene.highlights.len()));
-		scene.highlights.truncate(MAX_HIGHLIGHTS);
-	}
 	let effects = scene.particles.iter().filter_map(|emitter| emitter.referent.map(|referent| (&emitter.path, referent)));
 	let mut named = std::collections::HashMap::new();
 	for (path, referent) in effects.chain(scene.beams.iter().map(|beam| (&beam.path, beam.referent))).chain(scene.trails.iter().map(|trail| (&trail.path, trail.referent))) {
@@ -873,6 +877,10 @@ fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
 }
 
 /// The instance a Highlight adorns (its Adornee, else its parent) and everything under it.
+fn highlight_overflow(count: usize) -> String {
+	format!("{count} Highlights: Studio draws at most {MAX_HIGHLIGHTS} at once (the first {MAX_HIGHLIGHTS} in the file, disabled ones counted)")
+}
+
 fn adorned_parts(document: &Document, referent: Ref) -> Vec<Ref> {
 	let Some(instance) = document.dom.get_by_ref(referent) else {
 		return Vec::new();
@@ -979,6 +987,11 @@ fn part_size(instance: &Instance) -> Vec3 {
 }
 
 /// The seed ([`Part::seed`]) of a part's CFrame and Size as they are now; `None` without a CFrame.
+/// The image a Decal or Texture shows: its colour map, or the one its older Texture property names.
+pub(crate) fn decal_image(decal: &Instance) -> Option<String> {
+	props::content(decal, &["ColorMapContent", "ColorMap"]).or_else(|| props::content(decal, &["TextureContent", "Texture"]))
+}
+
 pub(super) fn current_seed(instance: &Instance) -> Option<u64> {
 	let cframe = props::cframe(instance, "CFrame")?;
 	Some(super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
@@ -1071,7 +1084,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		material: props::enum_value(instance, "Material", 256),
 		// files store the name as MaterialVariantSerialized; MaterialVariant's reflection default is ""
 		material_variant: ["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default(),
-		transparency: props::f32(instance, "Transparency", 0.0),
+		transparency: props::transparency(instance),
 		reflectance: props::f32(instance, "Reflectance", 0.0),
 		cast_shadow: props::bool(instance, "CastShadow", true) && !editable_mesh,
 		shadow_only: props::attribute_flag(instance, super::SHADOW_ONLY),
@@ -1135,6 +1148,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			}
 			// a shadow-only part draws nothing: what covers its surface goes with it
 			"SurfaceAppearance" | "Decal" | "Texture" if part.shadow_only => {}
+			"Decal" | "Texture" if matches!(part.geometry, Geometry::Truss { .. }) => {}
 			"SurfaceAppearance" => {
 				part.surface_appearance = Some(SurfaceAppearance {
 					color_map: props::content(child, &["ColorMapContent", "ColorMap"]),
@@ -1150,7 +1164,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				});
 			}
 			"Decal" | "Texture" => {
-				let Some(uri) = props::content(child, &["TextureContent", "Texture"]) else {
+				let Some(uri) = decal_image(child) else {
 					continue;
 				};
 				let tiling = (child.class.as_str() == "Texture").then(|| Tiling {
@@ -1163,7 +1177,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 					face: props::enum_value(child, "Face", 5),
 					texture: uri,
 					color: props::color(child, "Color3", Vec3::ONE),
-					transparency: props::f32(child, "Transparency", 0.0),
+					transparency: props::transparency(child),
 					z_index: props::i32(child, "ZIndex", 1),
 					tiling,
 					uv_offset: props::vec2(child, "UVOffset", [0.0, 0.0]),

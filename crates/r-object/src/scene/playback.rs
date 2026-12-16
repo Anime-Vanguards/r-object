@@ -2097,8 +2097,8 @@ fn file_timeline(instance: &Instance, prewarm: f32) -> Option<Timeline> {
 		timeline.enabled.push((-prewarm, true));
 	}
 	if timed(class) {
-		timeline.time_scale.push((-prewarm, props::f32(instance, "TimeScale", 1.0)));
-		timeline.spawn_scale.push((-prewarm, props::f32(instance, "TimeScale", 1.0)));
+		timeline.time_scale.push((-prewarm, props::time_scale(instance)));
+		timeline.spawn_scale.push((-prewarm, props::time_scale(instance)));
 	}
 	Some(timeline)
 }
@@ -2185,6 +2185,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 			if let Some(scale) = action.time_scale
 				&& does_scale
 			{
+				let scale = scale.clamp(0.0, 1.0);
 				timeline.time_scale.push((quantize_step(grid, action.at), scale));
 				timeline.spawn_scale.push((at, scale));
 			}
@@ -3077,7 +3078,7 @@ impl Playback {
 			} else {
 				1.0
 			};
-			let initial_time_scale = props::f32(instance, "TimeScale", 1.0).max(0.0);
+			let initial_time_scale = props::time_scale(instance);
 			let raw_life = match class {
 				"ParticleEmitter" => match props::get(instance, "Lifetime") {
 					Some(Variant::NumberRange(range)) => range.min.max(range.max),
@@ -3136,7 +3137,7 @@ impl Playback {
 						}
 					}
 					if let Some(ts) = action.time_scale {
-						state.time_scale_events.push((at, ts.max(0.0)));
+						state.time_scale_events.push((at, ts.clamp(0.0, 1.0)));
 					}
 					if instance.class == "ParticleEmitter"
 						&& let Some(mode) = by_attributes
@@ -3175,7 +3176,7 @@ impl Playback {
 							state.rate_events.push((at, (v as f32).max(0.0)));
 						}
 						if let Some(v) = action.set.get("TimeScale").and_then(|v| v.as_f64()) {
-							state.time_scale_events.push((at, (v as f32).max(0.0)));
+							state.time_scale_events.push((at, (v as f32).clamp(0.0, 1.0)));
 						}
 					}
 				}
@@ -3230,7 +3231,7 @@ impl Playback {
 					if prop == "Rate" && state.class == "ParticleEmitter" {
 						state.rate_events.push((end_at, end_val.max(0.0)));
 					} else if prop == "TimeScale" {
-						state.time_scale_events.push((end_at, end_val.max(0.0)));
+						state.time_scale_events.push((end_at, end_val.clamp(0.0, 1.0)));
 					}
 				}
 			}
@@ -4176,7 +4177,8 @@ impl Resolved<'_> {
 		let size_index = if emitter.mount.is_none() { self.channel_by_key.get(&(parent, "Size")).copied() } else { None };
 		let size_channel = size_index.map(|index| &self.channels[index]);
 		let size_at = |t: f32| -> Vec3 { size_channel.and_then(|channel| channel.at_vec3(t)).unwrap_or(emitter.size) };
-		let velocity_at = |t: f32| (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0;
+		let pushed = |t: f32| self.pushed(track, t);
+		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
 		// out of the viewer's view the emitter's clock stands still: it neither emits nor ages
 		let watched_tl = match kept.as_deref_mut() {
 			Some(kept) if !self.playback.viewer.is_empty() => {
@@ -4207,7 +4209,7 @@ impl Resolved<'_> {
 				let p1 = self.tracks[track].pose(at + 1.0 / 120.0);
 				let p2 = self.tracks[track].pose(at - 1.0 / 120.0);
 				let cf = (p0 * inv) * cframe;
-				let vel = (Vec3::from(((p1 * inv) * cframe).translation) - Vec3::from(((p2 * inv) * cframe).translation)) * 60.0;
+				let vel = if pushed(at) { (Vec3::from(((p1 * inv) * cframe).translation) - Vec3::from(((p2 * inv) * cframe).translation)) * 60.0 } else { Vec3::ZERO };
 				(cf, vel, Some([p0, p1, p2]))
 			} else {
 				(frame_at(at), velocity_at(at), None)
@@ -4382,6 +4384,19 @@ impl Resolved<'_> {
 	}
 
 	/// Where a trail's two attachments are over time ([`Resolved::trail_anchor`]).
+	/// Whether the physics moves what `track` carries at `t`: a part moved by its CFrame has no velocity of its own.
+	fn pushed(&self, track: Option<usize>, t: f32) -> bool {
+		track.and_then(|index| self.tracks[index].physics_from).is_some_and(|from| t >= from)
+	}
+
+	/// When an attachment of `trail` last became another one, at or before `time`: the trail starts anew there.
+	fn reattached(&self, trail: Ref, time: f32) -> f32 {
+		["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(trail, name)).fold(f32::NEG_INFINITY, |last, (first, events)| {
+			let mut held = first;
+			events.iter().take_while(|(at, _)| *at <= time + 1e-6).fold(last, |last, &(at, named)| if std::mem::replace(&mut held, named) == named { last } else { last.max(at) })
+		})
+	}
+
 	fn trail_anchors(&self, document: &Document, trail: &super::trails::Trail) -> (TrailAnchor, TrailAnchor) {
 		let track0 = self.track_of(document, trail.attachment0);
 		let track1 = self.track_of(document, trail.attachment1);
@@ -4405,6 +4420,7 @@ impl Resolved<'_> {
 			}
 		};
 		let middle = |point: &TrailPoint| (point.position0 + point.position1) * 0.5;
+		let moved = |from: &TrailPoint, to: &TrailPoint| from.position0.distance(to.position0).max(from.position1.distance(to.position1));
 		let min_length = trail.min_length.max(1e-4);
 		// With MinLength over 0 the newest point follows the attachments, keeping the time it was made,
 		// until it is MinLength from the point before (or there is none): then it stays, and the next
@@ -4445,7 +4461,10 @@ impl Resolved<'_> {
 			{
 				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for)
 			}
-			_ => (Vec::new(), f32::NEG_INFINITY, true, None, 0usize, 0.0f32, f32::INFINITY),
+			_ => {
+				let from = self.reattached(trail.referent, time);
+				(Vec::new(), f32::NEG_INFINITY, true, None, self.frames.partition_point(|&frame| frame < from - 1e-6), 0.0f32, f32::INFINITY)
+			}
 		};
 		#[cfg(test)]
 		if first == 0 {
@@ -4494,18 +4513,17 @@ impl Resolved<'_> {
 					None => TrailPoint { starts_strip: fresh, ..point },
 				};
 				fresh = false;
-				if point.starts_strip || points.last().is_none_or(|last| middle(&point).distance(middle(last)) >= spacing(&point, frame)) {
+				if point.starts_strip || points.last().is_none_or(|last| moved(last, &point) >= spacing(&point, frame)) {
 					points.push(point);
 				} else {
 					pending = Some(point);
 				}
 				continue;
 			}
-			// a new point once the attachments moved MinLength from the last one (their midpoint;
-			// trail-shape minlength: the circle's corners match)
+			// a new point once either attachment moved MinLength from the last one
 			if !fresh
 				&& let Some(last) = points.last()
-				&& middle(&point).distance(middle(last)) < min_length
+				&& moved(last, &point) < min_length
 			{
 				continue;
 			}
@@ -4533,7 +4551,7 @@ impl Resolved<'_> {
 			&& last.time < time - 1e-6
 		{
 			let head = sample(time);
-			if middle(&head).distance(middle(last)) > 1e-4 {
+			if moved(last, &head) > 1e-4 {
 				points.push(head);
 			}
 		}

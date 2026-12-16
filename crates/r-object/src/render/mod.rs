@@ -177,6 +177,8 @@ mod cutout_depth_tests;
 #[cfg(test)]
 mod direct_light_tests;
 #[cfg(test)]
+mod documented_tests;
+#[cfg(test)]
 mod glass_tests;
 #[cfg(test)]
 mod sun_shadow_tests;

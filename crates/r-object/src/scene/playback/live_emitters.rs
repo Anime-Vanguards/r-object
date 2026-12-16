@@ -508,7 +508,9 @@ impl Resolved<'_> {
 			scan = Some(&*rate);
 		}
 		let frame_at = |t: f32| anchor.sample(&self.tracks, t);
-		let velocity_at = |t: f32| (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0;
+		let mover = worked.track;
+		let pushed = |t: f32| self.pushed(mover, t);
+		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
 		let size_at = |t: f32| -> Vec3 { size_channel.and_then(|channel| channel.at_vec3(t)).unwrap_or(emitter.size) };
 		let sample_birth = |t: f32| -> (Affine3A, Vec3, Option<[Affine3A; 3]>) {
 			if let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
@@ -516,7 +518,7 @@ impl Resolved<'_> {
 				let p1 = self.tracks[track].pose(t + 1.0 / 120.0);
 				let p2 = self.tracks[track].pose(t - 1.0 / 120.0);
 				let cf = (p0 * inv) * cframe;
-				let vel = if affine_bits_eq(&p1, &p2) && cf.translation.is_finite() {
+				let vel = if !pushed(t) || affine_bits_eq(&p1, &p2) && cf.translation.is_finite() {
 					Vec3::ZERO
 				} else {
 					let t1 = Vec3::from((p1 * inv).transform_point3a(cframe.translation));
@@ -631,7 +633,7 @@ impl Resolved<'_> {
 						if !anchor_changed {
 							let cf = (p0 * inv) * cframe;
 							births[index].cframe = cf;
-							births[index].velocity = if affine_bits_eq(&p1, &p2) && cf.translation.is_finite() {
+							births[index].velocity = if !pushed(frame) || affine_bits_eq(&p1, &p2) && cf.translation.is_finite() {
 								Vec3::ZERO
 							} else {
 								let t1 = Vec3::from((p1 * inv).transform_point3a(cframe.translation));
@@ -643,10 +645,10 @@ impl Resolved<'_> {
 				}
 			}
 			if anchor_changed {
-				for (birth, &[p0, p1, p2]) in births.iter_mut().zip(poses.iter()) {
+				for ((birth, &[p0, p1, p2]), &frame) in births.iter_mut().zip(poses.iter()).zip(frames.iter()) {
 					let cf = (p0 * inv) * cframe;
 					birth.cframe = cf;
-					birth.velocity = if affine_bits_eq(&p1, &p2) && cf.translation.is_finite() {
+					birth.velocity = if !pushed(frame) || affine_bits_eq(&p1, &p2) && cf.translation.is_finite() {
 						Vec3::ZERO
 					} else {
 						let t1 = Vec3::from((p1 * inv).transform_point3a(cframe.translation));

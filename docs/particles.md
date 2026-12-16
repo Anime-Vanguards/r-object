@@ -10,6 +10,10 @@ Without a playback timeline, a model renders as authored:
 - Enabled `ParticleEmitter`s render in steady state (a deterministically seeded snapshot of `Rate * Lifetime` particles distributed across ages).
 - A particle lives at most 20 seconds whatever its `Lifetime`, as in a Roblox client: past 20 its sequences over life, its `OneShot` flipbook and its end all run on 20 seconds, though the property keeps its value.
 - A `VelocityParallel` particle lays its image's right edge along its motion and its up across the motion and the camera's view axis: a flat quad seen in perspective, which narrows as the motion turns towards the view axis and is edge-on where the eye shares that plane. Moving straight along the view axis it lies across the camera's right.
+- `Rotation` and `RotSpeed` turn a particle clockwise from its birth. `Acceleration` is along the world's axes, also for a `LockedToPart` emitter. `VelocityInheritance` takes over the velocity of a part the physics moves; one moved by its `CFrame` has none. A particle keeps the `Lifetime`, `Speed`, `Rotation` and `RotSpeed` it was emitted with.
+- A `ParticleEmitter` outside a part or an attachment draws nothing, with a warning.
+- `Fire` and `Smoke` follow `Workspace.GlobalWind`; a `ParticleEmitter` does with `WindAffectsDrag` and a `Drag` over 0.
+- A `Beam` or `Trail` whose texture is missing or still loading draws in its plain colour.
 - `Beam`s render at rest.
 - `Trail`s draw nothing, since trails require attachment movement.
 - Legacy effects (`Fire`, `Smoke`, `Sparkles`, `ForceField` shields, and `Explosion`) render as particle bursts using Roblox Studio's built-in particle textures. As in a Roblox client, each `Sparkles` star carries a small white core that does not take `SparkleColor` (black `Sparkles` show faint white stars). A `Fire` sends a flame of `Color` and a spark of `SecondaryColor` every frame; its flames cover what is behind them in part and fade at random ages, so a far `Fire` dims as its flames pile up on a few pixels. Each `Smoke` puff leaves at about `RiseVelocity` studs a second, in a direction spread about the emitter's up axis, so a fast plume widens.

@@ -66,10 +66,11 @@ impl super::Renderer {
 								missing.extend(texture.stand_in.as_deref().map(|why| format!("{}: {why}", trail.path)));
 								Some(texture)
 							}
-							Some(Err(error)) if error.is::<super::streaming::Pending>() => return None,
 							Some(Err(error)) => {
-								missing.push(format!("{}: {error:#} (not drawn)", trail.path));
-								return None;
+								if !error.is::<super::streaming::Pending>() {
+									missing.push(format!("{}: {error:#} (drawn without its texture)", trail.path));
+								}
+								None
 							}
 						};
 						let view = texture.as_ref().map_or_else(|| self.defaults.white.view.clone(), |texture| texture.view());
