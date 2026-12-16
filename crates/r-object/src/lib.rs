@@ -27,6 +27,7 @@ pub mod inspect;
 pub mod job;
 pub mod lint;
 pub mod lod;
+pub(crate) mod mixer_rules;
 pub mod mp4;
 pub mod nvenc;
 pub mod output;

@@ -63,7 +63,7 @@ fn played(log: &Log, voice: u64, clip: &Clip) -> Vec<Option<f64>> {
 	let mut voices: Vec<Voice> = spans.iter().map(|span| Voice::new(span, if span.play.sound_id == HALF_ID { &half } else { &two }, clip)).collect();
 	let mut out = Vec::new();
 	mix(&mut voices, clip, &AtomicBool::new(false), &mut |block| {
-		out.extend(block.chunks(2).map(|frame| (frame[0] != 0.0).then(|| frame[0] as f64 * std::f64::consts::SQRT_2 * 131_072.0 - 1000.0)));
+		out.extend(block.chunks(2).map(|frame| (frame[0] != 0.0).then(|| frame[0] as f64 * 131_072.0 - 1000.0)));
 		Ok(())
 	})
 	.unwrap();
@@ -247,16 +247,15 @@ fn video_hash(ffmpeg: &Path, file: &Path) -> String {
 	String::from_utf8(run_ffmpeg(ffmpeg, &["-i", file.to_str().unwrap(), "-map", "0:v:0", "-c", "copy", "-f", "streamhash", "-hash", "sha256", "-"])).unwrap()
 }
 
-/// What the shared log's sound must be in each ear at the recording's moment `time`, from the tones' own
-/// samples (`sin(2Ãâ‚¬ 440 n / rate) / 8` at frame `n`, mono: Ã¢Ë†Å¡Ã‚Â½ in each ear) and each voice's gain where r-engine's
-/// playhead has it.
+/// What the shared log's sound must be in each ear at the recording's moment `time`, from the tones' own samples (a sine of
+/// 440 Hz at 1/8, mono: whole in each ear, [`mixer_rules::flat_gains`]) and each voice's gain where r-engine's playhead has it.
 fn tone_at(time: f64) -> f64 {
 	let gain = |voice: u64| match voice {
 		1 if time < 0.15 => 0.25,
 		2 => 0.5,
 		_ => 0.125,
 	};
-	(1..=4).filter_map(|voice| r_engine_playhead(voice, time).map(|at| gain(voice) * std::f64::consts::FRAC_1_SQRT_2 * 0.125 * (std::f64::consts::TAU * 440.0 * at).sin())).sum()
+	(1..=4).filter_map(|voice| r_engine_playhead(voice, time).map(|at| gain(voice) * 0.125 * (std::f64::consts::TAU * 440.0 * at).sin())).sum()
 }
 
 fn rms(samples: impl Iterator<Item = f64>) -> f64 {
@@ -386,7 +385,7 @@ fn a_missing_asset_leaves_its_voice_out_and_says_so() {
 	// voice 1 alone: from its onset, at its gain
 	let heard = heard_in(&ffmpeg, &video);
 	let level = rms((1_440..4_320).map(|frame| heard[frame] as f64));
-	assert!((level / (0.25 * 0.125 / 2.0) - 1.0).abs() < 0.05, "{level}");
+	assert!((level / (0.25 * 0.125 * std::f64::consts::FRAC_1_SQRT_2) - 1.0).abs() < 0.05, "{level}");
 	// every asset missing: nothing mixed, the video as it was
 	let video = video_file(&ffmpeg, &dir, "mp4", 1.0);
 	let before = std::fs::read(&video).unwrap();
@@ -492,7 +491,7 @@ fn a_clip_of_a_recording_with_sounds_carries_them() {
 	assert_eq!((tracks_in(&small, "mp4").unwrap(), tracks_in(&quiet, "mp4").unwrap()), ((1, 1), (1, 0)));
 	let heard = heard_in(&ffmpeg, &result.video);
 	let level = rms((1_440..4_320).map(|frame| heard[frame] as f64));
-	assert!((level / (0.25 * 0.125 / 2.0) - 1.0).abs() < 0.05, "voice 1 at its gain (Ã¢Ë†Å¡Ã‚Â½ of it in each ear, mono): {level}");
+	assert!((level / (0.25 * 0.125 * std::f64::consts::FRAC_1_SQRT_2) - 1.0).abs() < 0.05, "voice 1 at its gain (Ã¢Ë†Å¡Ã‚Â½ of it in each ear, mono): {level}");
 	// without the log: nothing said of sound, and the same video
 	std::fs::rename(take.join("events.json"), take.join("events.off")).unwrap();
 	let plain = crate::video::run(&renderer, &crate::job::SceneCache::default(), &job("plain", Vec::new()), None).unwrap();
@@ -592,7 +591,7 @@ fn specialized_voice_mix_is_bit_identical_to_reference_catmull_rom() {
 				let mut want = vec![0.0f32; clip.frames * 2];
 				let voice = Voice::new(&span, &whole, &clip);
 				voice.mix(&mut got_whole, 0, &clip);
-				let gain = if channels == 1 { span.play.gain as f32 * std::f32::consts::FRAC_1_SQRT_2 } else { span.play.gain as f32 };
+				let gain = span.play.gain as f32;
 				for frame in voice.from..voice.to {
 					let mut at = voice.position + (clip.time(frame) - span.from) * span.play.speed;
 					if looped {
@@ -685,52 +684,82 @@ fn spatial_fixture() -> Log {
 	log
 }
 
-fn hearer(position: [f64; 3], right: [f64; 3]) -> Listener {
-	Listener { time: 0.0, position, right }
+fn hearer(position: Vec3) -> Listener {
+	Listener { time: 0.0, frame: Some(Frame { position, right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], look: [0.0, 0.0, -1.0] }) }
 }
 
-/// The client's curves (measured on a 0.747 client, r-engine's notes/engine.md "Sounds"): each mode on the scaled distance, the
-/// cut at max (past it, or where the scaled distance reaches it), RolloffScale 0 taken as 0.001, the constant-power pan
+/// A point that gives every channel of the asset `left` in the left ear and `right` in the right.
+fn point(time: f64, left: f32, right: f32) -> Point {
+	Point { time, gains: Gains { mono: [left, right], stereo: [[left; 2], [right; 2]] } }
+}
+
+/// A point whose four gains for a stereo asset all differ.
+fn crossed(time: f64, [a, b, c, d]: [f32; 4]) -> Point {
+	Point { time, gains: Gains { mono: [a, c], stereo: [[a, b], [c, d]] } }
+}
+
+/// A placed voice's gains are [`mixer_rules`]' for its distance and place, for an asset of either kind
 #[test]
-fn a_spatial_voice_rolls_off_and_pans_as_a_client_hears_it() {
-	let at = |mode, min, max, scale, distance| Spatial { position: [0.0; 3], mode, min, max, scale, doppler: None }.attenuation(distance);
-	let near = |got: f64, wanted: f64| assert!((got - wanted).abs() < 1e-12, "{got} not {wanted}");
-	near(at(RollOff::Inverse, 10.0, 100.0, 1.0, 5.0), 1.0);
-	near(at(RollOff::Inverse, 10.0, 100.0, 1.0, 20.0), 0.5);
-	near(at(RollOff::Inverse, 10.0, 100.0, 1.0, 99.9), 10.0 / 99.9);
-	near(at(RollOff::Inverse, 10.0, 100.0, 1.0, 100.0), 0.0);
-	near(at(RollOff::Inverse, 10.0, 100.0, 0.5, 100.0), 10.0 / 55.0);
-	near(at(RollOff::Inverse, 10.0, 100.0, 0.5, 100.1), 0.0);
-	near(at(RollOff::Inverse, 10.0, 100.0, 2.0, 54.9), 10.0 / 99.8);
-	near(at(RollOff::Inverse, 10.0, 100.0, 2.0, 55.0), 0.0);
-	near(at(RollOff::Inverse, 10.0, 100.0, 0.0, 100.0), 10.0 / 10.09);
-	near(at(RollOff::Linear, 10.0, 100.0, 1.0, 50.0), 50.0 / 90.0);
-	near(at(RollOff::Linear, 4.0, 30.0, 1.0, 20.0), 10.0 / 26.0);
-	near(at(RollOff::LinearSquare, 10.0, 100.0, 1.0, 50.0), (50.0f64 / 90.0).powi(2));
-	near(at(RollOff::InverseTapered, 10.0, 100.0, 1.0, 60.0), 10.0 / 60.0);
-	near(at(RollOff::InverseTapered, 10.0, 100.0, 1.0, 70.0), (30.0f64 / 90.0).powi(2));
-	// the pan: a mono source's ears as fractions of the whole, at 5 studs (within min) to the front, right, left, behind, above
-	let ears = |position: [f64; 3]| Spatial { position, mode: RollOff::Inverse, min: 10.0, max: 100.0, scale: 1.0, doppler: None }.ears(&hearer([0.0; 3], [1.0, 0.0, 0.0]));
-	let close = |got: (f32, f32), wanted: (f64, f64)| assert!((got.0 as f64 - wanted.0).abs() < 1e-6 && (got.1 as f64 - wanted.1).abs() < 1e-6, "{got:?} not {wanted:?}");
-	let half = std::f64::consts::FRAC_1_SQRT_2;
-	close(ears([0.0, 0.0, -5.0]), (half, half));
-	close(ears([5.0, 0.0, 0.0]), (0.0, 1.0));
-	close(ears([-5.0, 0.0, 0.0]), (1.0, 0.0));
-	close(ears([0.0, 0.0, 5.0]), (half, half));
-	close(ears([0.0, 5.0, 0.0]), (half, half));
-	close(ears([0.0; 3]), (half, half));
-	let x = 0.5f64;
-	close(ears([2.5, 0.0, -5.0 * (0.75f64).sqrt()]), (((2.0 - x * x).sqrt() - x) / 2.0, ((2.0 - x * x).sqrt() + x) / 2.0));
-	// 30 studs to the side: a third, panned as when close
-	let far = Spatial { position: [30.0, 0.0, 0.0], mode: RollOff::Inverse, min: 10.0, max: 100.0, scale: 1.0, doppler: None }.ears(&hearer([0.0; 3], [1.0, 0.0, 0.0]));
-	close(far, (0.0, 1.0 / 3.0));
-	// a listener turned round (its RightVector -X) hears it on the left
-	close(Spatial { position: [5.0, 0.0, 0.0], mode: RollOff::Inverse, min: 10.0, max: 100.0, scale: 1.0, doppler: None }.ears(&hearer([0.0; 3], [-1.0, 0.0, 0.0])), (1.0, 0.0));
+fn a_placed_voice_gets_the_gains_of_the_mixer_rules() {
+	let listener = hearer([1.0, 2.0, 3.0]);
+	let frame = listener.frame.unwrap();
+	for (mode, rule) in [
+		(RollOff::Inverse, RollOffMode::Inverse),
+		(RollOff::Linear, RollOffMode::Linear),
+		(RollOff::LinearSquare, RollOffMode::LinearSquare),
+		(RollOff::InverseTapered, RollOffMode::InverseTapered),
+	] {
+		for offset in [[0.0, 0.0, 0.0], [3.0, 0.0, 4.0], [-30.0, 0.0, 40.0], [0.0, 300.0, 0.0]] {
+			let position: Vec3 = [1.0 + offset[0], 2.0 + offset[1], 3.0 + offset[2]];
+			let distance = offset.iter().map(|axis: &f64| axis * axis).sum::<f64>().sqrt();
+			let got = Spatial { position, mode, min: 10.0, max: 100.0, scale: 1.5, doppler: None }.gains(&listener);
+			let gain = mixer_rules::attenuation(rule, 10.0, 100.0, 1.5, distance);
+			let mono = mixer_rules::placed_gains(gain, Channels::Mono, position, &frame);
+			let stereo = mixer_rules::placed_gains(gain, Channels::Stereo, position, &frame);
+			for ear in 0..2 {
+				assert_eq!(got.mono[ear], mono[ear][0] as f32);
+				assert_eq!(got.stereo[ear], stereo[ear].map(|gain| gain as f32));
+			}
+		}
+	}
+}
+
+/// The listener's axes are its CFrame's columns, its look the third one turned round
+#[test]
+fn a_listener_row_reads_as_a_frame() {
+	let row: ListenerRow = serde_json::from_str(r#"{"time":0.5,"cframe":[1,2,3,0,0,1,0,1,0,-1,0,0]}"#).unwrap();
+	let listener = Listener::of(&row);
+	assert_eq!(listener.time, 0.5);
+	assert_eq!(listener.frame, Some(Frame { position: [1.0, 2.0, 3.0], right: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], look: [-1.0, 0.0, 0.0] }));
+}
+
+/// While the log's listener is null nothing hears a placed voice: its gains ramp to 0 and back, and a move of the listener
+/// across the gap is no speed. A flat voice plays on, and an entry without the key is refused.
+#[test]
+fn placed_voices_are_silent_without_a_listener() {
+	let text = r#"{"soundVersion":2,"sounds":[
+{"time":0.0,"frame":0,"event":"play","voice":1,"soundId":"id","volume":1.0,"playbackSpeed":1.0,"timePosition":0.0,"looped":true,"emitter":{"kind":"BasePart","path":"P","position":[3.0,0.0,0.0]},"dopplerScale":1.0,"distanceFactor":3.33},
+{"time":0.0,"frame":0,"event":"play","voice":2,"soundId":"id","volume":1.0,"playbackSpeed":1.0,"timePosition":0.0,"looped":true}],
+"listener":[{"cframe":[0,0,0,1,0,0,0,1,0,0,0,1],"time":0.0},{"cframe":null,"time":1.0},{"cframe":[-100,0,0,1,0,0,0,1,0,0,0,1],"time":2.0}]}"#;
+	let serde: LogFile = serde_json::from_str(text).unwrap();
+	let fast = try_parse_log_fast(text.as_bytes()).expect("the fast reader takes a null listener");
+	for file in [serde, fast] {
+		assert_eq!(file.listener.iter().map(|row| row.cframe.is_some()).collect::<Vec<_>>(), [true, false, true]);
+		let mut log = spans(&file.sounds, Version::Two);
+		place(&file.sounds, &file.listener, &mut log);
+		assert!(log.warnings.is_empty() && !log.envelopes.contains_key(&2) && log.drifts.is_empty(), "{:?} {:?}", log.warnings, log.drifts);
+		let envelope = &log.envelopes[&1];
+		assert_eq!(envelope.iter().map(|point| point.time).collect::<Vec<_>>(), [0.0, 1.0, 1.0 + GAIN_RAMP, 2.0, 2.0 + GAIN_RAMP]);
+		let silent: Vec<bool> = envelope.iter().map(|point| point.gains == Gains::default()).collect();
+		assert_eq!(silent, [false, false, true, true, false]);
+	}
+	let missing = text.replace(r#""cframe":null,"#, "");
+	assert!(parse_log_file(missing.as_bytes()).is_err(), "an entry says null when there is no listener");
 }
 
 /// The spatial fixture (r-engine's tests/data/sound-log/spatial, recorded): the moving Sound's spans each placed where its row says,
-/// the attachment's voice where the attachment is, the flat Sound flat; an envelope for each placed voice, its moves ramping over a
-/// block of the client's mix
+/// the attachment's voice where the attachment is, the flat Sound flat; an envelope for each placed voice, its moves ramping over
+/// [`GAIN_RAMP`]
 #[test]
 fn the_spatial_log_reads_as_placed_voices() {
 	let log = spatial_fixture();
@@ -751,24 +780,25 @@ fn the_spatial_log_reads_as_placed_voices() {
 	let mut voices: Vec<u64> = log.envelopes.keys().copied().collect();
 	voices.sort_unstable();
 	assert_eq!(voices, [1, 2]);
-	// Tone starts at 5 studs in front (Linear from 4 to 40: 35/36), each ear at the square root of a half of that; its first move
-	// ramps to where x = 1 puts it, to the listener's right, until the next move a frame later (sooner than a block of the mix)
+	// Tone starts where its first row puts it; its first move ramps to where that one does, until the next move at the latest
 	let envelope = &log.envelopes[&1];
-	let front = (std::f64::consts::FRAC_1_SQRT_2 * 35.0 / 36.0) as f32;
-	assert!(envelope[0].time == 0.01667 && (envelope[0].left - front).abs() < 1e-6 && envelope[0].left == envelope[0].right, "{:?}", envelope[0]);
-	assert_eq!((envelope[1].time, envelope[1].left, envelope[1].right), (0.05, envelope[0].left, envelope[0].right));
-	assert_eq!(envelope[2].time, 0.06667, "{:?}", envelope[2]);
-	assert!(envelope[2].right > envelope[2].left, "moved to the right of the listener: {:?}", envelope[2]);
-	// the roll-off's change after it kept still for three frames ramps over a whole block
+	let file: LogFile = serde_json::from_slice(SPATIAL).unwrap();
+	let listener = Listener::of(&file.listener[0]);
+	let (first, second) = (tone[0].play.spatial.unwrap().gains(&listener), tone[1].play.spatial.unwrap().gains(&listener));
+	assert_eq!(envelope[0], Point { time: 0.01667, gains: first });
+	assert_eq!(envelope[1], Point { time: 0.05, gains: first });
+	assert_eq!(envelope[2].gains, second);
+	assert!((envelope[2].time - (0.05 + GAIN_RAMP).min(0.06667)).abs() < 1e-12, "{:?}", envelope[2]);
+	// the roll-off's change after it kept still for three frames ramps over the whole time
 	let still = envelope.iter().position(|point| point.time == 0.6).unwrap();
-	assert!((envelope[still + 1].time - (0.6 + RAMP)).abs() < 1e-12, "{:?}", &envelope[still..still + 2]);
+	assert!((envelope[still + 1].time - (0.6 + GAIN_RAMP)).abs() < 1e-12, "{:?}", &envelope[still..still + 2]);
 	// the listener's switch to the turned part, then to the camera, are changes too: the still Chime has points there
 	let chime = &log.envelopes[&2];
 	assert!(chime.iter().any(|point| point.time == 0.66667) && chime.iter().any(|point| point.time == 0.7), "{chime:?}");
 }
 
-/// A placed voice mixes by its envelope: a mono source at gain Ãƒâ€” each ear's fraction (Ã¢Ë†Å¡Ã‚Â½ each at the front: its flat level), a
-/// stereo one as the sum of its channels; a log with places but no listener plays flat and says so
+/// A placed voice mixes by its envelope: the voice's gain times each ear's for each channel of the asset; a log with places
+/// but no listener plays flat and says so
 #[test]
 fn a_placed_voice_mixes_by_its_envelope() {
 	let clip = Clip { start: 0.0, speed: 1.0, frames: 480 };
@@ -777,8 +807,8 @@ fn a_placed_voice_mixes_by_its_envelope() {
 	let spatial = Spatial { position: [5.0, 0.0, 0.0], mode: RollOff::Inverse, min: 10.0, max: 100.0, scale: 1.0, doppler: None };
 	let play = Play { ears: false, sound_id: "id".into(), gain: 0.5, speed: 1.0, position: 0.0, looped: false, playback_region: None, loop_region: None, spatial: Some(spatial) };
 	let span = Span { voice: 1, from: 0.0, to: 1.0, play };
-	let envelope = vec![Point { time: 0.0, left: 0.25, right: 0.75 }];
-	for (source, want) in [(&mono, (0.25 * 0.5 * 0.25, 0.25 * 0.5 * 0.75)), (&stereo, (0.375 * 0.5 * 0.25, 0.375 * 0.5 * 0.75))] {
+	let envelope = vec![crossed(0.0, [0.25, 0.5, 0.75, 1.0])];
+	for (source, want) in [(&mono, (0.25 * 0.5 * 0.25, 0.25 * 0.5 * 0.75)), (&stereo, (0.5 * (0.25 * 0.25 + 0.125 * 0.5), 0.5 * (0.25 * 0.75 + 0.125)))] {
 		let mut voice = Voice::new(&span, source, &clip);
 		voice.envelope = Some(&envelope);
 		let mut block = vec![0.0f32; clip.frames * 2];
@@ -786,7 +816,7 @@ fn a_placed_voice_mixes_by_its_envelope() {
 		assert!((block[200] - want.0).abs() < 1e-6 && (block[201] - want.1).abs() < 1e-6, "{:?} not {want:?}", &block[200..202]);
 	}
 	// a ramp between two points: halfway there, halfway
-	let envelope = vec![Point { time: 0.0, left: 0.0, right: 0.0 }, Point { time: 0.005, left: 1.0, right: 0.5 }];
+	let envelope = vec![point(0.0, 0.0, 0.0), point(0.005, 1.0, 0.5)];
 	let mut voice = Voice::new(&span, &mono, &clip);
 	voice.envelope = Some(&envelope);
 	let mut block = vec![0.0f32; clip.frames * 2];
@@ -897,23 +927,23 @@ fn a_log_reads_the_same_a_row_a_line_or_spread_out() {
 	let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The client's Doppler law (measured through the silent tap: notes/video-sound.md): pitch Ãƒâ€” 1 + DopplerScale Ãƒâ€” the speed at which
-/// emitter and listener close / (DistanceFactor Ãƒâ€” 10,190), along the line between them; none without the fields
+/// A voice's pitch is [`mixer_rules::pitch`] of where it and the listener are and how they move; 1 without Doppler fields
 #[test]
-fn a_moving_voice_changes_pitch_as_a_client_hears_it() {
+fn a_moving_voice_gets_the_pitch_of_the_mixer_rules() {
 	let at = |doppler| Spatial { position: [0.0, 0.0, -100.0], mode: RollOff::Inverse, min: 10.0, max: 1000.0, scale: 1.0, doppler };
-	let still = hearer([0.0; 3], [1.0, 0.0, 0.0]);
-	let near = |got: f64, wanted: f64| assert!((got - wanted).abs() < 1e-12, "{got} not {wanted}");
-	let approach = 1.0 + 200.0 / (3.33 * DOPPLER_SPEED);
-	near(at(Some((1.0, 3.33))).pitch(&still, [0.0, 0.0, 200.0], [0.0; 3]), approach);
-	near(at(Some((1.0, 3.33))).pitch(&still, [0.0, 0.0, -200.0], [0.0; 3]), 2.0 - approach);
-	near(at(Some((1.0, 3.33))).pitch(&still, [0.0; 3], [0.0, 0.0, -200.0]), approach);
-	near(at(Some((1.0, 3.33))).pitch(&still, [0.0, 0.0, -200.0], [0.0, 0.0, -200.0]), 1.0);
-	near(at(Some((1.0, 3.33))).pitch(&still, [200.0, 0.0, 0.0], [0.0; 3]), 1.0);
-	near(at(Some((2.0, 3.33))).pitch(&still, [0.0, 0.0, 200.0], [0.0; 3]), 1.0 + 400.0 / (3.33 * DOPPLER_SPEED));
-	near(at(Some((1.0, 10.0))).pitch(&still, [0.0, 0.0, 200.0], [0.0; 3]), 1.0 + 200.0 / (10.0 * DOPPLER_SPEED));
-	near(at(Some((0.0, 3.33))).pitch(&still, [0.0, 0.0, 200.0], [0.0; 3]), 1.0);
-	near(at(None).pitch(&still, [0.0, 0.0, 200.0], [0.0; 3]), 1.0);
+	let listener = hearer([0.0, 5.0, 0.0]);
+	let (emitter, hearing) = ([0.0, 0.0, 200.0], [0.0, 30.0, 0.0]);
+	assert_eq!(at(Some((2.0, 3.33))).pitch(emitter, &listener, hearing), mixer_rules::pitch(2.0, 3.33, [0.0, 0.0, -100.0], emitter, [0.0, 5.0, 0.0], hearing));
+	assert_eq!(at(None).pitch(emitter, &listener, hearing), 1.0);
+}
+
+/// The log has no places while a voice keeps still: they're put back as a place held until a frame before the next
+#[test]
+fn a_gap_in_a_path_is_a_place_held() {
+	let (a, b, c) = ([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+	assert_eq!(held(&[(0.0, a), (0.1, b), (1.0, c)], 0.1), [(0.0, a), (0.1, b), (0.9, b), (1.0, c), (1.1, c)]);
+	assert_eq!(held(&[(0.5, a)], 0.1), [(0.5, a), (0.6, a)]);
+	assert!(held(&[], 0.1).is_empty());
 }
 
 /// A log of one looped voice (rbxassetid://1, 0.5 s of source) heard from a part that keeps still at z = -500 for `hold` frames,
@@ -941,35 +971,36 @@ fn moving_log(doppler: bool, hold: u64, teleport: bool) -> (Vec<Row>, Vec<Listen
 	(file.sounds, file.listener)
 }
 
-/// The drift a moving voice's Doppler gives it: from its second moving row (a velocity needs two places a frame apart) for a
-/// second (a frame less after a hold), at the law's rate; none for a log without the fields (it plays as it did), none for a voice that keeps still, and none
-/// for a jump after a hold (a teleport: a client hears one on about half of them)
-#[test]
-fn a_moving_voice_drifts_by_the_doppler_law() {
-	let rate = 200.0 / (3.33 * DOPPLER_SPEED);
-	for hold in [0, 30] {
-		let (rows, listener) = moving_log(true, hold, false);
-		let listener: Vec<Listener> = listener.iter().map(Listener::of).collect();
-		let drifts = drifts(&rows, &listener);
-		let drift = &drifts[&1];
-		let start = (hold + 1) as f64 / 60.0;
-		let after = drift.iter().rev().find(|point| point.time <= start + 1.0 + 1e-9).unwrap();
-		let total = after.drift + after.rate * (start + 1.0 - after.time);
-		// (after a hold the first move gives no velocity: a frame less)
-		let wanted = if hold == 0 { rate } else { rate * 59.0 / 60.0 };
-		assert!((total - wanted).abs() < 1e-9, "hold {hold}: drifted {total} s, the law gives {wanted} s");
-		assert!(drift.iter().all(|point| point.rate == 0.0 || (point.rate - rate).abs() < 1e-12), "{drift:?}");
-	}
-	let (rows, listener) = moving_log(false, 0, false);
-	assert!(drifts(&rows, &listener.iter().map(Listener::of).collect::<Vec<_>>()).is_empty(), "an older log plays as it did");
-	let (rows, listener) = moving_log(true, 30, true);
-	assert!(drifts(&rows, &listener.iter().map(Listener::of).collect::<Vec<_>>()).is_empty(), "a teleport after a hold: no Doppler");
-	// still: only the play row
-	let (rows, listener) = moving_log(true, 0, false);
-	assert!(drifts(&rows[..1], &listener.iter().map(Listener::of).collect::<Vec<_>>()).is_empty(), "a still voice: none");
+/// How much faster than its speed [`moving_log`]'s voice plays while it moves: the rules' pitch for it, less 1 (it comes
+/// straight at the listener, so the pitch doesn't change on the way).
+fn moving_rate() -> f64 {
+	mixer_rules::pitch(1.0, 3.33, [0.0, 0.0, -400.0], [0.0, 0.0, 200.0], [0.0; 3], [0.0; 3]) - 1.0
 }
 
-/// Mixed, the moving voice's playhead runs faster by the law while it approaches and on without a seam across its 60 rows
+/// A moving voice drifts at the rate its pitch gives, from its moves alone: none for a log without the fields and none for a voice
+/// that keeps still
+#[test]
+fn a_moving_voice_drifts_by_its_pitch() {
+	let placed = |listener: &[ListenerRow]| listener.iter().map(Listener::of).collect::<Vec<_>>();
+	for hold in [0, 30] {
+		let (rows, listener) = moving_log(true, hold, false);
+		let drifts = drifts(&rows, &placed(&listener));
+		// (well inside the move)
+		let inside = |time: f64| time > hold as f64 / 60.0 + 0.1 && time < hold as f64 / 60.0 + 0.9;
+		let rates: Vec<f64> = drifts.get(&1).map_or(Vec::new(), |drift| drift.iter().filter(|point| inside(point.time)).map(|point| point.rate).collect());
+		assert!(rates.iter().all(|rate| (rate - moving_rate()).abs() < 1e-6), "hold {hold}: {rates:?}, not {}", moving_rate());
+		assert!(!rates.is_empty() || moving_rate().abs() < 1e-12, "hold {hold}: no drift");
+		// it keeps still before and after
+		let outside = |time: f64| time < (hold as f64 - 2.0) / 60.0 || time > hold as f64 / 60.0 + 1.1;
+		assert!(drifts.get(&1).is_none_or(|drift| drift.iter().filter(|point| outside(point.time)).all(|point| point.rate == 0.0)));
+	}
+	let (rows, listener) = moving_log(false, 0, false);
+	assert!(drifts(&rows, &placed(&listener)).is_empty(), "no Doppler fields: plays as its rows say");
+	let (rows, listener) = moving_log(true, 0, false);
+	assert!(drifts(&rows[..1], &placed(&listener)).is_empty(), "a still voice: none");
+}
+
+/// Mixed, the moving voice's playhead runs faster by its pitch while it approaches and on without a seam across its 60 rows
 #[test]
 fn a_moving_voice_plays_on_without_a_seam_at_its_doppler_pitch() {
 	let (rows, listener_rows) = moving_log(true, 0, false);
@@ -977,7 +1008,7 @@ fn a_moving_voice_plays_on_without_a_seam_at_its_doppler_pitch() {
 	place(&rows, &listener_rows, &mut log);
 	assert_eq!(log.spans.len(), 61);
 	let clip = Clip { start: 0.0, speed: 1.0, frames: 48_000 * 3 / 2 };
-	// a ramp of 1.5 s at 48 kHz: each frame of the mix tells where in the source it played (centred: Ã¢Ë†Å¡Ã‚Â½ an ear, a = 1)
+	// a ramp of 2 s at 48 kHz: each frame of the mix tells where in the source it played
 	let ramp = Source::whole_from(48_000, 1, (0..96_000).map(|index| (index + 1000) as f32 / 131_072.0).collect());
 	let spans: Vec<Span> = log.spans.iter().map(|span| Span { play: Play { gain: 1.0, looped: false, ..span.play.clone() }, ..span.clone() }).collect();
 	let mut voices: Vec<Voice> = spans
@@ -989,23 +1020,51 @@ fn a_moving_voice_plays_on_without_a_seam_at_its_doppler_pitch() {
 			voice
 		})
 		.collect();
+	// (its distance stays inside the minimum and its direction is the same all the way, so its gain is too)
+	let ear = log.envelopes[&1][0].gains.mono[0] as f64;
 	let mut heard = Vec::new();
 	mix(&mut voices, &clip, &AtomicBool::new(false), &mut |block| {
-		heard.extend(block.chunks(2).map(|frame| frame[0] as f64 / std::f64::consts::FRAC_1_SQRT_2 * 131_072.0 - 1000.0));
+		heard.extend(block.chunks(2).map(|frame| frame[0] as f64 / ear * 131_072.0 - 1000.0));
 		Ok(())
 	})
 	.unwrap();
-	let rate = 200.0 / (3.33 * DOPPLER_SPEED);
-	// a frame of the mix a frame of the source, more by the law from 1/60 s to 61/60 s; no jump anywhere
-	let mut worst: f64 = 0.0;
+	let rate = moving_rate();
+	// a frame of the mix a frame of the source, more by the pitch while it moves; no jump anywhere
+	let (mut worst, mut jump): (f64, f64) = (0.0, 0.0);
 	for frame in 1_000..70_000 {
 		let time = frame as f64 / 48_000.0;
-		let want = if (1.0 / 60.0 + 0.001..61.0 / 60.0 - 0.001).contains(&time) { 1.0 + rate } else if time < 1.0 / 60.0 - 0.001 || time > 61.0 / 60.0 + 0.001 { 1.0 } else { continue };
-		worst = worst.max((heard[frame] - heard[frame - 1] - want).abs());
+		let step = heard[frame] - heard[frame - 1];
+		jump = jump.max(step - 1.0 - rate.max(0.0)).max(1.0 + rate.min(0.0) - step);
+		if (0.1..0.9).contains(&time) {
+			worst = worst.max((step - 1.0 - rate).abs());
+		} else if time > 1.1 {
+			worst = worst.max((step - 1.0).abs());
+		}
 	}
-	assert!(worst < 0.05, "the playhead steps {worst} frames off the law's rate");
-	let gained = (heard[60_000] - heard[500]) - 59_500.0;
-	assert!((gained - rate * 48_000.0).abs() < 0.5, "{gained} frames gained, the law gives {}", rate * 48_000.0);
+	assert!(worst < 0.05 && jump < 0.05, "the playhead steps {worst} frames off its pitch, {jump} at a seam");
+}
+
+/// A source frame added into `out` at `gain`, each ear by its gains for each channel: the mixers' arithmetic, written out once more.
+fn ref_add(voice: &Voice, out: &mut [f32], (l, r): (f32, f32), gain: f32, left: [f32; 2], right: [f32; 2]) {
+	let (l, r) = (l * gain, r * gain);
+	if voice.source.channels == 1 {
+		out[0] += l * left[0];
+		out[1] += l * right[0];
+	} else {
+		out[0] += l * left[0] + r * left[1];
+		out[1] += l * right[0] + r * right[1];
+	}
+}
+
+/// The voice's source at a fractional frame, its one channel in both places for a mono one.
+fn ref_sample(voice: &Voice, position: f64) -> (f32, f32) {
+	let source = voice.source;
+	if source.channels == 1 {
+		let sample = sample_mono_checked(&source.samples, source.total_frames, source.offset, position);
+		(sample, sample)
+	} else {
+		sample_stereo_checked(&source.samples, source.total_frames, source.offset, position)
+	}
 }
 
 #[test]
@@ -1080,14 +1139,12 @@ fn spatial_and_flat_mix_are_bit_identical_to_reference_scalar() {
 				while index + 1 < envelope.len() && envelope[index + 1].time <= time {
 					index += 1;
 				}
-				let (left, right) = ears_at(envelope, index, time);
+				let (left, right) = if voice.source.channels == 1 { gains_at::<true>(envelope, index, time) } else { gains_at::<false>(envelope, index, time) };
 				let (l, r) = ref_at(voice.source, at * rate);
-				let sample = if voice.source.channels == 1 { l * gain } else { (l + r) * gain };
-				dst[0] += sample * left;
-				dst[1] += sample * right;
+				ref_add(voice, dst, (l, r), gain, left, right);
 			}
 		} else {
-			let gain = if voice.source.channels == 1 { play.gain as f32 * std::f32::consts::FRAC_1_SQRT_2 } else { play.gain as f32 };
+			let [left, right] = mixer_rules::flat_gains(play.gain, if voice.source.channels == 1 { Channels::Mono } else { Channels::Stereo }).map(|ear| ear.map(|gain| gain as f32));
 			for (offset, dst) in out.chunks_exact_mut(2).enumerate() {
 				let frame = start + offset;
 				let mut at = voice.position + (clip.time(frame) - voice.span.from) * play.speed;
@@ -1099,14 +1156,7 @@ fn spatial_and_flat_mix_are_bit_identical_to_reference_scalar() {
 					break;
 				}
 				let (l, r) = ref_at(voice.source, at * rate);
-				if voice.source.channels == 1 {
-					let sample = l * gain;
-					dst[0] += sample;
-					dst[1] += sample;
-				} else {
-					dst[0] += l * gain;
-					dst[1] += r * gain;
-				}
+				ref_add(voice, dst, (l, r), 1.0, left, right);
 			}
 		}
 	}
@@ -1114,29 +1164,30 @@ fn spatial_and_flat_mix_are_bit_identical_to_reference_scalar() {
 	let spatial = Spatial { position: [5.0, 0.0, -10.0], mode: RollOff::Inverse, min: 10.0, max: 100.0, scale: 1.0, doppler: Some((1.0, 3.33)) };
 	let envelopes: Vec<(&str, Option<Vec<Point>>)> = vec![
 		("flat", None),
-		("const", Some(vec![Point { time: 0.0, left: 0.31, right: 0.69 }])),
-		("silent", Some(vec![Point { time: 0.0, left: 0.0, right: 0.0 }])),
+		("const", Some(vec![point(0.0, 0.31, 0.69)])),
+		("crossed", Some(vec![crossed(0.0, [0.31, 0.12, 0.45, 0.69]), crossed(0.05, [0.0, 0.9, 0.3, 0.0]), crossed(0.09, [0.0, 0.9, 0.3, 0.0])])),
+		("silent", Some(vec![point(0.0, 0.0, 0.0)])),
 		(
 			"const_ramp_and_silent",
 			Some(vec![
-				Point { time: 0.0, left: 0.25, right: 0.5 },
-				Point { time: 0.04, left: 0.25, right: 0.5 },
-				Point { time: 0.04, left: 0.0, right: 0.0 },
-				Point { time: 0.08, left: 0.0, right: 0.0 },
-				Point { time: 0.08, left: 0.0, right: 0.0 },
-				Point { time: 0.12, left: 0.8, right: 0.2 },
+				point(0.0, 0.25, 0.5),
+				point(0.04, 0.25, 0.5),
+				point(0.04, 0.0, 0.0),
+				point(0.08, 0.0, 0.0),
+				point(0.08, 0.0, 0.0),
+				point(0.12, 0.8, 0.2),
 			]),
 		),
 		(
 			"dups_and_ramps",
 			Some(vec![
-				Point { time: 0.0, left: 0.1, right: 0.9 },
-				Point { time: 0.0, left: 0.2, right: 0.8 },
-				Point { time: 0.015, left: 0.7, right: 0.3 },
-				Point { time: 0.015, left: 0.7, right: 0.3 },
-				Point { time: 0.03633333333333333, left: 0.0, right: 0.0 },
-				Point { time: 0.06, left: 0.0, right: 0.0 },
-				Point { time: 0.09, left: 0.95, right: 0.05 },
+				point(0.0, 0.1, 0.9),
+				point(0.0, 0.2, 0.8),
+				point(0.015, 0.7, 0.3),
+				point(0.015, 0.7, 0.3),
+				point(0.03633333333333333, 0.0, 0.0),
+				point(0.06, 0.0, 0.0),
+				point(0.09, 0.95, 0.05),
 			]),
 		),
 	];
@@ -1256,31 +1307,17 @@ fn place_envelopes_and_drifts_match_reference_with_moving_listener() {
 	assert_eq!(log.warnings.len(), 1);
 	assert!(log.warnings[0].contains("1 sound rows of a rollOffMode"), "{:?}", log.warnings);
 	assert_eq!(log.envelopes.len(), 2);
-	assert_eq!(log.drifts.len(), 2);
-	// Independently verify every DriftPoint against binary-search velocity_at and hearer
 	let mut listener: Vec<Listener> = file.listener.iter().map(Listener::of).collect();
 	listener.sort_by(|a, b| a.time.total_cmp(&b.time));
 	assert_eq!(log.envelopes, envelopes(&file.sounds, &listener));
 	assert_eq!(log.drifts, drifts(&file.sounds, &listener));
-	// Verify listener motion cursor against binary-search velocity_at on overlapping intervals
-	let mut moving: Vec<Motion> = Vec::new();
-	for pair in listener.windows(2) {
-		let span = pair[1].time - pair[0].time;
-		if span > 0.0 && span <= (1.0 / 60.0) * 1.5 {
-			let step = [pair[1].position[0] - pair[0].position[0], pair[1].position[1] - pair[0].position[1], pair[1].position[2] - pair[0].position[2]];
-			moving.push((pair[1].time, pair[1].time + span, [step[0] / span, step[1] / span, step[2] / span]));
-		}
+	// voice 2 keeps still: its pitch comes from the listener's movement alone
+	let path = listening(&listener, frame_length(&file.sounds)).expect("the listener moves");
+	for point in log.drifts.get(&2).into_iter().flatten() {
+		let at = listener.iter().rev().find(|entry| entry.time <= point.time).unwrap_or(&listener[0]);
+		let want = mixer_rules::pitch(1.0, 3.33, [-20.0, 0.0, -40.0], [0.0; 3], at.frame.unwrap().position, path.velocity(point.time)) - 1.0;
+		assert!((point.rate - want).abs() < 1e-12, "t={}: {} not {want}", point.time, point.rate);
 	}
-	let mut cursor = 0usize;
-	for pt in &log.drifts[&2] {
-		assert_eq!(velocity_at_cursor(&moving, &mut cursor, pt.time), velocity_at(&moving, pt.time), "t={}", pt.time);
-	}
-	// Also verify voice 2 has no drift when listener is still
-	let still_listener = &file.listener[..1];
-	let mut log_still = spans(&file.sounds, Version::Two);
-	place(&file.sounds, still_listener, &mut log_still);
-	assert!(log_still.drifts.contains_key(&1));
-	assert!(!log_still.drifts.contains_key(&2), "still voice with still listener must get no drift list");
 }
 
 
@@ -1508,7 +1545,7 @@ fn avx2_and_scalar_chunk_kernel_fuzz_extreme_inputs() {
 								total_frames: samples_len / if mono { 1 } else { 2 },
 								drift: None,
 								wrap: LoopWrap::NONE,
-								gain_mode: GainMode::Flat,
+								gain_mode: GainMode::Const { left: [1.0, 0.0], right: [0.0, 1.0] },
 							};
 							check_pair(mono, &samples, out_len, start_frame, &params, matrix_cases);
 							matrix_cases += 1;
@@ -1535,7 +1572,7 @@ fn avx2_and_scalar_chunk_kernel_fuzz_extreme_inputs() {
 					total_frames: if mono { 32 } else { 16 },
 					drift: None,
 					wrap: LoopWrap::NONE,
-					gain_mode: GainMode::SpatialConst { left: 0.4, right: 0.6 },
+					gain_mode: GainMode::Const { left: [0.4, 0.1], right: [0.6, 0.3] },
 				};
 				check_pair(mono, &samples, 16, 0, &params, matrix_cases);
 				matrix_cases += 1;
@@ -1591,17 +1628,12 @@ fn avx2_and_scalar_chunk_kernel_fuzz_extreme_inputs() {
 		for p in &mut peels[..count] {
 			*p = rng.extreme_f64();
 		}
-		let gain_mode = match rng.usize(3) {
-			0 => GainMode::Flat,
-			1 => GainMode::SpatialConst { left: rng.extreme_f32(), right: rng.extreme_f32() },
-			_ => GainMode::SpatialRamp {
-				pt_time: rng.extreme_f64(),
-				dt: rng.extreme_f64(),
-				pt_left: rng.extreme_f32(),
-				dl: rng.extreme_f32(),
-				pt_right: rng.extreme_f32(),
-				dr: rng.extreme_f32(),
-			},
+		let mut pair = || [rng.extreme_f32(), rng.extreme_f32()];
+		let (pt_left, dl, pt_right, dr) = (pair(), pair(), pair(), pair());
+		let gain_mode = if rng.bool() {
+			GainMode::Const { left: pt_left, right: pt_right }
+		} else {
+			GainMode::Ramp { pt_time: rng.extreme_f64(), dt: rng.extreme_f64(), pt_left, dl, pt_right, dr }
 		};
 		let rate = match rng.usize(6) {
 			0 => 0.0,
@@ -1677,18 +1709,11 @@ fn voice_mix_fuzz_extreme_parameters_bit_identical() {
 				while index + 1 < envelope.len() && envelope[index + 1].time <= time {
 					index += 1;
 				}
-				let (left, right) = ears_at(envelope, index, time);
-				let sample = if voice.source.channels == 1 {
-					sample_mono_checked(&voice.source.samples, voice.source.total_frames, voice.source.offset, at * rate) * gain
-				} else {
-					let (l, r) = sample_stereo_checked(&voice.source.samples, voice.source.total_frames, voice.source.offset, at * rate);
-					(l + r) * gain
-				};
-				dst[0] += sample * left;
-				dst[1] += sample * right;
+				let (left, right) = if voice.source.channels == 1 { gains_at::<true>(envelope, index, time) } else { gains_at::<false>(envelope, index, time) };
+				ref_add(voice, dst, ref_sample(voice, at * rate), gain, left, right);
 			}
 		} else {
-			let gain = if voice.source.channels == 1 { play.gain as f32 * std::f32::consts::FRAC_1_SQRT_2 } else { play.gain as f32 };
+			let [left, right] = mixer_rules::flat_gains(play.gain, if voice.source.channels == 1 { Channels::Mono } else { Channels::Stereo }).map(|ear| ear.map(|gain| gain as f32));
 			for (offset, dst) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
 				let frame = start + offset;
 				let mut at = voice.position + (clip.time(frame) - voice.span.from) * play.speed;
@@ -1699,15 +1724,7 @@ fn voice_mix_fuzz_extreme_parameters_bit_identical() {
 				} else if at >= voice.end {
 					break;
 				}
-				if voice.source.channels == 1 {
-					let sample = sample_mono_checked(&voice.source.samples, voice.source.total_frames, voice.source.offset, at * rate) * gain;
-					dst[0] += sample;
-					dst[1] += sample;
-				} else {
-					let (l, r) = sample_stereo_checked(&voice.source.samples, voice.source.total_frames, voice.source.offset, at * rate);
-					dst[0] += l * gain;
-					dst[1] += r * gain;
-				}
+				ref_add(voice, dst, ref_sample(voice, at * rate), 1.0, left, right);
 			}
 		}
 	}
@@ -1860,7 +1877,7 @@ fn voice_mix_fuzz_extreme_parameters_bit_identical() {
 					3 => (rng.extreme_f32(), rng.extreme_f32()),
 					_ => (rng.unit_f64() as f32, rng.unit_f64() as f32),
 				};
-				env_buf.push(Point { time: pt_t, left: l, right: r });
+				env_buf.push(if rng.bool() { point(pt_t, l, r) } else { crossed(pt_t, [l, rng.unit_f64() as f32, r, rng.unit_f64() as f32]) });
 			}
 			voice.envelope = Some(&env_buf);
 		}
@@ -1966,7 +1983,7 @@ fn fast_log_parser_and_parallel_place_match_serde_bit_for_bit() {
 			let eb = &b.envelopes[&voice];
 			assert_eq!(ea.len(), eb.len(), "{label}: voice {voice} env len");
 			for (i, (pa, pb)) in ea.iter().zip(eb).enumerate() {
-				assert_eq!((pa.time.to_bits(), pa.left.to_bits(), pa.right.to_bits()), (pb.time.to_bits(), pb.left.to_bits(), pb.right.to_bits()), "{label}: voice {voice} env {i}");
+				assert_eq!(pa, pb, "{label}: voice {voice} env {i}");
 			}
 		}
 		assert_eq!(a.drifts.len(), b.drifts.len(), "{label}: drift count");
@@ -2142,7 +2159,7 @@ fn fast_log_parser_and_parallel_place_match_serde_bit_for_bit() {
 				}
 				changes.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1 == 3).cmp(&(b.1 == 3))));
 				let mut expected = Envelope::new();
-				let (mut cur, mut heard, mut gains): (Option<Spatial>, bool, Option<(f32, f32)>) = (None, false, None);
+				let (mut cur, mut heard, mut gains): (Option<Spatial>, bool, Option<Gains>) = (None, false, None);
 				let mut li = 0usize;
 				for (idx, (t, kind, sp)) in changes.iter().enumerate() {
 					let fresh = match kind {
@@ -2153,21 +2170,21 @@ fn fast_log_parser_and_parallel_place_match_serde_bit_for_bit() {
 					};
 					let Some(sp) = cur.filter(|_| heard) else { gains = None; continue };
 					while li + 1 < ref_listener.len() && ref_listener[li + 1].time <= *t { li += 1; }
-					let target = sp.ears(&ref_listener[li]);
+					let target = sp.gains(&ref_listener[li]);
 					match gains.filter(|_| !fresh) {
-						Some((l, r)) => {
-							let until = changes.get(idx + 1).map_or(f64::INFINITY, |n| n.0).min(t + RAMP);
-							expected.push(Point { time: *t, left: l, right: r });
-							expected.push(Point { time: until, left: target.0, right: target.1 });
+						Some(before) => {
+							let until = changes.get(idx + 1).map_or(f64::INFINITY, |n| n.0).min(t + GAIN_RAMP);
+							expected.push(Point { time: *t, gains: before });
+							expected.push(Point { time: until, gains: target });
 						}
-						None => expected.push(Point { time: *t, left: target.0, right: target.1 }),
+						None => expected.push(Point { time: *t, gains: target }),
 					}
 					gains = Some(target);
 				}
 				let got = ref_log.envelopes.get(&voice).map(Vec::as_slice).unwrap_or(&[]);
 				assert_eq!(got.len(), expected.len(), "{label}: voice {voice} plain-sort env len");
 				for (i, (pa, pb)) in got.iter().zip(&expected).enumerate() {
-					assert_eq!((pa.time.to_bits(), pa.left.to_bits(), pa.right.to_bits()), (pb.time.to_bits(), pb.left.to_bits(), pb.right.to_bits()), "{label}: voice {voice} plain-sort env {i}");
+					assert_eq!(pa, pb, "{label}: voice {voice} plain-sort env {i}");
 				}
 			}
 		}
@@ -2229,33 +2246,11 @@ fn audio_read_log_bench() {
 				}
 				read.envelopes = env_out;
 				if log.sounds.iter().any(|r| r.doppler_scale.is_some() || r.distance_factor.is_some()) {
-					let mut moving: Vec<Motion> = Vec::new();
-					if listener.len() >= 2 {
-						let mut steps: Vec<f64> = Vec::new();
-						let mut last: Option<(u64, f64)> = None;
-						for row in &log.sounds {
-							if let Some(frame) = row.frame {
-								if let Some((was, at)) = last
-									&& frame > was
-									&& row.time > at
-								{
-									steps.push((row.time - at) / (frame - was) as f64);
-								}
-								last = Some((frame, row.time));
-							}
-						}
-						let frame_length = if steps.is_empty() { 1.0 / 60.0 } else { let mid = steps.len() / 2; *steps.select_nth_unstable_by(mid, f64::total_cmp).1 };
-						for pair in listener.windows(2) {
-							let span = pair[1].time - pair[0].time;
-							if span > 0.0 && span <= frame_length * 1.5 {
-								let step = [pair[1].position[0] - pair[0].position[0], pair[1].position[1] - pair[0].position[1], pair[1].position[2] - pair[0].position[2]];
-								moving.push((pair[1].time, pair[1].time + span, [step[0] / span, step[1] / span, step[2] / span]));
-							}
-						}
-					}
+					let frame = frame_length(&log.sounds);
+					let heard = listening(&listener, frame);
 					let mut drift_out = HashMap::new();
 					for (&voice, rows) in &by_voice {
-						if let Some(pts) = drift_for_voice(rows, &listener, &moving) {
+						if let Some(pts) = drift_for_voice(rows, &listener, heard.as_ref(), frame) {
 							drift_out.insert(voice, pts);
 						}
 					}
@@ -2283,8 +2278,8 @@ fn audio_read_log_bench() {
 
 
 /// An AudioPlayer's voice heard through emitters and listeners (r-engine's audio graph: rows with `ears`, `groupVolume` 0) plays at its
-/// volume with each ear's share from its rows: a mono source as the shares say, a stereo one summed at √½ (a 0.747 client's
-/// downmix, agsl kit spatial.luau); a reader that knows no ears hears it at gain 0. The effects named on rows are said once.
+/// volume with each ear's share from its rows: a mono source as the shares say, a stereo one
+/// as the average of its channels; a reader that knows no ears hears it at gain 0. The effects named on rows are said once.
 #[test]
 fn an_audio_player_voice_with_ears_plays_its_shares() {
 	let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
@@ -2300,17 +2295,15 @@ fn an_audio_player_voice_with_ears_plays_its_shares() {
 	assert!(spatial.play.ears && spatial.play.spatial.is_none() && spatial.play.gain == 0.5, "{:?}", spatial.play);
 	let flat = log.spans.iter().find(|span| span.voice == 2).unwrap();
 	assert!(!flat.play.ears && (flat.play.gain - 0.75).abs() < 1e-12);
-	let (mono, stereo) = &log.ears[&1];
-	assert_eq!((mono[0].left, mono[0].right), (0.0, 0.6));
-	let half = std::f32::consts::FRAC_1_SQRT_2;
-	assert!((stereo[0].right - 0.6 * half).abs() < 1e-6);
-	// the change ramps over one mixer block from the row's moment
-	assert_eq!(mono.len(), 3);
-	assert!((mono[2].time - (0.5 + RAMP)).abs() < 1e-12 && (mono[2].left, mono[2].right) == (0.4, 0.2));
+	let envelope = &log.ears[&1];
+	assert_eq!(envelope[0].gains, Gains { mono: [0.0, 0.6], stereo: [[0.0; 2], [0.3; 2]] });
+	// the change ramps from the row's moment
+	assert_eq!(envelope.len(), 3);
+	assert!((envelope[2].time - (0.5 + GAIN_RAMP)).abs() < 1e-12 && envelope[2].gains.mono == [0.4, 0.2]);
 	let clip = Clip { start: 0.0, speed: 1.0, frames: 48_000 };
 	let mono_source = Source::whole_from(48_000, 1, vec![0.25; 48_000]);
 	let stereo_source = Source::whole_from(48_000, 2, [0.25f32, 0.125].repeat(48_000));
-	for (source, envelope, sum) in [(&mono_source, mono, 0.25f32), (&stereo_source, stereo, 0.375 * half)] {
+	for (source, sum) in [(&mono_source, 0.25f32), (&stereo_source, 0.1875)] {
 		// every span of the voice (the row at 0.5 s starts another), each with the voice's envelope, as the mix gives them
 		let mut block = vec![0.0f32; clip.frames * 2];
 		for span in log.spans.iter().filter(|span| span.voice == 1) {
@@ -2347,7 +2340,7 @@ fn the_fast_reader_reads_ears_and_effects() {
 	assert_eq!(serde.sounds[0].effects.as_deref(), Some(&["AudioFilter".to_string()][..]));
 	assert_eq!(log.spans.len(), 1);
 	assert!(log.spans[0].play.ears);
-	assert_eq!((log.ears[&1].0[0].left, log.ears[&1].0[0].right), (0.125, 0.75));
+	assert_eq!(log.ears[&1][0].gains.mono, [0.125, 0.75]);
 	assert_eq!(log.warnings.len(), 1, "{:?}", log.warnings);
 	let _ = std::fs::remove_dir_all(&dir);
 }

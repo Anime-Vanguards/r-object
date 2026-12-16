@@ -6,15 +6,10 @@
 //! applied in the file's order from the recording's start, so a clip that starts in the middle of a voice
 //! (a loop, a seek, a speed change) plays it from where the recording's playhead was. Each voice is heard at
 //! its own gain (`volume × groupVolume`), resampled at its speed and the clip's (a quarter-speed clip plays
-//! its sounds four times slower and lower). As a 0.747 client plays it (measured through a silent WASAPI tap
-//! on own tones, 2026-11-30), a stereo asset is heard left in the left ear and right in the right at that
-//! gain, and a mono one in both ears at the gain times √½ (constant power at the centre, 3 dB below the gain;
-//! before 2026-11-30 this mix played mono at the full gain in each ear). A voice heard from a part or an
-//! attachment (a row's `emitter`, r-engine #80 D) is heard as the client hears it: rolled off with its distance
-//! from the log's `listener` and panned by where it is to the listener's side ([`Spatial`], [`Envelope`]),
-//! and, where its rows carry SoundService's `dopplerScale` and `distanceFactor`, played faster as it and the
-//! listener close on each other and slower as they part, as the client's Doppler does ([`Spatial::pitch`],
-//! [`drifts`]); every other voice the same in both ears.
+//! its sounds four times slower and lower). A voice heard from a part or an attachment (a row's `emitter`) is
+//! placed: its gain at each ear follows from where it and the log's `listener` are ([`Gains`], [`Envelope`]), and,
+//! where its rows carry SoundService's `dopplerScale` and `distanceFactor`, so does its pitch while they move
+//! ([`drifts`]). The rules for that are [`crate::mixer_rules`]; this file applies them.
 //!
 //! The assets come through [`r_object_assets::Assets`] (the cache, `--offline`), are decoded by the ffmpeg the
 //! clip already uses, and the mix, 48 kHz stereo made a block at a time, is encoded while the frames are
@@ -23,16 +18,12 @@
 //! What cannot be heard (an asset missing or not decoded, no ffmpeg, a montage of `times`) leaves the video
 //! as it is and says why in `summary.json`'s `audio`.
 //!
-//! **Where a decoded asset's frames sit** (measured 2026-11-29 on ffmpeg 7.1 against r-engine's
-//! sound_length.rs, which counts what a client plays: the stream's last granule for every Ogg Vorbis stream
-//! Roblox delivers). ffmpeg's decode of an Ogg Vorbis stream starts on the right frame, but where the stream
-//! is one audio page (a short sound: 60 of 124 streams, 117 of them a client's cache of Roblox's own
-//! sounds) it ends wrong: 47 ended 128 frames short (the decoder's priming counted twice against the end
-//! granule), 13 ran up to 1,018 frames long (no end trim). Decoded with ffmpeg's trims off
-//! (`-flags2 skip_manual`) every stream is the first packet's priming frame, then the stream's frames from
-//! 0; so the first decoded frame is dropped (`aselect`) and the rest cut at the last granule: every one of
-//! the 124 then matched ffmpeg's own decode where it started and the client's frame count where it ended,
-//! bit for bit.
+//! **Where a decoded asset's frames sit.** An Ogg Vorbis stream ends at its last page's granule position, as the Vorbis
+//! I specification has it (appendix A.2). ffmpeg 7.1's decode starts on the right frame, but where the stream is one
+//! audio page (a short sound) it can end up to 128 frames short (the decoder's priming counted twice against the end
+//! granule) or run up to 1,018 frames long (no end trim). Decoded with ffmpeg's trims off (`-flags2 skip_manual`) a
+//! stream is the first packet's priming frame, then the stream's frames from 0; so the first decoded frame is dropped
+//! (`aselect`) and the rest cut at the last granule.
 //!
 //! An MP3 (an older upload Roblox delivers as uploaded: one of a game's 1,229 sounds, 2026-11-30) plays in
 //! a client with no gapless trims: every frame from the first, the encoder's delay and padding and the
@@ -57,6 +48,7 @@ use parking_lot::Mutex;
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+use crate::mixer_rules::{self, Channels, Frame, GAIN_RAMP, RollOffMode, Vec3};
 use crate::video::VideoFormat;
 
 /// The mix's rate: 48,000 frames a second, two channels.
@@ -331,7 +323,8 @@ impl<'de> Deserialize<'de> for RollOffRaw {
 struct LogFile {
 	sound_version: Option<serde_json::Value>,
 	sounds: Vec<Row>,
-	/// Where the recorded world heard from, from its first spatial voice on: `{time, cframe}` (12 numbers)
+	/// Where the recorded world heard from, from its first spatial voice on: `{time, cframe}` (12 numbers, or null
+	/// while there is no listener)
 	listener: Vec<ListenerRow>,
 }
 
@@ -434,7 +427,9 @@ impl<'de> DeserializeSeed<'de> for RowsSeed<'_> {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct ListenerRow {
 	pub time: f64,
-	pub cframe: [f64; 12],
+	/// None (`null`): nothing hears placed sounds from here on. The key itself has to be there.
+	#[serde(deserialize_with = "Option::deserialize")]
+	pub cframe: Option<[f64; 12]>,
 }
 
 /// A row's `emitter`: what the voice is heard from (`kind` and `path` say what; only its world `position` is heard).
@@ -730,7 +725,7 @@ pub(crate) enum Version {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Play {
 	/// An AudioPlayer's voice heard through emitters and listeners (rows with `ears`): its gain is the player's volume and
-	/// each ear's share comes from its rows ([`Log::ears`]); a stereo source is heard as its channels summed at √½
+	/// each ear's share comes from its rows ([`Log::ears`], [`Gains::shares`])
 	pub ears: bool,
 	pub sound_id: SoundId,
 	/// The Sound's Volume times its group's
@@ -761,12 +756,6 @@ pub(crate) struct Spatial {
 	pub doppler: Option<(f64, f64)>,
 }
 
-/// The speed of sound in a client's Doppler, in DistanceFactor's units (meters) a second: pitch × `1 + DopplerScale ×
-/// v / (DistanceFactor × DOPPLER_SPEED)`, `v` the speed (studs/s) at which emitter and listener close on each other
-/// (measured 2026-11-30 through the silent tap: 21 glides of 25-800 studs/s, DopplerScale 0.5-4, DistanceFactor 1-10,
-/// the listener moving too; residual 0.04 % of pitch at most; linear to at least 1,600 studs/s).
-pub(crate) const DOPPLER_SPEED: f64 = 10_190.0;
-
 /// Sound.RollOffMode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RollOff {
@@ -786,109 +775,103 @@ impl RollOff {
 			_ => return None,
 		})
 	}
+
+	fn rule(self) -> RollOffMode {
+		match self {
+			RollOff::Inverse => RollOffMode::Inverse,
+			RollOff::Linear => RollOffMode::Linear,
+			RollOff::LinearSquare => RollOffMode::LinearSquare,
+			RollOff::InverseTapered => RollOffMode::InverseTapered,
+		}
+	}
 }
 
 impl Spatial {
-	/// The voice's gain at `distance` studs from the listener, as a 0.747 client rolls a Sound off (measured
-	/// 2026-11-30 on own tones, every level within 0.11 % of the flat one: r-engine's notes/engine.md "Sounds"):
-	/// the curve is applied to the scaled distance `min + max(RolloffScale, 0.001) × (distance − min)`; 1 up to
-	/// `min`, silent past `max` and where the scaled distance reaches `max`; Inverse `min / d'`, Linear
-	/// `(max − d') / (max − min)`, LinearSquare that squared, InverseTapered the lesser of Inverse and
-	/// LinearSquare.
-	pub fn attenuation(&self, distance: f64) -> f64 {
-		if distance > self.max {
-			return 0.0;
-		}
-		if distance <= self.min {
-			return 1.0;
-		}
-		let scaled = self.min + self.scale.max(0.001) * (distance - self.min);
-		if scaled >= self.max {
-			return 0.0;
-		}
-		let inverse = self.min / scaled;
-		let linear = (self.max - scaled) / (self.max - self.min);
-		match self.mode {
-			RollOff::Inverse => inverse,
-			RollOff::Linear => linear,
-			RollOff::LinearSquare => linear * linear,
-			RollOff::InverseTapered => inverse.min(linear * linear),
-		}
+	/// What each ear hears of the voice from `listener`, its own gain left out.
+	fn gains(&self, listener: &Listener) -> Gains {
+		let Some(frame) = &listener.frame else { return Gains::default() };
+		let offset = [0, 1, 2].map(|axis| self.position[axis] - frame.position[axis]);
+		let distance = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
+		let gain = mixer_rules::attenuation(self.mode.rule(), self.min, self.max, self.scale, distance);
+		let at = |channels| mixer_rules::placed_gains(gain, channels, self.position, frame);
+		Gains::of(at(Channels::Mono), at(Channels::Stereo))
 	}
 
-	/// The pitch a client gives the voice heard from `listener` while its emitter moves at `emitter` and the listener at
-	/// `moving` (studs/s): `1 + DopplerScale × closing / (DistanceFactor × DOPPLER_SPEED)`, `closing` the speed at which they
-	/// close along the line between them (each velocity taken along it, as the client's is); 1 without Doppler fields or at
-	/// the listener; never below 0.
-	pub fn pitch(&self, listener: &Listener, emitter: [f64; 3], moving: [f64; 3]) -> f64 {
-		let Some((scale, factor)) = self.doppler else { return 1.0 };
-		let offset = [self.position[0] - listener.position[0], self.position[1] - listener.position[1], self.position[2] - listener.position[2]];
-		let distance = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
-		if distance <= 0.0 || factor <= 0.0 || scale == 0.0 {
-			return 1.0;
+	/// The factor on its pitch while it moves at `velocity` and the listener at `listening`; 1 without Doppler fields or a
+	/// listener.
+	fn pitch(&self, velocity: Vec3, listener: &Listener, listening: Vec3) -> f64 {
+		match (self.doppler, &listener.frame) {
+			(Some((scale, factor)), Some(frame)) => mixer_rules::pitch(scale, factor, self.position, velocity, frame.position, listening),
+			_ => 1.0,
 		}
-		let relative = [emitter[0] - moving[0], emitter[1] - moving[1], emitter[2] - moving[2]];
-		let closing = -(offset[0] * relative[0] + offset[1] * relative[1] + offset[2] * relative[2]) / distance;
-		(1.0 + scale * closing / (factor * DOPPLER_SPEED)).max(0.0)
-	}
-
-	/// What each ear hears of the voice from `listener`, as fractions of the whole source: the attenuation `a` and
-	/// a constant-power pan by `x`, the direction to the emitter along the listener's RightVector (0 at the
-	/// listener): `a × (√(2 − x²) ∓ x) / 2` (the client measured, 36 directions within 0.1 %). Front and back
-	/// sound alike, above is the centre, and distance does not change the pan.
-	pub fn ears(&self, listener: &Listener) -> (f32, f32) {
-		let offset = [self.position[0] - listener.position[0], self.position[1] - listener.position[1], self.position[2] - listener.position[2]];
-		let distance = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
-		let a = self.attenuation(distance);
-		if a <= 0.0 {
-			return (0.0, 0.0);
-		}
-		let x = if distance > 0.0 { ((offset[0] * listener.right[0] + offset[1] * listener.right[1] + offset[2] * listener.right[2]) / distance).clamp(-1.0, 1.0) } else { 0.0 };
-		let r = (2.0 - x * x).sqrt();
-		((a * (r - x) / 2.0) as f32, (a * (r + x) / 2.0) as f32)
 	}
 }
 
-/// Where the recorded world heard from at a moment: the listener CFrame's position and RightVector.
+/// What each ear hears of a voice, for an asset of one channel and for one of two (which it is, the log doesn't say).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Gains {
+	/// By ear, left then right
+	pub mono: [f32; 2],
+	/// By ear, then by the asset's channel
+	pub stereo: [[f32; 2]; 2],
+}
+
+impl Gains {
+	fn of(mono: [[f64; 2]; 2], stereo: [[f64; 2]; 2]) -> Gains {
+		Gains { mono: mono.map(|ear| ear[0] as f32), stereo: stereo.map(|ear| ear.map(|gain| gain as f32)) }
+	}
+
+	/// Each ear's share of an AudioPlayer's voice (a row's `ears`): an asset of two channels is heard as their average.
+	fn shares(ears: [f64; 2]) -> Gains {
+		Gains::of(ears.map(|share| [share, 0.0]), ears.map(|share| [share / 2.0; 2]))
+	}
+
+	/// Each ear's gains by the asset's channel, left then right.
+	#[inline(always)]
+	fn by_ear<const MONO: bool>(&self) -> ([f32; 2], [f32; 2]) {
+		if MONO { ([self.mono[0], 0.0], [self.mono[1], 0.0]) } else { (self.stereo[0], self.stereo[1]) }
+	}
+}
+
+/// Where the recorded world heard from at a moment: the listener's frame, None while there is no listener (its placed
+/// voices are then silent).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Listener {
 	pub time: f64,
-	pub position: [f64; 3],
-	pub right: [f64; 3],
+	pub frame: Option<Frame>,
 }
 
 impl Listener {
 	fn of(row: &ListenerRow) -> Listener {
-		let c = &row.cframe;
-		Listener { time: row.time, position: [c[0], c[1], c[2]], right: [c[3], c[6], c[9]] }
+		// a CFrame's components: its position, then its rotation by rows, whose columns are right, up and back
+		let frame = row.cframe.map(|c| Frame { position: [c[0], c[1], c[2]], right: [c[3], c[6], c[9]], up: [c[4], c[7], c[10]], look: [-c[5], -c[8], -c[11]] });
+		Listener { time: row.time, frame }
 	}
 }
 
-/// How long a client's mixer takes to bring a voice to a new place: one block of its 48 kHz mix (1,024 frames,
-/// 21.3 ms), a ramp, so a moving voice does not click.
-const RAMP: f64 = 1024.0 / 48_000.0;
-
-/// A spatial voice's gains over the recording ([`envelopes`]): from each point's moment, its ears' gains (as
-/// [`Spatial::ears`] gives them) move linearly to the next point's.
+/// A spatial voice's gains over the recording ([`envelopes`]): from each point's moment its gains move linearly to the
+/// next point's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Point {
 	pub time: f64,
-	pub left: f32,
-	pub right: f32,
+	pub gains: Gains,
 }
 
 pub(crate) type Envelope = Vec<Point>;
 
-/// The gains of `envelope` at `time`, from the point at or before it (`index`).
+/// Each ear's gains by channel in `envelope` at `time`, from the point at or before it (`index`).
 #[inline]
-fn ears_at(envelope: &[Point], index: usize, time: f64) -> (f32, f32) {
+fn gains_at<const MONO: bool>(envelope: &[Point], index: usize, time: f64) -> ([f32; 2], [f32; 2]) {
 	let point = envelope[index];
+	let (left, right) = point.gains.by_ear::<MONO>();
 	match envelope.get(index + 1) {
 		Some(next) if next.time > point.time && time > point.time => {
 			let f = (((time - point.time) / (next.time - point.time)) as f32).min(1.0);
-			(point.left + (next.left - point.left) * f, point.right + (next.right - point.right) * f)
+			let (to_left, to_right) = next.gains.by_ear::<MONO>();
+			let toward = |from: [f32; 2], to: [f32; 2]| [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f];
+			(toward(left, to_left), toward(right, to_right))
 		}
-		_ => (point.left, point.right),
+		_ => (left, right),
 	}
 }
 
@@ -947,9 +930,8 @@ pub(crate) struct Log {
 	pub envelopes: HashMap<u64, Envelope>,
 	/// Each moving placed voice's Doppler drift ([`drifts`]); none for a voice whose pitch never moved
 	pub drifts: HashMap<u64, Vec<DriftPoint>>,
-	/// Each AudioPlayer voice heard through emitters and listeners: its ears' shares from its rows ([`ears`]), for a mono
-	/// source and for a stereo one (its channels summed at √½, as a 0.747 client mixes it down)
-	pub ears: HashMap<u64, (Envelope, Envelope)>,
+	/// Each AudioPlayer voice heard through emitters and listeners: its ears' shares from its rows ([`ears`])
+	pub ears: HashMap<u64, Envelope>,
 }
 
 impl Log {
@@ -1596,7 +1578,7 @@ impl<'a> FastParser<'a> {
 		self.expect(b'{')?;
 		self.skip_ws();
 		let mut time: Option<f64> = None;
-		let mut cframe: Option<[f64; 12]> = None;
+		let mut cframe: Option<Option<[f64; 12]>> = None;
 		if self.peek() == Some(b'}') {
 			return None;
 		}
@@ -1616,7 +1598,12 @@ impl<'a> FastParser<'a> {
 					if cframe.is_some() {
 						return None;
 					}
-					cframe = Some(self.parse_f64_array::<12>()?);
+					cframe = Some(if self.peek() == Some(b'n') {
+						self.skip_value(SKIP_DEPTH)?;
+						None
+					} else {
+						Some(self.parse_f64_array::<12>()?)
+					});
 				}
 				other => {
 					if other.iter().any(|&b| b >= 0x80) && std::str::from_utf8(other).is_err() {
@@ -2167,7 +2154,7 @@ pub(crate) fn place(rows: &[Row], listener: &[ListenerRow], log: &mut Log) {
 }
 
 /// The envelopes of `log`'s AudioPlayer voices heard through emitters and listeners (rows with `ears`, r-engine's audio graph): each
-/// row's shares from its moment, a change ramped over one mixer block as a placed voice's is; and one warning naming the effects
+/// row's shares from its moment, a change ramped as a placed voice's is; and one warning naming the effects
 /// on AudioPlayer voices' paths that this mix plays without (a filter, a reverb, ...).
 pub(crate) fn ears(rows: &[Row], log: &mut Log) {
 	let mut effects: Vec<&str> = Vec::new();
@@ -2189,40 +2176,33 @@ pub(crate) fn ears(rows: &[Row], log: &mut Log) {
 	if !rows.iter().any(|row| row.ears.is_some()) {
 		return;
 	}
-	let half = std::f64::consts::FRAC_1_SQRT_2;
 	for (voice, rows) in group_by_voice(rows) {
 		if !rows.iter().any(|row| row.ears.is_some()) {
 			continue;
 		}
-		let (mut mono, mut stereo): (Envelope, Envelope) = (Vec::new(), Vec::new());
-		let mut last: Option<[f64; 2]> = None;
+		let mut envelope = Envelope::new();
+		let mut last: Option<Gains> = None;
 		for (index, row) in rows.iter().enumerate() {
 			let target = match row.event {
-				EventKind::Play | EventKind::Resume | EventKind::Set => row.ears.unwrap_or([0.0, 0.0]),
+				EventKind::Play | EventKind::Resume | EventKind::Set => Gains::shares(row.ears.unwrap_or([0.0, 0.0])),
 				_ => {
 					last = None;
 					continue;
 				}
 			};
 			let fresh = matches!(row.event, EventKind::Play | EventKind::Resume) || last.is_none();
-			let point = |at: f64, [left, right]: [f64; 2], scale: f64| Point { time: at, left: (left * scale) as f32, right: (right * scale) as f32 };
 			match last.filter(|_| !fresh) {
 				Some(before) => {
-					let until = rows.get(index + 1).map_or(f64::INFINITY, |next| next.time).min(row.time + RAMP);
-					mono.push(point(row.time, before, 1.0));
-					mono.push(point(until, target, 1.0));
-					stereo.push(point(row.time, before, half));
-					stereo.push(point(until, target, half));
+					let until = rows.get(index + 1).map_or(f64::INFINITY, |next| next.time).min(row.time + GAIN_RAMP);
+					envelope.push(Point { time: row.time, gains: before });
+					envelope.push(Point { time: until, gains: target });
 				}
-				None => {
-					mono.push(point(row.time, target, 1.0));
-					stereo.push(point(row.time, target, half));
-				}
+				None => envelope.push(Point { time: row.time, gains: target }),
 			}
 			last = Some(target);
 		}
-		if !mono.is_empty() {
-			log.ears.insert(voice, (mono, stereo));
+		if !envelope.is_empty() {
+			log.ears.insert(voice, envelope);
 		}
 	}
 }
@@ -2236,114 +2216,141 @@ pub(crate) struct DriftPoint {
 	pub rate: f64,
 }
 
-/// A velocity (studs/s) from `from` until `to`.
-type Motion = (f64, f64, [f64; 3]);
+/// Where something is at a moment, as [`mixer_rules::velocity`] takes it.
+type Sample = (f64, Vec3);
 
-/// The velocity at `time` of a list of [`Motion`]s (in order, not overlapping): zero between them.
-fn velocity_at(motions: &[Motion], time: f64) -> [f64; 3] {
-	let index = motions.partition_point(|motion| motion.0 <= time);
-	match index.checked_sub(1).map(|index| motions[index]) {
-		Some((_, to, velocity)) if time < to => velocity,
-		_ => [0.0; 3],
+/// Where something was over the recording, a list for each stretch it was somewhere without a break.
+#[derive(Debug, Default)]
+struct Places(Vec<Vec<Sample>>);
+
+impl Places {
+	/// Adds a place, on a stretch of its own with `anew`.
+	fn push(&mut self, time: f64, position: Vec3, anew: bool) {
+		if anew || self.0.is_empty() {
+			self.0.push(Vec::new());
+		}
+		if let Some(stretch) = self.0.last_mut()
+			&& stretch.last().is_none_or(|last| time > last.0)
+		{
+			stretch.push((time, position));
+		}
+	}
+
+	fn moves(&self) -> bool {
+		self.0.iter().any(|stretch| stretch.windows(2).any(|pair| pair[0].1 != pair[1].1))
+	}
+
+	/// With the times it kept still put in. The log has a place a frame (`frame` seconds) while something moves and none
+	/// while it doesn't, so a longer gap is a place held until a frame before the next, and the last one is held too.
+	fn with_holds(&self, frame: f64) -> Places {
+		Places(self.0.iter().map(|stretch| held(stretch, frame)).collect())
+	}
+
+	/// The moments its velocity can change at.
+	fn times(&self) -> impl Iterator<Item = f64> + '_ {
+		self.0.iter().flatten().map(|sample| sample.0)
+	}
+
+	fn velocity(&self, time: f64) -> Vec3 {
+		let next = self.0.partition_point(|stretch| stretch.first().is_some_and(|sample| sample.0 <= time));
+		next.checked_sub(1).map_or([0.0; 3], |index| mixer_rules::velocity(&self.0[index], time))
 	}
 }
 
-/// Monotone-cursor equivalent of [`velocity_at`] for non-decreasing `time` queries over `motions` sorted by `motion.0`.
-#[inline(always)]
-fn velocity_at_cursor(motions: &[Motion], cursor: &mut usize, time: f64) -> [f64; 3] {
-	while *cursor < motions.len() && motions[*cursor].0 <= time {
-		*cursor += 1;
+/// [`Places::with_holds`] for one stretch.
+fn held(places: &[Sample], frame: f64) -> Vec<Sample> {
+	let mut out = Vec::with_capacity(places.len() + 2);
+	for (index, &(time, position)) in places.iter().enumerate() {
+		out.push((time, position));
+		match places.get(index + 1) {
+			Some(next) if next.0 - time > frame * 1.5 => out.push((next.0 - frame, position)),
+			Some(_) => {}
+			None => out.push((time + frame, position)),
+		}
 	}
-	match cursor.checked_sub(1).map(|index| motions[index]) {
-		Some((_, to, velocity)) if time < to => velocity,
-		_ => [0.0; 3],
-	}
+	out
 }
 
-/// How far each moving placed voice has played ahead of (or behind) its rows' playhead, as a client's Doppler moves it
-/// ([`Spatial::pitch`]): its emitter's velocity from two of its rows a frame apart (a row a frame while it moves; the
-/// velocity held for one frame after the second), the listener's from two entries a frame apart (the frame's length
-/// from the rows' frames and times); the pitch at each change, held until the next; the drift summed over the time the
-/// voice is heard, from 0 at each start (play, resume). A place taken after the voice kept still (a teleport) gives no
-/// velocity: a client hears such a jump on about half of them, so it is not emulated. Voices whose pitch never moves
-/// from 1 get no list (and mix exactly as without Doppler).
+/// The recording's frame length: the median of time over frames between rows of different frames (1/60 without any).
+fn frame_length(rows: &[Row]) -> f64 {
+	let mut steps: Vec<f64> = Vec::new();
+	let mut last: Option<(u64, f64)> = None;
+	for row in rows {
+		if let Some(frame) = row.frame {
+			if let Some((was, at)) = last
+				&& frame > was
+				&& row.time > at
+			{
+				steps.push((row.time - at) / (frame - was) as f64);
+			}
+			last = Some((frame, row.time));
+		}
+	}
+	if steps.is_empty() {
+		return 1.0 / 60.0;
+	}
+	let mid = steps.len() / 2;
+	*steps.select_nth_unstable_by(mid, f64::total_cmp).1
+}
+
+/// The listener's places over the recording; None where it never moves.
+fn listening(listener: &[Listener], frame: f64) -> Option<Places> {
+	let mut path = Places::default();
+	let mut absent = false;
+	for entry in listener {
+		match &entry.frame {
+			Some(at) => {
+				path.push(entry.time, at.position, absent);
+				absent = false;
+			}
+			None => absent = true,
+		}
+	}
+	path.moves().then(|| path.with_holds(frame))
+}
+
+/// How far each moving placed voice has played ahead of (or behind) its rows' playhead, by its changes of pitch
+/// ([`mixer_rules::pitch`], from [`mixer_rules::velocity`] of it and of the listener): the pitch at each change, held
+/// until the next; the drift summed over the time the voice is heard, from 0 at each start (play, resume). A voice's
+/// movement is counted from its start, or from where it was put in the world. Voices whose pitch never moves from 1 get
+/// no list (and mix exactly as without Doppler).
 #[cfg(test)]
 pub(crate) fn drifts(rows: &[Row], listener: &[Listener]) -> HashMap<u64, Vec<DriftPoint>> {
 	let by_voice = group_by_voice(rows);
 	drifts_by_voice(rows, &by_voice, listener)
 }
 
-fn drift_for_voice(rows: &[&Row], listener: &[Listener], moving: &[Motion]) -> Option<Vec<DriftPoint>> {
-	// the emitter's motion: a place a frame after another (streamed without building an intermediate `places` Vec)
-	let mut emitter: Vec<Motion> = Vec::new();
-	let mut prev: Option<(f64, u64, [f64; 3])> = None;
-	let mut has_doppler = false;
-	let mut all_finite = true;
+fn drift_for_voice(rows: &[&Row], listener: &[Listener], listening: Option<&Places>, frame: f64) -> Option<Vec<DriftPoint>> {
+	if !rows.iter().any(|row| row.doppler_scale.is_some() || row.distance_factor.is_some()) {
+		return None;
+	}
+	// where it was: a stretch of its own from each start and from where it was nowhere before
+	let mut path = Places::default();
+	let mut placed = false;
 	for row in rows {
-		if !row.playback_speed.is_finite() {
-			all_finite = false;
-		}
-		let Some(frame) = row.frame else { continue };
-		let Some(position) = row.emitter.and_then(|e| e.position) else { continue };
-		if row.doppler_scale.is_some() || row.distance_factor.is_some() {
-			has_doppler = true;
-			if row.doppler_scale.is_some_and(|v| !v.is_finite()) || row.distance_factor.is_some_and(|v| !v.is_finite()) {
-				all_finite = false;
+		match row.emitter.and_then(|emitter| emitter.position) {
+			Some(position) => {
+				path.push(row.time, position, !placed || matches!(row.event, EventKind::Play | EventKind::Resume));
+				placed = true;
 			}
+			None => placed = false,
 		}
-		if let Some((t0, f0, p0)) = prev
-			&& frame == f0 + 1
-			&& row.time > t0
-			&& p0 != position
-		{
-			let span = row.time - t0;
-			let step = [position[0] - p0[0], position[1] - p0[1], position[2] - p0[2]];
-			emitter.push((row.time, row.time + span, [step[0] / span, step[1] / span, step[2] / span]));
-		}
-		prev = Some((row.time, frame, position));
 	}
-	if !has_doppler {
+	if listening.is_none() && !path.moves() {
 		return None;
 	}
-	// When neither emitter nor listener ever moves, pitch is 1 everywhere so rate is 0 everywhere.
-	if emitter.is_empty() && moving.is_empty() && all_finite {
-		return None;
-	}
+	let path = path.with_holds(frame);
 	let (first, last) = (rows[0].time, rows.iter().rev().find(|row| matches!(row.event, EventKind::Stop | EventKind::End)).map_or(f64::INFINITY, |row| row.time));
-	let mut times: Vec<f64> = Vec::with_capacity(rows.len() + emitter.len() * 2);
-	for row in rows {
-		if row.time.is_finite() && row.time >= first {
-			times.push(row.time);
-		}
-	}
-	for motion in &emitter {
-		if motion.0.is_finite() && motion.0 >= first {
-			times.push(motion.0);
-		}
-		if motion.1.is_finite() && motion.1 >= first {
-			times.push(motion.1);
-		}
-	}
-	if !moving.is_empty() {
-		let m_end = moving.partition_point(|motion| motion.0 < last);
-		for motion in &moving[..m_end] {
-			if motion.1 > first {
-				if motion.0.is_finite() && motion.0 >= first {
-					times.push(motion.0);
-				}
-				if motion.1.is_finite() && motion.1 >= first {
-					times.push(motion.1);
-				}
-			}
-		}
+	let mut times: Vec<f64> = rows.iter().map(|row| row.time).chain(path.times()).filter(|time| time.is_finite() && *time >= first).collect();
+	if let Some(listening) = listening {
+		times.extend(listening.times().filter(|time| time.is_finite() && *time >= first && *time < last));
 	}
 	times.sort_by(f64::total_cmp);
 	times.dedup();
-	let emitter_sorted = emitter.windows(2).all(|w| w[0].0 <= w[1].0);
 	let mut points: Vec<DriftPoint> = Vec::with_capacity(times.len());
 	let (mut next_row, mut place, mut heard, mut speed, mut drift, mut at) = (0usize, None::<Spatial>, false, 1.0f64, 0.0f64, first);
 	let mut rate = 0.0f64;
-	let (mut l_idx, mut e_idx, mut m_idx) = (0usize, 0usize, 0usize);
+	let mut l_idx = 0usize;
 	let mut any_nonzero = false;
 	for &time in &times {
 		drift += rate * (time - at);
@@ -2367,9 +2374,8 @@ fn drift_for_voice(rows: &[&Row], listener: &[Listener], moving: &[Motion]) -> O
 				while l_idx + 1 < listener.len() && listener[l_idx + 1].time <= time {
 					l_idx += 1;
 				}
-				let ev = if emitter_sorted { velocity_at_cursor(&emitter, &mut e_idx, time) } else { velocity_at(&emitter, time) };
-				let mv = if moving.is_empty() { [0.0; 3] } else { velocity_at_cursor(moving, &mut m_idx, time) };
-				speed * (spatial.pitch(&listener[l_idx], ev, mv) - 1.0)
+				let hearing = listening.map_or([0.0; 3], |path| path.velocity(time));
+				speed * (spatial.pitch(path.velocity(time), &listener[l_idx], hearing) - 1.0)
 			}
 			None => 0.0,
 		};
@@ -2382,40 +2388,13 @@ fn drift_for_voice(rows: &[&Row], listener: &[Listener], moving: &[Motion]) -> O
 }
 
 fn drifts_by_voice(rows: &[Row], by_voice: &HashMap<u64, Vec<&Row>>, listener: &[Listener]) -> HashMap<u64, Vec<DriftPoint>> {
-	let mut moving: Vec<Motion> = Vec::new();
-	if listener.len() >= 2 {
-		// the recording's frame length: the median of time over frames between rows of different frames (1/60 without any)
-		let mut steps: Vec<f64> = Vec::new();
-		let mut last: Option<(u64, f64)> = None;
-		for row in rows {
-			if let Some(frame) = row.frame {
-				if let Some((was, at)) = last
-					&& frame > was
-					&& row.time > at
-				{
-					steps.push((row.time - at) / (frame - was) as f64);
-				}
-				last = Some((frame, row.time));
-			}
-		}
-		let frame_length = if steps.is_empty() {
-			1.0 / 60.0
-		} else {
-			let mid = steps.len() / 2;
-			*steps.select_nth_unstable_by(mid, f64::total_cmp).1
-		};
-		for pair in listener.windows(2) {
-			let span = pair[1].time - pair[0].time;
-			if span > 0.0 && span <= frame_length * 1.5 {
-				let step = [pair[1].position[0] - pair[0].position[0], pair[1].position[1] - pair[0].position[1], pair[1].position[2] - pair[0].position[2]];
-				moving.push((pair[1].time, pair[1].time + span, [step[0] / span, step[1] / span, step[2] / span]));
-			}
-		}
-	}
+	let frame = frame_length(rows);
+	let heard = listening(listener, frame);
+	let heard = heard.as_ref();
 	if by_voice.len() >= 4 && rows.len() >= 1024 {
 		use rayon::prelude::*;
 		let voices: Vec<(u64, &[&Row])> = by_voice.iter().map(|(&voice, rows)| (voice, rows.as_slice())).collect();
-		let pairs: Vec<(u64, Vec<DriftPoint>)> = voices.into_par_iter().filter_map(|(voice, rows)| drift_for_voice(rows, listener, &moving).map(|points| (voice, points))).collect();
+		let pairs: Vec<(u64, Vec<DriftPoint>)> = voices.into_par_iter().filter_map(|(voice, rows)| drift_for_voice(rows, listener, heard, frame).map(|points| (voice, points))).collect();
 		let mut out = HashMap::with_capacity(pairs.len());
 		for (voice, points) in pairs {
 			out.insert(voice, points);
@@ -2424,18 +2403,17 @@ fn drifts_by_voice(rows: &[Row], by_voice: &HashMap<u64, Vec<&Row>>, listener: &
 	}
 	let mut out = HashMap::new();
 	for (&voice, rows) in by_voice {
-		if let Some(points) = drift_for_voice(rows, listener, &moving) {
+		if let Some(points) = drift_for_voice(rows, listener, heard, frame) {
 			out.insert(voice, points);
 		}
 	}
 	out
 }
 
-/// Each spatial voice's gains over the recording, as a client's mixer moves them: a voice starts (`play`,
-/// `resume`, or a `set` that takes a flat voice into the world) at its gains there; at each later change of its
-/// place (a `set`) or of the listener (each `listener` entry) its gains ramp to the new ones over one block of the
-/// client's mix ([`RAMP`]), or until the next change if that comes sooner. The listener at a moment is its last
-/// entry by then (its first before it).
+/// Each spatial voice's gains over the recording: a voice starts (`play`, `resume`, or a `set` that takes a flat voice
+/// into the world) at its gains there; at each later change of its place (a `set`) or of the listener (each `listener`
+/// entry) its gains ramp to the new ones over [`GAIN_RAMP`], or until the next change if that comes sooner. The listener
+/// at a moment is its last entry by then (its first before it).
 #[cfg(test)]
 pub(crate) fn envelopes(rows: &[Row], listener: &[Listener]) -> HashMap<u64, Envelope> {
 	let by_voice = group_by_voice(rows);
@@ -2505,7 +2483,7 @@ fn envelope_for_voice(rows: &[&Row], listener: &[Listener]) -> Option<Envelope> 
 		}
 	}
 	let mut envelope: Envelope = Vec::with_capacity(if changes.len() > 1 { changes.len() * 2 } else { 1 });
-	let (mut place, mut heard, mut gains): (Option<Spatial>, bool, Option<(f32, f32)>) = (None, false, None);
+	let (mut place, mut heard, mut gains): (Option<Spatial>, bool, Option<Gains>) = (None, false, None);
 	let mut l_idx = 0usize;
 	for (index, (time, change)) in changes.iter().enumerate() {
 		let fresh = match change {
@@ -2532,14 +2510,14 @@ fn envelope_for_voice(rows: &[&Row], listener: &[Listener]) -> Option<Envelope> 
 		while l_idx + 1 < listener.len() && listener[l_idx + 1].time <= *time {
 			l_idx += 1;
 		}
-		let target = spatial.ears(&listener[l_idx]);
+		let target = spatial.gains(&listener[l_idx]);
 		match gains.filter(|_| !fresh) {
-			Some((left, right)) => {
-				let until = changes.get(index + 1).map_or(f64::INFINITY, |next| next.0).min(time + RAMP);
-				envelope.push(Point { time: *time, left, right });
-				envelope.push(Point { time: until, left: target.0, right: target.1 });
+			Some(before) => {
+				let until = changes.get(index + 1).map_or(f64::INFINITY, |next| next.0).min(time + GAIN_RAMP);
+				envelope.push(Point { time: *time, gains: before });
+				envelope.push(Point { time: until, gains: target });
 			}
-			None => envelope.push(Point { time: *time, left: target.0, right: target.1 }),
+			None => envelope.push(Point { time: *time, gains: target }),
 		}
 		gains = Some(target);
 	}
@@ -2953,9 +2931,39 @@ impl LoopWrap {
 /// How an interior chunk computes per-frame ear gains.
 #[derive(Clone, Copy)]
 enum GainMode {
-	Flat,
-	SpatialConst { left: f32, right: f32 },
-	SpatialRamp { pt_time: f64, dt: f64, pt_left: f32, dl: f32, pt_right: f32, dr: f32 },
+	/// Each ear's gains by channel
+	Const { left: [f32; 2], right: [f32; 2] },
+	/// The same, moving by `dl` and `dr` over `dt` seconds from `pt_time`
+	Ramp { pt_time: f64, dt: f64, pt_left: [f32; 2], dl: [f32; 2], pt_right: [f32; 2], dr: [f32; 2] },
+}
+
+impl GainMode {
+	#[inline(always)]
+	fn at(&self, time: f64) -> ([f32; 2], [f32; 2]) {
+		match *self {
+			GainMode::Const { left, right } => (left, right),
+			GainMode::Ramp { pt_time, dt, pt_left, dl, pt_right, dr } => {
+				let f = (((time - pt_time) / dt) as f32).min(1.0);
+				([pt_left[0] + dl[0] * f, pt_left[1] + dl[1] * f], [pt_right[0] + dr[0] * f, pt_right[1] + dr[1] * f])
+			}
+		}
+	}
+}
+
+/// Adds a source frame at `gain` into `out`, each ear by its gains.
+#[inline(always)]
+fn add_mono(out: &mut [f32; 2], sample: f32, gain: f32, left: [f32; 2], right: [f32; 2]) {
+	let sample = sample * gain;
+	out[0] += sample * left[0];
+	out[1] += sample * right[0];
+}
+
+/// [`add_mono`] for a frame of two channels.
+#[inline(always)]
+fn add_stereo(out: &mut [f32; 2], (l, r): (f32, f32), gain: f32, left: [f32; 2], right: [f32; 2]) {
+	let (l, r) = (l * gain, r * gain);
+	out[0] += l * left[0] + r * left[1];
+	out[1] += l * right[0] + r * right[1];
 }
 
 /// Parameters shared by the interior SIMD and scalar chunk mixers.
@@ -3123,41 +3131,11 @@ fn mix_chunk_interior_scalar<const MONO: bool>(samples: &[f32], out: &mut [f32],
 			at = params.loop_start + d;
 		}
 		let pos = at * params.rate;
-		match params.gain_mode {
-			GainMode::Flat => {
-				if MONO {
-					let sample = sample_mono_checked(samples, params.total_frames, params.offset, pos) * params.gain;
-					dst[0] += sample;
-					dst[1] += sample;
-				} else {
-					let (l, r) = sample_stereo_checked(samples, params.total_frames, params.offset, pos);
-					dst[0] += l * params.gain;
-					dst[1] += r * params.gain;
-				}
-			}
-			GainMode::SpatialConst { left, right } => {
-				let sample = if MONO {
-					sample_mono_checked(samples, params.total_frames, params.offset, pos) * params.gain
-				} else {
-					let (l, r) = sample_stereo_checked(samples, params.total_frames, params.offset, pos);
-					(l + r) * params.gain
-				};
-				dst[0] += sample * left;
-				dst[1] += sample * right;
-			}
-			GainMode::SpatialRamp { pt_time, dt, pt_left, dl, pt_right, dr } => {
-				let f = (((time - pt_time) / dt) as f32).min(1.0);
-				let left = pt_left + dl * f;
-				let right = pt_right + dr * f;
-				let sample = if MONO {
-					sample_mono_checked(samples, params.total_frames, params.offset, pos) * params.gain
-				} else {
-					let (l, r) = sample_stereo_checked(samples, params.total_frames, params.offset, pos);
-					(l + r) * params.gain
-				};
-				dst[0] += sample * left;
-				dst[1] += sample * right;
-			}
+		let (left, right) = params.gain_mode.at(time);
+		if MONO {
+			add_mono(dst, sample_mono_checked(samples, params.total_frames, params.offset, pos), params.gain, left, right);
+		} else {
+			add_stereo(dst, sample_stereo_checked(samples, params.total_frames, params.offset, pos), params.gain, left, right);
 		}
 	}
 }
@@ -3174,10 +3152,6 @@ mod simd {
 	use std::arch::x86_64::*;
 
 	use super::{ChunkParams, GainMode, RATE, mix_chunk_interior_scalar, mix_chunk_interior_scalar_cold};
-
-	const GAIN_FLAT: u8 = 0;
-	const GAIN_SPATIAL_CONST: u8 = 1;
-	const GAIN_SPATIAL_RAMP: u8 = 2;
 
 	#[target_feature(enable = "avx2")]
 	#[inline]
@@ -3214,7 +3188,7 @@ mod simd {
 	/// Caller must ensure the CPU supports AVX2 (`is_x86_feature_detected!("avx2")`).
 	/// All sample loads and output stores are bounds-checked in-band before any pointer access.
 	#[target_feature(enable = "avx2")]
-	unsafe fn kernel<const MONO: bool, const GAIN_KIND: u8, const HAS_DRIFT: bool, const WRAPPED: bool>(
+	unsafe fn kernel<const MONO: bool, const RAMP: bool, const HAS_DRIFT: bool, const WRAPPED: bool>(
 		samples: &[f32],
 		out: &mut [f32],
 		start_frame: usize,
@@ -3284,35 +3258,16 @@ mod simd {
 			0
 		};
 
-		let (v_pt_time, v_dt_seg, v_pt_left, v_dl, v_pt_right, v_dr, v_one) = match params.gain_mode {
-			GainMode::Flat => (
-				_mm256_setzero_pd(),
-				_mm256_setzero_pd(),
-				_mm_setzero_ps(),
-				_mm_setzero_ps(),
-				_mm_setzero_ps(),
-				_mm_setzero_ps(),
-				_mm_setzero_ps(),
-			),
-			GainMode::SpatialConst { left, right } => (
-				_mm256_setzero_pd(),
-				_mm256_setzero_pd(),
-				_mm_set1_ps(left),
-				_mm_setzero_ps(),
-				_mm_set1_ps(right),
-				_mm_setzero_ps(),
-				_mm_setzero_ps(),
-			),
-			GainMode::SpatialRamp { pt_time, dt, pt_left, dl, pt_right, dr } => (
-				_mm256_set1_pd(pt_time),
-				_mm256_set1_pd(dt),
-				_mm_set1_ps(pt_left),
-				_mm_set1_ps(dl),
-				_mm_set1_ps(pt_right),
-				_mm_set1_ps(dr),
-				_mm_set1_ps(1.0),
-			),
+		// each ear's gain for each channel, and how far it goes over a ramp
+		let (pt_time, dt, pt_left, dl, pt_right, dr) = match params.gain_mode {
+			GainMode::Const { left, right } => (0.0, 1.0, left, [0.0; 2], right, [0.0; 2]),
+			GainMode::Ramp { pt_time, dt, pt_left, dl, pt_right, dr } => (pt_time, dt, pt_left, dl, pt_right, dr),
 		};
+		let (v_pt_time, v_dt_seg, v_one) = (_mm256_set1_pd(pt_time), _mm256_set1_pd(dt), _mm_set1_ps(1.0));
+		let (v_left0, v_left1) = (_mm_set1_ps(pt_left[0]), _mm_set1_ps(pt_left[1]));
+		let (v_right0, v_right1) = (_mm_set1_ps(pt_right[0]), _mm_set1_ps(pt_right[1]));
+		let (v_dl0, v_dl1) = (_mm_set1_ps(dl[0]), _mm_set1_ps(dl[1]));
+		let (v_dr0, v_dr1) = (_mm_set1_ps(dr[0]), _mm_set1_ps(dr[1]));
 
 		let s_ptr = samples.as_ptr();
 		let mut v_frame = _mm256_setr_pd(
@@ -3361,7 +3316,18 @@ mod simd {
 				let b3 = _mm_extract_epi32::<3>(v_base) as u32 as usize;
 				debug_assert!(if MONO { b0.max(b1).max(b2).max(b3) + 4 <= samples.len() } else { b0.max(b1).max(b2).max(b3) * 2 + 8 <= samples.len() });
 
-				let (v_lo, v_hi) = if MONO {
+				let (g_left0, g_left1, g_right0, g_right1) = if RAMP {
+					let v_f = _mm_min_ps(_mm256_cvtpd_ps(_mm256_div_pd(_mm256_sub_pd(v_time, v_pt_time), v_dt_seg)), v_one);
+					(
+						_mm_add_ps(v_left0, _mm_mul_ps(v_dl0, v_f)),
+						_mm_add_ps(v_left1, _mm_mul_ps(v_dl1, v_f)),
+						_mm_add_ps(v_right0, _mm_mul_ps(v_dr0, v_f)),
+						_mm_add_ps(v_right1, _mm_mul_ps(v_dr1, v_f)),
+					)
+				} else {
+					(v_left0, v_left1, v_right0, v_right1)
+				};
+				let (ls, rs) = if MONO {
 					// Safety: `v_oob == 0` proved every `b_k <= max_base_usize <= samples.len() - 4`.
 					let (r0, r1, r2, r3) = unsafe {
 						(
@@ -3373,20 +3339,7 @@ mod simd {
 					};
 					let (p0, p1, p2, p3) = transpose4_ps(r0, r1, r2, r3);
 					let v_sample = _mm_mul_ps(catmull_rom_x4(v_t, p0, p1, p2, p3), v_gain);
-					if GAIN_KIND == GAIN_FLAT {
-						(_mm_unpacklo_ps(v_sample, v_sample), _mm_unpackhi_ps(v_sample, v_sample))
-					} else if GAIN_KIND == GAIN_SPATIAL_CONST {
-						let ls = _mm_mul_ps(v_sample, v_pt_left);
-						let rs = _mm_mul_ps(v_sample, v_pt_right);
-						(_mm_unpacklo_ps(ls, rs), _mm_unpackhi_ps(ls, rs))
-					} else {
-						let v_f = _mm_min_ps(_mm256_cvtpd_ps(_mm256_div_pd(_mm256_sub_pd(v_time, v_pt_time), v_dt_seg)), v_one);
-						let v_left = _mm_add_ps(v_pt_left, _mm_mul_ps(v_dl, v_f));
-						let v_right = _mm_add_ps(v_pt_right, _mm_mul_ps(v_dr, v_f));
-						let ls = _mm_mul_ps(v_sample, v_left);
-						let rs = _mm_mul_ps(v_sample, v_right);
-						(_mm_unpacklo_ps(ls, rs), _mm_unpackhi_ps(ls, rs))
-					}
+					(_mm_mul_ps(v_sample, g_left0), _mm_mul_ps(v_sample, g_right0))
 				} else {
 					// Safety: `v_oob == 0` proved every `b_k <= max_base_usize <= (samples.len() - 8) / 2`,
 					// so `b_k * 2 + 8 <= samples.len()`.
@@ -3412,28 +3365,14 @@ mod simd {
 					};
 					let (lp0, lp1, lp2, lp3) = transpose4_ps(l0, l1, l2, l3);
 					let (rp0, rp1, rp2, rp3) = transpose4_ps(r0, r1, r2, r3);
-					let v_l = catmull_rom_x4(v_t, lp0, lp1, lp2, lp3);
-					let v_r = catmull_rom_x4(v_t, rp0, rp1, rp2, rp3);
-					if GAIN_KIND == GAIN_FLAT {
-						let ls = _mm_mul_ps(v_l, v_gain);
-						let rs = _mm_mul_ps(v_r, v_gain);
-						(_mm_unpacklo_ps(ls, rs), _mm_unpackhi_ps(ls, rs))
-					} else {
-						let v_sample = _mm_mul_ps(_mm_add_ps(v_l, v_r), v_gain);
-						if GAIN_KIND == GAIN_SPATIAL_CONST {
-							let ls = _mm_mul_ps(v_sample, v_pt_left);
-							let rs = _mm_mul_ps(v_sample, v_pt_right);
-							(_mm_unpacklo_ps(ls, rs), _mm_unpackhi_ps(ls, rs))
-						} else {
-							let v_f = _mm_min_ps(_mm256_cvtpd_ps(_mm256_div_pd(_mm256_sub_pd(v_time, v_pt_time), v_dt_seg)), v_one);
-							let v_left = _mm_add_ps(v_pt_left, _mm_mul_ps(v_dl, v_f));
-							let v_right = _mm_add_ps(v_pt_right, _mm_mul_ps(v_dr, v_f));
-							let ls = _mm_mul_ps(v_sample, v_left);
-							let rs = _mm_mul_ps(v_sample, v_right);
-							(_mm_unpacklo_ps(ls, rs), _mm_unpackhi_ps(ls, rs))
-						}
-					}
+					let v_l = _mm_mul_ps(catmull_rom_x4(v_t, lp0, lp1, lp2, lp3), v_gain);
+					let v_r = _mm_mul_ps(catmull_rom_x4(v_t, rp0, rp1, rp2, rp3), v_gain);
+					(
+						_mm_add_ps(_mm_mul_ps(v_l, g_left0), _mm_mul_ps(v_r, g_left1)),
+						_mm_add_ps(_mm_mul_ps(v_l, g_right0), _mm_mul_ps(v_r, g_right1)),
+					)
 				};
+				let (v_lo, v_hi) = (_mm_unpacklo_ps(ls, rs), _mm_unpackhi_ps(ls, rs));
 
 				// Safety: `dst_quad` is `&mut [f32; 8]`, so `[0..4]` and `[4..8]` are strictly inside `out`.
 				unsafe {
@@ -3460,19 +3399,15 @@ mod simd {
 		let has_drift = params.drift.is_some();
 		let wrapped = params.wrap.wrapped;
 		unsafe {
-			match (params.gain_mode, has_drift, wrapped) {
-				(GainMode::Flat, false, false) => kernel::<MONO, GAIN_FLAT, false, false>(samples, out, start_frame, params),
-				(GainMode::Flat, false, true) => kernel::<MONO, GAIN_FLAT, false, true>(samples, out, start_frame, params),
-				(GainMode::Flat, true, false) => kernel::<MONO, GAIN_FLAT, true, false>(samples, out, start_frame, params),
-				(GainMode::Flat, true, true) => kernel::<MONO, GAIN_FLAT, true, true>(samples, out, start_frame, params),
-				(GainMode::SpatialConst { .. }, false, false) => kernel::<MONO, GAIN_SPATIAL_CONST, false, false>(samples, out, start_frame, params),
-				(GainMode::SpatialConst { .. }, false, true) => kernel::<MONO, GAIN_SPATIAL_CONST, false, true>(samples, out, start_frame, params),
-				(GainMode::SpatialConst { .. }, true, false) => kernel::<MONO, GAIN_SPATIAL_CONST, true, false>(samples, out, start_frame, params),
-				(GainMode::SpatialConst { .. }, true, true) => kernel::<MONO, GAIN_SPATIAL_CONST, true, true>(samples, out, start_frame, params),
-				(GainMode::SpatialRamp { .. }, false, false) => kernel::<MONO, GAIN_SPATIAL_RAMP, false, false>(samples, out, start_frame, params),
-				(GainMode::SpatialRamp { .. }, false, true) => kernel::<MONO, GAIN_SPATIAL_RAMP, false, true>(samples, out, start_frame, params),
-				(GainMode::SpatialRamp { .. }, true, false) => kernel::<MONO, GAIN_SPATIAL_RAMP, true, false>(samples, out, start_frame, params),
-				(GainMode::SpatialRamp { .. }, true, true) => kernel::<MONO, GAIN_SPATIAL_RAMP, true, true>(samples, out, start_frame, params),
+			match (matches!(params.gain_mode, GainMode::Ramp { .. }), has_drift, wrapped) {
+				(false, false, false) => kernel::<MONO, false, false, false>(samples, out, start_frame, params),
+				(false, false, true) => kernel::<MONO, false, false, true>(samples, out, start_frame, params),
+				(false, true, false) => kernel::<MONO, false, true, false>(samples, out, start_frame, params),
+				(false, true, true) => kernel::<MONO, false, true, true>(samples, out, start_frame, params),
+				(true, false, false) => kernel::<MONO, true, false, false>(samples, out, start_frame, params),
+				(true, false, true) => kernel::<MONO, true, false, true>(samples, out, start_frame, params),
+				(true, true, false) => kernel::<MONO, true, true, false>(samples, out, start_frame, params),
+				(true, true, true) => kernel::<MONO, true, true, true>(samples, out, start_frame, params),
 			}
 		}
 	}
@@ -3609,41 +3544,11 @@ impl<'a> Voice<'a> {
 				} else if at >= self.end {
 					return true;
 				}
-				match cfg.gain_mode {
-					GainMode::Flat => {
-						if MONO {
-							let sample = self.source.at_mono(at * rate) * cfg.gain;
-							dst[0] += sample;
-							dst[1] += sample;
-						} else {
-							let (left, right) = self.source.at_stereo(at * rate);
-							dst[0] += left * cfg.gain;
-							dst[1] += right * cfg.gain;
-						}
-					}
-					GainMode::SpatialConst { left, right } => {
-						let sample = if MONO {
-							self.source.at_mono(at * rate) * cfg.gain
-						} else {
-							let (l, r) = self.source.at_stereo(at * rate);
-							(l + r) * cfg.gain
-						};
-						dst[0] += sample * left;
-						dst[1] += sample * right;
-					}
-					GainMode::SpatialRamp { pt_time, dt, pt_left, dl, pt_right, dr } => {
-						let f = (((time - pt_time) / dt) as f32).min(1.0);
-						let left = pt_left + dl * f;
-						let right = pt_right + dr * f;
-						let sample = if MONO {
-							self.source.at_mono(at * rate) * cfg.gain
-						} else {
-							let (l, r) = self.source.at_stereo(at * rate);
-							(l + r) * cfg.gain
-						};
-						dst[0] += sample * left;
-						dst[1] += sample * right;
-					}
+				let (left, right) = cfg.gain_mode.at(time);
+				if MONO {
+					add_mono(dst, self.source.at_mono(at * rate), cfg.gain, left, right);
+				} else {
+					add_stereo(dst, self.source.at_stereo(at * rate), cfg.gain, left, right);
 				}
 			}
 			done += n;
@@ -3651,10 +3556,7 @@ impl<'a> Voice<'a> {
 		false
 	}
 
-	/// [`Voice::mix_loop`] for a spatial voice: each frame's gains from its envelope (fractions of the whole
-	/// source an ear hears), a mono source panned as it is and a stereo one as the sum of its channels, as the
-	/// client does: a voice at the listener's front within its min distance is heard at its gain × √½ in each ear,
-	/// as a flat mono one is, and a stereo one's channels summed into each ear at √½.
+	/// [`Voice::mix_loop`] for a spatial voice: each frame's gains from its envelope, which leaves the voice's own gain out.
 	fn mix_spatial<const MONO: bool, const LOOPED: bool>(&self, out: &mut [f32], start: usize, clip: &Clip, envelope: &[Point]) {
 		if envelope.is_empty() {
 			return;
@@ -3689,41 +3591,40 @@ impl<'a> Voice<'a> {
 				self.mix_spatial_scalar_from::<MONO, LOOPED>(&mut out[(seg_start - start) * 2..], seg_start, clip, envelope, index, moved);
 				return;
 			}
+			let (left, right) = point.gains.by_ear::<MONO>();
+			let held = GainMode::Const { left, right };
 			let (seg_end_env, gain_mode) = match envelope.get(index + 1) {
 				Some(&next) if next.time > point.time => {
 					if time <= point.time {
-						(first_frame_strictly_after(clip, point.time, seg_start, end), GainMode::SpatialConst { left: point.left, right: point.right })
+						(first_frame_strictly_after(clip, point.time, seg_start, end), held)
 					} else {
 						let seg_e = first_frame_at_or_after(clip, next.time, seg_start, end);
 						// Constant-gain ramp collapses bit-identically when endpoints match and are finite non-negative
-						let same_const = next.left.to_bits() == point.left.to_bits()
-							&& next.right.to_bits() == point.right.to_bits()
-							&& point.left.is_finite()
-							&& point.right.is_finite()
-							&& !point.left.is_sign_negative()
-							&& !point.right.is_sign_negative()
+						let (to_left, to_right) = next.gains.by_ear::<MONO>();
+						let steady = |from: f32, to: f32| from.to_bits() == to.to_bits() && from.is_finite() && !from.is_sign_negative();
+						let same_const = (0..2).all(|channel| steady(left[channel], to_left[channel]) && steady(right[channel], to_right[channel]))
 							&& point.time.is_finite()
 							&& next.time.is_finite()
 							&& (next.time - point.time).is_finite();
 						if same_const {
-							(seg_e, GainMode::SpatialConst { left: point.left, right: point.right })
+							(seg_e, held)
 						} else {
 							(
 								seg_e,
-								GainMode::SpatialRamp {
+								GainMode::Ramp {
 									pt_time: point.time,
 									dt: next.time - point.time,
-									pt_left: point.left,
-									dl: next.left - point.left,
-									pt_right: point.right,
-									dr: next.right - point.right,
+									pt_left: left,
+									dl: [to_left[0] - left[0], to_left[1] - left[1]],
+									pt_right: right,
+									dr: [to_right[0] - right[0], to_right[1] - right[1]],
 								},
 							)
 						}
 					}
 				}
-				Some(&next) => (first_frame_at_or_after(clip, next.time, seg_start, end), GainMode::SpatialConst { left: point.left, right: point.right }),
-				None => (end, GainMode::SpatialConst { left: point.left, right: point.right }),
+				Some(&next) => (first_frame_at_or_after(clip, next.time, seg_start, end), held),
+				None => (end, held),
 			};
 
 			let (seg_end_drift, drift_seg) = match drift {
@@ -3756,9 +3657,8 @@ impl<'a> Voice<'a> {
 			}
 
 			// Silent constant-gain segment: adding `finite_sample * +0.0` leaves non-negative-zero accumulators bit-identical.
-			if let GainMode::SpatialConst { left, right } = gain_mode
-				&& left.to_bits() == 0
-				&& right.to_bits() == 0
+			if let GainMode::Const { left, right } = gain_mode
+				&& left.iter().chain(&right).all(|gain| gain.to_bits() == 0)
 				&& gain.is_finite()
 				&& gain.abs() <= 1e10
 				&& self.source.rate > 0
@@ -3867,16 +3767,11 @@ impl<'a> Voice<'a> {
 			while index + 1 < envelope.len() && envelope[index + 1].time <= time {
 				index += 1;
 			}
-			let (left, right) = ears_at(envelope, index, time);
+			let (left, right) = gains_at::<MONO>(envelope, index, time);
 			if MONO {
-				let sample = self.source.at_mono(at * rate) * gain;
-				dst[0] += sample * left;
-				dst[1] += sample * right;
+				add_mono(dst, self.source.at_mono(at * rate), gain, left, right);
 			} else {
-				let (l, r) = self.source.at_stereo(at * rate);
-				let sample = (l + r) * gain;
-				dst[0] += sample * left;
-				dst[1] += sample * right;
+				add_stereo(dst, self.source.at_stereo(at * rate), gain, left, right);
 			}
 		}
 	}
@@ -3885,15 +3780,14 @@ impl<'a> Voice<'a> {
 	/// playhead and f32 Catmull-Rom evaluation order so output samples stay bit-identical.
 	fn mix_loop<const MONO: bool, const LOOPED: bool>(&self, out: &mut [f32], start: usize, clip: &Clip) {
 		let play = &self.span.play;
-		// (a mono source at the centre: √½ of its gain in each ear, as a client plays it)
-		let gain = if MONO { play.gain as f32 * std::f32::consts::FRAC_1_SQRT_2 } else { play.gain as f32 };
+		let [left, right] = mixer_rules::flat_gains(play.gain, if MONO { Channels::Mono } else { Channels::Stereo }).map(|ear| ear.map(|gain| gain as f32));
 		if clip.speed > 0.0 && clip.speed.is_finite() && clip.start.is_finite() && self.span.from.is_finite() && self.position.is_finite() && play.speed > 0.0 && play.speed.is_finite() {
 			#[cfg(target_arch = "x86_64")]
 			let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
 			#[cfg(not(target_arch = "x86_64"))]
 			let use_avx2 = false;
 			let bounds = self.interior_bounds();
-			self.mix_segment::<MONO, LOOPED>(out, start, clip, SegmentConfig { gain, drift: None, gain_mode: GainMode::Flat, use_avx2, bounds });
+			self.mix_segment::<MONO, LOOPED>(out, start, clip, SegmentConfig { gain: 1.0, drift: None, gain_mode: GainMode::Const { left, right }, use_avx2, bounds });
 			return;
 		}
 		let rate = self.source.rate as f64;
@@ -3909,13 +3803,9 @@ impl<'a> Voice<'a> {
 				break;
 			}
 			if MONO {
-				let sample = self.source.at_mono(at * rate) * gain;
-				dst[0] += sample;
-				dst[1] += sample;
+				add_mono(dst, self.source.at_mono(at * rate), 1.0, left, right);
 			} else {
-				let (left, right) = self.source.at_stereo(at * rate);
-				dst[0] += left * gain;
-				dst[1] += right * gain;
+				add_stereo(dst, self.source.at_stereo(at * rate), 1.0, left, right);
 			}
 		}
 	}
@@ -4013,7 +3903,7 @@ fn vorbis_info(bytes: &[u8]) -> Option<VorbisInfo> {
 	Some(VorbisInfo { rate, channels, last_granule: last_granule(bytes) })
 }
 
-/// An Ogg stream's last granule position: the frames a client plays of a stream starting at 0. Its first
+/// An Ogg stream's last granule position: the frames of a stream starting at 0. Its first
 /// logical stream's.
 fn last_granule(bytes: &[u8]) -> Option<u64> {
 	let mut at = 0usize;
@@ -4974,7 +4864,7 @@ fn prepare(request: Request, cancel: &AtomicBool) -> Prepared {
 					voice.envelope = log.envelopes.get(&span.voice).map(Vec::as_slice);
 					voice.drift = log.drifts.get(&span.voice).map(Vec::as_slice);
 				} else if span.play.ears {
-					voice.envelope = log.ears.get(&span.voice).map(|(mono, stereo)| if source.channels == 1 { mono.as_slice() } else { stereo.as_slice() });
+					voice.envelope = log.ears.get(&span.voice).map(Vec::as_slice);
 				}
 				if voice.from < voice.to {
 					heard.insert(span.voice);
