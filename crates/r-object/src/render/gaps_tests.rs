@@ -191,3 +191,49 @@ fn without_a_local_humanoid_the_subjects_name_occlusion_counts() {
 		assert!(!npc_name_shown(Some(2), viewer, plain_wall), "OccludeAll on the NPC hides it (a local player: {viewer})");
 	}
 }
+
+/// An R6 rig with a Torso, a CharacterMesh for it built by `mesh`, and a Shirt when `shirt`.
+fn r6_torso(mesh: InstanceBuilder, shirt: bool) -> std::sync::Arc<crate::scene::Part> {
+	let mut model = ModelBuilder::new("Rig");
+	let root = model.model;
+	model.child(root, InstanceBuilder::new("Humanoid"));
+	model.child(root, mesh.with_property("BodyPart", rbx_dom_weak::types::Enum::from_u32(1)));
+	if shirt {
+		model.child(root, InstanceBuilder::new("Shirt").with_property("ShirtTemplate", "rbxassetid://5"));
+	}
+	model.part(&PartSpec { name: "Torso".into(), size: Vec3::new(2.0, 2.0, 1.0), ..Default::default() });
+	let scene = extract(&model.into_document());
+	scene.parts.into_iter().find(|part| part.path.ends_with("Torso")).expect("the torso is drawn")
+}
+
+/// CharacterMesh.MeshId, an int64 on the class page: "Used to load a mesh file, and apply it to the given BodyPart."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/CharacterMesh
+#[test]
+fn a_character_meshs_int64_mesh_id_shapes_its_body_part() {
+	let torso = r6_torso(InstanceBuilder::new("CharacterMesh").with_property("MeshId", 48112070i64), false);
+	assert!(matches!(&torso.geometry, crate::scene::Geometry::MeshPart { mesh, .. } if mesh == "rbxassetid://48112070"), "the int64 MeshId is the mesh");
+}
+
+/// CharacterMesh.BaseTextureId: "The texture of a CharacterMesh. It can be overridden by Shirts, Pants, T-Shirts, and the
+/// OverlayTextureId property."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/CharacterMesh
+#[test]
+fn a_character_meshs_base_texture_shows_unless_clothing_covers_it() {
+	let mesh = || InstanceBuilder::new("CharacterMesh").with_property("MeshId", 48112070i64).with_property("BaseTextureId", 11i64);
+	let bare = r6_torso(mesh(), false);
+	assert_eq!(bare.texture.as_deref(), Some("rbxassetid://11"), "the base texture without clothing");
+	let dressed = r6_torso(mesh(), true);
+	assert!(dressed.composite.as_ref().is_some_and(|composite| composite.shirt.is_some()), "the shirt covers the base texture");
+}
+
+/// CharacterMesh.OverlayTextureId: "The overlay covers Shirts, Pants, T-Shirts, and the BaseTextureId."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/CharacterMesh
+#[test]
+fn a_character_meshs_overlay_covers_clothing_and_its_base_texture() {
+	let mesh = || InstanceBuilder::new("CharacterMesh").with_property("MeshId", 48112070i64).with_property("BaseTextureId", 11i64).with_property("OverlayTextureId", 12i64);
+	for shirt in [false, true] {
+		let torso = r6_torso(mesh(), shirt);
+		assert_eq!(torso.texture.as_deref(), Some("rbxassetid://12"), "the overlay shows (a shirt: {shirt})");
+		assert!(torso.composite.is_none(), "nothing is drawn over the overlay (a shirt: {shirt})");
+	}
+}

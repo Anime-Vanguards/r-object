@@ -85,6 +85,10 @@ impl Composite {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LimbMesh {
 	pub mesh: String,
+	/// BaseTextureId: "The texture of a CharacterMesh. It can be overridden by Shirts, Pants, T-Shirts, and the OverlayTextureId"
+	pub base: Option<String>,
+	/// OverlayTextureId: "The overlay covers Shirts, Pants, T-Shirts, and the BaseTextureId"
+	pub overlay: Option<String>,
 }
 
 /// A Humanoid's model as its body parts see it.
@@ -139,8 +143,10 @@ impl Character {
 				}
 				"CharacterMesh" => {
 					let body_part = props::enum_value(child, "BodyPart", 0);
-					if let Some(mesh) = props::content(child, &["MeshContent", "MeshId"]) {
-						character.meshes.entry(body_part).or_insert(LimbMesh { mesh });
+					if let Some(mesh) = character_mesh_asset(child, "MeshContent", "MeshId") {
+						let base = character_mesh_asset(child, "BaseTextureContent", "BaseTextureId");
+						let overlay = character_mesh_asset(child, "OverlayTextureContent", "OverlayTextureId");
+						character.meshes.entry(body_part).or_insert(LimbMesh { mesh, base, overlay });
 					}
 				}
 				_ if props::class_is_a(child.class.as_str(), "BasePart") && limbs.contains(&child.name.as_str()) && !character.colors.contains_key(&child.name) => {
@@ -228,6 +234,17 @@ impl Character {
 }
 
 /// The R15 limb group a body part belongs to, from its upper part down (the head is none).
+/// A CharacterMesh asset: its Content property, or its int64 asset id (MeshId, BaseTextureId and OverlayTextureId are int64
+/// on the class page; 0 is none).
+fn character_mesh_asset(instance: &Instance, content: &str, id: &str) -> Option<String> {
+	props::content(instance, &[content]).or_else(|| match instance.properties.get(&rbx_dom_weak::ustr(id))? {
+		rbx_dom_weak::types::Variant::Int64(number) if *number > 0 => Some(format!("rbxassetid://{number}")),
+		rbx_dom_weak::types::Variant::Int32(number) if *number > 0 => Some(format!("rbxassetid://{number}")),
+		rbx_dom_weak::types::Variant::Float64(number) if *number >= 1.0 => Some(format!("rbxassetid://{}", *number as i64)),
+		_ => props::content(instance, &[id]),
+	})
+}
+
 fn r15_group(limb: &str) -> Option<&'static [&'static str]> {
 	const GROUPS: [&[&str]; 5] = [
 		&["UpperTorso", "LowerTorso"],

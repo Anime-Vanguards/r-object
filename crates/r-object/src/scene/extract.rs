@@ -983,6 +983,17 @@ fn dress(part: &mut Part, name: &str, character: &Character) {
 		if character.rig_type == 1 && part.composite.is_some() {
 			part.texture = None;
 		}
+		// An R6 CharacterMesh's own textures: the overlay covers the clothing and the base texture, which the clothing covers
+		if let Some(limb) = character.limb_mesh(name) {
+			if let Some(overlay) = &limb.overlay {
+				part.composite = None;
+				part.texture = Some(overlay.clone());
+			} else if part.composite.is_none()
+				&& let Some(base) = &limb.base
+			{
+				part.texture = Some(base.clone());
+			}
+		}
 	}
 }
 
