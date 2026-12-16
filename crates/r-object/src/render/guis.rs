@@ -1235,7 +1235,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					None => {
 						let name = NameTag::fade(distance, tag.name_distance);
 						let bar = if tag.health.is_some() && NameTag::fade(distance, tag.health_distance) > 0.0 { name } else { 0.0 };
-						(name, bar, true)
+						(name, bar, matches!(tag.occlusion, crate::scene::guis::Occlusion::All | crate::scene::guis::Occlusion::Subject))
 					}
 					// the client's local character: its own name never shows; the others' distances from its Head
 					// (from the camera without one), a Viewer's limits its Humanoid's, the bar fading by its own
@@ -1248,7 +1248,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 						let from = viewer.head.unwrap_or(camera.eye).distance(tag.head);
 						let (name_limit, health_limit) = if tag.subject { (tag.name_distance, tag.health_distance) } else { (viewer.name_distance, viewer.health_distance) };
 						let bar = if tag.health.is_some() { NameTag::viewer_fade(from, health_limit) } else { 0.0 };
-						(NameTag::viewer_fade(from, name_limit), bar, viewer.occludes(tag.model))
+						(NameTag::viewer_fade(from, name_limit), bar, viewer.occludes_for(tag.model, tag.occlusion))
 					}
 				};
 				if name <= 0.0 && bar <= 0.0 {

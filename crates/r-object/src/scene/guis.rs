@@ -321,6 +321,8 @@ pub struct NameTag {
 	pub color: [f32; 3],
 	/// The parts a ray can hit (CanCollide or CanQuery) in the scene, shared by its name tags.
 	pub occluders: Arc<Vec<Occluder>>,
+	/// This humanoid's own NameOcclusion, which counts when the local player has no Humanoid
+	pub occlusion: Occlusion,
 }
 
 /// The local player a client draws name tags for (a recording's `~Players`: a root Players holding the
@@ -357,6 +359,20 @@ pub enum Occlusion {
 	Enemies,
 	/// OccludeAll: every name.
 	All,
+	/// The local player has no Humanoid: each humanoid's own NameOcclusion counts (Humanoid.NameOcclusion: "In cases where the
+	/// LocalPlayer has no Humanoid associated with it, this property instead applies to the subject Humanoid")
+	Subject,
+}
+
+impl Occlusion {
+	/// A Humanoid's NameOcclusion (OccludeAll when it is not set)
+	pub fn of(humanoid: &Instance) -> Occlusion {
+		match props::enum_value(humanoid, "NameOcclusion", 2) {
+			0 => Occlusion::None,
+			1 => Occlusion::Enemies,
+			_ => Occlusion::All,
+		}
+	}
 }
 
 /// A player's team as a client tells enemies and names' colours by: Neutral, else its TeamColor (a BrickColor number).
@@ -418,9 +434,15 @@ fn player_side(document: &Document, model: Ref) -> Option<Side> {
 impl Viewer {
 	/// Whether a part on the camera's line hides the name of the Humanoid in `model`.
 	pub fn occludes(&self, model: Ref) -> bool {
-		match self.occlusion {
+		self.occludes_for(model, Occlusion::All)
+	}
+
+	/// Whether a wall may hide `model`'s name, `subject` being that humanoid's own NameOcclusion
+	pub fn occludes_for(&self, model: Ref, subject: Occlusion) -> bool {
+		let rule = if self.occlusion == Occlusion::Subject { subject } else { self.occlusion };
+		match rule {
 			Occlusion::None => false,
-			Occlusion::All => true,
+			Occlusion::All | Occlusion::Subject => true,
 			Occlusion::Enemies => {
 				let side = self.others.iter().find(|&&(character, _)| character == model).map_or(Side::NOBODY, |&(_, side)| side);
 				side.enemies(self.side)
@@ -446,13 +468,9 @@ pub fn viewer(document: &Document) -> Option<Viewer> {
 		Some(humanoid) => (
 			props::f32(humanoid, "NameDisplayDistance", 100.0),
 			props::f32(humanoid, "HealthDisplayDistance", 100.0),
-			match props::enum_value(humanoid, "NameOcclusion", 2) {
-				0 => Occlusion::None,
-				1 => Occlusion::Enemies,
-				_ => Occlusion::All,
-			},
+			Occlusion::of(humanoid),
 		),
-		None => (100.0, 100.0, Occlusion::All),
+		None => (100.0, 100.0, Occlusion::Subject),
 	};
 	let others = all.filter_map(|other| Some((props::reference(other, "Character").filter(|&model| beams::drawn(document, model))?, Side::of(other)))).collect();
 	Some(Viewer { model: character.unwrap_or_else(Ref::none), head, name_distance, health_distance, occlusion, side: Side::of(player), others })
@@ -783,7 +801,7 @@ pub fn name_tag(document: &Document, referent: Ref, instance: &Instance, warning
 	let (content, base_content_hash) = contents[0].clone();
 	Some(Gui {
 		path,
-		kind: GuiKind::NameTag(NameTag { head: centre, name_distance, health_distance, subject, viewer: None, health: share, model, canvases, contents, text: display.clone(), color, occluders: Arc::new(Vec::new()) }),
+		kind: GuiKind::NameTag(NameTag { head: centre, name_distance, health_distance, subject, viewer: None, health: share, model, canvases, contents, text: display.clone(), color, occluders: Arc::new(Vec::new()), occlusion: Occlusion::of(instance) }),
 		content,
 		dom: None,
 		base_content_hash,

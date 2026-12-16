@@ -180,3 +180,14 @@ fn another_character_hides_no_name() {
 	});
 	assert!(shown, "a part of a model holding a Humanoid hides no name");
 }
+
+/// Humanoid.NameOcclusion: "In cases where the LocalPlayer has no Humanoid associated with it, this property instead
+/// applies to the subject Humanoid."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/Humanoid
+#[test]
+fn without_a_local_humanoid_the_subjects_name_occlusion_counts() {
+	for viewer in [true, false] {
+		assert!(npc_name_shown(Some(0), viewer, plain_wall), "NoOcclusion on the NPC shows its name behind a wall (a local player: {viewer})");
+		assert!(!npc_name_shown(Some(2), viewer, plain_wall), "OccludeAll on the NPC hides it (a local player: {viewer})");
+	}
+}
