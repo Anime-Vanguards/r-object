@@ -130,6 +130,17 @@ pub struct ParticleEmitter {
 	pub wind: Vec3,
 	/// Its Detail and Warp layers and AlphaErosion (Studio 0.749's beta), None where it uses none of them.
 	pub layers: Option<Box<Layers>>,
+	/// What particles took over at their birth, where a script changed it since: from which moment of the particles' clock each holds.
+	pub born_with: Option<std::sync::Arc<[(f32, BornWith)]>>,
+}
+
+/// The properties a particle keeps as they were when it was emitted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BornWith {
+	pub lifetime: (f32, f32),
+	pub speed: (f32, f32),
+	pub rotation: (f32, f32),
+	pub rot_speed: (f32, f32),
 }
 
 /// A ParticleEmitter's Detail and Warp layers and AlphaErosion (Studio 0.749's beta "Particle Emitter Detail & Warp
@@ -268,6 +279,12 @@ impl ParticleEmitter {
 
 	/// A birth's age by the spawning clock (its death test): as [`Self::age`] but for the frame a TimeScale changes in,
 	/// which still spawns and kills at the old TimeScale (particle-rate-edges front).
+	/// What a particle born at `born` on the particles' clock was emitted with.
+	pub fn born_with(&self, born: f32) -> BornWith {
+		let held = self.born_with.as_deref().and_then(|changes| changes[..changes.partition_point(|(from, _)| *from <= born + 1e-6)].last());
+		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed }, |(_, with)| *with)
+	}
+
 	pub fn lived(&self, birth: &super::playback::Birth) -> f32 {
 		(self.clocks.1 - birth.spawned).max(0.0)
 	}
@@ -566,6 +583,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		first_pack: false,
 		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
 		layers: layers(instance),
+		born_with: None,
 	})
 }
 

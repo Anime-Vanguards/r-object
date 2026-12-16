@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 use super::resources::TextureUse;
-use crate::scene::particles::{ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
+use crate::scene::particles::{BornWith, ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
 use crate::scene::Scene;
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -679,7 +679,7 @@ fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, rng:
 #[cfg(test)]
 fn particle(emitter: &ParticleEmitter, frame: &glam::Affine3A, size: Vec3, inherited: Vec3, age: f32, lived: f32, index: u64, rng: &mut Rng) -> Option<Particle> {
 	let sim = EmitterSim::new(emitter, false);
-	particle_with(emitter, &sim, SpawnSample { frame, size, inherited, age, lived, index }, rng)
+	particle_with(emitter, &sim, SpawnSample { frame, size, inherited, age, lived, index, with: emitter.born_with(f32::MAX) }, rng)
 }
 
 /// A particle's Lifetime: the first draw of its stream ([`particle_with`]; [`particle_layers`] draws it again).
@@ -1013,7 +1013,8 @@ struct CachedBirth {
 impl CachedBirth {
 	fn build(emitter: &ParticleEmitter, sim: &EmitterSim, birth: &crate::scene::playback::Birth) -> Self {
 		let mut rng = Rng::new(emitter.seed, birth.stream);
-		let lifetime = rng.range(emitter.lifetime).min(LONGEST_LIFE);
+		let with = emitter.born_with(birth.born);
+		let lifetime = rng.range(with.lifetime).min(LONGEST_LIFE);
 		if lifetime <= 0.0 {
 			return Self {
 				stream: birth.stream,
@@ -1038,7 +1039,7 @@ impl CachedBirth {
 				inv_cframe: glam::Affine3A::IDENTITY,
 			};
 		}
-		let speed = rng.range(emitter.speed);
+		let speed = rng.range(with.speed);
 		let (local, direction) = spawn(emitter, birth.size, &mut rng);
 		let direction = spread(direction, emitter.spread_angle, &mut rng);
 		let rotation = birth.cframe.matrix3;
@@ -1046,8 +1047,8 @@ impl CachedBirth {
 		let init_vel = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited(emitter, birth);
 		let acceleration = emitter.acceleration;
 		let terminal = if sim.has_drag { if emitter.locked_to_part { acceleration / sim.k } else { sim.terminal_world } } else { Vec3::ZERO };
-		let rot_base = rng.range(emitter.rotation);
-		let rot_speed = rng.range(emitter.rot_speed);
+		let rot_base = rng.range(with.rotation);
+		let rot_speed = rng.range(with.rot_speed);
 		let size_share = rng.unit();
 		let transparency_share = rng.unit();
 		let squash_share = rng.unit();
@@ -1421,15 +1422,16 @@ struct SpawnSample<'a> {
 	age: f32,
 	lived: f32,
 	index: u64,
+	with: BornWith,
 }
 
 fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSample<'_>, rng: &mut Rng) -> Option<Particle> {
-	let SpawnSample { frame, size, inherited, age, lived, index } = sample;
-	let lifetime = draw_lifetime(emitter, rng);
+	let SpawnSample { frame, size, inherited, age, lived, index, with } = sample;
+	let lifetime = rng.range(with.lifetime).min(LONGEST_LIFE);
 	if lifetime <= 0.0 || age >= lifetime - AGE_EDGE || lived > lifetime + LIFE_EDGE {
 		return None;
 	}
-	let speed = rng.range(emitter.speed);
+	let speed = rng.range(with.speed);
 	let (local, direction) = spawn(emitter, size, rng);
 	let direction = spread(direction, emitter.spread_angle, rng);
 	let rotation = frame.matrix3;
@@ -1437,7 +1439,7 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	let velocity = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited;
 	let acceleration = emitter.acceleration;
 	let (position, velocity) = sim.motion(start, velocity, acceleration, emitter.wind, age, emitter.locked_to_part);
-		let (rotation, rot_speed) = (rng.range(emitter.rotation), rng.range(emitter.rot_speed));
+		let (rotation, rot_speed) = (rng.range(with.rotation), rng.range(with.rot_speed));
 	let spin = turned(emitter, rotation, rot_speed, age);
 	let size_share = rng.unit();
 	let transparency_share = rng.unit();
@@ -1492,7 +1494,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			let Some(mut particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index },
+				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with: emitter.born_with(birth.born) },
 				&mut rng,
 			) else {
 				continue;
@@ -1533,7 +1535,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			if let Some(particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, age, lived: age, index: first_index[burst] + index as u64 },
+				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, age, lived: age, index: first_index[burst] + index as u64, with: emitter.born_with(f32::MAX) },
 				&mut rng,
 			) {
 				particles.push(Particle { stream, ..particle });
@@ -1554,7 +1556,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			if let Some(particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, age, lived: age, index },
+				SpawnSample { frame: &emitter.cframe, size: emitter.size, inherited: Vec3::ZERO, age, lived: age, index, with: emitter.born_with(f32::MAX) },
 				&mut rng,
 			) {
 				particles.push(Particle { rate: true, stream: index + 1, ..particle });
@@ -3084,6 +3086,7 @@ mod tests {
 			first_pack: false,
 			wind: Vec3::ZERO,
 			layers: None,
+			born_with: None,
 		}
 	}
 

@@ -4196,7 +4196,7 @@ impl Resolved<'_> {
 		let now = timeline.particle_time(start, time);
 		let spawn_now = timeline.spawn_time(start, time);
 		let cleared = timeline.last_clear(time).unwrap_or(f32::NEG_INFINITY);
-		let longest = emitter.lifetime.0.max(emitter.lifetime.1);
+		let longest = self.longest_born(emitter, referent);
 		let mut births = Vec::new();
 		// (each birth's frame, and for Dynamic anchors its cached track poses [t, t+1/120, t-1/120], for a kept emitter)
 		let mut birth_frames: Vec<f32> = Vec::new();
@@ -4395,6 +4395,63 @@ impl Resolved<'_> {
 			let mut held = first;
 			events.iter().take_while(|(at, _)| *at <= time + 1e-6).fold(last, |last, &(at, named)| if std::mem::replace(&mut held, named) == named { last } else { last.max(at) })
 		})
+	}
+
+	/// The longest life a particle still out may have: a changed Lifetime leaves those emitted before as they are.
+	fn longest_born(&self, emitter: &super::particles::ParticleEmitter, referent: Ref) -> f32 {
+		if emitter.mount.is_none() && self.channel(referent, "Lifetime").is_some() { crate::render::particles::LONGEST_LIFE } else { emitter.lifetime.0.max(emitter.lifetime.1) }
+	}
+
+	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation or RotSpeed changed while any still out
+	/// was: these go for "newly emitted particles" only.
+	fn born_with(&self, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
+		let referent = emitter.referent.filter(|_| emitter.mount.is_none())?;
+		let channels = ["Lifetime", "Speed", "Rotation", "RotSpeed"].map(|name| self.channel(referent, name));
+		if channels.iter().all(Option::is_none) {
+			return None;
+		}
+		let start = -self.playback.prewarm;
+		let empty = Timeline::default();
+		let timeline = self.timelines.get(&referent).unwrap_or(&empty);
+		let since = timeline.particle_time(start, self.time) - crate::render::particles::LONGEST_LIFE;
+		// the moments any of them may have changed: a set's own, and each frame of a tween
+		let mut moments = vec![f32::NEG_INFINITY];
+		for channel in channels.iter().flatten() {
+			for (index, (at, state)) in channel.states.iter().enumerate().filter(|(_, (at, _))| *at <= self.time + 1e-6) {
+				moments.push(*at);
+				if matches!(state, ChannelState::Tween { .. }) {
+					let until = channel.states.get(index + 1).map_or(self.time, |next| next.0.min(self.time));
+					moments.extend(self.frames.iter().copied().filter(|frame| frame > at && *frame <= until));
+				}
+			}
+			if channel.keyframes.is_some() {
+				moments.extend(self.frames.iter().copied());
+			}
+		}
+		moments.sort_by(f32::total_cmp);
+		moments.dedup();
+		let range = |index: usize, t: f32, now: (f32, f32)| -> (f32, f32) {
+			let Some(channel) = channels[index] else { return now };
+			let value = if t.is_finite() { channel.at(t) } else { None };
+			let number = |value: &serde_json::Value| value.as_f64().map(|value| value as f32);
+			match value.as_ref().or(channel.initial.as_ref()) {
+				Some(serde_json::Value::Array(ends)) if ends.len() == 2 => number(&ends[0]).zip(number(&ends[1])).unwrap_or(now),
+				Some(value) => number(value).map_or(now, |value| (value, value)),
+				None => now,
+			}
+		};
+		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
+		for t in moments {
+			let from = if t.is_finite() { timeline.particle_time(start, t) } else { t };
+			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed) };
+			if from <= since {
+				changes.clear();
+			}
+			if changes.last().is_none_or(|(_, last)| *last != with) {
+				changes.push((from, with));
+			}
+		}
+		(changes.len() > 1).then(|| changes.into())
 	}
 
 	fn trail_anchors(&self, document: &Document, trail: &super::trails::Trail) -> (TrailAnchor, TrailAnchor) {
@@ -4707,6 +4764,7 @@ impl Resolved<'_> {
 		let particle_substeps = std::sync::atomic::AtomicU64::new(0);
 		let play = |emitter: &mut super::particles::ParticleEmitter| {
 			let substeps = self.emitter_history(document, emitter, None);
+			emitter.born_with = self.born_with(emitter);
 			if substeps > 0 {
 				particle_substeps.fetch_add(substeps, std::sync::atomic::Ordering::Relaxed);
 			}

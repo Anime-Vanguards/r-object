@@ -280,13 +280,13 @@ fn a_normal_map_of_127_127_255_is_flat() {
 	let studio = Studio::new("flat-normal");
 	let quad = studio.file("quad.mesh", &super::vertex_colour_tests::quad_mesh([255; 4]));
 	let (color, flat) = (studio.flat("color.dds", [255; 4]), studio.flat("flat.dds", [127, 127, 255, 255]));
-	let shown = |normal: bool| {
+	let shown = |normal: bool, spun: f32| {
 		let mut model = ModelBuilder::new("Docs");
 		// the sun grazes the quad, where a normal off by 1/255 shows most
 		let sun = super::environment::sun_direction(9.0, 30.0);
 		let across = sun.cross(Vec3::Y).normalize();
 		let facing = (across + sun * 0.03).normalize();
-		let turned = Affine3A::from_quat(Quat::from_rotation_arc(Vec3::NEG_Z, if facing.z < 0.0 { facing } else { (sun * 0.03 - across).normalize() }));
+		let turned = Affine3A::from_quat(Quat::from_rotation_arc(Vec3::NEG_Z, if facing.z < 0.0 { facing } else { (sun * 0.03 - across).normalize() }) * Quat::from_rotation_z(spun));
 		let body = model.part(&PartSpec { class: "MeshPart", name: "Quad".into(), size: Vec3::new(4.0, 4.0, 0.001), cframe: turned, ..Default::default() });
 		model.set(body, "MeshId", quad.clone());
 		model.set(body, "InitialSize", Vector3::new(4.0, 4.0, 0.0));
@@ -301,9 +301,11 @@ fn a_normal_map_of_127_127_255_is_flat() {
 		});
 		pixel(&picture, 48, 48)
 	};
-	let (none, flat) = (shown(false), shown(true));
-	assert!(none > 30, "lit: {none}");
-	assert!((none - flat).abs() <= 1, "no map {none}, a flat one {flat}");
+	// turned half round in its own plane it leans the same way only if it doesn't lean
+	let half = std::f32::consts::PI;
+	let (none, flat) = ([shown(false, 0.0), shown(false, half)], [shown(true, 0.0), shown(true, half)]);
+	assert!(none[0] > 30, "lit: {none:?}");
+	assert!(none.iter().chain(&flat).all(|lit| (lit - none[0]).abs() <= 1), "no map {none:?}, a flat one {flat:?}");
 }
 
 /// BasePart.Reflectance: "a value of 1 indicates the part should fully reflect. Reflectance is not affected by Transparency unless the
@@ -436,4 +438,43 @@ fn a_selection_spheres_outline_is_a_ring() {
 	let picture = studio.red(model, 0.0, |_| {});
 	assert!(pixel(&picture, 48, 48) < 10);
 	assert!((0..48).any(|x| pixel(&picture, x, 48) > 100) && (49..SIDE).any(|x| pixel(&picture, x, 48) > 100));
+}
+
+/// ParticleEmitter.Speed: "changing Speed does not affect active particles and they retain whatever speed they already have"; Lifetime:
+/// "existing particles will stay active until their randomly chosen lifetime ends"; Rotation: "existing particles maintain the rotation at
+/// which they were originally emitted"; RotSpeed: "changing this property doesn't affect active particles".
+#[test]
+fn particles_keep_what_they_were_emitted_with() {
+	let mut model = ModelBuilder::new("Docs");
+	let holder = model.part(&PartSpec { name: "Holder".into(), ..Default::default() });
+	let attachment = model.child(holder, InstanceBuilder::new("Attachment"));
+	model.child(
+		attachment,
+		InstanceBuilder::new("ParticleEmitter")
+			.with_name("Jet")
+			.with_property("Rate", 0.0f32)
+			.with_property("Lifetime", NumberRange::new(4.0, 4.0))
+			.with_property("Speed", NumberRange::new(2.0, 2.0))
+			.with_property("Rotation", NumberRange::new(10.0, 10.0))
+			.with_property("RotSpeed", NumberRange::new(5.0, 5.0)),
+	);
+	let mut document = model.into_document();
+	let target = "Docs.Holder.Attachment.Jet";
+	let change = |property: &str, value: f32| (property.to_string(), serde_json::json!([value, value]));
+	let actions = vec![
+		Action { at: 0.5, target: target.into(), emit: Some(Emit::Count(1)), ..Default::default() },
+		Action { at: 1.0, target: target.into(), set: [change("Lifetime", 0.5), change("Speed", 9.0), change("Rotation", 70.0), change("RotSpeed", 50.0)].into(), ..Default::default() },
+		Action { at: 1.25, target: target.into(), emit: Some(Emit::Count(1)), ..Default::default() },
+	];
+	let playback = Playback { time: 1.5, actions, ..Default::default() };
+	let resolved = playback.resolve(&document).expect("a playback");
+	let undo = resolved.apply_state(&mut document).expect("its state");
+	let mut scene = extract(&document);
+	resolved.apply_history(&document, &mut scene);
+	undo.restore(&mut document);
+	let particles = simulate(&scene.particles[0]);
+	assert_eq!(particles.len(), 2, "the older one outlives the shorter Lifetime");
+	let (older, newer) = (&particles[0], &particles[1]);
+	assert!((older.velocity.length() - 2.0).abs() < 1e-3 && (newer.velocity.length() - 9.0).abs() < 1e-3, "{} and {}", older.velocity, newer.velocity);
+	assert!((older.rotation.abs() - 15.0).abs() < 0.2 && (newer.rotation.abs() - 82.5).abs() < 0.6, "turned {} and {}", older.rotation, newer.rotation);
 }

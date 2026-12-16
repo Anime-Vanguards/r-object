@@ -2785,6 +2785,7 @@ mod tests {
 				first_pack: false,
 				wind: Vec3::ZERO,
 				layers: None,
+				born_with: None,
 			};
 			// One visible textured emitter, one far behind the camera, and one visible Beam whose texture cycles.
 			scene.particles.push(make_emitter("Workspace.VisibleFx", Vec3::new(0.0, 3.0, 0.0), Some(fx_uri_a)));
