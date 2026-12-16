@@ -371,6 +371,14 @@ impl Environment {
 		}
 	}
 
+	/// The Sky a ViewportFrame holds, turned as Lighting's Sky is: a frame has no SkyboxOrientation of its own.
+	pub(crate) fn viewport_sky(document: &super::load::Document, frame: &Instance) -> Option<Sky> {
+		let sky = Self::from_lighting(&document.dom, frame).sky?;
+		let lighting = document.lighting.and_then(|lighting| document.dom.get_by_ref(lighting));
+		let global = lighting.and_then(|lighting| Self::from_lighting(&document.dom, lighting).sky);
+		Some(Sky { skybox_orientation: global.map_or(Vec3::ZERO, |sky| sky.skybox_orientation), ..sky })
+	}
+
 	/// `Atmosphere.StartDistance` within its range, 0 to 100,000 studs (0 for a NaN).
 	pub fn atmosphere_start(&self) -> f32 {
 		if self.atmosphere_start_distance.is_nan() { 0.0 } else { self.atmosphere_start_distance.clamp(0.0, 100_000.0) }

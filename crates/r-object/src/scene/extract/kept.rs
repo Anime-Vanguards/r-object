@@ -1620,7 +1620,7 @@ impl KeptWalk {
 
 	/// The Lighting's environment, the Clouds and the materials.
 	fn read_environment(&mut self, document: &Document) {
-		self.scene.environment = environment(document).unwrap_or_default();
+		self.scene.set_environment(environment(document).unwrap_or_default());
 		let materials = match document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 			Some(service) => read_material_service(document, service),
 			None => without_material_service(document),

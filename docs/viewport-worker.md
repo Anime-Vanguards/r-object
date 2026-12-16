@@ -24,6 +24,7 @@ Send one JSON request per line on `stdin`; receive one JSON reply per line on `s
   "background": { "color": [0.1, 0.1, 0.1], "transparency": 0 },
   "quality": 21,
   "deviceScale": 1,
+  "skyboxOrientation": [0, 0, 0],
   "instances": [
     { "id": 1, "parent": 0, "class": "ViewportFrame", "name": "Frame", "properties": { ... } },
     { "id": 2, "parent": 1, "class": "Part", "name": "Block", "properties": { ... }, "references": { ... } }
@@ -34,6 +35,7 @@ Send one JSON request per line on `stdin`; receive one JSON reply per line on `s
 - **`width` / `height`:** Output size in logical GUI pixels (Studio always renders `ViewportFrame`s at logical size regardless of device DPI scale), capped at 2048 per axis.
 - **`camera`:** Any `r-object` camera object (typically `cFrame` with 12 CFrame components and `fov`).
 - **`background`:** Optional `BackgroundColor3` (`0..1`) and `BackgroundTransparency`. When provided, the render target clears to this color so anti-aliased geometry edges blend against the fill as they do in Studio, and the reply includes `"background": true`. When omitted, the background is transparent.
+- **`skyboxOrientation`:** Optional. The `SkyboxOrientation` of `Lighting`'s `Sky` in degrees (`[0, 0, 0]` when omitted or without a `Sky`). It turns the frame's own `Sky`, whose own `SkyboxOrientation` is ignored: [Roblox's documentation](https://create.roblox.com/docs/environment/skybox#orientation) has no angle per frame. Include it in any key a drawn picture is kept by.
 - **`quality` / `deviceScale`:** Optional. The graphics quality level the frame is seen at (a whole number, 1 to 21) and the device's GUI scale (above 0, at most 8; 1 when omitted). Send the facts and `r-object` picks the edge samples Roblox uses:
 
   | `deviceScale` | levels 1-16 | level 17 | levels 18-21 |

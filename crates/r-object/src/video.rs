@@ -1300,7 +1300,7 @@ impl<'a> Builder<'a> {
 			Some((_, base)) => {
 				let mut scene = base.clone();
 				if self.playback.touches_lighting() {
-					scene.environment = scene::extract::environment(&document).unwrap_or_default();
+					scene.set_environment(scene::extract::environment(&document).unwrap_or_default());
 				}
 				scene
 			}

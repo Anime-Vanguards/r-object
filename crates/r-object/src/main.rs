@@ -2221,7 +2221,7 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	let mut scene = r_object::scene::extract::extract(document);
 	if let Some(place) = &args.lighting_from {
 		let place = r_object::scene::load::read_file(place)?;
-		scene.environment = r_object::scene::extract::environment(&place).context("--lighting-from has no Lighting")?;
+		scene.set_environment(r_object::scene::extract::environment(&place).context("--lighting-from has no Lighting")?);
 	}
 	let mut cameras = Vec::new();
 	for view in result.get("views").and_then(|views| views.as_array()).into_iter().flatten() {

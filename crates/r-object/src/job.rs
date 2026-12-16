@@ -659,7 +659,7 @@ impl SceneCache {
 		};
 		let light_proven = if let Some(path) = lighting_from {
 			let (place, proven) = self.place(Path::new(path))?;
-			scene.environment = place.environment.clone().with_context(|| format!("{path} has no Lighting"))?;
+			scene.set_environment(place.environment.clone().with_context(|| format!("{path} has no Lighting"))?);
 			proven
 		} else {
 			None

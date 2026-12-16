@@ -66,6 +66,10 @@ pub struct Snapshot {
 	/// The device's GUI scale (1 without it): from 2 every level draws 4 samples ([`frame_samples`]).
 	#[serde(default, rename = "deviceScale")]
 	pub device_scale: Option<f32>,
+	/// The SkyboxOrientation of Lighting's Sky, in degrees: the frame's own Sky is turned by it and by nothing else
+	/// (https://create.roblox.com/docs/environment/skybox#orientation). A snapshot without one: not turned.
+	#[serde(default, rename = "skyboxOrientation")]
+	pub skybox_orientation: [f32; 3],
 }
 
 /// The largest `deviceScale` a snapshot may give.
@@ -93,6 +97,7 @@ pub fn view_request(snapshot: &Snapshot) -> Result<ViewRequest> {
 	if let Some(scale) = snapshot.device_scale {
 		ensure!(scale.is_finite() && scale > 0.0 && scale <= MAX_DEVICE_SCALE, "viewport deviceScale must be above 0 and at most {MAX_DEVICE_SCALE}, not {scale}");
 	}
+	ensure!(snapshot.skybox_orientation.iter().all(|angle| angle.is_finite()), "viewport skyboxOrientation must be finite");
 	let background = match &snapshot.background {
 		Some(fill) => Background::Frame { color: fill.color, alpha: 1.0 - fill.transparency.clamp(0.0, 1.0) },
 		None => Background::Transparent,
@@ -138,6 +143,17 @@ pub fn document(snapshot: &Snapshot) -> Result<(Document, Ref)> {
 	Ok((Document::new(dom), frame))
 }
 
+/// The light of a snapshot's frame.
+fn lighting(snapshot: &Snapshot, document: &Document, frame: &rbx_dom_weak::Instance) -> ViewportLighting {
+	let sky = Environment::from_lighting(&document.dom, frame).sky;
+	ViewportLighting {
+		ambient: props::color(frame, "Ambient", glam::Vec3::ONE),
+		light_color: props::color(frame, "LightColor", glam::Vec3::ONE),
+		light_direction: props::vec3(frame, "LightDirection", glam::Vec3::new(-1.0, -1.0, -1.0)),
+		sky: sky.map(|sky| crate::scene::environment::Sky { skybox_orientation: snapshot.skybox_orientation.into(), ..sky }),
+	}
+}
+
 /// Draws a `{"viewport": <snapshot>, "out": <file>}` request into `out` (a PNG, straight alpha) and
 /// returns the reply.
 pub fn render(renderer: &Renderer, request: &Value) -> Result<Value> {
@@ -147,12 +163,8 @@ pub fn render(renderer: &Renderer, request: &Value) -> Result<Value> {
 	let (document, frame) = document(&snapshot)?;
 	let frame = document.dom.get_by_ref(frame).unwrap();
 	let mut scene = crate::scene::extract::extract_roots(&document, frame.children());
-	scene.in_viewport_frame(ViewportLighting {
-		ambient: props::color(frame, "Ambient", glam::Vec3::ONE),
-		light_color: props::color(frame, "LightColor", glam::Vec3::ONE),
-		light_direction: props::vec3(frame, "LightDirection", glam::Vec3::new(-1.0, -1.0, -1.0)),
-		sky: Environment::from_lighting(&document.dom, frame).sky,
-	});
+	scene.in_viewport_frame(lighting(&snapshot, &document, frame));
+
 	// the meshes and textures not on disk yet, many at a time (as `r-object render` does); the render then reads the disk
 	renderer.assets.warm(&crate::render::downloads(&scene), &crate::render::transcode_packs);
 	let (images, stats) = renderer.render(&scene, std::slice::from_ref(&view))?;
@@ -323,6 +335,25 @@ mod tests {
 		assert_eq!((block.class.as_str(), block.name.as_str()), ("Part", "Block"));
 		// a reference to an instance the snapshot does not hold is nil
 		assert_eq!(block.properties.get(&"Parent0".into()), Some(&Variant::Ref(Ref::none())));
+	}
+
+	#[test]
+	fn a_snapshot_s_sky_turns_by_the_global_angle_alone() {
+		// environment/skybox.md (Roblox/creator-docs at 922ac3d7): a Sky in a ViewportFrame "will reflect the global
+		// `Class.Sky.SkyboxOrientation|SkyboxOrientation` values. You cannot adjust the angle per `Class.ViewportFrame`."
+		let turned = |global: Option<[f32; 3]>| {
+			let mut value = snapshot(64);
+			let own = variant(Variant::Vector3(rbx_dom_weak::types::Vector3::new(0.0, 90.0, 0.0)));
+			value["instances"].as_array_mut().unwrap().push(json!({ "id": 3, "parent": 1, "class": "Sky", "name": "Sky", "properties": { "SkyboxOrientation": own } }));
+			if let Some(global) = global {
+				value["skyboxOrientation"] = json!(global);
+			}
+			let snapshot = parsed(value);
+			let (document, frame) = document(&snapshot).unwrap();
+			lighting(&snapshot, &document, document.dom.get_by_ref(frame).unwrap()).sky.unwrap().skybox_orientation
+		};
+		assert_eq!(turned(None), glam::Vec3::ZERO);
+		assert_eq!(turned(Some([10.0, 20.0, 30.0])), glam::Vec3::new(10.0, 20.0, 30.0));
 	}
 
 	#[test]

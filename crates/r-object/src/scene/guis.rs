@@ -2062,7 +2062,7 @@ fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, 
 		// a Sky child: the sky's light and reflections in its world (fixtures/screen-guis.luau
 		// "vp-sky": in a Roblox client balls under a sky white above read up to 38 levels brighter
 		// than without its light)
-		sky: super::environment::Environment::from_lighting(&document.dom, item).sky,
+		sky: super::environment::Environment::viewport_sky(document, item),
 	};
 	let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();
 	let mut scene = super::extract::extract_roots_with(document, &roots, skeletons, parts_only);

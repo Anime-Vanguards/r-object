@@ -466,7 +466,10 @@ fn walk_all(document: &Document, root: Ref) -> Vec<Ref> {
 /// by its own model, the parts' indices, the Highlights) is carried as the whole walk carries it.
 pub fn extract_reusing(document: &Document, reuse: &mut RootReuse, undo: &super::playback::Undo) -> Scene {
 	let changes = reuse.changes(document, undo);
-	noted(document, extract_with(document, &document.roots, Some((reuse, changes)), None))
+	let mut scene = extract_with(document, &document.roots, Some((reuse, changes)), None);
+	// (a GUI kept from an earlier frame: Lighting's Sky may have turned since)
+	scene.turn_viewport_skies();
+	noted(document, scene)
 }
 
 /// The scene of what is at or under `roots` (a ViewportFrame's world: scene::guis), lit by the

@@ -216,6 +216,29 @@ impl Scene {
 		self.materials = materials.clone();
 	}
 
+	/// Lights the scene by `environment`. What its ViewportFrames show turns with it: their Skies have the angle of Lighting's
+	/// Sky, so a frame read under another Lighting is brought up to date here ([`Scene::turn_viewport_skies`]).
+	pub fn set_environment(&mut self, environment: Environment) {
+		self.environment = environment;
+		self.turn_viewport_skies();
+	}
+
+	/// Gives the Sky in each ViewportFrame the SkyboxOrientation of Lighting's Sky, none without one
+	/// (https://create.roblox.com/docs/environment/skybox#orientation). Only a frame whose angle differs is copied.
+	pub(crate) fn turn_viewport_skies(&mut self) {
+		let angle = self.environment.sky.as_ref().map_or(Vec3::ZERO, |sky| sky.skybox_orientation);
+		for viewport in self.guis.iter_mut().flat_map(|gui| gui.viewports.iter_mut()) {
+			if viewport.scene.environment.sky.as_ref().is_none_or(|sky| sky.skybox_orientation == angle) {
+				continue;
+			}
+			let environment = &mut std::sync::Arc::make_mut(&mut viewport.scene).environment;
+			let lighting = environment.viewport.as_mut().and_then(|lighting| lighting.sky.as_mut());
+			for sky in environment.sky.as_mut().into_iter().chain(lighting) {
+				sky.skybox_orientation = angle;
+			}
+		}
+	}
+
 	/// Whether the scene holds what a ViewportFrame leaves out (local lights, Highlights and the Glass
 	/// they keep, GUIs, particles, beams, trails).
 	pub(crate) fn has_more_than_parts(&self) -> bool {
