@@ -33,16 +33,17 @@ export const MODULES = [
 	['glass_tests', 'Glass'],
 ];
 
-// Test modules whose expected values come from Roblox's documentation or a Studio recording through the public API,
-// each with the Documented area its tests go to when they quote no member that names one
+// Test modules whose expected values come from Roblox's documentation or a Studio recording through the public API:
+// the module's path in the test names, its source file under crates/r-object/src, and the Documented area its tests go
+// to when they quote no member that names one
 export const DOC_TESTS = [
-	['scene::documented_tests', 'vfx'],
-	['render::documented_tests', 'surfaces'],
-	['scene::docs_light_tests', 'lighting'],
-	['render::docs_light_tests', 'lighting'],
-	['scene::terrain_tests', 'terrain'],
-	['render::gaps_tests', 'world-gui'],
-	['render::local_light_tests', 'lights'],
+	['scene::documented_tests', 'scene/documented_tests.rs', 'vfx'],
+	['render::documented_tests', 'render/documented_tests.rs', 'surfaces'],
+	['scene::docs_light_tests', 'scene/docs_light_tests.rs', 'lighting'],
+	['render::docs_light_tests', 'render/docs_light_tests.rs', 'lighting'],
+	['scene::terrain::tests', 'scene/terrain_tests.rs', 'terrain'],
+	['render::gaps_tests', 'render/gaps_tests.rs', 'world-gui'],
+	['render::local_light_tests', 'render/local_light_tests.rs', 'lights'],
 ];
 
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
@@ -131,8 +132,8 @@ export function documentedCategory(results, documented, probes) {
 	const covered = new Set();
 	const rules = documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id })));
 	let doctests = 0;
-	for (const [module, fallback] of DOC_TESTS) {
-		const path = `${SRC}/${module.replace('::', '/')}.rs`;
+	for (const [module, file, fallback] of DOC_TESTS) {
+		const path = `${SRC}/${file}`;
 		if (!areas.has(fallback)) throw new Error(`collect: ${module} goes to area ${fallback}, which documented.json does not have`);
 		const prefix = `${module}::`;
 		const ran = [...results].filter(([test]) => test.startsWith(prefix));
