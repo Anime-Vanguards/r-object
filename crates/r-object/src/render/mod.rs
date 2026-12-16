@@ -10726,11 +10726,13 @@ struct CelestialBodies {
 
 impl Renderer {
 	/// The sun by day and the moon by night, when the Sky shows them (CelestialBodiesShown; without a
-	/// Sky, Studio's default sky shows both).
+	/// Sky, Studio's default sky shows both). None in a ViewportFrame's world: its Sky is "a cubemap for
+	/// reflections, in which case only the Sky object's six Skybox[…] properties are used" (the ViewportFrame
+	/// class page), so the sun and moon and their images are neither drawn nor loaded there.
 	fn celestial_bodies(&self, lighting: &crate::scene::Environment, missing: &mut Vec<String>) -> CelestialBodies {
 		let mut bodies = CelestialBodies { sun: [0.0; 4], moon: [0.0; 4], weights: [0.0; 4], sun_texture: None, moon_texture: None };
 		let sky = lighting.sky.clone().unwrap_or_default();
-		if !sky.celestial_bodies_shown {
+		if !sky.celestial_bodies_shown || lighting.viewport.is_some() {
 			return bodies;
 		}
 		let optional = lighting.default_sky_unused();

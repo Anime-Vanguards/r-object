@@ -497,7 +497,8 @@ mod tests {
 	/// camera (+Z), which shows the back face unturned. Sky.SkyboxOrientation applies "rotation first around the Y
 	/// axis, then X, and then Z"; which way a positive angle turns is our own choice (the right-hand rule, as
 	/// CFrame.Angles turns a part), so at 90 about Y what the images show along -X (the right face) comes round to +Z,
-	/// and at 90 about X the top face does.
+	/// and at 90 about X the top face does. The Sky keeps its default sun and moon, whose built-in images are not
+	/// here without a Roblox install: a frame uses "only the Sky object's six Skybox[…] properties" (ViewportFrame).
 	#[test]
 	fn a_frames_reflections_turn_with_the_global_skybox_orientation() {
 		use rbx_dom_weak::types::{CFrame, Color3, ContentId, Matrix3, Vector3};
@@ -513,8 +514,6 @@ mod tests {
 			let uri = format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"));
 			sky.insert(name.into(), variant(Variant::ContentId(ContentId::from(uri))));
 		}
-		// no sun or moon: their built-in images are not here without a Roblox install
-		sky.insert("CelestialBodiesShown".into(), variant(Variant::Bool(false)));
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(no_install), ..r_object_assets::AssetConfig::new(&state) });
 		let mut host = ();
 		let mut worker = Worker::new(assets, &mut host);
