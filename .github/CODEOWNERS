@@ -1,5 +1,5 @@
 # Maintainers review everything. Paths that touch credentials, network access, CI or
-# repository policy are listed separately so they can never be approved by anyone else.
+# repository policy are listed separately so nobody else can ever sign them off.
 *                       @Pyseph
 
 /.github/               @Pyseph

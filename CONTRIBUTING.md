@@ -6,7 +6,7 @@ Thanks for contributing. This guide explains how changes are accepted, how to se
 
 This public repository is published from an internal repository via an automated sync tool, so `main` only advances through sync commits.
 
-You still open pull requests here and go through normal review. Once approved, a maintainer imports your diff into the internal repo. The next sync pushes it back to public `main` with you preserved as the commit author, and closes your PR with a link to that commit. A closed PR with a `"Landed in ..."` comment means it was merged.
+You still open pull requests here and go through normal review. Once accepted, a maintainer imports your diff into the internal repo. The next sync pushes it back to public `main` with you preserved as the commit author, and closes your PR with a link to that commit. A closed PR with a `"Landed in ..."` comment means it was merged.
 
 ## Before you open a PR
 
@@ -54,7 +54,7 @@ Because `r-object` aims to match Roblox Studio directly, parity PRs must include
 - A minimal, self-contained scene or script built from scratch (primitive parts, a small `.rbxm`, or a short script) that reproduces the difference.
 - Before-and-after metrics (such as `r-object compare`'s share of pixels within 2/255 and 8/255 of Studio) or images compared side by side against Studio.
 
-Never copy code, shaders, lookup tables, or assets from Roblox binaries or installation directories. Fit constants from black-box measurements instead.
+Never copy code, shaders, lookup tables, or assets from Roblox binaries or installation directories. Fit constants to your own measurements of what Studio draws instead.
 
 ## What we cannot accept
 
