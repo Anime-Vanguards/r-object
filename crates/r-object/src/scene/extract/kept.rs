@@ -1232,7 +1232,7 @@ impl KeptWalk {
 				continue;
 			};
 			if matches!(child.class.as_str(), "Decal" | "Texture") {
-				if super::decal_image(child).is_none() {
+				if !super::decal_draws(child) {
 					continue;
 				}
 				if decal_i >= expected {
@@ -1255,7 +1255,7 @@ impl KeptWalk {
 				continue;
 			};
 			if matches!(child.class.as_str(), "Decal" | "Texture") {
-				if super::decal_image(child).is_none() {
+				if !super::decal_draws(child) {
 					continue;
 				}
 				if let Some(tiling) = &existing.decals[check_di].tiling
@@ -1280,7 +1280,7 @@ impl KeptWalk {
 				continue;
 			};
 			if matches!(child.class.as_str(), "Decal" | "Texture") {
-				if super::decal_image(child).is_none() {
+				if !super::decal_draws(child) {
 					continue;
 				}
 				if let Some(tiling) = &mut part.decals[di].tiling {

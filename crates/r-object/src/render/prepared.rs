@@ -574,12 +574,13 @@ impl Key {
 	}
 
 	fn appearance(&mut self, appearance: &SurfaceAppearance) {
-		let SurfaceAppearance { color_map, normal_map, metalness_map, roughness_map, texture_pack, alpha_mode, color, emissive_mask, emissive_strength, emissive_tint } =
+		let SurfaceAppearance { color_map, normal_map, metalness_map, roughness_map, texture_pack, alpha_mode, color, emissive_mask, pixelated, emissive_strength, emissive_tint } =
 			appearance;
 		for texture in [color_map, normal_map, metalness_map, roughness_map, texture_pack, emissive_mask] {
 			self.texture(texture);
 		}
 		self.number(*alpha_mode as u64);
+		self.number(*pixelated as u64);
 		self.vector(*color);
 		self.floats(&[*emissive_strength]);
 		self.vector(*emissive_tint);
@@ -672,13 +673,20 @@ impl Key {
 		self.optional(surface_appearance.as_ref(), Self::appearance);
 		self.number(decals.len() as u64);
 		for decal in decals {
-			let crate::scene::Decal { face, texture, color, transparency, z_index, tiling, uv_offset, uv_scale } = decal;
+			let crate::scene::Decal { face, texture, color, transparency, z_index, tiling, uv_offset, uv_scale, surface } = decal;
 			self.number(*face as u64);
 			self.content(texture);
 			self.vector(*color);
 			self.floats(&[*transparency]);
 			self.floats(uv_offset);
 			self.floats(uv_scale);
+			let crate::scene::DecalSurface { normal_map, metalness_map, roughness_map, emissive_mask, emissive_strength, emissive_tint, rotation, pixelated } = surface;
+			for map in [normal_map, metalness_map, roughness_map, emissive_mask] {
+				self.texture(map);
+			}
+			self.vector(*emissive_tint);
+			self.floats(&[*emissive_strength, *rotation]);
+			self.number(*pixelated as u64);
 			self.number(*z_index as u64);
 			self.optional(tiling.as_ref(), |key, tiling| {
 				let Tiling { studs_per_tile_u, studs_per_tile_v, offset_studs_u, offset_studs_v } = tiling;
@@ -1233,7 +1241,7 @@ mod tests {
 		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).texture = Some("texture".into()));
 		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).surfaces[0] = 3);
 		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).seed ^= 1);
-		let decal = Decal { face: 0, texture: "decal".into(), color: Vec3::ONE, transparency: 0.5, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
+		let decal = Decal { surface: Default::default(), face: 0, texture: "decal".into(), color: Vec3::ONE, transparency: 0.5, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
 		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).decals.push(decal.clone()));
 		let mut with_decal = base.clone();
 		Arc::make_mut(&mut with_decal.parts[0]).decals.push(decal);
@@ -1308,7 +1316,7 @@ mod tests {
 		std::fs::write(&path, [1u8; 16]).unwrap();
 		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
 		let mut base = scene();
-		let decal = Decal { face: 5, texture: uri.clone(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
+		let decal = Decal { surface: Default::default(), face: 5, texture: uri.clone(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
 		Arc::make_mut(&mut base.parts[0]).decals.push(decal);
 		base.parts.push(base.parts[0].clone());
 		let before = super::key(&base, 1.0, true);

@@ -701,7 +701,7 @@ mod tests {
 		let mut model = crate::scene::build::ModelBuilder::new("Plate");
 		model.part(&crate::scene::build::PartSpec { name: "Plate".into(), size: glam::Vec3::new(8.0, 8.0, 1.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
-		std::sync::Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
+		std::sync::Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { surface: Default::default(), face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
 		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
 		let (from_coarser, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 		let held = texture.held().expect("its levels read");
@@ -746,7 +746,7 @@ mod tests {
 			model.part(&crate::scene::build::PartSpec { name: "Mover".into(), size: glam::Vec3::new(8.0, 8.0, 1.0), cframe: glam::Affine3A::from_translation(glam::Vec3::new(4.0, 0.0, near)), ..Default::default() });
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			for (part, uri) in scene.parts.iter_mut().zip([still_uri, mover_uri]) {
-				std::sync::Arc::make_mut(part).decals.push(crate::scene::Decal { face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
+				std::sync::Arc::make_mut(part).decals.push(crate::scene::Decal { surface: Default::default(), face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
 			}
 			scene
 		};
@@ -883,7 +883,7 @@ mod tests {
 		let mut model = crate::scene::build::ModelBuilder::new("Plate");
 		model.part(&crate::scene::build::PartSpec { name: "Plate".into(), size: glam::Vec3::new(8.0, 8.0, 1.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
-		std::sync::Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
+		std::sync::Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { surface: Default::default(), face: 5, texture: uri.into(), color: glam::Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
 		// 8-stud plate 40 studs away in 64x64 view -> ~9 px across -> samples level ~4-5 -> minus MARGIN=2 -> base >= 2 (pack 0 + pack 1 at most; NEVER pack 3!)
 		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
 

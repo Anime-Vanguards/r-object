@@ -692,6 +692,7 @@ fn decals_same_except_tiling(a: &[crate::scene::Decal], b: &[crate::scene::Decal
 			&& x.uv_offset[1].to_bits() == y.uv_offset[1].to_bits()
 			&& x.uv_scale[0].to_bits() == y.uv_scale[0].to_bits()
 			&& x.uv_scale[1].to_bits() == y.uv_scale[1].to_bits()
+			&& x.surface == y.surface
 	})
 }
 
@@ -2691,6 +2692,7 @@ mod tests {
 			scene.parts.push(make_part("Swapper", Vec3::new(0.0, 1.5, 4.0), Vec3::new(3.0, 2.0, 3.0), Vec3::new(0.25, 0.85, 0.35), 0.0, 1088));
 			// Attach a tiled Texture decal on Floor top face (tests fast decal-tiling patch!).
 			Arc::make_mut(&mut scene.parts[0]).decals.push(Decal {
+				surface: Default::default(),
 				face: 1,
 				texture: tile_uri.into(),
 				color: Vec3::ONE,

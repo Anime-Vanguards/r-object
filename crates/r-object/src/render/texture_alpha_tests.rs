@@ -395,6 +395,7 @@ fn a_surface_appearances_transparency_cuts_its_shadow_by_the_vertex_alpha_at_0()
 			let card = scene.parts.iter().position(|part| part.path.ends_with("Card")).unwrap();
 			let part = Arc::make_mut(&mut scene.parts[card]);
 			part.surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(opaque_map.clone()),
 				normal_map: None,
 				metalness_map: None,

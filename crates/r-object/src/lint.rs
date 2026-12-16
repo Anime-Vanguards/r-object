@@ -526,7 +526,7 @@ impl Effects {
 		}
 		for part in &scene.parts {
 			let appearance = part.surface_appearance.iter().flat_map(|appearance| [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask]);
-			for uri in part.texture.iter().chain(appearance.flatten()).chain(part.decals.iter().map(|decal| &decal.texture)) {
+			for uri in part.texture.iter().chain(appearance.flatten()).chain(part.decals.iter().map(|decal| &decal.texture).filter(|texture| !texture.is_empty())) {
 				note(&mut self.images, uri, &part.path);
 			}
 		}

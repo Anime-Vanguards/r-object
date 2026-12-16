@@ -846,7 +846,9 @@ fn collect_scene_textures(
 			add_uri(out, texture, true, false);
 		}
 		for decal in &part.decals {
-			add_uri(out, &decal.texture, true, false);
+			if !decal.texture.is_empty() {
+				add_uri(out, &decal.texture, true, false);
+			}
 		}
 		if let Some(appearance) = &part.surface_appearance {
 			let explicit = [

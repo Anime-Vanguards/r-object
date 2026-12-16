@@ -159,6 +159,7 @@ fn a_fine_cut_out_checkerboard_shadows_as_a_clients_does() {
 		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [60, 140, 60, if (index % 64 / 8 + (63 - index / 64) / 8).is_multiple_of(2) { 255 } else { 0 }]).collect();
 		crate::output::write_png(&map_path, 64, 64, &rgba, false).unwrap();
 		Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 			color_map: Some(Sun::uri(&map_path)),
 			normal_map: None,
 			metalness_map: None,

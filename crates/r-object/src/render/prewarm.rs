@@ -506,7 +506,9 @@ impl CpuPrewarm {
 				push_tex(&mut tex_keys, transcode::image_key(tex), TextureUse::Color);
 			}
 			for decal in &part.decals {
-				push_tex(&mut tex_keys, transcode::image_key(&decal.texture), TextureUse::Color);
+				if !decal.texture.is_empty() {
+					push_tex(&mut tex_keys, transcode::image_key(&decal.texture), TextureUse::Color);
+				}
 			}
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				if let Some(uri) = &variant.color_map {

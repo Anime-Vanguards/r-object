@@ -567,6 +567,8 @@ pub struct SurfaceAppearance {
 	pub color: Vec3,
 	/// `SurfaceAppearance.EmissiveMaskContent`: where it glows (render::part_material).
 	pub emissive_mask: Option<String>,
+	/// ResampleMode Pixelated: the colour map's pixels keep their edges.
+	pub pixelated: bool,
 	pub emissive_strength: f32,
 	/// `EmissiveTint`, as stored (0..1).
 	pub emissive_tint: Vec3,
@@ -587,6 +589,34 @@ pub struct Decal {
 	/// (notes/render.md "Decals").
 	pub uv_offset: [f32; 2],
 	pub uv_scale: [f32; 2],
+	pub surface: DecalSurface,
+}
+
+/// What a Decal or Texture has besides its image: the maps that make it a PBR surface, and how its image is turned and sampled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecalSurface {
+	pub normal_map: Option<String>,
+	pub metalness_map: Option<String>,
+	pub roughness_map: Option<String>,
+	pub emissive_mask: Option<String>,
+	pub emissive_strength: f32,
+	pub emissive_tint: Vec3,
+	/// Degrees the UV coordinates turn clockwise.
+	pub rotation: f32,
+	/// ResampleMode Pixelated: the image's pixels keep their edges.
+	pub pixelated: bool,
+}
+
+impl Default for DecalSurface {
+	fn default() -> Self {
+		Self { normal_map: None, metalness_map: None, roughness_map: None, emissive_mask: None, emissive_strength: 1.0, emissive_tint: Vec3::ONE, rotation: 0.0, pixelated: false }
+	}
+}
+
+impl DecalSurface {
+	pub fn has_maps(&self) -> bool {
+		self.normal_map.is_some() || self.metalness_map.is_some() || self.roughness_map.is_some() || self.emissive_mask.is_some()
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

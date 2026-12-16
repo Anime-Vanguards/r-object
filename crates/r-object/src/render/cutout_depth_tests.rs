@@ -59,6 +59,7 @@ impl Cards {
 		let cards = scene.parts.iter_mut().filter(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. }));
 		for (part, map) in cards.zip(maps) {
 			Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(map),
 				normal_map: None,
 				metalness_map: None,

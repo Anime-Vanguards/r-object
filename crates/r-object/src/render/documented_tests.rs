@@ -3,11 +3,12 @@
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{NumberRange, Vector3};
+use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref, Vector3};
 
 use super::camera::{Camera, CameraSpec};
 use super::particles::{ParticleVertex, quads, simulate};
-use crate::scene::build::{ModelBuilder, PartSpec};
+use super::{Background, ViewRequest};
+use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 use crate::scene::extract::extract;
 use crate::scene::playback::{Action, Emit, Motion, MotionKey, Playback};
 use crate::scene::{ParticleEmitter, Scene};
@@ -106,5 +107,269 @@ fn particles_inherit_their_parts_velocity() {
 		let particles = simulate(&scene.particles[0]);
 		assert_eq!(particles.len(), 1);
 		assert!((particles[0].position.x - x).abs() < 0.2, "physics {physics}, VelocityInheritance {inheritance}: {}", particles[0].position);
+	}
+}
+
+/// A renderer of its own with a folder for the images and meshes a test makes.
+struct Studio {
+	renderer: super::Renderer,
+	state: std::path::PathBuf,
+}
+
+const SIDE: usize = 96;
+
+impl Studio {
+	fn new(name: &str) -> Self {
+		let state = std::env::temp_dir().join(format!("r-object-documented-{name}-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		Self { renderer: super::Renderer::new(super::test_gpu(), assets).expect("a renderer"), state }
+	}
+
+	fn file(&self, name: &str, bytes: &[u8]) -> ContentId {
+		let path = self.state.join(name);
+		std::fs::write(&path, bytes).unwrap();
+		ContentId::from(format!("file:///{}", path.display().to_string().replace('\\', "/")).as_str())
+	}
+
+	/// An image `width` pixels wide of these RGBA pixels.
+	fn image(&self, name: &str, width: u32, pixels: &[[u8; 4]]) -> ContentId {
+		let mut bytes = b"DDS ".to_vec();
+		let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
+		[124, 0x100f, pixels.len() as u32 / width, width, width * 4, 0, 1].into_iter().for_each(&mut word);
+		(0..11).for_each(|_| word(0));
+		[32, 0x41, 0, 32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000].into_iter().for_each(&mut word);
+		[0x1000, 0, 0, 0, 0].into_iter().for_each(&mut word);
+		bytes.extend(pixels.iter().flatten());
+		self.file(name, &bytes)
+	}
+
+	/// A flat image of one colour.
+	fn flat(&self, name: &str, color: [u8; 4]) -> ContentId {
+		self.image(name, 16, &[color; 256])
+	}
+
+	/// The scene `model` makes, seen from -Z over `background` with `light` set on its environment: the red of each pixel.
+	fn red(&self, model: ModelBuilder, background: f32, light: impl FnOnce(&mut crate::scene::Environment)) -> Vec<u8> {
+		self.picture(&lit(model, light), background).iter().step_by(4).copied().collect()
+	}
+
+	fn picture(&self, scene: &Scene, background: f32) -> Vec<u8> {
+		let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 30.0 }, background: Background::Color([background; 3]), bloom: false, ..Default::default() };
+		let (images, _) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+		images[0].rgba.clone()
+	}
+}
+
+impl Drop for Studio {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.state);
+	}
+}
+
+/// The scene of `model` in the dark: no ambient, no sun, no sky, until `light` sets some.
+fn lit(model: ModelBuilder, light: impl FnOnce(&mut crate::scene::Environment)) -> Scene {
+	let mut scene = extract(&model.into_document());
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+	(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+	environment.global_shadows = false;
+	light(environment);
+	scene
+}
+
+fn daylight(environment: &mut crate::scene::Environment) {
+	environment.ambient = Vec3::splat(0.5);
+}
+
+fn pixel(picture: &[u8], x: usize, y: usize) -> i32 {
+	picture[y * SIDE + x] as i32
+}
+
+/// A plate 4 studs wide facing the camera at -Z, with `decal` on it.
+fn plate(decal: InstanceBuilder) -> ModelBuilder {
+	let mut model = ModelBuilder::new("Docs");
+	let plate = model.part(&PartSpec { name: "Plate".into(), size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
+	model.child(plate, decal.with_property("Face", Enum::from_u32(5)));
+	model
+}
+
+/// Decal.Rotation: "This property controls the rotation angle of the decal texture in degrees. Rotation is applied to the UV
+/// coordinates in the clockwise direction." Coordinates a quarter turn on clockwise show the image's top half at the face's left.
+#[test]
+fn a_decals_rotation_turns_its_uvs_clockwise() {
+	let studio = Studio::new("rotation");
+	let top: Vec<[u8; 4]> = (0..256).map(|index| if index < 128 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+	let image = studio.image("top.dds", 16, &top);
+	let shown = |rotation: f32| {
+		let picture = studio.red(plate(InstanceBuilder::new("Decal").with_property("Texture", image.clone()).with_property("Rotation", rotation)), 0.0, daylight);
+		// the middle of the face's top, right, bottom and left half
+		[(48, 34), (62, 48), (48, 62), (34, 48)].map(|(x, y)| pixel(&picture, x, y) > 60)
+	};
+	assert_eq!(shown(0.0).map(|lit| lit as u8)[0], 1);
+	assert_eq!(shown(0.0).map(|lit| lit as u8)[2], 0);
+	let quarter = shown(90.0);
+	assert!(quarter[3] && !quarter[1], "top, right, bottom, left: {quarter:?}");
+	let half = shown(180.0);
+	assert!(half[2] && !half[0], "top, right, bottom, left: {half:?}");
+}
+
+/// Decal.ResampleMode: "Pixelated uses nearest-neighbor filtering to preserve the sharp edges of pixels", and the guide: the same on a
+/// Texture ("On a tiled Texture, the setting applies to every tile").
+#[test]
+fn a_pixelated_decal_keeps_its_pixels_edges() {
+	let studio = Studio::new("pixelated");
+	let image = studio.image("two.dds", 2, &[[255; 4], [0, 0, 0, 255], [255; 4], [0, 0, 0, 255]]);
+	for class in ["Decal", "Texture"] {
+		let between = |mode: u32| {
+			let decal = InstanceBuilder::new(class).with_property("Texture", image.clone()).with_property("ResampleMode", Enum::from_u32(mode)).with_property("StudsPerTileU", 4.0f32).with_property("StudsPerTileV", 4.0f32);
+			let picture = studio.red(plate(decal), 0.0, daylight);
+			let row: Vec<i32> = (30..66).map(|x| pixel(&picture, x, 48)).collect();
+			let (low, high) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+			assert!(high - low > 80, "{class}: {row:?}");
+			row.iter().filter(|&&value| value > low + 8 && value < high - 8).count()
+		};
+		let (smooth, sharp) = (between(0), between(1));
+		assert!(smooth > 8 && sharp <= 2, "{class}: {smooth} pixels between the two smoothed, {sharp} pixelated");
+	}
+}
+
+/// Decal.EmissiveMaskContent: "white pixels correspond to full emissivity"; EmissiveStrength: "Negative values are treated as 0, and a
+/// value of 0 turns off the glow"; EmissiveTint: "black turns off the glow".
+#[test]
+fn a_decals_emissive_mask_glows_in_the_dark() {
+	let studio = Studio::new("emissive");
+	let (color, mask) = (studio.flat("color.dds", [255; 4]), studio.flat("mask.dds", [255; 4]));
+	let decal = || InstanceBuilder::new("Decal").with_property("ColorMap", color.clone());
+	let glows = |decal: InstanceBuilder| pixel(&studio.red(plate(decal), 0.0, |_| {}), 48, 48);
+	let masked = || decal().with_property("EmissiveMaskContent", Content::from_uri(mask.as_str()));
+	assert!(glows(decal()) < 10);
+	assert!(glows(masked()) > 120, "{}", glows(masked()));
+	assert!(glows(masked().with_property("EmissiveStrength", -2.0f32)) < 10);
+	assert!(glows(masked().with_property("EmissiveTint", Color3::new(0.0, 0.0, 0.0))) < 10);
+}
+
+fn morning(environment: &mut crate::scene::Environment) {
+	(environment.clock_time, environment.geographic_latitude, environment.brightness) = (9.0, 30.0, 2.0);
+}
+
+/// Decal.NormalMap: "A normal map perturbs the surface normals used in lighting calculations"; SurfaceAppearance.NormalMap: "normals
+/// pointing towards the right side of the screen should appear more red, and normals pointing towards the top side ... more green".
+#[test]
+fn a_decals_normal_map_turns_its_surface() {
+	let studio = Studio::new("normals");
+	let color = studio.flat("color.dds", [255; 4]);
+	let sun = super::environment::sun_direction(9.0, 30.0);
+	let shown = |name: &str, normal: [u8; 3], rotation: f32| {
+		let map = studio.flat(name, [normal[0], normal[1], normal[2], 255]);
+		let decal = InstanceBuilder::new("Decal").with_property("ColorMap", color.clone()).with_property("NormalMap", map).with_property("Rotation", rotation);
+		pixel(&studio.red(plate(decal), 0.0, morning), 48, 48)
+	};
+	// the camera at -Z has +X at its left
+	let (left, right) = (shown("left.dds", [20, 127, 190], 0.0), shown("right.dds", [235, 127, 190], 0.0));
+	assert!((left - right) as f32 * sun.x.signum() > 20.0, "leaning left {left}, right {right}, the sun at {sun}");
+	let (up, down) = (shown("up.dds", [127, 235, 190], 0.0), shown("down.dds", [127, 20, 190], 0.0));
+	assert!(up - down > 20, "leaning up {up}, down {down}, the sun at {sun}");
+	assert!((shown("down.dds", [127, 20, 190], 180.0) - up).abs() <= 3, "a map turned half round leans the other way");
+}
+
+/// SurfaceAppearance.NormalMap: "This range is stretched slightly from -1 to 1 so that a byte value of 127 maps to exactly 0.", and "A
+/// uniform (127, 127, 255) image translates to a completely flat normal map".
+#[test]
+fn a_normal_map_of_127_127_255_is_flat() {
+	let studio = Studio::new("flat-normal");
+	let quad = studio.file("quad.mesh", &super::vertex_colour_tests::quad_mesh([255; 4]));
+	let (color, flat) = (studio.flat("color.dds", [255; 4]), studio.flat("flat.dds", [127, 127, 255, 255]));
+	let shown = |normal: bool| {
+		let mut model = ModelBuilder::new("Docs");
+		// the sun grazes the quad, where a normal off by 1/255 shows most
+		let sun = super::environment::sun_direction(9.0, 30.0);
+		let across = sun.cross(Vec3::Y).normalize();
+		let facing = (across + sun * 0.03).normalize();
+		let turned = Affine3A::from_quat(Quat::from_rotation_arc(Vec3::NEG_Z, if facing.z < 0.0 { facing } else { (sun * 0.03 - across).normalize() }));
+		let body = model.part(&PartSpec { class: "MeshPart", name: "Quad".into(), size: Vec3::new(4.0, 4.0, 0.001), cframe: turned, ..Default::default() });
+		model.set(body, "MeshId", quad.clone());
+		model.set(body, "InitialSize", Vector3::new(4.0, 4.0, 0.0));
+		let mut appearance = InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", color.clone());
+		if normal {
+			appearance = appearance.with_property("NormalMap", flat.clone());
+		}
+		model.child(body, appearance);
+		let picture = studio.red(model, 0.0, |environment| {
+			morning(environment);
+			environment.brightness = 30.0;
+		});
+		pixel(&picture, 48, 48)
+	};
+	let (none, flat) = (shown(false), shown(true));
+	assert!(none > 30, "lit: {none}");
+	assert!((none - flat).abs() <= 1, "no map {none}, a flat one {flat}");
+}
+
+/// BasePart.Reflectance: "a value of 1 indicates the part should fully reflect. Reflectance is not affected by Transparency unless the
+/// part is fully transparent, in which case reflectance will not render at all."
+#[test]
+fn a_see_through_part_still_fully_reflects() {
+	let studio = Studio::new("reflectance");
+	let over = |reflectance: f32, transparency: f32, background: f32| {
+		let mut model = ModelBuilder::new("Docs");
+		model.part(&PartSpec { name: "Pane".into(), size: Vec3::new(4.0, 4.0, 1.0), reflectance, transparency, ..Default::default() });
+		pixel(&studio.red(model, background, daylight), 48, 48)
+	};
+	assert!((over(1.0, 0.6, 0.0) - over(1.0, 0.6, 1.0)).abs() <= 1, "what stands behind a full mirror showed");
+	assert!((over(1.0, 0.6, 0.0) - over(1.0, 0.0, 0.0)).abs() <= 2, "{} against {}", over(1.0, 0.6, 0.0), over(1.0, 0.0, 0.0));
+	assert!(over(0.0, 0.6, 1.0) - over(0.0, 0.6, 0.0) > 60, "without Reflectance the background shows through");
+	assert!(over(1.0, 1.0, 0.0) < 5, "a fully transparent part reflects nothing");
+}
+
+/// MeshType: "The mesh is a prism.", "The mesh is a pyramid.", "The mesh is a parallel ramp.", "The mesh is a right angle ramp.", "The
+/// mesh is a corner wedge."
+#[test]
+fn the_older_mesh_types_have_their_own_shapes() {
+	let studio = Studio::new("mesh-types");
+	let covered = |mesh_type: u32, turned: f32| {
+		let mut model = ModelBuilder::new("Docs");
+		let body = model.part(&PartSpec { name: "Body".into(), size: Vec3::splat(1.5), cframe: Affine3A::from_rotation_y(turned), color: [255; 3], ..Default::default() });
+		model.child(body, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type)));
+		studio.red(model, 0.0, daylight).iter().filter(|&&red| red > 20).count() as f32
+	};
+	let side = std::f32::consts::FRAC_PI_2;
+	let (front, across) = (covered(6, 0.0), covered(6, side));
+	for (mesh_type, name, from_front, from_side) in [(7, "prism", 0.5, 1.0), (8, "pyramid", 0.5, 0.5), (9, "parallel ramp", 1.0, 0.5), (10, "right angle ramp", 1.0, 0.5), (11, "corner wedge", 0.5, 0.5)] {
+		let seen = (covered(mesh_type, 0.0) / front, covered(mesh_type, side) / across);
+		assert!((seen.0 - from_front).abs() < 0.18 && (seen.1 - from_side).abs() < 0.18, "a {name} covers {seen:?} of a block from its front and side");
+	}
+}
+
+/// Beam.Texture: "If this property is not set, the beam will be displayed as a solid line; this also occurs when the texture is set to
+/// an invalid content ID or the image associated with the texture has not yet loaded."; Trail.Texture: the same, "as a solid plane".
+#[test]
+fn a_beam_or_trail_without_its_image_is_solid() {
+	let studio = Studio::new("strips");
+	for class in ["Beam", "Trail"] {
+		let shown = |texture: Option<&str>| {
+			let mut model = ModelBuilder::new("Docs");
+			let holder = model.part(&PartSpec { name: "Holder".into(), transparency: 1.0, ..Default::default() });
+			let ends: Vec<Ref> = [-1.5f32, 1.5].iter().map(|&x| model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(if class == "Beam" { Vec3::X * x } else { Vec3::Y * x }))))).collect();
+			let mut strip = InstanceBuilder::new(class).with_property("Transparency", NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 0.0, 0.0)] }).with_property("FaceCamera", class == "Beam").with_property("LightInfluence", 0.0f32);
+			if class == "Beam" {
+				strip = strip.with_property("Width0", 2.0f32).with_property("Width1", 2.0f32);
+			}
+			if let Some(texture) = texture {
+				strip = strip.with_property("Texture", ContentId::from(texture));
+			}
+			let strip = model.child(holder, strip);
+			model.set(strip, "Attachment0", ends[0]);
+			model.set(strip, "Attachment1", ends[1]);
+			let mut scene = lit(model, daylight);
+			for trail in &mut scene.trails {
+				let point = |time: f32, x: f32, starts_strip: bool| crate::scene::trails::TrailPoint { time, position0: Vec3::new(x, 1.5, 0.0), position1: Vec3::new(x, -1.5, 0.0), starts_strip };
+				(trail.points, trail.time) = (vec![point(0.0, -1.5, true), point(0.1, 1.5, false)], 0.1);
+			}
+			studio.picture(&scene, 0.0)
+		};
+		let (solid, broken) = (shown(None), shown(Some("rbxassetid://1")));
+		assert!(solid[(48 * SIDE + 48) * 4] > 100, "{class} without a texture");
+		assert!(solid == broken, "{class}: a texture that doesn't load draws as none");
 	}
 }

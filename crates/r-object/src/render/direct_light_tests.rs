@@ -77,8 +77,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = match (plate.maps, plate.normal) {
-		(Some(_), Some((nx, ny))) => Vec2::new(nx as f32, ny as f32) / 255.0 * 2.0 - 1.0,
-		(Some(_), None) => Vec2::splat(1.0 / 255.0),
+		(Some(_), Some((nx, ny))) => Vec2::new(nx as f32, ny as f32) / 127.0 - 1.0,
 		_ => Vec2::ZERO,
 	};
 	let up = if plate.normal.is_some() { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
@@ -149,8 +148,8 @@ impl Kit {
 			let gray = |level: u8| ContentId::from(self.image([level; 3]).as_str());
 			let mut surface = InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", gray(color)).with_property("MetalnessMap", gray(metalness)).with_property("RoughnessMap", gray(roughness)).with_property("AlphaMode", Enum::from_u32(0));
 			if let Some((nx, ny)) = plate.normal {
-				let slope = Vec2::new(nx as f32, ny as f32) / 255.0 * 2.0 - 1.0;
-				let blue = (((1.0 - slope.length_squared()).sqrt() + 1.0) / 2.0 * 255.0).round() as u8;
+				let slope = Vec2::new(nx as f32, ny as f32) / 127.0 - 1.0;
+				let blue = (((1.0 - slope.length_squared()).sqrt() + 1.0) * 127.0).round() as u8;
 				surface = surface.with_property("NormalMap", ContentId::from(self.image([nx, ny, blue]).as_str()));
 			}
 			model.child(part, surface);
@@ -246,10 +245,10 @@ fn parts_and_decals_shine_as_the_client_s() {
 	}
 }
 
-/// A normal map leans a surface by its texel times 1 - depth / 1200, and a SurfaceAppearance without one by the 1/255
-/// of a client's flat texel (128, 128, 255): on smooth plates a tenth of a degree of it is seen.
+/// A normal map leans a surface by its texel times 1 - depth / 1200, 127 of 255 being none of it, and a
+/// SurfaceAppearance without one leaves it as it is: on smooth plates a tenth of a degree is seen.
 #[test]
-fn normal_maps_lean_as_the_client_s() {
+fn normal_maps_lean_as_documented() {
 	let kit = Kit::new("normals");
 	let place = |turn: f32, about: f32| Place { view: 40.0, turn, about };
 	for about in [0.0, 90.0, 180.0, 270.0] {

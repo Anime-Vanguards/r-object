@@ -494,6 +494,46 @@ pub fn corner_wedge() -> CpuMesh {
 	builder.finish()
 }
 
+/// SpecialMesh MeshType Prism: a triangle standing on its base, its ridge along Z.
+pub fn prism() -> CpuMesh {
+	let mut builder = Builder::with_interior(Vec3::new(0.0, -0.2, 0.0));
+	let at = corner;
+	let (front, back) = ([at(-1.0, -1.0, -1.0), at(1.0, -1.0, -1.0), at(0.0, 1.0, -1.0)], [at(-1.0, -1.0, 1.0), at(1.0, -1.0, 1.0), at(0.0, 1.0, 1.0)]);
+	for [a, b, c] in [front, back] {
+		builder.flat_triangle(a, b, c);
+	}
+	for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+		builder.quad(front[a], front[b], back[b], back[a]);
+	}
+	builder.finish()
+}
+
+/// SpecialMesh MeshType Pyramid: a square base with its point above the middle.
+pub fn pyramid() -> CpuMesh {
+	let mut builder = Builder::with_interior(Vec3::new(0.0, -0.25, 0.0));
+	let point = Vec3::new(0.0, 0.5, 0.0);
+	let base = [corner(-1.0, -1.0, -1.0), corner(1.0, -1.0, -1.0), corner(1.0, -1.0, 1.0), corner(-1.0, -1.0, 1.0)];
+	builder.quad(base[0], base[1], base[2], base[3]);
+	for side in 0..4 {
+		builder.flat_triangle(base[side], base[(side + 1) % 4], point);
+	}
+	builder.finish()
+}
+
+/// SpecialMesh MeshType ParallelRamp: a block whose front and back lean the same way, its top half a depth behind its bottom.
+pub fn parallel_ramp() -> CpuMesh {
+	let mut builder = Builder::new();
+	let at = |x: f32, y: f32, z: f32| corner(x, y, z);
+	let (bottom, top) = ([at(-1.0, -1.0, -1.0), at(1.0, -1.0, -1.0), at(1.0, -1.0, 0.0), at(-1.0, -1.0, 0.0)], [at(-1.0, 1.0, 0.0), at(1.0, 1.0, 0.0), at(1.0, 1.0, 1.0), at(-1.0, 1.0, 1.0)]);
+	builder.quad(bottom[0], bottom[1], bottom[2], bottom[3]);
+	builder.quad(top[0], top[1], top[2], top[3]);
+	for side in 0..4 {
+		let next = (side + 1) % 4;
+		builder.quad(bottom[side], bottom[next], top[next], top[side]);
+	}
+	builder.finish()
+}
+
 /// Roblox's Ball: a cube whose faces are `subdivisions` x `subdivisions` grids, every vertex pushed
 /// onto the unit-diameter sphere (Studio's silhouettes have their corners at the directions of
 /// (3, k), k = -3..3: 6 subdivisions; notes/render.md "Part geometry"). Material coordinates are

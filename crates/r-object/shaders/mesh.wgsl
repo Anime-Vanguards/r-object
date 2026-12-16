@@ -626,6 +626,21 @@ fn depth_gap(position: vec4<f32>) -> f32 {
 // Where a surface reads its material maps (shade_surface; the residency feedback, fs_residency): its
 // material frame, the coordinate with its Organic layers (and their derivatives) and whether it goes
 // through the Wang atlas, and a decal's face and own coordinate on it.
+// A Decal's Rotation: the UV coordinates turned clockwise about the image's middle, as v goes down
+fn turned_uv(uv: vec2<f32>, angle: f32) -> vec2<f32> {
+	let p = uv - 0.5;
+	return vec2<f32>(p.x * cos(angle) - p.y * sin(angle), p.x * sin(angle) + p.y * cos(angle)) + 0.5;
+}
+
+// ResampleMode Pixelated: the middle of the nearest pixel, and across each edge between two a step as wide as one pixel of the
+// screen, so that linear filtering smooths it. Where a screen pixel holds a whole one it is the plain coordinate, for the mipmaps.
+fn pixel_uv(uv: vec2<f32>, size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
+	let at = uv * size;
+	let width = clamp((abs(dx) + abs(dy)) * size, vec2<f32>(1e-5), vec2<f32>(1.0));
+	let edge = floor(at + 0.5);
+	return (edge + clamp((at - edge) / width, vec2<f32>(-0.5), vec2<f32>(0.5))) / size;
+}
+
 struct MaterialCoordinates {
 	material: MaterialFrame,
 	uv: vec2<f32>,
@@ -681,12 +696,18 @@ fn material_coordinates(input: VertexOutput, instance: Instance, is_decal: bool)
 	if ((flags & TEX_DECAL_UV) != 0u) {
 		image_uv = decal_uv * instance.tiling.xy + instance.tiling.zw;
 	}
+	if (is_decal && instance.texture.y != 0.0) {
+		image_uv = turned_uv(image_uv, instance.texture.y);
+	}
 	uv = select(uv, image_uv, is_decal);
 	let organic = organic_layers(uv, tiles, instance, input.instance);
 	let wang = (flags & TEX_WANG) != 0u;
 	var coordinates: MaterialCoordinates;
 	coordinates.material = material;
 	coordinates.uv = uv;
+	if ((flags & TEX_PIXELATED) != 0u) {
+		coordinates.uv = pixel_uv(uv, mat_size(input.instance, MAT_COLOR), organic.dx, organic.dy);
+	}
 	coordinates.organic = organic;
 	coordinates.wang = wang;
 	coordinates.face = face;
@@ -772,6 +793,9 @@ fn shading_term(bit: u32) -> bool {
 	return (u32(frame.quality_shading.w) & bit) != 0u;
 }
 
+// A normal map's bytes go from -1 at 0 through exactly 0 at 127
+const NORMAL_RANGE: f32 = 255.0 / 127.0;
+
 fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool) -> vec4<f32> {
 	let instance = instances[input.instance];
 	// the level's shading here: how much of the high-quality shading, and whether the lowest
@@ -844,10 +868,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			normal_sample = mix(normal_sample, far_normal, saturate(view_depth * instance.texture.y));
 		}
 	}
-	var normal_texel = normal_sample.xyz;
+	var normal_vector = normal_sample.xyz * NORMAL_RANGE - 1.0;
 	if ((flags & (TEX_NORMAL_DXT5NM | TEX_NORMAL_RG)) != 0u) {
-		let xy = select(normal_sample.rg, vec2<f32>(normal_sample.a, normal_sample.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * 2.0 - 1.0;
-		normal_texel = vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy)))) * 0.5 + 0.5;
+		let xy = select(normal_sample.rg, vec2<f32>(normal_sample.a, normal_sample.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * NORMAL_RANGE - 1.0;
+		normal_vector = vec3<f32>(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 	}
 	// surface types (Plastic primitives): the face's group of the atlas, a tile per 2 x 2 studs from
 	// the face's top-left corner (surfaces: map-odd2, map-rotated); on a Ball at its cube face's own scale,
@@ -1002,7 +1026,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// a pre-2022 material's detail normal map, instance.lobe.z studs a tile in the material's face frame from its texture
 	// offset (render::materials::DetailNormal)
 	let detail = instance.lobe.z > 0.0 && !is_decal;
-	if ((flags & (TEX_NORMAL | TEX_FLAT_NORMAL)) != 0u || surface_group != 0u || detail) {
+	if ((flags & TEX_NORMAL) != 0u || surface_group != 0u || detail) {
 		var t = normalize(input.world_tangent.xyz - n * dot(n, input.world_tangent.xyz));
 		var b = cross(n, t) * input.world_tangent.w;
 		if (((flags & TEX_MATERIAL) != 0u || surface_group != 0u) && dot(material.u_axis, material.u_axis) > 0.5) {
@@ -1013,12 +1037,21 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			t = normalize(u_world - n * dot(n, u_world) + vec3<f32>(1e-6, 0.0, 0.0));
 			b = cross(n, t) * select(-1.0, 1.0, dot(cross(n, t), up_world) >= 0.0);
 		}
-		var sample = select(vec3<f32>(0.0, 0.0, 1.0), normal_texel * 2.0 - 1.0, (flags & TEX_NORMAL) != 0u);
-		// a SurfaceAppearance without a NormalMap has a client's flat one, whose 128 of 255 is not quite the middle
-		// (its smooth lobes stand 1/255 off along u and up in the scene target, as an EditableImage of (128, 128, 255)'s)
-		if ((flags & TEX_FLAT_NORMAL) != 0u) {
-			sample = vec3<f32>(1.0 / 255.0, 1.0 / 255.0, 1.0);
+		if (is_decal) {
+			// a decal's image goes along its face, turned by its Rotation, where it isn't laid on the mesh's own UVs
+			var up = b;
+			if (!coordinates.mesh_uv_decal) {
+				let right = FACE_RIGHT[coordinates.face] * mat3x3<f32>(instance.part_inverse[0].xyz, instance.part_inverse[1].xyz, instance.part_inverse[2].xyz);
+				let down = FACE_DOWN[coordinates.face] * mat3x3<f32>(instance.part_inverse[0].xyz, instance.part_inverse[1].xyz, instance.part_inverse[2].xyz);
+				t = normalize(right - n * dot(n, right));
+				up = normalize(-down + n * dot(n, down));
+			}
+			let angle = instance.texture.y;
+			let along = t * cos(angle) + up * sin(angle);
+			b = up * cos(angle) - t * sin(angle);
+			t = along;
 		}
+		var sample = select(vec3<f32>(0.0, 0.0, 1.0), normal_vector, (flags & TEX_NORMAL) != 0u);
 		// texture detail only in the high-quality shading
 		if (shading_term(2u) && high < 1.0) {
 			sample = vec3<f32>(sample.xy * high, sample.z);
@@ -1081,6 +1114,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		reflectance *= high;
 	}
 	// it and Glass keep the sun's and the local lights' specular on top: the lights give it beside their light
+	// Reflectance isn't weakened by Transparency: over a part seen through, what it mirrors covers as much as it would on an opaque one
+	var mirrored = reflectance;
+	if (reflectance > 0.0 && shading != SHADING_GLASS && instance.color.a > 0.0 && instance.color.a < 1.0) {
+		let cover = 1.0 - (1.0 - instance.color.a) * (1.0 - saturate(reflectance));
+		alpha *= cover / instance.color.a;
+		mirrored = reflectance / cover;
+	}
 	let bare = reflectance > 0.0 || shading == SHADING_GLASS;
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	// the geometric normal of the side drawn (double-sided meshes show both)
@@ -1216,7 +1256,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			let sun_light = frame.sun_color.rgb * (shadow * SURFACE_SUN) * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
 			image = mirror * 0.5 * (flat_ambient + sky_irradiance * frame.environment.x + sun_light);
 		}
-		color = mix(color - direct_spec, image, reflectance) + direct_spec;
+		color = mix(color - direct_spec, image, mirrored) + direct_spec;
 		if (shading == SHADING_GLASS) {
 			glass_mirror = reflectance * image;
 		}

@@ -1333,7 +1333,8 @@ const TEX_EMISSIVE_RED: u32 = 134217728;
 const TEX_ALPHA_IGNORED: u32 = 268435456;
 const TEX_ISOTROPIC: u32 = 536870912;
 const TEX_GLASS_VERTEX_SKY: u32 = 1073741824;
-const TEX_FLAT_NORMAL: u32 = 2147483648;
+/// ResampleMode Pixelated: every map is read at the colour map's nearest pixel, its edges smoothed over one pixel of the screen.
+const TEX_PIXELATED: u32 = 2147483648;
 
 /// Colour textures land this much darker than their decode (texture-decode; the shader's
 /// TEXTURE_ALBEDO_SCALE), and so do the colours of Humanoid body parts a client draws through their composited texture
@@ -1650,6 +1651,9 @@ enum Primitive {
 	Block,
 	Wedge,
 	CornerWedge,
+	Prism,
+	Pyramid,
+	ParallelRamp,
 	Sphere,
 	Cylinder,
 	/// A joint surface's pin and disc (geometry::joint_cylinder)
@@ -3773,6 +3777,9 @@ impl Renderer {
 			(Primitive::Block, geometry::block()),
 			(Primitive::Wedge, geometry::wedge()),
 			(Primitive::CornerWedge, geometry::corner_wedge()),
+			(Primitive::Prism, geometry::prism()),
+			(Primitive::Pyramid, geometry::pyramid()),
+			(Primitive::ParallelRamp, geometry::parallel_ramp()),
 			(Primitive::Sphere, geometry::sphere(6)),
 			(Primitive::Cylinder, geometry::cylinder(6)),
 			(Primitive::Cone, geometry::cone(32)),
@@ -5893,7 +5900,16 @@ impl Renderer {
 						let diameter = scaled.x.min(scaled.z);
 						(primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(diameter, scaled.y, diameter))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
 					}
-					kind::WEDGE => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
+					kind::PRISM | kind::PYRAMID | kind::PARALLEL_RAMP | kind::CORNER_WEDGE => {
+						let shape = match *mesh_type {
+							kind::PRISM => Primitive::Prism,
+							kind::PYRAMID => Primitive::Pyramid,
+							kind::PARALLEL_RAMP => Primitive::ParallelRamp,
+							_ => Primitive::CornerWedge,
+						};
+						(primitive(shape), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false)
+					}
+					kind::WEDGE | kind::RIGHT_ANGLE_RAMP => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 					kind::HEAD => {
 						// Studio's head mesh, sized by the part's smaller horizontal extent and its height
 						// (notes/render.md "SpecialMesh"); a block until the mesh is available
@@ -5927,7 +5943,7 @@ impl Renderer {
 			.parts
 			.iter()
 			.filter(|part| !part.shadow_only)
-			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0).map(|decal| transcode::image_key(&decal.texture)))
+			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| transcode::image_key(&decal.texture)))
 			.chain(scene.particles.iter().filter_map(transcode::emitter_key))
 			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(transcode::image_key))
 			.collect::<std::collections::HashSet<_>>()
@@ -6552,7 +6568,7 @@ impl Renderer {
 					(!part.shadow_only && !part.decals.is_empty()).then_some(&part.decals)
 				})
 				.flatten()
-				.filter(|decal| decal.transparency < 1.0)
+				.filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty())
 				.map(|decal| transcode::image_key(&decal.texture))
 				.collect::<std::collections::HashSet<_>>()
 				.into_iter()
@@ -7009,7 +7025,15 @@ impl Renderer {
 				// on a ball's face, whose far edges r-object's repeating sampler drew red)
 				let uri = transcode::image_key(&decal.texture);
 				// Pin the ready texture through binding. A second cache lookup could start a new load.
-				let texture = match self.decal_texture(&uri, context.stand_ins) {
+				let surface = &decal.surface;
+				let maps = [(&surface.normal_map, TextureUse::Normal), (&surface.metalness_map, TextureUse::Scalar), (&surface.roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (transcode::image_key(map), usage)));
+				let emissive = surface.emissive_mask.as_deref().map(texels::mask_key);
+				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
+				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
+					out.streaming = true;
+					continue;
+				}
+				let texture = match if decal.texture.is_empty() { Ok(None) } else { self.decal_texture(&uri, context.stand_ins).map(Some) } {
 					Ok(texture) => texture,
 					Err(error) if error.is::<streaming::Pending>() => {
 						out.streaming = true;
@@ -7021,13 +7045,29 @@ impl Renderer {
 						continue;
 					}
 				};
-				let decal_key = MaterialKey { color: Some(uri), clamped: decal.tiling.is_none(), ..MaterialKey::default() };
-				let decal_material = self.bind_material(&decal_key, missing, context.stand_ins, Some(texture));
+				let [normal, metalness, roughness] = maps.map(|map| map.map(|(map, _)| map));
+				let decal_key = MaterialKey { color: texture.is_some().then_some(uri), normal, metalness, roughness, emissive, clamped: decal.tiling.is_none() };
+				let decal_material = self.bind_material(&decal_key, missing, context.stand_ins, texture);
 				if let (Some(local_keys), Some(uri), Some(tex)) = (local_keys, decal_key.color.as_deref(), decal_material.maps[0].as_ref()) {
 					stable &= proof_matches(uri, &tex.proof, local_keys);
 				}
 				let color = linear(decal.color);
-				let mut decal_flags = TEX_COLOR | TEX_DECAL;
+				let mut decal_flags = TEX_DECAL;
+				for (map, flag) in [(&decal_key.color, TEX_COLOR), (&decal_key.normal, TEX_NORMAL), (&decal_key.metalness, TEX_METALNESS), (&decal_key.roughness, TEX_ROUGHNESS), (&decal_key.emissive, TEX_EMISSIVE | TEX_EMISSIVE_RED)] {
+					if map.is_some() {
+						decal_flags |= flag;
+					}
+				}
+				if decal_material.maps[1].as_ref().is_some_and(|texture| texture.dxt5nm) {
+					decal_flags |= TEX_NORMAL_DXT5NM;
+				}
+				if decal_material.maps[1].as_ref().is_some_and(|texture| texture.normal_rg) {
+					decal_flags |= TEX_NORMAL_RG;
+				}
+				if surface.pixelated && decal_key.color.is_some() {
+					decal_flags |= TEX_PIXELATED;
+				}
+				let emission = color * surface.emissive_tint * surface.emissive_strength * materials::VARIANT_EMISSION;
 				let mut tiling = [0.0; 4];
 				if mesh_uv {
 					decal_flags |= TEX_DECAL_MESH_UV;
@@ -7035,11 +7075,12 @@ impl Renderer {
 				if face_only {
 					decal_flags |= TEX_DECAL_MESH_UV | TEX_DECAL_FACE_ONLY;
 				}
-				// a MeshPart's decals draw on the faces whose normal points most nearly their way in the part
+				// a MeshPart's decals, and a union's ("boxmapped": each face takes one direction's), draw on the faces whose normal
+				// points most nearly their way in the part
 				// (decal-meshes: the MeshPart runs 99.24-99.99 → 99.79-100 % within 2; a face turned the
 				// decal's way but more another way took it too), a posed skinned mesh's as its bind pose put
 				// them (`vs_decal_bind`)
-				if is_mesh && matches!(part.geometry, Geometry::MeshPart { .. }) {
+				if is_mesh && matches!(part.geometry, Geometry::MeshPart { .. } | Geometry::Union { .. }) {
 					decal_flags |= TEX_DECAL_DOMINANT;
 				}
 				if mesh.bind.is_some() {
@@ -7081,8 +7122,8 @@ impl Renderer {
 					tiling,
 					part_inverse: part_inverse.to_cols_array_2d(),
 					specular: specular_params(&materials::params(272)),
-					material: [0.0; 4],
-					texture: [0.0; 4],
+					material: [emission.x, emission.y, emission.z, 0.0],
+					texture: [0.0, surface.rotation.to_radians(), 0.0, 0.0],
 					tint: [1.0; 4],
 					lobe: [0.0; 4],
 					cluster_low: [0.0; 4],
@@ -7190,16 +7231,6 @@ impl Renderer {
 			// (fixtures/oblique-textures.luau in a 0.747 client; the catalog items' parity close-ups in Studio)
 			if part_texture {
 				flags |= TEX_ISOTROPIC;
-			}
-			// a SurfaceAppearance without a NormalMap wears a client's flat one (mesh.wgsl), its TexturePack's constant
-			// normal layer (4 x 4 of 127) too: a ship close-up's panels of such packs read 0.96-1.03 of Studio's sun by the
-			// way they face with the layer's 127, 0.998-1.000 with 128. Along the mesh's own tangents: a head.mesh, whose
-			// file's are zero, shows no tilt along those r-object makes (sa-metal's heads under the sun); an EditableMesh's are
-			// its UVs' (a client's quad tilts as a FileMesh's own does)
-			let flat = flags & TEX_NORMAL == 0 || material.maps[1].as_ref().is_some_and(|texture| texture.width <= 4 && texture.height <= 4);
-			let tangents = mesh.own_tangents || matches!(&part.geometry, Geometry::MeshPart { mesh, .. } if crate::scene::is_editable_mesh_uri(mesh));
-			if part.surface_appearance.is_some() && tangents && flat && flags & TEX_MATERIAL == 0 {
-				flags |= TEX_FLAT_NORMAL;
 			}
 			// a MeshPart's FileMesh vertex alpha: in a ViewportFrame the image's (render::guis windows); in
 			// the world it scales a transparent part's opacity and does nothing to an opaque one
@@ -11105,6 +11136,9 @@ impl Renderer {
 				let color = if matches!(appearance.alpha_mode, 0 | 2) && material.key.color.is_some() { Vec3::ONE } else { linear(appearance.color) };
 				material.emissive = color * appearance.emissive_tint * appearance.emissive_strength * materials::VARIANT_EMISSION;
 			}
+			if appearance.pixelated && material.key.color.is_some() {
+				material.flags |= TEX_PIXELATED;
+			}
 			if material.key.color.is_some() {
 				material.flags |= match appearance.alpha_mode {
 					0 => TEX_ALPHA_OVERLAY,
@@ -11851,7 +11885,7 @@ mod decal_uv_tests {
 			let mut model = crate::scene::build::ModelBuilder::new("Plate");
 			model.part(&crate::scene::build::PartSpec { name: "Plate".into(), size: Vec3::new(8.0, 8.0, 1.0), ..Default::default() });
 			let mut scene = crate::scene::extract::extract(&model.into_document());
-			Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { face: 5, texture: uri.into(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: offset, uv_scale: scale });
+			Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { surface: Default::default(), face: 5, texture: uri.into(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: offset, uv_scale: scale });
 			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 			// the red pixels' extent in the face's uv (u to the right, v down): min u, min v, max u, max v
 			let mut extent = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -11921,7 +11955,7 @@ mod decal_uv_tests {
 				scene.environment = environment.clone();
 				// a Texture of one tile the face's size shows the image as the Decal does
 				let tiling = tiled.then_some(crate::scene::Tiling { studs_per_tile_u: 4.0, studs_per_tile_v: 4.0, offset_studs_u: 0.0, offset_studs_v: 0.0 });
-				Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { face: face as u32, texture: uri.into(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
+				Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal { surface: Default::default(), face: face as u32, texture: uri.into(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling, uv_offset: [0.0; 2], uv_scale: [1.0; 2] });
 				let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 				// the face spans 2 / (8 tan 35°) of the half view, about 11 pixels each way: read 5 pixels out
 				let at = |x: u32, y: u32| name(&images[0].rgba[((y * size + x) * 4) as usize..][..3]);
@@ -12172,6 +12206,7 @@ mod tint_mask_tests {
 			scene.environment.environment_specular_scale = 0.0;
 			scene.environment.global_shadows = false;
 			Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(format!("file:///{}", path.display().to_string().replace('\\', "/"))),
 				normal_map: None,
 				metalness_map: None,
@@ -12231,6 +12266,7 @@ mod tint_mask_tests {
 			scene.environment.environment_specular_scale = 0.0;
 			scene.environment.global_shadows = false;
 			Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(uri(&format!("{name}-map"), texel)),
 				normal_map: None,
 				metalness_map: None,
@@ -12391,6 +12427,7 @@ mod vertex_colour_tests {
 			scene.environment.global_shadows = false;
 			if let Some((map, alpha_mode)) = appearance {
 				Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 					color_map: Some(map),
 					normal_map: None,
 					metalness_map: None,
@@ -13428,6 +13465,7 @@ mod shadow_cutout_tests {
 		if let Some((Some((map, alpha_mode)), _)) = card {
 			let part = scene.parts.iter_mut().find(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })).unwrap();
 			Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(map),
 				normal_map: None,
 				metalness_map: None,
@@ -13566,6 +13604,7 @@ mod ungenerated_appearance_tests {
 		if let Some((map, tint)) = appearance {
 			let part = scene.parts.iter_mut().find(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })).unwrap();
 			Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(map),
 				normal_map: None,
 				metalness_map: None,
@@ -13864,6 +13903,7 @@ mod camera_reuse_tests {
 		model.part(&PartSpec { name: "Block".into(), size: Vec3::splat(4.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 			color_map: Some(png_uri),
 			normal_map: None,
 			metalness_map: None,
@@ -13909,6 +13949,7 @@ mod camera_reuse_tests {
 			model.part(&PartSpec { name: "Mover".into(), cframe: Affine3A::from_translation(Vec3::new(mover_x, 2.0, 0.0)), size: Vec3::splat(2.0), ..Default::default() });
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(png_uri.clone()),
 				normal_map: None,
 				metalness_map: None,
@@ -14028,6 +14069,7 @@ mod camera_reuse_tests {
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			scene.play = true;
 			Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 				color_map: Some(raw_uri.into()),
 				normal_map: None,
 				metalness_map: None,
@@ -14082,6 +14124,7 @@ mod camera_reuse_tests {
 				let p = Arc::make_mut(part);
 				p.surfaces = [0; 6];
 				p.surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 					color_map: Some("rbxassetid://86255662727309".into()),
 					normal_map: None,
 					metalness_map: Some("rbxassetid://86255662727310".into()),
@@ -14256,6 +14299,7 @@ mod camera_reuse_tests {
 		model.part(&PartSpec { name: "Panel".into(), size: Vec3::new(6.0, 6.0, 1.0), color: [255, 255, 255], ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
+				pixelated: false,
 			color_map: Some(tex_uri),
 			normal_map: None,
 			metalness_map: None,

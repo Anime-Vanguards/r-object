@@ -23,6 +23,11 @@ pub mod mesh_type {
 	pub const CYLINDER: u32 = 4;
 	pub const FILE_MESH: u32 = 5;
 	pub const BRICK: u32 = 6;
+	pub const PRISM: u32 = 7;
+	pub const PYRAMID: u32 = 8;
+	pub const PARALLEL_RAMP: u32 = 9;
+	pub const RIGHT_ANGLE_RAMP: u32 = 10;
+	pub const CORNER_WEDGE: u32 = 11;
 	/// Not an `Enum.MeshType`: a CylinderMesh, the cylinder of the mesh's box standing along its Y, round at the
 	/// smaller of its X and Z, where MeshType Cylinder lies along X (board meshes/cylindermesh: a Roblox client
 	/// draws a 2-stud part at Scale (1, 1.5, 1) as a cylinder 3 tall and 2 across)
@@ -992,6 +997,29 @@ pub(crate) fn decal_image(decal: &Instance) -> Option<String> {
 	props::content(decal, &["ColorMapContent", "ColorMap"]).or_else(|| props::content(decal, &["TextureContent", "Texture"]))
 }
 
+fn decal_surface(decal: &Instance) -> super::DecalSurface {
+	super::DecalSurface {
+		normal_map: props::content(decal, &["NormalMapContent", "NormalMap"]),
+		metalness_map: props::content(decal, &["MetalnessMapContent", "MetalnessMap"]),
+		roughness_map: props::content(decal, &["RoughnessMapContent", "RoughnessMap"]),
+		emissive_mask: props::content(decal, &["EmissiveMaskContent", "EmissiveMask"]),
+		emissive_strength: props::f32(decal, "EmissiveStrength", 1.0).max(0.0),
+		emissive_tint: props::color(decal, "EmissiveTint", Vec3::ONE).clamp(Vec3::ZERO, Vec3::ONE),
+		rotation: props::f32(decal, "Rotation", 0.0),
+		pixelated: pixelated(decal),
+	}
+}
+
+/// ResamplerMode.Pixelated, from a Decal's, a Texture's or a SurfaceAppearance's ResampleMode.
+fn pixelated(instance: &Instance) -> bool {
+	props::enum_value(instance, "ResampleMode", 0) == 1
+}
+
+/// Whether a Decal or Texture draws anything: it has an image or another map.
+pub(crate) fn decal_draws(decal: &Instance) -> bool {
+	decal_image(decal).is_some() || decal_surface(decal).has_maps()
+}
+
 pub(super) fn current_seed(instance: &Instance) -> Option<u64> {
 	let cframe = props::cframe(instance, "CFrame")?;
 	Some(super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
@@ -1157,6 +1185,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 					roughness_map: props::content(child, &["RoughnessMapContent", "RoughnessMap"]),
 					texture_pack: props::content(child, &["TexturePackContent", "TexturePack"]),
 					alpha_mode: props::enum_value(child, "AlphaMode", 0),
+					pixelated: pixelated(child),
 					color: props::color(child, "Color", Vec3::ONE),
 					emissive_mask: props::content(child, &["EmissiveMaskContent", "EmissiveMask"]),
 					emissive_strength: props::f32(child, "EmissiveStrength", 1.0),
@@ -1164,9 +1193,10 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				});
 			}
 			"Decal" | "Texture" => {
-				let Some(uri) = decal_image(child) else {
+				let (image, surface) = (decal_image(child), decal_surface(child));
+				if image.is_none() && !surface.has_maps() {
 					continue;
-				};
+				}
 				let tiling = (child.class.as_str() == "Texture").then(|| Tiling {
 					studs_per_tile_u: props::f32(child, "StudsPerTileU", 2.0),
 					studs_per_tile_v: props::f32(child, "StudsPerTileV", 2.0),
@@ -1175,13 +1205,14 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				});
 				part.decals.push(Decal {
 					face: props::enum_value(child, "Face", 5),
-					texture: uri,
+					texture: image.unwrap_or_default(),
 					color: props::color(child, "Color3", Vec3::ONE),
 					transparency: props::transparency(child),
 					z_index: props::i32(child, "ZIndex", 1),
 					tiling,
 					uv_offset: props::vec2(child, "UVOffset", [0.0, 0.0]),
 					uv_scale: props::vec2(child, "UVScale", [1.0, 1.0]),
+					surface,
 				});
 			}
 			"PointLight" | "SpotLight" | "SurfaceLight" => {
