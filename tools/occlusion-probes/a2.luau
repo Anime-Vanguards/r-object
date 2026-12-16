@@ -1,5 +1,5 @@
 -- a2: walls hiding everything or nothing, and growing numbers of occluder cubes
--- run after prof.luau and occ.luau: python tools/occlusion_probes.py a2
+-- run after occ.luau: python tools/occlusion_probes.py a2
 local out = {}
 local ok, err = pcall(function()
 	OCC.hideMap()

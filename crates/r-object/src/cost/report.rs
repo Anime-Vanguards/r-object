@@ -487,14 +487,13 @@ pub fn lines(report: &CostReport) -> Vec<String> {
 		if report.occlusion {
 			let work = &view.occlusion;
 			lines.push(format!(
-				"  occlusion: tests {} objects ({} hidden), rasterizes {} of {} occluders ({} meshes, {} vertex positions); ~{:.2} ms of culling-job CPU",
+				"  occlusion: tests {} objects ({} hidden), rasterizes {} of {} occluders ({} meshes, {} vertex positions)",
 				work.tested,
 				work.hidden,
 				work.occluders,
 				work.candidates,
 				work.mesh_occluders,
-				thousands(work.occluder_positions),
-				work.estimate_ms
+				thousands(work.occluder_positions)
 			));
 		}
 	}
@@ -635,16 +634,15 @@ fn occlusion_lines(report: &CostReport) -> Vec<String> {
 	let mean = |pick: &dyn Fn(&ViewCost) -> f64| views.iter().map(pick).sum::<f64>() / count;
 	let tested = mean(&|view| view.occlusion.tested as f64);
 	let hidden = mean(&|view| view.occlusion.hidden as f64);
-	let worst = views.iter().max_by(|a, b| a.occlusion.estimate_ms.total_cmp(&b.occlusion.estimate_ms)).map(|view| format!("{} {:.2} ms", view.name, view.occlusion.estimate_ms)).unwrap_or_default();
+	let worst = views.iter().max_by_key(|view| view.occlusion.occluder_positions).map(|view| format!("{} {}", view.name, thousands(view.occlusion.occluder_positions))).unwrap_or_default();
 	lines.push(format!(
-		"occlusion culling per view: tests {:.0} objects ({:.0}% hidden), rasterizes {:.0} of {:.0} occluders ({:.0} meshes, {} vertex positions); ~{:.2} ms of culling-job CPU (most: {worst})",
+		"occlusion culling per view: tests {:.0} objects ({:.0}% hidden), rasterizes {:.0} of {:.0} occluders ({:.0} meshes, {} vertex positions; most: {worst})",
 		tested,
 		100.0 * hidden / tested.max(1.0),
 		mean(&|view| view.occlusion.occluders as f64),
 		mean(&|view| view.occlusion.candidates as f64),
 		mean(&|view| view.occlusion.mesh_occluders as f64),
-		thousands(mean(&|view| view.occlusion.occluder_positions as f64) as u64),
-		mean(&|view| view.occlusion.estimate_ms)
+		thousands(mean(&|view| view.occlusion.occluder_positions as f64) as u64)
 	));
 	// where the tested objects are
 	let mut groups: HashMap<&str, (f64, f64)> = HashMap::new();

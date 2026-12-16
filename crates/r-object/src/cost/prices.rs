@@ -278,7 +278,7 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 			"gpuRefusal".into(),
 			serde_json::json!({
 				"reason": "Desktop GPU milliseconds and GPU-to-frame wait conversion are uncalibrated; gpuMs is null and shading/overdraw work is reported in gpuUnits instead.",
-				"settleWith": "Paired desktop GPU MicroProfiler or GPU-capture timings across representative maps to fit ms per gpuUnit and GPU wait share.",
+				"settleWith": "Paired desktop frame times from Studio's Stats (RenderCPUFrameTime, RenderGPUFrameTime) across representative maps to fit ms per gpuUnit and GPU wait share.",
 			}),
 		);
 	}
@@ -324,7 +324,7 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 			"kind": "desktopGpuMs",
 			"scope": "gpu",
 			"reason": "Desktop GPU milliseconds and GPU-to-frame wait conversion are uncalibrated; gpuMs is null and shader/overdraw work is reported in gpuUnits instead.",
-			"settleWith": "Paired desktop GPU MicroProfiler or GPU-capture timings across representative maps to fit ms per gpuUnit and GPU wait share.",
+			"settleWith": "Paired desktop frame times from Studio's Stats (RenderCPUFrameTime, RenderGPUFrameTime) across representative maps to fit ms per gpuUnit and GPU wait share.",
 		}));
 	}
 	if !quality.per_pixel_lights {

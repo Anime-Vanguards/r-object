@@ -22,7 +22,8 @@ pub struct Cell {
 	pub views: usize,
 	pub draws: f64,
 	pub triangles: f64,
-	pub occlusion_ms: f64,
+	/// Vertex positions of the occluders rasterized, per view.
+	pub occluder_positions: f64,
 	pub tested: f64,
 	pub hidden: f64,
 	/// Its costliest view by draws.
@@ -55,7 +56,7 @@ pub fn cells(costs: &[ViewCost], cameras: &[Camera]) -> Vec<Cell> {
 				views: views.len(),
 				draws: views.iter().map(|(cost, _)| cost.total.draws as f64).sum::<f64>() / count,
 				triangles: views.iter().map(|(cost, _)| cost.total.triangles as f64).sum::<f64>() / count,
-				occlusion_ms: views.iter().map(|(cost, _)| cost.occlusion.estimate_ms).sum::<f64>() / count,
+				occluder_positions: views.iter().map(|(cost, _)| cost.occlusion.occluder_positions as f64).sum::<f64>() / count,
 				tested: views.iter().map(|(cost, _)| cost.occlusion.tested as f64).sum::<f64>() / count,
 				hidden: views.iter().map(|(cost, _)| cost.occlusion.hidden as f64).sum::<f64>() / count,
 				worst_view: worst.0,
@@ -105,6 +106,9 @@ fn ramp(t: f32) -> [f32; 3] {
 	let t = t.clamp(0.0, 1.0);
 	if t < 0.5 { [2.0 * t, 0.75 + 0.25 * t * 2.0, 0.0] } else { [1.0, 1.0 - (t - 0.5) * 2.0, 0.0] }
 }
+
+/// What a heat map paints a cell by.
+pub type Value = fn(&Cell) -> f64;
 
 /// The map picture (`rgba`, from the overhead camera) with each cell painted by `value`, and a ramp
 /// along the bottom (cheapest left).
@@ -156,17 +160,17 @@ pub fn lines(cells: &[Cell], spacing: f32, area: &str) -> Vec<String> {
 	}
 	let mean = |pick: fn(&Cell) -> f64| cells.iter().map(pick).sum::<f64>() / cells.len() as f64;
 	lines.push(format!(
-		"grid: {} cells {spacing:.0} studs apart over {area} (a far camera looking four ways from each): {:.0} draws, {:.0}k triangles, ~{:.2} ms of occlusion work per view on average; grid.draws.png, grid.triangles.png and grid.occlusion.png paint them over the map (green cheapest, red costliest)",
+		"grid: {} cells {spacing:.0} studs apart over {area} (a far camera looking four ways from each): {:.0} draws, {:.0}k triangles, {:.0} occluder vertex positions rasterized per view on average; grid.draws.png, grid.triangles.png and grid.occlusion.png paint them over the map (green cheapest, red costliest)",
 		cells.len(),
 		mean(|cell| cell.draws),
 		mean(|cell| cell.triangles) / 1000.0,
-		mean(|cell| cell.occlusion_ms)
+		mean(|cell| cell.occluder_positions)
 	));
 	// the pictures' colours run from their cheapest cell to their costliest, not from zero
 	let range = |pick: fn(&Cell) -> f64| cells.iter().map(pick).fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(v), high.max(v)));
-	let ((draws_low, draws_high), (triangles_low, triangles_high), (occlusion_low, occlusion_high)) = (range(|cell| cell.draws), range(|cell| cell.triangles), range(|cell| cell.occlusion_ms));
+	let ((draws_low, draws_high), (triangles_low, triangles_high), (occlusion_low, occlusion_high)) = (range(|cell| cell.draws), range(|cell| cell.triangles), range(|cell| cell.occluder_positions));
 	lines.push(format!(
-		"  green to red: {draws_low:.0} to {draws_high:.0} draws, {:.0}k to {:.0}k triangles, ~{occlusion_low:.2} to ~{occlusion_high:.2} ms of occlusion work",
+		"  green to red: {draws_low:.0} to {draws_high:.0} draws, {:.0}k to {:.0}k triangles, {occlusion_low:.0} to {occlusion_high:.0} occluder vertex positions",
 		triangles_low / 1000.0,
 		triangles_high / 1000.0
 	));
@@ -175,8 +179,8 @@ pub fn lines(cells: &[Cell], spacing: f32, area: &str) -> Vec<String> {
 	let list: Vec<String> = by_draws.iter().take(5).map(|cell| format!("({:.0}, {:.0}) {:.0} draws (worst {} {})", cell.center[0], cell.center[2], cell.draws, cell.worst_view, cell.worst_draws)).collect();
 	lines.push(format!("  costliest cells by draws: {}", list.join(", ")));
 	let mut by_occlusion: Vec<&Cell> = cells.iter().collect();
-	by_occlusion.sort_by(|a, b| b.occlusion_ms.total_cmp(&a.occlusion_ms).then_with(|| a.center[0].total_cmp(&b.center[0])).then_with(|| a.center[2].total_cmp(&b.center[2])));
-	let list: Vec<String> = by_occlusion.iter().take(5).map(|cell| format!("({:.0}, {:.0}) ~{:.2} ms, {:.0} tested", cell.center[0], cell.center[2], cell.occlusion_ms, cell.tested)).collect();
+	by_occlusion.sort_by(|a, b| b.occluder_positions.total_cmp(&a.occluder_positions).then_with(|| a.center[0].total_cmp(&b.center[0])).then_with(|| a.center[2].total_cmp(&b.center[2])));
+	let list: Vec<String> = by_occlusion.iter().take(5).map(|cell| format!("({:.0}, {:.0}) {:.0} positions, {:.0} tested", cell.center[0], cell.center[2], cell.occluder_positions, cell.tested)).collect();
 	lines.push(format!("  most occlusion work: {}", list.join(", ")));
 	lines
 }

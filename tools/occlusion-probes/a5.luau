@@ -1,5 +1,5 @@
 -- a5: wall distance, size, material and building order (wall first or last)
--- run after prof.luau and occ.luau: python tools/occlusion_probes.py a5
+-- run after occ.luau: python tools/occlusion_probes.py a5
 local out = {}
 local ok, err = pcall(function()
 	OCC.hideMap()

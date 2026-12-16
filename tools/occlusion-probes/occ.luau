@@ -1,4 +1,4 @@
--- occ.luau: synthetic scenes for occlusion-culling cost (after prof.luau). The loaded map moves to
+-- occ.luau: synthetic scenes for occlusion culling, measured by Studio's Stats counters. The loaded map moves to
 -- ServerStorage while a case runs; everything is built in workspace.OccProbe.
 local RS = game:GetService("RunService")
 local SS = game:GetService("ServerStorage")
@@ -65,24 +65,10 @@ function OCC.look(eye, at)
 	cam.CFrame = CFrame.lookAt(eye or Vector3.new(0, 50, 100), at or Vector3.new(0, 50, 0))
 end
 
--- the occlusion and render cost of what is built now, per rendered frame
+-- what is drawn of what is built now, by Studio's Stats counters after the given frames
 function OCC.measure(frames)
-	for _ = 1, 20 do RS.RenderStepped:Wait() end
-	local r = PROF.capture(frames or 200, {})
-	local perform = r.timers.Perform
-	local renders = perform and perform.count or 1
-	local function per(name) local t = r.timers[name] return t and t.total / renders or 0 end
-	local function count(name) local t = r.timers[name] return t and t.count / renders or 0 end
+	for _ = 1, frames or 30 do RS.RenderStepped:Wait() end
 	return {
-		renders = renders,
-		occ = per("queryOcclusion"),
-		cull = per("CullJob"),
-		cullJobs = count("CullJob"),
-		perform = per("Perform"),
-		scene = per("Scene"),
-		queue = per("updateRenderQueue"),
-		wait = per("WaitOnRenderNodeQueryFence"),
-		present = per("Present"),
 		draws = Stats.SceneDrawcallCount,
 		tris = Stats.SceneTriangleCount,
 		prims = Stats.PrimitivesCount,
@@ -90,5 +76,5 @@ function OCC.measure(frames)
 end
 
 function OCC.line(label, m)
-	return string.format("%-50s occ %6.3f ms  cull %6.3f (%4.1f jobs)  wait %6.3f  perform %6.3f  scene %6.3f  queue %6.3f  draws %4d  tris %7d  [%d]", label, m.occ, m.cull, m.cullJobs, m.wait, m.perform, m.scene, m.queue, m.draws, m.tris, m.renders)
+	return string.format("%-50s draws %4d  tris %7d  primitives %6d", label, m.draws, m.tris, m.prims)
 end

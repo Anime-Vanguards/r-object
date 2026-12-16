@@ -1,5 +1,5 @@
 -- a3: occluder status by material (Plastic, Neon, Glass), occluder size on screen, tested objects far and near
--- run after prof.luau and occ.luau: python tools/occlusion_probes.py a3
+-- run after occ.luau: python tools/occlusion_probes.py a3
 local out = {}
 local ok, err = pcall(function()
 	OCC.hideMap()

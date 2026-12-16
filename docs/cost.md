@@ -2,7 +2,7 @@
 
 `r-object cost` estimates how many draw calls and triangles Roblox's renderer submits for a scene from given camera views, simulates Roblox's CPU occlusion culling, and identifies the biggest optimization opportunities.
 
-Implementation lives in `crates/r-object/src/cost/` (`mod.rs`, `cull.rs`, `meshes.rs`, `studio.rs`) and `crates/r-object/src/lod.rs`. All batching, LOD, and occlusion rules were measured directly against Roblox Studio's internal counters using the probe scripts in `tools/cost-probes/` and `tools/occlusion-probes/` (`tools/cost_probes.py`, `tools/occlusion_probes.py`).
+Implementation lives in `crates/r-object/src/cost/` (`mod.rs`, `cull.rs`, `meshes.rs`, `studio.rs`) and `crates/r-object/src/lod.rs`. All batching, LOD, and occlusion rules were measured against Roblox Studio's own counters (`Stats`, `SceneAnalysisService`) using the probe scripts in `tools/cost-probes/` and `tools/occlusion-probes/` (`tools/cost_probes.py`, `tools/occlusion_probes.py`).
 
 For the full optimization workflow (phone frame-time attribution, testing edits in memory, visual diffing, and exporting Lune patch scripts), see [cost-loop.md](cost-loop.md).
 
@@ -14,7 +14,7 @@ r-object cost Map.rbxm --paths 4                      # Gameplay views along 4 p
 r-object cost Place.rbxl --cameras cameras.json       # Custom cameras: {"name", "eye", "target", "fov"} or {"name", "cframe", "fov"}
 r-object cost Map.rbxm --grid 60                      # Top-down heatmap sampling every 60 studs
 r-object cost After.rbxm --camera-from out/before --compare out/before   # Before/after comparison on identical cameras
-r-object cost Map.rbxm --paths 4 --check --profile    # Compare against Studio counters + MicroProfiler timings
+r-object cost Map.rbxm --paths 4 --check              # Compare against Studio counters
 ```
 
 ## Key flags
@@ -37,7 +37,6 @@ r-object cost Map.rbxm --paths 4 --check --profile    # Compare against Studio c
 | `--client-quality N` / `--lod client:N` | Set the Roblox client's 10-bar graphics slider (1–10), spread evenly over the engine's levels: `[1, 3, 5, 8, 10, 12, 14, 17, 19, 21]`. That spread is `r-object`'s own choice: Roblox doesn't document which level a bar sets. To cost a known level, pass `--quality`. Feature switches (`sunShadows >= 12`, `perPixelLights >= 16`, `bloom >= 6`) still come from Studio edit measurements (open for client bars 3–5 where client sweeps saw shadow GPU work). `analysis.json` records `quality.scale`, `quality.clientLevel`, `quality.mappingBasis`, and `quality.viewDistance`. |
 | `--full-detail` | Keep all meshes at LOD 0 (Studio's `MeshPartDetailLevel` `Level00`; a fresh Studio profile starts at `DistanceBased`, the level of detail games draw at), while keeping distance/size culling active. |
 | `--check` | Load the scene into capture Studio (`r-object studio open`, pass `--technology` to match) and print Studio's real counters beside `r-object`'s estimates (`cost-check.json`). It sets Studio's `MeshPartDetailLevel` instead of taking the profile's (`Level00` and full detail on both sides; `DistanceBased` with `--lod`), records the level read back as `studioDetail`, and puts the setting back afterwards. Requires a Studio MCP bridge ([parity.md](parity.md)). |
-| `--profile` | With `--check`, pull render-job CPU timings (`queryOcclusion`, render-thread wait, render-thread work) from Studio's MicroProfiler via LibMP. |
 | `--preset phone\|desktop`, `--edits`, `--look`, `--export`, `--explain`, `--budget`, `--heat` | Cost-loop flags for preset frame attribution (phone calibrated ms by default and on `--preset phone`; `--preset desktop` uses estimated reference-PC CPU ms + uncalibrated GPU refused as `null` with `gpuUnits`), what-if edits, and Lune export; see [cost-loop.md](cost-loop.md). |
 | `--duration SECONDS\|auto`, `--start`, `--fps`, `--times`, `--camera-track`, `--all-emitters-running` | Multi-frame timeline costing over a playback (`--duration auto` derives the natural end from actions, emitter/trail lifetimes, tweens, motion, and looping emitters' steady-state window `steadyStateAt + 1 s`, falling back to 2 s and capped at 120 s, and records `durationSource`). Steps one loaded document, pauses emitters out of the camera's view by default (matching Roblox's client; pass `--all-emitters-running` for worst case), splits looping emitters into climb vs steady state (headline steady-state mean, or a clear `WARNING` when the run ends before steady state), honours `--budget` / `--fail-over-budget` (checked against both worst frame and steady/overall mean, exit 2), `--compare`, `--explain`, `--top`, and `--memory`, and refuses unsupported single-frame / multi-view flags (`--edits`, `--check`, `--items`, `--heat`, `--grid`, `--all-emitters`, `--paths`/`--sweep`/`--cameras`). Writes `timeline.json` (`r-object-cost-timeline/1`) plus `analysis.txt`. |
 
@@ -116,9 +115,9 @@ Roblox runs a software occlusion rasterizer on CPU worker threads. It rasterizes
 **Does NOT occlude:**
 - Unions, Trusses, `SpecialMesh`es, `Humanoid` models, skinned meshes, `SurfaceAppearance` with `AlphaMode = Transparency`, any part with `Transparency > 0`, any part containing the camera, and parts smaller than ~2 pixels on a 256-pixel-wide view.
 
-`r-object cost` runs an equivalent software rasterizer (`cost::cull`), estimates `queryOcclusion` CPU time (fitted to Studio's MicroProfiler; median view within 19%), and reports:
+`r-object cost` runs an equivalent software rasterizer (`cost::cull`), counts the objects it tests and the occluders' vertex positions it rasterizes, and reports:
 - Top occluders (what hides the most geometry).
-- Most expensive mesh occluders (their triangles drive most occlusion CPU cost) vs. how much they actually hide.
+- Mesh occluders with the most triangles vs. how much they actually hide.
 - Mesh occluders that hide nothing.
 - Missed occluders (large solid parts that cannot occlude, ranked by how much a proxy block inside them would hide).
 

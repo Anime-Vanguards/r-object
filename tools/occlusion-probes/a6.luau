@@ -1,5 +1,5 @@
 -- a6: the wall sizes and distances that fail to hide (a map of width x height at 10, 20 and 40 studs)
--- run after prof.luau and occ.luau: python tools/occlusion_probes.py a6
+-- run after occ.luau: python tools/occlusion_probes.py a6
 local out = {}
 local ok, err = pcall(function()
 	OCC.hideMap()

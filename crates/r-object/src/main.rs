@@ -185,11 +185,6 @@ struct CostArgs {
 	/// print them beside the model's (the views take the capture viewport's shape)
 	#[arg(long)]
 	check: bool,
-	/// With --check: also read the render job's CPU time per view from Studio's MicroProfiler (LibMP):
-	/// occlusion culling (queryOcclusion on the culling jobs), the render thread's wait for it and its
-	/// own work, into cost-check.json
-	#[arg(long, requires = "check")]
-	profile: bool,
 	/// Compare with an earlier `r-object cost` run (its output folder, views matched by name): each pass's
 	/// draws and triangles and the occlusion work per view, before and after (pair with --camera-from)
 	#[arg(long, value_name = "DIR")]
@@ -1823,8 +1818,8 @@ fn validate_cost_timeline_args(args: &CostArgs, view_count: Option<usize>) -> Re
 	if args.edits.is_some() || args.look || args.export.is_some() {
 		bail!("--edits (--look, --export) is not supported on timelines (--duration/--times); run single-moment cost without --duration/--times");
 	}
-	if args.check || args.profile {
-		bail!("--check (--profile) is not supported on timelines (--duration/--times); run single-moment cost without --duration/--times");
+	if args.check {
+		bail!("--check is not supported on timelines (--duration/--times); run single-moment cost without --duration/--times");
 	}
 	if args.items {
 		bail!("--items is not supported on timelines (--duration/--times); run single-moment cost without --duration/--times");
@@ -2187,7 +2182,7 @@ fn cost_compare(report: &serde_json::Value, dir: &std::path::Path) -> Result<Vec
 		change("/occlusion/tested", "tested", 0),
 		change("/occlusion/hidden", "hidden", 0),
 		change("/occlusion/occluders", "occluders", 0),
-		change("/occlusion/estimateMs", "~ms", 2)
+		change("/occlusion/occluderPositions", "occluder vertex positions", 0)
 	));
 	let mut moved: Vec<(f64, String)> = names
 		.iter()
@@ -2239,7 +2234,7 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	}
 	eprintln!("r-object: the capture Studio counts at MeshPartDetailLevel {}", session.detail);
 	let detail = session.detail.clone();
-	let measured = r_object::cost::studio::measure(&mut session, &cameras, args.profile)?;
+	let measured = r_object::cost::studio::measure(&mut session, &cameras)?;
 	drop(session);
 	let views = report.get("views").and_then(|views| views.as_array()).cloned().unwrap_or_default();
 	let mut rows = Vec::new();
@@ -2261,22 +2256,6 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 			total.triangles,
 			passes.join(", ")
 		);
-		if let Some(profile) = &studio.profile {
-			let scope = |name: &str| profile.scopes.get(name).copied().unwrap_or(0.0);
-			let calls = |name: &str| profile.calls.get(name).copied().unwrap_or(0.0);
-			println!(
-				"  profile {name}: occlusion {:.2} ms in {:.1} culling jobs (render thread waits {:.2}); render thread {:.2} ms (scene {:.2}, render queue {:.2}, particles {:.2}, lighting {:.2}); {} frames",
-				scope("queryOcclusion"),
-				calls("CullJob"),
-				scope("WaitOnRenderNodeQueryFence"),
-				scope("Perform"),
-				scope("Scene"),
-				scope("updateRenderQueue"),
-				scope("updateParticles"),
-				scope("SceneUpdater::computeLightingPerform"),
-				profile.renders
-			);
-		}
 		rows.push(serde_json::json!({"view": name, "studio": studio, "studioDetail": detail, "r_object": model.and_then(|view| view.get("passes")).cloned()}));
 	}
 	output::write_atomic(&out.join("cost-check.json"), serde_json::to_string_pretty(&rows)?.as_bytes())?;
@@ -2648,7 +2627,6 @@ mod tests {
 			(&["--duration", "1", "--edits", "edits.json", "--look"], None, "--edits"),
 			(&["--duration", "1", "--edits", "edits.json", "--export", "out/kit"], None, "--edits"),
 			(&["--duration", "1", "--check"], None, "--check"),
-			(&["--duration", "1", "--check", "--profile"], None, "--check"),
 			(&["--duration", "1", "--items"], None, "--items"),
 			(&["--duration", "1", "--heat"], None, "--heat"),
 			(&["--duration", "1", "--grid", "20"], None, "--grid"),

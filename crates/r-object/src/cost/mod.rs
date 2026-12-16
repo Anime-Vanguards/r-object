@@ -1256,8 +1256,8 @@ pub struct EmitterFill {
 	pub particles: u64,
 }
 
-/// What occlusion culling does for one view: the objects it tests, the occluders it rasterizes
-/// first, and an estimate of its CPU time (notes/occlusion.md "Cost").
+/// What occlusion culling does for one view: the objects it tests and the occluders it rasterizes
+/// first.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcclusionWork {
@@ -1267,8 +1267,7 @@ pub struct OcclusionWork {
 	pub untested: u64,
 	/// Parts able to occlude in the view (opaque, large enough, a mesh simple enough for its size).
 	pub candidates: u64,
-	/// Of them, meshes, and their triangles: what rasterizing them costs (b8: 20-30 ns a triangle on a
-	/// desktop core, a block next to nothing).
+	/// Of them, meshes, and their triangles.
 	pub candidate_meshes: u64,
 	pub candidate_mesh_triangles: u64,
 	/// Those rasterized: the ones covering most of the view, up to the budget.
@@ -1292,9 +1291,6 @@ pub struct OcclusionWork {
 	pub missed: Vec<MissedOccluder>,
 	/// Where the tested objects are: their model or folder (up to three names deep), most first.
 	pub groups: Vec<TestedGroup>,
-	/// Milliseconds of CPU time `queryOcclusion` takes on the culling jobs, from the counts above
-	/// with the coefficients fitted to Studio's MicroProfiler ([`occlusion_ms`]).
-	pub estimate_ms: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1369,27 +1365,6 @@ fn tested_group(path: &str) -> String {
 		_ => format!("loose parts in {}", parents.join(".")),
 	}
 }
-
-/// `queryOcclusion`'s CPU time for a view's work, in milliseconds of a desktop core (fitted on this
-/// machine: phones take several times as long). Most of it is rasterizing mesh occluders (ablate,
-/// b8: 20-30 ns a triangle, a block next to nothing); Roblox's culler picks and drops occluders by
-/// its own budget, so per view this is an estimate (472 views of ten maps: half the variance between
-/// views explained, the median view within 19 %); `--check --profile` measures it.
-pub fn occlusion_ms(work: &OcclusionWork) -> f64 {
-	OCCLUSION_MS_BASE
-		+ work.tested as f64 * OCCLUSION_MS_PER_TEST
-		+ work.candidate_meshes as f64 * OCCLUSION_MS_PER_MESH
-		+ work.occluder_positions as f64 * OCCLUSION_MS_PER_POSITION
-		+ work.occluder_pixels * OCCLUSION_MS_PER_PIXEL
-}
-
-/// Fitted coefficients of [`occlusion_ms`] (`r-object cost --check --profile` of 472 views of ten game maps,
-/// least squares with no negative term; notes/occlusion.md "Cost").
-const OCCLUSION_MS_BASE: f64 = 0.350;
-const OCCLUSION_MS_PER_TEST: f64 = 38e-6;
-const OCCLUSION_MS_PER_MESH: f64 = 1.15e-3;
-const OCCLUSION_MS_PER_POSITION: f64 = 8.38e-6;
-const OCCLUSION_MS_PER_PIXEL: f64 = 0.0995e-6;
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1903,7 +1878,6 @@ impl Analysis {
 			groups.truncate(12);
 			occlusion.groups = groups;
 		}
-		occlusion.estimate_ms = if options.no_occlusion { 0.0 } else { occlusion_ms(&occlusion) };
 		ViewCost { name: name.to_string(), total, passes, visible, culled, occlusion, batches, opportunities, level_gains, breakdown, drawn, hidden }
 	}
 
@@ -2055,7 +2029,7 @@ pub fn run(
 			let request = crate::render::ViewRequest { width, height, camera: spec, background, msaa: 4, bloom: false, ..Default::default() };
 			let (drawn, _) = renderer.render_gated(scene, std::slice::from_ref(&request), gpu)?;
 			if let Some(image) = drawn.first() {
-				let values: [(&str, fn(&grid::Cell) -> f64); 3] = [("draws", |cell| cell.draws), ("triangles", |cell| cell.triangles), ("occlusion", |cell| cell.occlusion_ms)];
+				let values: [(&str, grid::Value); 3] = [("draws", |cell| cell.draws), ("triangles", |cell| cell.triangles), ("occlusion", |cell| cell.occluder_positions)];
 				for (suffix, value) in values {
 					let painted = grid::paint(&image.rgba, &camera, image.width, image.height, &cells, spacing, value);
 					crate::output::write_png(&out.join(format!("grid.{suffix}.png")), image.width, image.height, &painted, true)?;
