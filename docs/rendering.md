@@ -80,7 +80,7 @@ They also dim direct sunlight near the camera (`render::clouds::sun_cover`). The
 
 ## Post effects and bloom
 
-- **Bloom (`render::post`, `shaders/bloom.wgsl`):** Draws both the always-on baseline bloom and `BloomEffect`: the light over a threshold, taken down through half-size levels and back up. Its threshold, weights and widths are fitted to Studio's pictures (`r-object studio calibrate bloom-*`).
+- **Bloom (`render::post`, `shaders/bloom.wgsl`):** Draws both the always-on baseline bloom and `BloomEffect`: the light over a threshold, taken down through half-size levels and back up. Its threshold, weights and widths are fitted to Studio's pictures (`r-object studio calibrate bloom-*`). The built-in glow round `Neon` is 1.3 times a `BloomEffect` of `Intensity` 1 at the same threshold and `Size` 24, as a Studio recording of a grey `Neon` block in the sun shows (studio-harness `3d-surface/materials`).
 - **Other post effects (`shaders/post.wgsl`):** `ColorCorrection`, `ColorGrading` (`TonemapperPreset`), `Blur`, `DepthOfField`, and `SunRays` attached under `Lighting` or `Camera`.
 - **`DepthOfField` (`render::post`, `fs_dof_*`):** A pixel's blur grows with its distance from the field in focus, up to a disc of `FarIntensity` or `NearIntensity`; the near side also spreads over what lies around it. The curves are fitted to Studio's pictures.
 
