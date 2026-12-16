@@ -1,12 +1,14 @@
 //! What Roblox's public documentation (Roblox/creator-docs at 922ac3d7) says about the properties of Lighting, its
 //! children, light sources and clouds, one test per quoted sentence. How it looks: `render/docs_light_tests.rs`.
 
-use glam::Vec3;
-use rbx_dom_weak::types::{Color3, Ref, Variant};
+use glam::{Affine3A, Vec3};
+use rbx_dom_weak::types::{Color3, Enum, Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
+use super::build::{ModelBuilder, PartSpec, cframe};
 use super::environment::Environment;
 use super::load::Document;
+use super::{LightKind, Scene};
 
 /// A place holding a Workspace with `world` in it and a Lighting with `properties` and `children`.
 fn place(world: Vec<InstanceBuilder>, properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> Document {
@@ -71,6 +73,66 @@ fn a_clouds_object_turned_off_leaves_another_one_drawn() {
 	assert_eq!(clouds([true, false]), Some(0.25));
 	assert_eq!(clouds([false, true]), Some(0.75), "the second object alone is on");
 	assert_eq!(clouds([false, false]), None);
+}
+
+fn light(class: &str, properties: &[(&'static str, Variant)]) -> InstanceBuilder {
+	InstanceBuilder::new(class).with_properties(properties.iter().cloned())
+}
+
+/// A part 10 studs up with `children` in it, and an attachment 3 studs right of its middle holding `attached`.
+fn lamp(children: Vec<InstanceBuilder>, attached: Vec<InstanceBuilder>) -> Scene {
+	let mut model = ModelBuilder::new("Lamp");
+	let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 10.0, 0.0)), size: Vec3::new(4.0, 2.0, 6.0), ..Default::default() });
+	for child in children {
+		model.child(part, child);
+	}
+	let attachment = model.child(part, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::new(3.0, 0.0, 0.0)))));
+	for child in attached {
+		model.child(attachment, child);
+	}
+	super::extract::extract(&model.into_document())
+}
+
+#[test]
+fn light_range_is_clamped_to_120_studs() {
+	// reference/engine/classes/Lighting, ExtendLightRangeTo120: "The maximum `Class.PointLight.Range|Range` of
+	// `Class.PointLight`, `Class.SpotLight`, and `Class.SurfaceLight` objects is always 120 studs"
+	for class in ["PointLight", "SpotLight", "SurfaceLight"] {
+		for (range, reaches) in [(60.0f32, 60.0), (120.0, 120.0), (500.0, 120.0), (f32::INFINITY, 120.0)] {
+			let scene = lamp(vec![light(class, &[("Range", range.into())])], vec![light(class, &[("Range", range.into())])]);
+			assert_eq!(scene.lights.iter().map(|light| light.range).collect::<Vec<_>>(), [reaches; 2], "{class} of {range}");
+		}
+	}
+}
+
+#[test]
+fn light_brightness_defaults_to_1() {
+	// reference/engine/classes/Light, Brightness: "Sets how bright the emitted light is, defaults to 1."
+	for class in ["PointLight", "SpotLight", "SurfaceLight"] {
+		assert_eq!(lamp(vec![light(class, &[])], vec![]).lights[0].brightness, 1.0, "{class}");
+	}
+}
+
+#[test]
+fn lights_shine_from_the_part_or_attachment_that_holds_them() {
+	// reference/engine/classes/PointLight: "it must be the direct child of a `Class.BasePart` or `Class.Attachment`"; "the light
+	// will emanate from the part's `Class.BasePart.Position`"; "from the attachment's `Class.Attachment.WorldPosition`"
+	let scene = lamp(vec![light("PointLight", &[]), InstanceBuilder::new("Folder").with_child(light("PointLight", &[]))], vec![light("PointLight", &[])]);
+	let places: Vec<Vec3> = scene.lights.iter().map(|light| light.cframe.translation.into()).collect();
+	assert_eq!(places.len(), 2, "the one in the Folder gives no light: {places:?}");
+	assert!(places.contains(&Vec3::new(0.0, 10.0, 0.0)) && places.contains(&Vec3::new(3.0, 10.0, 0.0)), "{places:?}");
+}
+
+#[test]
+fn a_surface_light_in_an_attachment_is_a_spot_light() {
+	// reference/engine/classes/SurfaceLight: "If parented to an attachment SurfaceLight is equivalent to a `Class.SpotLight`."
+	let same: [(&'static str, Variant); 4] = [("Range", 20.0f32.into()), ("Angle", 70.0f32.into()), ("Face", Enum::from_u32(1).into()), ("Shadows", true.into())];
+	let scene = lamp(vec![light("SurfaceLight", &same)], vec![light("SurfaceLight", &same), light("SpotLight", &same)]);
+	let (attached, held): (Vec<_>, Vec<_>) = scene.lights.iter().partition(|light| light.cframe.translation.x > 1.0);
+	assert_eq!(held.iter().map(|light| light.kind).collect::<Vec<_>>(), [LightKind::Surface], "a part's keeps its face");
+	assert_eq!(attached.iter().map(|light| light.kind).collect::<Vec<_>>(), [LightKind::Spot; 2]);
+	let [surface, spot] = attached[..] else { panic!("two lights") };
+	assert_eq!((surface.range, surface.angle, surface.face, surface.part_size), (spot.range, spot.angle, spot.face, spot.part_size));
 }
 
 #[test]

@@ -1305,13 +1305,20 @@ fn attachment_lights(document: &Document, referent: Ref, world: Affine3A, lights
 			if matches!(child.class.as_str(), "Attachment" | "Bone") {
 				attachments.push((child_ref, attachment * props::cframe(child, "CFrame").unwrap_or(Affine3A::IDENTITY)));
 			} else if matches!(child.class.as_str(), "PointLight" | "SpotLight" | "SurfaceLight")
-				&& let Some(light) = read_light(document, child_ref, child, attachment, Vec3::ZERO)
+				&& let Some(mut light) = read_light(document, child_ref, child, attachment, Vec3::ZERO)
 			{
+				// a SurfaceLight has no face to shine from here: it is a SpotLight
+				if light.kind == LightKind::Surface {
+					light.kind = LightKind::Spot;
+				}
 				lights.push(light);
 			}
 		}
 	}
 }
+
+/// The furthest any light reaches, in studs, whatever its Range.
+const LIGHT_RANGE_MOST: f32 = 120.0;
 
 fn read_light(document: &Document, referent: Ref, light: &Instance, cframe: Affine3A, part_size: Vec3) -> Option<Light> {
 	if !props::bool(light, "Enabled", true) {
@@ -1329,7 +1336,10 @@ fn read_light(document: &Document, referent: Ref, light: &Instance, cframe: Affi
 		part_size,
 		color: props::color(light, "Color", Vec3::ONE),
 		brightness: props::f32(light, "Brightness", 1.0),
-		range: props::f32(light, "Range", 8.0),
+		range: {
+			let range = props::f32(light, "Range", 8.0);
+			if range > LIGHT_RANGE_MOST { LIGHT_RANGE_MOST } else { range }
+		},
 		angle: props::f32(light, "Angle", 90.0),
 		face: props::enum_value(light, "Face", 5),
 		shadows: props::bool(light, "Shadows", false),

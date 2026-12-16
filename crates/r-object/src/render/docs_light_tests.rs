@@ -315,3 +315,21 @@ fn the_near_plane_is_within_the_documented_range() {
 	// reference/engine/classes/Camera, NearPlaneZ: "is currently always between `-0.1` and `-0.5`"
 	assert!((0.1..=0.5).contains(&camera::CLIENT_NEAR));
 }
+
+#[test]
+fn spot_lights_point_along_their_face_and_open_to_half_a_sphere() {
+	// reference/engine/classes/SpotLight: "**-Z** is front, **+X** is right, **+Y** is top"; effects/light-sources.md: Angle "The
+	// maximum value is `180` which illuminates a full half sphere from the apex."
+	let spot = |face: u32, angle: f32| {
+		let mut model = ModelBuilder::new("Spot");
+		let part = model.part(&PartSpec::default());
+		model.child(part, InstanceBuilder::new("SpotLight").with_property("Face", Enum::from_u32(face)).with_property("Angle", angle));
+		light_data(&crate::scene::extract::extract(&model.into_document()).lights[0]).direction
+	};
+	for (face, axis) in [(0, Vec3::X), (1, Vec3::Y), (5, Vec3::NEG_Z)] {
+		let direction = spot(face, 90.0);
+		assert!(Vec3::new(direction[0], direction[1], direction[2]).distance(axis) < 1e-6, "{direction:?}");
+		assert!((direction[3] - 45f32.to_radians().cos()).abs() < 1e-6, "90 degrees from side to side");
+	}
+	assert!(spot(5, 180.0)[3].abs() < 1e-6 && spot(5, 300.0)[3].abs() < 1e-6, "the half sphere");
+}
