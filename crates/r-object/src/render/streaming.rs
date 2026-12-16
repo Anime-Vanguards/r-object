@@ -7,10 +7,10 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use r_object_assets::{Download, LocalMiss, Transcode};
+use r_object_assets::{Download, LocalMiss};
 
 use super::resources::{GpuTexture, TextureUse};
-use super::{ClipKept, PartMaterial, RenderStats, Renderer, Scene, ViewImage, ViewRequest, transcode};
+use super::{ClipKept, PartMaterial, RenderStats, Renderer, Scene, ViewImage, ViewRequest, downloads};
 
 /// Threads that download, and threads that only load what is on disk: a download never stands in
 /// front of those.
@@ -86,13 +86,8 @@ impl Key {
 	/// The files a load of this reads from the network, as far as its name says.
 	fn downloads(&self) -> Vec<Download> {
 		match self {
-			Key::Image(uri, _) => match (uri.strip_prefix(super::texels::MASK_PREFIX), transcode::parse_layer_key(uri)) {
-				(Some(mask), _) => vec![Download::Transcode(mask.to_owned(), Transcode::Image)],
-				(None, Some((layer, asset))) => vec![Download::Transcode(asset.to_owned(), layer)],
-				// (a map drawn from its full-size upload is no download the batch can name)
-				(None, None) => vec![Download::Asset(uri.clone())],
-			},
-			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Mesh(uri.clone())],
+			Key::Image(uri, _) => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Asset(uri.clone())],
 			Key::Union(uri) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
 			Key::InlineUnion(_) | Key::Sky | Key::Detail => Vec::new(),
 		}
@@ -387,7 +382,7 @@ impl MapStream {
 			});
 			let wanted = Arc::downgrade(loads);
 			let rank = move |key: &Key| wanted.upgrade()?.pending.lock().get(key).copied();
-			r_object_assets::Fetcher::new(&assets, transcode::transcode_packs, rank, move |key| {
+			r_object_assets::Fetcher::new(&assets, rank, move |key| {
 				let _ = ready.send(key);
 			})
 		});
@@ -430,26 +425,13 @@ impl MapStream {
 		}
 	}
 
-	/// Wait for the pack description before choosing which layers to stream. A failed layer
-	/// takes the normal fallback path, including streaming the individual maps it selects.
-	pub(super) fn pack_pending(&self, renderer: &Renderer, uri: &str, appearance: bool, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
+	/// Whether a TexturePack's description, which says which maps to stream, is still on its way.
+	pub(super) fn pack_pending(&self, renderer: &Renderer, uri: &str) -> bool {
 		if !self.active() || (renderer.surface_stream().is_none() && !remote(uri)) {
 			return false;
 		}
 		let pack = super::content_key(uri);
-		let layers = match renderer.packs.get(&pack) {
-			None if !renderer.packs.failed(&pack) => return self.schedule(renderer, Key::Pack(uri.to_owned())),
-			_ if !transcode::enabled() => return false,
-			Some(xml) if !appearance => xml.material_maps(uri),
-			Some(xml) if xml.usage != 0 => return false,
-			_ if appearance => transcode::appearance_maps(uri),
-			_ => return false,
-		};
-		let mut waiting = false;
-		for (key, usage) in layers.textures() {
-			waiting |= self.pending(renderer, key, usage, held);
-		}
-		waiting
+		renderer.packs.get(&pack).is_none() && !renderer.packs.failed(&pack) && self.schedule(renderer, Key::Pack(uri.to_owned()))
 	}
 
 	pub(super) fn pending(&self, renderer: &Renderer, uri: &str, usage: TextureUse, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
@@ -465,7 +447,7 @@ impl MapStream {
 				Err(error) => error.is::<Pending>(),
 			};
 		}
-		let source = uri.strip_prefix(super::texels::MASK_PREFIX).unwrap_or_else(|| transcode::key_source(uri));
+		let source = downloads::key_source(uri);
 		if !remote(source) {
 			return false;
 		}
@@ -512,10 +494,10 @@ impl Loads {
 		}
 		match key {
 			Key::Image(uri, usage) => {
-				if let Some((r_object_assets::Transcode::Image, source)) = transcode::parse_layer_key(uri) {
+				{
 					let mut images = self.images.lock();
 					if images.len() < HISTORY_LIMIT {
-						images.insert(source.to_owned());
+						images.insert(downloads::key_source(uri).to_owned());
 					}
 				}
 				let _ = worker.load_whole(uri, *usage);
@@ -1052,7 +1034,7 @@ mod tests {
 
 	#[test]
 	fn window_draws_while_a_map_loads_then_matches_a_fresh_capture() {
-		if !transcode::enabled() || std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
+		if std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
 			return;
 		}
 		draw_during_load(ImageKind::Map);
@@ -1173,7 +1155,7 @@ mod tests {
 		let _ = renderer.celestial_bodies(&scene.environment, &mut Vec::new());
 		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
 		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
-		let key = (transcode::image_key(uri), TextureUse::Color);
+		let key = (uri.to_string(), TextureUse::Color);
 		// Hold the cache's one cold loader open until two frames have actually drawn. No network.
 		let (started, ready) = mpsc::channel();
 		let (release, wait) = mpsc::channel();
@@ -1217,7 +1199,7 @@ mod tests {
 			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
 			assert!(pending.is_empty());
 		}
-		if !pack && transcode::enabled() {
+		if !pack {
 			assert_eq!(kept.streamed_images(), [uri]);
 		}
 		let resident = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
@@ -1263,7 +1245,7 @@ mod tests {
 		let _ = renderer.prepare_environment(&world);
 		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
 		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
-		let key = (transcode::image_key(uri), TextureUse::Color);
+		let key = (uri.to_string(), TextureUse::Color);
 		let (started, ready) = mpsc::channel();
 		let (release, wait) = mpsc::channel();
 		let loader = renderer.with_assets(renderer.assets.clone());
@@ -1308,7 +1290,7 @@ mod tests {
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
 		let uri = "rbxasset://missing.mesh";
 		let assets = renderer.assets.without_fetches();
-		assert!(assets.with_offline(true).fetch_mesh(uri).is_err());
+		assert!(assets.with_offline(true).fetch(uri).is_err());
 		assert_eq!(assets.blocked_fetch(), Some(uri));
 		assert!(renderer.assets.blocked_fetch().is_none());
 
@@ -1400,7 +1382,7 @@ mod tests {
 		let held = Mutex::default();
 		for _ in 0..2 {
 			assert!(maps.pending(&renderer, "rbxasset://missing.png", TextureUse::Color, &held));
-			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml", true, &held));
+			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml"));
 			assert!(renderer.surface_image(super::super::SURFACE_ALBEDO).err().unwrap().is::<Pending>());
 		}
 		assert_eq!(receive.try_iter().count(), 3);

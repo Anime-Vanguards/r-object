@@ -146,7 +146,7 @@ struct CostArgs {
 	/// Graphics quality level 1-21 (Studio edit scale, default 21)
 	#[arg(long)]
 	quality: Option<u32>,
-	/// Client graphics slider level 1-10 (SavedQualityLevel bars mapped to engine 1-21: bar 1 -> 1 / 300 studs, bar 2 -> 4 / 450 studs, ..., bar 10 -> 21)
+	/// Client graphics slider level 1-10 (spread evenly over engine levels 1-21: bar 1 -> 1, bar 5 -> 10, bar 10 -> 21)
 	#[arg(long, value_name = "1-10", conflicts_with_all = ["quality", "lod"])]
 	client_quality: Option<u32>,
 	/// Frustum culling only (no occlusion culling)
@@ -913,12 +913,7 @@ fn playback_args(args: &TimelineArgs) -> Result<PlaybackInput> {
 	let changed = args.changes.is_some_and(|changes| !changes.set.is_empty() || !changes.tween.is_empty() || !changes.parent.is_empty());
 	// the command's own setting goes in its job: a running service's environment is not the caller's
 	let salt = std::env::var("R_OBJECT_PARTICLE_SALT").unwrap_or_default();
-	// seconds a texture is drawn from its first pack after its first particles (Playback::texture_streaming)
-	let streaming = match std::env::var("R_OBJECT_TEXTURE_STREAMING") {
-		Ok(value) if !value.trim().is_empty() => value.trim().parse::<f32>().ok().filter(|seconds| seconds.is_finite() && *seconds >= 0.0).context("R_OBJECT_TEXTURE_STREAMING: seconds, 0 or more")?,
-		_ => 0.0,
-	};
-	let has_cli_overrides = !args.emit.is_empty() || !args.enable.is_empty() || !args.disable.is_empty() || changed || !salt.is_empty() || streaming > 0.0;
+	let has_cli_overrides = !args.emit.is_empty() || !args.enable.is_empty() || !args.disable.is_empty() || changed || !salt.is_empty();
 	if args.playback.is_none() && args.time.is_none() && !has_cli_overrides {
 		return Ok(PlaybackInput::default());
 	}
@@ -935,7 +930,6 @@ fn playback_args(args: &TimelineArgs) -> Result<PlaybackInput> {
 	if !salt.is_empty() {
 		overlay.salt = salt;
 	}
-	overlay.texture_streaming = streaming;
 	// <path>[=value][@seconds]; a quoted segment (["a=b@c"]) may hold either sign
 	let split = |spec: &str| -> Result<(String, Option<String>, f32)> {
 		let mut quote: Option<char> = None;

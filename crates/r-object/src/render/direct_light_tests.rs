@@ -1,6 +1,6 @@
-//! The direct light as a Roblox client draws it (notes/render.md "Direct specular"): the sun on plates of known
-//! roughness, metalness and normal, read as radiance and held against the law the client's scene target gave
-//! (fixtures/sun-highlights.luau is its picture). Scenes that need no Roblox content.
+//! The direct light: the sun on plates of known roughness, metalness and normal, read as radiance and held against the
+//! microfacet model mesh.wgsl's `direct_light` is (GGX, Smith's masking in Schlick's form, Schlick's Fresnel), worked out
+//! here on its own. Scenes that need no Roblox content.
 
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -9,8 +9,6 @@ use rbx_dom_weak::types::{ContentId, Enum, Vector3};
 
 /// How far the camera stands from the plates, in studs.
 const DISTANCE: f32 = 20.0;
-/// A plate's light at Brightness 1 where a texture's white reflects all of it: 1.0037 of a part's white over 1.02367.
-const SUN: f32 = 1.0037 / 1.02367;
 
 struct Kit {
 	renderer: Renderer,
@@ -66,14 +64,14 @@ fn frame(place: Place) -> (Vec3, [Vec3; 3]) {
 	(view, [x, normal.cross(x), normal])
 }
 
-/// The law: what a plate reflects of the sun at Brightness 1, EnvironmentSpecularScale `scale`.
+/// The model: what a plate reflects of the sun at Brightness 1, EnvironmentSpecularScale `scale`.
 fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (view, [x, y, normal]) = frame(place);
-	let fade = 1.0 - DISTANCE / 1200.0;
+	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
 	let (albedo, metalness, roughness) = match plate.maps {
-		Some((color, metalness, roughness)) => (color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
-		None if plate.decal => (0.0, 0.0, 0.2383),
-		None => (1.02367 * (plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
+		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
+		None if plate.decal => (0.0, 0.0, materials::DECAL_ROUGHNESS),
+		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = match (plate.maps, plate.normal) {
@@ -81,16 +79,18 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		_ => Vec2::ZERO,
 	};
 	let up = if plate.normal.is_some() { (1.0 - slope.length_squared()).sqrt() } else { 1.0 };
-	let n = (x * (slope.x * fade) + y * (slope.y * fade) + normal * (1.0 + (up - 1.0) * fade)).normalize();
+	let n = (x * slope.x + y * slope.y + normal * up).normalize();
 	let half = (view + sun()).normalize();
-	let (nl, nh, vh) = (n.dot(sun()).max(0.0), n.dot(half), view.dot(half));
+	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
 	let m = metalness * scale * fade;
 	let f0 = 0.04 * (1.0 - m) + albedo * m;
 	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
-	let alpha = (0.089 + 0.911 * roughness).powi(2);
+	let r = roughness.max(0.089);
+	let (alpha, k) = (r * r, (r + 1.0).powi(2) / 8.0);
+	// per π of the sun's radiance, as the diffuse term is
 	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
-	let lobe = d * (1.0 + alpha * alpha) * 8.0 / ((1.0 + 3.0 * nh) * (1.0 + 6.0 * vh));
-	SUN * nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + lobe * f)
+	let lobe = d * 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + lobe * f)
 }
 
 impl Kit {
@@ -215,10 +215,9 @@ const PLACES: [Place; 6] = [
 ];
 
 /// A SurfaceAppearance's plates of four roughnesses, dielectrics and metals, at and round the sun's mirror direction and
-/// up to 130 degrees of view: GGX at (0.089 + 0.911 roughness)², its level, its visibility of n·h and v·h alone,
-/// Schlick's rise from 0.04 or the metal's colour, the diffuse light giving up the Fresnel's share.
+/// up to 130 degrees of view.
 #[test]
-fn the_sun_s_light_is_the_client_s_law() {
+fn the_sun_s_light_is_the_microfacet_model() {
 	let kit = Kit::new("law");
 	for place in PLACES {
 		for roughness in [77u8, 128, 190, 255] {
@@ -231,10 +230,9 @@ fn the_sun_s_light_is_the_client_s_law() {
 	}
 }
 
-/// Parts without textures: SmoothPlastic's roughness is 0.4, a part's colour is 1.02367 of a texture's, and a Decal
-/// shines at 0.2383 whatever its part's.
+/// Parts without textures shine at their material's roughness, a Decal at its own whatever its part's.
 #[test]
-fn parts_and_decals_shine_as_the_client_s() {
+fn parts_and_decals_shine_at_their_roughness() {
 	let kit = Kit::new("parts");
 	for place in PLACES {
 		kit.check("black SmoothPlastic", part(272, 0), place, 0.0, 0.02);
@@ -245,8 +243,8 @@ fn parts_and_decals_shine_as_the_client_s() {
 	}
 }
 
-/// A normal map leans a surface by its texel times 1 - depth / 1200, 127 of 255 being none of it, and a
-/// SurfaceAppearance without one leaves it as it is: on smooth plates a tenth of a degree is seen.
+/// A normal map leans a surface by its texel, 127 of 255 being none of it, and a SurfaceAppearance without one leaves it
+/// as it is.
 #[test]
 fn normal_maps_lean_as_documented() {
 	let kit = Kit::new("normals");

@@ -1152,9 +1152,8 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 	// never written: the grid's own image is drawn from above, cost::run)
 	let cameras_only = job.cost.as_ref().is_some_and(|options| options.no_images || options.grid.is_some());
 	// GUI content (r-interface's renders) before taking a GPU slot, and meanwhile the scene's downloads fetched
-	// many at a time (Assets::warm: assetdelivery's batch endpoint) rather than a round trip per file and
-	// transcode pack as drawing asks for each: the Lift an Egg map's 615 files (76 MB) from an empty
-	// cache took 4-6 s so against 31-41 s. A scene the service has loaded before has its files already;
+	// many at a time (Assets::warm: assetdelivery's batch endpoint) rather than a round trip per file
+	// as drawing asks for each. A scene the service has loaded before has its files already;
 	// otherwise, all cached, the check takes ~20 ms.
 	let mut warnings = scene.warnings.clone();
 	if !cameras_only {
@@ -1162,7 +1161,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 			let warming = (!cached).then(|| {
 				scope.spawn(|| {
 					let start = Instant::now();
-					renderer.assets.warm(&crate::render::downloads(&scene), &crate::render::transcode_packs);
+					renderer.assets.warm(&crate::render::downloads(&scene));
 					start.elapsed().as_secs_f64() * 1000.0
 				})
 			});

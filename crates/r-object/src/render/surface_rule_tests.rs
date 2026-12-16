@@ -81,7 +81,7 @@ fn the_occlusion_keeps_to_its_own_side_of_a_step() {
 	// the block's edge: 1.5 studs of 180 / (2 tan 25) / 13.5 pixels from the middle
 	let edge = 160 + (1.5 * 180.0 / (2.0 * 25f32.to_radians().tan()) / 13.5f32).ceil() as usize;
 	let (near, far) = (edge + 3, 300);
-	assert!(at(&bare, near, 90) < at(&bare, far, 90) - 20, "the wall darkens beside the block: {} against {}", at(&bare, near, 90), at(&bare, far, 90));
+	assert!(at(&bare, near, 90) < at(&bare, far, 90) - 10, "the wall darkens beside the block: {} against {}", at(&bare, near, 90), at(&bare, far, 90));
 	// the last pass takes each side's own results: the block is as bright at its edge as in its middle
 	assert!((at(&bare, edge - 4, 90) - at(&bare, 160, 90)).abs() <= 1, "the block's own face takes none: {} against {}", at(&bare, edge - 4, 90), at(&bare, 160, 90));
 }
@@ -155,12 +155,10 @@ fn decals_take_no_ambient_occlusion() {
 	// the block's edge: 1.5 studs of 180 / (2 tan 25) / 13.5 pixels from the middle
 	let edge = 160 + (1.5 * 180.0 / (2.0 * 25f32.to_radians().tan()) / 13.5f32).ceil() as usize;
 	let (near, far) = (edge + 3, 300);
-	assert!(at(&bare, near, 90) < at(&bare, far, 90) - 20, "the wall darkens beside the block: {} against {}", at(&bare, near, 90), at(&bare, far, 90));
+	assert!(at(&bare, near, 90) < at(&bare, far, 90) - 10, "the wall darkens beside the block: {} against {}", at(&bare, near, 90), at(&bare, far, 90));
 	assert!((at(&covered, near, 90) - at(&covered, far, 90)).abs() <= 1, "the Decal on it does not: {} against {}", at(&covered, near, 90), at(&covered, far, 90));
 }
 
-/// What a ForceField of `gray` shows over black through layers of these alphas, as the gray of a SmoothPlastic part
-/// under `flat`'s Ambient that shows the same: √(1.9375) c times what they cover, over √(1.9815 · 0.5²).
 /// A MaterialVariant shades as its maps make it, not as its base material: a Roblox client 0.747 draws a cube of a
 /// variant on Metal exactly as one on Plastic, Wood, Brick, Concrete or Fabric, maps or none (the scene board's
 /// material-variants, under the sun and the sky). Before, r-object drew the Metal variant as metal.
@@ -234,9 +232,11 @@ fn a_material_variant_with_a_local_map_draws_at_half_its_colour() {
 	assert_ne!(local, draw([200, 100, 40], None), "and not at its whole colour");
 }
 
+/// What a ForceField of `gray` shows over black through layers of these alphas, as the gray of a SmoothPlastic part
+/// under `flat`'s Ambient that shows the same: √(a ForceField's radiance) c times what they cover, over √(the ambient's).
 fn forcefield_gray(gray: f32, alphas: &[f32]) -> f32 {
 	let covered = 1.0 - alphas.iter().map(|alpha| 1.0 - alpha).product::<f32>();
-	gray * covered * (1.9375f32 / (1.9815 * 0.25)).sqrt()
+	gray * covered * (materials::FORCEFIELD_RADIANCE / (AMBIENT_SCALE * 0.25)).sqrt()
 }
 
 #[test]

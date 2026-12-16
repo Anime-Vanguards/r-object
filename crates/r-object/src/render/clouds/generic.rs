@@ -27,12 +27,13 @@ pub const TUNING: Tuning = Tuning {
 };
 
 /// The layer as clouds.wgsl has it: studs a unit, the planet's radius and the shell round its centre
-/// (in units), the shape volume's tile
+/// (in units), the shape volume's tile. Our own choice: a layer 6,000 to 14,000 studs up on a planet wide enough to
+/// bend it down to the horizon slowly, its pattern repeating every 100,000 studs.
 const STUDS: f32 = 4000.0;
 const PLANET: f32 = 1000.0;
 const BOTTOM: f32 = 1001.5;
-const TOP: f32 = 1004.0;
-const TILE: f32 = 32.0;
+const TOP: f32 = 1003.5;
+const TILE: f32 = 25.0;
 /// The share of the sun's light the clouds leave however thick they are (`cloud-sun-cover`: 0.50-0.52
 /// of the light under any cloud thick enough, in Studio)
 const FLOOR: f32 = 0.5;

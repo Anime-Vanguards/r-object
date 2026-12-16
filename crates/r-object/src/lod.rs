@@ -11,11 +11,8 @@
 //!   quality level; no hysteresis, one frame late).
 //! - RenderFidelity Performance takes every level the file has; Automatic only its high-quality
 //!   levels (the header's count: uploads that mark one stay at full detail); Precise, and
-//!   SpecialMeshes, full detail (l12, l13, l15). The file is the one a client draws: the mesh's
-//!   level-of-detail representation (r_object_assets::Assets::fetch_mesh), which gives a mesh uploaded
-//!   without a chain, or with a chain older than FileMesh 4.00, five levels Roblox made and their
-//!   high-quality count (the sim client drew those triangle for triangle: notes/cost.md "Levels of
-//!   detail"). Shadows are drawn at full detail whatever level the view draws a mesh at
+//!   SpecialMeshes, full detail (l12, l13, l15). The file is the mesh's upload: one
+//!   uploaded without a chain of levels is drawn at full detail at every distance. Shadows are drawn at full detail whatever level the view draws a mesh at
 //!   (render::levels keeps the shadow maps on the shared preparation).
 //! - Below quality 19 a part farther from the camera than the quality's view distance (to its box,
 //!   whatever the field of view) is not drawn, and at every quality a part too small on screen is
@@ -38,11 +35,9 @@ pub const LEVEL_DISTANCES: [f32; 4] = [250.0, 500.0, 2000.0, 3000.0];
 /// chain): what `r-object cost` counts where that file did not load (offline without it).
 pub const RUNTIME_LEVELS: [f32; 5] = [1.0, 4016.0 / 8192.0, 1962.0 / 8192.0, 812.0 / 8192.0, 394.0 / 8192.0];
 
-/// Roblox client 10-bar `SavedQualityLevel` (bars 1–10) mapped to engine `EditQualityLevel` (1–21),
-/// derived from Roblox's client settings script (`floor(21 * bar / 10)` with bar 1 held at 1) rather
-/// than measured directly in Studio or a player client. Bar 1 maps to engine 1 (300 studs), bar 2 to
-/// engine 4 (450 studs, below Studio's edit shadow/bloom switches), through bar 10 = engine 21.
-pub const CLIENT_TO_ENGINE_QUALITY: [u32; 10] = [1, 4, 6, 8, 10, 12, 14, 16, 18, 21];
+/// The graphics slider's ten bars spread evenly over the engine's 21 quality levels, the first at 1 and the last at 21:
+/// r-object's own choice (Roblox doesn't document which level a bar sets).
+pub const CLIENT_TO_ENGINE_QUALITY: [u32; 10] = [1, 3, 5, 8, 10, 12, 14, 17, 19, 21];
 
 /// Maps a Roblox client graphics slider bar (1–10) to the engine quality level (1–21).
 pub fn client_to_engine_quality(bar: u32) -> u32 {
@@ -253,7 +248,7 @@ mod tests {
 		assert_eq!(Lod::parse("roblox").unwrap(), Lod { quality: 21, cull: true });
 		assert_eq!(Lod::parse("roblox:4").unwrap(), Lod { quality: 4, cull: true });
 		assert_eq!(Lod::parse("client").unwrap(), Lod { quality: 21, cull: true });
-		let expected_bars = [(1, 1), (2, 4), (3, 6), (4, 8), (5, 10), (6, 12), (7, 14), (8, 16), (9, 18), (10, 21)];
+		let expected_bars = [(1, 1), (2, 3), (3, 5), (4, 8), (5, 10), (6, 12), (7, 14), (8, 17), (9, 19), (10, 21)];
 		for (bar, engine) in expected_bars {
 			let spec = format!("client:{bar}");
 			assert_eq!(client_to_engine_quality(bar), engine, "client bar {bar}");

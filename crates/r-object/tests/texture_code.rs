@@ -12,7 +12,7 @@ const OUTSIDE: &[&str] = &[
 	"MaterialKey",
 	"Renderer",
 	"ClipStandIns",
-	// what to download ahead of a render, and which textures a material has (transcode.rs): names, not texels
+	// what to download ahead of a render, and which textures a material has (downloads.rs): names, not texels
 	"materials::SHADING_FORCEFIELD",
 	"materials::built_in_textures",
 	"materials::params",
@@ -27,13 +27,10 @@ const OUTSIDE: &[&str] = &[
 	"wgpu::Extent3d",
 	// errors
 	"anyhow",
-	// the sources' bytes: an asset's downloads never change, and which transcode version one is of is
-	// checked before anything made of it is kept (texels::Made)
+	// the sources' bytes: an asset's downloads never change
 	"r_object_assets",
 	"self.assets.config",
 	"self.assets.fetch",
-	"self.assets.fetch_original",
-	"self.assets.fetch_transcode_versioned",
 	// in the file's name
 	"self.gpu.supports_bc",
 ];
@@ -215,7 +212,4 @@ fn code_left_out_of_the_texture_code_is_found() {
 	assert_eq!(with("fn f(&self) { self.upscale(); self.gpu.compress_blocks(); }\n"), names(&["self.upscale", "self.gpu.compress_blocks"]));
 	assert_eq!(with("fn f() { rayon::join(a, b); }\n"), names(&["rayon::join"]));
 	assert_eq!(with("// super::composite::blend\nconst A: &str = \"super::composite::blend\";\n"), BTreeSet::new());
-	// a hashed file that left the list: what the others use of it is found
-	let without: Vec<(String, String)> = hashed().into_iter().filter(|(file, _)| file != "src/render/transcode.rs").collect();
-	assert!(left_out(&without).iter().any(|used| used.starts_with("transcode::")));
 }

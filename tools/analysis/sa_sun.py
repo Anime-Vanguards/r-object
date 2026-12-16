@@ -1,7 +1,5 @@
-"""The direct specular law as it stood until the metal round (notes/render.md "Direct specular")
-against sa-sun's spheres, and meshpart-terms per part (notes/render.md "MeshParts"). The law r-object draws
-now was read in a client's scene target (SUNBRDF, 2026-11-29); tools/analysis/direct_specular.py scores
-it on sa-sun, metal-sun, ibl-scale and sun-grazing.
+"""A direct specular law fitted to sa-sun's spheres in Studio's pictures, and meshpart-terms per part. r-object draws the
+standard GGX model instead (docs/rendering.md "Direct specular"); this shows how far a fit is from it.
 
     python tools/analysis/sa_sun.py fit [lowest roughness]     fit [w, g, c, kk] bin by bin
     python tools/analysis/sa_sun.py law [w,g,c,kk]              a law's ratios per sphere and band (default: r-object's)
@@ -9,14 +7,13 @@ it on sa-sun, metal-sun, ibl-scale and sun-grazing.
     python tools/analysis/sa_sun.py terms                       meshpart-terms: Studio's radiance and Studio / r-object per part
 
 The law: GGX of width a = w + (1 - w) r^2, Schlick-GGX visibility with k = kk (r + 1)^2 / 8, the
-dielectric reflectance 0.039 g (1 + c a^2), times 1 + F0 (1 / E - 1) with E Studio's split-sum table at
+dielectric reflectance 0.039 g (1 + c a^2), times 1 + F0 (1 / E - 1) with E the split-sum table at
 the prefiltered level's roughness (0.075 + 0.9 r). Each bin is one view, sphere and 10-degree band of
 the half angle (sa-sun's black spheres: the sun's specular alone), weighted alike in log ratio, so the
 lobe's tail counts as much as its core. Replay the experiments first (`r-object studio calibrate sa-sun`,
 `meshpart-terms`).
 """
 
-import glob
 import json
 import math
 import os
@@ -28,6 +25,7 @@ from PIL import Image
 from scipy import ndimage
 from scipy.optimize import least_squares
 
+from ibl import split_sum_table
 from tone import GRID as _xs, TONED as _ys
 
 R_OBJECT = os.path.join("target", "release", "r-object.exe")
@@ -41,15 +39,7 @@ R_OBJECT_LAW = [0.038, 1.10, 1.0, 1.17]
 SPHERES = [(f"sa_r{r}", r / 255) for r in [22, 43, 61, 76, 115, 130, 149, 168, 202, 255]] + [("ball272", 0.41), ("ball256", 0.6), ("mesh272", 0.41), ("mesh256", 0.6)]
 
 
-def studio_table():
-	"""Studio's split-sum table, [n.v row, roughness column] -> (scale, bias)."""
-	paths = sorted(glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Versions\*\PlatformContent\pc\textures\brdfLUT.dds")), key=os.path.getmtime)
-	data = open(paths[-1], "rb").read()
-	size = int.from_bytes(data[16:20], "little")
-	return np.frombuffer(data[148 : 148 + size * size * 4], dtype=np.float16).astype(np.float64).reshape(size, size, 2)
-
-
-TABLE = studio_table()
+TABLE = split_sum_table()
 
 
 def table(ndv, rough):

@@ -145,7 +145,7 @@ pub struct CostOptions {
 	/// Graphics quality level 1-21 (21 when absent: Studio's edit quality, where most was measured).
 	pub quality: Option<u32>,
 	/// Client graphics slider bar 1-10 (`SavedQualityLevel`), mapped to engine quality 1-21 via
-	/// [`crate::lod::client_to_engine_quality`] (bar 2 -> engine 4, 450 studs).
+	/// [`crate::lod::client_to_engine_quality`] (an even spread: bar 3 -> engine 5, 470 studs).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub client_quality: Option<u32>,
 	/// Frustum culling only.
@@ -2475,7 +2475,7 @@ mod tests {
 	}
 
 	#[test]
-	fn client_quality_bar_2_uses_engine_4_450_studs_while_edit_quality_2_uses_300_studs() {
+	fn a_client_quality_bar_is_spread_over_the_engine_levels() {
 		let mut model = ModelBuilder::new("QualityDist");
 		model.part(&PartSpec { name: "Near".into(), cframe: Affine3A::from_translation(Vec3::new(-40.0, 0.0, -100.0)), size: Vec3::splat(20.0), ..Default::default() });
 		model.part(&PartSpec { name: "Far".into(), cframe: Affine3A::from_translation(Vec3::new(40.0, 0.0, -380.0)), size: Vec3::splat(20.0), ..Default::default() });
@@ -2486,23 +2486,23 @@ mod tests {
 		let cam = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, -100.0], fov: 70.0 }.place(None, 1920, 1080);
 
 		let edit2 = CostOptions { quality: Some(2), ..Default::default() };
-		let client2 = CostOptions { client_quality: Some(2), ..Default::default() };
+		let client3 = CostOptions { client_quality: Some(3), ..Default::default() };
 		let client1 = CostOptions { client_quality: Some(1), ..Default::default() };
 
 		let v_e2 = Analysis::new(&scene, &document, &assets, &edit2).view("v", &cam, 16.0 / 9.0, &edit2);
-		let v_c2 = Analysis::new(&scene, &document, &assets, &client2).view("v", &cam, 16.0 / 9.0, &client2);
+		let v_c3 = Analysis::new(&scene, &document, &assets, &client3).view("v", &cam, 16.0 / 9.0, &client3);
 		let v_c1 = Analysis::new(&scene, &document, &assets, &client1).view("v", &cam, 16.0 / 9.0, &client1);
 
 		assert_eq!(v_e2.visible.parts, 1);
-		assert_eq!(v_c2.visible.parts, 2);
+		assert_eq!(v_c3.visible.parts, 2);
 		assert_eq!(v_c1.visible.parts, 1);
 
 		let q_e2 = prices::Quality::of_scale(edit2.quality(), edit2.client_quality, true);
-		let q_c2 = prices::Quality::of_scale(client2.quality(), client2.client_quality, true);
+		let q_c3 = prices::Quality::of_scale(client3.quality(), client3.client_quality, true);
 		assert_eq!((q_e2.scale, q_e2.view_distance, q_e2.mapping_basis), ("edit", 300.0, None));
-		assert_eq!((q_c2.scale, q_c2.client_level, q_c2.level, q_c2.view_distance), ("client", Some(2), 4, 450.0));
-		assert!(q_c2.mapping_basis.is_some_and(|s| s.contains("unmeasured")));
-		assert!(!q_c2.sun_shadows && !q_c2.per_pixel_lights && !q_c2.bloom);
+		assert_eq!((q_c3.scale, q_c3.client_level, q_c3.level, q_c3.view_distance), ("client", Some(3), 5, 470.0));
+		assert!(q_c3.mapping_basis.is_some_and(|s| s.contains("unmeasured")));
+		assert!(!q_c3.sun_shadows && !q_c3.per_pixel_lights && !q_c3.bloom);
 		let _ = std::fs::remove_dir_all(&state);
 	}
 

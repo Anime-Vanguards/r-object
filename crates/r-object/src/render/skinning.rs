@@ -539,7 +539,6 @@ impl Renderer {
 				bind: Some(bind.vertex_buffer.clone()),
 				decal_faces: None,
 				vertex_alpha: bind.vertex_alpha,
-				own_tangents: bind.own_tangents,
 				bytes: bytes.len() as u64,
 				proof: proof.clone(),
 				_pooled: guard,
@@ -625,7 +624,6 @@ impl Renderer {
 			bind: Some(bind.vertex_buffer.clone()),
 			decal_faces: None,
 			vertex_alpha: bind.vertex_alpha,
-			own_tangents: bind.own_tangents,
 			bytes: bytes.len() as u64,
 			proof,
 			_pooled: None,
@@ -657,7 +655,7 @@ impl Renderer {
 				}
 			}
 			// the file Renderer::load_mesh draws, whose vertices these weights follow
-			None => match self.assets.fetch_mesh(uri) {
+			None => match self.assets.fetch(uri) {
 				Ok(fetched) => (fetched, StampProof::Remote, true),
 				Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
 			},

@@ -1,18 +1,13 @@
 //! Textures kept on disk as the GPU takes them (`<state dir>/textures/<code>/<key>.tex`): a downloaded
-//! asset's texture (its transcode, or its upload decoded, mip-mapped and block-compressed as r-object does
-//! it) with every level's rows padded to wgpu's copy alignment. One found there goes up with one read
-//! into a staging buffer and one copy per level; made, it went through the asset cache's pack files
-//! (a transcode is 3-6 of them), their zstd and KTX2 decoding and a staging allocation per level: a
-//! fight recording's 145 particle and beam textures took 290 ms of CPU that way, a map's 67 materials
-//! 80 ms of their first frame.
+//! asset's texture (its upload decoded, mip-mapped and block-compressed as r-object does it) with every level's rows padded to wgpu's copy alignment. One found there goes up with one read
+//! into a staging buffer and one copy per level, without decoding and compressing it again.
 //!
-//! Downloaded assets are keyed by URI (an asset id's download is cached for good in r-object-assets, a
-//! transcode's too). Local files (`file://` or plain paths) are keyed by the BLAKE3 hash of their
+//! Downloaded assets are keyed by URI (an asset id's download is cached for good in r-object-assets). Local files (`file://` or plain paths) are keyed by the BLAKE3 hash of their
 //! raw bytes (`local:v1`), so an unchanged local texture skips PNG/JPEG decode, mip generation and
 //! BC encoding across renders and wakes (and streams mips through `render::residency`), while a file
 //! rewritten in place produces a new key automatically. Studio's own content and composites are made
 //! every time. `<code>` is a hash of the code that makes a texture's texels (build.rs:
-//! render::texels, the transcodes' code and which representations are asked for, r-object-image and its
+//! render::texels, r-object-image and its
 //! locked dependencies), so another build's textures never stand in for this one's, and a rebuild
 //! that changed none of it finds them all. Only a texture made from the sources its name stands for
 //! is kept (texels::Made::kept). The least recently used go past [`budget`]; another code's folder a
@@ -25,7 +20,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
@@ -52,16 +46,16 @@ const MARK_USED_EVERY: Duration = Duration::from_secs(3600);
 
 static LAST_PRUNE: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Whether the texture of `key` (a texture cache key: a URI or a transcode layer's) is made from a
+/// Whether the texture of `key` (a texture cache key: a URI or an EmissiveMask's) is made from a
 /// downloaded asset, which never changes.
 pub(super) fn cacheable(key: &str) -> bool {
-	let source = super::transcode::key_source(key);
+	let source = super::downloads::key_source(key);
 	!key.contains('#') && matches!(r_object_assets::ContentId::parse(source), Ok(r_object_assets::ContentId::Asset { .. }))
 }
 
-/// The local file path a texture key names (no `#` fragment, composite or transcode layer).
+/// The local file path a texture key names (no `#` fragment, composite or mask).
 fn local_file_path(key: &str) -> Option<PathBuf> {
-	if key.contains('#') || key.starts_with(super::composite::KEY_PREFIX) || super::transcode::key_source(key) != key {
+	if key.contains('#') || key.starts_with(super::composite::KEY_PREFIX) || super::downloads::key_source(key) != key {
 		return None;
 	}
 	match r_object_assets::ContentId::parse(key) {
@@ -86,11 +80,9 @@ fn name(key: &str, usage: TextureUse, bc: bool) -> String {
 	format!("{}.tex", &hash.to_hex()[..32])
 }
 
-/// The file name of a downloaded asset's texture: [`name`] with the transcode version and GPU formats
-/// the fetch asks for. A layer key says them too, but from the environment's setting, which a caller's
-/// own asset config need not follow.
-fn asset_name(key: &str, usage: TextureUse, bc: bool, config: &r_object_assets::AssetConfig) -> String {
-	name(&format!("{key}\n{}\n{:?}", config.transcode_version.name(), config.transcode_target), usage, bc)
+/// The file name of a downloaded asset's texture ([`name`]).
+fn asset_name(key: &str, usage: TextureUse, bc: bool) -> String {
+	name(key, usage, bc)
 }
 
 /// The file name a local file with `bytes` drawn as `usage` is kept under, keyed by its content (and apart when it
@@ -208,45 +200,9 @@ pub(super) fn max_base(format: r_object_image::PixelFormat, width: u32, height: 
 	base
 }
 
-/// Backing storage for a resident texture's mip levels.
-enum Backing {
-	/// A pre-cooked `.tex` file kept open on disk.
-	TexFile(Mutex<std::fs::File>),
-	/// Progressive KTX2 transcode packs decoded on demand straight into GPU staging (no `.tex` write).
-	Ktx2Packs(Ktx2Source),
-}
-
-pub(super) struct Ktx2Source {
-	assets: r_object_assets::Assets,
-	uri: String,
-	transcode: r_object_assets::Transcode,
-	pack_table: Vec<(u32, u32)>,
-	pack0: Arc<r_object_image::Image>,
-	lock: Mutex<()>,
-}
-
-pub(super) enum SourceGuard<'a> {
-	TexFile(parking_lot::MutexGuard<'a, std::fs::File>),
-	Ktx2Packs { ktx: &'a Ktx2Source, _lock: parking_lot::MutexGuard<'a, ()> },
-}
-
-pub(super) enum SourceAccess<'a> {
-	TexFile(&'a mut std::fs::File),
-	Ktx2Packs(&'a Ktx2Source),
-}
-
-impl SourceGuard<'_> {
-	pub(super) fn access(&mut self) -> SourceAccess<'_> {
-		match self {
-			SourceGuard::TexFile(file) => SourceAccess::TexFile(file),
-			SourceGuard::Ktx2Packs { ktx, .. } => SourceAccess::Ktx2Packs(ktx),
-		}
-	}
-}
-
-/// A kept texture's source (an open `.tex` file or on-demand progressive KTX2 packs) and its header.
+/// A kept texture's open `.tex` file and its header.
 pub(crate) struct Source {
-	backing: Backing,
+	file: Mutex<std::fs::File>,
 	format: r_object_image::PixelFormat,
 	width: u32,
 	height: u32,
@@ -259,34 +215,10 @@ impl Source {
 	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
 	pub(super) fn repack_strings(&mut self) {
 		self.label = self.label.as_str().to_owned();
-		if let Backing::Ktx2Packs(ktx) = &mut self.backing {
-			ktx.uri = ktx.uri.as_str().to_owned();
-		}
 	}
 
-	/// Whether this source fetches progressive KTX2 packs on demand rather than reading a whole `.tex`.
-	pub(super) fn is_partial(&self) -> bool {
-		matches!(self.backing, Backing::Ktx2Packs(_))
-	}
-
-	/// Appends every pack (`pack > 0`) intersecting mip levels `[base, levels)` that is not yet cached.
-	pub(super) fn collect_missing_packs(&self, base: u32, out: &mut Vec<r_object_assets::Download>) {
-		let Backing::Ktx2Packs(ktx) = &self.backing else {
-			return;
-		};
-		let base = base.min(self.max_base);
-		for (pack_idx, &(start, count)) in ktx.pack_table.iter().enumerate() {
-			if pack_idx > 0 && start + count > base && !ktx.assets.transcode_pack_cached(&ktx.uri, ktx.transcode, pack_idx as u32) {
-				out.push(r_object_assets::Download::TranscodePack(ktx.uri.clone(), ktx.transcode, pack_idx as u32));
-			}
-		}
-	}
-
-	pub(super) fn lock(&self) -> SourceGuard<'_> {
-		match &self.backing {
-			Backing::TexFile(file) => SourceGuard::TexFile(file.lock()),
-			Backing::Ktx2Packs(ktx) => SourceGuard::Ktx2Packs { ktx, _lock: ktx.lock.lock() },
-		}
+	pub(super) fn lock(&self) -> parking_lot::MutexGuard<'_, std::fs::File> {
+		self.file.lock()
 	}
 
 	/// Its levels from `base` on: their bytes in the file as copied (rows padded) and as held (the
@@ -298,59 +230,12 @@ impl Source {
 	}
 
 	/// Reads its levels from `base` on into `staging` (as long as their span).
-	pub(super) fn read_into(&self, mut access: SourceAccess<'_>, base: u32, staging: &mut [u8]) -> Result<()> {
+	pub(super) fn read_into(&self, file: &mut std::fs::File, base: u32, staging: &mut [u8]) -> Result<()> {
 		use std::io::Seek;
 		let (levels, _) = layout(self.format, self.width, self.height, self.levels);
-		match &mut access {
-			SourceAccess::TexFile(file) => file
-				.seek(std::io::SeekFrom::Start(HEADER as u64 + levels[base as usize].offset))
-				.and_then(|_| file.read_exact(staging))
-				.map_err(|error| anyhow::anyhow!("{}: reading its kept levels: {error}", self.label)),
-			SourceAccess::Ktx2Packs(ktx) => {
-				let base_offset = levels[base as usize].offset;
-				for (pack_idx, &(start, count)) in ktx.pack_table.iter().enumerate() {
-					if start + count <= base {
-						continue;
-					}
-					let owned;
-					let decoded: &r_object_image::Image = if pack_idx == 0 {
-						&ktx.pack0
-					} else {
-						let (fetched, _) = ktx.assets.fetch_transcode_versioned(&ktx.uri, ktx.transcode, pack_idx as u32).map_err(|error| anyhow::anyhow!("{}: transcode pack {pack_idx}: {error}", self.label))?;
-						owned = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{}: transcode pack {pack_idx}: {error}", self.label))?;
-						&owned
-					};
-					let converted;
-					let img = if self.format == r_object_image::PixelFormat::Rgba8 && decoded.format != r_object_image::PixelFormat::Rgba8 {
-						converted = r_object_image::to_rgba8(decoded);
-						&converted
-					} else {
-						decoded
-					};
-					for level in start.max(base)..(start + count).min(self.levels) {
-						let local = (level - start) as usize;
-						let lv = &levels[level as usize];
-						let src = img.levels.get(local).ok_or_else(|| anyhow::anyhow!("{}: pack {pack_idx} missing level {level}", self.label))?;
-						let expected = (lv.row * lv.rows) as usize;
-						if src.len() < expected {
-							anyhow::bail!("{}: pack {pack_idx} level {level} truncated ({} < {expected})", self.label, src.len());
-						}
-						let dst_level = (lv.offset - base_offset) as usize;
-						let row_len = lv.row as usize;
-						let padded_len = lv.padded as usize;
-						for row in 0..lv.rows as usize {
-							let s = row * row_len;
-							let d = dst_level + row * padded_len;
-							staging[d..d + row_len].copy_from_slice(&src[s..s + row_len]);
-							if padded_len > row_len {
-								staging[d + row_len..d + padded_len].fill(0);
-							}
-						}
-					}
-				}
-				Ok(())
-			}
-		}
+		file.seek(std::io::SeekFrom::Start(HEADER as u64 + levels[base as usize].offset))
+			.and_then(|_| file.read_exact(staging))
+			.map_err(|error| anyhow::anyhow!("{}: reading its kept levels: {error}", self.label))
 	}
 
 	/// A texture of its levels from `base` on, copied by `encoder` from `staging` at `offset` (where
@@ -382,20 +267,11 @@ impl Source {
 
 	/// Its levels from `base` on, read straight into a staging buffer of their own and copied level
 	/// by level into a texture of their own.
-	pub(super) fn read(&self, gpu: &Gpu, guard: &mut SourceGuard<'_>, base: u32, room: &dyn Fn(u64) -> Result<()>) -> Result<super::resources::Held> {
-		if let SourceGuard::Ktx2Packs { ktx, .. } = guard
-			&& !ktx.assets.offline()
-		{
-			let mut missing = Vec::new();
-			self.collect_missing_packs(base, &mut missing);
-			if !missing.is_empty() {
-				ktx.assets.warm(&missing, &super::transcode_packs);
-			}
-		}
+	pub(super) fn read(&self, gpu: &Gpu, file: &mut std::fs::File, base: u32, room: &dyn Fn(u64) -> Result<()>) -> Result<super::resources::Held> {
 		let (span, bytes) = self.span(base);
 		room(bytes)?;
 		let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("texture staging"), size: span.max(4), usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
-		let read = self.read_into(guard.access(), base, &mut staging.slice(..span.max(4)).get_mapped_range_mut()[..span as usize]);
+		let read = self.read_into(file, base, &mut staging.slice(..span.max(4)).get_mapped_range_mut()[..span as usize]);
 		staging.unmap();
 		read?;
 		let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture upload") });
@@ -458,7 +334,7 @@ impl Staging {
 			}
 			let (batch, next) = rest.split_at(count);
 			rest = next;
-			let mut guards: Vec<SourceGuard<'_>> = batch.iter().map(|(_, source, _)| source.lock()).collect();
+			let mut guards: Vec<parking_lot::MutexGuard<'_, std::fs::File>> = batch.iter().map(|(_, source, _)| source.lock()).collect();
 			let todo: Vec<usize> = (0..batch.len()).filter(|&index| batch[index].0.held().is_none_or(|held| held.base > batch[index].2)).collect();
 			if todo.is_empty() {
 				continue;
@@ -495,12 +371,12 @@ impl Staging {
 					slices.push((index, &mut slice[..span]));
 					free = after;
 				}
-				let mut jobs: Vec<(SourceAccess<'_>, u32, &Source, &mut [u8])> = Vec::with_capacity(todo.len());
-				let mut by_index: Vec<Option<SourceAccess<'_>>> = guards.iter_mut().map(|guard| Some(guard.access())).collect();
+				let mut jobs: Vec<(&mut std::fs::File, u32, &Source, &mut [u8])> = Vec::with_capacity(todo.len());
+				let mut by_index: Vec<Option<&mut std::fs::File>> = guards.iter_mut().map(|guard| Some(&mut **guard)).collect();
 				for (index, slice) in slices {
 					jobs.push((by_index[index].take().expect("one read per source"), batch[index].2, batch[index].1, slice));
 				}
-				jobs.into_par_iter().try_for_each(|(access, base, source, slice)| source.read_into(access, base, slice))
+				jobs.into_par_iter().try_for_each(|(file, base, source, slice)| source.read_into(file, base, slice))
 			};
 			staging.unmap();
 			read?;
@@ -534,7 +410,7 @@ pub(super) fn open(path: &Path, label: &str) -> Option<GpuTexture> {
 	let _ = file.set_modified(SystemTime::now());
 	let flag = |bit: u32| header.flags & bit != 0;
 	let source = Source {
-		backing: Backing::TexFile(Mutex::new(file)),
+		file: Mutex::new(file),
 		format: header.format,
 		width: header.width,
 		height: header.height,
@@ -555,13 +431,12 @@ pub(super) fn open_prewarmed_remote(uri: &str, usage: TextureUse, bc: bool, conf
 	let state_dir = &config.state_dir;
 	let store_root = config.store.as_deref();
 	let dir = directory_for(state_dir);
-	let name = asset_name(uri, usage, bc, config);
+	let name = asset_name(uri, usage, bc);
 	let own = dir.join(&name);
 	let texture = open(&own, uri).or_else(|| take_kept_for(state_dir, store_root, &name, &own, uri))?;
 	mark_used_in(&dir);
-	if let Some(source) = texture.source()
-		&& let SourceGuard::TexFile(mut file) = source.lock()
-	{
+	if let Some(source) = texture.source() {
+		let mut file = source.lock();
 		use std::io::Seek;
 		let mut scratch = [0u8; 64 << 10];
 		while let Ok(read) = file.read(&mut scratch) {
@@ -575,17 +450,14 @@ pub(super) fn open_prewarmed_remote(uri: &str, usage: TextureUse, bc: bool, conf
 }
 
 impl super::Renderer {
-	/// The texture of a texture cache key: a composite's, a transcode layer's (an image asset's, else
-	/// its upload), a local image file's (kept on disk by content hash so unchanged files skip decode
+	/// The texture of a texture cache key: a composite's, a local image file's (kept on disk by content hash so unchanged files skip decode
 	/// and stream mips through `residency`), or an image's with r-object's own mips.
 	#[cfg(test)]
 	pub(super) fn make_texture(&self, uri: &str, usage: TextureUse) -> Result<GpuTexture> {
 		self.make_texture_checked(uri, usage).map(|(texture, _)| texture)
 	}
 
-	/// Like [`make_texture`], also returning `offline_fallback` (`true` when an offline view fell back
-	/// from an uncached transcode to an uploaded image, which is never persisted to `.tex` or promoted
-	/// to the shared online cache).
+	/// Like [`make_texture`], also returning `offline_fallback`.
 	#[cfg(test)]
 	pub(super) fn make_texture_checked(&self, uri: &str, usage: TextureUse) -> Result<(GpuTexture, bool)> {
 		let local_snap = super::local_snapshot_for(uri).map(|(path, snap)| {
@@ -665,7 +537,7 @@ impl super::Renderer {
 				texture.proof = proof;
 				return Ok(LoadOutcome { value: texture, keep: verified, offline_fallback: false });
 			}
-			let (image, _) = made.into_parts();
+			let image = made.into_image();
 			if let Err(err) = self.gpu_room(image.levels.iter().map(|level| level.len() as u64).sum()) {
 				return Err(LoadError::Uncached(err));
 			}
@@ -676,7 +548,7 @@ impl super::Renderer {
 			texture.proof = proof;
 			return Ok(LoadOutcome { value: texture, keep: verified, offline_fallback: false });
 		}
-		let kept = cacheable(uri).then(|| asset_name(uri, usage, self.gpu.supports_bc(), config));
+		let kept = cacheable(uri).then(|| asset_name(uri, usage, self.gpu.supports_bc()));
 		if let Some(name) = kept.as_deref().filter(|_| !config.refresh) {
 			let own = dir.join(name);
 			if let Some(texture) = open(&own, uri).or_else(|| take_kept_for(state_dir, store_root, name, &own, uri)) {
@@ -684,17 +556,8 @@ impl super::Renderer {
 				return Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false });
 			}
 		}
-		if self.partial_packs_enabled()
-			&& let Some(texture) = self.open_partial_ktx2(uri, usage)?
-		{
-			return Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false });
-		}
-		// what stands in (an upload for a transcode, an older transcode for the one asked for) is drawn
-		// but never kept on disk (texels::Made::kept): the right one is drawn once it is there
 		let made = self.texture_image(uri, usage).map_err(LoadError::Cached)?;
-		let offline_fallback = !made.exact() && self.assets.is_offline_view();
-		if !self.partial_packs_enabled()
-			&& let Some(name) = &kept
+		if let Some(name) = &kept
 			&& let Some(file) = made.kept(usage, self.gpu.supports_bc())
 		{
 			let own = dir.join(name);
@@ -705,103 +568,12 @@ impl super::Renderer {
 				return Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false });
 			}
 		}
-		let (image, stand_in) = made.into_parts();
+		let image = made.into_image();
 		self.gpu_room(image.levels.iter().map(|level| level.len() as u64).sum()).map_err(LoadError::Cached)?;
-		let mut texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
-		texture.stand_in = stand_in.map(std::sync::Arc::from);
-		Ok(LoadOutcome { value: texture, keep: true, offline_fallback })
+		let texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
+		Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false })
 	}
 
-	/// Opens a KTX2 transcode directly from pack 0 without downloading packs `1..N` or writing a
-	/// `.tex` file on disk. Multi-pack transcodes return a resident `GpuTexture` backed by
-	/// [`Backing::Ktx2Packs`]; single-pack transcodes upload straight to the GPU. Returns `Ok(None)`
-	/// when the asset has no transcode or lacks pack-0 dimension metadata (falling back to the full
-	/// path).
-	fn open_partial_ktx2(&self, uri: &str, usage: TextureUse) -> std::result::Result<Option<GpuTexture>, super::resources::LoadError> {
-		use r_object_assets::Transcode;
-		use r_object_image::PixelFormat;
-		use super::resources::LoadError;
-		let Some((layer, asset_uri)) = super::transcode::parse_layer_key(uri) else {
-			return Ok(None);
-		};
-		if super::transcode::is_first_pack(uri) {
-			return Ok(None);
-		}
-		let Ok((fetched, _version)) = self.assets.fetch_transcode_versioned(asset_uri, layer, 0) else {
-			return Ok(None);
-		};
-		let Ok(mut pack0) = r_object_image::decode(&fetched.bytes) else {
-			return Ok(None);
-		};
-		if pack0.depth != 1 || pack0.layers != 1 || pack0.levels.is_empty() {
-			return Ok(None);
-		}
-		let pack_table = r_object_image::ktx2_pack_table(&pack0);
-		if pack_table.len() <= 1 {
-			if layer == Transcode::Image && pack0.dxt5nm {
-				pack0.dxt5nm = false;
-				pack0.has_alpha = pack0.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_none_or(|alpha| alpha < 255);
-			}
-			let bytes: u64 = pack0.levels.iter().map(|level| level.len() as u64).sum();
-			self.gpu_room(bytes).map_err(LoadError::Cached)?;
-			let texture = GpuTexture::upload(&self.gpu, uri, &pack0, usage).map_err(LoadError::Cached)?;
-			return Ok(Some(texture));
-		}
-		let Some(width) = pack0.meta("transcodedWidth").and_then(|v| v.trim().parse::<u32>().ok()).filter(|&w| w > 0) else {
-			return Ok(None);
-		};
-		let Some(height) = pack0.meta("transcodedHeight").and_then(|v| v.trim().parse::<u32>().ok()).filter(|&h| h > 0) else {
-			return Ok(None);
-		};
-		let max_dim = self.gpu.device.limits().max_texture_dimension_2d;
-		if width > max_dim || height > max_dim {
-			return Ok(None);
-		}
-		let total_levels = pack_table.iter().map(|&(start, count)| start + count).max().unwrap_or(0);
-		let full_chain = 32 - width.max(height).leading_zeros();
-		if total_levels == 0 || total_levels > 32 || total_levels > full_chain {
-			return Ok(None);
-		}
-		for level in 0..total_levels {
-			if !pack_table.iter().any(|&(start, count)| (start..start + count).contains(&level)) {
-				return Ok(None);
-			}
-		}
-		let bc = self.gpu.supports_bc();
-		let block_aligned = width % 4 == 0 && height % 4 == 0;
-		let upload_format = if pack0.format != PixelFormat::Rgba8 && (!bc || !block_aligned) { PixelFormat::Rgba8 } else { pack0.format };
-		if upload_format != PixelFormat::Rgba8 && upload_format.block_bytes().is_none() {
-			return Ok(None);
-		}
-		let dxt5nm = if layer == Transcode::Image { false } else { pack0.dxt5nm };
-		let normal_rg = usage.is_normal() && upload_format == PixelFormat::Bc5;
-		let has_alpha = if layer == Transcode::Image && pack0.dxt5nm {
-			pack0.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_none_or(|alpha| alpha < 255)
-		} else if dxt5nm {
-			false
-		} else {
-			pack0.has_alpha || pack0.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_some_and(|alpha| alpha < 255)
-		};
-		let (levels, _) = layout(upload_format, width, height, total_levels);
-		let full_bytes: u64 = levels.iter().map(|lv| lv.row * lv.rows).sum();
-		let source = Source {
-			backing: Backing::Ktx2Packs(Ktx2Source {
-				assets: self.assets.clone(),
-				uri: asset_uri.to_string(),
-				transcode: layer,
-				pack_table,
-				pack0: Arc::new(pack0),
-				lock: Mutex::new(()),
-			}),
-			format: upload_format,
-			width,
-			height,
-			levels: total_levels,
-			max_base: max_base(upload_format, width, height, total_levels),
-			label: uri.to_string(),
-		};
-		Ok(Some(GpuTexture::on_disk(source, width, height, [has_alpha, dxt5nm, normal_rg], full_bytes)))
-	}
 }
 
 /// Marks this code's folder used (its `.used` file's time, which another code's prune goes by: a
@@ -884,7 +656,7 @@ mod tests {
 	fn only_downloaded_assets_are_kept() {
 		assert!(cacheable("rbxassetid://123"));
 		assert!(cacheable("http://www.roblox.com/asset/?id=12224218"));
-		assert!(cacheable(&super::super::transcode::layer_key(r_object_assets::Transcode::PackColor, "rbxassetid://5")));
+		assert!(cacheable(&super::super::texels::mask_key("rbxassetid://5")));
 		assert!(!cacheable("rbxasset://textures/face.png"));
 		assert!(!cacheable("C:/models/skin.png"));
 		assert!(!cacheable("rbxassetid://123#lod=1"));
@@ -893,7 +665,7 @@ mod tests {
 	#[test]
 	fn an_editable_images_normal_map_keeps_its_blue() {
 		// (200, 128, 64): x 0.57 over z 2 · 64 / 255 - 1 = -0.5, a normal a client lights as it is (fixtures/sky-reflections.luau
-		// "normal-z"); a BC5 transcode would keep x and y alone and the shader rebuild z = 0.82 from them
+		// "normal-z"); a BC5 map would keep x and y alone and the shader rebuild z = 0.82 from them
 		let bytes = crate::output::encode_png(8, 8, &[200u8, 128, 64, 255].repeat(64), true).unwrap();
 		let editable = "file:///C:/state/editable-images/a/normal.png";
 		let image = local_image(editable, &bytes, TextureUse::Normal, true).unwrap();
@@ -913,52 +685,7 @@ mod tests {
 
 	/// The decoded local image, without its [`super::super::texels::Made`].
 	fn local_image(uri: &str, bytes: &[u8], usage: TextureUse, bc: bool) -> Result<r_object_image::Image> {
-		super::super::texels::local_texture(uri, bytes, usage, bc).map(|made| made.into_parts().0)
-	}
-
-	/// An older transcode standing in for the version asked for is drawn, but nothing of it is kept: kept
-	/// under that version's name, it would be drawn for ever after, by every build and state dir that
-	/// shares the store.
-	#[test]
-	fn an_older_transcode_standing_in_is_never_kept() {
-		if !super::super::transcode::enabled() {
-			return;
-		}
-		let state = std::env::temp_dir().join(format!("r-object-older-transcode-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let uri = "rbxassetid://9393939";
-		// a cached pack, as the asset cache lays it out (r_object_assets: FNV-1a 128 of the key); a PNG decodes as one
-		let seed = |version: &str, grey: u8| {
-			let key = format!("{uri}#ktx2/{version}/{}", r_object_assets::Transcode::Image.fidelity(0));
-			let bytes = crate::output::encode_png(8, 8, &[grey, grey, grey, 255].repeat(64), true).unwrap();
-			let mut hash = 0x6c62272e07bb014262b821756295c58du128;
-			for byte in key.as_bytes() {
-				hash ^= *byte as u128;
-				hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
-			}
-			let hex = format!("{hash:032x}");
-			let dir = state.join("assets").join(&hex[..2]);
-			std::fs::create_dir_all(&dir).unwrap();
-			std::fs::write(dir.join(format!("{hex}.bin")), &bytes).unwrap();
-			std::fs::write(dir.join(format!("{hex}.json")), serde_json::json!({"uri": key, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
-		};
-		let config = |version| r_object_assets::AssetConfig { offline: true, studio_content: Some(state.join("no-studio")), transcode_version: version, ..r_object_assets::AssetConfig::new(&state) };
-		let renderer = || super::super::Renderer::new(super::super::test_gpu(), r_object_assets::Assets::new(config(r_object_assets::TranscodeVersion::V8))).expect("a renderer");
-		let kept = || std::fs::read_dir(directory_for(&state)).map(|entries| entries.flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "tex")).count()).unwrap_or(0);
-		let key = super::super::transcode::layer_key(r_object_assets::Transcode::Image, uri);
-		seed("7rdo", 100);
-		let texture = renderer().make_texture(&key, TextureUse::Color).expect("the older transcode");
-		assert!(texture.stand_in.is_none(), "a client draws it meanwhile: nothing to report");
-		assert_eq!(kept(), 0, "the older transcode was kept under the newer one's name");
-		seed("8", 200);
-		renderer().make_texture(&key, TextureUse::Color).expect("the transcode");
-		assert_eq!(kept(), 1);
-		let (new, old) = (config(r_object_assets::TranscodeVersion::V8), config(r_object_assets::TranscodeVersion::V7rdo));
-		let phone = r_object_assets::AssetConfig { transcode_target: r_object_assets::TranscodeTarget::Phone, ..new.clone() };
-		assert_ne!(asset_name(&key, TextureUse::Color, true, &new), asset_name(&key, TextureUse::Color, true, &old));
-		assert_ne!(asset_name(&key, TextureUse::Color, true, &new), asset_name(&key, TextureUse::Color, true, &phone));
-		let _ = std::fs::remove_dir_all(&state);
+		super::super::texels::local_texture(uri, bytes, usage, bc).map(|made| made.into_image())
 	}
 
 	#[test]

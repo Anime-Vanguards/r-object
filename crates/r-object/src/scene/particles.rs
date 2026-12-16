@@ -20,9 +20,9 @@ const MAX_RATE: f32 = 400.0;
 /// The most columns or rows a Custom flipbook grid is read with.
 const MAX_FLIPBOOK_SIZE: i32 = 1024;
 
-/// The most light a ParticleEmitter's particle emits per channel, as every surface: a full channel of a
-/// client's scene target (common.wgsl EXPOSED_CAP; notes/render.md "Particles": particle-bright).
-pub const EMISSION_CAP: f32 = 7.75;
+/// The most light a ParticleEmitter's particle emits per channel, as transparent Neon's
+/// (notes/render.md "Particles": particle-bright).
+pub const EMISSION_CAP: f32 = 7.84;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
@@ -104,7 +104,7 @@ pub struct ParticleEmitter {
 	/// A legacy effect's system: the part, attachment or bone whose world CFrame it emits from in a
 	/// playback (`Ref::none()`: a fixed place in the world); a ParticleEmitter's parent when None.
 	pub mount: Option<Ref>,
-	/// The most light a particle emits per channel: transparent Neon's (EMISSION_CAP) for a ParticleEmitter
+	/// The most light a particle emits per channel: transparent Neon's 7.84 for a ParticleEmitter
 	/// (particle-bright); a legacy effect's flames go beyond it (legacy-fire-blend).
 	pub cap: f32,
 	/// Blends in linear light over what is behind it, as Studio's legacy effects do (a
@@ -122,9 +122,6 @@ pub struct ParticleEmitter {
 	/// A legacy effect's rotation turns its texture within the quad, which keeps facing the camera
 	/// upright (the ForceField's rings spin flattened).
 	pub spin_texture: bool,
-	/// Its texture is drawn from its transcode's first pack alone, the 32 x 32 one: a Roblox client
-	/// streams the larger packs in only once a texture is drawn ([`super::Playback::texture_streaming`]).
-	pub first_pack: bool,
 	/// World studs per second its Drag pulls the particles' velocity towards: Workspace.GlobalWind with
 	/// WindAffectsDrag and a Drag over 0, else none (and none in a file without a Workspace).
 	pub wind: Vec3,
@@ -580,7 +577,6 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 		size_seconds: None,
 		alpha_ramp: (0.0, 0.0),
 		spin_texture: false,
-		first_pack: false,
 		wind: if drag > 0.0 && props::bool(instance, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO },
 		layers: layers(instance),
 		born_with: None,

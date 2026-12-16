@@ -119,7 +119,7 @@ struct Instance {
 	// world → the part's box, normalised to -0.5..0.5 on every axis (decal projection)
 	part_inverse: mat4x4<f32>,
 	// x dielectric F0, y the layer of a part's detail normal map (render::detail), z 1 where the material normal map's two
-	// levels mix linearly (render::materials::BuiltInTextures::normal_linear),
+	// levels mix linearly,
 	// w the material normal map's strength (parts; 1 as stored)
 	specular: vec4<f32>,
 	// xyz emission of the material's emissive map at full mask (linear tint · strength), w the Organic
@@ -340,10 +340,6 @@ const TEX_NORMAL_RG: u32 = 131072u;
 const TEX_WANG: u32 = 262144u;
 // a FileMesh's vertex colours tint the part's colour (MeshParts)
 const TEX_VERTEX_TINT: u32 = 524288u;
-// the roughness map is a TexturePack's metalness / roughness layer: roughness in green
-const TEX_ROUGHNESS_GREEN: u32 = 1048576u;
-// the emissive map is a material pack's third layer: the mask in blue
-const TEX_EMISSIVE_BLUE: u32 = 2097152u;
 // a decal on a Ball or Cylinder: through the uv of the primitive's face it names, on that face alone
 const TEX_DECAL_FACE_ONLY: u32 = 4194304u;
 // a MeshPart in a ViewportFrame: its FileMesh's vertex alpha is the frame image's alpha (render::guis
@@ -407,18 +403,15 @@ const FACE_RIGHT = array<vec3<f32>, 6>(vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(-1.0
 const FACE_DOWN = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0));
 
 const PI: f32 = 3.14159265359;
-// colour textures' albedo relative to their decode, a part's colour being 1 (a client's scene target: MeshPart textures,
-// Decals, Textures and SurfaceAppearances of 255, 188, 128 and 64 show 0.9769 of a part's of the same level under the
-// sun, within 0.0003; mesh.wgsl PART_ALBEDO)
-const TEXTURE_ALBEDO_SCALE: f32 = 1.0 / 1.02367;
-// transparent Neon's emission limit (neon-transparency)
-const NEON_TRANSPARENT_CAP: f32 = 7.75;
-// Roblox clamps every surface's exposed radiance at the same 7.75 per channel before it blends or
-// the MSAA resolve averages it, what a full channel of its scene target stands for (a client's, 0.747:
-// √x over √7.75 in 10 bits; render/bloom.rs LIGHT_CAP): a Neon line's quarter-covered edge row reads
-// 0.50-0.53 (a sixteenth of it) at EV -1, 0 and +1 alike, 0.40 (6.44 / 16) at EV -2 (bloom-lines), and the
-// bloom sees the clamped edges (bloom-phase: 2.5 and 3.5 px lines glow alike at EV 0 and -1)
-const EXPOSED_CAP: f32 = 7.75;
+// colour textures' albedo relative to their decode (texture-decode, material-swatches)
+const TEXTURE_ALBEDO_SCALE: f32 = 0.971;
+// transparent Neon's emission limit (√ 7.84 = 2.8; neon-transparency)
+const NEON_TRANSPARENT_CAP: f32 = 7.84;
+// Studio clamps every surface's exposed radiance at the same 7.84 per channel before it blends or
+// the MSAA resolve averages it: a Neon line's quarter-covered edge row reads 0.50-0.53 (7.84 / 16)
+// at EV -1, 0 and +1 alike, 0.40 (6.44 / 16) at EV -2 (bloom-lines), and the bloom sees the clamped
+// edges (bloom-phase: 2.5 and 3.5 px lines glow alike at EV 0 and -1)
+const EXPOSED_CAP: f32 = 7.84;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 	let low = c / 12.92;
@@ -473,15 +466,12 @@ fn haze_over_reflected(frame: Frame, direction: vec3<f32>) -> vec3<f32> {
 }
 
 // Lighting's fog (FogStart, FogEnd, FogColor), unless an Atmosphere with Density replaces it: with u
-// the distance's share of the way from FogStart to FogEnd, the fog takes 2 (1 - 2^-u) of the colour,
-// an exponential reaching all of it at FogEnd (a Roblox client's scene target, fixtures/sky-fog.luau
-// "fog": 324 panels 2 to 64,000 studs out under 16 FogStart / FogEnd pairs, within 0.1 % rms, the
-// exponent 0.690 for ln 2; the u (1 + 0.325 (1 - u)) fitted on Studio's displays was 4 % short where
-// the fog is thin), its colour the radiance 1.9375 · FogColor² (the sky's scale; frame.fog_color).
-// Additive light fades.
+// the distance's share of the way from FogStart to FogEnd, the fog takes u (1 + 0.325 (1 - u)) of
+// the colour (fog: tile rows at 5-150 studs, rms 0.006; linear in u misses by 0.06), its colour the
+// radiance 1.935 · FogColor² (the sky's scale; frame.fog_color). Additive light fades.
 fn linear_fog_share(frame: Frame, distance: f32) -> f32 {
 	let u = saturate((distance - frame.fog.x) / max(frame.fog.y - frame.fog.x, 1e-3));
-	return 2.0 * (1.0 - exp2(-u));
+	return u * (1.0 + 0.325 * (1.0 - u));
 }
 
 fn linear_fog(frame: Frame, position: vec3<f32>, color: vec3<f32>, additive: f32) -> vec3<f32> {

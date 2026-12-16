@@ -488,14 +488,14 @@ impl Live {
 	}
 
 	/// Whether drawing the latest frame would produce the exact same scene and camera as the last [`Live::frame`]:
-	/// no new instances, references, actions, motion, camera change, future event, star twinkle step, local GUI files,
+	/// no new instances, references, actions, motion, camera change, future event, local GUI files,
 	/// or time-evolving effects (active emitters, live trails, scrolling beams). Used by live hosts (`r-interface` `play`) to
 	/// skip redundant 3D draws on idle frames.
 	pub fn is_still_since_draw(&self) -> bool {
 		if self.mode != Mode::Kept || self.screen || self.drawn == 0 || self.dirty_since_draw || self.anew || !self.grafted.is_empty() || !self.file_refs.is_empty() {
 			return false;
 		}
-		if !self.playback.tweens.is_empty() || self.playback.texture_streaming > 0.0 {
+		if !self.playback.tweens.is_empty() {
 			return false;
 		}
 		let Some((state, kept_doc, Some(walk))) = self.kept.as_ref() else {
@@ -513,9 +513,6 @@ impl Live {
 			return false;
 		}
 		let scene = walk.scene();
-		if scene.environment.twinkle_at(time) != scene.environment.twinkle_at(scene.time) {
-			return false;
-		}
 		if !state.effects_still(applied, scene, scene.time, time) {
 			return false;
 		}

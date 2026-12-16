@@ -46,17 +46,12 @@ var<private> glass_mirror: vec3<f32>;
 // (the light-grid fixture's "sky": the engine's is the closed grid's grey, LIGHT_GRID_SKY_CLOSED's colour)
 const LIGHT_GRID_SPECULAR_FLOOR: f32 = 0.12;
 const LIGHT_GRID_SPECULAR_CLOSED: vec3<f32> = LIGHT_GRID_SKY_CLOSED * 1.4;
-// How much of Realistic's ambient occlusion LightingStyle Soft keeps, channel by channel: 1 - SOFT_OCCLUSION_SCALE x^
-// SOFT_OCCLUSION_POWER of its darkening, x the channel's light the occlusion darkens (the flat ambient's and the sky's
-// together, unoccluded, exposed) in the client's scene-target units (SCENE_LIGHT). A 0.747 client's scene target and final
-// occlusion under each style (RenderDoc, 2026-12-02; the light-grid fixture's "contacts": Ambient, OutdoorAmbient, the
-// sky, Ambient with the sky, at EV -1, 0 and +1): one law of the channel's own light, its exposure counted, the terms'
-// sum when both light it, the surface's colour in it (a white part keeps less than a grey floor under one Ambient);
-// 0.47 of a scene-target step off a client's pixels held out, against 1.93 for P11's single 0.874 / 0.80.
-const SOFT_OCCLUSION_SCALE: f32 = 0.383;
-const SOFT_OCCLUSION_POWER: f32 = 0.569;
-// exposed radiance per unit of a client scene target's light (√(light / 4) in its 10 bits; mesh.wgsl EXPOSED_CAP / 4)
-const SCENE_LIGHT: f32 = 1.9375;
+// how much of Realistic's ambient occlusion LightingStyle Soft keeps (the light-grid fixture's "contacts" in the
+// engine, 0.747, a ball, a cube, a plate and a wall's foot on a floor under each style: the darkening's ratio in
+// radiance 0.874 under Ambient alone and OutdoorAmbient alone at every depth of it; the sky's light alone 0.88 / 0.80 /
+// 0.74 in red / green / blue under the default sky, green's taken)
+const SOFT_OCCLUSION: f32 = 0.874;
+const SOFT_SKY_OCCLUSION: f32 = 0.80;
 
 // @group(1) material bindings and `mat_*` helpers are prepended by `render::pipelines`
 // (`mesh_bound.wgsl` for per-draw materials, `mesh_bindless.wgsl` for bindless GPU-driven draws).
@@ -83,20 +78,18 @@ struct VertexOutput {
 	@location(8) vertex_glint: vec3<f32>,
 }
 
-// What a white part facing the sun reaches at Brightness 1, its specular taken off: read in a Roblox client's scene
-// target (0.747; white, grey 188, 128 and 64 SmoothPlastic under the sun alone, 1.0037 of the albedo within 0.0003,
-// whatever the angles). Not a beam's light (beam-color lit-sun-back: 0.38 of 255 off without, 0.55 with it).
-const SURFACE_SUN: f32 = 1.0037;
 // What a joint takes of the closed grid's grey per EnvironmentDiffuseScale (SHADING_JOINT; fixtures/joint-surfaces.luau
 // "ambsky", "halfsky", "eastsky", "easthalfsky", "outdoorsky": half of it at 0.5, the same at 8 and 14.5 o'clock)
 const JOINT_SKY_SHARE: f32 = 0.84;
 
-// The direct light's specular, the sun's and local lights' alike (`direct_light`; notes/render.md "Direct specular"):
-// the part of it the surface's reflectance multiplies, per unit of radiance and of n·l
-fn direct_lobe(n_dot_h: f32, v_dot_h: f32, roughness: f32) -> f32 {
-	let r = mix(ROUGHNESS_FLOOR, 1.0, roughness);
-	let alpha = r * r;
-	return distribution_ggx(n_dot_h, alpha) * (1.0 + alpha * alpha) * DIRECT_SPECULAR / ((1.0 + 3.0 * n_dot_h) * (1.0 + 6.0 * v_dot_h));
+// The direct light's specular, the sun's and local lights' alike (`direct_light`): the part of it the surface's
+// reflectance multiplies, per unit of radiance and of n·l. The microfacet model of the open literature: GGX of width
+// α = r² (Walter et al. 2007) seen through Smith's masking in Schlick's form with k = (r + 1)² / 8 (Karis, "Real Shading
+// in Unreal Engine 4", 2013), the roughness kept from 0 by ROUGHNESS_FLOOR.
+fn direct_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 {
+	let r = max(roughness, ROUGHNESS_FLOOR);
+	let k = (r + 1.0) * (r + 1.0) / 8.0;
+	return distribution_ggx(n_dot_h, r * r) * 0.25 / ((n_dot_l * (1.0 - k) + k) * (n_dot_v * (1.0 - k) + k));
 }
 
 // Schlick's rise, (1 - v·h)⁵
@@ -116,7 +109,7 @@ fn sun_glint(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: f32) -> vec3<f32> {
 	let h = normalize(v + l);
 	let v_dot_h = max(dot(v, h), 0.0);
 	let f = f0 + (1.0 - f0) * schlick_rise(v_dot_h);
-	return vec3<f32>(direct_lobe(max(dot(n, h), 0.0), v_dot_h, clamp(roughness, 0.0, 1.0)) * f * n_dot_l) * frame.sun_color.rgb;
+	return vec3<f32>(direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), clamp(roughness, 0.0, 1.0)) * f * n_dot_l) * frame.sun_color.rgb;
 }
 
 // The lowest shading lights by vertex (notes/render.md "Graphics quality levels": a client's floor shows no sun glare
@@ -237,19 +230,16 @@ struct Surface {
 // Image-based lighting (notes/render.md "Sky", "Metals"; ibl-spheres, ibl-scale): the sky specular is
 // its Fresnel times the prefiltered sky (whose levels lose what Studio's storage cuts,
 // render::environment::stored), metalness and the sky specular both fading with the view depth
-// (`specular_fade`), and the prefiltered sky's level for a roughness, 5 mix(0.089, 1, r) (ROUGHNESS_FLOOR)
-const SPECULAR_LOD_BIAS: f32 = 0.445;
-const SPECULAR_LOD_SCALE: f32 = 4.555;
+// (`specular_fade`), and the prefiltered sky's level for a roughness (ibl-spheres)
+const SPECULAR_LOD_BIAS: f32 = 0.375;
+const SPECULAR_LOD_SCALE: f32 = 4.5;
+// the sky specular's Fresnel table is read 0.125 levels past the prefiltered level, at roughness
+// (lod + 0.125) / 5 = 0.1 + 0.9 roughness
+const SKY_FRESNEL_LOD_OFFSET: f32 = 0.125;
 
-// A roughness r shades as mix(0.089, 1, r), GGX's width that squared: the direct specular's (`direct_lobe`) and the
-// split-sum table's the sky specular's Fresnel reads (notes/render.md "Direct specular", "Sky specular"). Read in a
-// Roblox client's scene target: 0.0890 + 0.9110 r fits eleven roughnesses' lobes within 0.0003.
+// The smoothest a surface shades in the direct light: what the open literature clamps a roughness to for the precision
+// of the lobe's width squared (Filament's documentation)
 const ROUGHNESS_FLOOR: f32 = 0.089;
-
-// The direct specular's level, 8 per unit of the light a texture's white reflects (the sun's 0.98045 Brightness); a
-// part's own colour is PART_ALBEDO times as bright, and r-object's lights are in a white part's units
-const PART_ALBEDO: f32 = 1.02367;
-const DIRECT_SPECULAR: f32 = 8.0 / PART_ALBEDO;
 
 // Material texture coordinates in studs (notes/materials.md "Mapping"). Every face counts from its
 // top-left corner as seen from outside, u to the right and v down.
@@ -397,8 +387,7 @@ fn studio_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>
 	return mixed_mips(inst, slot, uv, dx, dy, false);
 }
 
-// The two levels round the LOD, the upper weighted by its fraction where `linear` (Plastic's normal map, as a client
-// reads it: render::materials::BuiltInTextures::normal_linear), else as `studio_mips` weights it.
+// The two levels round the LOD, the upper weighted by its fraction where `linear` (Instance.specular.z), else as `studio_mips` weights it.
 fn mixed_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linear: bool) -> vec4<f32> {
 	let size = mat_size(inst, slot);
 	let lod = sampled_lod(size, dx, dy, false);
@@ -482,20 +471,17 @@ fn distribution_ggx(n_dot_h: f32, alpha: f32) -> f32 {
 
 // What is left of a surface's sky specular (x) and metalness (y) at its view depth (notes/render.md
 // "Specular fade"): Studio fades both linearly to none, at 1 / frame.specular_fade.x and .y studs
-// (render::materials SPECULAR_FADE; a client's scene target, metalness and a white sky's reflection at 5-1150 studs of
-// view depth, not of distance; ibl-fade: spheres as large on screen from 10 to 1000 studs, a
+// (render::materials SPECULAR_FADE; ibl-fade: spheres as large on screen from 10 to 1000 studs, a
 // white metal 1.26 x its 150-stud reflection at 10 studs, 0.09 x at 1000; ibl-distance; ibl-fade's row
 // 40 deep across a 100-degree view reads as 40 at its ends, 72 studs away). The direct specular does
-// not fade (sa-sun: black spheres alike from 60 and 150 studs), a normal map's relief does (shade_surface).
+// not fade (sa-sun: black spheres alike from 60 and 150 studs).
 fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 	let depth = (frame.view_proj * vec4<f32>(world_position, 1.0)).w;
 	return saturate(vec2<f32>(1.0) - depth * frame.specular_fade.xy) * frame.specular_fade.zw;
 }
 
-// The direct light, the sun's and local lights' (notes/render.md "Direct specular"), read in a Roblox client's scene
-// target (0.747): the diffuse light Lambert's, (1 - m)(1 - s F) of the albedo; the specular D V F, D GGX of width
-// α = mix(0.089, 1, roughness)² times (1 + α²), V = 8 / ((1 + 3 n·h)(1 + 6 v·h)) per unit of a texture's white
-// (DIRECT_SPECULAR; no n·l nor n·v in it) and F = F0 + (1 - F0)(1 - v·h)⁵ with F0 = mix(0.04, albedo, m): one lobe for
+// The direct light, the sun's and local lights': the diffuse light Lambert's, (1 - m)(1 - s F) of the albedo; the
+// specular D V F (`direct_lobe`) with Schlick's F = F0 + (1 - F0)(1 - v·h)⁵, F0 = mix(0.04, albedo, m): one lobe for
 // dielectrics and metals, m the metalness and s EnvironmentSpecularScale, both times the fade with the view depth.
 // `wrap` raises the n·l both terms take (at most 1; a SurfaceLight's face, `local_lights`: its specular takes the
 // size term as its diffuse does, notes/render.md "Local lights").
@@ -527,7 +513,7 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 		lit.light = diffuse * radiance;
 		return lit;
 	}
-	let lobe = direct_lobe(max(dot(n, h), 0.0), v_dot_h, surface.roughness) * n_dot_l;
+	let lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
 	lit.light = (diffuse + lobe * f * surface.glossy) * radiance;
 	if (bare) {
 		let bare_f0 = surface.f0 * (1.0 - surface.metalness);
@@ -619,32 +605,33 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 
 // ForceField (notes/render.md "ForceField"): unlit, radiance `radiance` · c² (albedo is c²), blended
 // like other transparency in Roblox's gamma-2 space with an alpha of (1 - Transparency) times a glow,
-// capped at 1: the square of the larger of a rim, 1 - 2 n·v, and a contact, 1 - 3 times the studs of view
-// depth to the opaque surface behind, and 0.05 at the least. Read in a Roblox client's scene target (0.747):
-// slabs turned 0-89 degrees over black and white (the square root of the alpha within 0.005 of 1 - 2 n·v), and
-// blocks 0.005-0.5 studs in front of a wall at 15-100 studs (rms 0.0007 in the alpha; 0.0065 as the glow^1.7
-// of 0.27 studs before). Both faces draw. TextureIDs only show as an animated band (forcefield-time), so the
-// rest state drawn here is untextured.
-const FORCEFIELD_ALPHA: f32 = 0.05;
-const FORCEFIELD_RIM: f32 = 2.0;
-const FORCEFIELD_CONTACT: f32 = 3.0;
+// capped at 1. The glow is the larger of a rim, rising below n·v 0.42 (forcefield-angles: single
+// quads turned 0-87°; the interior 0.052 also fits forcefield-blend's six backgrounds), and a
+// contact glow of the same shape within 0.27 studs (view depth) of the opaque surface behind
+// (forcefield-depth, -contact; forcefield-neon: a ship model's green quads at Transparency -0.5 and
+// 0.5 parallel to black, gray and green Neon at gaps of 0.03-3 studs, each quad within 0.8 of 255 on
+// average, where 0.3 left them 3.0 off, 14 at 0.1 studs: over bright Neon the glow's colour darkens
+// what shows through). TextureIDs only show as an animated band (forcefield-time), so the rest state
+// drawn here is untextured.
+const FORCEFIELD_ALPHA: f32 = 0.052;
+const FORCEFIELD_RIM_EDGE: f32 = 0.42;
+const FORCEFIELD_CONTACT_REACH: f32 = 0.27;
+const FORCEFIELD_GLOW_POWER: f32 = 1.7;
 
 fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap: f32) -> vec4<f32> {
-	let glow = max(saturate(1.0 - n_dot_v * FORCEFIELD_RIM), saturate(1.0 - gap * FORCEFIELD_CONTACT));
-	let alpha = min(opacity * max(FORCEFIELD_ALPHA, glow * glow), 1.0);
+	let rim = saturate(1.0 - n_dot_v / FORCEFIELD_RIM_EDGE);
+	let contact = saturate(1.0 - gap / FORCEFIELD_CONTACT_REACH);
+	let glow = pow(max(rim, contact), FORCEFIELD_GLOW_POWER);
+	let alpha = min(opacity * mix(FORCEFIELD_ALPHA, 1.0, glow), 1.0);
 	return vec4<f32>(albedo * radiance, max(alpha, 0.0));
 }
 
 // The view-depth distance (studs) from a fragment to the opaque surface behind it: the projection is
-// reversed-Z infinite, depth = near / view depth (camera_position.w is near; nothing behind reads 0). A
-// client keeps the depth behind as a 65535th of 500 studs, to the nearest (a 0.0076-stud step).
-const DEPTH_STEPS: f32 = 131.07;
-
+// reversed-Z infinite, depth = near / view depth (camera_position.w is near; nothing behind reads 0)
 fn depth_gap(position: vec4<f32>) -> f32 {
+	let behind = textureLoad(scene_depth, vec2<i32>(position.xy), 0);
 	let near = frame.camera_position.w;
-	let behind = near / max(textureLoad(scene_depth, vec2<i32>(position.xy), 0), 1e-9);
-	let kept = select(behind, floor(behind * DEPTH_STEPS + 0.5) / DEPTH_STEPS, behind < 500.0);
-	return kept - near / max(position.z, 1e-9);
+	return near / max(behind, 1e-9) - near / max(position.z, 1e-9);
 }
 
 // Where a surface reads its material maps (shade_surface; the residency feedback, fs_residency): its
@@ -927,12 +914,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if ((flags & TEX_ROUGHNESS) != 0u) {
 		roughness_sample = material_texel(input.instance, MAT_ROUGHNESS, uv, organic, wang);
 	}
-	let roughness_texel = select(roughness_sample.r, roughness_sample.g, (flags & TEX_ROUGHNESS_GREEN) != 0u);
+	let roughness_texel = roughness_sample.r;
 	var emissive_sample = vec4<f32>(0.0);
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		emissive_sample = material_texel(input.instance, MAT_EMISSIVE, uv, organic, wang);
 	}
-	var emissive_texel = select(emissive_sample.rgb, emissive_sample.bbb, (flags & TEX_EMISSIVE_BLUE) != 0u);
+	var emissive_texel = emissive_sample.rgb;
 	if ((flags & TEX_EMISSIVE_RED) != 0u) {
 		emissive_texel = emissive_sample.rrr;
 	}
@@ -1029,8 +1016,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	surface.metalness = fade.y * map_metalness * specular_scale;
 	// the sky specular's level: s and the fade
 	let sky_specular = fade.x * specular_scale;
-	// (a metal's F0 is its colour as a texture has it, which r-object's albedo is PART_ALBEDO under)
-	let f0 = mix(vec3<f32>(surface.f0), surface.albedo * PART_ALBEDO, surface.metalness);
+	let f0 = mix(vec3<f32>(surface.f0), surface.albedo, surface.metalness);
 	surface.specular_f0 = f0;
 	// the sun's and local lights' diffuse gives up what the surface reflects of them (`direct_light`), s and the fade
 	// of it; where there is no half vector what the sky specular reflects head-on
@@ -1103,9 +1089,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			let relief = vec2<f32>(surface_normal_texel.a, surface_normal_texel.g) * 2.0 - 1.0;
 			sample = vec3<f32>(sample.xy + relief, sample.z * sqrt(saturate(1.0 - dot(relief, relief))));
 		}
-		// the relief flattens with the view depth as the metalness fades (a client's scene target, EditableImages of one
-		// direction from 5 to 1260 studs: the texel mixed into (0, 0, 1) by 1 - depth / 1200, its blue channel with it)
-		sample = mix(vec3<f32>(0.0, 0.0, 1.0), sample, fade.y);
 		n = normalize(t * sample.x + b * sample.y + n * sample.z);
 	}
 	surface.normal = n;
@@ -1154,18 +1137,18 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
 	let shadow = sun_shade(input.world_position, geometric_normal) * cloud_sun(input.world_position);
-	let sun = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * (shadow * SURFACE_SUN), 0.0, bare);
+	let sun = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here
-		color = surface.diffuse_weight * surface.albedo / PI * max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_color.rgb * (shadow * SURFACE_SUN);
+		color = surface.diffuse_weight * surface.albedo / PI * max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_color.rgb * shadow;
 		color += input.vertex_glint * shadow;
 	}
 	// faces turned from the sun, past the near sun's radius of the focus
 	let back = back_sun(input.world_position, geometric_normal, n, instance);
 	if (back > 0.0) {
 		// (untinted: ColorShift_Top is for the surfaces towards the sun)
-		color += surface.diffuse_weight * surface.albedo / PI * back * frame.sun_untinted.rgb * SURFACE_SUN;
+		color += surface.diffuse_weight * surface.albedo / PI * back * frame.sun_untinted.rgb;
 	}
 	let away = -dot(n, frame.sun_direction.xyz);
 	if (away > 0.0) {
@@ -1186,27 +1169,35 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// Transparency 0 but takes none itself (ao-sees: a bar half a stud in front of a Glass tile leaves
 	// it at 1.01 of its unoccluded light where r-object's halo dimmed it to 0.76)
 	var occlusion = 1.0;
+	var sky_occlusion = 1.0;
 	if (occluded && shading != SHADING_GLASS && !adorn) {
-		// its square: the client's surfaces show the square of its occlusion (flat light at 8 to 145 studs,
-		// 0.2 % off where it darkens by a third)
 		occlusion = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
-		occlusion *= occlusion;
+		sky_occlusion = occlusion;
+		// LightingStyle Soft (frame.counts.w bit 2) darkens by less: SOFT_OCCLUSION of Realistic's darkening of the flat
+		// ambient, SOFT_SKY_OCCLUSION of the sky's light
+		if ((frame.counts.w & 2u) != 0u) {
+			sky_occlusion = 1.0 - SOFT_SKY_OCCLUSION * (1.0 - occlusion);
+			occlusion = 1.0 - SOFT_OCCLUSION * (1.0 - occlusion);
+		}
 		// (outdoor_ambient.w: AmbientOcclusionIntensity)
 		occlusion = mix(1.0, occlusion, frame.outdoor_ambient.w);
+		sky_occlusion = mix(1.0, sky_occlusion, frame.outdoor_ambient.w);
 	}
-	let flat_light = surface.albedo * flat_ambient;
+	// (in a ViewportFrame's world never less than frame.ambient.w in each channel, whatever the colour, as a Roblox client
+	// shows a frame's surfaces: render::environment::viewport_floor; 0 elsewhere)
+	color += max(surface.albedo * flat_ambient * occlusion, vec3<f32>(frame.ambient.w));
 	// the sky specular keeps 0.12 of itself where the grid is closed; with GlobalShadows on the open grid
 	// leaves it what it leaves OutdoorAmbient (ibl-near: spheres of every kind from 3 and 150 studs read
 	// 0.989 of their sky specular with GlobalShadows on, with and without a Sky; 0.12 + 0.88 · 0.986 =
 	// 0.988)
 	let sky_reach = LIGHT_GRID_SPECULAR_FLOOR + (1.0 - LIGHT_GRID_SPECULAR_FLOOR) * sky_open * frame.light_grid_scale.w;
-	// the sky specular's Fresnel (ibl-spheres): the split sum with Studio's table normalised by its
+	// the sky specular's Fresnel (ibl-spheres): the split sum's table normalised by its
 	// own energy, (F0 A + B) / (A + B): no loss with roughness (a white metal reflects the same at every
-	// n·v and roughness), the Fresnel rise of dielectrics fading with roughness. The table is read at the
-	// roughness a surface shades with, mix(0.089, 1, r) (a client's scene target under a white sky: black dielectrics
-	// of nine roughnesses, n·v 0.15-1, within 0.0003 of it)
+	// n·v and roughness), the Fresnel rise of dielectrics fading with roughness. The table is read at
+	// 0.1 + 0.9 roughness, a little past the prefiltered level's roughness lod / 5 (ibl-spheres' white
+	// dielectric spheres by n·v)
 	let lod = min(SPECULAR_LOD_BIAS + SPECULAR_LOD_SCALE * surface.roughness, frame.environment.w);
-	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>(mix(ROUGHNESS_FLOOR, 1.0, surface.roughness), n_dot_v), 0.0).rg;
+	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>((lod + SKY_FRESNEL_LOD_OFFSET) / frame.environment.w, n_dot_v), 0.0).rg;
 	let sky_fresnel = (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
 	// sky light: the sky's ambient cube (common.wgsl `sky_light`), giving up what the sky specular
 	// reflects (sky-light; ibl-scale, per n·v); towards the closed grid's grey linearly in the grid's
@@ -1231,17 +1222,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (sky_loss < 1.0) {
 		sky_kd = (1.0 - surface.metalness) * (vec3<f32>(1.0) - sky_specular * sky_fresnel * sky_loss);
 	}
-	// LightingStyle Soft (frame.counts.w bit 2) darkens each channel by less, the more light the occlusion darkens there
-	var occluded_by = vec3<f32>(occlusion);
-	if ((frame.counts.w & 2u) != 0u && occlusion < 1.0) {
-		let light = (flat_light + sky_kd * surface.albedo * sky_irradiance * frame.environment.x) * (frame.environment.z / SCENE_LIGHT);
-		let share = clamp(1.0 - SOFT_OCCLUSION_SCALE * pow(light, vec3<f32>(SOFT_OCCLUSION_POWER)), vec3<f32>(0.0), vec3<f32>(1.0));
-		occluded_by = 1.0 - share * (1.0 - occlusion);
-	}
-	// (in a ViewportFrame's world never less than frame.ambient.w in each channel, whatever the colour, as a Roblox client
-	// shows a frame's surfaces: render::environment::viewport_floor; 0 elsewhere)
-	color += max(flat_light * occluded_by, vec3<f32>(frame.ambient.w));
-	let sky_diffuse = sky_kd * surface.albedo * sky_irradiance * (frame.environment.x * occluded_by);
+	let sky_diffuse = sky_kd * surface.albedo * sky_irradiance * (frame.environment.x * sky_occlusion);
 	color += sky_diffuse;
 
 	let r = reflect(-v, n);
@@ -1277,7 +1258,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// rest (1 - Reflectance) of the cube without; white's the sky's own light, black's 0.5 of it)
 			image = mirror * glass_tint;
 		} else {
-			let sun_light = frame.sun_color.rgb * (shadow * SURFACE_SUN) * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
+			let sun_light = frame.sun_color.rgb * shadow * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
 			image = mirror * 0.5 * (flat_ambient + sky_irradiance * frame.environment.x + sun_light);
 		}
 		color = mix(color - direct_spec, image, mirrored) + direct_spec;
@@ -1362,7 +1343,7 @@ fn surface_alpha(input: VertexOutput) -> f32 {
 
 // A surface's colour as seen through the Atmosphere or the fog (Neon and unlit surfaces too:
 // atmosphere-explore's Neon tiles fade like any part), at most EXPOSED_CAP once exposed, before it
-// blends or the MSAA resolve averages it (transparent Neon at 7.75: neon-transparency)
+// blends or the MSAA resolve averages it (transparent Neon at 7.84: neon-transparency)
 fn shade(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool) -> vec4<f32> {
 	var shaded = shade_surface(input, front_facing, occluded, is_decal);
 	if (frame.atmosphere.w > 0.0) {

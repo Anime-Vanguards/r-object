@@ -9,13 +9,14 @@
 // `clouds` and `over_clouds`.
 
 // The layer, in units of CLOUD_STUDS studs: a planet of radius CLOUD_PLANET under the camera and the
-// shell from CLOUD_BOTTOM to CLOUD_TOP round its centre (6,000 to 16,000 studs above the camera)
+// shell from CLOUD_BOTTOM to CLOUD_TOP round its centre (6,000 to 14,000 studs up; our own choice,
+// render/clouds/generic.rs)
 const CLOUD_STUDS: f32 = 4000.0;
 const CLOUD_PLANET: f32 = 1000.0;
 const CLOUD_BOTTOM: f32 = 1001.5;
-const CLOUD_TOP: f32 = 1004.0;
+const CLOUD_TOP: f32 = 1003.5;
 // The shape volume tiles this many units across
-const CLOUD_TILE: f32 = 32.0;
+const CLOUD_TILE: f32 = 25.0;
 // The longest stretch of a ray marched through the layer, in layer thicknesses: towards the horizon
 // the path through the shell grows long, and what lies past this is too far to tell apart
 const CLOUD_REACH: f32 = 6.0;

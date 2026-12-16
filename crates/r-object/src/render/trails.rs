@@ -54,7 +54,7 @@ impl super::Renderer {
 					.entry(trail.texture.clone())
 					.or_insert_with(|| {
 						let texture = match trail.texture.as_ref().map(|uri| {
-							let key = super::transcode::image_key(uri);
+							let key = uri.to_string();
 							match preloaded.get(&key) {
 								Some(tex) => Ok(tex.clone()),
 								None => self.effect_image(&key, TextureUse::Color),
@@ -62,7 +62,7 @@ impl super::Renderer {
 						}) {
 							None => None,
 							Some(Ok(texture)) => {
-								// an upload drawn for a transcode not to be had now: drawn, and reported
+								// one drawn in place of another: drawn, and reported
 								missing.extend(texture.stand_in.as_deref().map(|why| format!("{}: {why}", trail.path)));
 								Some(texture)
 							}

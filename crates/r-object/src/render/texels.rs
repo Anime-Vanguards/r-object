@@ -1,10 +1,9 @@
 //! What a kept texture file (render::texture_files) holds, byte for byte: which image a texture key
-//! draws (its transcode, else its upload with r-object's own mips and compression), how it goes up (as it
+//! draws (its upload with r-object's own mips and compression), how it goes up (as it
 //! is, or expanded to RGBA8 where the device takes no block compression or its size is not whole
 //! blocks) and the `.tex` layout it is written in.
 //!
-//! The code deciding a kept file's bytes is this file, render/transcode.rs, r-object-assets' transcode.rs
-//! (which representations are asked for) and r-object-image, with the locked versions of r-object-image's
+//! The code deciding a kept file's bytes is this file and r-object-image, with the locked versions of r-object-image's
 //! dependencies: build.rs hashes exactly those into `R_OBJECT_TEXTURE_CODE` (tests/texture_code.rs fails
 //! when they use code it leaves out), the folder the files are kept under, so a build whose texels could differ
 //! never reads another's files, and a rebuild that changed none of them keeps every one (the hash took
@@ -54,36 +53,17 @@ impl Kept {
 /// A texture as made, before [`uploadable`].
 pub(super) struct Made {
 	image: r_object_image::Image,
-	/// Why this is drawn in place of another, as a render reports it in `missing`.
-	stand_in: Option<String>,
-	/// Whether it is made from the sources its name stands for: nothing stood in, for the asset or for
-	/// the version of its transcode (which a client draws unremarked, so `stand_in` says nothing).
-	exact: bool,
 }
 
 impl Made {
-	/// `newest`: no older transcode stood in for the version asked for.
-	fn new(image: r_object_image::Image, stand_in: Option<String>, newest: bool) -> Made {
-		let exact = newest && stand_in.is_none();
-		Made { image, stand_in, exact }
-	}
-
-	pub(super) fn exact(&self) -> bool {
-		self.exact
-	}
-
 	/// The file to keep of it, drawn as `usage` (`bc`: the device takes block-compressed formats);
-	/// `None` when it is never to be kept, or its levels are not whole (it is then made every time).
+	/// `None` when its levels are not whole (it is then made every time).
 	pub(super) fn kept(&self, usage: TextureUse, bc: bool) -> Option<Kept> {
-		if !self.exact {
-			return None;
-		}
 		file_bytes(&uploadable(&self.image, bc), usage).map(Kept)
 	}
 
-	/// Its image, and why it stands in for another.
-	pub(super) fn into_parts(self) -> (r_object_image::Image, Option<String>) {
-		(self.image, self.stand_in)
+	pub(super) fn into_image(self) -> r_object_image::Image {
+		self.image
 	}
 }
 
@@ -95,8 +75,7 @@ pub(super) fn is_editable_image_uri(uri: &str) -> bool {
 
 /// An EditableImage drawn as a normal map keeps its blue channel as the normal's z: a Roblox client lights such a map
 /// by (2 x - 1, 2 y - 1, 2 blue - 1) normalised, whatever its blue (0.747, fixtures/sky-reflections.luau "normal-z":
-/// blue 255 to 0 under x 200, 128 and 60), where a BC5 transcode keeps x and y alone and the shader rebuilds z from
-/// them. It stays RGBA8 with box mips of its stored values.
+/// blue 255 to 0 under x 200, 128 and 60), where a BC5 map keeps x and y alone and the shader rebuilds z from them. It stays RGBA8 with box mips of its stored values.
 pub(super) fn keeps_blue(uri: &str, usage: TextureUse) -> bool {
 	usage == TextureUse::Normal && is_editable_image_uri(uri)
 }
@@ -122,7 +101,7 @@ pub(super) fn local_texture(uri: &str, bytes: &[u8], usage: TextureUse, supports
 			image = compressed;
 		}
 	}
-	Ok(Made::new(image, None, true))
+	Ok(Made { image })
 }
 
 /// A `.tex` file: this, then format, width, height, levels and flags (u32, little-endian), the bytes
@@ -258,12 +237,9 @@ pub(super) fn uploadable(image: &r_object_image::Image, bc: bool) -> std::borrow
 	if image.format != PixelFormat::Rgba8 && (!bc || !block_aligned) { std::borrow::Cow::Owned(r_object_image::to_rgba8(image)) } else { std::borrow::Cow::Borrowed(image) }
 }
 
-/// The mip chain of an RGBA8 tangent-space normal map (x in red, y in green, levels 1.. replaced) as
-/// Roblox's transcoder builds it: each texel the renormalised average of the 2 x 2 unit normals
-/// below it (z rebuilt from x and y), alpha averaged. The transcodes in Roblox's HTTP cache match it
-/// level by level (DiamondPlate's levels 1-4: slope std 0.991-1.002 of it), while a box filter of
-/// the stored values loses 2-11 % of the slopes by level 3-4 (Brick: 16-18 %). Sizes that do not
-/// halve evenly fall back to that box filter.
+/// The mip chain of an RGBA8 tangent-space normal map (x in red, y in green, levels 1.. replaced): each texel the
+/// renormalised average of the 2 x 2 unit normals below it (z rebuilt from x and y), alpha averaged. A box filter of the
+/// stored values would flatten the slopes level by level. Sizes that do not halve evenly fall back to that box filter.
 pub fn normal_mips(image: &mut r_object_image::Image) {
 	use r_object_image::PixelFormat;
 	let (mut width, mut height) = (image.width as usize, image.height as usize);
@@ -447,37 +423,21 @@ impl NormalChain {
 /// Which chain a texture's colour takes ([`super::Renderer::chain`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Colour {
-	/// An image file's, as a Roblox client builds it (`r_object_image::generate_mips_client`)
+	/// An image file's (`r_object_image::generate_mips_client`)
 	ImageFile,
-	/// A TexturePack's colour layer stood in for by its map's upload, and a variant's EmissiveMask
-	/// map no pack lists ([`super::transcode::map_key`]): a tent in linear light, stored as sRGB, RGBA8
-	PackLayer,
-	/// A variant's ColorMap no pack lists ([`super::transcode::colour_map_key`]), as the colour layer
-	/// of the pack a Roblox client makes of it: a tent in linear light, every level stored as the
-	/// square root of linear light (the material squares it), BC3 where the device takes it. A 0.747
-	/// client's layer (R19's kit, RenderDoc) is BC3 of the full-size upload as the square root of
-	/// linear light, 3.67 / 1.63 rms of 255 from it at 4096² (Sandstone / Slate); r-object's blocks of the
-	/// same texels lie 3.00 / 1.36 from the client's (60 / 71 % of their colour endpoints the same),
-	/// closer than the uncompressed texels at every level (notes/materials.md "MaterialVariant"). BC3
-	/// of the stored sRGB values instead left the client's errors and r-object's independent: Slate from 59
-	/// studs 95.1 -> 87.0 % of pixels within 2 of 255.
-	Map,
+	/// A downloaded asset's: a box in linear light, stored as sRGB, BC3 where the device takes it
+	Asset,
 }
 
 /// What [`mask_key`] puts before an EmissiveMask image's URI.
 pub(super) const MASK_PREFIX: &str = "r-object-mask:";
 
-/// The texture key of a SurfaceAppearance's EmissiveMask image (an asset drawn as its transcode; other content as
-/// [`super::transcode::image_key`] keys it): the image's level 0 read as a single-channel map, its red box-filtered
-/// on the stored values into the smaller levels (BC4 where the device takes it), as a Roblox client builds the layer
-/// it makes of an appearance's maps. The transcode's own levels are not what a client draws: 32-stud quads of the
-/// portal atlas (the R18 kit's place, a 0.747 client in darkness, the mask straight on at 0.5 to 8 texels a pixel)
-/// glow 0.997-0.998 of a box filter of the image's red at levels 1-3 (r 0.99), while the transcode's levels read
-/// 0.999 / 1.007 / 1.041 x the client's (1.14 x in its dimmest fifth at level 3); the client's level 0 differs from
-/// the transcode's and the upload's in 4 x 4 blocks of its own compression.
+/// The texture key of a SurfaceAppearance's EmissiveMask image (an asset; other content by its own URI): the image
+/// read as a single-channel map, its red box-filtered on the stored values into the smaller levels (BC4 where the device
+/// takes it).
 pub(super) fn mask_key(uri: &str) -> String {
 	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
-	if asset && super::transcode::enabled() { format!("{MASK_PREFIX}{uri}") } else { super::transcode::image_key(uri) }
+	if asset { format!("{MASK_PREFIX}{uri}") } else { uri.to_string() }
 }
 
 /// `image`'s level 0 as an EmissiveMask's layer ([`mask_key`]): RGBA8, every smaller level box-filtered on the
@@ -493,58 +453,17 @@ fn mask_layer(mut image: r_object_image::Image, bc: bool) -> r_object_image::Ima
 }
 
 impl super::Renderer {
-	/// The image a texture key (a transcode layer's, else an image's URI) draws, before
-	/// [`uploadable`]: an image asset's transcode, else (none, or not an asset) its upload with r-object's
-	/// own mips. With the upload drawn in place of a transcode that should be there (Roblox still
-	/// making it, none cached offline, not fetched now), why: a stand-in, reported and not kept. An
-	/// older transcode standing in for the version asked for is not kept either ([`Made::kept`]).
+	/// The image a texture key draws, before [`uploadable`]: its upload with r-object's own mips.
 	pub(super) fn texture_image(&self, uri: &str, usage: TextureUse) -> Result<Made> {
-		// an EmissiveMask image (mask_key): its transcode's level 0 (the upload where that is not to be had), its red
-		// box-filtered into the smaller levels
+		// an EmissiveMask image (mask_key): its level 0, its red box-filtered into the smaller levels
 		if let Some(mask) = uri.strip_prefix(MASK_PREFIX) {
-			let (image, stand_in, newest) = match self.transcode_chain(mask, r_object_assets::Transcode::Image, false) {
-				Ok((image, newest)) => (image, None, newest),
-				Err(error) => {
-					let fetched = self.assets.fetch(mask).map_err(|e| anyhow::anyhow!("{e}"))?;
-					let image = r_object_image::decode(&fetched.bytes).map_err(|e| anyhow::anyhow!("{mask}: {e}"))?;
-					(image, super::transcode::stand_in_reason(mask, &error), true)
-				}
-			};
-			return Ok(Made::new(mask_layer(image, self.gpu.supports_bc()), stand_in, newest));
+			let fetched = self.assets.fetch(mask).map_err(|error| anyhow::anyhow!("{error}"))?;
+			let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
+			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc()) });
 		}
-		match super::transcode::parse_layer_key(uri) {
-			Some((layer, asset)) => match self.transcode_chain(asset, layer, super::transcode::is_first_pack(uri)) {
-				Ok((image, newest)) => Ok(Made::new(image, None, newest)),
-				// an image asset without a transcode draws its upload, as does one whose transcode is
-				// not to be had now; TexturePack layers are only keyed once they loaded
-				// (Renderer::pack_layers)
-				Err(error) if layer == r_object_assets::Transcode::Image => Ok(Made::new(self.source_image(asset, usage, false)?, super::transcode::stand_in_reason(asset, &error), true)),
-				Err(error) => Err(error),
-			},
-			None => match super::transcode::parse_map_key(uri) {
-				// a MaterialVariant's map no pack lists: a client makes a pack of its full-size upload
-				// (Renderer::map_upload), its ColorMap the pack's colour layer (colour_map_key)
-				Some((map, colour)) => {
-					let (fetched, stand_in) = self.map_upload(map)?;
-					Ok(Made::new(self.upload_levels(map, &fetched.bytes, usage, if colour { Colour::Map } else { Colour::PackLayer })?, stand_in, true))
-				}
-				// an asset drawn by its own URI, not as an image transcode, stands in for a TexturePack's
-				// layer (a private pack's public maps, render::materials)
-				None => Ok(Made::new(self.source_image(uri, usage, matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. })))?, None, true)),
-			},
-		}
-	}
-
-	/// The uploaded image (PNG, JPEG, DDS, ...) with r-object's own mips: colour as a Roblox client builds an
-	/// image file's mips, on the stored values with the colour under transparent texels averaged in (an
-	/// image transcode's are box-filtered on them too; notes/image.md "Mips a Roblox client builds"),
-	/// or, standing in for a TexturePack's colour layer (`pack_layer`), in linear light with a tent as
-	/// Roblox's transcoder builds those (organic-sun's Slate and Sandstone maps from their PNGs: 76 / 79 %
-	/// of pixels within 2 of Studio's this way, 64 / 68 % with the image file's chain); data mips with a
-	/// box, normal maps' as averaged and renormalised normals (normal_mips).
-	fn source_image(&self, uri: &str, usage: TextureUse, pack_layer: bool) -> Result<r_object_image::Image> {
 		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
-		self.upload_levels(uri, &fetched.bytes, usage, if pack_layer { Colour::PackLayer } else { Colour::ImageFile })
+		let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
+		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, if asset { Colour::Asset } else { Colour::ImageFile })? })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit
@@ -565,8 +484,8 @@ impl super::Renderer {
 	}
 
 	/// How an upload drawn as `usage` (its colour by `colour`'s chain) takes its levels, block-compressed
-	/// where the device takes it: colour by `colour` (a variant's ColorMap as the square root of linear
-	/// light in BC3), a normal map's renormalised normals as BC5, a single-channel map's box as BC4, data
+	/// where the device takes it: colour by `colour`, a normal map's renormalised normals as BC5, a single-channel map's
+	/// box as BC4, data
 	/// a box, RGBA8.
 	fn plan(&self, usage: TextureUse, colour: Colour) -> Plan {
 		use r_object_image::{MipFilter, MipSpace, PixelFormat};
@@ -575,8 +494,7 @@ impl super::Renderer {
 		match usage {
 			TextureUse::Color => match colour {
 				Colour::ImageFile => Plan::Client,
-				Colour::PackLayer => Plan::Chain(MipFilter::Triangle, MipSpace::Linear, PixelFormat::Rgba8),
-				Colour::Map => Plan::Chain(MipFilter::Triangle, MipSpace::Gamma2, compressed(PixelFormat::Bc3)),
+				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc3)),
 			},
 			TextureUse::Normal => Plan::Normal(bc),
 			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),
@@ -666,7 +584,7 @@ mod tests {
 	}
 
 	/// A SurfaceAppearance's EmissiveMask image is drawn as its red alone, box-filtered on the stored values into the
-	/// smaller levels (`mask_key`; here its upload stands in for a transcode not cached offline): a red checker of 0 and
+	/// smaller levels (`mask_key`): a red checker of 0 and
 	/// 255 under blue, green and a varying alpha reads 127.5 at every level above 0, where a colour map's chain in linear
 	/// light would read 188.
 	#[test]
@@ -694,12 +612,11 @@ mod tests {
 		std::fs::write(dir.join(format!("{hex}.json")), serde_json::json!({"uri": uri, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
 
 		let key = mask_key(uri);
-		assert_ne!(key, super::super::transcode::image_key(uri));
+		assert_ne!(key, uri);
 		assert!(key.ends_with(uri));
 		// content that is not an asset keeps its image key
-		assert_eq!(mask_key("rbxasset://textures/x.png"), super::super::transcode::image_key("rbxasset://textures/x.png"));
-		let (image, stand_in) = renderer.texture_image(&key, TextureUse::Color).expect("the upload").into_parts();
-		assert!(stand_in.is_some(), "the upload stands in for the transcode");
+		assert_eq!(mask_key("rbxasset://textures/x.png"), "rbxasset://textures/x.png");
+		let image = renderer.texture_image(&key, TextureUse::Color).expect("the upload").into_image();
 		let rgba = r_object_image::to_rgba8(&image);
 		assert_eq!(rgba.levels.len(), 5);
 		for level in 1..rgba.levels.len() {

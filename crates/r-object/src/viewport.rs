@@ -76,15 +76,20 @@ pub struct Snapshot {
 pub const MAX_DEVICE_SCALE: f32 = 8.0;
 
 /// The samples Roblox draws a ViewportFrame's picture with, from its graphics quality level and the
-/// device's GUI scale: from scale 2, 4 at every level; below it, the level's own anti-aliasing (none at
-/// levels 1-16, 2 samples at 17, 4 from 18, [`crate::quality::Quality::msaa`]). Measured 2026-12-12 in
+/// device's GUI scale: from scale 2, 4 at every level; below it, none at levels 1-16, 2 samples
+/// at 17 and 4 from 18. Measured 2026-12-12 in
 /// rendered clients of 0.747.0.7471481 (levels 1, 5, 10, 16, 17, 18 and 21 at scale 1,
 /// some of them at 1.5, 1.75 and 1.95, 1, 10, 17 and 21 at 2, 10 at 3; frames of 100 to 600 px; windows
 /// of 650 to 3200 px) and in Studio 0.750.0.7502041's edit mode (levels 1, 10, 16, 17 and 21 at scale 1,
 /// 10 and 21 at 1.5), alike at every point both measured (notes/render.md "ViewportFrames"). Nothing was
 /// measured between 1.95 and 2, so the step is taken at 2.
 pub fn frame_samples(quality: u32, device_scale: f32) -> u32 {
-	if device_scale >= 2.0 { 4 } else { crate::quality::Quality::new(quality, false, true).msaa }
+	match quality {
+		_ if device_scale >= 2.0 => 4,
+		0..=16 => 1,
+		17 => 2,
+		_ => 4,
+	}
 }
 
 /// The view a snapshot asks for: its size, camera and fill, with the samples [`frame_samples`] gives for
@@ -166,7 +171,7 @@ pub fn render(renderer: &Renderer, request: &Value) -> Result<Value> {
 	scene.in_viewport_frame(lighting(&snapshot, &document, frame));
 
 	// the meshes and textures not on disk yet, many at a time (as `r-object render` does); the render then reads the disk
-	renderer.assets.warm(&crate::render::downloads(&scene), &crate::render::transcode_packs);
+	renderer.assets.warm(&crate::render::downloads(&scene));
 	let (images, stats) = renderer.render(&scene, std::slice::from_ref(&view))?;
 	ensure!(stats.missing.is_empty(), "ViewportFrame assets unavailable: {}", stats.missing.join("; "));
 	let image = &images[0];

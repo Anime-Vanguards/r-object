@@ -1,8 +1,7 @@
 //! `R_OBJECT_TEXTURE_CODE`: a hash of the code that decides a kept texture file's bytes (render::texture_files
 //! keeps textures on disk under it, so another build's never stand in for this one's): render/texels.rs
 //! (which image a key draws, its mips and compression, how it goes up, the file layout),
-//! render/transcode.rs (a transcode's packs joined), r-object-assets' transcode.rs (which representation
-//! of an asset is asked for), r-object-image's sources, the locked version and
+//! r-object-image's sources, the locked version and
 //! checksum of each crate r-object-image depends on (its decoders), and the workspace manifests' lines naming
 //! those crates (their features), line endings aside. Nothing else: a rebuild that changes the GPU
 //! caches, the residency's reads or an unrelated dependency keeps every texture (render::texels).
@@ -173,7 +172,7 @@ fn main() {
 	let image = [root.join("../r-object-image/src"), root.join("../r-object-image/Cargo.toml")];
 	// the files beside r-object-image's, relative to this crate; tests/texture_code.rs reads this list and
 	// fails when one of them uses code it leaves out
-	let making = ["src/render/texels.rs", "src/render/transcode.rs", "../r-object-assets/src/transcode.rs"];
+	let making = ["src/render/texels.rs"];
 	let texels = code(&root, &[&image[..], &making.map(|file| root.join(file))].concat(), &image_crates, &manifests);
 	println!("cargo:rustc-env=R_OBJECT_TEXTURE_CODE={texels:016x}");
 	println!("cargo:rustc-env=R_OBJECT_TEXTURE_SOURCES={}", making.join(";"));

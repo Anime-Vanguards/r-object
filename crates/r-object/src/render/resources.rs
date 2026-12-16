@@ -81,8 +81,6 @@ pub struct GpuMesh {
 	/// Some vertex's alpha is under 1 (a FileMesh's or an EditableMesh's colours): a transparent MeshPart's
 	/// shadows are cut by it (`fs_shadow_cutout`)
 	pub vertex_alpha: bool,
-	/// [`super::geometry::CpuMesh::own_tangents`]
-	pub own_tangents: bool,
 	pub bytes: u64,
 	/// Local-file stamp provenance for this mesh.
 	pub proof: StampProof,
@@ -236,7 +234,6 @@ impl GpuMesh {
 			bind: None,
 			decal_faces,
 			vertex_alpha,
-			own_tangents: mesh.own_tangents,
 			bytes,
 			proof: StampProof::Remote,
 			_pooled: None,
@@ -266,9 +263,8 @@ pub struct GpuTexture {
 	pub id: u32,
 	/// Local-file stamp provenance for this texture.
 	pub proof: StampProof,
-	/// An image asset's upload drawn in place of its transcode for now (Roblox still making it, none
-	/// cached offline, not fetched): why, as a render reports it. Kept as a failure is, for
-	/// [`FAILURE_TTL`], and never written to disk.
+	/// What is drawn in this texture's place for now: why, as a render reports it. Kept as a failure is, for
+	/// [`FAILURE_TTL`], and never written to disk. None for a texture that is the asset's own.
 	pub stand_in: Option<Arc<str>>,
 }
 
@@ -371,18 +367,6 @@ impl GpuTexture {
 	/// Where its levels are read from, when the GPU may hold fewer than all.
 	pub(super) fn source(&self) -> Option<&super::texture_files::Source> {
 		self.source.as_ref()
-	}
-
-	/// Whether this texture is backed by on-demand progressive KTX2 packs.
-	pub(super) fn is_partial(&self) -> bool {
-		self.source.as_ref().is_some_and(super::texture_files::Source::is_partial)
-	}
-
-	/// Appends uncached KTX2 transcode packs needed to hold levels from `base` down.
-	pub(super) fn collect_missing_packs(&self, base: u32, out: &mut Vec<r_object_assets::Download>) {
-		if let Some(source) = &self.source {
-			source.collect_missing_packs(base, out);
-		}
 	}
 
 	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
@@ -647,8 +631,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	}
 
 	/// Like [`Cache::get_or_load_for`], where `load` also signals `offline_fallback` (`true` when an
-	/// offline view fell back to a substitute such as an uploaded PNG in place of an uncached
-	/// transcode). An `offline_fallback` value is returned to the caller without promoting it into the
+	/// offline view fell back to a substitute for what it could not fetch). An `offline_fallback` value is returned to the caller without promoting it into the
 	/// shared cache or keeping GPU bytes in `offline`, and increments [`Cache::offline_errors`].
 	#[cfg(test)]
 	pub fn get_or_load_isolated(&self, key: &K, offline_view: bool, load: impl FnOnce() -> Result<(V, bool)>) -> Result<Arc<V>> {

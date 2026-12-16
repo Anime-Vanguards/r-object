@@ -899,7 +899,6 @@ mod tests {
 					lods: std::iter::once(0..i_count as u32).collect(),
 					high_quality: 0,
 					bounds: (glam::Vec3::ZERO, glam::Vec3::ONE),
-					own_tangents: true,
 				};
 				let gpu_mesh = Arc::new(GpuMesh::upload(&gpu, "repro", &cpu));
 				(gpu_mesh, cpu)

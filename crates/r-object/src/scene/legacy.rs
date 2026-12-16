@@ -590,7 +590,6 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		size_seconds: system.size_seconds,
 		alpha_ramp: system.alpha_ramp,
 		spin_texture: system.spin_texture,
-		first_pack: false,
 		wind,
 		layers: None,
 		born_with: None,

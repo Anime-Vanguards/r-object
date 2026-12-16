@@ -57,9 +57,6 @@ pub struct CpuMesh {
 	/// The file's count of high-quality levels (its header's; 0 where the format has none): the levels
 	/// RenderFidelity Automatic takes (crate::lod)
 	pub high_quality: u8,
-	/// Its tangents are the file's own: not where they are unusable (head.mesh's zero bytes) and others are made in
-	/// their place, nor a primitive's
-	pub own_tangents: bool,
 }
 
 impl CpuMesh {
@@ -982,20 +979,18 @@ pub fn from_mesh(mesh: &r_object_mesh::Mesh) -> CpuMesh {
 	for vertex in &mut vertices {
 		vertex.normal = stored_normal(vertex.normal);
 	}
-	let own_tangents = mesh.tangents.len() == count && r_object_mesh::validate::tangents_usable(mesh) && !flip_v;
-	if !own_tangents {
+	if mesh.tangents.len() != count || !r_object_mesh::validate::tangents_usable(mesh) || flip_v {
 		generate_tangents(&mut vertices, &indices);
 	}
 	let lods = if mesh.lods.is_empty() { vec![0..indices.len() as u32] } else { mesh.lods.clone() };
-	CpuMesh { vertices, indices, lods, bounds: (Vec3::ZERO, Vec3::ZERO), high_quality: mesh.high_quality_lods, own_tangents }.finish()
+	CpuMesh { vertices, indices, lods, bounds: (Vec3::ZERO, Vec3::ZERO), high_quality: mesh.high_quality_lods }.finish()
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 
-	/// A mesh whose file holds tangents keeps them and says so; zero bytes (head.mesh's) are no tangents, and the ones
-	/// made in their place are not taken for a client's (its flat normal map leans along the file's own).
+	/// A mesh whose file holds tangents keeps them; zero bytes (head.mesh's) are no tangents, and others are made.
 	#[test]
 	fn made_tangents_are_not_the_file_s_own() {
 		let mut bytes = crate::render::vertex_colour_tests::quad_mesh([255; 4]);
@@ -1004,13 +999,11 @@ mod tests {
 			bytes[vertices + vertex * 40 + 32..vertices + vertex * 40 + 36].copy_from_slice(&[254, 127, 127, 254]);
 		}
 		let own = from_mesh(&r_object_mesh::decode_mesh(&bytes).expect("a mesh"));
-		assert!(own.own_tangents);
 		assert_eq!(own.vertices[0].tangent, [1.0, 0.0, 0.0, 1.0]);
 		for vertex in 0..4 {
 			bytes[vertices + vertex * 40 + 32..vertices + vertex * 40 + 36].fill(0);
 		}
 		let made = from_mesh(&r_object_mesh::decode_mesh(&bytes).expect("a mesh"));
-		assert!(!made.own_tangents);
 		assert!((Vec3::from_slice(&made.vertices[0].tangent[..3]).length() - 1.0).abs() < 1e-4);
 	}
 

@@ -172,6 +172,7 @@ mod culling;
 mod indirect;
 mod megabuffer;
 mod detail;
+mod downloads;
 #[cfg(test)]
 mod cutout_depth_tests;
 #[cfg(test)]
@@ -239,9 +240,8 @@ mod texels;
 mod texture_files;
 pub mod texture_pack;
 pub mod trails;
-mod transcode;
 mod voxel_field;
-pub use transcode::{downloads, downloads_partial, mesh_lods, partial_packs_enabled, transcode_packs, transcode_target, transcode_version};
+pub use downloads::downloads;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -261,7 +261,7 @@ use camera::{Camera, CameraSpec};
 use environment::CubeImage;
 use gpu::Gpu;
 use materials::MaterialParams;
-use pipelines::{DEPTH_FORMAT, HDR_FORMAT, Key, Lazy, OPAQUE_SHARE_FORMAT, OUTPUT_FORMAT, Pipelines, SHADOW_FORMAT, SUN_ATLAS_FORMAT, SUN_MOMENTS_FORMAT};
+use pipelines::{DEPTH_FORMAT, HDR_FORMAT, Key, Lazy, OPAQUE_SHARE_FORMAT, OUTPUT_FORMAT, Pipelines, SHADOW_FORMAT, SUN_MOMENTS_FORMAT};
 use resources::{Cache, GpuMesh, GpuTexture, TextureUse, Weighed};
 use texels::is_editable_image_uri;
 use texture_pack::TexturePack;
@@ -675,21 +675,19 @@ struct SkyUniform {
 	glare_sun: [f32; 4],
 	/// The camera's rays ([`Camera::ray_unprojection`])
 	rays: [[f32; 4]; 4],
-	/// Terrain Clouds ([`clouds::uniform`])
-	clouds: [[f32; 4]; 9],
+	/// Terrain Clouds ([`clouds::sky_uniform`])
+	clouds: [[f32; 4]; 6],
 	/// The stars ([`star_uniform`])
 	stars: [f32; 4],
 }
 
 /// The stars for the sky pass (shaders/sky.wgsl `stars`): x how many (StarCount up to
-/// [`environment::STARS_MAX`], 0 without), y what each star's brightness keeps of midnight's, the square
-/// root of its light's share ([`environment::star_light`]: a star's light goes as its brightness
-/// squared), z the side of a star in the target's pixels (the supersampling factor: Studio draws each
-/// star one pixel across, whatever the field of view), w which redraw of the twinkling stars is shown
-/// `time` seconds into the playback ([`crate::scene::Environment::twinkle_at`]). A Sky draws them only
-/// with CelestialBodiesShown, and the default sky without a Sky draws 3,000 (sim client: the same count
-/// as a Sky at StarCount 3,000); a ViewportFrame's sky draws none (not measured).
-fn star_uniform(environment: &crate::scene::Environment, time: f32, supersample: u32) -> [f32; 4] {
+/// [`environment::STARS_MAX`], 0 without), y their light as a share of midnight's
+/// ([`environment::star_light`]), z the side of a star in the target's pixels (the supersampling
+/// factor: Studio draws each star one pixel across, whatever the field of view), w unused. A Sky
+/// draws them only with CelestialBodiesShown, and the default sky without a Sky draws 3,000 (sim
+/// client: the same count as a Sky at StarCount 3,000); a ViewportFrame's sky draws none (not measured).
+fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -> [f32; 4] {
 	let sky = environment.sky.clone().unwrap_or_default();
 	if !sky.celestial_bodies_shown || environment.viewport.is_some() || sky.star_count <= 0 {
 		return [0.0; 4];
@@ -698,7 +696,7 @@ fn star_uniform(environment: &crate::scene::Environment, time: f32, supersample:
 	if light <= 0.0 {
 		return [0.0; 4];
 	}
-	[sky.star_count.min(environment::STARS_MAX) as f32, light.sqrt(), supersample as f32, environment.twinkle_at(time) as f32]
+	[sky.star_count.min(environment::STARS_MAX) as f32, light, supersample as f32, 0.0]
 }
 
 /// The sun's and the moon's discs (sky-sun, sky-elements): their texture, a square of
@@ -729,7 +727,8 @@ struct ResolveUniform {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BloomUniform {
 	source: [f32; 4],
-	step: [f32; 4],
+	footprint: [f32; 4],
+	blur: [f32; 4],
 }
 
 /// Roblox holds Lighting.FogEnd to 100000: a client draws FogEnd 200000, 500000, 10⁶, 10⁷ and 10⁸ as
@@ -776,113 +775,66 @@ pub(crate) struct SunShadowQuality {
 	/// ones (whichever are further); a point takes the first sphere holding it, and has no shadow beyond
 	/// the last
 	pub splits: &'static [f32],
-	/// Texels across each cascade's diameter
+	/// Texels across each cascade's diameter: the filter follows the sphere's radius by these
 	pub texels: &'static [u32],
-	/// The blur, by sigma = `filter.0` · √(ShadowSoftness / texel in studs) texels up to ShadowSoftness 0.2, wider more
-	/// slowly past it (SUN_SOFTNESS_POWER) to SUN_SIGMA_MOST texels ([`SunCascade::blur`]): [1, 4, 1] / 6
-	/// where 2 sigma² is under `filter.1`, else the binomial row of 2 sigma² rounded taps a side where it is under
-	/// `filter.2`, else the Gaussian of sigma cut 2.5 sigmas out, at most `filter.3` taps a side
-	pub filter: (f32, f32, f32, u32),
+	/// The filter in texels: a Gaussian of sigma `filter.0` · √(ShadowSoftness / texel in studs), widening more slowly
+	/// past SUN_SOFTNESS_ROOT ([`SunCascade::blur`]), between `filter.1` and `filter.2`
+	pub filter: (f32, f32, f32),
 	/// How far from the camera a surface takes the sun's shadow maps at all (studs); past it the light
 	/// grid's voxel sun (lightgrid::propagate_sun)
 	pub reach: f32,
 }
 
-/// Quality 21's sun shadows, as a Roblox client draws its maps (0.747, quality 21, its own shadow targets read
-/// from RenderDoc frames of fixtures/sun-shadows.luau "plates" at fields of view 40, 55 and 70, 1600 x 900;
-/// notes/render.md "Shadows"). Cascades and texels: the plates' lattice in each map gives its texel (0.0870 /
-/// 0.2030 / 0.4606 studs at 40, 0.1244 / 0.2903 / 0.6228 at 55, 0.1673 / 0.3904 / 0.8370 at 70) and the floor's
-/// depth ramp its depth range (twice the radius and SUN_DEPTH_MARGIN): spheres of this rule through slices ending at
-/// 20, 45, 140 and 600 studs, 384, 768, 1024 and 2048 texels across (fov 40's last one through its near corners,
-/// 471.7 studs; the first holds 20 studs at least). r-object's own fits on Studio's edges had 19.6, 45.3, 131.8 and an
-/// assumed 400 with 512, 1024, 1280 and 1280. Filter: the client blurs each map along rows, then columns, as its
-/// targets show at ShadowSoftness 0 and 0.2 (each weight to 1e-3) by sigma, shadow-softness' law of the width (measured
-/// on Studio's edges) in the client's own texels: [1, 4, 1] / 6 at sigma 0.84 and 0.89 and at ShadowSoftness 0, the
-/// binomial rows [1, 4, 6, 4, 1] / 16 at 0.98 and 1.06 and [1, 6, 15, 20, 15, 6, 1] / 64 at 1.23, and from 1.48 the
-/// Gaussian (sigma² 2.0, 2.6, 4.2 and 4.7 read where the law gives 2.18, 2.97, 4.24 and 5.08) on 3, 4, 5 and 5 taps a
-/// side. Reach: the Roblox client (0.747, quality 21, fixtures/sun-shadows.luau
-/// "plates") shadows the floor under 6-stud plates to 587.4 studs from the camera and none from 587.7, the same in
-/// every view (fields of view 40-70, 1600 x 900, 900 x 1600 and 1644 x 1116, the camera 120-600 studs up): a
-/// distance from the camera, not a depth along its axis or a cascade's sphere.
+/// Quality 21's sun shadows. Cascades: shadow-cascade-map, shadow-cascade-down (the first three; the
+/// fourth's 400 studs is assumed: moving it changed little against the engine). Texels: 39 edges of
+/// shadow-cascades, -cascade-map, -cascade-down and -softness over 3 cascades and fields of view 30-70
+/// (rms 4 %). Filter: shadow-softness (0.5, 0.75 and 1 alike in the finest cascade, 0 and 0.05 alike in
+/// a coarse one), with Studio's 4x MSAA resolve (SUN_MSAA_VARIANCE) and bilinear sampling's 1/6 on top;
+/// the edge profiles alone fit 8 % narrower under a darkening of 0.17, the images (shadow-gap, -contact,
+/// -softness, -cascades, -edge, -steps, R15's sun alone) prefer this with SUN_DARKEN. Reach: the Roblox
+/// client (0.747, quality 21, fixtures/sun-shadows.luau "plates") shadows the floor under 6-stud plates
+/// to 587.4 studs from the camera and none from 587.7, the same in every view (fields of view 40-70,
+/// 1600 x 900, 900 x 1600 and 1644 x 1116, the camera 120-600 studs up): a distance from the camera,
+/// not a depth along its axis or a cascade's sphere. r-object's spheres shadowed to 700-1,000 studs.
 pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
-	splits: &[20.0, 45.0, 140.0, 600.0],
-	texels: &[384, 768, 1024, 2048],
-	filter: (1.486, 1.8, 3.5, 8),
+	splits: &[19.6, 45.3, 131.8, 400.0],
+	texels: &[512, 1024, 1280, 1280],
+	filter: (1.605, 0.832, 4.560),
 	reach: 587.5,
 };
-/// The moments' warp: e^(±c z), z -1..1 over the cascade's depth range (its radius and SUN_DEPTH_MARGIN either
-/// side of its centre, casters nearer the sun flattened onto its sunward end). The client keeps them in 16-bit
-/// floats (render::pipelines::SUN_ATLAS_FORMAT) with c = 5.54, just under the largest warp whose square still fits one
-/// (its targets hold 0.003925 to 254.625 and squares up to 64832, an empty texel at z = 1; its depth targets' texels
-/// turn into them exactly).
-const SUN_WARP: f32 = 5.54;
-/// Studs of depth the client's maps hold beyond their sphere either way (its depth ranges are twice the radius and
-/// 63.2 to 63.8 studs in the second and third maps at fields of view 40, 55 and 70)
-const SUN_DEPTH_MARGIN: f32 = 31.75;
-/// The moments' least variance, in the warped depth's units (shadow.wgsl `chebyshev`): an occluder Δ studs in front of
-/// a receiver at the middle of its cascade's depth range lets about 1 / (1 + (Δ / L)²) through, L = √variance · half the
-/// range / warp (0.42 studs in the cascade round the camera at a field of view of 50), and less towards either end of
-/// the range, where the warped depth is far from 1. Fitted on fixtures/sun-shadows.luau "gap" in a Roblox client
-/// (plates 0.08-1.2 studs, times 1, 3, 7 and 20, in front of boards turned 45-75° from the sun, ShadowSoftness 0 and
-/// 0.2): what reaches the boards under them 0.048 from the client on average, 0.149 before; 0.003, 0.004 and 0.006 read
-/// 0.069, 0.091 and 0.139, and a floor in proportion to the warped depth's square 0.054. Under plates 1-4 studs over a
-/// floor in the last cascade ("leaks") the client lets more through than this (0.11 under 3-stud plates 160-300 studs
-/// from a camera 150 up, none 300-590 from one 80 up, where r-object agrees): notes/render.md "Shadows", SH-1c.
-const SUN_LEAST_VARIANCE: f32 = 0.002;
+const SUN_MSAA_VARIANCE: f32 = 0.091;
+/// The moments' warp over a cascade's depth (-1..1 across its sphere) and their least variance (of
+/// the warped depth squared): an occluder Δ studs in front of a receiver lets 1 / (1 + (Δ / L)²)
+/// through, L = √variance · radius / warp, 0.37 studs in the cascade round the camera (shadow-gap:
+/// plates 0.3, 0.6 and 1.2 studs in front of boards turned 45-75° from the sun leave 0.56-0.68,
+/// 0.11-0.14 and 0 of the light, whatever the turn). A weak warp: where the filter mixes depths
+/// (wider filters over the plates' narrow bands) Studio lets more through than a strong one does.
+const SUN_WARP: f32 = 1.0;
+const SUN_LEAST_VARIANCE: f32 = 0.000356;
+/// L grows with the cascade's radius up to this many studs (SunCascade::least_variance): the Roblox
+/// client (0.747, quality 21, fixtures/sun-shadows.luau "leaks" and "plates") lets nothing under plates
+/// 3 to 8 studs over a floor (Δ 6.8-18.2) in any cascade, out to its shadows' reach, at fields of view
+/// 40-70, 1600 x 900 and 900 x 1600, so L is at most 3.6 there; growing on, it was 5.6 to 11 in the
+/// last cascade and let 0.2-0.6 of the light through (the near cascades' patterns still prefer the
+/// growth below the cap).
+const SUN_LEAK_MOST: f32 = 3.6;
 /// Lit shares up to this go black, the rest rescaled (Studio's leak reduction: shadow-cascades' edge
-/// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up; against the client's "gap" boards 0.18 and 0.26 placed
-/// the edges 0.25 and 0.59 studs off on average where 0.22 placed them 0.36 under one blur, and 0.4 and 0.55 worse)
+/// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up; see SUN_SHADOWS' filter)
 const SUN_DARKEN: f32 = 0.22;
 
-/// (least variance, darkening) of the sun's shadow; `R_OBJECT_TUNE_SUN_SHADOWS="v,d"` replaces them, for fits.
-fn sun_shadow_tune() -> (f32, f32) {
-	static TUNE: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
-	*TUNE.get_or_init(|| {
-		std::env::var("R_OBJECT_TUNE_SUN_SHADOWS")
-			.ok()
-			.and_then(|text| {
-				let values: Vec<f32> = text.split(',').filter_map(|part| part.trim().parse().ok()).collect();
-				(values.len() == 2).then(|| (values[0], values[1]))
-			})
-			.unwrap_or((SUN_LEAST_VARIANCE, SUN_DARKEN))
-	})
-}
-
-/// The highest ShadowSoftness the client's blur weights were read at from its targets (0 and 0.2, SunShadowQuality::filter).
-/// Up to it the blur's sigma is the filter's law, √(softness / texel), which shadow-softness fitted on Studio's edges at
-/// 0-1 (with r-object's older cascades); past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
-const SUN_SOFTNESS_READ: f32 = 0.2;
-/// How the blur widens with ShadowSoftness past SUN_SOFTNESS_READ: sigma ∝ softness^this. Measured on Studio's edges
+/// Up to this ShadowSoftness the blur's sigma goes as √(softness / texel), which shadow-softness fitted on Studio's
+/// edges at 0-1; past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
+const SUN_SOFTNESS_ROOT: f32 = 0.2;
+/// How the blur widens with ShadowSoftness past SUN_SOFTNESS_ROOT: sigma ∝ softness^this. Measured on Studio's edges
 /// (`r-object studio calibrate shadow-softness`, Studio 0.750.0.7502041, EditQualityLevel 21: 24 edges at each of 0.3,
-/// 0.5, 0.75 and 1, pillars 20, 58 and 110 studs from the camera): the √ law drew them wider than Studio, its 10-90 %
-/// widths 0.049 studs off on average (in the map's plane) where 0.45 is 0.032 off (0.4 0.035, 0.3 0.059, 0.6 0.090),
-/// and left 40,172, 43,084 and 56,129 pixels more than 6 of 255 from Studio's at 0.5, 0.75 and 1 where 0.45 leaves
-/// 30,804, 35,537 and 49,854 (26,305 and 26,635 at 0.3). Studio's widths stop growing from 0.5 at 58 studs and from
-/// 0.75 round the camera, which no power draws: the blur's sigma stops at SUN_SIGMA_MOST texels. The scene board's
-/// client frames (Roblox client 0.747.0.7471481, quality 21) agree: on its 34 cases at 0.6-1 the √ law left 67,639
-/// pixels more than 6 of 255 from the client's, 0.45 59,273. `R_OBJECT_TUNE_SUN_SOFTNESS` replaces it, for fits.
+/// 0.5, 0.75 and 1, pillars 20, 58 and 110 studs from the camera): the √ law drew them wider than Studio. Studio's
+/// widths stop growing from 0.5 at 58 studs and from 0.75 round the camera: the filter's widest sigma
+/// (SunShadowQuality::filter). `R_OBJECT_TUNE_SUN_SOFTNESS` replaces it, for fits.
 const SUN_SOFTNESS_POWER: f32 = 0.45;
 
 fn sun_softness_power() -> f32 {
 	static POWER: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
 	*POWER.get_or_init(|| std::env::var("R_OBJECT_TUNE_SUN_SOFTNESS").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(SUN_SOFTNESS_POWER))
-}
-
-/// The blur's widest sigma, in its map's texels, at any ShadowSoftness: past it the blur stops widening. Measured on
-/// Studio's edges (`r-object studio calibrate shadow-softness`, Studio 0.750.0.7502041, EditQualityLevel 21; pillars
-/// 20, 58 and 110 studs from the camera, in the maps of 0.104, 0.070 and 0.190-stud texels): Studio draws the edges in
-/// the second map to the pixel alike at 0.5, 0.75 and 1 and those in the first alike at 0.75 and 1 (5 of 255 apart at
-/// most), while those in the third widen to 1; by the law above their sigmas there are 3.76, 3.73 and 3.13 texels and
-/// the last ones below the cap 2.99 and 3.11, so the cap lies in 3.13-3.73 texels, and no cap in studs fits (the
-/// second map's would be under 0.262, the first's over 0.324). 3.5 fits best: 10-90 % widths at 0.3-1 0.012 studs
-/// off Studio's on average where none is 0.032 (3.2 0.023, 3.4 0.015, 3.6 0.012, 3.8 0.017), pixels more than 6 of
-/// 255 from Studio's at 0.5 / 0.75 / 1 30,519 / 27,035 / 27,221 where none leaves 30,804 / 35,537 / 49,854.
-/// `R_OBJECT_TUNE_SUN_SIGMA_MOST` replaces it, for fits.
-const SUN_SIGMA_MOST: f32 = 3.5;
-
-fn sun_sigma_most() -> f32 {
-	static MOST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-	*MOST.get_or_init(|| std::env::var("R_OBJECT_TUNE_SUN_SIGMA_MOST").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(SUN_SIGMA_MOST))
 }
 
 /// One cascade of a view's sun shadow.
@@ -897,9 +849,8 @@ struct SunCascade {
 	/// The depth pass's far plane and its eye's distance from the centre, towards the sun
 	far: f32,
 	reach: f32,
-	/// The blur's Gaussian sigma (0: a binomial row) and taps on each side ([1, 4, 1] / 6 for one; SunCascade::blur)
+	/// The blur's Gaussian sigma in texels
 	sigma: f32,
-	taps: u32,
 }
 
 impl SunCascade {
@@ -908,31 +859,24 @@ impl SunCascade {
 		2.0 * self.radius / self.texels as f32
 	}
 
-	/// The blur a client gives texels of `texel` studs at ShadowSoftness `softness` (SunShadowQuality::filter, widening
-	/// as softness^SUN_SOFTNESS_POWER past SUN_SOFTNESS_READ, to SUN_SIGMA_MOST texels at most): the Gaussian's sigma (0
-	/// for [1, 4, 1] / 6 or a binomial row) and the taps on each side.
-	fn blur(texel: f32, softness: f32, quality: &SunShadowQuality) -> (f32, u32) {
-		let (scale, floor, binomial, most) = quality.filter;
+	/// The blur's Gaussian sigma in texels of `texel` studs at ShadowSoftness `softness`.
+	fn blur(texel: f32, softness: f32, quality: &SunShadowQuality) -> f32 {
+		let (scale, least, most) = quality.filter;
 		let softness = softness.max(0.0);
-		let sigma = if softness > SUN_SOFTNESS_READ {
-			scale * (SUN_SOFTNESS_READ / texel).sqrt() * (softness / SUN_SOFTNESS_READ).powf(sun_softness_power())
+		let sigma = if softness > SUN_SOFTNESS_ROOT {
+			scale * (SUN_SOFTNESS_ROOT / texel).sqrt() * (softness / SUN_SOFTNESS_ROOT).powf(sun_softness_power())
 		} else {
 			scale * (softness / texel).sqrt()
-		}
-		.min(sun_sigma_most());
-		let row = 2.0 * sigma * sigma;
-		if row < floor {
-			(0.0, 1)
-		} else if row < binomial {
-			(0.0, row.round() as u32)
-		} else {
-			(sigma, ((2.5 * sigma) as u32).clamp(1, most))
-		}
+		};
+		sigma.clamp(least, most)
 	}
 
-	/// The moments' least variance in it (SUN_LEAST_VARIANCE).
+	/// The moments' least variance in it (of the warped depth squared): the leak length L =
+	/// √variance · radius / warp grows with the radius from the finest cascade's 0.37 studs at 19.6, up
+	/// to SUN_LEAK_MOST studs.
 	fn least_variance(&self) -> f32 {
-		sun_shadow_tune().0
+		let leak = SUN_LEAST_VARIANCE.sqrt() * self.radius / SUN_WARP;
+		if leak > SUN_LEAK_MOST { SUN_LEAST_VARIANCE * (SUN_LEAK_MOST / leak).powi(2) } else { SUN_LEAST_VARIANCE }
 	}
 
 	/// Whether a caster's sphere reaches its square, from beyond the sun side of its sphere (twice the
@@ -1154,7 +1098,7 @@ fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Vec3, 
 }
 
 /// The samples a view draws with: the fewer of `msaa` and its graphics quality level's anti-aliasing
-/// (crate::quality::Quality::msaa: none at levels 1-16, 2 samples at 17, 4 from 18), as 1, 2 or 4; 2 where the
+/// (crate::quality::Quality::msaa: none at levels 1-16, 4 samples from 17), as 1, 2 or 4; 2 where the
 /// device draws them (`two`), else 4, and 3 as 2
 pub(crate) fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 	let level = request.quality.map_or(4, |level| crate::quality::Quality::new(level, false, true).msaa);
@@ -1198,7 +1142,7 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 		let axes = Mat4::look_at_rh(Vec3::ZERO, -sun, up);
 		let across = axes.transform_vector3(center);
 		let snapped = axes.inverse().transform_vector3(Vec3::new((across.x / texel).round() * texel, (across.y / texel).round() * texel, across.z));
-		let (sigma, taps) = SunCascade::blur(texel, softness, quality);
+		let filter = SunCascade::blur(texel, softness, quality);
 		// the depth pass starts beyond every caster towards the sun
 		let reach = corners.iter().map(|point| (*point - center).dot(sun)).fold(radius, f32::max) + 1.0;
 		let far_plane = reach + radius + 1.0;
@@ -1212,8 +1156,7 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 			view_proj: projection * view,
 			far: far_plane,
 			reach,
-			sigma,
-			taps,
+			sigma: (filter * filter + SUN_MSAA_VARIANCE).sqrt(),
 		});
 	}
 	cascades
@@ -1243,15 +1186,11 @@ fn atmosphere_levels() -> (f32, f32, f32) {
 		.unwrap_or((ATMOSPHERE_LEVEL_POWER, ATMOSPHERE_TOP_LEVEL, ATMOSPHERE_OFFSET_POWER))
 }
 
-/// Radiance of a skybox texel c: SKY_RADIANCE · c², a Roblox client's light of 1 for white (render::environment
-/// LIGHT_UNIT; notes/render.md "Sky").
-const SKY_RADIANCE: f32 = 1.9375;
+/// Radiance of a skybox texel c: SKY_RADIANCE · c² (notes/render.md "Sky"; sky-faces).
+const SKY_RADIANCE: f32 = 1.935;
 
-/// The sky light's radiance over the sky's own (notes/render.md "Sky"): Studio 0.741's 1.044 (sky-kernel) less the
-/// 0.9 % a Roblox client's scene target shows under it (0.747, fixtures/sky-fog.luau "balls": a white ball lit by
-/// the default sky alone at noon, 6.25 and EnvironmentDiffuseScale 0.5, its six axes 1.005-1.017 over in r-object, r-object's
-/// occlusion off).
-const SKY_LIGHT_SCALE: f32 = 1.035;
+/// The sky light's radiance over the sky's own (notes/render.md "Sky").
+const SKY_LIGHT_SCALE: f32 = 1.044;
 
 /// The sky light's cube resolution, texels a face side (sky-kernel: a white image over dark ones
 /// lights the axis it faces with 0.5438 of a white sky and each neighbour with 0.1140, as 4 x 4
@@ -1285,15 +1224,6 @@ fn neon_emission(_color: Vec3) -> f32 {
 	25.75
 }
 
-/// Where a pixel's first sample lies, pixels from its middle (the standard places of 1, 2 and 4 samples).
-fn first_sample(samples: u32) -> (f32, f32) {
-	match samples {
-		4 => (-0.125, -0.375),
-		2 => (0.25, 0.25),
-		_ => (0.0, 0.0),
-	}
-}
-
 /// Studio's level of detail for effects far from the camera: 1 within 200 studs, falling linearly to
 /// 0 at 1,000. A beam keeps that share of its segments (at least a tenth; `beams::lod_segments`), an
 /// emitter that share of what it emits by Rate (`particles::quads`; bursts keep all).
@@ -1322,8 +1252,6 @@ const TEX_DECAL_CENTERED: u32 = 65536;
 const TEX_NORMAL_RG: u32 = 131072;
 const TEX_WANG: u32 = 262144;
 const TEX_VERTEX_TINT: u32 = 524288;
-const TEX_ROUGHNESS_GREEN: u32 = 1048576;
-const TEX_EMISSIVE_BLUE: u32 = 2097152;
 const TEX_DECAL_FACE_ONLY: u32 = 4194304;
 const TEX_VERTEX_ALPHA: u32 = 8388608;
 const TEX_DECAL_BIND: u32 = 16777216;
@@ -1396,7 +1324,7 @@ mod surface_tests {
 		assert_ne!(old_before, content_key(&uri), "same-size time-preserving copy with >2 s old mtime must change cache key");
 		std::fs::remove_file(&file).unwrap();
 		assert_eq!(content_key("rbxassetid://123"), "rbxassetid://123");
-		assert_eq!(content_key(&transcode::image_key("rbxassetid://123")), transcode::image_key("rbxassetid://123"));
+		assert_eq!(content_key("rbxassetid://123"), "rbxassetid://123");
 	}
 
 	/// A character composite whose clothing template is a local file gets a stamped cache key (both
@@ -1722,8 +1650,6 @@ struct PartMaterial {
 	far: [f32; 2],
 	/// A pre-2022 material's detail normal map (render::materials::DetailNormal)
 	detail: Option<materials::DetailNormal>,
-	/// The normal map's levels mix linearly (render::materials::BuiltInTextures::normal_linear)
-	normal_linear: bool,
 	/// Provenance of any local TexturePack files read while resolving this material (empty when no
 	/// local pack was read).
 	pack_proofs: Vec<(String, resources::StampProof)>,
@@ -1837,7 +1763,7 @@ fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::PathBuf,
 	let sky = scene.environment.sky.clone().unwrap_or_default();
 	let lighting = &scene.environment;
 	let atmosphere = lighting.drawn_atmosphere().filter(|atmosphere| atmosphere.haze > 0.0);
-	let glare_light = environment::glare_light(lighting.clock_time, lighting.geographic_latitude, lighting.environment_diffuse_scale);
+	let glare_light = environment::glare_light(lighting.clock_time, lighting.geographic_latitude);
 	let glare_tint = environment::glare_tint(lighting.color_shift_top, lighting.environment_diffuse_scale);
 	let atmosphere_key = atmosphere.map(|atmosphere| {
 		let glare = (atmosphere.glare > 0.0).then(|| format!("{:.4?}|{:.4}|{:.4?}", glare_light, lighting.brightness, glare_tint));
@@ -1873,16 +1799,11 @@ fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(s
 		let (width, height, _) = image.level_size(level);
 		width <= SKY_LIGHT_TEXELS && height <= SKY_LIGHT_TEXELS
 	});
-	let square_power = image.width == image.height && image.width.is_power_of_two() && image.width >= SKY_LIGHT_TEXELS;
 	let light = match mip {
 		Some(mip) if mip > 0 => {
 			let (width, height, _) = image.level_size(mip);
 			let pixels = image.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0)).collect();
 			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(pixels) }
-		}
-		_ if !square_power => {
-			let (width, height, stored) = environment::own_level(image.width, image.height, level, SKY_LIGHT_TEXELS);
-			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(stored.into_iter().map(radiance).collect()) }
 		}
 		_ => {
 			let side = SKY_LIGHT_TEXELS;
@@ -2069,7 +1990,7 @@ fn effect_hash(scene: &Scene) -> (u64, HashMap<String, String>, usize) {
 		None => false.hash(hasher),
 		Some(uri) => {
 			true.hash(hasher);
-			let key = transcode::image_key(uri);
+			let key = uri.to_string();
 			if names_local_file(&key) {
 				let stamped = local_keys.entry(key.clone()).or_insert_with(|| {
 					let (stamped, is_untrusted) = content_key_checked(&key);
@@ -2089,7 +2010,6 @@ fn effect_hash(scene: &Scene) -> (u64, HashMap<String, String>, usize) {
 		let (detail, warp) = emitter.layer_textures();
 		hash_uri(detail, &mut hasher);
 		hash_uri(warp, &mut hasher);
-		emitter.first_pack.hash(&mut hasher);
 	}
 	scene.beams.len().hash(&mut hasher);
 	for beam in &scene.beams {
@@ -2112,9 +2032,6 @@ pub struct PartsKey(std::sync::OnceLock<Option<Arc<prepared::SceneKey>>>);
 struct SkyBase {
 	cube: environment::CubeImage,
 	light: environment::CubeImage,
-	/// The images' own levels the sky light is taken from when one image is not a square power of two
-	/// ([`environment::own_level_ambient`]; `light` stands in otherwise)
-	light_faces: Option<[environment::SkyFace; 6]>,
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
 	/// light and the Atmosphere's fade read (sky-orientation)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
@@ -2260,9 +2177,6 @@ pub struct RendererInner {
 	/// Studio's cloud volume, loaded the first time a view draws Terrain Clouds ([`clouds`]), or why it
 	/// could not be
 	clouds: std::sync::OnceLock<Result<clouds::Volumes, String>>,
-	/// The cloud volume's 2D stand-in the lowest looks lay flat ([`clouds::load_flat`]), loaded the first
-	/// time a view draws them, or why it could not be
-	clouds_flat: std::sync::OnceLock<Result<(wgpu::TextureView, wgpu::TextureView), String>>,
 	/// The pre-2022 materials' detail normal maps, made the first time a scene draws one ([`detail`])
 	detail_maps: Mutex<Option<detail::DetailCache>>,
 	/// What kept textures' levels go up through (texture_files)
@@ -2270,8 +2184,6 @@ pub struct RendererInner {
 	/// The bytes of material maps a render's views must be able to save for their levels to be read
 	/// by the views' feedback (render::residency), not whole
 	residency_from: std::sync::atomic::AtomicU64,
-	/// Whether material KTX2 transcodes open from pack 0 and fetch only residency-sampled packs
-	partial_packs: std::sync::atomic::AtomicBool,
 	/// The effects' bindings of the last frames drawn ([`EffectBindings`])
 	effect_bindings: Mutex<Vec<Arc<EffectBindings>>>,
 	/// Scene keys frames made ahead still hold ([`Renderer::prepare_environment`]), shared by equal ones
@@ -3122,9 +3034,8 @@ fn write_grid(gpu: &Gpu, texture: &wgpu::Texture, values: &[u8], sun: Option<&[u
 /// A local light at full strength gives x = 1.98 · Brightness · Color^2.2 · albedo · n·l (notes/render.md
 /// "Local lights": light-falloff, light-range); `direct_light` divides the albedo by π.
 const LIGHT_SCALE: f32 = 1.98;
-/// What a white surface reaches under a white Ambient: read in a Roblox client's scene target (0.747; white, grey 188
-/// and grey 128 SmoothPlastic and Plastic plates under Ambient 1: 1.9808-1.9817; under the sun mesh.wgsl `SURFACE_SUN`).
-const AMBIENT_SCALE: f32 = 1.9815;
+/// What a white surface reaches under a white Ambient (ambient-cubes).
+const AMBIENT_SCALE: f32 = 1.98;
 
 /// How far a light's voxels reach (studs; common.wgsl `voxel_light`): its fade ends at 1.007 · Range,
 /// and a voxel's neighbours and the trilinear read take it two voxels further along each axis.
@@ -3483,8 +3394,7 @@ impl DevicePipelines {
 		let frame_layout = pipelines.frame_layout.clone();
 		let post = {
 			let maker = maker.clone();
-			let compute = gpu.adapter_info.device_type != wgpu::DeviceType::Cpu && gpu.adapter.get_texture_format_features(HDR_FORMAT).allowed_usages.contains(wgpu::TextureUsages::STORAGE_BINDING);
-			Lazy::new(move || post::PostPipelines::new(maker.clone(), pipelines::COMMON, pipelines::FULLSCREEN, compute))
+			Lazy::new(move || post::PostPipelines::new(maker.clone(), pipelines::COMMON, pipelines::FULLSCREEN))
 		};
 		let beams = {
 			let (maker, frame_layout) = (maker.clone(), frame_layout.clone());
@@ -3589,14 +3499,9 @@ impl Renderer {
 			compare: Some(wgpu::CompareFunction::LessEqual),
 			..Default::default()
 		});
-		// Studio's own split-sum table when the install has it (notes/render.md "Sky"), else the same
-		// integral computed
 		let (lut_size, lut) = prewarm.brdf_lut.take().unwrap_or_else(|| {
-			let studio_lut = assets.fetch("rbxasset://textures/brdfLUT.dds").ok().and_then(|fetched| environment::studio_brdf_lut(&fetched.bytes));
-			studio_lut.unwrap_or_else(|| {
-				let size = 128;
-				(size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [half(*a), half(*b)]).collect())
-			})
+			let size = 128;
+			(size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [half(*a), half(*b)]).collect())
 		});
 		let brdf_texture = gpu.create_texture_with_data(
 			&wgpu::TextureDescriptor {
@@ -3865,12 +3770,10 @@ impl Renderer {
 				layers: std::sync::OnceLock::new(),
 				voxel_field: std::sync::OnceLock::new(),
 				clouds: std::sync::OnceLock::new(),
-				clouds_flat: std::sync::OnceLock::new(),
 				detail_maps: Mutex::new(None),
 				staging: texture_files::Staging::new(),
 				recent_keys: Mutex::default(),
 				residency_from: std::sync::atomic::AtomicU64::new(residency::FEEDBACK_FROM),
-				partial_packs: std::sync::atomic::AtomicBool::new(transcode::partial_packs_enabled()),
 				megabuffer,
 				bindless,
 				cutout_bindless,
@@ -4411,40 +4314,6 @@ impl Renderer {
 	/// Renders every view of a scene.
 	pub fn render(&self, scene: &Scene, views: &[ViewRequest]) -> Result<(Vec<ViewImage>, RenderStats)> {
 		self.render_gated(scene, views, None)
-	}
-
-	/// Enables or disables residency-guided partial KTX2 pack fetching on this renderer
-	/// (initialized from `R_OBJECT_PARTIAL_PACKS=1`).
-	pub fn set_partial_packs(&self, enabled: bool) {
-		self.partial_packs.store(enabled, std::sync::atomic::Ordering::Relaxed);
-	}
-
-	pub(super) fn partial_packs_enabled(&self) -> bool {
-		self.partial_packs.load(std::sync::atomic::Ordering::Relaxed)
-	}
-
-	/// Runs only `prepare` + residency feedback for `scene` and `views` (without fetching finer
-	/// packs, uploading material levels, or shading), returning the exact uncached
-	/// [`r_object_assets::Download::TranscodePack`]s that rendering `views` will sample.
-	pub fn needed_transcode_packs(&self, scene: &Scene, views: &[ViewRequest]) -> Result<Vec<r_object_assets::Download>> {
-		if views.is_empty() {
-			return Ok(Vec::new());
-		}
-		let parts_only;
-		let scene = if scene.environment.viewport.is_some() && scene.has_more_than_parts() {
-			let mut copy = scene.clone();
-			copy.keep_parts_only();
-			parts_only = copy;
-			&parts_only
-		} else {
-			scene
-		};
-		let lease = self.reuse.lease(&self.gpu);
-		let mut stats = RenderStats { parts: scene.parts.len(), ..Default::default() };
-		let prepared = self.prepare(scene, &mut stats, &lease, None, views, true, None)?;
-		let whole = views.iter().any(|view| view.lod.is_some() || view.quality.is_some());
-		let plans: Vec<residency::ViewPlan> = views.iter().map(|view| self.residency_plan(scene, &prepared, view)).collect();
-		self.needed_packs_for_plans(&prepared, &plans, whole)
 	}
 
 	/// Whether a frame draws its views on the GPU-driven path, which fills a kept view's indirect draw caches: the device
@@ -5035,7 +4904,7 @@ impl Renderer {
 						}
 					}
 				}
-				None => match self.assets.fetch_mesh(uri) {
+				None => match self.assets.fetch(uri) {
 					Ok(fetched) => (fetched, true),
 					Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
 				},
@@ -5096,8 +4965,7 @@ impl Renderer {
 						}
 					}
 				}
-				// as Roblox clients draw it: with the levels Roblox made for it (r_object_assets::Assets::fetch_mesh)
-				None => match self.assets.fetch_mesh(source) {
+				None => match self.assets.fetch(source) {
 					Ok(fetched) => (fetched, StampProof::Remote, true),
 					Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
 				},
@@ -5216,7 +5084,7 @@ impl Renderer {
 	}
 
 	/// [`Renderer::load_texture`], reusing offline stand-in textures already decoded during `stand_ins`'s
-	/// clip so an uncached transcode standing in with its uploaded PNG is decoded once per clip rather
+	/// clip so a texture standing in for another is decoded once per clip rather
 	/// than on every part or frame, while keeping the shared texture cache free of offline GPU bytes.
 	fn load_texture_in(&self, uri: &str, usage: TextureUse, stand_ins: Option<&ClipStandIns>) -> Result<Arc<GpuTexture>> {
 		let composite_snaps = uri.starts_with(composite::KEY_PREFIX).then(|| composite::snapshot_layers(uri));
@@ -5320,7 +5188,7 @@ impl Renderer {
 			let uri = uri.as_ref()?;
 			match self.load_texture_in(uri, usage, stand_ins) {
 				Ok(texture) => {
-					// an upload drawn for a transcode not to be had now: drawn, and reported
+					// one drawn in place of another: drawn, and reported
 					missing.extend(texture.stand_in.as_deref().map(str::to_string));
 					Some(texture)
 				}
@@ -5349,7 +5217,7 @@ impl Renderer {
 			entries: &[wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sampler) }, wgpu::BindGroupEntry { binding: 6, resource: info.as_entire_binding() }],
 		});
 		// only fully loaded materials whose local textures match `kept`'s stamps are kept; one with a
-		// failed or moving texture, or an upload standing in for a transcode, asks the texture cache
+		// failed or moving texture, or one standing in for another, asks the texture cache
 		// again next time
 		let uris = [&key.color, &key.normal, &key.metalness, &key.roughness, &key.emissive];
 		let kept_uris = [&kept.color, &kept.normal, &kept.metalness, &kept.roughness, &kept.emissive];
@@ -5508,10 +5376,9 @@ impl Renderer {
 			}
 		}
 		let light = base.upright.as_ref().map_or(&base.light, |(_, light)| light);
-		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match (&base.light_faces, tint) {
-			(Some(faces), tint) => environment::own_level_ambient(faces, tint),
-			(None, Some(tint)) => light.tinted_by_halves(tint).ambient_cube(),
-			(None, None) => light.ambient_cube(),
+		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match tint {
+			Some(tint) => light.tinted_by_halves(tint).ambient_cube(),
+			None => light.ambient_cube(),
 		};
 		let ambient = ambient_cube(tint);
 		let cube = tinted(&base.cube, tint);
@@ -5532,20 +5399,11 @@ impl Renderer {
 			(Some(_), Some(atmosphere)) => Some(environment::AtmosphereSky::new(&atmosphere, ambient_cube(None), glare_light, brightness, glare_tint)),
 			_ => None,
 		};
-		// the skybox under the haze takes the time of day's tint as the haze draws it (environment::hazed_tint_at)
-		let drawn_cube = drawn.as_ref().zip(tint).map(|(drawn, tint)| environment::atmosphere_cube(&base.cube.tinted_under_haze(tint), drawn));
+		let drawn_cube = drawn.as_ref().map(|drawn| environment::atmosphere_cube(cube, drawn));
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(hazed, drawn)| (hazed.light_over(drawn), *hazed));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
 		let images = base.images.clone().map(|(view, _)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params });
-		// what surfaces reflect is the sky drawn, its haze and all, under the tint once more (a Roblox client's
-		// scene target, 0.747: a black floor reflecting the default sky at 17.75, 6.25 and 18 o'clock reads
-		// 0.541, 0.421 and 0.223 of noon's root in red, 0.422, 0.382 and 0.089 in green, where the floor's
-		// light reads 0.75, 0.65 and 0.5, 0.65, 0.625 and 0.3)
-		let shown = match tint {
-			Some(tint) => Some(drawn_cube.as_ref().or(shown.as_ref()).unwrap_or(cube).tinted(tint)),
-			None => shown,
-		};
 		let reflected = shown.as_ref().unwrap_or(cube);
 		let faded = upright.as_ref().map(|upright| match &hazed {
 			Some(hazed) => environment::atmosphere_cube(upright, hazed),
@@ -5603,10 +5461,7 @@ impl Renderer {
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light)];
 		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes)| *bytes);
-		// the light from the images' own levels when one is not a square power of two (its light level not
-		// SKY_LIGHT_TEXELS square: sky_face)
-		let light_faces = lights.iter().any(|face| face.width != SKY_LIGHT_TEXELS || face.height != SKY_LIGHT_TEXELS).then_some(lights);
-		Ok(resources::LoadOutcome { value: SkyBase { cube, light, light_faces, upright, images, bytes, stable }, keep: stable, offline_fallback: false })
+		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, images, bytes, stable }, keep: stable, offline_fallback: false })
 	}
 
 	/// A skybox image as radiance, the same at the sky light's resolution, and its texels as stored
@@ -5953,9 +5808,9 @@ impl Renderer {
 			.parts
 			.iter()
 			.filter(|part| !part.shadow_only)
-			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| transcode::image_key(&decal.texture)))
-			.chain(scene.particles.iter().filter_map(transcode::emitter_key))
-			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(transcode::image_key))
+			.flat_map(|part| part.decals.iter().filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty()).map(|decal| decal.texture.to_string()))
+			.chain(scene.particles.iter().filter_map(|emitter| emitter.texture.clone()))
+			.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(str::to_string))
 			.collect::<std::collections::HashSet<_>>()
 			.into_iter()
 			.collect();
@@ -5963,7 +5818,7 @@ impl Renderer {
 			let _ = self.load_texture(uri, TextureUse::Color);
 		});
 		// the particles' warps, read as data
-		let warps: Vec<String> = scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(transcode::image_key).collect::<std::collections::HashSet<_>>().into_iter().collect();
+		let warps: Vec<String> = scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(str::to_string).collect::<std::collections::HashSet<_>>().into_iter().collect();
 		warps.par_iter().for_each(|uri| {
 			let _ = self.load_texture(uri, TextureUse::Data);
 		});
@@ -6286,14 +6141,14 @@ impl Renderer {
 			scene
 				.particles
 				.iter()
-				.filter_map(transcode::emitter_key)
-				.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(transcode::image_key))
-				.chain(scene.beams.iter().filter_map(|beam| beam.texture.as_deref()).chain(scene.trails.iter().filter_map(|trail| trail.texture.as_deref())).map(transcode::image_key))
+				.filter_map(|emitter| emitter.texture.clone())
+				.chain(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().0).map(str::to_string))
+				.chain(scene.beams.iter().filter_map(|beam| beam.texture.as_deref()).chain(scene.trails.iter().filter_map(|trail| trail.texture.as_deref())).map(str::to_string))
 				.collect(),
 			TextureUse::Color,
 		);
 		// the particles' warps, read as data
-		let warps_by_uri = preload(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(transcode::image_key).collect(), TextureUse::Data);
+		let warps_by_uri = preload(scene.particles.iter().filter_map(|emitter| emitter.layer_textures().1).map(str::to_string).collect(), TextureUse::Data);
 		let all_stable = loaded_by_uri.iter().chain(&warps_by_uri).all(|(uri, texture)| proof_matches(uri, &texture.proof, &local_keys));
 		let has_offline_stand_in = offline_view && loaded_by_uri.values().chain(warps_by_uri.values()).any(|texture| texture.stand_in.is_some());
 		let beams = self.beam_textures_with(scene, &loaded_by_uri, missing);
@@ -6579,7 +6434,7 @@ impl Renderer {
 				})
 				.flatten()
 				.filter(|decal| decal.transparency < 1.0 && !decal.texture.is_empty())
-				.map(|decal| transcode::image_key(&decal.texture))
+				.map(|decal| decal.texture.to_string())
 				.collect::<std::collections::HashSet<_>>()
 				.into_iter()
 				.collect();
@@ -6916,7 +6771,7 @@ impl Renderer {
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{
-			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, normal_linear, pack_proofs, .. } = material;
+			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, pack_proofs, .. } = material;
 			if detail.is_some() {
 				// a detail map lies in the material's face frame, from its texture offset, maps or none
 				flags |= TEX_MATERIAL;
@@ -6990,7 +6845,7 @@ impl Renderer {
 			let mut black = false;
 			if let (Some(texture), Some(color)) = (&part.texture, &key.color)
 				&& part.surface_appearance.is_none()
-				&& *color == transcode::image_key(texture)
+				&& color == texture
 				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
 			{
 				missing.push(format!("{}: {error:#} (drawn black)", part.path));
@@ -7038,10 +6893,10 @@ impl Renderer {
 				}
 				// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
 				// on a ball's face, whose far edges r-object's repeating sampler drew red)
-				let uri = transcode::image_key(&decal.texture);
+				let uri = decal.texture.to_string();
 				// Pin the ready texture through binding. A second cache lookup could start a new load.
 				let surface = &decal.surface;
-				let maps = [(&surface.normal_map, TextureUse::Normal), (&surface.metalness_map, TextureUse::Scalar), (&surface.roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (transcode::image_key(map), usage)));
+				let maps = [(&surface.normal_map, TextureUse::Normal), (&surface.metalness_map, TextureUse::Scalar), (&surface.roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (map.to_string(), usage)));
 				let emissive = surface.emissive_mask.as_deref().map(texels::mask_key);
 				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
 				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
@@ -7326,7 +7181,7 @@ impl Renderer {
 				tiling: [offset[0], offset[1], noise_offset[0], noise_offset[1]],
 				part_inverse: part_inverse.to_cols_array_2d(),
 				// y: a detail normal map's layer (render::detail); z: 1 where the normal map's levels mix linearly
-				specular: [specular[0], detail.map_or(0.0, |detail| detail.layer as f32), if normal_linear { 1.0 } else { 0.0 }, normal_strength],
+				specular: [specular[0], detail.map_or(0.0, |detail| detail.layer as f32), 0.0, normal_strength],
 				material: [emission.x, emission.y, emission.z, noise_frequency],
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
 				texture: [if unlit { adorned.pixels } else { far[0] }, if unlit { adorned.outline as u32 as f32 } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
@@ -8119,7 +7974,7 @@ impl Renderer {
 		};
 		// each cascade's texels the blurs draw, side by side in the atlas: those round what its depth pass
 		// draws (the casters whose sphere reaches its square, SunCascade::reaches, within the pass's clip volume)
-		let taps = |cascade: &SunCascade| cascade.taps as f32;
+		let taps = |cascade: &SunCascade| (3.0 * cascade.sigma).ceil();
 		let mut places: Vec<SunPlace> = Vec::with_capacity(cascades.len());
 		let mut column = 0;
 		for (cascade, list) in cascades.iter().zip(&casters) {
@@ -8146,14 +8001,14 @@ impl Renderer {
 			mip_level_count: 1,
 			sample_count: 1,
 			dimension: wgpu::TextureDimension::D2,
-			format: SUN_ATLAS_FORMAT,
+			format: SUN_MOMENTS_FORMAT,
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 			view_formats: &[],
 		};
 		// an atlas the cache keeps is its alone; the rest are this frame's scratch; a live frame's, the atlas kept from the
 		// frame before, the cascades whose casters and projection held not drawn again (kept_shadows)
 		let sun = prepared.sun_direction;
-		let mut using = kept.map(|frame| frame.sun(&self.gpu.device, prepared.casters(), cascades, &places, (width, height), sun, whole, SUN_ATLAS_FORMAT));
+		let mut using = kept.map(|frame| frame.sun(&self.gpu.device, prepared.casters(), cascades, &places, (width, height), sun, whole, SUN_MOMENTS_FORMAT));
 		let atlas_texture = match &using {
 			Some(using) => using.atlas.clone(),
 			None if keep => lease.kept(&atlas_desc),
@@ -8161,7 +8016,7 @@ impl Renderer {
 		};
 		let atlas = atlas_texture.create_view(&Default::default());
 		let depth = target(lease, "sun depth", (side, side), SHADOW_FORMAT);
-		let rows = target(lease, "sun moment rows", rows_size, SUN_ATLAS_FORMAT);
+		let rows = target(lease, "sun moment rows", rows_size, SUN_MOMENTS_FORMAT);
 		for (index, (cascade, place)) in cascades.iter().zip(&places).enumerate() {
 			if let Some(using) = using.as_mut() {
 				if !using.dirty[index] {
@@ -8180,7 +8035,7 @@ impl Renderer {
 			// holds the place's first texel at its column and row 0)
 			let blur = SunBlurUniform {
 				params: [cascade.sigma, taps(cascade), SUN_WARP, 0.0],
-				depth: [cascade.far, cascade.reach, cascade.radius + SUN_DEPTH_MARGIN, 0.0],
+				depth: [cascade.far, cascade.reach, cascade.radius, 0.0],
 				region: [cascade.texels as f32, 0.0, place.low[0] as f32, first_row as f32],
 				place: [place.low[0] as f32 - place.column as f32, place.low[1] as f32, 0.0, 0.0],
 			};
@@ -8279,7 +8134,7 @@ impl Renderer {
 			}
 		}
 		if keep {
-			publish.push(PendingShadows { key, maps: shadow_reuse::Maps { view: atlas.clone(), moments: None, point_moments: None, places: places.clone(), bytes: width as u64 * height as u64 * SUN_ATLAS_FORMAT.block_copy_size(None).unwrap() as u64 }, textures: vec![atlas_texture] });
+			publish.push(PendingShadows { key, maps: shadow_reuse::Maps { view: atlas.clone(), moments: None, point_moments: None, places: places.clone(), bytes: width as u64 * height as u64 * SUN_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64 }, textures: vec![atlas_texture] });
 		}
 		if let (Some(frame), Some(using)) = (kept, using) {
 			frame.sun_done(using);
@@ -8307,7 +8162,7 @@ impl Renderer {
 			return Ok(found);
 		}
 		let keep = prepared.immutable && kept.is_none() && self.shadows.repeated(prepared.casters(), &key);
-		let taps = |cascade: &SunCascade| cascade.taps as f32;
+		let taps = |cascade: &SunCascade| (3.0 * cascade.sigma).ceil();
 		let mut places: Vec<SunPlace> = Vec::with_capacity(cascades.len());
 		let mut column = 0;
 		for cascade in cascades {
@@ -8342,7 +8197,7 @@ impl Renderer {
 		let step = |texels: u32| texels.max(1).next_multiple_of(SUN_TARGET_STEP);
 		let (width, height) = (step(column), step(places.iter().map(|place| place.size()[1]).max().unwrap_or(1)));
 		let sun = prepared.sun_direction;
-		let using = kept.map(|frame| frame.sun(&self.gpu.device, prepared.casters(), cascades, &places, (width, height), sun, whole, SUN_ATLAS_FORMAT));
+		let using = kept.map(|frame| frame.sun(&self.gpu.device, prepared.casters(), cascades, &places, (width, height), sun, whole, SUN_MOMENTS_FORMAT));
 		let mut cascade_mask = 0u32;
 		for index in 0..cascades.len().min(4) {
 			if using.as_ref().is_none_or(|u| u.dirty[index]) {
@@ -8380,7 +8235,7 @@ impl Renderer {
 			mip_level_count: 1,
 			sample_count: 1,
 			dimension: wgpu::TextureDimension::D2,
-			format: SUN_ATLAS_FORMAT,
+			format: SUN_MOMENTS_FORMAT,
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 			view_formats: &[],
 		};
@@ -8391,7 +8246,7 @@ impl Renderer {
 		};
 		let atlas = atlas_texture.create_view(&Default::default());
 		let sun = prepared.sun_direction;
-		let taps = |cascade: &SunCascade| cascade.taps as f32;
+		let taps = |cascade: &SunCascade| (3.0 * cascade.sigma).ceil();
 		let stride_bytes = synced.bucket_stride as u64 * indirect::INDIRECT_INDEXED_STRIDE;
 		let caster_draws = &prepared.casters().draws;
 
@@ -8476,7 +8331,7 @@ impl Renderer {
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
-				format: SUN_ATLAS_FORMAT,
+				format: SUN_MOMENTS_FORMAT,
 				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 				view_formats: &[],
 			});
@@ -8493,7 +8348,7 @@ impl Renderer {
 				frame_groups.push(self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views()));
 				let blur = SunBlurUniform {
 					params: [cascade.sigma, taps(cascade), SUN_WARP, 0.0],
-					depth: [cascade.far, cascade.reach, cascade.radius + SUN_DEPTH_MARGIN, 0.0],
+					depth: [cascade.far, cascade.reach, cascade.radius, 0.0],
 					region: [cascade.texels as f32, 0.0, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
 					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, 0.0],
 				};
@@ -8666,7 +8521,7 @@ impl Renderer {
 					moments: None,
 					point_moments: None,
 					places: plan.places.clone(),
-					bytes: width as u64 * height as u64 * SUN_ATLAS_FORMAT.block_copy_size(None).unwrap() as u64,
+					bytes: width as u64 * height as u64 * SUN_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64,
 				},
 				textures: vec![atlas_texture],
 			});
@@ -9056,7 +8911,7 @@ impl Renderer {
 			frame.sky_sh[index] = [coefficient.x, coefficient.y, coefficient.z, 0.0];
 		}
 		// the sky light: Studio lights with the sky 4.4 % brighter than it shows it (sky-kernel: an
-		// all-white sky gives 2.024 · albedo against the sky's 1.9375)
+		// all-white sky gives 2.02 · albedo against the sky's 1.935)
 		for (index, light) in prepared.environment.cube.iter().enumerate() {
 			let light = *light * SKY_LIGHT_SCALE;
 			frame.sky_cube[index] = [light.x, light.y, light.z, 0.0];
@@ -9097,7 +8952,7 @@ impl Renderer {
 		}
 		// the shadow maps reach to `gone` from the camera, fading into the light grid's voxel sun from `full`
 		// (mesh.wgsl sun_shade; both 0 at a level without the maps: the voxels everywhere)
-		frame.shadow = [reach.full, SUN_WARP, reach.gone, sun_shadow_tune().1];
+		frame.shadow = [reach.full, SUN_WARP, reach.gone, SUN_DARKEN];
 		// Lighting's fog, also at the default FogEnd of 100000 (atmosphere-explore: black tiles 1024-4096
 		// studs away read 6.6 / 13 / 25 of 255 without an Atmosphere); its colour shows like a sky texel,
 		// 1.935 · FogColor² (fog). The sky is not fogged.
@@ -9337,7 +9192,7 @@ impl Renderer {
 		// SunRays added to the radiance (over the sky only: not on flat or transparent backgrounds); a
 		// graphics quality level below 16 draws no DepthOfField and no SunRays, Blur at every level
 		let depth_of_field = post::depth_of_field(&environment.effects).filter(|_| quality.sun_rays_depth_of_field);
-		let blur = post::blur(&environment.effects, (width, height));
+		let blur = post::blur(&environment.effects, height).map(|blur| post::Blur { sigma: blur.sigma * render_height as f32 / height as f32, ..blur });
 		let sun_rays = post::sun_rays(&environment.effects).filter(|_| request.background == Background::Sky && quality.sun_rays_depth_of_field).and_then(|rays| {
 			let view_proj = camera.view_projection(width as f32 / height as f32);
 			let sun = environment::sun_direction(environment.clock_time, environment.geographic_latitude);
@@ -9375,10 +9230,9 @@ impl Renderer {
 		});
 		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed)));
 		// the opaque parts' depth taken from the occlusion's prepass where it draws them 4 samples a pixel at
-		// the view's size as the view's own multisampling places them: each pixel's first sample, which the
-		// depth pass's moved picture draws at the pixel's middle (`first_sample`; ao::AoTargets::encode), the
-		// depth pass left to draw the parts the prepass does not (a lobby's 1080p frame: 1 draw instead of 2,100);
-		// with R_OBJECT_SCENE_DEPTH_COPY=1 only (`scene_depth_pass`)
+		// the view's size: each pixel's first sample, a part of a pixel off the middle the depth pass draws, so an edge can
+		// read a pixel apart (ao::AoTargets::encode). The depth pass is left to draw the parts the prepass does not (a
+		// lobby's 1080p frame: 1 draw instead of 2,100); with R_OBJECT_SCENE_DEPTH_COPY=1 only (`scene_depth_pass`)
 		let scene_depth_first = scene_depth.as_ref().filter(|_| {
 			samples == pipelines::AO_SAMPLES && !self.scene_depth_pass.load(std::sync::atomic::Ordering::Relaxed) && ao_targets.as_ref().is_some_and(|targets| targets.samples_at((render_width, render_height)))
 		});
@@ -9425,7 +9279,7 @@ impl Renderer {
 			uniform.moon = bodies.moon;
 			uniform.bodies = bodies.weights;
 			uniform.rays = camera.ray_unprojection(render_width as f32 / render_height as f32).to_cols_array_2d();
-			uniform.stars = star_uniform(environment, scene.time, supersample);
+			uniform.stars = star_uniform(environment, supersample);
 		});
 		if let Some(images) = &prepared.environment.images {
 			sky_uniform.images = [1.0, 0.0, SKY_RADIANCE, 0.0];
@@ -9453,28 +9307,13 @@ impl Renderer {
 			},
 			None => None,
 		};
-		// the look by the view's graphics quality (crate::quality::Quality::clouds): the lowest two lay
-		// the volume's 2D stand-in flat (render::clouds::Flat)
 		let (buffer_width, buffer_height) = clouds::buffer_size(render_width, render_height, supersample);
-		let flat = match volume.filter(|_| clouds::draws_flat(quality.clouds)) {
-			Some(_) => match self.clouds_flat.get_or_init(|| Ok((clouds::load_flat(&self.gpu, &self.assets)?, clouds::load_flat_detail(&self.gpu, &self.assets)?))) {
-				Ok(views) => Some(views),
-				Err(error) => {
-					stats.missing.push(format!("Terrain Clouds: {error}"));
-					None
-				}
-			},
-			None => None,
-		};
 		if volume.is_some() {
-			let pixel = 2.0 * (camera.fov.to_radians() * 0.5).tan() / buffer_height as f32;
 			// an Atmosphere fades them by its Density whatever its Haze, over a skybox drawn from its images
 			let atmosphere = environment.drawn_atmosphere().filter(|_| prepared.environment.images.is_some());
-			let look = if flat.is_some() || !clouds::draws_flat(quality.clouds) { quality.clouds } else { 3 };
-			sky_uniform.clouds = clouds::sky_uniform(environment.clouds.as_ref(), look, pixel, atmosphere.as_ref());
+			sky_uniform.clouds = clouds::sky_uniform(environment.clouds.as_ref(), atmosphere.as_ref());
 		}
 		let drawn_clouds = volume.is_some();
-		let (flat, flat_detail) = flat.map(|(stand_in, detail)| (stand_in, detail)).unwrap_or((&self.defaults.black.view, &self.defaults.black.view));
 		let (volume, detail) = volume.map(|volumes| (&volumes.shape, &volumes.detail)).unwrap_or((&self.defaults.no_clouds, &self.defaults.no_clouds));
 		let sky_buffer = lease.buffer("sky params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&sky_uniform));
 		let body_view = |texture: &Option<Arc<GpuTexture>>| texture.as_ref().map(|texture| texture.view()).unwrap_or_else(|| self.defaults.black.view.clone());
@@ -9499,8 +9338,6 @@ impl Renderer {
 					wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.defaults.cloud_sampler) },
 					wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(detail) },
 					wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(cloud_buffer) },
-					wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(flat) },
-					wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(flat_detail) },
 				],
 			})
 		};
@@ -9552,7 +9389,7 @@ impl Renderer {
 		// frame's memory going round instead of doubling (a 1080p view's AO took 4-sample colour and depth
 		// as big as the main pass's, 95 MB beside them)
 		spans.mark("sky");
-		let bloom = bloom::bloom_parameters(environment, &quality, (width, height));
+		let bloom = bloom::bloom_parameters(environment, &quality);
 		let bloom_count = bloom.level_count();
 		let bloom_on = request.bloom && request.linear_scale.is_none() && bloom_count > 0 && environment.viewport.is_none();
 		// the pipelines the passes from here on draw with, made side by side where this view is the first
@@ -9564,15 +9401,10 @@ impl Renderer {
 				let mut wanted = pipelines::Wanted::default();
 				families.keys(samples, scene_depth.is_some(), &mut wanted.keys);
 				wanted.keys.extend([Key::Sky(samples), Key::Resolve]);
-				if bloom_on && bloom.eighth {
-					wanted.keys.extend([Key::BloomExtract, Key::BloomEighth, Key::BloomEighthRows, Key::BloomEighthColumns]);
-					if bloom_count > bloom::EIGHTH_LEVEL + 1 {
-						wanted.keys.extend([Key::BloomDown, Key::BloomUp]);
-					}
-				} else if bloom_on {
+				if bloom_on {
 					wanted.keys.extend([Key::BloomExtract, Key::BloomDown]);
 					if bloom_count > 1 {
-						wanted.keys.push(Key::BloomUp);
+						wanted.keys.extend([Key::BloomUp, Key::BloomBlur, Key::BloomBlurAdd]);
 					}
 				}
 				if let Some(targets) = &ao_targets {
@@ -9772,28 +9604,24 @@ impl Renderer {
 						Blended::Particles(draw) | Blended::Legacy(draw) => draw.center,
 						Blended::Gui(draw) => draw.center,
 					};
-					(post::far_blur_share(focus, (center - camera.eye).length()) * post::FAR_STEPS as f32).round() as u8
+					(post::far_blur_share(focus, camera.depth(center)) * post::FAR_STEPS as f32).round() as u8
 				}).collect()
 			}
 			_ => Vec::new(),
 		};
-		let mut late_steps: Vec<u8> = far_steps
-			.iter()
-			.zip(&transparent)
-			.filter(|(_, (_, item))| !matches!(item, Blended::Legacy(_)) && !matches!(item, Blended::Part(draw) if draw.glass))
-			.map(|(&step, _)| step)
-			.collect();
+		let mut late_steps: Vec<u8> = far_steps.clone();
 		late_steps.sort_unstable_by(|a, b| b.cmp(a));
 		late_steps.dedup();
-		// Share a single MSAA target across all late transparent layers (each pass clears and resolves it).
-		let late_msaa: Option<wgpu::TextureView> = (depth_of_field.is_some() && scene_depth.is_some() && !late_steps.is_empty() && samples > 1)
-			.then(|| target("late msaa", HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default()));
-		let late_layers: Vec<(u8, wgpu::TextureView)> = if depth_of_field.is_some() && scene_depth.is_some() {
+		if late_steps.is_empty() {
+			late_steps.push(0);
+		}
+		let late_layers: Vec<(u8, Option<wgpu::TextureView>, wgpu::TextureView)> = if depth_of_field.is_some() && scene_depth.is_some() {
 			late_steps
 				.iter()
 				.map(|&step| {
+					let msaa = (samples > 1).then(|| target("late msaa", HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default()));
 					let layer = target("late layer", HDR_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
-					(step, layer)
+					(step, msaa, layer)
 				})
 				.collect()
 		} else {
@@ -9803,11 +9631,22 @@ impl Renderer {
 		// what the bloom and the resolve read: the scene, or the scene through the depth of field
 		let scene_view = match (depth_of_field, &scene_depth) {
 			(Some(focus), Some(scene_depth)) => {
-				let late: Vec<(f32, &wgpu::TextureView)> = late_layers.iter().map(|(step, layer)| (*step as f32 / post::FAR_STEPS as f32, layer)).collect();
-				let index = dof_passes.depth_of_field(lease, &lit_view, scene_depth, (render_width, render_height), focus, &camera, &self.defaults.no_bloom, &late);
+				let late: Vec<(f32, &wgpu::TextureView)> = late_layers.iter().map(|(step, _, layer)| (*step as f32 / post::FAR_STEPS as f32, layer)).collect();
+				let index = dof_passes.depth_of_field(lease, &lit_view, scene_depth, (render_width, render_height), focus, camera.near, &self.defaults.no_bloom, &late);
 				dof_passes.view(index).clone()
 			}
 			_ => lit_view.clone(),
+		};
+		// BlurEffect after the depth of field (both blur the radiance); the bloom reads the scene before the
+		// blur and its glow stays sharp (post-blur size8-bloom: 95.9 % within 2 of 255, 91.6 with the bloom
+		// of the blurred scene)
+		let bloom_source = scene_view.clone();
+		let scene_view = match blur {
+			Some(blur) => {
+				let index = dof_passes.blur(lease, &scene_view, (render_width, render_height), blur, &self.defaults.no_bloom, &self.defaults.empty_shadow);
+				dof_passes.view(index).clone()
+			}
+			None => scene_view,
 		};
 		let rays_view = match (&sun_rays, &scene_depth) {
 			(Some(uniform), Some(scene_depth)) => {
@@ -9845,14 +9684,14 @@ impl Renderer {
 			lease.hand_out(&output);
 		}
 		let mut output_view = output.create_view(&Default::default());
-		let bloom_target = |label: &str, (width, height): (u32, u32), format: wgpu::TextureFormat| {
+		let bloom_target = |label: &str, (width, height): (u32, u32)| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
 				label: Some(label),
 				size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
-				format,
+				format: HDR_FORMAT,
 				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 				view_formats: &[],
 			})
@@ -9862,7 +9701,6 @@ impl Renderer {
 			let mut entries = vec![
 				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(input) },
 				wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
 			];
 			if let Some(addend) = addend {
 				entries.push(wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(addend) });
@@ -9870,74 +9708,67 @@ impl Renderer {
 			let layout = if addend.is_some() { &self.pipelines.bloom_pair_layout } else { &self.pipelines.bloom_layout };
 			device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("bloom"), layout, entries: &entries })
 		};
-		// the scene as a client keeps it, at the image's own size (the render's supersamples averaged); the
-		// chain of half-resolution levels down (the first keeping the excess over the threshold), then back
-		// up: each level adds the coarser one, through a tent, to its own texels; the resolve samples the
-		// first level
+		// the exposed scene clamped and averaged onto the working grid (1116 px tall), the chain of
+		// half-resolution levels down (the first keeping the excess over the threshold), then back up:
+		// each level adds the coarser one, upsampled and blurred by a tent, to its own texels; the
+		// resolve samples the first level
 		let mut bloom_views: Vec<wgpu::TextureView> = Vec::new();
 		let mut bloom_steps: Vec<(wgpu::BindGroup, &wgpu::RenderPipeline, usize, &str)> = Vec::new();
 		let mut bloom_output = usize::MAX;
+		// render pixels per texel of the first level, and the weight the resolve gives it (the first
+		// level's own when it is the only one)
+		let mut bloom_texel = 1.0f32;
+		let mut bloom_weight = 1.0f32;
 		if bloom_on {
-			let uniform = |first: bool, weight: f32, columns: bool| BloomUniform {
-				source: [frame.environment[2] / bloom::LIGHT_CAP, bloom.threshold, bloom.intensity, 0.0],
-				step: [supersample as f32, weight, if first { 1.0 } else { 0.0 }, if columns { 1.0 } else { 0.0 }],
+			let footprint = render_height as f32 / bloom.grid_height;
+			let working = (((render_width as f32 / footprint).ceil() as u32).max(1), bloom.grid_height as u32);
+			bloom_texel = 2.0 * footprint;
+			// (source.w past 1: how much of the threshold's peak reads the luminance; footprint.z how much of the
+			// weighting does)
+			let uniform = |threshold: bool, blur: [f32; 4]| BloomUniform {
+				source: [frame.environment[2], bloom.threshold, bloom.cap, if threshold { 1.0 + bloom.luminance[1] } else { 0.0 }],
+				footprint: [footprint, footprint, bloom.luminance[0], bloom.weighting[if threshold { 0 } else { 1 }]],
+				blur,
 			};
-			// the textures: the source, each level's texels, then each level but the last again, with the
-			// coarser ones added. Below graphics quality level 12 the first level is an eighth of the picture, made
-			// from the source at once and blurred (bloom::Bloom::eighth), and the levels below it follow
-			bloom_views.push(bloom_target("bloom source", (width, height), pipelines::BLOOM_SOURCE_FORMAT));
-			bloom_steps.push((step(&scene_view, None, uniform(false, 0.0, false)), self.pipelines.get(Key::BloomExtract), 0, "bloom extract"));
-			let mut size = (width, height);
+			// the textures: the working grid, each level's texels, then for each level below the last
+			// two more of its size: the coarser one upsampled, and its horizontal blur; the level's sum
+			// (that blur along the columns plus the level's own texels) goes back into the first of the
+			// two, which nothing reads once it is blurred (a third texture per level held the sum before:
+			// 5.8 MB more at 1080p with the built-in bloom's four levels: 4.4 MB at the first, a quarter of that at each below)
+			bloom_views.push(bloom_target("bloom source", working));
+			let mut size = working;
 			let mut levels = Vec::new();
-			let (first, mut previous) = if bloom.eighth {
-				size = ((width / 8).max(1), (height / 8).max(1));
-				bloom_views.push(bloom_target("bloom eighth", size, pipelines::EIGHTH_FORMAT));
-				bloom_views.push(bloom_target("bloom eighth rows", size, pipelines::EIGHTH_FORMAT));
-				bloom_views.push(bloom_target("bloom level", size, HDR_FORMAT));
-				let (eighth, rows, level) = (bloom_views.len() - 3, bloom_views.len() - 2, bloom_views.len() - 1);
-				bloom_steps.push((step(&bloom_views[0], None, uniform(false, 0.0, false)), self.pipelines.get(Key::BloomEighth), eighth, "bloom eighth"));
-				bloom_steps.push((step(&bloom_views[eighth], None, uniform(false, 0.0, false)), self.pipelines.get(Key::BloomEighthRows), rows, "bloom eighth rows"));
-				bloom_steps.push((step(&bloom_views[rows], None, uniform(false, 0.0, true)), self.pipelines.get(Key::BloomEighthColumns), level, "bloom eighth columns"));
-				levels.push((level, size));
-				(bloom::EIGHTH_LEVEL, level)
-			} else {
-				(0, 0)
-			};
-			for _ in levels.len() + first..bloom_count {
-				size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
-				bloom_views.push(bloom_target("bloom level", size, HDR_FORMAT));
-				let level = bloom_views.len() - 1;
-				bloom_steps.push((step(&bloom_views[previous], None, uniform(levels.is_empty(), 0.0, false)), self.pipelines.get(Key::BloomDown), level, "bloom down"));
-				levels.push((level, size));
+			for _ in 0..bloom_count {
+				size = (size.0.div_ceil(2), size.1.div_ceil(2));
+				bloom_views.push(bloom_target("bloom level", size));
+				levels.push((bloom_views.len() - 1, size));
+			}
+			let mut sums = Vec::new();
+			for &(_, size) in &levels[..levels.len() - 1] {
+				for label in ["bloom up", "bloom pass"] {
+					bloom_views.push(bloom_target(label, size));
+				}
+				sums.push(bloom_views.len() - 2);
+			}
+			bloom_steps.push((step(&bloom_source, None, uniform(false, [0.0; 4])), self.pipelines.get(Key::BloomExtract), 0, "bloom extract"));
+			let mut previous = 0;
+			for (index, &(level, _)) in levels.iter().enumerate() {
+				bloom_steps.push((step(&bloom_views[previous], None, uniform(index == 0, [0.0, 0.0, 0.0, bloom.taps[index]])), self.pipelines.get(Key::BloomDown), level, "bloom down"));
 				previous = level;
 			}
-			let mut upper = previous;
+			// the last level enters with its weight
+			let (mut upper, mut weight) = (previous, bloom.levels[levels.len() - 1]);
 			for index in (0..levels.len() - 1).rev() {
-				let (level, size) = levels[index];
-				bloom_views.push(bloom_target("bloom sum", size, HDR_FORMAT));
-				let up = bloom_views.len() - 1;
-				bloom_steps.push((step(&bloom_views[upper], Some(&bloom_views[level]), uniform(false, bloom.levels[first + index + 1], false)), self.pipelines.get(Key::BloomUp), up, "bloom up"));
-				upper = up;
+				let up = sums[index];
+				let tent = bloom.tents[index];
+				bloom_steps.push((step(&bloom_views[upper], None, uniform(false, [0.0, 0.0, weight, 0.0])), self.pipelines.get(Key::BloomUp), up, "bloom up"));
+				bloom_steps.push((step(&bloom_views[up], None, uniform(false, [tent, 0.0, 0.0, 0.0])), self.pipelines.get(Key::BloomBlur), up + 1, "bloom blur"));
+				let addend = Some(&bloom_views[levels[index].0]);
+				bloom_steps.push((step(&bloom_views[up + 1], addend, uniform(false, [tent, 1.0, bloom.levels[index], 0.0])), self.pipelines.get(Key::BloomBlurAdd), up, "bloom add"));
+				(upper, weight) = (up, 1.0);
 			}
-			bloom_output = upper;
+			(bloom_output, bloom_weight) = (upper, weight);
 		}
-		// BlurEffect after the depth of field and the bloom: the bloom reads the scene before the blur, the blur
-		// the scene with its glow, and the sharp picture's glow lies under the blurred one's share (a Roblox
-		// client's targets: the quarter-size picture it blurs is the root of the scene's light and the glow's to
-		// 0.03 of its 1023 levels, its display so to 0.04 of 255; 0.81 with the whole glow over both)
-		let mut blur_passes = post::PostPasses::new(&self.post);
-		let scene_view = match blur {
-			Some(blur) => {
-				let exposure = frame.environment[2].max(1e-6);
-				let glow = match bloom_views.get(bloom_output) {
-					Some(level) => (level, bloom::LIGHT_CAP / bloom::LIGHT_AT_CAP / exposure),
-					None => (&self.defaults.no_bloom, 0.0),
-				};
-				let index = blur_passes.blur(lease, &scene_view, (render_width, render_height), supersample, blur, (bloom::LIGHT_CAP / exposure).sqrt(), glow, &self.defaults.no_bloom, &self.defaults.empty_shadow);
-				blur_passes.view(index).clone()
-			}
-			None => scene_view,
-		};
 		spans.mark("post setup");
 		let (mut correction, tint) = color_correction(environment);
 		// calibration: the exposed radiance as it is, scaled, without the tone curve
@@ -9959,9 +9790,8 @@ impl Renderer {
 			}],
 			correction,
 			tint,
-			// (a BlurEffect lays its picture over the glow too)
-			bloom: [bloom::LIGHT_CAP / bloom::LIGHT_AT_CAP * (1.0 - blur.map_or(0.0, |blur| blur.share)), own_glow, if bloom_on { 1.0 } else { 0.0 }, bloom.threshold],
-			rays: [if rays_view.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, bloom::LIGHT_CAP / bloom::LIGHT_AT_CAP, bloom::LIGHT_CAP],
+			bloom: [bloom_weight, bloom_texel, if bloom_on { 1.0 } else { 0.0 }, bloom.cap],
+			rays: [if rays_view.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, own_glow, bloom.threshold],
 		};
 		let resolve_buffer = lease.buffer("resolve params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&resolve_uniform));
 		let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -10005,11 +9835,6 @@ impl Renderer {
 				timestamp_writes: profile.pass("scene depth"),
 				occlusion_query_set: None,
 			});
-			// a client's is the first of each pixel's samples (forcefield's contact on a wall 54 degrees off the
-			// view: 96 % of its pixels that sample's depth to the 16th bit, 49 % the middle's, 14 % the farthest's):
-			// the picture moved so that the pixel's middle is drawn where that sample lies
-			let (x, y) = first_sample(samples);
-			pass.set_viewport(-x, -y, render_width as f32, render_height as f32, 0.0, 1.0);
 			pass.set_bind_group(0, group, &[]);
 			if let Some((synced, mega_vb, mega_ib, _, _, cutout_bindless_bg)) = &gpu_driven {
 				let stride_bytes = synced.bucket_stride as u64 * indirect::INDIRECT_INDEXED_STRIDE;
@@ -10562,13 +10387,13 @@ impl Renderer {
 		spans.mark("glass");
 		// what blends, into its layers for the depth of field, the farthest-blurred first, depth-tested
 		// against the scene (and the depth its cut-out parts write, kept from layer to layer)
-		let steps: Vec<u8> = late_layers.iter().map(|(step, _)| *step).collect();
+		let steps: Vec<u8> = late_layers.iter().map(|(step, _, _)| *step).collect();
 		let late_draws = layer_draws(&far_steps, transparent.len(), &steps);
-		for (index, ((_, layer), draws)) in late_layers.iter().zip(&late_draws).enumerate() {
+		for (index, ((_, msaa, layer), draws)) in late_layers.iter().zip(&late_draws).enumerate() {
 			let last = index + 1 == late_layers.len();
-			let (view, resolve_target, store) = match &late_msaa {
-				Some(msaa) => (msaa, Some(layer), wgpu::StoreOp::Discard),
-				None => (layer, None, wgpu::StoreOp::Store),
+			let (view, resolve_target) = match msaa {
+				Some(msaa) => (msaa, Some(layer)),
+				None => (layer, None),
 			};
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("late transparent"),
@@ -10576,7 +10401,7 @@ impl Renderer {
 					view,
 					depth_slice: None,
 					resolve_target,
-					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store },
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
 				})],
 				depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 					view: &depth_view,
@@ -10713,7 +10538,6 @@ impl Renderer {
 			pass.set_bind_group(0, group, &[]);
 			pass.draw(0..3, 0..1);
 		}
-		blur_passes.encode(&mut encoder, &profile);
 		{
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("resolve"),
@@ -11001,12 +10825,6 @@ fn pack_maps(pack: &TexturePack) -> [Option<String>; 5] {
 	[pack.color.clone(), pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()]
 }
 
-/// Whether a pack lists this map (both set and naming the same asset).
-fn same_map(listed: &Option<String>, map: &Option<String>) -> bool {
-	let canonical = |uri: &String| r_object_assets::ContentId::parse(uri).map(|id| id.canonical()).unwrap_or_else(|_| uri.clone());
-	matches!((listed, map), (Some(listed), Some(map)) if canonical(listed) == canonical(map))
-}
-
 impl Renderer {
 	/// A part's textures (SurfaceAppearance, MeshPart.TextureID, else its MaterialVariant or the
 	/// built-in material's pack), how they apply, and its shading parameters.
@@ -11053,7 +10871,6 @@ impl Renderer {
 			albedo: 1.0,
 			far: [0.0; 2],
 			detail: None,
-			normal_linear: false,
 			pack_proofs: Vec::new(),
 		};
 		if params.shading == materials::SHADING_FORCEFIELD {
@@ -11061,19 +10878,12 @@ impl Renderer {
 			// time (forcefield-time); between sweeps, the state drawn here, it looks untextured
 			return material;
 		}
-		let waiting = |uri: &str, appearance| streaming.is_some_and(|(maps, held)| maps.pack_pending(self, uri, appearance, held));
+		let waiting = |uri: &str| streaming.is_some_and(|(maps, _)| maps.pack_pending(self, uri));
 		if let Some(pack) = part.surface_appearance.as_ref().and_then(|appearance| appearance.texture_pack.as_ref())
-			&& waiting(pack, true)
+			&& waiting(pack)
 		{
 			material.streaming = true;
 			return material;
-		}
-		// a SurfaceAppearance pack whose layers did not load (being made, not cached offline, refused):
-		// its maps are drawn instead (below), and why is reported
-		if let Some(pack) = part.surface_appearance.as_ref().and_then(|appearance| appearance.texture_pack.as_ref()).filter(|_| transcode::enabled())
-			&& let Some(why) = self.pack_layers_missing(pack, stand_ins)
-		{
-			missing.push(why);
 		}
 		let composite_key = part.composite.as_ref().map(composite::key).filter(|key| {
 			if self.surface_stream().is_some() && streaming.is_some_and(|(maps, held)| maps.pending(self, key, TextureUse::Color, held)) {
@@ -11103,26 +10913,10 @@ impl Renderer {
 			}
 		};
 		if let Some(appearance) = &part.surface_appearance {
-			// Studio draws a SurfaceAppearance with a TexturePack from the pack's transcoded layers,
-			// not its per-map properties (after a ship close-up Roblox's HTTP cache holds every
-			// pack of its packs' layers and none of its per-map images): colour in gamma 2 (decoded
-			// with the square, which on the uploaded texels is the sRGB curve), a DXT5nm normal,
-			// metalness and roughness in the red and green of one texture
-			let layers = appearance.texture_pack.as_ref().filter(|_| transcode::enabled()).and_then(|pack| self.pack_layers(pack, stand_ins).map(|key| (pack, key)));
-			if let Some((pack, key)) = layers {
-				material.key = key;
-				material.flags |= TEX_COLOR | TEX_ROUGHNESS_GREEN;
-				// the pack's third layer holds its emissive map in blue, as the built-in packs do (Time
-				// Goddess's clock: the blue is the mask's red channel, rms 1.9 of 255)
-				if appearance.emissive_mask.is_some() && self.texture_pack(pack).is_ok_and(|xml| xml.emissive.is_some()) {
-					material.key.emissive = material.key.roughness.clone();
-					material.flags |= TEX_EMISSIVE_BLUE;
-				}
-			} else {
-				// the maps one by one, each its image transcode (a pack's own when the properties are empty)
+			// its maps one by one, a published pack's where it names none of its own
+			{
 				let [color, normal, metalness, roughness, pack_emissive] =
-					pack_or(appearance.texture_pack.as_ref(), [appearance.color_map.clone(), appearance.normal_map.clone(), appearance.metalness_map.clone(), appearance.roughness_map.clone(), None])
-						.map(|map| map.map(|uri| transcode::image_key(&uri)));
+					pack_or(appearance.texture_pack.as_ref(), [appearance.color_map.clone(), appearance.normal_map.clone(), appearance.metalness_map.clone(), appearance.roughness_map.clone(), None]);
 				let emissive = appearance.emissive_mask.as_ref().and_then(|mask| pack_emissive.or_else(|| Some(texels::mask_key(mask))));
 				// a mask image glows by its red channel alone, as a pack's third layer holds it (sa-emission-sweep:
 				// the portal atlas, red 55 and blue 191 on average, glows gray under a white map, Studio 109 against
@@ -11178,7 +10972,7 @@ impl Renderer {
 			material.key.color = Some(key);
 			material.flags |= TEX_COLOR | TEX_ALPHA_OVERLAY;
 		} else if let Some(texture) = &part.texture {
-			material.key.color = Some(transcode::image_key(texture));
+			material.key.color = Some(texture.to_string());
 			// a MeshPart's or SpecialMesh's texture replaces its colour, Color showing nowhere (a MeshPart's
 			// vertex colours tint it: TEX_VERTEX_TINT); its alpha is the part's coverage only past
 			// OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED, by instance)
@@ -11186,9 +10980,7 @@ impl Renderer {
 			material.flags |= TEX_COLOR;
 		} else if !matches!(part.geometry, Geometry::Special { .. }) {
 			// material textures: the part's MaterialVariant (or the base material's override), else
-			// the built-in material's pack; the colour map's texels sRGB-encoded (PNGs) or gamma 2
-			// (transcoded layers, and the layer a client makes of a variant's ColorMap)
-			let mut srgb = true;
+			// the built-in material's maps; the colour map's texels sRGB-encoded
 			let variant = materials.variant(part.material, &part.material_variant);
 			// a variant shades as its maps make it, whatever its base material: without a roughness map at 127 / 255 (the
 			// constant layer a client gives the pack it makes of a variant's maps, as a SurfaceAppearance's), without a
@@ -11217,46 +11009,10 @@ impl Renderer {
 				// the mask glows in the part colour times EmissiveTint (as stored) and EmissiveStrength
 				// (materials::VARIANT_EMISSION)
 				material.emissive = linear(part.color) * variant.emissive_tint * variant.emissive_strength * materials::VARIANT_EMISSION;
-				// Studio draws a variant's maps and only those, whatever its TexturePack (variant-pack: a
-				// pack alone draws the plain part, a pack next to another colour map that map, a pack's
-				// emissive map nothing without the variant's mask); each map the TexturePack lists too
-				// draws as the pack's transcoded layer, as Roblox's HTTP cache shows after a large place
-				// comparison (CircleGrid's layers, not its images). variant-pack: Brick's colour map with
-				// the pack listing it within 2 of 255 on 99.0 % of pixels from the layer, 95.5 % from the
-				// PNG; organic-sun: Slate's maps 100.0 / 99.9 % flat / sun-lit from the layers of the pack
-				// listing them, 83.6 / 77.6 % from the PNGs. Maps no pack lists a client makes a pack of,
-				// from their full-size uploads (transcode::map_key; the ColorMap its colour layer,
-				// transcode::colour_map_key)
-				let maps = [variant.color_map.clone(), variant.normal_map.clone(), variant.metalness_map.clone(), variant.roughness_map.clone(), variant.emissive_mask.clone()];
-				let map_key = |index: usize, map: &str| if index == 0 { transcode::colour_map_key(map) } else { transcode::map_key(map) };
-				let pack = variant.texture_pack.as_ref().filter(|_| transcode::enabled() && maps.iter().any(Option::is_some));
-				if pack.is_some_and(|uri| waiting(uri, false)) {
-					material.streaming = true;
-					return material;
-				}
-				let listed = pack.and_then(|pack| self.texture_pack(pack).ok()).map(|xml| pack_maps(&xml));
-				let layers = pack.filter(|_| listed.as_ref().is_some_and(|listed| (0..5).any(|index| same_map(&listed[index], &maps[index])))).and_then(|pack| self.material_layers(pack, stand_ins));
-				let keys: [Option<String>; 5] = match (layers, listed) {
-					(Some(layers), Some(listed)) => {
-						let layers = [layers.color, layers.normal, layers.metalness, layers.roughness, layers.emissive];
-						let from_pack: [bool; 5] = std::array::from_fn(|index| same_map(&listed[index], &maps[index]));
-						srgb = !from_pack[0];
-						if from_pack[3] {
-							material.flags |= TEX_ROUGHNESS_GREEN;
-						}
-						if from_pack[4] {
-							material.flags |= TEX_EMISSIVE_BLUE;
-						}
-						std::array::from_fn(|index| if from_pack[index] { layers[index].clone() } else { maps[index].as_deref().map(|map| map_key(index, map)) })
-					}
-					_ => std::array::from_fn(|index| maps[index].as_deref().map(|map| map_key(index, map))),
-				};
-				// the colour layer a client makes of a ColorMap holds the square root of linear light, as
-				// a published pack's (render::texels Colour::Map)
-				if keys[0].as_deref().and_then(transcode::parse_map_key).is_some_and(|(_, colour)| colour) {
-					srgb = false;
-				}
-				keys
+				// Studio draws a variant's maps and only those, whatever its TexturePack (variant-pack: a pack alone draws
+				// the plain part, a pack next to another colour map that map, a pack's emissive map nothing without the
+				// variant's mask)
+				[variant.color_map.clone(), variant.normal_map.clone(), variant.metalness_map.clone(), variant.roughness_map.clone(), variant.emissive_mask.clone()]
 			} else if part.material == 256 && drawn_composited(part) {
 				// a Humanoid's composited Plastic body part shows no Plastic texture (humanoid-parts: R6 "Torso"
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
@@ -11290,43 +11046,23 @@ impl Renderer {
 						material.offset = [*texture_u, *texture_v];
 					}
 				}
-				// CrackedLava's emissive map glows in the part colour (materials::EMISSIVE_STRENGTH)
-				material.emissive = linear(part.color) * materials::EMISSIVE_STRENGTH;
-				let pack = format!("rbxassetid://{}", textures.pack);
-				if waiting(&pack, false) {
-					material.streaming = true;
-					return material;
-				}
-				// the pack's transcoded layers, as Studio draws them; its PNGs, which match them, where
-				// the layers do not load (materials::PACKS_2022)
-				let mut maps = match transcode::enabled().then(|| self.material_layers(&pack, stand_ins)).flatten() {
-					Some(layers) => {
-						srgb = false;
-						material.flags |= TEX_ROUGHNESS_GREEN | TEX_EMISSIVE_BLUE;
-						[layers.color, layers.normal, layers.metalness, layers.roughness, layers.emissive]
-					}
-					None => match materials::public_maps(textures.pack) {
-						// a pack only the account can read lists public maps
-						Some(maps) if self.texture_pack(&pack).is_err() => maps.map(|map| map.map(|id| format!("rbxassetid://{id}"))),
-						_ => pack_or(Some(&pack), [None, None, None, None, None]),
-					},
-				};
+				let [color, normal, metalness, roughness] = textures.maps.map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				let mut maps = [color, normal, metalness, roughness, None];
 				if textures.skip_color {
 					maps[0] = None;
 				}
 				if maps[0].is_none() {
 					material.albedo = materials::untextured_level(part.material, materials.use_2022);
 				}
-				// the colour map's alpha masks where the part colour tints it (alphamode 2, every 2022
-				// pack): Brick's mortar and CrackedLava's cracks keep their own colour on a coloured part
-				// (material-tint). Glass's colour map (alpha 0.002 on average) is tinted all over.
-				if params.shading != materials::SHADING_GLASS && self.texture_pack(&pack).is_ok_and(|pack| pack.alpha_mode == 2) {
+				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
+				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
+				// tinted all over.
+				if textures.tint_mask {
 					material.flags |= TEX_ALPHA_TINTMASK;
 				}
 				material.normal_strength = textures.normal_strength;
 				material.normal_falloff = textures.normal_falloff;
 				material.lobe = textures.lobe;
-				material.normal_linear = textures.normal_linear;
 				material.detail = materials::detail_normal(part.material, materials.use_2022);
 				maps
 			} else {
@@ -11344,7 +11080,7 @@ impl Renderer {
 				if material.key.color.is_some() {
 					material.flags |= TEX_COLOR;
 				}
-				if material.key.color.is_some() && srgb {
+				if material.key.color.is_some() {
 					material.flags |= TEX_SRGB;
 				}
 			} else {
@@ -11532,7 +11268,7 @@ pub(crate) fn content_key_checked(uri: &str) -> (String, bool) {
 		return (keyed, untrusted > 0);
 	}
 	let path = uri.split_once('#').map_or(uri, |(path, _)| path);
-	// a URI with a scheme other than file: (rbxassetid://, a transcode's or a composite's key) names no
+	// a URI with a scheme other than file: (rbxassetid://, a composite's key) names no
 	// local file, and parsing a key no scheme matches looks for one on disk: 36,500 file probes in the
 	// first frame of a 5,000-part map, 220 in every frame after it
 	if let Some((scheme, _)) = path.split_once(':')
@@ -11892,7 +11628,7 @@ mod decal_uv_tests {
 		let path = state.join("square.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://454545";
-		let key = transcode::image_key(uri);
+		let key = uri.to_string();
 		let texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("the texture file"))).unwrap();
 		// the plate's front 9.5 studs from the camera: its half width in pixels
 		let (size, distance) = (128u32, 10.0f32);
@@ -11946,7 +11682,7 @@ mod decal_uv_tests {
 		let path = state.join("quadrants.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://464646";
-		let key = transcode::image_key(uri);
+		let key = uri.to_string();
 		let texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("the texture file"))).unwrap();
 		let environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
 		// the colours at the view's upper left, upper right, lower left and lower right of the face's middle
@@ -13059,10 +12795,8 @@ mod lighting_style_tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
-	/// A white cube on a white floor under an amber Ambient alone, seen straight down. The light-grid fixture's
-	/// "contacts" in a 0.747 client (its scene target and final occlusion, 2026-12-02): LightingStyle Soft darkens each
-	/// channel by a share of Realistic's darkening that falls with the channel's light, 1 - 0.383 x^0.569 (x its light in
-	/// the scene target's units): red here 0.61, green 0.82, blue 0.92 (P11's single 0.874 for all).
+	/// A white cube on a white floor under Ambient alone, seen straight down. The light-grid
+	/// fixture's "contacts" in the engine (0.747): LightingStyle Soft darkens it by 0.874 of Realistic's darkening.
 	#[test]
 	fn soft_lighting_style_darkens_contacts_less() {
 		let state = std::env::temp_dir().join(format!("r-object-soft-occlusion-test-{}", std::process::id()));
@@ -13077,48 +12811,39 @@ mod lighting_style_tests {
 			}
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			let environment = &mut scene.environment;
-			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::new(1.0, 0.5, 0.25), Vec3::ZERO, 0.0, 0.0, 0.0);
+			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::splat(0.5), Vec3::ZERO, 0.0, 0.0, 0.0);
 			environment.global_shadows = false;
 			environment.lighting_style = if soft { crate::scene::environment::LIGHTING_STYLE_SOFT } else { 0 };
 			scene
 		};
 		// straight down over the cube: the floor round it and its top, as lit as the open floor but for the occlusion
 		let view = |linear_scale: f32| ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 12.0, -0.05], target: [0.0; 3], fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, linear_scale: Some(linear_scale), ..Default::default() };
-		// each pixel's radiance, channel by channel: without the tone curve the image is the square root of the exposed
-		// radiance times the view's scale
-		let draw = |soft: bool, cube: bool, linear_scale: f32, channel: usize| -> Vec<f32> {
+		// each pixel's radiance (green's): without the tone curve the image is the square root of the exposed radiance
+		// times the view's scale
+		let draw = |soft: bool, cube: bool, linear_scale: f32| -> Vec<f32> {
 			let (images, _) = renderer.render(&scene(soft, cube), &[view(linear_scale)]).unwrap();
-			images[0].rgba.chunks(4).map(|pixel| (pixel[channel] as f32 / 255.0).powi(2)).collect()
+			images[0].rgba.chunks(4).map(|pixel| (pixel[1] as f32 / 255.0).powi(2)).collect()
 		};
-		// read in radiance, each channel's open floor near the top of the 8 bits (through the tone curve the darkening is a
-		// few levels of 255 and Soft's smaller share of it would be lost in the rounding)
-		let mut shares = [0.0f32; 3];
-		for (channel, share) in shares.iter_mut().enumerate() {
-			// first at a quarter of the scale (red's open floor is about 2)
-			let floor = draw(false, false, 0.25, channel).iter().sum::<f32>() / (64 * 64) as f32;
-			assert!(floor > 0.0002 && floor < 0.95, "channel {channel}: the open floor's radiance read unclipped ({floor})");
-			let linear_scale = 0.8 * 0.25 / floor;
-			let (open, realistic, soft) = (draw(false, false, linear_scale, channel), draw(false, true, linear_scale, channel), draw(true, true, linear_scale, channel));
-			assert!(open.iter().all(|&open| (0.7..0.9).contains(&open)), "channel {channel}: the open floor near the top of the range");
-			// over the pixels Realistic's occlusion darkens by 2 % or more
-			let (mut darkened, mut by_realistic, mut by_soft) = (0, 0.0, 0.0);
-			for ((open, realistic), soft) in open.iter().zip(&realistic).zip(&soft) {
-				if open - realistic > 0.02 * open {
-					darkened += 1;
-					by_realistic += open - realistic;
-					by_soft += open - soft;
-				}
+		// read in radiance, the open floor near the top of the 8 bits: through the tone curve the darkening is 1 to 4
+		// levels of 255 and Soft's smaller share of it is lost in the rounding (a GPU read 0.82 of Realistic's, the
+		// software adapter 0.78, the two a level apart on a tenth of the pixels)
+		let floor = draw(false, false, 1.0).iter().sum::<f32>() / (64 * 64) as f32;
+		assert!(floor > 0.001 && floor < 1.0, "the open floor's radiance read unclipped ({floor})");
+		let linear_scale = 0.8 / floor;
+		let (open, realistic, soft) = (draw(false, false, linear_scale), draw(false, true, linear_scale), draw(true, true, linear_scale));
+		assert!(open.iter().all(|&open| (0.7..0.9).contains(&open)), "the open floor near the top of the range");
+		// over the pixels Realistic's occlusion darkens by 2 % or more
+		let (mut darkened, mut by_realistic, mut by_soft) = (0, 0.0, 0.0);
+		for ((open, realistic), soft) in open.iter().zip(&realistic).zip(&soft) {
+			if open - realistic > 0.02 * open {
+				darkened += 1;
+				by_realistic += open - realistic;
+				by_soft += open - soft;
 			}
-			assert!(darkened > 20, "channel {channel}: Realistic darkens the cube's foot ({darkened} pixels)");
-			*share = by_soft / by_realistic;
 		}
-		// the floor's light per channel: Ambient² x 1.9815 over the scene target's 1.9375
-		let law = |light: f32| 1.0 - 0.383 * (light * 1.9815 / 1.9375).powf(0.569);
-		for (channel, ambient) in [1.0f32, 0.5, 0.25].into_iter().enumerate() {
-			let expected = law(ambient * ambient);
-			assert!((shares[channel] - expected).abs() < 0.05, "channel {channel}: Soft darkens it {} as much, the client {expected}", shares[channel]);
-		}
-		assert!(shares[0] < shares[1] && shares[1] < shares[2], "the brighter a channel the less Soft darkens it: {shares:?}");
+		assert!(darkened > 20, "Realistic darkens the cube's foot ({darkened} pixels)");
+		let ratio = by_soft / by_realistic;
+		assert!((0.8..0.95).contains(&ratio), "Soft darkens it {ratio} as much");
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
 	}
@@ -13454,7 +13179,7 @@ mod surface_light_shadow_tests {
 mod shadow_cutout_tests {
 	use super::*;
 	use crate::render::resources::TextureUse;
-	use crate::render::{content_key, texture_files, transcode};
+	use crate::render::{content_key, texture_files};
 	use crate::scene::build::{ModelBuilder, PartSpec};
 	use rbx_dom_weak::types::{Content, Vector3};
 
@@ -13587,7 +13312,7 @@ mod shadow_cutout_tests {
 		let path = state.join("halves.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let map_uri = "rbxassetid://454545";
-		let key = transcode::image_key(map_uri);
+		let key = map_uri.to_string();
 		let texture = renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
 		assert!(texture.held().is_none());
 		let at = Vec3::new(0.0, 0.0, 30.0);
@@ -13901,8 +13626,7 @@ mod camera_reuse_tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
-	/// An offline fallback (`SurfaceAppearance.TexturePack` uncached while `ColorMap` is local: its maps
-	/// drawn, and reported in `stats.missing`) must neither publish shared `PreparedPart`s nor cache a
+	/// An offline fallback (a `SurfaceAppearance.TexturePack` that isn't cached, reported in `stats.missing`) must neither publish shared `PreparedPart`s nor cache a
 	/// non-`offline_only` `PreparedGeometry`, while still letting repeat offline views reuse it.
 	#[test]
 	fn silent_offline_pack_fallback_does_not_poison_online_preparations() {
@@ -13914,15 +13638,12 @@ mod camera_reuse_tests {
 		let online_assets = r_object_assets::Assets::new(config);
 		let online = Renderer::new(gpu, online_assets.clone()).expect("a renderer");
 		let offline = online.with_assets(online_assets.with_offline(true));
-		let png = state.join("albedo.png");
-		crate::output::write_png(&png, 4, 4, &[200, 100, 50, 255].repeat(16), true).unwrap();
-		let png_uri = format!("file:///{}", png.display().to_string().replace('\\', "/").replace(' ', "%20"));
 		let mut model = ModelBuilder::new("SilentPack");
 		model.part(&PartSpec { name: "Block".into(), size: Vec3::splat(4.0), ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
 			pixelated: false,
-			color_map: Some(png_uri),
+			color_map: None,
 			normal_map: None,
 			metalness_map: None,
 			roughness_map: None,
@@ -13935,7 +13656,7 @@ mod camera_reuse_tests {
 		});
 		let request = view([8.0, 6.0, -10.0]);
 		let (_, first) = offline.render(&scene, std::slice::from_ref(&request)).unwrap();
-		assert!(first.missing.iter().any(|m| m.contains("rbxassetid://9090909: its TexturePack's layers did not load") && m.contains("drew its maps instead")), "pack fallback reported: {:?}", first.missing);
+		assert!(first.missing.iter().any(|m| m.contains("9090909")), "the pack reported: {:?}", first.missing);
 		let key = super::scene_key(&scene).unwrap();
 		assert!(online.preparations.get(&key, online.dropped_failures(false), false).is_none(), "silent offline pack fallback poisoned online Preparations");
 		assert_eq!(online.preparations.part_stats().0, 0, "silent offline pack fallback published shared PreparedParts");
@@ -13945,8 +13666,7 @@ mod camera_reuse_tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
-	/// A clip frame prepared on an offline view that hit a fallback (uncached `TexturePack` with a local
-	/// `ColorMap`, its maps drawn and reported) must NOT mark its parts reusable in `ClipKept`, so
+	/// A clip frame prepared on an offline view that hit a fallback (an uncached `TexturePack`, reported) must NOT mark its parts reusable in `ClipKept`, so
 	/// subsequent frames re-prepare instead of carrying the fallback forward.
 	#[test]
 	fn silent_offline_pack_fallback_is_not_reusable_across_clip_frames() {
@@ -13958,9 +13678,6 @@ mod camera_reuse_tests {
 		let online_assets = r_object_assets::Assets::new(config);
 		let online = Renderer::new(gpu, online_assets.clone()).expect("a renderer");
 		let offline = online.with_assets(online_assets.with_offline(true));
-		let png = state.join("albedo.png");
-		crate::output::write_png(&png, 4, 4, &[200, 100, 50, 255].repeat(16), true).unwrap();
-		let png_uri = format!("file:///{}", png.display().to_string().replace('\\', "/").replace(' ', "%20"));
 		let build_scene = |mover_x: f32| {
 			let mut model = ModelBuilder::new("SilentPackClip");
 			model.part(&PartSpec { name: "Block".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), ..Default::default() });
@@ -13968,7 +13685,7 @@ mod camera_reuse_tests {
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
 				pixelated: false,
-				color_map: Some(png_uri.clone()),
+				color_map: None,
 				normal_map: None,
 				metalness_map: None,
 				roughness_map: None,
@@ -13987,7 +13704,7 @@ mod camera_reuse_tests {
 		let sky0 = offline.prepare_environment(&scene0);
 		let (mut views0, mut stats0) = offline.submit_frame(&scene0, std::slice::from_ref(&request), sky0, None, Default::default(), None, Some((&kept, false))).unwrap();
 		views0.pop().unwrap().finish(&mut stats0).unwrap();
-		assert!(stats0.missing.iter().any(|m| m.contains("rbxassetid://9090910: its TexturePack's layers did not load")), "pack fallback reported: {:?}", stats0.missing);
+		assert!(stats0.missing.iter().any(|m| m.contains("9090910")), "the pack reported: {:?}", stats0.missing);
 		let key0 = super::scene_key(&scene0).unwrap();
 		let flags = vec![0u8; scene0.parts.len()];
 		assert!(
@@ -14005,118 +13722,6 @@ mod camera_reuse_tests {
 			"frame 1 reused silent-fallback part 0 from ClipKept instead of re-preparing it"
 		);
 		drop((offline, online));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// An offline `Transcode::Image` fallback to a cached uploaded PNG must neither write a `.tex`
-	/// file under the transcode key to disk/store nor promote the fallback into the shared texture cache.
-	#[test]
-	fn offline_transcode_fallback_does_not_poison_online_textures_or_store() {
-		let state = std::env::temp_dir().join(format!("r-object-offline-transcode-fallback-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let store = state.join("store");
-		let gpu = crate::render::test_gpu();
-		let config = r_object_assets::AssetConfig { offline: false, store: Some(store.clone()), studio_content: Some(state.join("no-studio")), ..r_object_assets::AssetConfig::new(&state) };
-		let online_assets = r_object_assets::Assets::new(config);
-		let online = Renderer::new(gpu, online_assets.clone()).expect("a renderer");
-		let offline = online.with_assets(online_assets.with_offline(true));
-		let png = state.join("upload.png");
-		crate::output::write_png(&png, 4, 4, &[40, 180, 90, 255].repeat(16), true).unwrap();
-		let raw_uri = "rbxassetid://7070707";
-		let mut hash = 0x6c62272e07bb014262b821756295c58du128;
-		for byte in raw_uri.as_bytes() {
-			hash ^= *byte as u128;
-			hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
-		}
-		let hex = format!("{hash:032x}");
-		let asset_dir = state.join("assets").join(&hex[..2]);
-		std::fs::create_dir_all(&asset_dir).unwrap();
-		let png_bytes = std::fs::read(&png).unwrap();
-		std::fs::write(asset_dir.join(format!("{hex}.bin")), &png_bytes).unwrap();
-		let meta = serde_json::json!({"uri": raw_uri, "fetched_at": 1, "source_host": "test", "size": png_bytes.len(), "kind": "png"});
-		std::fs::write(asset_dir.join(format!("{hex}.json")), meta.to_string()).unwrap();
-
-		let transcode_key = super::transcode::image_key(raw_uri);
-		let tex_count_before = online.textures.len();
-		let fallback_tex = offline.load_texture(&transcode_key, super::resources::TextureUse::Color).expect("falls back to cached upload PNG");
-		assert_eq!((fallback_tex.width, fallback_tex.height), (4, 4));
-		assert_eq!(online.textures.len(), tex_count_before, "offline transcode fallback must not promote into shared online texture cache");
-		assert!(online.textures.get(&(super::content_key(&transcode_key), super::resources::TextureUse::Color)).is_none());
-		let store_tex_dir = store.join("textures").join(env!("R_OBJECT_TEXTURE_CODE"));
-		let store_tex_count = std::fs::read_dir(&store_tex_dir).map(|entries| entries.flatten().filter(|e| e.path().extension().is_some_and(|ext| ext == "tex")).count()).unwrap_or(0);
-		assert_eq!(store_tex_count, 0, "offline transcode fallback must not publish a .tex file to the shared store");
-		assert!(fallback_tex.stand_in.as_deref().is_some_and(|why| why.contains("not cached (offline)")), "{:?}", fallback_tex.stand_in);
-		drop((fallback_tex, offline, online));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// In an offline-view recording of play (`scene.play == true`), a moving part whose
-	/// `SurfaceAppearance` transcode falls back to its cached upload PNG reuses the decoded stand-in
-	/// across clip frames via `ClipKept` instead of re-decoding on every frame, while leaving the
-	/// shared online texture cache untouched.
-	#[test]
-	fn offline_playable_clip_reuses_stand_in_without_redecoding() {
-		let state = std::env::temp_dir().join(format!("r-object-offline-playable-standin-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let gpu = crate::render::test_gpu();
-		let config = r_object_assets::AssetConfig { offline: false, store: None, studio_content: Some(state.join("no-studio")), ..r_object_assets::AssetConfig::new(&state) };
-		let online_assets = r_object_assets::Assets::new(config);
-		let online = Renderer::new(gpu, online_assets.clone()).expect("a renderer");
-		let offline = online.with_assets(online_assets.with_offline(true));
-		let png = state.join("upload.png");
-		crate::output::write_png(&png, 4, 4, &[40, 180, 90, 255].repeat(16), true).unwrap();
-		let raw_uri = "rbxassetid://7070708";
-		let mut hash = 0x6c62272e07bb014262b821756295c58du128;
-		for byte in raw_uri.as_bytes() {
-			hash ^= *byte as u128;
-			hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
-		}
-		let hex = format!("{hash:032x}");
-		let asset_dir = state.join("assets").join(&hex[..2]);
-		std::fs::create_dir_all(&asset_dir).unwrap();
-		let png_bytes = std::fs::read(&png).unwrap();
-		std::fs::write(asset_dir.join(format!("{hex}.bin")), &png_bytes).unwrap();
-		let meta = serde_json::json!({"uri": raw_uri, "fetched_at": 1, "source_host": "test", "size": png_bytes.len(), "kind": "png"});
-		std::fs::write(asset_dir.join(format!("{hex}.json")), meta.to_string()).unwrap();
-
-		let build_scene = |x: f32| {
-			let mut model = ModelBuilder::new("PlayableStandIn");
-			model.part(&PartSpec { name: "Mover".into(), cframe: Affine3A::from_translation(Vec3::new(x, 2.0, 0.0)), size: Vec3::splat(4.0), ..Default::default() });
-			let mut scene = crate::scene::extract::extract(&model.into_document());
-			scene.play = true;
-			Arc::make_mut(&mut scene.parts[0]).surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
-				color_map: Some(raw_uri.into()),
-				normal_map: None,
-				metalness_map: None,
-				roughness_map: None,
-				texture_pack: None,
-				alpha_mode: 0,
-				color: Vec3::ONE,
-				emissive_mask: None,
-				emissive_strength: 0.0,
-				emissive_tint: Vec3::ONE,
-			});
-			scene
-		};
-		let request = view([8.0, 6.0, -14.0]);
-		let kept = super::ClipKept::new();
-		let scene0 = build_scene(0.0);
-		let sky0 = offline.prepare_environment(&scene0);
-		let (mut views0, mut stats0) = offline.submit_frame(&scene0, std::slice::from_ref(&request), sky0, None, Default::default(), None, Some((&kept, false))).unwrap();
-		views0.pop().unwrap().finish(&mut stats0).unwrap();
-		let misses_after_first = offline.textures.misses.load(std::sync::atomic::Ordering::Relaxed);
-		let scene1 = build_scene(3.0);
-		let sky1 = offline.prepare_environment(&scene1);
-		let (mut views1, mut stats1) = offline.submit_frame(&scene1, std::slice::from_ref(&request), sky1, None, Default::default(), None, Some((&kept, false))).unwrap();
-		views1.pop().unwrap().finish(&mut stats1).unwrap();
-		let misses_after_second = offline.textures.misses.load(std::sync::atomic::Ordering::Relaxed);
-		assert_eq!(misses_after_second, misses_after_first, "frame 1 should reuse the clip's decoded offline stand-in instead of re-decoding");
-		let transcode_key = super::transcode::image_key(raw_uri);
-		assert!(online.textures.get(&(super::content_key(&transcode_key), super::resources::TextureUse::Color)).is_none(), "offline stand-in must not promote into shared online cache");
-		drop((kept, offline, online));
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
@@ -14175,64 +13780,6 @@ mod camera_reuse_tests {
 		assert_eq!(fallback_msgs.len(), 40, "every card must still report its fallback");
 		assert!(fallback_msgs[0].contains("Card0") && fallback_msgs[39].contains("Card39"));
 		drop((renderer, online));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// An image whose transcode Roblox is still making (406, remembered from an earlier ask) draws its
-	/// upload in its place: reported in `missing` by the material drawing it, never kept in a texture
-	/// file, and remembered by the texture cache as a failure is (then asked for again), so the
-	/// transcode is drawn once it is there.
-	#[test]
-	fn a_transcode_being_made_draws_the_upload_and_reports_it() {
-		let state = std::env::temp_dir().join(format!("r-object-transcode-being-made-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let store = state.join("store");
-		let config = r_object_assets::AssetConfig { store: Some(store.clone()), studio_content: Some(state.join("no-studio")), ..r_object_assets::AssetConfig::new(&state) };
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer");
-		let raw_uri = "rbxassetid://7171717";
-		// r-object-assets' disk cache: `assets/<2 hex>/<FNV-1a-128 of the key>.{bin,json,refused}`
-		let entry = |key: &str, extension: &str| {
-			let mut hash = 0x6c62272e07bb014262b821756295c58du128;
-			for byte in key.as_bytes() {
-				hash ^= *byte as u128;
-				hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
-			}
-			let hex = format!("{hash:032x}");
-			let dir = state.join("assets").join(&hex[..2]);
-			std::fs::create_dir_all(&dir).unwrap();
-			dir.join(format!("{hex}.{extension}"))
-		};
-		let png = state.join("upload.png");
-		crate::output::write_png(&png, 4, 4, &[200, 60, 30, 255].repeat(16), true).unwrap();
-		let png_bytes = std::fs::read(&png).unwrap();
-		std::fs::write(entry(raw_uri, "bin"), &png_bytes).unwrap();
-		std::fs::write(entry(raw_uri, "json"), serde_json::json!({"uri": raw_uri, "fetched_at": 1, "source_host": "test", "size": png_bytes.len(), "kind": "png"}).to_string()).unwrap();
-		let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-		// neither version is to be had (both being made): the upload stands in
-		for version in ["8", "7rdo"] {
-			let pack0 = format!("{raw_uri}#ktx2/{version}/{}", r_object_assets::Transcode::Image.fidelity(0));
-			std::fs::write(entry(&pack0, "refused"), serde_json::json!({"status": 406, "until": now + 600, "since": now}).to_string()).unwrap();
-		}
-
-		let key = super::transcode::image_key(raw_uri);
-		let texture = renderer.load_texture(&key, TextureUse::Color).expect("the upload in its place");
-		assert_eq!((texture.width, texture.height), (4, 4));
-		let why = texture.stand_in.as_deref().unwrap_or_default().to_string();
-		assert!(why.starts_with(raw_uri) && why.contains("still making") && why.contains("drew the uploaded image"), "{why}");
-		let tex_files = |dir: std::path::PathBuf| std::fs::read_dir(dir.join("textures").join(env!("R_OBJECT_TEXTURE_CODE"))).map(|entries| entries.flatten().filter(|e| e.path().extension().is_some_and(|ext| ext == "tex")).count()).unwrap_or(0);
-		assert_eq!((tex_files(state.clone()), tex_files(store.clone())), (0, 0), "a stand-in is never kept in a texture file");
-		assert!(renderer.textures.failures().0.is_some(), "remembered as a failure is: retried after FAILURE_TTL");
-		// the material drawing it reports it, and is not kept: the next one reports it again
-		let material = MaterialKey { color: Some(key.clone()), ..MaterialKey::default() };
-		let mut missing = Vec::new();
-		let first = renderer.material_bind_group(&material, &mut missing);
-		assert_eq!(missing, vec![why.clone()]);
-		let mut again = Vec::new();
-		let second = renderer.material_bind_group(&material, &mut again);
-		assert_eq!(again, vec![why]);
-		assert!(!Arc::ptr_eq(&first, &second));
-		drop((first, second, texture, renderer));
 		let _ = std::fs::remove_dir_all(&state);
 	}
 

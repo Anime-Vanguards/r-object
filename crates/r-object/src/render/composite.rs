@@ -407,7 +407,7 @@ impl Renderer {
 		let has_local = has_local_file(key);
 		let (canvas, verified) = canvas_checked(&self.assets, &composite, snapshots)?;
 		let mut image = r_object_image::Image::from_rgba8(canvas.width, canvas.height, canvas.to_rgba8());
-		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
+		r_object_image::generate_mips_srgb(&mut image);
 		let mut texture = GpuTexture::upload(&self.gpu, "composite", &image, TextureUse::Color).map_err(|err| if verified { LoadError::Cached(err) } else { LoadError::Uncached(err) })?;
 		texture.proof = if !has_local {
 			StampProof::Remote

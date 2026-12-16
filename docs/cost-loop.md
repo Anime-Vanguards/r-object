@@ -49,7 +49,7 @@ Note: `--grid STUDS` only generates top-down maps ([cost.md](cost.md)) and does 
 
 ## Target presets
 
-- `--preset phone`: 2532 x 1170 px (844 x 390 pt at 3x) at Studio edit graphics quality **2** (300-stud culling horizon; pass `--client-quality 2` for the Roblox client 10-bar slider bar 2, which maps to engine quality 4 / 450 studs with shadows and bloom still off).
+- `--preset phone`: 2532 x 1170 px (844 x 390 pt at 3x) at Studio edit graphics quality **2** (300-stud culling horizon; pass `--quality 4` for 450 studs with shadows and bloom still off).
 - `--preset desktop`: 1920 x 1080 px at graphics quality **21**.
 - Without `--preset`, `r-object` uses `--size` and `--quality` (or `--client-quality <1-10>`) and prices the frame with the calibrated phone model so baselines and the ranking of GPU-led findings change only when `--preset desktop` is requested. `analysis.json` records `quality.scale` (`"edit"` or `"client"`), `quality.clientLevel` (when client-scale), and `quality.viewDistance`.
 
@@ -105,7 +105,7 @@ Because GPU shader weights are estimates, treat small differences (under ~0.05 m
 
 ### `analysis.json` (`r-object-cost-analysis/1`)
 
-Top-level fields: `preset`, `quality` (active features), `prices`, `fidelity`, `unmodeled`, optional `memory` (included when `--memory` is passed; omitted by default so runs without `--memory` do not read or download texture packs; upper-bound asset memory estimate, deduplicated by canonical asset id/URI — two spellings of one id count once, two distinct files with identical bytes count twice: `kind`, `partial`, `deduplicatedBy`, `basis`, `unmodeled`, `missing`, `meshes`, `textures` including `sources` provenance by transcode/upload/local/studio and `missingPacks`, and `totalGpuBytes` for `rgba8`, `desktopBc`, and `mobileEtc2`; no ASTC figure is emitted because no ASTC transcode is recorded), `pixelsCounted`, `views` (per view: `name`, Roblox `draws`/`triangles` excluding Shadows, `work`, `overBudget`), `mean`, `worst`, `topInstances`, and `findings`.
+Top-level fields: `preset`, `quality` (active features), `prices`, `fidelity`, `unmodeled`, optional `memory` (included when `--memory` is passed; omitted by default so runs without `--memory` do not read or download texture packs; upper-bound asset memory estimate, deduplicated by canonical asset id/URI — two spellings of one id count once, two distinct files with identical bytes count twice: `kind`, `partial`, `deduplicatedBy`, `basis`, `unmodeled`, `missing`, `meshes`, `textures` including `sources` provenance by upload/local/studio, and `totalGpuBytes` for `rgba8`, `desktopBc`, and `mobileEtc2`; no ASTC figure is emitted), `pixelsCounted`, `views` (per view: `name`, Roblox `draws`/`triangles` excluding Shadows, `work`, `overBudget`), `mean`, `worst`, `topInstances`, and `findings`.
 
 Every `work` object (in `analysis.json` and `tree.json`) contains: `draws`, `triangles`, `pixels`, `blended` (at preset resolution), `lightPixels`, `litPixels`, `shadowTriangles`, `parts`, `gpuUnits`, `cpuMs`, `gpuMs` (`null` on `--preset desktop`), and `ms` (`cpuMs + gpuMs share` on phone/custom; `cpuMs` on desktop).
 

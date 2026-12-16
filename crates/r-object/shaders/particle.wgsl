@@ -117,7 +117,7 @@ fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutpu
 }
 
 // Particles take the sun at full strength, flat ambient at 1.947 times the squared colour, and the
-// sky's irradiance by the particle's normal. The ambient factor converts the parts' 1.9815 scale
+// sky's irradiance by the particle's normal. The ambient factor converts the parts' 1.98 scale
 // (Roblox 0.748, quality 21: white particles at Ambient or OutdoorAmbient 0.6 and 0.8 read 158 and 199).
 // The sky's light is the same at the four corners:
 // per vertex, not per pixel (an aura at 1650 px: its particles 2.67 -> 2.25 ms a view). The
@@ -125,7 +125,7 @@ fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutpu
 // views 3 had a pixel 1 / 255 off, the light-particle and particle calibrations none
 fn particle_lit(normal: vec3<f32>) -> vec3<f32> {
 	let n = normalize(normal);
-	return frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) * (1.947 / 1.9815) + max(sh_irradiance(frame, n), vec3<f32>(0.0)) / PI * frame.environment.x;
+	return frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) * (1.947 / 1.98) + max(sh_irradiance(frame, n), vec3<f32>(0.0)) / PI * frame.environment.x;
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and
@@ -222,7 +222,7 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	}
 	let weight = sqrt(input.params.y);
 	// capped per channel like transparent Neon once the texture's alpha is in, before Transparency: √x
-	// times the texel's alpha at most √7.75 once exposed, as surfaces are (particle-bright: faint red
+	// times the texel's alpha at most √7.84 once exposed, as surfaces are (particle-bright: faint red
 	// squares stop brightening at Brightness 4, x = 7.74, alpha and additive alike; in a Roblox client
 	// at -2 EV they brighten to Brightness 15-25 and at +2 EV stop at Brightness 1, each EV's plateau
 	// as this cap gives it; particle-sheets: an effect's soft blue sheets at Brightness 10-25 keep their
@@ -267,12 +267,10 @@ fn particle_shade(input: ParticleOutput, texel: vec4<f32>) -> vec4<f32> {
 	return vec4<f32>(target_steps(sqrt(max(light.radiance, vec3<f32>(0.0))) * alpha), saturate(alpha * (1.0 - input.params.z)));
 }
 
-// What one particle adds lands on Studio's target in whole steps: its scene target keeps √(x / 7.74)
-// of the exposed x in 10 bits (particle-quantize: stacks of 50 faint additive squares add their light in
-// multiples of √7.74 / 1023, each particle's rounded to the nearest, at Brightness 0.25-4 alike; the
-// 7.74 is the cap particle-bright found; in a Roblox client the same stacks at -2, +1 and +2 EV step as
-// finely as the exposed light, √(7.74 / exposure) / 1023 of √x). r-object's target is float and unexposed:
-// the particle's own light is rounded so.
+// What one particle adds lands in whole steps in Studio (particle-quantize: stacks of 50 faint additive squares add
+// their light in multiples of √7.74 / 1023, each particle's rounded to the nearest, at Brightness 0.25-4 alike; in a
+// Roblox client the same stacks at -2, +1 and +2 EV step as finely as the exposed light). r-object's target is float and
+// unexposed: the particle's own light is rounded so.
 const TARGET_STEP: f32 = 2.7821 / 1023.0;
 
 fn target_steps(light: vec3<f32>) -> vec3<f32> {
@@ -299,11 +297,10 @@ fn fs_particle_linear(input: ParticleOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(max(radiance, vec3<f32>(0.0)) * light.alpha, saturate(light.alpha * (1.0 - input.params.z)));
 }
 
-// The scene target's cap (render::Renderer's transparent draws, `TargetCap`): a Roblox client's scene target
-// keeps √(x / 7.75) of the exposed light in 10 bits, so whatever blends there stops at 7.75 each time it
-// blends, where r-object's float target adds on. Over the place of what added past it, before what blends over
-// that and once at the end, a triangle covering the view takes the target down to the cap (blended with
-// Min): a stack of additive white squares under a black one of Transparency 0.5 reads 224 of 255 in the
+// What blends stops at a brightness of 7.84 each time it blends, the cap a single particle has, where r-object's float
+// target adds on (render::Renderer's transparent draws, `TargetCap`). Over the place of what added past it, before what
+// blends over that and once at the end, a triangle covering the view takes the target down to the cap (blended with
+// Min): a stack of additive white squares under a black one of Transparency 0.5 reads 224 of 255 in a Roblox
 // client (half the cap), 255 in r-object before; at Transparency 0.2, 97 against 254.
 @vertex
 fn vs_target_cap(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -321,4 +318,4 @@ fn fs_target_cap() -> @location(0) vec4<f32> {
 	return vec4<f32>(vec3<f32>(sqrt(TARGET_CAP / frame.environment.z)), 1.0);
 }
 
-const TARGET_CAP: f32 = 7.75;
+const TARGET_CAP: f32 = 7.84;

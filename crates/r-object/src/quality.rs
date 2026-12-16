@@ -9,7 +9,6 @@
 //! tiers (per pixel round the focus, high quality round the camera), the built-in glow, BloomEffect, ambient
 //! occlusion, anti-aliasing, SunRays and DepthOfField, Glass refraction, the view distance and size cull
 //! (`crate::lod`) and the particles' Rate.
-//! Terrain Clouds draw one look at every level in this build (its generic cloud model).
 //!
 //! Studio's edit quality is not the client's run-time level: `r-object cost` and `r-object cost --check` keep Studio's
 //! edit table (`crate::lod::Lod::view_distance`, notes/cost.md "Quality").
@@ -63,21 +62,18 @@ pub struct Quality {
 	/// under PrioritizeLightingQuality false 0 through 9, 3 at 10 ... 51 at 13, then about the maps' reach under false;
 	/// under LightingStyle Soft with it false 0 at every level, where no level draws the maps.
 	pub back_light_radius: f32,
-	/// The glow (the built-in one round Neon and bright light, or the BloomEffects'): 0 none at levels 1-5, 1 at 6-11 the
-	/// chain from an eighth of the picture, 2 from 12 the whole chain (render/bloom.rs `Bloom::eighth`).
+	/// The built-in glow round Neon: 0 at levels 1-5, 1 at 6-11, 2 from 12 (render/bloom.rs GLOW_TIERS).
 	pub glow: u8,
-	/// BloomEffects (from 6: their Threshold, Intensity and Size act on the glow the level draws).
+	/// BloomEffect (from 12).
 	pub bloom_effect: bool,
 	/// Ambient occlusion (from 20).
 	pub ambient_occlusion: bool,
-	/// Anti-aliasing samples: 1 at levels 1-16, 2 at 17, 4 from 18 (render::view_samples: 17 draws 4 on a device without 2).
+	/// Anti-aliasing samples: 1 at levels 1-16, 4 from 17.
 	pub msaa: u32,
 	/// Glass refracts what is behind it (from 16; plain blending below; mesh.wgsl `fs_glass`).
 	pub glass_refraction: bool,
 	/// SunRaysEffect and DepthOfFieldEffect (from 16).
 	pub sun_rays_depth_of_field: bool,
-	/// Terrain Clouds' look: 0 at levels 1-7, 1 at 8-10, 2 at 11-13, 3 from 14 (render::clouds::uniform).
-	pub clouds: u8,
 	/// A part farther from the camera (to its world box) is not drawn, nor one whose cluster's box is farther from
 	/// Camera.Focus ([`Quality::near_focus`]).
 	pub view_distance: f32,
@@ -283,21 +279,14 @@ impl Quality {
 				6..=11 => 1,
 				_ => 2,
 			},
-			bloom_effect: level >= 6,
+			bloom_effect: level >= 12,
 			ambient_occlusion: level >= 20,
 			msaa: match level {
 				0..=16 => 1,
-				17 => 2,
 				_ => 4,
 			},
 			glass_refraction: level >= 16,
 			sun_rays_depth_of_field: level >= 16,
-			clouds: match level {
-				0..=7 => 0,
-				8..=10 => 1,
-				11..=13 => 2,
-				_ => 3,
-			},
 			view_distance: view_distance(level),
 			size_cull: size_cull(level),
 			particle_rate: level.max(2) as f32 / TOP as f32,
@@ -427,7 +416,7 @@ mod tests {
 		assert_eq!(top.sun_shadows, Some(SunReach { full: 587.5, gone: 587.5 }));
 		assert_eq!((top.light_reach, top.shading_radius), (f32::INFINITY, f32::INFINITY));
 		assert!(top.specular && top.bloom_effect && top.ambient_occlusion && top.glass_refraction && top.sun_rays_depth_of_field);
-		assert_eq!((top.glow, top.msaa, top.clouds, top.particle_rate), (2, 4, 3, 1.0));
+		assert_eq!((top.glow, top.msaa, top.particle_rate), (2, 4, 1.0));
 		// the shadow maps: none below 8, gone by 66 at 9 (full to 59), 587.5 from 19
 		assert_eq!(Quality::new(7, false, true).sun_shadows, None);
 		assert_eq!(Quality::new(9, false, true).sun_shadows, Some(SunReach { full: 59.0, gone: 66.0 }));
@@ -493,14 +482,12 @@ mod tests {
 			// under Soft with it false every part, at every level
 			assert_eq!(Quality::new(level, true, false).back_light_radius, 0.0, "level {level}");
 		}
-		// glow none at 1-5, from an eighth of the picture at 6-11, whole from 12, BloomEffects from 6, AO from 20, MSAA 1 / 2 /
-		// 4, refraction and SunRays from 16
+		// glow 1-5 / 6-11 / 12+, BloomEffect from 12, AO from 20, MSAA 1 / 2 / 4, refraction and SunRays from 16
 		assert_eq!([5, 6, 11, 12].map(|level| Quality::new(level, false, true).glow), [0, 1, 1, 2]);
-		assert!(!Quality::new(5, false, true).bloom_effect && Quality::new(6, false, true).bloom_effect);
+		assert!(!Quality::new(11, false, true).bloom_effect && Quality::new(12, false, true).bloom_effect);
 		assert!(!Quality::new(19, false, true).ambient_occlusion && Quality::new(20, false, true).ambient_occlusion);
-		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 2, 4]);
+		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 4, 4]);
 		assert!(!Quality::new(15, false, true).glass_refraction && Quality::new(16, false, true).sun_rays_depth_of_field);
-		assert_eq!([7, 8, 10, 11, 13, 14].map(|level| Quality::new(level, false, true).clouds), [0, 1, 1, 2, 2, 3]);
 		// Rate: max(level, 2) / 21 (Rate 300 for 2.7 s: 0.100 of 21's at 1 and 2, 0.240 at 5, 0.480 at 10)
 		for (level, share) in [(1, 0.0952), (2, 0.0952), (5, 0.238), (10, 0.476), (16, 0.762)] {
 			assert!((Quality::new(level, false, true).particle_rate - share).abs() < 0.001, "level {level}");

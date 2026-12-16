@@ -7,18 +7,10 @@ use std::sync::{Arc, OnceLock};
 use super::geometry::Vertex;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// What the bloom reads: the scene as a Roblox client keeps it (bloom.wgsl fs_extract)
-pub const BLOOM_SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
-/// The glow's first level below graphics quality level 12 and its blur along the rows: 8 bits a channel, as a client's
-pub const EIGHTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// SurfaceLights' blurred shadow moments (shadow_blur.wgsl) and the empty moments bound where no sun casts, read with
-/// textureLoad
+/// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad
 pub const SUN_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-/// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad: 16-bit floats, as a Roblox client keeps
-/// them (render::SUN_WARP)
-pub const SUN_ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Point and spot lights' shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`): E[w], E[w²]
 pub const POINT_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -63,7 +55,7 @@ pub(crate) fn shader_source(name: &str, embedded: &'static str) -> std::borrow::
 pub const AO_SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const AO_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-/// The half-resolution depth and results of the occlusion (render::ao): half floats, as a client's are
+/// The half-resolution depth and results of the occlusion (render::ao)
 pub const AO_HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The ambient occlusion's multisampled prepass (render::ao, `samples` in R_OBJECT_TUNE_AO)
 pub const AO_SAMPLES: u32 = 4;
@@ -102,12 +94,9 @@ pub enum Key {
 	AoUp,
 	BloomExtract,
 	BloomDown,
+	BloomBlur,
 	BloomUp,
-	/// The glow below graphics quality level 12 (render::bloom::Bloom::eighth): its first level, an eighth of the
-	/// picture in 8 bits, then its blur along the rows (8 bits) and the columns (a level's format)
-	BloomEighth,
-	BloomEighthRows,
-	BloomEighthColumns,
+	BloomBlurAdd,
 	Resolve,
 	/// The opaque parts' depth from the camera, single-sampled, for ForceField's contact glow and soft
 	/// particles (double-sided parts'?)
@@ -152,7 +141,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 83;
+	const COUNT: usize = 82;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -204,7 +193,7 @@ impl Key {
 			Key::OpaqueShare(multisampled) => 28 + multisampled as usize,
 			Key::Opaque(samples, double_sided) => family(30, 62, samples, double_sided),
 			Key::Transparent(samples, double_sided) => family(34, 64, samples, double_sided),
-			Key::OnTop(samples, double_sided) => family(77, 81, samples, double_sided),
+			Key::OnTop(samples, double_sided) => family(76, 80, samples, double_sided),
 			Key::Glass(samples, double_sided) => family(38, 66, samples, double_sided),
 			Key::CutoutDepth(samples, double_sided) => family(42, 68, samples, double_sided),
 			Key::Coverage(samples, double_sided) => family(46, 70, samples, double_sided),
@@ -216,11 +205,10 @@ impl Key {
 			Key::AoHalf => 56,
 			Key::SurfaceShadowRows => 57,
 			Key::SurfaceShadowCols => 58,
-			Key::BloomEighth => 59,
-			Key::BloomEighthRows => 60,
-			Key::BloomEighthColumns => 61,
+			Key::BloomBlur => 59,
+			Key::BloomBlurAdd => 60,
 			Key::AoFirstSample => 75,
-			Key::SunMomentsArray => 76,
+			Key::SunMomentsArray => 61,
 		}
 	}
 
@@ -245,10 +233,9 @@ impl Key {
 			Key::AoUp,
 			Key::BloomExtract,
 			Key::BloomDown,
+			Key::BloomBlur,
 			Key::BloomUp,
-			Key::BloomEighth,
-			Key::BloomEighthRows,
-			Key::BloomEighthColumns,
+			Key::BloomBlurAdd,
 			Key::Resolve,
 		];
 		for flag in [false, true] {
@@ -373,7 +360,6 @@ pub struct Pipelines {
 	pub ao_layout: wgpu::BindGroupLayout,
 	pub ao_resolve_layout: wgpu::BindGroupLayout,
 	/// How the disk reads the half-resolution depth: between its texels
-	pub ao_sampler: wgpu::Sampler,
 	pub sun_moments_layout: wgpu::BindGroupLayout,
 	pub sun_blur_layout: wgpu::BindGroupLayout,
 	pub surface_shadow_rows_layout: wgpu::BindGroupLayout,
@@ -548,10 +534,6 @@ impl Pipelines {
 				// their buffer at a reduced size (render::clouds::buffer_size): the march's for the blur,
 				// the blurred one for the sky
 				texture_entry(10, wgpu::TextureViewDimension::D2, float),
-				// the cloud volume's 2D stand-in the lowest looks lay flat and its 2D detail
-				// (render::clouds::load_flat, load_flat_detail)
-				texture_entry(11, wgpu::TextureViewDimension::D2, float),
-				texture_entry(12, wgpu::TextureViewDimension::D2, float),
 			],
 		});
 		let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
@@ -560,7 +542,7 @@ impl Pipelines {
 			entries: &[
 				texture_entry(0, wgpu::TextureViewDimension::D2, unfiltered),
 				buffer_entry(1, wgpu::BufferBindingType::Uniform),
-				// the bloom at half the resolution, sampled bilinearly
+				// the bloom at half the working resolution, sampled bilinearly
 				texture_entry(2, wgpu::TextureViewDimension::D2, float),
 				sampler_entry(4, wgpu::SamplerBindingType::Filtering),
 				// SunRaysEffect's rays, a quarter of the resolution
@@ -569,19 +551,14 @@ impl Pipelines {
 		});
 		let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("bloom"),
-			entries: &[
-				texture_entry(0, wgpu::TextureViewDimension::D2, float),
-				buffer_entry(1, wgpu::BufferBindingType::Uniform),
-				sampler_entry(3, wgpu::SamplerBindingType::Filtering),
-			],
+			entries: &[texture_entry(0, wgpu::TextureViewDimension::D2, unfiltered), buffer_entry(1, wgpu::BufferBindingType::Uniform)],
 		});
 		let bloom_pair_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("bloom pair"),
 			entries: &[
-				texture_entry(0, wgpu::TextureViewDimension::D2, float),
+				texture_entry(0, wgpu::TextureViewDimension::D2, unfiltered),
 				buffer_entry(1, wgpu::BufferBindingType::Uniform),
 				texture_entry(2, wgpu::TextureViewDimension::D2, unfiltered),
-				sampler_entry(3, wgpu::SamplerBindingType::Filtering),
 			],
 		});
 
@@ -592,11 +569,9 @@ impl Pipelines {
 				texture_entry(1, wgpu::TextureViewDimension::D2, unfiltered),
 				buffer_entry(2, wgpu::BufferBindingType::Uniform),
 				texture_entry(3, wgpu::TextureViewDimension::D2, unfiltered),
-				sampler_entry(4, wgpu::SamplerBindingType::Filtering),
-				texture_entry(7, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Float { filterable: true }),
+				texture_entry(7, wgpu::TextureViewDimension::D2, unfiltered),
 			],
 		});
-		let ao_sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("ao"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 		let multisampled = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
 			binding,
 			visibility: wgpu::ShaderStages::FRAGMENT,
@@ -731,7 +706,6 @@ impl Pipelines {
 			bloom_pair_layout,
 			ao_layout,
 			ao_resolve_layout,
-			ao_sampler,
 			sun_moments_layout,
 			sun_blur_layout,
 			surface_shadow_rows_layout,
@@ -882,9 +856,9 @@ impl Pipelines {
 			Key::LightShadow => self.shadow_pipeline(back),
 			Key::SunDepth => self.sun_depth_pipeline(None),
 			Key::SunDepthFront => self.sun_depth_pipeline(back),
-			Key::SunMoments => self.blur_pass("sun moments", &self.sun_moments_layout, "fs_sun_moments", SUN_ATLAS_FORMAT),
-			Key::SunMomentsArray => self.blur_pass("sun moments array", &self.surface_shadow_rows_layout, "fs_sun_moments_array", SUN_ATLAS_FORMAT),
-			Key::SunBlur => self.blur_pass("sun blur", &self.sun_blur_layout, "fs_sun_blur", SUN_ATLAS_FORMAT),
+			Key::SunMoments => self.sun_pass("sun moments", &self.sun_moments_layout, "fs_sun_moments"),
+			Key::SunMomentsArray => self.sun_pass("sun moments array", &self.surface_shadow_rows_layout, "fs_sun_moments_array"),
+			Key::SunBlur => self.sun_pass("sun blur", &self.sun_blur_layout, "fs_sun_blur"),
 			Key::SurfaceShadowRows => self.sun_pass("surface shadow rows", &self.surface_shadow_rows_layout, "fs_surface_shadow_rows"),
 			Key::SurfaceShadowCols => self.sun_pass("surface shadow cols", &self.sun_blur_layout, "fs_surface_shadow_cols"),
 			Key::AoResolve => self.ao_resolve_pipeline(),
@@ -893,12 +867,11 @@ impl Pipelines {
 			Key::Ao => self.ao_pipeline("fs_ao", &[ao_target(AO_HALF_FORMAT)]),
 			Key::AoBlur => self.ao_pipeline("fs_ao_blur", &[ao_target(AO_HALF_FORMAT)]),
 			Key::AoUp => self.ao_pipeline("fs_ao_up", &[ao_target(AO_FORMAT)]),
-			Key::BloomExtract => self.bloom_pipeline("fs_extract", &self.bloom_pipeline_layout, BLOOM_SOURCE_FORMAT),
-			Key::BloomDown => self.bloom_pipeline("fs_down", &self.bloom_pipeline_layout, HDR_FORMAT),
-			Key::BloomUp => self.bloom_pipeline("fs_up", &self.bloom_pair_pipeline_layout, HDR_FORMAT),
-			Key::BloomEighth => self.bloom_pipeline("fs_eighth", &self.bloom_pipeline_layout, EIGHTH_FORMAT),
-			Key::BloomEighthRows => self.bloom_pipeline("fs_eighth_blur", &self.bloom_pipeline_layout, EIGHTH_FORMAT),
-			Key::BloomEighthColumns => self.bloom_pipeline("fs_eighth_blur", &self.bloom_pipeline_layout, HDR_FORMAT),
+			Key::BloomExtract => self.bloom_pipeline("fs_extract", &self.bloom_pipeline_layout),
+			Key::BloomDown => self.bloom_pipeline("fs_down", &self.bloom_pipeline_layout),
+			Key::BloomBlur => self.bloom_pipeline("fs_blur", &self.bloom_pipeline_layout),
+			Key::BloomUp => self.bloom_pipeline("fs_up", &self.bloom_pipeline_layout),
+			Key::BloomBlurAdd => self.bloom_pipeline("fs_blur_add", &self.bloom_pair_pipeline_layout),
 			Key::Resolve => self.resolve_pipeline(),
 			Key::SceneDepth(double_sided) => self.scene_depth_pipeline(cull(double_sided)),
 			Key::SceneDepthCutout(double_sided) => self.scene_depth_cutout_pipeline(cull(double_sided), "fs_cutout_prepass"),
@@ -1132,7 +1105,7 @@ impl Pipelines {
 		})
 	}
 
-	fn bloom_pipeline(&self, entry: &str, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+	fn bloom_pipeline(&self, entry: &str, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
 		let module = self.module(Module::Bloom);
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some(entry),
@@ -1144,7 +1117,7 @@ impl Pipelines {
 			fragment: Some(wgpu::FragmentState {
 				module,
 				entry_point: Some(entry),
-				targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+				targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
 				compilation_options: Default::default(),
 			}),
 			multiview: None,
@@ -1721,8 +1694,7 @@ impl AoHistoryPipelines {
 				texture(1, fragment),
 				uniform(2, wgpu::ShaderStages::VERTEX | fragment),
 				texture(3, fragment),
-				entry(4, fragment, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-				entry(7, fragment, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+				texture(7, fragment),
 				uniform(12, wgpu::ShaderStages::VERTEX),
 			],
 		);

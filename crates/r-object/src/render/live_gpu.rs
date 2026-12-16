@@ -21,7 +21,7 @@ use super::ids::IdPipelines;
 use super::{
 	ClipKept, DrawItem, EffectBindings, GPU_FULL, InstanceData, LightData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer,
 	TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, names_local_file,
-	particles, prepared, residency, resources, reuse, sort_point, surface_groups, transcode, transformed_bounds,
+	particles, prepared, residency, resources, reuse, sort_point, surface_groups, transformed_bounds,
 };
 use crate::scene::particles::ParticleEmitter;
 use crate::scene::{Highlight, Part, Scene};
@@ -83,18 +83,18 @@ const LIVE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(30
 
 /// The groups of the emitters that read one texture, by their detail's and warp's textures.
 type ParticleGroupEntries = Vec<(Option<String>, Option<String>, particles::ParticleGroup)>;
-/// An emitter's textures (its own, its detail's, its warp's) and its `first_pack`.
-type ParticleKey = (Option<String>, Option<String>, Option<String>, bool);
+/// An emitter's textures: its own, its detail's, its warp's.
+type ParticleKey = (Option<String>, Option<String>, Option<String>);
 type BeamGroupEntry = (Option<Arc<wgpu::BindGroup>>, Option<String>);
 
 fn particle_key(emitter: &ParticleEmitter) -> ParticleKey {
 	let (detail, warp) = emitter.layer_textures();
-	(emitter.texture.clone(), detail.map(str::to_string), warp.map(str::to_string), emitter.first_pack)
+	(emitter.texture.clone(), detail.map(str::to_string), warp.map(str::to_string))
 }
 
 fn same_particle_key(emitter: &ParticleEmitter, key: &ParticleKey) -> bool {
 	let (detail, warp) = emitter.layer_textures();
-	emitter.first_pack == key.3 && emitter.texture.as_deref() == key.0.as_deref() && detail == key.1.as_deref() && warp == key.2.as_deref()
+	emitter.texture.as_deref() == key.0.as_deref() && detail == key.1.as_deref() && warp == key.2.as_deref()
 }
 
 /// Whether one of an emitter's textures is a local file (whose stamp only the full `effect_hash` checks).
@@ -118,8 +118,8 @@ pub(super) struct FastEffectBindings {
 	particle_missing: Vec<bool>,
 	beam_missing: Vec<bool>,
 	trail_missing: Vec<bool>,
-	particle_none: [ParticleGroupEntries; 2],
-	particle_uri: [HashMap<String, ParticleGroupEntries>; 2],
+	particle_none: ParticleGroupEntries,
+	particle_uri: HashMap<String, ParticleGroupEntries>,
 	beam_none: Option<BeamGroupEntry>,
 	beam_uri: HashMap<String, BeamGroupEntry>,
 	trail_none: Option<BeamGroupEntry>,
@@ -128,12 +128,11 @@ pub(super) struct FastEffectBindings {
 }
 
 impl FastEffectBindings {
-	/// The cached group of an emitter with these textures and `first_pack`.
+	/// The cached group of an emitter with these textures.
 	fn particle_entry(&self, emitter: &ParticleEmitter) -> Option<&particles::ParticleGroup> {
-		let pack = usize::from(emitter.first_pack);
 		let entries = match emitter.texture.as_deref() {
-			None => &self.particle_none[pack],
-			Some(uri) => self.particle_uri[pack].get(uri)?,
+			None => &self.particle_none,
+			Some(uri) => self.particle_uri.get(uri)?,
 		};
 		let (detail, warp) = emitter.layer_textures();
 		entries.iter().find(|(d, w, _)| d.as_deref() == detail && w.as_deref() == warp).map(|(_, _, entry)| entry)
@@ -384,8 +383,8 @@ impl FastEffectBindings {
 				particle_missing: Vec::with_capacity(scene.particles.len()),
 				beam_missing: Vec::with_capacity(scene.beams.len()),
 				trail_missing: Vec::with_capacity(scene.trails.len()),
-				particle_none: [Vec::new(), Vec::new()],
-				particle_uri: [HashMap::new(), HashMap::new()],
+				particle_none: Vec::new(),
+				particle_uri: HashMap::new(),
 				beam_none: None,
 				beam_uri: HashMap::new(),
 				trail_none: None,
@@ -412,12 +411,11 @@ impl FastEffectBindings {
 		};
 
 		for (emitter, group) in scene.particles.iter().zip(&bindings.particles) {
-			let pack = usize::from(emitter.first_pack);
 			fast.particle_missing.push(!group.reasons.is_empty());
 			let (detail, warp) = emitter.layer_textures();
 			let entries = match emitter.texture.as_deref() {
-				None => &mut fast.particle_none[pack],
-				Some(uri) => fast.particle_uri[pack].entry(uri.to_string()).or_default(),
+				None => &mut fast.particle_none,
+				Some(uri) => fast.particle_uri.entry(uri.to_string()).or_default(),
 			};
 			match entries.iter_mut().find(|(d, w, _)| d.as_deref() == detail && w.as_deref() == warp) {
 				Some(slot) => slot.2 = group.clone(),
@@ -428,7 +426,7 @@ impl FastEffectBindings {
 			let reason = if group.is_none() {
 				beam.texture.as_ref().map(|_| find_reason(&beam.path, "missing beam texture (not drawn)"))
 			} else if let Some(loaded_map) = loaded_by_uri {
-				beam.texture.as_deref().map(transcode::image_key).and_then(|key| loaded_map.get(&key)).and_then(|t| t.stand_in.as_deref().map(str::to_string))
+				beam.texture.as_deref().map(str::to_string).and_then(|key| loaded_map.get(&key)).and_then(|t| t.stand_in.as_deref().map(str::to_string))
 			} else {
 				None
 			};
@@ -445,7 +443,7 @@ impl FastEffectBindings {
 			let reason = if group.is_none() {
 				trail.texture.as_ref().map(|_| find_reason(&trail.path, "missing trail texture (not drawn)"))
 			} else if let Some(loaded_map) = loaded_by_uri {
-				trail.texture.as_deref().map(transcode::image_key).and_then(|key| loaded_map.get(&key)).and_then(|t| t.stand_in.as_deref().map(str::to_string))
+				trail.texture.as_deref().map(str::to_string).and_then(|key| loaded_map.get(&key)).and_then(|t| t.stand_in.as_deref().map(str::to_string))
 			} else {
 				None
 			};
@@ -472,7 +470,7 @@ fn is_remote_uri_fast(uri: &str) -> bool {
 }
 
 /// Computes a zero-allocation 128-bit signature of every effect's texture URI (an emitter's detail's
-/// and warp's too) and `first_pack` flag in order, returning `None` if any effect names a local file
+/// and warp's too) in order, returning `None` if any effect names a local file
 /// (so local files always run full stamp-checked `effect_hash`).
 pub(super) fn effect_fast_signature(scene: &Scene) -> Option<(u64, u64, usize, usize, usize)> {
 	let mut h1 = foldhash::quality::FixedState::with_seed(0x9e37_79b9_7f4a_7c15).build_hasher();
@@ -500,7 +498,7 @@ pub(super) fn effect_fast_signature(scene: &Scene) -> Option<(u64, u64, usize, u
 	};
 	for emitter in &scene.particles {
 		let (detail, warp) = emitter.layer_textures();
-		if !feed(emitter.texture.as_deref(), 1 + u8::from(emitter.first_pack)) || !feed(detail, 5) || !feed(warp, 6) {
+		if !feed(emitter.texture.as_deref(), 1) || !feed(detail, 5) || !feed(warp, 6) {
 			return None;
 		}
 	}
@@ -2070,7 +2068,6 @@ impl Renderer {
 								bind: Some(bind.vertex_buffer.clone()),
 								decal_faces: None,
 								vertex_alpha: bind.vertex_alpha,
-								own_tangents: bind.own_tangents,
 								bytes: (cached.scratch_verts.len() * std::mem::size_of::<super::geometry::Vertex>()) as u64,
 								proof: resources::StampProof::Remote,
 								_pooled: None,
@@ -2248,7 +2245,7 @@ impl Renderer {
 				let part = &scene.parts[pos];
 				if !part.shadow_only {
 					for decal in part.decals.iter().filter(|decal| decal.transparency < 1.0) {
-						let uri = transcode::image_key(&decal.texture);
+						let uri = decal.texture.to_string();
 						if let Ok(tex) = self.decal_texture(&uri, stand_ins) {
 							preloaded.lock().push(tex);
 						}
@@ -2646,7 +2643,7 @@ mod tests {
 			r_object_image::generate_mips_with(&mut img, r_object_image::MipFilter::Triangle, true);
 			let path = state.join(name);
 			assert!(texture_files::write(&path, &img, TextureUse::Color));
-			let key = transcode::image_key(uri);
+			let key = uri.to_string();
 			let _ = renderer
 				.textures
 				.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("tex")));
@@ -2782,7 +2779,6 @@ mod tests {
 				size_seconds: None,
 				alpha_ramp: (0.0, 0.0),
 				spin_texture: false,
-				first_pack: false,
 				wind: Vec3::ZERO,
 				layers: None,
 				born_with: None,

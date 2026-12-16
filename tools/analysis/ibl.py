@@ -1,16 +1,14 @@
 """Image-based lighting fits (notes/render.md "Sky specular", "Metals").
 
-    python tools/analysis/ibl.py lut                        Studio's brdfLUT.dds against split-sum variants
     python tools/analysis/ibl.py spheres <experiment> [run]  per sphere: Studio / r-object and rms per pixel
     python tools/analysis/ibl.py collapse <probe>           ibl-spheres split sky: one sphere binned by R.up, N.up, n.v
     python tools/analysis/ibl.py kernel                     ibl-spheres split sky: Studio's prefilter kernel per roughness
     python tools/analysis/ibl.py scale                      ibl-scale: the specular against s, the diffuse attenuation fit
 
 Reads out/calibrate/<experiment>/ (studio.png, r-object.png, samples.json; sphere probes carry their
-centre and radius) and Studio's install for the table.
+centre and radius).
 """
 
-import glob
 import json
 import math
 import os
@@ -67,14 +65,6 @@ def spheres_in_view(run):
 	return [(s["probe"], s["inputs"]) for s in run["samples"] if "radius" in s["inputs"] and 0 <= s["pixel"][0] < 1644 and 0 <= s["pixel"][1] < 1116]
 
 
-def studio_lut():
-	"""Studio's split-sum table, [n.v row, roughness column] -> (scale, bias)."""
-	paths = sorted(glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Versions\*\PlatformContent\pc\textures\brdfLUT.dds")), key=os.path.getmtime)
-	data = open(paths[-1], "rb").read()
-	size = int.from_bytes(data[16:20], "little")
-	return np.frombuffer(data[148 : 148 + size * size * 4], dtype=np.float16).astype(np.float64).reshape(size, size, 2)
-
-
 def hammersley(count):
 	i = np.arange(count, dtype=np.uint32)
 	b = (i << 16) | (i >> 16)
@@ -85,8 +75,8 @@ def hammersley(count):
 	return i / count, b.astype(np.float64) * 2.3283064365386963e-10
 
 
-def split_sum(n_dot_v, roughness, visibility, samples=2048):
-	"""(scale, bias) of F0 for arrays of n.v and roughness."""
+def split_sum(n_dot_v, roughness, samples=2048):
+	"""(scale, bias) of F0 for arrays of n.v and roughness (GGX, height-correlated Smith visibility)."""
 	nv = np.asarray(n_dot_v, dtype=np.float64)[:, None]
 	a = np.asarray(roughness, dtype=np.float64)[:, None] ** 2
 	x1, x2 = hammersley(samples)
@@ -97,24 +87,17 @@ def split_sum(n_dot_v, roughness, visibility, samples=2048):
 	nl = 2 * vh * hz - nv
 	ok = nl > 0
 	nl = np.maximum(nl, 1e-9)
-	if visibility == "height-correlated":
-		g = 2 * nv * nl / (nl * np.sqrt(nv * nv * (1 - a * a) + a * a) + nv * np.sqrt(nl * nl * (1 - a * a) + a * a))
-	else:
-		k = a / 2
-		g = nv / (nv * (1 - k) + k) * nl / (nl * (1 - k) + k)
+	g = 2 * nv * nl / (nl * np.sqrt(nv * nv * (1 - a * a) + a * a) + nv * np.sqrt(nl * nl * (1 - a * a) + a * a))
 	gvis = np.where(ok, g * vh / np.maximum(hz * nv, 1e-9), 0)
 	fc = (1 - vh) ** 5
 	return ((1 - fc) * gvis).mean(1), (fc * gvis).mean(1)
 
 
-def command_lut():
-	table = studio_lut()
-	rows, cols = np.meshgrid(np.arange(0, 256, 16), np.arange(0, 256, 16), indexing="ij")
-	nv, rough = (rows.ravel() + 0.5) / 256, (cols.ravel() + 0.5) / 256
-	studio = table[rows.ravel(), cols.ravel()]
-	for visibility in ["height-correlated", "schlick-ggx k = a / 2"]:
-		a, b = split_sum(nv, rough, visibility)
-		print(f"{visibility:24s} mean |error| scale {np.abs(a - studio[:, 0]).mean():.4f} bias {np.abs(b - studio[:, 1]).mean():.4f}")
+def split_sum_table(size=256):
+	"""The split-sum table r-object computes (environment::brdf_lut), [n.v row, roughness column] -> (scale, bias)."""
+	rows, cols = np.meshgrid(np.arange(size), np.arange(size), indexing="ij")
+	scale, bias = split_sum((rows.ravel() + 0.5) / size, (cols.ravel() + 0.5) / size, samples=256)
+	return np.stack([scale, bias], axis=-1).reshape(size, size, 2)
 
 
 def command_spheres(experiment, needle=""):
@@ -192,7 +175,7 @@ def command_scale():
 	runs = load_runs("ibl-scale")
 	run = next(iter(runs.values()))
 	eye, rays = camera_rays(run)
-	table = studio_lut()
+	table = split_sum_table()
 	images = {label: load_image("ibl-scale", label, "studio") for label in runs}
 	rows = []
 	print("specular alone relative to s = 1:")
@@ -234,4 +217,4 @@ def command_scale():
 
 if __name__ == "__main__":
 	command, args = sys.argv[1], sys.argv[2:]
-	{"lut": command_lut, "spheres": command_spheres, "collapse": command_collapse, "kernel": command_kernel, "scale": command_scale}[command](*args)
+	{"spheres": command_spheres, "collapse": command_collapse, "kernel": command_kernel, "scale": command_scale}[command](*args)

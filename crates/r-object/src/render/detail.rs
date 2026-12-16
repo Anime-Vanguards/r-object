@@ -2,8 +2,8 @@
 //! mesh.wgsl reads over a part's own relief (notes/materials.md "Detail normal maps").
 //!
 //! Every layer is 512 x 512 RGBA8 with the normal's x in red and y in green. Plastic's file keeps its own levels: their
-//! relief holds to level 3 and fades from level 4, which is how the grain leaves with distance. The packs' maps get
-//! averaged and renormalised levels, as their transcodes' ([`texels::normal_mips`]).
+//! relief holds to level 3 and fades from level 4, which is how the grain leaves with distance. Other maps get
+//! averaged and renormalised levels ([`texels::normal_mips`]).
 
 use super::{materials, texels, Renderer};
 use anyhow::{Context, Result, anyhow, bail};

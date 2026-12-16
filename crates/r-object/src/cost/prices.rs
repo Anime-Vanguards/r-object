@@ -132,7 +132,7 @@ pub struct Quality {
 	/// Player slider bar (1–10) when `scale == "client"`.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub client_level: Option<u32>,
-	/// How `client_level` was mapped to `level` (explicitly unmeasured settings-script formula).
+	/// How `client_level` was mapped to `level` (explicitly unmeasured).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub mapping_basis: Option<&'static str>,
 	/// Distance culling horizon in studs for `level` (`crate::lod::Lod::view_distance`).
@@ -162,7 +162,7 @@ impl Quality {
 			level,
 			scale: if client_level.is_some() { "client" } else { "edit" },
 			client_level,
-			mapping_basis: client_level.map(|_| "unmeasured: Roblox settings-script formula floor(21*bar/10) with bar 1 = 1"),
+			mapping_basis: client_level.map(|_| "unmeasured: the ten bars spread evenly over levels 1-21"),
 			view_distance,
 			sun_shadows: level >= 12,
 			per_pixel_lights: level >= 16,
@@ -313,10 +313,10 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 			"settleWith": "Live Roblox client or Studio memory-profiler capture on the same place and view set.",
 		}),
 		serde_json::json!({
-			"kind": "mobileTextureTranscode",
+			"kind": "mobileTextures",
 			"scope": "memory",
-			"reason": "Mobile ETC2 byte estimates derive from formats recorded in notes/image.md (vkFormat 147 ETC2 RGB8 8 B/4x4 block for opaque TexturePack layers, vkFormat 151 ETC2 RGBA8 16 B/4x4 block for mobile rollout images and alpha/normal pack layers) applied to desktop transcode or upload dimensions; r-object never fetches mobile ETC2 packs, and no ASTC format is recorded so no ASTC figure is emitted.",
-			"settleWith": "Fetch mobile ETC2 transcode packs and capture an iOS/Android Roblox client HTTP cache to record actual mobile vkFormats, dimensions, and whether ASTC is served.",
+			"reason": "Mobile texture bytes assume ETC2 at the uploaded image's size: 8 bytes per 4x4 block for an image without alpha, 16 with it. Which format a phone's client keeps an image in is not known here.",
+			"settleWith": "Memory figures of a phone's client for the same place.",
 		}),
 	];
 	if preset.uses_desktop_pricing() {
@@ -340,7 +340,7 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 			"kind": "clientQualityMapping",
 			"scope": "culling,shadows",
 			"reason": format!(
-				"Client bar {bar} -> engine quality {} comes from Roblox's client settings script (not measured directly), and sunShadows still uses Studio's edit switch (level >= 12) even though client sweeps have recorded shadow GPU time at bars 3-5 (engine 6-10).",
+				"Client bar {bar} -> engine quality {} is the slider spread evenly over the levels (not measured), and sunShadows still uses Studio's edit switch (level >= 12) even though client sweeps have recorded shadow GPU time at bars 3-5 (engine 6-10).",
 				quality.level
 			),
 			"settleWith": "Measure client slider bars 1-10 directly in the Roblox client for both distance culling and sun-shadow switches.",
@@ -350,8 +350,8 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 		items.push(serde_json::json!({
 			"kind": "phoneViewDistance",
 			"scope": "culling",
-			"reason": "--preset phone uses edit quality 2 (300 studs) to preserve the reference GPU anchor; client runs pinned to engine level 4 cull at 450 studs.",
-			"settleWith": "Re-anchor the phone GPU reference at engine level 4 (or pass --client-quality 2 / --quality 4 to compare at 450 studs).",
+			"reason": "--preset phone uses edit quality 2 (300 studs) to preserve the reference GPU anchor; engine level 4 culls at 450 studs.",
+			"settleWith": "Re-anchor the phone GPU reference at engine level 4 (or pass --quality 4 to compare at 450 studs).",
 		}));
 	}
 	items

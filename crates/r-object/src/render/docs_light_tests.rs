@@ -287,7 +287,7 @@ fn the_sun_and_moon_are_at_most_60_degrees_wide() {
 	let widths = |size: f32, clock_time: f32| {
 		let environment = crate::scene::Environment { clock_time, sky: Some(Sky { sun_angular_size: size, moon_angular_size: size, ..Sky::default() }), ..Default::default() };
 		let bodies = views.renderer.celestial_bodies(&environment, &mut Vec::new());
-		let stars = star_uniform(&environment, Default::default(), 1)[0];
+		let stars = star_uniform(&environment, 1)[0];
 		([bodies.sun[3], bodies.moon[3]].map(|half| half.atan().to_degrees() * 2.0), stars)
 	};
 	for (size, shown) in [(0.0, 0.0), (-5.0, 0.0), (30.0, 30.0), (60.0, 60.0), (90.0, 60.0), (500.0, 60.0)] {
@@ -347,7 +347,7 @@ fn the_greatest_blur_takes_priority() {
 	// reference/engine/classes/BlurEffect: "Only one **BlurEffect** can be applied at once (the instance with the greatest
 	// `Class.BlurEffect.Size|Size` takes priority)."
 	use crate::scene::environment::PostEffect::Blur;
-	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), (1280, 720));
+	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), 720);
 	assert_eq!(of(&[8.0, 30.0, 12.0]), of(&[30.0]));
 	assert_ne!(of(&[8.0, 30.0, 12.0]), of(&[12.0]));
 }

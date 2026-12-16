@@ -2083,12 +2083,12 @@ impl super::Renderer {
 		let mut cache: HashMap<Key, ParticleGroup> = HashMap::new();
 		let layer_key = |emitter: &ParticleEmitter, detail: bool| {
 			let (detail_texture, warp_texture) = emitter.layer_textures();
-			Some(super::transcode::image_key(if detail { detail_texture } else { warp_texture }?))
+			Some((if detail { detail_texture } else { warp_texture }?).to_string())
 		};
 		let mut groups = Vec::with_capacity(scene.particles.len());
 		for emitter in &scene.particles {
-			let texture_key = super::transcode::emitter_key(emitter);
-			// an upload drawn for a transcode not to be had now is drawn, and reported
+			let texture_key = emitter.texture.clone();
+			// one drawn in place of another is drawn, and reported
 			let texture = texture_key.clone().map(|key| ((None, key.clone()), load((None, key), preloaded, emitter, "its particles are")));
 			let (detail_key, warp_key) = (layer_key(emitter, true), layer_key(emitter, false));
 			let mut layer = |key: &Option<String>, usage: TextureUse| {
@@ -3083,7 +3083,6 @@ mod tests {
 			size_seconds: None,
 			alpha_ramp: (0.0, 0.0),
 			spin_texture: false,
-			first_pack: false,
 			wind: Vec3::ZERO,
 			layers: None,
 			born_with: None,

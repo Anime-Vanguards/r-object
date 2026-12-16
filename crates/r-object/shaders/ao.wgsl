@@ -1,25 +1,23 @@
-// Roblox's ambient occlusion as a still view shows it (notes/render.md "Ambient occlusion"; measured in a
-// Roblox client, 0.747, from what its passes write: the resolved depth, the half-resolution depth and
-// normals, the disk's 8-bit result, the accumulated one and the full-resolution one the surfaces read).
-// The opaque parts' depth, the farthest of a pixel's 4 samples, halved to the farthest of 2 x 2 pixels;
-// a disk of 28 samples a half-resolution pixel, turned and moved out from frame to frame, its results
-// accumulated over the frames (a still view is their mean); the results blurred at half resolution; then
-// each pixel's of the four round it, by their distance and depth. The surfaces' flat ambient and sky light
-// take its square (mesh.wgsl).
+// Screen-space ambient occlusion in the manner of the open literature (a disk of samples against the pixel's plane with
+// a range falloff, a depth-aware blur, a joint bilateral upsampling), its figures fitted to Studio's pictures
+// (render::ao). The opaque parts' depth, the farthest of a pixel's 4 samples, halved to the farthest of 2 x 2 pixels;
+// the occlusion of each half-resolution pixel by a spiral of samples turned per pixel; the results blurred at half
+// resolution; then each pixel's of the four round it, by their distance and depth. The surfaces' flat ambient and sky
+// light take it (mesh.wgsl).
 
 struct AoParams {
 	// xyz the camera's forward, w its near plane
 	forward: vec4<f32>,
-	// xyz what a unit of ndc x adds to the ray through a pixel (one stud deep), w the rings' spacing
+	// xyz what a unit of ndc x adds to the ray through a pixel (one stud deep), w the disk's radius
 	// (half-resolution pixels)
 	right: vec4<f32>,
 	// xyz what a unit of ndc y adds, w the strength
 	up: vec4<f32>,
-	// x the pixel's bias towards the camera (device depth), y the least sine a sample counts from, z the
-	// range (studs)
+	// x the depth tolerance's factor (studs per stud^power) and y its power of the view depth, z the range (studs), w
+	// the sine a sample counts from
 	params: vec4<f32>,
-	// x how far off a result's depth the ones it is blurred with lie (device depth), y how much a stud between
-	// a pixel's depth and a result's takes of its occlusion, z the difference in depth (studs) that counts as none
+	// x the blur's tolerance (studs at 50 studs of view depth, growing as its square), y the difference in depth that
+	// counts as none (a share of the depth), z the fade's view depth and w its width (studs)
 	extra: vec4<f32>,
 }
 
@@ -30,45 +28,18 @@ struct AoParams {
 @group(0) @binding(2) var<uniform> ao: AoParams;
 // the half-resolution results: the disk's (fs_ao_blur), or the blurred ones (fs_ao_up)
 @group(0) @binding(3) var occlusion: texture_2d<f32>;
-@group(0) @binding(4) var half_sampler: sampler;
 // the multisampled prepass (fs_ao_resolve)
 @group(0) @binding(5) var depth_samples: texture_depth_multisampled_2d;
 @group(0) @binding(6) var normal_samples: texture_multisampled_2d<f32>;
-// the half-resolution depth, as a client's depth buffer holds it (device_depth)
+// the half-resolution depth, reversed as the surfaces' (0: none)
 @group(0) @binding(7) var half_depths: texture_2d<f32>;
 
-// A client's depth buffer: reversed, its near plane 0.1 and its far one 100,000 studs off (a surface 20
-// studs off reads 0.0049990)
-const DEVICE_SCALE: f32 = 0.1000001;
-const DEVICE_OFFSET: f32 = 1e-6;
-// its linear depth targets hold studs over 500, in half floats
-const LINEAR_SCALE: f32 = 500.0;
-
-// a value as a half-float target takes it: cut to its 10 bits (the client's depths are, every pixel)
-fn half_float(value: f32) -> f32 {
-	return bitcast<f32>(bitcast<u32>(value) & 0xffffe000u);
+// the view depth of a reversed depth above 0
+fn view_depth(depth: f32) -> f32 {
+	return ao.forward.w / depth;
 }
 
-fn device_depth(depth: f32) -> f32 {
-	return DEVICE_SCALE / depth - DEVICE_OFFSET;
-}
-
-fn depth_of(device: f32) -> f32 {
-	return DEVICE_SCALE / (device + DEVICE_OFFSET);
-}
-
-// a view depth as the client's linear depth targets hold it
-fn linear_depth(depth: f32) -> f32 {
-	return half_float(depth / LINEAR_SCALE) * LINEAR_SCALE;
-}
-
-// The half-resolution depth and normal: the farthest of the 2 x 2 pixels a pixel down and right of the
-// half-resolution pixel's own, and the normal made from the depth there, as a client makes it ("Gen Normals"): along
-// each axis the difference to the next pixel or from the one before, whichever changes less in depth, so that at a
-// crease the two axes may each keep to another face and the normal lies between the faces' (95 % of a client's
-// half-resolution normals on the occlusion-contacts shelves, 94 % on the lattice's near views). Where both neighbours
-// along an axis lie across a step (more than SLIVER_STEP of the depth: a sliver a pixel wide, such as a wall seen
-// through a gap) a client's normal is not that rule's; r-object keeps the face's own there.
+// The half-resolution depth and normal: the farthest of a half-resolution pixel's 2 x 2 pixels, with its normal
 struct AoHalf {
 	@location(0) depth: vec4<f32>,
 	@location(1) normal: vec4<f32>,
@@ -76,7 +47,7 @@ struct AoHalf {
 
 @fragment
 fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
-	let at = vec2<i32>(input.clip.xy) * 2 + 1;
+	let at = vec2<i32>(input.clip.xy) * 2;
 	let last = vec2<i32>(textureDimensions(depths)) - 1;
 	// reversed depth: 0 uncovered, smaller further
 	var farthest = 2.0;
@@ -95,163 +66,95 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 	output.depth = vec4<f32>(0.0);
 	output.normal = vec4<f32>(0.0);
 	if (farthest > 0.0) {
-		output.depth.x = half_float(max(device_depth(ao.forward.w / farthest), 0.0));
+		output.depth.x = farthest;
 		output.normal = textureLoad(normals, chosen, 0);
-		let size = vec2<f32>(textureDimensions(depths));
-		let p = surface_point(chosen, size).xyz;
-		let across = one_side(p, surface_point(min(chosen + vec2<i32>(1, 0), last), size), surface_point(max(chosen - vec2<i32>(1, 0), vec2<i32>(0)), size));
-		let up = one_side(p, surface_point(max(chosen - vec2<i32>(0, 1), vec2<i32>(0)), size), surface_point(min(chosen + vec2<i32>(0, 1), last), size));
-		let n = cross(across, up);
-		let limit = SLIVER_STEP * dot(p, ao.forward.xyz);
-		if (dot(n, n) > 0.0 && abs(dot(across, ao.forward.xyz)) < limit && abs(dot(up, ao.forward.xyz)) < limit) {
-			output.normal = vec4<f32>(normalize(n), 1.0);
-		}
 	}
 	return output;
 }
 
-const SLIVER_STEP: f32 = 0.02;
+const SAMPLES: i32 = 16;
 
-// a full-resolution pixel's surface point from the camera (w 0: no surface)
-fn surface_point(q: vec2<i32>, size: vec2<f32>) -> vec4<f32> {
-	let d = textureLoad(depths, q, 0).x;
-	if (d <= 0.0) {
-		return vec4<f32>(0.0);
-	}
-	return vec4<f32>(ray(vec2<f32>(q) + 0.5, size) * (ao.forward.w / d), 1.0);
+// the point a half-resolution pixel shows, the eye at the origin
+fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
+	let at = vec2<f32>(pixel) + 0.5;
+	return (ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0)) * view_depth(depth);
 }
 
-// the difference from `p` to the next pixel's point along an axis (`after`) or from the one before's (`before`),
-// whichever changes less in depth (a missing one: the other; neither: none)
-fn one_side(p: vec3<f32>, after: vec4<f32>, before: vec4<f32>) -> vec3<f32> {
-	if (after.w == 0.0 && before.w == 0.0) {
-		return vec3<f32>(0.0);
-	}
-	if (before.w == 0.0 || (after.w != 0.0 && abs(dot(after.xyz - p, ao.forward.xyz)) < abs(dot(p - before.xyz, ao.forward.xyz)))) {
-		return after.xyz - p;
-	}
-	return p - before.xyz;
-}
-
-const PHASES: i32 = 8;
-const RINGS: i32 = 7;
-const TURN: f32 = 0.0472;
-// the accumulation's weight of a frame: 1 / 41 (the least under it: a step of exactly one half-float step
-// does not count)
-const FRAME_WEIGHT: f32 = 0.024388;
-
-// The 4 places of the rings a client's frames go through (8 frames, each twice; x), and with each the
-// middle of the turns it takes there (y): its frames turn the disk by 0 to 5 times TURN of a quarter turn,
-// 24 frames a cycle. Two turns of the 6 (1 and 4) stand for their thirds: 0.15 of 255 further off a client's
-// accumulated results than all 24 in 10 views (1.09 against 0.93).
-fn place(phase: i32) -> vec2<f32> {
-	var places = array<vec2<f32>, 8>(
-		vec2<f32>(0.5, 1.0), vec2<f32>(0.25, 4.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.75, 4.0),
-		vec2<f32>(0.25, 1.0), vec2<f32>(0.5, 4.0), vec2<f32>(0.75, 1.0), vec2<f32>(0.0, 4.0),
-	);
-	return places[phase];
-}
-
-// the ray through a position in the half-resolution picture (pixels), one stud deep
-fn ray(at: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
-	return ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0);
-}
-
-// One frame's disk: 28 samples in 4 arms a quarter turn apart and 7 rings, the rings moved out by `noise`
-// of their spacing, the arms turned by that much of a quarter turn and `turn`. A sample counts from a least
-// sine over the pixel's plane, by its sine and its distance.
-fn disk(at: vec2<f32>, size: vec2<f32>, centre: vec3<f32>, n: vec3<f32>, noise: f32, turn: f32) -> f32 {
-	let angle = (noise + turn) * 1.5707963;
-	let range2 = ao.params.z * ao.params.z;
-	let direction = vec2<f32>(cos(angle), sin(angle));
-	var sum = 0.0;
-	for (var ring = 0; ring < RINGS; ring++) {
-		var offset = direction * (ao.right.w * (f32(ring) + noise));
-		for (var arm = 0; arm < 4; arm++) {
-			// a sample past the picture's edge is the point on it
-			let p = clamp(at + offset, vec2<f32>(0.0), size);
-			let d = textureSampleLevel(half_depths, half_sampler, p / size, 0.0).x;
-			let v = ray(p, size) * depth_of(d) - centre;
-			let distance2 = dot(v, v);
-			let sine = dot(v, n) * inverseSqrt(max(distance2, 1e-12));
-			if (sine > ao.params.y) {
-				sum += sine * max(0.0, 1.0 - distance2 / range2);
-			}
-			offset = vec2<f32>(-offset.y, offset.x);
-		}
-	}
-	// into an 8-bit target
-	return floor(max(0.0, 1.0 - ao.up.w * sum / f32(RINGS * 4)) * 255.0 + 0.5) / 255.0;
-}
-
-// The occlusion of a half-resolution pixel as the client accumulates it over the frames of a still view
-// (a half float a frame, cut: it settles 0.005-0.01 under the frames' mean)
+// The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
+// is over the pixel's plane, t growing with the view depth, v = P - n t - C:
+// A = max(0, 1 - strength mean(max(0, v^.n - bias) (1 - |P - C|^2 / range^2)^2)), faded out with the view depth.
 @fragment
 fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
-	let at = input.clip.xy;
-	let size = vec2<f32>(textureDimensions(half_depths));
-	let device = textureLoad(half_depths, pixel, 0).x;
-	if (device <= 0.0) {
+	let size = vec2<i32>(textureDimensions(half_depths));
+	let surface = textureLoad(half_depths, pixel, 0).x;
+	if (surface <= 0.0) {
+		return vec4<f32>(1.0);
+	}
+	let depth = view_depth(surface);
+	let fade = 1.0 / (1.0 + exp((depth - ao.extra.z) / ao.extra.w));
+	if (fade < 0.002) {
 		return vec4<f32>(1.0);
 	}
 	let n = textureLoad(normals, pixel, 0).xyz;
-	// the pixel's own point, a little towards the camera
-	let centre = ray(at, size) * depth_of(device + ao.params.x);
-	// the noise of a frame: the diagonals of a 4 x 4 tile (0 to 0.75), and a ramp over the screen from -0.25
-	// to 0.25 (interleaved gradient noise of the position from 0 to 1, not of the pixel), so -0.25 to 1: the
-	// innermost ring passes through the middle where it is below 0
-	let ramp = 0.5 * fract(0.5 * 52.9829189 * dot(at / size, vec2<f32>(0.06711056, 0.00583715))) - 0.25;
-	let cell = 0.25 * f32((pixel.y - pixel.x) & 3) + 0.25;
-	var frames: array<f32, 8>;
-	var mean = 0.0;
-	var open = true;
-	for (var i = 0; i < PHASES; i++) {
-		let at_phase = place(i);
-		let a = disk(at, size, centre, n, fract(cell + at_phase.x) + ramp, at_phase.y * TURN);
-		frames[i] = a;
-		mean += a;
-		open = open && a > 0.9999;
+	let extent = vec2<f32>(size);
+	let centre = point(pixel, extent, surface);
+	let lower = n * (ao.params.x * pow(depth, ao.params.y));
+	let range2 = ao.params.z * ao.params.z;
+	// a golden-angle spiral, area-uniform, turned per pixel (interleaved gradient noise, Jimenez 2014); the blur
+	// averages the turns
+	let turn = fract(52.9829189 * fract(0.06711056 * f32(pixel.x) + 0.00583715 * f32(pixel.y))) * 6.2831853;
+	var sum = 0.0;
+	for (var i = 0; i < SAMPLES; i++) {
+		let radius = sqrt((f32(i) + 0.5) / f32(SAMPLES)) * ao.right.w;
+		let angle = f32(i) * 2.3999632 + turn;
+		let q = pixel + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
+		if (any(q < vec2<i32>(0)) || any(q >= size)) {
+			continue;
+		}
+		let d = textureLoad(half_depths, q, 0).x;
+		if (d <= 0.0) {
+			continue;
+		}
+		let w = point(q, extent, d) - centre;
+		let v = w - lower;
+		let falloff = max(0.0, 1.0 - dot(w, w) / range2);
+		sum += max(0.0, dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12)) - ao.params.w) * falloff * falloff;
 	}
-	if (open) {
-		return vec4<f32>(1.0);
-	}
-	// the half floats' rounding settles it under the mean: from about there, three cycles of the frames
-	var settled = half_float(max(mean / f32(PHASES) - 0.008, 0.0));
-	for (var i = 0; i < 3 * PHASES; i++) {
-		settled = half_float(settled + (frames[i % PHASES] - settled) * FRAME_WEIGHT);
-	}
-	return vec4<f32>(settled, 0.0, 0.0, 1.0);
+	let a = max(0.0, 1.0 - ao.up.w * sum / f32(SAMPLES));
+	return vec4<f32>(1.0 - fade * (1.0 - a), 0.0, 0.0, 1.0);
 }
 
-// The half-resolution results blurred: the mean of the 5 x 5 round each, 1 2 2 2 1 by the column and the row
-// (a box of 4 read between texels), of those near its depth
+// The half-resolution results blurred: the mean of the 5 x 5 round each, of those near its view depth
 @fragment
 fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
-	let device = textureLoad(half_depths, pixel, 0).x;
-	if (device <= 0.0) {
+	let surface = textureLoad(half_depths, pixel, 0).x;
+	if (surface <= 0.0) {
 		return vec4<f32>(1.0);
 	}
+	let depth = view_depth(surface);
+	let tolerance = ao.extra.x * (depth / 50.0) * (depth / 50.0);
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
 	var sum = 0.0;
 	var weights = 0.0;
 	for (var dy = -2; dy <= 2; dy++) {
 		for (var dx = -2; dx <= 2; dx++) {
-			let q = clamp(pixel + vec2<i32>(dx, dy), vec2<i32>(0), last);
-			if (abs(textureLoad(half_depths, q, 0).x - device) < ao.extra.x) {
-				let w = select(2.0, 1.0, abs(dx) == 2) * select(2.0, 1.0, abs(dy) == 2);
-				sum += w * textureLoad(occlusion, q, 0).x;
-				weights += w;
+			let offset = vec2<i32>(dx, dy);
+			let q = clamp(pixel + offset, vec2<i32>(0), last);
+			let d = textureLoad(half_depths, q, 0).x;
+			// (its own always: half floats of a near surface may not tell it apart)
+			if (all(offset == vec2<i32>(0)) || (d > 0.0 && abs(view_depth(d) - depth) <= tolerance)) {
+				sum += textureLoad(occlusion, q, 0).x;
+				weights += 1.0;
 			}
 		}
 	}
 	return vec4<f32>(sum / weights, 0.0, 0.0, 1.0);
 }
 
-// A pixel's occlusion: of the four half-resolution results round it, by their distance (9 3 3 1) over the
-// difference between their depth and its own, so at a step in depth its own side's alone; all of it over
-// 1 + MISMATCH studs of that difference, weighted the same
+// A pixel's occlusion: of the four half-resolution results round it, bilinearly, each over the difference between its
+// depth and the pixel's (joint bilateral upsampling, Kopf et al. 2007), so at a step in depth its own side's
 @fragment
 fn fs_ao_up(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
@@ -259,24 +162,25 @@ fn fs_ao_up(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (surface <= 0.0) {
 		return vec4<f32>(1.0);
 	}
-	let own = linear_depth(ao.forward.w / surface);
+	let depth = view_depth(surface);
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
 	let texel = pixel / 2;
 	let side = (pixel & vec2<i32>(1)) * 2 - 1;
 	var sum = 0.0;
-	var studs = 0.0;
 	var weights = 0.0;
 	for (var i = 0; i < 4; i++) {
 		let step = vec2<i32>(i & 1, i >> 1u);
 		let q = clamp(texel + step * side, vec2<i32>(0), last);
-		let difference = abs(linear_depth(depth_of(textureLoad(half_depths, q, 0).x)) - own);
-		let near = vec2<f32>(3.0) - 2.0 * vec2<f32>(step);
-		let w = near.x * near.y / (ao.extra.z + difference);
-		sum += w * (1.0 - textureLoad(occlusion, q, 0).x);
-		studs += w * difference;
+		let d = textureLoad(half_depths, q, 0).x;
+		if (d <= 0.0) {
+			continue;
+		}
+		let near = vec2<f32>(0.75) - 0.5 * vec2<f32>(step);
+		let w = near.x * near.y / (ao.extra.y * depth + abs(view_depth(d) - depth));
+		sum += w * textureLoad(occlusion, q, 0).x;
 		weights += w;
 	}
-	return vec4<f32>(1.0 - sum / (weights + ao.extra.y * studs), 0.0, 0.0, 1.0);
+	return vec4<f32>(select(1.0, sum / weights, weights > 0.0), 0.0, 0.0, 1.0);
 }
 
 // The multisampled prepass resolved to one sample per pixel: the farthest sample's depth and normal; a

@@ -13,10 +13,6 @@
 //! ```
 
 use anyhow::{Result, bail};
-use r_object_assets::Transcode;
-
-use super::MaterialKey;
-use super::transcode::layer_key;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TexturePack {
@@ -27,29 +23,10 @@ pub struct TexturePack {
 	pub emissive: Option<String>,
 	pub alpha_mode: u32,
 	pub tiling: u32,
-	/// `<usage>`: 0 on SurfaceAppearance packs, 3 (`<usage version="1">`) on the built-in materials'
-	/// (1 on the pre-2022 classic ones). Their third transcoded layers differ: usage 0 and 1 hold
-	/// metalness and roughness (BC1, red and green); usage 3 adds the emissive mask in blue and a
-	/// height map in alpha (BC3; notes/image.md "Texture transcodes").
+	/// `<usage>`: 0 on SurfaceAppearance packs.
 	pub usage: u32,
 	/// Local-file stamp provenance for this pack.
 	pub proof: super::resources::StampProof,
-}
-
-impl TexturePack {
-	/// The layers this material pack lists, as its bindings and its streaming checks need them.
-	pub(super) fn material_maps(&self, pack: &str) -> MaterialKey {
-		let third = layer_key(Transcode::PackMetalnessRoughness, pack);
-		let listed = |map: &Option<String>| map.as_ref().map(|_| third.clone());
-		MaterialKey {
-			color: self.color.as_ref().map(|_| layer_key(Transcode::PackColor, pack)),
-			normal: self.normal.as_ref().map(|_| layer_key(Transcode::PackNormal, pack)),
-			metalness: listed(&self.metalness),
-			roughness: listed(&self.roughness),
-			emissive: listed(&self.emissive),
-			clamped: false,
-		}
-	}
 }
 
 /// A tag's text (the tag may carry attributes: `<usage version="1">3</usage>`).

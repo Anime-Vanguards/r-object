@@ -1,24 +1,21 @@
 //! Upper-bound memory estimates in bytes for referenced authored mesh and texture assets in
 //! `r-object cost`: every distinct mesh asset and authored texture asset referenced by a scene is
 //! deduplicated by canonical asset ID / content URI and counted once, with measured encoded file
-//! bytes, GPU mesh buffer bytes in a Roblox client's measured layout (32 B a vertex, u16 indices of
-//! every level: `cost::meshes::CLIENT_VERTEX_BYTES`; skinning envelopes and bone matrices assumed),
-//! derived uncompressed RGBA8 base and full mip-chain bytes, derived desktop BC1/BC3 full mip-chain
-//! bytes (what a client holds of a texture seen close, measured), and derived phone ETC2
-//! full mip-chain bytes in the formats phones are served (notes/assets.md "Phone transcodes": vkFormat
-//! 147 opaque, 151 with alpha, at the desktop transcode's sizes; whether phones draw ASTC is unknown).
+//! bytes, assumed GPU mesh buffer bytes (FileMesh 40 B vertex + 8 B skinning envelope layout,
+//! assumed u16/u32 indices and once-per-mesh bone matrices), derived uncompressed RGBA8 base and
+//! full mip-chain bytes, derived desktop BC1/BC3 full mip-chain bytes, and derived mobile ETC2
+//! full mip-chain bytes (8 bytes a 4x4 block for opaque images, 16 with alpha).
 //!
-//! These totals are upper bounds, not a client's residency: a client streams textures by need (smaller
-//! ones for what is not seen close, none at these sizes for some of what left the view: notes/cost.md
-//! "Memory"), while every level of every referenced texture is counted here, and built-in material
-//! texture packs, plain primitive part geometry, Terrain, UI, default Sky textures, and per-instance
-//! posed skinning buffers are excluded.
+//! These totals are upper-bound asset estimates, not measured Roblox client VRAM residency: every
+//! mip level of every referenced texture is counted whether drawn or streamed, and built-in
+//! material texture packs, plain primitive part geometry, Terrain, UI, default Sky textures, and
+//! per-instance posed skinning buffers are excluded.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use r_object_assets::{Assets, ContentId, Download, Transcode};
+use r_object_assets::{Assets, ContentId, Download};
 use r_object_image::PixelFormat;
 use serde::Serialize;
 
@@ -65,13 +62,13 @@ impl Default for MemoryBasis {
 				settle_with: None,
 			},
 			mesh_gpu_bytes: BasisNote {
-				basis: "measured",
-				detail: "a Roblox client's layout (0.747 desktop, frame captures): 32 B a vertex (position 12 B, normal 4 B + UV 8 B, tangent 4 B + colour 4 B) and u16 indices of every level of the file a client draws (the mesh's level-of-detail representation), one copy per unique mesh; u32 indices past 65,535 vertices, skinning envelopes (8 B a vertex) and 64 B bone matrices once per mesh are assumed",
-				settle_with: Some("A frame capture of a client drawing a skinned mesh and a mesh of more than 65,535 vertices."),
+				basis: "assumed",
+				detail: "upper bound from recorded FileMesh binary layout (notes/mesh.md: 12 B pos + 12 B normal + 8 B UV + 4 B tangent + 4 B color = 40 B full vertex, 8 B/vertex skinning envelopes) with assumed u16/u32 indices and 64 B/bone matrices counted once per unique mesh (not per posed instance); client GPU mesh layout is unrecorded",
+				settle_with: Some("Measure client GPU vertex/index/skinning buffer bytes from a live client's memory figures."),
 			},
 			texture_file_bytes: BasisNote {
 				basis: "measured",
-				detail: "exact encoded byte length of loaded KTX2 transcode pack files or uploaded/local image files",
+				detail: "exact encoded byte length of uploaded and local image files",
 				settle_with: None,
 			},
 			texture_rgba8_bytes: BasisNote {
@@ -81,18 +78,18 @@ impl Default for MemoryBasis {
 			},
 			texture_desktop_bc_bytes: BasisNote {
 				basis: "derived",
-				detail: "full BC1/BC3 mip chain from decoded dimensions (uses decoded KTX2/DDS block format when loaded; derives BC1 for opaque non-normal uploads and BC3 for alpha or normal uploads): what a client holds of a texture seen close (frame captures: 1024x1024 pack layers with 11 levels, 699,064 / 1,398,128 B, these figures); an upper bound, as a client holds smaller textures (256 and 512 pixels seen for 1024 packs) for what is not seen close",
-				settle_with: Some("The rule a client streams texture sizes by, from frame captures over distance and time."),
+				detail: "upper bound: full BC1/BC3 mip chain from decoded dimensions (uses a DDS file's own block format; derives BC1 for opaque non-normal uploads and BC3 for alpha or normal uploads; ignores progressive mip streaming)",
+				settle_with: Some("Live client memory profiler capture to measure streamed mip residency."),
 			},
 			texture_mobile_etc2_bytes: BasisNote {
 				basis: "derived",
-				detail: "full ETC2 mip chain in the formats assetdelivery serves phones (notes/assets.md, Phone transcodes: vkFormat 151 ETC2 RGBA8, 16 B a 4x4 block, for images with alpha and TexturePack colour layers with alpha; vkFormat 147 ETC2 RGB8, 8 B a block, for every other image and layer, normal and metalness/roughness layers included) at the desktop transcode's dimensions, which the phone transcodes keep (63 of 63 layers, 33 of 35 images)",
+				detail: "upper bound: full ETC2 mip chain at the upload's dimensions, ETC2 RGB8 (8 B a 4x4 block) for opaque images and ETC2 RGBA8 (16 B) for images with alpha",
 				settle_with: None,
 			},
 			texture_mobile_astc_bytes: BasisNote {
 				basis: "unrecorded",
-				detail: "assetdelivery served no ASTC to any fidelity tried (notes/assets.md, Phone transcodes); whether a phone makes ASTC itself is unknown; no ASTC figure is emitted",
-				settle_with: Some("A phone client's cache or GPU capture, to see whether it draws ASTC."),
+				detail: "whether phones draw ASTC is not known here; no ASTC figure is emitted",
+				settle_with: Some("Memory figures of a phone's client for the same place."),
 			},
 		}
 	}
@@ -126,13 +123,13 @@ fn default_unmodeled() -> Vec<MemoryUnmodeled> {
 		},
 		MemoryUnmodeled {
 			kind: "streamingAndRuntimeResidency",
-			reason: "Every level of every referenced texture is counted; a client streams by need: frame captures show 256 and 512 pixel textures of 1024 packs for parts not seen close, and after a close-up the textures of three of four parts no longer held at 256 pixels or more in the next capture about 5 s later. The rule is not measured. Per-instance posed skinning buffers, render targets, shadow maps, the mesh pools' unused room and GPU driver padding are omitted.",
-			settle_with: "The rule a client streams texture sizes by, from frame captures over distance and time.",
+			reason: "Every mip level of every referenced texture is counted whether drawn or streamed; per-instance posed skinning buffers, render targets, shadow maps, and GPU driver padding are omitted.",
+			settle_with: "Live client Developer Console / Stats memory capture on the same views.",
 		},
 		MemoryUnmodeled {
 			kind: "mobileAstcFormat",
-			reason: "assetdelivery serves phones ETC2, never ASTC to the fidelities tried; whether a phone makes ASTC itself is unknown, so no ASTC total is printed or emitted.",
-			settle_with: "A phone client's cache or GPU capture.",
+			reason: "Whether phones draw ASTC is not known here, so no mobile ASTC total is printed or emitted.",
+			settle_with: "A phone's own memory figures (the Developer Console's) beside the ETC2 estimate.",
 		},
 	]
 }
@@ -141,9 +138,7 @@ fn default_unmodeled() -> Vec<MemoryUnmodeled> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TextureSource {
-	/// Roblox KTX2 texture transcode (`fetch_transcode`).
-	Transcode,
-	/// Roblox uploaded image asset (`fetch` on `ContentId::Asset`): dimensions may differ from KTX2 transcodes.
+	/// Roblox uploaded image asset (`fetch` on `ContentId::Asset`), as downloaded (at most 1024 x 1024).
 	Upload,
 	/// Local filesystem image (`file://` or path).
 	Local,
@@ -166,13 +161,12 @@ pub struct TextureSourceTotals {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextureSources {
-	pub transcode: TextureSourceTotals,
 	pub upload: TextureSourceTotals,
 	pub local: TextureSourceTotals,
 	pub studio: TextureSourceTotals,
 }
 
-/// Assets and progressive packs whose bytes could not be read or decoded.
+/// Assets whose bytes could not be read or decoded.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MissingMemory {
@@ -180,8 +174,6 @@ pub struct MissingMemory {
 	pub mesh_instances: u64,
 	pub textures: u64,
 	pub texture_references: u64,
-	/// Progressive KTX2 pack files whose encoded `fileBytes` could not be read.
-	pub transcode_packs: u64,
 	/// Total distinct missing assets (`meshes + textures`).
 	pub assets: u64,
 	/// Explanation of which bytes could not be counted (`None` when complete).
@@ -199,7 +191,7 @@ pub struct MissingMemory {
 pub struct MemoryReport {
 	/// Always `"upper-bound-estimate"`: full asset chains, not measured client VRAM residency.
 	pub kind: &'static str,
-	/// True when any mesh, texture, or progressive KTX2 pack file failed to load (totals exclude them).
+	/// True when any mesh or texture failed to load (totals exclude them).
 	pub partial: bool,
 	/// Deduplication key: canonical asset ID / content URI (two distinct files with identical bytes count twice).
 	pub deduplicated_by: &'static str,
@@ -235,11 +227,11 @@ pub struct TotalGpuBytes {
 	pub partial: bool,
 	/// Distinct meshes + textures whose bytes could not be counted.
 	pub uncounted_assets: u64,
-	/// Mesh GPU bytes + derived uncompressed RGBA8 full mip-chain bytes.
+	/// Assumed mesh GPU bytes + derived uncompressed RGBA8 full mip-chain bytes.
 	pub rgba8: u64,
-	/// Mesh GPU bytes + derived desktop BC1/BC3 full mip-chain bytes.
+	/// Assumed mesh GPU bytes + derived desktop BC1/BC3 full mip-chain bytes.
 	pub desktop_bc: u64,
-	/// Mesh GPU bytes + derived phone ETC2 full mip-chain bytes (vkFormat 147/151 at the desktop transcode's dimensions).
+	/// Assumed mesh GPU bytes + derived mobile ETC2 full mip-chain bytes (`notes/image.md` vkFormat 147/151 at desktop/upload dimensions).
 	pub mobile_etc2: u64,
 }
 
@@ -297,7 +289,7 @@ pub struct TextureMemory {
 	pub references: u64,
 	/// Encoded bytes on disk / downloaded across unique loaded textures.
 	pub file_bytes: u64,
-	/// True when any texture or progressive KTX2 pack file failed to load (making `fileBytes` partial).
+	/// True when any texture failed to load (making `fileBytes` partial).
 	pub file_bytes_partial: bool,
 	/// Uncompressed RGBA8 level-0 (base mip) GPU bytes across unique loaded textures.
 	pub rgba8_base_bytes: u64,
@@ -305,16 +297,12 @@ pub struct TextureMemory {
 	pub rgba8_mip_bytes: u64,
 	/// Desktop block-compressed (BC1/BC3) full mip-chain GPU bytes (derived upper bound).
 	pub desktop_bc_mip_bytes: u64,
-	/// Phone ETC2 full mip-chain GPU bytes: vkFormat 151 ETC2 RGBA8 (16 B a 4x4 block) for images and
-	/// TexturePack colour layers with alpha, vkFormat 147 ETC2 RGB8 (8 B) for the rest, at the desktop
-	/// transcode's or upload's sizes (phone transcodes keep the desktop's).
+	/// Mobile ETC2 full mip-chain GPU bytes (derived upper bound).
 	pub mobile_etc2_mip_bytes: u64,
 	/// Distinct textures that failed to load or decode (their bytes are uncounted).
 	pub missing: u64,
 	/// Scene references pointing to missing textures.
 	pub missing_references: u64,
-	/// Missing progressive KTX2 pack files across partially cached transcodes (`fileBytes` uncounted for those packs).
-	pub missing_packs: u64,
 	/// Counts and byte subtotals broken down by where each loaded texture came from.
 	pub sources: TextureSources,
 	/// Heaviest unique textures by RGBA8 mip-chain GPU bytes (ties by id).
@@ -335,8 +323,6 @@ pub struct TextureEntry {
 	pub desktop_bc_format: &'static str,
 	pub mobile_etc2_format: &'static str,
 	pub has_alpha: bool,
-	pub packs_loaded: u32,
-	pub packs_expected: u32,
 	pub file_bytes: u64,
 	pub rgba8_base_bytes: u64,
 	pub rgba8_mip_bytes: u64,
@@ -355,8 +341,6 @@ pub struct TextureInfo {
 	pub format: PixelFormat,
 	pub has_alpha: bool,
 	pub file_bytes: u64,
-	pub packs_loaded: u32,
-	pub packs_expected: u32,
 }
 
 /// Cache of decoded texture metadata keyed by canonical texture key.
@@ -367,21 +351,12 @@ pub struct TextureCache {
 
 #[derive(Clone, Debug)]
 struct TextureWanted {
-	/// Original URI or pack URI for fetching.
+	/// Original URI for fetching.
 	uri: String,
-	/// Transcode layer when inspecting a TexturePack layer directly.
-	pack_layer: Option<Transcode>,
-	/// Whether to prefer the Roblox KTX2 transcode before raw upload (true for regular image assets,
-	/// false for MaterialVariant maps and clothing templates).
-	prefer_transcode: bool,
 	/// Whether any reference uses this texture as a normal map.
 	is_normal: bool,
 	/// Reference count across the scene.
 	references: u64,
-}
-
-fn transcodes_enabled() -> bool {
-	std::env::var("R_OBJECT_TRANSCODES").map_or(true, |value| value.trim() != "0")
 }
 
 fn is_asset_id(uri: &str) -> bool {
@@ -448,13 +423,12 @@ impl MemoryCollector {
 				}
 			}
 			if !uncached_packs.is_empty() {
-				assets.warm(&uncached_packs, &ktx2_pack_count_fast);
+				assets.warm(&uncached_packs);
 			}
 		}
 
-		let use_transcodes = transcodes_enabled();
 		let mut frame_refs: BTreeMap<String, TextureWanted> = BTreeMap::new();
-		collect_scene_textures(scene, assets, use_transcodes, &mut self.pack_cache, &mut frame_refs);
+		collect_scene_textures(scene, assets, &mut self.pack_cache, &mut frame_refs);
 		for (key, item) in frame_refs {
 			self.wanted
 				.entry(key)
@@ -470,7 +444,6 @@ impl MemoryCollector {
 	pub fn finish(self, mesh_stats: &HashMap<String, Arc<MeshStats>>, assets: &Assets, cache: &mut TextureCache) -> MemoryReport {
 		let Self { mesh_instances, wanted, .. } = self;
 		let offline_assets = assets.with_offline(true);
-		let use_transcodes = transcodes_enabled();
 
 		let mut mesh_mem = MeshMemory { unique: mesh_instances.len() as u64, ..Default::default() };
 		let mut mesh_entries = Vec::with_capacity(mesh_instances.len());
@@ -509,78 +482,24 @@ impl MemoryCollector {
 		mesh_entries.truncate(TOP_LIST);
 		mesh_mem.top = mesh_entries;
 
-		// Phase 1: inspect every uncached texture from disk/memory once (no network, no zstd decode
-		// on Roblox KTX2 files). Only genuinely missing assets or missing progressive packs hit the
-		// network in Phase 2, so warm runs never call `assets.warm` or re-read cached pack 0 files.
+		// Phase 1: inspect every uncached texture from disk/memory once, without the network.
 		let uncached: Vec<(&String, &TextureWanted)> = wanted.iter().filter(|(key, _)| !cache.entries.contains_key(*key)).collect();
 		if !uncached.is_empty() {
-			let probed: Vec<(&String, &TextureWanted, ProbeResult)> = uncached
-				.into_par_iter()
-				.map(|(key, item)| (key, item, probe_texture_offline(item, &offline_assets, assets.offline(), use_transcodes)))
-				.collect();
-
+			let probed: Vec<(&String, &TextureWanted, Option<TextureInfo>)> = uncached.into_par_iter().map(|(key, item)| (key, item, inspect(&item.uri, &offline_assets))).collect();
 			let mut needs_network: Vec<(&String, &TextureWanted)> = Vec::new();
-			let mut missing_packs: Vec<(&String, TextureInfo, String, Transcode, Vec<u32>)> = Vec::new();
-			for (key, item, outcome) in probed {
-				match outcome {
-					ProbeResult::Done(info) => {
-						cache.entries.insert(key.clone(), info);
-					}
-					ProbeResult::MissingPacks { info, uri, layer, packs } => {
-						missing_packs.push((key, info, uri, layer, packs));
-					}
-					ProbeResult::NeedsNetwork => {
-						needs_network.push((key, item));
-					}
+			for (key, item, info) in probed {
+				if info.is_some() || assets.offline() || !is_asset_id(&item.uri) {
+					cache.entries.insert(key.clone(), info);
+				} else {
+					needs_network.push((key, item));
 				}
 			}
 
-			// Phase 2a: warm and inspect only textures whose pack 0 / upload was not cached on disk.
+			// Phase 2: download and inspect the ones not on disk.
 			if !needs_network.is_empty() {
-				let mut downloads = Vec::new();
-				for (_, item) in &needs_network {
-					if let Some(layer) = item.pack_layer {
-						if is_asset_id(&item.uri) {
-							downloads.push(Download::Transcode(item.uri.clone(), layer));
-						}
-					} else if is_asset_id(&item.uri) {
-						downloads.push(if item.prefer_transcode && use_transcodes {
-							Download::Transcode(item.uri.clone(), Transcode::Image)
-						} else {
-							Download::Asset(item.uri.clone())
-						});
-					}
-				}
-				if !downloads.is_empty() {
-					assets.warm(&downloads, &ktx2_pack_count_fast);
-				}
-				let fetched: Vec<(String, Option<TextureInfo>)> = needs_network
-					.into_par_iter()
-					.map(|(key, item)| (key.clone(), inspect_texture(item, assets, use_transcodes)))
-					.collect();
-				for (key, info) in fetched {
-					cache.entries.insert(key, info);
-				}
-			}
-
-			// Phase 2b: for transcodes whose pack 0 was already read once in Phase 1, fetch ONLY the
-			// missing packs 1..N without reading or parsing pack 0 again.
-			if !missing_packs.is_empty() {
-				let completed: Vec<(String, Option<TextureInfo>)> = missing_packs
-					.into_par_iter()
-					.map(|(key, mut info, uri, layer, packs)| {
-						for pack in packs {
-							if let Ok(fetched) = assets.fetch_transcode(&uri, layer, pack) {
-								info.file_bytes += fetched.bytes.len() as u64;
-								info.packs_loaded += 1;
-							}
-						}
-						(key.clone(), Some(info))
-					})
-					.collect();
-				for (key, info) in completed {
-					cache.entries.insert(key, info);
-				}
+				assets.warm(&needs_network.iter().map(|(_, item)| Download::Asset(item.uri.clone())).collect::<Vec<_>>());
+				let fetched: Vec<(String, Option<TextureInfo>)> = needs_network.into_par_iter().map(|(key, item)| (key.clone(), inspect(&item.uri, assets))).collect();
+				cache.entries.extend(fetched);
 			}
 		}
 
@@ -597,16 +516,14 @@ impl MemoryCollector {
 				}
 				continue;
 			};
-			let entry = build_texture_entry(id, item.references, item.is_normal, item.pack_layer, info);
+			let entry = build_texture_entry(id, item.references, item.is_normal, info);
 			tex_mem.loaded += 1;
 			tex_mem.file_bytes += entry.file_bytes;
 			tex_mem.rgba8_base_bytes += entry.rgba8_base_bytes;
 			tex_mem.rgba8_mip_bytes += entry.rgba8_mip_bytes;
 			tex_mem.desktop_bc_mip_bytes += entry.desktop_bc_mip_bytes;
 			tex_mem.mobile_etc2_mip_bytes += entry.mobile_etc2_mip_bytes;
-			tex_mem.missing_packs += u64::from(entry.packs_expected.saturating_sub(entry.packs_loaded));
 			let bucket = match entry.source {
-				TextureSource::Transcode => &mut tex_mem.sources.transcode,
 				TextureSource::Upload => &mut tex_mem.sources.upload,
 				TextureSource::Local => &mut tex_mem.sources.local,
 				TextureSource::Studio => &mut tex_mem.sources.studio,
@@ -618,13 +535,13 @@ impl MemoryCollector {
 			bucket.mobile_etc2_mip_bytes += entry.mobile_etc2_mip_bytes;
 			tex_entries.push(entry);
 		}
-		tex_mem.file_bytes_partial = tex_mem.missing > 0 || tex_mem.missing_packs > 0;
+		tex_mem.file_bytes_partial = tex_mem.missing > 0;
 		tex_entries.sort_by(|a, b| b.rgba8_mip_bytes.cmp(&a.rgba8_mip_bytes).then_with(|| a.id.cmp(&b.id)));
 		tex_entries.truncate(TOP_LIST);
 		tex_mem.top = tex_entries;
 
 		let uncounted_assets = mesh_mem.missing + tex_mem.missing;
-		let partial = uncounted_assets > 0 || tex_mem.missing_packs > 0;
+		let partial = uncounted_assets > 0;
 		let uncounted_bytes = partial.then(|| {
 			let mut parts = Vec::new();
 			if mesh_mem.missing > 0 {
@@ -633,9 +550,6 @@ impl MemoryCollector {
 			if tex_mem.missing > 0 {
 				parts.push(format!("{} missing textures ({} references)", tex_mem.missing, tex_mem.missing_references));
 			}
-			if tex_mem.missing_packs > 0 {
-				parts.push(format!("{} missing progressive KTX2 pack files (excluded from fileBytes)", tex_mem.missing_packs));
-			}
 			format!("unknown: bytes of {} could not be read; reported totals exclude them and are partial", parts.join(", "))
 		});
 		let missing = MissingMemory {
@@ -643,7 +557,6 @@ impl MemoryCollector {
 			mesh_instances: mesh_mem.missing_instances,
 			textures: tex_mem.missing,
 			texture_references: tex_mem.missing_references,
-			transcode_packs: tex_mem.missing_packs,
 			assets: uncounted_assets,
 			uncounted_bytes,
 			mesh_ids: missing_mesh_ids,
@@ -696,11 +609,8 @@ pub fn summary_line(memory: &MemoryReport, phone: bool) -> String {
 	};
 	let source_bytes = |s: &TextureSourceTotals| if phone { s.mobile_etc2_mip_bytes } else { s.desktop_bc_mip_bytes };
 	let mut prov = Vec::new();
-	if t.sources.transcode.count > 0 {
-		prov.push(format!("{} transcodes ({:.2} MB {format_tag})", t.sources.transcode.count, mb(source_bytes(&t.sources.transcode))));
-	}
 	if t.sources.upload.count > 0 {
-		prov.push(format!("{} uploads ({:.2} MB {format_tag}; dims may differ from KTX2)", t.sources.upload.count, mb(source_bytes(&t.sources.upload))));
+		prov.push(format!("{} uploads ({:.2} MB {format_tag})", t.sources.upload.count, mb(source_bytes(&t.sources.upload))));
 	}
 	if t.sources.local.count > 0 {
 		prov.push(format!("{} local", t.sources.local.count));
@@ -713,19 +623,16 @@ pub fn summary_line(memory: &MemoryReport, phone: bool) -> String {
 	} else {
 		prov.push("0 missing".into());
 	}
-	if t.missing_packs > 0 {
-		prov.push(format!("{} pack files missing", t.missing_packs));
-	}
 	let total_prefix = if memory.partial { "PARTIAL total est GPU upper bound" } else { "total est GPU upper bound" };
 	let tail = if memory.partial {
-		format!("uncounted: {} meshes, {} textures, {} packs; excludes built-in materials, primitives, terrain, UI", m.missing, t.missing, t.missing_packs)
+		format!("uncounted: {} meshes, {} textures; excludes built-in materials, primitives, terrain, UI", m.missing, t.missing)
 	} else {
 		"excludes built-in materials, primitives, terrain, UI".into()
 	};
 	let basis_desc = if phone {
-		"measured files and mesh layout, derived full-chain ETC2 [vkFormat 147/151] & RGBA8, no ASTC recorded"
+		"measured files, assumed mesh layout, derived full-chain ETC2 & RGBA8, no ASTC"
 	} else {
-		"measured files and mesh layout, derived full-chain BC1/BC3 & RGBA8"
+		"measured files, assumed mesh layout, derived full-chain BC1/BC3 & RGBA8"
 	};
 	format!(
 		"memory ({kind_label}; {basis_desc}): {mesh_part}, {} unique textures ({}; {:.2} MB {format_tag}, {:.2} MB RGBA8, {:.2} MB files); {total_prefix} {:.2} MB {format_tag} / {:.2} MB RGBA8 ({tail})",
@@ -756,7 +663,6 @@ pub fn missing_texture_warnings(memory: &MemoryReport) -> Vec<String> {
 }
 
 struct PackMaps {
-	usage: u32,
 	color: Option<String>,
 	normal: Option<String>,
 	metalness: Option<String>,
@@ -789,7 +695,6 @@ fn parse_pack_xml(bytes: &[u8]) -> Option<PackMaps> {
 		Some(if value.bytes().all(|byte| byte.is_ascii_digit()) { format!("rbxassetid://{value}") } else { value })
 	};
 	Some(PackMaps {
-		usage: tag("usage").and_then(|v| v.parse().ok()).unwrap_or(0),
 		color: map("color"),
 		normal: map("normal"),
 		metalness: map("metalness"),
@@ -798,7 +703,7 @@ fn parse_pack_xml(bytes: &[u8]) -> Option<PackMaps> {
 	})
 }
 
-fn add_uri(out: &mut BTreeMap<String, TextureWanted>, uri: &str, prefer_transcode: bool, is_normal: bool) {
+fn add_uri(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool) {
 	let trimmed = uri.trim();
 	if trimmed.is_empty() {
 		return;
@@ -811,24 +716,6 @@ fn add_uri(out: &mut BTreeMap<String, TextureWanted>, uri: &str, prefer_transcod
 		})
 		.or_insert_with(|| TextureWanted {
 			uri: trimmed.to_string(),
-			pack_layer: None,
-			prefer_transcode,
-			is_normal,
-			references: 1,
-		});
-}
-
-fn add_pack_layer(out: &mut BTreeMap<String, TextureWanted>, pack: &str, layer: Transcode, suffix: &str, is_normal: bool) {
-	let key = format!("{}#{suffix}", meshes::canonical(pack));
-	out.entry(key)
-		.and_modify(|item| {
-			item.references += 1;
-			item.is_normal |= is_normal;
-		})
-		.or_insert_with(|| TextureWanted {
-			uri: pack.trim().to_string(),
-			pack_layer: Some(layer),
-			prefer_transcode: true,
 			is_normal,
 			references: 1,
 		});
@@ -837,17 +724,16 @@ fn add_pack_layer(out: &mut BTreeMap<String, TextureWanted>, pack: &str, layer: 
 fn collect_scene_textures(
 	scene: &Scene,
 	assets: &Assets,
-	use_transcodes: bool,
 	pack_cache: &mut HashMap<String, Option<PackMaps>>,
 	out: &mut BTreeMap<String, TextureWanted>,
 ) {
 	for part in &scene.parts {
 		if let Some(texture) = &part.texture {
-			add_uri(out, texture, true, false);
+			add_uri(out, texture, false);
 		}
 		for decal in &part.decals {
 			if !decal.texture.is_empty() {
-				add_uri(out, &decal.texture, true, false);
+				add_uri(out, &decal.texture, false);
 			}
 		}
 		if let Some(appearance) = &part.surface_appearance {
@@ -858,48 +744,31 @@ fn collect_scene_textures(
 				(&appearance.roughness_map, false),
 				(&appearance.emissive_mask, false),
 			];
-			if let Some(pack) = appearance.texture_pack.as_deref().filter(|pack| use_transcodes && is_asset_id(pack)) {
-				let xml = pack_cache.entry(meshes::canonical(pack)).or_insert_with(|| assets.fetch(pack).ok().and_then(|f| parse_pack_xml(&f.bytes)));
-				let is_sa_pack = xml.as_ref().is_none_or(|xml| xml.usage == 0);
-				if is_sa_pack {
-					add_pack_layer(out, pack, Transcode::PackColor, "color", false);
-					add_pack_layer(out, pack, Transcode::PackNormal, "normal", true);
-					add_pack_layer(out, pack, Transcode::PackMetalnessRoughness, "mr", false);
-					if let Some(emissive) = &appearance.emissive_mask {
-						add_uri(out, emissive, true, false);
-					}
-				} else if let Some(xml) = xml {
-					for (map, is_normal) in [(&xml.color, false), (&xml.normal, true), (&xml.metalness, false), (&xml.roughness, false), (&xml.emissive, false)] {
-						if let Some(uri) = map {
-							add_uri(out, uri, true, is_normal);
-						}
-					}
-				}
-			} else {
+			{
 				let mut any = false;
 				for (map, is_normal) in explicit {
 					if let Some(uri) = map {
 						any = true;
-						add_uri(out, uri, true, is_normal);
+						add_uri(out, uri, is_normal);
 					}
 				}
 				if !any && let Some(pack) = appearance.texture_pack.as_deref() {
 					if let Some(xml) = pack_cache.entry(meshes::canonical(pack)).or_insert_with(|| assets.fetch(pack).ok().and_then(|f| parse_pack_xml(&f.bytes))) {
 						for (map, is_normal) in [(&xml.color, false), (&xml.normal, true), (&xml.metalness, false), (&xml.roughness, false), (&xml.emissive, false)] {
 							if let Some(uri) = map {
-								add_uri(out, uri, true, is_normal);
+								add_uri(out, uri, is_normal);
 							}
 						}
 					} else {
 						// Pack XML could not be read; record the pack itself so it surfaces under `missing`.
-						add_uri(out, pack, false, false);
+						add_uri(out, pack, false);
 					}
 				}
 			}
 		}
 		if let Some(composite) = &part.composite {
 			for layer in composite.layers() {
-				add_uri(out, &layer.image, false, false);
+				add_uri(out, &layer.image, false);
 			}
 		}
 		if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
@@ -913,194 +782,54 @@ fn collect_scene_textures(
 			] {
 				if let Some(uri) = map {
 					any = true;
-					add_uri(out, uri, false, is_normal);
+					add_uri(out, uri, is_normal);
 				}
 			}
 			if !any && let Some(pack) = variant.texture_pack.as_deref() {
 				if let Some(xml) = pack_cache.entry(meshes::canonical(pack)).or_insert_with(|| assets.fetch(pack).ok().and_then(|f| parse_pack_xml(&f.bytes))) {
 					for (map, is_normal) in [(&xml.color, false), (&xml.normal, true), (&xml.metalness, false), (&xml.roughness, false), (&xml.emissive, false)] {
 						if let Some(uri) = map {
-							add_uri(out, uri, false, is_normal);
+							add_uri(out, uri, is_normal);
 						}
 					}
 				} else {
-					add_uri(out, pack, false, false);
+					add_uri(out, pack, false);
 				}
 			}
 		}
 	}
 	for emitter in &scene.particles {
 		if let Some(texture) = &emitter.texture {
-			add_uri(out, texture, true, false);
+			add_uri(out, texture, false);
 		}
 		let (detail, warp) = emitter.layer_textures();
 		for texture in detail.into_iter().chain(warp) {
-			add_uri(out, texture, true, false);
+			add_uri(out, texture, false);
 		}
 	}
 	for beam in &scene.beams {
 		if let Some(texture) = &beam.texture {
-			add_uri(out, texture, true, false);
+			add_uri(out, texture, false);
 		}
 	}
 	for trail in &scene.trails {
 		if let Some(texture) = &trail.texture {
-			add_uri(out, texture, true, false);
+			add_uri(out, texture, false);
 		}
 	}
 	if let Some(sky) = &scene.environment.sky {
 		for face in &sky.skybox {
 			if !is_default_sky_texture(face) {
-				add_uri(out, face, true, false);
+				add_uri(out, face, false);
 			}
 		}
 		if !is_default_sky_texture(&sky.sun_texture) {
-			add_uri(out, &sky.sun_texture, true, false);
+			add_uri(out, &sky.sun_texture, false);
 		}
 		if !is_default_sky_texture(&sky.moon_texture) {
-			add_uri(out, &sky.moon_texture, true, false);
+			add_uri(out, &sky.moon_texture, false);
 		}
 	}
-}
-
-const KTX2_IDENTIFIER: [u8; 12] = [0xab, b'K', b'T', b'X', b' ', b'2', b'0', 0xbb, b'\r', b'\n', 0x1a, b'\n'];
-
-struct Ktx2HeaderMeta {
-	width: u32,
-	height: u32,
-	layers: u32,
-	depth: u32,
-	format: PixelFormat,
-	/// `None` when the format can carry alpha and KVD has no `avgAlpha` (falls back to full decode).
-	has_alpha: Option<bool>,
-	packs_expected: u32,
-}
-
-fn u32_le(bytes: &[u8], offset: usize) -> u32 {
-	u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
-}
-
-fn parse_ktx2_kvd_entries(kvd: &[u8]) -> (Option<u32>, Option<u32>, Option<u32>, Vec<(u32, u32)>) {
-	let mut transcoded_w = None;
-	let mut transcoded_h = None;
-	let mut avg_alpha = None;
-	let mut pack_entries: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
-	let mut offset = 0usize;
-	while offset + 4 <= kvd.len() {
-		let len = u32_le(kvd, offset) as usize;
-		let start = offset + 4;
-		let Some(end) = start.checked_add(len).filter(|&e| e <= kvd.len()) else {
-			break;
-		};
-		let entry = &kvd[start..end];
-		if let Some(nul) = entry.iter().position(|&b| b == 0) {
-			let key = std::str::from_utf8(&entry[..nul]).ok();
-			let mut raw_val = &entry[nul + 1..];
-			while let [rest @ .., 0] = raw_val {
-				raw_val = rest;
-			}
-			let val = std::str::from_utf8(raw_val).ok().map(str::trim);
-			if let (Some(k), Some(v)) = (key, val) {
-				match k {
-					"transcodedWidth" => transcoded_w = v.parse::<u32>().ok().filter(|&n| n > 0),
-					"transcodedHeight" => transcoded_h = v.parse::<u32>().ok().filter(|&n| n > 0),
-					"avgAlpha" => avg_alpha = v.parse::<u32>().ok(),
-					_ if k.starts_with("pack_") => {
-						if let Ok(idx) = k["pack_".len()..].parse::<u32>() {
-							let mut parts = v.split(',').map(|p| p.trim().parse::<u32>().ok());
-							if let (Some(first), Some(count)) = (parts.next().flatten(), parts.next().flatten())
-								&& count > 0
-							{
-								pack_entries.insert(idx, (first, count));
-							}
-						}
-					}
-					_ => {}
-				}
-			}
-		}
-		offset = end.div_ceil(4) * 4;
-	}
-	let mut table = Vec::new();
-	for idx in 0u32.. {
-		let Some(&pair) = pack_entries.get(&idx) else {
-			break;
-		};
-		table.push(pair);
-	}
-	(transcoded_w, transcoded_h, avg_alpha, table)
-}
-
-/// Parses a KTX2 file's 80-byte header and key/value data without decompressing level payloads.
-fn parse_ktx2_header(bytes: &[u8], layer: Transcode) -> Option<Ktx2HeaderMeta> {
-	if bytes.len() < 80 || bytes[..12] != KTX2_IDENTIFIER {
-		return None;
-	}
-	let vk = u32_le(bytes, 12);
-	let (format, opaque) = match vk {
-		131 | 132 => (PixelFormat::Bc1, true),
-		133 | 134 => (PixelFormat::Bc1, false),
-		135 | 136 => (PixelFormat::Bc2, false),
-		137 | 138 => (PixelFormat::Bc3, false),
-		139 => (PixelFormat::Bc4, true),
-		141 => (PixelFormat::Bc5, true),
-		145 | 146 => (PixelFormat::Bc7, false),
-		9 | 15 | 16 | 22 | 23 | 29 | 30 | 36 => (PixelFormat::Rgba8, true),
-		37 | 43 | 44 | 50 => (PixelFormat::Rgba8, false),
-		_ => return None,
-	};
-	let raw_w = u32_le(bytes, 20);
-	if raw_w == 0 {
-		return None;
-	}
-	let raw_h = u32_le(bytes, 24).max(1);
-	let depth = u32_le(bytes, 28).max(1);
-	let layer_count = u32_le(bytes, 32).max(1);
-	let face_count = u32_le(bytes, 36);
-	if !matches!(face_count, 1 | 6) {
-		return None;
-	}
-	let layers = layer_count.checked_mul(face_count)?;
-	let kvd_offset = u32_le(bytes, 56) as usize;
-	let kvd_len = u32_le(bytes, 60) as usize;
-	let kvd = if kvd_len > 0 { bytes.get(kvd_offset..kvd_offset.checked_add(kvd_len)?)? } else { &[] };
-	let (transcoded_w, transcoded_h, avg_alpha, table) = parse_ktx2_kvd_entries(kvd);
-	let (width, height) = match (transcoded_w, transcoded_h) {
-		(Some(w), Some(h)) => (w, h),
-		_ => {
-			let shift = table.first().map_or(0, |&(first_level, _)| first_level.min(16));
-			(raw_w.checked_shl(shift).unwrap_or(raw_w).max(1), raw_h.checked_shl(shift).unwrap_or(raw_h).max(1))
-		}
-	};
-	let has_alpha = if opaque || layer == Transcode::PackNormal {
-		Some(false)
-	} else {
-		avg_alpha.map(|alpha| alpha < 255)
-	};
-	Some(Ktx2HeaderMeta {
-		width,
-		height,
-		layers,
-		depth,
-		format,
-		has_alpha,
-		packs_expected: (table.len() as u32).max(1),
-	})
-}
-
-/// Fast header-only pack-count callback for [`Assets::warm`], avoiding zstd decompression.
-fn ktx2_pack_count_fast(pack0: &[u8]) -> u32 {
-	if pack0.len() >= 80 && pack0[..12] == KTX2_IDENTIFIER {
-		let kvd_offset = u32_le(pack0, 56) as usize;
-		let kvd_len = u32_le(pack0, 60) as usize;
-		if let Some(end) = kvd_offset.checked_add(kvd_len)
-			&& end <= pack0.len()
-		{
-			let (_, _, _, table) = parse_ktx2_kvd_entries(&pack0[kvd_offset..end]);
-			return table.len() as u32;
-		}
-	}
-	crate::render::transcode_packs(pack0)
 }
 
 /// Fast header-only reader for opaque RGB/grayscale PNGs (no alpha channel and no `tRNS` chunk),
@@ -1130,128 +859,7 @@ fn parse_png_opaque_header(bytes: &[u8]) -> Option<(u32, u32, u32, u32, PixelFor
 	None
 }
 
-enum ProbeResult {
-	Done(Option<TextureInfo>),
-	MissingPacks { info: TextureInfo, uri: String, layer: Transcode, packs: Vec<u32> },
-	NeedsNetwork,
-}
-
-fn inspect_transcode_pack0(pack0: &[u8], layer: Transcode) -> Option<(TextureInfo, u32)> {
-	if let Some(meta) = parse_ktx2_header(pack0, layer)
-		&& let Some(has_alpha) = meta.has_alpha
-	{
-		let info = TextureInfo {
-			source: TextureSource::Transcode,
-			width: meta.width,
-			height: meta.height,
-			layers: meta.layers.max(1),
-			depth: meta.depth.max(1),
-			format: meta.format,
-			has_alpha,
-			file_bytes: pack0.len() as u64,
-			packs_loaded: 1,
-			packs_expected: meta.packs_expected,
-		};
-		return Some((info, meta.packs_expected));
-	}
-	// Fallback when header lacks alpha info (e.g. non-Roblox BC3 without `avgAlpha`).
-	let first = r_object_image::decode(pack0).ok()?;
-	let table = r_object_image::ktx2_pack_table(&first);
-	let (width, height) = match (
-		first.meta("transcodedWidth").and_then(|value| value.trim().parse::<u32>().ok()),
-		first.meta("transcodedHeight").and_then(|value| value.trim().parse::<u32>().ok()),
-	) {
-		(Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
-		_ => {
-			let shift = table.first().map_or(0, |&(first_level, _)| first_level.min(16));
-			(first.width.checked_shl(shift).unwrap_or(first.width).max(1), first.height.checked_shl(shift).unwrap_or(first.height).max(1))
-		}
-	};
-	let packs_expected = (table.len() as u32).max(1);
-	let has_alpha = if layer == Transcode::Image && first.dxt5nm {
-		first.meta("avgAlpha").and_then(|alpha| alpha.trim().parse::<u32>().ok()).is_none_or(|alpha| alpha < 255)
-	} else {
-		first.has_alpha
-	};
-	let info = TextureInfo {
-		source: TextureSource::Transcode,
-		width,
-		height,
-		layers: first.layers.max(1),
-		depth: first.depth.max(1),
-		format: first.format,
-		has_alpha,
-		file_bytes: pack0.len() as u64,
-		packs_loaded: 1,
-		packs_expected,
-	};
-	Some((info, packs_expected))
-}
-
-fn probe_transcode_offline(uri: &str, layer: Transcode, offline: &Assets, run_offline: bool) -> Option<ProbeResult> {
-	let pack0 = offline.fetch_transcode(uri, layer, 0).ok()?;
-	let (mut info, packs_expected) = inspect_transcode_pack0(&pack0.bytes, layer)?;
-	let mut missing = Vec::new();
-	for pack in 1..packs_expected {
-		if let Ok(fetched) = offline.fetch_transcode(uri, layer, pack) {
-			info.file_bytes += fetched.bytes.len() as u64;
-			info.packs_loaded += 1;
-		} else {
-			missing.push(pack);
-		}
-	}
-	if missing.is_empty() || run_offline {
-		Some(ProbeResult::Done(Some(info)))
-	} else {
-		Some(ProbeResult::MissingPacks { info, uri: uri.to_string(), layer, packs: missing })
-	}
-}
-
-fn probe_texture_offline(item: &TextureWanted, offline: &Assets, run_offline: bool, use_transcodes: bool) -> ProbeResult {
-	if let Some(layer) = item.pack_layer {
-		return match probe_transcode_offline(&item.uri, layer, offline, run_offline) {
-			Some(res) => res,
-			None if run_offline || !is_asset_id(&item.uri) => ProbeResult::Done(None),
-			None => ProbeResult::NeedsNetwork,
-		};
-	}
-	if is_asset_id(&item.uri) && use_transcodes && item.prefer_transcode {
-		if let Some(res) = probe_transcode_offline(&item.uri, Transcode::Image, offline, run_offline) {
-			return res;
-		}
-		if run_offline {
-			return ProbeResult::Done(inspect_raw(&item.uri, offline));
-		}
-		return ProbeResult::NeedsNetwork;
-	}
-	if let Some(info) = inspect_raw(&item.uri, offline) {
-		return ProbeResult::Done(Some(info));
-	}
-	if is_asset_id(&item.uri) && use_transcodes {
-		if let Some(res) = probe_transcode_offline(&item.uri, Transcode::Image, offline, run_offline) {
-			return res;
-		}
-	}
-	if run_offline || !is_asset_id(&item.uri) {
-		ProbeResult::Done(None)
-	} else {
-		ProbeResult::NeedsNetwork
-	}
-}
-
-fn inspect_transcode(uri: &str, layer: Transcode, assets: &Assets) -> Option<TextureInfo> {
-	let pack0 = assets.fetch_transcode(uri, layer, 0).ok()?;
-	let (mut info, packs_expected) = inspect_transcode_pack0(&pack0.bytes, layer)?;
-	for pack in 1..packs_expected {
-		if let Ok(fetched) = assets.fetch_transcode(uri, layer, pack) {
-			info.file_bytes += fetched.bytes.len() as u64;
-			info.packs_loaded += 1;
-		}
-	}
-	Some(info)
-}
-
-fn inspect_raw(uri: &str, assets: &Assets) -> Option<TextureInfo> {
+fn inspect(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 	let fetched = assets.fetch(uri).ok()?;
 	let source = match ContentId::parse(uri) {
 		Ok(ContentId::StudioAsset(_)) => TextureSource::Studio,
@@ -1268,8 +876,6 @@ fn inspect_raw(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 			format,
 			has_alpha,
 			file_bytes: fetched.bytes.len() as u64,
-			packs_loaded: 1,
-			packs_expected: 1,
 		});
 	}
 	let ext = uri.rsplit('.').next().filter(|ext| ext.len() <= 8).unwrap_or("");
@@ -1283,28 +889,7 @@ fn inspect_raw(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 		format: image.format,
 		has_alpha: image.has_alpha,
 		file_bytes: fetched.bytes.len() as u64,
-		packs_loaded: 1,
-		packs_expected: 1,
 	})
-}
-
-fn inspect_texture(item: &TextureWanted, assets: &Assets, use_transcodes: bool) -> Option<TextureInfo> {
-	if let Some(layer) = item.pack_layer {
-		return inspect_transcode(&item.uri, layer, assets);
-	}
-	if is_asset_id(&item.uri) && use_transcodes && item.prefer_transcode {
-		if let Some(info) = inspect_transcode(&item.uri, Transcode::Image, assets) {
-			return Some(info);
-		}
-		return inspect_raw(&item.uri, assets);
-	}
-	if let Some(info) = inspect_raw(&item.uri, assets) {
-		return Some(info);
-	}
-	if is_asset_id(&item.uri) && use_transcodes {
-		return inspect_transcode(&item.uri, Transcode::Image, assets);
-	}
-	None
 }
 
 fn format_name(format: PixelFormat) -> &'static str {
@@ -1341,23 +926,16 @@ fn block_bytes_for(w: u32, h: u32, bw: u32, bh: u32, bytes_per_block: u64) -> u6
 	u64::from(w.div_ceil(bw)) * u64::from(h.div_ceil(bh)) * bytes_per_block
 }
 
-fn build_texture_entry(id: String, references: u64, is_normal: bool, pack_layer: Option<Transcode>, info: &TextureInfo) -> TextureEntry {
+fn build_texture_entry(id: String, references: u64, is_normal: bool, info: &TextureInfo) -> TextureEntry {
 	let rgba8_base_bytes = u64::from(info.width.max(1)) * u64::from(info.height.max(1)) * 4 * u64::from(info.depth.max(1)) * u64::from(info.layers.max(1));
 	let rgba8_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| u64::from(w) * u64::from(h) * 4);
-	// Roblox desktop KTX2 transcodes use BC1 (8 B/4x4 block) and BC3 (16 B/4x4 block) only (notes/image.md);
-	// never emit a fabricated "bc7" label for uploaded images.
 	let (bc_block_bytes, desktop_bc_format) = match info.format.block_bytes() {
 		Some(bytes) => (bytes as u64, format_name(info.format)),
 		None if !info.has_alpha && !is_normal => (8, "bc1"),
 		None => (16, "bc3"),
 	};
 	let desktop_bc_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, bc_block_bytes));
-	// What assetdelivery serves phones (notes/assets.md "Phone transcodes"): vkFormat 151 (ETC2 RGBA8,
-	// 16 B a 4x4 block) for an image with alpha and a TexturePack colour layer with alpha, vkFormat 147
-	// (ETC2 RGB8, 8 B) for every other image and layer (a normal layer is a plain RGB normal, the
-	// metalness / roughness layer RGB). No ASTC was served.
-	let colour = matches!(pack_layer, None | Some(Transcode::Image | Transcode::PackColor));
-	let (etc2_block_bytes, mobile_etc2_format) = if info.has_alpha && colour && !is_normal { (16u64, "etc2_rgba8") } else { (8u64, "etc2_rgb8") };
+	let (etc2_block_bytes, mobile_etc2_format) = if info.has_alpha { (16u64, "etc2_rgba8") } else { (8u64, "etc2_rgb8") };
 	let mobile_etc2_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, etc2_block_bytes));
 	TextureEntry {
 		id,
@@ -1371,8 +949,6 @@ fn build_texture_entry(id: String, references: u64, is_normal: bool, pack_layer:
 		desktop_bc_format,
 		mobile_etc2_format,
 		has_alpha: info.has_alpha,
-		packs_loaded: info.packs_loaded,
-		packs_expected: info.packs_expected,
 		file_bytes: info.file_bytes,
 		rgba8_base_bytes,
 		rgba8_mip_bytes,
@@ -1484,7 +1060,7 @@ mod tests {
 		assert_eq!(report.kind, "upper-bound-estimate");
 		assert_eq!(report.deduplicated_by, "canonical-asset-id");
 		assert_eq!(report.basis.mesh_file_bytes.basis, "measured");
-		assert_eq!(report.basis.mesh_gpu_bytes.basis, "measured");
+		assert_eq!(report.basis.mesh_gpu_bytes.basis, "assumed");
 		assert_eq!(report.basis.texture_mobile_etc2_bytes.basis, "derived");
 		assert_eq!(report.basis.texture_mobile_astc_bytes.basis, "unrecorded");
 		assert!(report.basis.texture_mobile_astc_bytes.settle_with.is_some());
@@ -1501,7 +1077,6 @@ mod tests {
 		assert_eq!(report.textures.rgba8_base_bytes, 64 * 64 * 4 + 128 * 64 * 4 + 32 * 32 * 4);
 		assert_eq!(report.textures.rgba8_mip_bytes, 21_844 + 43_692 + 5_460);
 		assert_eq!(report.textures.desktop_bc_mip_bytes, 2_744 + 10_960 + 696);
-		// phones: vkFormat 147 (ETC2 RGB8, 8 B a block) for opaque images, 151 (16 B) with alpha
 		assert_eq!(report.textures.mobile_etc2_mip_bytes, 2_744 + 10_960 + 696);
 		assert_eq!(report.total_gpu_bytes.rgba8, 408 + 21_844 + 43_692 + 5_460);
 		assert_eq!(report.total_gpu_bytes.desktop_bc, 408 + 2_744 + 10_960 + 696);
@@ -1528,7 +1103,7 @@ mod tests {
 		assert!(!report.textures.file_bytes_partial);
 		let phone_line = summary_line(&report, true);
 		let desktop_line = summary_line(&report, false);
-		assert!(phone_line.contains("upper-bound estimate") && !phone_line.contains("PARTIAL") && phone_line.contains("0 missing") && phone_line.contains("ETC2") && phone_line.contains("no ASTC recorded") && !phone_line.contains("ASTC4x4"));
+		assert!(phone_line.contains("upper-bound estimate") && !phone_line.contains("PARTIAL") && phone_line.contains("0 missing") && phone_line.contains("ETC2") && phone_line.contains("no ASTC") && !phone_line.contains("ASTC4x4"));
 		assert!(desktop_line.contains("upper-bound estimate") && !desktop_line.contains("PARTIAL") && desktop_line.contains("0 missing") && desktop_line.contains("BC1/BC3") && !desktop_line.contains("ASTC") && !desktop_line.to_ascii_lowercase().contains("phone"));
 		let _ = std::fs::remove_dir_all(&dir);
 	}
@@ -1576,65 +1151,17 @@ mod tests {
 		std::fs::write(dir.join(format!("{hex}.bin")), bytes).unwrap();
 	}
 
-	fn make_ktx2_bc(vk: u32, width: u32, height: u32, kv: &[(&str, &str)]) -> Vec<u8> {
-		let block_bytes = if vk == 131 { 8usize } else { 16usize };
-		let blocks = (width.div_ceil(4) * height.div_ceil(4)) as usize;
-		let payload = vec![0u8; blocks * block_bytes];
-		let mut kvd = Vec::new();
-		for (k, v) in kv {
-			let entry_len = k.len() + 1 + v.len() + 1;
-			kvd.extend_from_slice(&(entry_len as u32).to_le_bytes());
-			kvd.extend_from_slice(k.as_bytes());
-			kvd.push(0);
-			kvd.extend_from_slice(v.as_bytes());
-			kvd.push(0);
-			while kvd.len() % 4 != 0 {
-				kvd.push(0);
-			}
-		}
-		let mut dfd = Vec::new();
-		dfd.extend_from_slice(&28u32.to_le_bytes());
-		dfd.extend_from_slice(&0u32.to_le_bytes());
-		dfd.extend_from_slice(&((24u32 << 16) | 2).to_le_bytes());
-		dfd.extend_from_slice(&[128, 1, 1, 0, 3, 3, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]);
-		let dfd_offset = 80 + 24;
-		let kvd_offset = dfd_offset + dfd.len();
-		let data_offset = kvd_offset + kvd.len();
-		let mut file = Vec::new();
-		file.extend_from_slice(&[0xab, b'K', b'T', b'X', b' ', b'2', b'0', 0xbb, b'\r', b'\n', 0x1a, b'\n']);
-		for v in [vk, 1, width, height, 0, 0, 1, 1, 0u32] {
-			file.extend_from_slice(&v.to_le_bytes());
-		}
-		for v in [dfd_offset as u32, dfd.len() as u32, kvd_offset as u32, kvd.len() as u32] {
-			file.extend_from_slice(&v.to_le_bytes());
-		}
-		file.extend_from_slice(&0u64.to_le_bytes());
-		file.extend_from_slice(&0u64.to_le_bytes());
-		file.extend_from_slice(&(data_offset as u64).to_le_bytes());
-		file.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-		file.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-		file.extend_from_slice(&dfd);
-		file.extend_from_slice(&kvd);
-		file.extend_from_slice(&payload);
-		file
-	}
-
 	#[test]
-	fn missing_assets_partial_packs_and_upload_provenance_are_reported_explicitly() {
+	fn missing_assets_and_upload_provenance_are_reported_explicitly() {
 		let dir = std::env::temp_dir().join(format!("r-object-memory-missing-test-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		let cache_dir = dir.join("cache");
 		std::fs::create_dir_all(&cache_dir).unwrap();
 
-		// Asset 1001: cached uploaded RGB PNG (no KTX2 transcode cached -> Upload provenance)
+		// Asset 1001: a cached upload
 		let upload_png = dir.join("u1001.png");
 		write_png(&upload_png, 32, 32, false);
 		cache_write_key(&cache_dir, "rbxassetid://1001", &std::fs::read(&upload_png).unwrap());
-
-		// Asset 1002: cached KTX2 pack 0 declaring 2 packs, pack 1 absent offline -> Transcode provenance + 1 missing pack
-		let ktx0 = make_ktx2_bc(131, 16, 16, &[("transcodedWidth", "32"), ("transcodedHeight", "32"), ("pack_0", "1,5"), ("pack_1", "0,1"), ("packIndex", "0")]);
-		let key1002_p0 = format!("rbxassetid://1002#ktx2/7rdo/{}", Transcode::Image.fidelity(0));
-		cache_write_key(&cache_dir, &key1002_p0, &ktx0);
 
 		let mut model = ModelBuilder::new("Partial");
 		// Missing mesh + missing texture 9999
@@ -1648,10 +1175,8 @@ mod tests {
 				.with_property("TextureID", ContentId::from("rbxassetid://9999"))
 				.with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY)),
 		);
-		// Loaded upload 1001 + partially-packed transcode 1002
 		let p = model.part(&PartSpec { name: "Holder".into(), ..Default::default() });
 		model.child(p, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://1001")).with_property("Face", Enum::from_u32(1)));
-		model.child(p, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://1002")).with_property("Face", Enum::from_u32(5)));
 
 		let document = model.into_document();
 		let scene = crate::scene::extract::extract(&document);
@@ -1666,27 +1191,18 @@ mod tests {
 		assert_eq!(report.meshes.loaded, 0);
 		assert_eq!(report.meshes.missing_instances, 1);
 		assert_eq!(report.missing.mesh_ids, vec!["rbxassetid://8888"]);
-		assert_eq!(report.textures.unique, 3);
-		assert_eq!(report.textures.loaded, 2);
+		assert_eq!(report.textures.unique, 2);
+		assert_eq!(report.textures.loaded, 1);
 		assert_eq!(report.textures.missing, 1);
 		assert_eq!(report.textures.missing_references, 1);
-		assert_eq!(report.textures.missing_packs, 1);
 		assert!(report.textures.file_bytes_partial);
 		assert_eq!(report.missing.texture_ids, vec!["rbxassetid://9999"]);
-		assert!(report.missing.uncounted_bytes.as_deref().is_some_and(|s| s.contains("1 missing meshes") && s.contains("1 missing textures") && s.contains("1 missing progressive")));
+		assert!(report.missing.uncounted_bytes.as_deref().is_some_and(|s| s.contains("1 missing meshes") && s.contains("1 missing textures")));
 		assert_eq!(report.textures.sources.upload.count, 1);
-		assert_eq!(report.textures.sources.transcode.count, 1);
-		assert_eq!(
-			report.textures.sources.upload.desktop_bc_mip_bytes + report.textures.sources.transcode.desktop_bc_mip_bytes,
-			report.textures.desktop_bc_mip_bytes
-		);
-
 		let line = summary_line(&report, false);
 		assert!(line.contains("PARTIAL upper-bound estimate"), "{line}");
 		assert!(line.contains("1 missing — bytes uncounted"), "{line}");
-		assert!(line.contains("1 pack files missing"), "{line}");
-		assert!(line.contains("1 transcodes"), "{line}");
-		assert!(line.contains("1 uploads") && line.contains("dims may differ"), "{line}");
+		assert!(line.contains("1 uploads"), "{line}");
 		assert!(line.contains("PARTIAL total est GPU upper bound"), "{line}");
 		let _ = std::fs::remove_dir_all(&dir);
 	}
@@ -1768,124 +1284,4 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
-	#[test]
-	fn texture_pack_counts_color_normal_and_mr_layers_with_recorded_etc2_formats() {
-		let dir = std::env::temp_dir().join(format!("r-object-memory-pack-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		let cache_dir = dir.join("cache");
-		std::fs::create_dir_all(&cache_dir).unwrap();
-
-		let pack_xml = b"<texturepack_version>1</texturepack_version><usage>0</usage>";
-		cache_write_key(&cache_dir, "rbxassetid://2001", pack_xml);
-		let color_ktx = make_ktx2_bc(131, 64, 64, &[("transcodedWidth", "64"), ("transcodedHeight", "64")]);
-		let normal_ktx = make_ktx2_bc(137, 64, 64, &[("transcodedWidth", "64"), ("transcodedHeight", "64"), ("colorSpace", "Linear")]);
-		let mr_ktx = make_ktx2_bc(131, 64, 64, &[("transcodedWidth", "64"), ("transcodedHeight", "64")]);
-		cache_write_key(&cache_dir, &format!("rbxassetid://2001#ktx2/7rdo/{}", Transcode::PackColor.fidelity(0)), &color_ktx);
-		cache_write_key(&cache_dir, &format!("rbxassetid://2001#ktx2/7rdo/{}", Transcode::PackNormal.fidelity(0)), &normal_ktx);
-		cache_write_key(&cache_dir, &format!("rbxassetid://2001#ktx2/7rdo/{}", Transcode::PackMetalnessRoughness.fidelity(0)), &mr_ktx);
-
-		let mut model = ModelBuilder::new("Pack");
-		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
-		model.child(part, InstanceBuilder::new("SurfaceAppearance").with_property("TexturePack", ContentId::from("rbxassetid://2001")));
-		let document = model.into_document();
-		let scene = crate::scene::extract::extract(&document);
-		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&cache_dir) });
-		let meshes = Meshes::load(&scene.parts, &assets);
-		let report = measure(&scene, &meshes, &assets);
-
-		assert_eq!(report.textures.unique, 3, "color, normal, and mr layers must all be counted");
-		assert_eq!(report.textures.loaded, 3);
-		assert_eq!(report.textures.missing, 0);
-		let color = report.textures.top.iter().find(|e| e.id == "rbxassetid://2001#color").expect("color layer");
-		let normal = report.textures.top.iter().find(|e| e.id == "rbxassetid://2001#normal").expect("normal layer");
-		let mr = report.textures.top.iter().find(|e| e.id == "rbxassetid://2001#mr").expect("mr layer");
-		assert_eq!((color.desktop_bc_format, color.mobile_etc2_format), ("bc1", "etc2_rgb8"));
-		// phones get every layer as vkFormat 147, the normal layer as a plain RGB normal
-		assert_eq!((normal.desktop_bc_format, normal.mobile_etc2_format), ("bc3", "etc2_rgb8"));
-		assert_eq!((mr.desktop_bc_format, mr.mobile_etc2_format), ("bc1", "etc2_rgb8"));
-		assert_eq!(color.mobile_etc2_mip_bytes, 2_744);
-		assert_eq!(normal.mobile_etc2_mip_bytes, 2_744);
-		assert_eq!(mr.mobile_etc2_mip_bytes, 2_744);
-		assert_eq!(report.textures.desktop_bc_mip_bytes, 2_744 + 5_488 + 2_744);
-		assert_eq!(report.textures.mobile_etc2_mip_bytes, 2_744 * 3);
-		let _ = std::fs::remove_dir_all(&dir);
-	}
-
-	#[test]
-	fn ktx2_header_parser_reads_cached_packs_without_zstd_decompression() {
-		let dir = std::env::temp_dir().join(format!("r-object-memory-ktx2-fast-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		let cache_dir = dir.join("cache");
-		std::fs::create_dir_all(&cache_dir).unwrap();
-
-		// Build a KTX2 pack 0 declaring supercompressionScheme=2 (zstd) with intentionally bogus
-		// level payload bytes so `r_object_image::decode` would fail if called, proving memory reads
-		// header + KVD only without decompressing payloads.
-		let mut pack0 = make_ktx2_bc(137, 32, 32, &[("transcodedWidth", "64"), ("transcodedHeight", "64"), ("avgAlpha", "180"), ("pack_0", "1,6"), ("pack_1", "0,1"), ("packIndex", "0")]);
-		pack0[44..48].copy_from_slice(&2u32.to_le_bytes()); // supercompressionScheme = Zstd
-		assert!(r_object_image::decode(&pack0).is_err(), "bogus zstd payload must fail full decode");
-		assert_eq!(ktx2_pack_count_fast(&pack0), 2);
-
-		let pack1 = vec![0xAAu8; 321];
-		cache_write_key(&cache_dir, &format!("rbxassetid://3001#ktx2/7rdo/{}", Transcode::Image.fidelity(0)), &pack0);
-		cache_write_key(&cache_dir, &format!("rbxassetid://3001#ktx2/7rdo/{}", Transcode::Image.fidelity(1)), &pack1);
-
-		let mut model = ModelBuilder::new("FastKtx2");
-		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
-		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://3001")).with_property("Face", Enum::from_u32(1)));
-		let document = model.into_document();
-		let scene = crate::scene::extract::extract(&document);
-		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&cache_dir) });
-		let meshes = Meshes::load(&scene.parts, &assets);
-		let report = measure(&scene, &meshes, &assets);
-
-		assert!(!report.partial);
-		assert_eq!(report.textures.unique, 1);
-		assert_eq!(report.textures.loaded, 1);
-		assert_eq!(report.textures.missing, 0);
-		assert_eq!(report.textures.file_bytes, (pack0.len() + pack1.len()) as u64);
-		let entry = &report.textures.top[0];
-		assert_eq!((entry.width, entry.height, entry.format, entry.has_alpha), (64, 64, "bc3", true));
-		assert_eq!((entry.packs_loaded, entry.packs_expected), (2, 2));
-		assert_eq!(entry.desktop_bc_mip_bytes, 5_488);
-		let _ = std::fs::remove_dir_all(&dir);
-	}
-
-	#[test]
-	fn pack_only_missing_marks_memory_report_partial() {
-		let dir = std::env::temp_dir().join(format!("r-object-memory-pack-only-partial-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		let cache_dir = dir.join("cache");
-		std::fs::create_dir_all(&cache_dir).unwrap();
-
-		// Zero missing meshes and zero missing textures: ONLY progressive KTX2 pack 1 is absent offline.
-		let pack0 = make_ktx2_bc(131, 32, 32, &[("transcodedWidth", "64"), ("transcodedHeight", "64"), ("pack_0", "1,6"), ("pack_1", "0,1"), ("packIndex", "0")]);
-		cache_write_key(&cache_dir, &format!("rbxassetid://4001#ktx2/7rdo/{}", Transcode::Image.fidelity(0)), &pack0);
-
-		let mut model = ModelBuilder::new("PackOnlyPartial");
-		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
-		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://4001")).with_property("Face", Enum::from_u32(1)));
-		let document = model.into_document();
-		let scene = crate::scene::extract::extract(&document);
-		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&cache_dir) });
-		let meshes = Meshes::load(&scene.parts, &assets);
-		let report = measure(&scene, &meshes, &assets);
-
-		assert_eq!(report.meshes.missing, 0);
-		assert_eq!(report.textures.missing, 0);
-		assert_eq!(report.missing.assets, 0);
-		assert_eq!(report.textures.missing_packs, 1);
-		assert_eq!(report.missing.transcode_packs, 1);
-		assert!(report.textures.file_bytes_partial, "file_bytes_partial must be true when a progressive pack is missing");
-		assert!(report.partial, "pack-only missing must mark MemoryReport.partial = true even with 0 missing meshes/textures");
-		assert!(report.total_gpu_bytes.partial, "pack-only missing must mark total_gpu_bytes.partial = true");
-		assert!(
-			report.missing.uncounted_bytes.as_deref().is_some_and(|s| s.contains("1 missing progressive")),
-			"uncounted_bytes must explain missing progressive pack: {:?}",
-			report.missing.uncounted_bytes
-		);
-		let line = summary_line(&report, false);
-		assert!(line.contains("PARTIAL upper-bound estimate") && line.contains("PARTIAL total est GPU upper bound"), "{line}");
-		let _ = std::fs::remove_dir_all(&dir);
-	}
 }

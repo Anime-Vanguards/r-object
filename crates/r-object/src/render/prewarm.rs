@@ -26,7 +26,6 @@ use super::resources::{DecalFaces, GpuTexture, TextureUse};
 use super::texture_files;
 use super::texture_pack::{self, TexturePack};
 use super::texels;
-use super::transcode;
 use super::{HEAD_MESH, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest, WANG_INDEX};
 
 /// Cap on pre-opened `.tex` file handles retained in a standby [`CpuPrewarm`].
@@ -105,7 +104,6 @@ pub(super) enum PrewarmedMeshData {
 		lods: Vec<std::ops::Range<u32>>,
 		bounds: (Vec3, Vec3),
 		high_quality: u8,
-		own_tangents: bool,
 	},
 }
 
@@ -128,7 +126,6 @@ impl PrewarmedMeshData {
 				lods,
 				bounds,
 				high_quality,
-				own_tangents,
 			} => {
 				let mut vertices = vec![geometry::Vertex::default(); vertex_count];
 				if !vertices.is_empty() {
@@ -148,7 +145,6 @@ impl PrewarmedMeshData {
 					lods,
 					bounds,
 					high_quality,
-					own_tangents,
 				}
 			}
 		}
@@ -164,7 +160,6 @@ impl PrewarmedMeshData {
 					lods: Vec::new(),
 					bounds: (Vec3::ZERO, Vec3::ZERO),
 					high_quality: 0,
-					own_tangents: false,
 				}),
 			);
 			*self = Self::Raw(owned.into_cpu());
@@ -373,14 +368,8 @@ impl CpuPrewarm {
 		let config = assets.config();
 
 		// 1. BRDF LUT + Wang index (used in Renderer::new)
-		let brdf_lut = assets
-			.fetch("rbxasset://textures/brdfLUT.dds")
-			.ok()
-			.and_then(|fetched| environment::studio_brdf_lut(&fetched.bytes))
-			.or_else(|| {
-				let size = 128;
-				Some((size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [super::half(*a), super::half(*b)]).collect()))
-			});
+		let size = 128;
+		let brdf_lut = Some((size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [super::half(*a), super::half(*b)]).collect()));
 		let wang_index = assets
 			.fetch(WANG_INDEX)
 			.ok()
@@ -437,8 +426,6 @@ impl CpuPrewarm {
 				&& !super::names_local_file(pack)
 			{
 				pack_uris.insert(pack.clone());
-			} else if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
-				pack_uris.insert(format!("rbxassetid://{}", textures.pack));
 			}
 		}
 
@@ -473,16 +460,11 @@ impl CpuPrewarm {
 				set.insert((uri, usage));
 			}
 		};
-		for (pack_key, pack_xml) in &parsed_packs {
-			if transcode::enabled() {
-				push_tex(&mut tex_keys, transcode::layer_key(r_object_assets::Transcode::PackColor, pack_key), TextureUse::Color);
-				push_tex(&mut tex_keys, transcode::layer_key(r_object_assets::Transcode::PackNormal, pack_key), TextureUse::Normal);
-				push_tex(&mut tex_keys, transcode::layer_key(r_object_assets::Transcode::PackMetalnessRoughness, pack_key), TextureUse::Scalar);
-			}
+		for pack_xml in parsed_packs.values() {
 			let [c, n, m, r, e] = super::pack_maps(pack_xml);
 			for (opt, usage) in [(c, TextureUse::Color), (n, TextureUse::Normal), (m, TextureUse::Scalar), (r, TextureUse::Scalar), (e, TextureUse::Color)] {
 				if let Some(uri) = opt {
-					push_tex(&mut tex_keys, transcode::image_key(&uri), usage);
+					push_tex(&mut tex_keys, uri.to_string(), usage);
 				}
 			}
 		}
@@ -495,7 +477,7 @@ impl CpuPrewarm {
 					(&sa.roughness_map, TextureUse::Scalar),
 				] {
 					if let Some(uri) = opt {
-						push_tex(&mut tex_keys, transcode::image_key(uri), usage);
+						push_tex(&mut tex_keys, uri.to_string(), usage);
 					}
 				}
 				if let Some(mask) = &sa.emissive_mask {
@@ -503,16 +485,23 @@ impl CpuPrewarm {
 				}
 			}
 			if let Some(tex) = &part.texture {
-				push_tex(&mut tex_keys, transcode::image_key(tex), TextureUse::Color);
+				push_tex(&mut tex_keys, tex.to_string(), TextureUse::Color);
+			}
+			if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
+				for (map, usage) in textures.maps.into_iter().zip([TextureUse::Color, TextureUse::Normal, TextureUse::Scalar, TextureUse::Scalar]) {
+					if let Some(id) = map {
+						push_tex(&mut tex_keys, format!("rbxassetid://{id}"), usage);
+					}
+				}
 			}
 			for decal in &part.decals {
 				if !decal.texture.is_empty() {
-					push_tex(&mut tex_keys, transcode::image_key(&decal.texture), TextureUse::Color);
+					push_tex(&mut tex_keys, decal.texture.to_string(), TextureUse::Color);
 				}
 			}
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				if let Some(uri) = &variant.color_map {
-					push_tex(&mut tex_keys, transcode::colour_map_key(uri), TextureUse::Color);
+					push_tex(&mut tex_keys, uri.to_string(), TextureUse::Color);
 				}
 				for (opt, usage) in [
 					(&variant.normal_map, TextureUse::Normal),
@@ -521,31 +510,31 @@ impl CpuPrewarm {
 					(&variant.emissive_mask, TextureUse::Color),
 				] {
 					if let Some(uri) = opt {
-						push_tex(&mut tex_keys, transcode::map_key(uri), usage);
+						push_tex(&mut tex_keys, uri.to_string(), usage);
 					}
 				}
 			}
 		}
 		for emitter in &scene.particles {
-			if let Some(uri) = transcode::emitter_key(emitter) {
+			if let Some(uri) = emitter.texture.clone() {
 				push_tex(&mut tex_keys, uri, TextureUse::Color);
 			}
 			let (detail, warp) = emitter.layer_textures();
 			if let Some(uri) = detail {
-				push_tex(&mut tex_keys, transcode::image_key(uri), TextureUse::Color);
+				push_tex(&mut tex_keys, uri.to_string(), TextureUse::Color);
 			}
 			if let Some(uri) = warp {
-				push_tex(&mut tex_keys, transcode::image_key(uri), TextureUse::Data);
+				push_tex(&mut tex_keys, uri.to_string(), TextureUse::Data);
 			}
 		}
 		for beam in &scene.beams {
 			if let Some(uri) = &beam.texture {
-				push_tex(&mut tex_keys, transcode::image_key(uri), TextureUse::Color);
+				push_tex(&mut tex_keys, uri.to_string(), TextureUse::Color);
 			}
 		}
 		for trail in &scene.trails {
 			if let Some(uri) = &trail.texture {
-				push_tex(&mut tex_keys, transcode::image_key(uri), TextureUse::Color);
+				push_tex(&mut tex_keys, uri.to_string(), TextureUse::Color);
 			}
 		}
 
@@ -702,7 +691,6 @@ fn repack_meshes(decoded: HashMap<String, StoredPrewarmedMesh>) -> HashMap<Strin
 				lods: cpu.lods.to_vec(),
 				bounds: cpu.bounds,
 				high_quality: cpu.high_quality,
-				own_tangents: cpu.own_tangents,
 			}),
 			PrewarmedMeshData::Compressed {
 				vertex_count,
@@ -712,7 +700,6 @@ fn repack_meshes(decoded: HashMap<String, StoredPrewarmedMesh>) -> HashMap<Strin
 				lods,
 				bounds,
 				high_quality,
-				own_tangents,
 			} => PrewarmedMeshData::Compressed {
 				vertex_count,
 				vertices_zstd: copy_vec(&vertices_zstd),
@@ -721,7 +708,6 @@ fn repack_meshes(decoded: HashMap<String, StoredPrewarmedMesh>) -> HashMap<Strin
 				lods: lods.to_vec(),
 				bounds,
 				high_quality,
-				own_tangents,
 			},
 		};
 		let shadow_clusters: Arc<[(Vec3, Vec3)]> = Arc::from(&*pm.shadow_clusters);
@@ -842,7 +828,6 @@ fn finish_cpu_mesh(cpu: CpuMesh, compute_lod0_pos: bool, compress: bool) -> Stor
 				lods: cpu.lods,
 				bounds: cpu.bounds,
 				high_quality: cpu.high_quality,
-				own_tangents: cpu.own_tangents,
 			}
 		} else {
 			PrewarmedMeshData::Raw(cpu)
@@ -865,7 +850,7 @@ fn decode_remote_mesh(assets: &r_object_assets::Assets, uri: &str, compress: boo
 		Some((source, level)) => (source, level.parse::<usize>().ok()?),
 		None => (uri, 0),
 	};
-	let fetched = assets.fetch_mesh(source).ok()?;
+	let fetched = assets.fetch(source).ok()?;
 	let mut mesh = r_object_mesh::decode_mesh(&fetched.bytes).ok()?;
 	if level > 0 && !mesh.lods.is_empty() {
 		mesh.lods = vec![mesh.lods[level.min(mesh.lods.len() - 1)].clone()];
@@ -974,7 +959,6 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
-		let light_faces = lights.iter().any(|face| face.width != SKY_LIGHT_TEXELS || face.height != SKY_LIGHT_TEXELS).then_some(lights);
 
 		fn tinted(cube: &CubeImage, tint: Option<(Vec3, Vec3)>) -> std::borrow::Cow<'_, CubeImage> {
 			match tint {
@@ -983,10 +967,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			}
 		}
 		let light_ref = upright.as_ref().map_or(&light, |(_, light)| light);
-		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match (&light_faces, tint) {
-			(Some(faces), tint) => environment::own_level_ambient(faces, tint),
-			(None, Some(tint)) => light_ref.tinted_by_halves(tint).ambient_cube(),
-			(None, None) => light_ref.ambient_cube(),
+		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match tint {
+			Some(tint) => light_ref.tinted_by_halves(tint).ambient_cube(),
+			None => light_ref.ambient_cube(),
 		};
 		let ambient = ambient_cube(tint);
 		let cube_tinted = tinted(&cube, tint);
@@ -998,13 +981,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			(Some(_), Some(atm)) => Some(environment::AtmosphereSky::new(&atm, ambient_cube(None), glare_light, lighting.brightness, glare_tint)),
 			_ => None,
 		};
-		let drawn_cube = drawn.as_ref().zip(tint).map(|(d, t)| environment::atmosphere_cube(&cube.tinted_under_haze(t), d));
+		let drawn_cube = drawn.as_ref().map(|d| environment::atmosphere_cube(cube_ref, d));
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(h, d)| (h.light_over(d), *h));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(environment::AtmosphereSky::shader_params);
-		let shown = match tint {
-			Some(t) => Some(drawn_cube.as_ref().or(shown.as_ref()).unwrap_or(cube_ref).tinted(t)),
-			None => shown,
-		};
 		let reflected = shown.as_ref().unwrap_or(cube_ref);
 		let faded_cube = upright_tinted.as_ref().map(|u| match &hazed {
 			Some(h) => environment::atmosphere_cube(u, h),

@@ -326,7 +326,7 @@ fn light_bits(light: &ShadowLight) -> [u32; 12] {
 }
 
 fn cascade_bits(cascade: &SunCascade, sun: Vec3, whole: bool) -> Vec<u32> {
-	let mut bits = vec![cascade.index as u32, cascade.texels, cascade.taps, u32::from(whole)];
+	let mut bits = vec![cascade.index as u32, cascade.texels, u32::from(whole)];
 	bits.extend([cascade.center.x, cascade.center.y, cascade.center.z, cascade.radius, cascade.far, cascade.reach, cascade.sigma, sun.x, sun.y, sun.z].map(f32::to_bits));
 	bits.extend(cascade.view_proj.to_cols_array().map(f32::to_bits));
 	bits
