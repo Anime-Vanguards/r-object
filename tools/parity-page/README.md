@@ -1,6 +1,6 @@
 # Parity page
 
-A static site, built by hand and no longer published (2026-12-15): the share of this repository's parity cases that match Roblox in
+A static site, built by CI from its test logs and published to GitHub Pages from main: the share of this repository's parity cases that match Roblox in
 a run of its tests, one level per page. The engine's page lists its categories, a category's page its groups, a group's
 page its cases, and a case with results has a page of them: a square per result, green where it matches Roblox and red
 where it differs, then Roblox's line beside the engine's for each that differs. Each of the three repositories (r-engine,
@@ -14,7 +14,9 @@ r-object, r-interface) has a site of its own; the tabs at the top of every page 
 - `render.mjs`, `build.mjs`, `page.css`, `page.js`, `test.mjs`: the site itself. They are the same in all three
   repositories, so change them in all three together.
 
-CI runs only these scripts' own tests.
+CI runs these scripts' own tests, then `collect.mjs` and `build.mjs` on the library jobs' logs (the `parity-page` job of
+`.github/workflows/ci.yml`); its `pages` job publishes the site from main. `.github/workflows/parity-page.yml` rebuilds the
+published data with a changed page's code without waiting for the tests, and can be run by hand.
 
 ## Run it locally
 
