@@ -310,6 +310,61 @@ fn the_skybox_turns_about_y_then_x_then_z() {
 	}
 }
 
+/// A mirror ball under Lighting's Sky reflects the skybox turned by its SkyboxOrientation, as a ViewportFrame's ball
+/// does (viewport.rs `a_frames_reflections_turn_with_the_global_skybox_orientation`): one rule for both. environment/skybox.md
+/// names the reflection that does not turn, so the others do: "If the sky is visible in indoor reflections such as a
+/// mirror surface through an open window, that specific reflected view will not be rotated." The order is the docs'
+/// (Y, then X, then Z); which way a positive angle turns is our own choice, the right-hand rule ([`environment::sky_rotation`]).
+#[test]
+fn a_mirror_reflects_the_skybox_turned_by_skybox_orientation() {
+	use rbx_dom_weak::types::{ContentId, Vector3};
+	let views = Views::new();
+	// Bk, Dn, Ft, Lf, Rt, Up (environment::roblox_sky_direction: Bk looks along +Z, Rt along -X, Up along +Y)
+	const FACES: [(&str, [u8; 3]); 6] = [("SkyboxBk", [230, 20, 20]), ("SkyboxDn", [40, 40, 40]), ("SkyboxFt", [20, 230, 20]), ("SkyboxLf", [20, 20, 230]), ("SkyboxRt", [230, 230, 20]), ("SkyboxUp", [20, 230, 230])];
+	let mut faces = Vec::new();
+	for (name, [r, g, b]) in FACES {
+		let path = views.state.join(format!("{name}.png"));
+		crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
+		faces.push((name, format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))));
+	}
+	let ball = PartSpec { name: "Ball".into(), shape: Some(0), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -12.0)), size: Vec3::splat(3.0), color: [255, 255, 255], reflectance: 1.0, cast_shadow: false, ..Default::default() };
+	let look = view(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));
+	// the ball's middle, 5 x 5 pixels: it reflects the direction straight back at the camera (+Z)
+	let middle = |orientation: Vec3| -> [f32; 3] {
+		let mut sky = InstanceBuilder::new("Sky").with_property("CelestialBodiesShown", false).with_property("SkyboxOrientation", Vector3::new(orientation.x, orientation.y, orientation.z));
+		for (name, uri) in &faces {
+			sky = sky.with_property(*name, ContentId::from(uri.as_str()));
+		}
+		let picture = views.draw(&scene(std::slice::from_ref(&ball), &[("EnvironmentSpecularScale", 1.0f32.into())], vec![sky]), &look);
+		let mut sum = [0f32; 3];
+		for y in 30..35 {
+			for x in 30..35 {
+				for (total, value) in sum.iter_mut().zip(picture[y * 64 + x]) {
+					*total += value / 25.0;
+				}
+			}
+		}
+		sum
+	};
+	// the face whose colour the middle is nearest, by hue (brightness divided out)
+	let face = |rgb: [f32; 3]| -> &str {
+		let unit = |c: [f32; 3]| {
+			let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-3);
+			c.map(|channel| channel / length)
+		};
+		let seen = unit(rgb);
+		let distance = |c: [f32; 3]| (0..3).map(|i| (c[i] - seen[i]).powi(2)).sum::<f32>();
+		FACES.iter().filter(|(name, _)| *name != "SkyboxDn").min_by(|a, b| distance(unit(a.1.map(f32::from))).total_cmp(&distance(unit(b.1.map(f32::from))))).unwrap().0
+	};
+	let unturned = middle(Vec3::ZERO);
+	let about_y = middle(Vec3::new(0.0, 90.0, 0.0));
+	let about_x = middle(Vec3::new(90.0, 0.0, 0.0));
+	assert_eq!(face(unturned), "SkyboxBk", "unturned: {unturned:?}");
+	// a right-hand turn about +Y carries -X round to +Z, and one about +X carries +Y there
+	assert_eq!(face(about_y), "SkyboxRt", "90 about Y: {about_y:?}");
+	assert_eq!(face(about_x), "SkyboxUp", "90 about X: {about_x:?}");
+}
+
 /// A grey and a coloured board under `effects`.
 fn graded(views: &Views, effects: &[&[(&'static str, Variant)]]) -> [[f32; 3]; 2] {
 	let boards = [(-5.0, [60, 60, 60]), (5.0, [200, 120, 40])].map(|(x, color)| PartSpec { name: format!("Board{x}"), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), size: Vec3::new(10.0, 20.0, 1.0), color, cast_shadow: false, ..Default::default() });

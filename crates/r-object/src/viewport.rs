@@ -491,6 +491,101 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// A mirror ball before the camera reflects the frame's Sky turned by Lighting's SkyboxOrientation
+	/// (environment/skybox: a Sky in a ViewportFrame "will reflect the global SkyboxOrientation values"). Each of the
+	/// Sky's six faces has a colour of its own; the ball's middle reflects the direction straight back at the
+	/// camera (+Z), which shows the back face unturned. Sky.SkyboxOrientation applies "rotation first around the Y
+	/// axis, then X, and then Z"; which way a positive angle turns is our own choice (the right-hand rule, as
+	/// CFrame.Angles turns a part), so at 90 about Y what the images show along -X (the right face) comes round to +Z,
+	/// and at 90 about X the top face does.
+	#[test]
+	fn a_frames_reflections_turn_with_the_global_skybox_orientation() {
+		use rbx_dom_weak::types::{CFrame, Color3, ContentId, Matrix3, Vector3};
+		let state = std::env::temp_dir().join(format!("r-object-viewport-worker-sky-turn-{}", std::process::id()));
+		let no_install = state.join("no-roblox-install");
+		std::fs::create_dir_all(&no_install).unwrap();
+		// Bk, Dn, Ft, Lf, Rt, Up (environment.rs roblox_sky_direction: Bk looks along +Z, Rt along -X, Up along +Y)
+		const FACES: [(&str, [u8; 3]); 6] = [("SkyboxBk", [230, 20, 20]), ("SkyboxDn", [40, 40, 40]), ("SkyboxFt", [20, 230, 20]), ("SkyboxLf", [20, 20, 230]), ("SkyboxRt", [230, 230, 20]), ("SkyboxUp", [20, 230, 230])];
+		let mut sky = serde_json::Map::new();
+		for (name, [r, g, b]) in FACES {
+			let path = state.join(format!("{name}.png"));
+			crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
+			let uri = format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"));
+			sky.insert(name.into(), variant(Variant::ContentId(ContentId::from(uri))));
+		}
+		// no sun or moon: their built-in images are not here without a Roblox install
+		sky.insert("CelestialBodiesShown".into(), variant(Variant::Bool(false)));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(no_install), ..r_object_assets::AssetConfig::new(&state) });
+		let mut host = ();
+		let mut worker = Worker::new(assets, &mut host);
+		let out = state.join("frame.png");
+		let mut middle = |orientation: [f32; 3]| -> [f32; 3] {
+			let value = json!({
+				"version": PROTOCOL_VERSION,
+				"width": 64,
+				"height": 64,
+				"camera": { "mode": "lookAt", "eye": [0.0, 0.0, 0.0], "target": [0.0, 0.0, -1.0], "fov": 40.0 },
+				"background": { "color": [0.0, 0.0, 0.0], "transparency": 0.0 },
+				"skyboxOrientation": orientation,
+				"instances": [
+					{ "id": 1, "parent": 0, "class": "ViewportFrame", "name": "Frame", "properties": {
+						"Ambient": variant(Variant::Color3(Color3::new(0.0, 0.0, 0.0))),
+						"LightColor": variant(Variant::Color3(Color3::new(0.0, 0.0, 0.0))),
+					} },
+					{ "id": 2, "parent": 1, "class": "Sky", "name": "Sky", "properties": sky },
+					{ "id": 3, "parent": 1, "class": "Part", "name": "Ball", "properties": {
+						"Shape": variant(Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0))),
+						"Size": variant(Variant::Vector3(Vector3::new(3.0, 3.0, 3.0))),
+						"CFrame": variant(Variant::CFrame(CFrame::new(Vector3::new(0.0, 0.0, -12.0), Matrix3::identity()))),
+						"Color": variant(Variant::Color3(Color3::new(1.0, 1.0, 1.0))),
+						"Material": variant(Variant::Enum(rbx_dom_weak::types::Enum::from_u32(272))),
+						"Reflectance": variant(Variant::Float32(1.0)),
+					} },
+				],
+			});
+			let reply = worker.answer(&json!({ "viewport": value, "out": out }).to_string());
+			assert!(reply["error"].is_null(), "{reply}");
+			let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&out).unwrap())).read_info().unwrap();
+			let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+			reader.next_frame(&mut rgba).unwrap();
+			// the ball's middle, 5 x 5 pixels (it is about 22 pixels across)
+			let mut sum = [0f32; 3];
+			for y in 30..35 {
+				for x in 30..35 {
+					for channel in 0..3 {
+						sum[channel] += rgba[(y * 64 + x) * 4 + channel] as f32 / 25.0;
+					}
+				}
+			}
+			sum
+		};
+		// the face whose colour the middle is nearest, by hue (brightness divided out)
+		let face = |rgb: [f32; 3]| -> &str {
+			let unit = |c: [f32; 3]| {
+				let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-3);
+				c.map(|channel| channel / length)
+			};
+			let seen = unit(rgb);
+			FACES
+				.iter()
+				.filter(|(name, _)| *name != "SkyboxDn")
+				.map(|(name, colour)| (*name, unit(colour.map(f32::from))))
+				.min_by(|a, b| {
+					let distance = |c: [f32; 3]| (0..3).map(|i| (c[i] - seen[i]).powi(2)).sum::<f32>();
+					distance(a.1).total_cmp(&distance(b.1))
+				})
+				.unwrap()
+				.0
+		};
+		let unturned = middle([0.0, 0.0, 0.0]);
+		let about_y = middle([0.0, 90.0, 0.0]);
+		let about_x = middle([90.0, 0.0, 0.0]);
+		assert_eq!(face(unturned), "SkyboxBk", "unturned: {unturned:?}");
+		assert_eq!(face(about_y), "SkyboxRt", "90 about Y: {about_y:?}");
+		assert_eq!(face(about_x), "SkyboxUp", "90 about X: {about_x:?}");
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	/// The picture is the world over the frame's fill, at the snapshot's size, with nothing but the
 	/// snapshot to draw from: offline, and no Roblox install to read built-in textures from.
 	#[test]

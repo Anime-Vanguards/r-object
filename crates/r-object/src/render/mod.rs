@@ -2033,7 +2033,7 @@ struct SkyBase {
 	cube: environment::CubeImage,
 	light: environment::CubeImage,
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
-	/// light and the Atmosphere's fade read (sky-orientation)
+	/// light and the Atmosphere's fade read (environment_maps)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
 	images: Option<(wgpu::TextureView, u64)>,
 	bytes: u64,
@@ -5366,9 +5366,12 @@ impl Renderer {
 	/// A Lighting's sky maps from its skybox's base ([`Renderer::environment`]).
 	#[allow(clippy::too_many_arguments)]
 	fn environment_maps(&self, sky: &crate::scene::environment::Sky, base: &SkyBase, tint: Option<(Vec3, Vec3)>, atmosphere: Option<crate::scene::environment::Atmosphere>, glare_light: (Vec3, Vec3), glare_tint: Vec3, brightness: f32) -> EnvironmentMaps {
-		// SkyboxOrientation turns the skybox drawn and reflected, not the sky light nor what distant
-		// surfaces fade into (sky-orientation: Studio's ball lit alike and a far sphere fading into
-		// the same unturned sky under five orientations, its reflections turning)
+		// SkyboxOrientation turns the skybox drawn and reflected, a ViewportFrame's as Lighting's: one rule.
+		// environment/skybox: "Only the skybox surfaces rotate", and a ViewportFrame's Sky "will reflect the
+		// global SkyboxOrientation values"; the one reflection it leaves unturned is an indoor one ("that
+		// specific reflected view will not be rotated"), which r-object does not draw. The sky light and what
+		// distant surfaces fade into keep the unturned skybox: our own choice, read from the same page's "Only
+		// the skybox surfaces rotate".
 		fn tinted(cube: &environment::CubeImage, tint: Option<(Vec3, Vec3)>) -> std::borrow::Cow<'_, environment::CubeImage> {
 			match tint {
 				Some(tint) => std::borrow::Cow::Owned(cube.tinted(tint)),

@@ -122,8 +122,11 @@ impl SkyFace {
 }
 
 /// SkyboxOrientation's turn of the skybox: a direction in the world looks along `rotation ·
-/// direction` in its images. Rz · Rx · Ry (sky-elements: (10, 20, 30) degrees 94 / 92 % within 2 of
-/// 255 front / up, 5 / 13 % as Ry · Rx · Rz; single axes alike either way).
+/// direction` in its images. Rz · Rx · Ry: Sky.SkyboxOrientation "applies rotation **first** around the
+/// **Y** axis", environment/skybox "then **X**, and then **Z**", each about the world's axis, so Y spins the
+/// sky about a pole that X and Z then tilt ("spin around the **Y** axis (keeping the horizon level), then
+/// tilt this axis by setting **X** and **Z**"). Which way a positive angle turns the docs don't say: our
+/// own choice is the right-hand rule, as CFrame.Angles turns a part.
 pub fn sky_rotation(orientation_degrees: Vec3) -> glam::Mat3 {
 	glam::Mat3::from_euler(glam::EulerRot::ZXY, orientation_degrees.z.to_radians(), orientation_degrees.x.to_radians(), orientation_degrees.y.to_radians()).transpose()
 }
