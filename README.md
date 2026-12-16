@@ -7,13 +7,6 @@ Output targets Roblox Studio at maximum graphics quality (quality level 21, `Fut
 > [!NOTE]
 > Nearly all of the code in this repository was written by Anthropic's Claude under maintainer direction. The output is measured against Roblox Studio captures and backed by automated tests, but Claude wrote almost all of the implementation.
 
-<a href="https://anime-vanguards.github.io/r-object/">
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="https://anime-vanguards.github.io/r-object/summary-dark.svg">
-<img src="https://anime-vanguards.github.io/r-object/summary.svg" width="640" alt="r-object's share of CI checks that match Roblox, per category">
-</picture>
-</a>
-
 [![A unit's attack effect playing in a match map, rendered by r-object](docs/media/effect-in-a-map.webp)](docs/media/effect-in-a-map.mp4)
 
 An attack effect running inside a match map, rendered frame by frame with no Studio open. The game's own Luau ran inside [r-engine](https://github.com/Anime-Vanguards/r-engine) to record the scene and timeline, and `r-object` rendered the particles, beams, trails, and lighting. [Full-size MP4](docs/media/effect-in-a-map.mp4) (1920x1080, 3 s, looping).
@@ -68,7 +61,7 @@ Requirements:
 - **Rust 1.90+**
 - **A GPU** supporting Vulkan, Direct3D 12, or Metal
 - **Optional:** A local Roblox Player or Studio installation (it does not need to be running). `r-object` reads built-in textures, skies, avatar meshes, and fonts from it, or from the `content` folder that `R_OBJECT_ROBLOX_CONTENT` names. Without it, `r-object` still renders, but built-in skies, studs, and default particle textures will be missing.
-- **Optional:** Roblox Studio and a local Studio MCP bridge are needed only for `--studio` exports and the parity tools (`r-object compare`, `r-object studio`, `r-object cost --check`; see [docs/parity.md](docs/parity.md)). `ffmpeg`, `r-interface`, `r-engine`, and a Roblox [Open Cloud API key](docs/assets.md#open-cloud-api-key), `.ROBLOSECURITY` cookie or [account broker](docs/assets.md#account-broker) are optional: `r-object` asks for every asset without a credential first and uses one only for an asset that needs it ([docs/assets.md](docs/assets.md#which-credential-is-tried)). See [docs/building.md](docs/building.md) for details and Cargo feature flags.
+- **Optional:** Roblox Studio and a local Studio MCP bridge are needed only for `--studio` exports and the parity tools (`r-object compare`, `r-object studio`, `r-object cost --check`; see [docs/parity.md](docs/parity.md)). `ffmpeg`, `r-interface`, `r-engine`, and a Roblox [Open Cloud API key](docs/assets.md#open-cloud-api-key) are optional: `r-object` asks for every asset without a credential first and uses the key only for an asset that needs it. An account's cookie is never used unless you [turn it on](docs/assets.md#using-an-account). See [docs/building.md](docs/building.md) for details and Cargo feature flags.
 
 ```sh
 cargo build --release
@@ -110,9 +103,9 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 Current limitations:
 - **No smooth terrain or water:** `Workspace.Terrain` geometry, water, and grass are skipped. Only Terrain `Clouds` are rendered.
 - **No layered clothing fitting:** `WrapLayer` and `WrapTarget` meshes render as their raw authored geometry rather than fitted to the character rig, and the render's warnings say so.
+- **Clouds:** Terrain `Clouds` use a generic volumetric model not calibrated to Studio ([docs/rendering.md](docs/rendering.md#clouds)).
 - **Parts not in this repository:** this repository is published from the maintainers' internal one (see [CONTRIBUTING.md](CONTRIBUTING.md#how-pull-requests-are-merged)), which keeps a few parts back:
   - `--collision` requires a collision-data decoder that is not included here, so builds of this repository reject collision views.
-  - Terrain `Clouds` use a generic volumetric model not calibrated to Studio ([docs/rendering.md](docs/rendering.md#clouds)).
   - Calibration experiments that depend on private/unpublished assets are omitted ([docs/parity.md](docs/parity.md)).
 - **Parity tooling requirements:** `r-object compare`, `r-object studio`, and [`r-object cost --check`](docs/cost.md) require Roblox Studio on Windows and a local Studio MCP bridge, which is not included here; [docs/parity.md](docs/parity.md#requirements) describes the protocol it speaks.
 

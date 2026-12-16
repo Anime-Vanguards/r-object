@@ -129,7 +129,7 @@ export function run(argv, { cwd = process.cwd(), env = process.env, spawn = spaw
 	// A share with no tests runs nothing: libtest with no names would run every test
 	let exitCode = 0;
 	// (with R_OBJECT_TEST_LOG_DIR set, each command also writes libtest's `ok|failed|ignored <test>` lines to a log of its own
-	// there, which the parity page reads: tools/parity-page/collect.mjs)
+	// there: tools/parity-page/collect.mjs)
 	const logDir = env.R_OBJECT_TEST_LOG_DIR;
 	if (logDir) fs.mkdirSync(logDir, { recursive: true });
 	for (const [k, chunk] of chunks(mine.names).entries()) {

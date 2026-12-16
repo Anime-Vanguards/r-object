@@ -26,7 +26,6 @@ export const MODULES = [
 	['surface_rule_tests', 'Surfaces'],
 	['post_tests', 'Blur and sun rays'],
 	['sky_image_tests', 'Stars and sky images'],
-	['direct_light_tests', 'Direct light'],
 	['glass_tests', 'Glass'],
 ];
 

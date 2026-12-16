@@ -31,7 +31,6 @@ Search open issues before filing a new one.
    - **No extra dependencies:** `r-object-image`, synthetic `r-object-mesh` tests, `r-object-assets` unit/mock-server tests, and most `r-object` scene, playback, lint, budget, and cost tests.
    - **GPU or software adapter:** `r-object` render, video, service, and job tests (falls back to WARP on Windows if no hardware GPU is available). Tests that only draw share one device and its compiled pipelines (`render::test_gpu`): a software adapter compiles them on the CPU once per test process, 30-50 s on a CI runner. A test that checks the device's memory, its counters or what happens at its end makes a device of its own.
    - **Installed Roblox Player or Studio:** one `r-object-assets` test (auto-skips if absent) and renders relying on built-in skies, avatar meshes, or fonts.
-   - **Local Roblox client cache:** `r-object-mesh`'s `local_cache` test (auto-skips if absent).
    - **Running Studio + MCP bridge:** not required by `cargo test`; only needed for parity work. [docs/parity.md](docs/parity.md) describes the bridge, which this repository does not include.
 4. **Optional sibling tools:**
    - [r-interface](https://github.com/Anime-Vanguards/r-interface) for GUI rendering and [r-engine](https://github.com/Anime-Vanguards/r-engine) for `.luau` inputs, checked out beside this repo as `../r-interface` and `../r-engine` (r-engine built with `cargo build --release`), or named by `R_OBJECT_R_INTERFACE` and `R_OBJECT_R_ENGINE`. An r-interface release binary works too, on `PATH` or named by `R_OBJECT_R_INTERFACE`.

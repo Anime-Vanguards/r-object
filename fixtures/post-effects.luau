@@ -25,7 +25,7 @@
 --   background.
 -- "sweep" (x 100000): the same camera; an 8 x 5 grid of cells at the depths Context.Depths gives, each with
 --   dots and a square of known pixel sizes (or one alone: Context.Layout), before a black or gray backdrop
---   (Context.Backdrop): DepthOfFieldEffect's share, disc and resolve by distance, read from a client's passes.
+--   (Context.Backdrop): how DepthOfFieldEffect's blur goes by distance.
 --
 -- Measured in a Roblox client (0.747, quality level 21, 1644 x 1116, lossless frames) against r-object's render
 -- of the same place from the camera the client returned. Returns each group's items: name, centre and

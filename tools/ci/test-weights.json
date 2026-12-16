@@ -57,7 +57,7 @@
 		"cost::tests::a_wall_hides_what_is_behind_it": 0,
 		"cost::tests::any_material_and_thickness_occludes_and_a_ball_does": 0,
 		"cost::tests::beams_draw_alone_even_when_they_show_nothing": 0,
-		"cost::tests::client_quality_bar_2_uses_engine_4_450_studs_while_edit_quality_2_uses_300_studs": 0,
+		"cost::tests::a_client_quality_bar_is_spread_over_the_engine_levels": 0,
 		"cost::tests::copies_batch_whatever_their_colour_size_and_transparency_but_not_their_material": 0,
 		"cost::tests::decals_batch_by_texture_and_face": 0,
 		"cost::tests::forcefield_draws_each_part_twice": 0,

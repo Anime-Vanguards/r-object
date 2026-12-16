@@ -1,4 +1,4 @@
-"""Tests of board.py's wait for exclusive sessions: python tools/board/test_board.py"""
+"""Tests of board.py: python tools/board/test_board.py"""
 import contextlib
 import io
 import sys
@@ -103,6 +103,13 @@ class Exclusive(unittest.TestCase):
 				self.assertEqual(board.exclusive_sessions(), [])
 		with mock.patch.object(board, "session_queue", return_value=None):
 			self.assertEqual(board.exclusive_sessions(), [])
+
+
+class Scripts(unittest.TestCase):
+	def test_every_case_makes_a_script(self):
+		for case in board.all_cases():
+			script = board.r_object_script(case)
+			self.assertIn("return build(CONTEXT)", script)
 
 
 if __name__ == "__main__":
