@@ -19,7 +19,7 @@ use super::{Decal, Geometry, Part, props};
 const SMOOTH_PLASTIC: u32 = 272;
 
 /// The classes drawn
-const DRAWN: [&str; 14] = [
+const DRAWN: [&str; 15] = [
 	"SelectionBox",
 	"SelectionSphere",
 	"SurfaceSelection",
@@ -34,6 +34,7 @@ const DRAWN: [&str; 14] = [
 	"PyramidHandleAdornment",
 	"LineHandleAdornment",
 	"ImageHandleAdornment",
+	"WireframeHandleAdornment",
 ];
 
 /// An AlwaysOnTop handle adornment, and a SelectionSphere, draw eight times as bright (they bloom): Color (1, 0.2, 0.6)
@@ -320,7 +321,12 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		lasso(&mut pieces, document, instance, color);
 		return pieces.parts;
 	}
-	let Some((frame, size)) = props::reference(instance, "Adornee").and_then(|target| adornee(document, target)) else {
+	// (a WireframeHandleAdornment draws "onto a BasePart (including Terrain) or into the Workspace": the Workspace's points are
+	// the world's)
+	let into_workspace = class == "WireframeHandleAdornment"
+		&& props::reference(instance, "Adornee").and_then(|target| document.dom.get_by_ref(target)).is_some_and(|target| target.class == "Workspace");
+	let placed = if into_workspace { Some((Affine3A::IDENTITY, Vec3::ZERO)) } else { props::reference(instance, "Adornee").and_then(|target| adornee(document, target)) };
+	let Some((frame, size)) = placed else {
 		return Vec::new();
 	};
 	match class {
@@ -403,6 +409,19 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 						pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(1.0, 1.0, length), Geometry::Block, color, transparency, bright);
 					}
 				}
+				"WireframeHandleAdornment" => {
+					// Scale: "a scale of Vector3.new(1, 2, 1) will scale the adornment twice its normal size on the Y axis"; each line
+					// keeps the Color3, Transparency and Thickness it was drawn with, its width in pixels at any distance
+					let scale = props::vec3(instance, "Scale", Vec3::ONE);
+					for line in wire_lines(&props::string(instance, WIRE_LINES).unwrap_or_default()) {
+						let (from, to) = (line.from * scale, line.to * scale);
+						let length = from.distance(to);
+						pieces.adorned.pixels = line.thickness.max(0.0);
+						if pieces.adorned.pixels > 0.0 && length > 0.0 {
+							pieces.piece(at * towards((from + to) * 0.5, (to - from) / length), Vec3::new(1.0, 1.0, length), Geometry::Block, line.color, line.transparency, bright);
+						}
+					}
+				}
 				"ImageHandleAdornment" => {
 					let [width, height] = props::vec2(instance, "Size", [1.0, 1.0]);
 					let image = props::content(instance, &["ImageContent", "Image"]).unwrap_or_else(|| DEFAULT_IMAGE.into());
@@ -413,6 +432,35 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		}
 	}
 	pieces.parts
+}
+
+/// The lines a WireframeHandleAdornment holds, which its methods draw and no property keeps: a recording writes them as this
+/// property, a string of one line per line drawn, each eleven numbers apart by spaces: its start and end relative to the
+/// adornee's centre (x y z twice), the Color3 (r g b, 0 to 1), Transparency and Thickness it was drawn with (r-engine's
+/// recorder; a `set` of it changes them, as `AddLine` and `Clear` do).
+pub const WIRE_LINES: &str = "WireframeLines";
+
+/// One line of [`WIRE_LINES`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WireLine {
+	from: Vec3,
+	to: Vec3,
+	color: Vec3,
+	transparency: f32,
+	thickness: f32,
+}
+
+/// The lines of a [`WIRE_LINES`] string; a line that is not eleven numbers is left out.
+fn wire_lines(text: &str) -> Vec<WireLine> {
+	text.lines()
+		.filter_map(|line| {
+			let numbers: Vec<f32> = line.split_ascii_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+			let &[fx, fy, fz, tx, ty, tz, r, g, b, transparency, thickness] = numbers.as_slice() else {
+				return None;
+			};
+			Some(WireLine { from: Vec3::new(fx, fy, fz), to: Vec3::new(tx, ty, tz), color: Vec3::new(r, g, b), transparency, thickness })
+		})
+		.collect()
 }
 
 /// How deep the flat pieces are: an image, a selected face.

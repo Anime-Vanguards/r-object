@@ -382,6 +382,42 @@ fn shading_and_always_on_top_pick_how_a_handle_is_drawn() {
 	assert!(drawn(false, 0, 2).1 < drawn(false, 0, 4).1, "XRay under AlwaysOnTop");
 }
 
+/// WireframeHandleAdornment: AddLine "adds a line to the wireframe adornment from a starting point to an ending point, both defined as
+/// a Vector3 relative to the center of the Adornee"; Thickness: "the thickness of the wireframe adornment's lines in pixels"; Color3,
+/// Thickness and Transparency "only affect subsequent draws and do not update lines already drawn"; Scale: "a scale of
+/// Vector3.new(1, 2, 1) will scale the adornment twice its normal size on the Y axis". Each recorded line is a piece from its start to
+/// its end, as wide as its own thickness in pixels, in its own colour.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/WireframeHandleAdornment
+#[test]
+fn a_wireframe_draws_its_lines_each_as_it_was_drawn() {
+	let lines = "0 0 0 2 0 0 1 0 0 0 3\n0 0 0 0 0 1 0 1 0 0.5 1\n0 0 0 0 0 0 1 1 1 0 2\nnot a line";
+	let wire = |scale: Vector3| adorning(InstanceBuilder::new("WireframeHandleAdornment").with_property(super::adornments::WIRE_LINES, lines).with_property("Scale", scale));
+	let pieces = wire(Vector3::new(1.0, 1.0, 1.0));
+	assert_eq!(pieces.len(), 2, "the empty line and the one that is no line draw nothing");
+	let ends = |part: &Part| [part.cframe.transform_point3(Vec3::new(0.0, 0.0, -0.5) * part.size), part.cframe.transform_point3(Vec3::new(0.0, 0.0, 0.5) * part.size)];
+	let close = |a: Vec3, b: Vec3| a.distance(b) < 1e-4;
+	let [a, b] = ends(&pieces[0]);
+	assert!((close(a, Vec3::new(0.0, 5.0, 0.0)) && close(b, Vec3::new(2.0, 5.0, 0.0))) || (close(b, Vec3::new(0.0, 5.0, 0.0)) && close(a, Vec3::new(2.0, 5.0, 0.0))), "{a} {b}");
+	assert_eq!((pieces[0].adorned.expect("a piece").pixels, pieces[0].color, pieces[0].transparency), (3.0, Vec3::X, 0.0));
+	assert_eq!((pieces[1].adorned.expect("a piece").pixels, pieces[1].color, pieces[1].transparency), (1.0, Vec3::Y, 0.5));
+	let tall = wire(Vector3::new(1.0, 1.0, 2.0));
+	assert!((tall[1].size.z - 2.0).abs() < 1e-5, "Scale stretches a line, {}", tall[1].size);
+}
+
+/// WireframeHandleAdornment: "renders a wireframe adornment consisting of one or more lines onto a BasePart (including Terrain) or
+/// into the Workspace": one whose Adornee is the Workspace draws its points where they are in the world.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/WireframeHandleAdornment
+#[test]
+fn a_wireframe_into_the_workspace_draws_in_world_space() {
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	let workspace = dom.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+	dom.insert(workspace, InstanceBuilder::new("WireframeHandleAdornment").with_name("Adornment").with_property(super::adornments::WIRE_LINES, "1 2 3 1 2 5 1 1 1 0 1").with_property("Adornee", Variant::Ref(workspace)));
+	let pieces: Vec<_> = extract(&Document::new(dom)).parts.into_iter().filter(|part| part.path.ends_with("Adornment")).collect();
+	assert_eq!(pieces.len(), 1);
+	assert!(Vec3::from(pieces[0].cframe.translation).distance(Vec3::new(1.0, 2.0, 4.0)) < 1e-4, "{:?}", pieces[0].cframe.translation);
+}
+
 /// DoubleSided: "This property determines whether to render both faces of polygons in the adornment."
 #[test]
 fn a_handle_is_double_sided_when_told() {
