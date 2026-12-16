@@ -1588,11 +1588,11 @@ pub fn check_scene_reuse(job: &VideoJob, scenes: &SceneCache, times: &[f32]) -> 
 }
 
 /// Whether two frames' scenes draw the same image under the same camera: every field but the warnings
-/// (they are merged either way) and the moment, compared value for value, the cheap ones first. Scenes of different
+/// (they are merged either way), the moment and the terrain (its drawn parts are compared), compared value for value, the cheap ones first. Scenes of different
 /// documents (a producer's helpers each read the file again) name their instances by other referents
 /// and never compare equal: the frame is drawn.
 fn same_scene(a: &Scene, b: &Scene) -> bool {
-	let Scene { parts, lights, beams, highlights, kept_glass, particles, trails, guis, skipped_guis: _, environment, materials, warnings: _, lineage, live, setting, time: _, play, folder: _, live_edits: _ } = a;
+	let Scene { parts, lights, beams, highlights, kept_glass, particles, trails, guis, skipped_guis: _, environment, materials, warnings: _, lineage, live, setting, time: _, play, folder: _, live_edits: _, terrain: _ } = a;
 	*live == b.live
 		&& *play == b.play
 		&& *setting == b.setting

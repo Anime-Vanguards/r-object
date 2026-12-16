@@ -850,7 +850,7 @@ fn recorded_device(folder: &std::path::Path) -> Option<String> {
 }
 
 /// A JSON value as the Variant of the type `existing` has (the property's current value or default):
-/// UDim2s are `[xScale, xOffset, yScale, yOffset]`, UDims `[scale, offset]` and Rects `[minX, minY,
+/// UDim2s are `[xScale, xOffset, yScale, yOffset]`, UDims `[scale, offset]`, binary strings base64 and Rects `[minX, minY,
 /// maxX, maxY]` (a GUI's sizes, placements and image rects, as a SurfaceGui's content animates them;
 /// offsets round to whole pixels, as Roblox stores them). A property keeps its type, as in Roblox,
 /// where `Size = "big"` is an error: a value its type cannot take is one here too, never stored (r-object's
@@ -895,6 +895,11 @@ fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Vari
 			Some(Variant::Content(_)) if text.trim().is_empty() => Content::none().into(),
 			Some(Variant::Content(_)) => Content::from_uri(text.as_str()).into(),
 			Some(Variant::ContentId(_)) => ContentId::from(text.as_str()).into(),
+			// bytes travel as base64 text, as r-engine records a Terrain's voxels
+			Some(Variant::BinaryString(_)) => match crate::scene::terrain::unbase64(text.as_bytes()) {
+				Some(bytes) => Variant::BinaryString(bytes.into()),
+				None => bail!("{} is not base64", shown(value)),
+			},
 			_ => Variant::String(text.clone()),
 		},
 		// sequences: [[time, value, envelope], ...] or [[time, r, g, b], ...]
@@ -4702,6 +4707,7 @@ impl Resolved<'_> {
 		let time = self.time;
 		// the moment drawn
 		scene.time = time;
+		super::terrain::advance(scene, time);
 		// the model is placed at the start, its lights with it
 		for light in &mut scene.lights {
 			light.placed = true;

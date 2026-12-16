@@ -27,6 +27,7 @@ Reference guides for running `r-object`, understanding its rendering rules, and 
 | [rendering.md](rendering.md) | Scene extraction, supported objects, color pipeline, lighting, shadows, sky, atmosphere, fog, clouds, post effects, and GUIs |
 | [materials.md](materials.md) | 2022 and pre-2022 materials, SurfaceAppearance, MaterialVariants, Neon, Glass, ForceField, decals, and characters |
 | [particles.md](particles.md) | Particle emitters, beams, trails, and legacy effects |
+| [terrain.md](terrain.md) | Terrain: where its voxels come from, the RVoxels format, slots and colours, water and grass |
 | [layout.md](layout.md) | Repository crates, tools, and directory structure |
 
 ## Where the rendering rules come from

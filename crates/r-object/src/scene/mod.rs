@@ -27,6 +27,7 @@ pub mod load;
 pub(crate) mod nonfinite;
 pub mod particles;
 pub mod playback;
+pub mod terrain;
 pub mod props;
 pub mod trails;
 pub mod typed_delta;
@@ -192,6 +193,8 @@ pub struct Scene {
 	/// there (render::r_interface). None: the process's own.
 	pub folder: Option<std::path::PathBuf>,
 	/// Incremental per-frame part edit list populated by [`extract::kept::KeptWalk`] for O(dirty) live GPU updates.
+	/// The terrain drawn into `parts`, kept to draw its water and grass at other times (terrain::advance)
+	pub terrain: Option<std::sync::Arc<terrain::Drawn>>,
 	#[doc(hidden)]
 	pub live_edits: SceneLiveEdits,
 }

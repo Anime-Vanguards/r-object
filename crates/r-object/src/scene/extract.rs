@@ -58,6 +58,7 @@ pub fn extract(document: &Document) -> Scene {
 /// its own warnings: the scene is drawn without those values. A place's StarterGui ScreenGuis join its
 /// GUIs, after its own, as a client's PlayerGui holds them once its character spawns.
 fn noted(document: &Document, mut scene: Scene) -> Scene {
+	super::terrain::add(document, &mut scene);
 	scene.warnings.splice(0..0, document.notes.iter().cloned());
 	// the layered clothing items, in one line
 	let mut unfitted = Vec::new();

@@ -1,0 +1,45 @@
+# Terrain
+
+r-object draws a Terrain's voxels as a smooth surface, with its water and grass (`crates/r-object/src/scene/terrain.rs`).
+The rules follow Roblox's documentation (the Terrain class page, the Environmental terrain and Custom terrain materials guides);
+where the documentation leaves a detail open, the choice below is our own and is marked so. Nothing here was compared with Studio.
+
+## Where the voxels come from
+
+- A place file keeps its terrain in `Terrain.SmoothGrid`. That format is not documented, so r-object does not read it: the
+  scene names the terrain as not drawn.
+- A recording written by r-engine's recorder (a `.luau` script, `r-interface play --session`) carries a `Terrain` at the top of
+  `scene.rbxm` with the Terrain's look (Decoration, GrassLength, MaterialColors, WaterColor, WaterReflectance, WaterTransparency,
+  WaterWaveSize, WaterWaveSpeed), the Workspace's `GlobalWind`, and the voxels in `RVoxels`. Later changes are playback actions
+  on the target `Terrain`, binary values as base64 text.
+
+## RVoxels
+
+A BinaryString, little-endian:
+
+| field | bytes |
+|---|---|
+| magic | `RTV1` |
+| slot entries | u8 count, then per entry: u8 slot, u16 base material (`Enum.Material` value), u8 red, green, blue, u8 flags (1: cleared), u8 name length, the MaterialVariant name |
+| chunks | u32 count, then per chunk: three i32 chunk coordinates (a chunk is 16 cells a side), then runs covering its 4096 cells in the order `(x * 16 + y) * 16 + z`: u16 length, u8 slot, u8 solid occupancy, u8 liquid occupancy (0 to 255 for 0 to 1) |
+
+Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (Terrain.MaxExtents) are dropped.
+
+## Slots and colours
+
+- Slot 0 is Air (draws nothing), 1 is Water, 2 to 22 the default materials, 23 to 63 custom materials. Which default material
+  sits in which slot is not documented: r-object uses the order of the MaterialColors blob, Grass first (own).
+- A default slot draws its MaterialColors colour; with default colours these are the colour key table of the Environmental
+  terrain guide. A slot entry (SetMaterialSlot) draws its tint, also over a default slot. A cleared or unset slot draws bright
+  purple, 255, 0, 255 (the shade is our own).
+- Roblox's terrain textures are not used: each material is its tint with a gentle brightness variation of our own, drawn
+  untextured (SmoothPlastic). MaterialVariants and TerrainDetail faces are not drawn on terrain yet.
+
+## Shape, water and grass (our own where the docs say nothing)
+
+- The surface is a surface net over the solid occupancy sampled at the cell centres, crossing at 0.5; normals follow the field.
+- Water is the surface between liquid cells and air, drawn with WaterColor, WaterTransparency and WaterReflectance (reflecting
+  the sky). Waves are two crossed sine trains whose trough-to-crest height is WaterWaveSize (at most 1) and which go up and down
+  WaterWaveSpeed times a minute (at most 100), drawn in 64 steps per cycle.
+- With Decoration on, the Grass material grows blades, 1.5 per square stud of ground facing up, GrassLength studs tall (0.1 to 1).
+  They sway gently with no wind and lean along GlobalWind as it grows.
