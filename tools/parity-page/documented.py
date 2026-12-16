@@ -11,7 +11,9 @@ and passes, the test's expected value coming from the docs or a Studio recording
 are the Studio recordings still to be made (probes.json here), each listed with its probe. Rerun this when the docs
 move on, and commit the result.
 """
+import html
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -106,6 +108,72 @@ TERRAIN_MATERIALS = ["Asphalt", "Basalt", "Brick", "Cobblestone", "Concrete", "C
 	"LeafyGrass", "Limestone", "Mud", "Pavement", "Rock", "Salt", "Sand", "Sandstone", "Slate", "Snow", "WoodPlanks", "Water"]
 
 
+# Guides whose sentences state how things look, by area
+GUIDES = {
+	"parts": ["parts/index.md"],
+	"materials": ["parts/materials.md"],
+	"meshes": ["parts/meshes.md", "parts/solid-modeling.md"],
+	"surfaces": ["parts/textures-decals.md"],
+	"lighting": ["environment/lighting.md"],
+	"lights": ["effects/light-sources.md"],
+	"sky": ["environment/atmosphere.md", "environment/clouds.md", "environment/skybox.md"],
+	"post": ["environment/post-processing-effects.md"],
+	"adornments": ["effects/highlighting.md"],
+	"vfx": ["effects/beams.md", "effects/trails.md", "effects/particle-emitters.md"],
+	"terrain": ["parts/terrain.md", "parts/custom-terrain-materials.md"],
+}
+
+# A sentence states a rule of the picture when it names a limit, a default or what shows, and is not about Studio's
+# editor (clicking, menus, windows)
+RULE = re.compile(r"\b(defaults? (?:to|value|is|of)|by default|range[sd]? (?:from|between|of|is)|between -?\d|clamp|maximum|minimum|"
+	r"at most|at least|exceed|capped|limit|only (?:render|appear|visible|work|appl|affect|show)|ignored|no effect|"
+	r"(?:not|never|stops?) (?:render|be visible|visible|shown|show|appear|cast|affect|draw)|invisible|fully (?:transparent|opaque)|"
+	r"renders?\b|rendered|glow|shadows?\b|reflect|blend|fades?\b|tint|brighter|darker|faces? the camera|repeats?\b|tiles?\b|"
+	r"stretch|degrees|studs\b|pixels?\b|per second|percent|%)", re.I)
+EDITOR = re.compile(r"\b(click|Explorer|Properties window|toolbar|menu|drag|hover|Toolbox|Asset Manager|upload|import|keyboard|"
+	r"press|tutorial|plugin|widget|ribbon|tab\b|dialog|Studio's|in Studio|test session|playtest|API\b|Blender|modell?ing application|Creator Store|Marketplace)", re.I)
+
+
+def plain(text):
+	"""Markdown and reference markup as plain words: `Class.Beam.Width0|Width0` -> Width0, [a](b) -> a."""
+	text = re.sub(r"`(?:Class|Enum|Datatype|Global|Library)\.([^`|]+)\|([^`]+)`", r"\2", text)
+	text = re.sub(r"`(?:Class|Datatype|Global|Library)\.([^`]+)`", r"\1", text)
+	text = re.sub(r"`Enum\.([^`]+)`", r"Enum.\1", text)
+	text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+	text = re.sub(r"<[^>]+>", " ", text)
+	text = html.unescape(text.replace("`", "").replace("**", ""))
+	return re.sub(r"\s+", " ", text).strip()
+
+
+def sentences(markdown):
+	"""The prose sentences of a page that state a rule: paragraphs and list items, no code, tables, headings or HTML."""
+	blocks, block, fenced = [], [], False
+	item = re.compile(r"^(\d+\.|[-*])\s+")
+	for line in markdown.splitlines() + [""]:
+		bare = line.strip()
+		if bare.startswith("```"):
+			fenced = not fenced
+			continue
+		if fenced:
+			continue
+		if not bare or bare.startswith(("#", "|", "<", "!", "---")) or item.match(bare):
+			if block:
+				blocks.append(" ".join(block))
+			block = [item.sub("", bare)] if item.match(bare) else []
+			continue
+		block.append(bare)
+	found = []
+	for para in blocks:
+		for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"(])", plain(para)):
+			if 25 <= len(sentence) <= 400 and sentence.endswith((".", "!")) and RULE.search(sentence) and not EDITOR.search(sentence):
+				found.append(sentence)
+	return found
+
+
+def words(text):
+	return re.findall(r"[a-z0-9]+", text.lower())
+
+
 def load(root, kind, name):
 	path = root / kind / f"{name}.yaml"
 	return yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
@@ -127,10 +195,15 @@ def main(checkout):
 	for area, title, classes in AREAS:
 		cases, seen = [], set()
 
-		def add(name, url, kind):
+		def add(name, url, kind, quote=None):
 			if name not in seen:
 				seen.add(name)
-				cases.append({"name": name, "kind": kind, "url": url})
+				cases.append({"name": name, "kind": kind, "url": url, **({"quote": " ".join(words(quote))} if quote else {})})
+
+		def statements(subject, text, url):
+			for sentence in sentences(text or ""):
+				short = sentence if len(sentence) <= 160 else sentence[:157].rsplit(" ", 1)[0] + "..."
+				add(f"{subject}: {short}", url, "documented rule", sentence)
 
 		for cls, wanted in classes:
 			page = load(root, "classes", cls)
@@ -147,6 +220,7 @@ def main(checkout):
 					raise SystemExit(f"documented: {cls}.{n} is not on its reference page")
 				url = f"{URL}/classes/{cls}#{n}"
 				add(f"{cls}.{n}", url, "property")
+				statements(f"{cls}.{n}", (p.get("summary") or "") + "\n\n" + (p.get("description") or ""), url)
 				enum = p["type"]
 				if (cls, n) == ("BasePart", "Material"):
 					# (each material in both generations: MaterialService.Use2022Materials)
@@ -165,9 +239,16 @@ def main(checkout):
 				if m not in methods:
 					raise SystemExit(f"documented: {cls}:{m} is not on its reference page")
 				add(f"{cls}:{m}()", f"{URL}/classes/{cls}#{m}", "method")
+				method = next(x for x in page["methods"] if x["name"].replace(":", ".").split(".")[-1] == m)
+				statements(f"{cls}:{m}()", method.get("description"), f"{URL}/classes/{cls}#{m}")
+			if wanted is None:
+				statements(cls, page.get("description"), f"{URL}/classes/{cls}")
 		if area == "terrain":
 			for item in TERRAIN_MATERIALS:
 				add(f"Terrain material {item}", f"{URL}/enums/Material", "enum item")
+		for guide in GUIDES.get(area, []):
+			text = re.sub(r"^---.*?---", "", (checkout / "content/en-us" / guide).read_text(encoding="utf-8"), count=1, flags=re.S)
+			statements(guide.removesuffix(".md"), text, f"https://create.roblox.com/docs/{guide.removesuffix('.md')}")
 		areas.append({"id": area, "name": title, "cases": cases})
 	out = {
 		"source": {"repo": "github.com/Roblox/creator-docs", "commit": commit, "studio": studio},

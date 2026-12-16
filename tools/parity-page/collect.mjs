@@ -106,15 +106,30 @@ export function quoted(doc, known = new Set()) {
 
 // A documented case's key: its name up to a parenthesised remark ("Material.Neon (2022 materials)": "Material.Neon")
 const keyOf = (name) => name.replace(/\s*\(.*\)$/, '');
+// A documented rule (a sentence the docs state) is its own key: only a test that quotes it covers it
+const caseKey = (c) => (c.quote ? c.name : keyOf(c.name));
+// How many words of a documented rule a test must quote, in order, to cover it
+const QUOTED_WORDS = 6;
+
+// Whether a test's comments, as lowercase words, quote `quote` (a rule's lowercase words): QUOTED_WORDS of them in a row,
+// or all of a shorter one
+export function quotes(text, quote) {
+	const w = quote.split(' ');
+	const n = Math.min(QUOTED_WORDS, w.length);
+	for (let i = 0; i + n <= w.length; i++) if (text.includes(` ${w.slice(i, i + n).join(' ')} `)) return true;
+	return false;
+}
+const lowerWords = (text) => ` ${(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ')} `;
 
 export function documentedCategory(results, documented, probes) {
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
 	const areaOfKey = new Map();
 	for (const area of documented.areas) for (const c of area.cases) {
-		const key = keyOf(c.name);
+		const key = caseKey(c);
 		if (!areaOfKey.has(key)) areaOfKey.set(key, area.id);
 	}
 	const covered = new Set();
+	const rules = documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id })));
 	let doctests = 0;
 	for (const [module, fallback] of DOC_TESTS) {
 		const path = `${SRC}/${module.replace('::', '/')}.rs`;
@@ -123,7 +138,9 @@ export function documentedCategory(results, documented, probes) {
 		const ran = [...results].filter(([test]) => test.startsWith(prefix));
 		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 		for (const t of sourceTests(readFileSync(join(ROOT, path), 'utf8'))) {
+			const text = lowerWords(t.doc);
 			const keys = [...quoted(t.doc, areaOfKey)].filter((k) => areaOfKey.has(k));
+			for (const rule of rules) if (!covered.has(rule.key) && quotes(text, rule.quote)) covered.add(rule.key);
 			for (const k of keys) covered.add(k);
 			const area = areas.get(keys.length ? areaOfKey.get(keys[0]) : fallback);
 			const result = results.get(`${prefix}${t.fn}`);
@@ -143,7 +160,7 @@ export function documentedCategory(results, documented, probes) {
 	}
 	let members = 0, uncovered = 0;
 	const groups = [...areas.values()].map((area) => {
-		const misses = area.cases.filter((c) => !covered.has(keyOf(c.name)));
+		const misses = area.cases.filter((c) => !covered.has(caseKey(c)));
 		members += area.cases.length;
 		uncovered += misses.length;
 		const failing = [
@@ -166,8 +183,8 @@ export function documentedCategory(results, documented, probes) {
 		match: 'What Roblox documents about the 3D objects r-object draws, checked against the docs or a Studio recording.',
 		roblox: `Roblox's API reference (${src.repo} ${src.commit.slice(0, 8)}, Studio ${src.studio})`,
 		how: [
-			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, ${members} in all, from Roblox's API reference, and ${probeCases} scenes queued for recording in an unmodified Studio through its public API (each listed with "(Studio)").`,
-			`A test that quotes the docs, or reads a Studio recording made through the public API, is a case of its own and matches when it passes; it stands in for the members it quotes (${doctests} such tests). A member no test quotes is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
+			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in an unmodified Studio through its public API (each listed with "(Studio)").`,
+			`A test that quotes the docs, or reads a Studio recording made through the public API, is a case of its own and matches when it passes; it stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
 			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
 		],
 		groups,

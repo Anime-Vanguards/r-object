@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collect, DOC_TESTS, MODULES, quoted, readLogs, sourceTests } from '../parity-page/collect.mjs';
+import { collect, DOC_TESTS, MODULES, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
 import { validate, validateResults } from '../parity-page/render.mjs';
 import { ALLOWED_SOURCE, boardCategory, caseResults, percent } from './page.mjs';
 
@@ -202,4 +202,11 @@ test('test logs are read from the shard runner\'s lines and from plain cargo tes
 	writeFileSync(join(dir, 'shard.log'), 'ok render::a::x\nfailed render::a::y\n');
 	writeFileSync(join(dir, 'cargo.txt'), 'test render::b::z ... ok\ntest render::b::w ... FAILED\ntest render::b::v ... ignored, slow\n');
 	assert.deepEqual([...readLogs(dir)].sort(), [['render::a::x', 'ok'], ['render::a::y', 'failed'], ['render::b::v', 'ignored'], ['render::b::w', 'failed'], ['render::b::z', 'ok']]);
+});
+
+test('a documented sentence is covered only by a test that quotes six of its words in a row', () => {
+	const rule = 'sets whether the sun moon and stars will render in the skybox';
+	assert.ok(quotes(' sky celestialbodiesshown sets whether the sun moon and stars will render ', rule));
+	assert.ok(!quotes(' the sun moon and stars ', rule));
+	assert.ok(quotes(' defaults to 21 ', 'defaults to 21'));
 });
