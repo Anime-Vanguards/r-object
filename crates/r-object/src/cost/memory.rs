@@ -355,6 +355,8 @@ struct TextureWanted {
 	uri: String,
 	/// Whether any reference uses this texture as a normal map.
 	is_normal: bool,
+	/// Whether any reference reads it Pixelated, so uncompressed (Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets").
+	uncompressed: bool,
 	/// Reference count across the scene.
 	references: u64,
 }
@@ -435,6 +437,7 @@ impl MemoryCollector {
 				.and_modify(|existing| {
 					existing.references = existing.references.max(item.references);
 					existing.is_normal |= item.is_normal;
+					existing.uncompressed |= item.uncompressed;
 				})
 				.or_insert(item);
 		}
@@ -516,7 +519,7 @@ impl MemoryCollector {
 				}
 				continue;
 			};
-			let entry = build_texture_entry(id, item.references, item.is_normal, info);
+			let entry = build_texture_entry(id, item.references, item.is_normal, item.uncompressed, info);
 			tex_mem.loaded += 1;
 			tex_mem.file_bytes += entry.file_bytes;
 			tex_mem.rgba8_base_bytes += entry.rgba8_base_bytes;
@@ -704,6 +707,11 @@ fn parse_pack_xml(bytes: &[u8]) -> Option<PackMaps> {
 }
 
 fn add_uri(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool) {
+	add_map(out, uri, is_normal, false);
+}
+
+/// [`add_uri`] for a map that may be read uncompressed (a Pixelated Decal, Texture or SurfaceAppearance).
+fn add_map(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool, uncompressed: bool) {
 	let trimmed = uri.trim();
 	if trimmed.is_empty() {
 		return;
@@ -713,10 +721,12 @@ fn add_uri(out: &mut BTreeMap<String, TextureWanted>, uri: &str, is_normal: bool
 		.and_modify(|item| {
 			item.references += 1;
 			item.is_normal |= is_normal;
+			item.uncompressed |= uncompressed;
 		})
 		.or_insert_with(|| TextureWanted {
 			uri: trimmed.to_string(),
 			is_normal,
+			uncompressed,
 			references: 1,
 		});
 }
@@ -733,7 +743,12 @@ fn collect_scene_textures(
 		}
 		for decal in &part.decals {
 			if !decal.texture.is_empty() {
-				add_uri(out, &decal.texture, false);
+				add_map(out, &decal.texture, false, decal.surface.pixelated);
+			}
+			for (map, is_normal) in [(&decal.surface.normal_map, true), (&decal.surface.metalness_map, false), (&decal.surface.roughness_map, false), (&decal.surface.emissive_mask, false)] {
+				if let Some(uri) = map {
+					add_map(out, uri, is_normal, decal.surface.pixelated);
+				}
 			}
 		}
 		if let Some(appearance) = &part.surface_appearance {
@@ -749,7 +764,7 @@ fn collect_scene_textures(
 				for (map, is_normal) in explicit {
 					if let Some(uri) = map {
 						any = true;
-						add_uri(out, uri, is_normal);
+						add_map(out, uri, is_normal, appearance.pixelated);
 					}
 				}
 				if !any && let Some(pack) = appearance.texture_pack.as_deref() {
@@ -926,7 +941,7 @@ fn block_bytes_for(w: u32, h: u32, bw: u32, bh: u32, bytes_per_block: u64) -> u6
 	u64::from(w.div_ceil(bw)) * u64::from(h.div_ceil(bh)) * bytes_per_block
 }
 
-fn build_texture_entry(id: String, references: u64, is_normal: bool, info: &TextureInfo) -> TextureEntry {
+fn build_texture_entry(id: String, references: u64, is_normal: bool, uncompressed: bool, info: &TextureInfo) -> TextureEntry {
 	let rgba8_base_bytes = u64::from(info.width.max(1)) * u64::from(info.height.max(1)) * 4 * u64::from(info.depth.max(1)) * u64::from(info.layers.max(1));
 	let rgba8_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| u64::from(w) * u64::from(h) * 4);
 	let (bc_block_bytes, desktop_bc_format) = match info.format.block_bytes() {
@@ -937,6 +952,8 @@ fn build_texture_entry(id: String, references: u64, is_normal: bool, info: &Text
 	let desktop_bc_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, bc_block_bytes));
 	let (etc2_block_bytes, mobile_etc2_format) = if info.has_alpha { (16u64, "etc2_rgba8") } else { (8u64, "etc2_rgb8") };
 	let mobile_etc2_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, etc2_block_bytes));
+	let (desktop_bc_format, desktop_bc_mip_bytes, mobile_etc2_format, mobile_etc2_mip_bytes) =
+		if uncompressed && info.format.block_bytes().is_none() { ("rgba8", rgba8_mip_bytes, "rgba8", rgba8_mip_bytes) } else { (desktop_bc_format, desktop_bc_mip_bytes, mobile_etc2_format, mobile_etc2_mip_bytes) };
 	TextureEntry {
 		id,
 		references,
@@ -1242,6 +1259,37 @@ mod tests {
 		assert_eq!(normal.desktop_bc_format, "bc3");
 		assert_eq!(normal.desktop_bc_mip_bytes, 5_488);
 		assert_eq!(report.textures.desktop_bc_mip_bytes, 2_744 + 5_488);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets to avoid compression artifacts. At the same resolution, these
+	/// textures can use more memory than compressed textures in the default mode." A Pixelated decal's image and its PBR maps are priced
+	/// as RGBA8; the same image on a Default decal as BC1.
+	#[test]
+	fn pixelated_decal_maps_are_priced_uncompressed() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-pixelated-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let uri = |name: &str| {
+			let path = dir.join(name);
+			write_png(&path, 64, 64, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		};
+		let (sharp, smooth, roughness) = (uri("sharp.png"), uri("smooth.png"), uri("roughness.png"));
+		let mut model = ModelBuilder::new("Pixels");
+		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(sharp.as_str())).with_property("RoughnessMap", ContentId::from(roughness.as_str())).with_property("ResampleMode", Enum::from_u32(1)));
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(smooth.as_str())).with_property("Face", Enum::from_u32(1)));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		let entry = |name: &str| report.textures.top.iter().find(|e| e.id.contains(name)).unwrap_or_else(|| panic!("{name}: {:?}", report.textures.top.iter().map(|e| &e.id).collect::<Vec<_>>()));
+		for name in ["sharp.png", "roughness.png"] {
+			assert_eq!((entry(name).desktop_bc_format, entry(name).mobile_etc2_format), ("rgba8", "rgba8"), "{name}");
+			assert_eq!(entry(name).desktop_bc_mip_bytes, entry(name).rgba8_mip_bytes, "{name}");
+		}
+		assert_eq!(entry("smooth.png").desktop_bc_format, "bc1");
+		assert_eq!(entry("smooth.png").desktop_bc_mip_bytes, 2_744);
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 

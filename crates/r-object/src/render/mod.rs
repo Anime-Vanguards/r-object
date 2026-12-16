@@ -6896,11 +6896,12 @@ impl Renderer {
 				}
 				// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
 				// on a ball's face, whose far edges r-object's repeating sampler drew red)
-				let uri = decal.texture.to_string();
-				// Pin the ready texture through binding. A second cache lookup could start a new load.
 				let surface = &decal.surface;
-				let maps = [(&surface.normal_map, TextureUse::Normal), (&surface.metalness_map, TextureUse::Scalar), (&surface.roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (map.to_string(), usage)));
-				let emissive = surface.emissive_mask.as_deref().map(texels::mask_key);
+				let key = |uri: String| if surface.pixelated { texels::raw_key(&uri) } else { uri };
+				let uri = key(decal.texture.to_string());
+				// Pin the ready texture through binding. A second cache lookup could start a new load.
+				let maps = [(&surface.normal_map, TextureUse::Normal), (&surface.metalness_map, TextureUse::Scalar), (&surface.roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (key(map.to_string()), usage)));
+				let emissive = surface.emissive_mask.as_deref().map(|mask| key(texels::mask_key(mask)));
 				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
 				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
 					out.streaming = true;
@@ -7027,7 +7028,7 @@ impl Renderer {
 					glass: false,
 					decal_order: (part_index, decal.z_index, decal_index as u32),
 					highlight_only: false,
-					on_top: None,
+					on_top: part.adorned.and_then(|adorned| adorned.on_top),
 					occludes: true,
 				});
 			}
@@ -9504,7 +9505,7 @@ impl Renderer {
 			(trans, st_decals)
 		};
 		see_through_decals.sort_by_key(|draw| draw.decal_order);
-		transparent.extend(see_through_decals.into_iter().map(|draw| (camera.depth(draw.center) + PART_SORT_BACK, Blended::Decal(draw))));
+		transparent.extend(see_through_decals.into_iter().map(|draw| (part_depth(&camera, draw), Blended::Decal(draw))));
 		transparent.extend(beam_view.draws.iter().filter(|draw| prepared.beam_textures[draw.beam].is_some() && !hidden_beams.contains(&draw.beam)).map(|draw| (camera.depth(draw.center), Blended::Beam(draw))));
 		transparent.extend(trail_view.draws.iter().filter(|draw| prepared.trail_textures[draw.trail].is_some()).map(|draw| (camera.depth(draw.center), Blended::Trail(draw))));
 		stats.missing.extend(particle_missing);
@@ -10067,7 +10068,7 @@ impl Renderer {
 					Blended::Decal(draw) => {
 						trans_state = TransState::None;
 						cur_bg1 = 0;
-						pass.set_pipeline(self.pipelines.decal(samples, draw.mesh.bind.is_some()));
+						pass.set_pipeline(if draw.on_top.is_some() { self.pipelines.decal_on_top(samples) } else { self.pipelines.decal(samples, draw.mesh.bind.is_some()) });
 						self.draw_decal(pass, groups, draw);
 					}
 					Blended::Beam(draw) => {
@@ -10923,6 +10924,8 @@ impl Renderer {
 				let [color, normal, metalness, roughness, pack_emissive] =
 					pack_or(appearance.texture_pack.as_ref(), [appearance.color_map.clone(), appearance.normal_map.clone(), appearance.metalness_map.clone(), appearance.roughness_map.clone(), None]);
 				let emissive = appearance.emissive_mask.as_ref().and_then(|mask| pack_emissive.or_else(|| Some(texels::mask_key(mask))));
+				let key = |map: Option<String>| if appearance.pixelated { map.map(|map| texels::raw_key(&map)) } else { map };
+				let [color, normal, metalness, roughness, emissive] = [color, normal, metalness, roughness, emissive].map(key);
 				// a mask image glows by its red channel alone, as a pack's third layer holds it (sa-emission-sweep:
 				// the portal atlas, red 55 and blue 191 on average, glows gray under a white map, Studio 109 against
 				// r-object's 116 / 39 / 211; a uniform (76, 18, 30) image as one of 76)

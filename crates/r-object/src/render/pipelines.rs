@@ -137,11 +137,13 @@ pub enum Key {
 	/// mesh's, `vs_decal_bind`?)
 	Decal(u32, bool),
 	Sky(u32),
+	/// A decal of an adornment drawn on top of everything (HandleAdornment.AlwaysOnTop), by sample count.
+	DecalOnTop(u32),
 }
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 82;
+	const COUNT: usize = 85;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -156,6 +158,7 @@ impl Key {
 			Key::Coverage(samples, double_sided) => Key::Coverage(listed(samples), double_sided),
 			Key::Decal(samples, bind_pose) => Key::Decal(listed(samples), bind_pose),
 			Key::Sky(samples) => Key::Sky(listed(samples)),
+			Key::DecalOnTop(samples) => Key::DecalOnTop(listed(samples)),
 			other => other,
 		}
 	}
@@ -209,6 +212,7 @@ impl Key {
 			Key::BloomBlurAdd => 60,
 			Key::AoFirstSample => 75,
 			Key::SunMomentsArray => 61,
+			Key::DecalOnTop(samples) => 82 + sample(samples),
 		}
 	}
 
@@ -245,6 +249,7 @@ impl Key {
 			}
 		}
 		keys.extend(SAMPLE_COUNTS.map(Key::Sky));
+		keys.extend(SAMPLE_COUNTS.map(Key::DecalOnTop));
 		keys
 	}
 }
@@ -891,6 +896,7 @@ impl Pipelines {
 			Key::Decal(samples, false) => self.mesh_pipeline(samples, "fs_decal", back, Some(premultiplied), false, all),
 			Key::Decal(samples, true) => self.mesh_pipeline_from("vs_decal_bind", &[Vertex::layout(), Vertex::bind_layout()], samples, "fs_decal", back, Some(premultiplied), false, all),
 			Key::Sky(samples) => self.sky_pipeline(samples),
+			Key::DecalOnTop(samples) => self.mesh_pipeline_compare("vs_main", &[Vertex::layout()], samples, "fs_decal", back, Some(premultiplied), false, all, wgpu::CompareFunction::Always),
 		}
 	}
 
@@ -1008,6 +1014,11 @@ impl Pipelines {
 	#[allow(clippy::too_many_arguments)]
 	fn mesh_pipeline_from(&self, vertex: &str, buffers: &[wgpu::VertexBufferLayout], samples: u32, entry: &str, cull: Option<wgpu::Face>, blend: Option<wgpu::BlendState>, write_depth: bool, write_mask: wgpu::ColorWrites) -> wgpu::RenderPipeline {
 		let depth_compare = if entry == ON_TOP { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::GreaterEqual };
+		self.mesh_pipeline_compare(vertex, buffers, samples, entry, cull, blend, write_depth, write_mask, depth_compare)
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn mesh_pipeline_compare(&self, vertex: &str, buffers: &[wgpu::VertexBufferLayout], samples: u32, entry: &str, cull: Option<wgpu::Face>, blend: Option<wgpu::BlendState>, write_depth: bool, write_mask: wgpu::ColorWrites, depth_compare: wgpu::CompareFunction) -> wgpu::RenderPipeline {
 		let module = self.module(Module::Mesh);
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some(entry),
@@ -1455,6 +1466,11 @@ impl Pipelines {
 	/// `bind_pose`: on a posed skinned mesh, projected from its bind pose (its bind vertices in slot 1).
 	pub fn decal(&self, samples: u32, bind_pose: bool) -> &wgpu::RenderPipeline {
 		self.get(Key::Decal(samples, bind_pose))
+	}
+
+	/// The decal pipeline that ignores depth, for the picture of an adornment drawn on top.
+	pub fn decal_on_top(&self, samples: u32) -> &wgpu::RenderPipeline {
+		self.get(Key::DecalOnTop(samples))
 	}
 
 	pub fn sky(&self, samples: u32) -> &wgpu::RenderPipeline {

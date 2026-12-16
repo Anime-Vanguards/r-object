@@ -432,6 +432,16 @@ enum Colour {
 /// What [`mask_key`] puts before an EmissiveMask image's URI.
 pub(super) const MASK_PREFIX: &str = "r-object-mask:";
 
+/// What [`raw_key`] puts before the key of a map that is read uncompressed.
+pub(super) const RAW_PREFIX: &str = "r-object-raw:";
+
+/// The key of a map of a Decal, Texture or SurfaceAppearance whose ResampleMode is Pixelated: Decal.ResampleMode, "Pixelated mode uses
+/// uncompressed texture assets to avoid compression artifacts." Only an asset's levels are block-compressed, so other keys stay as they are.
+pub(super) fn raw_key(key: &str) -> String {
+	let asset = matches!(r_object_assets::ContentId::parse(key.strip_prefix(MASK_PREFIX).unwrap_or(key)), Ok(r_object_assets::ContentId::Asset { .. }));
+	if asset { format!("{RAW_PREFIX}{key}") } else { key.to_string() }
+}
+
 /// The texture key of a SurfaceAppearance's EmissiveMask image (an asset; other content by its own URI): the image
 /// read as a single-channel map, its red box-filtered on the stored values into the smaller levels (BC4 where the device
 /// takes it).
@@ -455,24 +465,25 @@ fn mask_layer(mut image: r_object_image::Image, bc: bool) -> r_object_image::Ima
 impl super::Renderer {
 	/// The image a texture key draws, before [`uploadable`]: its upload with r-object's own mips.
 	pub(super) fn texture_image(&self, uri: &str, usage: TextureUse) -> Result<Made> {
+		let (raw, uri) = uri.strip_prefix(RAW_PREFIX).map_or((false, uri), |rest| (true, rest));
 		// an EmissiveMask image (mask_key): its level 0, its red box-filtered into the smaller levels
 		if let Some(mask) = uri.strip_prefix(MASK_PREFIX) {
 			let fetched = self.assets.fetch(mask).map_err(|error| anyhow::anyhow!("{error}"))?;
 			let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
-			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc()) });
+			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
 		}
 		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
 		let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
-		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, if asset { Colour::Asset } else { Colour::ImageFile })? })
+		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, if asset { Colour::Asset } else { Colour::ImageFile }, raw)? })
 	}
 
 	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit
 	/// PNG, r_object_image::png_rows): neither the upload decoded nor any of its levels uncompressed is then
 	/// held whole, only the levels' blocks (a 4096² map's 64 MB of texels, 112 MB while an RGB PNG's
 	/// were widened to RGBA8, for each of a variant's maps at once). The same texels as decoding it whole.
-	fn upload_levels(&self, uri: &str, bytes: &[u8], usage: TextureUse, colour: Colour) -> Result<r_object_image::Image> {
+	fn upload_levels(&self, uri: &str, bytes: &[u8], usage: TextureUse, colour: Colour, raw: bool) -> Result<r_object_image::Image> {
 		if let Some(mut rows) = r_object_image::png_rows(bytes)
-			&& let Some(mut chain) = self.plan(usage, colour).rows(rows.width(), rows.height())
+			&& let Some(mut chain) = self.plan(usage, colour, raw).rows(rows.width(), rows.height())
 		{
 			while let Some(row) = rows.next_row().map_err(|error| anyhow::anyhow!("{uri}: {error}"))? {
 				chain.push(row);
@@ -480,16 +491,16 @@ impl super::Renderer {
 			return Ok(chain.finish(rows.has_alpha()));
 		}
 		let image = r_object_image::decode(bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
-		Ok(self.chain(image, usage, colour))
+		Ok(self.chain(image, usage, colour, raw))
 	}
 
 	/// How an upload drawn as `usage` (its colour by `colour`'s chain) takes its levels, block-compressed
 	/// where the device takes it: colour by `colour`, a normal map's renormalised normals as BC5, a single-channel map's
 	/// box as BC4, data
-	/// a box, RGBA8.
-	fn plan(&self, usage: TextureUse, colour: Colour) -> Plan {
+	/// a box, RGBA8. A `raw` upload (a Pixelated map, [`raw_key`]) is never block-compressed.
+	fn plan(&self, usage: TextureUse, colour: Colour, raw: bool) -> Plan {
 		use r_object_image::{MipFilter, MipSpace, PixelFormat};
-		let bc = self.gpu.supports_bc();
+		let bc = self.gpu.supports_bc() && !raw;
 		let compressed = |format: PixelFormat| if bc { format } else { PixelFormat::Rgba8 };
 		match usage {
 			TextureUse::Color => match colour {
@@ -506,11 +517,11 @@ impl super::Renderer {
 	/// Each but an image file's colour is made a few rows at a time (r_object_image::generate_mips_encoded,
 	/// [`normal_chain`]): the same texels as their whole chains, without holding those (a 4096² map's
 	/// levels and float copies took 200-450 MB a map while its pack was made).
-	fn chain(&self, mut image: r_object_image::Image, usage: TextureUse, colour: Colour) -> r_object_image::Image {
+	fn chain(&self, mut image: r_object_image::Image, usage: TextureUse, colour: Colour, raw: bool) -> r_object_image::Image {
 		if image.format != r_object_image::PixelFormat::Rgba8 || image.levels.len() > 1 {
 			return image;
 		}
-		match self.plan(usage, colour) {
+		match self.plan(usage, colour, raw) {
 			Plan::Client => {
 				r_object_image::generate_mips_client(&mut image);
 				image
@@ -583,21 +594,15 @@ mod tests {
 		assert_eq!((levels[1].row, levels[1].padded, levels[1].rows, levels[1].offset), (200, 256, 1, 3 * 512));
 	}
 
-	/// A SurfaceAppearance's EmissiveMask image is drawn as its red alone, box-filtered on the stored values into the
-	/// smaller levels (`mask_key`): a red checker of 0 and
-	/// 255 under blue, green and a varying alpha reads 127.5 at every level above 0, where a colour map's chain in linear
-	/// light would read 188.
-	#[test]
-	fn emissive_masks_box_filter_their_red() {
-		let state = std::env::temp_dir().join(format!("r-object-emissive-mask-{}", std::process::id()));
+	/// A renderer reading assets offline from a cache under the temporary folder `name` that holds `uri` as a 16 x 16 PNG of `rgba`.
+	fn seeded(name: &str, uri: &str, rgba: &[u8]) -> (super::super::Renderer, std::path::PathBuf) {
+		let state = std::env::temp_dir().join(format!("r-object-{name}-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&state);
 		std::fs::create_dir_all(&state).unwrap();
 		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.join("no-studio")), ..r_object_assets::AssetConfig::new(&state) };
 		let renderer = super::super::Renderer::new(super::super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer");
-		let uri = "rbxassetid://7171717";
-		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| [if (index % 16 + index / 16) % 2 == 0 { 255 } else { 0 }, 90, 200, (index * 7 % 256) as u8]).collect();
-		let png = state.join("mask.png");
-		crate::output::write_png(&png, 16, 16, &rgba, true).unwrap();
+		let png = state.join("image.png");
+		crate::output::write_png(&png, 16, 16, rgba, true).unwrap();
 		// the asset cache's layout (r_object_assets: FNV-1a 128 of the URI)
 		let mut hash = 0x6c62272e07bb014262b821756295c58du128;
 		for byte in uri.as_bytes() {
@@ -610,6 +615,18 @@ mod tests {
 		let bytes = std::fs::read(&png).unwrap();
 		std::fs::write(dir.join(format!("{hex}.bin")), &bytes).unwrap();
 		std::fs::write(dir.join(format!("{hex}.json")), serde_json::json!({"uri": uri, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
+		(renderer, state)
+	}
+
+	/// A SurfaceAppearance's EmissiveMask image is drawn as its red alone, box-filtered on the stored values into the
+	/// smaller levels (`mask_key`): a red checker of 0 and
+	/// 255 under blue, green and a varying alpha reads 127.5 at every level above 0, where a colour map's chain in linear
+	/// light would read 188.
+	#[test]
+	fn emissive_masks_box_filter_their_red() {
+		let uri = "rbxassetid://7171717";
+		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| [if (index % 16 + index / 16) % 2 == 0 { 255 } else { 0 }, 90, 200, (index * 7 % 256) as u8]).collect();
+		let (renderer, state) = seeded("emissive-mask", uri, &rgba);
 
 		let key = mask_key(uri);
 		assert_ne!(key, uri);
@@ -624,6 +641,33 @@ mod tests {
 			let mean = red.iter().sum::<f32>() / red.len() as f32;
 			assert!((mean - 127.5).abs() < 3.0, "level {level}: red {mean}");
 		}
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets to avoid compression artifacts." Every map of a Pixelated
+	/// asset is read as RGBA8, never block-compressed, under a key of its own, and is fetched as the asset itself.
+	#[test]
+	fn pixelated_maps_are_read_uncompressed() {
+		let uri = "rbxassetid://7272727";
+		let rgba: Vec<u8> = (0..16 * 16u32).flat_map(|index| [(index * 37 % 256) as u8, (index * 91 % 256) as u8, (index * 13 % 256) as u8, 255]).collect();
+		let (renderer, state) = seeded("pixelated", uri, &rgba);
+		let key = raw_key(uri);
+		assert!(key.starts_with(RAW_PREFIX) && key != uri);
+		assert_eq!(super::super::downloads::key_source(&key), uri);
+		assert_eq!(super::super::downloads::key_source(&raw_key(&mask_key(uri))), uri);
+		assert_eq!(raw_key("rbxasset://textures/x.png"), "rbxasset://textures/x.png");
+		for usage in [TextureUse::Color, TextureUse::Normal, TextureUse::Scalar] {
+			let image = renderer.texture_image(&key, usage).expect("the upload").into_image();
+			assert!(!image.format.is_block_compressed(), "{usage:?}: {:?}", image.format);
+			match renderer.plan(usage, Colour::Asset, true) {
+				Plan::Chain(_, _, format) => assert!(!format.is_block_compressed(), "{usage:?}: {format:?}"),
+				Plan::Normal(bc) => assert!(!bc, "{usage:?}"),
+				Plan::Client => {}
+			}
+		}
+		let mask = renderer.texture_image(&raw_key(&mask_key(uri)), TextureUse::Color).expect("the mask").into_image();
+		assert!(!mask.format.is_block_compressed(), "mask: {:?}", mask.format);
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
 	}

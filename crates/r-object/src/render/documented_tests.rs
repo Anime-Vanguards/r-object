@@ -409,6 +409,30 @@ fn an_adornment_always_on_top_shows_through_a_wall() {
 	assert!(nearer_wins(2, 1) && !nearer_wins(1, 2));
 }
 
+/// HandleAdornment.AlwaysOnTop on an ImageHandleAdornment: "If true, forces this adornment to render on top of all 3D objects in the
+/// workspace."; ImageHandleAdornment.ImageContent: "The rendered image is tinted by the inherited HandleAdornment.Color3 property".
+#[test]
+fn an_image_adornment_always_on_top_shows_through_a_wall() {
+	let studio = Studio::new("image-on-top");
+	let white = studio.flat("white.dds", [255; 4]);
+	let image = |on_top: bool, z_index: i32| InstanceBuilder::new("ImageHandleAdornment").with_property("Image", white.clone()).with_property("Size", rbx_dom_weak::types::Vector2::new(3.0, 3.0)).with_property("AlwaysOnTop", on_top).with_property("ZIndex", z_index);
+	let shown = |builder: InstanceBuilder, wall: bool| {
+		let mut model = ModelBuilder::new("Docs");
+		let root = model.model;
+		if wall {
+			model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(6.0, 6.0, 0.5), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -3.0)), color: [0; 3], ..Default::default() });
+		}
+		let target = model.part(&PartSpec { name: "Target".into(), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
+		let adornment = model.child(root, builder.with_property("Color3", Color3::new(1.0, 1.0, 1.0)));
+		model.set(adornment, "Adornee", target);
+		pixel(&studio.red(model, 0.0, daylight), 48, 48)
+	};
+	assert!(shown(image(false, 1), false) > 60, "the image shows without a wall");
+	assert!(shown(image(false, 1), true) < 10, "behind the wall without AlwaysOnTop");
+	assert!(shown(image(true, -1), true) < 10, "ZIndex -1 overrides AlwaysOnTop");
+	assert!(shown(image(true, 1), true) > 60, "on top of the wall");
+}
+
 /// LineHandleAdornment.Thickness: "The thickness of the line in pixels."
 #[test]
 fn a_line_is_as_many_pixels_wide_near_and_far() {
@@ -477,4 +501,73 @@ fn particles_keep_what_they_were_emitted_with() {
 	let (older, newer) = (&particles[0], &particles[1]);
 	assert!((older.velocity.length() - 2.0).abs() < 1e-3 && (newer.velocity.length() - 9.0).abs() < 1e-3, "{} and {}", older.velocity, newer.velocity);
 	assert!((older.rotation.abs() - 15.0).abs() < 0.2 && (newer.rotation.abs() - 82.5).abs() < 0.6, "turned {} and {}", older.rotation, newer.rotation);
+}
+
+/// Union mesh data (CSGMDL version 2, XOR-obfuscated as the mesh crate reads it) of one quad of these corners facing `normal`.
+fn one_face_union(corners: [Vec3; 4], normal: Vec3) -> Vec<u8> {
+	const KEY: [u8; 31] = [86, 46, 110, 88, 49, 32, 48, 4, 52, 105, 12, 119, 12, 1, 94, 0, 26, 96, 55, 105, 29, 82, 43, 7, 79, 36, 89, 101, 83, 4, 122];
+	let mut bytes = b"CSGMDL".to_vec();
+	let word = |bytes: &mut Vec<u8>, value: u32| bytes.extend_from_slice(&value.to_le_bytes());
+	word(&mut bytes, 2);
+	bytes.extend_from_slice(&[0xAB; 32]);
+	word(&mut bytes, 4);
+	word(&mut bytes, 84);
+	for (index, corner) in corners.iter().enumerate() {
+		for value in corner.to_array().into_iter().chain(normal.to_array()) {
+			bytes.extend_from_slice(&value.to_le_bytes());
+		}
+		bytes.extend_from_slice(&[255; 4]);
+		word(&mut bytes, index as u32 % 6 + 1);
+		bytes.extend_from_slice(&[0; 8 + 16]);
+		for value in [1.0f32, 0.0, 0.0] {
+			bytes.extend_from_slice(&value.to_le_bytes());
+		}
+		bytes.extend_from_slice(&[0; 16]);
+	}
+	word(&mut bytes, 6);
+	let winding = if (corners[1] - corners[0]).cross(corners[2] - corners[0]).dot(normal) > 0.0 { [0u32, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] };
+	for index in winding {
+		word(&mut bytes, index);
+	}
+	for (offset, byte) in bytes.iter_mut().enumerate() {
+		*byte ^= KEY[offset % KEY.len()];
+	}
+	bytes
+}
+
+/// G:parts/solid-modeling: "PartOperations always have boxmapped UVs, which means each face will have the material/texture/decal from
+/// one direction (one of -x, +x, -y, +y, -z, +z) applied to it." A union's one slanted face, seen from -Z, with a white Front (-Z) decal
+/// and a red Top (+Y) decal drawn after it: it takes the Front one alone while it faces more to -Z than up, the Top one alone once it
+/// faces more up.
+#[test]
+fn a_unions_face_takes_the_decal_of_one_direction() {
+	let studio = Studio::new("union-boxmap");
+	let (white, red) = (studio.flat("white.dds", [255; 4]), studio.flat("red.dds", [255, 0, 0, 255]));
+	let shown = |normal: Vec3| {
+		let along = Vec3::X.cross(normal).normalize();
+		let corners = [-Vec3::X - along, Vec3::X - along, Vec3::X + along, -Vec3::X + along];
+		let extent = corners.iter().fold(Vec3::ZERO, |most, corner| most.max(corner.abs())) * 2.0;
+		let mut model = ModelBuilder::new("Docs");
+		let root = model.model;
+		let union = model.child(
+			root,
+			InstanceBuilder::new("UnionOperation")
+				.with_property("CFrame", cframe(Affine3A::IDENTITY))
+				.with_property("Size", Vector3::new(extent.x, extent.y, extent.z))
+				.with_property("InitialSize", Vector3::new(extent.x, extent.y, extent.z))
+				.with_property("UsePartColor", true)
+				.with_property("Color", Color3::new(0.0, 0.0, 0.0))
+				.with_property("MeshData", rbx_dom_weak::types::BinaryString::from(one_face_union(corners, normal))),
+		);
+		for (face, image) in [(5u32, &white), (1, &red)] {
+			model.child(union, InstanceBuilder::new("Decal").with_property("Texture", image.clone()).with_property("Face", Enum::from_u32(face)));
+		}
+		let picture = studio.picture(&lit(model, daylight), 0.0);
+		let at = (48 * SIDE + 48) * 4;
+		(picture[at] as i32, picture[at + 1] as i32)
+	};
+	let (red_front, green_front) = shown(Vec3::new(0.0, 0.6, -0.8));
+	assert!(green_front > 100 && red_front > 100, "facing more to -Z: the white Front decal alone, red {red_front} green {green_front}");
+	let (red_top, green_top) = shown(Vec3::new(0.0, 0.8, -0.6));
+	assert!(red_top > 100 && green_top < 30, "facing more up: the red Top decal, red {red_top} green {green_top}");
 }
