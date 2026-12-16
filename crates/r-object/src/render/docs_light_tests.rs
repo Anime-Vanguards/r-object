@@ -78,16 +78,33 @@ fn slab(color: [u8; 3]) -> PartSpec {
 }
 
 #[test]
-fn outdoor_ambient_is_ignored_without_global_shadows() {
+fn one_ambient_lights_everything_without_global_shadows() {
 	// reference/engine/classes/Lighting: "when `Class.Lighting.GlobalShadows|GlobalShadows` is disabled, there is no distinction
 	// between areas occluded from the sky and non-occluded areas. In this case, `OutdoorAmbient` will be ignored and the hue
 	// from the `Class.Lighting.Ambient|Ambient` property will be applied everywhere."
+	// Studio does draw no distinction, but with OutdoorAmbient raised to Ambient, not with Ambient alone: recording
+	// 3d-light/fog/2026-12-16-115907-1d33a3 (Ambient 70, OutdoorAmbient 128, GlobalShadows off) shows a floor and white
+	// pillars before the fog starts as bright as OutdoorAmbient 128 lights them.
 	let views = Views::new();
-	let shown = |outdoor: f32, shadows: bool| views.middle(&scene(&[slab([200; 3])], &[("Ambient", Color3::new(0.6, 0.45, 0.3).into()), ("OutdoorAmbient", grey(outdoor)), ("GlobalShadows", shadows.into())], vec![]), &view(UP, Vec3::ZERO));
-	let alone = shown(0.0, false);
+	let roof = PartSpec { name: "Roof".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 20.0, 0.0)), size: Vec3::new(400.0, 1.0, 400.0), color: [200; 3], cast_shadow: false, ..Default::default() };
+	let under = Vec3::new(0.0, 15.0, 1.0);
+	let shown = |ambient: [f32; 3], outdoor: f32, shadows: bool, roofed: bool| {
+		let [r, g, b] = ambient;
+		let parts = if roofed { vec![slab([200; 3]), roof.clone()] } else { vec![slab([200; 3])] };
+		let eye = if roofed { under } else { UP };
+		views.middle(&scene(&parts, &[("Ambient", Color3::new(r, g, b).into()), ("OutdoorAmbient", grey(outdoor)), ("GlobalShadows", shadows.into())], vec![]), &view(eye, Vec3::ZERO))
+	};
+	let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0);
+	let hued = [0.6, 0.45, 0.3];
+	let alone = shown(hued, 0.0, false, false);
 	assert!(alone[0] > alone[1] && alone[1] > alone[2] && alone[2] > 5.0, "Ambient's own hue: {alone:?}");
-	assert_eq!(shown(0.8, false), alone, "OutdoorAmbient does nothing");
-	assert!(shown(0.8, true)[2] > alone[2] + 40.0, "and lights the open with GlobalShadows on");
+	// OutdoorAmbient above Ambient in every channel: its grey lights the open, as Ambient set to it does
+	let raised = shown(hued, 0.8, false, false);
+	assert!(close(raised, shown([0.8; 3], 0.0, false, false)), "OutdoorAmbient raised to Ambient: {raised:?}");
+	// and the roofed alike
+	assert!(close(shown(hued, 0.8, false, true), shown([0.8; 3], 0.0, false, true)), "no distinction under a roof");
+	// OutdoorAmbient below Ambient leaves Ambient's hue
+	assert!(close(shown(hued, 0.1, false, false), alone), "Ambient wins where it is brighter");
 }
 
 #[test]

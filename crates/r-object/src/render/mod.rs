@@ -8906,12 +8906,15 @@ impl Renderer {
 		// Flat ambient: AMBIENT_SCALE · colour², Ambient and OutdoorAmbient combined by a per-channel maximum in
 		// the open (notes/render.md "Ambient"); a ViewportFrame's own Ambient instead
 		let ambient = environment.viewport.as_ref().map_or(linear(environment.ambient) * AMBIENT_SCALE, environment::viewport_ambient);
+		let outdoor = linear(environment.outdoor_ambient) * AMBIENT_SCALE;
+		// Without GlobalShadows nothing tells the open from the roofed, and one light lights both
+		// (https://create.roblox.com/docs/reference/engine/classes/Lighting#OutdoorAmbient). Studio shows it as
+		// OutdoorAmbient raised to Ambient, not as Ambient alone (studio-public-api 3d-light/fog/2026-12-16-115907-1d33a3:
+		// Ambient 70, OutdoorAmbient 128). A ViewportFrame keeps its own Ambient.
+		let (ambient, outdoor) = if environment.global_shadows || environment.viewport.is_some() { (ambient, outdoor) } else { (ambient.max(outdoor), ambient.max(outdoor)) };
 		// (w: the light every surface shows at least, in a ViewportFrame's world alone)
 		let floor = environment.viewport.as_ref().map_or(0.0, |_| environment::viewport_floor());
 		frame.ambient = Vec4::from((ambient, floor)).into();
-		// (without GlobalShadows OutdoorAmbient is ignored and Ambient lights everything:
-		// https://create.roblox.com/docs/reference/engine/classes/Lighting#OutdoorAmbient)
-		let outdoor = if environment.global_shadows { linear(environment.outdoor_ambient) * AMBIENT_SCALE } else { ambient };
 		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
 		for (index, coefficient) in prepared.environment.sh.iter().enumerate() {
 			frame.sky_sh[index] = [coefficient.x, coefficient.y, coefficient.z, 0.0];
