@@ -9,7 +9,7 @@ use super::ViewRequest;
 use super::camera::CameraSpec;
 use super::guis::plan_with_skips;
 use crate::scene::Scene;
-use crate::scene::build::{ModelBuilder, PartSpec};
+use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 use crate::scene::extract::extract;
 use crate::scene::guis::GuiKind;
 
@@ -128,4 +128,55 @@ fn a_billboard_hidden_from_the_local_player_is_not_drawn() {
 		let shown = scene.guis.iter().any(|gui| matches!(gui.kind, GuiKind::Billboard(_)));
 		assert_eq!(shown, drawn, "hidden from the local player: {hide_from_local}");
 	}
+}
+
+/// An NPC 20 studs in front of the camera with a 6 x 6 x 1 wall halfway, made by `wall`; whether its name is drawn.
+fn npc_name_shown(name_occlusion: Option<u32>, viewer: bool, wall: impl FnOnce(&mut ModelBuilder) -> Ref) -> bool {
+	let mut model = ModelBuilder::new("Docs");
+	if viewer {
+		with_players(&mut model);
+	}
+	let root = model.model;
+	let npc = model.child(root, InstanceBuilder::new("Model").with_name("Npc"));
+	model.child(npc, InstanceBuilder::new("Part").with_name("Head").with_property("CFrame", cframe(Affine3A::IDENTITY)).with_property("Size", Vector3::new(2.0, 1.0, 1.0)));
+	let mut humanoid = InstanceBuilder::new("Humanoid");
+	if let Some(occlusion) = name_occlusion {
+		humanoid = humanoid.with_property("NameOcclusion", rbx_dom_weak::types::Enum::from_u32(occlusion));
+	}
+	model.child(npc, humanoid);
+	let wall = wall(&mut model);
+	model.set(wall, "CFrame", cframe(Affine3A::from_translation(Vec3::new(0.0, 1.0, 10.0))));
+	model.set(wall, "Size", Vector3::new(6.0, 6.0, 1.0));
+	let scene = extract(&model.into_document());
+	let request = ViewRequest { width: 1200, height: 800, camera: CameraSpec::LookAt { eye: [0.0, 1.5, 20.0], target: [0.0, 1.5, 0.0], fov: 70.0 }, ..Default::default() };
+	let camera = request.camera.place(None, request.width, request.height);
+	let (draws, _) = plan_with_skips(&scene, &camera, &request);
+	draws.iter().any(|draw| matches!(scene.guis[draw.gui].kind, GuiKind::NameTag(_)))
+}
+
+fn plain_wall(model: &mut ModelBuilder) -> Ref {
+	model.part(&PartSpec { name: "Wall".into(), ..Default::default() })
+}
+
+/// characters/name-health-display: "Occlusion does not occur if the occluding object's Transparency is higher than 0.99."
+/// Source: docs https://create.roblox.com/docs/characters/name-health-display
+#[test]
+fn a_part_more_than_99_percent_transparent_hides_no_name() {
+	assert!(!npc_name_shown(None, false, plain_wall), "an opaque wall hides the name (OccludeAll by default)");
+	assert!(!npc_name_shown(None, false, |model| model.part(&PartSpec { name: "Wall".into(), transparency: 0.99, ..Default::default() })), "0.99 is not higher than 0.99");
+	assert!(npc_name_shown(None, false, |model| model.part(&PartSpec { name: "Wall".into(), transparency: 0.995, ..Default::default() })), "0.995 hides nothing");
+}
+
+/// characters/name-health-display: "Occlusion also does not occur when a humanoid is hidden behind a Model containing a
+/// Humanoid, such as another user's avatar character."
+/// Source: docs https://create.roblox.com/docs/characters/name-health-display
+#[test]
+fn another_character_hides_no_name() {
+	let shown = npc_name_shown(None, false, |model| {
+		let root = model.model;
+		let other = model.child(root, InstanceBuilder::new("Model").with_name("Other"));
+		model.child(other, InstanceBuilder::new("Humanoid").with_property("DisplayDistanceType", rbx_dom_weak::types::Enum::from_u32(2)));
+		model.child(other, InstanceBuilder::new("Part").with_name("Torso"))
+	});
+	assert!(shown, "a part of a model holding a Humanoid hides no name");
 }

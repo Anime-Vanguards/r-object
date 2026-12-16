@@ -540,7 +540,7 @@ impl NameTag {
 			return false;
 		}
 		let direction = span / length;
-		self.occluders.iter().filter(|occluder| occluder.owner != self.model).any(|occluder| {
+		self.occluders.iter().filter(|occluder| occluder.owner.is_none()).any(|occluder| {
 			let inverse = occluder.frame.inverse();
 			let origin = inverse.transform_point3(eye);
 			let towards = inverse.transform_vector3(direction);
@@ -828,6 +828,15 @@ pub fn chrome(chrome: super::chrome::Chrome) -> Gui {
 
 /// The parts a ray can hit at and under `roots` (CanCollide, or CanQuery), for the scene's name tags
 /// ([`NameTag::occluders`]), each with the Humanoid's model it belongs to (none: `Ref::none()`).
+/// Whether a part can hide the names over humanoids. characters/name-health-display: "Occlusion does not occur if the
+/// occluding object's Transparency is higher than 0.99."
+pub(crate) fn hides_names(instance: &Instance) -> bool {
+	props::is_a(instance, "BasePart")
+		&& instance.class != "Terrain"
+		&& (props::bool(instance, "CanCollide", true) || props::bool(instance, "CanQuery", true))
+		&& props::f32(instance, "Transparency", 0.0) <= 0.99
+}
+
 pub fn occluders(document: &Document, roots: &[Ref]) -> Vec<Occluder> {
 	let mut found = Vec::new();
 	let mut stack: Vec<(Ref, Ref)> = roots.iter().map(|&root| (root, Ref::none())).collect();
@@ -836,9 +845,7 @@ pub fn occluders(document: &Document, roots: &[Ref]) -> Vec<Occluder> {
 			continue;
 		};
 		let owner = if instance.class == "Model" && instance.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid")) { referent } else { owner };
-		if props::is_a(instance, "BasePart")
-			&& instance.class != "Terrain"
-			&& (props::bool(instance, "CanCollide", true) || props::bool(instance, "CanQuery", true))
+		if hides_names(instance)
 			&& let Some(cframe) = props::cframe(instance, "CFrame")
 		{
 			let size = props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)).abs();

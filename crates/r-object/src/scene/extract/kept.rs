@@ -2853,9 +2853,7 @@ fn step_occluders(document: &Document, referent: Ref, instance: &Instance, out: 
 		let Some(instance) = document.dom.get_by_ref(current) else {
 			continue;
 		};
-		if props::is_a(instance, "BasePart")
-			&& instance.class != "Terrain"
-			&& (props::bool(instance, "CanCollide", true) || props::bool(instance, "CanQuery", true))
+		if guis::hides_names(instance)
 			&& let Some(cframe) = props::cframe(instance, "CFrame")
 		{
 			let size = props::vec3(instance, "Size", glam::Vec3::new(4.0, 1.0, 2.0)).abs();
