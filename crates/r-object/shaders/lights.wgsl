@@ -94,8 +94,13 @@ fn light_shadow(light: Light, world_position: vec3<f32>, geometric_normal: vec3<
 // under a Range 120 light, a strip 10 studs wide) or after a gap the blur spans, it keeps its light, and what lies
 // beyond adds nothing. The warp is fitted to those floors under that Gaussian and bleeding (light-graze-more,
 // Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
-// Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box).
-const POINT_SHADOW_WARP: f32 = 11.5;
+// Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 15, is
+// re-fitted to Studio 0.751's recordings through the public API (studio-harness point-light-variants, local-lights,
+// point-light-specular: a white light of Range 16 three studs up leaves the floor 11-13 studs out 6 of 255 under the
+// same light without Shadows, where 11.5 left it 2 under; within 2 of 255 point-light-variants 96.1 → 99.0 %,
+// local-lights 94.6 → 95.1, point-light-specular 98.5 → 98.9; 17 and more darken local-lights' far floor too much).
+// point_shadow_moments.wgsl and shadow_blur.wgsl warp the map by the same constant.
+const POINT_SHADOW_WARP: f32 = 15.0;
 const POINT_SHADOW_BLEED: f32 = 0.18;
 // The variance's floor, as this share of the Range in depth: behind a board 0.02 studs thick the light is gone
 const POINT_SHADOW_FLOOR: f32 = 0.0002;

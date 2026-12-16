@@ -184,6 +184,8 @@ mod gaps_tests;
 #[cfg(test)]
 mod glass_tests;
 #[cfg(test)]
+mod local_light_tests;
+#[cfg(test)]
 mod sun_shadow_tests;
 #[cfg(test)]
 mod surface_rule_tests;
@@ -12978,8 +12980,10 @@ mod point_light_shadow_tests {
 		assert!(open > 1e-4 && open < 1.0, "the open floor's radiance read unclipped ({open})");
 		let lit = radiances(&renderer, &scene, &looks, 0.7 / open);
 		let (axis, diagonal) = (lit[2] / lit[0], lit[3] / lit[1]);
-		// the client: 0.918 and 0.917 (r-object's rule by the radial distance had 0.933 and 0.83)
-		assert!((0.89..0.95).contains(&axis) && (axis - diagonal).abs() < 0.02, "a floor 50 studs out keeps {axis} along an axis, {diagonal} diagonally");
+		// 0.86 with the warp re-fitted to Studio 0.751's recordings of Range 16 and 20 lights (lights.wgsl
+		// POINT_SHADOW_WARP); a 0.748 client capture, which is no source now, read 0.918 and 0.917 here, and no Studio
+		// recording of a Range 120 light exists yet, so this holds the darkening's presence and its squares, not its depth
+		assert!((0.8..0.95).contains(&axis) && (axis - diagonal).abs() < 0.02, "a floor 50 studs out keeps {axis} along an axis, {diagonal} diagonally");
 		// the client: 1.000 (the rule: 0.981)
 		let edge = lit[4] / lit[5];
 		assert!(edge > 0.99, "a floor 80 across keeps {edge} 38 studs out");

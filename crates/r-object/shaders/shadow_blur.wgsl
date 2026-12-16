@@ -146,7 +146,7 @@ fn fs_surface_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:
 //   params = (near, far, Range, layer), depth = (the Gaussian's sigma in moment texels, 0, 0, 0), region = (map size, moment size, 0, 0)
 // (point_shadow_moments.wgsl's compute pass does the same in one)
-const POINT_SHADOW_WARP: f32 = 11.5;
+const POINT_SHADOW_WARP: f32 = 15.0;
 
 fn point_shadow_reach(sigma: f32) -> i32 {
 	return i32(ceil(2.4 * sigma));
