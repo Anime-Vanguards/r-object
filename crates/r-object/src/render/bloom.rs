@@ -39,6 +39,8 @@ pub(super) struct Bloom {
 	pub intensity: f32,
 	/// Each level's weight, first to last (0 past the last level used, all 0 for no bloom)
 	pub levels: [f32; LEVELS],
+	/// The intensity a bloom of Size 0 keeps: each pixel's own glow, without any bleed.
+	pub own: f32,
 	/// The chain a client draws below graphics quality level 12 (crate::quality::Quality::glow 1): its first level is an
 	/// eighth of the picture (`EIGHTH_LEVEL`), read from the source at once, each channel held to 1 in 8 bits, and
 	/// blurred (bloom.wgsl `fs_eighth`, `fs_eighth_blur`); the levels finer than it are not drawn, the coarser ones as
@@ -85,7 +87,7 @@ fn bloom_levels(size: f32, (width, height): (u32, u32)) -> [f32; LEVELS] {
 /// a sunlit wall's, takes more (P23c's "half of 12's round the sun at 11").
 pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality, picture: (u32, u32)) -> Bloom {
 	let eighth = quality.glow < 2;
-	let of = |intensity: f32, size: f32, threshold: f32| Bloom { threshold, intensity, levels: bloom_levels(if intensity > 0.0 { size } else { 0.0 }, picture), eighth };
+	let of = |intensity: f32, size: f32, threshold: f32| Bloom { threshold, intensity, levels: bloom_levels(if intensity > 0.0 { size } else { 0.0 }, picture), own: if size > 0.0 { 0.0 } else { intensity }, eighth };
 	if quality.glow == 0 {
 		return of(0.0, BLOOM_SIZE, BLOOM_THRESHOLD);
 	}

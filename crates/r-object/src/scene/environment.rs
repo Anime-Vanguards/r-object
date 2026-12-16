@@ -362,6 +362,15 @@ impl Environment {
 		if self.ambient_occlusion_intensity.is_nan() { 0.0 } else { self.ambient_occlusion_intensity.clamp(0.0, 1.0) }
 	}
 
+	/// Applies the post effects of the current camera, which work there as in Lighting; a ColorGradingEffect works in Lighting alone.
+	pub(crate) fn apply_camera(&mut self, dom: &WeakDom, camera: &Instance) {
+		for child in camera.children().iter().filter_map(|&child| dom.get_by_ref(child)) {
+			if props::is_a(child, "PostEffect") && child.class != "ColorGradingEffect" {
+				self.apply_child(child);
+			}
+		}
+	}
+
 	/// `Atmosphere.StartDistance` within its range, 0 to 100,000 studs (0 for a NaN).
 	pub fn atmosphere_start(&self) -> f32 {
 		if self.atmosphere_start_distance.is_nan() { 0.0 } else { self.atmosphere_start_distance.clamp(0.0, 100_000.0) }

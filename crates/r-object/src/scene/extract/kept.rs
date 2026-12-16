@@ -1838,6 +1838,7 @@ impl KeptWalk {
 	/// Marks what moving `referent` from `old` (none: it came) may change (module docs).
 	fn mark_moved(&mut self, document: &Document, referent: Ref, old: Ref, marked: &mut FastSet<Ref>, environment: &mut bool) {
 		*environment |= in_environment(document, referent) || in_environment(document, old) || document.dom.get_by_ref(old).is_some_and(|old| matches!(old.class.as_str(), "Workspace" | "Terrain"));
+		*environment |= is_camera(document, old) && document.dom.get_by_ref(referent).is_none_or(|instance| props::is_a(instance, "PostEffect"));
 		let new = document.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent());
 		*environment |= document.dom.get_by_ref(new).is_some_and(|new| matches!(new.class.as_str(), "Workspace" | "Terrain"));
 		for parent in [old, new] {
@@ -2808,8 +2809,16 @@ fn frame_reads(document: &Document, referent: Ref, read: &mut Vec<Ref>) {
 	}
 }
 
+fn is_camera(document: &Document, referent: Ref) -> bool {
+	document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Camera")
+}
+
 /// Whether a change at `referent` is one in the Lighting, the MaterialService or the Clouds ([`environment`]).
 fn in_environment(document: &Document, referent: Ref) -> bool {
+	// (a camera's post effects)
+	if document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, "PostEffect") && is_camera(document, instance.parent())) {
+		return true;
+	}
 	let mut current = referent;
 	while let Some(instance) = document.dom.get_by_ref(current) {
 		if Some(current) == document.lighting || Some(current) == document.material_service || (current == referent && matches!(instance.class.as_str(), "Clouds" | "Terrain" | "Workspace")) {

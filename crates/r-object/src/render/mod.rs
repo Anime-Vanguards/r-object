@@ -9899,6 +9899,7 @@ impl Renderer {
 			None if environment.viewport.is_some() => (frame.environment[2], 0.0),
 			None => (frame.environment[2], tone_curve(environment)),
 		};
+		let own_glow = if request.bloom && request.linear_scale.is_none() && environment.viewport.is_none() { bloom.own } else { 0.0 };
 		let resolve_uniform = ResolveUniform {
 			params: [exposure, tonemapper, supersample as f32, match request.background {
 				Background::Transparent => 1.0,
@@ -9908,8 +9909,8 @@ impl Renderer {
 			correction,
 			tint,
 			// (a BlurEffect lays its picture over the glow too)
-			bloom: [bloom::LIGHT_CAP / bloom::LIGHT_AT_CAP * (1.0 - blur.map_or(0.0, |blur| blur.share)), 0.0, if bloom_on { 1.0 } else { 0.0 }, 0.0],
-			rays: [if rays_view.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, 0.0, 0.0],
+			bloom: [bloom::LIGHT_CAP / bloom::LIGHT_AT_CAP * (1.0 - blur.map_or(0.0, |blur| blur.share)), own_glow, if bloom_on { 1.0 } else { 0.0 }, bloom.threshold],
+			rays: [if rays_view.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, bloom::LIGHT_CAP / bloom::LIGHT_AT_CAP, bloom::LIGHT_CAP],
 		};
 		let resolve_buffer = lease.buffer("resolve params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&resolve_uniform));
 		let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

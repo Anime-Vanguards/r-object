@@ -93,6 +93,7 @@ It needs an r-interface that reports how far the content reaches. With an older 
 Where Roblox's documentation names an effect and gives no strength or formula, `r-object` draws something that agrees with every documented sentence. These values are ours. They aren't measured or documented Roblox behavior:
 
 - **`ColorShift_Bottom`:** documented are the surfaces it colors (those facing away from the sun or moon), that `Brightness` scales it, and that it is very hard to identify under `GlobalShadows`. Our strength: the light the sun gives a surface that faces it, and a tenth of that under `GlobalShadows` (`COLOR_SHIFT_BOTTOM_SHADOWED`).
+- **`BloomEffect.Size` 0:** documented is that the bleed goes and the color adjustment stays. Our amount: the glow the pixel itself would give at that `Intensity` and `Threshold`.
 
 ## Drawing a scene again
 

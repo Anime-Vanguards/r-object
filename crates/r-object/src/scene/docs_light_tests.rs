@@ -6,7 +6,7 @@ use rbx_dom_weak::types::{Color3, Enum, Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
 use super::build::{ModelBuilder, PartSpec, cframe};
-use super::environment::Environment;
+use super::environment::{Environment, PostEffect};
 use super::load::Document;
 use super::{LightKind, Scene};
 
@@ -73,6 +73,81 @@ fn a_clouds_object_turned_off_leaves_another_one_drawn() {
 	assert_eq!(clouds([true, false]), Some(0.25));
 	assert_eq!(clouds([false, true]), Some(0.75), "the second object alone is on");
 	assert_eq!(clouds([false, false]), None);
+}
+
+/// A place whose Workspace holds two cameras, the second its CurrentCamera, each with `effects`' children.
+fn cameras(other: Vec<InstanceBuilder>, current: Vec<InstanceBuilder>, lighting: Vec<InstanceBuilder>) -> Document {
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+	dom.insert(workspace, InstanceBuilder::new("Camera").with_name("Other").with_children(other));
+	let camera = dom.insert(workspace, InstanceBuilder::new("Camera").with_children(current));
+	dom.get_by_ref_mut(workspace).unwrap().properties.insert("CurrentCamera".into(), Variant::Ref(camera));
+	dom.insert(root, InstanceBuilder::new("Lighting").with_children(lighting));
+	Document::new(dom)
+}
+
+#[test]
+fn post_effects_work_under_lighting_and_the_current_camera() {
+	// reference/engine/classes/PostEffect: "Objects of this kind should be parented to the `Class.Lighting` or the
+	// `Class.Workspace.CurrentCamera` in order to work."
+	let blur = |size: f32| InstanceBuilder::new("BlurEffect").with_property("Size", size);
+	let effects = |document: &Document| environment(document).effects;
+	assert_eq!(effects(&cameras(vec![], vec![blur(9.0)], vec![])), [PostEffect::Blur { size: 9.0 }]);
+	assert_eq!(effects(&cameras(vec![], vec![blur(9.0)], vec![blur(4.0)])), [PostEffect::Blur { size: 4.0 }, PostEffect::Blur { size: 9.0 }]);
+	assert!(effects(&cameras(vec![blur(9.0)], vec![], vec![])).is_empty(), "a camera that isn't the current one");
+	assert!(effects(&cameras(vec![], vec![blur(9.0).with_property("Enabled", false)], vec![])).is_empty());
+	// the current camera of a file that names none is the Workspace's camera
+	let unnamed = place(vec![InstanceBuilder::new("Camera").with_child(blur(9.0))], &[], Vec::new());
+	assert_eq!(effects(&unnamed), [PostEffect::Blur { size: 9.0 }]);
+	let part = place(vec![InstanceBuilder::new("Part").with_child(blur(9.0))], &[], Vec::new());
+	assert!(effects(&part).is_empty(), "an effect in a part");
+	// only post effects: a Sky or an Atmosphere belongs to Lighting
+	let sky = environment(&cameras(vec![], vec![InstanceBuilder::new("Sky"), InstanceBuilder::new("Atmosphere")], vec![]));
+	assert!(sky.sky.is_none() && sky.atmosphere.is_none());
+}
+
+#[test]
+fn a_camera_effect_changed_while_playing_is_seen() {
+	// (the same sentence: the camera's effects are read again when one of them changes or moves)
+	let blur = || InstanceBuilder::new("BlurEffect").with_name("Menu").with_property("Size", 9.0f32).with_property("Enabled", false);
+	let mut document = cameras(vec![], vec![blur()], vec![]);
+	let mut kept = super::extract::kept::KeptWalk::new(&document, false);
+	assert!(kept.scene().environment.effects.is_empty());
+	let effect = document.dom.descendants().find(|instance| instance.class == "BlurEffect").unwrap().referent();
+	document.dom.get_by_ref_mut(effect).unwrap().properties.insert("Enabled".into(), Variant::Bool(true));
+	let mut changes = super::playback::Changes::default();
+	changes.props.push((effect, "Enabled".into()));
+	kept.update_seen(&document, &changes, None);
+	assert_eq!(kept.scene().environment.effects, [PostEffect::Blur { size: 9.0 }]);
+	let camera = document.dom.get_by_ref(effect).unwrap().parent();
+	let workspace = document.dom.get_by_ref(camera).unwrap().parent();
+	let folder = document.dom.insert(workspace, InstanceBuilder::new("Folder"));
+	let mut changes = super::playback::Changes::default();
+	changes.came.push(folder);
+	kept.update_seen(&document, &changes, None);
+	assert_eq!(kept.scene().environment.effects.len(), 1);
+	document.dom.transfer_within(effect, folder);
+	let mut changes = super::playback::Changes::default();
+	changes.parents.push((effect, camera));
+	kept.update_seen(&document, &changes, None);
+	assert!(kept.scene().environment.effects.is_empty(), "moved out of the camera");
+}
+
+#[test]
+fn color_grading_is_lightings_last_one() {
+	// reference/engine/classes/ColorGradingEffect: "will be ignored if parented elsewhere. Multiple instances cannot be combined
+	// and only the most recently parented instance to `Class.Lighting` will be applied."
+	let grading = |preset: u32| InstanceBuilder::new("ColorGradingEffect").with_property("TonemapperPreset", Enum::from_u32(preset));
+	let last = |document: &Document| {
+		environment(document).effects.iter().rev().find_map(|effect| match effect {
+			PostEffect::ColorGrading { tonemapper } => Some(*tonemapper),
+			_ => None,
+		})
+	};
+	assert_eq!(last(&cameras(vec![], vec![grading(1)], vec![])), None, "the camera's is ignored");
+	assert_eq!(last(&cameras(vec![], vec![grading(1)], vec![grading(1), grading(0)])), Some(0));
+	assert_eq!(last(&cameras(vec![], vec![], vec![grading(0), grading(1)])), Some(1));
 }
 
 fn light(class: &str, properties: &[(&'static str, Variant)]) -> InstanceBuilder {

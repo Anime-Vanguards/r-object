@@ -653,6 +653,14 @@ impl Document {
 		on.or_else(|| child_of_class(dom, terrain, "Clouds"))
 	}
 
+	/// The Workspace's CurrentCamera, or its first Camera where the file names none.
+	pub fn current_camera(&self) -> Option<Ref> {
+		let dom = &self.dom;
+		let workspace = child_of_class(dom, dom.root_ref(), "Workspace")?;
+		let named = super::props::reference(dom.get_by_ref(workspace)?, "CurrentCamera").filter(|&camera| dom.get_by_ref(camera).is_some_and(|camera| camera.class == "Camera"));
+		named.or_else(|| child_of_class(dom, workspace, "Camera"))
+	}
+
 	/// Its Workspace's Terrain, made (and a Workspace for a model, which is not drawn) when there is none.
 	fn terrain(&mut self) -> Ref {
 		let root = self.dom.root_ref();

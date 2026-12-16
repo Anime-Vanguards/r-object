@@ -310,6 +310,95 @@ fn the_skybox_turns_about_y_then_x_then_z() {
 	}
 }
 
+/// A grey and a coloured board under `effects`.
+fn graded(views: &Views, effects: &[&[(&'static str, Variant)]]) -> [[f32; 3]; 2] {
+	let boards = [(-5.0, [60, 60, 60]), (5.0, [200, 120, 40])].map(|(x, color)| PartSpec { name: format!("Board{x}"), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), size: Vec3::new(10.0, 20.0, 1.0), color, cast_shadow: false, ..Default::default() });
+	let effects = effects.iter().map(|properties| InstanceBuilder::new("ColorCorrectionEffect").with_properties(properties.iter().cloned())).collect();
+	let pixels = views.draw(&scene(&boards, &[("Ambient", grey(0.7))], effects), &view(Vec3::new(0.0, 0.0, 40.0), Vec3::ZERO));
+	[64 * 32 + 22, 64 * 32 + 42].map(|at| pixels[at])
+}
+
+#[test]
+fn color_correction_follows_its_documented_ends() {
+	// reference/engine/classes/ColorCorrectionEffect
+	let views = Views::new();
+	let one = |name: &'static str, value: Variant| graded(&views, &[&[(name, value)]]);
+	let plain = graded(&views, &[]);
+	let spread = |[dark, bright]: [[f32; 3]; 2]| bright[0] - dark[0];
+	// Brightness: "A value of `-1` will cause all pixels to be completely black while a value of `1` will cause them to be white."
+	assert_eq!(one("Brightness", (-1.0f32).into()), [[0.0; 3]; 2]);
+	assert_eq!(one("Brightness", 1.0f32.into()), [[255.0; 3]; 2]);
+	// Contrast: "Values less than `0` have reduced contrast while values greater than `0` have increased contrast."
+	assert!(spread(one("Contrast", (-0.5f32).into())) < spread(plain) - 10.0 && spread(one("Contrast", 0.5f32.into())) > spread(plain) + 10.0);
+	// Saturation: "eventually reaching full desaturation at `-1`"
+	let [_, colour] = one("Saturation", (-1.0f32).into());
+	assert!((colour[0] - colour[1]).abs() <= 1.0 && (colour[0] - colour[2]).abs() <= 1.0, "{colour:?}");
+	// TintColor: "multiplicative, so changing this to `[255, 0, 0]` (red) would cause the green and blue channels to be
+	// multiplied by `0`"
+	let [_, red] = one("TintColor", Color3::new(1.0, 0.0, 0.0).into());
+	assert_eq!(red, [plain[1][0], 0.0, 0.0]);
+	// "Multiple `Class.ColorCorrectionEffect` objects can be applied at the same time and they will compose their effects together."
+	let both = graded(&views, &[&[("TintColor", Color3::new(1.0, 0.0, 1.0).into())], &[("TintColor", Color3::new(1.0, 1.0, 0.0).into())]]);
+	assert_eq!(both[1], red);
+}
+
+#[test]
+fn the_greatest_blur_takes_priority() {
+	// reference/engine/classes/BlurEffect: "Only one **BlurEffect** can be applied at once (the instance with the greatest
+	// `Class.BlurEffect.Size|Size` takes priority)."
+	use crate::scene::environment::PostEffect::Blur;
+	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), (1280, 720));
+	assert_eq!(of(&[8.0, 30.0, 12.0]), of(&[30.0]));
+	assert_ne!(of(&[8.0, 30.0, 12.0]), of(&[12.0]));
+}
+
+#[test]
+fn a_bloom_of_size_0_brightens_without_bleeding() {
+	// reference/engine/classes/BloomEffect, Size: "a value of 0 will disable the bleed (but not the color adjustment)"; Intensity:
+	// "determines how intensely the colors that bloom ... will additively blend with themselves. Higher values will produce
+	// brighter colors."
+	let views = Views::new();
+	let board = PartSpec { size: Vec3::new(10.0, 10.0, 1.0), color: [200; 3], cast_shadow: false, ..Default::default() };
+	const SIDE: usize = 800;
+	let shown = |intensity: f32, size: f32| {
+		let bloom = InstanceBuilder::new("BloomEffect").with_property("Intensity", intensity).with_property("Size", size).with_property("Threshold", 0.0f32);
+		let pixels = views.draw(&scene(std::slice::from_ref(&board), &[("Ambient", grey(0.4))], vec![bloom]), &ViewRequest { width: SIDE as u32, height: SIDE as u32, bloom: true, ..view(Vec3::new(0.0, 0.0, 40.0), Vec3::ZERO) });
+		// the board's middle, and the black 3 pixels beside it (the board is 10 of the 29.1 studs across the picture)
+		let edge = SIDE / 2 + (10.0f32 / 2.0 / (39.5 * 20f32.to_radians().tan()) * (SIDE / 2) as f32).ceil() as usize + 3;
+		[pixels[SIDE * SIDE / 2 + SIDE / 2][0], pixels[SIDE * SIDE / 2 + edge][0]]
+	};
+	let without = shown(0.0, 0.0);
+	assert!(without[0] > 40.0 && without[1] == 0.0, "{without:?}");
+	let [own, beside] = shown(1.0, 0.0);
+	assert!(own > without[0] + 10.0, "the color adjustment stays: {own} against {}", without[0]);
+	assert_eq!(beside, 0.0, "no bleed");
+	assert!(shown(2.0, 0.0)[0] > own + 5.0);
+	assert!(shown(1.0, 56.0)[1] > 0.0, "a larger Size bleeds");
+}
+
+#[test]
+fn depth_of_field_leaves_the_focus_radius_sharp() {
+	// reference/engine/classes/DepthOfFieldEffect, InFocusRadius: "Controls the distance away from the
+	// `Class.DepthOfFieldEffect.FocusDistance|FocusDistance` (on both sides) where no blur is applied. Measured in studs."
+	let views = Views::new();
+	let edge = |distance: f32| {
+		let wall = PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -distance - 0.5)), size: Vec3::new(distance * 2.0, distance * 2.0, 1.0), color: [40; 3], cast_shadow: false, ..Default::default() };
+		let strip = PartSpec { name: "Strip".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -distance - 0.02)), size: Vec3::new(distance * 0.05, distance * 2.0, 0.04), color: [255; 3], cast_shadow: false, ..Default::default() };
+		let draw = |effects: Vec<InstanceBuilder>| views.draw(&scene(&[wall.clone(), strip.clone()], &[("Ambient", grey(0.6))], effects), &ViewRequest { width: 320, height: 180, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+		let focus = InstanceBuilder::new("DepthOfFieldEffect")
+			.with_properties([("FocusDistance", 60.0f32), ("InFocusRadius", 25.0), ("NearIntensity", 1.0), ("FarIntensity", 1.0)]);
+		let (sharp, focused) = (draw(vec![]), draw(vec![focus]));
+		let middle = 320 * 80..320 * 100;
+		sharp[middle.clone()].iter().zip(&focused[middle]).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max)
+	};
+	for distance in [40.0, 60.0, 80.0] {
+		assert!(edge(distance) <= 1.0, "in focus at {distance}: {}", edge(distance));
+	}
+	for distance in [8.0, 300.0] {
+		assert!(edge(distance) > 5.0, "blurred at {distance}: {}", edge(distance));
+	}
+}
+
 #[test]
 fn the_near_plane_is_within_the_documented_range() {
 	// reference/engine/classes/Camera, NearPlaneZ: "is currently always between `-0.1` and `-0.5`"

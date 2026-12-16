@@ -87,6 +87,15 @@ fn tonemap(color: vec3<f32>, mode: f32) -> vec3<f32> {
 	return select(rational, shoulder, over);
 }
 
+// What a bloom of Size 0 adds to a pixel: its own light over the threshold, as bloom.wgsl's first level takes it, with no bleed.
+// Our own choice: the documentation says the colour adjustment stays at Size 0, not how much light it adds.
+// bloom.y: its intensity, bloom.w: its threshold, rays.z and rays.w: the bloom's unit of light and the brightest it takes.
+fn own_glow(light: vec3<f32>) -> vec3<f32> {
+	let taken = min(light, vec3<f32>(resolve.rays.w)) / resolve.rays.z;
+	let peak = max(taken.r, max(taken.g, taken.b));
+	return taken * (max(peak - resolve.bloom.w, 0.0) / (peak + 0.001)) * resolve.bloom.y * resolve.bloom.x;
+}
+
 @fragment
 fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let factor = i32(resolve.params.z);
@@ -104,6 +113,9 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		glow = textureSampleLevel(bloom_texture, bloom_sampler, uv, 0.0).rgb * resolve.bloom.x;
 	}
 	// SunRaysEffect adds to the radiance, under the exposure (post-sunrays-sky ev-2: a quarter at -2 EV)
+	if (resolve.bloom.y > 0.0) {
+		glow += own_glow(premultiplied.rgb * premultiplied.rgb * resolve.params.x);
+	}
 	var rays = vec3<f32>(0.0);
 	if (resolve.rays.x > 0.5) {
 		let size = vec2<f32>(textureDimensions(hdr)) / f32(factor);

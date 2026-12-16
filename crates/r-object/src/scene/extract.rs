@@ -1230,6 +1230,9 @@ pub fn materials(document: &Document) -> Materials {
 pub fn environment(document: &Document) -> Option<Environment> {
 	let lighting = document.lighting.and_then(|lighting| document.dom.get_by_ref(lighting))?;
 	let mut environment = Environment::from_lighting(&document.dom, lighting);
+	if let Some(camera) = document.current_camera().and_then(|camera| document.dom.get_by_ref(camera)) {
+		environment.apply_camera(&document.dom, camera);
+	}
 	// the Terrain's Clouds belong to the place's look too
 	environment.clouds = document.clouds().and_then(|clouds| document.dom.get_by_ref(clouds)).and_then(crate::scene::environment::Clouds::read);
 	Some(environment)

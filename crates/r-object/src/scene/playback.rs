@@ -2848,7 +2848,9 @@ impl Playback {
 	/// Whether one path names Lighting, a child of Lighting, or Workspace.Terrain.Clouds.
 	pub(crate) fn path_touches_lighting(path: &str) -> bool {
 		let clouds = |segments: &[String]| segments.len() >= super::load::CLOUDS_PATH.len() && segments.iter().zip(super::load::CLOUDS_PATH).all(|(segment, name)| segment == name);
-		super::load::split_path(path).is_ok_and(|segments| segments.first().is_some_and(|first| first == "Lighting") || clouds(&segments))
+		// (what the camera holds: its post effects)
+		let camera = |segments: &[String]| segments.len() > 2 && segments[0] == "Workspace" && segments[1] == "Camera";
+		super::load::split_path(path).is_ok_and(|segments| segments.first().is_some_and(|first| first == "Lighting") || clouds(&segments) || camera(&segments))
 	}
 
 	/// Whether one action touches Lighting or Workspace.Terrain.Clouds.
