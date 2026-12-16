@@ -2101,9 +2101,8 @@ fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, 
 		ambient: props::color(item, "Ambient", Vec3::splat(200.0 / 255.0)),
 		light_color: props::color(item, "LightColor", Vec3::splat(140.0 / 255.0)),
 		light_direction: props::vec3(item, "LightDirection", Vec3::NEG_ONE),
-		// a Sky child: the sky's light and reflections in its world (fixtures/screen-guis.luau
-		// "vp-sky": in a Roblox client balls under a sky white above read up to 38 levels brighter
-		// than without its light)
+		// a Sky child: the sky's light and reflections in its world, at full strength
+		// (environment::VIEWPORT_SKY, docs https://create.roblox.com/docs/ui/viewport-frames)
 		sky: super::environment::Environment::viewport_sky(document, item),
 	};
 	let roots: Vec<Ref> = item.children().iter().copied().filter(|&root| document.dom.get_by_ref(root).is_some_and(|root| !is_gui(root))).collect();

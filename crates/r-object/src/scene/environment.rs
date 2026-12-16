@@ -61,14 +61,10 @@ pub struct ViewportLighting {
 }
 
 /// A ViewportFrame's Sky child lights its world at this share of its light in Lighting's world, its diffuse
-/// light and its reflections alike, metals metallic as at EnvironmentSpecularScale 1 (a Roblox client, 0.747 at
-/// level 21, fixtures/screen-guis.luau "vp-sky": a block's faces gain 0.49 and 0.50 of r-object's sky light;
-/// "vp-metal-ladder" and "vp-metal-sky": Metal greys 0.25-1 under a Sky white and dark all round, the frame's
-/// light on and off, two sessions alike: a quarter, a half and three quarters of the reflections, the blocks
-/// within 2 of 255 on 72 / 91 / 73 % of a frame under the white Sky, 99 / 100 / 99 % under the dark one; the
-/// light on a Metal face under a Sky is the share of it a metal keeps, 0.0663 against the client's 0.0694,
-/// where without one it is lit as any surface).
-pub const VIEWPORT_SKY: f32 = 0.5;
+/// light and its reflections alike, metals metallic as at EnvironmentSpecularScale 1: "lighting inside the
+/// ViewportFrame acts similarly to when Lighting.EnvironmentSpecularScale and Lighting.EnvironmentDiffuseScale are
+/// both set to 1" (docs https://create.roblox.com/docs/ui/viewport-frames, creator-docs 922ac3d7).
+pub const VIEWPORT_SKY: f32 = 1.0;
 
 /// The attribute the engine leaves on a place's Lighting whose Technology it has turned into a LightingStyle.
 const MIGRATED_LIGHTING: &str = "RBX_LightingTechnologyUnifiedMigration";
@@ -465,9 +461,10 @@ mod tests {
 		assert_eq!((environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows), (0.0, 0.0, false));
 		assert_eq!((environment.ambient, environment.outdoor_ambient, environment.brightness), (Vec3::ONE, Vec3::ZERO, 1.0));
 		assert!(environment.viewport.is_some() && environment.sky.is_none() && environment.atmosphere.is_none() && environment.effects.is_empty() && environment.clouds.is_none());
-		// a Sky child: half its light, metals metallic (fixtures/screen-guis.luau "vp-sky", "vp-metal-ladder" in a client)
 		let with_sky = Environment::viewport_frame(ViewportLighting { sky: Some(Sky::default()), ..lighting });
-		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (0.5, 1.0));
+		// (the docs' ui/viewport-frames: with a Sky, lighting "acts similarly to when Lighting.EnvironmentSpecularScale and
+		// Lighting.EnvironmentDiffuseScale are both set to 1")
+		assert_eq!((with_sky.environment_diffuse_scale, with_sky.environment_specular_scale), (1.0, 1.0));
 		assert!(with_sky.sky.is_some());
 	}
 
