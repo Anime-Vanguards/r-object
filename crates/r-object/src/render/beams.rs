@@ -373,8 +373,10 @@ impl super::Renderer {
 					let mut scr = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
 					let mut beh = false;
 					let y0 = curve.y0;
+					let mut previous = None;
 					for row in &curve.rows {
-						let side = (camera.eye - row.point).cross(row.tangent).normalize_or(y0);
+						let side = face_camera_side(camera.eye, row.point, row.tangent, y0, previous);
+						previous = Some(side);
 						let normal = row.tangent.cross(side).normalize_or(Vec3::Y);
 						let half = side * row.half_width;
 						let pos_a = (row.point + half) + z_shift;
@@ -593,6 +595,19 @@ fn control(beam: &Beam) -> [Vec3; 4] {
 /// The width direction a fraction `f` of the way from Attachment0 to Attachment1: the Y axis of
 /// their rotations slerped, not a normalised lerp of the axes (beam-shape: twist), nor a slerp of
 /// the Y axes alone (beam-misc: twist-diagonal, Attachment1 turned about the diagonal).
+/// A FaceCamera row's width direction: across the view, (camera - point) x tangent, kept on the side of the
+/// row before it. Where the curve doubles back (a CurveSize that overshoots an attachment) the tangent turns
+/// round between two rows, and the side flipping with it would twist the quad between them into a bow tie that
+/// leaves a sliver and a notch along the fold. Studio's fold is a clean edge with the beam twice over inside it
+/// (studio-public-api 3d-draw/beams-particles/2026-12-16-175757-c46e4e: CurveSize0 3, CurveSize1 -3).
+fn face_camera_side(eye: Vec3, point: Vec3, tangent: Vec3, y0: Vec3, previous: Option<Vec3>) -> Vec3 {
+	let side = (eye - point).cross(tangent).normalize_or(y0);
+	match previous {
+		Some(previous) if side.dot(previous) < 0.0 => -side,
+		_ => side,
+	}
+}
+
 fn twist(rotation0: Quat, rotation1: Quat, f: f32) -> Vec3 {
 	rotation0.slerp(rotation1, f) * Vec3::Y
 }
@@ -682,6 +697,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 	let colors: Vec<Vec3> = (0..SEQUENCE_SAMPLES).map(|k| beam.color_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
 	let transparencies: Vec<f32> = (0..SEQUENCE_SAMPLES).map(|k| beam.transparency_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
 	let mut rows = Vec::with_capacity(points.len());
+	let mut previous = None;
 	for (index, &point) in points.iter().enumerate() {
 		let t = index as f32 / segments as f32;
 		// width, twist, Color and Transparency follow the distance along the beam, not the curve's
@@ -696,7 +712,8 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		// the width runs along the attachments' Y axes, slerped, not made perpendicular to the curve
 		// (beam-shape: pitch, twist); FaceCamera turns it across the view, v = 0 on the side of
 		// (camera - point) x tangent (beam-texture: facecamera from the front, back and top)
-		let side = if beam.face_camera { (eye - point).cross(tangent).normalize_or(y0) } else { twist(rotation0, rotation1, f) };
+		let side = if beam.face_camera { face_camera_side(eye, point, tangent, y0, previous) } else { twist(rotation0, rotation1, f) };
+		previous = Some(side);
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
 		let normal = tangent.cross(side).normalize_or(Vec3::Y);
 		// ZOffset moves the whole beam towards the camera along its view axis, so it also grows on
@@ -726,6 +743,50 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A FaceCamera beam whose curve doubles back past Attachment1 (CurveSize0 3, CurveSize1 -3: the second
+	/// control point a stud past the end) keeps each row's sides where the row before had them, so no quad
+	/// twists at the fold (studio-public-api 3d-draw/beams-particles/2026-12-16-175757-c46e4e: Studio's fold
+	/// is a clean edge, where r-object's bow tie left a 3-layer sliver at its top and a notch at its bottom).
+	#[test]
+	fn face_camera_beams_do_not_twist_where_the_curve_doubles_back() {
+		let at = |x: f32| glam::Affine3A::from_translation(Vec3::new(x, 8.2, 0.0));
+		let beam = Beam {
+			path: "Beam".into(),
+			referent: rbx_dom_weak::types::Ref::none(),
+			attachment0: at(-12.0),
+			attachment1: at(-2.0),
+			color: vec![(0.0, Vec3::new(1.0, 0.78, 0.24)), (1.0, Vec3::new(1.0, 0.78, 0.24))],
+			transparency: vec![(0.0, 0.5, 0.0), (1.0, 0.5, 0.0)],
+			brightness: 1.0,
+			light_emission: 0.0,
+			light_influence: 0.0,
+			texture: None,
+			texture_length: 1.0,
+			texture_mode: 0,
+			texture_speed: 0.0,
+			texture_offset: 0.0,
+			width0: 1.0,
+			width1: 1.0,
+			curve_size0: 3.0,
+			curve_size1: -3.0,
+			segments: 20,
+			face_camera: true,
+			z_offset: 0.0,
+		};
+		let mut out = Vec::new();
+		triangles(&beam, Vec3::new(0.0, 6.0, 18.0), Vec3::Z, &mut out);
+		assert_eq!(out.len(), 20 * 6);
+		let position = |vertex: &BeamVertex| Vec3::from(vertex.position);
+		let middles: Vec<f32> = out.chunks(6).map(|quad| (position(&quad[0]) + position(&quad[1])).x * 0.5).collect();
+		// the curve does turn back before its end
+		assert!(middles.windows(2).any(|pair| pair[1] < pair[0]), "{middles:?}");
+		for (index, quad) in out.chunks(6).enumerate() {
+			// [a, b, d, a, d, c]: a and b one row's sides, c and d the next row's
+			let (a, b, d, c) = (position(&quad[0]), position(&quad[1]), position(&quad[2]), position(&quad[5]));
+			assert!((a - b).dot(c - d) > 0.0, "quad {index} twists: {a} {b} / {c} {d}");
+		}
+	}
 
 	#[test]
 	fn sequences_lose_corners_between_samples() {
