@@ -82,6 +82,17 @@ pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 /// the material's lobe: no recording shows theirs.
 pub const LOCAL_LIGHT_WIDEN: f32 = 0.06;
 
+/// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes, where the sun's
+/// takes all of it (shaders/mesh.wgsl `local_light`, which mirrors it): F90 = F0 + 0.8 (1 - F0), the Schlick form with an
+/// F90 below 1 (Filament's documentation, "Specular BRDF", F_Schlick(VoH, f0, f90)). Studio recordings through the
+/// public API (0.751.630, studio-harness `3d-light/local-lights/2026-12-16-175822-88b69e` and
+/// `3d-light/point-light-specular/2026-12-16-180601-fb9e67`): on the floor between the camera and a light, where the
+/// half vector leans far from the view, the full rise reads 2 to 3 of 255 brighter than Studio. 0.8 brings local-lights
+/// from 95.1 to 96.6 % of pixels within 2 and point-light-specular from 98.9 to 99.1. 0.5 and 0.9 do worse (95.8, 96.3),
+/// a steeper (1 - v·h)⁶ (95.5) and n·v in place of v·h (91.6) do too. Taking the same factor for the sun drops materials,
+/// and SurfaceLights keep the full rise, as no recording shows theirs.
+pub const LOCAL_LIGHT_FRESNEL: f32 = 0.8;
+
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 const F0: f32 = 0.04;
 

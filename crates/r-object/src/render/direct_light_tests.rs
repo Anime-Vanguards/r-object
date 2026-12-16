@@ -258,12 +258,13 @@ fn normal_maps_lean_as_documented() {
 }
 
 /// What a SmoothPlastic plate reflects of a light in the sun's direction (`sun()`), per unit of the diffuse light a white
-/// plate takes there: the lobe times the Fresnel term of the law (`law`), at a roughness of √(0.4² + `widen`).
-fn lamp_law(place: Place, widen: f32) -> f32 {
+/// plate takes there: the lobe times the Fresnel term of the law (`law`), at a roughness of √(0.4² + `widen`), the
+/// Fresnel term taking `rise` of Schlick's rise toward white.
+fn lamp_law(place: Place, widen: f32, rise: f32) -> f32 {
 	let (view, [_, _, n]) = frame(place);
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
-	let f = 0.04 + 0.96 * (1.0 - vh).powi(5);
+	let f = 0.04 + 0.96 * rise * (1.0 - vh).powi(5);
 	let r = (0.4f32 * 0.4 + widen).sqrt();
 	let (alpha, k) = (r * r, (r + 1.0).powi(2) / 8.0);
 	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
@@ -335,16 +336,35 @@ fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
 		let black = kit.lamp_radiance(0, place);
 		let white = kit.lamp_radiance(255, place);
 		let drawn = black / (white - black);
-		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN);
-		let sun_s = lamp_law(place, 0.0);
+		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
+		let sun_s = lamp_law(place, 0.0, 1.0);
 		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the sun's lobe: {sun_s})");
 	}
-	assert!(lamp_law(Place { view: 50.0, turn: 0.0, about: 0.0 }, 0.0) > 1.5 * lamp_law(Place { view: 50.0, turn: 0.0, about: 0.0 }, materials::LOCAL_LIGHT_WIDEN));
+	let place = Place { view: 50.0, turn: 0.0, about: 0.0 };
+	assert!(lamp_law(place, 0.0, 1.0) > 1.5 * lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL));
 }
 
-/// mesh.wgsl's LOCAL_LIGHT_WIDEN is materials::LOCAL_LIGHT_WIDEN.
+/// A PointLight's Fresnel term rises less toward white at a low angle than the sun's (materials::LOCAL_LIGHT_FRESNEL):
+/// with the camera far from the light's mirror direction, where v·h is low and the rise is most of the term, a black
+/// SmoothPlastic plate reflects what the law gives at 0.8 of the rise, a fifth less than at all of it.
+#[test]
+fn a_point_light_s_fresnel_term_rises_less_than_the_sun_s() {
+	let kit = Kit::new("lamp-fresnel");
+	for place in [Place { view: 140.0, turn: 0.0, about: 0.0 }, Place { view: 150.0, turn: 4.0, about: 90.0 }] {
+		let black = kit.lamp_radiance(0, place);
+		let white = kit.lamp_radiance(255, place);
+		let drawn = black / (white - black);
+		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
+		let full_rise = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, 1.0);
+		assert!(full_rise > expected * 1.12, "at {place:?} the rise is too small a share to tell: {full_rise} against {expected}");
+		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the full rise: {full_rise})");
+	}
+}
+
+/// mesh.wgsl's LOCAL_LIGHT_WIDEN and LOCAL_LIGHT_FRESNEL are materials'.
 #[test]
 fn the_shader_widens_local_lights_by_the_documented_amount() {
 	let source = include_str!("../../shaders/mesh.wgsl");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
+	assert!(source.contains(&format!("const LOCAL_LIGHT_FRESNEL: f32 = {:?};", materials::LOCAL_LIGHT_FRESNEL)), "mesh.wgsl's LOCAL_LIGHT_FRESNEL differs from materials::LOCAL_LIGHT_FRESNEL");
 }

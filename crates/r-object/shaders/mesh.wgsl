@@ -488,12 +488,14 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // With `bare` the same light on the surface with a black albedo comes beside it (`glint`: no diffuse, a
 // metal's share rising from black; what Part.Reflectance and Glass keep on top of their mirror image,
 // shade_surface).
+// `rise_share` is how much of Schlick's rise from F0 toward white the light's Fresnel term takes: 1 for the sun,
+// LOCAL_LIGHT_FRESNEL for a PointLight or SpotLight (F90 = F0 + 0.8 (1 - F0)).
 struct Lit {
 	light: vec3<f32>,
 	glint: vec3<f32>,
 }
 
-fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool) -> Lit {
+fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, rise_share: f32) -> Lit {
 	var lit: Lit;
 	lit.light = vec3<f32>(0.0);
 	lit.glint = vec3<f32>(0.0);
@@ -505,7 +507,7 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 	let between = v + l;
 	let h = between / max(length(between), 1e-4);
 	let v_dot_h = max(dot(v, h), 0.0);
-	let rise = schlick_rise(v_dot_h);
+	let rise = schlick_rise(v_dot_h) * rise_share;
 	let f = surface.specular_f0 + (vec3<f32>(1.0) - surface.specular_f0) * rise;
 	let diffuse = (1.0 - surface.metalness) * (vec3<f32>(1.0) - surface.sky_share * f) * surface.albedo / PI * diffuse_cos;
 	let n_dot_l = diffuse_cos;
@@ -525,6 +527,9 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 // A PointLight's or SpotLight's highlight is wider than the sun's on the same surface: the lobe's width α = r² takes
 // this much more, r' = √(r² + it) (render::materials LOCAL_LIGHT_WIDEN, where the recordings behind it are named)
 const LOCAL_LIGHT_WIDEN: f32 = 0.06;
+// and its Fresnel term rises less toward white at a low angle: Schlick's rise times this
+// (render::materials LOCAL_LIGHT_FRESNEL)
+const LOCAL_LIGHT_FRESNEL: f32 = 0.8;
 
 // What one light adds at a surface point, into the light's own share (`sum`: its light, and with `bare` its
 // glint, `direct_light`) and the far surfaces' voxels (`voxels`); nothing at all beyond its Range and its
@@ -533,10 +538,12 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 	let share = local_light_share(index, world_position, geometric_normal, far, distant, read_at);
 	*voxels += share.voxels;
 	var lobe_surface = surface;
+	var rise_share = 1.0;
 	if (u32(lights[index].position.w) != 2u) {
 		lobe_surface.roughness = sqrt(min(surface.roughness * surface.roughness + LOCAL_LIGHT_WIDEN, 1.0));
+		rise_share = LOCAL_LIGHT_FRESNEL;
 	}
-	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare);
+	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare, rise_share);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
 }
@@ -1145,7 +1152,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
 	let shadow = sun_shade(input.world_position, geometric_normal) * cloud_sun(input.world_position);
-	let sun = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare);
+	let sun = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here
