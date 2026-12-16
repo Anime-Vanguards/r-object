@@ -256,3 +256,95 @@ fn normal_maps_lean_as_documented() {
 		kit.check("a normal map", leaning, place(18.0, about), 0.0, 0.05);
 	}
 }
+
+/// What a SmoothPlastic plate reflects of a light in the sun's direction (`sun()`), per unit of the diffuse light a white
+/// plate takes there: the lobe times the Fresnel term of the law (`law`), at a roughness of √(0.4² + `widen`).
+fn lamp_law(place: Place, widen: f32) -> f32 {
+	let (view, [_, _, n]) = frame(place);
+	let half = (view + sun()).normalize();
+	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
+	let f = 0.04 + 0.96 * (1.0 - vh).powi(5);
+	let r = (0.4f32 * 0.4 + widen).sqrt();
+	let (alpha, k) = (r * r, (r + 1.0).powi(2) / 8.0);
+	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
+	d * 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k)) * f
+}
+
+impl Kit {
+	/// The middle of a SmoothPlastic plate of `color` lit by a PointLight 6 studs out in the sun's direction alone (no
+	/// sun, sky or ambient): the picture's mean of √(radiance · `linear_scale`) squared, and whether any of it clipped.
+	fn lamp_reading(&self, color: u8, place: Place, linear_scale: f32) -> (f32, bool) {
+		let (view, [x, y, normal]) = frame(place);
+		let centre = Vec3::new(0.0, 600.0, 0.0);
+		let mut model = ModelBuilder::new("Plate");
+		// its back face, NormalId Back, is the plate
+		let at = Affine3A::from_mat3_translation(glam::Mat3::from_cols(x, y, normal), centre - normal * 0.05);
+		model.part(&PartSpec { name: "Plate".into(), cframe: at, size: Vec3::new(4.0, 4.0, 0.1), color: [color; 3], material: 272, cast_shadow: false, ..Default::default() });
+		let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(centre + sun() * 6.0), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		model.child(lamp, InstanceBuilder::new("PointLight").with_property("Range", 60.0f32).with_property("Brightness", 1.0f32));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+		(environment.clock_time, environment.geographic_latitude, environment.global_shadows) = (0.0, 0.0, false);
+		environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| self.black.clone()), celestial_bodies_shown: false, ..Default::default() });
+		let request = ViewRequest {
+			width: 64,
+			height: 64,
+			camera: CameraSpec::LookAt { eye: (centre + view * DISTANCE).into(), target: centre.into(), fov: 2.0 },
+			background: Background::Color([0.0; 3]),
+			bloom: false,
+			linear_scale: Some(linear_scale),
+			..Default::default()
+		};
+		let (images, _) = self.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		let mut sum = 0.0;
+		for row in 30..34usize {
+			for column in 30..34usize {
+				let level = images[0].rgba[(row * 64 + column) * 4];
+				if level >= 250 {
+					return (1.0, true);
+				}
+				sum += (level as f32 / 255.0).powi(2);
+			}
+		}
+		(sum / 16.0, false)
+	}
+
+	/// `lamp_reading`'s radiance at an exposure that puts the picture's middle between 0.05 and 0.96 of white.
+	fn lamp_radiance(&self, color: u8, place: Place) -> f32 {
+		let mut linear_scale = 1.0;
+		for _ in 0..16 {
+			match self.lamp_reading(color, place, linear_scale) {
+				(_, true) => linear_scale *= 0.25,
+				(mean, false) if mean < 0.05 => linear_scale *= 4.0,
+				(mean, false) => return mean / linear_scale,
+			}
+		}
+		panic!("no exposure reads the plate of {color} at {place:?}");
+	}
+}
+
+/// A PointLight's highlight is wider than the sun's on the same surface (materials::LOCAL_LIGHT_WIDEN): a black
+/// SmoothPlastic plate in its mirror direction reflects what the law gives at √(0.4² + 0.06), per unit of the light a
+/// white plate takes, and not the sun's sharper peak at 0.4.
+#[test]
+fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
+	let kit = Kit::new("lamp");
+	for place in [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 14.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }] {
+		let black = kit.lamp_radiance(0, place);
+		let white = kit.lamp_radiance(255, place);
+		let drawn = black / (white - black);
+		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN);
+		let sun_s = lamp_law(place, 0.0);
+		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the sun's lobe: {sun_s})");
+	}
+	assert!(lamp_law(Place { view: 50.0, turn: 0.0, about: 0.0 }, 0.0) > 1.5 * lamp_law(Place { view: 50.0, turn: 0.0, about: 0.0 }, materials::LOCAL_LIGHT_WIDEN));
+}
+
+/// mesh.wgsl's LOCAL_LIGHT_WIDEN is materials::LOCAL_LIGHT_WIDEN.
+#[test]
+fn the_shader_widens_local_lights_by_the_documented_amount() {
+	let source = include_str!("../../shaders/mesh.wgsl");
+	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
+}

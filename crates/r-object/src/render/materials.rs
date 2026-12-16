@@ -70,6 +70,18 @@ pub const DECAL_ROUGHNESS: f32 = 0.45;
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 
+/// How much wider a PointLight's or SpotLight's highlight is than the sun's on the same surface, as an addition to the
+/// lobe's width α = roughness² (shaders/mesh.wgsl `local_light`, which mirrors it): SmoothPlastic shines as if at
+/// √(0.4² + 0.06) = 0.47 under them and at 0.4 under the sun. Studio recordings through the public API (0.751.630,
+/// studio-harness `3d-light/point-light-specular/2026-12-16-180601-fb9e67` and `3d-light/local-lights/2026-12-16-175822-88b69e`):
+/// seen low over the floor, Studio's reflection of a PointLight is a broad, flat rise (SmoothPlastic 241 to 245 of 255
+/// where the unwidened lobe peaks at 254-255, a blue light's 156 to 159 where it reached 203), while the sun-lit scenes
+/// (`atmosphere-sky`, `fog`, `materials`) hold SmoothPlastic at 0.4 for the sun: the sun's highlight alone at 0.5 drops
+/// atmosphere-sky from 99.3 to 93.6 % of pixels within 2 of 255 and fog from 99.8 to 93.5 %. Widening only the distribution and not the masking term, a widening falling with the light's
+/// distance (Karis 2013's sphere-light terms) and a cap on the highlight all fit the recordings worse. SurfaceLights keep
+/// the material's lobe: no recording shows theirs.
+pub const LOCAL_LIGHT_WIDEN: f32 = 0.06;
+
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 const F0: f32 = 0.04;
 

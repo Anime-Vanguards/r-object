@@ -522,13 +522,21 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 	return lit;
 }
 
+// A PointLight's or SpotLight's highlight is wider than the sun's on the same surface: the lobe's width α = r² takes
+// this much more, r' = √(r² + it) (render::materials LOCAL_LIGHT_WIDEN, where the recordings behind it are named)
+const LOCAL_LIGHT_WIDEN: f32 = 0.06;
+
 // What one light adds at a surface point, into the light's own share (`sum`: its light, and with `bare` its
 // glint, `direct_light`) and the far surfaces' voxels (`voxels`); nothing at all beyond its Range and its
 // voxels' reach (lights.wgsl `local_light_share`)
 fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, far: f32, distant: f32, read_at: vec3<f32>, bare: bool, sum: ptr<function, Lit>, voxels: ptr<function, vec3<f32>>) {
 	let share = local_light_share(index, world_position, geometric_normal, far, distant, read_at);
 	*voxels += share.voxels;
-	let lit = direct_light(surface, n, v, share.l, share.radiance, share.wrap, bare);
+	var lobe_surface = surface;
+	if (u32(lights[index].position.w) != 2u) {
+		lobe_surface.roughness = sqrt(min(surface.roughness * surface.roughness + LOCAL_LIGHT_WIDEN, 1.0));
+	}
+	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
 }
