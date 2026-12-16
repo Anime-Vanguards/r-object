@@ -947,6 +947,9 @@ pub struct BillboardGui {
 	/// StudsOffsetWorldSpace plus ExtentsOffsetWorldSpace times the box's half size, both in the adornee's own
 	/// axes, turned into the world's (studs).
 	pub world_offset: Vec3,
+	/// DistanceLowerLimit and DistanceUpperLimit in studs: nearer than the first the billboard grows no larger, farther than
+	/// the second it shrinks no smaller; an upper limit below 0 is ignored
+	pub distance_limits: [f32; 2],
 }
 
 impl BillboardGui {
@@ -956,6 +959,20 @@ impl BillboardGui {
 	/// looks down the part's x axis, (0, 1, 0) 2.57 studs up with the camera 25 degrees down that axis and 4.15
 	/// at 50, (0, 0, 1) 5 studs nearer, the part turned about either axis too (30 billboards, within 1.3 px of
 	/// this; half the world box, as r-object used, missed by up to 47 px).
+	/// The depth that sizes the scale part of Size: `depth` as it would be at the distance held within the limits.
+	pub fn sizing_depth(&self, depth: f32, distance: f32) -> f32 {
+		let [lower, upper] = self.distance_limits;
+		if !(distance > 0.0 && distance.is_finite()) {
+			return depth;
+		}
+		let mut held = distance;
+		if upper >= 0.0 {
+			held = held.min(upper);
+		}
+		held = held.max(lower);
+		depth * held / distance
+	}
+
 	pub fn offset(&self, right: Vec3, up: Vec3, back: Vec3) -> Vec3 {
 		let reach = |axis: Vec3| self.half_axes.iter().map(|half| axis.dot(*half).abs()).sum::<f32>();
 		self.camera_offset + self.extents_offset * Vec3::new(reach(right), reach(up), reach(back))
@@ -2314,6 +2331,30 @@ fn billboard_anchor(document: &Document, instance: &Instance) -> Option<(Affine3
 /// already-extracted world GUI when only its adornee/parent transform changed (skipping `.rbxm`
 /// serialization, hashing, and `GuiDom` reconstruction). Returns `None` if disabled, invalid, or
 /// not a `SurfaceGui`/`BillboardGui` (caller falls back to full [`read`]).
+/// A BillboardGui following `frame`, a box of half size `half` (zero for an attachment).
+fn billboard(instance: &Instance, frame: Affine3A, half: Vec3) -> BillboardGui {
+	// StudsOffsetWorldSpace and ExtentsOffsetWorldSpace are "relative to the global axes", the latter "in units half the
+	// dimensions of the model's axis-aligned bounding box"
+	let world_half = Vec3::from(frame.matrix3.abs() * glam::Vec3A::from(half));
+	let world_offset = props::vec3(instance, "StudsOffsetWorldSpace", Vec3::ZERO) + props::vec3(instance, "ExtentsOffsetWorldSpace", Vec3::ZERO) * world_half;
+	BillboardGui {
+		anchor: Vec3::from(frame.translation),
+		half_axes: [Vec3::from(frame.matrix3.x_axis) * half.x, Vec3::from(frame.matrix3.y_axis) * half.y, Vec3::from(frame.matrix3.z_axis) * half.z],
+		size: props::udim2(instance, "Size").unwrap_or([0.0; 4]),
+		size_offset: props::vec2(instance, "SizeOffset", [0.0; 2]),
+		camera_offset: props::vec3(instance, "StudsOffset", Vec3::ZERO),
+		extents_offset: props::vec3(instance, "ExtentsOffset", Vec3::ZERO),
+		world_offset,
+		distance_limits: [props::f32(instance, "DistanceLowerLimit", 0.0), props::f32(instance, "DistanceUpperLimit", -1.0)],
+	}
+}
+
+/// BillboardGui.PlayerToHideFrom: "Used by scripts to hide the BillboardGui from a specific player". The picture is the
+/// local player's: the first recorded Player, as for name tags.
+fn hidden_from_local_player(document: &Document, instance: &Instance) -> bool {
+	props::reference(instance, "PlayerToHideFrom").is_some_and(|player| recorded_players(document).first().is_some_and(|local| local.referent() == player))
+}
+
 pub(super) fn world_gui_kind(document: &Document, instance: &Instance) -> Option<GuiKind> {
 	if !props::bool(instance, "Enabled", true) {
 		return None;
@@ -2340,18 +2381,11 @@ pub(super) fn world_gui_kind(document: &Document, instance: &Instance) -> Option
 			Some(GuiKind::Surface(SurfaceGui { cframe, size, face, canvas, z_offset: props::f32(instance, "ZOffset", 0.0) }))
 		}
 		"BillboardGui" => {
+			if hidden_from_local_player(document, instance) {
+				return None;
+			}
 			let (frame, half) = billboard_anchor(document, instance)?;
-			let size = props::udim2(instance, "Size").unwrap_or([0.0; 4]);
-			let world_offset = props::vec3(instance, "StudsOffsetWorldSpace", Vec3::ZERO) + props::vec3(instance, "ExtentsOffsetWorldSpace", Vec3::ZERO) * half;
-			Some(GuiKind::Billboard(BillboardGui {
-				anchor: Vec3::from(frame.translation),
-				half_axes: [Vec3::from(frame.matrix3.x_axis) * half.x, Vec3::from(frame.matrix3.y_axis) * half.y, Vec3::from(frame.matrix3.z_axis) * half.z],
-				size,
-				size_offset: props::vec2(instance, "SizeOffset", [0.0; 2]),
-				camera_offset: props::vec3(instance, "StudsOffset", Vec3::ZERO),
-				extents_offset: props::vec3(instance, "ExtentsOffset", Vec3::ZERO),
-				world_offset: frame.transform_vector3(world_offset),
-			}))
+			Some(GuiKind::Billboard(billboard(instance, frame, half)))
 		}
 		_ => None,
 	}
@@ -2465,22 +2499,16 @@ fn read_inner(
 			GuiKind::Surface(SurfaceGui { cframe, size, face, canvas, z_offset: props::f32(instance, "ZOffset", 0.0) })
 		}
 		_ => {
+			if hidden_from_local_player(document, instance) {
+				skipped.push(SkippedGui { path, reason: "hidden from the local player (PlayerToHideFrom)".into() });
+				return None;
+			}
 			let Some((frame, half)) = billboard_anchor(document, instance) else {
 				warnings.push(format!("{path}: BillboardGui without a part, attachment or model to follow (not drawn)"));
 				skipped.push(SkippedGui { path, reason: "no part, attachment or model adornee".into() });
 				return None;
 			};
-			let size = props::udim2(instance, "Size").unwrap_or([0.0; 4]);
-			let world_offset = props::vec3(instance, "StudsOffsetWorldSpace", Vec3::ZERO) + props::vec3(instance, "ExtentsOffsetWorldSpace", Vec3::ZERO) * half;
-			GuiKind::Billboard(BillboardGui {
-				anchor: Vec3::from(frame.translation),
-				half_axes: [Vec3::from(frame.matrix3.x_axis) * half.x, Vec3::from(frame.matrix3.y_axis) * half.y, Vec3::from(frame.matrix3.z_axis) * half.z],
-				size,
-				size_offset: props::vec2(instance, "SizeOffset", [0.0; 2]),
-				camera_offset: props::vec3(instance, "StudsOffset", Vec3::ZERO),
-				extents_offset: props::vec3(instance, "ExtentsOffset", Vec3::ZERO),
-				world_offset: frame.transform_vector3(world_offset),
-			})
+			GuiKind::Billboard(billboard(instance, frame, half))
 		}
 	};
 	let clips = props::bool(instance, "ClipsDescendants", false);
@@ -2667,8 +2695,10 @@ mod tests {
 		let turned = billboard("Turned.Bar");
 		let axes = [Vec3::from(r.matrix3.x_axis) * 5.0, Vec3::from(r.matrix3.y_axis) * 3.0, Vec3::from(r.matrix3.z_axis)];
 		assert!(turned.half_axes.iter().zip(axes).all(|(got, want)| got.distance(want) < 1e-4), "{:?}", turned.half_axes);
-		assert!(turned.world_offset.distance(r.transform_vector3(Vec3::new(5.0, 3.0, 0.0))) < 1e-4, "{}", turned.world_offset);
-		assert!(billboard("Part.Bar").world_offset.distance(r.transform_vector3(Vec3::new(0.0, 3.0, 0.0))) < 1e-4);
+		// The world-space offsets follow the global axes and the axis-aligned box (BillboardGui page)
+		let world_half = Vec3::from(r.matrix3.abs() * glam::Vec3A::new(5.0, 3.0, 1.0));
+		assert!(turned.world_offset.distance(Vec3::new(world_half.x, 3.0, 0.0)) < 1e-4, "{}", turned.world_offset);
+		assert!(billboard("Part.Bar").world_offset.distance(Vec3::new(0.0, 3.0, 0.0)) < 1e-4);
 	}
 
 	#[test]
