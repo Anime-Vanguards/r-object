@@ -24,9 +24,26 @@ node tools/parity-page/build.mjs --data parity.json --out site/<repo> [--results
 node --test tools/parity-page/
 ```
 
-(r-object's `collect.mjs` takes `--logs <dir>` instead of `--records`, and only r-engine's and r-interface's write results.) Serve
+(r-object's `collect.mjs` takes `--logs <dir>` instead of `--records`: the shard runner's logs or a plain `cargo test` run's
+output; only r-engine's and r-interface's write results.) Serve
 `site/` over HTTP to follow the links between levels: a folder's link opens its `index.html` there. Every page reads
 without scripts; `page.js` only shows a tapped result square's line on a touch screen, which shows no titles.
+
+## r-object's categories
+
+- **Documented behaviour:** `documented.json`, written by `python tools/parity-page/documented.py <creator-docs checkout>`,
+  lists every property, enum item and method of the classes r-object draws that changes the picture, by area, from
+  Roblox's API reference. `probes.json` lists the scenes queued for recording in an unmodified Studio through its public
+  API, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
+  Studio recording) matches when it passes and stands in for the members its comments quote; a member no test quotes,
+  and a scene not yet recorded, is a miss. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
+  the suite stays green and the page lists it as a miss with that reason.
+- **Scenes:** the scene board's last comparison. A scene scores only when its Roblox frames come from an allowed source
+  (`client.source` in board.json, `ALLOWED_SOURCE` in `tools/board/page.mjs`); otherwise every scene is a miss, not
+  measured.
+- **Measured rules:** the tests of `MODULES`. A module's tests count only when its header names a Studio recording
+  (studio-harness); otherwise each is a miss, not measured. Comparisons with r-object's own earlier output are
+  regression tests and never count.
 
 ## parity.json (schema 1)
 

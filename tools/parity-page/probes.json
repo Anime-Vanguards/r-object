@@ -1,0 +1,874 @@
+{
+	"queued": "2026-12-16",
+	"probes": [
+		{
+			"probe": "3d-surface/audit-materials-realistic-2022",
+			"page": "materials",
+			"cases": [
+				"Material.Plastic, LightingStyle Realistic (2022 materials)",
+				"Material.SmoothPlastic, LightingStyle Realistic (2022 materials)",
+				"Material.Neon, LightingStyle Realistic (2022 materials)",
+				"Material.Wood, LightingStyle Realistic (2022 materials)",
+				"Material.WoodPlanks, LightingStyle Realistic (2022 materials)",
+				"Material.Marble, LightingStyle Realistic (2022 materials)",
+				"Material.Basalt, LightingStyle Realistic (2022 materials)",
+				"Material.Slate, LightingStyle Realistic (2022 materials)",
+				"Material.CrackedLava, LightingStyle Realistic (2022 materials)",
+				"Material.Concrete, LightingStyle Realistic (2022 materials)",
+				"Material.Limestone, LightingStyle Realistic (2022 materials)",
+				"Material.Granite, LightingStyle Realistic (2022 materials)",
+				"Material.Pavement, LightingStyle Realistic (2022 materials)",
+				"Material.Brick, LightingStyle Realistic (2022 materials)",
+				"Material.Pebble, LightingStyle Realistic (2022 materials)",
+				"Material.Cobblestone, LightingStyle Realistic (2022 materials)",
+				"Material.Rock, LightingStyle Realistic (2022 materials)",
+				"Material.Sandstone, LightingStyle Realistic (2022 materials)",
+				"Material.CorrodedMetal, LightingStyle Realistic (2022 materials)",
+				"Material.DiamondPlate, LightingStyle Realistic (2022 materials)",
+				"Material.Foil, LightingStyle Realistic (2022 materials)",
+				"Material.Metal, LightingStyle Realistic (2022 materials)",
+				"Material.Grass, LightingStyle Realistic (2022 materials)",
+				"Material.LeafyGrass, LightingStyle Realistic (2022 materials)",
+				"Material.Sand, LightingStyle Realistic (2022 materials)",
+				"Material.Fabric, LightingStyle Realistic (2022 materials)",
+				"Material.Snow, LightingStyle Realistic (2022 materials)",
+				"Material.Mud, LightingStyle Realistic (2022 materials)",
+				"Material.Ground, LightingStyle Realistic (2022 materials)",
+				"Material.Asphalt, LightingStyle Realistic (2022 materials)",
+				"Material.Salt, LightingStyle Realistic (2022 materials)",
+				"Material.Ice, LightingStyle Realistic (2022 materials)",
+				"Material.Glacier, LightingStyle Realistic (2022 materials)",
+				"Material.Glass, LightingStyle Realistic (2022 materials)",
+				"Material.ForceField, LightingStyle Realistic (2022 materials)",
+				"Material.Cardboard, LightingStyle Realistic (2022 materials)",
+				"Material.Carpet, LightingStyle Realistic (2022 materials)",
+				"Material.CeramicTiles, LightingStyle Realistic (2022 materials)",
+				"Material.ClayRoofTiles, LightingStyle Realistic (2022 materials)",
+				"Material.RoofShingles, LightingStyle Realistic (2022 materials)",
+				"Material.Leather, LightingStyle Realistic (2022 materials)",
+				"Material.Plaster, LightingStyle Realistic (2022 materials)",
+				"Material.Rubber, LightingStyle Realistic (2022 materials)"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-materials-realistic-pre-2022",
+			"page": "materials",
+			"cases": [
+				"Material.Plastic, LightingStyle Realistic (pre-2022 materials)",
+				"Material.SmoothPlastic, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Neon, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Wood, LightingStyle Realistic (pre-2022 materials)",
+				"Material.WoodPlanks, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Marble, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Basalt, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Slate, LightingStyle Realistic (pre-2022 materials)",
+				"Material.CrackedLava, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Concrete, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Limestone, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Granite, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Pavement, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Brick, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Pebble, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Cobblestone, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Rock, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Sandstone, LightingStyle Realistic (pre-2022 materials)",
+				"Material.CorrodedMetal, LightingStyle Realistic (pre-2022 materials)",
+				"Material.DiamondPlate, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Foil, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Metal, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Grass, LightingStyle Realistic (pre-2022 materials)",
+				"Material.LeafyGrass, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Sand, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Fabric, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Snow, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Mud, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Ground, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Asphalt, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Salt, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Ice, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Glacier, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Glass, LightingStyle Realistic (pre-2022 materials)",
+				"Material.ForceField, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Cardboard, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Carpet, LightingStyle Realistic (pre-2022 materials)",
+				"Material.CeramicTiles, LightingStyle Realistic (pre-2022 materials)",
+				"Material.ClayRoofTiles, LightingStyle Realistic (pre-2022 materials)",
+				"Material.RoofShingles, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Leather, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Plaster, LightingStyle Realistic (pre-2022 materials)",
+				"Material.Rubber, LightingStyle Realistic (pre-2022 materials)"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-materials-soft-2022",
+			"page": "materials",
+			"cases": [
+				"Material.Plastic, LightingStyle Soft (2022 materials)",
+				"Material.SmoothPlastic, LightingStyle Soft (2022 materials)",
+				"Material.Neon, LightingStyle Soft (2022 materials)",
+				"Material.Wood, LightingStyle Soft (2022 materials)",
+				"Material.WoodPlanks, LightingStyle Soft (2022 materials)",
+				"Material.Marble, LightingStyle Soft (2022 materials)",
+				"Material.Basalt, LightingStyle Soft (2022 materials)",
+				"Material.Slate, LightingStyle Soft (2022 materials)",
+				"Material.CrackedLava, LightingStyle Soft (2022 materials)",
+				"Material.Concrete, LightingStyle Soft (2022 materials)",
+				"Material.Limestone, LightingStyle Soft (2022 materials)",
+				"Material.Granite, LightingStyle Soft (2022 materials)",
+				"Material.Pavement, LightingStyle Soft (2022 materials)",
+				"Material.Brick, LightingStyle Soft (2022 materials)",
+				"Material.Pebble, LightingStyle Soft (2022 materials)",
+				"Material.Cobblestone, LightingStyle Soft (2022 materials)",
+				"Material.Rock, LightingStyle Soft (2022 materials)",
+				"Material.Sandstone, LightingStyle Soft (2022 materials)",
+				"Material.CorrodedMetal, LightingStyle Soft (2022 materials)",
+				"Material.DiamondPlate, LightingStyle Soft (2022 materials)",
+				"Material.Foil, LightingStyle Soft (2022 materials)",
+				"Material.Metal, LightingStyle Soft (2022 materials)",
+				"Material.Grass, LightingStyle Soft (2022 materials)",
+				"Material.LeafyGrass, LightingStyle Soft (2022 materials)",
+				"Material.Sand, LightingStyle Soft (2022 materials)",
+				"Material.Fabric, LightingStyle Soft (2022 materials)",
+				"Material.Snow, LightingStyle Soft (2022 materials)",
+				"Material.Mud, LightingStyle Soft (2022 materials)",
+				"Material.Ground, LightingStyle Soft (2022 materials)",
+				"Material.Asphalt, LightingStyle Soft (2022 materials)",
+				"Material.Salt, LightingStyle Soft (2022 materials)",
+				"Material.Ice, LightingStyle Soft (2022 materials)",
+				"Material.Glacier, LightingStyle Soft (2022 materials)",
+				"Material.Glass, LightingStyle Soft (2022 materials)",
+				"Material.ForceField, LightingStyle Soft (2022 materials)",
+				"Material.Cardboard, LightingStyle Soft (2022 materials)",
+				"Material.Carpet, LightingStyle Soft (2022 materials)",
+				"Material.CeramicTiles, LightingStyle Soft (2022 materials)",
+				"Material.ClayRoofTiles, LightingStyle Soft (2022 materials)",
+				"Material.RoofShingles, LightingStyle Soft (2022 materials)",
+				"Material.Leather, LightingStyle Soft (2022 materials)",
+				"Material.Plaster, LightingStyle Soft (2022 materials)",
+				"Material.Rubber, LightingStyle Soft (2022 materials)"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-materials-soft-pre-2022",
+			"page": "materials",
+			"cases": [
+				"Material.Plastic, LightingStyle Soft (pre-2022 materials)",
+				"Material.SmoothPlastic, LightingStyle Soft (pre-2022 materials)",
+				"Material.Neon, LightingStyle Soft (pre-2022 materials)",
+				"Material.Wood, LightingStyle Soft (pre-2022 materials)",
+				"Material.WoodPlanks, LightingStyle Soft (pre-2022 materials)",
+				"Material.Marble, LightingStyle Soft (pre-2022 materials)",
+				"Material.Basalt, LightingStyle Soft (pre-2022 materials)",
+				"Material.Slate, LightingStyle Soft (pre-2022 materials)",
+				"Material.CrackedLava, LightingStyle Soft (pre-2022 materials)",
+				"Material.Concrete, LightingStyle Soft (pre-2022 materials)",
+				"Material.Limestone, LightingStyle Soft (pre-2022 materials)",
+				"Material.Granite, LightingStyle Soft (pre-2022 materials)",
+				"Material.Pavement, LightingStyle Soft (pre-2022 materials)",
+				"Material.Brick, LightingStyle Soft (pre-2022 materials)",
+				"Material.Pebble, LightingStyle Soft (pre-2022 materials)",
+				"Material.Cobblestone, LightingStyle Soft (pre-2022 materials)",
+				"Material.Rock, LightingStyle Soft (pre-2022 materials)",
+				"Material.Sandstone, LightingStyle Soft (pre-2022 materials)",
+				"Material.CorrodedMetal, LightingStyle Soft (pre-2022 materials)",
+				"Material.DiamondPlate, LightingStyle Soft (pre-2022 materials)",
+				"Material.Foil, LightingStyle Soft (pre-2022 materials)",
+				"Material.Metal, LightingStyle Soft (pre-2022 materials)",
+				"Material.Grass, LightingStyle Soft (pre-2022 materials)",
+				"Material.LeafyGrass, LightingStyle Soft (pre-2022 materials)",
+				"Material.Sand, LightingStyle Soft (pre-2022 materials)",
+				"Material.Fabric, LightingStyle Soft (pre-2022 materials)",
+				"Material.Snow, LightingStyle Soft (pre-2022 materials)",
+				"Material.Mud, LightingStyle Soft (pre-2022 materials)",
+				"Material.Ground, LightingStyle Soft (pre-2022 materials)",
+				"Material.Asphalt, LightingStyle Soft (pre-2022 materials)",
+				"Material.Salt, LightingStyle Soft (pre-2022 materials)",
+				"Material.Ice, LightingStyle Soft (pre-2022 materials)",
+				"Material.Glacier, LightingStyle Soft (pre-2022 materials)",
+				"Material.Glass, LightingStyle Soft (pre-2022 materials)",
+				"Material.ForceField, LightingStyle Soft (pre-2022 materials)",
+				"Material.Cardboard, LightingStyle Soft (pre-2022 materials)",
+				"Material.Carpet, LightingStyle Soft (pre-2022 materials)",
+				"Material.CeramicTiles, LightingStyle Soft (pre-2022 materials)",
+				"Material.ClayRoofTiles, LightingStyle Soft (pre-2022 materials)",
+				"Material.RoofShingles, LightingStyle Soft (pre-2022 materials)",
+				"Material.Leather, LightingStyle Soft (pre-2022 materials)",
+				"Material.Plaster, LightingStyle Soft (pre-2022 materials)",
+				"Material.Rubber, LightingStyle Soft (pre-2022 materials)"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-reflectance",
+			"page": "materials",
+			"cases": [
+				"BasePart.Reflectance 0 on Plastic",
+				"BasePart.Reflectance 0.25 on Plastic",
+				"BasePart.Reflectance 0.5 on Plastic",
+				"BasePart.Reflectance 1 on Plastic",
+				"BasePart.Reflectance 0 on SmoothPlastic",
+				"BasePart.Reflectance 0.25 on SmoothPlastic",
+				"BasePart.Reflectance 0.5 on SmoothPlastic",
+				"BasePart.Reflectance 1 on SmoothPlastic",
+				"BasePart.Reflectance 0 on Metal",
+				"BasePart.Reflectance 0.25 on Metal",
+				"BasePart.Reflectance 0.5 on Metal",
+				"BasePart.Reflectance 1 on Metal",
+				"BasePart.Reflectance 0 on Foil",
+				"BasePart.Reflectance 0.25 on Foil",
+				"BasePart.Reflectance 0.5 on Foil",
+				"BasePart.Reflectance 1 on Foil",
+				"BasePart.Reflectance 0 on Glass",
+				"BasePart.Reflectance 0.25 on Glass",
+				"BasePart.Reflectance 0.5 on Glass",
+				"BasePart.Reflectance 1 on Glass",
+				"BasePart.Reflectance 0 on Marble",
+				"BasePart.Reflectance 0.25 on Marble",
+				"BasePart.Reflectance 0.5 on Marble",
+				"BasePart.Reflectance 1 on Marble"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-transparency",
+			"page": "materials",
+			"cases": [
+				"BasePart.Transparency 0 on Plastic",
+				"BasePart.Transparency 0.25 on Plastic",
+				"BasePart.Transparency 0.5 on Plastic",
+				"BasePart.Transparency 0.75 on Plastic",
+				"BasePart.Transparency 0.98 on Plastic",
+				"BasePart.Transparency 0 on Glass",
+				"BasePart.Transparency 0.25 on Glass",
+				"BasePart.Transparency 0.5 on Glass",
+				"BasePart.Transparency 0.75 on Glass",
+				"BasePart.Transparency 0.98 on Glass",
+				"BasePart.Transparency 0 on Neon",
+				"BasePart.Transparency 0.25 on Neon",
+				"BasePart.Transparency 0.5 on Neon",
+				"BasePart.Transparency 0.75 on Neon",
+				"BasePart.Transparency 0.98 on Neon",
+				"BasePart.Transparency 0 on ForceField",
+				"BasePart.Transparency 0.25 on ForceField",
+				"BasePart.Transparency 0.5 on ForceField",
+				"BasePart.Transparency 0.75 on ForceField",
+				"BasePart.Transparency 0.98 on ForceField"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-material-variants",
+			"page": "materials",
+			"cases": [
+				"MaterialVariant on Plastic, MaterialPattern Regular, StudsPerTile 1",
+				"MaterialVariant on Plastic, MaterialPattern Regular, StudsPerTile 10",
+				"MaterialVariant on Plastic, MaterialPattern Organic, StudsPerTile 10",
+				"MaterialVariant on Wood, MaterialPattern Regular, StudsPerTile 1",
+				"MaterialVariant on Wood, MaterialPattern Regular, StudsPerTile 10",
+				"MaterialVariant on Wood, MaterialPattern Organic, StudsPerTile 10",
+				"MaterialVariant on Slate, MaterialPattern Regular, StudsPerTile 1",
+				"MaterialVariant on Slate, MaterialPattern Regular, StudsPerTile 10",
+				"MaterialVariant on Slate, MaterialPattern Organic, StudsPerTile 10",
+				"MaterialVariant on Metal, MaterialPattern Regular, StudsPerTile 1",
+				"MaterialVariant on Metal, MaterialPattern Regular, StudsPerTile 10",
+				"MaterialVariant on Metal, MaterialPattern Organic, StudsPerTile 10",
+				"MaterialService:SetBaseMaterialOverride(Plastic)"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-part-shapes",
+			"page": "parts",
+			"cases": [
+				"PartType.Block at 4x4x4",
+				"PartType.Block at 2x6x3",
+				"PartType.Ball at 4x4x4",
+				"PartType.Ball at 2x6x3",
+				"PartType.Cylinder at 4x4x4",
+				"PartType.Cylinder at 2x6x3",
+				"PartType.Wedge at 4x4x4",
+				"PartType.Wedge at 2x6x3",
+				"PartType.CornerWedge at 4x4x4",
+				"PartType.CornerWedge at 2x6x3",
+				"WedgePart",
+				"CornerWedgePart",
+				"TrussPart.Style AlternatingSupports",
+				"TrussPart.Style BridgeStyleSupports",
+				"TrussPart.Style NoSupports"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-surface-types",
+			"page": "parts",
+			"cases": [
+				"SurfaceType.Smooth on the top face",
+				"SurfaceType.Glue on the top face",
+				"SurfaceType.Weld on the top face",
+				"SurfaceType.Studs on the top face",
+				"SurfaceType.Inlet on the top face",
+				"SurfaceType.Universal on the top face",
+				"SurfaceType.Hinge on the top face",
+				"SurfaceType.Motor on the top face",
+				"SurfaceType.SteppingMotor on the top face",
+				"SurfaceType.SmoothNoOutlines on the top face"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-part-edges",
+			"page": "parts",
+			"cases": [
+				"BasePart.Size at its 0.001 minimum",
+				"BasePart.Size 0.05 thin plate",
+				"Coplanar plates of two colours",
+				"BasePart.CFrame turned 45 degrees on every axis",
+				"BasePart.CastShadow false",
+				"BasePart.CastShadow true",
+				"BasePart.Transparency 1 casts no shadow",
+				"BasePart.Color outside 0-1 (Color3.new(2, 0.5, -1))"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-special-mesh",
+			"page": "meshes",
+			"cases": [
+				"MeshType.Head",
+				"MeshType.Torso",
+				"MeshType.Wedge",
+				"MeshType.Sphere",
+				"MeshType.Cylinder",
+				"MeshType.Brick",
+				"MeshType.Prism",
+				"MeshType.Pyramid",
+				"MeshType.ParallelRamp",
+				"MeshType.RightAngleRamp",
+				"MeshType.CornerWedge",
+				"DataModelMesh.Scale (0.5, 2, 1)",
+				"DataModelMesh.Offset (0, 1, 0)",
+				"DataModelMesh.VertexColor (1, 0, 0)",
+				"BlockMesh Scale (1, 0.5, 1)",
+				"CylinderMesh"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-unions",
+			"page": "meshes",
+			"cases": [
+				"UnionOperation, UsePartColor false",
+				"UnionOperation, UsePartColor true",
+				"Subtract, SmoothingAngle 0",
+				"Subtract, SmoothingAngle 45",
+				"IntersectOperation, RenderFidelity Precise",
+				"NegateOperation in edit mode"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-decals-textures",
+			"page": "surfaces",
+			"cases": [
+				"NormalId.Top (FaceInstance.Face)",
+				"NormalId.Bottom (FaceInstance.Face)",
+				"NormalId.Front (FaceInstance.Face)",
+				"NormalId.Back (FaceInstance.Face)",
+				"NormalId.Left (FaceInstance.Face)",
+				"NormalId.Right (FaceInstance.Face)",
+				"Decal.Color3 red",
+				"Decal.Transparency 0.5",
+				"Decal.ZIndex over a second decal",
+				"Texture.StudsPerTileU/V 1",
+				"Texture.StudsPerTileU/V 4",
+				"Texture.OffsetStudsU 0.5"
+			]
+		},
+		{
+			"probe": "3d-light/audit-lighting-clocktime-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.ClockTime 0",
+				"Lighting.ClockTime 5.5",
+				"Lighting.ClockTime 6.2",
+				"Lighting.ClockTime 7",
+				"Lighting.ClockTime 12",
+				"Lighting.ClockTime 17.8",
+				"Lighting.ClockTime 18.5",
+				"Lighting.ClockTime 21"
+			],
+			"scenes": 8
+		},
+		{
+			"probe": "3d-light/audit-lighting-geographiclatitude-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.GeographicLatitude 0",
+				"Lighting.GeographicLatitude 23.5",
+				"Lighting.GeographicLatitude 45",
+				"Lighting.GeographicLatitude 66.5",
+				"Lighting.GeographicLatitude 90"
+			],
+			"scenes": 5
+		},
+		{
+			"probe": "3d-light/audit-lighting-brightness-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.Brightness 0",
+				"Lighting.Brightness 0.5",
+				"Lighting.Brightness 1",
+				"Lighting.Brightness 3",
+				"Lighting.Brightness 5",
+				"Lighting.Brightness 10"
+			],
+			"scenes": 6
+		},
+		{
+			"probe": "3d-light/audit-lighting-exposurecompensation-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.ExposureCompensation -3",
+				"Lighting.ExposureCompensation -1",
+				"Lighting.ExposureCompensation 1",
+				"Lighting.ExposureCompensation 3"
+			],
+			"scenes": 4
+		},
+		{
+			"probe": "3d-light/audit-lighting-ambient-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.Ambient (0, 0, 0)",
+				"Lighting.Ambient (255, 0, 0)",
+				"Lighting.Ambient (255, 255, 255)"
+			],
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/audit-lighting-outdoorambient-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.OutdoorAmbient (0, 0, 0)",
+				"Lighting.OutdoorAmbient (0, 0, 255)",
+				"Lighting.OutdoorAmbient (255, 255, 255)"
+			],
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/audit-lighting-colorshift-top-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.ColorShift_Top (255, 0, 0)",
+				"Lighting.ColorShift_Top (0, 255, 0)"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-lighting-colorshift-bottom-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.ColorShift_Bottom (255, 0, 0)",
+				"Lighting.ColorShift_Bottom (0, 255, 0)"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-lighting-environmentdiffusescale-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.EnvironmentDiffuseScale 0",
+				"Lighting.EnvironmentDiffuseScale 0.5"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-lighting-environmentspecularscale-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.EnvironmentSpecularScale 0",
+				"Lighting.EnvironmentSpecularScale 0.5"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-lighting-shadowsoftness-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.ShadowSoftness 0",
+				"Lighting.ShadowSoftness 0.5",
+				"Lighting.ShadowSoftness 1"
+			],
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/audit-lighting-globalshadows-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.GlobalShadows false"
+			],
+			"scenes": 1
+		},
+		{
+			"probe": "3d-light/audit-lighting-lightingstyle-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.LightingStyle Soft",
+				"Lighting.LightingStyle Realistic"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-lighting-prioritizelightingquality-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.PrioritizeLightingQuality false"
+			],
+			"scenes": 1
+		},
+		{
+			"probe": "3d-light/audit-lighting-fogstart-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.FogStart 20",
+				"Lighting.FogStart 60"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-lighting-extendlightrangeto120-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.ExtendLightRangeTo120 true"
+			],
+			"scenes": 1
+		},
+		{
+			"probe": "3d-light/audit-lighting-ambientocclusionintensity-*",
+			"page": "lighting",
+			"cases": [
+				"Lighting.AmbientOcclusionIntensity 0",
+				"Lighting.AmbientOcclusionIntensity 0.5",
+				"Lighting.AmbientOcclusionIntensity 1"
+			],
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/audit-light-sources",
+			"page": "lights",
+			"cases": [
+				"PointLight.Range 4",
+				"PointLight.Range 8",
+				"PointLight.Range 16",
+				"PointLight.Range 60",
+				"PointLight Brightness 0.5",
+				"PointLight Brightness 2",
+				"PointLight Brightness 10",
+				"PointLight Color red",
+				"PointLight Shadows true",
+				"PointLight Shadows false",
+				"SpotLight.Range 4",
+				"SpotLight.Range 8",
+				"SpotLight.Range 16",
+				"SpotLight.Range 60",
+				"SpotLight Brightness 0.5",
+				"SpotLight Brightness 2",
+				"SpotLight Brightness 10",
+				"SpotLight Color red",
+				"SpotLight Shadows true",
+				"SpotLight Shadows false",
+				"SpotLight.Angle 30",
+				"SpotLight.Angle 90",
+				"SpotLight.Angle 180",
+				"SpotLight.Face Front",
+				"SurfaceLight.Range 4",
+				"SurfaceLight.Range 8",
+				"SurfaceLight.Range 16",
+				"SurfaceLight.Range 60",
+				"SurfaceLight Brightness 0.5",
+				"SurfaceLight Brightness 2",
+				"SurfaceLight Brightness 10",
+				"SurfaceLight Color red",
+				"SurfaceLight Shadows true",
+				"SurfaceLight Shadows false",
+				"SurfaceLight.Angle 30",
+				"SurfaceLight.Angle 90",
+				"SurfaceLight.Angle 180",
+				"SurfaceLight.Face Front"
+			]
+		},
+		{
+			"probe": "3d-light/audit-sky-*",
+			"page": "sky",
+			"cases": [
+				"Sky.SunAngularSize 5",
+				"Sky.SunAngularSize 21",
+				"Sky.SunAngularSize 60",
+				"Sky.MoonAngularSize 5",
+				"Sky.MoonAngularSize 11",
+				"Sky.MoonAngularSize 40",
+				"Sky.CelestialBodiesShown false",
+				"Sky.StarCount 0",
+				"Sky.StarCount 3000",
+				"Sky.StarCount 5000",
+				"Sky.SkyboxOrientation (0, 90, 0)",
+				"Sky.SkyboxOrientation (45, 0, 0)"
+			],
+			"scenes": 12
+		},
+		{
+			"probe": "3d-light/audit-atmosphere-*",
+			"page": "sky",
+			"cases": [
+				"Atmosphere.Density 0",
+				"Atmosphere.Density 0.3",
+				"Atmosphere.Density 0.6",
+				"Atmosphere.Density 1",
+				"Atmosphere.Offset 0",
+				"Atmosphere.Offset 0.5",
+				"Atmosphere.Offset 1",
+				"Atmosphere.Haze 0",
+				"Atmosphere.Haze 2.5",
+				"Atmosphere.Haze 10",
+				"Atmosphere.Glare 0",
+				"Atmosphere.Glare 5",
+				"Atmosphere.Glare 10",
+				"Atmosphere.Color red",
+				"Atmosphere.Decay blue"
+			],
+			"scenes": 15
+		},
+		{
+			"probe": "3d-light/audit-clouds-*",
+			"page": "sky",
+			"cases": [
+				"Clouds.Cover 0.3",
+				"Clouds.Cover 0.6",
+				"Clouds.Cover 1",
+				"Clouds.Density 0.2",
+				"Clouds.Density 1",
+				"Clouds.Color red"
+			],
+			"scenes": 6
+		},
+		{
+			"probe": "3d-light/audit-bloomeffect-*",
+			"page": "post",
+			"cases": [
+				"BloomEffect.Intensity 0.4",
+				"BloomEffect.Intensity 3",
+				"BloomEffect.Size 8",
+				"BloomEffect.Size 56",
+				"BloomEffect.Threshold 0.5",
+				"BloomEffect.Threshold 2",
+				"BloomEffect.Enabled false"
+			],
+			"scenes": 7
+		},
+		{
+			"probe": "3d-light/audit-blureffect-*",
+			"page": "post",
+			"cases": [
+				"BlurEffect.Size 2",
+				"BlurEffect.Size 12",
+				"BlurEffect.Size 56"
+			],
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/audit-colorcorrectioneffect-*",
+			"page": "post",
+			"cases": [
+				"ColorCorrectionEffect.Brightness 0.3",
+				"ColorCorrectionEffect.Brightness -0.3",
+				"ColorCorrectionEffect.Contrast 1",
+				"ColorCorrectionEffect.Contrast -1",
+				"ColorCorrectionEffect.Saturation -1",
+				"ColorCorrectionEffect.Saturation 1",
+				"ColorCorrectionEffect.TintColor red"
+			],
+			"scenes": 7
+		},
+		{
+			"probe": "3d-light/audit-colorgradingeffect-*",
+			"page": "post",
+			"cases": [
+				"ColorGradingEffect.TonemapperPreset Default",
+				"ColorGradingEffect.TonemapperPreset Retro"
+			],
+			"scenes": 2
+		},
+		{
+			"probe": "3d-light/audit-depthoffieldeffect-*",
+			"page": "post",
+			"cases": [
+				"DepthOfFieldEffect.FocusDistance 10",
+				"DepthOfFieldEffect.FocusDistance 40",
+				"DepthOfFieldEffect.InFocusRadius 30",
+				"DepthOfFieldEffect.NearIntensity 1"
+			],
+			"scenes": 4
+		},
+		{
+			"probe": "3d-light/audit-sunrayseffect-*",
+			"page": "post",
+			"cases": [
+				"SunRaysEffect.Intensity 0.05",
+				"SunRaysEffect.Intensity 0.5",
+				"SunRaysEffect.Spread 0.1",
+				"SunRaysEffect.Spread 1"
+			],
+			"scenes": 4
+		},
+		{
+			"probe": "3d-draw/audit-highlight",
+			"page": "adornments",
+			"cases": [
+				"HighlightDepthMode.AlwaysOnTop behind a wall",
+				"HighlightDepthMode.Occluded behind a wall",
+				"Highlight.FillColor blue",
+				"Highlight.FillTransparency 0",
+				"Highlight.FillTransparency 0.8",
+				"Highlight.OutlineColor green",
+				"Highlight.OutlineTransparency 0.5",
+				"Highlight at defaults"
+			]
+		},
+		{
+			"probe": "3d-draw/audit-adornments",
+			"page": "adornments",
+			"cases": [
+				"SelectionBox.LineThickness 0.05",
+				"SelectionBox.LineThickness 0.3",
+				"SelectionBox.SurfaceTransparency 0.5",
+				"SelectionSphere",
+				"SurfaceSelection on Top",
+				"BoxHandleAdornment, AlwaysOnTop false",
+				"BoxHandleAdornment, AlwaysOnTop true",
+				"ConeHandleAdornment, AlwaysOnTop false",
+				"ConeHandleAdornment, AlwaysOnTop true",
+				"CylinderHandleAdornment, AlwaysOnTop false",
+				"CylinderHandleAdornment, AlwaysOnTop true",
+				"SphereHandleAdornment, AlwaysOnTop false",
+				"SphereHandleAdornment, AlwaysOnTop true",
+				"PyramidHandleAdornment, AlwaysOnTop false",
+				"PyramidHandleAdornment, AlwaysOnTop true",
+				"LineHandleAdornment, AlwaysOnTop false",
+				"LineHandleAdornment, AlwaysOnTop true",
+				"ImageHandleAdornment, AlwaysOnTop false",
+				"ImageHandleAdornment, AlwaysOnTop true"
+			]
+		},
+		{
+			"probe": "3d-draw/audit-beams",
+			"page": "vfx",
+			"cases": [
+				"Beam.Segments 1, CurveSize0 4",
+				"Beam.Segments 30, CurveSize0 4",
+				"Beam.Width0 0, Width1 3",
+				"Beam.Brightness 1, LightEmission 1",
+				"Beam.Brightness 5, LightEmission 1",
+				"Beam.LightInfluence 0",
+				"Beam.LightInfluence 1",
+				"Beam.ZOffset 1 over a second beam",
+				"Beam.Enabled false"
+			]
+		},
+		{
+			"probe": "3d-draw/audit-particles",
+			"page": "vfx",
+			"cases": [
+				"ParticleOrientation.FacingCamera",
+				"ParticleOrientation.FacingCameraWorldUp",
+				"ParticleOrientation.VelocityParallel",
+				"ParticleOrientation.VelocityPerpendicular",
+				"ParticleEmitterShape.Box, ShapeStyle Volume",
+				"ParticleEmitterShape.Box, ShapeStyle Surface",
+				"ParticleEmitterShape.Sphere, ShapeStyle Volume",
+				"ParticleEmitterShape.Sphere, ShapeStyle Surface",
+				"ParticleEmitterShape.Cylinder, ShapeStyle Volume",
+				"ParticleEmitterShape.Cylinder, ShapeStyle Surface",
+				"ParticleEmitterShape.Disc, ShapeStyle Volume",
+				"ParticleEmitterShape.Disc, ShapeStyle Surface",
+				"ParticleEmitter.Squash 1",
+				"ParticleEmitter.LightInfluence 0",
+				"ParticleEmitter.LightInfluence 1",
+				"ParticleEmitter.Brightness 5",
+				"ParticleEmitter.ZOffset 2",
+				"ParticleEmitter:Clear() after Emit"
+			]
+		},
+		{
+			"probe": "3d-draw/audit-fire-smoke-sparkles",
+			"page": "effects",
+			"cases": [
+				"Fire at defaults",
+				"Fire.Size 2",
+				"Fire.Size 10",
+				"Fire.Heat 0",
+				"Fire.Heat 25",
+				"Fire.Color and SecondaryColor",
+				"Smoke at defaults",
+				"Smoke.Size 5",
+				"Smoke.Opacity 0.5",
+				"Smoke.RiseVelocity 0",
+				"Smoke.Color red",
+				"Sparkles at defaults",
+				"Sparkles.SparkleColor red",
+				"ForceField.Visible true",
+				"Explosion.Visible true"
+			]
+		},
+		{
+			"probe": "3d-draw/audit-terrain-materials",
+			"page": "terrain",
+			"cases": [
+				"Terrain material Asphalt",
+				"Terrain material Basalt",
+				"Terrain material Brick",
+				"Terrain material Cobblestone",
+				"Terrain material Concrete",
+				"Terrain material CrackedLava",
+				"Terrain material Glacier",
+				"Terrain material Grass",
+				"Terrain material Ground",
+				"Terrain material Ice",
+				"Terrain material LeafyGrass",
+				"Terrain material Limestone",
+				"Terrain material Mud",
+				"Terrain material Pavement",
+				"Terrain material Rock",
+				"Terrain material Salt",
+				"Terrain material Sand",
+				"Terrain material Sandstone",
+				"Terrain material Slate",
+				"Terrain material Snow",
+				"Terrain material WoodPlanks",
+				"Terrain material Water"
+			]
+		},
+		{
+			"probe": "3d-draw/audit-terrain-*",
+			"page": "terrain",
+			"cases": [
+				"Terrain.WaterColor red",
+				"Terrain.WaterReflectance 0",
+				"Terrain.WaterReflectance 1",
+				"Terrain.WaterTransparency 0",
+				"Terrain.WaterTransparency 1",
+				"Terrain.WaterWaveSize 0",
+				"Terrain.WaterWaveSize 1",
+				"Terrain.Decoration true, GrassLength 0.1",
+				"Terrain.Decoration true, GrassLength 1",
+				"Terrain:SetMaterialColor(Grass, red)"
+			],
+			"scenes": 10
+		},
+		{
+			"probe": "3d-draw/audit-camera-*",
+			"page": "camera",
+			"cases": [
+				"Camera.FieldOfView 1",
+				"Camera.FieldOfView 20",
+				"Camera.FieldOfView 70",
+				"Camera.FieldOfView 120",
+				"FieldOfViewMode.Vertical",
+				"FieldOfViewMode.Diagonal",
+				"FieldOfViewMode.MaxAxis",
+				"A part inside Camera.NearPlaneZ"
+			],
+			"scenes": 8
+		}
+	]
+}

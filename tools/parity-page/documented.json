@@ -1,0 +1,3683 @@
+{
+	"source": {
+		"repo": "github.com/Roblox/creator-docs",
+		"commit": "998990ac2260ba40f9225b432e02d05d9015d739",
+		"studio": "0.751.0.7511587\nversion-9b2d1d8c74404035"
+	},
+	"areas": [
+		{
+			"id": "parts",
+			"name": "Parts and shapes",
+			"cases": [
+				{
+					"name": "BasePart.BrickColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#BrickColor"
+				},
+				{
+					"name": "BasePart.CastShadow",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#CastShadow"
+				},
+				{
+					"name": "BasePart.CFrame",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#CFrame"
+				},
+				{
+					"name": "BasePart.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#Color"
+				},
+				{
+					"name": "BasePart.LocalTransparencyModifier",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#LocalTransparencyModifier"
+				},
+				{
+					"name": "BasePart.Reflectance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#Reflectance"
+				},
+				{
+					"name": "BasePart.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#Size"
+				},
+				{
+					"name": "BasePart.Transparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#Transparency"
+				},
+				{
+					"name": "BasePart.TopSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#TopSurface"
+				},
+				{
+					"name": "SurfaceType.Smooth",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Glue",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Weld",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Studs",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Inlet",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Universal",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Hinge",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.Motor",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.SteppingMotor",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "SurfaceType.SmoothNoOutlines",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceType"
+				},
+				{
+					"name": "BasePart.BottomSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#BottomSurface"
+				},
+				{
+					"name": "BasePart.FrontSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#FrontSurface"
+				},
+				{
+					"name": "BasePart.BackSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#BackSurface"
+				},
+				{
+					"name": "BasePart.LeftSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#LeftSurface"
+				},
+				{
+					"name": "BasePart.RightSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#RightSurface"
+				},
+				{
+					"name": "Part.Shape",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Part#Shape"
+				},
+				{
+					"name": "PartType.Ball (Part.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/PartType"
+				},
+				{
+					"name": "PartType.Block (Part.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/PartType"
+				},
+				{
+					"name": "PartType.Cylinder (Part.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/PartType"
+				},
+				{
+					"name": "PartType.Wedge (Part.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/PartType"
+				},
+				{
+					"name": "PartType.CornerWedge (Part.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/PartType"
+				},
+				{
+					"name": "TrussPart.Style",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TrussPart#Style"
+				},
+				{
+					"name": "Style.AlternatingSupports (TrussPart.Style)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Style"
+				},
+				{
+					"name": "Style.BridgeStyleSupports (TrussPart.Style)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Style"
+				},
+				{
+					"name": "Style.NoSupports (TrussPart.Style)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Style"
+				}
+			]
+		},
+		{
+			"id": "materials",
+			"name": "Materials",
+			"cases": [
+				{
+					"name": "BasePart.Material",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#Material"
+				},
+				{
+					"name": "Material.Plastic (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Plastic (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.SmoothPlastic (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.SmoothPlastic (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Neon (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Neon (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Wood (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Wood (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.WoodPlanks (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.WoodPlanks (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Marble (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Marble (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Basalt (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Basalt (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Slate (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Slate (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CrackedLava (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CrackedLava (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Concrete (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Concrete (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Limestone (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Limestone (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Granite (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Granite (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Pavement (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Pavement (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Brick (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Brick (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Pebble (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Pebble (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Cobblestone (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Cobblestone (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Rock (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Rock (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Sandstone (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Sandstone (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CorrodedMetal (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CorrodedMetal (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.DiamondPlate (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.DiamondPlate (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Foil (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Foil (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Metal (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Metal (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Grass (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Grass (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.LeafyGrass (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.LeafyGrass (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Sand (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Sand (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Fabric (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Fabric (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Snow (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Snow (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Mud (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Mud (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Ground (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Ground (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Asphalt (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Asphalt (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Salt (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Salt (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Ice (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Ice (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Glacier (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Glacier (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Glass (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Glass (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.ForceField (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.ForceField (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Cardboard (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Cardboard (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Carpet (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Carpet (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CeramicTiles (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CeramicTiles (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.ClayRoofTiles (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.ClayRoofTiles (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.RoofShingles (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.RoofShingles (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Leather (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Leather (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Plaster (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Plaster (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Rubber (2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Rubber (pre-2022 materials)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "BasePart.MaterialVariant",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BasePart#MaterialVariant"
+				},
+				{
+					"name": "MaterialService.AsphaltName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#AsphaltName"
+				},
+				{
+					"name": "MaterialService.BasaltName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#BasaltName"
+				},
+				{
+					"name": "MaterialService.BrickName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#BrickName"
+				},
+				{
+					"name": "MaterialService.CardboardName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#CardboardName"
+				},
+				{
+					"name": "MaterialService.CarpetName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#CarpetName"
+				},
+				{
+					"name": "MaterialService.CeramicTilesName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#CeramicTilesName"
+				},
+				{
+					"name": "MaterialService.ClayRoofTilesName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#ClayRoofTilesName"
+				},
+				{
+					"name": "MaterialService.CobblestoneName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#CobblestoneName"
+				},
+				{
+					"name": "MaterialService.ConcreteName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#ConcreteName"
+				},
+				{
+					"name": "MaterialService.CorrodedMetalName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#CorrodedMetalName"
+				},
+				{
+					"name": "MaterialService.CrackedLavaName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#CrackedLavaName"
+				},
+				{
+					"name": "MaterialService.DiamondPlateName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#DiamondPlateName"
+				},
+				{
+					"name": "MaterialService.FabricName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#FabricName"
+				},
+				{
+					"name": "MaterialService.FoilName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#FoilName"
+				},
+				{
+					"name": "MaterialService.GlacierName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#GlacierName"
+				},
+				{
+					"name": "MaterialService.GraniteName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#GraniteName"
+				},
+				{
+					"name": "MaterialService.GrassName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#GrassName"
+				},
+				{
+					"name": "MaterialService.GroundName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#GroundName"
+				},
+				{
+					"name": "MaterialService.IceName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#IceName"
+				},
+				{
+					"name": "MaterialService.LeafyGrassName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#LeafyGrassName"
+				},
+				{
+					"name": "MaterialService.LeatherName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#LeatherName"
+				},
+				{
+					"name": "MaterialService.LimestoneName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#LimestoneName"
+				},
+				{
+					"name": "MaterialService.MarbleName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#MarbleName"
+				},
+				{
+					"name": "MaterialService.MetalName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#MetalName"
+				},
+				{
+					"name": "MaterialService.MudName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#MudName"
+				},
+				{
+					"name": "MaterialService.PavementName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#PavementName"
+				},
+				{
+					"name": "MaterialService.PebbleName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#PebbleName"
+				},
+				{
+					"name": "MaterialService.PlasterName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#PlasterName"
+				},
+				{
+					"name": "MaterialService.PlasticName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#PlasticName"
+				},
+				{
+					"name": "MaterialService.RockName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#RockName"
+				},
+				{
+					"name": "MaterialService.RoofShinglesName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#RoofShinglesName"
+				},
+				{
+					"name": "MaterialService.RubberName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#RubberName"
+				},
+				{
+					"name": "MaterialService.SaltName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SaltName"
+				},
+				{
+					"name": "MaterialService.SandName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SandName"
+				},
+				{
+					"name": "MaterialService.SandstoneName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SandstoneName"
+				},
+				{
+					"name": "MaterialService.SlateName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SlateName"
+				},
+				{
+					"name": "MaterialService.SmoothPlasticName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SmoothPlasticName"
+				},
+				{
+					"name": "MaterialService.SnowName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SnowName"
+				},
+				{
+					"name": "MaterialService.Use2022Materials",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#Use2022Materials"
+				},
+				{
+					"name": "MaterialService.WoodName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#WoodName"
+				},
+				{
+					"name": "MaterialService.WoodPlanksName",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#WoodPlanksName"
+				},
+				{
+					"name": "MaterialService:GetMaterialVariant()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#GetMaterialVariant"
+				},
+				{
+					"name": "MaterialService:GetBaseMaterialOverride()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#GetBaseMaterialOverride"
+				},
+				{
+					"name": "MaterialService:SetBaseMaterialOverride()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialService#SetBaseMaterialOverride"
+				},
+				{
+					"name": "MaterialVariant.AlphaMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#AlphaMode"
+				},
+				{
+					"name": "MaterialVariant.BaseMaterial",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#BaseMaterial"
+				},
+				{
+					"name": "Material.Plastic (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.SmoothPlastic (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Neon (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Wood (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.WoodPlanks (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Marble (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Basalt (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Slate (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CrackedLava (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Concrete (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Limestone (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Granite (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Pavement (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Brick (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Pebble (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Cobblestone (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Rock (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Sandstone (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CorrodedMetal (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.DiamondPlate (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Foil (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Metal (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Grass (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.LeafyGrass (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Sand (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Fabric (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Snow (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Mud (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Ground (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Asphalt (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Salt (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Ice (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Glacier (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Glass (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.ForceField (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Cardboard (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Carpet (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.CeramicTiles (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.ClayRoofTiles (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.RoofShingles (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Leather (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Plaster (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Material.Rubber (MaterialVariant.BaseMaterial)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "MaterialVariant.ColorMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#ColorMap"
+				},
+				{
+					"name": "MaterialVariant.ColorMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#ColorMapContent"
+				},
+				{
+					"name": "MaterialVariant.CustomPhysicalProperties",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#CustomPhysicalProperties"
+				},
+				{
+					"name": "MaterialVariant.EmissiveMaskContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#EmissiveMaskContent"
+				},
+				{
+					"name": "MaterialVariant.EmissiveStrength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#EmissiveStrength"
+				},
+				{
+					"name": "MaterialVariant.EmissiveTint",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#EmissiveTint"
+				},
+				{
+					"name": "MaterialVariant.MaterialPattern",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#MaterialPattern"
+				},
+				{
+					"name": "MaterialPattern.Regular (MaterialVariant.MaterialPattern)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MaterialPattern"
+				},
+				{
+					"name": "MaterialPattern.Organic (MaterialVariant.MaterialPattern)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MaterialPattern"
+				},
+				{
+					"name": "MaterialVariant.MetalnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#MetalnessMap"
+				},
+				{
+					"name": "MaterialVariant.MetalnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#MetalnessMapContent"
+				},
+				{
+					"name": "MaterialVariant.NormalMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#NormalMap"
+				},
+				{
+					"name": "MaterialVariant.NormalMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#NormalMapContent"
+				},
+				{
+					"name": "MaterialVariant.RoughnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#RoughnessMap"
+				},
+				{
+					"name": "MaterialVariant.RoughnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#RoughnessMapContent"
+				},
+				{
+					"name": "MaterialVariant.StudsPerTile",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#StudsPerTile"
+				}
+			]
+		},
+		{
+			"id": "meshes",
+			"name": "Meshes and unions",
+			"cases": [
+				{
+					"name": "MeshPart.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MeshPart#DoubleSided"
+				},
+				{
+					"name": "MeshPart.MeshContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MeshPart#MeshContent"
+				},
+				{
+					"name": "MeshPart.MeshId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MeshPart#MeshId"
+				},
+				{
+					"name": "MeshPart.RenderFidelity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MeshPart#RenderFidelity"
+				},
+				{
+					"name": "RenderFidelity.Automatic (MeshPart.RenderFidelity)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/RenderFidelity"
+				},
+				{
+					"name": "RenderFidelity.Precise (MeshPart.RenderFidelity)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/RenderFidelity"
+				},
+				{
+					"name": "RenderFidelity.Performance (MeshPart.RenderFidelity)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/RenderFidelity"
+				},
+				{
+					"name": "MeshPart.TextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MeshPart#TextureContent"
+				},
+				{
+					"name": "MeshPart.TextureID",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/MeshPart#TextureID"
+				},
+				{
+					"name": "DataModelMesh.Offset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DataModelMesh#Offset"
+				},
+				{
+					"name": "DataModelMesh.Scale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DataModelMesh#Scale"
+				},
+				{
+					"name": "DataModelMesh.VertexColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DataModelMesh#VertexColor"
+				},
+				{
+					"name": "FileMesh.MeshContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/FileMesh#MeshContent"
+				},
+				{
+					"name": "FileMesh.MeshId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/FileMesh#MeshId"
+				},
+				{
+					"name": "FileMesh.TextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/FileMesh#TextureContent"
+				},
+				{
+					"name": "FileMesh.TextureId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/FileMesh#TextureId"
+				},
+				{
+					"name": "SpecialMesh.MeshType",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SpecialMesh#MeshType"
+				},
+				{
+					"name": "MeshType.Head (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Torso (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Wedge (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Sphere (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Cylinder (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.FileMesh (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Brick (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Prism (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.Pyramid (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.ParallelRamp (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.RightAngleRamp (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "MeshType.CornerWedge (SpecialMesh.MeshType)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/MeshType"
+				},
+				{
+					"name": "PartOperation.RenderFidelity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PartOperation#RenderFidelity"
+				},
+				{
+					"name": "RenderFidelity.Automatic (PartOperation.RenderFidelity)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/RenderFidelity"
+				},
+				{
+					"name": "RenderFidelity.Precise (PartOperation.RenderFidelity)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/RenderFidelity"
+				},
+				{
+					"name": "RenderFidelity.Performance (PartOperation.RenderFidelity)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/RenderFidelity"
+				},
+				{
+					"name": "PartOperation.SmoothingAngle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PartOperation#SmoothingAngle"
+				},
+				{
+					"name": "PartOperation.UsePartColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PartOperation#UsePartColor"
+				},
+				{
+					"name": "CharacterMesh.BaseTextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#BaseTextureContent"
+				},
+				{
+					"name": "CharacterMesh.BaseTextureId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#BaseTextureId"
+				},
+				{
+					"name": "CharacterMesh.BodyPart",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#BodyPart"
+				},
+				{
+					"name": "CharacterMesh.MeshContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#MeshContent"
+				},
+				{
+					"name": "CharacterMesh.MeshId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#MeshId"
+				},
+				{
+					"name": "CharacterMesh.OverlayTextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#OverlayTextureContent"
+				},
+				{
+					"name": "CharacterMesh.OverlayTextureId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#OverlayTextureId"
+				}
+			]
+		},
+		{
+			"id": "surfaces",
+			"name": "Decals, textures and surface appearance",
+			"cases": [
+				{
+					"name": "FaceInstance.Face",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/FaceInstance#Face"
+				},
+				{
+					"name": "NormalId.Right (FaceInstance.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Top (FaceInstance.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Back (FaceInstance.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Left (FaceInstance.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Bottom (FaceInstance.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Front (FaceInstance.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "Decal.AutoLocalize",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#AutoLocalize"
+				},
+				{
+					"name": "Decal.Color3",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#Color3"
+				},
+				{
+					"name": "Decal.ColorMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#ColorMap"
+				},
+				{
+					"name": "Decal.ColorMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#ColorMapContent"
+				},
+				{
+					"name": "Decal.EmissiveMaskContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#EmissiveMaskContent"
+				},
+				{
+					"name": "Decal.EmissiveStrength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#EmissiveStrength"
+				},
+				{
+					"name": "Decal.EmissiveTint",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#EmissiveTint"
+				},
+				{
+					"name": "Decal.LocalTransparencyModifier",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#LocalTransparencyModifier"
+				},
+				{
+					"name": "Decal.MetalnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#MetalnessMap"
+				},
+				{
+					"name": "Decal.MetalnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#MetalnessMapContent"
+				},
+				{
+					"name": "Decal.NormalMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#NormalMap"
+				},
+				{
+					"name": "Decal.NormalMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#NormalMapContent"
+				},
+				{
+					"name": "Decal.ResampleMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#ResampleMode"
+				},
+				{
+					"name": "Decal.Rotation",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#Rotation"
+				},
+				{
+					"name": "Decal.RoughnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#RoughnessMap"
+				},
+				{
+					"name": "Decal.RoughnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#RoughnessMapContent"
+				},
+				{
+					"name": "Decal.TexturePackContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#TexturePackContent"
+				},
+				{
+					"name": "Decal.Transparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#Transparency"
+				},
+				{
+					"name": "Decal.UVOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#UVOffset"
+				},
+				{
+					"name": "Decal.UVScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#UVScale"
+				},
+				{
+					"name": "Decal.ZIndex",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Decal#ZIndex"
+				},
+				{
+					"name": "Texture.OffsetStudsU",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Texture#OffsetStudsU"
+				},
+				{
+					"name": "Texture.OffsetStudsV",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Texture#OffsetStudsV"
+				},
+				{
+					"name": "Texture.StudsPerTileU",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Texture#StudsPerTileU"
+				},
+				{
+					"name": "Texture.StudsPerTileV",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Texture#StudsPerTileV"
+				},
+				{
+					"name": "SurfaceAppearance.AlphaMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#AlphaMode"
+				},
+				{
+					"name": "AlphaMode.Overlay (SurfaceAppearance.AlphaMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/AlphaMode"
+				},
+				{
+					"name": "AlphaMode.Transparency (SurfaceAppearance.AlphaMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/AlphaMode"
+				},
+				{
+					"name": "AlphaMode.TintMask (SurfaceAppearance.AlphaMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/AlphaMode"
+				},
+				{
+					"name": "SurfaceAppearance.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#Color"
+				},
+				{
+					"name": "SurfaceAppearance.ColorMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#ColorMap"
+				},
+				{
+					"name": "SurfaceAppearance.ColorMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#ColorMapContent"
+				},
+				{
+					"name": "SurfaceAppearance.EmissiveMaskContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#EmissiveMaskContent"
+				},
+				{
+					"name": "SurfaceAppearance.EmissiveStrength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#EmissiveStrength"
+				},
+				{
+					"name": "SurfaceAppearance.EmissiveTint",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#EmissiveTint"
+				},
+				{
+					"name": "SurfaceAppearance.MetalnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#MetalnessMap"
+				},
+				{
+					"name": "SurfaceAppearance.MetalnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#MetalnessMapContent"
+				},
+				{
+					"name": "SurfaceAppearance.NormalMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#NormalMap"
+				},
+				{
+					"name": "SurfaceAppearance.NormalMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#NormalMapContent"
+				},
+				{
+					"name": "SurfaceAppearance.ResampleMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#ResampleMode"
+				},
+				{
+					"name": "ResamplerMode.Default (SurfaceAppearance.ResampleMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ResamplerMode"
+				},
+				{
+					"name": "ResamplerMode.Pixelated (SurfaceAppearance.ResampleMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ResamplerMode"
+				},
+				{
+					"name": "SurfaceAppearance.RoughnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#RoughnessMap"
+				},
+				{
+					"name": "SurfaceAppearance.RoughnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#RoughnessMapContent"
+				},
+				{
+					"name": "SurfaceAppearance.TexturePackContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceAppearance#TexturePackContent"
+				}
+			]
+		},
+		{
+			"id": "lighting",
+			"name": "Lighting",
+			"cases": [
+				{
+					"name": "Lighting.Ambient",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#Ambient"
+				},
+				{
+					"name": "Lighting.AmbientOcclusionIntensity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#AmbientOcclusionIntensity"
+				},
+				{
+					"name": "Lighting.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#Brightness"
+				},
+				{
+					"name": "Lighting.ClockTime",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#ClockTime"
+				},
+				{
+					"name": "Lighting.ColorShift_Bottom",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#ColorShift_Bottom"
+				},
+				{
+					"name": "Lighting.ColorShift_Top",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#ColorShift_Top"
+				},
+				{
+					"name": "Lighting.EnvironmentDiffuseScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#EnvironmentDiffuseScale"
+				},
+				{
+					"name": "Lighting.EnvironmentSpecularScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#EnvironmentSpecularScale"
+				},
+				{
+					"name": "Lighting.ExposureCompensation",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#ExposureCompensation"
+				},
+				{
+					"name": "Lighting.ExtendLightRangeTo120",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#ExtendLightRangeTo120"
+				},
+				{
+					"name": "Lighting.FogColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#FogColor"
+				},
+				{
+					"name": "Lighting.FogEnd",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#FogEnd"
+				},
+				{
+					"name": "Lighting.FogStart",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#FogStart"
+				},
+				{
+					"name": "Lighting.GeographicLatitude",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#GeographicLatitude"
+				},
+				{
+					"name": "Lighting.GlobalShadows",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#GlobalShadows"
+				},
+				{
+					"name": "Lighting.LightingStyle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#LightingStyle"
+				},
+				{
+					"name": "LightingStyle.Realistic (Lighting.LightingStyle)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/LightingStyle"
+				},
+				{
+					"name": "LightingStyle.Soft (Lighting.LightingStyle)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/LightingStyle"
+				},
+				{
+					"name": "Lighting.OutdoorAmbient",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#OutdoorAmbient"
+				},
+				{
+					"name": "Lighting.Outlines",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#Outlines"
+				},
+				{
+					"name": "Lighting.PrioritizeLightingQuality",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#PrioritizeLightingQuality"
+				},
+				{
+					"name": "Lighting.ShadowSoftness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#ShadowSoftness"
+				},
+				{
+					"name": "Lighting.Technology",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#Technology"
+				},
+				{
+					"name": "Technology.Voxel (Lighting.Technology)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Technology"
+				},
+				{
+					"name": "Technology.ShadowMap (Lighting.Technology)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Technology"
+				},
+				{
+					"name": "Technology.Future (Lighting.Technology)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Technology"
+				},
+				{
+					"name": "Lighting.TimeOfDay",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Lighting#TimeOfDay"
+				}
+			]
+		},
+		{
+			"id": "lights",
+			"name": "Light sources",
+			"cases": [
+				{
+					"name": "Light.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Light#Brightness"
+				},
+				{
+					"name": "Light.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Light#Color"
+				},
+				{
+					"name": "Light.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Light#Enabled"
+				},
+				{
+					"name": "Light.Shadows",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Light#Shadows"
+				},
+				{
+					"name": "PointLight.Range",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PointLight#Range"
+				},
+				{
+					"name": "SpotLight.Angle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SpotLight#Angle"
+				},
+				{
+					"name": "SpotLight.Face",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SpotLight#Face"
+				},
+				{
+					"name": "NormalId.Right (SpotLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Top (SpotLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Back (SpotLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Left (SpotLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Bottom (SpotLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Front (SpotLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "SpotLight.Range",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SpotLight#Range"
+				},
+				{
+					"name": "SurfaceLight.Angle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceLight#Angle"
+				},
+				{
+					"name": "SurfaceLight.Face",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceLight#Face"
+				},
+				{
+					"name": "NormalId.Right (SurfaceLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Top (SurfaceLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Back (SurfaceLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Left (SurfaceLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Bottom (SurfaceLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Front (SurfaceLight.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "SurfaceLight.Range",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceLight#Range"
+				}
+			]
+		},
+		{
+			"id": "sky",
+			"name": "Sky, atmosphere and clouds",
+			"cases": [
+				{
+					"name": "Sky.CelestialBodiesShown",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#CelestialBodiesShown"
+				},
+				{
+					"name": "Sky.MoonAngularSize",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#MoonAngularSize"
+				},
+				{
+					"name": "Sky.MoonTextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#MoonTextureContent"
+				},
+				{
+					"name": "Sky.MoonTextureId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#MoonTextureId"
+				},
+				{
+					"name": "Sky.SkyboxBackContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxBackContent"
+				},
+				{
+					"name": "Sky.SkyboxBk",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxBk"
+				},
+				{
+					"name": "Sky.SkyboxDn",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxDn"
+				},
+				{
+					"name": "Sky.SkyboxDownContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxDownContent"
+				},
+				{
+					"name": "Sky.SkyboxFrontContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxFrontContent"
+				},
+				{
+					"name": "Sky.SkyboxFt",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxFt"
+				},
+				{
+					"name": "Sky.SkyboxLeftContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxLeftContent"
+				},
+				{
+					"name": "Sky.SkyboxLf",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxLf"
+				},
+				{
+					"name": "Sky.SkyboxOrientation",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxOrientation"
+				},
+				{
+					"name": "Sky.SkyboxRightContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxRightContent"
+				},
+				{
+					"name": "Sky.SkyboxRt",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxRt"
+				},
+				{
+					"name": "Sky.SkyboxUp",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxUp"
+				},
+				{
+					"name": "Sky.SkyboxUpContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SkyboxUpContent"
+				},
+				{
+					"name": "Sky.StarCount",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#StarCount"
+				},
+				{
+					"name": "Sky.SunAngularSize",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SunAngularSize"
+				},
+				{
+					"name": "Sky.SunTextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SunTextureContent"
+				},
+				{
+					"name": "Sky.SunTextureId",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sky#SunTextureId"
+				},
+				{
+					"name": "Atmosphere.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#Color"
+				},
+				{
+					"name": "Atmosphere.Decay",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#Decay"
+				},
+				{
+					"name": "Atmosphere.Density",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#Density"
+				},
+				{
+					"name": "Atmosphere.Glare",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#Glare"
+				},
+				{
+					"name": "Atmosphere.Haze",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#Haze"
+				},
+				{
+					"name": "Atmosphere.Offset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#Offset"
+				},
+				{
+					"name": "Atmosphere.StartDistance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Atmosphere#StartDistance"
+				},
+				{
+					"name": "Clouds.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Clouds#Color"
+				},
+				{
+					"name": "Clouds.Cover",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Clouds#Cover"
+				},
+				{
+					"name": "Clouds.Density",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Clouds#Density"
+				},
+				{
+					"name": "Clouds.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Clouds#Enabled"
+				}
+			]
+		},
+		{
+			"id": "post",
+			"name": "Post effects",
+			"cases": [
+				{
+					"name": "PostEffect.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PostEffect#Enabled"
+				},
+				{
+					"name": "BloomEffect.Intensity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BloomEffect#Intensity"
+				},
+				{
+					"name": "BloomEffect.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BloomEffect#Size"
+				},
+				{
+					"name": "BloomEffect.Threshold",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BloomEffect#Threshold"
+				},
+				{
+					"name": "BlurEffect.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BlurEffect#Size"
+				},
+				{
+					"name": "ColorCorrectionEffect.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect#Brightness"
+				},
+				{
+					"name": "ColorCorrectionEffect.Contrast",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect#Contrast"
+				},
+				{
+					"name": "ColorCorrectionEffect.Saturation",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect#Saturation"
+				},
+				{
+					"name": "ColorCorrectionEffect.TintColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect#TintColor"
+				},
+				{
+					"name": "ColorGradingEffect.TonemapperPreset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ColorGradingEffect#TonemapperPreset"
+				},
+				{
+					"name": "TonemapperPreset.Default (ColorGradingEffect.TonemapperPreset)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TonemapperPreset"
+				},
+				{
+					"name": "TonemapperPreset.Retro (ColorGradingEffect.TonemapperPreset)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TonemapperPreset"
+				},
+				{
+					"name": "DepthOfFieldEffect.FarIntensity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect#FarIntensity"
+				},
+				{
+					"name": "DepthOfFieldEffect.FocusDistance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect#FocusDistance"
+				},
+				{
+					"name": "DepthOfFieldEffect.InFocusRadius",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect#InFocusRadius"
+				},
+				{
+					"name": "DepthOfFieldEffect.NearIntensity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect#NearIntensity"
+				},
+				{
+					"name": "SunRaysEffect.Intensity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect#Intensity"
+				},
+				{
+					"name": "SunRaysEffect.Spread",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect#Spread"
+				}
+			]
+		},
+		{
+			"id": "adornments",
+			"name": "Highlight, selection and adornments",
+			"cases": [
+				{
+					"name": "Highlight.Adornee",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#Adornee"
+				},
+				{
+					"name": "Highlight.DepthMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#DepthMode"
+				},
+				{
+					"name": "HighlightDepthMode.AlwaysOnTop (Highlight.DepthMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/HighlightDepthMode"
+				},
+				{
+					"name": "HighlightDepthMode.Occluded (Highlight.DepthMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/HighlightDepthMode"
+				},
+				{
+					"name": "Highlight.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#Enabled"
+				},
+				{
+					"name": "Highlight.FillColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#FillColor"
+				},
+				{
+					"name": "Highlight.FillTransparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#FillTransparency"
+				},
+				{
+					"name": "Highlight.OutlineColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#OutlineColor"
+				},
+				{
+					"name": "Highlight.OutlineTransparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Highlight#OutlineTransparency"
+				},
+				{
+					"name": "GuiBase3d.Color3",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/GuiBase3d#Color3"
+				},
+				{
+					"name": "GuiBase3d.Transparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/GuiBase3d#Transparency"
+				},
+				{
+					"name": "GuiBase3d.Visible",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/GuiBase3d#Visible"
+				},
+				{
+					"name": "PVAdornment.Adornee",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PVAdornment#Adornee"
+				},
+				{
+					"name": "PartAdornment.Adornee",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PartAdornment#Adornee"
+				},
+				{
+					"name": "InstanceAdornment.Adornee",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/InstanceAdornment#Adornee"
+				},
+				{
+					"name": "SelectionBox.LineThickness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SelectionBox#LineThickness"
+				},
+				{
+					"name": "SelectionBox.SurfaceColor3",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SelectionBox#SurfaceColor3"
+				},
+				{
+					"name": "SelectionBox.SurfaceTransparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SelectionBox#SurfaceTransparency"
+				},
+				{
+					"name": "SelectionSphere.SurfaceColor3",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SelectionSphere#SurfaceColor3"
+				},
+				{
+					"name": "SelectionSphere.SurfaceTransparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SelectionSphere#SurfaceTransparency"
+				},
+				{
+					"name": "SurfaceSelection.TargetSurface",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceSelection#TargetSurface"
+				},
+				{
+					"name": "HandleAdornment.AdornCullingMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/HandleAdornment#AdornCullingMode"
+				},
+				{
+					"name": "AdornCullingMode.Automatic (HandleAdornment.AdornCullingMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/AdornCullingMode"
+				},
+				{
+					"name": "AdornCullingMode.Never (HandleAdornment.AdornCullingMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/AdornCullingMode"
+				},
+				{
+					"name": "HandleAdornment.AlwaysOnTop",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/HandleAdornment#AlwaysOnTop"
+				},
+				{
+					"name": "HandleAdornment.CFrame",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/HandleAdornment#CFrame"
+				},
+				{
+					"name": "HandleAdornment.SizeRelativeOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/HandleAdornment#SizeRelativeOffset"
+				},
+				{
+					"name": "HandleAdornment.ZIndex",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/HandleAdornment#ZIndex"
+				},
+				{
+					"name": "BoxHandleAdornment.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BoxHandleAdornment#DoubleSided"
+				},
+				{
+					"name": "BoxHandleAdornment.Shading",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BoxHandleAdornment#Shading"
+				},
+				{
+					"name": "BoxHandleAdornment.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BoxHandleAdornment#Size"
+				},
+				{
+					"name": "ConeHandleAdornment.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ConeHandleAdornment#DoubleSided"
+				},
+				{
+					"name": "ConeHandleAdornment.Height",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ConeHandleAdornment#Height"
+				},
+				{
+					"name": "ConeHandleAdornment.Hollow",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ConeHandleAdornment#Hollow"
+				},
+				{
+					"name": "ConeHandleAdornment.Radius",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ConeHandleAdornment#Radius"
+				},
+				{
+					"name": "ConeHandleAdornment.Shading",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ConeHandleAdornment#Shading"
+				},
+				{
+					"name": "CylinderHandleAdornment.Angle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CylinderHandleAdornment#Angle"
+				},
+				{
+					"name": "CylinderHandleAdornment.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CylinderHandleAdornment#DoubleSided"
+				},
+				{
+					"name": "CylinderHandleAdornment.Height",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CylinderHandleAdornment#Height"
+				},
+				{
+					"name": "CylinderHandleAdornment.InnerRadius",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CylinderHandleAdornment#InnerRadius"
+				},
+				{
+					"name": "CylinderHandleAdornment.Radius",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CylinderHandleAdornment#Radius"
+				},
+				{
+					"name": "CylinderHandleAdornment.Shading",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/CylinderHandleAdornment#Shading"
+				},
+				{
+					"name": "SphereHandleAdornment.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SphereHandleAdornment#DoubleSided"
+				},
+				{
+					"name": "SphereHandleAdornment.Radius",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SphereHandleAdornment#Radius"
+				},
+				{
+					"name": "SphereHandleAdornment.Shading",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SphereHandleAdornment#Shading"
+				},
+				{
+					"name": "PyramidHandleAdornment.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PyramidHandleAdornment#DoubleSided"
+				},
+				{
+					"name": "PyramidHandleAdornment.Height",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PyramidHandleAdornment#Height"
+				},
+				{
+					"name": "PyramidHandleAdornment.Shading",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PyramidHandleAdornment#Shading"
+				},
+				{
+					"name": "PyramidHandleAdornment.Sides",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PyramidHandleAdornment#Sides"
+				},
+				{
+					"name": "PyramidHandleAdornment.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/PyramidHandleAdornment#Size"
+				},
+				{
+					"name": "LineHandleAdornment.Length",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/LineHandleAdornment#Length"
+				},
+				{
+					"name": "LineHandleAdornment.Thickness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/LineHandleAdornment#Thickness"
+				},
+				{
+					"name": "ImageHandleAdornment.DoubleSided",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ImageHandleAdornment#DoubleSided"
+				},
+				{
+					"name": "ImageHandleAdornment.Image",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ImageHandleAdornment#Image"
+				},
+				{
+					"name": "ImageHandleAdornment.ImageContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ImageHandleAdornment#ImageContent"
+				},
+				{
+					"name": "ImageHandleAdornment.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ImageHandleAdornment#Size"
+				},
+				{
+					"name": "WireframeHandleAdornment.Scale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/WireframeHandleAdornment#Scale"
+				},
+				{
+					"name": "WireframeHandleAdornment.Thickness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/WireframeHandleAdornment#Thickness"
+				},
+				{
+					"name": "Handles.Faces",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Handles#Faces"
+				},
+				{
+					"name": "Handles.Style",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Handles#Style"
+				},
+				{
+					"name": "HandlesStyle.Resize (Handles.Style)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/HandlesStyle"
+				},
+				{
+					"name": "HandlesStyle.Movement (Handles.Style)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/HandlesStyle"
+				},
+				{
+					"name": "ArcHandles.Axes",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ArcHandles#Axes"
+				}
+			]
+		},
+		{
+			"id": "vfx",
+			"name": "Beams, trails and particles",
+			"cases": [
+				{
+					"name": "Attachment.Visible",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Attachment#Visible"
+				},
+				{
+					"name": "Beam.Attachment0",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Attachment0"
+				},
+				{
+					"name": "Beam.Attachment1",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Attachment1"
+				},
+				{
+					"name": "Beam.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Brightness"
+				},
+				{
+					"name": "Beam.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Color"
+				},
+				{
+					"name": "Beam.CurveSize0",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#CurveSize0"
+				},
+				{
+					"name": "Beam.CurveSize1",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#CurveSize1"
+				},
+				{
+					"name": "Beam.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Enabled"
+				},
+				{
+					"name": "Beam.FaceCamera",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#FaceCamera"
+				},
+				{
+					"name": "Beam.LightEmission",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#LightEmission"
+				},
+				{
+					"name": "Beam.LightInfluence",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#LightInfluence"
+				},
+				{
+					"name": "Beam.LocalTransparencyModifier",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#LocalTransparencyModifier"
+				},
+				{
+					"name": "Beam.Segments",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Segments"
+				},
+				{
+					"name": "Beam.Texture",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Texture"
+				},
+				{
+					"name": "Beam.TextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#TextureContent"
+				},
+				{
+					"name": "Beam.TextureLength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#TextureLength"
+				},
+				{
+					"name": "Beam.TextureMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#TextureMode"
+				},
+				{
+					"name": "TextureMode.Stretch (Beam.TextureMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TextureMode"
+				},
+				{
+					"name": "TextureMode.Wrap (Beam.TextureMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TextureMode"
+				},
+				{
+					"name": "TextureMode.Static (Beam.TextureMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TextureMode"
+				},
+				{
+					"name": "Beam.TextureSpeed",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#TextureSpeed"
+				},
+				{
+					"name": "Beam.Transparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Transparency"
+				},
+				{
+					"name": "Beam.Width0",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Width0"
+				},
+				{
+					"name": "Beam.Width1",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#Width1"
+				},
+				{
+					"name": "Beam.ZOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#ZOffset"
+				},
+				{
+					"name": "Beam:SetTextureOffset()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Beam#SetTextureOffset"
+				},
+				{
+					"name": "Trail.Attachment0",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Attachment0"
+				},
+				{
+					"name": "Trail.Attachment1",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Attachment1"
+				},
+				{
+					"name": "Trail.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Brightness"
+				},
+				{
+					"name": "Trail.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Color"
+				},
+				{
+					"name": "Trail.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Enabled"
+				},
+				{
+					"name": "Trail.FaceCamera",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#FaceCamera"
+				},
+				{
+					"name": "Trail.Lifetime",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Lifetime"
+				},
+				{
+					"name": "Trail.LightEmission",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#LightEmission"
+				},
+				{
+					"name": "Trail.LightInfluence",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#LightInfluence"
+				},
+				{
+					"name": "Trail.LocalTransparencyModifier",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#LocalTransparencyModifier"
+				},
+				{
+					"name": "Trail.MaxLength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#MaxLength"
+				},
+				{
+					"name": "Trail.MinLength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#MinLength"
+				},
+				{
+					"name": "Trail.Texture",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Texture"
+				},
+				{
+					"name": "Trail.TextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#TextureContent"
+				},
+				{
+					"name": "Trail.TextureLength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#TextureLength"
+				},
+				{
+					"name": "Trail.TextureMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#TextureMode"
+				},
+				{
+					"name": "TextureMode.Stretch (Trail.TextureMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TextureMode"
+				},
+				{
+					"name": "TextureMode.Wrap (Trail.TextureMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TextureMode"
+				},
+				{
+					"name": "TextureMode.Static (Trail.TextureMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/TextureMode"
+				},
+				{
+					"name": "Trail.Transparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Transparency"
+				},
+				{
+					"name": "Trail.WidthScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#WidthScale"
+				},
+				{
+					"name": "Trail:Clear()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Trail#Clear"
+				},
+				{
+					"name": "ParticleEmitter.Acceleration",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Acceleration"
+				},
+				{
+					"name": "ParticleEmitter.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Brightness"
+				},
+				{
+					"name": "ParticleEmitter.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Color"
+				},
+				{
+					"name": "ParticleEmitter.Drag",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Drag"
+				},
+				{
+					"name": "ParticleEmitter.EmissionDirection",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#EmissionDirection"
+				},
+				{
+					"name": "NormalId.Right (ParticleEmitter.EmissionDirection)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Top (ParticleEmitter.EmissionDirection)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Back (ParticleEmitter.EmissionDirection)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Left (ParticleEmitter.EmissionDirection)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Bottom (ParticleEmitter.EmissionDirection)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Front (ParticleEmitter.EmissionDirection)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "ParticleEmitter.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Enabled"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookBlendFrames",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookBlendFrames"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookFramerate",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookFramerate"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookIncompatible",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookIncompatible"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookLayout",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookLayout"
+				},
+				{
+					"name": "ParticleFlipbookLayout.None (ParticleEmitter.FlipbookLayout)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookLayout"
+				},
+				{
+					"name": "ParticleFlipbookLayout.Grid2x2 (ParticleEmitter.FlipbookLayout)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookLayout"
+				},
+				{
+					"name": "ParticleFlipbookLayout.Grid4x4 (ParticleEmitter.FlipbookLayout)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookLayout"
+				},
+				{
+					"name": "ParticleFlipbookLayout.Grid8x8 (ParticleEmitter.FlipbookLayout)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookLayout"
+				},
+				{
+					"name": "ParticleFlipbookLayout.Custom (ParticleEmitter.FlipbookLayout)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookLayout"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookMode"
+				},
+				{
+					"name": "ParticleFlipbookMode.Loop (ParticleEmitter.FlipbookMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookMode"
+				},
+				{
+					"name": "ParticleFlipbookMode.OneShot (ParticleEmitter.FlipbookMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookMode"
+				},
+				{
+					"name": "ParticleFlipbookMode.PingPong (ParticleEmitter.FlipbookMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookMode"
+				},
+				{
+					"name": "ParticleFlipbookMode.Random (ParticleEmitter.FlipbookMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleFlipbookMode"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookSizeX",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookSizeX"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookSizeY",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookSizeY"
+				},
+				{
+					"name": "ParticleEmitter.FlipbookStartRandom",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookStartRandom"
+				},
+				{
+					"name": "ParticleEmitter.Lifetime",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Lifetime"
+				},
+				{
+					"name": "ParticleEmitter.LightEmission",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#LightEmission"
+				},
+				{
+					"name": "ParticleEmitter.LightInfluence",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#LightInfluence"
+				},
+				{
+					"name": "ParticleEmitter.LocalTransparencyModifier",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#LocalTransparencyModifier"
+				},
+				{
+					"name": "ParticleEmitter.LockedToPart",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#LockedToPart"
+				},
+				{
+					"name": "ParticleEmitter.Orientation",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Orientation"
+				},
+				{
+					"name": "ParticleOrientation.FacingCamera (ParticleEmitter.Orientation)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleOrientation"
+				},
+				{
+					"name": "ParticleOrientation.FacingCameraWorldUp (ParticleEmitter.Orientation)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleOrientation"
+				},
+				{
+					"name": "ParticleOrientation.VelocityParallel (ParticleEmitter.Orientation)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleOrientation"
+				},
+				{
+					"name": "ParticleOrientation.VelocityPerpendicular (ParticleEmitter.Orientation)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleOrientation"
+				},
+				{
+					"name": "ParticleEmitter.Rate",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Rate"
+				},
+				{
+					"name": "ParticleEmitter.Rotation",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Rotation"
+				},
+				{
+					"name": "ParticleEmitter.RotSpeed",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#RotSpeed"
+				},
+				{
+					"name": "ParticleEmitter.Shape",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Shape"
+				},
+				{
+					"name": "ParticleEmitterShape.Box (ParticleEmitter.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShape"
+				},
+				{
+					"name": "ParticleEmitterShape.Sphere (ParticleEmitter.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShape"
+				},
+				{
+					"name": "ParticleEmitterShape.Cylinder (ParticleEmitter.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShape"
+				},
+				{
+					"name": "ParticleEmitterShape.Disc (ParticleEmitter.Shape)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShape"
+				},
+				{
+					"name": "ParticleEmitter.ShapeInOut",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#ShapeInOut"
+				},
+				{
+					"name": "ParticleEmitterShapeInOut.Outward (ParticleEmitter.ShapeInOut)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShapeInOut"
+				},
+				{
+					"name": "ParticleEmitterShapeInOut.Inward (ParticleEmitter.ShapeInOut)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShapeInOut"
+				},
+				{
+					"name": "ParticleEmitterShapeInOut.InAndOut (ParticleEmitter.ShapeInOut)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShapeInOut"
+				},
+				{
+					"name": "ParticleEmitter.ShapePartial",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#ShapePartial"
+				},
+				{
+					"name": "ParticleEmitter.ShapeStyle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#ShapeStyle"
+				},
+				{
+					"name": "ParticleEmitterShapeStyle.Volume (ParticleEmitter.ShapeStyle)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShapeStyle"
+				},
+				{
+					"name": "ParticleEmitterShapeStyle.Surface (ParticleEmitter.ShapeStyle)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/ParticleEmitterShapeStyle"
+				},
+				{
+					"name": "ParticleEmitter.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Size"
+				},
+				{
+					"name": "ParticleEmitter.Speed",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Speed"
+				},
+				{
+					"name": "ParticleEmitter.SpreadAngle",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#SpreadAngle"
+				},
+				{
+					"name": "ParticleEmitter.Squash",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Squash"
+				},
+				{
+					"name": "ParticleEmitter.Texture",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Texture"
+				},
+				{
+					"name": "ParticleEmitter.TextureContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#TextureContent"
+				},
+				{
+					"name": "ParticleEmitter.TimeScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#TimeScale"
+				},
+				{
+					"name": "ParticleEmitter.Transparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Transparency"
+				},
+				{
+					"name": "ParticleEmitter.VelocityInheritance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#VelocityInheritance"
+				},
+				{
+					"name": "ParticleEmitter.WindAffectsDrag",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#WindAffectsDrag"
+				},
+				{
+					"name": "ParticleEmitter.ZOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#ZOffset"
+				},
+				{
+					"name": "ParticleEmitter:Emit()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Emit"
+				},
+				{
+					"name": "ParticleEmitter:Clear()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Clear"
+				}
+			]
+		},
+		{
+			"id": "effects",
+			"name": "Fire, smoke, sparkles and explosions",
+			"cases": [
+				{
+					"name": "Fire.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#Color"
+				},
+				{
+					"name": "Fire.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#Enabled"
+				},
+				{
+					"name": "Fire.Heat",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#Heat"
+				},
+				{
+					"name": "Fire.LocalTransparencyModifier",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#LocalTransparencyModifier"
+				},
+				{
+					"name": "Fire.SecondaryColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#SecondaryColor"
+				},
+				{
+					"name": "Fire.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#Size"
+				},
+				{
+					"name": "Fire.TimeScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Fire#TimeScale"
+				},
+				{
+					"name": "Smoke.Color",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Smoke#Color"
+				},
+				{
+					"name": "Smoke.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Smoke#Enabled"
+				},
+				{
+					"name": "Smoke.Opacity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Smoke#Opacity"
+				},
+				{
+					"name": "Smoke.RiseVelocity",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Smoke#RiseVelocity"
+				},
+				{
+					"name": "Smoke.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Smoke#Size"
+				},
+				{
+					"name": "Smoke.TimeScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Smoke#TimeScale"
+				},
+				{
+					"name": "Sparkles.Enabled",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sparkles#Enabled"
+				},
+				{
+					"name": "Sparkles.SparkleColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sparkles#SparkleColor"
+				},
+				{
+					"name": "Sparkles.TimeScale",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Sparkles#TimeScale"
+				},
+				{
+					"name": "Explosion.BlastRadius",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Explosion#BlastRadius"
+				},
+				{
+					"name": "Explosion.Position",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Explosion#Position"
+				},
+				{
+					"name": "Explosion.Visible",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Explosion#Visible"
+				},
+				{
+					"name": "ForceField.Visible",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ForceField#Visible"
+				}
+			]
+		},
+		{
+			"id": "terrain",
+			"name": "Terrain and water",
+			"cases": [
+				{
+					"name": "Terrain.Decoration",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#Decoration"
+				},
+				{
+					"name": "Terrain.GrassLength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#GrassLength"
+				},
+				{
+					"name": "Terrain.MaterialColors",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#MaterialColors"
+				},
+				{
+					"name": "Terrain.WaterColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#WaterColor"
+				},
+				{
+					"name": "Terrain.WaterReflectance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#WaterReflectance"
+				},
+				{
+					"name": "Terrain.WaterTransparency",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#WaterTransparency"
+				},
+				{
+					"name": "Terrain.WaterWaveSize",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#WaterWaveSize"
+				},
+				{
+					"name": "Terrain.WaterWaveSpeed",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#WaterWaveSpeed"
+				},
+				{
+					"name": "Terrain:SetMaterialColor()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#SetMaterialColor"
+				},
+				{
+					"name": "Terrain:GetMaterialColor()",
+					"kind": "method",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Terrain#GetMaterialColor"
+				},
+				{
+					"name": "TerrainDetail.ColorMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#ColorMap"
+				},
+				{
+					"name": "TerrainDetail.ColorMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#ColorMapContent"
+				},
+				{
+					"name": "TerrainDetail.EmissiveMaskContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#EmissiveMaskContent"
+				},
+				{
+					"name": "TerrainDetail.EmissiveStrength",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#EmissiveStrength"
+				},
+				{
+					"name": "TerrainDetail.EmissiveTint",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#EmissiveTint"
+				},
+				{
+					"name": "TerrainDetail.Face",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#Face"
+				},
+				{
+					"name": "TerrainDetail.MaterialPattern",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#MaterialPattern"
+				},
+				{
+					"name": "TerrainDetail.MetalnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#MetalnessMap"
+				},
+				{
+					"name": "TerrainDetail.MetalnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#MetalnessMapContent"
+				},
+				{
+					"name": "TerrainDetail.NormalMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#NormalMap"
+				},
+				{
+					"name": "TerrainDetail.NormalMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#NormalMapContent"
+				},
+				{
+					"name": "TerrainDetail.RoughnessMap",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#RoughnessMap"
+				},
+				{
+					"name": "TerrainDetail.RoughnessMapContent",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#RoughnessMapContent"
+				},
+				{
+					"name": "TerrainDetail.StudsPerTile",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/TerrainDetail#StudsPerTile"
+				},
+				{
+					"name": "Terrain material Asphalt",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Basalt",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Brick",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Cobblestone",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Concrete",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material CrackedLava",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Glacier",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Grass",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Ground",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Ice",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material LeafyGrass",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Limestone",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Mud",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Pavement",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Rock",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Salt",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Sand",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Sandstone",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Slate",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Snow",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material WoodPlanks",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				},
+				{
+					"name": "Terrain material Water",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/Material"
+				}
+			]
+		},
+		{
+			"id": "camera",
+			"name": "Camera",
+			"cases": [
+				{
+					"name": "Camera.CFrame",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#CFrame"
+				},
+				{
+					"name": "Camera.DiagonalFieldOfView",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#DiagonalFieldOfView"
+				},
+				{
+					"name": "Camera.FieldOfView",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#FieldOfView"
+				},
+				{
+					"name": "Camera.FieldOfViewMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#FieldOfViewMode"
+				},
+				{
+					"name": "FieldOfViewMode.Vertical (Camera.FieldOfViewMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/FieldOfViewMode"
+				},
+				{
+					"name": "FieldOfViewMode.Diagonal (Camera.FieldOfViewMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/FieldOfViewMode"
+				},
+				{
+					"name": "FieldOfViewMode.MaxAxis (Camera.FieldOfViewMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/FieldOfViewMode"
+				},
+				{
+					"name": "Camera.Focus",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#Focus"
+				},
+				{
+					"name": "Camera.MaxAxisFieldOfView",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#MaxAxisFieldOfView"
+				},
+				{
+					"name": "Camera.NearPlaneZ",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#NearPlaneZ"
+				},
+				{
+					"name": "Camera.OrthographicMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#OrthographicMode"
+				},
+				{
+					"name": "Camera.OrthographicSize",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#OrthographicSize"
+				},
+				{
+					"name": "Camera.ProjectionType",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#ProjectionType"
+				},
+				{
+					"name": "Camera.ViewStretch",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/Camera#ViewStretch"
+				}
+			]
+		},
+		{
+			"id": "world-gui",
+			"name": "Billboards and surface GUIs in the world",
+			"cases": [
+				{
+					"name": "SurfaceGuiBase.Active",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGuiBase#Active"
+				},
+				{
+					"name": "SurfaceGuiBase.Adornee",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGuiBase#Adornee"
+				},
+				{
+					"name": "SurfaceGuiBase.Face",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGuiBase#Face"
+				},
+				{
+					"name": "NormalId.Right (SurfaceGuiBase.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Top (SurfaceGuiBase.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Back (SurfaceGuiBase.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Left (SurfaceGuiBase.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Bottom (SurfaceGuiBase.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "NormalId.Front (SurfaceGuiBase.Face)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/NormalId"
+				},
+				{
+					"name": "BillboardGui.Active",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#Active"
+				},
+				{
+					"name": "BillboardGui.Adornee",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#Adornee"
+				},
+				{
+					"name": "BillboardGui.AlwaysOnTop",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#AlwaysOnTop"
+				},
+				{
+					"name": "BillboardGui.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#Brightness"
+				},
+				{
+					"name": "BillboardGui.ClipsDescendants",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#ClipsDescendants"
+				},
+				{
+					"name": "BillboardGui.CurrentDistance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#CurrentDistance"
+				},
+				{
+					"name": "BillboardGui.DistanceLowerLimit",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#DistanceLowerLimit"
+				},
+				{
+					"name": "BillboardGui.DistanceStep",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#DistanceStep"
+				},
+				{
+					"name": "BillboardGui.DistanceUpperLimit",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#DistanceUpperLimit"
+				},
+				{
+					"name": "BillboardGui.ExtentsOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#ExtentsOffset"
+				},
+				{
+					"name": "BillboardGui.ExtentsOffsetWorldSpace",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#ExtentsOffsetWorldSpace"
+				},
+				{
+					"name": "BillboardGui.LightInfluence",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#LightInfluence"
+				},
+				{
+					"name": "BillboardGui.MaxDistance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#MaxDistance"
+				},
+				{
+					"name": "BillboardGui.PlayerToHideFrom",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#PlayerToHideFrom"
+				},
+				{
+					"name": "BillboardGui.Size",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#Size"
+				},
+				{
+					"name": "BillboardGui.SizeOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#SizeOffset"
+				},
+				{
+					"name": "BillboardGui.StudsOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#StudsOffset"
+				},
+				{
+					"name": "BillboardGui.StudsOffsetWorldSpace",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/BillboardGui#StudsOffsetWorldSpace"
+				},
+				{
+					"name": "SurfaceGui.AlwaysOnTop",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#AlwaysOnTop"
+				},
+				{
+					"name": "SurfaceGui.Brightness",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#Brightness"
+				},
+				{
+					"name": "SurfaceGui.CanvasSize",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#CanvasSize"
+				},
+				{
+					"name": "SurfaceGui.LightInfluence",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#LightInfluence"
+				},
+				{
+					"name": "SurfaceGui.MaxDistance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#MaxDistance"
+				},
+				{
+					"name": "SurfaceGui.PixelsPerStud",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#PixelsPerStud"
+				},
+				{
+					"name": "SurfaceGui.SizingMode",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#SizingMode"
+				},
+				{
+					"name": "SurfaceGuiSizingMode.FixedSize (SurfaceGui.SizingMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceGuiSizingMode"
+				},
+				{
+					"name": "SurfaceGuiSizingMode.PixelsPerStud (SurfaceGui.SizingMode)",
+					"kind": "enum item",
+					"url": "https://create.roblox.com/docs/reference/engine/enums/SurfaceGuiSizingMode"
+				},
+				{
+					"name": "SurfaceGui.ToolPunchThroughDistance",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#ToolPunchThroughDistance"
+				},
+				{
+					"name": "SurfaceGui.ZOffset",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#ZOffset"
+				}
+			]
+		}
+	]
+}

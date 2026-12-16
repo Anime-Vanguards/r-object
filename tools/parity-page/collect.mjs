@@ -1,22 +1,26 @@
 #!/usr/bin/env node
 // r-object's parity data for the parity page (README.md here), from the libtest logs CI's library test jobs wrote with
-// R_OBJECT_TEST_LOG_DIR set (tools/ci/test-shard.mjs: one `ok <test>` / `failed <test>` / `ignored <test>` line per test).
+// R_OBJECT_TEST_LOG_DIR set (tools/ci/test-shard.mjs: one `ok <test>` / `failed <test>` / `ignored <test>` line per test),
+// or from the output of a plain `cargo test` run (`test <test> ... ok`).
 //
 //   node tools/parity-page/collect.mjs --logs <dir> --out <parity.json> [--board <board.json> --results <results.json>]
 //     [--repo <owner/name>] [--commit <sha>]
 //
-// Two categories. Scenes: the scene board's (tools/board/README.md), scenes built alike in a Roblox client and in r-object
-// and compared pixel by pixel, from --board, with each scene's results and frames written to --results. Measured
-// rules: the render tests that hold r-object's pixels to a Roblox client's frames of the same scene, the modules below, each
-// of which names the client it was measured in at its top. --repo and --commit default to CI's GITHUB_REPOSITORY and
-// GITHUB_SHA.
+// Three categories. Documented: what Roblox's API reference documents about the classes r-object draws
+// (documented.json, from documented.py), each property, enum item and method a case, and the Studio recordings still to
+// be made (probes.json); the tests of DOC_TESTS, whose expected values come from the docs or from a recording of an
+// unmodified Studio through its public API, match the members they quote when they pass. Scenes: the scene board's
+// (tools/board/README.md), from --board. Measured rules: the render tests of MODULES, held to a Roblox client's frames;
+// a module counts as measured only when its frames are a Studio recording (its header names studio-harness).
+// --repo and --commit default to CI's GITHUB_REPOSITORY and GITHUB_SHA.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardCategory } from '../board/page.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SRC = 'crates/r-object/src/render';
+const SRC = 'crates/r-object/src';
+const HERE = 'tools/parity-page';
 
 export const MODULES = [
 	['tone_tests', 'Tone curve, fog and bloom'],
@@ -29,29 +33,157 @@ export const MODULES = [
 	['glass_tests', 'Glass'],
 ];
 
+// Test modules whose expected values come from Roblox's documentation or a Studio recording through the public API,
+// each with the Documented area its tests go to when they quote no member that names one
+export const DOC_TESTS = [
+	['scene::documented_tests', 'vfx'],
+	['render::documented_tests', 'surfaces'],
+	['scene::docs_light_tests', 'lighting'],
+	['render::docs_light_tests', 'lighting'],
+	['scene::terrain_tests', 'terrain'],
+	['render::gaps_tests', 'world-gui'],
+	['render::local_light_tests', 'lights'],
+];
+
+const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
+
 // `ok`, `failed` or `ignored` per test name, from every log in `dir`
 export function readLogs(dir) {
 	const results = new Map();
-	for (const file of readdirSync(dir).filter((name) => name.endsWith('.log'))) {
+	for (const file of readdirSync(dir).filter((name) => name.endsWith('.log') || name.endsWith('.txt'))) {
 		for (const line of readFileSync(join(dir, file), 'utf8').split(/\r?\n/)) {
-			const match = /^(ok|failed|ignored) (\S+)$/.exec(line.trim());
-			if (match) results.set(match[2], match[1]);
+			const shard = /^(ok|failed|ignored) (\S+)$/.exec(line.trim());
+			if (shard) results.set(shard[2], shard[1]);
+			const plain = /^test (\S+) \.\.\. (ok|FAILED|ignored)\b/.exec(line.trim());
+			if (plain) results.set(plain[1], plain[2] === 'FAILED' ? 'failed' : plain[2]);
 		}
 	}
 	return results;
 }
 
+// The tests of a module's source: name, line, the doc comment above it and its #[ignore] reason, if any
+export function sourceTests(source) {
+	const lines = source.split('\n');
+	const tests = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (!/^\s*#\[test\]/.test(lines[i])) continue;
+		let j = i + 1, ignore = null;
+		for (; j < lines.length && /^\s*#\[/.test(lines[j]); j++) {
+			const m = /^\s*#\[ignore(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\]/.exec(lines[j]);
+			if (m) ignore = m[1] ?? 'ignored';
+		}
+		const fn = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)/.exec(lines[j]);
+		if (!fn) continue;
+		const doc = [];
+		for (let k = i - 1; k >= 0 && /^\s*(\/\/\/|#\[)/.test(lines[k]); k--) if (/^\s*\/\/\//.test(lines[k])) doc.unshift(lines[k].replace(/^\s*\/\/\/\s?/, ''));
+		// (and the comments in its body, up to the next test or doc comment, where tests quote the docs too)
+		for (let k = j + 1; k < lines.length && !/^\s*(#\[test\]|\/\/\/)/.test(lines[k]); k++) if (/^\s*\/\/(?!\/)/.test(lines[k])) doc.push(lines[k].replace(/^\s*\/\/\s?/, ''));
+		tests.push({ fn: fn[1], line: j + 1, doc: doc.join(' '), ignore });
+	}
+	return tests;
+}
+
+// The documented members a test's comments quote, as the keys of documented.json's cases (`Class.Member`,
+// `Enum.Item`, `Class:Method()`). After a reference page's path ("reference/engine/classes/Sky: SunAngularSize and
+// MoonAngularSize ..."), a bare word that is one of `known`'s members of that class counts as quoted too.
+export function quoted(doc, known = new Set()) {
+	const keys = new Set();
+	const pages = [...doc.matchAll(/classes\/([A-Z]\w*)/g)];
+	pages.forEach((page, n) => {
+		const text = doc.slice(page.index + page[0].length, pages[n + 1]?.index ?? doc.length);
+		for (const word of text.matchAll(/\b([A-Z]\w*)\b/g)) {
+			if (known.has(`${page[1]}.${word[1]}`)) keys.add(`${page[1]}.${word[1]}`);
+			if (known.has(`${page[1]}:${word[1]}()`)) keys.add(`${page[1]}:${word[1]}()`);
+		}
+	});
+	for (const m of doc.matchAll(/\bEnum\.([A-Z]\w*)\.([A-Z]\w*)/g)) keys.add(`${m[1]}.${m[2]}`);
+	for (const m of doc.matchAll(/\b([A-Z][A-Za-z0-9]*)([.:])([A-Z][A-Za-z0-9_]*)(\(\))?/g)) {
+		if (m[1] === 'Enum') continue;
+		keys.add(m[2] === ':' || m[4] ? `${m[1]}:${m[3]}()` : `${m[1]}.${m[3]}`);
+	}
+	return keys;
+}
+
+// A documented case's key: its name up to a parenthesised remark ("Material.Neon (2022 materials)": "Material.Neon")
+const keyOf = (name) => name.replace(/\s*\(.*\)$/, '');
+
+export function documentedCategory(results, documented, probes) {
+	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
+	const areaOfKey = new Map();
+	for (const area of documented.areas) for (const c of area.cases) {
+		const key = keyOf(c.name);
+		if (!areaOfKey.has(key)) areaOfKey.set(key, area.id);
+	}
+	const covered = new Set();
+	let doctests = 0;
+	for (const [module, fallback] of DOC_TESTS) {
+		const path = `${SRC}/${module.replace('::', '/')}.rs`;
+		if (!areas.has(fallback)) throw new Error(`collect: ${module} goes to area ${fallback}, which documented.json does not have`);
+		const prefix = `${module}::`;
+		const ran = [...results].filter(([test]) => test.startsWith(prefix));
+		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
+		for (const t of sourceTests(readFileSync(join(ROOT, path), 'utf8'))) {
+			const keys = [...quoted(t.doc, areaOfKey)].filter((k) => areaOfKey.has(k));
+			for (const k of keys) covered.add(k);
+			const area = areas.get(keys.length ? areaOfKey.get(keys[0]) : fallback);
+			const result = results.get(`${prefix}${t.fn}`);
+			const named = { name: t.fn.replaceAll('_', ' '), path, line: t.line };
+			if (t.ignore) area.tests.push({ ...named, ok: false, note: `known to differ: ${t.ignore}` });
+			else if (result === 'ok') area.tests.push({ ...named, ok: true });
+			else area.tests.push({ ...named, ok: false, note: result === 'failed' ? 'fails' : 'no result in the test logs' });
+			doctests++;
+		}
+	}
+	let probeCases = 0;
+	for (const p of probes.probes) {
+		const area = areas.get(p.page);
+		if (!area) throw new Error(`collect: probe ${p.probe} goes to area ${p.page}, which documented.json does not have`);
+		for (const c of p.cases) area.probes.push({ name: `${c} (Studio)`, path: `${HERE}/probes.json`, note: `not measured: Studio recording ${p.probe} queued` });
+		probeCases += p.cases.length;
+	}
+	let members = 0, uncovered = 0;
+	const groups = [...areas.values()].map((area) => {
+		const misses = area.cases.filter((c) => !covered.has(keyOf(c.name)));
+		members += area.cases.length;
+		uncovered += misses.length;
+		const failing = [
+			...area.tests.filter((t) => !t.ok).map(({ ok, ...t }) => t),
+			...misses.map((c) => ({ name: c.name, path: `${HERE}/documented.json`, note: `no parity case: nothing measures this ${c.kind} against the docs (${c.url}) or a Studio recording` })),
+			...area.probes,
+		];
+		const passing = area.tests.filter((t) => t.ok).map(({ ok, ...t }) => t);
+		const names = new Set();
+		for (const c of [...failing, ...passing]) {
+			if (names.has(c.name)) throw new Error(`collect: two cases named "${c.name}" in ${area.name}`);
+			names.add(c.name);
+		}
+		return { name: area.name, total: failing.length + passing.length, match: passing.length, failing, passing };
+	});
+	const src = documented.source;
+	return {
+		id: 'documented',
+		name: 'Documented behaviour',
+		match: 'What Roblox documents about the 3D objects r-object draws, checked against the docs or a Studio recording.',
+		roblox: `Roblox's API reference (${src.repo} ${src.commit.slice(0, 8)}, Studio ${src.studio})`,
+		how: [
+			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, ${members} in all, from Roblox's API reference, and ${probeCases} scenes queued for recording in an unmodified Studio through its public API (each listed with "(Studio)").`,
+			`A test that quotes the docs, or reads a Studio recording made through the public API, is a case of its own and matches when it passes; it stands in for the members it quotes (${doctests} such tests). A member no test quotes is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
+			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
+		],
+		groups,
+	};
+}
+
 export function collect(results, { repo, commit, measured = new Date().toISOString(), board = null }) {
 	const version = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(ROOT, 'Cargo.toml'), 'utf8'))?.[1] ?? null;
-	const clients = new Set();
 	const groups = [];
 	for (const [module, name] of MODULES) {
-		const path = `${SRC}/${module}.rs`;
+		const path = `${SRC}/render/${module}.rs`;
 		const source = readFileSync(join(ROOT, path), 'utf8');
 		const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
-		const client = /Roblox (\d+\.\d+) client/.exec(header)?.[1] ?? (/a Roblox client/.test(header) ? null : undefined);
-		if (client === undefined) throw new Error(`collect: ${path} does not say at its top that it is measured against a Roblox client`);
-		if (client) clients.add(client);
+		if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
+		// (a module's frames count only when they are a Studio recording through the public API)
+		const recorded = /studio-harness/.test(header);
 		const prefix = `render::${module}::`;
 		const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && result !== 'ignored');
 		if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
@@ -60,11 +192,12 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 			const line = source.split('\n').findIndex((text) => new RegExp(`\\bfn ${fn}\\(`).test(text));
 			return { name: fn.replaceAll('_', ' '), path, ...(line >= 0 ? { line: line + 1 } : {}) };
 		};
-		// (the matching tests by name too, for the page's fold of matching cases)
-		const failing = tests.filter(([, result]) => result !== 'ok').map(named);
-		const passing = tests.filter(([, result]) => result === 'ok').map(named);
+		const failing = tests.filter(([, result]) => !recorded || result !== 'ok').map((t) => ({ ...named(t), ...(recorded ? {} : { note: NOT_MEASURED }) }));
+		const passing = recorded ? tests.filter(([, result]) => result === 'ok').map(named) : [];
 		groups.push({ name, total: tests.length, match: passing.length, failing, passing });
 	}
+	const documented = JSON.parse(readFileSync(join(ROOT, HERE, 'documented.json'), 'utf8'));
+	const probes = JSON.parse(readFileSync(join(ROOT, HERE, 'probes.json'), 'utf8'));
 	const scenes = board ? boardCategory(board) : null;
 	const data = {
 		schema: 1,
@@ -73,14 +206,13 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 		commit,
 		version,
 		measured,
-		categories: [...(scenes ? [scenes.category] : []), {
+		categories: [documentedCategory(results, documented, probes), ...(scenes ? [scenes.category] : []), {
 			id: 'rendering',
 			name: 'Measured rules',
 			match: 'Rules measured on Roblox that r-object follows.',
 			how: [
-				'A test matches when its pixels are within tolerance of a Roblox client\'s.',
-				'These tests must pass for a change to land, so they cannot show a failure on main.',
-				`Measured on the Roblox ${[...clients].sort().join(' and ')} client.`,
+				'A test matches when its pixels are within tolerance of a Roblox Studio recording of the same scene made through the public API.',
+				'The tests here were written against frames of a Roblox client taken with a capture setup r-object no longer accepts as a source. Until their scenes are recorded again in an unmodified Studio, none counts as a match; the tests still guard r-object\'s pixels against regressions.',
 			],
 			groups,
 		}],

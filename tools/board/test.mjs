@@ -1,9 +1,12 @@
 // Tests of the scene board's page data (page.mjs) and its place in r-object's parity data: node --test tools/board/test.mjs
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { collect, MODULES } from '../parity-page/collect.mjs';
+import { collect, DOC_TESTS, MODULES, quoted, readLogs, sourceTests } from '../parity-page/collect.mjs';
 import { validate, validateResults } from '../parity-page/render.mjs';
-import { boardCategory, caseResults, percent } from './page.mjs';
+import { ALLOWED_SOURCE, boardCategory, caseResults, percent } from './page.mjs';
 
 const frame = (group, name, side) => ({ src: `${group}/${name}.${side}.webp`, caption: side, width: 640, height: 360 });
 
@@ -23,7 +26,7 @@ const both = { size: 64, count: 66, crowded: 1, far: 5, mostPast: [40, 16], furt
 function board(cases) {
 	return {
 		schema: 1, r_object: '0123456789abcdef0123456789abcdef01234567', measured: '2026-12-08T12:00:00Z',
-		client: { build: '0.747.0.7471481', studio: 'Roblox Studio 0.747.0.7471481', flagFile: 'ab' }, rule: 'The rule.',
+		client: { build: '0.747.0.7471481', studio: 'Roblox Studio 0.747.0.7471481', source: ALLOWED_SOURCE }, rule: 'The rule.',
 		groups: [{ id: 'shapes', title: 'Part shapes' }, { id: 'mesh-parts', title: 'Mesh parts' }],
 		cases,
 	};
@@ -128,23 +131,75 @@ test('a scene the client\'s frames cannot decide is listed apart with its reason
 	assert.throws(() => boardCategory(board([scene('shapes', 'block', { status: 'odd' })])), /status odd/);
 });
 
-test('r-object\'s parity data puts the scenes first, and its results pass the page\'s own checks', () => {
-	const logs = new Map(MODULES.map(([module]) => [`render::${module}::some_test`, 'ok']));
-	const { data, results } = collect(logs, {
+// every test of the measured-rule and documented modules, passing
+const allLogs = () => new Map([
+	...MODULES.map(([module]) => [`render::${module}::some_test`, 'ok']),
+	...DOC_TESTS.map(([module]) => [`${module}::some_test`, 'ok']),
+]);
+
+test('a board whose client is not an allowed source scores nothing: every scene is a miss, not measured', () => {
+	const old = board([scene('shapes', 'block'), scene('shapes', 'wedge', { status: 'differs', pastShare: 0.2, tiles: far }), scene('shapes', 'spin', { status: 'unsettled' })]);
+	delete old.client.source;
+	const { category, results } = boardCategory(old);
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 0, 3]]);
+	assert.ok(category.groups[0].failing.every((c) => /^not measured: /.test(c.note)));
+	assert.match(category.how[0], /^None of these 3 scenes is measured\./);
+	assert.deepEqual(results, {});
+	old.client.source = 'some-capture-tool';
+	assert.equal(boardCategory(old).category.groups[0].match, 0);
+});
+
+test('r-object\'s parity data puts the documented behaviour first, then the scenes, and passes the page\'s own checks', () => {
+	const { data, results } = collect(allLogs(), {
 		repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', measured: '2026-12-08T12:00:00Z',
 		board: board([scene('shapes', 'block'), scene('shapes', 'wedge', {
 			status: 'differs', pastShare: 0.2, tiles: crowded, frames: [frame('shapes', 'wedge', 'client'), frame('shapes', 'wedge', 'r-object')],
 		})]),
 	});
-	assert.deepEqual(data.categories.map((c) => c.id), ['scenes', 'rendering']);
+	assert.deepEqual(data.categories.map((c) => c.id), ['documented', 'scenes', 'rendering']);
 	assert.deepEqual(validate(data), []);
 	assert.deepEqual(validateResults(data, results), []);
 	assert.equal(results.categories.scenes['Part shapes'].wedge.frames.length, 2);
 });
 
-test('without a board, r-object\'s parity data is the measured rules alone, with no results', () => {
-	const logs = new Map(MODULES.map(([module]) => [`render::${module}::some_test`, 'ok']));
-	const { data, results } = collect(logs, { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
-	assert.deepEqual(data.categories.map((c) => c.id), ['rendering']);
+test('a measured rule held to frames from a source that is not allowed is a miss, whatever its test says', () => {
+	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
+	const rules = data.categories.find((c) => c.id === 'rendering');
+	assert.ok(rules.groups.every((g) => g.match === 0 && g.total === 1 && /^not measured: /.test(g.failing[0].note)));
+});
+
+test('without a board, r-object\'s parity data is the documented behaviour and the measured rules, with no results', () => {
+	const { data, results } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
+	assert.deepEqual(data.categories.map((c) => c.id), ['documented', 'rendering']);
+	assert.deepEqual(validate(data), []);
 	assert.equal(results, null);
+});
+
+test('a documented test stands for the members its doc comment quotes', () => {
+	assert.deepEqual([...quoted('Atmosphere.Density: "how much" and Enum.Material.Neon, ParticleEmitter:Emit() and Trail:Clear')].sort(),
+		['Atmosphere.Density', 'Material.Neon', 'ParticleEmitter:Emit()', 'Trail:Clear()']);
+});
+
+test('a test module\'s tests are read with their doc comment and the reason they are ignored', () => {
+	const tests = sourceTests([
+		'/// Sky.StarCount: "how many stars".',
+		'#[test]',
+		'fn stars_count() {}',
+		'',
+		'/// Beam.Segments: "pieces".',
+		'#[test]',
+		'#[ignore = "known failing: r-object draws 10 pieces"]',
+		'fn beam_segments() {}',
+	].join('\n'));
+	assert.deepEqual(tests.map((t) => [t.fn, t.line, t.doc, t.ignore]), [
+		['stars_count', 3, 'Sky.StarCount: "how many stars".', null],
+		['beam_segments', 8, 'Beam.Segments: "pieces".', 'known failing: r-object draws 10 pieces'],
+	]);
+});
+
+test('test logs are read from the shard runner\'s lines and from plain cargo test output', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ror-logs-'));
+	writeFileSync(join(dir, 'shard.log'), 'ok render::a::x\nfailed render::a::y\n');
+	writeFileSync(join(dir, 'cargo.txt'), 'test render::b::z ... ok\ntest render::b::w ... FAILED\ntest render::b::v ... ignored, slow\n');
+	assert.deepEqual([...readLogs(dir)].sort(), [['render::a::x', 'ok'], ['render::a::y', 'failed'], ['render::b::v', 'ignored'], ['render::b::w', 'failed'], ['render::b::z', 'ok']]);
 });

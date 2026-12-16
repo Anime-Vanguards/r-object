@@ -59,9 +59,16 @@ const UNSCORED = {
 };
 const SCORED = new Set(['matches', 'differs']);
 
+// The only source whose frames may score a scene: an unmodified Roblox Studio recorded through its public API
+// (r-interface's studio-harness). board.json names its client's source in `client.source`.
+export const ALLOWED_SOURCE = 'studio-public-api';
+const NOT_MEASURED = 'not measured: the Roblox frames it was compared with came from a capture setup r-object no longer accepts as a source; it counts as a miss until it is recorded again in an unmodified Studio';
+
 // The Scenes category and its results, from board.json. A scene the client's frames cannot decide is listed apart with
-// its reason, in no bar: the share is of the scenes that are scored.
+// its reason, in no bar: the share is of the scenes that are scored. A board whose client is not an allowed source
+// scores nothing: every scene is a miss, not measured, and there are no results.
 export function boardCategory(board) {
+	if (board.client?.source !== ALLOWED_SOURCE) return unmeasuredBoard(board);
 	const odd = board.cases.filter((c) => !SCORED.has(c.status) && !UNSCORED[c.status]);
 	if (odd.length) throw new Error(`board: ${odd[0].group}/${odd[0].name} has status ${odd[0].status}: run the board again`);
 	const groups = [];
@@ -117,5 +124,29 @@ export function boardCategory(board) {
 			groups,
 		},
 		results,
+	};
+}
+
+// Every scene of a board measured against a source that is not allowed, as a miss with the reason
+function unmeasuredBoard(board) {
+	const groups = [];
+	for (const { id, title } of board.groups) {
+		const path = `tools/board/groups/${id.replaceAll('-', '_')}.py`;
+		const cases = board.cases.filter((c) => c.group === id);
+		if (!cases.length) continue;
+		groups.push({ name: title, total: cases.length, match: 0, failing: cases.map((c) => ({ name: c.name, path, note: NOT_MEASURED })), passing: [] });
+	}
+	return {
+		category: {
+			id: 'scenes',
+			name: 'Scenes',
+			match: 'Scenes r-object draws the same as Roblox.',
+			how: [
+				`None of these ${board.cases.length} scenes is measured. Their Roblox frames (${board.measured.slice(0, 10)}, r-object ${board.r_object.slice(0, 7)}) were taken with a capture setup r-object no longer accepts as a source, so each counts as a miss until it is recorded again in an unmodified Roblox Studio through its public API.`,
+				'The scenes themselves stay: tools/board draws them with r-object to show what a change does.',
+			],
+			groups,
+		},
+		results: {},
 	};
 }
