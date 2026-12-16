@@ -571,3 +571,38 @@ fn a_unions_face_takes_the_decal_of_one_direction() {
 	let (red_top, green_top) = shown(Vec3::new(0.0, 0.8, -0.6));
 	assert!(red_top > 100 && green_top < 30, "facing more up: the red Top decal, red {red_top} green {green_top}");
 }
+
+/// Smoke.Size: "determines the size of the newly emit smoke particles. Unlike Smoke.Color, this property will not change the size of existing
+/// particles." A Smoke whose Size goes from 1 to 10 at 2 s, at 2.5 s: its puffs from before are as large as those of a Smoke kept at 1,
+/// those emitted since larger.
+#[test]
+fn smoke_puffs_keep_the_size_they_were_emitted_at() {
+	let puffs = |changed: bool| {
+		let mut model = ModelBuilder::new("Docs");
+		let holder = model.part(&PartSpec { name: "Holder".into(), ..Default::default() });
+		model.child(holder, InstanceBuilder::new("Smoke").with_name("Puffs").with_property("Size", 1.0f32).with_property("RiseVelocity", 2.0f32));
+		let mut document = model.into_document();
+		let actions = if changed { vec![Action { at: 2.0, target: "Docs.Holder.Puffs".into(), set: [("Size".to_string(), serde_json::json!(10.0))].into(), ..Default::default() }] } else { Vec::new() };
+		let playback = Playback { time: 2.5, actions, ..Default::default() };
+		let resolved = playback.resolve(&document).expect("a playback");
+		let undo = resolved.apply_state(&mut document).expect("its state");
+		let mut scene = extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		undo.restore(&mut document);
+		simulate(&scene.particles[0])
+	};
+	let (kept, changed) = (puffs(false), puffs(true));
+	assert_eq!(kept.len(), changed.len());
+	let (mut older, mut newer) = (0, 0);
+	for (kept, changed) in kept.iter().zip(&changed) {
+		assert!((kept.age - changed.age).abs() < 1e-4, "the same puffs: ages {} and {}", kept.age, changed.age);
+		if changed.age > 0.5 + 1e-3 {
+			older += 1;
+			assert!((changed.size - kept.size).abs() < 1e-3, "a puff {} s old: {} against {}", changed.age, changed.size, kept.size);
+		} else if changed.age < 0.5 - 1e-3 {
+			newer += 1;
+			assert!(changed.size > kept.size + 4.0, "a puff {} s old: {} against {}", changed.age, changed.size, kept.size);
+		}
+	}
+	assert!(older > 3 && newer > 1, "{older} older and {newer} newer puffs");
+}

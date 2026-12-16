@@ -300,11 +300,16 @@ fn sparkle_color(color: Vec3) -> Vec3 {
 /// s, 0.88 at 0.445 s and all of it from 0.85 to 3.35 s, then fading linearly to none at 5.3 s (0.78,
 /// 0.51 and 0.24 at 3.85, 4.35 and 4.85 s; the client's ring texture 0.43 at 0.12 s, 0.77 at 3.9 s).
 /// Seven a second (legacy-smoke-late: the cover built up over 2 to 6 s within 5 %).
+/// The size a Smoke's puff of this Size starts at; its growth over its life is the same for every Size.
+pub(crate) fn smoke_start(size: f32) -> f32 {
+	(size - 0.32).max(0.5 * size)
+}
+
 fn smoke_system(size: f32, opacity: f32) -> System {
 	let alpha = (1.04 * opacity).min(1.0);
 	let fade = |share: f32| 1.0 - alpha * share;
 	// half its side over its 5.3 s: Size - 0.32 + 2.05 t - 0.025 t² (Size 1: 1.36 studs across at birth)
-	let start = (size - 0.32).max(0.5 * size);
+	let start = smoke_start(size);
 	let grown = |u: f32| start + 2.05 * 5.3 * u - 0.025 * 5.3 * 5.3 * u * u;
 	System {
 		rate: 7.0,

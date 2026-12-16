@@ -138,6 +138,9 @@ pub struct BornWith {
 	pub speed: (f32, f32),
 	pub rotation: (f32, f32),
 	pub rot_speed: (f32, f32),
+	/// Studs added to the particle's size, where the size its emitter draws changed since (Smoke.Size: "this property will not change the
+	/// size of existing particles").
+	pub size_add: f32,
 }
 
 /// A ParticleEmitter's Detail and Warp layers and AlphaErosion (Studio 0.749's beta "Particle Emitter Detail & Warp
@@ -279,7 +282,7 @@ impl ParticleEmitter {
 	/// What a particle born at `born` on the particles' clock was emitted with.
 	pub fn born_with(&self, born: f32) -> BornWith {
 		let held = self.born_with.as_deref().and_then(|changes| changes[..changes.partition_point(|(from, _)| *from <= born + 1e-6)].last());
-		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed }, |(_, with)| *with)
+		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0 }, |(_, with)| *with)
 	}
 
 	pub fn lived(&self, birth: &super::playback::Birth) -> f32 {

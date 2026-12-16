@@ -285,7 +285,7 @@ impl Resolved<'_> {
 			substeps += match self.go_on(live, document, slot, emitter, read_anew) {
 				Some((taken, clocks)) => {
 					emitter.births = Some(slot.births.clone());
-					emitter.born_with = self.born_with(emitter);
+					emitter.born_with = self.born_with(document, emitter);
 					emitter.clocks = clocks;
 					kept += 1;
 					taken
@@ -294,7 +294,7 @@ impl Resolved<'_> {
 					slot.kept.worked = None;
 					let taken = self.emitter_history(document, emitter, Some(&mut slot.kept));
 					slot.births = emitter.births.clone().unwrap_or_default();
-					emitter.born_with = self.born_with(emitter);
+					emitter.born_with = self.born_with(document, emitter);
 					taken
 				}
 			};

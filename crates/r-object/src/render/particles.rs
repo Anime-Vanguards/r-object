@@ -1001,6 +1001,7 @@ struct CachedBirth {
 	rot_base: f32,
 	rot_speed: f32,
 	size_share: f32,
+	size_add: f32,
 	transparency_share: f32,
 	squash_share: f32,
 	fb_count: u32,
@@ -1030,6 +1031,7 @@ impl CachedBirth {
 				rot_base: 0.0,
 				rot_speed: 0.0,
 				size_share: 0.0,
+				size_add: 0.0,
 				transparency_share: 0.0,
 				squash_share: 0.0,
 				fb_count: 1,
@@ -1079,6 +1081,7 @@ impl CachedBirth {
 			rot_base,
 			rot_speed,
 			size_share,
+			size_add: with.size_add,
 			transparency_share,
 			squash_share,
 			fb_count,
@@ -1149,10 +1152,10 @@ impl CachedBirth {
 			moved: position - self.start,
 			velocity,
 			age,
-			size: match emitter.size_seconds {
+			size: (match emitter.size_seconds {
 				Some(span) => number_at(&emitter.size_keys, (age / span).clamp(0.0, 1.0), &[]),
 				None => sample_seq(&emitter.size_keys, &sim.size_lut, 0.0, f32::INFINITY, self.size_share),
-			}
+			} + self.size_add)
 			.max(0.0),
 			squash: sample_seq(&emitter.squash, &sim.squash_lut, f32::NEG_INFINITY, f32::INFINITY, self.squash_share),
 			rotation: spin,
@@ -1464,10 +1467,10 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 		moved: position - start,
 		velocity,
 		age,
-		size: match emitter.size_seconds {
+		size: (match emitter.size_seconds {
 			Some(span) => number_at(&emitter.size_keys, (age / span).clamp(0.0, 1.0), &[]),
 			None => sample_seq(&emitter.size_keys, &sim.size_lut, 0.0, f32::INFINITY, size_share),
-		}
+		} + with.size_add)
 		.max(0.0),
 		squash: sample_seq(&emitter.squash, &sim.squash_lut, f32::NEG_INFINITY, f32::INFINITY, squash_share),
 		rotation: spin,

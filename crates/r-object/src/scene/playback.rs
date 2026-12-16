@@ -4356,9 +4356,15 @@ impl Resolved<'_> {
 
 	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation or RotSpeed changed while any still out
 	/// was: these go for "newly emitted particles" only.
-	fn born_with(&self, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
-		let referent = emitter.referent.filter(|_| emitter.mount.is_none())?;
-		let channels = ["Lifetime", "Speed", "Rotation", "RotSpeed"].map(|name| self.channel(referent, name));
+	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
+		let referent = emitter.referent?;
+		// a Smoke's puffs keep the Size they were emitted at; of the other legacy effects nothing is kept
+		let smoke = emitter.mount.is_some() && document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Smoke");
+		if emitter.mount.is_some() && !smoke {
+			return None;
+		}
+		let names = if smoke { ["", "", "", "", "Size"] } else { ["Lifetime", "Speed", "Rotation", "RotSpeed", ""] };
+		let channels = names.map(|name| if name.is_empty() { None } else { self.channel(referent, name) });
 		if channels.iter().all(Option::is_none) {
 			return None;
 		}
@@ -4392,10 +4398,13 @@ impl Resolved<'_> {
 				None => now,
 			}
 		};
+		let smoke_start = |t: f32| super::legacy::smoke_start(range(4, t, (1.0, 1.0)).0.clamp(0.1, 100.0));
+		let now = smoke_start(self.time);
 		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
 		for t in moments {
 			let from = if t.is_finite() { timeline.particle_time(start, t) } else { t };
-			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed) };
+			let size_add = if smoke { smoke_start(t) - now } else { 0.0 };
+			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed), size_add };
 			if from <= since {
 				changes.clear();
 			}
@@ -4716,7 +4725,7 @@ impl Resolved<'_> {
 		let particle_substeps = std::sync::atomic::AtomicU64::new(0);
 		let play = |emitter: &mut super::particles::ParticleEmitter| {
 			let substeps = self.emitter_history(document, emitter, None);
-			emitter.born_with = self.born_with(emitter);
+			emitter.born_with = self.born_with(document, emitter);
 			if substeps > 0 {
 				particle_substeps.fetch_add(substeps, std::sync::atomic::Ordering::Relaxed);
 			}
