@@ -796,7 +796,7 @@ mod tests {
 	fn api_key_only_for_open_clouds_asset_route() {
 		let client = Client::new(Endpoints::production(), 1, &[]);
 		assert!(client.key_allowed("https://apis.roblox.com/asset-delivery-api/v1/assetId/1"));
-		assert!(client.key_allowed("https://APIS.roblox.com:443/asset-delivery-api/v1/assetId/1/version/2?contentRepresentationPriorityList=x&doNotFallbackToBaselineRepresentation=true"));
+		assert!(client.key_allowed("https://APIS.roblox.com:443/asset-delivery-api/v1/assetId/1/version/2"));
 		for refused in [
 			"http://apis.roblox.com/asset-delivery-api/v1/assetId/1",
 			"https://apis.roblox.com:8443/asset-delivery-api/v1/assetId/1",

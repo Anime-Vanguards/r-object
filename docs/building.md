@@ -91,8 +91,7 @@ the same checkout, or lack of one, as the process that started it.
   Its content store is where a host's is (listed below), so a store that already exists stays in
   place. On macOS that is `~/.cache/r-object/store`, not the `~/Library/Caches` folder in the table above.
 - A standalone binary never loads a `.env` or looks for helper checkouts beside its executable or
-  in the current directory. Name them instead: `R_OBJECT_COOKIE_ENV` for a cookie file (or
-  `R_OBJECT_STUDIO_COOKIE=1` for Roblox Studio's signed-in account), `R_OBJECT_R_INTERFACE` for
+  in the current directory. Name them instead: `R_OBJECT_COOKIE_ENV` for an env file, `R_OBJECT_R_INTERFACE` for
   r-interface (its release binary or a checkout; the binary is also found on `PATH`) and `R_OBJECT_R_ENGINE` for a built r-engine checkout.
 - Without r-interface, GUIs are skipped with a warning; its release binary is enough to draw them. Without
   r-engine, `.luau` input reports that a built r-engine checkout is needed: installing its native binary is not
@@ -134,18 +133,13 @@ does not, and keeps the library's original defaults:
 - Optional, for `.luau` inputs: a checkout of
   [r-engine](https://github.com/Anime-Vanguards/r-engine) (`R_OBJECT_R_ENGINE`, or
   `../r-engine`) built with `cargo build --release` ([scripts.md](scripts.md)).
-- Optional: a Roblox account cookie for assets that need authentication, in a source checkout's `.env`
-  (`ROBLOX_ASSET_DELIVERY_COOKIE=...`, ignored by Git) or a file named by `R_OBJECT_COOKIE_ENV`, or, with
-  `R_OBJECT_STUDIO_COOKIE=1`, the account signed in to Roblox Studio on this machine
-  ([assets.md](assets.md#roblox-studios-account)). It is only ever sent to assetdelivery.roblox.com
-  ([SECURITY.md](../SECURITY.md)).
-- Optional, in place of the cookie: an account broker's credentials (`ROBLOX_BROKER_TOKEN` with
-  `ROBLOX_BROKER_URL`, or a JSON file: [assets.md](assets.md#account-broker)). They win over every
-  cookie source.
-- Optional, with or without either: an Open Cloud API key (`ROBLOX_ASSET_DELIVERY_API_KEY`, in the
-  environment or as a line in the same env files as the cookie:
-  [assets.md](assets.md#open-cloud-api-key)). It is tried before the cookie or the broker, and only
-  ever sent to `https://apis.roblox.com`'s asset delivery route.
+- Optional, for assets Roblox refuses without a credential: an Open Cloud API key
+  (`ROBLOX_ASSET_DELIVERY_API_KEY`, in the environment, in a source checkout's `.env` or in a file named
+  by `R_OBJECT_COOKIE_ENV`: [assets.md](assets.md#open-cloud-api-key)). It is only ever sent to
+  `https://apis.roblox.com`'s asset delivery route.
+- Optional, and off unless `ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` is set: a Roblox account, as a
+  `.ROBLOSECURITY` cookie or an account broker's credentials
+  ([assets.md](assets.md#using-an-account), [SECURITY.md](../SECURITY.md)).
 - Optional, for parity work: Roblox Studio running on Windows and a Studio MCP bridge
   ([parity.md](parity.md)).
 

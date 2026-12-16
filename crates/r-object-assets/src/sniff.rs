@@ -3,7 +3,7 @@
 /// A short name for the content type: `png`, `jpeg`, `webp`, `gif`, `bmp`, `dds`, `ktx2`,
 /// `mesh v4.01` (any `version x.yy` FileMesh), `rbxm`, `rbxmx`, `texturepack`, `ogg`, `mp3`, `wav`,
 /// `font`, `json`, `zstd`, `gzip`, `rbx` (a Roblox archive: a ZIP that holds a `manifest.jsonl`),
-/// `zip`, `slim` / `slmd` (Roblox binary formats seen in the client cache), or `unknown`. Telling
+/// `zip`, or `unknown`. Telling
 /// `rbx` from `zip` can take the ZIP's directory at the end of the file, so pass the whole file.
 pub fn sniff_kind(bytes: &[u8]) -> &'static str {
 	let starts = |prefix: &[u8]| bytes.starts_with(prefix);
@@ -41,10 +41,6 @@ pub fn sniff_kind(bytes: &[u8]) -> &'static str {
 		"gzip"
 	} else if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
 		if zip_lists_manifest(bytes) { "rbx" } else { "zip" }
-	} else if starts(b"SLIM") {
-		"slim"
-	} else if starts(b"SLMD") {
-		"slmd"
 	} else if matches!(bytes.iter().find(|b| !b.is_ascii_whitespace()), Some(b'{') | Some(b'[')) {
 		"json"
 	} else {

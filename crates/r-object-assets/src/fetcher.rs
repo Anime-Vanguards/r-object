@@ -18,7 +18,7 @@ use crate::warm::{Download, Item, Outcome, Place, WarmReport, batch_limit};
 /// How long a lookup waits for more files to ask for with it when idle: a frame asks for its assets one by one.
 const GATHER: Duration = Duration::from_millis(3);
 /// Quiet wait for a partial lookup batch while another lookup or several downloads are already active,
-/// letting follow-up transcode packs coalesce into full `BATCH`-sized POSTs.
+/// letting further files coalesce into full `BATCH`-sized POSTs.
 const GATHER_BUSY_QUIET: Duration = Duration::from_millis(40);
 /// Hard cap on how long a partial lookup batch waits while busy, preventing trickle starvation.
 const GATHER_BUSY_MAX: Duration = Duration::from_millis(180);
@@ -37,9 +37,6 @@ fn busy_gather_env() -> bool {
 	std::env::var("R_OBJECT_FETCHER_BUSY_GATHER").as_deref() == Ok("1")
 }
 
-/// Reads from a transcode's pack 0 how many packs it has (as [`Assets::warm`] takes it).
-pub type Packs = fn(&[u8]) -> u32;
-
 /// Downloads into the disk cache on threads of its own. Dropping it drops what has not started.
 pub struct Fetcher<T> {
 	shared: Arc<Shared<T>>,
@@ -50,7 +47,6 @@ type Rank<T> = Box<dyn Fn(&T) -> Option<Instant> + Send + Sync>;
 
 struct Shared<T> {
 	assets: Assets,
-	packs: Packs,
 	rank: Rank<T>,
 	done: Box<dyn Fn(T) + Send + Sync>,
 	background: bool,
@@ -66,8 +62,6 @@ struct State<T> {
 	next: u64,
 	/// Every file on its way, by cache key: the jobs waiting for it.
 	files: HashMap<String, Vec<u64>>,
-	/// Pack 0 cache keys for which at least one waiting job requested full-chain expansion.
-	follow_all: HashSet<String>,
 	waiting: Vec<Item>,
 	located: Vec<(Item, Place)>,
 	lookups: usize,
@@ -93,23 +87,22 @@ impl<T: Send + 'static> Fetcher<T> {
 	/// `done` is told of each request once nothing more is coming for it, downloaded or not: a fetch then
 	/// finds the files on disk, or says why one is not to be had. `rank` is when a request was
 	/// last wanted: the latest goes first.
-	pub fn new(assets: &Assets, packs: Packs, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
-		Self::start(assets, packs, assets.config().max_concurrent_downloads.clamp(1, 64), false, rank, done)
+	pub fn new(assets: &Assets, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
+		Self::start(assets, assets.config().max_concurrent_downloads.clamp(1, 64), false, rank, done)
 	}
 
 	/// One for what may be wanted later, with `threads` downloads at once: it starts nothing while a
 	/// [`Fetcher::new`] of the same [`Assets`] has requests left, or a request that met a rate limit is
 	/// still to be answered. It asks the public route alone: what that refuses is left to a window.
-	pub fn background(assets: &Assets, packs: Packs, threads: usize, done: impl Fn(T) + Send + Sync + 'static) -> Self {
-		Self::start(assets, packs, threads, true, |_| None, done)
+	pub fn background(assets: &Assets, threads: usize, done: impl Fn(T) + Send + Sync + 'static) -> Self {
+		Self::start(assets, threads, true, |_| None, done)
 	}
 
-	fn start(assets: &Assets, packs: Packs, threads: usize, background: bool, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
+	fn start(assets: &Assets, threads: usize, background: bool, rank: impl Fn(&T) -> Option<Instant> + Send + Sync + 'static, done: impl Fn(T) + Send + Sync + 'static) -> Self {
 		let state = State {
 			jobs: HashMap::new(),
 			next: 0,
 			files: HashMap::new(),
-			follow_all: HashSet::new(),
 			waiting: Vec::new(),
 			located: Vec::new(),
 			lookups: 0,
@@ -122,7 +115,6 @@ impl<T: Send + 'static> Fetcher<T> {
 		let assets = if background { assets.ahead() } else { assets };
 		let shared = Arc::new(Shared {
 			assets,
-			packs,
 			rank: Box::new(rank),
 			done: Box::new(done),
 			background,
@@ -163,7 +155,7 @@ impl<T: Send + 'static> Fetcher<T> {
 		let shared = &self.shared;
 		let mut items = Vec::new();
 		if !shared.assets.offline() {
-			shared.assets.queue_downloads(downloads, &shared.packs, &mut HashSet::new(), &mut items, &mut WarmReport::default());
+			shared.assets.queue_downloads(downloads, &mut HashSet::new(), &mut items, &mut WarmReport::default());
 		}
 		if items.is_empty() {
 			(shared.done)(ticket);
@@ -200,9 +192,6 @@ impl<T> State<T> {
 					job.left += 1;
 				}
 			}
-			if item.follow_packs {
-				self.follow_all.insert(item.key.clone());
-			}
 			match self.files.get_mut(&item.key) {
 				Some(waiting) => waiting.extend_from_slice(jobs),
 				None => {
@@ -232,7 +221,7 @@ impl<T> Shared<T> {
 					self.wake.notify_all();
 				}
 				Some(Work::Download(item, place)) => {
-					match self.assets.download_item(&item, place, &self.packs, &self.totals) {
+					match self.assets.download_item(&item, place, &self.totals) {
 						// (looked up again too: its location may no longer hold by then)
 						Outcome::Limited => {
 							let mut state = self.state.lock();
@@ -245,7 +234,7 @@ impl<T> Shared<T> {
 							drop(state);
 							self.wake.notify_all();
 						}
-						outcome => self.finish(&item, outcome),
+						_ => self.finish(&item),
 					}
 				}
 			}
@@ -334,20 +323,14 @@ impl<T> Shared<T> {
 		state.files.get(&item.key)?.iter().filter_map(|job| (self.rank)(&state.jobs.get(job)?.ticket)).max()
 	}
 
-	/// Has the jobs waiting for `item` wait for what `outcome` leads to, and tells of the ones with nothing left.
-	fn finish(&self, item: &Item, outcome: Outcome) {
-		let should_follow = item.follow_packs || self.state.lock().follow_all.remove(&item.key);
-		let mut effective = item.clone();
-		effective.follow_packs = should_follow;
-		let mut follow = Vec::new();
-		// (a transcode still being made, with nothing to stand in for it: left to a fetch, which waits for it)
-		self.assets.follow(&effective, outcome, &self.packs, &mut HashSet::new(), &mut follow, &mut WarmReport::default());
+	/// Tells of the jobs waiting for `item` that have nothing left. (A thumbnail still being made is left to a fetch, which
+	/// waits for it.)
+	fn finish(&self, item: &Item) {
 		let mut finished = Vec::new();
 		{
 			let mut state = self.state.lock();
 			state.active_downloads -= 1;
 			let jobs = state.files.remove(&item.key).unwrap_or_default();
-			state.add(&jobs, follow);
 			for number in jobs {
 				let Some(job) = state.jobs.get_mut(&number) else { continue };
 				job.left -= 1;

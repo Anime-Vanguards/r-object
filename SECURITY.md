@@ -27,23 +27,9 @@ Security fixes apply only to the latest commit on `main`. There are no long-term
 
 ## Credentials and local listeners
 
-### Roblox cookie (`.ROBLOSECURITY`)
-
-`r-object` can use a `.ROBLOSECURITY` cookie to download authenticated assets. It reads the cookie at runtime only from:
-1. `ROBLOX_ASSET_DELIVERY_COOKIE` or `ROBLOSECURITY` environment variables
-2. The file path in `R_OBJECT_COOKIE_ENV`
-3. A local `.env` file in the checkout (git-ignored)
-4. Only when `R_OBJECT_STUDIO_COOKIE=1` is set and none of the above has a cookie: the account signed in to Roblox Studio on this machine, read from where Studio keeps it (Windows Credential Manager, or the registry key of older Studio builds; Studio's cookie file on macOS). Off by default ([docs/assets.md](docs/assets.md#roblox-studios-account)).
-
-Handling rules:
-- Sent **only** to `https://assetdelivery.roblox.com`, never to CDNs, the thumbnails API, or across redirects.
-- Held in a memory type that cannot be printed/logged and is zeroed on drop.
-- Studio's cookie never leaves the process that read it: child processes get only the `R_OBJECT_STUDIO_COOKIE` switch, and read the account themselves.
-- Because a cookie grants full account access, use a dedicated throwaway account if possible. Studio's account is your own: turn it on only on a machine you alone use.
-
 ### Open Cloud API key
 
-`r-object` can use an Open Cloud API key (scope `legacy-asset:manage`) instead of, or before, a cookie or broker ([docs/assets.md](docs/assets.md#open-cloud-api-key)). It reads the key at runtime only from the `ROBLOX_ASSET_DELIVERY_API_KEY` environment variable, or a `ROBLOX_ASSET_DELIVERY_API_KEY=` line in the same env files as the cookie.
+An Open Cloud API key (scope `legacy-asset:manage`) is the recommended way to give `r-object` access to your assets. It is tried before any account ([docs/assets.md](docs/assets.md#open-cloud-api-key)). It reads the key at runtime only from the `ROBLOX_ASSET_DELIVERY_API_KEY` environment variable, or a `ROBLOX_ASSET_DELIVERY_API_KEY=` line in the same env files as the cookie.
 
 Handling rules:
 - Sent **only** as the `x-api-key` header, over HTTPS to `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]`, after a request without credentials was refused. Never to another host or path, and never across redirects.
@@ -51,11 +37,25 @@ Handling rules:
 - Removed from the environment of every child process `r-object` starts (ffmpeg, Studio, r-interface, r-engine), except its own render service, which downloads for it.
 - Give the key only the `legacy-asset:manage` scope, and an IP allowlist if you can.
 
+### Roblox cookie (`.ROBLOSECURITY`)
+
+Off by default. With `ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` in the environment, `r-object` can use a `.ROBLOSECURITY` cookie for an asset that Roblox refused without a credential and that no Open Cloud API key got. It reads the cookie at runtime only from:
+1. `ROBLOX_ASSET_DELIVERY_COOKIE` or `ROBLOSECURITY` environment variables
+2. The file path in `R_OBJECT_COOKIE_ENV`
+3. A local `.env` file in the checkout (git-ignored)
+
+It never reads the account that Roblox Studio or a browser is signed in to.
+
+Handling rules:
+- Sent **only** to `https://assetdelivery.roblox.com`, never to CDNs, the thumbnails API, or across redirects.
+- Held in a memory type that cannot be printed/logged and is zeroed on drop.
+- Because a cookie grants full account access, use an Open Cloud API key instead where it is enough, or a dedicated account.
+
 ### Account broker
 
 Instead of storing a cookie locally, `r-object` supports an account broker that holds the Roblox session and proxies asset requests using personal bearer tokens ([docs/assets.md](docs/assets.md#account-broker)).
 
-`r-object` looks for broker credentials in `ROBLOX_BROKER_TOKEN` + `ROBLOX_BROKER_URL`, then in the JSON file at `ROBLOX_BROKER_CREDENTIALS` (defaulting to `~/.config/roblox-broker/credentials.json`). When broker credentials are present, `r-object` does not read any cookie. Tokens are sent only to the configured broker over HTTPS (or HTTP to `127.0.0.1` / `localhost`), never forwarded across redirects, and never logged. Because the broker sees every asset ID you request, only configure a broker you trust.
+`r-object` looks for broker credentials in `ROBLOX_BROKER_TOKEN` + `ROBLOX_BROKER_URL`, then in the JSON file at `ROBLOX_BROKER_CREDENTIALS` (defaulting to `~/.config/roblox-broker/credentials.json`). Like a cookie, a broker is used only with `ROBLOX_ASSET_DELIVERY_USE_COOKIE=1`. When its credentials are present, `r-object` does not read any cookie. Tokens are sent only to the configured broker over HTTPS (or HTTP to `127.0.0.1` / `localhost`), never forwarded across redirects, and never logged. Because the broker sees every asset ID you request, only configure a broker you trust.
 
 ### Local HTTP listeners and Studio bridge
 

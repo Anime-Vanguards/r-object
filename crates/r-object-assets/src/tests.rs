@@ -13,7 +13,7 @@ use crate::apikey::KeySource;
 use crate::broker::{Broker, BrokerSource, Unusable};
 use crate::cookie::{CookieSource, Secret};
 use crate::http::Endpoints;
-use crate::{Account, AssetConfig, AssetError, Assets, Key, Source, Transcode};
+use crate::{Account, AssetConfig, AssetError, Assets, Key, Source};
 
 const TEST_COOKIE: &str = "TEST-COOKIE-0123456789";
 const TEST_TOKEN: &str = "TEST-TOKEN-0123456789";
@@ -181,14 +181,14 @@ fn endpoints(assetdelivery: &MockServer, thumbnails: &MockServer) -> Endpoints {
 }
 
 fn assets(config: AssetConfig, endpoints: Endpoints, cookie: bool) -> Assets {
-	let account = Account::find(None, || cookie.then(|| (Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("TEST"))));
+	let account = Account::find(true, None, || cookie.then(|| (Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("TEST"))));
 	Assets::with_endpoints(config, endpoints, Some(account), Some(Key::find(None)))
 }
 
 /// Assets whose account is used through `broker` with a fake token; reading a cookie source fails the test.
 fn via_broker(config: AssetConfig, endpoints: Endpoints, broker: &MockServer) -> Assets {
 	let found = Ok((Broker { base: broker.origin(), token: Secret::new(TEST_TOKEN).unwrap() }, BrokerSource::Env));
-	let account = Account::find(Some(found), || panic!("a cookie source was read with a broker's credentials"));
+	let account = Account::find(true, Some(found), || panic!("a cookie source was read with a broker's credentials"));
 	Assets::with_endpoints(config, endpoints, Some(account), Some(Key::find(None)))
 }
 
@@ -252,38 +252,34 @@ fn cookie_goes_only_to_assetdelivery() {
 }
 
 #[test]
-fn studios_account_is_the_last_cookie_source() {
-	use crate::studiocookie::{Lookup, Store};
-	// a cookie from the environment or an env file wins, and Studio's store is then not read
-	let configured = crate::account_cookie(|| Some((Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("ROBLOSECURITY"))), || panic!("Studio's store was read with a cookie configured"));
-	assert_eq!(configured.map(|(_, source)| source), Some(CookieSource::Env("ROBLOSECURITY")));
-	// switched off, not found or unreadable: no cookie
-	for lookup in [Lookup::Off, Lookup::Unsupported, Lookup::NotFound, Lookup::Unreadable("Windows Credential Manager error 5".into())] {
-		assert!(crate::account_cookie(|| None, || lookup).is_none());
+fn an_account_is_used_only_when_turned_on() {
+	// `1` alone turns it on
+	for (value, on) in [(None, false), (Some("1"), true), (Some(""), false), (Some("0"), false), (Some("true"), false), (Some(" 1"), false)] {
+		assert_eq!(crate::cookie::turned_on(value.map(std::ffi::OsStr::new)), on, "{value:?}");
 	}
-	// found: a cookie like the others, named by its store and never by its value
-	let found = || crate::account_cookie(|| None, || Lookup::Found(Secret::new(TEST_COOKIE).unwrap(), Store::CredentialManager));
-	let account = Account::find(None, found);
-	assert_eq!(account.source.as_deref(), Some("studio (Windows Credential Manager)"));
-	assert!(!format!("{:?}", account.credential).contains(TEST_COOKIE));
-	// an account broker's credentials still come first
-	let broker = Ok((Broker { base: "https://broker.example".into(), token: Secret::new(TEST_TOKEN).unwrap() }, BrokerSource::Env));
-	let account = Account::find(Some(broker), || -> Option<(Secret, CookieSource)> { panic!("Studio's store was read with a broker's credentials") });
-	assert_eq!(account.source.as_deref(), Some("account broker (env ROBLOX_BROKER_TOKEN)"));
+	let cookie = || Some((Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("ROBLOSECURITY")));
+	let broker = || Some(Ok((Broker { base: "https://broker.example".into(), token: Secret::new(TEST_TOKEN).unwrap() }, BrokerSource::Env)));
+	// off: neither is used, and which one lies unused is known
+	let off = Account::find(false, None, cookie);
+	assert!(off.credential.is_none() && off.source.is_none());
+	assert_eq!(off.unused, Some("a Roblox cookie"));
+	let off_broker = Account::find(false, broker(), || panic!("a cookie source was read with a broker's credentials"));
+	assert!(off_broker.credential.is_none() && off_broker.source.is_none());
+	assert_eq!(off_broker.unused, Some("an account broker"));
+	assert_eq!(Account::find(false, None, || None).unused, None);
+	// on: the broker first, else the cookie
+	assert_eq!(Account::find(true, None, cookie).source.as_deref(), Some("env ROBLOSECURITY"));
+	assert_eq!(Account::find(true, broker(), || panic!("a cookie source was read with a broker's credentials")).source.as_deref(), Some("account broker (env ROBLOX_BROKER_TOKEN)"));
 
-	// and it goes where the cookie goes: assetdelivery alone, after the public route
-	let real = MockServer::start(|_| Reply::bytes(MESH));
-	let real_url = real.url("/real/42");
-	let ad = MockServer::start(move |r| match r.header("Cookie") {
-		Some(_) => Reply::json(&format!("{{\"location\":\"{real_url}\"}}")),
-		None => Reply::json(r#"{"errors":[{"code":401,"message":"Authentication required to access Asset."}]}"#),
-	});
-	let a = Assets::with_endpoints(AssetConfig::new(temp_state("studio-cookie")), endpoints(&ad, &real), Some(Account::find(None, found)), Some(Key::find(None)));
-	assert_eq!(a.cookie_source().as_deref(), Some("studio (Windows Credential Manager)"));
-	assert_eq!(a.fetch("rbxassetid://42").unwrap().bytes, MESH);
-	let asked = ad.requests();
-	assert_eq!((asked[0].header("Cookie"), asked[1].header("Cookie")), (None, Some(format!(".ROBLOSECURITY={TEST_COOKIE}").as_str())));
-	no_cookie_anywhere(&[&real]);
+	// off, no request carries it, and the refusal stands
+	let ad = refusing_server();
+	let a = Assets::with_endpoints(AssetConfig::new(temp_state("cookie-off")), endpoints(&ad, &ad), Some(off), Some(Key::find(None)));
+	assert!(!a.has_cookie());
+	assert!(a.fetch("rbxassetid://5").is_err());
+	no_cookie_anywhere(&[&ad]);
+	let advice = a.account_advice(&["x: rbxassetid://5: HTTP 401, authentication required"]).unwrap();
+	assert!(advice.contains("(a Roblox cookie is set but not used)") && advice.contains("ROBLOX_ASSET_DELIVERY_USE_COOKIE=1"), "{advice}");
+	assert!(!advice.contains(TEST_COOKIE));
 }
 
 #[test]
@@ -480,18 +476,6 @@ fn refusals_say_why() {
 	}
 	assert_eq!(ad.requests().len(), asked);
 
-	// a transcode of a moderated image is refused alike, without asking: the refusal is the asset's
-	let asked = ad.requests().len();
-	let error = a.fetch_transcode("rbxassetid://19", Transcode::Image, 0).unwrap_err();
-	assert!(matches!(error, AssetError::Http { status: 403, reason: Some(RefusalReason::Moderated), .. }), "{error:?}");
-	assert_eq!(ad.requests().len(), asked);
-	// and the other way round: a refused transcode, then the upload (as the lobby's fog, 111564993816968)
-	let fresh = assets(AssetConfig::new(temp_state("reasons-transcode-first")), endpoints(&ad, &ad), true);
-	assert!(fresh.fetch_transcode("rbxassetid://22", Transcode::Image, 0).is_err());
-	let asked = ad.requests().len();
-	assert!(fresh.fetch("rbxassetid://22").is_err());
-	assert_eq!(ad.requests().len(), asked, "the upload of an archived asset was asked for after its transcode was refused");
-
 	// a deleted asset is still not found
 	assert!(matches!(a.fetch("rbxassetid://2"), Err(AssetError::NotFound(_))));
 }
@@ -678,7 +662,7 @@ fn shared_state_dirs_lend_their_downloads() {
 	assert_eq!(std::fs::read(&bin).unwrap(), b"version 4.01\nnewer mesh");
 	assert_eq!(std::fs::read(&lent).unwrap(), MESH);
 	// warming counts the lender's files as cached
-	let report = assets(shared(), endpoints(&ad, &cdn), false).warm(&[crate::Download::Asset("rbxassetid://77".into())], &|_| 0);
+	let report = assets(shared(), endpoints(&ad, &cdn), false).warm(&[crate::Download::Asset("rbxassetid://77".into())]);
 	assert_eq!((report.downloaded, report.cached), (0, 1));
 	// a state dir listed as shared with itself changes nothing
 	let itself = assets(AssetConfig { shared: vec![lender.clone()], ..AssetConfig::new(&lender) }, endpoints(&ad, &cdn), false);
@@ -788,292 +772,27 @@ fn studio_files_local_files_and_fetch_many() {
 	assert!(ad.requests().is_empty());
 }
 
-const KTX2: &[u8] = b"\xabKTX 20\xbb\r\n\x1a\nfake transcode";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake png";
-
-#[test]
-fn transcodes_are_requested_and_cached_apart_from_the_image() {
-	use crate::Transcode;
-	use crate::transcode::query_escape;
-
-	let cdn = MockServer::start(|r| match r.path.as_str() {
-		"/png" => Reply::bytes(PNG),
-		"/ktx2/0" | "/ktx2/1" => Reply::bytes(KTX2),
-		_ => Reply::status(404),
-	});
-	let (png_url, ktx_url) = (cdn.url("/png"), cdn.url("/ktx2"));
-	let ad = MockServer::start(move |r| {
-		let Some((path, query)) = r.path.split_once('?') else {
-			return Reply::json(&format!("{{\"location\":\"{png_url}\"}}"));
-		};
-		if path != "/v1/assetId/5" || !query.ends_with("&doNotFallbackToBaselineRepresentation=true") {
-			return Reply::status(400);
-		}
-		// packs 0 and 1 of the image transcode exist, nothing else yet
-		let pack = if query.contains(&query_escape(&Transcode::Image.priority_list(0, crate::TranscodeTarget::Desktop, crate::TranscodeVersion::default()))) {
-			0
-		} else if query.contains(&query_escape(&Transcode::Image.priority_list(1, crate::TranscodeTarget::Desktop, crate::TranscodeVersion::default()))) {
-			1
-		} else {
-			return Reply::json(r#"{"errors":[{"code":406,"message":"Asset content representation is being generated","customErrorCode":21}]}"#);
-		};
-		Reply::json(&format!(r#"{{"location":"{ktx_url}/{pack}","contentRepresentationSpecifier":{{"format":"ktx2","majorVersion":"7rdo","fidelity":"x"}}}}"#))
-	});
-	let state = temp_state("transcode");
-	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	assert_eq!(a.fetch("rbxassetid://5").unwrap().bytes, PNG);
-	let pack0 = a.fetch_transcode("rbxassetid://5", Transcode::Image, 0).unwrap();
-	assert_eq!((pack0.bytes.as_slice(), pack0.source), (KTX2, Source::Network));
-	assert_eq!(a.fetch_transcode("rbxassetid://5", Transcode::Image, 1).unwrap().bytes, KTX2);
-	assert!(a.inner.disk.paths(&format!("rbxassetid://5#ktx2/{}//////AE=", crate::TranscodeVersion::default().name())).0.is_file());
-	assert!(a.inner.disk.paths("rbxassetid://5").0.is_file());
-
-	// Another instance: both from the disk cache, still apart
-	let again = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	assert_eq!(again.fetch("rbxassetid://5").unwrap().bytes, PNG);
-	let cached = again.fetch_transcode("http://www.roblox.com/asset/?id=5", Transcode::Image, 0).unwrap();
-	assert_eq!((cached.bytes.as_slice(), cached.source), (KTX2, Source::DiskCache));
-	let requests = ad.requests().len();
-
-	// Still being made: retried a few times, then 406
-	let error = again.fetch_transcode("rbxassetid://5", Transcode::PackColor, 0).unwrap_err();
-	assert!(matches!(error, AssetError::Http { status: 406, .. }), "{error:?}");
-	assert_eq!(ad.requests().len(), requests + 6, "version 8 once, then 7rdo with its waits");
-
-	// Remembered: another instance answers at once
-	let requests = ad.requests().len();
-	let third = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	assert!(matches!(third.fetch_transcode("rbxassetid://5", Transcode::PackColor, 0), Err(AssetError::Http { status: 406, .. })));
-	assert_eq!(ad.requests().len(), requests);
-	// Expired after being made for an hour: asked once more without waiting, then remembered as long again
-	let key = Transcode::PackColor.cache_key(&crate::uri::ContentId::parse("rbxassetid://5").unwrap().canonical(), 0, crate::TranscodeTarget::Desktop, crate::TranscodeVersion::default());
-	let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-	third.inner.disk.write_refusal(&key, &crate::cache::Refusal { status: 406, until: now - 1, reason: None, since: Some(now - 3600) }).unwrap();
-	let fourth = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	assert!(matches!(fourth.fetch_transcode("rbxassetid://5", Transcode::PackColor, 0), Err(AssetError::Http { status: 406, .. })));
-	assert_eq!(ad.requests().len(), requests + 1, "one request, no waits");
-	let refusal = fourth.inner.disk.last_refusal(&key).unwrap();
-	assert_eq!(refusal.since, Some(now - 3600));
-	assert!(refusal.until >= now + 3600 - 5, "remembered for as long as it has been made: until {} at {now}", refusal.until);
-
-	// Only asset ids have transcodes
-	assert!(matches!(again.fetch_transcode("rbxasset://textures/face.png", Transcode::Image, 0), Err(AssetError::NoTranscode(_))));
-	no_cookie_anywhere(&[&ad, &cdn]);
-}
-
-#[test]
-fn transcodes_need_the_representation_named() {
-	let cdn = MockServer::start(|_| Reply::bytes(PNG));
-	let cdn_url = cdn.url("/png");
-	// assetdelivery falling back to the uploaded image: no contentRepresentationSpecifier
-	let ad = MockServer::start(move |r| {
-		if r.header("Cookie").is_some() {
-			Reply::json(&format!("{{\"location\":\"{cdn_url}\"}}"))
-		} else {
-			Reply::json(r#"{"errors":[{"code":401,"message":"Authentication required to access Asset."}]}"#)
-		}
-	});
-	let a = assets(AssetConfig::new(temp_state("transcode-named")), endpoints(&ad, &cdn), true);
-	let error = a.fetch_transcode("rbxassetid://6", crate::Transcode::PackNormal, 2).unwrap_err();
-	assert!(matches!(error, AssetError::NoTranscode(_)), "{error:?}");
-	let requests = ad.requests();
-	assert_eq!(requests.len(), 2, "public route, then the cookie route");
-	assert_eq!(requests[1].header("Cookie"), Some(format!(".ROBLOSECURITY={TEST_COOKIE}").as_str()));
-	assert!(cdn.requests().is_empty());
-	no_cookie_anywhere(&[&cdn]);
-}
-
-#[test]
-fn meshes_are_fetched_as_their_levels_representation() {
-	use crate::transcode::{mesh_priority_list, query_escape};
-	const LODS: &[u8] = b"version 7.00\nmesh with its levels";
-	let cdn = MockServer::start(|r| match r.path.as_str() {
-		"/upload" => Reply::bytes(MESH),
-		"/lods" => Reply::bytes(LODS),
-		_ => Reply::status(404),
-	});
-	let (upload, lods) = (cdn.url("/upload"), cdn.url("/lods"));
-	// asset 5 has the representation, 6 is not found in it (the upload is still there)
-	let ad = MockServer::start(move |r| {
-		let (path, query) = r.path.split_once('?').unwrap_or((r.path.as_str(), ""));
-		if query.is_empty() {
-			return Reply::json(&format!("{{\"location\":\"{upload}\"}}"));
-		}
-		if !query.contains(&query_escape(&mesh_priority_list())) || !query.ends_with("&doNotFallbackToBaselineRepresentation=true") {
-			return Reply::status(400);
-		}
-		match path {
-			"/v1/assetId/5" => Reply::json(&format!(r#"{{"location":"{lods}","contentRepresentationSpecifier":{{"format":"fmd","majorVersion":"1.0.1","fidelity":"ALL"}}}}"#)),
-			_ => Reply::json(r#"{"errors":[{"code":404,"message":"Request asset was not found","customErrorCode":15}]}"#),
-		}
-	});
-	let state = temp_state("mesh-lods");
-	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	let fetched = a.fetch_mesh("rbxassetid://5").unwrap();
-	assert_eq!((fetched.bytes.as_slice(), fetched.source), (LODS, Source::Network));
-	assert!(a.inner.disk.paths("rbxassetid://5#fmd/1.0.1/ALL").0.is_file(), "cached apart from the upload");
-	assert_eq!(a.fetch("rbxassetid://5").unwrap().bytes, MESH, "the upload stays the upload");
-	// without the representation: the upload
-	assert_eq!(a.fetch_mesh("rbxassetid://6").unwrap().bytes, MESH);
-	// switched off: the upload, the representation never asked for
-	let asked = ad.requests().len();
-	let plain = assets(AssetConfig { mesh_lods: false, ..AssetConfig::new(temp_state("mesh-lods-off")) }, endpoints(&ad, &cdn), false);
-	assert_eq!(plain.fetch_mesh("rbxassetid://5").unwrap().bytes, MESH);
-	assert_eq!(ad.requests().len(), asked + 1);
-	// offline: the representation from disk, else the cached upload
-	let offline = assets(AssetConfig { offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	assert_eq!(offline.fetch_mesh("rbxassetid://5").unwrap().bytes, LODS);
-	assert_eq!(offline.fetch_mesh("rbxassetid://6").unwrap().bytes, MESH);
-	// local files as they are
-	let file = state.join("local.mesh");
-	std::fs::write(&file, MESH).unwrap();
-	assert_eq!(offline.fetch_mesh(&file.to_string_lossy()).unwrap().bytes, MESH);
-	no_cookie_anywhere(&[&ad, &cdn]);
-}
-
-/// An image's full-size upload (the `Original` representation) is fetched by name and cached apart
-/// from the default download; an image with none apart from it (assetdelivery's 404) says so, also
-/// offline once remembered, and is not asked for again.
-#[test]
-fn full_size_uploads_are_fetched_as_the_original_representation() {
-	use crate::transcode::{original_priority_list, query_escape};
-	const FULL: &[u8] = b"\x89PNG\r\n\x1a\nthe 4096 upload";
-	let cdn = MockServer::start(|r| match r.path.as_str() {
-		"/default" => Reply::bytes(PNG),
-		"/full" => Reply::bytes(FULL),
-		_ => Reply::status(404),
-	});
-	let (default, full) = (cdn.url("/default"), cdn.url("/full"));
-	// asset 5 has a full-size upload, 6 has none apart from its default download
-	let ad = MockServer::start(move |r| {
-		let (path, query) = r.path.split_once('?').unwrap_or((r.path.as_str(), ""));
-		if query.is_empty() {
-			return Reply::json(&format!("{{\"location\":\"{default}\"}}"));
-		}
-		if !query.contains(&query_escape(&original_priority_list())) || !query.ends_with("&doNotFallbackToBaselineRepresentation=true") {
-			return Reply::status(400);
-		}
-		match path {
-			"/v1/assetId/5" => Reply::json(&format!(r#"{{"location":"{full}","contentRepresentationSpecifier":{{"format":"Original","majorVersion":"Original","fidelity":"Original","skipGenerationIfNotExist":false}}}}"#)),
-			_ => Reply::json(r#"{"errors":[{"code":404,"message":"Request asset was not found","customErrorCode":15}]}"#),
-		}
-	});
-	let state = temp_state("original");
-	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	let fetched = a.fetch_original("rbxassetid://5").unwrap();
-	assert_eq!((fetched.bytes.as_slice(), fetched.source), (FULL, Source::Network));
-	assert!(a.inner.disk.paths("rbxassetid://5#Original").0.is_file(), "cached apart from the default download");
-	assert_eq!(a.fetch("rbxassetid://5").unwrap().bytes, PNG, "the default download stays the default download");
-	assert!(matches!(a.fetch_original("rbxassetid://6"), Err(AssetError::NotFound(_))));
-	let asked = ad.requests().len();
-	assert!(matches!(assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false).fetch_original("rbxassetid://6"), Err(AssetError::NotFound(_))));
-	assert_eq!(ad.requests().len(), asked, "the 404 is remembered");
-	// offline: the cached upload, a remembered 404, else not cached
-	let offline = assets(AssetConfig { offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	assert_eq!(offline.fetch_original("rbxassetid://5").unwrap().bytes, FULL);
-	assert!(matches!(offline.fetch_original("rbxassetid://6"), Err(AssetError::NotFound(_))));
-	assert!(matches!(offline.fetch_original("rbxassetid://7"), Err(AssetError::Offline { .. })));
-	// not an asset id: none
-	assert!(matches!(offline.fetch_original("rbxasset://textures/face.png"), Err(AssetError::NotFound(_))));
-	assert_eq!(ad.requests().len(), asked);
-	no_cookie_anywhere(&[&ad, &cdn]);
-}
-
-#[test]
-fn a_server_that_does_not_answer_is_not_asked_again_where_something_stands_in() {
-	use crate::{TranscodeTarget, TranscodeVersion};
-	let cdn = MockServer::start(|r| if r.path == "/upload" { Reply::bytes(MESH) } else { Reply::status(404) });
-	let upload = cdn.url("/upload");
-	// every representation is a server error, the upload is there
-	let ad = MockServer::start(move |r| if r.path.contains('?') { Reply::status(500) } else { Reply::json(&format!("{{\"location\":\"{upload}\"}}")) });
-	let state = temp_state("no-answer");
-	let a = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	// a mesh: its upload, one ask (not five), then none for a while
-	assert_eq!(a.fetch_mesh("rbxassetid://5").unwrap().bytes, MESH);
-	let asked = ad.requests().iter().filter(|r| r.path.contains('?')).count();
-	assert_eq!(asked, 1, "one attempt: the upload stands in");
-	assert_eq!(assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false).fetch_mesh("rbxassetid://5").unwrap().bytes, MESH);
-	assert_eq!(ad.requests().iter().filter(|r| r.path.contains('?')).count(), asked, "not asked again by another process");
-	// a transcode: the cached 7rdo pack, one ask, then none
-	let older = assets(AssetConfig { transcode_version: TranscodeVersion::V7rdo, offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	let key = Transcode::PackColor.cache_key("rbxassetid://7", 0, TranscodeTarget::Desktop, TranscodeVersion::V7rdo);
-	let meta = crate::cache::Meta { uri: key.clone(), fetched_at: 0, source_host: String::new(), size: KTX2.len(), kind: "ktx2".into() };
-	older.inner.disk.write(&key, KTX2, &meta).unwrap();
-	for _ in 0..2 {
-		let fetched = a.fetch_transcode("rbxassetid://7", Transcode::PackColor, 0).unwrap();
-		assert_eq!((fetched.bytes.as_slice(), fetched.source), (KTX2, Source::DiskCache));
-	}
-	assert_eq!(ad.requests().iter().filter(|r| r.path.contains('?')).count(), asked + 1, "one attempt, then remembered");
-	// nothing standing in: the failure
-	assert!(matches!(a.fetch_transcode("rbxassetid://8", Transcode::PackColor, 0), Err(AssetError::Http { status: 500, .. })));
-}
-
-#[test]
-fn version_8_transcodes_are_asked_for_and_a_cached_7rdo_pack_stands_in() {
-	use crate::transcode::query_escape;
-	use crate::{TranscodeTarget, TranscodeVersion};
-	const V8: &[u8] = b"\xabKTX 20\xbb\r\n\x1a\nversion 8";
-	let cdn = MockServer::start(|r| if r.path == "/v8" { Reply::bytes(V8) } else { Reply::status(404) });
-	let v8 = cdn.url("/v8");
-	// pack 0 exists at version 8; pack 1 is still being made there
-	let ad = MockServer::start(move |r| {
-		let query = r.path.split_once('?').map_or("", |(_, query)| query);
-		let named = |pack, version| query.contains(&query_escape(&Transcode::PackColor.priority_list(pack, TranscodeTarget::Desktop, version)));
-		if named(0, TranscodeVersion::V8) {
-			Reply::json(&format!(r#"{{"location":"{v8}","contentRepresentationSpecifier":{{"format":"ktx2","majorVersion":"8"}}}}"#))
-		} else if named(1, TranscodeVersion::V8) {
-			Reply::json(r#"{"errors":[{"code":406,"message":"Asset content representation is being generated","customErrorCode":21}]}"#)
-		} else {
-			Reply::status(400)
-		}
-	});
-	let state = temp_state("transcode-v8");
-	let canonical = "rbxassetid://5";
-	// a state dir that holds 7rdo packs from before
-	let old = assets(AssetConfig { transcode_version: TranscodeVersion::V7rdo, offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	for pack in 0..2 {
-		let key = Transcode::PackColor.cache_key(canonical, pack, TranscodeTarget::Desktop, TranscodeVersion::V7rdo);
-		let meta = crate::cache::Meta { uri: key.clone(), fetched_at: 0, source_host: String::new(), size: KTX2.len(), kind: "ktx2".into() };
-		old.inner.disk.write(&key, KTX2, &meta).unwrap();
-	}
-	let a = assets(AssetConfig { transcode_version: TranscodeVersion::V8, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	let pack0 = a.fetch_transcode(canonical, Transcode::PackColor, 0).unwrap();
-	assert_eq!((pack0.bytes.as_slice(), pack0.source), (V8, Source::Network), "version 8, not the cached 7rdo pack");
-	assert!(a.inner.disk.paths("rbxassetid://5#ktx2/8/AEA=").0.is_file());
-	assert!(a.inner.disk.paths("rbxassetid://5#ktx2/7rdo/AEA=").0.is_file(), "the 7rdo pack is kept");
-	// being made at version 8: the cached 7rdo pack meanwhile
-	let pack1 = a.fetch_transcode(canonical, Transcode::PackColor, 1).unwrap();
-	assert_eq!((pack1.bytes.as_slice(), pack1.source), (KTX2, Source::DiskCache));
-	// offline: version 8 where cached, else 7rdo
-	let offline = assets(AssetConfig { transcode_version: TranscodeVersion::V8, offline: true, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	assert_eq!(offline.fetch_transcode(canonical, Transcode::PackColor, 0).unwrap().bytes, V8);
-	assert_eq!(offline.fetch_transcode(canonical, Transcode::PackColor, 1).unwrap().bytes, KTX2);
-	assert!(matches!(offline.fetch_transcode(canonical, Transcode::PackColor, 2), Err(AssetError::Offline { .. })));
-	// 7rdo never stands in for 7rdo, nor for a refusal
-	assert!(matches!(old.fetch_transcode(canonical, Transcode::PackColor, 2), Err(AssetError::Offline { .. })));
-}
 
 // --- warm: the batch endpoint ---------------------------------------------------------------------
 
-/// A mock assetdelivery batch endpoint: each request's location on `cdn` (`/cdn/<id>` or
-/// `/cdn/<id>/<fidelity>` for a named representation, its specifier naming ktx2 when `transcodes`
-/// holds the id), or an error code from `refuse`.
-fn batch_server(cdn: String, transcodes: Vec<u64>, refuse: Vec<(u64, u16)>) -> MockServer {
-	batch_server_at("/v1/assets/batch".into(), cdn, transcodes, refuse)
+/// A mock assetdelivery batch endpoint: each request's location on `cdn` (`/cdn/<id>`), or an error code from `refuse`.
+fn batch_server(cdn: String, refuse: Vec<(u64, u16)>) -> MockServer {
+	batch_server_at("/v1/assets/batch".into(), cdn, refuse)
 }
 
 /// [`batch_server`] answering at `path`.
-fn batch_server_at(path: String, cdn: String, transcodes: Vec<u64>, refuse: Vec<(u64, u16)>) -> MockServer {
+fn batch_server_at(path: String, cdn: String, refuse: Vec<(u64, u16)>) -> MockServer {
 	MockServer::start(move |r| {
 		if r.method != "POST" || r.path != path {
 			return Reply::status(404);
 		}
-		batch_reply(r, &cdn, &transcodes, &refuse)
+		batch_reply(r, &cdn, &refuse)
 	})
 }
 
 /// What [`batch_server`] answers a batch lookup.
-fn batch_reply(r: &Recorded, cdn: &str, transcodes: &[u64], refuse: &[(u64, u16)]) -> Reply {
+fn batch_reply(r: &Recorded, cdn: &str, refuse: &[(u64, u16)]) -> Reply {
 	{
 		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
 		let replies: Vec<serde_json::Value> = requests
@@ -1084,14 +803,7 @@ fn batch_reply(r: &Recorded, cdn: &str, transcodes: &[u64], refuse: &[(u64, u16)
 				if let Some((_, code)) = refuse.iter().find(|(refused, _)| *refused == id) {
 					return serde_json::json!({ "requestId": request_id, "errors": [{ "code": code, "message": "no" }] });
 				}
-				match request["contentRepresentationPriorityList"].as_str() {
-					Some(list) if transcodes.contains(&id) => {
-						let fidelity = list.len();
-						serde_json::json!({ "requestId": request_id, "location": format!("{cdn}/cdn/{id}/{fidelity}"), "contentRepresentationSpecifier": { "format": "ktx2" } })
-					}
-					// no such representation: the upload's location, without a specifier
-					_ => serde_json::json!({ "requestId": request_id, "location": format!("{cdn}/cdn/{id}") }),
-				}
+				serde_json::json!({ "requestId": request_id, "location": format!("{cdn}/cdn/{id}") })
 			})
 			.collect();
 		Reply::json(&serde_json::to_string(&replies).unwrap())
@@ -1101,10 +813,10 @@ fn batch_reply(r: &Recorded, cdn: &str, transcodes: &[u64], refuse: &[(u64, u16)
 #[test]
 fn warm_downloads_through_the_batch_endpoint() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let ad = batch_server(cdn.origin(), Vec::new());
 	let a = assets(AssetConfig { max_concurrent_downloads: 8, ..AssetConfig::new(temp_state("warm")) }, endpoints(&ad, &cdn), true);
 	let downloads: Vec<crate::Download> = (1..=20).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed, report.cached), (20, 0, 0));
 	assert!(report.batches <= 3, "20 files in a few batch requests, not one each: {}", report.batches);
 	// the files are on disk: fetches need no network
@@ -1116,7 +828,7 @@ fn warm_downloads_through_the_batch_endpoint() {
 	assert!(ad.requests().iter().all(|r| r.header("Cookie") == Some(format!(".ROBLOSECURITY={TEST_COOKIE}").as_str())));
 	no_cookie_anywhere(&[&cdn]);
 	// again: everything cached, nothing asked
-	let again = a.warm(&downloads, &|_| 0);
+	let again = a.warm(&downloads);
 	assert_eq!((again.downloaded, again.cached, again.batches), (0, 20, 0));
 }
 
@@ -1135,13 +847,13 @@ fn warm_packs_full_batches_and_caps_concurrent_locates() {
 		let cur = active_srv.fetch_add(1, Ordering::SeqCst) + 1;
 		peak_srv.fetch_max(cur, Ordering::SeqCst);
 		std::thread::sleep(Duration::from_millis(25));
-		let reply = batch_reply(r, &cdn_origin, &[], &[]);
+		let reply = batch_reply(r, &cdn_origin, &[]);
 		active_srv.fetch_sub(1, Ordering::SeqCst);
 		reply
 	});
 	let a = assets(AssetConfig { max_concurrent_downloads: 16, ..AssetConfig::new(temp_state("warm-batch-cap")) }, endpoints(&ad, &cdn), true);
 	let downloads: Vec<crate::Download> = (1..=600).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed, report.cached), (600, 0, 0));
 	assert_eq!(report.batches, 3, "600 items pack into 3 full 256-item batches (256+256+88)");
 	assert!(peak.load(Ordering::SeqCst) <= 3, "concurrent batch locates capped at 3, saw {}", peak.load(Ordering::SeqCst));
@@ -1162,12 +874,12 @@ fn post_json_caches_csrf_token_across_batches() {
 			return Reply { status: 403, headers: vec![("x-csrf-token".into(), expected.into())], body: Vec::new(), delay: Duration::ZERO };
 		}
 		succeeded_srv.fetch_add(1, Ordering::SeqCst);
-		batch_reply(r, &cdn_origin, &[], &[])
+		batch_reply(r, &cdn_origin, &[])
 	});
 	let a = assets(AssetConfig { max_concurrent_downloads: 4, ..AssetConfig::new(temp_state("warm-csrf-cache")) }, endpoints(&ad, &cdn), true);
 	for chunk in [(1u64, 2u64), (3, 4), (5, 6)] {
 		let downloads = [crate::Download::Asset(format!("rbxassetid://{}", chunk.0)), crate::Download::Asset(format!("rbxassetid://{}", chunk.1))];
-		let report = a.warm(&downloads, &|_| 0);
+		let report = a.warm(&downloads);
 		assert_eq!((report.downloaded, report.failed), (2, 0));
 	}
 	// Batch 1: 403 + 200 (tok-1); Batch 2: 200 directly (cached tok-1); Batch 3: 403 + 200 (refreshed tok-2)
@@ -1208,7 +920,7 @@ fn warm_deduplicates_identical_cdn_content_hashes() {
 	});
 	let a = assets(AssetConfig { max_concurrent_downloads: 8, ..AssetConfig::new(temp_state("warm-cdn-dedup")) }, endpoints(&ad, &cdn), true);
 	let downloads: Vec<crate::Download> = (1..=15).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.cached, report.failed), (2, 13, 0), "only 2 unique CDN blobs fetched, 13 linked");
 	assert_eq!(cdn.requests().len(), 2, "CDN hit once per unique MD5");
 	for id in 1..=15 {
@@ -1244,7 +956,7 @@ fn warm_batches_rbxthumb_thumbnails_by_kind_and_size() {
 	let ad = MockServer::start(|_| Reply::status(404));
 	let a = assets(AssetConfig { max_concurrent_downloads: 8, ..AssetConfig::new(temp_state("warm-thumbs")) }, endpoints(&ad, &thumbs), true);
 	let downloads: Vec<crate::Download> = (1..=12).map(|id| crate::Download::Asset(format!("rbxthumb://type=Asset&id={id}&w=420&h=420"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed), (12, 0));
 	assert_eq!(thumbs.requests().len(), 1, "12 same-size thumbnails batched into 1 thumbnails API GET");
 	assert_eq!(cdn.requests().len(), 12, "each thumbnail image downloaded once from CDN");
@@ -1255,223 +967,6 @@ fn warm_batches_rbxthumb_thumbnails_by_kind_and_size() {
 		assert_eq!(fetched.bytes.as_slice(), format!("PNG-{id}").as_bytes());
 	}
 	assert!(a.memory_cache_bytes() > 0, "warmed bytes handed off to in-memory LRU cache");
-}
-
-#[test]
-fn warm_follows_transcode_packs() {
-	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), vec![7], Vec::new());
-	let a = assets(AssetConfig::new(temp_state("warm-packs")), endpoints(&ad, &cdn), true);
-	// pack 0 lists three packs
-	let report = a.warm(&[crate::Download::Transcode("rbxassetid://7".into(), Transcode::Image)], &|bytes| if bytes == KTX2 { 3 } else { 0 });
-	assert_eq!(report.downloaded, 3, "pack 0, then the two it lists");
-	for pack in 0..3 {
-		assert_eq!(a.fetch_transcode("rbxassetid://7", Transcode::Image, pack).unwrap().source, Source::DiskCache);
-	}
-	// a cached pack 0 still leads to its packs
-	let again = a.warm(&[crate::Download::Transcode("rbxassetid://7".into(), Transcode::Image)], &|_| 3);
-	assert_eq!((again.downloaded, again.cached), (0, 3));
-}
-
-#[test]
-fn warm_transcode_pack_fetches_only_requested_pack() {
-	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), vec![7], Vec::new());
-	let a = assets(AssetConfig::new(temp_state("warm-single-pack")), endpoints(&ad, &cdn), true);
-	// Pack 0 lists 3 packs, but TranscodePack(..., 0) downloads only pack 0.
-	let report0 = a.warm(&[crate::Download::TranscodePack("rbxassetid://7".into(), Transcode::Image, 0)], &|bytes| if bytes == KTX2 { 3 } else { 0 });
-	assert_eq!(report0.downloaded, 1);
-	assert!(a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 0));
-	assert!(!a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 1));
-	assert!(!a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 2));
-	// Requesting pack 2 directly fetches only pack 2 without touching pack 1.
-	let report2 = a.warm(&[crate::Download::TranscodePack("rbxassetid://7".into(), Transcode::Image, 2)], &|_| 3);
-	assert_eq!(report2.downloaded, 1);
-	assert!(a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 2));
-	assert!(!a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 1));
-	// A full Transcode request later still fills the remaining pack 1.
-	let report_all = a.warm(&[crate::Download::Transcode("rbxassetid://7".into(), Transcode::Image)], &|_| 3);
-	assert_eq!((report_all.downloaded, report_all.cached), (1, 2));
-	assert!(a.transcode_pack_cached("rbxassetid://7", Transcode::Image, 1));
-}
-
-#[test]
-fn warm_takes_7rdo_packs_while_version_8_is_being_made() {
-	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
-	let origin = cdn.origin();
-	// version 8 is still being made, 7rdo's packs exist
-	let ad = MockServer::start(move |r| {
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let replies: Vec<serde_json::Value> = requests
-			.iter()
-			.map(|request| {
-				let request_id = request["requestId"].clone();
-				let list = request["contentRepresentationPriorityList"].as_str().unwrap_or("");
-				let decoded = String::from_utf8(decode_b64(list)).unwrap_or_default();
-				if decoded.contains("\"8\"") {
-					serde_json::json!({ "requestId": request_id, "errors": [{ "code": 406, "message": "being generated", "customErrorCode": 21 }] })
-				} else {
-					serde_json::json!({ "requestId": request_id, "location": format!("{origin}/cdn/{}", request["assetId"]), "contentRepresentationSpecifier": { "format": "ktx2" } })
-				}
-			})
-			.collect();
-		Reply::json(&serde_json::to_string(&replies).unwrap())
-	});
-	let a = assets(AssetConfig { transcode_version: crate::TranscodeVersion::V8, ..AssetConfig::new(temp_state("warm-v8")) }, endpoints(&ad, &cdn), false);
-	// pack 0 lists two packs
-	let started = Instant::now();
-	let report = a.warm(&[crate::Download::Transcode("rbxassetid://7".into(), Transcode::Image)], &|_| 2);
-	assert_eq!((report.downloaded, report.failed), (2, 0), "the 7rdo pack 0, then pack 1");
-	assert!(started.elapsed() < Duration::from_secs(5), "version 8 is not waited for");
-	let asked = ad.requests().len();
-	for pack in 0..2 {
-		let fetched = a.fetch_transcode("rbxassetid://7", Transcode::Image, pack).unwrap();
-		assert_eq!((fetched.bytes.as_slice(), fetched.source), (KTX2, Source::DiskCache), "pack {pack} from the 7rdo files");
-	}
-	assert_eq!(ad.requests().len(), asked, "the version-8 refusal is remembered");
-	// a second warm asks nothing (the stand-in is cached, the refusal remembered)
-	let again = a.warm(&[crate::Download::Transcode("rbxassetid://7".into(), Transcode::Image)], &|_| 2);
-	assert_eq!((again.downloaded, again.batches), (0, 0));
-}
-
-/// Standard base64, decoded (a request's contentRepresentationPriorityList).
-fn decode_b64(text: &str) -> Vec<u8> {
-	const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	let mut out = Vec::new();
-	let digits: Vec<u32> = text.bytes().filter(|b| *b != b'=').filter_map(|b| ALPHABET.iter().position(|&a| a == b).map(|i| i as u32)).collect();
-	for chunk in digits.chunks(4) {
-		let n = chunk.iter().fold(0u32, |n, d| n << 6 | d) << (6 * (4 - chunk.len()));
-		out.extend_from_slice(&n.to_be_bytes()[1..chunk.len()]);
-	}
-	out
-}
-
-#[test]
-fn warm_takes_meshes_levels_or_their_uploads() {
-	const LODS: &[u8] = b"version 7.00\nmesh with its levels";
-	let cdn = MockServer::start(|r| match r.path.as_str() {
-		"/cdn/1/lods" => Reply::bytes(LODS),
-		"/cdn/1" | "/cdn/2" => Reply::bytes(MESH),
-		_ => Reply::status(404),
-	});
-	let origin = cdn.origin();
-	// mesh 1 has its levels' representation, mesh 2 is not found in it
-	let ad = MockServer::start(move |r| {
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let replies: Vec<serde_json::Value> = requests
-			.iter()
-			.map(|request| {
-				let (id, request_id) = (request["assetId"].as_u64().unwrap_or(0), request["requestId"].clone());
-				match (request["contentRepresentationPriorityList"].as_str(), id) {
-					(Some(list), 1) if list == crate::transcode::mesh_priority_list() => {
-						serde_json::json!({ "requestId": request_id, "location": format!("{origin}/cdn/1/lods"), "contentRepresentationSpecifier": { "format": "fmd" } })
-					}
-					(Some(_), _) => serde_json::json!({ "requestId": request_id, "errors": [{ "code": 404, "message": "Request asset was not found" }] }),
-					(None, _) => serde_json::json!({ "requestId": request_id, "location": format!("{origin}/cdn/{id}") }),
-				}
-			})
-			.collect();
-		Reply::json(&serde_json::to_string(&replies).unwrap())
-	});
-	let a = assets(AssetConfig::new(temp_state("warm-meshes")), endpoints(&ad, &cdn), false);
-	let downloads = [crate::Download::Mesh("rbxassetid://1".into()), crate::Download::Mesh("rbxassetid://2".into())];
-	let report = a.warm(&downloads, &|_| 0);
-	assert_eq!((report.downloaded, report.failed), (2, 1), "mesh 1's levels, mesh 2's upload after its refusal");
-	let asked = ad.requests().len();
-	let one = a.fetch_mesh("rbxassetid://1").unwrap();
-	assert_eq!((one.bytes.as_slice(), one.source), (LODS, Source::DiskCache));
-	let two = a.fetch_mesh("rbxassetid://2").unwrap();
-	assert_eq!((two.bytes.as_slice(), two.source), (MESH, Source::DiskCache));
-	assert_eq!(ad.requests().len(), asked, "fetches read the disk");
-	// again: mesh 2's refusal remembered, its upload cached
-	let again = a.warm(&downloads, &|_| 0);
-	assert_eq!((again.downloaded, again.batches), (0, 0));
-}
-
-#[test]
-fn warm_takes_an_images_upload_without_a_transcode() {
-	let cdn = MockServer::start(|r| if r.path == "/cdn/9" { Reply::bytes(b"\x89PNG\r\n\x1a\nimage") } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
-	let a = assets(AssetConfig::new(temp_state("warm-upload")), endpoints(&ad, &cdn), true);
-	let report = a.warm(&[crate::Download::Transcode("rbxassetid://9".into(), Transcode::Image)], &|_| 0);
-	assert_eq!(report.downloaded, 1);
-	assert_eq!(a.fetch("rbxassetid://9").unwrap().source, Source::DiskCache);
-}
-
-#[test]
-fn warm_waits_for_a_transcode_being_made() {
-	// image 11's transcode is being made for the first two requests naming it, then there; image 12's
-	// is never made: remembered as a fetch would remember it, and its upload taken instead
-	let cdn = MockServer::start(|r| match r.path.as_str() {
-		"/cdn/11/ktx2" => Reply::bytes(KTX2),
-		"/cdn/12" => Reply::bytes(PNG),
-		_ => Reply::status(404),
-	});
-	let cdn_origin = cdn.origin();
-	let asked = Arc::new(AtomicUsize::new(0));
-	let counter = asked.clone();
-	let ad = MockServer::start(move |r| {
-		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
-		let replies: Vec<serde_json::Value> = requests
-			.iter()
-			.map(|request| {
-				let request_id = request["requestId"].clone();
-				let being_made = serde_json::json!({ "requestId": request_id, "errors": [{ "code": 406, "message": "Asset content representation is being generated", "customErrorCode": 21 }] });
-				match (request["assetId"].as_u64(), request["contentRepresentationPriorityList"].is_string()) {
-					(Some(11), true) if counter.fetch_add(1, Ordering::SeqCst) < 2 => being_made,
-					(Some(11), true) => serde_json::json!({ "requestId": request_id, "location": format!("{cdn_origin}/cdn/11/ktx2"), "contentRepresentationSpecifier": { "format": "ktx2" } }),
-					(Some(12), true) => being_made,
-					(Some(12), false) => serde_json::json!({ "requestId": request_id, "location": format!("{cdn_origin}/cdn/12") }),
-					_ => serde_json::json!({ "requestId": request_id, "errors": [{ "code": 404, "message": "no" }] }),
-				}
-			})
-			.collect();
-		Reply::json(&serde_json::to_string(&replies).unwrap())
-	});
-	// 7rdo: what a version-8 transcode waits for when nothing stands in
-	let a = assets(AssetConfig { transcode_version: crate::TranscodeVersion::V7rdo, ..AssetConfig::new(temp_state("warm-being-made")) }, endpoints(&ad, &cdn), true);
-	let downloads = [11, 12].map(|id| crate::Download::Transcode(format!("rbxassetid://{id}"), Transcode::Image));
-	let report = a.warm(&downloads, &|_| 0);
-	assert_eq!(report.downloaded, 2, "11's transcode once made, 12's upload");
-	assert_eq!(asked.load(Ordering::SeqCst), 3, "11 asked for until made");
-	assert_eq!(a.fetch_transcode("rbxassetid://11", Transcode::Image, 0).unwrap().source, Source::DiskCache);
-	assert_eq!(a.fetch("rbxassetid://12").unwrap().source, Source::DiskCache);
-	// both asked for again together after each wait (four in tests), then 12's upload
-	assert_eq!(ad.requests().len(), 1 + crate::TRANSCODE_WAITS_MS.len() + 1);
-	// 12's is remembered: a fetch answers 406 without asking
-	let before = ad.requests().len();
-	assert!(matches!(a.fetch_transcode("rbxassetid://12", Transcode::Image, 0), Err(AssetError::Http { status: 406, .. })));
-	assert_eq!(ad.requests().len(), before);
-}
-
-#[test]
-fn phone_transcodes_are_asked_for_and_cached_apart() {
-	let cdn = MockServer::start(|r| match r.path.as_str() {
-		"/desktop" => Reply::bytes(KTX2),
-		"/phone" => Reply::bytes(b"\xabKTX 20\xbb\r\n\x1a\nphone transcode"),
-		_ => Reply::status(404),
-	});
-	let (desktop, phone) = (cdn.url("/desktop"), cdn.url("/phone"));
-	let ad = MockServer::start(move |r| {
-		let query = r.path.split_once('?').map_or("", |(_, query)| query);
-		let named = |target| query.contains(&crate::transcode::query_escape(&Transcode::PackColor.priority_list(0, target, crate::TranscodeVersion::default())));
-		let location = if named(crate::TranscodeTarget::Desktop) {
-			&desktop
-		} else if named(crate::TranscodeTarget::Phone) {
-			&phone
-		} else {
-			return Reply::status(400);
-		};
-		Reply::json(&format!(r#"{{"location":"{location}","contentRepresentationSpecifier":{{"format":"ktx2"}}}}"#))
-	});
-	let state = temp_state("phone-transcodes");
-	let on_desktop = assets(AssetConfig::new(&state), endpoints(&ad, &cdn), false);
-	let on_phone = assets(AssetConfig { transcode_target: crate::TranscodeTarget::Phone, ..AssetConfig::new(&state) }, endpoints(&ad, &cdn), false);
-	assert_eq!(on_desktop.fetch_transcode("rbxassetid://5", Transcode::PackColor, 0).unwrap().bytes, KTX2);
-	let fetched = on_phone.fetch_transcode("rbxassetid://5", Transcode::PackColor, 0).unwrap();
-	assert_eq!((fetched.bytes.as_slice(), fetched.source), (&b"\xabKTX 20\xbb\r\n\x1a\nphone transcode"[..], Source::Network), "not the desktop's from the shared state dir");
-	assert!(on_phone.inner.disk.paths(&format!("rbxassetid://5#ktx2/{}/CEA=", crate::TranscodeVersion::default().name())).0.is_file());
-	assert!(ad.requests().iter().any(|r| r.path.contains(&crate::transcode::query_escape(&Transcode::PackColor.priority_list(0, crate::TranscodeTarget::Phone, crate::TranscodeVersion::default())))));
 }
 
 #[test]
@@ -1491,7 +986,7 @@ fn warm_remembers_why_assets_were_refused() {
 	});
 	let state = temp_state("warm-reasons-batch");
 	let a = assets(AssetConfig::new(&state), endpoints(&batch, &cdn), true);
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed), (0, 2));
 	// fetches answer from the remembered refusals, reasons included, without asking
 	let asked = batch.requests().len();
@@ -1504,13 +999,13 @@ fn warm_remembers_why_assets_were_refused() {
 #[test]
 fn warm_remembers_refusals_and_leaves_failures_to_fetch() {
 	let cdn = MockServer::start(|r| if r.path == "/cdn/1" { Reply::bytes(MESH) } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), Vec::new(), vec![(2, 404), (3, 500)]);
+	let ad = batch_server(cdn.origin(), vec![(2, 404), (3, 500)]);
 	let a = assets(AssetConfig::new(temp_state("warm-refused")), endpoints(&ad, &cdn), true);
 	let downloads: Vec<crate::Download> = (1..=3).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed), (1, 2));
 	// the 404 is remembered: asked no more
-	let again = a.warm(&downloads, &|_| 0);
+	let again = a.warm(&downloads);
 	assert_eq!((again.downloaded, again.cached, again.failed), (0, 2, 1));
 	assert!(matches!(a.fetch("rbxassetid://2"), Err(AssetError::NotFound(_))));
 }
@@ -1570,10 +1065,10 @@ fn a_broker_carries_what_the_cookie_would() {
 	// what is reported is the broker and where its credentials came from, not the token
 	assert!(a.has_cookie());
 	assert_eq!(a.cookie_source().as_deref(), Some("account broker (env ROBLOX_BROKER_TOKEN)"));
-	let file = Account::find(Some(Ok((Broker { base: broker.origin(), token: Secret::new(TEST_TOKEN).unwrap() }, BrokerSource::File("creds.json".into())))), || None);
+	let file = Account::find(true, Some(Ok((Broker { base: broker.origin(), token: Secret::new(TEST_TOKEN).unwrap() }, BrokerSource::File("creds.json".into())))), || None);
 	assert_eq!(file.source.as_deref(), Some("account broker (file creds.json)"));
 	// without a broker's credentials the cookie is what it was
-	let cookie = Account::find(None, || Some((Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("ROBLOSECURITY"))));
+	let cookie = Account::find(true, None, || Some((Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("ROBLOSECURITY"))));
 	assert_eq!(cookie.source.as_deref(), Some("env ROBLOSECURITY"));
 	assert!(matches!(cookie.credential, Some(crate::Credential::Cookie(_))));
 }
@@ -1626,10 +1121,10 @@ fn a_brokers_token_never_crosses_redirects() {
 fn warm_batches_go_through_the_broker() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
 	let ad = MockServer::start(|_| Reply::json(NEEDS_ACCOUNT));
-	let broker = batch_server_at(behind(&ad, "/v1/assets/batch"), cdn.origin(), Vec::new(), Vec::new());
+	let broker = batch_server_at(behind(&ad, "/v1/assets/batch"), cdn.origin(), Vec::new());
 	let a = via_broker(AssetConfig { max_concurrent_downloads: 8, ..AssetConfig::new(temp_state("broker-warm")) }, endpoints(&ad, &cdn), &broker);
 	let downloads: Vec<crate::Download> = (1..=20).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed, report.cached), (20, 0, 0));
 	let through = broker.requests();
 	assert_eq!(through.len(), report.batches);
@@ -1646,7 +1141,7 @@ fn warm_batches_go_through_the_broker() {
 	// the broker answers Roblox's CSRF challenge itself: one passed on is no reason to send a token
 	let challenged = MockServer::start(|_| Reply { status: 403, headers: vec![("x-csrf-token".into(), "abc".into())], body: Vec::new(), delay: Duration::ZERO });
 	let a = via_broker(AssetConfig::new(temp_state("broker-csrf")), endpoints(&ad, &cdn), &challenged);
-	let report = a.warm(&downloads[..3], &|_| 0);
+	let report = a.warm(&downloads[..3]);
 	assert_eq!((report.downloaded, report.failed), (0, 3));
 	assert_eq!(challenged.requests().len(), 1);
 	assert_eq!(challenged.requests()[0].header("X-CSRF-TOKEN"), None);
@@ -1709,7 +1204,7 @@ fn a_brokers_refusals_say_why() {
 fn unusable_broker_credentials_are_said_not_skipped() {
 	let ad = MockServer::start(|_| Reply::json(NEEDS_ACCOUNT));
 	let found = Err(Unusable { source: BrokerSource::Env, why: "the broker URL must be https (plain http only for 127.0.0.1 or localhost)" });
-	let account = Account::find(Some(found), || panic!("a cookie source was read with a broker's credentials"));
+	let account = Account::find(true, Some(found), || panic!("a cookie source was read with a broker's credentials"));
 	let a = Assets::with_endpoints(AssetConfig::new(temp_state("broker-unusable")), endpoints(&ad, &ad), Some(account), Some(Key::find(None)));
 	assert!(!a.has_cookie());
 	assert_eq!(a.cookie_source(), None);
@@ -1723,7 +1218,7 @@ fn unusable_broker_credentials_are_said_not_skipped() {
 
 /// Assets with the fake API key and, when `cookie`, the fake cookie as the account's credential.
 fn with_key(config: AssetConfig, endpoints: Endpoints, cookie: bool) -> Assets {
-	let account = Account::find(None, || cookie.then(|| (Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("TEST"))));
+	let account = Account::find(true, None, || cookie.then(|| (Secret::new(TEST_COOKIE).unwrap(), CookieSource::Env("TEST"))));
 	Assets::with_endpoints(config, endpoints, Some(account), Some(test_key()))
 }
 
@@ -1817,34 +1312,6 @@ fn an_api_key_goes_only_to_open_clouds_route() {
 }
 
 #[test]
-fn the_keys_route_keeps_the_transcode_query() {
-	use crate::transcode::query_escape;
-
-	let cdn = MockServer::start(|r| if r.path == "/ktx2" { Reply::bytes(KTX2) } else { Reply::status(404) });
-	let ktx_url = cdn.url("/ktx2");
-	let ad = MockServer::start(|_| Reply::json(NEEDS_ACCOUNT));
-	let oc = MockServer::start(move |r| {
-		let Some((path, query)) = r.path.split_once('?') else {
-			return Reply::status(400);
-		};
-		let named = query == format!("contentRepresentationPriorityList={}&doNotFallbackToBaselineRepresentation=true", query_escape(&Transcode::Image.priority_list(0, crate::TranscodeTarget::Desktop, crate::TranscodeVersion::default())));
-		if path == format!("{}/version/2", key_path("6")) && named && r.header("x-api-key") == Some(TEST_KEY) {
-			Reply::json(&format!(r#"{{"location":"{ktx_url}","contentRepresentationSpecifier":{{"format":"ktx2","majorVersion":"7rdo"}}}}"#))
-		} else {
-			Reply::status(400)
-		}
-	});
-	let a = with_key(AssetConfig::new(temp_state("key-transcode")), with_open_cloud(endpoints(&ad, &cdn), &oc), false);
-	let pack = a.fetch_transcode("rbxassetid://6?version=2", Transcode::Image, 0).unwrap();
-	assert_eq!((pack.bytes.as_slice(), pack.source), (KTX2, Source::Network));
-	// the public route was asked with the same query first
-	let public = ad.requests();
-	assert_eq!(public.len(), 1);
-	assert_eq!(public[0].path.split_once('?').map(|(_, query)| query), oc.requests()[0].path.split_once('?').map(|(_, query)| query));
-	no_key_anywhere(&[&ad, &cdn]);
-}
-
-#[test]
 fn an_api_key_never_crosses_redirects() {
 	let real = MockServer::start(|_| Reply::bytes(MESH));
 	let real_url = real.url("/real");
@@ -1927,7 +1394,7 @@ fn the_key_comes_before_the_account() {
 		MockServer::start(move |_| Reply::json(&format!("{{\"location\":\"{cdn_url}\"}}")))
 	};
 	let found = Ok((Broker { base: broker.origin(), token: Secret::new(TEST_TOKEN).unwrap() }, BrokerSource::Env));
-	let account = Account::find(Some(found), || panic!("a cookie source was read with a broker's credentials"));
+	let account = Account::find(true, Some(found), || panic!("a cookie source was read with a broker's credentials"));
 	let b = Assets::with_endpoints(AssetConfig::new(temp_state("key-broker")), with_open_cloud(endpoints(&ad, &cdn), &oc), Some(account), Some(test_key()));
 	assert_eq!(b.fetch("rbxassetid://1").unwrap().bytes, MESH);
 	assert!(broker.requests().is_empty());
@@ -2070,7 +1537,7 @@ fn warm_asks_the_key_one_asset_at_a_time() {
 	let state = temp_state("key-warm");
 	let a = with_key(AssetConfig { max_concurrent_downloads: 4, ..AssetConfig::new(&state) }, with_open_cloud(endpoints(&ad, &cdn), &oc), true);
 	let downloads: Vec<crate::Download> = (1..=4).map(|id| crate::Download::Asset(format!("rbxassetid://{id}"))).collect();
-	let report = a.warm(&downloads, &|_| 0);
+	let report = a.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed), (3, 1));
 
 	// a batch without the cookie, one request with the key per refused asset, a batch with the cookie for what the key was refused
@@ -2094,9 +1561,9 @@ fn warm_asks_the_key_one_asset_at_a_time() {
 	key_nowhere_in(&state);
 
 	// without an account, what the key is refused is final as well; nothing goes in a second batch
-	let ad_only = batch_server(cdn.origin(), Vec::new(), vec![(2, 403), (4, 403)]);
+	let ad_only = batch_server(cdn.origin(), vec![(2, 403), (4, 403)]);
 	let b = with_key(AssetConfig::new(temp_state("key-warm-alone")), with_open_cloud(endpoints(&ad_only, &cdn), &oc), false);
-	let report = b.warm(&downloads, &|_| 0);
+	let report = b.warm(&downloads);
 	assert_eq!((report.downloaded, report.failed), (3, 1));
 	assert_eq!(ad_only.requests().len(), 1);
 	assert!(b.inner.disk.read_refusal("rbxassetid://4", 0).is_some());
@@ -2105,14 +1572,14 @@ fn warm_asks_the_key_one_asset_at_a_time() {
 #[test]
 fn child_processes_never_get_the_key() {
 	let mut command = std::process::Command::new("child");
-	command.env("ROBLOX_ASSET_DELIVERY_API_KEY", TEST_KEY).env("R_OBJECT_COOKIE_ENV", "cookie.env").env("R_OBJECT_STUDIO_COOKIE", "1");
+	command.env("ROBLOX_ASSET_DELIVERY_API_KEY", TEST_KEY).env("R_OBJECT_COOKIE_ENV", "cookie.env").env("ROBLOX_ASSET_DELIVERY_USE_COOKIE", "1");
 	crate::hide_api_key(&mut command);
 	let envs: Vec<(String, Option<String>)> = command.get_envs().map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned()))).collect();
 	assert!(envs.contains(&("ROBLOX_ASSET_DELIVERY_API_KEY".into(), None)), "{envs:?}");
 	// the env file's path, which names no secret, is kept as the cookie's always was
 	assert!(envs.contains(&("R_OBJECT_COOKIE_ENV".into(), Some("cookie.env".into()))));
 	// and the switch to Studio's account, which holds none: a child that downloads reads the account itself
-	assert!(envs.contains(&("R_OBJECT_STUDIO_COOKIE".into(), Some("1".into()))));
+	assert!(envs.contains(&("ROBLOX_ASSET_DELIVERY_USE_COOKIE".into(), Some("1".into()))));
 }
 
 #[test]
@@ -2168,7 +1635,7 @@ fn with_offline_shares_caches_and_isolates_inflight_misses() {
 	assert_eq!((ad.requests().len(), cdn.requests().len()), before, "offline hits must not touch the network");
 
 	// Offline warm does nothing and uncached offline fetch fails cleanly.
-	let report = offline.warm(&[crate::Download::Asset("rbxassetid://777".into())], &|_| 0);
+	let report = offline.warm(&[crate::Download::Asset("rbxassetid://777".into())]);
 	assert_eq!((report.downloaded, report.batches), (0, 0));
 	assert!(matches!(offline.fetch("rbxassetid://777"), Err(AssetError::Offline { .. })));
 	assert_eq!((ad.requests().len(), cdn.requests().len()), before);
@@ -2262,12 +1729,11 @@ fn account_advice_says_what_to_do() {
 		"Workspace.Sign: rbxassetid://7: HTTP 403, rejected by Roblox moderation (not drawn)",
 	];
 	// without an account: why there was none, and what to set
-	let studio = crate::studiocookie::Lookup::Off.why_not();
-	let none = Assets::with_endpoints(AssetConfig::new(&state), endpoints(&ad, &ad), Some(Account { credential: None, source: None, problem: None, studio }), Some(Key::find(None)));
+	let none = Assets::with_endpoints(AssetConfig::new(&state), endpoints(&ad, &ad), Some(Account::find(false, None, || None)), Some(Key::find(None)));
 	let advice = none.account_advice(&refused).unwrap();
 	assert_eq!(
 		advice,
-		"2 assets need a signed-in Roblox account, and r-object had none: r-object uses the account signed in to Roblox Studio only with R_OBJECT_STUDIO_COOKIE=1 (sign in to Studio and set it); or set ROBLOSECURITY to the account's cookie, or ROBLOX_ASSET_DELIVERY_API_KEY to an Open Cloud key (docs/assets.md)"
+		"2 assets need a signed-in Roblox account, and r-object had none (none is set): set ROBLOX_ASSET_DELIVERY_API_KEY to an Open Cloud key, or turn a Roblox cookie on with ROBLOX_ASSET_DELIVERY_USE_COOKIE=1, which gives full access to that account (docs/assets.md)"
 	);
 	// a refusal everyone gets, or none at all: nothing to advise
 	assert_eq!(none.account_advice(&refused[2..]), None);
@@ -2317,9 +1783,9 @@ fn old_avatar_meshes_read_the_files_they_match() {
 // --- Fetcher: downloads for a window that is drawing ----------------------------------------------
 
 /// A fetcher with no ranks whose finished tickets arrive on the receiver.
-fn fetcher(a: &Assets, packs: fn(&[u8]) -> u32) -> (crate::Fetcher<u64>, std::sync::mpsc::Receiver<u64>) {
+fn fetcher(a: &Assets) -> (crate::Fetcher<u64>, std::sync::mpsc::Receiver<u64>) {
 	let (done, finished) = std::sync::mpsc::channel();
-	(crate::Fetcher::new(a, packs, |_| None, move |ticket| _ = done.send(ticket)), finished)
+	(crate::Fetcher::new(a, |_| None, move |ticket| _ = done.send(ticket)), finished)
 }
 
 fn next_ticket(finished: &std::sync::mpsc::Receiver<u64>) -> u64 {
@@ -2329,9 +1795,9 @@ fn next_ticket(finished: &std::sync::mpsc::Receiver<u64>) -> u64 {
 #[test]
 fn a_fetcher_looks_requests_up_together_and_tells_of_each() {
 	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(MESH) } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let ad = batch_server(cdn.origin(), Vec::new());
 	let a = assets(AssetConfig::new(temp_state("fetcher")), endpoints(&ad, &cdn), true);
-	let (fetcher, finished) = fetcher(&a, |_| 0);
+	let (fetcher, finished) = fetcher(&a);
 	let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
 	// (a file two requests want is downloaded once, and a request of two files waits for both)
 	for id in 1..=20 {
@@ -2354,27 +1820,6 @@ fn a_fetcher_looks_requests_up_together_and_tells_of_each() {
 }
 
 #[test]
-fn a_fetcher_follows_packs_and_stand_ins_before_it_tells() {
-	let cdn = MockServer::start(|r| if r.path.starts_with("/cdn/") { Reply::bytes(KTX2) } else { Reply::status(404) });
-	let ad = batch_server(cdn.origin(), vec![7], vec![(8, 404)]);
-	let a = assets(AssetConfig::new(temp_state("fetcher-packs")), endpoints(&ad, &cdn), true);
-	let (fetcher, finished) = fetcher(&a, |bytes| if bytes == KTX2 { 3 } else { 0 });
-	let image = |id: u64| crate::Download::Transcode(format!("rbxassetid://{id}"), Transcode::Image);
-	fetcher.request(7, &[image(7)]);
-	assert_eq!(next_ticket(&finished), 7);
-	for pack in 0..3 {
-		assert_eq!(a.fetch_transcode("rbxassetid://7", Transcode::Image, pack).unwrap().source, Source::DiskCache);
-	}
-	// no transcode: its upload
-	fetcher.request(9, &[image(9)]);
-	assert_eq!(next_ticket(&finished), 9);
-	assert_eq!(a.fetch("rbxassetid://9").unwrap().source, Source::DiskCache);
-	// refused: told of all the same
-	fetcher.request(8, &[image(8)]);
-	assert_eq!(next_ticket(&finished), 8);
-}
-
-#[test]
 fn a_fetcher_tells_of_a_small_file_while_a_large_one_downloads() {
 	let (release, gate) = std::sync::mpsc::channel::<()>();
 	let gate = Mutex::new(gate);
@@ -2384,9 +1829,9 @@ fn a_fetcher_tells_of_a_small_file_while_a_large_one_downloads() {
 		}
 		Reply::bytes(MESH)
 	});
-	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let ad = batch_server(cdn.origin(), Vec::new());
 	let a = assets(AssetConfig::new(temp_state("fetcher-slow")), endpoints(&ad, &cdn), true);
-	let (fetcher, finished) = fetcher(&a, |_| 0);
+	let (fetcher, finished) = fetcher(&a);
 	fetcher.request(1, &[crate::Download::Asset("rbxassetid://1".into())]);
 	fetcher.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
 	assert_eq!(next_ticket(&finished), 2, "a file waited for another's download");
@@ -2404,11 +1849,11 @@ fn a_background_fetcher_starts_nothing_while_a_window_waits() {
 		}
 		Reply::bytes(MESH)
 	});
-	let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+	let ad = batch_server(cdn.origin(), Vec::new());
 	let a = assets(AssetConfig::new(temp_state("fetcher-background")), endpoints(&ad, &cdn), true);
-	let (window, on_screen) = fetcher(&a, |_| 0);
+	let (window, on_screen) = fetcher(&a);
 	let (done, finished) = std::sync::mpsc::channel();
-	let later = crate::Fetcher::background(&a, |_| 0, 4, move |ticket: u64| _ = done.send(ticket));
+	let later = crate::Fetcher::background(&a, 4, move |ticket: u64| _ = done.send(ticket));
 	window.request(1, &[crate::Download::Asset("rbxassetid://1".into())]);
 	later.request(2, &[crate::Download::Asset("rbxassetid://2".into())]);
 	assert!(finished.recv_timeout(Duration::from_millis(300)).is_err(), "a background download ran beside a window's");
@@ -2467,7 +1912,7 @@ fn a_long_rate_limit_holds_the_download_ahead_to_its_end_and_a_window_until_one_
 	let limit = Arc::new(crate::RateLimit::probing_after(Duration::from_millis(300)));
 	let a = assets(AssetConfig::new(temp_state("limit-long")), Endpoints { limit: limit.clone(), ..endpoints(&ad, &cdn) }, true);
 	let (done, finished) = std::sync::mpsc::channel();
-	let ahead = crate::Fetcher::background(&a, |_| 0, 2, move |ticket: u64| _ = done.send(ticket));
+	let ahead = crate::Fetcher::background(&a, 2, move |ticket: u64| _ = done.send(ticket));
 	// a window's file: the 429, then after the shortened minute one probe, which is answered
 	assert_eq!(a.fetch("rbxassetid://1").unwrap().bytes, MESH);
 	let requests = ad.requests();
@@ -2495,12 +1940,12 @@ fn a_burst_of_429s_while_downloading_ahead_fails_nothing_and_the_window_goes_fir
 			let open = open.clone();
 			MockServer::start(move |_| if open.load(Ordering::SeqCst) { Reply::bytes(MESH) } else { limited(retry_after) })
 		};
-		let ad = batch_server(cdn.origin(), Vec::new(), Vec::new());
+		let ad = batch_server(cdn.origin(), Vec::new());
 		let a = assets(AssetConfig::new(temp_state(name)), endpoints(&ad, &cdn), true);
 		let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
-		let (window, on_screen) = fetcher(&a, |_| 0);
+		let (window, on_screen) = fetcher(&a);
 		let (done, finished) = std::sync::mpsc::channel();
-		let ahead = crate::Fetcher::background(&a, |_| 0, 12, move |ticket: u64| _ = done.send(ticket));
+		let ahead = crate::Fetcher::background(&a, 12, move |ticket: u64| _ = done.send(ticket));
 		for id in 1..=40 {
 			ahead.request(id, &[asset(id)]);
 		}
@@ -2551,7 +1996,7 @@ fn downloading_ahead_asks_the_public_route_alone() {
 	let oc = MockServer::start(|_| Reply::status(500));
 	let a = with_key(AssetConfig::new(temp_state("ahead-public")), with_open_cloud(endpoints(&ad, &cdn), &oc), true);
 	let (done, finished) = std::sync::mpsc::channel();
-	let ahead = crate::Fetcher::background(&a, |_| 0, 4, move |ticket: u64| _ = done.send(ticket));
+	let ahead = crate::Fetcher::background(&a, 4, move |ticket: u64| _ = done.send(ticket));
 	let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
 	ahead.request(1, &[asset(1)]);
 	ahead.request(2, &[asset(2)]);
@@ -2562,7 +2007,7 @@ fn downloading_ahead_asks_the_public_route_alone() {
 	assert!(oc.requests().is_empty(), "the API key was used");
 	assert_eq!(ahead.report().downloaded, 1);
 	// the refusal is not remembered: a window's request has the account to ask with
-	let (window, on_screen) = fetcher(&a, |_| 0);
+	let (window, on_screen) = fetcher(&a);
 	window.request(2, &[asset(2)]);
 	assert_eq!(next_ticket(&on_screen), 2);
 	assert_eq!(a.fetch("rbxassetid://2").unwrap().source, Source::DiskCache);
@@ -2575,7 +2020,7 @@ fn the_keys_rate_limit_is_not_got_around_with_the_account() {
 	let oc = MockServer::start(|_| limited(Some(3600)));
 	let a = with_key(AssetConfig::new(temp_state("key-limit-account")), with_open_cloud(endpoints(&ad, &cdn), &oc), true);
 	assert!(matches!(a.fetch("rbxassetid://1"), Err(AssetError::Http { status: 429, .. })));
-	assert_eq!(a.warm(&[crate::Download::Asset("rbxassetid://1".into())], &|_| 0).failed, 1);
+	assert_eq!(a.warm(&[crate::Download::Asset("rbxassetid://1".into())]).failed, 1);
 	assert_eq!(oc.requests().len(), 1);
 	// the key went to Open Cloud alone, and the account nowhere
 	no_cookie_anywhere(&[&ad, &cdn]);
@@ -2635,7 +2080,7 @@ fn a_file_a_rate_limit_held_back_is_drawn_once_it_passes() {
 			Reply::json(&serde_json::to_string(&replies).unwrap())
 		});
 		let a = assets(AssetConfig::new(temp_state(name)), endpoints(&ad, &cdn), true);
-		let (window, on_screen) = fetcher(&a, |_| 0);
+		let (window, on_screen) = fetcher(&a);
 		window.request(7, &[crate::Download::Asset("rbxassetid://7".into())]);
 		assert_eq!(next_ticket(&on_screen), 7);
 		assert_eq!(a.fetch("rbxassetid://7").unwrap().source, Source::DiskCache, "{name}: not downloaded");
@@ -2663,14 +2108,14 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 				refused.fetch_add(1, Ordering::SeqCst);
 				return limited(None);
 			}
-			batch_reply(r, &origin, &[], &[])
+			batch_reply(r, &origin, &[])
 		})
 	};
 	let limit = Arc::new(crate::RateLimit::ahead_apart(Duration::from_millis(250)));
 	let a = assets(AssetConfig::new(temp_state("ahead-paced")), Endpoints { limit, ..endpoints(&ad, &cdn) }, true);
 	let asset = |id: u64| crate::Download::Asset(format!("rbxassetid://{id}"));
 	let (done, finished) = std::sync::mpsc::channel();
-	let ahead = crate::Fetcher::background(&a, |_| 0, 8, move |ticket: u64| _ = done.send(ticket));
+	let ahead = crate::Fetcher::background(&a, 8, move |ticket: u64| _ = done.send(ticket));
 	// as play/ahead.rs asks: one file a request, many at once
 	for id in 1..=1000 {
 		ahead.request(id, &[asset(id)]);
@@ -2681,7 +2126,7 @@ fn downloading_ahead_keeps_its_lookups_under_a_limit_the_window_still_has_room_i
 		told += 1;
 	}
 	// a window's file, wanted while the download ahead is under way, is not held back by it
-	let (window, on_screen) = fetcher(&a, |_| 0);
+	let (window, on_screen) = fetcher(&a);
 	let asked = Instant::now();
 	window.request(5000, &[asset(5000)]);
 	assert_eq!(next_ticket(&on_screen), 5000);
@@ -2750,30 +2195,6 @@ fn a_paused_assetdelivery_does_not_hold_back_a_download_from_the_cdn() {
 		assert_eq!(reply.status, 429);
 		assert!(client.downloads_limited(true));
 	});
-}
-
-#[test]
-fn fetcher_coalesces_followup_packs_while_busy() {
-	let cdn = MockServer::start(|r| {
-		if r.path.starts_with("/cdn/") {
-			std::thread::sleep(Duration::from_millis(12));
-			Reply::bytes(KTX2)
-		} else {
-			Reply::status(404)
-		}
-	});
-	let ad = batch_server(cdn.origin(), (1..=48).collect(), Vec::new());
-	let a = assets(AssetConfig { max_concurrent_downloads: 16, ..AssetConfig::new(temp_state("fetcher-busy-gather")) }, endpoints(&ad, &cdn), true);
-	let (tx, rx) = std::sync::mpsc::channel();
-	let fetcher = crate::Fetcher::new(&a, |_| 5, |_| None, move |ticket: u64| _ = tx.send(ticket));
-	fetcher.set_busy_gather(true);
-	let downloads: Vec<crate::Download> = (1..=48).map(|id| crate::Download::Transcode(format!("rbxassetid://{id}"), Transcode::Image)).collect();
-	fetcher.request(1, &downloads);
-	assert_eq!(next_ticket(&rx), 1);
-	let report = fetcher.report();
-	assert_eq!((report.downloaded, report.failed), (48 * 5, 0));
-	let lookups = ad.requests().len();
-	assert!(lookups <= 4, "48 pack-0s + 192 follow-up packs should coalesce into <=4 batch POSTs, sent {lookups}");
 }
 
 #[test]

@@ -51,9 +51,6 @@ pub(crate) struct Refusal {
 	pub until: u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reason: Option<RefusalReason>,
-	/// A transcode answered "being made" (406): since when, unbroken (Unix seconds)
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub since: Option<u64>,
 }
 
 pub(crate) struct DiskCache {
@@ -264,11 +261,6 @@ impl DiskCache {
 		(refusal.until > now && current).then_some(refusal)
 	}
 
-	/// The refusal last written for `key`, remembered still or not.
-	pub(crate) fn last_refusal(&self, key: &str) -> Option<Refusal> {
-		self.newest_refusal(key)
-	}
-
 	pub(crate) fn write_refusal(&self, key: &str, refusal: &Refusal) -> std::io::Result<()> {
 		let text = serde_json::to_vec(refusal).map_err(std::io::Error::other)?;
 		let mut paths = self.refusal_paths(key);
@@ -454,11 +446,11 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&root);
 		let store = root.join("store");
 		let (first, fresh) = (DiskCache::new(&root.join("a"), &[], Some(&store)), DiskCache::new(&root.join("b"), &[], Some(&store)));
-		first.write_refusal("rbxassetid://5#ktx2", &Refusal { status: 406, until: 600, reason: None, since: Some(0) }).unwrap();
+		first.write_refusal("rbxassetid://5#ktx2", &Refusal { status: 406, until: 600, reason: None }).unwrap();
 		let read = fresh.read_refusal("rbxassetid://5#ktx2", 1).expect("the store's");
-		assert_eq!((read.status, read.since), (406, Some(0)));
+		assert_eq!(read.status, 406);
 		// the one remembered longer counts
-		fresh.write_refusal("rbxassetid://5#ktx2", &Refusal { status: 406, until: 900, reason: None, since: Some(0) }).unwrap();
+		fresh.write_refusal("rbxassetid://5#ktx2", &Refusal { status: 406, until: 900, reason: None }).unwrap();
 		assert_eq!(first.read_refusal("rbxassetid://5#ktx2", 700).map(|refusal| refusal.until), Some(900));
 		assert!(DiskCache::new(&root.join("c"), &[], None).read_refusal("rbxassetid://5#ktx2", 1).is_none(), "without the store");
 		let _ = std::fs::remove_dir_all(&root);
@@ -469,7 +461,7 @@ mod tests {
 		let state = std::env::temp_dir().join(format!("r-object-assets-refusals-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&state);
 		let disk = DiskCache::new(&state, &[], None);
-		disk.write_refusal("rbxassetid://19", &Refusal { status: 403, until: 100, reason: Some(RefusalReason::Moderated), since: None }).unwrap();
+		disk.write_refusal("rbxassetid://19", &Refusal { status: 403, until: 100, reason: Some(RefusalReason::Moderated) }).unwrap();
 		let read = disk.read_refusal("rbxassetid://19", 99).unwrap();
 		assert_eq!((read.status, read.reason), (403, Some(RefusalReason::Moderated)));
 		assert!(disk.read_refusal("rbxassetid://19", 100).is_none(), "expired");

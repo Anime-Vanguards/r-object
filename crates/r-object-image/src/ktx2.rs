@@ -1,7 +1,5 @@
 //! KTX2: BC1-BC5/BC7, ETC2 / EAC (decoded to RGBA8) and 8-bit uncompressed vkFormats; supercompression
-//! none, zstd and zlib; the
-//! level index decides where each level is (Roblox writes both smallest-first and largest-first
-//! files); the DFD and key/value data give sRGB / premultiplied information.
+//! none, zstd and zlib; the level index decides where each level is; the DFD gives sRGB / premultiplied information.
 
 use std::cell::RefCell;
 
@@ -273,30 +271,18 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 		levels.push(level_data);
 	}
 
-	// sRGB: the vkFormat, then Roblox's colorSpace key (its DFDs always say linear), then the DFD
-	let srgb = if format.srgb {
-		Some(true)
-	} else {
-		let color_space = metadata.iter().find(|(k, _)| k == "colorSpace").map(|(_, v)| v.as_str());
-		match color_space {
-			Some("Gamma2RGB") | Some("sRGB") | Some("srgb") => Some(true),
-			Some("Linear") | Some("linear") => Some(false),
-			_ => match dfd.transfer {
-				Some(2) => Some(true),
-				Some(1) => Some(false),
-				_ => None,
-			},
-		}
+	// sRGB: the vkFormat, then the data format descriptor's transfer function
+	let srgb = match (format.srgb, dfd.transfer) {
+		(true, _) | (_, Some(2)) => Some(true),
+		(_, Some(1)) => Some(false),
+		_ => None,
 	};
 
 	let pixel_format = match format.source {
 		Source::Block(f) => f,
 		Source::Raw(_) | Source::Etc(_) => PixelFormat::Rgba8,
 	};
-	let dxt5nm = pixel_format == PixelFormat::Bc3 && srgb == Some(false) && levels.first().is_some_and(|l| is_dxt5nm(l));
-	// A DXT5nm normal map keeps X in alpha: not opacity
 	let has_alpha = !format.opaque
-		&& !dxt5nm
 		&& match format.source {
 			Source::Block(f) => crate::bc::levels_transparent(f, &levels, (width, height, depth), true),
 			Source::Raw(_) | Source::Etc(_) => levels.iter().any(|l| pixel::any_transparent_rgba8(l)),
@@ -314,99 +300,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 		layers,
 		cube: face_count == 6,
 		premultiplied_alpha: dfd.premultiplied,
-		dxt5nm,
+		dxt5nm: false,
 		metadata,
 	})
-}
-
-/// The progressive pack table of a Roblox KTX2 file: (first level, level count) per pack index, from
-/// its `pack_N = "first,count"` keys. Empty for a file holding the whole chain.
-pub(crate) fn pack_table(image: &Image) -> Vec<(u32, u32)> {
-	let mut table = Vec::new();
-	for index in 0.. {
-		let Some(value) = image.meta(&format!("pack_{index}")) else {
-			break;
-		};
-		let mut parts = value.split(',').map(|part| part.trim().parse::<u32>().ok());
-		match (parts.next().flatten(), parts.next().flatten()) {
-			(Some(first), Some(count)) if count > 0 => table.push((first, count)),
-			_ => return Vec::new(),
-		}
-	}
-	table
-}
-
-pub(crate) fn join_packs(packs: Vec<Image>) -> Result<Image, ImageError> {
-	let Some(first) = packs.first() else {
-		return Err(corrupt("no packs to join"));
-	};
-	let table = pack_table(first);
-	let format = first.format;
-	if table.is_empty() {
-		// a whole chain in one file
-		if packs.len() == 1 {
-			return Ok(packs.into_iter().next().unwrap_or_else(|| unreachable!()));
-		}
-		return Err(corrupt("packs without a pack table"));
-	}
-	let total = table.iter().map(|&(start, count)| start + count).max().unwrap_or(0);
-	let mut slots: Vec<Option<Image>> = (0..table.len()).map(|_| None).collect();
-	for pack in packs {
-		let index = pack.meta("packIndex").and_then(|value| value.trim().parse::<usize>().ok()).ok_or_else(|| corrupt("pack without packIndex"))?;
-		if index >= table.len() || pack_table(&pack) != table {
-			return Err(corrupt(format!("pack {index} does not belong to this pack table")));
-		}
-		let (start, count) = table[index];
-		if pack.format != format || pack.levels.len() < count as usize || pack.layers != 1 || pack.depth != 1 {
-			return Err(corrupt(format!("pack {index}: {:?} with {} levels, expected {format:?} with {count}", pack.format, pack.levels.len())));
-		}
-		if start > 31 {
-			return Err(corrupt(format!("pack {index} starts at level {start}")));
-		}
-		slots[index] = Some(pack);
-	}
-	let missing: Vec<usize> = slots.iter().enumerate().filter(|(_, slot)| slot.is_none()).map(|(index, _)| index).collect();
-	if !missing.is_empty() {
-		return Err(corrupt(format!("missing packs {missing:?}")));
-	}
-	let mut slots: Vec<Image> = slots.into_iter().flatten().collect();
-
-	// The pack holding level 0 gives the size (transcodedWidth / Height) and the image's properties
-	let top = table.iter().position(|&(start, _)| start == 0).ok_or_else(|| corrupt("no pack holds level 0"))?;
-	let width = slots[top].width;
-	let height = slots[top].height;
-	// constant textures are a single 4x4 level (`pack_0 = 0,1`)
-	if total > layout::full_chain_len(width, height, 1) {
-		return Err(corrupt(format!("packs hold {total} levels of a {width}x{height} chain")));
-	}
-	let mut levels = Vec::with_capacity(total as usize);
-	for level in 0..total {
-		let index = table.iter().position(|&(start, count)| (start..start + count).contains(&level)).ok_or_else(|| corrupt(format!("no pack holds level {level}")))?;
-		let pack = &mut slots[index];
-		let (w, h, _) = layout::level_dims(width, height, 1, level);
-		let local = (level - table[index].0) as usize;
-		if pack.level_size(local).0 != w || pack.level_size(local).1 != h {
-			return Err(corrupt(format!("pack {index} level {local} is not {w}x{h}")));
-		}
-		// (each level is in one pack, taken once: a 1024 x 1024 chain's levels were copied whole)
-		levels.push(std::mem::take(&mut pack.levels[local]));
-	}
-	let has_alpha = slots.iter().any(|pack| pack.has_alpha);
-	let mut metadata = slots[top].metadata.clone();
-	metadata.retain(|(key, _)| key != "packIndex");
-	Ok(Image { levels, has_alpha, metadata, ..slots[top].clone_without_levels() })
-}
-
-/// Roblox transcodes normal maps (`colorSpace = Linear`) to BC3 as (1, Y, 0, X): every colour
-/// endpoint is pure red 31 / blue 0 in RGB565. Measured on 4,000 cached Roblox KTX2 files: all 927
-/// swizzled normal maps match, no colour texture does.
-fn is_dxt5nm(level: &[u8]) -> bool {
-	!level.is_empty()
-		&& level.chunks_exact(16).all(|block| {
-			let c0 = u16::from_le_bytes([block[8], block[9]]);
-			let c1 = u16::from_le_bytes([block[10], block[11]]);
-			c0 >> 11 == 31 && c0 & 31 == 0 && c1 >> 11 == 31 && c1 & 31 == 0
-		})
 }
 
 #[cfg(test)]
@@ -489,31 +385,30 @@ pub(crate) mod tests {
 	fn zstd_levels_in_either_order() {
 		let levels = bc1_levels(16, 8, 5);
 		for smallest_first in [false, true] {
-			let file = build(131, 16, 8, &levels, 2, smallest_first, &[("colorSpace", "Gamma2RGB"), ("avgAlpha", "255")]);
+			let file = build(131, 16, 8, &levels, 2, smallest_first, &[("avgAlpha", "255")]);
 			let image = crate::decode(&file).unwrap();
 			assert_eq!((image.width, image.height, image.format, image.container), (16, 8, PixelFormat::Bc1, Container::Ktx2));
 			assert_eq!(image.levels, levels, "smallest_first={smallest_first}");
 			// BC1 RGB: never alpha, even with punch-through blocks in the data
 			assert!(!image.has_alpha);
-			assert_eq!(image.srgb, Some(true));
+			assert_eq!(image.srgb, Some(false), "linear by its DFD");
 			assert_eq!(image.meta("avgAlpha"), Some("255"));
 		}
 	}
 
 	#[test]
-	fn phone_transcodes_decode_to_rgba8() {
-		// a phone's transcodes: ETC2 RGB (147) for an opaque image or a layer, ETC2 RGBA (151) with
-		// alpha; zstd, two levels. A block of grey 8 / 8 (136) with modifier +2 everywhere
+	fn etc2_decodes_to_rgba8() {
+		// ETC2 RGB (147) and ETC2 RGBA (151); zstd, two levels. A block of grey 8 / 8 (136) with modifier +2 everywhere
 		let grey = [0x88u8, 0x88, 0x88, 0, 0, 0, 0, 0];
 		let levels = vec![grey.repeat(4), grey.to_vec()];
-		let image = crate::decode(&build(147, 8, 8, &levels, 2, false, &[("colorSpace", "Gamma2RGB")])).unwrap();
-		assert_eq!((image.format, image.levels.len(), image.has_alpha, image.srgb), (PixelFormat::Rgba8, 2, false, Some(true)));
+		let image = crate::decode(&build(147, 8, 8, &levels, 2, false, &[])).unwrap();
+		assert_eq!((image.format, image.levels.len(), image.has_alpha, image.srgb), (PixelFormat::Rgba8, 2, false, Some(false)));
 		assert!(image.levels[0].chunks(4).all(|texel| texel == [138, 138, 138, 255]));
 		assert_eq!(image.levels[1].len(), 4 * 4 * 4);
 		// an EAC alpha block of 128 (multiplier 0) before the colour block
 		let mut block = vec![128u8, 0, 0, 0, 0, 0, 0, 0];
 		block.extend_from_slice(&grey);
-		let image = crate::decode(&build(151, 4, 4, &[block], 0, false, &[("colorSpace", "Linear")])).unwrap();
+		let image = crate::decode(&build(151, 4, 4, &[block], 0, false, &[])).unwrap();
 		assert!(image.has_alpha);
 		assert_eq!(&image.levels[0][..4], &[138, 138, 138, 128]);
 		// ASTC is named, not decoded
@@ -524,12 +419,9 @@ pub(crate) mod tests {
 	#[test]
 	fn srgb_sources() {
 		let levels = bc1_levels(4, 4, 1);
-		let linear = crate::decode(&build(137, 4, 4, &[vec![0xff; 16]], 0, false, &[("colorSpace", "Linear")])).unwrap();
-		assert_eq!(linear.srgb, Some(false));
-		assert!(!linear.has_alpha);
 		let srgb_format = crate::decode(&build(132, 4, 4, &levels, 0, false, &[])).unwrap();
 		assert_eq!(srgb_format.srgb, Some(true));
-		// No colorSpace key: the DFD transfer function (linear in `build`)
+		// the DFD's transfer function (linear in `build`)
 		let dfd_only = crate::decode(&build(131, 4, 4, &levels, 0, false, &[])).unwrap();
 		assert_eq!(dfd_only.srgb, Some(false));
 	}
@@ -551,36 +443,6 @@ pub(crate) mod tests {
 		let rgb = vec![1u8, 2, 3, 4, 5, 6];
 		let image = crate::decode(&build(23, 2, 1, &[rgb], 0, false, &[])).unwrap();
 		assert_eq!(image.levels[0], [1, 2, 3, 255, 4, 5, 6, 255]);
-	}
-
-	#[test]
-	fn packs_join_into_the_whole_chain() {
-		// A 32 x 32 transcode as Roblox splits it: levels 3..5 (pack 0), 1..2 (pack 1), 0 (pack 2)
-		let levels = bc1_levels(32, 32, 6);
-		let table = [("pack_0", "3,3"), ("pack_1", "1,2"), ("pack_2", "0,1")];
-		let pack = |index: usize, first: usize, count: usize| {
-			let kv: Vec<(&str, &str)> = table.iter().copied().chain([("packIndex", ["0", "1", "2"][index]), ("colorSpace", "Gamma2RGB"), ("transcodedWidth", "32")]).collect();
-			crate::decode(&build(131, 32 >> first, 32 >> first, &levels[first..first + count], 2, index == 1, &kv)).unwrap()
-		};
-		let (p0, p1, p2) = (pack(0, 3, 3), pack(1, 1, 2), pack(2, 0, 1));
-		assert_eq!(crate::ktx2_pack_table(&p0), vec![(3, 3), (1, 2), (0, 1)]);
-		let joined = crate::join_packs(vec![p1.clone(), p2.clone(), p0.clone()]).unwrap();
-		assert_eq!((joined.width, joined.height, joined.format), (32, 32, PixelFormat::Bc1));
-		assert_eq!(joined.levels, levels);
-		assert_eq!(joined.srgb, Some(true));
-		assert_eq!(joined.meta("packIndex"), None);
-		assert_eq!(joined.meta("pack_0"), Some("3,3"));
-
-		// A pack missing, or one pack twice
-		assert!(crate::join_packs(vec![p0.clone(), p2.clone()]).is_err());
-		assert!(crate::join_packs(vec![p0.clone(), p1.clone(), p1.clone()]).is_err());
-		// A file holding the whole chain comes back as it is
-		let whole = crate::decode(&build(131, 32, 32, &levels, 2, false, &[("colorSpace", "Linear")])).unwrap();
-		assert!(crate::ktx2_pack_table(&whole).is_empty());
-		assert_eq!(crate::join_packs(vec![whole]).unwrap().levels, levels);
-		// A constant texture: one 4 x 4 level in one pack
-		let constant = crate::decode(&build(131, 4, 4, &bc1_levels(4, 4, 1), 2, false, &[("pack_0", "0,1"), ("packIndex", "0")])).unwrap();
-		assert_eq!(crate::join_packs(vec![constant]).unwrap().levels.len(), 1);
 	}
 
 	#[test]

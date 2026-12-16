@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use r_object_mesh::validate::{self, Severity};
-use r_object_mesh::{Kind, Mesh, MeshError, MeshFormat, decode_any, decode_mesh, decode_slim, decode_union, sniff};
+use r_object_mesh::{Kind, Mesh, MeshError, MeshFormat, decode_any, decode_mesh, decode_union, sniff};
 
 fn close(a: f32, b: f32) -> bool {
 	(a - b).abs() < 1e-5
@@ -313,38 +313,6 @@ fn union_csgk_and_models() {
 }
 
 #[test]
-fn slim_files() {
-	let slim = slim(&chunked(7, true));
-	assert_eq!(sniff(&slim), Kind::Slim);
-	let decoded = decode_slim(&slim).unwrap();
-	assert_eq!(decoded.parts.len(), 1);
-	let part = &decoded.parts[0];
-	assert_eq!(part.bounds, Some(([-1.0; 3], [1.0; 3])));
-	let material = part.material.as_ref().unwrap();
-	assert_eq!(material.name.as_deref(), Some("Grassy"));
-	assert_eq!(material.color, Some([10, 20, 30]));
-	assert_eq!(material.textures, vec!["rbxassetid://123".to_string()]);
-	assert_eq!(decoded.transforms.len(), 1);
-	assert_quad(&part.mesh, true);
-
-	let merged = decode_mesh(&slim).unwrap();
-	assert_eq!(merged.format, MeshFormat::Slim { version: 3, draco: true });
-	assert_eq!(merged.indices, vec![0, 1, 2, 0, 2, 3]);
-	assert_eq!(merged.lods, vec![0..6]);
-}
-
-#[test]
-fn cache_records() {
-	let content = v2(true);
-	let record = rbxh(&content);
-	let entry = r_object_mesh::rbx_storage::parse_rbxh(&record).unwrap();
-	assert_eq!(entry.status, 200);
-	assert_eq!(entry.content, &content[..]);
-	assert!(r_object_mesh::rbx_storage::parse_rbxh(&record[..record.len() - 1]).is_none());
-	assert!(r_object_mesh::rbx_storage::parse_rbxh(b"RBXH").is_none());
-}
-
-#[test]
 fn normals_are_normalised() {
 	let mut data = v2(true);
 	// Scale the first normal (bytes 13 + 12 + 12 .. +12) to length 3 and zero the second.
@@ -371,7 +339,6 @@ fn vectors() -> Vec<Vec<u8>> {
 		csgmdl_v2_v4(4),
 		csgmdl_v5(300, &[0, 1, 2, 299, 100, 5], &[0, 6]),
 		rbxm_with_mesh_data(&csgmdl_v5(4, &[0, 1, 2], &[0, 3]), true),
-		slim(&chunked(7, false)),
 		solid_mesh(),
 	]
 }

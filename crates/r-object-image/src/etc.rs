@@ -1,6 +1,5 @@
 //! ETC2 and EAC blocks (Khronos Data Format Specification, "ETC2 Compressed Texture Image Formats"),
-//! decoded to RGBA8 on the CPU: desktop GPUs have no ETC2. Roblox serves ETC2 texture transcodes to
-//! devices without BC formats (phones; notes/image.md "Mobile transcodes").
+//! decoded to RGBA8 on the CPU: desktop GPUs have no ETC2.
 //!
 //! - ETC2 RGB (vkFormat 147 / 148): the individual and differential modes ETC1 has, plus T, H and
 //!   planar; 8 bytes a block.
@@ -310,8 +309,7 @@ mod tests {
 	#[test]
 	fn random_blocks_decode_as_an_independent_decoder_does() {
 		// 1,024 xorshift blocks of each kind (random bits take every mode: individual, differential, T,
-		// H, planar); the expected hashes are of texture2ddecoder's output for the same blocks, which
-		// also matched this decoder texel for texel on 2.2 M texels of Roblox's ETC2 transcodes
+		// H, planar); the expected hashes are of texture2ddecoder's output for the same blocks,
 		for (kind, expected) in [(Etc::Rgb, 0xc8ce_881e_a183_b23au64), (Etc::Rgba, 0xa20f_ef3b_45e7_a86a)] {
 			let mut state = 0x2545_f491_4f6c_dd1du64;
 			let data: Vec<u8> = (0..32 * 32 * kind.block_bytes())

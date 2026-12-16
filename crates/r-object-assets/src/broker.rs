@@ -283,8 +283,8 @@ mod tests {
 		let broker = Broker { base: "https://broker.example".into(), token: Secret::new(TOKEN).unwrap() };
 		assert_eq!(broker.forward("https://assetdelivery.roblox.com/v1/assetId/123").as_deref(), Some("https://broker.example/rbx/assetdelivery.roblox.com/v1/assetId/123"));
 		assert_eq!(
-			broker.forward("https://AssetDelivery.roblox.com:443/v1/assetId/123/version/4?contentRepresentationPriorityList=abc%3D&doNotFallbackToBaselineRepresentation=true").as_deref(),
-			Some("https://broker.example/rbx/assetdelivery.roblox.com/v1/assetId/123/version/4?contentRepresentationPriorityList=abc%3D&doNotFallbackToBaselineRepresentation=true")
+			broker.forward("https://AssetDelivery.roblox.com:443/v1/assetId/123/version/4?accept=abc%3D&skipSigningScripts=true").as_deref(),
+			Some("https://broker.example/rbx/assetdelivery.roblox.com/v1/assetId/123/version/4?accept=abc%3D&skipSigningScripts=true")
 		);
 		assert_eq!(broker.forward("https://assetdelivery.roblox.com/v1/assets/batch").as_deref(), Some("https://broker.example/rbx/assetdelivery.roblox.com/v1/assets/batch"));
 		assert_eq!(broker.forward("https://assetdelivery.roblox.com/v1/asset/?id=5#top").as_deref(), Some("https://broker.example/rbx/assetdelivery.roblox.com/v1/asset/?id=5"));

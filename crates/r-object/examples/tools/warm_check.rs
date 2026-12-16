@@ -16,7 +16,7 @@ pub fn main() -> anyhow::Result<()> {
 	let config = |offline: bool| r_object_assets::AssetConfig { repo_dir: Some(r_object::output::repo_dir()), offline, max_concurrent_downloads: concurrent, ..r_object_assets::AssetConfig::new(&state) };
 	let online = r_object_assets::Assets::new(config(false));
 	let start = Instant::now();
-	let report = online.warm(&downloads, &r_object::render::transcode_packs);
+	let report = online.warm(&downloads);
 	println!("warm {:.2} s: {report:?}", start.elapsed().as_secs_f64());
 	let renderer = r_object::render::Renderer::new(Arc::new(r_object::render::gpu::Gpu::new()?), r_object_assets::Assets::new(config(true)))?;
 	let (_, stats) = renderer.render(&scene, &[r_object::render::ViewRequest { width: 256, height: 256, ..Default::default() }])?;

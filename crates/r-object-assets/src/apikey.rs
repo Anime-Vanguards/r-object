@@ -8,8 +8,7 @@
 //! diagnosed as `invalid value`, never shown.
 //!
 //! The key is sent only in the `x-api-key` header, only on the first hop of a GET to
-//! `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]` (with the transcode
-//! query or none: [`route_allowed`]), and only after the public route refused the asset. No redirect
+//! `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]` ([`route_allowed`]), and only after the public route refused the asset. No redirect
 //! carries it. It is tried before the account (a broker's token, else the cookie), which is tried
 //! after it when it is refused too. It is held in [`Secret`] and never logged, printed, cached or put
 //! in an error; server text from its route that could echo it is dropped ([`may_echo`]).
@@ -30,9 +29,6 @@ pub(crate) const ORIGIN: &str = "https://apis.roblox.com";
 
 /// The route's path below the origin: `/asset-delivery-api` and assetdelivery's own path after it.
 pub(crate) const PREFIX: &str = "/asset-delivery-api";
-
-/// The query parameters the route may carry: a transcode's ([`crate::Transcode`]).
-const QUERY: [&str; 2] = ["contentRepresentationPriorityList", "doNotFallbackToBaselineRepresentation"];
 
 /// Where the key came from (never the value).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,22 +102,18 @@ pub(crate) fn parse_env_file(text: &str) -> Option<Secret> {
 	text.lines().filter_map(line_value).find_map(|value| cookie::unquote(value).and_then(Secret::plain))
 }
 
-/// Whether the path and query of a URL (`/asset-delivery-api/v1/assetId/{id}[/version/{n}][?query]`)
-/// is the route the key may be sent to: digits for the id and version, no other path, no fragment, and
-/// a query of a transcode's parameters alone.
+/// Whether the path of a URL (`/asset-delivery-api/v1/assetId/{id}[/version/{n}]`) is the route the key may be sent to:
+/// digits for the id and version, no other path, no query, no fragment.
 pub(crate) fn route_allowed(path_and_query: &str) -> bool {
-	if path_and_query.contains('#') {
+	if path_and_query.contains(['#', '?']) {
 		return false;
 	}
-	let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
 	let number = |part: &str| !part.is_empty() && part.len() <= 20 && part.bytes().all(|b| b.is_ascii_digit());
-	let path_ok = match path.strip_prefix(PREFIX).map(|rest| rest.split('/').collect::<Vec<_>>()).as_deref() {
+	match path_and_query.strip_prefix(PREFIX).map(|rest| rest.split('/').collect::<Vec<_>>()).as_deref() {
 		Some(["", "v1", "assetId", id]) => number(id),
 		Some(["", "v1", "assetId", id, "version", version]) => number(id) && number(version),
 		_ => false,
-	};
-	let query_ok = query.is_empty() || query.split('&').all(|pair| QUERY.contains(&pair.split_once('=').map_or(pair, |(name, _)| name)));
-	path_ok && query_ok
+	}
 }
 
 /// Whether server text could hold part of `key`: any 12 of its characters in a row. Such text (an
@@ -202,8 +194,6 @@ mod tests {
 		for allowed in [
 			"/asset-delivery-api/v1/assetId/123",
 			"/asset-delivery-api/v1/assetId/123/version/4",
-			"/asset-delivery-api/v1/assetId/123?contentRepresentationPriorityList=W3si&doNotFallbackToBaselineRepresentation=true",
-			"/asset-delivery-api/v1/assetId/123/version/4?doNotFallbackToBaselineRepresentation=true",
 		] {
 			assert!(route_allowed(allowed), "{allowed}");
 		}

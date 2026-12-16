@@ -11,29 +11,23 @@
 //! - `rbxthumb://type=Asset&id=N&w=W&h=H` → thumbnails.roblox.com
 //! - a local file path → the file
 //!
-//! [`Assets::fetch_transcode`] fetches the pack files of an image or TexturePack asset's KTX2
-//! texture transcode instead (what Roblox clients draw; see [`Transcode`]), cached apart from the
-//! uploaded image, and [`Assets::fetch_mesh`] a mesh's level-of-detail representation (what they
-//! draw of a mesh: its upload with the chain of levels Roblox made for it).
-//!
 //! Every network fetch is cached on disk (shared by every process using the same state dir, written
 //! atomically, by other state dirs through hard links: [`AssetConfig::shared`], and by every state
 //! dir of the user through the content store: [`AssetConfig::store`], [`store`]) and in memory;
 //! concurrent fetches of one URI in a process download it once. Studio install and local files are
 //! read in place (not copied to the disk cache) and memory-cached.
 //!
-//! The account cookie is read from the environment or env files (see [`AssetConfig`]), else, only
-//! when env `R_OBJECT_STUDIO_COOKIE` is `1`, from where Roblox Studio keeps its signed-in account's (the
-//! `studiocookie` module). It is only ever sent in the `Cookie` header of requests to
-//! `https://assetdelivery.roblox.com`, never forwarded across redirects, and never printed, logged,
+//! A Roblox account is used only when env `ROBLOX_ASSET_DELIVERY_USE_COOKIE` is `1` (off by default). Its cookie is
+//! then read from the environment or env files (see [`AssetConfig`]). It is only ever sent in the `Cookie` header of
+//! requests to `https://assetdelivery.roblox.com`, never forwarded across redirects, and never printed, logged,
 //! cached or written anywhere.
 //!
-//! With an account broker's credentials (the `broker` module: a service that holds the account's
+//! With that setting and an account broker's credentials (the `broker` module: a service that holds the account's
 //! session, used with a personal token) no cookie is read: the requests that would carry it go to the
 //! broker with the token instead, which is sent nowhere else and treated like the cookie.
 //!
 //! An Open Cloud API key (the `apikey` module: env `ROBLOX_ASSET_DELIVERY_API_KEY`, or that line in
-//! the cookie's env files) is tried before the account, the narrower credential first: only as
+//! the cookie's env files) needs no such setting and is tried before the account: only as
 //! `x-api-key`, only to `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]`,
 //! only after the public route refused, at the pace of its rate limit (the `ratelimit` module), and
 //! kept out of every log, error, cache and child process like the cookie ([`hide_api_key`]).
@@ -49,8 +43,6 @@ mod sniff;
 mod stamp;
 pub mod store;
 mod studio;
-mod studiocookie;
-mod transcode;
 mod uri;
 mod warm;
 
@@ -69,7 +61,6 @@ pub use fetcher::Fetcher;
 pub use ratelimit::{PROBE_AFTER, RateLimit, Waiting};
 pub use sniff::sniff_kind;
 pub use stamp::{FileSnapshot, FileStamp};
-pub use transcode::{Transcode, TranscodeTarget, TranscodeVersion};
 pub use uri::{ContentId, Thumbnail, ThumbnailKind};
 pub use warm::{BATCH, Download, WarmReport};
 
@@ -98,9 +89,7 @@ pub struct AssetConfig {
 	/// `ROBLOX_ASSET_DELIVERY_COOKIE=...` or `ROBLOSECURITY=...`). Read lazily, on the first request
 	/// that needs authentication.
 	///
-	/// Last, only when env `R_OBJECT_STUDIO_COOKIE` is `1` and none of those has a cookie: the account signed
-	/// in to Roblox Studio on this machine, its cookie read from where Studio keeps it (the Windows
-	/// Credential Manager, else the registry key of older builds; on macOS Studio's cookie file).
+	/// None of them is used unless env `ROBLOX_ASSET_DELIVERY_USE_COOKIE` is `1`, nor is an account broker.
 	///
 	/// An account broker's credentials come before all of them, and no cookie is read when they are
 	/// found: env `ROBLOX_BROKER_TOKEN` with `ROBLOX_BROKER_URL`, then the JSON file
@@ -128,16 +117,6 @@ pub struct AssetConfig {
 	/// so a fresh state dir downloads only what no state dir of the user has. `None` (the default): this
 	/// state dir and `shared` alone.
 	pub store: Option<PathBuf>,
-	/// The GPU formats [`Assets::fetch_transcode`] and [`Assets::warm`] ask texture transcodes for:
-	/// a desktop's BC1 / BC3 (the default) or a phone's ETC2. Each is cached under its own keys.
-	pub transcode_target: TranscodeTarget,
-	/// The version of the texture transcodes asked for ([`TranscodeVersion`]); each is cached under
-	/// its own keys. Where a version-8 transcode cannot be had (still being made, not cached offline)
-	/// a cached 7rdo one of the same pack stands in.
-	pub transcode_version: TranscodeVersion,
-	/// Whether [`Assets::fetch_mesh`] asks for a mesh's level-of-detail representation (the default:
-	/// what clients draw) or only its upload.
-	pub mesh_lods: bool,
 }
 
 impl AssetConfig {
@@ -156,9 +135,6 @@ impl AssetConfig {
 			assetdelivery_headers: Vec::new(),
 			shared: Vec::new(),
 			store: None,
-			transcode_target: TranscodeTarget::Desktop,
-			transcode_version: TranscodeVersion::default(),
-			mesh_lods: true,
 		}
 	}
 }
@@ -170,41 +146,11 @@ impl Default for AssetConfig {
 	}
 }
 
-/// One pack of one transcode of an asset, at whatever version.
-struct TranscodeRequest {
-	canonical: String,
-	asset: u64,
-	version: Option<u64>,
-	transcode: Transcode,
-	pack: u32,
-	target: TranscodeTarget,
-}
-
-/// How long a representation (a version-8 transcode, a mesh's levels) that failed for a reason that may pass
-/// ([`transient`]) is not asked for again where something stands in for it: a server that does not answer
-/// takes minutes of timeouts and retries per file, and the upload or an older file is drawn meanwhile.
-const TRANSIENT_TTL: u64 = 10 * 60;
-
-/// Whether `error` may pass: no answer or a server error.
-fn transient(error: &AssetError) -> bool {
-	matches!(error, AssetError::Network { .. } | AssetError::Http { status: 500..=599, .. })
-}
-
-/// Whether a version-8 transcode's failure leaves its 7rdo one to stand in: it is being made, not cached
-/// offline, or not found (the asset has no version-8 one).
-fn stands_in(error: &AssetError) -> bool {
-	matches!(error, AssetError::Offline { .. } | AssetError::Http { status: 406, .. } | AssetError::NotFound(_))
-}
-
 /// How long a refused download is remembered, by HTTP status: an asset the API will not give (not
-/// authorised, not found) a day; a transcode still being made after the waits (406) a few minutes at
-/// first, so a fresh process draws the upload at once while Roblox makes it (a game's attack bundles'
-/// first renders spent seconds per process asking again), and then for as long as it has been made,
-/// up to a day ([`Assets::remember_refusal`]). Other failures are not remembered.
+/// authorised, not found) a day. Other failures are not remembered.
 fn refusal_ttl(status: u16) -> Option<u64> {
 	match status {
 		401 | 403 | 404 | 409 => Some(24 * 3600),
-		406 => Some(10 * 60),
 		_ => None,
 	}
 }
@@ -352,10 +298,6 @@ pub enum AssetError {
 	Network { uri: String, detail: String },
 	#[error("{0}")]
 	Io(String),
-	/// The content has no texture transcode: not an asset id (Studio files, local files,
-	/// thumbnails), or assetdelivery answered with something other than a KTX2 file.
-	#[error("{0}: no texture transcode")]
-	NoTranscode(String),
 }
 
 /// The result of one fetch.
@@ -370,9 +312,8 @@ struct Slot {
 /// Starts `command` without the Open Cloud API key in its environment (env
 /// `ROBLOX_ASSET_DELIVERY_API_KEY`), as every child process r-object starts but its own render service. The
 /// env files it may be in are named by their paths, which children keep, as they keep the cookie's.
-/// Children also keep `R_OBJECT_STUDIO_COOKIE`, which holds no credential: a child that downloads (the
-/// render service, r-interface) then reads Studio's account itself, and the cookie never leaves the process
-/// that read it.
+/// Children also keep `ROBLOX_ASSET_DELIVERY_USE_COOKIE`, a setting that holds no credential: a child that downloads
+/// (the render service, r-interface) then follows it too.
 pub fn hide_api_key(command: &mut std::process::Command) -> &mut std::process::Command {
 	command.env_remove(apikey::KEY)
 }
@@ -411,36 +352,47 @@ struct Account {
 	source: Option<String>,
 	/// A broker's credentials were found but cannot be used: why. No cookie stands in for them.
 	problem: Option<String>,
-	/// Without any account: why Roblox Studio's was not used ([`studiocookie::Lookup::why_not`]).
-	studio: Option<String>,
+	/// What is configured (a cookie, a broker) but not used, `ROBLOX_ASSET_DELIVERY_USE_COOKIE` being off.
+	unused: Option<&'static str>,
 }
 
 impl Account {
-	/// The broker's credentials when there are any (`cookie` is then never asked), else the cookie.
-	fn find(broker: Option<broker::Found>, cookie: impl FnOnce() -> Option<(cookie::Secret, cookie::CookieSource)>) -> Account {
+	/// The account of this process's environment: none unless the user turned it on ([`cookie::USE_COOKIE`]).
+	fn of_environment(repo_dir: Option<&Path>) -> Account {
+		Account::find(cookie::turned_on(std::env::var_os(cookie::USE_COOKIE).as_deref()), broker::load(), || cookie::load(repo_dir))
+	}
+
+	/// The broker's credentials when there are any (`cookie` is then never asked), else the cookie; neither while
+	/// `on` is false.
+	fn find(on: bool, broker: Option<broker::Found>, cookie: impl FnOnce() -> Option<(cookie::Secret, cookie::CookieSource)>) -> Account {
+		let none = Account { credential: None, source: None, problem: None, unused: None };
+		if !on {
+			let unused = if broker.is_some() { Some("an account broker") } else { cookie().map(|_| "a Roblox cookie") };
+			return Account { unused, ..none };
+		}
 		match broker {
-			Some(Ok((broker, source))) => Account { credential: Some(Credential::Broker(broker)), source: Some(format!("account broker ({})", source.label())), problem: None, studio: None },
-			Some(Err(unusable)) => Account { credential: None, source: None, problem: Some(format!("account broker credentials ({}) not usable: {}", unusable.source.label(), unusable.why)), studio: None },
+			Some(Ok((broker, source))) => Account { credential: Some(Credential::Broker(broker)), source: Some(format!("account broker ({})", source.label())), ..none },
+			Some(Err(unusable)) => Account { problem: Some(format!("account broker credentials ({}) not usable: {}", unusable.source.label(), unusable.why)), ..none },
 			None => match cookie() {
 				Some((secret, source)) => {
 					let source = match source {
 						cookie::CookieSource::Env(name) => format!("env {name}"),
 						cookie::CookieSource::File(path) => format!("file {}", path.display()),
-						cookie::CookieSource::Studio(store) => format!("studio ({})", store.label()),
 					};
-					Account { credential: Some(Credential::Cookie(secret)), source: Some(source), problem: None, studio: None }
+					Account { credential: Some(Credential::Cookie(secret)), source: Some(source), ..none }
 				}
-				None => Account { credential: None, source: None, problem: None, studio: None },
+				None => none,
 			},
 		}
 	}
-}
 
-/// The account's cookie: the environment's or an env file's (`configured`), else Roblox Studio's account
-/// (`studio`, which [`studiocookie::load`] answers `Off` unless `R_OBJECT_STUDIO_COOKIE` is `1`), never read
-/// when there is one.
-fn account_cookie(configured: impl FnOnce() -> Option<(cookie::Secret, cookie::CookieSource)>, studio: impl FnOnce() -> studiocookie::Lookup) -> Option<(cookie::Secret, cookie::CookieSource)> {
-	configured().or_else(|| studio().into_found().map(|(secret, store)| (secret, cookie::CookieSource::Studio(store))))
+	/// Says once a process that the account is in use, and what that means.
+	fn announce(&self) {
+		static SAID: std::sync::Once = std::sync::Once::new();
+		if let Some(source) = &self.source {
+			SAID.call_once(|| eprintln!("r-object: using a Roblox account's sign-in ({source}) for assets Roblox refuses without one, because {}=1; it gives full access to that account", cookie::USE_COOKIE));
+		}
+	}
 }
 
 struct Inner {
@@ -644,8 +596,7 @@ impl Assets {
 	}
 
 	/// A description of where the account's credential comes from (`env ROBLOSECURITY`,
-	/// `file <path>`, `studio (Windows Credential Manager)`; with a broker
-	/// `account broker (env ROBLOX_BROKER_TOKEN)` or `account broker (file <path>)`), never a value itself.
+	/// `file <path>`; with a broker `account broker (env ROBLOX_BROKER_TOKEN)` or `account broker (file <path>)`), never a value itself.
 	pub fn cookie_source(&self) -> Option<String> {
 		self.account().source.clone()
 	}
@@ -653,8 +604,7 @@ impl Assets {
 	/// One line telling a user what to do about the assets of `missing` (a render's missing lines, `<what>:
 	/// <uri>: HTTP <status>, <reason>`) that Roblox refused for want of an account (401, or 403 / 409 not
 	/// authorized) — not those it refuses everyone ([`RefusalReason::universal`]); `None` without any. Without an
-	/// account it says why there was none (Roblox Studio not signed in, its account switched off or unreadable, an
-	/// unusable broker) and what to set; with one, which source r-object used. Never a value.
+	/// account it says why there was none (none set, one set but not turned on, an unusable broker) and what to set; with one, which source r-object used. Never a value.
 	pub fn account_advice<S: AsRef<str>>(&self, missing: &[S]) -> Option<String> {
 		let signed_out = missing.iter().filter(|line| line.as_ref().contains(": HTTP 401")).count();
 		let refused = missing.iter().filter(|line| needs_account(line.as_ref())).count();
@@ -668,7 +618,7 @@ impl Assets {
 			// a 401 even with the account: Roblox did not take its sign-in
 			if signed_out > 0 {
 				return Some(format!(
-					"{} {} a signed-in Roblox account, and Roblox did not accept the sign-in of the account r-object used ({source}): it has expired or been signed out (sign in to Roblox Studio again, or renew the cookie; docs/assets.md)",
+					"{} {} a signed-in Roblox account, and Roblox did not accept the sign-in of the account r-object used ({source}): it has expired or been signed out (renew the cookie, or use an Open Cloud key; docs/assets.md)",
 					assets(signed_out),
 					need(signed_out)
 				));
@@ -682,12 +632,18 @@ impl Assets {
 			));
 		}
 		let account = self.account();
-		let why = account.problem.clone().or_else(|| account.studio.clone()).unwrap_or_else(|| "no account was found".to_string());
+		let why = match (&account.problem, account.unused) {
+			(Some(problem), _) => problem.clone(),
+			(None, Some(what)) => format!("{what} is set but not used"),
+			(None, None) => "none is set".to_string(),
+		};
 		let key = self.api_key_source().map(|source| format!(", and the Open Cloud API key ({source}) could not get {}", them(refused))).unwrap_or_default();
 		Some(format!(
-			"{} {} a signed-in Roblox account, and r-object had none: {why}{key}; or set ROBLOSECURITY to the account's cookie, or ROBLOX_ASSET_DELIVERY_API_KEY to an Open Cloud key (docs/assets.md)",
+			"{} {} a signed-in Roblox account, and r-object had none ({why}){key}: set {} to an Open Cloud key, or turn a Roblox cookie on with {}=1, which gives full access to that account (docs/assets.md)",
 			assets(refused),
-			need(refused)
+			need(refused),
+			apikey::KEY,
+			cookie::USE_COOKIE
 		))
 	}
 
@@ -704,15 +660,14 @@ impl Assets {
 
 	/// One line per credential source with its status (`not set`, `missing`, `no cookie line`,
 	/// `invalid value`, `ok`, ...), in the order they are tried: the Open Cloud API key's, then the
-	/// account broker's, then the cookie's, the last of them Roblox Studio's account
-	/// (`studio account: off (set R_OBJECT_STUDIO_COOKIE=1)`, `not found`, `found (<store>)`,
-	/// `unreadable: <why>`). Never contains a value.
+	/// `ROBLOX_ASSET_DELIVERY_USE_COOKIE` (whether an account may be used at all), the account broker's and the cookie's.
+	/// Never contains a value.
 	pub fn cookie_diagnostics(&self) -> Vec<String> {
 		let repo_dir = self.inner.config.repo_dir.as_deref();
 		let mut lines = apikey::diagnose(std::env::var_os(apikey::KEY), &cookie::env_files(repo_dir));
+		lines.push(cookie::diagnose_switch(std::env::var_os(cookie::USE_COOKIE).as_deref()));
 		lines.extend(broker::diagnose(&|name| std::env::var_os(name)));
 		lines.extend(cookie::diagnose(repo_dir));
-		lines.push(studiocookie::diagnose());
 		lines
 	}
 
@@ -722,18 +677,12 @@ impl Assets {
 
 	fn account(&self) -> &Account {
 		self.inner.account.get_or_init(|| {
-			let mut studio = None;
-			let account = Account::find(broker::load(), || {
-				account_cookie(
-					|| cookie::load(self.inner.config.repo_dir.as_deref()),
-					|| {
-						let lookup = studiocookie::load();
-						studio = lookup.why_not();
-						lookup
-					},
-				)
-			});
-			Account { studio: account.credential.is_none().then_some(studio).flatten(), ..account }
+			if std::env::var_os("R_OBJECT_STUDIO_COOKIE").is_some_and(|value| value == "1") {
+				eprintln!("r-object: R_OBJECT_STUDIO_COOKIE does nothing any more: r-object no longer reads Roblox Studio's signed-in account. Set {} to an Open Cloud key instead (docs/assets.md)", apikey::KEY);
+			}
+			let account = Account::of_environment(self.inner.config.repo_dir.as_deref());
+			account.announce();
+			account
 		})
 	}
 
@@ -766,14 +715,14 @@ impl Assets {
 		key.or_else(|| (!matches!(after, Route::Account(_))).then(|| self.credential()).flatten().map(Route::Account))
 	}
 
-	/// assetdelivery's `GET /v1/assetId/{id}[/version/{v}][?query]`.
-	fn assetdelivery_url(&self, id: u64, version: Option<u64>, query: Option<&str>) -> String {
-		route_url(&self.inner.client.endpoints().assetdelivery, id, version, query)
+	/// assetdelivery's `GET /v1/assetId/{id}[/version/{v}]`.
+	fn assetdelivery_url(&self, id: u64, version: Option<u64>) -> String {
+		route_url(&self.inner.client.endpoints().assetdelivery, id, version)
 	}
 
-	/// Open Cloud's `GET /asset-delivery-api/v1/assetId/{id}[/version/{v}][?query]`, the API key's route.
-	fn key_url(&self, id: u64, version: Option<u64>, query: Option<&str>) -> String {
-		route_url(&format!("{}{}", self.inner.client.endpoints().open_cloud, apikey::PREFIX), id, version, query)
+	/// Open Cloud's `GET /asset-delivery-api/v1/assetId/{id}[/version/{v}]`, the API key's route.
+	fn key_url(&self, id: u64, version: Option<u64>) -> String {
+		route_url(&format!("{}{}", self.inner.client.endpoints().open_cloud, apikey::PREFIX), id, version)
 	}
 
 	/// The answer to a refusal the account's credential could not be tried for (there is none, or the
@@ -857,187 +806,15 @@ impl Assets {
 		Ok(Fetched { uri: uri.to_string(), bytes, source: Source::LocalFile })
 	}
 
-	/// Fetches one pack file of an asset's KTX2 texture transcode (blocking): what Roblox clients draw
-	/// in place of the uploaded image. Pack 0 holds the smallest levels and lists the others in its
-	/// `pack_N` keys (`r_object_image::ktx2_pack_table`); `r_object_image::join_packs` joins them. Each pack is
-	/// cached under its own key, apart from the uploaded image. Errors with
-	/// [`AssetError::NoTranscode`] for content that is not an asset id; a transcode that is still
-	/// being made (assetdelivery's 406) is waited for (30 s in all), then reported as HTTP 406. The
-	/// transcode is the one made for [`AssetConfig::transcode_target`] at
-	/// [`AssetConfig::transcode_version`]; a version-8 pack that cannot be had (being made, not cached
-	/// offline, no such representation) is fetched at 7rdo instead, as a client asking `[8, 7rdo]` is
-	/// answered, and not waited for.
-	/// Whether `pack` of `uri`'s `transcode` is already present in memory or the disk cache
-	/// (at the configured transcode version or its fallback when not refreshing).
-	pub fn transcode_pack_cached(&self, uri: &str, transcode: Transcode, pack: u32) -> bool {
-		let Ok(id @ ContentId::Asset { .. }) = ContentId::parse(uri) else {
-			return false;
-		};
-		let canonical = id.canonical();
-		let target = self.inner.config.transcode_target;
-		let wanted = self.inner.config.transcode_version;
-		let cached_at = |at: TranscodeVersion| {
-			let key = transcode.cache_key(&canonical, pack, target, at);
-			if self.inner.memory.lock().get(&key, None).is_some() {
-				return true;
-			}
-			let use_disk = !self.inner.config.refresh || self.inner.refreshed.lock().contains(&key);
-			use_disk && self.inner.disk.contains(&key)
-		};
-		if cached_at(wanted) {
-			return true;
-		}
-		wanted.fallback().is_some_and(cached_at)
-	}
-
-	pub fn fetch_transcode(&self, uri: &str, transcode: Transcode, pack: u32) -> Result<Arc<Fetched>, AssetError> {
-		self.fetch_transcode_versioned(uri, transcode, pack).map(|(fetched, _)| fetched)
-	}
-
-	/// [`Assets::fetch_transcode`], with the version the pack is of: [`AssetConfig::transcode_version`],
-	/// or the older one standing in for it. Whoever keeps something made from the pack under a name
-	/// saying which version it is of must look at it.
-	pub fn fetch_transcode_versioned(&self, uri: &str, transcode: Transcode, pack: u32) -> Result<(Arc<Fetched>, TranscodeVersion), AssetError> {
-		self.require_fetch(uri)?;
-		let id = ContentId::parse(uri)?;
-		let ContentId::Asset { id: asset, version } = id else {
-			return Err(AssetError::NoTranscode(uri.to_string()));
-		};
-		if pack >= transcode::MAX_PACKS {
-			return Err(AssetError::NoTranscode(format!("{uri} pack {pack}")));
-		}
-		let at = TranscodeRequest { canonical: id.canonical(), asset, version, transcode, pack, target: self.inner.config.transcode_target };
-		// a version-8 transcode is had or not as one: pack 0's refusal (being made, not found) is the others'
-		let mut wanted = self.inner.config.transcode_version;
-		if pack > 0 && let Some(older) = wanted.fallback() {
-			let first = transcode.cache_key(&at.canonical, 0, at.target, wanted);
-			let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-			if !self.inner.config.refresh && !self.inner.disk.contains(&first) && self.inner.disk.read_refusal(&first, now).is_some() {
-				wanted = older;
-			}
-		}
-		match (self.fetch_transcode_at(uri, &at, wanted), wanted.fallback()) {
-			(Err(error), Some(older)) if stands_in(&error) => self.fetch_transcode_at(uri, &at, older).map(|fetched| (fetched, older)).or(Err(error)),
-			// no answer: the cached 7rdo pack, else the failure
-			(Err(error), Some(older)) if transient(&error) => {
-				self.remember_transient(&transcode.cache_key(&at.canonical, at.pack, at.target, wanted));
-				let key = transcode.cache_key(&at.canonical, at.pack, at.target, older);
-				match self.inner.disk.read(&key) {
-					Some(bytes) => Ok((Arc::new(Fetched { uri: uri.to_string(), bytes, source: Source::DiskCache }), older)),
-					None => Err(error),
-				}
-			}
-			(result, _) => result.map(|fetched| (fetched, wanted)),
-		}
-	}
-
-	/// Remembers that `key` failed for a reason that may pass ([`TRANSIENT_TTL`]), offline aside.
-	fn remember_transient(&self, key: &str) {
-		if !self.offline {
-			let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-			let _ = self.inner.disk.write_refusal(key, &Refusal { status: 503, until: now + TRANSIENT_TTL, reason: None, since: None });
-		}
-	}
-
-	/// One pack of a transcode at `version`, with what `[8, 7rdo]` does for it left to the caller.
-	fn fetch_transcode_at(&self, uri: &str, at: &TranscodeRequest, version: TranscodeVersion) -> Result<Arc<Fetched>, AssetError> {
-		let key = at.transcode.cache_key(&at.canonical, at.pack, at.target, version);
-		self.fetch_keyed(&key, uri, None, || {
-			self.load_disk_or_network(&key, uri, || {
-				// waited for only where nothing stands in meanwhile; one still being made when last asked
-				// (and waited for then) is asked once more, not waited for again
-				let refused = self.inner.disk.last_refusal(&key).is_some_and(|last| last.status == 406);
-				let waits: &[u64] = if refused || version.fallback().is_some() { &[] } else { &TRANSCODE_WAITS_MS };
-				self.download_transcode(at, version, uri, waits)
-			})
-		})
-	}
-
-	/// Fetches a mesh as Roblox clients draw it (blocking): its level-of-detail representation, the
-	/// upload as FileMesh 7.00 with the chain of levels Roblox made for it (a mesh uploaded with a chain
-	/// comes back byte for byte; one without, or with a chain older than 4.00, gains five levels; the
-	/// full detail is the upload's), cached apart from the upload. The upload where the representation
-	/// cannot be had (not an asset id, refused, not cached offline, [`AssetConfig::mesh_lods`] off): its
-	/// full detail is the same. One being made is not waited for (a client asks for it on every mesh it
-	/// draws, so meshes that were ever drawn have it); one the servers do not answer about (an error, a
-	/// timeout) is not asked for again for ten minutes.
-	pub fn fetch_mesh(&self, uri: &str) -> Result<Arc<Fetched>, AssetError> {
-		self.require_fetch(uri)?;
-		let id = ContentId::parse(uri)?;
-		let ContentId::Asset { id: asset, version } = id else {
-			return self.fetch(uri);
-		};
-		if !self.inner.config.mesh_lods {
-			return self.fetch(uri);
-		}
-		let key = transcode::mesh_cache_key(&id.canonical());
-		let lods = self.fetch_keyed(&key, uri, None, || self.load_disk_or_network(&key, uri, || self.download_mesh_lods(asset, version, uri)));
-		match lods {
-			Ok(fetched) => Ok(fetched),
-			Err(error) => {
-				if transient(&error) {
-					self.remember_transient(&key);
-				}
-				self.fetch(uri)
-			}
-		}
-	}
-
-	/// Fetches an image's upload at its full size (blocking), the `Original` representation
-	/// ([`transcode::ORIGINAL_FORMAT`]), cached apart from the default download (at most 1024²): what
-	/// a Roblox client makes a MaterialVariant's own pack of. Errors with [`AssetError::NotFound`]
-	/// where the image has no upload apart from the default download (uploaded at 1024² or less), and
-	/// for content that is not an asset id; offline, a 404 remembered from an earlier fetch answers so
-	/// too. One being made is not waited for.
-	pub fn fetch_original(&self, uri: &str) -> Result<Arc<Fetched>, AssetError> {
-		self.require_fetch(uri)?;
-		let id = ContentId::parse(uri)?;
-		let ContentId::Asset { id: asset, version } = id else {
-			return Err(AssetError::NotFound(uri.to_string()));
-		};
-		let key = transcode::original_cache_key(&id.canonical());
-		if self.offline && !self.inner.disk.contains(&key) && self.inner.disk.last_refusal(&key).is_some_and(|refusal| refusal.status == 404) {
-			return Err(AssetError::NotFound(uri.to_string()));
-		}
-		let result = self.fetch_keyed(&key, uri, None, || self.load_disk_or_network(&key, uri, || self.download_original(asset, version, uri)));
-		if let Err(error) = &result
-			&& transient(error)
-		{
-			self.remember_transient(&key);
-		}
-		result
-	}
-
-	/// Remembers that the download of `key` was refused with `status` ([`refusal_ttl`]). A transcode
-	/// still being made (406) is remembered for as long as it has been answered so, 10 minutes at
-	/// least and a day at most: a map's textures whose transcodes Roblox had been "making" all
-	/// day cost the first render of the map every 10 minutes 7.5 s of waits.
+	/// Remembers that the download of `key` was refused with `status` ([`refusal_ttl`]).
 	fn remember_refusal(&self, key: &str, status: u16, reason: Option<RefusalReason>, now: u64) {
 		let Some(ttl) = refusal_ttl(status) else { return };
-		let (ttl, since) = if status == 406 {
-			let since = self.inner.disk.last_refusal(key).filter(|last| last.status == 406).and_then(|last| last.since).unwrap_or(now);
-			(now.saturating_sub(since).clamp(ttl, 24 * 3600), Some(since))
-		} else {
-			(ttl, None)
-		};
-		let refusal = Refusal { status, until: now + ttl, reason, since };
-		// one every account gets is the asset's, whichever representation met it: its upload, a transcode, a mesh's
-		// levels are not asked for either (the lobby's fog asked the transcode, then the upload)
-		if RefusalReason::final_at_once(&refusal.reason)
-			&& let Some((asset, _)) = key.split_once('#')
-		{
-			let _ = self.inner.disk.write_refusal(asset, &refusal);
-		}
-		let _ = self.inner.disk.write_refusal(key, &refusal);
+		let _ = self.inner.disk.write_refusal(key, &Refusal { status, until: now + ttl, reason });
 	}
 
-	/// The refusal remembered for `key`, or the one its asset was given that every account and representation gets
-	/// alike ([`RefusalReason::final_at_once`]).
+	/// The refusal remembered for `key`.
 	pub(crate) fn refusal_of(&self, key: &str, now: u64) -> Option<Refusal> {
-		self.inner.disk.read_refusal(key, now).or_else(|| {
-			let (asset, _) = key.split_once('#')?;
-			self.inner.disk.read_refusal(asset, now).filter(|refusal| RefusalReason::final_at_once(&refusal.reason))
-		})
+		self.inner.disk.read_refusal(key, now)
 	}
 
 	/// The memory cache, then one shared load per key (concurrent callers wait for the first).
@@ -1232,7 +1009,7 @@ impl Assets {
 	/// key, then with the cookie or through the account broker, each on an authorisation error: [`Assets::find_location`]),
 	/// then the CDN location without any. Returns (bytes, CDN host).
 	fn download_asset(&self, id: u64, version: Option<u64>, uri: &str) -> Result<(Vec<u8>, String), AssetError> {
-		let location = self.find_location(id, version, None, uri, &[], http::MAX_ATTEMPTS)?;
+		let location = self.find_location(id, version, uri)?;
 		let reply = self.get(&location, None, "*/*", uri)?;
 		if reply.status != 200 {
 			return Err(http(uri, reply.status, None));
@@ -1240,88 +1017,26 @@ impl Assets {
 		Ok((gunzip_if_needed(reply.body, uri)?, reply.host))
 	}
 
-	/// assetdelivery `GET /v1/assetId/{id}[/version/{v}]` naming the transcode's pack in
-	/// `contentRepresentationPriorityList`, without falling back to the uploaded image (the routes of
-	/// [`Assets::find_location`], the same query on each; while the transcode is being made, asked again
-	/// after each of `waits`), then the CDN location without a credential. Returns (KTX2 bytes, CDN host).
-	fn download_transcode(&self, at: &TranscodeRequest, version: TranscodeVersion, uri: &str, waits: &[u64]) -> Result<(Vec<u8>, String), AssetError> {
-		let query = transcode_query(at.transcode, at.pack, at.target, version);
-		// an ask that has a stand-in gets one attempt at a server that does not answer
-		let patience = if version.fallback().is_some() { 1 } else { http::MAX_ATTEMPTS };
-		let location = self.find_location(at.asset, at.version, Some((&query, transcode::FORMAT)), uri, waits, patience)?;
-		let reply = self.get(&location, None, "*/*", uri)?;
-		if reply.status != 200 {
-			return Err(http(uri, reply.status, None));
-		}
-		let body = gunzip_if_needed(reply.body, uri)?;
-		if sniff_kind(&body) != "ktx2" {
-			return Err(AssetError::NoTranscode(uri.to_string()));
-		}
-		Ok((body, reply.host))
-	}
-
-	/// assetdelivery `GET /v1/assetId/{id}[/version/{v}]` naming the mesh's level-of-detail
-	/// representation (the routes of [`Assets::find_location`], not waited for while being made), then
-	/// the CDN location without a credential. Returns (FileMesh bytes, CDN host).
-	fn download_mesh_lods(&self, id: u64, version: Option<u64>, uri: &str) -> Result<(Vec<u8>, String), AssetError> {
-		let location = self.find_location(id, version, Some((&mesh_lods_query(), transcode::MESH_FORMAT)), uri, &[], 1)?;
-		let reply = self.get(&location, None, "*/*", uri)?;
-		if reply.status != 200 {
-			return Err(http(uri, reply.status, None));
-		}
-		let body = gunzip_if_needed(reply.body, uri)?;
-		if !sniff_kind(&body).starts_with("mesh") {
-			return Err(AssetError::NoTranscode(uri.to_string()));
-		}
-		Ok((body, reply.host))
-	}
-
-	/// assetdelivery `GET /v1/assetId/{id}[/version/{v}]` naming the image's full-size upload (the
-	/// routes of [`Assets::find_location`], not waited for while being made), then the CDN location
-	/// without a credential. Returns (image bytes, CDN host).
-	fn download_original(&self, id: u64, version: Option<u64>, uri: &str) -> Result<(Vec<u8>, String), AssetError> {
-		let query = format!("contentRepresentationPriorityList={}&doNotFallbackToBaselineRepresentation=true", transcode::query_escape(&transcode::original_priority_list()));
-		let location = self.find_location(id, version, Some((&query, transcode::ORIGINAL_FORMAT)), uri, &[], 1)?;
-		let reply = self.get(&location, None, "*/*", uri)?;
-		if reply.status != 200 {
-			return Err(http(uri, reply.status, None));
-		}
-		Ok((gunzip_if_needed(reply.body, uri)?, reply.host))
-	}
-
-	/// Where an asset's file is (with a representation's query and the format its reply must name: only
-	/// a reply naming it counts, waited for while it is being made, `waits`), asking each route while it
-	/// is refused: the public route, then Open Cloud's with the API key, then assetdelivery's with the
-	/// account's credential ([`Assets::next_route`]). The key's route failing otherwise (not found to it,
-	/// rate limited, down) leaves the account's to try as well. `patience` is how many attempts a server
-	/// that does not answer gets.
-	fn find_location(&self, id: u64, version: Option<u64>, representation: Option<(&str, &str)>, uri: &str, waits: &[u64], patience: u32) -> Result<String, AssetError> {
+	/// Where an asset's file is, asking each route while it is refused: the public route, then Open Cloud's with the API
+	/// key, then assetdelivery's with the account's credential ([`Assets::next_route`]). The key's route failing
+	/// otherwise (not found to it, rate limited, down) leaves the account's to try as well.
+	fn find_location(&self, id: u64, version: Option<u64>, uri: &str) -> Result<String, AssetError> {
 		let mut route = Route::Public;
 		// the public route's refusal: the answer when the key's route has none and nothing follows it
 		let mut refusal = (401, None);
-		let mut waits = waits.iter();
-		let query = representation.map(|(query, _)| query);
 		loop {
 			let (url, credential) = match route {
-				Route::Public => (self.assetdelivery_url(id, version, query), None),
-				Route::Key(key) => (self.key_url(id, version, query), Some(key)),
-				Route::Account(account) => (self.assetdelivery_url(id, version, query), Some(account)),
-			};
-			let located = match representation {
-				Some((_, format)) => self.transcode_location(&url, credential, uri, format, patience),
-				None => self.asset_location(&url, credential, uri, patience),
+				Route::Public => (self.assetdelivery_url(id, version), None),
+				Route::Key(key) => (self.key_url(id, version), Some(key)),
+				Route::Account(account) => (self.assetdelivery_url(id, version), Some(account)),
 			};
 			// not found to the key, which the public route said needs authentication: that refusal
 			let after_key = |error: AssetError, refusal: &(u16, Option<RefusalReason>)| match error {
 				AssetError::NotFound(_) => self.refused_without_credential(uri, refusal.0, refusal.1.clone()),
 				error => error,
 			};
-			match located {
+			match self.asset_location(&url, credential, uri) {
 				Ok(Located::Url(location)) => return Ok(location),
-				Ok(Located::Generating) => match waits.next() {
-					Some(&ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
-					None => return Err(http(uri, 406, None)),
-				},
 				// refused alike for every account (unreviewed, moderated, archived): no other route asks again
 				Ok(Located::Unauthorized(status, reason)) if RefusalReason::final_at_once(&reason) => return Err(http(uri, status, reason)),
 				Ok(Located::Unauthorized(status, reason)) => {
@@ -1335,7 +1050,7 @@ impl Assets {
 					}
 				}
 				// (the key's rate limit is never got around with the account)
-				Err(error) if matches!(route, Route::Key(_)) && !matches!(error, AssetError::NoTranscode(_) | AssetError::Http { status: 429, .. }) => match self.next_route(route) {
+				Err(error) if matches!(route, Route::Key(_)) && !matches!(error, AssetError::Http { status: 429, .. }) => match self.next_route(route) {
 					Some(next) => route = next,
 					None => return Err(after_key(error, &refusal)),
 				},
@@ -1344,29 +1059,8 @@ impl Assets {
 		}
 	}
 
-	/// A representation's location (a transcode's, `format` `ktx2`; a mesh's levels, `fmd`): only a reply
-	/// naming the requested format counts (without one the location is the upload's).
-	fn transcode_location(&self, url: &str, credential: Option<&Credential>, uri: &str, format: &str, patience: u32) -> Result<Located, AssetError> {
-		let reply = self.get_patient(url, credential, "application/json", uri, patience)?;
-		let parsed: Option<TranscodeLocation> = serde_json::from_slice(&reply.body).ok();
-		if let Some(parsed) = parsed.as_ref()
-			&& let Some(location) = parsed.location.as_ref().filter(|l| !l.is_empty())
-		{
-			let named = parsed.specifier.as_ref().is_some_and(|s| s.format.as_deref() == Some(format));
-			return if named { Ok(Located::Url(location.clone())) } else { Err(AssetError::NoTranscode(uri.to_string())) };
-		}
-		let (status, reason) = error_status(parsed.as_ref().and_then(|p| p.errors.as_deref()), reply.status);
-		let reason = withhold_echo(reason, credential);
-		match status {
-			401 | 403 | 409 => Ok(Located::Unauthorized(status, reason)),
-			406 => Ok(Located::Generating),
-			404 => Err(AssetError::NotFound(uri.to_string())),
-			_ => Err(http(uri, status, None)),
-		}
-	}
-
-	fn asset_location(&self, url: &str, credential: Option<&Credential>, uri: &str, patience: u32) -> Result<Located, AssetError> {
-		let reply = self.get_patient(url, credential, "application/json", uri, patience)?;
+	fn asset_location(&self, url: &str, credential: Option<&Credential>, uri: &str) -> Result<Located, AssetError> {
+		let reply = self.get(url, credential, "application/json", uri)?;
 		let parsed: Option<AssetLocation> = serde_json::from_slice(&reply.body).ok();
 		if let Some(location) = parsed.as_ref().and_then(|p| p.location.clone()).filter(|l| !l.is_empty()) {
 			return Ok(Located::Url(location));
@@ -1440,13 +1134,7 @@ impl Assets {
 	/// does what an account broker refused itself, in its words: that is not Roblox's answer about
 	/// the asset, so it is never read or remembered as one.
 	fn get(&self, url: &str, credential: Option<&Credential>, accept: &str, uri: &str) -> Result<Reply, AssetError> {
-		self.get_patient(url, credential, accept, uri, http::MAX_ATTEMPTS)
-	}
-
-	/// [`Assets::get`] waiting for a server that does not answer only `patience` attempts (a download
-	/// something stands in for, [`Assets::fetch_mesh`]).
-	fn get_patient(&self, url: &str, credential: Option<&Credential>, accept: &str, uri: &str, patience: u32) -> Result<Reply, AssetError> {
-		let reply = self.inner.client.get_retrying(url, credential, accept, patience, self.when_limited).map_err(|f| AssetError::Network { uri: uri.to_string(), detail: f.describe() })?;
+		let reply = self.inner.client.get_retrying(url, credential, accept, http::MAX_ATTEMPTS, self.when_limited).map_err(|f| AssetError::Network { uri: uri.to_string(), detail: f.describe() })?;
 		match &reply.broker_error {
 			Some(said) => Err(AssetError::Network { uri: uri.to_string(), detail: format!("account broker: {said} (HTTP {})", reply.status) }),
 			None => Ok(reply),
@@ -1454,27 +1142,12 @@ impl Assets {
 	}
 }
 
-/// `<base>/v1/assetId/{id}[/version/{v}][?query]`.
-fn route_url(base: &str, id: u64, version: Option<u64>, query: Option<&str>) -> String {
-	let path = match version {
+/// `<base>/v1/assetId/{id}[/version/{v}]`.
+fn route_url(base: &str, id: u64, version: Option<u64>) -> String {
+	match version {
 		Some(v) => format!("{base}/v1/assetId/{id}/version/{v}"),
 		None => format!("{base}/v1/assetId/{id}"),
-	};
-	match query {
-		Some(query) => format!("{path}?{query}"),
-		None => path,
 	}
-}
-
-/// The query naming a transcode's pack made for `target` at `version`, without falling back to the
-/// uploaded image.
-fn transcode_query(transcode: Transcode, pack: u32, target: TranscodeTarget, version: TranscodeVersion) -> String {
-	format!("contentRepresentationPriorityList={}&doNotFallbackToBaselineRepresentation=true", transcode::query_escape(&transcode.priority_list(pack, target, version)))
-}
-
-/// The query naming a mesh's level-of-detail representation, without falling back to the upload.
-fn mesh_lods_query() -> String {
-	format!("contentRepresentationPriorityList={}&doNotFallbackToBaselineRepresentation=true", transcode::query_escape(&transcode::mesh_priority_list()))
 }
 
 /// A refusal's reason, but for a message from the API key's route that could echo the key
@@ -1514,20 +1187,13 @@ enum Located {
 	Url(String),
 	/// Refused, other credentials may help: the status / assetdelivery error code, and why
 	Unauthorized(u16, Option<RefusalReason>),
-	/// A transcode assetdelivery is still making (code 406, "Asset content representation is being
-	/// generated")
-	Generating,
 }
 
-/// Waits between requests for a transcode that is being made: 30 s in all, asked again after 0.5 s
-/// and then less and less often. Of 148 transcodes of real textures assetdelivery made after a first
-/// request, 94 % were there within 30 s (median 9.8 s; the 7.5 s waited before caught 36 %;
-/// notes/assets.md "Transcodes being made"). A Roblox client asks two or three times within a second,
-/// then draws nothing until it asks again minutes later.
+/// Waits between requests for a thumbnail that is being made.
 #[cfg(not(test))]
-pub(crate) const TRANSCODE_WAITS_MS: [u64; 14] = [500, 500, 1000, 1000, 1000, 2000, 2000, 2000, 3000, 3000, 3000, 3000, 4000, 4000];
+pub(crate) const PENDING_WAITS_MS: [u64; 5] = [500, 1000, 2000, 2000, 2500];
 #[cfg(test)]
-pub(crate) const TRANSCODE_WAITS_MS: [u64; 4] = [10, 10, 10, 10];
+pub(crate) const PENDING_WAITS_MS: [u64; 4] = [10, 10, 10, 10];
 
 #[derive(Deserialize)]
 struct AssetLocation {
@@ -1535,21 +1201,6 @@ struct AssetLocation {
 	location: Option<String>,
 	#[serde(alias = "Errors")]
 	errors: Option<Vec<ApiError>>,
-}
-
-#[derive(Deserialize)]
-struct TranscodeLocation {
-	#[serde(alias = "Location")]
-	location: Option<String>,
-	#[serde(alias = "Errors")]
-	errors: Option<Vec<ApiError>>,
-	#[serde(rename = "contentRepresentationSpecifier", alias = "ContentRepresentationSpecifier")]
-	specifier: Option<RepresentationSpecifier>,
-}
-
-#[derive(Deserialize)]
-struct RepresentationSpecifier {
-	format: Option<String>,
 }
 
 #[derive(Deserialize)]

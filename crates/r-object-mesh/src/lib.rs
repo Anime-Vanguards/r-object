@@ -4,8 +4,6 @@
 //!   3.01, 4.00, 4.01, 5.00, 6.00 and 7.00 (chunked; `COREMESH` v2 is Draco-compressed).
 //! - Union / CSG mesh data (`PartOperation.MeshData` / `MeshData2`, the asset behind
 //!   `PartOperation.Content` / `AssetId`, or an unpublished union's `SolidMeshHolder`).
-//! - `SLIM` / `SLMD` cache files (Roblox's cloud-generated LOD representations of streamed-out
-//!   models), which embed FileMeshes; see [`decode_slim`].
 //!
 //! Everything decodes into one [`Mesh`]: positions, normals, UVs, tangents and vertex colours, the
 //! triangle list of every LOD, and skinning data when present. Decoding is pure (no I/O) and never
@@ -23,7 +21,7 @@
 //!   [`Mesh::uv_v_flipped`].
 //! - Triangles are counter-clockwise seen from the front (the side the normals point to), in
 //!   Roblox's right-handed, Y-up space (99.86% of 4.3M measured triangles).
-//! - Normals are normalised on decode (old exporters, SLIM and Draco quantization leave some
+//! - Normals are normalised on decode (old exporters and Draco quantization leave some
 //!   unnormalised); normals shorter than 0.01 (degenerate in the file) become zero vectors.
 //! - Tangents come from the file's four bytes per vertex, each mapped `(b - 127) / 127` (not as
 //!   `i8`); `w` = ±1. Measured on 3M triangles: `tangent` follows +dP/du and
@@ -35,17 +33,14 @@ use std::ops::Range;
 mod chunked;
 mod draco;
 mod filemesh;
-pub mod rbx_storage;
 mod rbxm;
 mod reader;
 mod skinning;
-mod slim;
 mod solid;
 mod union;
 pub mod validate;
 
 pub use chunked::Chunk;
-pub use slim::{Slim, SlimMaterial, SlimPart, decode_slim};
 
 /// Lists the chunks of a chunked (`version 6.00` / `version 7.00`) FileMesh, for diagnostics.
 pub fn file_chunks(bytes: &[u8]) -> Result<Vec<Chunk<'_>>, MeshError> {
@@ -84,7 +79,7 @@ pub struct Mesh {
 	/// (`[0, 0]`, written by Roblox for meshes without LODs) yields one level with every triangle.
 	pub lods: Vec<Range<u32>>,
 	/// The file's LOD generator id (versions 4.00+): 0 none, 1 unknown, 2 RbxSimplifier, 3 Zeux
-	/// meshoptimizer; 4 (most current assets) and 5 (SLIM meshes) are unnamed in public sources.
+	/// meshoptimizer; 4 (most current assets) is unnamed in public sources.
 	/// Informational.
 	pub lod_type: u16,
 	/// The file's `numHighQualityLODs` (versions 4.00+). Informational.
@@ -171,13 +166,6 @@ pub enum MeshFormat {
 	Solid {
 		version: u8,
 	},
-	/// The parts of a `SLIM` / `SLMD` file merged into one mesh (`version` is the SLIM record
-	/// version, 3); `draco` when every part's COREMESH is Draco. [`decode_slim`] keeps the parts and
-	/// their materials apart.
-	Slim {
-		version: u32,
-		draco: bool,
-	},
 }
 
 #[derive(Clone, Debug, Default)]
@@ -256,13 +244,10 @@ pub(crate) fn finalize(mesh: &mut Mesh) {
 	}
 }
 
-/// Decodes a FileMesh asset (any version). Also accepts `SLIM` / `SLMD` cache files (their parts
-/// merged, reported as [`MeshFormat::Slim`]).
+/// Decodes a FileMesh asset (any version).
 pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	let mut mesh = if bytes.starts_with(b"version ") {
 		filemesh::decode(bytes)?
-	} else if bytes.starts_with(slim::MAGIC) || bytes.starts_with(slim::MANIFEST_MAGIC) {
-		slim::decode(bytes)?
 	} else {
 		return Err(MeshError::UnknownHeader(header_text(bytes, 12)));
 	};
@@ -288,11 +273,11 @@ pub fn decode_union(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	Ok(mesh)
 }
 
-/// Decodes whatever mesh-like asset `bytes` holds: a FileMesh, a `SLIM` / `SLMD` file, union mesh
+/// Decodes whatever mesh-like asset `bytes` holds: a FileMesh, union mesh
 /// data or a union asset model.
 pub fn decode_any(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	match sniff(bytes) {
-		Kind::FileMesh | Kind::Slim => decode_mesh(bytes),
+		Kind::FileMesh => decode_mesh(bytes),
 		Kind::Union | Kind::Model => decode_union(bytes),
 		Kind::Unknown => Err(MeshError::UnknownHeader(header_text(bytes, 12))),
 	}
@@ -303,8 +288,6 @@ pub fn decode_any(bytes: &[u8]) -> Result<Mesh, MeshError> {
 pub enum Kind {
 	/// `version x.xx`
 	FileMesh,
-	/// `SLIM` or `SLMD` file
-	Slim,
 	/// `CSGMDL` (plain or obfuscated header) or `CSGK`
 	Union,
 	/// A Roblox model (`<roblox!` binary or `<roblox` XML); may hold union mesh data
@@ -316,8 +299,6 @@ pub enum Kind {
 pub fn sniff(bytes: &[u8]) -> Kind {
 	if bytes.starts_with(b"version ") {
 		Kind::FileMesh
-	} else if bytes.starts_with(slim::MAGIC) || bytes.starts_with(slim::MANIFEST_MAGIC) {
-		Kind::Slim
 	} else if union::is_union_data(bytes) {
 		Kind::Union
 	} else if bytes.starts_with(b"<roblox") {

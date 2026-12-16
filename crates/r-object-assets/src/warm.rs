@@ -1,6 +1,6 @@
 //! Filling the disk cache many files at a time ([`Assets::warm`]): assetdelivery's batch endpoint
 //! (`POST /v1/assets/batch`) answers the locations of many assets per request, and the CDN files
-//! come side by side. A later [`Assets::fetch`] / [`Assets::fetch_transcode`] then reads the disk.
+//! come side by side. A later [`Assets::fetch`] then reads the disk.
 //!
 //! One file through [`Assets::fetch`] costs a round trip to assetdelivery (two for a private asset:
 //! the public route first, then the cookie's) and one to the CDN, under a cap of
@@ -23,9 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::Meta;
 use crate::http::Credential;
-use crate::transcode::{self, MAX_PACKS, Transcode, TranscodeVersion};
 use crate::uri::{ContentId, ThumbnailKind};
-use crate::{ApiError, AssetError, Assets, Fetched, Located, RefusalReason, RepresentationSpecifier, Source, TRANSCODE_WAITS_MS, ThumbnailReply, gunzip_if_needed, http, mesh_lods_query, sniff_kind, thumbnail_endpoint, transcode_query};
+use crate::{ApiError, AssetError, Assets, Fetched, Located, PENDING_WAITS_MS, RefusalReason, Source, ThumbnailReply, gunzip_if_needed, http, sniff_kind, thumbnail_endpoint};
 
 /// Items per batch request (assetdelivery answers up to 256 in one; 257 is refused).
 pub const BATCH: usize = 256;
@@ -74,7 +73,6 @@ pub(crate) struct CdnEntry {
 	pub(crate) host: String,
 	pub(crate) kind: String,
 	pub(crate) size: usize,
-	pub(crate) packs: u32,
 }
 
 pub(crate) struct CdnSlot {
@@ -108,14 +106,6 @@ pub(crate) fn cdn_content_id(url: &str, allow_http: bool) -> Option<String> {
 pub enum Download {
 	/// A content URI, as [`Assets::fetch`] fetches it.
 	Asset(String),
-	/// Every pack of an asset's transcode, as [`Assets::fetch_transcode`] fetches them; for an image
-	/// asset without a transcode, its upload (what a renderer draws instead).
-	Transcode(String, Transcode),
-	/// One specific pack of an asset's transcode without expanding `1..N` on pack 0 (an image
-	/// without a transcode still falls back to its upload on pack 0).
-	TranscodePack(String, Transcode, u32),
-	/// A mesh as [`Assets::fetch_mesh`] fetches it: its level-of-detail representation, else its upload.
-	Mesh(String),
 }
 
 /// What [`Assets::warm`] did.
@@ -136,34 +126,14 @@ pub struct WarmReport {
 pub(crate) struct Item {
 	pub(crate) key: String,
 	uri: String,
-	canonical: String,
 	id: u64,
 	version: Option<u64>,
 	kind: Kind,
-	/// The version of the transcode a [`Kind::Pack`] is.
-	at: TranscodeVersion,
-	/// Whether downloading pack 0 should automatically queue packs `1..packs`.
-	pub(crate) follow_packs: bool,
-}
-
-impl Item {
-	/// Attempts a server that does not answer gets: one where something stands in for the file (a mesh's
-	/// levels, a version-8 transcode), the usual ones otherwise.
-	fn patience(&self) -> u32 {
-		match self.kind {
-			Kind::Mesh => 1,
-			Kind::Pack(..) if self.at.fallback().is_some() => 1,
-			_ => http::MAX_ATTEMPTS,
-		}
-	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
 	Plain,
-	Pack(Transcode, u32),
-	/// A mesh's level-of-detail representation
-	Mesh,
 	/// An `rbxthumb://` thumbnail resolved in batches via `thumbnails.roblox.com`
 	Thumbnail(ThumbnailKind, u32, u32, bool),
 }
@@ -182,11 +152,9 @@ enum Job {
 /// Where a batch request placed an item.
 pub(crate) enum Place {
 	Url(String),
-	/// The asset has no such transcode.
-	NoTranscode,
 	/// Refused (an HTTP status or assetdelivery error code), and why.
 	Refused(u16, Option<RefusalReason>),
-	/// A transcode assetdelivery is still making (406): asked again while the wait for it lasts.
+	/// A thumbnail still being made: asked again while the wait for it lasts.
 	Generating,
 	/// Not answered for a rate limit: to be asked again once it has passed.
 	Limited,
@@ -194,12 +162,10 @@ pub(crate) enum Place {
 	Unknown,
 }
 
-/// What became of an item: downloaded (with the packs a pack 0 lists), without a transcode, still
-/// being made, held back by a rate limit, failed.
+/// What became of an item: downloaded, still being made, held back by a rate limit, failed.
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome {
-	Downloaded { packs: u32 },
-	NoTranscode,
+	Downloaded,
 	Generating,
 	Limited,
 	Failed,
@@ -212,10 +178,6 @@ struct BatchRequest {
 	asset_id: u64,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	version: Option<u64>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	content_representation_priority_list: Option<String>,
-	#[serde(skip_serializing_if = "std::ops::Not::not")]
-	do_not_fallback_to_baseline_representation: bool,
 }
 
 #[derive(Deserialize)]
@@ -226,8 +188,6 @@ struct BatchReply {
 	location: Option<String>,
 	#[serde(alias = "Errors")]
 	errors: Option<Vec<ApiError>>,
-	#[serde(rename = "contentRepresentationSpecifier", alias = "ContentRepresentationSpecifier")]
-	specifier: Option<RepresentationSpecifier>,
 }
 
 fn now() -> u64 {
@@ -242,226 +202,53 @@ impl Assets {
 
 	/// Downloads into the disk cache whatever of `downloads` is not there yet, many files at a time:
 	/// their locations from assetdelivery's batch endpoint, the files from the CDN side by side (up
-	/// to [`crate::AssetConfig::max_concurrent_downloads`]). A transcode's pack 0 comes first; `packs`
-	/// tells from its bytes how many packs the transcode has (`r_object_image::ktx2_pack_table`), and
-	/// the others follow. Transcodes assetdelivery is still making are asked for again, all of them in
-	/// one batch, while a fetch would wait for one (30 s in all): those not made by then are remembered
-	/// as a fetch remembers them, and an image's upload is fetched instead. Nothing here fails: what
-	/// could not be fetched is left to a later fetch, which tries again and reports it. Offline, it
-	/// does nothing.
-	pub fn warm(&self, downloads: &[Download], packs: &(dyn Fn(&[u8]) -> u32 + Sync)) -> WarmReport {
+	/// to [`crate::AssetConfig::max_concurrent_downloads`]). Thumbnails still being made are asked for again, all of them
+	/// together. Nothing here fails: what could not be fetched is left to a later fetch, which tries again and reports
+	/// it. Offline, it does nothing.
+	pub fn warm(&self, downloads: &[Download]) -> WarmReport {
 		let mut report = WarmReport::default();
 		if self.offline {
 			return report;
 		}
-		let mut seen = HashSet::new();
 		let mut round = Vec::new();
-		self.queue_downloads(downloads, packs, &mut seen, &mut round, &mut report);
-		// 7rdo transcodes being made (where nothing stands in), asked for again together after each wait a
-		// fetch would make
-		let mut pending: Vec<Item> = Vec::new();
-		let mut waits = TRANSCODE_WAITS_MS.iter();
-		loop {
-			if round.is_empty() {
-				if pending.is_empty() {
-					break;
-				}
-				match waits.next() {
-					Some(&ms) => {
-						std::thread::sleep(std::time::Duration::from_millis(ms));
-						round = std::mem::take(&mut pending);
-					}
-					None => {
-						// not made in time: remembered as a fetch remembers it, and an image drawn from its upload
-						for item in std::mem::take(&mut pending) {
-							if matches!(item.kind, Kind::Pack(..)) {
-								self.remember_refusal(&item.key, 406, None, now());
-							}
-							if item.kind == Kind::Pack(Transcode::Image, 0) {
-								let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, ..item };
-								self.consider(upload, &mut seen, &mut round, &mut report);
-							}
-						}
-						if round.is_empty() {
-							break;
-						}
-					}
-				}
-			}
+		self.queue_downloads(downloads, &mut HashSet::new(), &mut round, &mut report);
+		let mut waits = PENDING_WAITS_MS.iter();
+		while !round.is_empty() {
 			round.sort_by_key(|item| matches!(item.kind, Kind::Thumbnail(..)));
-			let outcomes = self.fetch_items(&round, packs, &mut report);
-			let mut next = Vec::new();
-			for (item, outcome) in round.iter().zip(outcomes) {
-				if self.follow(item, outcome, packs, &mut seen, &mut next, &mut report) {
-					pending.push(item.clone());
+			let outcomes = self.fetch_items(&round, &mut report);
+			round = round.into_iter().zip(outcomes).filter(|(_, outcome)| matches!(outcome, Outcome::Generating)).map(|(item, _)| item).collect();
+			if !round.is_empty() {
+				match waits.next() {
+					Some(&ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+					None => break,
 				}
 			}
-			round = next;
 		}
 		report
 	}
 
 	/// Queues the files `downloads` are made of that are not on disk.
-	pub(crate) fn queue_downloads(&self, downloads: &[Download], packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
-		let wanted = self.inner.config.transcode_version;
-		for download in downloads {
-			enum Req<'a> {
-				Asset(&'a String),
-				Transcode(&'a String, Transcode),
-				TranscodePack(&'a String, Transcode, u32),
-				Mesh(&'a String),
-			}
-			let req = match download {
-				Download::Asset(uri) => Req::Asset(uri),
-				Download::Transcode(uri, transcode) => Req::Transcode(uri, *transcode),
-				Download::TranscodePack(uri, transcode, pack) => Req::TranscodePack(uri, *transcode, *pack),
-				Download::Mesh(uri) if self.inner.config.mesh_lods => Req::Mesh(uri),
-				Download::Mesh(uri) => Req::Asset(uri),
-			};
-			let uri = match req {
-				Req::Asset(uri) | Req::Transcode(uri, _) | Req::TranscodePack(uri, _, _) | Req::Mesh(uri) => uri,
-			};
-			match ContentId::parse(uri) {
-				Ok(ContentId::Asset { id, version }) => {
-					let canonical = ContentId::Asset { id, version }.canonical();
-					let item = |key: String, kind: Kind, follow_packs: bool| Item { key, uri: uri.clone(), canonical: canonical.clone(), id, version, kind, at: wanted, follow_packs };
-					match req {
-						Req::Mesh(_) => {
-							let key = transcode::mesh_cache_key(&canonical);
-							// refused before: its upload is what a fetch draws
-							let refused = !self.inner.config.refresh && !self.on_disk(&key) && self.inner.disk.read_refusal(&key, now()).is_some();
-							let (key, kind) = if refused { (canonical.clone(), Kind::Plain) } else { (key, Kind::Mesh) };
-							self.consider(item(key, kind, false), seen, round, report);
-						}
-						Req::Asset(_) => self.consider(item(canonical.clone(), Kind::Plain, false), seen, round, report),
-						Req::Transcode(_, transcode) => self.queue_transcode(&item(canonical.clone(), Kind::Plain, true), transcode, packs, seen, round, report),
-						Req::TranscodePack(_, transcode, pack) if pack < MAX_PACKS => {
-							self.queue_transcode_pack(&item(canonical.clone(), Kind::Plain, false), transcode, pack, seen, round, report);
-						}
-						Req::TranscodePack(..) => {}
-					}
-				}
-				Ok(ContentId::Thumbnail(thumb)) if matches!(req, Req::Asset(_)) && thumb.kind != ThumbnailKind::GameThumbnail && warm_thumbs_enabled() => {
-					let canonical = ContentId::Thumbnail(thumb.clone()).canonical();
-					let item = Item {
-						key: canonical.clone(),
-						uri: uri.clone(),
-						canonical,
-						id: thumb.id,
-						version: None,
-						kind: Kind::Thumbnail(thumb.kind, thumb.width, thumb.height, thumb.circular),
-						at: wanted,
-						follow_packs: false,
-					};
-					self.consider(item, seen, round, report);
+	pub(crate) fn queue_downloads(&self, downloads: &[Download], seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
+		for Download::Asset(uri) in downloads {
+			let (id, version, kind, canonical) = match ContentId::parse(uri) {
+				Ok(ContentId::Asset { id, version }) => (id, version, Kind::Plain, ContentId::Asset { id, version }.canonical()),
+				Ok(ContentId::Thumbnail(thumb)) if thumb.kind != ThumbnailKind::GameThumbnail && warm_thumbs_enabled() => {
+					(thumb.id, None, Kind::Thumbnail(thumb.kind, thumb.width, thumb.height, thumb.circular), ContentId::Thumbnail(thumb.clone()).canonical())
 				}
 				_ => continue,
-			}
+			};
+			self.consider(Item { key: canonical, uri: uri.clone(), id, version, kind }, seen, round, report);
 		}
 	}
 
-	/// Queues what `item`'s `outcome` leads to: a transcode's other packs, or what stands in for a file that
-	/// is not to be had. True for one still being made with nothing to stand in for it: worth
-	/// asking for again.
-	pub(crate) fn follow(&self, item: &Item, outcome: Outcome, packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, next: &mut Vec<Item>, report: &mut WarmReport) -> bool {
-		match (item.kind, outcome) {
-			(Kind::Pack(transcode, 0), Outcome::Downloaded { packs }) if item.follow_packs => {
-				for pack in 1..packs.min(MAX_PACKS) {
-					let follow = Item {
-						key: transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, item.at),
-						kind: Kind::Pack(transcode, pack),
-						follow_packs: false,
-						..item.clone()
-					};
-					self.consider(follow, seen, next, report);
-				}
-			}
-			// a version-8 pack that is not to be had: the 7rdo one stands in, as assetdelivery answers a
-			// client asking [8, 7rdo]
-			(Kind::Pack(transcode, pack), Outcome::Generating) if item.at.fallback().is_some() => {
-				self.remember_refusal(&item.key, 406, None, now());
-				let older = item.at.fallback().unwrap_or_default();
-				if pack == 0 && item.follow_packs {
-					self.queue_transcode(&Item { at: older, ..item.clone() }, transcode, packs, seen, next, report);
-				} else {
-					let key = transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, older);
-					self.consider(Item { key, at: older, ..item.clone() }, seen, next, report);
-				}
-			}
-			(Kind::Mesh, Outcome::Downloaded { .. }) | (_, Outcome::Limited) => {}
-			// a mesh without its levels' representation (refused, being made, failed) is drawn from its upload
-			(Kind::Mesh, _) => {
-				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, follow_packs: false, ..item.clone() };
-				self.consider(upload, seen, next, report);
-			}
-			// an image without a transcode is drawn from its upload
-			(Kind::Pack(Transcode::Image, 0), Outcome::NoTranscode) => {
-				let upload = Item { key: item.canonical.clone(), kind: Kind::Plain, follow_packs: false, ..item.clone() };
-				self.consider(upload, seen, next, report);
-			}
-			(_, Outcome::Generating) => return true,
-			_ => {}
-		}
-		false
-	}
-
-	/// Queues one specific pack of a transcode without expanding `1..N`.
-	fn queue_transcode_pack(&self, item: &Item, transcode: Transcode, pack: u32, seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
-		let target = self.inner.config.transcode_target;
-		let mut at = item.at;
-		if let Some(older) = at.fallback() {
-			let first = transcode.cache_key(&item.canonical, 0, target, at);
-			if !self.inner.config.refresh && !self.on_disk(&first) && self.inner.disk.read_refusal(&first, now()).is_some() {
-				at = older;
-			}
-		}
-		let key = transcode.cache_key(&item.canonical, pack, target, at);
-		self.consider(Item { key, kind: Kind::Pack(transcode, pack), at, follow_packs: false, ..item.clone() }, seen, round, report);
-	}
-
-	/// Queues every pack of a transcode (`item` names its asset and, as `at`, the version): a cached pack 0
-	/// tells which packs follow; a pack 0 refused before at a version with a stand-in queues the stand-in's.
-	fn queue_transcode(&self, item: &Item, transcode: Transcode, packs: &(dyn Fn(&[u8]) -> u32 + Sync), seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
-		let target = self.inner.config.transcode_target;
-		let first = transcode.cache_key(&item.canonical, 0, target, item.at);
-		let pack = |pack: u32| Item { key: transcode.cache_key(&item.canonical, pack, target, item.at), kind: Kind::Pack(transcode, pack), follow_packs: pack == 0, ..item.clone() };
-		match self.on_disk(&first).then(|| self.inner.disk.read(&first)).flatten() {
-			Some(bytes) => {
-				seen.insert(first);
-				report.cached += 1;
-				for index in 1..packs(&bytes).min(MAX_PACKS) {
-					self.consider(pack(index), seen, round, report);
-				}
-			}
-			None => match item.at.fallback() {
-				Some(older) if !self.on_disk(&first) && !self.inner.config.refresh && self.inner.disk.read_refusal(&first, now()).is_some() => {
-					seen.insert(first);
-					report.cached += 1;
-					self.queue_transcode(&Item { at: older, ..item.clone() }, transcode, packs, seen, round, report);
-				}
-				_ => self.consider(pack(0), seen, round, report),
-			},
-		}
-	}
-
-	/// Queues `item` unless it was met already, is on disk or was refused before (a version-8 pack's
-	/// refusal queues its stand-in's).
+	/// Queues `item` unless it was met already, is on disk or was refused before.
 	fn consider(&self, item: Item, seen: &mut HashSet<String>, round: &mut Vec<Item>, report: &mut WarmReport) {
 		if !seen.insert(item.key.clone()) {
-			if item.follow_packs
-				&& let Some(existing) = round.iter_mut().find(|existing| existing.key == item.key)
-			{
-				existing.follow_packs = true;
-			}
 			return;
 		}
 		let refused = !self.inner.config.refresh && self.refusal_of(&item.key, now()).is_some();
 		if self.on_disk(&item.key) || refused {
 			report.cached += 1;
-			if refused && let (Kind::Pack(transcode, pack), Some(older)) = (item.kind, item.at.fallback()) {
-				let key = transcode.cache_key(&item.canonical, pack, self.inner.config.transcode_target, older);
-				self.consider(Item { key, at: older, ..item }, seen, round, report);
-			}
 			return;
 		}
 		round.push(item);
@@ -476,7 +263,7 @@ impl Assets {
 	/// Locates and downloads `items` on as many threads as downloads may run at once: each thread
 	/// downloads a located file while there is one waiting, else locates the next chunk with one batch
 	/// request (a chunk's locations are used within seconds), so a chunk's files download side by side.
-	fn fetch_items(&self, items: &[Item], packs: &(dyn Fn(&[u8]) -> u32 + Sync), report: &mut WarmReport) -> Vec<Outcome> {
+	fn fetch_items(&self, items: &[Item], report: &mut WarmReport) -> Vec<Outcome> {
 		let workers = self.inner.config.max_concurrent_downloads.clamp(1, 64);
 		let legacy = legacy_batch();
 		let chunk = if legacy { items.len().div_ceil(workers).clamp(8, LEGACY_BATCH) } else { BATCH };
@@ -517,7 +304,7 @@ impl Assets {
 								wake.notify_all();
 							}
 							Some(Job::Download((index, place))) => {
-								let outcome = self.download_item(&items[index], place, packs, &totals);
+								let outcome = self.download_item(&items[index], place, &totals);
 								if matches!(outcome, Outcome::Limited) {
 									totals.lock().failed += 1;
 								}
@@ -538,7 +325,7 @@ impl Assets {
 		outcomes.into_iter().map(|outcome| outcome.into_inner().unwrap_or(Outcome::Failed)).collect()
 	}
 
-	/// `items`' locations, in their order: assetdelivery batches for assets/transcodes/meshes and
+	/// `items`' locations, in their order: assetdelivery batches for assets and
 	/// grouped `thumbnails.roblox.com` batch GETs (up to 100 IDs per request) for `rbxthumb://` items.
 	pub(crate) fn locate(&self, items: &[Item]) -> Vec<Place> {
 		if !items.iter().any(|item| matches!(item.kind, Kind::Thumbnail(..))) {
@@ -658,22 +445,12 @@ impl Assets {
 
 	/// One item's location from the API key's route (no batch route takes the key).
 	fn locate_with_key(&self, item: &Item, key: &Credential) -> Place {
-		let config = &self.inner.config;
-		let patience = item.patience();
-		let located = match item.kind {
-			Kind::Plain => self.asset_location(&self.key_url(item.id, item.version, None), Some(key), &item.uri, patience),
-			Kind::Pack(transcode, pack) => {
-				let query = transcode_query(transcode, pack, config.transcode_target, item.at);
-				self.transcode_location(&self.key_url(item.id, item.version, Some(&query)), Some(key), &item.uri, transcode::FORMAT, patience)
-			}
-			Kind::Mesh => self.transcode_location(&self.key_url(item.id, item.version, Some(&mesh_lods_query())), Some(key), &item.uri, transcode::MESH_FORMAT, patience),
-			Kind::Thumbnail(..) => return Place::Unknown,
-		};
-		match located {
+		if matches!(item.kind, Kind::Thumbnail(..)) {
+			return Place::Unknown;
+		}
+		match self.asset_location(&self.key_url(item.id, item.version), Some(key), &item.uri) {
 			Ok(Located::Url(location)) => Place::Url(location),
 			Ok(Located::Unauthorized(status, reason)) => Place::Refused(status, reason),
-			Ok(Located::Generating) => Place::Generating,
-			Err(AssetError::NoTranscode(_)) => Place::NoTranscode,
 			Err(AssetError::Http { status: 429, .. }) => Place::Limited,
 			Err(_) => Place::Unknown,
 		}
@@ -681,33 +458,14 @@ impl Assets {
 
 	/// One batch request for `items`' locations with `credential` (the account's) or none, in their order.
 	fn locate_batch(&self, items: &[Item], credential: Option<&Credential>) -> Vec<Place> {
-		let requests: Vec<BatchRequest> = items
-			.iter()
-			.enumerate()
-			.map(|(index, item)| {
-				let representation = match item.kind {
-					Kind::Plain | Kind::Thumbnail(..) => None,
-					Kind::Pack(transcode, pack) => Some(transcode.priority_list(pack, self.inner.config.transcode_target, item.at)),
-					Kind::Mesh => Some(transcode::mesh_priority_list()),
-				};
-				BatchRequest {
-					request_id: index.to_string(),
-					asset_id: item.id,
-					version: item.version,
-					do_not_fallback_to_baseline_representation: representation.is_some(),
-					content_representation_priority_list: representation,
-				}
-			})
-			.collect();
+		let requests: Vec<BatchRequest> = items.iter().enumerate().map(|(index, item)| BatchRequest { request_id: index.to_string(), asset_id: item.id, version: item.version }).collect();
 		let unknown = || items.iter().map(|_| Place::Unknown).collect();
 		let Ok(body) = serde_json::to_vec(&requests) else {
 			return unknown();
 		};
 		let url = format!("{}/v1/assets/batch", self.inner.client.endpoints().assetdelivery);
-		// one attempt at a server that does not answer, where what the batch asks for has a stand-in
-		let patience = items.iter().map(Item::patience).min().unwrap_or(http::MAX_ATTEMPTS);
 		let sent = std::time::Instant::now();
-		let Ok(reply) = self.inner.client.post_json_retrying(&url, &body, credential, patience, self.when_limited) else {
+		let Ok(reply) = self.inner.client.post_json_retrying(&url, &body, credential, http::MAX_ATTEMPTS, self.when_limited) else {
 			return unknown();
 		};
 		if reply.limited() {
@@ -724,24 +482,14 @@ impl Assets {
 		for (position, reply) in replies.into_iter().enumerate() {
 			// by request id, else by position
 			let index = reply.request_id.as_deref().and_then(|id| id.parse::<usize>().ok()).unwrap_or(position);
-			let Some(item) = items.get(index) else {
+			if index >= items.len() {
 				continue;
-			};
-			places[index] = match (reply.location.filter(|location| !location.is_empty()), item.kind) {
-				(Some(location), Kind::Plain | Kind::Thumbnail(..)) => Place::Url(location),
-				// only a reply naming the requested representation is the transcode
-				(Some(location), Kind::Pack(..)) => match reply.specifier.as_ref().and_then(|s| s.format.as_deref()) {
-					Some(transcode::FORMAT) => Place::Url(location),
-					_ => Place::NoTranscode,
-				},
-				(Some(location), Kind::Mesh) => match reply.specifier.as_ref().and_then(|s| s.format.as_deref()) {
-					Some(transcode::MESH_FORMAT) => Place::Url(location),
-					_ => Place::NoTranscode,
-				},
-				(None, _) => {
+			}
+			places[index] = match reply.location.filter(|location| !location.is_empty()) {
+				Some(location) => Place::Url(location),
+				None => {
 					let error = reply.errors.as_ref().and_then(|errors| errors.first());
 					match error.and_then(|error| error.code).filter(|code| (100..600).contains(code)).map(|code| code as u16) {
-						Some(406) => Place::Generating,
 						Some(429) => {
 							self.inner.client.note_limit(sent);
 							Place::Limited
@@ -756,14 +504,13 @@ impl Assets {
 	}
 
 	/// Downloads one located item into the disk cache (a refusal is remembered as a fetch would).
-	pub(crate) fn download_item(&self, item: &Item, place: Place, packs: &(dyn Fn(&[u8]) -> u32 + Sync), totals: &Mutex<WarmReport>) -> Outcome {
+	pub(crate) fn download_item(&self, item: &Item, place: Place, totals: &Mutex<WarmReport>) -> Outcome {
 		let failed = || {
 			totals.lock().failed += 1;
 			Outcome::Failed
 		};
 		let location = match place {
 			Place::Url(location) => location,
-			Place::NoTranscode => return Outcome::NoTranscode,
 			Place::Generating => return Outcome::Generating,
 			Place::Limited => return Outcome::Limited,
 			Place::Refused(status, reason) => {
@@ -801,21 +548,13 @@ impl Assets {
 				let cached = guard.as_ref().and_then(|opt| opt.clone());
 				drop(guard);
 				if let Some(entry) = cached {
-					if (matches!(item.kind, Kind::Pack(..)) && entry.kind != transcode::FORMAT) || (item.kind == Kind::Mesh && !entry.kind.starts_with("mesh")) {
-						return Outcome::NoTranscode;
-					}
 					let meta = Meta { uri: item.key.clone(), fetched_at: now(), source_host: entry.host.clone(), size: entry.size, kind: entry.kind.clone() };
 					if self.inner.disk.link_from(&entry.key, &item.key, &meta).is_ok() {
 						if self.inner.config.refresh {
 							self.inner.refreshed.lock().insert(item.key.clone());
 						}
 						totals.lock().cached += 1;
-						let pack_count = if matches!(item.kind, Kind::Pack(_, 0)) {
-							if entry.packs > 0 { entry.packs } else { self.inner.disk.read(&item.key).map_or(0, |b| packs(&b)) }
-						} else {
-							0
-						};
-						return Outcome::Downloaded { packs: pack_count };
+						return Outcome::Downloaded;
 					}
 				}
 			} else {
@@ -852,17 +591,13 @@ impl Assets {
 			return failed();
 		};
 		let kind = sniff_kind(&bytes);
-		if (matches!(item.kind, Kind::Pack(..)) && kind != transcode::FORMAT) || (item.kind == Kind::Mesh && !kind.starts_with("mesh")) {
-			return Outcome::NoTranscode;
-		}
 		let meta = Meta { uri: item.key.clone(), fetched_at: now(), source_host: reply.host.clone(), size: bytes.len(), kind: kind.to_string() };
 		if self.inner.disk.write(&item.key, &bytes, &meta).is_err() {
 			return failed();
 		}
-		let pack_count = if matches!(item.kind, Kind::Pack(_, 0)) { packs(&bytes) } else { 0 };
 		let byte_len = bytes.len();
 		if let Some((_, slot)) = cdn_guard.slot.take() {
-			*slot.result.lock() = Some(Some(CdnEntry { key: item.key.clone(), host: reply.host, kind: kind.to_string(), size: byte_len, packs: pack_count }));
+			*slot.result.lock() = Some(Some(CdnEntry { key: item.key.clone(), host: reply.host, kind: kind.to_string(), size: byte_len }));
 			slot.ready.notify_all();
 		}
 		if self.inner.config.refresh {
@@ -876,6 +611,6 @@ impl Assets {
 		totals.downloaded += 1;
 		totals.bytes += byte_len as u64;
 		drop(totals);
-		Outcome::Downloaded { packs: pack_count }
+		Outcome::Downloaded
 	}
 }

@@ -1,28 +1,23 @@
 //! Fetches content URIs and prints source, size, sniffed type and timing per URI.
 //!
 //! ```text
-//! cargo run -p r-object-assets --release --example fetch -- <uri>... [--state-dir DIR] [--offline] [--refresh] [--repo-dir DIR] [--parallel] [--transcode image|color|normal|mr] [--pack N]
+//! cargo run -p r-object-assets --release --example fetch -- <uri>... [--state-dir DIR] [--offline] [--refresh] [--repo-dir DIR] [--parallel]
 //! ```
-//!
-//! `--transcode` fetches a pack of the asset's KTX2 texture transcode instead (`image`: an image
-//! asset; `color`, `normal`, `mr`: a TexturePack's layers), pack 0 unless `--pack` says otherwise.
 //!
 //! The credentials for assets that need authentication are read by the library from their documented
 //! sources: an Open Cloud API key (`ROBLOX_ASSET_DELIVERY_API_KEY`, or that line in an env file), and
-//! the account's, an account broker's credentials, e.g. `ROBLOX_BROKER_CREDENTIALS=<path to its JSON
-//! file>`, else the cookie, e.g. `R_OBJECT_COOKIE_ENV=<path to an env file>`, or with `R_OBJECT_STUDIO_COOKIE=1` the
-//! account signed in to Roblox Studio. This program only ever prints where they came from, never a value.
+//! only with `ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` the account's: an account broker's credentials, e.g.
+//! `ROBLOX_BROKER_CREDENTIALS=<path to its JSON file>`, else the cookie, e.g. `R_OBJECT_COOKIE_ENV=<path to an env file>`.
+//! This program only ever prints where they came from, never a value.
 
 use std::time::Instant;
 
-use r_object_assets::{AssetConfig, Assets, Transcode};
+use r_object_assets::{AssetConfig, Assets};
 
 fn main() {
 	let mut config = AssetConfig::new(".cache");
 	let mut uris: Vec<String> = Vec::new();
 	let mut parallel = false;
-	let mut transcode = None;
-	let mut pack = 0u32;
 	let mut args = std::env::args().skip(1);
 	while let Some(arg) = args.next() {
 		match arg.as_str() {
@@ -34,16 +29,6 @@ fn main() {
 				let (name, value) = header.split_once(':').unwrap_or_else(|| usage());
 				config.assetdelivery_headers.push((name.trim().to_string(), value.trim().to_string()));
 			}
-			"--transcode" => {
-				transcode = Some(match args.next().unwrap_or_else(|| usage()).as_str() {
-					"image" => Transcode::Image,
-					"color" => Transcode::PackColor,
-					"normal" => Transcode::PackNormal,
-					"mr" => Transcode::PackMetalnessRoughness,
-					_ => usage(),
-				})
-			}
-			"--pack" => pack = args.next().and_then(|value| value.parse().ok()).unwrap_or_else(|| usage()),
 			"--offline" => config.offline = true,
 			"--refresh" => config.refresh = true,
 			"--parallel" => parallel = true,
@@ -75,12 +60,8 @@ fn main() {
 		}
 	}
 
-	let fetch = |uri: &str| match transcode {
-		Some(transcode) => assets.fetch_transcode(uri, transcode, pack),
-		None => assets.fetch(uri),
-	};
 	let start = Instant::now();
-	if parallel && transcode.is_none() {
+	if parallel {
 		let results = assets.fetch_many(&uris);
 		for (uri, result) in uris.iter().zip(results) {
 			report(uri, result, None);
@@ -88,7 +69,7 @@ fn main() {
 	} else {
 		for uri in &uris {
 			let t = Instant::now();
-			let result = fetch(uri);
+			let result = assets.fetch(uri);
 			report(uri, result, Some(t.elapsed()));
 		}
 	}
@@ -105,6 +86,6 @@ fn report(uri: &str, result: Result<std::sync::Arc<r_object_assets::Fetched>, r_
 }
 
 fn usage() -> ! {
-	eprintln!("usage: fetch <uri>... [--state-dir DIR] [--offline] [--refresh] [--repo-dir DIR] [--studio DIR] [--parallel] [--header 'Name: value'] [--transcode image|color|normal|mr] [--pack N]");
+	eprintln!("usage: fetch <uri>... [--state-dir DIR] [--offline] [--refresh] [--repo-dir DIR] [--studio DIR] [--parallel] [--header 'Name: value']");
 	std::process::exit(2);
 }

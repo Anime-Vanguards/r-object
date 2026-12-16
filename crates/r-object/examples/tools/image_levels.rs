@@ -1,5 +1,4 @@
-// Every mip level of image files as RGBA8 PNGs, <out dir>/<name>_L<level>.png (e.g. Roblox's KTX2
-// transcodes against r-object's own mips: notes/materials.md "Transcodes").
+// Every mip level of image files as RGBA8 PNGs, <out dir>/<name>_L<level>.png.
 //
 //     cargo run --release -p r-object --example tools -- image_levels <out dir> <file>...
 pub fn main() -> anyhow::Result<()> {

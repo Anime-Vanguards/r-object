@@ -19,8 +19,7 @@ pub enum Space {
 	/// Linear light: RGB decoded from sRGB, filtered, re-encoded; alpha as stored
 	Linear,
 	/// Linear light as [`Space::Linear`] filters it, every level (the first too) stored as the square
-	/// root of linear light (gamma 2.0, Roblox's `Gamma2RGB`: a texture pack's colour layer); alpha
-	/// as stored
+	/// root of linear light (gamma 2.0); alpha as stored
 	Gamma2,
 }
 

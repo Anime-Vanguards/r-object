@@ -1,4 +1,4 @@
-//! Geometric sanity checks for decoded meshes (used by the tests and the `mesh_scan` tool).
+//! Geometric sanity checks for decoded meshes (used by the tests).
 //!
 //! [`check`] returns the problems it finds; [`stats`] returns the measurements behind them so a scan
 //! can aggregate conventions (winding, tangent frames) over many meshes. Per-vertex checks look at

@@ -87,9 +87,7 @@ license text in their package. All are permissive or weak copyleft:
 | MPL-2.0 | option-ext (file-level copyleft: changes to its own files stay MPL-2.0) |
 | CC0-1.0 or Unicode-3.0 options | hexf-parse, blake3, constant_time_eq, unicode-ident |
 
-Development only, not in a release binary: rusqlite (MIT) with SQLite (public domain) bundled, used by
-`r-object-mesh`'s cache scan tool and test; bcdec_rs (MIT); dhat (MIT OR Apache-2.0, the `dhat-heap`
-feature). A full inventory with every license text can be generated with
+Development only, not in a release binary: bcdec_rs (MIT); dhat (MIT OR Apache-2.0, the `dhat-heap` feature). A full inventory with every license text can be generated with
 [cargo-about](https://github.com/EmbarkStudios/cargo-about) or checked with
 [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`cargo deny check licenses`).
 

@@ -1,7 +1,6 @@
 //! Texture decoding for Roblox content.
 //!
-//! Roblox serves images in the format they were uploaded in (PNG, JPEG, ...) or transcoded (WebP,
-//! KTX2 with zstd supercompression holding BC1 / BC3 blocks); the Studio install ships DDS and `.tex`
+//! Roblox serves images in the format they were uploaded in (PNG, JPEG, ...); the Studio install ships DDS and `.tex`
 //! files. [`decode`] sniffs the container and returns an [`Image`]: either RGBA8 pixels or GPU block
 //! data (BCn) with its mip chain, so the renderer can upload compressed data directly.
 //!
@@ -10,19 +9,10 @@
 //!   (RGBA/BGRA/BGRX/BGR 8-bit, masks such as 565/4444/1555/L8/A8L8, R8/RG8/A8, 16-bit and float
 //!   formats, RGB10A2) converted to RGBA8; cube maps, arrays and volume textures.
 //! - KTX2: BC1-BC5/BC7 and 8-bit uncompressed vkFormats; supercompression none, zstd, zlib; levels
-//!   are located through the level index (Roblox writes both smallest-first and largest-first files).
+//!   are located through the level index, whichever order the file holds them in.
 //! - Roblox `.tex` (Studio's `PlatformContent/pc/textures/sky/*.tex`): these are plain DDS files
 //!   (NVTT-written DXT1, one 2D cube face per file named `_bk/_dn/_ft/_lf/_rt/_up`, e.g.
 //!   `sky512_*.tex` are 1024x1024 with 11 levels), so they decode with [`Container::Dds`].
-//!
-//! Roblox KTX2 files carry key/value metadata (see [`Image::metadata`]): `colorSpace`
-//! (`Gamma2RGB`: colour with a gamma of 2, the texels the square root of the linear values;
-//! `Linear`: data such as normal maps, or an image's texels as uploaded), `avgAlpha`, `avgRed` ...,
-//! `constantColor`, `RobloxOriginalWidth/Height`, `transcodedWidth/Height`, `contentHash`,
-//! `acrVersion`, and progressive "packs": `pack_N = "first_level,count"` with `packIndex` naming the
-//! pack the file holds. A pack file's `pixelWidth` (this [`Image::width`]) is
-//! `transcodedWidth >> first_level`, and it only holds that pack's levels; [`join_packs`] joins a
-//! transcode's packs into the whole chain.
 
 mod bc;
 mod dds;
@@ -102,7 +92,7 @@ pub struct Image {
 	///
 	/// A level holds `layers` layers one after another; each layer holds `max(1, depth >> level)`
 	/// 2D slices of `(width >> level) x (height >> level)` texels (each at least 1). Plain 2D images
-	/// have one layer and one slice. The chain may be partial (Roblox KTX2 packs, DDS files with
+	/// have one layer and one slice. The chain may be partial (a file with
 	/// fewer mips); [`generate_mips`] builds a full one for RGBA8.
 	pub levels: Vec<Vec<u8>>,
 	/// True when any pixel is less than fully opaque. Exact: decoded RGBA8 pixels and BC alpha data
@@ -112,10 +102,8 @@ pub struct Image {
 	/// BC4/BC5) and for [`Image::dxt5nm`] normal maps (their alpha is the X component).
 	pub has_alpha: bool,
 	/// Whether the texels are gamma-encoded colour: `Some(true)` for an `_SRGB` DXGI / Vulkan format
-	/// (sRGB) or Roblox's KTX2 `colorSpace = Gamma2RGB` (gamma 2.0: the texels hold the square root of
-	/// the linear colour, so square them, not the sRGB curve), `Some(false)` linear or stored as
-	/// uploaded (`_UNORM` / float DXGI formats, KTX2 `colorSpace = Linear` or a linear DFD transfer
-	/// function), `None` when the container does not say (PNG, JPEG, WebP, GIF, BMP, TGA, legacy DDS
+	/// (sRGB), `Some(false)` linear or stored as uploaded (`_UNORM` / float DXGI formats, a KTX2 file's linear
+	/// transfer function), `None` when the container does not say (PNG, JPEG, WebP, GIF, BMP, TGA, legacy DDS
 	/// headers).
 	pub srgb: Option<bool>,
 	/// Depth of a volume texture (1 for 2D textures).
@@ -129,9 +117,7 @@ pub struct Image {
 	pub premultiplied_alpha: bool,
 	/// A BC3 normal map with X stored in alpha and Y in green ("DXT5nm"); reconstruct
 	/// `z = sqrt(1 - x² - y²)`. DDS: NVTT's `DDPF_NORMAL` flag, `A2D5` swizzle code or the `RXGB`
-	/// FourCC (Studio's `textures/plastic/normal*.dds`). Roblox KTX2: BC3 with `colorSpace =
-	/// Linear` whose colour endpoints are all pure red (Roblox transcodes normal maps to
-	/// (1, Y, 0, X); every such file in the local cache matches, no colour texture does).
+	/// FourCC (Studio's `textures/plastic/normal*.dds`).
 	pub dxt5nm: bool,
 	/// KTX2 key/value data in file order (values as text, trailing NULs removed).
 	pub metadata: Vec<(String, String)>,
@@ -236,23 +222,6 @@ pub fn decode_with_extension(bytes: &[u8], extension: &str) -> Result<Image, Ima
 	decode(bytes)
 }
 
-/// The progressive pack table of a Roblox KTX2 file, (first level, level count) per pack index from
-/// its `pack_N` keys; empty for a file holding the whole chain. A transcode of a 1024² image is
-/// typically four packs, `pack_0 = 4,7` (levels 4..10, 64² down), `pack_1 = 2,2`, `pack_2 = 1,1`,
-/// `pack_3 = 0,1`, each fetched as its own file (notes/assets.md).
-pub fn ktx2_pack_table(image: &Image) -> Vec<(u32, u32)> {
-	ktx2::pack_table(image)
-}
-
-/// Joins the files of one Roblox KTX2 transcode's progressive packs (in any order) into one image
-/// with the whole mip chain: level `i` comes from the pack whose `pack_N` range holds it, at the
-/// size of the pack holding level 0 (`transcodedWidth` x `transcodedHeight`). The result keeps
-/// that pack's metadata without `packIndex`. A single file without pack keys is returned as is.
-/// Errors when a pack is missing, repeated with another table, or of another format.
-pub fn join_packs(packs: Vec<Image>) -> Result<Image, ImageError> {
-	ktx2::join_packs(packs)
-}
-
 /// Expands a block-compressed image to RGBA8 (all levels, layers and slices); RGBA8 images are
 /// returned unchanged. BC1 without [`Image::has_alpha`] decodes as BC1 RGB (punch-through texels
 /// opaque black); BC4 gives (r, 0, 0, 255) and BC5 (r, g, 0, 255), as a GPU samples them.
@@ -310,7 +279,7 @@ pub enum MipFilter {
 
 /// Replaces the mip chain of an RGBA8 image with a full chain built from level 0, box-filtering
 /// the stored values (gamma space for sRGB colour). Block-compressed images are left unchanged
-/// ([`to_rgba8`] first). Roblox's transcoder filters its `Linear` textures this way.
+/// ([`to_rgba8`] first).
 pub fn generate_mips(image: &mut Image) {
 	mips::generate(image, MipFilter::Box, mips::Space::Stored);
 }
@@ -322,7 +291,7 @@ pub fn generate_mips_srgb(image: &mut Image) {
 }
 
 /// Replaces the mip chain of an RGBA8 image with the one a Roblox client builds for an image file it
-/// loads itself (a local content file; an upload has the transcoder's mips): on the stored values, every
+/// loads itself (a local content file): on the stored values, every
 /// channel alike (the colour under transparent texels averaged in as it is), each level from the one
 /// before. A level whose sides are both even averages texel pairs rounding half up, across, then down; one
 /// with an odd side takes a 2-tap filter down, then across, output texel k of an odd side n reading
@@ -336,11 +305,6 @@ pub fn generate_mips_client(image: &mut Image) {
 
 /// Mip chain with a chosen kernel, in linear light (`linear_light`: RGB decoded from sRGB) or on
 /// the stored values.
-///
-/// To reproduce Roblox's mips (measured on 1,245 cached Roblox KTX2 files, see `notes/image.md`):
-/// colour textures (`colorSpace = Gamma2RGB`) match a triangle kernel in linear light best
-/// (`generate_mips_with(image, MipFilter::Triangle, true)`), data textures (`Linear`) a box filter
-/// on the stored values ([`generate_mips`]).
 pub fn generate_mips_with(image: &mut Image, filter: MipFilter, linear_light: bool) {
 	let space = if linear_light { mips::Space::Linear } else { mips::Space::Stored };
 	mips::generate(image, filter, space);

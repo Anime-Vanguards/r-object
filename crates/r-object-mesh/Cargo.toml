@@ -20,5 +20,3 @@ zstd = { version = "0.13.3", default-features = false }
 [dev-dependencies]
 # Tests build their own Draco test vectors.
 draco-core = { version = "2.2.1", default-features = false, features = ["decoder", "encoder"] }
-# The scan tool and the cache test read the blobs Roblox keeps inline in `rbx-storage.db`.
-rusqlite = { version = "0.37", features = ["bundled"] }
