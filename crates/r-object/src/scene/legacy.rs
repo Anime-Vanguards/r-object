@@ -235,9 +235,11 @@ const FIRE_RISE: f32 = 0.28 * 9.0 + 0.008 * 25.0;
 
 /// A Fire's speed and rise for its Size and Heat, as shares of the reference's (a Roblox client, single
 /// particles at Size 2, 5 and 10 and Heat 9, 18 and 25: within 5 % of 0.0894 Heat + 0.0069 Size² studs a
-/// second and 0.28 Heat + 0.008 Size² a second²).
+/// second and 0.28 Heat + 0.008 Size² a second²). A negative Heat sends them the other way as fast: "negative values are in the
+/// downward (-Y) direction" (create.roblox.com/docs/reference/engine/classes/Fire#Heat), so Size's share turns with it.
 fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
-	((0.0894 * heat + 0.0069 * size * size) / FIRE_SPEED, (0.28 * heat + 0.008 * size * size) / FIRE_RISE)
+	let way = if heat < 0.0 { -1.0 } else { 1.0 };
+	(way * (0.0894 * heat.abs() + 0.0069 * size * size) / FIRE_SPEED, way * (0.28 * heat.abs() + 0.008 * size * size) / FIRE_RISE)
 }
 
 /// Sparkles' systems (legacy-sparkles-mean): stars thrown outwards from the emitter, mostly across its
