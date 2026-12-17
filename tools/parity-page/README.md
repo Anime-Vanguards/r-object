@@ -38,7 +38,9 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   Roblox's API reference. `probes.json` lists the scenes queued for recording in an unmodified Studio through its public
   API, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
   Studio recording) matches when it passes and stands in for the members its comments quote (an enum item several
-  properties take, as `NormalId.Right`, only for the property it names too); a member no test quotes,
+  properties take, as `NormalId.Right`, only for the property it names too, and one with a case for each of several
+  remarks, as `Material.Brick (pre-2022 materials)`, only where it writes the case's whole name) and for the sentences
+  they quote (one the pages of several members share, only for the members it names); a member no test quotes,
   and a scene not yet recorded, is a miss. Once a scene is recorded, a test with the recorded value takes its case's place:
   its comment says `Decides "<case>"`, one case a test, and names the recording's folder. A recording r-object's
   constants were fitted on (`FITTED_ON`) decides nothing. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:

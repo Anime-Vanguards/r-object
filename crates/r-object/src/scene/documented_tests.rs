@@ -367,7 +367,7 @@ fn a_size_relative_offset_moves_a_handle_to_the_adornees_edge() {
 
 /// HandleAdornment.AlwaysOnTop and ZIndex: "setting ZIndex to -1 will override an AlwaysOnTop value of true"; AdornShading: "Shaded: Draws
 /// the adornment lit by scene lighting and occluded by scene geometry.", "XRay: ... unlit and visible through geometry", "The legacy
-/// HandleAdornment.AlwaysOnTop property only takes effect while Shading is Default".
+/// HandleAdornment.AlwaysOnTop property only takes effect while Shading is" Default, of SphereHandleAdornment.Shading.
 #[test]
 fn shading_and_always_on_top_pick_how_a_handle_is_drawn() {
 	let drawn = |on_top: bool, z_index: i32, shading: u32| {
@@ -418,7 +418,7 @@ fn a_wireframe_into_the_workspace_draws_in_world_space() {
 	assert!(Vec3::from(pieces[0].cframe.translation).distance(Vec3::new(1.0, 2.0, 4.0)) < 1e-4, "{:?}", pieces[0].cframe.translation);
 }
 
-/// DoubleSided: "This property determines whether to render both faces of polygons in the adornment."
+/// ConeHandleAdornment.DoubleSided: "This property determines whether to render both faces of polygons in the adornment."
 #[test]
 fn a_handle_is_double_sided_when_told() {
 	for double_sided in [false, true] {
@@ -509,8 +509,8 @@ fn handles_stand_at_the_faces_and_axes_they_name() {
 	assert_eq!(adorning(InstanceBuilder::new("ArcHandles").with_property("Axes", Axes::from_bits(Axes::X.bits() | Axes::Y.bits()).unwrap())).len(), 2);
 }
 
-/// SelectionSphere: "The sphere's geometry consists of a ring/outline in addition to a surface."; SurfaceTransparency: "By default, this
-/// property is 1 which causes the surfaces to be invisible."
+/// SelectionSphere: "The sphere's geometry consists of a ring/outline in addition to a surface.";
+/// SelectionSphere.SurfaceTransparency: "By default, this property is 1 which causes the surfaces to be invisible."
 #[test]
 fn a_selection_sphere_is_an_outline_until_its_surface_shows() {
 	let bare = adorning(InstanceBuilder::new("SelectionSphere"));

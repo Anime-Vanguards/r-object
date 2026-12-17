@@ -117,12 +117,13 @@ export function quoted(doc, known = new Set()) {
 const keyOf = (name) => name.replace(/\s+\(.*\)$/, '');
 // A documented rule (a sentence the docs state) is its own key: only a test that quotes it covers it
 const caseKey = (c) => (c.quote ? c.name : keyOf(c.name));
-// The property an enum item's case is about ("NormalId.Right (SpotLight.Face)": "SpotLight.Face"). One several properties
-// take has a case for each, and a test covers the cases of the properties it names alone.
-const takenBy = (c) => (c.quote ? null : /\(([A-Z]\w*\.[A-Z]\w*)\)$/.exec(c.name)?.[1] ?? null);
+// What tells apart the cases of one enum item: the property it is the value of ("NormalId.Right (SpotLight.Face)":
+// "SpotLight.Face") or another remark ("Material.Brick (pre-2022 materials)"). An item with several cases is covered for
+// the properties a test names alone, and for another remark by a test that writes the case's whole name.
+const takenBy = (c) => (c.quote ? null : /\s\((.*)\)$/.exec(c.name)?.[1] ?? null);
 
-// What covers what among the areas' cases: `covers(keys)`, the cases' names a test quoting `keys` stands in for with the
-// area of the first, and `isCovered(case, covered)`
+// What covers what among the areas' cases: `covers(keys, doc)`, the cases' names a test whose comments `doc` quote `keys`
+// stands in for with the area of the first, and `isCovered(case, covered)`
 export function coverage(areas) {
 	const areaOfKey = new Map(), takers = new Map();
 	for (const area of areas) for (const c of area.cases) {
@@ -133,9 +134,9 @@ export function coverage(areas) {
 	const shared = (key) => (takers.get(key)?.length ?? 0) > 1;
 	return {
 		known: areaOfKey,
-		covers(keys) {
+		covers(keys, doc = '') {
 			const named = new Set(keys);
-			const found = keys.filter((key) => areaOfKey.has(key)).flatMap((key) => (shared(key) ? takers.get(key).filter((taker) => named.has(taker.property)) : [{ name: key, area: areaOfKey.get(key) }]));
+			const found = keys.filter((key) => areaOfKey.has(key)).flatMap((key) => (shared(key) ? takers.get(key).filter((taker) => named.has(taker.property) || doc.includes(taker.name)) : [{ name: key, area: areaOfKey.get(key) }]));
 			return { names: found.map((c) => c.name), area: found[0]?.area ?? null };
 		},
 		isCovered: (c, covered) => covered.has(takenBy(c) && shared(caseKey(c)) ? c.name : caseKey(c)),
@@ -152,6 +153,23 @@ export function quotes(text, quote) {
 	const n = Math.min(QUOTED_WORDS, w.length);
 	for (let i = 0; i + n <= w.length; i++) if (text.includes(` ${w.slice(i, i + n).join(' ')} `)) return true;
 	return false;
+}
+// Marks the rules whose words another member's page has too ("Reflections on smooth surfaces are sharp and concentrated", of a
+// MaterialVariant's, a TerrainDetail's and a SurfaceAppearance's RoughnessMap): quoting one does not tell whose it is
+export function markShared(rules) {
+	const runs = (quote) => {
+		const w = quote.split(' ');
+		const n = Math.min(QUOTED_WORDS, w.length);
+		return Array.from({ length: w.length - n + 1 }, (_, i) => w.slice(i, i + n).join(' '));
+	};
+	const members = new Map();
+	for (const { member, quote } of rules) if (member) for (const run of runs(quote)) members.set(run, (members.get(run) ?? new Set()).add(member));
+	for (const rule of rules) rule.shared = Boolean(rule.member) && runs(rule.quote).some((run) => members.get(run).size > 1);
+	return rules;
+}
+// Whether a test covers a documented rule: it quotes the sentence and, for a shared one, names the rule's member
+export function coversRule(keys, text, rule) {
+	return quotes(text, rule.quote) && (!rule.shared || keys.includes(rule.member));
 }
 const lowerWords = (text) => ` ${(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ')} `;
 
@@ -208,7 +226,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	const { known, covers, isCovered } = coverage(documented.areas);
 	const covered = new Set();
 	const decided = new Set();
-	const rules = documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id })));
+	const rules = markShared(documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id, member: /^[A-Z]\w*[.:]\w+(?:\(\))?(?=: )/.exec(c.name)?.[0] }))));
 	let doctests = 0;
 	for (const [module, file, fallback] of DOC_TESTS) {
 		const path = `${SRC}/${file}`;
@@ -220,8 +238,9 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			const text = lowerWords(t.doc);
 			const recorded = decides(t.doc, probes.probes);
 			if (recorded) decided.add(recorded);
-			const stands = covers([...quoted(t.doc, known)]);
-			for (const rule of rules) if (!covered.has(rule.key) && quotes(text, rule.quote)) covered.add(rule.key);
+			const keys = [...quoted(t.doc, known)];
+			const stands = covers(keys, t.doc);
+			for (const rule of rules) if (!covered.has(rule.key) && coversRule(keys, text, rule)) covered.add(rule.key);
 			for (const name of stands.names) covered.add(name);
 			const area = areas.get(stands.area ?? fallback);
 			const result = results.get(`${prefix}${t.fn}`);

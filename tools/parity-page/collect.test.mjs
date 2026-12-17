@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { FITTED_ON, coverage, decides, ignoredNote, notRendered, quoted } from './collect.mjs';
+import { FITTED_ON, coverage, coversRule, decides, ignoredNote, markShared, notRendered, quoted } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -26,6 +26,31 @@ test('an enum item several properties take is covered only for the property a te
 test('an ignored test is known to differ, or not measured while it waits for a Studio recording', () => {
 	assert.equal(ignoredNote('known failing: 10 pieces'), 'known to differ: known failing: 10 pieces');
 	assert.equal(ignoredNote('pending Studio recording x: y'), 'not measured: pending Studio recording x: y');
+});
+
+test('an item with several cases is covered for a remark only by a test that writes the case\'s whole name', () => {
+	const cases = ['Rock.Moss (old ones)', 'Rock.Moss (new ones)', 'Rock.Moss (Garden.Rock)'].map((name) => ({ name }));
+	const { known, covers } = coverage([{ id: 'rocks', cases }]);
+	const covered = (doc) => covers([...quoted(doc, known)], doc).names;
+	assert.deepEqual(covered('Rock.Moss (new ones) is green'), ['Rock.Moss (new ones)']);
+	assert.deepEqual(covered('Rock.Moss of Garden.Rock'), ['Rock.Moss (Garden.Rock)']);
+	assert.deepEqual(covered('Rock.Moss'), []);
+});
+
+test('a sentence several members share is covered for the members a test names', () => {
+	const sharp = 'reflections on smooth surfaces are sharp and concentrated';
+	const [variant, terrain, own, guide] = markShared([
+		{ member: 'MaterialVariant.RoughnessMap', quote: sharp },
+		{ member: 'TerrainDetail.RoughnessMap', quote: `${sharp} while others are not` },
+		{ member: 'MaterialVariant.StudsPerTile', quote: 'larger values for this property make the textures larger' },
+		{ member: undefined, quote: sharp },
+	]);
+	assert.deepEqual([variant, terrain, own, guide].map((rule) => rule.shared), [true, true, false, false]);
+	const keys = ['MaterialVariant.RoughnessMap'];
+	assert.ok(coversRule(keys, ` ${sharp} `, variant));
+	assert.ok(!coversRule(keys, ` ${sharp} `, terrain));
+	assert.ok(coversRule([], ` ${sharp} `, guide));
+	assert.ok(coversRule([], ` ${own.quote} `, own));
 });
 
 test('only sentences of the docs about something no renderer can show are left unscored, each with its reason', () => {
