@@ -877,6 +877,13 @@ fn clear_removes_every_particle() {
 	};
 	let (kept, cleared) = (ages(steady(), actions(false), 1.6), ages(steady(), actions(true), 1.6));
 	assert!(kept.len() > 25 && cleared.len() <= 3 && cleared.iter().all(|&age| age < 0.12), "{} and {cleared:?}", kept.len());
+	// calls of one frame count in their order: a burst just emitted is cleared, one emitted after the clear stays
+	let burst = || Action { emit: Some(Emit::Count(9)), ..on_jet(1.2) };
+	let clear = || Action { clear: true, ..on_jet(1.2) };
+	let still = || steady().with_property("Enabled", false);
+	assert!(ages(still(), vec![burst(), clear()], 1.4).is_empty());
+	assert_eq!(ages(still(), vec![clear(), burst()], 1.4).len(), 9);
+	assert_eq!(ages(still(), vec![burst(), clear(), burst()], 1.4).len(), 9);
 }
 
 /// ParticleEmitter:Emit(): "This method will cause the ParticleEmitter to instantly emit the given number of particles."

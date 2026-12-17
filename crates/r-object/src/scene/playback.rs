@@ -2182,6 +2182,7 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 			let Some(timeline) = sink.get(referent) else {
 				continue;
 			};
+			let emitted_before = timeline.emits.len();
 			if let Some(enabled) = action.enabled
 				&& does_enabled
 			{
@@ -2206,6 +2207,11 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 				}
 			}
 			if action.clear {
+				// what the frame's earlier actions emitted is among the "existing particles that have been emitted" and goes with
+				// the rest; what this action or a later one of the frame emits stays (the burst itself is kept, so later ones are unchanged)
+				for burst in timeline.emits[..emitted_before].iter_mut().filter(|burst| (burst.at - at).abs() < 1e-6) {
+					burst.count = 0;
+				}
 				timeline.clears.push(at);
 			}
 			if let Some(offset) = action.texture_offset
