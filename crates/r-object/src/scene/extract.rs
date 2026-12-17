@@ -1040,6 +1040,12 @@ pub(super) fn current_seed(instance: &Instance) -> Option<u64> {
 	Some(super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
 }
 
+/// The property that holds a part's colour: its Color, or its BrickColor where it has that alone (a model made in code).
+fn color_property(instance: &Instance) -> &'static str {
+	let holds = |name: &str| instance.properties.contains_key(&rbx_dom_weak::ustr(name));
+	if !holds("Color") && holds("BrickColor") { "BrickColor" } else { "Color" }
+}
+
 /// Adds a part to the scene; returns it instead when it is an invisible Glass part (only a Highlight
 /// draws it) and the document does not keep invisible parts ([`Document::keep_invisible`]).
 fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
@@ -1125,7 +1131,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		cframe: drawn_cframe,
 		size: drawn_size,
 		geometry,
-		color: props::color(instance, "Color", Vec3::splat(163.0 / 255.0)),
+		color: props::color(instance, color_property(instance), Vec3::splat(163.0 / 255.0)),
 		material: props::enum_value(instance, "Material", 256),
 		// files store the name as MaterialVariantSerialized; MaterialVariant's reflection default is ""
 		material_variant: ["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default(),
@@ -1184,7 +1190,11 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				texture = props::content(child, &["TextureContent", "TextureId"]);
 				// VertexColor stops at 2 per channel (forcefield-specialmesh: an effect's (0.1, 0.9, 12)
 				// shows the blue of a VertexColor of 2, on ForceField and transparent Plastic alike)
-				vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).clamp(Vec3::ZERO, Vec3::splat(2.0));
+				// It "determines the hue change of the FileMesh.TextureId of a FileMesh" (reference/engine/classes/DataModelMesh): a
+				// BlockMesh and a CylinderMesh have no texture
+				if !matches!(child.class.as_str(), "BlockMesh" | "CylinderMesh") {
+					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).clamp(Vec3::ZERO, Vec3::splat(2.0));
+				}
 				part.geometry = Geometry::Special {
 					mesh_type,
 					mesh,

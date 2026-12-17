@@ -433,15 +433,19 @@ pub struct Part {
 	pub referent: Option<rbx_dom_weak::types::Ref>,
 }
 
+/// How long a truss is at most, in studs: "it must be 2*2*n studs where n is a multiple of 2 with a maximum of 512"
+/// (reference/engine/classes/TrussPart).
+pub const TRUSS_LONGEST: f32 = 512.0;
+
 /// What a TrussPart of `size` draws: its box (2 x 2 across, a whole number of 2-stud segments along its axis), where
 /// that box's centre lies along the axis in the part's space, the axis (0 X, 1 Y, 2 Z) and the number of segments.
 /// The axis is the longest side (X before Y before Z where they tie); along it the segments run from the part box's
 /// negative end, as many as fit whole, at least one; a part shorter than 2 studs draws one segment about its centre;
 /// across it is 2 x 2 about the centre whatever its size (a Roblox client, 0.747: ten trusses 0.5 to 7 studs tall and
 /// ten of other sizes along each axis, seen from 400 studs: 2.9 and 3.1 draw one segment from the bottom, 4.9 to 5.1
-/// two, 7 three; 0.5 and 1 one centred; 3 x 3 x 3 along X, 2 x 4 x 4 along Y).
+/// two, 7 three; 0.5 and 1 one centred; 3 x 3 x 3 along X, 2 x 4 x 4 along Y). At most [`TRUSS_LONGEST`].
 pub fn truss_box(size: Vec3) -> (Vec3, f32, usize, u32) {
-	let size = if size.is_finite() { size } else { Vec3::splat(2.0) };
+	let size = if size.is_finite() { size.min(Vec3::splat(TRUSS_LONGEST)) } else { Vec3::splat(2.0) };
 	let axis = if size.x >= size.y && size.x >= size.z {
 		0
 	} else if size.y >= size.z {
