@@ -176,7 +176,8 @@ fn fs_post_radiance(input: FullscreenOutput) -> @location(0) vec4<f32> {
 			let far = far_memberships(sigmas.x);
 			var weight = select(far.y, far.z, post.blur.w > 0.5);
 			if (post.blur.w > 1.5) {
-				weight = saturate(sigmas.y / max(post.lens.y, 1e-3) * 8.0);
+				// of the near layer's own width, which NearIntensity sets
+				weight = saturate(sigmas.y / max(post.lens.y * min(1.0, 2.0 * post.focus.w), 1e-3) * 8.0);
 			}
 			let radiance = premultiplied_radiance(textureLoad(source, pixel, 0));
 			sum += vec4<f32>(select(radiance * weight, radiance, post.blur.w < 0.5), weight);

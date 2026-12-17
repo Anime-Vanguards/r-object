@@ -472,7 +472,9 @@ impl<'a> PostPasses<'a> {
 		}
 		let (mid, mid_texels) = self.gaussian(lease, &layers[0], working, DOF_MID_SIGMA * scale / factor as f32, filler, depth, "dof level");
 		let (wide, wide_texels) = self.gaussian(lease, &layers[1], working, DOF_SIGMA * scale / factor as f32, filler, depth, "dof level");
-		let (near, near_texels) = self.gaussian(lease, &layers[2], working, DOF_SIGMA * scale / factor as f32, filler, depth, "dof level");
+		// the near layer's own width, by NearIntensity as dof_sigmas has it (its membership only fades it in)
+		let near_sigma = DOF_SIGMA * (2.0 * focus[3]).min(1.0);
+		let (near, near_texels) = self.gaussian(lease, &layers[2], working, near_sigma * scale / factor as f32, filler, depth, "dof level");
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
 		let uniform = PostUniform { focus, lens, texels: [mid_texels * factor as f32, wide_texels * factor as f32, 0.0, near_texels * factor as f32], ..Default::default() };
 		let (mid, wide, near) = (self.views[mid].clone(), self.views[wide].clone(), self.views[near].clone());
