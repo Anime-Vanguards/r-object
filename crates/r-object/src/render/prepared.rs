@@ -752,6 +752,7 @@ impl Key {
 				texture_pack,
 				studs_per_tile,
 				pattern,
+				alpha_mode,
 				emissive_strength,
 				emissive_tint,
 			} = variant;
@@ -762,6 +763,7 @@ impl Key {
 			}
 			self.floats(&[*studs_per_tile, *emissive_strength]);
 			self.number(*pattern as u64);
+			self.number(*alpha_mode as u64);
 			self.vector(*emissive_tint);
 		}
 		self.number(overrides.len() as u64);

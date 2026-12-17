@@ -146,7 +146,8 @@ pub const VARIANT_UNLOADED_ALBEDO: f32 = 0.25;
 /// squared), EmissiveTint (as stored) and EmissiveStrength: a white part with a uniform mask of 255 at
 /// strength 1 emits 1.94 in darkness, 0.97 at strength 0.5, 0.506 and 0.299 of it with masks of 130
 /// and 76; a gray (128) part 0.25 of it, a purple one its colour squared; a tint (1, 0.5, 0.25) as
-/// stored; a colour map of 130 0.223 (variant-emission). The variant's AlphaMode changes nothing.
+/// stored; a colour map of 130 0.223 (variant-emission). In AlphaMode Overlay it takes the overlaid colour
+/// (render::Renderer::part_material).
 pub const VARIANT_EMISSION: f32 = 1.94;
 
 /// A colour map's second, larger tiling, blended in with view depth.

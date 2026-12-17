@@ -535,6 +535,16 @@ impl Materials {
 		let (_, name) = self.overrides.iter().find(|(base, _)| *base == material)?;
 		find(name)
 	}
+
+	/// Whether the alpha of `part`'s colour map is its coverage: a SurfaceAppearance's, or its MaterialVariant's, in AlphaMode
+	/// Transparency.
+	pub fn cuts_out(&self, part: &Part) -> bool {
+		const TRANSPARENCY: u32 = 1;
+		match &part.surface_appearance {
+			Some(appearance) => appearance.alpha_mode == TRANSPARENCY,
+			None => part.texture.is_none() && self.variant(part.material, &part.material_variant).is_some_and(|variant| variant.alpha_mode == TRANSPARENCY && variant.color_map.is_some()),
+		}
+	}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -552,6 +562,8 @@ pub struct MaterialVariant {
 	pub studs_per_tile: f32,
 	/// `Enum.MaterialPattern`: 0 Regular, 1 Organic.
 	pub pattern: u32,
+	/// `Enum.AlphaMode`: how the colour map's alpha is used (3 Opaque, the default: not at all).
+	pub alpha_mode: u32,
 	pub emissive_strength: f32,
 	/// sRGB 0..1.
 	pub emissive_tint: Vec3,

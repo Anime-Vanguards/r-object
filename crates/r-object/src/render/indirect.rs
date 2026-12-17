@@ -1684,7 +1684,7 @@ impl IndirectScene {
 						st.occ_cache.remove(&old);
 					}
 					st.occ_part_ids[i] = pid;
-					let occ = Self::build_occluder(&scene.parts[i], i, prepared, megabuffer, (cube_ic, cube_fi, cube_bv)).unwrap_or(empty_occ);
+					let occ = Self::build_occluder(&scene.parts[i], scene.materials.cuts_out(&scene.parts[i]), i, prepared, megabuffer, (cube_ic, cube_fi, cube_bv)).unwrap_or(empty_occ);
 					if pid != 0 {
 						st.occ_cache.insert(pid, occ);
 					}
@@ -1722,7 +1722,7 @@ impl IndirectScene {
 				{
 					cached
 				} else {
-					let built = Self::build_occluder(&scene.parts[i], i, prepared, megabuffer, (cube_ic, cube_fi, cube_bv)).unwrap_or(empty_occ);
+					let built = Self::build_occluder(&scene.parts[i], scene.materials.cuts_out(&scene.parts[i]), i, prepared, megabuffer, (cube_ic, cube_fi, cube_bv)).unwrap_or(empty_occ);
 					if pid != 0 {
 						st.occ_cache.insert(pid, built);
 					}
@@ -1799,12 +1799,12 @@ impl IndirectScene {
 
 	fn build_occluder(
 		part: &Part,
+		cutout: bool,
 		part_idx: usize,
 		prepared: &Prepared,
 		megabuffer: &GeometryMegabuffer,
 		(cube_ic, cube_fi, cube_bv): (u32, u32, i32),
 	) -> Option<GpuOccluder> {
-		let cutout = part.surface_appearance.as_ref().is_some_and(|a| a.alpha_mode == crate::cost::ALPHA_TRANSPARENCY);
 		if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
 			return None;
 		}

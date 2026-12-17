@@ -182,6 +182,7 @@ fn a_material_variant_shades_alike_on_every_base_material() {
 				texture_pack: None,
 				studs_per_tile: 10.0,
 				pattern: 0,
+				alpha_mode: 3,
 				emissive_strength: 1.0,
 				emissive_tint: Vec3::ONE,
 			});
@@ -218,6 +219,7 @@ fn a_material_variant_with_a_local_map_draws_at_half_its_colour() {
 			texture_pack: None,
 			studs_per_tile: 10.0,
 			pattern: 0,
+			alpha_mode: 3,
 			emissive_strength: 1.0,
 			emissive_tint: Vec3::ONE,
 		});

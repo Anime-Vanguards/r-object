@@ -984,8 +984,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			base *= texel.rgb;
 			// a built-in pack's alpha is never coverage (Glass's colour map is 0.002 on average, and
 			// Studio's glass panes show at every Transparency; material-glass), nor a part's own texture's up
-			// to OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED)
-			alpha *= select(texel.a, 1.0, (flags & (TEX_MATERIAL | TEX_ALPHA_IGNORED)) != 0u);
+			// to OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED); a MaterialVariant's is in AlphaMode Transparency
+			alpha *= select(1.0, texel.a, alpha_is_coverage(flags));
 		}
 	}
 	if (surface_group != 0u) {
@@ -1328,6 +1328,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	return vec4<f32>(color, alpha);
 }
 
+// Whether the alpha of a part's colour map (not overlaid, nor a TintMask's) is its coverage: not a built-in pack's, nor
+// where it is ignored (TEX_ALPHA_IGNORED); a MaterialVariant's, tiled as a material is, in AlphaMode Transparency alone.
+fn alpha_is_coverage(flags: u32) -> bool {
+	return (flags & TEX_ALPHA_IGNORED) == 0u && (flags & (TEX_MATERIAL | TEX_ALPHA_TRANSPARENCY)) != TEX_MATERIAL;
+}
+
 // A surface's alpha alone, as `shade_surface` leaves it, for the passes that keep or drop a fragment by it and
 // draw no colour (the depth, coverage and occlusion prepasses): the part's, its vertices' in a ViewportFrame,
 // and its own colour map's where that map is coverage (not under a built-in pack, a TintMask, an Overlay or
@@ -1342,7 +1348,7 @@ fn surface_alpha(input: VertexOutput) -> f32 {
 	}
 	// the coordinate's derivatives above the branch, as in shade_surface
 	let coordinates = material_coordinates(input, instance, false);
-	if ((flags & TEX_COLOR) != 0u && (flags & (TEX_ALPHA_OVERLAY | TEX_ALPHA_TINTMASK | TEX_MATERIAL | TEX_ALPHA_IGNORED)) == 0u) {
+	if ((flags & TEX_COLOR) != 0u && (flags & (TEX_ALPHA_OVERLAY | TEX_ALPHA_TINTMASK)) == 0u && alpha_is_coverage(flags)) {
 		if ((flags & TEX_ISOTROPIC) != 0u) {
 			alpha *= own_texture(input.instance, coordinates.uv, coordinates.organic.dx, coordinates.organic.dy).a;
 		} else {

@@ -2558,7 +2558,7 @@ fn hidden_effects(scene: &Scene, effects: &[(usize, (Vec3, Vec3))], camera: &Cam
 		.iter()
 		.filter(|part| {
 			// Match `cost::part_occluder` + `cost::ranked_occluders` eligibility before loading mesh stats.
-			let cutout = part.surface_appearance.as_ref().is_some_and(|appearance| appearance.alpha_mode == crate::cost::ALPHA_TRANSPARENCY);
+			let cutout = scene.materials.cuts_out(part);
 			if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() {
 				return false;
 			}
@@ -11014,6 +11014,8 @@ impl Renderer {
 			// material textures: the part's MaterialVariant (or the base material's override), else
 			// the built-in material's maps; the colour map's texels sRGB-encoded
 			let variant = materials.variant(part.material, &part.material_variant);
+			// (what the variant's colour map's alpha does: set with the map)
+			let mut variant_alpha = 0;
 			// a variant shades as its maps make it, whatever its base material: without a roughness map at 127 / 255 (the
 			// constant layer a client gives the pack it makes of a variant's maps, as a SurfaceAppearance's), without a
 			// metalness map not metal. A Roblox client 0.747 draws a cube of a variant on Metal exactly as on Plastic, Wood,
@@ -11041,6 +11043,23 @@ impl Renderer {
 				// the mask glows in the part colour times EmissiveTint (as stored) and EmissiveStrength
 				// (materials::VARIANT_EMISSION)
 				material.emissive = linear(part.color) * variant.emissive_tint * variant.emissive_strength * materials::VARIANT_EMISSION;
+				// MaterialVariant.AlphaMode "determines how the alpha channel of the MaterialVariant.ColorMap is used", each mode as
+				// Enum.AlphaMode says: Overlay lays the map over the part's colour by its alpha, Transparency takes it as the surface's
+				// opacity, TintMask as how much of the part's colour tints it, and Opaque, the default, "ignores the ColorMap alpha
+				// channel and assumes an opacity value of 1 everywhere"
+				// (docs https://create.roblox.com/docs/reference/engine/classes/MaterialVariant#AlphaMode)
+				if variant.color_map.is_some() {
+					match variant.alpha_mode {
+						0 => {
+							variant_alpha = TEX_ALPHA_OVERLAY;
+							// the glow takes the overlaid colour (mesh.wgsl)
+							material.emissive = variant.emissive_tint * variant.emissive_strength * materials::VARIANT_EMISSION;
+						}
+						1 => variant_alpha = TEX_ALPHA_TRANSPARENCY,
+						2 => variant_alpha = TEX_ALPHA_TINTMASK,
+						_ => {}
+					}
+				}
 				// Studio draws a variant's maps and only those, whatever its TexturePack (variant-pack: a pack alone draws
 				// the plain part, a pack next to another colour map that map, a pack's emissive map nothing without the
 				// variant's mask)
@@ -11113,7 +11132,7 @@ impl Renderer {
 					material.flags |= TEX_COLOR;
 				}
 				if material.key.color.is_some() {
-					material.flags |= TEX_SRGB;
+					material.flags |= TEX_SRGB | variant_alpha;
 				}
 			} else {
 				material.flags &= !(TEX_ORGANIC | TEX_WANG);

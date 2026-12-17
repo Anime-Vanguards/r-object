@@ -1351,6 +1351,7 @@ fn read_material_variant(instance: &Instance) -> MaterialVariant {
 		texture_pack: props::content(instance, &["TexturePackContent", "TexturePack"]),
 		studs_per_tile: props::f32(instance, "StudsPerTile", 10.0),
 		pattern: props::enum_value(instance, "MaterialPattern", 0),
+		alpha_mode: props::enum_value(instance, "AlphaMode", 3),
 		emissive_strength: props::f32(instance, "EmissiveStrength", 1.0),
 		emissive_tint: props::color(instance, "EmissiveTint", Vec3::ONE),
 	}
