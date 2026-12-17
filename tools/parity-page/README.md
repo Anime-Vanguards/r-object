@@ -15,8 +15,9 @@ r-object, r-interface) has a site of its own; the tabs at the top of every page 
   repositories, so change them in all three together.
 
 CI runs these scripts' own tests, then `collect.mjs` and `build.mjs` on the library jobs' logs (the `parity-page` job of
-`.github/workflows/ci.yml`); its `pages` job publishes the site from main. `.github/workflows/parity-page.yml` rebuilds the
-published data with a changed page's code without waiting for the tests, and can be run by hand.
+`.github/workflows/ci.yml`); its `pages` job publishes the site from main. A failed publish does not fail the run: it
+leaves an error at the top of the run's page, and the live page stays as it was. `.github/workflows/parity-page.yml` rebuilds
+the published data with a changed page's code without waiting for the tests, and can be run by hand.
 
 ## Run it locally
 
