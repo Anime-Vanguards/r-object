@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { collect, DOC_TESTS, MODULES, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
 import { validate, validateResults } from '../parity-page/render.mjs';
-import { ALLOWED_SOURCE, boardCategory, caseResults, percent } from './page.mjs';
+import { ALLOWED_SOURCES, boardCategory, caseResults, percent } from './page.mjs';
 
 const frame = (group, name, side) => ({ src: `${group}/${name}.${side}.webp`, caption: side, width: 640, height: 360 });
 
@@ -26,7 +26,7 @@ const both = { size: 64, count: 66, crowded: 1, far: 5, mostPast: [40, 16], furt
 function board(cases) {
 	return {
 		schema: 1, r_object: '0123456789abcdef0123456789abcdef01234567', measured: '2026-12-08T12:00:00Z',
-		client: { build: '0.747.0.7471481', studio: 'Roblox Studio 0.747.0.7471481', source: ALLOWED_SOURCE }, rule: 'The rule.',
+		client: { build: '0.747.0.7471481', studio: 'Roblox Studio 0.747.0.7471481', source: ALLOWED_SOURCES[0] }, rule: 'The rule.',
 		groups: [{ id: 'shapes', title: 'Part shapes' }, { id: 'mesh-parts', title: 'Mesh parts' }],
 		cases,
 	};
@@ -147,6 +147,13 @@ test('a board whose client is not an allowed source scores nothing: every scene 
 	assert.deepEqual(results, {});
 	old.client.source = 'some-capture-tool';
 	assert.equal(boardCategory(old).category.groups[0].match, 0);
+	// (our own automation tool's frames score, and the page says what recorded them)
+	old.client.source = 'studio-automation';
+	const tool = boardCategory(old).category;
+	assert.equal(tool.groups[0].match, 1);
+	assert.ok(tool.how.some((p) => p.startsWith('Maintainers recorded the Roblox frames with our own automation tool, which injects code')));
+	old.client.source = 'studio-public-api';
+	assert.ok(!boardCategory(old).category.how.some((p) => /automation/.test(p)));
 });
 
 test('a scene changed after it was recorded is a miss with its reason and no pictures, whatever the board\'s client', () => {

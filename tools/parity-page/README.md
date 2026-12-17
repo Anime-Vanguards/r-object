@@ -35,8 +35,7 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
 
 - **Documented behaviour:** `documented.json`, written by `python tools/parity-page/documented.py <creator-docs checkout>`,
   lists every property, enum item and method of the classes r-object draws that changes the picture, by area, from
-  Roblox's API reference. `probes.json` lists the scenes queued for recording in an unmodified Studio through its public
-  API, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
+  Roblox's API reference. `probes.json` lists the scenes queued for recording in Studio, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
   Studio recording) matches when it passes and stands in for the members its comments quote (an enum item several
   properties take, as `NormalId.Right`, only for the property it names too, and one with a case for each of several
   remarks, as `Material.Brick (pre-2022 materials)`, only where it writes the case's whole name) and for the sentences
@@ -51,10 +50,11 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   other) and reason: the page lists them as not scored, outside the totals. A sentence a picture could show, however hard
   to pin down, stays a miss.
 - **Scenes:** the scene board's last comparison. A scene scores only when its Roblox frames come from an allowed source
-  (`client.source` in board.json, `ALLOWED_SOURCE` in `tools/board/page.mjs`); otherwise every scene is a miss, not
+  (`client.source` in board.json, `ALLOWED_SOURCES` in `tools/board/page.mjs`: `studio-public-api`, or `studio-automation` for recordings
+  maintainers made with our own automation tool, which the page names as such); otherwise every scene is a miss, not
   measured.
 - **Measured rules:** the tests of `MODULES`. A module's tests count only when its header names a Studio recording
-  (studio-harness); otherwise each is a miss, not measured. Comparisons with r-object's own earlier output are
+  (studio-harness, or studio-automation for our own automation tool's); otherwise each is a miss, not measured. Comparisons with r-object's own earlier output are
   regression tests and never count.
 
 ## parity.json (schema 1)

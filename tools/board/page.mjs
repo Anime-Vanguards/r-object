@@ -61,16 +61,19 @@ const SCORED = new Set(['matches', 'differs']);
 // A scene that was changed after it was recorded: a miss with its reason, and no pictures (README.md)
 const STALE = 'stale';
 
-// The only source whose frames may score a scene: an unmodified Roblox Studio recorded through its public API
-// (r-interface's studio-harness). board.json names its client's source in `client.source`.
-export const ALLOWED_SOURCE = 'studio-public-api';
-const NOT_MEASURED = 'not measured: the Roblox frames it was compared with came from a capture setup r-object no longer accepts as a source; it counts as a miss until it is recorded again in an unmodified Studio';
+// The sources whose frames may score a scene: an unmodified Roblox Studio recorded through its public API (r-interface's
+// studio-harness), or recordings maintainers made with our own automation tool (CONTRIBUTING.md "Sources"), which the page
+// names as such. board.json names its client's source in `client.source`.
+export const AUTOMATION = 'studio-automation';
+export const AUTOMATION_TOOL = 'our own automation tool, which injects code to start and drive Studio and measures only through documented scripting APIs, ordinary input and screen captures';
+export const ALLOWED_SOURCES = ['studio-public-api', AUTOMATION];
+const NOT_MEASURED = 'not measured: the Roblox frames it was compared with came from a capture setup r-object no longer accepts as a source; it counts as a miss until it is recorded again from a source CONTRIBUTING.md allows';
 
 // The Scenes category and its results, from board.json. A scene the client's frames cannot decide is listed apart with
 // its reason, in no bar: the share is of the scenes that are scored. A board whose client is not an allowed source
 // scores nothing: every scene is a miss, not measured, and there are no results.
 export function boardCategory(board) {
-	if (board.client?.source !== ALLOWED_SOURCE) return unmeasuredBoard(board);
+	if (!ALLOWED_SOURCES.includes(board.client?.source)) return unmeasuredBoard(board);
 	const odd = board.cases.filter((c) => !SCORED.has(c.status) && !UNSCORED[c.status] && c.status !== STALE);
 	if (odd.length) throw new Error(`board: ${odd[0].group}/${odd[0].name} has status ${odd[0].status}: run the board again`);
 	const groups = [];
@@ -123,6 +126,7 @@ export function boardCategory(board) {
 			how: [
 				board.rule,
 				`Measured on r-object ${board.r_object.slice(0, 7)} against ${board.client.studio}, at graphics quality ${quality.size > 1 ? '21 but in the quality scenes' : [...quality][0]}.`,
+				...(board.client.source === AUTOMATION ? [`Maintainers recorded the Roblox frames with ${AUTOMATION_TOOL}.`] : []),
 				...tried,
 				`${near} of the ${differs.length} scenes that differ are near the floor: under 0.1 % of their pixels past it, or none more than 3/255 past it.`,
 				...notScored,
@@ -148,7 +152,7 @@ function unmeasuredBoard(board) {
 			name: 'Scenes',
 			match: 'Scenes r-object draws the same as Roblox.',
 			how: [
-				`None of these ${board.cases.length} scenes is measured. Their Roblox frames (${board.measured.slice(0, 10)}, r-object ${board.r_object.slice(0, 7)}) were taken with a capture setup r-object no longer accepts as a source, so each counts as a miss until it is recorded again in an unmodified Roblox Studio through its public API.`,
+				`None of these ${board.cases.length} scenes is measured. Their Roblox frames (${board.measured.slice(0, 10)}, r-object ${board.r_object.slice(0, 7)}) were taken with a capture setup r-object no longer accepts as a source, so each counts as a miss until it is recorded again from a source CONTRIBUTING.md allows.`,
 				'The scenes themselves stay: tools/board draws them with r-object to show what a change does.',
 			],
 			groups,

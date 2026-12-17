@@ -9,14 +9,15 @@
 // Three categories. Documented: what Roblox's API reference documents about the classes r-object draws
 // (documented.json, from documented.py), each property, enum item and method a case, and the Studio recordings still to
 // be made (probes.json); the tests of DOC_TESTS, whose expected values come from the docs or from a recording of an
-// unmodified Studio through its public API, match the members they quote when they pass. Scenes: the scene board's
+// unmodified Studio through its public API or one maintainers made with our own automation tool, match the members they quote when they pass. Scenes: the scene board's
 // (tools/board/README.md), from --board. Measured rules: the render tests of MODULES, held to a Roblox client's frames;
-// a module counts as measured only when its frames are a Studio recording (its header names studio-harness).
+// a module counts as measured only when its frames are a Studio recording (its header names studio-harness, or
+// studio-automation for our own automation tool's).
 // --repo and --commit default to CI's GITHUB_REPOSITORY and GITHUB_SHA.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardCategory } from '../board/page.mjs';
+import { AUTOMATION_TOOL, boardCategory } from '../board/page.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = 'crates/r-object/src';
@@ -60,7 +61,7 @@ export const DOC_TESTS = [
 	['render::docs_surfaces_tests', 'render/docs_surfaces_tests.rs', 'surfaces'],
 ];
 
-const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
+const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again from a source CONTRIBUTING.md allows';
 
 // `ok`, `failed` or `ignored` per test name, from every log in `dir`
 export function readLogs(dir) {
@@ -300,8 +301,8 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		match: 'What Roblox documents about the 3D objects r-object draws, checked against the docs or a Studio recording.',
 		roblox: `Roblox's API reference (${src.repo} ${src.commit.slice(0, 8)}, Studio ${src.studio})`,
 		how: [
-			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in an unmodified Studio through its public API (each listed with "(Studio)").`,
-			`A test that quotes the docs, or reads a Studio recording made through the public API, is a case of its own and matches when it passes; it stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
+			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in Studio (each listed with "(Studio)").`,
+			`A test that quotes the docs, or reads a Studio recording made through the public API or by maintainers with ${AUTOMATION_TOOL}, is a case of its own and matches when it passes; it stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
 			...(aside ? [`${aside} of those sentences are about something no renderer can show: ${NOT_RENDERED.join(', ')}. Each is listed on its area's page as not scored, with its reason, and is in no total.`] : []),
 			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
 		],
@@ -312,13 +313,15 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 export function collect(results, { repo, commit, measured = new Date().toISOString(), board = null }) {
 	const version = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(ROOT, 'Cargo.toml'), 'utf8'))?.[1] ?? null;
 	const groups = [];
+	const automated = [];
 	for (const [module, name] of MODULES) {
 		const path = `${SRC}/render/${module}.rs`;
 		const source = readFileSync(join(ROOT, path), 'utf8');
 		const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
-		if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
-		// (a module's frames count only when they are a Studio recording through the public API)
-		const recorded = /studio-harness/.test(header);
+		if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness|studio-automation/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
+		// (a module's frames count only when they are a Studio recording through the public API, or our own automation tool's)
+		const recorded = /studio-harness|studio-automation/.test(header);
+		if (/studio-automation/.test(header)) automated.push(name);
 		const prefix = `render::${module}::`;
 		const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && result !== 'ignored');
 		if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
@@ -347,8 +350,9 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 			name: 'Measured rules',
 			match: 'Rules measured on Roblox that r-object follows.',
 			how: [
-				'A test matches when its pixels are within tolerance of a Roblox Studio recording of the same scene made through the public API.',
-				'The tests here were written against frames of a Roblox client taken with a capture setup r-object no longer accepts as a source. Until their scenes are recorded again in an unmodified Studio, none counts as a match; the tests still guard r-object\'s pixels against regressions.',
+				'A test matches when its pixels are within tolerance of a Roblox Studio recording of the same scene, made through the public API unless said otherwise here.',
+				...(automated.length ? [`Maintainers recorded the scenes of ${automated.join(', ')} with ${AUTOMATION_TOOL}.`] : []),
+				'Tests marked not measured were written against frames of a Roblox client taken with a capture setup r-object no longer accepts as a source. Until their scenes are recorded again from a source CONTRIBUTING.md allows, none counts as a match; the tests still guard r-object\'s pixels against regressions.',
 			],
 			groups,
 		}],
