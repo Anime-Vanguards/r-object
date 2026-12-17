@@ -213,7 +213,7 @@ export function decides(doc, probes) {
 export const ignoredNote = (reason) => (reason.startsWith('pending Studio') ? `not measured: ${reason}` : `known to differ: ${reason}`);
 
 // What a documented sentence may be about for no renderer to be able to show it (not-rendered.json)
-export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour'];
+export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour', 'localization'];
 
 // The cases of not-rendered.json by name, each named as documented.json names it and of one of NOT_RENDERED's kinds
 export function notRendered(list, areas) {

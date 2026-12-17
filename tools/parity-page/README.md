@@ -47,7 +47,7 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   the suite stays green and the page lists it as a miss with that reason. One that passes only through a value no accepted
   source backs goes in as `#[ignore = "pending Studio recording <probe>: <reason>"]`, a miss listed as not measured.
   `not-rendered.json` names the sentences no renderer can show, each with its kind (networking, physics, performance
-  advice, page text or Studio editor behaviour, which is what Studio's tools do when inserting: `collect.mjs` refuses any
+  advice, page text, localization or Studio editor behaviour, which is what Studio's tools do when inserting: `collect.mjs` refuses any
   other) and reason: the page lists them as not scored, outside the totals. A sentence a picture could show, however hard
   to pin down, stays a miss.
 - **Scenes:** the scene board's last comparison. A scene scores only when its Roblox frames come from an allowed source

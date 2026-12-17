@@ -149,6 +149,41 @@
 			"name": "parts/custom-terrain-materials: With default colors, solid materials match the color key, but changing or adding materials changes which pixels map to them.",
 			"kind": "Studio editor behaviour",
 			"reason": "which colours Studio's importer reads as which material"
+		},
+		{
+			"name": "Decal.LocalTransparencyModifier: The effects are only visible to the local player.",
+			"kind": "networking",
+			"reason": "which clients see a value, which a picture of one client does not show"
+		},
+		{
+			"name": "Decal.LocalTransparencyModifier: The effect is only visible to the LocalPlayer and will not replicate to the server.",
+			"kind": "networking",
+			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+		},
+		{
+			"name": "parts/solid-modeling: It's possible to call these methods on the client, but with some limitations.",
+			"kind": "networking",
+			"reason": "where a script may call the solid modeling methods; r-object draws the mesh an operation stored and runs none"
+		},
+		{
+			"name": "parts/index: By default, parts are rigid bodies that follow real-world physical mechanics, including gravity, collision, and momentum.",
+			"kind": "physics",
+			"reason": "how parts move and collide, which a picture of a place at rest does not show"
+		},
+		{
+			"name": "parts/textures-decals: Pixelated textures are stored uncompressed and stay fully loaded instead of streaming in at lower resolution, so they use more memory per pixel.",
+			"kind": "performance advice",
+			"reason": "what a pixelated texture costs in memory, with no effect on the picture"
+		},
+		{
+			"name": "parts/solid-modeling: Solid modeling operations can only work with watertight geometry.",
+			"kind": "Studio editor behaviour",
+			"reason": "which parts Studio's Union, Intersect and Negate tools accept; r-object draws the mesh an operation stored and runs none"
+		},
+		{
+			"name": "Decal.AutoLocalize: This property only applies to non-PBR decals.",
+			"kind": "localization",
+			"reason": "which decals the localization service may capture for translation, done before a place is drawn"
 		}
 	]
 }

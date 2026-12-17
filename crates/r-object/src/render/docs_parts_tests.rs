@@ -698,7 +698,7 @@ fn a_weld_surface_has_an_x_pattern() {
 	crossed(2);
 }
 
-/// devforum.roblox.com/t/changes-to-part-surfaces/334420: "Stud, Inlet, Universal, Weld, and Glue Surface textures will only appear on
+/// https://devforum.roblox.com/t/changes-to-part-surfaces/334420: "Stud, Inlet, Universal, Weld, and Glue Surface textures will only appear on
 /// Plastic material parts".
 #[test]
 fn only_plastic_shows_surface_textures() {

@@ -869,6 +869,32 @@
 				"A part inside Camera.NearPlaneZ"
 			],
 			"scenes": 8
+		},
+		{
+			"probe": "3d-surface/audit-texture-offsets",
+			"page": "surfaces",
+			"cases": [
+				"Texture without an offset, 4 studs a tile",
+				"Texture.OffsetStudsU 1 of a 4 stud tile",
+				"Texture.OffsetStudsV 1 of a 4 stud tile"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-empty-meshes",
+			"page": "meshes",
+			"cases": [
+				"FileMesh without a MeshId",
+				"SpecialMesh of MeshType FileMesh without a MeshId",
+				"PartOperation.RenderFidelity set to Performance"
+			]
+		},
+		{
+			"probe": "3d-surface/audit-shadow-receivers",
+			"page": "parts",
+			"cases": [
+				"A shadow cast upon a part with CastShadow true",
+				"A shadow cast upon a part with CastShadow false"
+			]
 		}
 	]
 }
