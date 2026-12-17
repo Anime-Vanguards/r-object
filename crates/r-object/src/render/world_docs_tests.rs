@@ -975,6 +975,10 @@ fn frame(color: [i32; 3], size: UDim2) -> InstanceBuilder {
 
 const ORANGE: [i32; 3] = [200, 120, 60];
 
+// The GUIs of the world. These tests are of r-object's own part: where it places a SurfaceGui or BillboardGui, how large, how lit,
+// over or under what, and cut at its canvas. Their GUIs hold plain Frames, which plain_frames.rs fills: what r-interface draws
+// inside the surface is not tested here.
+
 /// A world GUI of `class` with an orange Frame all over it.
 fn gui(class: &str) -> InstanceBuilder {
 	let builder = InstanceBuilder::new(class).with_child(frame(ORANGE, udim2(1.0, 0, 1.0, 0)));
@@ -1014,7 +1018,7 @@ fn on_top(class: &str) {
 /// like other 3D content and is occluded by other 3D objects. When set to true, the BillboardGui always renders on top of 3D content and the
 /// appearance changes significantly: Colors match how they appear inside a ScreenGui."
 #[test]
-fn a_billboard_always_on_top_shows_through_a_wall() {
+fn a_billboard_always_on_top_shows_through_a_wall_with_plain_frames() {
 	on_top("BillboardGui");
 }
 
@@ -1023,7 +1027,7 @@ fn a_billboard_always_on_top_shows_through_a_wall() {
 /// content and is occluded by other 3D objects. When set to true, the SurfaceGui always renders on top of 3D content and the appearance
 /// changes significantly: Colors match how they appear inside a ScreenGui."
 #[test]
-fn a_surface_gui_always_on_top_shows_through_a_wall() {
+fn a_surface_gui_always_on_top_shows_through_a_wall_with_plain_frames() {
 	on_top("SurfaceGui");
 }
 
@@ -1049,7 +1053,7 @@ fn brightness(class: &str) {
 /// is 0."; it "has no effect when either LightInfluence is 1 or AlwaysOnTop is true"; BillboardGui.AlwaysOnTop: "Brightness has no effect.";
 /// BillboardGui.Brightness: "By default, this property is 1 and can be set to any number between 0 and 1000."
 #[test]
-fn a_billboards_brightness_scales_its_light() {
+fn a_billboards_brightness_scales_its_light_with_plain_frames() {
 	brightness("BillboardGui");
 }
 
@@ -1057,7 +1061,7 @@ fn a_billboards_brightness_scales_its_light() {
 /// 0."; it "has no effect when either LightInfluence is 1 or AlwaysOnTop is true"; SurfaceGui.AlwaysOnTop: "Brightness has no effect.";
 /// SurfaceGui.Brightness: "By default, this property is 1 and can be set to any number between 0 and 1000."
 #[test]
-fn a_surface_guis_brightness_scales_its_light() {
+fn a_surface_guis_brightness_scales_its_light_with_plain_frames() {
 	brightness("SurfaceGui");
 }
 
@@ -1075,7 +1079,7 @@ fn light_influence(class: &str) {
 /// this to 1 means that surrounding lighting has complete control over the appearance, while setting it to 0 means that the lighting has no
 /// effect."
 #[test]
-fn a_billboard_takes_as_much_light_as_its_light_influence() {
+fn a_billboard_takes_as_much_light_as_its_light_influence_with_plain_frames() {
 	light_influence("BillboardGui");
 }
 
@@ -1083,7 +1087,7 @@ fn a_billboard_takes_as_much_light_as_its_light_influence() {
 /// this to 1 means that surrounding lighting has complete control over the appearance, while setting it to 0 means that the lighting has no
 /// effect."
 #[test]
-fn a_surface_gui_takes_as_much_light_as_its_light_influence() {
+fn a_surface_gui_takes_as_much_light_as_its_light_influence_with_plain_frames() {
 	light_influence("SurfaceGui");
 }
 
@@ -1101,7 +1105,7 @@ fn shows_from(studio: &Studio, class: &str, max_distance: Option<f32>, away: f32
 /// far from the camera the BillboardGui will be displayed before it stops rendering. A value of 0 or inf (default) means there is no limit
 /// and it will render infinitely far away."
 #[test]
-fn a_billboard_stops_rendering_past_its_max_distance() {
+fn a_billboard_stops_rendering_past_its_max_distance_with_plain_frames() {
 	let studio = Studio::new("world-max-distance-billboard");
 	assert!(shows_from(&studio, "BillboardGui", Some(100.0), 90.0) && !shows_from(&studio, "BillboardGui", Some(100.0), 110.0));
 	for limit in [Some(0.0), Some(f32::INFINITY), None] {
@@ -1113,7 +1117,7 @@ fn a_billboard_stops_rendering_past_its_max_distance() {
 /// from the camera the SurfaceGui will be displayed before it stops rendering. A value of 0 means there is no limit and it will render
 /// infinitely far away."
 #[test]
-fn a_surface_gui_stops_rendering_past_its_max_distance() {
+fn a_surface_gui_stops_rendering_past_its_max_distance_with_plain_frames() {
 	let studio = Studio::new("world-max-distance-surface");
 	assert!(shows_from(&studio, "SurfaceGui", Some(100.0), 90.0) && !shows_from(&studio, "SurfaceGui", Some(100.0), 110.0));
 	assert!(shows_from(&studio, "SurfaceGui", Some(0.0), 5_000.0), "0 is no limit");
@@ -1122,7 +1126,7 @@ fn a_surface_gui_stops_rendering_past_its_max_distance() {
 /// SurfaceGui.MaxDistance: "The default value of 1000 works fine for most cases."
 #[test]
 #[ignore = "known failing: a SurfaceGui without a MaxDistance takes the class's own default, 0 (no limit), not the 1000 the page states"]
-fn a_surface_gui_stops_rendering_past_1000_studs_by_default() {
+fn a_surface_gui_stops_rendering_past_1000_studs_by_default_with_plain_frames() {
 	let studio = Studio::new("world-max-distance-default");
 	assert!(shows_from(&studio, "SurfaceGui", None, 900.0) && !shows_from(&studio, "SurfaceGui", None, 1_100.0));
 }
@@ -1131,7 +1135,7 @@ fn a_surface_gui_stops_rendering_past_1000_studs_by_default() {
 /// +Z, -X, -Y and -Z sides: NormalId.Right (SurfaceGuiBase.Face), NormalId.Top (SurfaceGuiBase.Face), NormalId.Back (SurfaceGuiBase.Face),
 /// NormalId.Left (SurfaceGuiBase.Face), NormalId.Bottom (SurfaceGuiBase.Face) and NormalId.Front (SurfaceGuiBase.Face).
 #[test]
-fn a_surface_gui_is_on_its_face() {
+fn a_surface_gui_is_on_its_face_with_plain_frames() {
 	let studio = Studio::new("world-gui-face");
 	for face in 0..6u32 {
 		let mut model = ModelBuilder::new("Docs");
@@ -1146,7 +1150,7 @@ fn a_surface_gui_is_on_its_face() {
 
 /// SurfaceGuiBase.Adornee: "BasePart on which to apply the SurfaceGui, overriding the default parent association."
 #[test]
-fn a_surface_gui_is_on_its_adornee_before_its_parent() {
+fn a_surface_gui_is_on_its_adornee_before_its_parent_with_plain_frames() {
 	let studio = Studio::new("world-surface-adornee");
 	for adorn in [false, true] {
 		let mut model = ModelBuilder::new("Docs");
@@ -1164,7 +1168,7 @@ fn a_surface_gui_is_on_its_adornee_before_its_parent() {
 /// BillboardGui.Adornee: "Sets the target BasePart or Attachment that the BillboardGui is positioned relative to, overriding the parent part
 /// or attachment."
 #[test]
-fn a_billboard_is_at_its_adornee_before_its_parent() {
+fn a_billboard_is_at_its_adornee_before_its_parent_with_plain_frames() {
 	let studio = Studio::new("world-billboard-adornee");
 	for (adornee, want) in [(0, [-2.0, 0.0]), (1, [2.0, 0.0]), (2, [2.0, 2.0])] {
 		let mut model = ModelBuilder::new("Docs");
@@ -1195,7 +1199,7 @@ fn placed(studio: &Studio, from: Vec3, size: Vec3, properties: &[(&str, Variant)
 /// BillboardGui.StudsOffset: "This property determines how the BillboardGui is offset from its Adornee in studs, relative to the Camera
 /// orientation."
 #[test]
-fn a_billboards_studs_offset_is_in_the_cameras_axes() {
+fn a_billboards_studs_offset_is_in_the_cameras_axes_with_plain_frames() {
 	let studio = Studio::new("world-studs-offset");
 	for from in [FRONT, SIDEWAYS, Vec3::Z, Vec3::ONE.normalize()] {
 		let [right, up, ..] = placed(&studio, from, Vec3::ONE, &[("StudsOffset", Vector3::new(2.0, 1.0, 0.0).into())]);
@@ -1206,7 +1210,7 @@ fn a_billboards_studs_offset_is_in_the_cameras_axes() {
 /// BillboardGui.ExtentsOffset: "This property determines how the BillboardGui is offset from its Adornee, relative to the Camera
 /// orientation, in units half the dimensions of the model's Camera-aligned bounding box."
 #[test]
-fn a_billboards_extents_offset_is_in_halves_of_its_adornees_box() {
+fn a_billboards_extents_offset_is_in_halves_of_its_adornees_box_with_plain_frames() {
 	let studio = Studio::new("world-extents-offset");
 	// a part 4 x 3 x 6: 4 wide from the front, 6 from the side
 	for (from, offset, want) in [(FRONT, [1.0, 1.0], [2.0, 1.5]), (SIDEWAYS, [1.0, 1.0], [3.0, 1.5]), (FRONT, [-0.5, 0.0], [-1.0, 0.0])] {
@@ -1218,7 +1222,7 @@ fn a_billboards_extents_offset_is_in_halves_of_its_adornees_box() {
 /// BillboardGui.SizeOffset: "A 2D offset in size-relative units that acts like an anchor point.": half its size moves a billboard's edge to
 /// where its middle was, whatever its size.
 #[test]
-fn a_billboards_size_offset_moves_it_by_its_size() {
+fn a_billboards_size_offset_moves_it_by_its_size_with_plain_frames() {
 	let studio = Studio::new("world-size-offset");
 	for [wide, tall] in [[1.0f32, 2.0], [3.0, 1.0]] {
 		let [right, up, width, height] = placed(&studio, FRONT, Vec3::ONE, &[("Size", udim2(wide, 0, tall, 0).into()), ("SizeOffset", Vector2::new(0.5, 0.5).into())]);
@@ -1231,7 +1235,7 @@ fn a_billboards_size_offset_moves_it_by_its_size() {
 /// property set the billboard's stud size in 3D space."; BillboardGui: "While the offset components work the same, the scale components are
 /// used as stud sizes in 3D space."
 #[test]
-fn a_billboards_size_is_studs_and_pixels() {
+fn a_billboards_size_is_studs_and_pixels_with_plain_frames() {
 	let studio = Studio::new("world-billboard-size");
 	let wide = |size: UDim2, away: f32| {
 		let scene = in_the_dark(boarded("BillboardGui", small_billboard().with_property("Size", size)));
@@ -1248,7 +1252,7 @@ fn a_billboards_size_is_studs_and_pixels() {
 
 /// BillboardGui.ClipsDescendants: "portions of GuiObjects that fall outside of the BillboardGui canvas borders will not be drawn."
 #[test]
-fn a_billboard_clips_what_is_outside_its_canvas() {
+fn a_billboard_clips_what_is_outside_its_canvas_with_plain_frames() {
 	let studio = Studio::new("world-billboard-clips");
 	let shown = |clips: bool, at: f32| {
 		let child = frame(ORANGE, udim2(1.0, 0, 1.0, 0)).with_property("Position", udim2(at, 0, 0.0, 0));
@@ -1276,7 +1280,7 @@ fn surface_widths(studio: &Studio, properties: &[(&str, Variant)]) -> [f32; 2] {
 /// FixedSize, the SurfaceGui renders with a fixed size set through CanvasSize."; SurfaceGui.CanvasSize: "The size of a "virtual screen" in
 /// "virtual pixels" which makes SurfaceGuis pixel-to-pixel compatible with ScreenGuis."
 #[test]
-fn a_fixed_size_surface_gui_is_canvas_size_pixels_across() {
+fn a_fixed_size_surface_gui_is_canvas_size_pixels_across_with_plain_frames() {
 	let studio = Studio::new("world-canvas-size");
 	for (canvas, studs) in [(200.0f32, 2.0), (400.0, 1.0)] {
 		let [pixels, whole] = surface_widths(&studio, &[("SizingMode", Enum::from_u32(0).into()), ("CanvasSize", Vector2::new(canvas, 400.0).into()), ("PixelsPerStud", 25.0f32.into())]);
@@ -1288,7 +1292,7 @@ fn a_fixed_size_surface_gui_is_canvas_size_pixels_across() {
 /// on PixelsPerStud and the surface's size in studs."
 #[test]
 #[ignore = "known failing: a SurfaceGui without a SizingMode takes the class's own default, FixedSize, not the PixelsPerStud the page states"]
-fn a_surface_gui_has_pixels_per_stud_by_default() {
+fn a_surface_gui_has_pixels_per_stud_by_default_with_plain_frames() {
 	let studio = Studio::new("world-sizing-mode-default");
 	let [pixels, _] = surface_widths(&studio, &[("CanvasSize", Vector2::new(800.0, 800.0).into()), ("PixelsPerStud", 50.0f32.into())]);
 	assert!(near(pixels, 2.0), "100 pixels at 50 a stud: {pixels} studs");
@@ -1298,7 +1302,7 @@ fn a_surface_gui_has_pixels_per_stud_by_default() {
 /// This property determines the density of pixels used for each world-space stud to render the contents of the SurfaceGui. Higher values
 /// will cause the various GuiObjects within to appear smaller if they are kept the same size."
 #[test]
-fn a_surface_gui_has_its_pixels_per_stud() {
+fn a_surface_gui_has_its_pixels_per_stud_with_plain_frames() {
 	let studio = Studio::new("world-pixels-per-stud");
 	for (density, studs) in [(50.0f32, 2.0), (100.0, 1.0)] {
 		let [pixels, whole] = surface_widths(&studio, &[("SizingMode", Enum::from_u32(1).into()), ("PixelsPerStud", density.into()), ("CanvasSize", Vector2::new(123.0, 45.0).into())]);
@@ -1309,7 +1313,7 @@ fn a_surface_gui_has_its_pixels_per_stud() {
 /// SurfaceGui.SizingMode: "Determines whether the SurfaceGui will render at a fixed size or scale with its size in studs.": on a face
 /// twice as wide, 100 pixels are twice as many studs at a fixed size and as many as before by Enum.SurfaceGuiSizingMode.PixelsPerStud.
 #[test]
-fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas() {
+fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas_with_plain_frames() {
 	let studio = Studio::new("world-sizing-mode");
 	let studs = |mode: u32, width: f32| {
 		let mut model = ModelBuilder::new("Docs");
@@ -1327,7 +1331,7 @@ fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas() {
 /// SurfaceGui.ZOffset: "Layers this SurfaceGui in relation to others on the same face (changing this does not visually "lift" or "sink" a
 /// SurfaceGui from the surface)."
 #[test]
-fn a_surface_guis_z_offset_layers_it_without_lifting_it() {
+fn a_surface_guis_z_offset_layers_it_without_lifting_it_with_plain_frames() {
 	let studio = Studio::new("world-z-offset");
 	let blue_over = |orange: f32, blue: f32| {
 		let mut model = ModelBuilder::new("Docs");

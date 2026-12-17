@@ -1,6 +1,7 @@
 //! A stand-in for r-interface in tests: it fills Frames with their BackgroundColor3 and draws nothing else, so that what r-object
 //! itself does with a SurfaceGui or BillboardGui (where it is, how large, how lit, over or under what) shows in a picture on a
-//! machine without r-interface. What GUI objects look like is r-interface's to test.
+//! machine without r-interface. It ignores ClipsDescendants, so a GUI cut at its canvas is r-object's doing. What GUI objects look
+//! like, and what r-interface draws inside the surface, is r-interface's to test.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,12 +31,12 @@ struct Sheet {
 }
 
 impl Sheet {
-	/// Fills the pixels whose middles are in `rect` and `clip`.
-	fn fill(&mut self, rect: Rect, clip: Rect, color: Color3) {
+	/// Fills the pixels whose middles are in `rect`.
+	fn fill(&mut self, rect: Rect, color: Color3) {
 		let height = self.rows.len() / 4 / self.width;
 		let first = |low: f64, size: usize| ((low - 0.5).ceil().max(0.0) as usize).min(size);
-		let [left, top] = [first(rect[0].max(clip[0]), self.width), first(rect[1].max(clip[1]), height)];
-		let [right, bottom] = [first(rect[2].min(clip[2]), self.width), first(rect[3].min(clip[3]), height)];
+		let [left, top] = [first(rect[0], self.width), first(rect[1], height)];
+		let [right, bottom] = [first(rect[2], self.width), first(rect[3], height)];
 		for y in top..bottom {
 			for x in left..right {
 				let at = (y * self.width + x) * 4;
@@ -45,7 +46,7 @@ impl Sheet {
 	}
 
 	/// Draws what `parent`, at `within`, holds, on a canvas at `canvas`.
-	fn children(&mut self, dom: &WeakDom, parent: Ref, within: Rect, clip: Rect, canvas: Rect) {
+	fn children(&mut self, dom: &WeakDom, parent: Ref, within: Rect, canvas: Rect) {
 		for &child in dom.get_by_ref(parent).map_or(&[][..], |parent| parent.children()) {
 			let Some(frame) = dom.get_by_ref(child).filter(|child| child.class == "Frame") else {
 				continue;
@@ -66,15 +67,13 @@ impl Sheet {
 					Some(Variant::Color3uint8(color)) => Color3::from(*color),
 					_ => Color3::new(1.0, 1.0, 1.0),
 				};
-				self.fill(rect, clip, color);
+				self.fill(rect, color);
 				let past = [canvas[0] - rect[0], canvas[1] - rect[1], rect[2] - canvas[2], rect[3] - canvas[3]];
 				for (reach, past) in self.reach.iter_mut().zip(past) {
 					*reach = reach.max(past / self.scale);
 				}
 			}
-			let clips = matches!(frame.properties.get(&"ClipsDescendants".into()), Some(Variant::Bool(true)));
-			let inner = if clips { [clip[0].max(rect[0]), clip[1].max(rect[1]), clip[2].min(rect[2]), clip[3].min(rect[3])] } else { clip };
-			self.children(dom, child, rect, inner, if frame.name == "Canvas" { rect } else { canvas });
+			self.children(dom, child, rect, if frame.name == "Canvas" { rect } else { canvas });
 		}
 	}
 }
@@ -101,7 +100,7 @@ impl InProcess for PlainFrames {
 		let all = [0.0, 0.0, width, height];
 		for (index, &screen) in dom.root().children().iter().enumerate() {
 			sheet.reach = [0.0; 4];
-			sheet.children(&dom, screen, all, all, all);
+			sheet.children(&dom, screen, all, all);
 			reaches.push(serde_json::json!({ "displayOrder": index, "reach": sheet.reach }));
 		}
 		Ok((serde_json::json!({ "width": width as u64, "height": height as u64, "renderErrors": [], "summary": { "status": "ok", "transparent": true, "worldReach": reaches } }), sheet.rows))
