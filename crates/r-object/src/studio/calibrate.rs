@@ -3265,8 +3265,8 @@ pub fn material_tint() -> Experiment {
 			runs.push(Run { label: format!("{name}-{color_name}"), environment: flat_ambient(), camera: top_view(center + Vec3::Y) });
 		}
 	}
-	// Brick's colour map (alpha in the mortar) as a Regular MaterialVariant's
-	variant(&mut model, "RObjectOrganicTint", &[("ColorMap", "rbxassetid://105907702570155")], 8.0, false);
+	// Brick's colour map (alpha in the mortar; create.roblox.com/docs/parts/materials) as a Regular MaterialVariant's
+	variant(&mut model, "RObjectOrganicTint", &[("ColorMap", "rbxassetid://9920482813")], 8.0, false);
 	for (row, (color_name, color)) in colors.iter().enumerate() {
 		let center = Vec3::new(materials.len() as f32 * 100.0, 0.0, row as f32 * 100.0);
 		let part = model.part(&PartSpec { name: format!("Variant-{color_name}"), cframe: glam::Affine3A::from_translation(center), size: Vec3::new(36.0, 2.0, 36.0), color: *color, material: 256, ..Default::default() });
@@ -3988,15 +3988,16 @@ pub fn organic_maps() -> Experiment {
 	Experiment { name: "organic-maps".into(), model, probes: Vec::new(), runs }
 }
 
-/// Normal maps under the Organic pattern without metal: Sandstone's and Slate's packs as Organic
-/// MaterialVariants (8 studs per tile) on slabs, under flat light and a low sun. (Grass's and Rock's
-/// maps do not draw as a variant's: Studio shows plain Plastic.)
+/// Normal maps under the Organic pattern without metal: Sandstone's and Slate's maps
+/// (create.roblox.com/docs/parts/materials) as Organic MaterialVariants (8 studs per tile) on slabs,
+/// under flat light and a low sun. (Grass's and Rock's maps do not draw as a variant's: Studio shows
+/// plain Plastic.)
 pub fn organic_sun() -> Experiment {
 	let mut model = ModelBuilder::new("OrganicSun");
 	let mut runs = Vec::new();
 	let packs: [(&str, [(&str, &str); 3]); 2] = [
-		("sandstone", [("ColorMap", "rbxassetid://75311569459836"), ("NormalMap", "rbxassetid://86625778869912"), ("RoughnessMap", "rbxassetid://93308437897556")]),
-		("slate", [("ColorMap", "rbxassetid://87694454713126"), ("NormalMap", "rbxassetid://78438403538623"), ("RoughnessMap", "rbxassetid://111124347732838")]),
+		("sandstone", [("ColorMap", "rbxassetid://9920596120"), ("NormalMap", "rbxassetid://9439596530"), ("RoughnessMap", "rbxassetid://9439596711")]),
+		("slate", [("ColorMap", "rbxassetid://9920599782"), ("NormalMap", "rbxassetid://9439612514"), ("RoughnessMap", "rbxassetid://9439612733")]),
 	];
 	let low_sun = Environment { clock_time: 8.0, ..sun_only(2.0) };
 	for (index, (label, maps)) in packs.iter().enumerate() {

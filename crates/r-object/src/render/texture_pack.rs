@@ -6,7 +6,7 @@
 //!   <texturepack_version>2</texturepack_version>
 //!   <alphamode>2</alphamode>
 //!   <tiling>1</tiling>
-//!   <color>85077012310177</color>
+//!   <color>1111111111</color>
 //!   <normal>...</normal>
 //!   <roughness>...</roughness>
 //! </roblox>
@@ -82,19 +82,19 @@ mod tests {
 	#[test]
 	fn parses_maps_and_fields() {
 		let pack = parse(
-			b"<roblox>\n  <texturepack_version>2</texturepack_version>\n  <alphamode>2</alphamode>\n  <tiling>1</tiling>\n  <color>85077012310177</color>\n  <normal>123</normal>\n  <roughness>456</roughness>\n</roblox>",
+			b"<roblox>\n  <texturepack_version>2</texturepack_version>\n  <alphamode>2</alphamode>\n  <tiling>1</tiling>\n  <color>1111111111</color>\n  <normal>123</normal>\n  <roughness>456</roughness>\n</roblox>",
 		)
 		.unwrap();
-		assert_eq!(pack.color.as_deref(), Some("rbxassetid://85077012310177"));
+		assert_eq!(pack.color.as_deref(), Some("rbxassetid://1111111111"));
 		assert_eq!(pack.normal.as_deref(), Some("rbxassetid://123"));
 		assert_eq!(pack.metalness, None);
 		assert_eq!(pack.roughness.as_deref(), Some("rbxassetid://456"));
 		assert_eq!((pack.alpha_mode, pack.tiling, pack.usage), (2, 1, 0));
 		assert!(parse(b"<roblox></roblox>").is_err());
-		// a built-in material's pack (Foil's): a usage with an attribute, a normal map only
-		let pack = parse(b"<roblox>\n  <texturepack_version>2</texturepack_version>\n  <usage version=\"1\">3</usage>\n  <alphamode>2</alphamode>\n  <tiling>1</tiling>\n  <normal>138455279844761</normal>\n</roblox>").unwrap();
+		// a usage with an attribute, a normal map only
+		let pack = parse(b"<roblox>\n  <texturepack_version>2</texturepack_version>\n  <usage version=\"1\">3</usage>\n  <alphamode>2</alphamode>\n  <tiling>1</tiling>\n  <normal>2222222222</normal>\n</roblox>").unwrap();
 		assert_eq!((pack.usage, pack.alpha_mode, pack.tiling), (3, 2, 1));
-		assert_eq!(pack.normal.as_deref(), Some("rbxassetid://138455279844761"));
+		assert_eq!(pack.normal.as_deref(), Some("rbxassetid://2222222222"));
 		assert_eq!(pack.color, None);
 	}
 }

@@ -1,17 +1,16 @@
 """MaterialVariants: a variant by name on a part, as a material's override, StudsPerTile and MaterialPattern, with
-public uploaded maps (the two map sets r-object's fixtures/variant-maps.rbxmx measured; the client fetches them over the
-network and builds its own pack from each map's Original upload), and a variant with local rbxasset:// maps, which the
-client does not load for a variant."""
+the maps Roblox's materials page lists for Sandstone and Slate (create.roblox.com/docs/parts/materials), and a variant with
+local rbxasset:// maps, which the client does not load for a variant."""
 
 from kit import camera, case, cf, c3, e, floor, inst, part, rng, v3
 
 TITLE = "Material variants"
 ORDER = 4
 
-# public uploads: (ColorMap, NormalMap, RoughnessMap)
+# (ColorMap, NormalMap, RoughnessMap)
 SETS = {
-	"sandstone": ("rbxassetid://75311569459836", "rbxassetid://86625778869912", "rbxassetid://93308437897556"),
-	"slate": ("rbxassetid://87694454713126", "rbxassetid://78438403538623", "rbxassetid://111124347732838"),
+	"sandstone": ("rbxassetid://9920596120", "rbxassetid://9439596530", "rbxassetid://9439596711"),
+	"slate": ("rbxassetid://9920599782", "rbxassetid://9439612514", "rbxassetid://9439612733"),
 }
 LOCAL = "rbxasset://textures/SurfacesDefault.png"
 CLOSE = camera((3.2, 3.0, 4.2), (0, 1.5, 0), 50)

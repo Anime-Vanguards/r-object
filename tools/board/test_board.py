@@ -1,6 +1,7 @@
 """Tests of board.py: python tools/board/test_board.py"""
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -103,6 +104,24 @@ class Exclusive(unittest.TestCase):
 				self.assertEqual(board.exclusive_sessions(), [])
 		with mock.patch.object(board, "session_queue", return_value=None):
 			self.assertEqual(board.exclusive_sessions(), [])
+
+
+class Check(unittest.TestCase):
+	def check(self, **stale):
+		case = {"group": "shapes", "name": "block", "status": "stale", "reason": "its maps were replaced", **stale}
+		with tempfile.TemporaryDirectory() as folder:
+			frames = Path(folder) / "frames" / "shapes"
+			frames.mkdir(parents=True)
+			(frames / "block.client.webp").write_bytes(b"")
+			(Path(folder) / "board.json").write_text(json.dumps({"measured": "2026-12-09T00:00:00Z", "cases": [case]}), encoding="utf-8")
+			with mock.patch.object(board, "HERE", Path(folder)), contextlib.redirect_stdout(io.StringIO()):
+				board.cmd_check(None)
+
+	def test_a_stale_scene_gives_its_reason_and_keeps_no_pictures(self):
+		self.check()
+		for wrong in ({"frames": [{"src": "shapes/block.client.webp"}]}, {"reason": ""}):
+			with self.assertRaisesRegex(SystemExit, "stale scenes"):
+				self.check(**wrong)
 
 
 class Scripts(unittest.TestCase):

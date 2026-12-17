@@ -7,6 +7,9 @@ lighting setting, the edges of what r-object draws, and a seeded fuzz set per gr
 made on 2026-12-09 on the r-object commit `board.json` names. It isn't updated any more, and the board has no commands to
 capture or score: it draws its scenes with r-object alone.
 
+A scene changed since then no longer matches its pictures. `board.json` marks it `"status": "stale"` with the reason and
+without pictures or scores, and it counts as a miss until it is recorded again.
+
 ## Running it
 
 ```

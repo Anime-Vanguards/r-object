@@ -439,7 +439,11 @@ def cmd_check(a):
 	bad = [f["src"] for r in board["cases"] for f in r.get("frames", []) if not FRAME_SRC.fullmatch(f["src"])]
 	if bad:
 		raise SystemExit(f"board: {len(bad)} frame paths the parity page refuses: {bad[:5]}")
-	print(f"board: board.json has {len(board['cases'])} scenes, measured {board['measured'][:10]}, and their frames")
+	stale = [r for r in board["cases"] if r["status"] == "stale"]
+	wrong = [f"{r['group']}/{r['name']}" for r in stale if r.get("frames") or not r.get("reason")]
+	if wrong:
+		raise SystemExit(f"board: {len(wrong)} stale scenes keep pictures that don't match them, or give no reason: {wrong[:5]}")
+	print(f"board: board.json has {len(board['cases'])} scenes, measured {board['measured'][:10]}, {len(stale)} of them stale, and their frames")
 
 
 def cmd_list(a):

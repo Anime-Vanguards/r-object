@@ -58,6 +58,8 @@ const UNSCORED = {
 	uncaptured: ['no client frames of it yet', 'with no client frames yet'],
 };
 const SCORED = new Set(['matches', 'differs']);
+// A scene that was changed after it was recorded: a miss with its reason, and no pictures (README.md)
+const STALE = 'stale';
 
 // The only source whose frames may score a scene: an unmodified Roblox Studio recorded through its public API
 // (r-interface's studio-harness). board.json names its client's source in `client.source`.
@@ -69,7 +71,7 @@ const NOT_MEASURED = 'not measured: the Roblox frames it was compared with came 
 // scores nothing: every scene is a miss, not measured, and there are no results.
 export function boardCategory(board) {
 	if (board.client?.source !== ALLOWED_SOURCE) return unmeasuredBoard(board);
-	const odd = board.cases.filter((c) => !SCORED.has(c.status) && !UNSCORED[c.status]);
+	const odd = board.cases.filter((c) => !SCORED.has(c.status) && !UNSCORED[c.status] && c.status !== STALE);
 	if (odd.length) throw new Error(`board: ${odd[0].group}/${odd[0].name} has status ${odd[0].status}: run the board again`);
 	const groups = [];
 	const results = {};
@@ -82,6 +84,10 @@ export function boardCategory(board) {
 		const unscored = [];
 		results[title] = {};
 		for (const c of cases) {
+			if (c.status === STALE) {
+				failing.push({ name: c.name, path, note: c.reason });
+				continue;
+			}
 			if (!SCORED.has(c.status)) {
 				unscored.push({ name: c.name, path, reason: c.reason ?? UNSCORED[c.status][0] });
 				continue;
@@ -134,7 +140,7 @@ function unmeasuredBoard(board) {
 		const path = `tools/board/groups/${id.replaceAll('-', '_')}.py`;
 		const cases = board.cases.filter((c) => c.group === id);
 		if (!cases.length) continue;
-		groups.push({ name: title, total: cases.length, match: 0, failing: cases.map((c) => ({ name: c.name, path, note: NOT_MEASURED })), passing: [] });
+		groups.push({ name: title, total: cases.length, match: 0, failing: cases.map((c) => ({ name: c.name, path, note: c.status === STALE ? c.reason : NOT_MEASURED })), passing: [] });
 	}
 	return {
 		category: {

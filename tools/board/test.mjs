@@ -149,6 +149,23 @@ test('a board whose client is not an allowed source scores nothing: every scene 
 	assert.equal(boardCategory(old).category.groups[0].match, 0);
 });
 
+test('a scene changed after it was recorded is a miss with its reason and no pictures, whatever the board\'s client', () => {
+	const changed = { group: 'shapes', name: 'wedge', size: [640, 360], quality: 21, status: 'stale', reason: 'stale: its maps were replaced' };
+	const miss = { name: 'wedge', path: 'tools/board/groups/shapes.py', note: 'stale: its maps were replaced' };
+	const measured = board([scene('shapes', 'block'), changed]);
+	const { category } = boardCategory(measured);
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2]]);
+	assert.deepEqual(category.groups[0].failing, [miss]);
+	const { data, results } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: measured });
+	assert.deepEqual(validate(data), []);
+	assert.deepEqual(validateResults(data, results), []);
+	delete measured.client.source;
+	const unmeasured = boardCategory(measured).category.groups[0];
+	assert.deepEqual([unmeasured.match, unmeasured.total], [0, 2]);
+	assert.deepEqual(unmeasured.failing[1], miss);
+	assert.match(unmeasured.failing[0].note, /^not measured: /);
+});
+
 test('r-object\'s parity data puts the documented behaviour first, then the scenes, and passes the page\'s own checks', () => {
 	const { data, results } = collect(allLogs(), {
 		repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', measured: '2026-12-08T12:00:00Z',

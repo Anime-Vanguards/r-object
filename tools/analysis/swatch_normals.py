@@ -1,6 +1,6 @@
 """Normal-map check on the material-swatches low-sun captures: the capture's radiance against the
 Lambert shading each candidate normal map predicts (times its colour map, if any) on the slab's top
-face, where u runs along -X and v along -Z (face_mapping.py) and the sun comes from +X at 27°.
+face, where u runs along -X and v along -Z and the sun comes from +X at 27°.
 
     python tools/analysis/swatch_normals.py <material>=<pack id>[:<studs per tile>][,...] ...
 
