@@ -98,7 +98,8 @@ pub(crate) const LONGEST_LIFE: f32 = 20.0;
 const LIFE_EDGE: f32 = 1e-5;
 
 /// How far past a whole frame an unblended OneShot, Loop or PingPong flipbook's position must be to show
-/// that frame: a Roblox client shows the frame before at a whole one (render::particles::flipbook).
+/// that frame: a Roblox client shows the frame before at a whole one (render::particles::flipbook). The frame it starts
+/// at shows from the start: "each particle begins at a random frame" (FlipbookStartRandom), the last one as often as the first.
 const FRAME_REACHED: f32 = 1e-4;
 
 /// Soft particles: a particle's opacity fades in over this many times its Size of view depth in front
@@ -603,8 +604,8 @@ fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, rng:
 				let frame = (position.floor() as u32).min(count - 1);
 				(frame, (frame + 1).min(count - 1), position.fract())
 			} else {
-				let position = start + (count as f32 - start).max(0.0) * life;
-				let frame = ((position - FRAME_REACHED).floor().max(0.0) as u32).min(count - 1);
+				let position = start + ((count as f32 - start).max(0.0) * life - FRAME_REACHED).max(0.0);
+				let frame = (position.floor() as u32).min(count - 1);
 				(frame, (frame + 1).min(count - 1), 0.0)
 			}
 		}
@@ -613,7 +614,7 @@ fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, rng:
 		2 => {
 			let period = 2 * (count - 1);
 			let position = start + age * framerate;
-			let reached = if emitter.flipbook_blend_frames { position } else { (position - FRAME_REACHED).max(0.0) };
+			let reached = if emitter.flipbook_blend_frames { position } else { start + (age * framerate - FRAME_REACHED).max(0.0) };
 			let step = reached.floor() as u32 % period;
 			let frame = if step < count { step } else { period - step };
 			let next = if step + 1 < count { step + 1 } else { period - (step + 1) % period };
@@ -655,7 +656,7 @@ fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, rng:
 		// and 13 at 18.0)
 		_ => {
 			let position = start + age * framerate;
-			let reached = if emitter.flipbook_blend_frames { position } else { (position - FRAME_REACHED).max(0.0) };
+			let reached = if emitter.flipbook_blend_frames { position } else { start + (age * framerate - FRAME_REACHED).max(0.0) };
 			let frame = reached.floor() as u32 % count;
 			(frame, (frame + 1) % count, position.fract())
 		}
@@ -1182,15 +1183,15 @@ fn eval_flipbook_cached(emitter: &ParticleEmitter, age: f32, lifetime: f32, inde
 				let frame = (position.floor() as u32).min(count - 1);
 				(frame, (frame + 1).min(count - 1), position.fract())
 			} else {
-				let position = start + (count as f32 - start).max(0.0) * life;
-				let frame = ((position - FRAME_REACHED).floor().max(0.0) as u32).min(count - 1);
+				let position = start + ((count as f32 - start).max(0.0) * life - FRAME_REACHED).max(0.0);
+				let frame = (position.floor() as u32).min(count - 1);
 				(frame, (frame + 1).min(count - 1), 0.0)
 			}
 		}
 		2 => {
 			let period = 2 * (count - 1);
 			let position = start + age * framerate;
-			let reached = if emitter.flipbook_blend_frames { position } else { (position - FRAME_REACHED).max(0.0) };
+			let reached = if emitter.flipbook_blend_frames { position } else { start + (age * framerate - FRAME_REACHED).max(0.0) };
 			let step = reached.floor() as u32 % period;
 			let frame = if step < count { step } else { period - step };
 			let next = if step + 1 < count { step + 1 } else { period - (step + 1) % period };
@@ -1206,7 +1207,7 @@ fn eval_flipbook_cached(emitter: &ParticleEmitter, age: f32, lifetime: f32, inde
 		}
 		_ => {
 			let position = start + age * framerate;
-			let reached = if emitter.flipbook_blend_frames { position } else { (position - FRAME_REACHED).max(0.0) };
+			let reached = if emitter.flipbook_blend_frames { position } else { start + (age * framerate - FRAME_REACHED).max(0.0) };
 			let frame = reached.floor() as u32 % count;
 			(frame, (frame + 1) % count, position.fract())
 		}
@@ -1930,12 +1931,25 @@ pub(super) struct ParticleGroup {
 	pub group: Arc<wgpu::BindGroup>,
 	/// Its texture loaded: one that did not draws no particle.
 	pub texture: bool,
+	/// Its texture's width and height, none for one that did not load or stands in for another.
+	pub texture_size: Option<(u32, u32)>,
 	/// Which of its layers draw.
 	pub layers: LayersLoaded,
 	/// Why its texture or a layer of it is not drawn, or is drawn from a stand-in, each by what it was loaded as: a
 	/// render reports each once, with the first emitter it is met on, and keeps them here for every emitter of the
 	/// group (the live fast path's cached entries, live_gpu::FastEffectBindings).
 	pub reasons: Arc<[(LoadedAs, String)]>,
+}
+
+/// FlipbookIncompatible's message for an emitter whose texture does not fit its flipbook, none for one that fits: "The flipbook
+/// texture size must be an exact multiple of the flipbook layout size"
+/// (create.roblox.com/docs/reference/engine/classes/ParticleEmitter#FlipbookIncompatible). It is of the emitter's own layout,
+/// so it is asked for each scene and not kept with the textures' bind groups, which emitters of other layouts share.
+pub(super) fn flipbook_incompatible(emitter: &ParticleEmitter, group: &ParticleGroup) -> Option<String> {
+	let (width, height) = group.texture_size?;
+	let (columns, rows) = emitter.flipbook_grid();
+	(width % columns.max(1) != 0 || height % rows.max(1) != 0)
+		.then(|| format!("{}: its {width} x {height} texture is incompatible with a {columns} x {rows} flipbook: the texture's size must be an exact multiple of the layout's", emitter.path))
 }
 
 /// What a particle texture was loaded as: an emitter's own by its key (None), a layer's by its key and use.
@@ -2124,6 +2138,7 @@ impl super::Renderer {
 				ParticleGroup {
 					group,
 					texture: matches!(texture, Some((_, Ok(_)))),
+					texture_size: texture.as_ref().and_then(|(_, load)| load.as_ref().ok()).filter(|texture| texture.stand_in.is_none()).map(|texture| (texture.width, texture.height)),
 					layers: LayersLoaded { detail: !failed(&detail), warp: !failed(&warp) },
 					reasons: [&texture, &detail, &warp].into_iter().flatten().filter_map(|(loaded_as, load)| Some((loaded_as.clone(), reason(load)?))).collect(),
 				}

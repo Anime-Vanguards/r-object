@@ -5987,6 +5987,7 @@ impl Renderer {
 		let (beam_textures, trail_textures) = (effects.beams.clone(), effects.trails.clone());
 		// views of their layers alone draw no particle: none is simulated for them (ViewRequest::layers_only),
 		// unless the scene has no part to frame and its effects' bounds frame it
+		stats.missing.extend(scene.particles.iter().zip(&effects.particles).filter_map(|(emitter, group)| particles::flipbook_incompatible(emitter, group)));
 		let live_serial = scene.live || clip.is_some_and(|c| c.live_gpu);
 		let particles = if geometry.bounds.is_some() && !views.is_empty() && views.iter().all(ViewRequest::layers_alone) {
 			let empty = Some(effects.particles.iter().map(|_| Vec::new()).collect());
