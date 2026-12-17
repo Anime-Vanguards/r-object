@@ -36,6 +36,11 @@
 			"reason": "what a texture costs in memory, with no effect on the picture"
 		},
 		{
+			"name": "Explosion.BlastRadius: This property determines the radius of the Explosion, in studs.",
+			"kind": "physics",
+			"reason": "how far an explosion pushes parts; the same page says \"The size of the Explosion's visual effect is the same regardless of BlastRadius\", which a test checks"
+		},
+		{
 			"name": "Explosion.Position: BaseParts will be influenced by the Explosion if they are within Explosion.BlastRadius studs of the explosion's position.",
 			"kind": "physics",
 			"reason": "which parts an explosion pushes, which the physics engine decides"
