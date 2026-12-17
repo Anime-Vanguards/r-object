@@ -1,7 +1,8 @@
 //! Light sources against Studio recordings taken through the public API (studio-harness, Studio 0.751.630, graphics quality
 //! level 21): each scene is rebuilt from the recording's own script, and the floor's levels are read at the recording's
 //! camera, in the same picture: the whole view Studio drew, with its glow, of which the recording keeps the middle. The
-//! expected levels are the means of 4x4 pixels of the recorded picture round the point, 0 to 255.
+//! expected levels are the means of 4x4 pixels of the recorded picture round the point, 0 to 255, unrounded: graphics adapters
+//! draw the same point a tenth of a level apart, so a rounded level can pass on one and fail on another.
 //!
 //! These hold what is right, and are not on the parity page: r-object's own constants for local lights and the built-in glow
 //! were fitted on these recordings (materials::LOCAL_LIGHT_WIDEN, bloom::BUILT_IN_GLOW, lights.wgsl POINT_SHADOW_WARP), so
