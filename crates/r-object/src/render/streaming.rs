@@ -1383,7 +1383,7 @@ mod tests {
 		for _ in 0..2 {
 			assert!(maps.pending(&renderer, "rbxasset://missing.png", TextureUse::Color, &held));
 			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml"));
-			assert!(renderer.surface_image(super::super::SURFACE_ALBEDO).err().unwrap().is::<Pending>());
+			assert!(renderer.surface_image(super::super::ORGANIC_NOISE).err().unwrap().is::<Pending>());
 		}
 		assert_eq!(receive.try_iter().count(), 3);
 		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);

@@ -265,6 +265,7 @@ mod shadow_reuse;
 pub mod r_interface;
 mod skinning;
 mod streaming;
+mod surface_atlas;
 pub use streaming::ReadAhead;
 mod texels;
 mod texture_files;
@@ -1322,10 +1323,6 @@ fn drawn_composited(part: &Part) -> bool {
 const ORGANIC_NOISE: &str = "rbxasset://textures/noise.dds";
 /// Studio's wang index: per cell of a Wang-tiled material (pre-2022), the atlas cell to show.
 const WANG_INDEX: &str = "rbxasset://textures/wangIndex.dds";
-/// Roblox's surface atlas (Studs, Glue / Weld, Inlet, Universal), albedo and DXT5nm normal
-/// (notes/render.md "Surfaces").
-const SURFACE_ALBEDO: &str = "rbxasset://textures/plastic/diffuse.dds";
-const SURFACE_NORMAL: &str = "rbxasset://textures/plastic/normal.dds";
 
 #[cfg(test)]
 mod surface_tests {
@@ -2230,6 +2227,8 @@ pub struct RendererInner {
 	cutout_bindless: Option<megabuffer::BindlessTable>,
 	/// Lazily compiled compute & render pipelines for GPU culling, effect occlusion, and particle/beam expansion
 	indirect_pipelines: Arc<indirect::IndirectPipelines>,
+	/// The surface types' shades and normals, made at their first use ([`surface_atlas`])
+	own_surfaces: std::sync::OnceLock<(Arc<GpuTexture>, Arc<GpuTexture>)>,
 	/// Optional CPU-only prewarmed resources consumed once on wake (`R_OBJECT_CPU_PREWARM=0` leaves empty)
 	prewarm: prewarm::CpuPrewarm,
 	/// When a live frame the GPU had no room for last let go of what the renderer keeps ([`Renderer::make_room`])
@@ -3811,6 +3810,7 @@ impl Renderer {
 				bindless,
 				cutout_bindless,
 				indirect_pipelines,
+				own_surfaces: Default::default(),
 				prewarm,
 				room_made: Mutex::new(None),
 				#[cfg(test)]
@@ -5029,6 +5029,17 @@ impl Renderer {
 			self.megabuffer.register(&self.gpu, &loaded, &cpu, lod0_pos);
 		}
 		Ok(loaded)
+	}
+
+	/// The surface types' art ([`surface_atlas`]).
+	fn own_surface_maps(&self) -> Result<(Arc<GpuTexture>, Arc<GpuTexture>)> {
+		if let Some(maps) = self.own_surfaces.get() {
+			return Ok(maps.clone());
+		}
+		let [shades, normals] = surface_atlas::images();
+		let upload = |label: &str, image: &r_object_image::Image| GpuTexture::upload(&self.gpu, label, image, TextureUse::Data).map(Arc::new);
+		let maps = (upload("surface shades", &shades)?, upload("surface normals", &normals)?);
+		Ok(self.own_surfaces.get_or_init(|| maps).clone())
 	}
 
 	fn load_union(&self, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>) -> Result<Arc<GpuMesh>> {
@@ -6258,19 +6269,13 @@ impl Renderer {
 		// the textures loaded whole below whose levels could not be read: not a failure the texture
 		// cache remembers
 		let mut remembered = true;
-		// without the atlas (no Studio install) surface types draw nothing
+		// surface types draw in r-object's own art, never a Studio install's (surface_atlas)
 		let mut surface_missing = None;
-		let surface_maps = scene
-			.parts
-			.iter()
-			.any(|part| surface_groups(part) != 0)
-			.then(|| {
-				let albedo = self.surface_image(SURFACE_ALBEDO);
-				let normal = self.surface_image(SURFACE_NORMAL);
-				remembered &= self.remembered(&albedo, SURFACE_ALBEDO) && self.remembered(&normal, SURFACE_NORMAL);
-				albedo.and_then(|albedo| normal.map(|normal| (albedo, normal))).map_err(|error| surface_missing = Some(format!("surface atlas: {error:#}"))).ok()
-			})
-			.flatten();
+		let surface_maps = if scene.parts.iter().any(|part| surface_groups(part) != 0) {
+			self.own_surface_maps().map_err(|error| surface_missing = Some(format!("surface types: {error:#}"))).ok()
+		} else {
+			None
+		};
 		let highlighted: std::collections::HashSet<usize> = scene.highlights.iter().flat_map(|highlight| highlight.parts.iter().copied()).collect();
 		let kept_glass: std::collections::HashSet<usize> = scene.kept_glass.iter().copied().collect();
 		let flags: Vec<u8> = (0..scene.parts.len()).map(|position| u8::from(highlighted.contains(&position)) | (u8::from(kept_glass.contains(&position)) << 1)).collect();

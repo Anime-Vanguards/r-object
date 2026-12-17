@@ -13,7 +13,7 @@
 // the opaque parts' depth (ForceField's contact glow; a 1x1 placeholder without ForceField)
 @group(0) @binding(8) var scene_depth: texture_depth_2d;
 @group(0) @binding(9) var organic_noise: texture_2d<f32>;
-// Roblox's surface atlas (Studs, Inlet, ...): albedo (DXT1) and normal (DXT5nm) tiles
+// the surface types' art (Studs, Inlet, ...), made in render::surface_atlas: shades, and normals with x in alpha and y in green
 @group(0) @binding(10) var surface_albedo: texture_2d<f32>;
 @group(0) @binding(11) var surface_normal: texture_2d<f32>;
 // Studio's wang index (pre-2022 Wang-tiled materials)
@@ -989,8 +989,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 	}
 	if (surface_group != 0u) {
-		// decoded with a square, relative to the tile's flat background (128): stud tops 1.14x,
-		// outlines 0.69x, Inlet floors 0.41x, whatever the part colour (surfaces: flat runs)
+		// 128 in render::surface_atlas's shades is the part's own colour, decoded with a square as part colours are
 		let tile = surface_albedo_texel * (255.0 / 128.0);
 		base *= tile * tile;
 	}
