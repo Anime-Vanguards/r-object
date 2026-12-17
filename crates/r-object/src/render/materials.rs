@@ -327,39 +327,28 @@ const MAPS_2022: [(u32, Maps); 39] = [
 	(2311, [Some("14108673018"), Some("14108674698"), Some("14108674894"), Some("14108675142")]), // Rubber
 ];
 
-/// The built-in materials' maps before 2022 (the same page, "Pre-2022 Base"; the materials that list lacks from the
-/// "Pre-2022" terrain list's top faces). The newer materials (Cardboard ... Rubber) show [`MAPS_2022`]'s in both.
-const MAPS_PRE2022: [(u32, Maps); 31] = [
+/// The built-in materials' maps before 2022 (the same page, "Pre-2022 Base"). The materials that list lacks show
+/// [`MAPS_2022`]'s on a part in both sets: the ones that were terrain's alone (Asphalt ... Snow), since "there are only 2022
+/// versions of these" whichever set a place uses (Roblox's announcement of the 2022 materials,
+/// https://devforum.roblox.com/t/1786221), and the newer ones (Cardboard ... Rubber).
+const MAPS_PRE2022: [(u32, Maps); 18] = [
 	(512, [Some("7547190453"), Some("7547190548"), Some("7547190619"), Some("7547303147")]), // Wood
 	(528, [Some("7547301709"), Some("7547188159"), Some("7547188891"), Some("7547332869")]), // WoodPlanks
 	(784, [Some("7547174345"), Some("7547176060"), None, Some("7547177213")]), // Marble
-	(788, [Some("7551975939"), Some("7547348152"), None, Some("7551977581")]), // Basalt
 	(800, [Some("7547297050"), Some("7547297808"), None, Some("7547298051")]), // Slate
-	(804, [Some("7551980711"), Some("7547320674"), None, Some("7551982079")]), // CrackedLava
 	(816, [Some("7546653328"), Some("7546653707"), None, Some("7546653868")]), // Concrete
-	(820, [Some("7547206319"), Some("7547670319"), None, Some("7547671387")]), // Limestone
 	(832, [Some("7547164400"), Some("7546654648"), None, Some("7547164660")]), // Granite
-	(836, [Some("7547678151"), Some("7547207799"), None, Some("7547207869")]), // Pavement
 	(848, [Some("7546648254"), Some("7546649654"), None, Some("7546650017")]), // Brick
 	(864, [Some("7547291174"), Some("7546645052"), None, Some("7547291306")]), // Pebble
 	(880, [Some("7546651802"), Some("7546652689"), None, Some("7546652892")]), // Cobblestone
-	(896, [Some("7546659890"), Some("7546660701"), None, Some("7547643804")]), // Rock
-	(912, [Some("7547202858"), Some("7547204511"), None, Some("7551954003")]), // Sandstone
 	(1040, [Some("7547183598"), Some("7547181182"), Some("7547184321"), Some("7547184588")]), // CorrodedMetal
 	(1056, [Some("7546654401"), Some("7546654536"), Some("7547162002"), Some("7547162137")]), // DiamondPlate
 	(1072, [Some("7546644642"), Some("7546644903"), Some("7546644642"), Some("7546644963")]), // Foil
 	(1088, [Some("7547178395"), Some("7547287997"), Some("7547288112"), Some("7547179082")]), // Metal
 	(1280, [Some("7547167347"), Some("7547168653"), None, Some("7547169207")]), // Grass
-	(1284, [Some("7546663659"), Some("7546664288"), None, Some("7546664614")]), // LeafyGrass
 	(1296, [Some("7547294684"), Some("7547294810"), None, Some("7547295087")]), // Sand
 	(1312, [Some("7547100606"), Some("7547100915"), None, Some("7547101072")]), // Fabric
-	(1328, [Some("7547315875"), Some("7547201338"), None, Some("7547316776")]), // Snow
-	(1344, [Some("7551972606"), Some("7552022188"), None, Some("7552023936")]), // Mud
-	(1360, [Some("7547348623"), Some("7547348887"), None, Some("7547349016")]), // Ground
-	(1376, [Some("7547349715"), Some("7547350415"), None, Some("7551984908")]), // Asphalt
-	(1392, [Some("7546666647"), Some("7547660879"), None, Some("7547661939")]), // Salt
 	(1536, [Some("7546644642"), Some("7547171198"), None, Some("7547171276")]), // Ice
-	(1552, [Some("7547646888"), Some("7551930815"), None, Some("7551932698")]), // Glacier
 	(1568, [Some("7547304577"), Some("7547304785"), None, Some("7547304892")]), // Glass
 ];
 
@@ -445,11 +434,6 @@ const fn pre_wang(material: u32, studs_per_tile: f32) -> BuiltInTextures {
 	BuiltInTextures { wang: true, ..pre(material, studs_per_tile) }
 }
 
-/// A pre-2022 material with the Organic pattern, at 8 studs per tile.
-const fn pre_organic(material: u32, noise: f32) -> BuiltInTextures {
-	BuiltInTextures { organic: Some(noise), ..pre(material, BUILT_IN_STUDS_PER_TILE) }
-}
-
 /// A pre-2022 material whose colour map blends to `1 / scale` times larger tiles by `depth` studs.
 const fn pre_far(material: u32, studs_per_tile: f32, scale: f32, depth: f32) -> BuiltInTextures {
 	BuiltInTextures { far: Some(FarTiling { scale, depth }), ..pre(material, studs_per_tile) }
@@ -462,50 +446,29 @@ const fn pre_far(material: u32, studs_per_tile: f32, scale: f32, depth: f32) -> 
 /// The capture Studio (0.741) had 64.
 const CONCRETE_PRE2022_FAR_DEPTH: f32 = 75.0;
 
-/// The built-in materials' tiling without `MaterialService.Use2022Materials`: the classic materials at 4-15 studs per
-/// tile, the terrain-type ones at 8. Tile sizes from autocorrelation peaks and whole-frame fits; Wang and far tilings from
-/// material-swatches, material-far and material-depths; the Organic noise frequencies are the 2022 materials' (not
-/// measured on these). Plastic's grain is [`DETAIL_PRE2022`]; SmoothPlastic, Neon and ForceField have no textures.
-const TEXTURES_PRE2022: [(u32, BuiltInTextures); 39] = [
+/// The tiling of the materials with maps of their own without `MaterialService.Use2022Materials` ([`MAPS_PRE2022`]): 4-15
+/// studs per tile. The rest look as with it ([`built_in_textures`]). Tile sizes from autocorrelation peaks and whole-frame
+/// fits; Wang and far tilings from material-swatches, material-far and material-depths. Plastic's grain is
+/// [`DETAIL_PRE2022`]; SmoothPlastic, Neon and ForceField have no textures.
+const TEXTURES_PRE2022: [(u32, BuiltInTextures); 18] = [
 	(512, pre(512, 5.0)),                          // Wood
 	(528, pre_wang(528, 8.0)),                     // WoodPlanks
 	(784, pre_wang(784, 10.0)),                    // Marble
-	(788, pre_organic(788, 0.05)),                 // Basalt
 	(800, pre_far(800, 10.0, 0.25, 72.0)),         // Slate
-	(804, pre(804, 8.0)),                          // CrackedLava
 	(816, pre_far(816, 20.0 / 3.0, 0.25, CONCRETE_PRE2022_FAR_DEPTH)), // Concrete
-	(820, pre_organic(820, 0.04)),                 // Limestone
 	(832, pre_far(832, 10.0, 0.25, FAR_DEPTH)),    // Granite
-	(836, pre(836, 8.0)),                          // Pavement
 	(848, pre_wang(848, 8.0)),                     // Brick
 	(864, pre(864, 10.0)),                         // Pebble
 	(880, pre_wang(880, 400.0 / 27.0)),            // Cobblestone
-	(896, pre_organic(896, 0.045)),                // Rock
-	(912, pre_organic(912, 0.03)),                 // Sandstone
 	(1040, pre_far(1040, 10.0, 0.5, FAR_DEPTH)),    // CorrodedMetal
 	(1056, pre(1056, 5.0)),                         // DiamondPlate
 	(1072, BuiltInTextures { normal_far: Some(FOIL_PRE2022_FAR), ..pre(1072, 10.0) }), // Foil (its relief as stored)
 	(1088, pre(1088, 5.0)),                         // Metal
 	(1280, pre_wang(1280, 400.0 / 39.0)),           // Grass
-	(1284, pre_organic(1284, 0.05)),                // LeafyGrass
 	(1296, pre(1296, 10.0)),                        // Sand
 	(1312, pre(1312, 20.0 / 3.0)),                  // Fabric
-	(1328, pre_organic(1328, 0.03)),                // Snow
-	(1344, pre_organic(1344, 0.03)),                // Mud
-	(1360, pre_organic(1360, 0.05)),                // Ground
-	(1376, pre_organic(1376, 0.03)),                // Asphalt
-	(1392, pre_far(1392, 8.0, 0.6, FAR_DEPTH)),     // Salt (FAR_2022's tiling: the engine's far weight as 2022 Salt's)
 	(1536, pre(1536, 10.0)),                        // Ice (a normal map; white colour)
-	(1552, pre_organic(1552, 0.03)),                // Glacier
 	(1568, BuiltInTextures { normal_strength: GLASS_PRE2022_NORMAL_STRENGTH, ..pre(1568, 4.0) }), // Glass
-	(2304, current(2304)),            // Cardboard
-	(2305, current(2305)),            // Carpet
-	(2306, current(2306)),            // CeramicTiles
-	(2307, current(2307)),            // ClayRoofTiles
-	(2308, current(2308)),         // RoofShingles
-	(2309, current(2309)),            // Leather
-	(2310, current(2310)),            // Plaster
-	(2311, current(2311)),            // Rubber
 ];
 
 /// A pre-2022 material's detail normal map: layer `layer` of [`DETAIL_MAPS`], `studs_per_tile` studs a tile from the
@@ -558,9 +521,10 @@ pub fn untextured_level(material: u32, use_2022: bool) -> f32 {
 	}
 }
 
-/// The textures a built-in material shows in a place with or without the 2022 materials.
+/// The textures a built-in material shows in a place with or without the 2022 materials. One without maps of its own before
+/// them shows the same in both ([`MAPS_PRE2022`]).
 pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTextures> {
-	if use_2022 {
+	if use_2022 || !MAPS_PRE2022.iter().any(|(value, _)| *value == material) {
 		MAPS_2022.iter().any(|(value, _)| *value == material).then(|| {
 			let textures = current(material);
 			BuiltInTextures {
@@ -676,8 +640,10 @@ mod tests {
 		assert!(TEXTURES_PRE2022.iter().all(|(_, textures)| textures.maps.iter().any(Option::is_some)));
 		let brick = built_in_textures(848, false).unwrap();
 		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, true));
-		// the newer materials look the same in both generations
-		assert_eq!(built_in_textures(2306, false), built_in_textures(2306, true));
+		// the newer materials look the same in both generations, and the ones that were terrain's alone
+		for material in [2306, 788, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
+			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
+		}
 		assert_eq!(built_in_textures(800, false).and_then(|slate| slate.far).map(|far| far.scale), Some(0.25));
 		// pre-2022 DiamondPlate keeps its colour map
 		assert_eq!(built_in_textures(1056, false).map(|textures| textures.skip_color), Some(false));

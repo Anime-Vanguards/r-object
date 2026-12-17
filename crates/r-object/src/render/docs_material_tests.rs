@@ -317,7 +317,19 @@ fn built_in(name: &str, use_2022: bool, light: impl FnOnce(&mut Environment)) ->
 /// Metalness map's metal under a white sky.
 #[track_caller]
 fn shows_its_documented_maps(name: &str, use_2022: bool) {
-	let table = if use_2022 { &MAPS_2022[..] } else { &MAPS_PRE_2022[..] };
+	shows_maps_of(if use_2022 { &MAPS_2022 } else { &MAPS_PRE_2022 }, name, use_2022);
+}
+
+/// In a place without the 2022 materials, a part of a material that was terrain's alone before them (the guide lists it under
+/// "Pre-2022 Terrain" and not under "Pre-2022 Base") shows its 2022 maps, the only ones it has on parts.
+#[track_caller]
+fn shows_its_only_maps(name: &str) {
+	assert!(MAPS_PRE_2022.iter().all(|(listed, _)| *listed != name), "{name} has maps of its own before 2022");
+	shows_maps_of(&MAPS_2022, name, false);
+}
+
+#[track_caller]
+fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool) {
 	let (_, maps) = table.iter().find(|(listed, _)| *listed == name).expect("a row of the table");
 	// (Foil and Ice share a ColorMap before 2022)
 	let index = table.iter().position(|(_, other)| other[0] == maps[0]).unwrap();
@@ -2215,4 +2227,121 @@ fn a_pre_2022_wood_part_shows_its_documented_maps() {
 #[test]
 fn a_pre_2022_wood_planks_part_shows_its_documented_maps() {
 	shows_its_documented_maps("WoodPlanks", false);
+}
+
+/// Material.Asphalt (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9930003046,
+/// Normal 9429449876, Roughness 9429450346.
+#[test]
+fn a_pre_2022_asphalt_part_shows_its_2022_maps() {
+	shows_its_only_maps("Asphalt");
+}
+
+/// Material.Basalt (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920482056,
+/// Normal 9438412214, Roughness 9438412457.
+#[test]
+fn a_pre_2022_basalt_part_shows_its_2022_maps() {
+	shows_its_only_maps("Basalt");
+}
+
+/// Material.CrackedLava (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920484943,
+/// Normal 9438508790, Roughness 9438509046.
+#[test]
+fn a_pre_2022_cracked_lava_part_shows_its_2022_maps() {
+	shows_its_only_maps("CrackedLava");
+}
+
+/// Material.Glacier (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920518732,
+/// Normal 9438812958, Roughness 9438851286.
+#[test]
+fn a_pre_2022_glacier_part_shows_its_2022_maps() {
+	shows_its_only_maps("Glacier");
+}
+
+/// Material.Ground (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920554482,
+/// Normal 9439043558, Roughness 9439043765.
+#[test]
+fn a_pre_2022_ground_part_shows_its_2022_maps() {
+	shows_its_only_maps("Ground");
+}
+
+/// Material.LeafyGrass (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920557906,
+/// Normal 9439080781, Roughness 9439080950.
+#[test]
+fn a_pre_2022_leafy_grass_part_shows_its_2022_maps() {
+	shows_its_only_maps("LeafyGrass");
+}
+
+/// Material.Limestone (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920561437,
+/// Normal 9439415191, Roughness 9439415495.
+#[test]
+fn a_pre_2022_limestone_part_shows_its_2022_maps() {
+	shows_its_only_maps("Limestone");
+}
+
+/// Material.Mud (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920578473,
+/// Normal 9439509827, Roughness 9439510012.
+#[test]
+fn a_pre_2022_mud_part_shows_its_2022_maps() {
+	shows_its_only_maps("Mud");
+}
+
+/// Material.Pavement (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920579943,
+/// Normal 9439519281, Roughness 9439519532.
+#[test]
+fn a_pre_2022_pavement_part_shows_its_2022_maps() {
+	shows_its_only_maps("Pavement");
+}
+
+/// Material.Rock (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920587470,
+/// Normal 9439538417, Roughness 9439545859.
+#[test]
+fn a_pre_2022_rock_part_shows_its_2022_maps() {
+	shows_its_only_maps("Rock");
+}
+
+/// Material.Salt (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920590225,
+/// Normal 9439565809, Roughness 9439566688.
+#[test]
+fn a_pre_2022_salt_part_shows_its_2022_maps() {
+	shows_its_only_maps("Salt");
+}
+
+/// Material.Sandstone (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920596120,
+/// Normal 9439596530, Roughness 9439596711.
+#[test]
+fn a_pre_2022_sandstone_part_shows_its_2022_maps() {
+	shows_its_only_maps("Sandstone");
+}
+
+/// Material.Snow (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
+/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
+/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920620284,
+/// Normal 9439632006, Roughness 9439632145.
+#[test]
+fn a_pre_2022_snow_part_shows_its_2022_maps() {
+	shows_its_only_maps("Snow");
 }
