@@ -59,7 +59,7 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 	let sky = (max(sh_irradiance(frame, n), vec3<f32>(0.0)) + max(sh_irradiance(frame, -n), vec3<f32>(0.0))) * 0.5;
 	var lit = frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) * 0.96 + sky / PI * frame.environment.x;
 	// and the local lights' voxels where the ribbon is (light-particle-field beams)
-	if (input.params.y > 0.0 && distance(input.world_position, frame.camera_position.xyz) < VOXEL_LIGHT_REACH) {
+	if (input.params.y > 0.0 && camera_distance(frame, input.world_position) < VOXEL_LIGHT_REACH) {
 		lit += voxel_lights(input.world_position) * VOXEL_LIGHT_PARTICLES;
 	}
 	// LightInfluence mixes the emission (Color² · Brightness · 1.935) and the lit colour by its square

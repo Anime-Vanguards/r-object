@@ -396,8 +396,10 @@ pub(super) fn frustum_box(camera: &super::camera::Camera, aspect: f32, depth: f3
 	let axes = camera.world.matrix3;
 	let (right, up, forward) = (Vec3::from(axes.x_axis).normalize(), Vec3::from(axes.y_axis).normalize(), -Vec3::from(axes.z_axis).normalize());
 	let tan = (camera.fov.to_radians() * 0.5).tan();
-	[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().fold((camera.eye, camera.eye), |(low, high), (x, y)| {
-		let corner = camera.eye + (forward + right * (x * tan * aspect) + up * (y * tan)) * depth;
+	// (an orthographic view is as wide at every depth)
+	let (stand, wide) = (camera.stand(), if camera.pull > 0.0 { camera.pull } else { depth });
+	[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().fold((stand, stand), |(low, high), (x, y)| {
+		let corner = stand + forward * depth + (right * (x * tan * aspect) + up * (y * tan)) * wide;
 		(low.min(corner), high.max(corner))
 	})
 }

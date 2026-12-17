@@ -312,7 +312,7 @@ mod tests {
 
 	#[test]
 	fn a_triangle_counts_where_it_lies_in_front() {
-		let camera = Camera { eye: Vec3::new(0.0, 0.0, 10.0), world: glam::Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), fov: 90.0, near: 0.1 };
+		let camera = Camera { eye: Vec3::new(0.0, 0.0, 10.0), world: glam::Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), fov: 90.0, near: 0.1, pull: 0.0 };
 		let view = camera.view_projection(1.0);
 		let (width, height) = (32u32, 32u32);
 		// an opaque wall at distance 5 over the left half

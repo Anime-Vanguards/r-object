@@ -296,7 +296,7 @@ impl super::Renderer {
 				}
 				let start_pt = Vec3::from(beam.attachment0.translation);
 				let end_pt = Vec3::from(beam.attachment1.translation);
-				let segs = lod_segments(beam.segments, start_pt, end_pt, camera.eye);
+				let segs = lod_segments(beam.segments, start_pt, end_pt, camera.stand());
 				let key = beam_curve_hash(beam, segs as u32);
 				let curve = curves.entry(key).or_insert_with(|| build_cached_beam_curve(beam, segs));
 				if curve.empty {

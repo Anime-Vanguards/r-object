@@ -35,12 +35,17 @@ lune run tools/mesh-initial-sizes.luau rig.rbxm > mesh-initial-sizes.json
 
 | Option | Description |
 |---|---|
-| `--views LIST` | Comma-separated presets: `front`, `back`, `left`, `right`, `top`, `bottom`, `iso`, `default`, `turntable:N`. |
+| `--views LIST` | Comma-separated presets: `front`, `back`, `left`, `right`, `top`, `bottom`, `iso`, `default`, `turntable:N`, and `current`, the place's own `Workspace.CurrentCamera`. |
 | `--yaw`, `--pitch`, `--fov` | Single custom orbit camera framing the model bounds (if no visible parts exist, e.g., an invisible-part VFX model, frames visible effects at the rendered timestamp). |
 | `--camera JSON` | Explicit camera object, e.g. `{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0],"fov":40}` or `{"mode":"orbit","yaw":25,"pitch":10,"fov":35}`. A look-at or orbit camera is placed as Roblox's `CFrame.lookAt(eye, target)`, also when it looks straight up or down. Passing a JSON array renders `camera1`, `camera2`, ... from a single scene load. |
 | `--focus <instance>` | Frame a specific descendant (full dotted path or trailing name like `Head`) while keeping the rest of the scene visible around it. |
 | `--frame minX,minY,minZ,maxX,maxY,maxZ` | Frame an explicit world bounding box (useful with the union of `stats.framed` across a timeline to keep framing locked). |
 | `--camera-from <dir>` | Reuse matching named cameras from an earlier render or `r-object cost` output (with an `r-object cost` dir, omitting `--views` renders all gameplay views). |
+
+`--views current` sees what the place's Camera does: its CFrame, the field of view its FieldOfViewMode holds (vertical, diagonal or
+along the longer side, 1 to 120 degrees), or with ProjectionType Orthographic the OrthographicSize studs its OrthographicMode
+names. A Camera without an OrthographicSize spans 50 studs (our own choice: the documentation gives no default), and ViewStretch
+is not drawn. Videos do not take it yet.
 
 Direct camera options draw the field of view as given, so clamp a raw Roblox `Camera` value to the client's 1–120° range first.
 

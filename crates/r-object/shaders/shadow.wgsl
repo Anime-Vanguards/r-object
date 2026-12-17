@@ -63,7 +63,7 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	}
 	let region = frame.shadow_regions[cascade];
 	// nothing further from the camera than the shadows' reach (render::SunShadowQuality::reach)
-	if (distance(world_position, frame.camera_position.xyz) > region.z) {
+	if (camera_distance(frame, world_position) > region.z) {
 		return 1.0;
 	}
 	let sphere = frame.shadow_spheres[cascade];
@@ -181,7 +181,7 @@ fn light_grid_sun(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // ~14 studs below 19; past them its floors take the voxel sun at every level (notes/render.md "Graphics quality
 // levels")
 fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
-	let from_camera = distance(position, frame.camera_position.xyz);
+	let from_camera = camera_distance(frame, position);
 	if (from_camera <= frame.shadow.x) {
 		return shadow_factor(position, normal);
 	}

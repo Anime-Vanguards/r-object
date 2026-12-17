@@ -988,7 +988,7 @@ mod tests {
 		for view in 0..120 {
 			let eye = Vec3::new(random() * 60.0 - 30.0, random() * 20.0 + 1.0, random() * 60.0 - 30.0);
 			let world = Affine3A::look_at_rh(eye, Vec3::new(0.0, 1.0, 0.0), Vec3::Y).inverse();
-			let camera = Camera { eye, world, fov: 30.0 + random() * 70.0, near: 0.1 };
+			let camera = Camera { eye, world, fov: 30.0 + random() * 70.0, near: 0.1, pull: 0.0 };
 			let (mut skipping, mut plain) = (Culler::new(&camera, 16.0 / 9.0), Culler::new(&camera, 16.0 / 9.0));
 			plain.skips_nearer = false;
 			if view % 2 == 1 {
@@ -1034,7 +1034,7 @@ mod tests {
 		for view in 0..120 {
 			let eye = Vec3::new(random() * 60.0 - 30.0, random() * 20.0 + 1.0, random() * 60.0 - 30.0);
 			let world = Affine3A::look_at_rh(eye, Vec3::new(random() * 4.0 - 2.0, random() * 2.0, random() * 4.0 - 2.0), Vec3::Y).inverse();
-			let camera = Camera { eye, world, fov: 30.0 + random() * 70.0, near: 0.1 };
+			let camera = Camera { eye, world, fov: 30.0 + random() * 70.0, near: 0.1, pull: 0.0 };
 			let aspect = [16.0 / 9.0, 4.0 / 3.0, 21.0 / 9.0, 1.0][view % 4];
 			let (mut bands, mut one_by_one) = (Culler::new(&camera, aspect), Culler::new(&camera, aspect));
 			if view % 2 == 1 {
@@ -1077,7 +1077,7 @@ mod tests {
 
 	fn camera() -> Camera {
 		// at the origin looking down -Z
-		Camera { eye: Vec3::ZERO, world: Affine3A::IDENTITY, fov: 70.0, near: 0.1 }
+		Camera { eye: Vec3::ZERO, world: Affine3A::IDENTITY, fov: 70.0, near: 0.1, pull: 0.0 }
 	}
 
 	#[test]

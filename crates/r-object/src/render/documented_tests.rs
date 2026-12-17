@@ -112,7 +112,7 @@ fn particles_inherit_their_parts_velocity() {
 
 /// A renderer of its own with a folder for the images and meshes a test makes.
 pub(super) struct Studio {
-	renderer: super::Renderer,
+	pub(super) renderer: super::Renderer,
 	state: std::path::PathBuf,
 }
 

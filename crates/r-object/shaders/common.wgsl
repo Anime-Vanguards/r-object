@@ -26,7 +26,7 @@ struct Frame {
 	shadow: vec4<f32>,
 	// xyz fog colour (linear), w unused
 	fog_color: vec4<f32>,
-	// x fog start, y fog end, z fog enabled, w unused
+	// x fog start, y fog end, z fog enabled, w how far behind where the camera stands its eye is (an orthographic one; `camera_distance`)
 	fog: vec4<f32>,
 	// x light count, y debug mode, z output alpha mode, w 1 under LightingStyle Soft (mesh.wgsl
 	// `local_lights`: every surface takes the lights' voxels)
@@ -438,8 +438,8 @@ fn atmosphere_transmission(frame: Frame, distance: f32) -> f32 {
 
 fn atmosphere_fog(frame: Frame, sky: texture_cube<f32>, sky_sampler: sampler, position: vec3<f32>, color: vec3<f32>, additive: f32) -> vec3<f32> {
 	let offset = position - frame.camera_position.xyz;
-	let distance = length(offset);
-	let direction = offset / max(distance, 1e-4);
+	let distance = camera_distance(frame, position);
+	let direction = offset / max(length(offset), 1e-4);
 	let transmission = atmosphere_transmission(frame, distance);
 	let level = max(frame.atmosphere.y * pow(transmission, frame.atmosphere.w), frame.atmosphere.z);
 	let sky_sample = textureSampleLevel(sky, sky_sampler, direction, level);
@@ -465,6 +465,12 @@ fn haze_over_reflected(frame: Frame, direction: vec3<f32>) -> vec3<f32> {
 	return (n2.x * x + n2.y * y + n2.z * z) / max(n2.x + n2.y + n2.z, 1e-8);
 }
 
+// How far `position` is from the camera, studs: an orthographic one is drawn from an eye frame.fog.w behind where it
+// stands (render::camera::PULL).
+fn camera_distance(frame: Frame, position: vec3<f32>) -> f32 {
+	return max(length(position - frame.camera_position.xyz) - frame.fog.w, 0.0);
+}
+
 // Lighting's fog (FogStart, FogEnd, FogColor), unless an Atmosphere with Density replaces it: with u
 // the distance's share of the way from FogStart to FogEnd, the fog takes u (1 + 0.325 (1 - u)) of
 // the colour (fog: tile rows at 5-150 studs, rms 0.006; linear in u misses by 0.06), its colour the
@@ -475,7 +481,7 @@ fn linear_fog_share(frame: Frame, distance: f32) -> f32 {
 }
 
 fn linear_fog(frame: Frame, position: vec3<f32>, color: vec3<f32>, additive: f32) -> vec3<f32> {
-	let fog = linear_fog_share(frame, length(frame.camera_position.xyz - position));
+	let fog = linear_fog_share(frame, camera_distance(frame, position));
 	return color * (1.0 - fog) + frame.fog_color.rgb * fog * (1.0 - additive);
 }
 
@@ -489,7 +495,7 @@ fn linear_fog(frame: Frame, position: vec3<f32>, color: vec3<f32>, additive: f32
 // vfx-atmosphere-panel: before a gray panel in a red fog a LightEmission 0 square keeps its gray as it
 // fades into the reddened panel; beam-misc fog 94.99 → 99.92 % within 2)
 fn fog_kept(frame: Frame, position: vec3<f32>) -> f32 {
-	let distance = length(position - frame.camera_position.xyz);
+	let distance = camera_distance(frame, position);
 	if (frame.atmosphere.w > 0.0) {
 		return atmosphere_transmission(frame, distance);
 	}

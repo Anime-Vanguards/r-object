@@ -186,6 +186,8 @@ mod vfx_docs_tests;
 #[cfg(test)]
 mod docs_material_tests;
 #[cfg(test)]
+mod camera_docs_tests;
+#[cfg(test)]
 mod gaps_tests;
 #[cfg(test)]
 mod glass_tests;
@@ -1000,7 +1002,7 @@ fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environm
 		return Vec::new();
 	};
 	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, bounds, environment.shadow_softness, &SUN_SHADOWS);
-	cascades.retain(|cascade| cascade.center.distance(camera.eye) - cascade.radius < reach.gone);
+	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
 }
 
@@ -1025,10 +1027,10 @@ fn grid_sun_for(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3
 	let past = |view: &ViewRequest| match sun_reach(&view_quality(view, environment), environment) {
 		None => true,
 		Some(reach) => {
-			let eye = view.camera.place(bounds, view.width.max(1), view.height.max(1)).eye;
+			let camera = view.camera.place(bounds, view.width.max(1), view.height.max(1));
 			(0..8).any(|corner| {
 				let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
-				point.distance(eye) > reach.full
+				camera.distance(point) > reach.full
 			})
 		}
 	};
@@ -1115,7 +1117,8 @@ fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Vec3, 
 		CameraSpec::LookAt { target, .. } => Vec3::from(*target),
 		CameraSpec::Orbit { target: Some(target), .. } => Vec3::from(*target),
 		CameraSpec::Orbit { target: None, .. } => bounds.map_or(camera.eye, |(low, high)| (low + high) * 0.5),
-		CameraSpec::CFrame { .. } => camera.eye,
+		CameraSpec::Instance(instance) => instance.focus.map_or(camera.stand(), Vec3::from),
+		CameraSpec::CFrame { .. } | CameraSpec::Current => camera.stand(),
 	}
 }
 
@@ -1136,6 +1139,8 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 	let forward = -Vec3::from(camera.world.matrix3.z_axis).normalize();
 	// the frustum's corner: tan of the half field of view (vertical) times the diagonal
 	let corner = (camera.fov.to_radians() * 0.5).tan() * (1.0 + aspect * aspect).sqrt();
+	// (an orthographic view is as wide at every depth)
+	let across = |far: f32| (if camera.pull > 0.0 { camera.pull } else { far }) * corner;
 	let (min, max) = bounds;
 	let corners: Vec<Vec3> = (0..8)
 		.map(|index| Vec3::new(if index & 1 == 0 { min.x } else { max.x }, if index & 2 == 0 { min.y } else { max.y }, if index & 4 == 0 { min.z } else { max.z }))
@@ -1144,8 +1149,8 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 	let mut near = 0.0;
 	let mut cascades: Vec<SunCascade> = Vec::new();
 	for (index, &far) in quality.splits.iter().enumerate() {
-		let radius = (far * corner).max(Vec2::new(far - near, near * corner).length());
-		let center = camera.eye + forward * far;
+		let radius = across(far).max(Vec2::new(far - near, across(near)).length());
+		let center = camera.stand() + forward * far;
 		near = far;
 		// a sphere that misses the scene holds nothing, and none is picked after one holding it all
 		if center.clamp(min, max).distance(center) > radius {
@@ -4789,8 +4794,8 @@ impl Renderer {
 			// Roblox's levels of detail from this view's camera: its own copy of the draws while it draws. A
 			// graphics quality level without `lod` culls by the client's view distance and size cull at it
 			let client = view.quality.filter(|_| view.lod.is_none()).map(|_| view_quality(view, &scene.environment));
-			let lod = view.lod.or(client.map(|quality| crate::lod::Lod { quality: quality.level, cull: true })).map(|lod| {
-				let camera = view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1));
+			// (an orthographic view is drawn at full detail: which its distances leave out is not documented)
+			let lod = view.lod.or(client.map(|quality| crate::lod::Lod { quality: quality.level, cull: true })).map(|lod| (lod, view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1)))).filter(|(_, camera)| camera.pull == 0.0).map(|(lod, camera)| {
 				let focus = view_focus(&view.camera, &camera, prepared.bounds);
 				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, focus, lod, client.as_ref());
 				if let Some(geometry) = geometry {
@@ -8564,8 +8569,9 @@ impl Renderer {
 			if let Some(camera) = camera {
 				let view_proj = camera.view_projection(width as f32 / height as f32);
 				frame.view_proj = view_proj.to_cols_array_2d();
-				frame.inv_view_proj = view_proj.inverse().to_cols_array_2d();
+				frame.inv_view_proj = camera.inverse_view_projection(width as f32 / height as f32).to_cols_array_2d();
 				frame.camera_position = Vec4::from((camera.eye, camera.near)).into();
+				frame.fog[3] = camera.pull;
 			}
 			frame.counts = [light_count, 0, 0, 0];
 			frame.viewport = [width as f32, height as f32, 1.0 / width as f32, 1.0 / height as f32];
@@ -8761,7 +8767,7 @@ impl Renderer {
 		let (places, mut lights): (Vec<usize>, Vec<LightData>) = view_lights(&prepared.lights, camera.view_projection(width as f32 / height as f32), camera.eye).into_iter().unzip();
 		let casts = |light: &LightData| {
 			let position = Vec3::new(light.position[0], light.position[1], light.position[2]);
-			!soft && light.shadow[1] > 0.0 && position.distance(camera.eye) - light.color[3] - light.shadow[2] - light.right[3].max(light.up[3]) < far_end
+			!soft && light.shadow[1] > 0.0 && camera.distance(position) - light.color[3] - light.shadow[2] - light.right[3].max(light.up[3]) < far_end
 		};
 		// six array layers a light: as many as the device holds (any GPU holds 42)
 		let most = MAX_SHADOW_LIGHTS.min(self.gpu.device.limits().max_texture_array_layers as usize / 6);
@@ -8833,7 +8839,7 @@ impl Renderer {
 				light_clusters::Reach { centre: Vec3::new(light.position[0], light.position[1], light.position[2]), near: if soft { voxels } else { light.color[3] + face }, far: (light.extra[0] > 0.0 || placed_far).then_some(voxels) }
 			})
 			.collect();
-		let clusters = light_clusters::build(&reaches, camera.view(), camera.projection(width as f32 / height as f32), camera.eye, forward, camera.fov.to_radians(), render_width, render_height, far_end, far_start);
+		let clusters = light_clusters::build(&reaches, camera.view(), camera.projection(width as f32 / height as f32), camera.eye, forward, camera.fov.to_radians(), render_width, render_height, far_end + camera.pull, far_start + camera.pull);
 		let clusters_buffer = clusters.as_ref().map(|clusters| {
 			frame.light_clusters = clusters.grid;
 			frame.light_cluster_view = clusters.view;
@@ -8988,7 +8994,7 @@ impl Renderer {
 		// 1.935 · FogColor² (fog). The sky is not fogged.
 		let fog = linear(environment.fog_color) * SKY_RADIANCE;
 		frame.fog_color = [fog.x, fog.y, fog.z, 0.0];
-		frame.fog = [environment.fog_start, environment.fog_end.min(FOG_END_LIMIT), if environment.viewport.is_some() { 0.0 } else { 1.0 }, 0.0];
+		frame.fog = [environment.fog_start, environment.fog_end.min(FOG_END_LIMIT), if environment.viewport.is_some() { 0.0 } else { 1.0 }, camera.pull];
 		// an Atmosphere with Density replaces the fog; one of Density 0 leaves it (fog: FogEnd 100 with an
 		// Atmosphere of Density 0 fogs as without one, with Density 0.5 not at all)
 		if let Some(atmosphere) = environment.drawn_atmosphere().filter(|atmosphere| atmosphere.density > 0.0) {
@@ -9167,16 +9173,16 @@ impl Renderer {
 		// from the camera as they take any (VOXEL_LIGHT_REACH)
 		let lit = voxel_field::union(voxel_field::union(particle_view.lit, beam_view.lit), trail_view.lit).map(|(low, high)| {
 			let reach = Vec3::splat(voxel_field::LIGHT_REACH + voxel_field::PARTICLE_READ);
-			(low.max(camera.eye - reach), high.min(camera.eye + reach))
+			(low.max(camera.stand() - reach), high.min(camera.stand() + reach))
 		});
 		// and where surfaces read them when every surface takes them (6 studs out along their normal,
 		// short of the far surfaces' distance: mesh.wgsl `local_lights`), as far out as one field holds
 		// them (voxel_field::view_extent)
 		let surfaces_lit = soft.then(|| {
 			if gpu_driven.is_some() {
-				voxel_field::surfaces(prepared.draws.iter().filter(|draw| draw.in_frustum(&frustum)).map(|draw| draw.bound), camera.eye)
+				voxel_field::surfaces(prepared.draws.iter().filter(|draw| draw.in_frustum(&frustum)).map(|draw| draw.bound), camera.stand())
 			} else {
-				voxel_field::surfaces(visible_draws.iter().map(|draw| draw.bound), camera.eye)
+				voxel_field::surfaces(visible_draws.iter().map(|draw| draw.bound), camera.stand())
 			}
 		}).flatten();
 		let reaches = || lights.iter().map(|light| (Vec3::new(light.position[0], light.position[1], light.position[2]), light.voxel_color[3] + light.right[3] + light.up[3]));

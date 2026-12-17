@@ -2276,7 +2276,7 @@ impl super::Renderer {
 			let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.eye, forward));
 			let (pmin, pmax) = (pmin + follow_off, pmax + follow_off);
 			let em_center = Vec3::from(emitter.cframe.translation) + follow_off;
-			let rate_share = super::distance_lod(camera.eye.distance(em_center)) * rate;
+			let rate_share = super::distance_lod(camera.distance(em_center)) * rate;
 			if rate_share <= 0.0 && !summary.has_non_rate {
 				continue;
 			}
@@ -2670,7 +2670,7 @@ pub(crate) fn coverage(emitter: &ParticleEmitter, particles: &[Particle], camera
 	let (right, up, forward) = (Vec3::from(m.x_axis), Vec3::from(m.y_axis), -Vec3::from(m.z_axis));
 	let tan = (camera.fov.to_radians() * 0.5).tan();
 	let aspect = aspect.max(1e-3);
-	let rate_share = super::distance_lod(camera.eye.distance(Vec3::from(emitter.cframe.translation))) * rate;
+	let rate_share = super::distance_lod(camera.distance(Vec3::from(emitter.cframe.translation))) * rate;
 	particles
 		.iter()
 		.map(|particle| {
@@ -2813,7 +2813,7 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 	// among the living: as the oldest die each frame that place shifts, and picking by it swapped which
 	// particles showed from frame to frame (a turning video's mist, vapor and far emitters flickering);
 	// nor every 1 / share-th emitted, which swaps neighbours as the share moves with the camera
-	let rate_share = super::distance_lod(camera.eye.distance(Vec3::from(emitter.cframe.translation))) * rate;
+	let rate_share = super::distance_lod(camera.distance(Vec3::from(emitter.cframe.translation))) * rate;
 	// a legacy effect's system draws its particles back to front from the camera (a Roblox client's steady
 	// Fire with ring-coded textures: each flame's rings show at its own height, as sorting gives; oldest
 	// first, the newest flames' rings stack at the base and the light by height reads 0.75-1.56 of the

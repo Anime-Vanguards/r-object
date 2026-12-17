@@ -171,6 +171,8 @@ pub struct Framed {
 	/// R00 R01 R02 ... R22, and its vertical field of view (CameraFieldOfView), degrees.
 	pub camera: [f32; 12],
 	pub fov: f32,
+	/// Its Camera itself, when more than its CFrame and vertical field of view make its view.
+	pub instance: Option<super::camera::CameraInstance>,
 	/// What the GUI draws over the frame: its content with everything drawn up to and including the
 	/// frame drawing none of its own (where each is and what it holds kept), and that content's base
 	/// FNV-1a (before local-file stamps); `None` when nothing draws after the frame.
@@ -1966,12 +1968,15 @@ fn gradient(document: &Document, frame: &Instance) -> Option<Gradient> {
 	Some(Gradient { rotation: props::f32(gradient, "Rotation", 0.0), offset: props::vec2(gradient, "Offset", [0.0, 0.0]), colors, transparency })
 }
 
+type FrameCamera = ([f32; 12], f32, Option<super::camera::CameraInstance>);
+
 /// A ViewportFrame's own camera: its CurrentCamera's CFrame and FieldOfView when the file keeps the
 /// reference, else CameraCFrame and CameraFieldOfView, as Roblox files keep the CurrentCamera's (a
 /// recording's follow it as the camera moves). `None` without either: Roblox draws a ViewportFrame's
 /// world only through a camera.
-fn frame_camera(document: &Document, frame: &Instance) -> Option<([f32; 12], f32)> {
+fn frame_camera(document: &Document, frame: &Instance) -> Option<FrameCamera> {
 	let camera = props::reference(frame, "CurrentCamera").and_then(|camera| document.dom.get_by_ref(camera)).filter(|camera| camera.class == "Camera");
+	let instance = camera.and_then(super::camera::CameraInstance::read).filter(|camera| !camera.is_plain());
 	let (cframe, fov) = match camera {
 		Some(camera) => (props::cframe(camera, "CFrame")?, props::f32(camera, "FieldOfView", 70.0)),
 		None => (props::cframe(frame, "CameraCFrame")?, props::f32(frame, "CameraFieldOfView", 70.0)),
@@ -1979,7 +1984,7 @@ fn frame_camera(document: &Document, frame: &Instance) -> Option<([f32; 12], f32
 	let fov = super::nonfinite::instance_field_of_view(fov);
 	let m = cframe.matrix3;
 	let p = cframe.translation;
-	Some(([p.x, p.y, p.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z], fov))
+	Some(([p.x, p.y, p.z, m.x_axis.x, m.y_axis.x, m.z_axis.x, m.x_axis.y, m.y_axis.y, m.z_axis.y, m.x_axis.z, m.y_axis.z, m.z_axis.z], fov, instance))
 }
 
 
@@ -2040,7 +2045,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			let (placement, tint) = (own, frame_tint(item));
 			let corner_radius = corner_radius(document, item);
 			let rotation = props::f32(item, "Rotation", 0.0);
-			let Some((camera, fov)) = camera else {
+			let Some((camera, fov, instance)) = camera else {
 				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, rotation });
 				frames.drawn.push(child);
 				continue;
@@ -2053,7 +2058,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				}
 				None => (None, Vec::new()),
 			};
-			let kind = ViewportKind::Framed(Framed { camera, fov, over, over_local_files, gradient: gradient(document, item) });
+			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over, over_local_files, gradient: gradient(document, item) });
 			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, rotation }));
 		}
 	}
@@ -2087,7 +2092,7 @@ fn frame_tint(frame: &Instance) -> [f32; 4] {
 #[allow(clippy::type_complexity)]
 /// `parts_only`: as [`super::extract::extract_roots_with`] (the world as drawn, without what its emitters would warn of).
 #[allow(clippy::too_many_arguments)]
-fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, skeletons: &mut Skeletons, parts_only: bool, warnings: &mut Vec<String>) -> Option<(Arc<Scene>, Option<([f32; 12], f32)>)> {
+fn frame_world(document: &Document, frame: Ref, item: &Instance, windows: bool, skeletons: &mut Skeletons, parts_only: bool, warnings: &mut Vec<String>) -> Option<(Arc<Scene>, Option<FrameCamera>)> {
 	// a window, else the frame's own camera (what draws over it is found once its world draws)
 	let camera = if is_window(document, frame) {
 		if !windows {
@@ -2180,7 +2185,7 @@ impl GuiWorlds {
 				let viewport = &mut gui.viewports[at];
 				match (&mut viewport.kind, camera) {
 					(ViewportKind::Window, None) => {}
-					(ViewportKind::Framed(framed), Some((camera, fov))) => (framed.camera, framed.fov) = (camera, fov),
+					(ViewportKind::Framed(framed), Some((camera, fov, instance))) => (framed.camera, framed.fov, framed.instance) = (camera, fov, instance),
 					_ => return false,
 				}
 				viewport.scene = scene;

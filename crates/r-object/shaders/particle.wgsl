@@ -217,7 +217,7 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	// (light-particle-field)
 	var lit = input.lit;
 	let read_at = input.world_position + normalize(frame.camera_position.xyz - input.world_position) * 6.0;
-	if (input.params.y > 0.0 && distance(read_at, frame.camera_position.xyz) < VOXEL_LIGHT_REACH) {
+	if (input.params.y > 0.0 && camera_distance(frame, read_at) < VOXEL_LIGHT_REACH) {
 		lit += voxel_lights(read_at) * VOXEL_LIGHT_PARTICLES;
 	}
 	let weight = sqrt(input.params.y);

@@ -788,7 +788,7 @@ fn cluster_distance(instance: Instance) -> f32 {
 // (no specular, the sky's light the same from every side)
 fn shading_tier(world_position: vec3<f32>, instance: Instance) -> vec2<f32> {
 	let q = frame.quality_shading;
-	let distance = length(world_position - frame.camera_position.xyz);
+	let distance = camera_distance(frame, world_position);
 	let high = saturate((q.y - distance) / max(q.y - q.x, 1e-3));
 	var lowest = 0.0;
 	if (q.z < 1e8) {

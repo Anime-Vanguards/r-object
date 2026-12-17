@@ -615,8 +615,8 @@ pub fn run(
 		}
 	} else {
 		let fixed_cam = match &base_camera {
-			CameraSpec::CFrame { .. } | CameraSpec::LookAt { .. } => base_camera.place(None, preset.width.max(1), preset.height.max(1)),
-			CameraSpec::Orbit { .. } => {
+			CameraSpec::CFrame { .. } | CameraSpec::LookAt { .. } | CameraSpec::Instance(_) => base_camera.place(None, preset.width.max(1), preset.height.max(1)),
+			CameraSpec::Orbit { .. } | CameraSpec::Current => {
 				let init_resolved = owned_playback.resolve_at(document, times[0] as f32)?;
 				let init_undo = init_resolved.apply_state(document)?;
 				let cam_res = (|| -> Result<crate::render::camera::Camera> {

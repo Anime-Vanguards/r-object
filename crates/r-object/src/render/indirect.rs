@@ -410,7 +410,7 @@ pub fn frustum_planes(projection: Mat4) -> [[f32; 4]; 6] {
 pub fn occlude_frustum_planes(camera: &Camera, aspect: f32) -> (Affine3A, Mat4, [[f32; 4]; 6]) {
 	let view = camera.world.inverse();
 	let near = camera.near.max(0.01);
-	let proj = Mat4::perspective_rh(camera.fov.to_radians(), aspect, near, 100_000.0);
+	let proj = Mat4::perspective_rh(camera.fov.to_radians(), aspect, near, 100_000.0 + 2.0 * camera.pull);
 	let clip = proj * Mat4::from(view);
 	let rows = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
 	let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]]
@@ -2094,7 +2094,7 @@ mod tests {
 
 		let eye = Vec3::new(15.0, 12.0, 40.0);
 		let world = Affine3A::look_at_rh(eye, Vec3::new(0.0, 4.0, 0.0), Vec3::Y).inverse();
-		let camera = Camera { eye, world, fov: 70.0, near: 0.1 };
+		let camera = Camera { eye, world, fov: 70.0, near: 0.1, pull: 0.0 };
 		let view_proj = camera.view_projection(16.0 / 9.0);
 		let cpu_frustum = Frustum::new(view_proj);
 		let sun_dir = Vec3::new(0.4, 0.85, 0.34).normalize();
@@ -2230,7 +2230,7 @@ mod tests {
 		let (mega_vb, mega_ib, cube) = mega.buffers(&gpu);
 		let (cube_ic, cube_fi, cube_bv) = cube.draw_args(&(0..cube.index_count));
 
-		let camera = Camera { eye: Vec3::ZERO, world: Affine3A::IDENTITY, fov: 70.0, near: 0.1 };
+		let camera = Camera { eye: Vec3::ZERO, world: Affine3A::IDENTITY, fov: 70.0, near: 0.1, pull: 0.0 };
 		let aspect = 4.0 / 3.0;
 		let walls = [
 			(Affine3A::from_translation(Vec3::new(-102.0, 0.0, -20.0)), Vec3::new(200.0, 400.0, 1.0)),

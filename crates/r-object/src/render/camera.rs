@@ -4,6 +4,8 @@
 use glam::{Affine3A, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::scene::camera::{CameraInstance, FieldOfViewMode, OrthographicMode, ProjectionType};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum CameraSpec {
@@ -45,6 +47,11 @@ pub enum CameraSpec {
 		#[serde(default)]
 		near: Option<f32>,
 	},
+	/// A Roblox Camera by its properties: its FieldOfViewMode and, with ProjectionType Orthographic, its OrthographicMode
+	/// and OrthographicSize.
+	Instance(CameraInstance),
+	/// The scene's own camera, its Workspace's CurrentCamera ([`CameraSpec::in_scene`]); the default orbit in a scene without one.
+	Current,
 }
 
 fn default_pitch() -> f32 {
@@ -81,11 +88,46 @@ pub struct Camera {
 	/// Vertical field of view, degrees.
 	pub fov: f32,
 	pub near: f32,
+	/// How far behind where it stands an orthographic camera's `eye` is ([`PULL`]), studs; 0 for a perspective one.
+	pub pull: f32,
 }
 
+/// An orthographic camera is drawn as a perspective one this far behind it, studs, whose angle of view spans its studs
+/// where it stands: what is 500 studs off is drawn 0.4 % small, and depths are told apart to 0.01 studs. Everything that
+/// reads a camera's eye, angle and near plane then draws orthographic views too; what goes by the distance from the camera
+/// takes it from where the camera stands ([`Camera::distance`], common.wgsl `camera_distance`).
+pub const PULL: f32 = 131_072.0;
+
 impl Camera {
+	/// A perspective camera.
+	pub fn perspective(eye: Vec3, world: Affine3A, fov: f32, near: f32) -> Camera {
+		Camera { eye, world, fov, near, pull: 0.0 }
+	}
+
+	/// An orthographic camera that stands at `world` and shows `studs` from the bottom to the top of its view.
+	pub fn orthographic(mut world: Affine3A, studs: f32) -> Camera {
+		world.translation += world.matrix3.z_axis * PULL;
+		Camera { eye: world.translation.into(), world, fov: 2.0 * (studs.max(1e-3) * 0.5 / PULL).atan().to_degrees(), near: PULL + CLIENT_NEAR, pull: PULL }
+	}
+
+	/// Where the camera stands: its eye, but for an orthographic one's.
+	pub fn stand(&self) -> Vec3 {
+		self.eye - Vec3::from(self.world.matrix3.z_axis) * self.pull
+	}
+
+	/// How far `point` is from the camera, studs.
+	pub fn distance(&self, point: Vec3) -> f32 {
+		(self.eye.distance(point) - self.pull).max(0.0)
+	}
+
 	pub fn view(&self) -> Mat4 {
 		Mat4::from(self.world.inverse())
+	}
+
+	/// The view-projection's inverse (in 64 bits for an orthographic camera, whose far eye 32 do not hold).
+	pub fn inverse_view_projection(&self, aspect: f32) -> Mat4 {
+		let view_projection = self.view_projection(aspect);
+		if self.pull > 0.0 { view_projection.as_dmat4().inverse().as_mat4() } else { view_projection.inverse() }
 	}
 
 	/// Reversed-Z infinite perspective projection (depth 1 at `near`, 0 at infinity).
@@ -134,6 +176,20 @@ impl Camera {
 
 	/// This camera exactly, as a spec (a view placed once and drawn by more than one renderer).
 	pub fn spec(&self) -> CameraSpec {
+		if self.pull > 0.0 {
+			let stand = self.stand();
+			let mut components = self.cframe_components();
+			components[..3].copy_from_slice(&stand.to_array());
+			return CameraSpec::Instance(CameraInstance {
+				components,
+				field_of_view: default_fov(),
+				field_of_view_mode: FieldOfViewMode::Vertical,
+				projection_type: ProjectionType::Orthographic,
+				orthographic_mode: OrthographicMode::Vertical,
+				orthographic_size: 2.0 * self.pull * (self.fov.to_radians() * 0.5).tan(),
+				focus: None,
+			});
+		}
 		CameraSpec::CFrame { components: self.cframe_components(), fov: self.fov, near: Some(self.near) }
 	}
 
@@ -156,7 +212,7 @@ fn look_at(eye: Vec3, target: Vec3, fov: f32, near: f32) -> Camera {
 	let right = forward.cross(up).normalize();
 	let up = right.cross(forward);
 	let world = Affine3A::from_cols(right.into(), up.into(), (-forward).into(), eye.into());
-	Camera { eye, world, fov, near }
+	Camera::perspective(eye, world, fov, near)
 }
 
 /// Below this `|look x up|^2` a client's `CFrame.lookAt` takes its right vector from X instead of the up vector, then
@@ -180,7 +236,7 @@ fn client_look_at(eye: Vec3, target: Vec3, fov: f32, near: f32) -> Camera {
 	let right = right.normalize();
 	let up = right.cross(forward);
 	let world = Affine3A::from_cols(right.into(), up.into(), (-forward).into(), eye.into());
-	Camera { eye, world, fov, near }
+	Camera::perspective(eye, world, fov, near)
 }
 
 /// `R_OBJECT_NO_CLIENT_LOOKAT` places look-at and orbit cameras as r-object did before it followed the client's `CFrame.lookAt`
@@ -197,6 +253,8 @@ pub(crate) enum CameraKey {
 	Orbit { yaw: u32, pitch: u32, distance: Option<u32>, padding: u32, target: Option<[u32; 3]>, fov: u32 },
 	LookAt { eye: [u32; 3], target: [u32; 3], fov: u32 },
 	CFrame { components: [u32; 12], fov: u32, near: Option<u32> },
+	Instance { components: [u32; 12], numbers: [u32; 2], kinds: [u8; 3], focus: Option<[u32; 3]> },
+	Current,
 }
 
 impl CameraSpec {
@@ -205,21 +263,38 @@ impl CameraSpec {
 			CameraSpec::Orbit { yaw, pitch, distance, padding, target, fov } => CameraKey::Orbit { yaw: yaw.to_bits(), pitch: pitch.to_bits(), distance: distance.map(f32::to_bits), padding: padding.to_bits(), target: target.map(|target| target.map(f32::to_bits)), fov: fov.to_bits() },
 			CameraSpec::LookAt { eye, target, fov } => CameraKey::LookAt { eye: eye.map(f32::to_bits), target: target.map(f32::to_bits), fov: fov.to_bits() },
 			CameraSpec::CFrame { components, fov, near } => CameraKey::CFrame { components: components.map(f32::to_bits), fov: fov.to_bits(), near: near.map(f32::to_bits) },
+			CameraSpec::Instance(camera) => CameraKey::Instance {
+				components: camera.components.map(f32::to_bits),
+				numbers: [camera.field_of_view, camera.orthographic_size].map(f32::to_bits),
+				kinds: [camera.field_of_view_mode as u8, camera.projection_type as u8, camera.orthographic_mode as u8],
+				focus: camera.focus.map(|focus| focus.map(f32::to_bits)),
+			},
+			CameraSpec::Current => CameraKey::Current,
+		}
+	}
+
+	/// This camera in `scene`: its own for [`CameraSpec::Current`].
+	pub fn in_scene(&self, scene: &crate::scene::Scene) -> CameraSpec {
+		match self {
+			CameraSpec::Current => scene.camera.map_or_else(CameraSpec::default, CameraSpec::Instance),
+			other => other.clone(),
 		}
 	}
 
 	pub fn fov(&self) -> f32 {
 		match self {
 			CameraSpec::Orbit { fov, .. } | CameraSpec::LookAt { fov, .. } | CameraSpec::CFrame { fov, .. } => *fov,
+			CameraSpec::Instance(camera) => camera.field_of_view,
+			CameraSpec::Current => default_fov(),
 		}
 	}
 
 	/// Where the camera stands when that does not depend on the scene's bounds (an orbit's does).
 	pub fn fixed_eye(&self) -> Option<[f32; 3]> {
 		match self {
-			CameraSpec::Orbit { .. } => None,
+			CameraSpec::Orbit { .. } | CameraSpec::Current => None,
 			CameraSpec::LookAt { eye, .. } => Some(*eye),
-			CameraSpec::CFrame { components, .. } => Some([components[0], components[1], components[2]]),
+			CameraSpec::Instance(CameraInstance { components, .. }) | CameraSpec::CFrame { components, .. } => Some([components[0], components[1], components[2]]),
 		}
 	}
 
@@ -231,15 +306,16 @@ impl CameraSpec {
 				let eye = Vec3::from(eye);
 				look_at(eye, Vec3::from(target), fov, CLIENT_NEAR)
 			}
-			CameraSpec::CFrame { components: c, fov, near } => {
-				let world = Affine3A::from_cols(
-					glam::Vec3A::new(c[3], c[6], c[9]),
-					glam::Vec3A::new(c[4], c[7], c[10]),
-					glam::Vec3A::new(c[5], c[8], c[11]),
-					glam::Vec3A::new(c[0], c[1], c[2]),
-				);
-				Camera { eye: Vec3::new(c[0], c[1], c[2]), world, fov, near: near.unwrap_or(CLIENT_NEAR) }
+			CameraSpec::CFrame { components, fov, near } => Camera::perspective(Vec3::new(components[0], components[1], components[2]), world_of(&components), fov, near.unwrap_or(CLIENT_NEAR)),
+			CameraSpec::Instance(camera) => {
+				let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+				let world = world_of(&camera.components);
+				match camera.projection_type {
+					ProjectionType::Perspective => Camera::perspective(world.translation.into(), world, camera.vertical_field_of_view(width, height), CLIENT_NEAR),
+					ProjectionType::Orthographic => Camera::orthographic(world, camera.vertical_studs(width, height)),
+				}
 			}
+			CameraSpec::Current => CameraSpec::default().place(bounds, width, height),
 			CameraSpec::Orbit { yaw, pitch, distance, padding, target, fov } => {
 				let bounds = bounds.unwrap_or((Vec3::splat(-1.0), Vec3::splat(1.0)));
 				let center = target.map(Vec3::from).unwrap_or((bounds.0 + bounds.1) * 0.5);
@@ -263,6 +339,11 @@ impl CameraSpec {
 			ref other => other.clone(),
 		}
 	}
+}
+
+/// The camera-to-world transform of a CFrame's components.
+fn world_of(c: &[f32; 12]) -> Affine3A {
+	Affine3A::from_cols(glam::Vec3A::new(c[3], c[6], c[9]), glam::Vec3A::new(c[4], c[7], c[10]), glam::Vec3A::new(c[5], c[8], c[11]), glam::Vec3A::new(c[0], c[1], c[2]))
 }
 
 /// An orbit's direction from its centre, and the distance that fits every corner of `(min, max)`

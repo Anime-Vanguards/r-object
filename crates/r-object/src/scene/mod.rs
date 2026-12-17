@@ -28,6 +28,7 @@ pub(crate) mod nonfinite;
 pub mod particles;
 pub mod playback;
 pub mod terrain;
+pub mod camera;
 pub mod props;
 pub mod trails;
 pub mod typed_delta;
@@ -165,6 +166,8 @@ pub struct Scene {
 	/// GUIs present in the file that extraction skipped (disabled, missing adornee, etc.).
 	pub skipped_guis: Vec<guis::SkippedGui>,
 	pub environment: Environment,
+	/// The place's own camera, its Workspace's CurrentCamera.
+	pub camera: Option<camera::CameraInstance>,
 	/// MaterialService: the material generation and the MaterialVariants parts can use.
 	pub materials: Materials,
 	/// Things the extraction skipped or could not represent (unsupported classes, odd values).

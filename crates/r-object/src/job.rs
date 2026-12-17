@@ -233,6 +233,7 @@ pub fn preset_views(spec: &str, width: u32, height: u32, background: Background,
 			"bottom" => push(name.into(), orbit(0.0, -89.9)),
 			"iso" => push(name.into(), orbit(45.0, 35.264)),
 			"default" | "render" => push(name.into(), orbit(30.0, 20.0)),
+			"current" => push(name.into(), CameraSpec::Current),
 			other => {
 				if let Some(count) = other.strip_prefix("turntable:").or_else(|| other.strip_prefix("turntable")) {
 					let count: u32 = if count.is_empty() { 8 } else { count.parse().context("turntable:N")? };
@@ -241,7 +242,7 @@ pub fn preset_views(spec: &str, width: u32, height: u32, background: Background,
 						push(format!("turntable-{index:02}"), orbit(yaw, 20.0));
 					}
 				} else {
-					bail!("unknown view {other:?} (front, back, left, right, top, bottom, iso, default, turntable:N)");
+					bail!("unknown view {other:?} (front, back, left, right, top, bottom, iso, default, current, turntable:N)");
 				}
 			}
 		}
@@ -905,7 +906,7 @@ fn alone(renderer: &Renderer, scene: &Scene, path: &str, requests: &[ViewRequest
 	let again: Vec<ViewRequest> = requests
 		.iter()
 		.zip(images)
-		.map(|(request, image)| ViewRequest { camera: CameraSpec::CFrame { components: image.camera.cframe_components(), fov: image.camera.fov, near: Some(image.camera.near) }, bloom: false, ..request.clone() })
+		.map(|(request, image)| ViewRequest { camera: image.camera.spec(), bloom: false, ..request.clone() })
 		.collect();
 	let (drawn, _) = render_in_groups(renderer, &only, &again, gpu)?;
 	let mut is_mine = vec![false; scene.parts.len() + 1];
@@ -1135,7 +1136,10 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 	timings.scene_cached = cached;
 
 	let render_start = Instant::now();
-	let mut requests: Vec<ViewRequest> = job.views.iter().map(|view| view.view.clone()).collect();
+	let mut requests: Vec<ViewRequest> = job.views.iter().map(|view| ViewRequest { camera: view.view.camera.in_scene(&scene), ..view.view.clone() }).collect();
+	if scene.camera.is_none() && job.views.iter().any(|view| matches!(view.view.camera, CameraSpec::Current)) {
+		bail!("the current view: the scene has no Workspace.CurrentCamera");
+	}
 	// orbit views on a given box, or on what is at an instance, rather than the whole model; with a
 	// map, on the model alone
 	let framed = match (&job.frame, &job.focus) {

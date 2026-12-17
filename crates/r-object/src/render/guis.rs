@@ -997,7 +997,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 	let right = Vec3::from(camera.world.x_axis).normalize_or(Vec3::X);
 	let up = Vec3::from(camera.world.y_axis).normalize_or(Vec3::Y);
 	let back = Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z);
-	let tan = (camera.fov.to_radians() * 0.5).tan().max(1e-4);
+	let tan = (camera.fov.to_radians() * 0.5).tan().max(1e-9);
 	// the view's device scale, GUI pixels to its own (unsupersampled) pixels
 	let view_gui_scale = request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT);
 	// where the top bar's band starts: after Roblox's buttons as the recording's client had them (chat off, a gamepad),
@@ -1020,7 +1020,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "facing away from camera".into() });
 					continue;
 				}
-				if gui.max_distance > 0.0 && camera.eye.distance(center) > gui.max_distance {
+				if gui.max_distance > 0.0 && camera.distance(center) > gui.max_distance {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond MaxDistance".into() });
 					continue;
 				}
@@ -1100,7 +1100,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "behind near plane".into() });
 					continue;
 				}
-				if gui.max_distance > 0.0 && relative.length() > gui.max_distance {
+				if gui.max_distance > 0.0 && camera.distance(position) > gui.max_distance {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond MaxDistance".into() });
 					continue;
 				}
@@ -2770,7 +2770,7 @@ impl Renderer {
 				let (width, height) = (view.width.max(1), view.height.max(1));
 				// an orbit with its target and distance fixed (a clip's) is placed without the scene's bounds
 				let bounds = match view.camera {
-					super::camera::CameraSpec::Orbit { distance: Some(_), target: Some(_), .. } | super::camera::CameraSpec::LookAt { .. } | super::camera::CameraSpec::CFrame { .. } => None,
+					super::camera::CameraSpec::Orbit { distance: Some(_), target: Some(_), .. } | super::camera::CameraSpec::LookAt { .. } | super::camera::CameraSpec::CFrame { .. } | super::camera::CameraSpec::Instance(_) => None,
 					_ => self.framing_bounds(scene),
 				};
 				plan(scene, &view.camera.place(bounds, width, height), view)
@@ -2846,7 +2846,7 @@ impl Renderer {
 				let picture = ViewRequest {
 					width: framed.size.0,
 					height: framed.size.1,
-					camera: super::camera::CameraSpec::CFrame { components: frame.camera, fov: frame.fov, near: None },
+					camera: frame.instance.map_or(super::camera::CameraSpec::CFrame { components: frame.camera, fov: frame.fov, near: None }, super::camera::CameraSpec::Instance),
 					background: super::Background::Transparent,
 					msaa: request.msaa,
 					supersample: 1,
@@ -3612,7 +3612,7 @@ mod tests {
 
 		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [8.0, 0.0, 6.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO, distance_limits: [0.0, -1.0] };
 		let frame = Placement { size: [0.9, 0.0, 0.8, 0.0], position: [0.5, 0.0, 0.5, 0.0], anchor: [0.5, 0.5] };
-		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None };
+		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None };
 		let gui = Gui {
 			path: "Billboard".into(),
 			kind: GuiKind::Billboard(billboard),
@@ -3660,7 +3660,7 @@ mod tests {
 			placement: vec![Placement { size, position, anchor: [0.0, 0.0] }],
 			tint: [1.0; 4],
 			scene: Arc::new(Scene::default()),
-			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, over: None, over_local_files: Vec::new(), gradient: None }),
+			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, over_local_files: Vec::new(), gradient: None }),
 			corner_radius: None,
 			rotation: 0.0,
 		};
@@ -5036,7 +5036,7 @@ mod tests {
 		let frames = |count: u64, over: u64| -> Vec<Viewport> {
 			(0..count)
 				.map(|_| Viewport {
-					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None }),
+					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, instance: None, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None }),
 					placement: vec![Placement { size: [1.0, 0.0, 1.0, 0.0], position: [0.0; 4], anchor: [0.0; 2] }],
 					tint: [1.0; 4],
 					scene: Arc::new(Scene::default()),

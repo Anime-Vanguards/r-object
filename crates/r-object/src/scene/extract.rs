@@ -832,6 +832,7 @@ fn walk_one(
 
 /// After the walk: invisible Glass a Highlight covers, the Highlights, the effects' lineage.
 fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<Ref>, any_highlights: Vec<Ref>, mut invisible_glass: FastMap<Ref, Part>) {
+	scene.camera = super::camera::current(document);
 	if !invisible_glass.is_empty() {
 		for &referent in &any_highlights {
 			for adorned in adorned_parts(document, referent) {

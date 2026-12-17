@@ -416,11 +416,11 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 // the camera (a graphics quality level lighting them per pixel nearer: its own, render::local_light_far), y
 // `distant`, from 580 to 600 studs, past which a light placed with a playback lights nothing (light-latency)
 fn local_light_reach(world_position: vec3<f32>) -> vec2<f32> {
-	let distant = saturate((distance(world_position, frame.camera_position.xyz) - LOCAL_LIGHT_FAR_START) / (LOCAL_LIGHT_FAR_END - LOCAL_LIGHT_FAR_START));
+	let distant = saturate((camera_distance(frame, world_position) - LOCAL_LIGHT_FAR_START) / (LOCAL_LIGHT_FAR_END - LOCAL_LIGHT_FAR_START));
 	var far = distant;
 	if (frame.local_light_far.y > 0.0) {
 		// a graphics quality level lighting them per pixel nearer (render::local_light_far)
-		far = saturate((distance(world_position, frame.camera_position.xyz) - frame.local_light_far.x) / (frame.local_light_far.y - frame.local_light_far.x));
+		far = saturate((camera_distance(frame, world_position) - frame.local_light_far.x) / (frame.local_light_far.y - frame.local_light_far.x));
 	}
 	return vec2<f32>(far, distant);
 }
