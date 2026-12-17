@@ -150,7 +150,25 @@ export function quotes(text, quote) {
 }
 const lowerWords = (text) => ` ${(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ')} `;
 
-export function documentedCategory(results, documented, probes) {
+// What a documented sentence may be about for no renderer to be able to show it (not-rendered.json)
+export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text'];
+
+// The cases of not-rendered.json by name, each named as documented.json names it and of one of NOT_RENDERED's kinds
+export function notRendered(list, areas) {
+	const sentences = new Set(areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => c.name)));
+	const byName = new Map();
+	for (const c of list.cases) {
+		if (!sentences.has(c.name)) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json`);
+		if (!NOT_RENDERED.includes(c.kind)) throw new Error(`collect: not-rendered.json: "${c.name}" is of kind "${c.kind}", not one of ${NOT_RENDERED.join(', ')}`);
+		if (!c.reason) throw new Error(`collect: not-rendered.json: "${c.name}" gives no reason`);
+		if (byName.has(c.name)) throw new Error(`collect: not-rendered.json names "${c.name}" twice`);
+		byName.set(c.name, c);
+	}
+	return byName;
+}
+
+export function documentedCategory(results, documented, probes, apart = { cases: [] }) {
+	const shownByNone = notRendered(apart, documented.areas);
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
 	const { known, covers, isCovered } = coverage(documented.areas);
 	const covered = new Set();
@@ -183,9 +201,16 @@ export function documentedCategory(results, documented, probes) {
 		for (const c of p.cases) area.probes.push({ name: `${c} (Studio)`, path: `${HERE}/probes.json`, note: `not measured: Studio recording ${p.probe} queued` });
 		probeCases += p.cases.length;
 	}
-	let members = 0, uncovered = 0;
+	let members = 0, uncovered = 0, aside = 0;
 	const groups = [...areas.values()].map((area) => {
-		const misses = area.cases.filter((c) => !isCovered(c, covered));
+		const left = area.cases.filter((c) => !isCovered(c, covered));
+		const misses = left.filter((c) => !shownByNone.has(c.name));
+		// (one a test covers after all is scored by that test)
+		const unscored = left.filter((c) => shownByNone.has(c.name)).map((c) => {
+			const { kind, reason } = shownByNone.get(c.name);
+			return { name: c.name, path: `${HERE}/not-rendered.json`, reason: `not something a renderer can show (${kind}): ${reason} (${c.url})` };
+		});
+		aside += unscored.length;
 		members += area.cases.length;
 		uncovered += misses.length;
 		const failing = [
@@ -199,7 +224,7 @@ export function documentedCategory(results, documented, probes) {
 			if (names.has(c.name)) throw new Error(`collect: two cases named "${c.name}" in ${area.name}`);
 			names.add(c.name);
 		}
-		return { name: area.name, total: failing.length + passing.length, match: passing.length, failing, passing };
+		return { name: area.name, total: failing.length + passing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}) };
 	});
 	const src = documented.source;
 	return {
@@ -210,6 +235,7 @@ export function documentedCategory(results, documented, probes) {
 		how: [
 			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in an unmodified Studio through its public API (each listed with "(Studio)").`,
 			`A test that quotes the docs, or reads a Studio recording made through the public API, is a case of its own and matches when it passes; it stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
+			...(aside ? [`${aside} of those sentences are about something no renderer can show: ${NOT_RENDERED.join(', ')}. Each is listed on its area's page as not scored, with its reason, and is in no total.`] : []),
 			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
 		],
 		groups,
@@ -240,6 +266,7 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 	}
 	const documented = JSON.parse(readFileSync(join(ROOT, HERE, 'documented.json'), 'utf8'));
 	const probes = JSON.parse(readFileSync(join(ROOT, HERE, 'probes.json'), 'utf8'));
+	const apart = JSON.parse(readFileSync(join(ROOT, HERE, 'not-rendered.json'), 'utf8'));
 	const scenes = board ? boardCategory(board) : null;
 	const data = {
 		schema: 1,
@@ -248,7 +275,7 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 		commit,
 		version,
 		measured,
-		categories: [documentedCategory(results, documented, probes), ...(scenes ? [scenes.category] : []), {
+		categories: [documentedCategory(results, documented, probes, apart), ...(scenes ? [scenes.category] : []), {
 			id: 'rendering',
 			name: 'Measured rules',
 			match: 'Rules measured on Roblox that r-object follows.',

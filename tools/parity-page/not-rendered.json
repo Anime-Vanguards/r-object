@@ -1,0 +1,44 @@
+{
+	"cases": [
+		{
+			"name": "Beam.LocalTransparencyModifier: It does not replicate from client to server and is useful for when a beam should not render for a specific client.",
+			"kind": "networking",
+			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+		},
+		{
+			"name": "Trail.LocalTransparencyModifier: It does not replicate from client to server and is useful for when a trail should not render for a specific client.",
+			"kind": "networking",
+			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+		},
+		{
+			"name": "ParticleEmitter.LocalTransparencyModifier: It does not replicate from client to server and is useful for when particles should not render for a specific client.",
+			"kind": "networking",
+			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+		},
+		{
+			"name": "Beam: The beam's appearance can be customized using the range of properties outlined below.",
+			"kind": "page text",
+			"reason": "it introduces the list of properties below it, each of which is a case of its own"
+		},
+		{
+			"name": "effects/beams: Repeat for the other part.",
+			"kind": "page text",
+			"reason": "a step of the guide's instructions for Studio"
+		},
+		{
+			"name": "effects/particle-emitters: The more pixels particles occupy on a player's screen, the more costly it is on the GPU.",
+			"kind": "performance advice",
+			"reason": "what particles cost the GPU, with no effect on the picture"
+		},
+		{
+			"name": "effects/particle-emitters: Features with custom textures such as flipbooks cost memory to render.",
+			"kind": "performance advice",
+			"reason": "what a texture costs in memory, with no effect on the picture"
+		},
+		{
+			"name": "Explosion.Position: BaseParts will be influenced by the Explosion if they are within Explosion.BlastRadius studs of the explosion's position.",
+			"kind": "physics",
+			"reason": "which parts an explosion pushes, which the physics engine decides"
+		}
+	]
+}

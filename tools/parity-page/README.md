@@ -40,7 +40,10 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   Studio recording) matches when it passes and stands in for the members its comments quote (an enum item several
   properties take, as `NormalId.Right`, only for the property it names too); a member no test quotes,
   and a scene not yet recorded, is a miss. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
-  the suite stays green and the page lists it as a miss with that reason.
+  the suite stays green and the page lists it as a miss with that reason. `not-rendered.json` names the sentences no
+  renderer can show, each with its kind (networking, physics, performance advice or page text: `collect.mjs` refuses any
+  other) and reason: the page lists them as not scored, outside the totals. A sentence a picture could show, however hard
+  to pin down, stays a miss.
 - **Scenes:** the scene board's last comparison. A scene scores only when its Roblox frames come from an allowed source
   (`client.source` in board.json, `ALLOWED_SOURCE` in `tools/board/page.mjs`); otherwise every scene is a miss, not
   measured.

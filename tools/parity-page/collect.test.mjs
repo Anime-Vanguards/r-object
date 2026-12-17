@@ -1,7 +1,8 @@
 // collect.mjs's own tests (r-object's part of the page; test.mjs is the same in all three repositories)
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { coverage, quoted } from './collect.mjs';
+import { coverage, notRendered, quoted } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -20,4 +21,16 @@ test('an enum item several properties take is covered only for the property a te
 	assert.deepEqual(covered('Mode.Loop'), { area: 'vfx', names: ['Mode.Loop (Jet.Mode)'] });
 	assert.deepEqual(covered('Rock.Moss'), { area: 'vfx', names: ['Rock.Moss (old ones)'] });
 	assert.deepEqual(covered('Jet:Stop()'), { area: 'vfx', names: ['Jet:Stop()'] });
+});
+
+test('only sentences of the docs about something no renderer can show are left unscored, each with its reason', () => {
+	const areas = [{ id: 'vfx', cases: [{ name: 'Jet.Rate' }, { name: 'Jet: It costs memory.', quote: 'it costs memory' }] }];
+	const of = (c) => notRendered({ cases: [{ name: 'Jet: It costs memory.', kind: 'performance advice', reason: 'a cost', ...c }] }, areas);
+	assert.equal(of({}).size, 1);
+	assert.throws(() => of({ name: 'Jet.Rate' }), /no sentence/);
+	assert.throws(() => of({ name: 'Jet: Gone.' }), /no sentence/);
+	assert.throws(() => of({ kind: 'hard to measure' }), /not one of/);
+	assert.throws(() => of({ reason: '' }), /no reason/);
+	const read = (file) => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
+	notRendered(read('./not-rendered.json'), read('./documented.json').areas);
 });
