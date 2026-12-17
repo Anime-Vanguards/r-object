@@ -1,0 +1,118 @@
+//! How r-object itself keeps and draws a Terrain, where the docs state nothing: these are not cases of the parity page.
+
+use super::*;
+
+fn base64(bytes: &[u8]) -> String {
+	const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	let mut out = String::new();
+	for group in bytes.chunks(3) {
+		let bits = group.iter().enumerate().fold(0u32, |bits, (index, &byte)| bits | u32::from(byte) << (16 - 8 * index));
+		for index in 0..=group.len() {
+			out.push(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize] as char);
+		}
+		out.extend(std::iter::repeat_n('=', 3 - group.len()));
+	}
+	out
+}
+
+/// Triangles are counter-clockwise seen from outside, the renderer's front (r-object-mesh), and their normals point out: a
+/// block's faces away from its middle, a pool's water up into the air.
+#[test]
+fn surfaces_face_out() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::ZERO, IVec3::splat(2), full(ROCK));
+	let block = triangles(terrain_parts(&drawn(&voxels, vec![]), "Terrain"));
+	assert!(!block.is_empty());
+	for ([a, b, c], normal) in &block {
+		let facing = (*b - *a).cross(*c - *a);
+		let out = (*a + *b + *c) / 3.0 - Vec3::splat(6.0);
+		assert!(facing.dot(out) > 0.0 && normal.dot(out) > 0.0, "{a} {b} {c}: winding {facing}, normal {normal}");
+	}
+	let still = drawn(&pool(), vec![("WaterWaveSize", 0.0f32.into())]);
+	let water = triangles(terrain_parts(&still, WATER_SUFFIX));
+	let tops: Vec<_> = water.iter().filter(|([a, b, c], _)| [a, b, c].iter().all(|p| (p.y - 8.0).abs() < 1e-3)).collect();
+	assert!(!tops.is_empty(), "no flat water top");
+	for ([a, b, c], normal) in tops {
+		assert!((*b - *a).cross(*c - *a).y > 0.0 && normal.y > 0.0, "{a} {b} {c}: normal {normal}");
+	}
+}
+
+/// The voxel format round-trips: cells, liquid occupancy and slot entries.
+#[test]
+fn voxels_round_trip() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::new(-20, -1, 3), IVec3::new(5, 2, 40), Cell { slot: 7, solid: 200, liquid: 30 });
+	voxels.slots.push(SlotEntry { slot: 30, base: 896, color: [1, 2, 3], cleared: false, variant: "Mossy".into() });
+	voxels.slots.push(SlotEntry { slot: 31, base: 1280, color: [0, 0, 0], cleared: true, variant: String::new() });
+	assert_eq!(Voxels::decode(&voxels.encode()).unwrap(), voxels);
+	assert!(Voxels::decode(b"RTV1").is_err());
+}
+
+/// Solid terrain under water is drawn (seen through it), and water is not drawn against solid terrain.
+#[test]
+fn water_shows_the_floor() {
+	let scene = drawn(&pool(), vec![]);
+	let floor = solid(&scene);
+	assert!(floor.iter().any(|(p, _)| p.x.abs() < 4.0 && p.z.abs() < 4.0 && (p.y - 0.0).abs() < 1e-3), "the pool's floor at y 0");
+	let water = vertices(terrain_parts(&scene, WATER_SUFFIX));
+	// the pool's water cells span x and z -24 to 28: inside its walls, water is drawn only at its top
+	let inside = |stud: f32| (-20.0..24.0).contains(&stud);
+	assert!(water.iter().all(|(p, _)| p.y > 4.0 - 1e-3 || !inside(p.x) || !inside(p.z)), "water drawn on the floor");
+}
+
+/// A place file's terrain keeps its voxels in SmoothGrid, which is not read: the scene says so instead of drawing nothing quietly.
+#[test]
+fn smooth_grid_terrain_is_named_as_not_drawn() {
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+	dom.insert(workspace, InstanceBuilder::new("Terrain").with_name("Terrain").with_property(SMOOTH_GRID, Variant::BinaryString(vec![1, 5, 0, 9].into())));
+	let scene = extract(&Document::new(dom));
+	assert!(scene.warnings.iter().any(|warning| warning.contains("SmoothGrid")), "{:?}", scene.warnings);
+	assert!(scene.parts.is_empty());
+}
+
+/// A recording has no Workspace: its Terrain sits at the top of the scene, the wind on it.
+#[test]
+fn a_recordings_terrain_is_drawn() {
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	dom.insert(
+		root,
+		InstanceBuilder::new("Terrain")
+			.with_name("Terrain")
+			.with_property(VOXELS, Variant::BinaryString(meadow(GRASS).encode().into()))
+			.with_property("Decoration", true)
+			.with_property("GlobalWind", Vector3::new(30.0, 0.0, 0.0)),
+	);
+	let scene = extract(&Document::new(dom));
+	assert!(!solid(&scene).is_empty() && !blades(&scene).is_empty());
+	assert_eq!(scene.terrain.as_ref().unwrap().look.wind, Vec3::new(30.0, 0.0, 0.0));
+}
+
+#[test]
+fn base64_reads_back() {
+	for bytes in [&b""[..], b"R", b"RT", b"RTV", b"RTV1\x00\xff\x10"] {
+		assert_eq!(unbase64(base64(bytes).as_bytes()).as_deref(), Some(bytes), "{bytes:?}");
+	}
+}
+
+/// A recording's later changes to its Terrain (r-engine writes them as playback actions on the root Terrain, the voxels as base64)
+/// are drawn from the moment they happen.
+#[test]
+fn a_playback_action_changes_the_terrain() {
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	dom.insert(root, InstanceBuilder::new("Terrain").with_name("Terrain").with_property(VOXELS, Variant::BinaryString(meadow(ROCK).encode().into())));
+	let mut document = Document::new(dom);
+	let wider = pool();
+	let json = serde_json::json!({"time": 1.0, "actions": [{"at": 0.5, "target": "Terrain", "set": {"RVoxels": base64(&wider.encode()), "WaterTransparency": 0.9}}]});
+	let playback: crate::scene::playback::Playback = serde_json::from_value(json).expect("a playback");
+	let resolved = playback.resolve(&document).expect("resolved");
+	let undo = resolved.apply_state(&mut document).expect("its state");
+	let mut scene = extract(&document);
+	resolved.apply_history(&document, &mut scene);
+	undo.restore(&mut document);
+	let water: Vec<&Part> = terrain_parts(&scene, WATER_SUFFIX).collect();
+	assert!(!water.is_empty() && water.iter().all(|part| part.transparency == 0.9), "{:?}", scene.warnings);
+}

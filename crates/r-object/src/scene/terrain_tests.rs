@@ -11,6 +11,9 @@ use super::super::load::Document;
 use super::super::{Geometry, Part, Scene};
 use super::*;
 
+#[path = "terrain_own_tests.rs"]
+mod own;
+
 const GRASS: u8 = 2;
 const LEAFY_GRASS: u8 = 19;
 const ROCK: u8 = 8;
@@ -82,7 +85,7 @@ fn near(color: [u8; 4], expected: [u8; 3]) -> bool {
 	})
 }
 
-/// C:Terrain "It is based on a 4×4×4 grid of cells, where each cell has a number between 0 and 1 representing how much the
+/// Terrain "It is based on a 4×4×4 grid of cells, where each cell has a number between 0 and 1 representing how much the
 /// geometry should occupy the cell": a block of full cells 0 to 2 on each axis is drawn from 0 to 12 studs; CellCornerToWorld
 /// puts cell (x, y, z)'s corner at (x * 4, y * 4, z * 4).
 #[test]
@@ -111,29 +114,7 @@ fn triangles<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<([Vec3; 3], Vec3)
 	out
 }
 
-/// Triangles are counter-clockwise seen from outside, the renderer's front (r-object-mesh), and their normals point out: a
-/// block's faces away from its middle, a pool's water up into the air.
-#[test]
-fn surfaces_face_out() {
-	let mut voxels = Voxels::default();
-	fill(&mut voxels, IVec3::ZERO, IVec3::splat(2), full(ROCK));
-	let block = triangles(terrain_parts(&drawn(&voxels, vec![]), "Terrain"));
-	assert!(!block.is_empty());
-	for ([a, b, c], normal) in &block {
-		let facing = (*b - *a).cross(*c - *a);
-		let out = (*a + *b + *c) / 3.0 - Vec3::splat(6.0);
-		assert!(facing.dot(out) > 0.0 && normal.dot(out) > 0.0, "{a} {b} {c}: winding {facing}, normal {normal}");
-	}
-	let still = drawn(&pool(), vec![("WaterWaveSize", 0.0f32.into())]);
-	let water = triangles(terrain_parts(&still, WATER_SUFFIX));
-	let tops: Vec<_> = water.iter().filter(|([a, b, c], _)| [a, b, c].iter().all(|p| (p.y - 8.0).abs() < 1e-3)).collect();
-	assert!(!tops.is_empty(), "no flat water top");
-	for ([a, b, c], normal) in tops {
-		assert!((*b - *a).cross(*c - *a).y > 0.0 && normal.y > 0.0, "{a} {b} {c}: normal {normal}");
-	}
-}
-
-/// C:Terrain "The occupancy determines how the cell will morph together with surrounding cells, and the result is the illusion
+/// Terrain "The occupancy determines how the cell will morph together with surrounding cells, and the result is the illusion
 /// of having no grid constraint": lowering a top cell's occupancy lowers the surface over it, smoothly, not in 4 stud steps.
 #[test]
 fn occupancy_shapes_the_surface() {
@@ -157,7 +138,7 @@ fn air_draws_nothing() {
 	assert!(solid(&drawn(&voxels, vec![])).is_empty());
 }
 
-/// C:Terrain.MaxExtents "spans from (-32000, -32000, -32000) to (32000, 32000, 32000) in cell coordinates": cells past it hold
+/// Terrain.MaxExtents "spans from (-32000, -32000, -32000) to (32000, 32000, 32000) in cell coordinates": cells past it hold
 /// nothing.
 #[test]
 fn cells_past_the_extents_are_dropped() {
@@ -171,18 +152,12 @@ fn cells_past_the_extents_are_dropped() {
 	assert_eq!(decoded.get(IVec3::new(32_000, 0, 0)), full(ROCK));
 }
 
-/// The voxel format round-trips: cells, liquid occupancy and slot entries.
-#[test]
-fn voxels_round_trip() {
-	let mut voxels = Voxels::default();
-	fill(&mut voxels, IVec3::new(-20, -1, 3), IVec3::new(5, 2, 40), Cell { slot: 7, solid: 200, liquid: 30 });
-	voxels.slots.push(SlotEntry { slot: 30, base: 896, color: [1, 2, 3], cleared: false, variant: "Mossy".into() });
-	voxels.slots.push(SlotEntry { slot: 31, base: 1280, color: [0, 0, 0], cleared: true, variant: String::new() });
-	assert_eq!(Voxels::decode(&voxels.encode()).unwrap(), voxels);
-	assert!(Voxels::decode(b"RTV1").is_err());
-}
-
-/// G:terrain colour key: "With default colors, solid materials still match this table."
+/// G:terrain colour key: "With default colors, solid materials still match this table." A block of each is drawn in its colour of the
+/// key: Terrain material Asphalt, Terrain material Basalt, Terrain material Brick, Terrain material Cobblestone, Terrain material
+/// Concrete, Terrain material CrackedLava, Terrain material Glacier, Terrain material Grass, Terrain material Ground, Terrain material
+/// Ice, Terrain material LeafyGrass, Terrain material Limestone, Terrain material Mud, Terrain material Pavement, Terrain material
+/// Rock, Terrain material Salt, Terrain material Sand, Terrain material Sandstone, Terrain material Slate, Terrain material Snow and
+/// Terrain material WoodPlanks.
 #[test]
 fn default_colors_are_the_colour_key() {
 	let table: [(&str, [u8; 3]); 21] = [
@@ -213,15 +188,16 @@ fn default_colors_are_the_colour_key() {
 	for (name, color) in table {
 		let slot = DEFAULT_MATERIALS.iter().position(|material| *material == name).unwrap() + 2;
 		assert_eq!(look.colors[slot], color, "{name}");
+		let mut voxels = Voxels::default();
+		fill(&mut voxels, IVec3::ZERO, IVec3::splat(1), full(slot as u8));
+		let points = solid(&drawn(&voxels, vec![]));
+		assert!(!points.is_empty() && points.iter().all(|(_, drawn)| near(*drawn, color)), "{name}");
 	}
-	let mut voxels = Voxels::default();
-	fill(&mut voxels, IVec3::ZERO, IVec3::splat(1), full(GRASS));
-	assert!(solid(&drawn(&voxels, vec![])).iter().all(|(_, color)| near(*color, [106, 127, 63])));
 }
 
-/// C:Terrain:GetMaterialColor "This color represents the tint applied to the material's base texture"; SetMaterialColor "Terrain
-/// material will shift its base color toward specified color"; G:terrain "A material's color applies to all terrain of that
-/// material in the place".
+/// Terrain:GetMaterialColor "This color represents the tint applied to the material's base texture"; Terrain:SetMaterialColor
+/// "Terrain material will shift its base color toward specified color", kept in Terrain.MaterialColors; G:terrain "A material's color
+/// applies to all terrain of that material in the place".
 #[test]
 fn material_colors_tint_their_material() {
 	let mut colors = MaterialColors::new();
@@ -235,7 +211,8 @@ fn material_colors_tint_their_material() {
 
 /// G:custom "Slot 0 is Air and slot 1 is Water ... Slots 2 to 22 hold the default terrain materials ... Slots 23 to 63 are free
 /// for custom materials", set with SetMaterialSlot's base material and "color as a tint"; G:terrain "it doesn't change custom
-/// terrain materials".
+/// terrain materials", "To give one area its own color, such as a single cliff or a patch of darker grass, create a custom terrain
+/// material for it instead": the rock beside it keeps its own.
 #[test]
 fn custom_slots_draw_their_tint() {
 	let mut colors = MaterialColors::new();
@@ -243,8 +220,11 @@ fn custom_slots_draw_their_tint() {
 	let mut voxels = Voxels::default();
 	voxels.slots.push(SlotEntry { slot: 40, base: 896, color: [190, 90, 60], cleared: false, variant: String::new() });
 	fill(&mut voxels, IVec3::ZERO, IVec3::splat(1), full(40));
+	fill(&mut voxels, IVec3::new(10, 0, 0), IVec3::new(11, 1, 1), full(ROCK));
 	let points = solid(&drawn(&voxels, vec![("MaterialColors", Variant::MaterialColors(colors))]));
-	assert!(!points.is_empty() && points.iter().all(|(_, color)| near(*color, [190, 90, 60])));
+	let (custom, rock): (Vec<_>, Vec<_>) = points.iter().partition(|(p, _)| p.x < 20.0);
+	assert!(!custom.is_empty() && custom.iter().all(|(_, color)| near(*color, [190, 90, 60])));
+	assert!(!rock.is_empty() && rock.iter().all(|(_, color)| near(*color, [200, 20, 20])));
 }
 
 /// G:custom "Calling SetMaterialSlot on slots 2 to 22 restyles that default material everywhere".
@@ -256,7 +236,7 @@ fn a_set_default_slot_restyles_its_material() {
 	assert!(solid(&drawn(&voxels, vec![])).iter().all(|(_, color)| near(*color, [10, 10, 200])));
 }
 
-/// C:Terrain:ResetMaterialSlot "Any voxel whose SolidMaterialIndex channel still references the cleared slot renders using an
+/// Terrain:ResetMaterialSlot "Any voxel whose SolidMaterialIndex channel still references the cleared slot renders using an
 /// invalid-material indicator"; G:custom "Terrain that still uses it turns bright purple until you repaint it".
 #[test]
 fn cleared_and_unset_slots_turn_purple() {
@@ -276,8 +256,8 @@ fn pool() -> Voxels {
 	voxels
 }
 
-/// C:Terrain.WaterColor "The tint color applied to Terrain water ... The default value is [0.05, 0.33, 0.36]";
-/// WaterTransparency "The default value is 0.3"; WaterReflectance "The default value is 1".
+/// Terrain.WaterColor "The tint color applied to Terrain water.", "The default value is [0.05, 0.33, 0.36] (a dark teal).";
+/// Terrain.WaterTransparency "The default value is 0.3."; Terrain.WaterReflectance "The default value is 1". Terrain material Water.
 #[test]
 fn water_takes_its_documented_defaults() {
 	let scene = drawn(&pool(), vec![]);
@@ -291,8 +271,8 @@ fn water_takes_its_documented_defaults() {
 	assert!(vertices(water.into_iter()).iter().all(|(_, color)| (0..3).all(|channel| (f32::from(color[channel]) / 255.0 - documented[channel]).abs() <= 0.005 + 0.5 / 255.0)));
 }
 
-/// C:Terrain.WaterColor, WaterTransparency "on a scale of 0 (fully opaque) to 1 (fully transparent)", WaterReflectance "on a scale
-/// of 0 (no reflections) to 1 (fully opaque reflections)".
+/// Terrain.WaterColor, "The tint of Terrain water."; Terrain.WaterTransparency "on a scale of 0 (fully opaque) to 1 (fully
+/// transparent)", Terrain.WaterReflectance "on a scale of 0 (no reflections) to 1 (fully opaque reflections)".
 #[test]
 fn water_takes_its_properties() {
 	let scene = drawn(&pool(), vec![("WaterColor", Color3::new(1.0, 0.0, 0.5).into()), ("WaterTransparency", 0.8f32.into()), ("WaterReflectance", 0.25f32.into())]);
@@ -311,7 +291,7 @@ fn top_heights(scene: &mut Scene, time: f32) -> Vec<f32> {
 	points.iter().map(|(p, _)| p.y).collect()
 }
 
-/// C:Terrain.WaterWaveSize "Sets the maximum height of Terrain water waves in studs. This is currently constrained to between 0
+/// Terrain.WaterWaveSize "Sets the maximum height of Terrain water waves in studs. This is currently constrained to between 0
 /// and 1."
 #[test]
 fn waves_are_at_most_wave_size_high() {
@@ -332,7 +312,7 @@ fn waves_are_at_most_wave_size_high() {
 	assert!(heights.iter().all(|height| (height - heights[0]).abs() < 1e-4), "{heights:?}");
 }
 
-/// C:Terrain.WaterWaveSpeed "Sets how many times Terrain water waves will move up and down per minute. This is currently
+/// Terrain.WaterWaveSpeed "Sets how many times Terrain water waves will move up and down per minute. This is currently
 /// constrained to between 0 and 100."
 #[test]
 fn waves_move_wave_speed_times_a_minute() {
@@ -348,24 +328,16 @@ fn waves_move_wave_speed_times_a_minute() {
 	assert_eq!(top_heights(&mut still, 0.37), start);
 }
 
-/// G:terrain "By default, terrain water ripples, oscillates, and shimmers with a subtle motion."
+/// G:terrain "By default, terrain water ripples, oscillates, and shimmers with a subtle motion."; "Materials affect both the shape
+/// and appearance of terrain in the world; for example, animated grass renders only on the Grass material and the Water material
+/// ripples" (the grass: decoration_grows_grass_on_grass_only): the water moves and the rock about it does not.
 #[test]
 fn default_water_moves() {
 	let mut scene = drawn(&pool(), vec![]);
 	let start = top_heights(&mut scene, 0.0);
+	let rock = solid(&scene);
 	assert_ne!(top_heights(&mut scene, 1.5), start);
-}
-
-/// Solid terrain under water is drawn (seen through it), and water is not drawn against solid terrain.
-#[test]
-fn water_shows_the_floor() {
-	let scene = drawn(&pool(), vec![]);
-	let floor = solid(&scene);
-	assert!(floor.iter().any(|(p, _)| p.x.abs() < 4.0 && p.z.abs() < 4.0 && (p.y - 0.0).abs() < 1e-3), "the pool's floor at y 0");
-	let water = vertices(terrain_parts(&scene, WATER_SUFFIX));
-	// the pool's water cells span x and z -24 to 28: inside its walls, water is drawn only at its top
-	let inside = |stud: f32| (-20.0..24.0).contains(&stud);
-	assert!(water.iter().all(|(p, _)| p.y > 4.0 - 1e-3 || !inside(p.x) || !inside(p.z)), "water drawn on the floor");
+	assert_eq!(solid(&scene), rock);
 }
 
 fn meadow(material: u8) -> Voxels {
@@ -378,7 +350,7 @@ fn blades(scene: &Scene) -> Vec<(Vec3, [u8; 4])> {
 	vertices(terrain_parts(scene, GRASS_SUFFIX))
 }
 
-/// C:Terrain.Decoration "Currently enables or disables animated grass on the Grass terrain material".
+/// Terrain.Decoration "Currently enables or disables animated grass on the Grass terrain material".
 #[test]
 fn decoration_grows_grass_on_grass_only() {
 	let on = || vec![("Decoration", Variant::Bool(true))];
@@ -388,7 +360,8 @@ fn decoration_grows_grass_on_grass_only() {
 	assert!(blades(&drawn(&meadow(GRASS), vec![("Decoration", Variant::Bool(false))])).is_empty(), "grass with Decoration off");
 }
 
-/// C:Terrain.GrassLength "Specifies the length of animated grass ... Valid values are between 0.1 and 1."
+/// Terrain.GrassLength "Specifies the length of animated grass ... Valid values are between 0.1 and 1.";
+/// G:terrain "Adjust the grass length by entering a value between 0.1 and 1 for the GrassLength property."
 #[test]
 fn grass_length_sets_the_blades_height() {
 	let tallest = |length: f32| {
@@ -417,74 +390,4 @@ fn grass_sways_and_leans_with_the_wind() {
 	let mean_x = |tips: &[Vec3]| tips.iter().map(|tip| tip.x).sum::<f32>() / tips.len() as f32;
 	assert!(mean_x(&tips(Vec3::new(30.0, 0.0, 0.0), 0.0)) > mean_x(&calm) + 0.3, "the wind doesn't lean the grass");
 	assert!(mean_x(&tips(Vec3::new(-30.0, 0.0, 0.0), 0.0)) < mean_x(&calm) - 0.3);
-}
-
-/// A place file's terrain keeps its voxels in SmoothGrid, which is not read: the scene says so instead of drawing nothing quietly.
-#[test]
-fn smooth_grid_terrain_is_named_as_not_drawn() {
-	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-	let root = dom.root_ref();
-	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
-	dom.insert(workspace, InstanceBuilder::new("Terrain").with_name("Terrain").with_property(SMOOTH_GRID, Variant::BinaryString(vec![1, 5, 0, 9].into())));
-	let scene = extract(&Document::new(dom));
-	assert!(scene.warnings.iter().any(|warning| warning.contains("SmoothGrid")), "{:?}", scene.warnings);
-	assert!(scene.parts.is_empty());
-}
-
-/// A recording has no Workspace: its Terrain sits at the top of the scene, the wind on it.
-#[test]
-fn a_recordings_terrain_is_drawn() {
-	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-	let root = dom.root_ref();
-	dom.insert(
-		root,
-		InstanceBuilder::new("Terrain")
-			.with_name("Terrain")
-			.with_property(VOXELS, Variant::BinaryString(meadow(GRASS).encode().into()))
-			.with_property("Decoration", true)
-			.with_property("GlobalWind", Vector3::new(30.0, 0.0, 0.0)),
-	);
-	let scene = extract(&Document::new(dom));
-	assert!(!solid(&scene).is_empty() && !blades(&scene).is_empty());
-	assert_eq!(scene.terrain.as_ref().unwrap().look.wind, Vec3::new(30.0, 0.0, 0.0));
-}
-
-fn base64(bytes: &[u8]) -> String {
-	const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	let mut out = String::new();
-	for group in bytes.chunks(3) {
-		let bits = group.iter().enumerate().fold(0u32, |bits, (index, &byte)| bits | u32::from(byte) << (16 - 8 * index));
-		for index in 0..=group.len() {
-			out.push(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize] as char);
-		}
-		out.extend(std::iter::repeat_n('=', 3 - group.len()));
-	}
-	out
-}
-
-#[test]
-fn base64_reads_back() {
-	for bytes in [&b""[..], b"R", b"RT", b"RTV", b"RTV1\x00\xff\x10"] {
-		assert_eq!(unbase64(base64(bytes).as_bytes()).as_deref(), Some(bytes), "{bytes:?}");
-	}
-}
-
-/// A recording's later changes to its Terrain (r-engine writes them as playback actions on the root Terrain, the voxels as base64)
-/// are drawn from the moment they happen.
-#[test]
-fn a_playback_action_changes_the_terrain() {
-	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-	let root = dom.root_ref();
-	dom.insert(root, InstanceBuilder::new("Terrain").with_name("Terrain").with_property(VOXELS, Variant::BinaryString(meadow(ROCK).encode().into())));
-	let mut document = Document::new(dom);
-	let wider = pool();
-	let json = serde_json::json!({"time": 1.0, "actions": [{"at": 0.5, "target": "Terrain", "set": {"RVoxels": base64(&wider.encode()), "WaterTransparency": 0.9}}]});
-	let playback: super::super::playback::Playback = serde_json::from_value(json).expect("a playback");
-	let resolved = playback.resolve(&document).expect("resolved");
-	let undo = resolved.apply_state(&mut document).expect("its state");
-	let mut scene = extract(&document);
-	resolved.apply_history(&document, &mut scene);
-	undo.restore(&mut document);
-	let water: Vec<&Part> = terrain_parts(&scene, WATER_SUFFIX).collect();
-	assert!(!water.is_empty() && water.iter().all(|part| part.transparency == 0.9), "{:?}", scene.warnings);
 }

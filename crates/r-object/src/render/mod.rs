@@ -188,6 +188,8 @@ mod docs_material_tests;
 #[cfg(test)]
 mod camera_docs_tests;
 #[cfg(test)]
+mod terrain_docs_tests;
+#[cfg(test)]
 mod gaps_tests;
 #[cfg(test)]
 mod glass_tests;

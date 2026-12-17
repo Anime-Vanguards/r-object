@@ -1271,6 +1271,18 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 	(part.material == GLASS).then_some(part)
 }
 
+/// A MaterialVariant among the place's, after what its TerrainDetails look like on the terrain's faces of it (one a face: the first).
+fn add_material_variant(document: &Document, instance: &Instance, materials: &mut Materials) {
+	let variant = read_material_variant(instance);
+	for detail in instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "TerrainDetail") {
+		let name = super::terrain::detail_name(&variant.name, props::enum_value(detail, "Face", 1));
+		if !materials.variants.iter().any(|other| other.name == name && other.base_material == variant.base_material) {
+			materials.variants.push(MaterialVariant { name, base_material: variant.base_material, ..read_material_variant(detail) });
+		}
+	}
+	materials.variants.push(variant);
+}
+
 /// A document's MaterialService (or, without one, the MaterialVariants anywhere in it).
 pub fn materials(document: &Document) -> Materials {
 	if let Some(service) = document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
@@ -1283,7 +1295,7 @@ pub fn materials(document: &Document) -> Materials {
 			continue;
 		};
 		if instance.class == "MaterialVariant" {
-			materials.variants.push(read_material_variant(instance));
+			add_material_variant(document, instance, &mut materials);
 		}
 		stack.extend(instance.children().iter().rev().copied());
 	}
@@ -1323,7 +1335,7 @@ fn read_material_service(document: &Document, service: &Instance) -> Materials {
 			continue;
 		};
 		if instance.class == "MaterialVariant" {
-			materials.variants.push(read_material_variant(instance));
+			add_material_variant(document, instance, &mut materials);
 		}
 		stack.extend(instance.children().iter().rev().copied());
 	}

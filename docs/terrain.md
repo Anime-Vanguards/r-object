@@ -32,8 +32,12 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - A default slot draws its MaterialColors colour; with default colours these are the colour key table of the Environmental
   terrain guide. A slot entry (SetMaterialSlot) draws its tint, also over a default slot. A cleared or unset slot draws bright
   purple, 255, 0, 255 (the shade is our own).
-- Roblox's terrain textures are not used: each material is its tint with a gentle brightness variation of our own, drawn
-  untextured (SmoothPlastic). MaterialVariants and TerrainDetail faces are not drawn on terrain yet.
+- Roblox's terrain textures are not used: a material without a MaterialVariant is its tint with a gentle brightness variation of
+  our own, drawn untextured (SmoothPlastic).
+- A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
+  maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
+  or Bottom. A triangle is of the slot of its first vertex and of the face its normal is nearest to (own), so two materials meet
+  at an edge, unblended. A default slot whose colour was not set takes its variant untinted (own).
 
 ## Shape, water and grass (our own where the docs say nothing)
 

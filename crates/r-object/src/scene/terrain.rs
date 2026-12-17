@@ -323,6 +323,15 @@ fn clamp_f32(instance: &Instance, name: &str, fallback: f32, low: f32, high: f32
 }
 
 impl Look {
+	/// A default slot's colour in a Terrain that sets none
+	fn default_color(slot: usize) -> [u8; 3] {
+		let material = slot.checked_sub(2).and_then(|index| DEFAULT_MATERIALS.get(index)).and_then(|name| TerrainMaterials::from_str(name).ok());
+		material.map_or(INVALID, |material| {
+			let color = MaterialColors::new().get_color(material);
+			[color.r, color.g, color.b]
+		})
+	}
+
 	pub fn read(instance: &Instance, voxels: &Voxels, wind: Vec3) -> Look {
 		let colors = material_colors(instance);
 		let grass = material_value("Grass");
@@ -419,7 +428,8 @@ fn wind(document: &Document, terrain: &Instance) -> Vec3 {
 }
 
 struct Meshed {
-	solid: Vec<(IVec3, Arc<Triangles>)>,
+	/// Each chunk's, with its vertices' slots
+	solid: Vec<(IVec3, Arc<Triangles>, Arc<Vec<u8>>)>,
 	water: Vec<(IVec3, Arc<Triangles>)>,
 	grass: Vec<(IVec3, Arc<Vec<Blade>>)>,
 }
@@ -471,9 +481,24 @@ pub(crate) fn add(document: &Document, scene: &mut Scene) {
 			}
 		}
 	};
-	for (chunk, triangles) in &meshed.solid {
+	let dresses = dresses(&voxels, &look, &scene.materials);
+	for (chunk, triangles, slots) in &meshed.solid {
 		let key = hash_of((key, "solid", chunk.to_array()));
-		scene.parts.extend(part(&path, referent, triangles, key, 0.0, 0.0, true, false).map(Arc::new));
+		if dresses.iter().all(Option::is_none) {
+			scene.parts.extend(part(&path, referent, triangles, key, None, 0.0, 0.0, true, false).map(Arc::new));
+			continue;
+		}
+		let (plain, dressed) = undress(triangles, slots, &dresses);
+		scene.parts.extend(part(&path, referent, &plain, key, None, 0.0, 0.0, true, false).map(Arc::new));
+		for ((slot, variant), triangles) in &dressed {
+			let Some(dress) = &dresses[usize::from(*slot)] else { continue };
+			let (name, tile) = &dress.faces[*variant];
+			let key = hash_of((key, slot, variant, tile.to_bits()));
+			scene.parts.extend(part(&path, referent, triangles, key, Some(*tile), 0.0, 0.0, true, false).map(|part| {
+				// (one seed for the whole terrain: its chunks' tiles line up)
+				Arc::new(Part { material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
+			}));
+		}
 	}
 	scene.terrain = Some(Arc::new(Drawn { key, path, referent, look, water: meshed.water.clone(), grass: meshed.grass.clone() }));
 	advance(scene, scene.time);
@@ -489,7 +514,7 @@ pub fn advance(scene: &mut Scene, time: f32) {
 		let moved = waves(triangles, water.wave_size, wave_phase);
 		let key = hash_of((drawn.key, "water", chunk.to_array(), water.wave_size.to_bits(), wave_phase.to_bits()));
 		let path = format!("{}{WATER_SUFFIX}", drawn.path);
-		scene.parts.extend(part(&path, drawn.referent, &moved, key, water.transparency, water.reflectance, false, false).map(Arc::new));
+		scene.parts.extend(part(&path, drawn.referent, &moved, key, None, water.transparency, water.reflectance, false, false).map(Arc::new));
 	}
 	if drawn.look.decoration {
 		let (sway_hz, lean) = sway(drawn.look.wind);
@@ -498,7 +523,7 @@ pub fn advance(scene: &mut Scene, time: f32) {
 			let triangles = blade_mesh(blades, drawn.look.grass_length, lean, sway_phase);
 			let key = hash_of((drawn.key, "grass", chunk.to_array(), drawn.look.wind.to_array().map(f32::to_bits), sway_phase.to_bits()));
 			let path = format!("{}{GRASS_SUFFIX}", drawn.path);
-			scene.parts.extend(part(&path, drawn.referent, &triangles, key, 0.0, 0.0, false, true).map(Arc::new));
+			scene.parts.extend(part(&path, drawn.referent, &triangles, key, None, 0.0, 0.0, false, true).map(Arc::new));
 		}
 	}
 }
@@ -512,15 +537,104 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 	((cycle * steps).round() % steps) / steps
 }
 
-/// A drawn part holding one mesh, its positions in world studs
+/// A custom material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
+/// faces up, to the sides and down take (Enum.TerrainFace's order), and its tint
+struct Dress {
+	base: u32,
+	faces: [(String, f32); 3],
+	tint: [u8; 3],
+}
+
+/// The name a MaterialVariant's TerrainDetail of a face is kept under among the variants ([`super::Materials`])
+pub(super) fn detail_name(variant: &str, face: u32) -> String {
+	format!("{variant}\0terrain {face}")
+}
+
+/// Each slot's MaterialVariant: the one it names, else its base material's override. A slot without one, or whose variant is gone,
+/// is drawn in its colour.
+fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Option<Dress>> {
+	let mut dresses: Vec<Option<Dress>> = (0..SLOTS).map(|_| None).collect();
+	if materials.variants.is_empty() {
+		return dresses;
+	}
+	for (slot, dress) in dresses.iter_mut().enumerate() {
+		let entry = voxels.slots.iter().rev().find(|entry| usize::from(entry.slot) == slot);
+		let own = slot.checked_sub(2).and_then(|index| DEFAULT_MATERIALS.get(index)).and_then(|name| material_value(name));
+		let (base, name) = match entry {
+			Some(entry) if entry.cleared => continue,
+			Some(entry) => (entry.base, entry.variant.as_str()),
+			None => match own {
+				Some(own) => (own, ""),
+				None => continue,
+			},
+		};
+		let Some(variant) = materials.variant(base, name) else { continue };
+		let face = |face: u32| {
+			let detail = detail_name(&variant.name, face);
+			let shown = materials.variants.iter().find(|other| other.base_material == base && other.name == detail).unwrap_or(variant);
+			(shown.name.clone(), shown.studs_per_tile)
+		};
+		// (a default material in its own colour takes its variant's as it is)
+		let tint = if entry.is_none() && look.colors[slot] == Look::default_color(slot) { [255; 3] } else { look.colors[slot] };
+		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint });
+	}
+	dresses
+}
+
+/// A chunk's triangles apart: those of the slots without a dress, and by slot and face those of the ones with, in their tint. A
+/// triangle is its first vertex's slot's, and up, to the side or down by the axis it faces most.
+#[allow(clippy::type_complexity)]
+fn undress(triangles: &Triangles, slots: &[u8], dresses: &[Option<Dress>]) -> (Triangles, BTreeMap<(u8, usize), Triangles>) {
+	let mut plain = Triangles { indices: Vec::new(), ..triangles.clone() };
+	let mut dressed: BTreeMap<(u8, usize), (Triangles, BTreeMap<u32, u32>)> = BTreeMap::new();
+	for triangle in triangles.indices.as_chunks::<3>().0 {
+		let slot = slots[triangle[0] as usize];
+		let Some(dress) = dresses.get(usize::from(slot)).and_then(Option::as_ref) else {
+			plain.indices.extend_from_slice(triangle);
+			continue;
+		};
+		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(triangles.positions[triangle[corner] as usize]));
+		let normal = (b - a).cross(c - a);
+		let face = if normal.y.abs() < normal.x.abs().max(normal.z.abs()) {
+			1
+		} else if normal.y > 0.0 {
+			0
+		} else {
+			2
+		};
+		// (faces that look alike are one part)
+		let face = dress.faces.iter().position(|shown| *shown == dress.faces[face]).unwrap_or(face);
+		let (mesh, kept) = dressed.entry((slot, face)).or_default();
+		for &vertex in triangle {
+			let index = *kept.entry(vertex).or_insert_with(|| {
+				mesh.positions.push(triangles.positions[vertex as usize]);
+				mesh.normals.push(triangles.normals[vertex as usize]);
+				let [r, g, b] = dress.tint;
+				mesh.colors.push([r, g, b, 255]);
+				mesh.positions.len() as u32 - 1
+			});
+			mesh.indices.push(index);
+		}
+	}
+	(plain, dressed.into_iter().map(|(key, (mesh, _))| (key, mesh)).collect())
+}
+
+/// A drawn part holding one mesh, its positions in world studs; with `tile` its middle is a whole number of tiles from the world's
 #[allow(clippy::too_many_arguments)]
-fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Option<Part> {
+fn part(path: &str, referent: Ref, triangles: &Triangles, key: u64, tile: Option<f32>, transparency: f32, reflectance: f32, cast_shadow: bool, double_sided: bool) -> Option<Part> {
 	if triangles.indices.is_empty() {
 		return None;
 	}
 	let (low, high) = triangles.positions.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(low, high), &p| (low.min(Vec3::from(p)), high.max(Vec3::from(p))));
-	let centre = (low + high) * 0.5;
-	let size = (high - low).max(Vec3::splat(0.01));
+	let middle = (low + high) * 0.5;
+	let (centre, size) = match tile.filter(|tile| *tile > 0.0) {
+		Some(tile) => {
+			let centre = (middle / tile).round() * tile;
+			(centre, (low - centre).abs().max((high - centre).abs()) * 2.0)
+		}
+		None => (middle, high - low),
+	};
+	let size = size.max(Vec3::splat(0.01));
 	let mut local = triangles.clone();
 	for position in &mut local.positions {
 		*position = (Vec3::from(*position) - centre).to_array();
@@ -762,7 +876,7 @@ fn mesh(voxels: &Voxels, look: &Look) -> Meshed {
 		let (water, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), |_, _| (look.water.color, WATER_SLOT));
 		let blades = grass(&solid, &slots, look);
 		if !solid.indices.is_empty() {
-			meshed.solid.push((chunk, Arc::new(solid)));
+			meshed.solid.push((chunk, Arc::new(solid), Arc::new(slots)));
 		}
 		if !water.indices.is_empty() {
 			meshed.water.push((chunk, Arc::new(water)));
