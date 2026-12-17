@@ -37,7 +37,9 @@ fn wall(direction: Vec3, distance: f32) -> PartSpec {
 fn wall_level(views: &Views, scene: &Scene, direction: Vec3, distance: f32, aside: Vec3) -> [f32; 3] {
 	// (a little off the axis: a camera looking straight up has no up of its own)
 	let eye = direction * (distance - 3.0) + aside;
-	let request = ViewRequest { width: 16, height: 16, ..view(eye, direction * distance + aside + Vec3::new(0.01, 0.01, 0.01)) };
+	// (an odd side: its middle pixel looks along the axis. Of 16 pixels it looks 1.3 degrees off it, which at 3 studs is four
+	// times the angle from the light it is at 12)
+	let request = ViewRequest { width: 17, height: 17, ..view(eye, direction * distance + aside + Vec3::new(0.01, 0.01, 0.01)) };
 	views.middle(scene, &request)
 }
 
