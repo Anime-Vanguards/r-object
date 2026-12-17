@@ -208,6 +208,33 @@ fn influenced(class: &str, influences: &[f32]) -> Vec<(i32, i32)> {
 	influences.iter().map(|&influence| (shown(&studio, class, builder(influence), 0.0, dark).0[0], shown(&studio, class, builder(influence), 0.0, daylight).0[0])).collect()
 }
 
+/// "See also LightEmission which specifies to what degree the colors of the beam are blended with the colors behind it": what a black strip
+/// leaves of the background by day grows with LightEmission and is the same at every LightInfluence, which the blending does not go by.
+fn light_influence_leaves_the_blending_to_light_emission(class: &str) {
+	let studio = Studio::new(&format!("blending-{class}"));
+	let left = |emission: f32, influence: f32| {
+		let builder = InstanceBuilder::new(class).with_property("Color", tint(Vec3::ZERO)).with_property("LightEmission", emission).with_property("LightInfluence", influence);
+		shown(&studio, class, builder, 0.6, daylight).0[0]
+	};
+	let degrees = [0.0f32, 0.5, 1.0].map(|emission| [0.0f32, 0.5, 1.0].map(|influence| left(emission, influence)));
+	assert!(degrees.iter().all(|row| row.iter().all(|&at| (at - row[0]).abs() <= 1)), "{class}, by LightEmission, then LightInfluence: {degrees:?}");
+	assert!(degrees.windows(2).all(|pair| pair[1][0] > pair[0][0] + 5), "{class}, by LightEmission: {degrees:?}");
+}
+
+/// A strip with a Transparency and a LocalTransparencyModifier is drawn as one with the Transparency that
+/// 1 - ((1 - Transparency) × (1 - LocalTransparencyModifier)) gives.
+fn draws_the_modified_transparency(class: &str) {
+	let studio = Studio::new(&format!("modifier-{class}"));
+	let of = |transparency: f32, modifier: f32| {
+		let builder = InstanceBuilder::new(class).with_property("Transparency", constant(transparency)).with_property("LocalTransparencyModifier", modifier).with_property("LightInfluence", 0.0f32);
+		shown(&studio, class, builder, 0.0, dark).0[0]
+	};
+	for (transparency, modifier) in [(0.0f32, 0.5f32), (0.4, 0.25), (0.4, 0.5), (0.2, 0.8)] {
+		let (shown, formula) = (of(transparency, modifier), of(1.0 - (1.0 - transparency) * (1.0 - modifier), 0.0));
+		assert!((shown - formula).abs() <= 1 && of(transparency, 0.0) > shown + 5 && shown > 5, "{class}, {transparency} at {modifier}: {shown}, {formula} by the formula");
+	}
+}
+
 // Attachments
 
 /// The spheres a model with one attachment shows, its Visible set or left as it is.
@@ -432,6 +459,12 @@ fn light_influence_lights_a_beam() {
 	assert!(over == full && under == none, "clamped: {over:?}, {under:?}");
 }
 
+/// Beam.LightInfluence: "See also LightEmission which specifies to what degree the colors of the beam are blended with the colors behind it."
+#[test]
+fn a_beams_light_influence_leaves_its_blending_alone() {
+	light_influence_leaves_the_blending_to_light_emission("Beam");
+}
+
 /// The opacities along a beam or trail's strip with a Transparency of 0 to 0.8 at a LocalTransparencyModifier.
 fn modified(class: &str, modifier: Option<f32>) -> Vec<f32> {
 	let mut builder = InstanceBuilder::new(class).with_property("Transparency", numbers(&[(0.0, 0.0), (1.0, 0.8)]));
@@ -443,12 +476,13 @@ fn modified(class: &str, modifier: Option<f32>) -> Vec<f32> {
 	keys.iter().map(|key| 1.0 - key.1).collect()
 }
 
-/// Beam.LocalTransparencyModifier: "a multiplier applied to the beam's Transparency" by the formula
+/// Beam.LocalTransparencyModifier: "Determines a multiplier for Beam.Transparency", "a multiplier applied to the beam's Transparency" by the formula
 /// 1 - ((1 - Transparency) × (1 - LocalTransparencyModifier)).
 #[test]
 fn a_beams_local_transparency_modifier_multiplies_what_shows() {
 	let shown = modified("Beam", Some(0.25));
 	assert!((shown[0] - 0.75).abs() < 1e-5 && (shown[1] - 0.15).abs() < 1e-5, "{shown:?}");
+	draws_the_modified_transparency("Beam");
 }
 
 /// Beam.LocalTransparencyModifier: "A value of 0 (default) has no effect on the beam's transparency."
@@ -1014,6 +1048,19 @@ fn light_influence_lights_a_trail() {
 	assert!(full.0 == 0 && full.1 > 20, "at 1 black in the dark: {full:?}");
 	assert!(half.0 < none.0 && half.0 > full.0, "{half:?}");
 	assert!(over == full && under == none, "clamped: {over:?}, {under:?}");
+}
+
+/// Trail.LightInfluence: "See also LightEmission which specifies to what degree the colors of the trail are blended with the colors behind it."
+#[test]
+fn a_trails_light_influence_leaves_its_blending_alone() {
+	light_influence_leaves_the_blending_to_light_emission("Trail");
+}
+
+/// Trail.LocalTransparencyModifier: "a multiplier applied to the trail's Transparency" by the formula
+/// 1 - ((1 - Transparency) × (1 - LocalTransparencyModifier)).
+#[test]
+fn a_trails_local_transparency_modifier_multiplies_what_shows() {
+	draws_the_modified_transparency("Trail");
 }
 
 /// Trail.LocalTransparencyModifier: "A value of 0 (default) has no effect on the trail's transparency."

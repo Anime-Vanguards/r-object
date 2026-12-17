@@ -100,6 +100,25 @@ fn blended(studio: &Studio, texture: &ContentId, color: Vec3, emission: f32, bac
 	shown(studio, jet().with_property("Texture", texture.clone()).with_property("Color", tint(color)).with_property("LightEmission", emission).with_property("LightInfluence", 0.0f32), background, dark)
 }
 
+/// A picture of an unlit white particle 2 seconds into a life of 4.
+fn picture_half_way(studio: &Studio, builder: InstanceBuilder, background: f32) -> Vec<u8> {
+	let white = studio.flat("white", [255; 4]);
+	let builder = builder.with_property("Texture", white).with_property("LightInfluence", 0.0f32).with_property("Rate", 0.0f32).with_property("Speed", both(0.0)).with_property("Lifetime", both(4.0));
+	let mut scene = lit(held(Affine3A::IDENTITY, None, builder), dark);
+	scene.particles[0].bursts = vec![(2.0, 1)];
+	studio.picture(&scene, background)
+}
+
+/// Its middle.
+fn seen_half_way(studio: &Studio, builder: InstanceBuilder, background: f32) -> [i32; 3] {
+	rgb(&picture_half_way(studio, builder, background), 48, 48)
+}
+
+/// Whether two colours of a picture are the same within a level a channel.
+fn alike(a: [i32; 3], b: [i32; 3]) -> bool {
+	a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1)
+}
+
 // How particles look
 
 /// ParticleEmitter.Brightness: "Scales the light emitted from the emitter when LightInfluence is 0."
@@ -122,12 +141,18 @@ fn color_follows_each_particles_own_age() {
 	assert!(particles[0].color.distance(Vec3::new(0.25, 0.0, 0.75)) < 1e-3 && particles[1].color.distance(Vec3::new(0.75, 0.0, 0.25)) < 1e-3, "{} and {}", particles[0].color, particles[1].color);
 }
 
-/// "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the color will be whatever is 50% of the way through the
+/// ParticleEmitter.Color: "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the color will be whatever is 50% of the way through the
 /// ColorSequence."
 #[test]
 fn a_particle_half_way_has_the_color_half_way() {
 	let particle = half_way(jet().with_property("Color", colors(&[(0.0, Vec3::X), (1.0, Vec3::new(0.0, 1.0, 0.5))])));
 	assert!(particle.color.distance(Vec3::new(0.5, 0.5, 0.25)) < 1e-3, "{}", particle.color);
+	// and it is drawn as one of that colour all its life
+	let studio = Studio::new("particle-color-half");
+	let of = |color| seen_half_way(&studio, jet().with_property("Color", color), 0.0);
+	let (ramp, middle) = (of(colors(&[(0.0, Vec3::X), (1.0, Vec3::new(0.0, 1.0, 0.5))])), of(tint(Vec3::new(0.5, 0.5, 0.25))));
+	assert!(alike(ramp, middle) && middle[0] > 20 && middle[1] > 20, "{ramp:?} where the middle colour is {middle:?}");
+	assert!(!alike(ramp, of(tint(Vec3::X))) && !alike(ramp, of(tint(Vec3::new(0.0, 1.0, 0.5)))), "neither end's: {ramp:?}");
 }
 
 /// "If an emitter has a LightEmission value that's greater than 0, darker colors make particles appear more transparent."
@@ -173,7 +198,7 @@ fn a_particle_leaves_more_behind_it_the_higher_its_light_emission() {
 	assert!(left.windows(2).all(|pair| pair[1] > pair[0] + 5), "{left:?}");
 }
 
-/// "A value of 0 uses normal blending mode while a value of 1 uses additive blending."
+/// ParticleEmitter.LightEmission: "A value of 0 uses normal blending mode while a value of 1 uses additive blending."
 #[test]
 fn a_particle_blends_normally_at_0_and_adds_at_1() {
 	let studio = Studio::new("particle-blend");
@@ -241,8 +266,8 @@ fn light_influence_lights_particles() {
 	assert!(full.0 == 0 && full.1 > 20, "black in complete darkness: {full:?}");
 }
 
-/// "The LightInfluence property determines how much environmental light affects the color of individual particles when they render. It must be
-/// in the range of 0–1": the nearer to 1, the darker in the dark.
+/// ParticleEmitter.LightInfluence: "The LightInfluence property determines how much environmental light affects the color of individual particles
+/// when they render. It must be in the range of 0–1": the nearer to 1, the darker in the dark.
 #[test]
 fn light_influence_goes_from_0_to_1() {
 	let studio = Studio::new("particle-influences");
@@ -261,30 +286,63 @@ fn modified(modifier: Option<f32>) -> f32 {
 	.opacity
 }
 
-/// ParticleEmitter.LocalTransparencyModifier: the formula "1 - ((1 - Transparency) × (1 - LocalTransparencyModifier))".
+/// ParticleEmitter.LocalTransparencyModifier: "Determines a multiplier for ParticleEmitter.Transparency", "a multiplier applied to the particle
+/// emitter's Transparency" by the formula "1 - ((1 - Transparency) × (1 - LocalTransparencyModifier))": a particle is drawn as one with the
+/// Transparency the formula gives.
 #[test]
 fn a_particles_local_transparency_modifier_multiplies_what_shows() {
 	for modifier in [0.25f32, 0.5, 0.9] {
 		assert!((modified(Some(modifier)) - 0.6 * (1.0 - modifier)).abs() < 0.005, "{modifier}: {}", modified(Some(modifier)));
 	}
+	let studio = Studio::new("particle-modifier");
+	let of = |transparency: f32, modifier: f32| seen_half_way(&studio, jet().with_property("Transparency", constant(transparency)).with_property("LocalTransparencyModifier", modifier), 0.0);
+	for (transparency, modifier) in [(0.0f32, 0.5f32), (0.4, 0.25), (0.4, 0.5), (0.2, 0.8)] {
+		let (shown, formula) = (of(transparency, modifier), of(1.0 - (1.0 - transparency) * (1.0 - modifier), 0.0));
+		assert!(alike(shown, formula) && of(transparency, 0.0)[0] > shown[0] + 5 && shown[0] > 5, "{transparency} at {modifier}: {shown:?}, {formula:?} by the formula");
+	}
 }
 
-/// "A value of 0 (default) has no effect on the particle transparency."
+/// ParticleEmitter.LocalTransparencyModifier: "A value of 0 (default) has no effect on the particle transparency."
 #[test]
 fn a_particles_local_transparency_modifier_of_0_changes_nothing() {
 	assert!(modified(None) == modified(Some(0.0)) && (modified(None) - 0.6).abs() < 0.005, "{}", modified(None));
+	let studio = Studio::new("particle-unmodified");
+	for transparency in [0.0f32, 0.4, 0.8] {
+		let builder = || jet().with_property("Transparency", constant(transparency));
+		let (default, zero) = (picture_half_way(&studio, builder(), 0.1), picture_half_way(&studio, builder().with_property("LocalTransparencyModifier", 0.0f32), 0.1));
+		assert!(default == zero && rgb(&default, 48, 48)[0] > rgb(&default, 48, 4)[0] + 5, "Transparency {transparency}: {:?} and {:?}", rgb(&default, 48, 48), rgb(&zero, 48, 48));
+	}
 }
 
-/// "A value of 1 makes all particles completely invisible to the local client regardless of their Transparency value."
+/// ParticleEmitter.LocalTransparencyModifier: "A value of 1 makes all particles completely invisible to the local client regardless of their
+/// Transparency value."
 #[test]
 fn a_particles_local_transparency_modifier_of_1_hides_it() {
 	assert_eq!(modified(Some(1.0)), 0.0);
 	let studio = Studio::new("particle-hidden");
 	let (middle, background) = shown(&studio, jet().with_property("Texture", studio.flat("white", [255; 4])).with_property("LocalTransparencyModifier", 1.0f32), 0.4, dark);
 	assert_eq!(middle, background);
+	for transparency in [0.0f32, 0.3, 0.9] {
+		let picture = picture_half_way(&studio, jet().with_property("Transparency", constant(transparency)).with_property("LocalTransparencyModifier", 1.0f32), 0.4);
+		assert!(picture.chunks_exact(4).all(|pixel| pixel == &picture[..4]), "Transparency {transparency}: the background alone");
+	}
 }
 
-/// "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the size will be whatever is 50% of the way through the
+/// ParticleEmitter.Size: "The Size property determines the world size of all active particles", "the dimensions of the square Texture for each
+/// particle": a particle of Size 1 or 2 is as many studs wide on the screen.
+#[test]
+#[ignore = "pending Studio recording particle-size-in-studs: the docs give Size as the square's own dimensions, and the engine draws twice that, from a source no longer accepted"]
+fn a_particle_is_its_size_in_studs() {
+	let studio = Studio::new("particle-size-studs");
+	let stud = SIDE as f32 / (2.0 * 10.0 * 15f32.to_radians().tan());
+	for size in [1.0f32, 2.0] {
+		let picture = picture_half_way(&studio, jet().with_property("Size", constant(size)), 0.0);
+		let wide = (0..SIDE).filter(|&x| rgb(&picture, x, 48)[0] > 20).count() as f32 / stud;
+		assert!((wide - size).abs() < 0.12, "Size {size}: {wide} studs");
+	}
+}
+
+/// ParticleEmitter.Size: "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the size will be whatever is 50% of the way through the
 /// NumberSequence."
 #[test]
 fn a_particle_half_way_has_the_size_half_way() {
@@ -296,6 +354,14 @@ fn a_particle_half_way_has_the_size_half_way() {
 	let ramp = sized(jet().with_property("Speed", both(0.0)).with_property("Size", numbers(&[(0.0, 1.0), (1.0, 4.0)])));
 	let constant = sized(jet().with_property("Speed", both(0.0)).with_property("Size", constant(2.5)));
 	assert!((ramp - constant).abs() < 1e-3, "{ramp} where a constant 2.5 is {constant}");
+	// as many pixels wide as one of that Size all its life, between its ends' (how many studs a Size is does not matter here)
+	let studio = Studio::new("particle-size-half");
+	let wide = |size| {
+		let picture = picture_half_way(&studio, jet().with_property("Size", size), 0.0);
+		(0..SIDE).filter(|&x| rgb(&picture, x, 48)[0] > 20).count()
+	};
+	let sizes = [numbers(&[(0.0, 0.5), (1.0, 2.0)]), numbers(&[(0.0, 1.25), (1.0, 1.25)]), numbers(&[(0.0, 0.5), (1.0, 0.5)]), numbers(&[(0.0, 2.0), (1.0, 2.0)])].map(wide);
+	assert!(sizes[0] == sizes[1] && sizes[2] + 5 < sizes[0] && sizes[0] + 5 < sizes[3], "{sizes:?} pixels: the ramp, its middle, its ends");
 }
 
 /// The width and height of a particle half way through its life with a Squash.
@@ -377,7 +443,7 @@ fn transparency_follows_each_particles_own_age() {
 	assert!((particles[0].opacity - 0.25).abs() < 0.005 && (particles[1].opacity - 0.75).abs() < 0.005, "{} and {}", particles[0].opacity, particles[1].opacity);
 }
 
-/// "In terms of rendering, a value of 0 is completely visible (opaque)"; at 1 a particle is "not rendered at all".
+/// ParticleEmitter.Transparency: "In terms of rendering, a value of 0 is completely visible (opaque)"; at 1 a particle is "not rendered at all".
 #[test]
 fn a_particle_is_opaque_at_0_and_not_rendered_at_1() {
 	let studio = Studio::new("particle-clear");
@@ -390,12 +456,16 @@ fn a_particle_is_opaque_at_0_and_not_rendered_at_1() {
 	assert!(drawn(&hidden, &burst(hidden.clone(), 1.0, 3), &seen_from(Vec3::Z * 20.0, Vec3::ZERO)).is_empty());
 }
 
-/// "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the transparency will be whatever is 50% of the way through
+/// ParticleEmitter.Transparency: "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the transparency will be whatever is 50% of the way through
 /// the NumberSequence."
 #[test]
 fn a_particle_half_way_has_the_transparency_half_way() {
 	let particle = half_way(jet().with_property("Transparency", numbers(&[(0.0, 0.2), (1.0, 0.6)])));
 	assert!((particle.opacity - 0.6).abs() < 0.005, "{}", particle.opacity);
+	let studio = Studio::new("particle-transparency-half");
+	let of = |keys: &[(f32, f32)]| seen_half_way(&studio, jet().with_property("Transparency", numbers(keys)), 0.0);
+	let [ramp, middle, start, end] = [of(&[(0.0, 0.2), (1.0, 0.6)]), of(&[(0.0, 0.4), (1.0, 0.4)]), of(&[(0.0, 0.2), (1.0, 0.2)]), of(&[(0.0, 0.6), (1.0, 0.6)])];
+	assert!(alike(ramp, middle) && start[0] > ramp[0] + 5 && ramp[0] > end[0] + 5, "{ramp:?} where the middle is {middle:?}, the ends {start:?} and {end:?}");
 }
 
 /// Particle emitters guide: "The Transparency property sets the opacity of each particle as a consistent value, or as an opacity sequence across
@@ -676,8 +746,34 @@ fn locked_particles_move_with_their_part() {
 	assert!((x(false) - 2.0).abs() < 0.1, "where it left: {}", x(false));
 }
 
-/// "Determines a random range of velocities (minimum to maximum) at which new particles will emit, measured in studs per second.", the Speed
-/// property's.
+/// Where an unlit red burst from the picture's middle has come to on the screen a second after it left, upwards at a Speed: how many studs up
+/// its lowest and its highest lit row are. The view is square to it, 10 studs off with a field of view of 30 degrees.
+fn climbed(studio: &Studio, speed: NumberRange) -> (f32, f32) {
+	let red = studio.flat("red", [255, 0, 0, 255]);
+	let builder = jet().with_property("Texture", red).with_property("LightInfluence", 0.0f32).with_property("Rate", 0.0f32).with_property("Size", constant(0.05)).with_property("Lifetime", both(4.0)).with_property("Speed", speed);
+	let mut scene = lit(held(Affine3A::IDENTITY, None, builder), dark);
+	scene.particles[0].bursts = vec![(1.0, 400)];
+	let picture = studio.picture(&scene, 0.0);
+	let rows: Vec<usize> = (0..SIDE).filter(|&y| (0..SIDE).any(|x| rgb(&picture, x, y)[0] > 40)).collect();
+	let stud = SIDE as f32 / (2.0 * 10.0 * 15f32.to_radians().tan());
+	let up = |row: usize| (SIDE as f32 / 2.0 - (row as f32 + 0.5)) / stud;
+	(up(*rows.last().expect("lit rows")), up(rows[0]))
+}
+
+/// ParticleEmitter.Speed: "Determines a random range of velocities (minimum to maximum) at which new particles will emit, measured in studs per
+/// second." A second on, the picture shows them from the one end in studs to the other.
+#[test]
+fn a_bursts_particles_are_seen_as_far_as_their_speeds() {
+	let studio = Studio::new("particle-speeds");
+	// (two pixels of 18 to the stud: a particle's own size and the row's)
+	for (min, max) in [(0.5f32, 2.0f32), (1.0, 1.5), (1.0, 1.0)] {
+		let (lowest, highest) = climbed(&studio, NumberRange::new(min, max));
+		assert!((lowest - min).abs() < 0.12 && (highest - max).abs() < 0.12, "Speed {min} to {max}: from {lowest} to {highest} studs");
+	}
+}
+
+/// ParticleEmitter.Speed: "The Speed property determines a random range of velocities (minimum to maximum) at which new particles will emit,
+/// measured in studs per second."
 #[test]
 fn speed_is_drawn_between_its_ends() {
 	let particles = burst(emitter(None, jet().with_property("Speed", NumberRange::new(2.0, 6.0)).with_property("Lifetime", both(4.0))), 1.0, 500);
@@ -957,6 +1053,38 @@ fn flipbook_size_x_is_the_columns() {
 		let [_, _, width, height] = cell_at(layout(4).with_property("FlipbookSizeX", columns).with_property("FlipbookSizeY", 2i32), 0.05);
 		assert!((width - 1.0 / columns as f32).abs() < 1e-5 && (height - 0.5).abs() < 1e-5, "{columns}: {width} x {height}");
 	}
+}
+
+/// Pictures of a particle with a sheet of four colours, its first frame still, for a layout and the custom sizes set on it.
+fn sheet_picture(studio: &Studio, grid: u32, sizes: &[(&str, i32)]) -> Vec<u8> {
+	let sheet: Vec<[u8; 4]> = (0..256).map(|index| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]][(index % 16) / 8 + 2 * (index / 128)]).collect();
+	let mut builder = layout(grid).with_property("Texture", studio.image("sheet", 16, &sheet)).with_property("LightInfluence", 0.0f32).with_property("FlipbookFramerate", both(0.0));
+	for &(property, size) in sizes {
+		builder = builder.with_property(property, size);
+	}
+	studio.picture(&one(builder, dark), 0.0)
+}
+
+/// One custom size changes a Custom layout's picture and none of the other layouts'.
+fn applies_to_custom_alone(property: &'static str, other: &'static str) {
+	let studio = Studio::new(&format!("particle-{property}"));
+	for grid in 0..4 {
+		assert!(sheet_picture(&studio, grid, &[]) == sheet_picture(&studio, grid, &[(property, 4)]), "{property} at layout {grid}");
+	}
+	let custom = |size: i32| sheet_picture(&studio, 4, &[(other, 2), (property, size)]);
+	assert!(custom(1) != custom(2), "{property} at layout Custom");
+}
+
+/// ParticleEmitter.FlipbookSizeX: "This property only applies when FlipbookLayout is set to Custom."
+#[test]
+fn flipbook_size_x_needs_the_custom_layout() {
+	applies_to_custom_alone("FlipbookSizeX", "FlipbookSizeY");
+}
+
+/// ParticleEmitter.FlipbookSizeY: "This property only applies when FlipbookLayout is set to Custom."
+#[test]
+fn flipbook_size_y_needs_the_custom_layout() {
+	applies_to_custom_alone("FlipbookSizeY", "FlipbookSizeX");
 }
 
 /// "This property only applies when FlipbookLayout is set to Custom", the custom grid's columns and rows both.
