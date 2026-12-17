@@ -91,7 +91,7 @@ static LIGHT_SOURCES: Recorded = Recorded::new(Vec3::new(0.0, 108.747, 129.6), V
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 3 studs behind the light it draws 43.5 where Studio has 47.8"]
+#[ignore = "known failing: 2 studs to the left of the light it draws 71.9 where Studio has 68.5, and 3 studs behind it 44.6 where Studio has 47.8"]
 fn recorded_point_light_range_4() {
 	assert_recorded(&LIGHT_SOURCES, &[([-35.0, -42.0], [69.2, 68.7, 68.9]), ([-37.0, -42.0], [68.5, 68.0, 68.1]), ([-39.0, -42.0], [60.2, 59.6, 59.9]), ([-35.0, -45.0], [47.8, 47.3, 47.9])]);
 }
@@ -148,7 +148,7 @@ fn recorded_point_light_brightness_10() {
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 2 studs to the left of the light its green is 48.0 where Studio has 50.1"]
+#[ignore = "not counted: within 2 of 255 only since the constants were refitted, after a discarded trial had seen this recording: the next recording of the scene decides it"]
 fn recorded_point_light_color_red() {
 	assert_recorded(&LIGHT_SOURCES, &[([-21.0, -28.0], [180.0, 43.5, 44.8]), ([-23.0, -28.0], [173.9, 50.1, 51.0]), ([-25.0, -28.0], [215.2, 187.9, 190.0]), ([-21.0, -31.0], [165.6, 44.3, 45.6])]);
 }
@@ -189,7 +189,7 @@ fn recorded_spot_light_range_8() {
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 3 studs behind the light it draws 186.1 where Studio has 175.2"]
+#[ignore = "known failing: 3 studs behind the light it draws 185.1 where Studio has 175.2"]
 fn recorded_spot_light_range_16() {
 	assert_recorded(&LIGHT_SOURCES, &[([-35.0, -14.0], [185.9, 185.0, 186.9]), ([-37.0, -14.0], [119.9, 119.1, 120.6]), ([-38.0, -14.0], [56.4, 56.0, 56.5]), ([-35.0, -17.0], [175.2, 174.2, 173.5])]);
 }
@@ -215,7 +215,7 @@ fn recorded_spot_light_brightness_half() {
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 3 studs behind the light it draws 118.8 where Studio has 113.1, and up to 5.2 too much at two other points"]
+#[ignore = "not counted: within 2 of 255 only since the constants were refitted, after a discarded trial had seen this recording: the next recording of the scene decides it"]
 fn recorded_spot_light_brightness_2() {
 	assert_recorded(&LIGHT_SOURCES, &[([7.0, -14.0], [220.7, 220.1, 221.7]), ([5.0, -14.0], [166.1, 165.2, 167.6]), ([4.0, -14.0], [102.5, 101.9, 103.8]), ([7.0, -17.0], [113.1, 112.6, 114.4])]);
 }
@@ -224,7 +224,7 @@ fn recorded_spot_light_brightness_2() {
 /// to its left.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 4 studs to the left of the light it draws 78.4 where Studio has 75.6, and 2.3 too much 3 studs to its left"]
+#[ignore = "known failing: 4 studs to the left of the light it draws 79.0 where Studio has 75.6"]
 fn recorded_spot_light_brightness_10() {
 	assert_recorded(&LIGHT_SOURCES, &[([21.0, -14.0], [255.0, 255.0, 255.0]), ([19.0, -14.0], [244.4, 244.1, 244.6]), ([18.0, -14.0], [187.4, 186.4, 188.3]), ([17.0, -14.0], [75.6, 74.8, 75.6])]);
 }
@@ -265,7 +265,7 @@ fn recorded_spot_light_angle_30() {
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 3 studs behind the light it draws 70.7 where Studio has 65.9, and up to 4.5 too much at two other points"]
+#[ignore = "known failing: 3 studs to the left of the light it draws 66.6 where Studio has 64.5"]
 fn recorded_spot_light_angle_90() {
 	assert_recorded(&LIGHT_SOURCES, &[([7.0, 0.0], [180.0, 179.1, 181.8]), ([5.0, 0.0], [116.3, 115.6, 117.9]), ([4.0, 0.0], [64.5, 64.1, 65.8]), ([7.0, -3.0], [65.9, 65.5, 67.1])]);
 }
@@ -338,7 +338,7 @@ fn recorded_surface_light_brightness_2() {
 /// studs to its left.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "known failing: 4 studs to the left of the light it draws 79.4 where Studio has 73.4"]
+#[ignore = "known failing: 4 studs to the left of the light it draws 82.3 where Studio has 73.4"]
 fn recorded_surface_light_brightness_10() {
 	assert_recorded(&LIGHT_SOURCES, &[([-35.0, 28.0], [255.0, 255.0, 255.0]), ([-37.0, 28.0], [253.2, 253.1, 253.2]), ([-38.0, 28.0], [214.0, 213.6, 214.4]), ([-39.0, 28.0], [73.4, 72.8, 71.9])]);
 }
