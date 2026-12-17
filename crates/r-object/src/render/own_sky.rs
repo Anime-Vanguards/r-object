@@ -1,5 +1,6 @@
-//! The default sky, made here and never read from a Roblox install: the six images a Sky's sides default to, its sun's and its
-//! moon's. The documentation names the files (reference/engine/classes/Sky: SkyboxBk "Defaults to
+//! The default sky where a machine has no Roblox install (public CI, a server): the six images a Sky's sides default to, its sun's
+//! and its moon's. r-object reads those files from the user's install at run time; without one [`file`] stands in for them (through
+//! `own_art::file`). The documentation names the files (reference/engine/classes/Sky: SkyboxBk "Defaults to
 //! rbxasset://textures/sky/sky512_bk.tex", SunTextureId "Defaults to rbxasset://sky/sun.jpg" and so on) and says nothing of what
 //! they show, so that is r-object's own choice: a clear day's sky, blue overhead and pale at the horizon over a gray ground, a
 //! white sun in its glow and a gray moon. The same on every machine.
@@ -25,38 +26,26 @@ const BODY: u32 = 128;
 
 /// The sun or the moon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Body {
+enum Body {
 	Sun,
 	Moon,
 }
 
-/// The path of an `rbxasset://` name, in small letters.
-fn path(uri: &str) -> Option<String> {
-	match r_object_assets::ContentId::parse(uri.trim()).ok()? {
-		r_object_assets::ContentId::StudioAsset(path) => Some(path.to_ascii_lowercase()),
-		_ => None,
+/// The stand-in for the default sky's file at the `rbxasset://` path `path` (in small letters), when it is one of them.
+pub(super) fn file(path: &str) -> Option<Image> {
+	if let Some(name) = path.strip_prefix("textures/sky/sky512_").and_then(|name| name.strip_suffix(".tex")) {
+		return SIDES.iter().position(|side| *side == name).map(side_image);
 	}
-}
-
-/// The image of the side of the default sky that `uri` names, when it names one.
-pub(super) fn side(uri: &str) -> Option<Image> {
-	let path = path(uri)?;
-	let name = path.strip_prefix("textures/sky/sky512_")?.strip_suffix(".tex")?;
-	SIDES.iter().position(|side| *side == name).map(side_image)
-}
-
-/// Which of the default sky's bodies `uri` names, when it names one.
-pub(super) fn body(uri: &str) -> Option<Body> {
-	match path(uri)?.as_str() {
-		"sky/sun.jpg" => Some(Body::Sun),
-		"sky/moon.jpg" => Some(Body::Moon),
+	match path {
+		"sky/sun.jpg" => Some(body_image(Body::Sun)),
+		"sky/moon.jpg" => Some(body_image(Body::Moon)),
 		_ => None,
 	}
 }
 
 /// A side's image (`side` an index of [`SIDES`]), its top row the highest: every texel the gradient at the height of the way
 /// to it from the middle of a cube two across.
-pub(super) fn side_image(side: usize) -> Image {
+fn side_image(side: usize) -> Image {
 	let mut texels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
 	for row in 0..SIDE {
 		for column in 0..SIDE {
@@ -80,7 +69,7 @@ pub(super) fn side_image(side: usize) -> Image {
 /// A body's image. The sky pass adds it to the sky as light (sky.wgsl `body`), so it is black where the body shows nothing.
 /// The sun: white a quarter of the way out from the middle, its glow falling to nothing at the image's edge. The moon: a gray disc
 /// four fifths of the way out, darker towards its rim.
-pub(super) fn body_image(body: Body) -> Image {
+fn body_image(body: Body) -> Image {
 	let mut texels = Vec::with_capacity((BODY * BODY * 4) as usize);
 	for row in 0..BODY {
 		for column in 0..BODY {
@@ -113,17 +102,16 @@ mod tests {
 	}
 
 	#[test]
-	fn the_default_sky_s_names_are_r_object_s_own_images() {
+	fn the_default_sky_s_files_have_stand_ins() {
 		for (index, name) in SIDES.into_iter().enumerate() {
-			let image = side(&format!("rbxasset://textures/sky/sky512_{name}.tex")).unwrap_or_else(|| panic!("{name}"));
+			let image = file(&format!("textures/sky/sky512_{name}.tex")).unwrap_or_else(|| panic!("{name}"));
 			assert_eq!(image.levels[0], side_image(index).levels[0], "{name}");
 		}
-		assert_eq!(side("RBXASSET://Textures\\Sky\\SKY512_UP.tex").map(|image| image.levels), Some(side_image(5).levels), "however it is spelt");
-		assert_eq!((body("rbxasset://sky/sun.jpg"), body(" rbxasset://sky/moon.jpg ")), (Some(Body::Sun), Some(Body::Moon)));
-		for other in ["rbxasset://textures/sky/sky512_xx.tex", "rbxasset://textures/sky/other.tex", "rbxassetid://7", "sky512_bk.tex", ""] {
-			assert!(side(other).is_none() && body(other).is_none(), "{other:?}");
+		assert_eq!(file("sky/sun.jpg").map(|image| image.levels), Some(body_image(Body::Sun).levels));
+		assert_eq!(file("sky/moon.jpg").map(|image| image.levels), Some(body_image(Body::Moon).levels));
+		for other in ["textures/sky/sky512_xx.tex", "textures/sky/other.tex", "sky/clouds.dds", "sky512_bk.tex", ""] {
+			assert!(file(other).is_none(), "{other:?}");
 		}
-		assert!(side("rbxasset://sky/sun.jpg").is_none() && body("rbxasset://textures/sky/sky512_bk.tex").is_none());
 	}
 
 	/// Blue overhead, paler down to the horizon, gray under it, and the sides meet: a side's top row is what the top's edge

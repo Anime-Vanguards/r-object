@@ -1,8 +1,9 @@
 //! r-object's own art, drawn where a machine has no Roblox install (public CI, a server). r-object reads Roblox's built-in images
 //! and meshes (`rbxasset://`) from the user's own install at run time, and holds no copy of any. Without one, [`file`] answers for
 //! the files it would read, in the formats they have: the classic head, an R6 rig's limbs and where its clothing goes, the legacy
-//! effects' particles, ImageHandleAdornment's default image, the surface types, Plastic's grain, the tile maps' index and the
-//! Organic pattern's noise. Each is made here at its first use, the same on every machine, and modelled on no file of an install: the
+//! effects' particles, ImageHandleAdornment's default image, the surface types, Plastic's grain, the tile maps' index, the
+//! Organic pattern's noise, the default sky's sides, sun and moon ([`super::own_sky`]) and Terrain Clouds' two volumes
+//! ([`super::clouds`]). Each is made here at its first use, the same on every machine, and modelled on no file of an install: the
 //! shapes follow what the documentation says of each, and how they look beyond that is r-object's own choice.
 
 use glam::{Vec2, Vec3};
@@ -20,6 +21,12 @@ const HEAD_SIZE: Vec3 = Vec3::new(1.198, 1.202, 1.198);
 /// The stand-in for `rbxasset://<path>`, if r-object has one ([`r_object_assets::set_stand_ins`]).
 pub(crate) fn file(path: &str) -> Option<Vec<u8>> {
 	let path = path.replace('\\', "/").to_ascii_lowercase();
+	if let Some(image) = super::own_sky::file(&path) {
+		return Some(dds(&image));
+	}
+	if let Some(volume) = super::clouds::stand_in(&path) {
+		return Some(volume);
+	}
 	if let Some(name) = path.strip_prefix("textures/particles/") {
 		let texel: fn(f32, f32) -> [f32; 4] = match name {
 			"fire_main.dds" => flame,

@@ -116,11 +116,11 @@ does not, and keeps the library's original defaults:
 - Rust 1.90 or later. On Windows, the MSVC toolchain; `.cargo/config.toml` links with rust-lld,
   which comes with the toolchain.
 - A GPU with Vulkan, Direct3D 12 or Metal, or a software adapter for tests.
-- An installed Roblox, the Player or Studio: r-object reads the built-in textures, avatar meshes and
+- An installed Roblox, the Player or Studio: r-object reads the built-in textures, sky, avatar meshes and
   fonts from it at run time without running it, looking for Studio's newest install, then the Player's
-  (`R_OBJECT_ROBLOX_CONTENT` names a `content` folder anywhere else). Without one, renders lack those
-  built-ins, the default particle textures among them. The default sky with its sun and moon, the clouds,
-  the studs and the Organic pattern are r-object's own art and need no install.
+  (`R_OBJECT_ROBLOX_CONTENT` names a `content` folder anywhere else). Without one, r-object draws simple
+  art of its own in place of the built-ins it has some for (the default sky with its sun and moon, the
+  clouds, the studs, the default particle textures among them).
 - Roblox Studio only to export instances from an open place (`--studio`) and for the parity work
   (`r-object compare`, `r-object studio`, `r-object cost --check`).
 - Optional: ffmpeg for WebM, GIF and MP4 without the `x264` feature (`R_OBJECT_FFMPEG`, else the PATH,

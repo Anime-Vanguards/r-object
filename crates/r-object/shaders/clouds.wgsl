@@ -1,8 +1,9 @@
 // Terrain Clouds as this build draws them (render::clouds, docs/rendering.md "Clouds"): a generic
 // single-scattering ray march, not calibrated against Studio. The layer is a shell round a planet the
-// camera stands on, so it bends down to the horizon; its shape is r-object's own cloud volume
-// (render::clouds::own, tiled across the layer, its slices up through it) with its own detail
-// volume eating into its edges, cloud where the field falls under Cover's
+// camera stands on, so it bends down to the horizon; its shape is the cloud volume of the user's Studio
+// install (`content/sky/clouds.dds`, tiled across the layer, its slices up through it; without an install
+// r-object's own, render::clouds::own) with the detail volume (`cloudDetail3D.dds`) eating into its edges,
+// cloud where the field falls under Cover's
 // threshold. Light: Beer-Lambert extinction; the sun through a two-lobe Henyey-Greenstein phase
 // function, dimmed by a short march towards it and kept from going black by a share standing in for
 // multiple scattering; the sky's light from above and the flat ambient. The sky pass (sky.wgsl) calls

@@ -1,5 +1,6 @@
-//! Terrain Clouds' two volumes, made here and never read from a Roblox install: the shape the clouds are cut out of and the detail
-//! that eats into their edges (clouds.wgsl `cloud_field`). The documentation says what Cover, Density and Color do to the clouds
+//! Terrain Clouds' two volumes where a machine has no Roblox install (public CI, a server): the shape the clouds are cut out of and
+//! the detail that eats into their edges (clouds.wgsl `cloud_field`), standing in for the install's `sky/clouds.dds` and
+//! `sky/cloudDetail3D.dds` (`super::stand_in`), which r-object reads where there is one. The documentation says what Cover, Density and Color do to the clouds
 //! (reference/engine/classes/Clouds, environment/clouds) and nothing of their shapes, so those are r-object's own choice: smooth
 //! noise, in heaps that keep off the layer's bottom and thin out towards its top. The same on every machine: whole numbers and
 //! floats' sums and products alone make them.

@@ -1829,22 +1829,16 @@ fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::PathBuf,
 	(sky_key, key, tint, atmosphere, glare_light, glare_tint)
 }
 
-/// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks. A side of the default sky is
-/// r-object's own image ([`own_sky`]): nothing is fetched for it.
+/// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
 fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(std::path::PathBuf, r_object_assets::FileSnapshot)>) -> Result<SkyFaceImages> {
-	let (image, verified) = match own_sky::side(uri) {
-		Some(image) => (image, true),
-		None => {
-			let (fetched, verified) = match snap {
-				Some((path, snap)) => {
-					run_test_read_hook(path);
-					assets.fetch_local_with_snapshot(uri, path, *snap).map_err(|error| anyhow!("{error}"))?
-				}
-				None => (assets.fetch(uri).map_err(|error| anyhow!("{error}"))?, !names_local_file(uri)),
-			};
-			(r_object_image::decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?, verified)
+	let (fetched, verified) = match snap {
+		Some((path, snap)) => {
+			run_test_read_hook(path);
+			assets.fetch_local_with_snapshot(uri, path, *snap).map_err(|error| anyhow!("{error}"))?
 		}
+		None => (assets.fetch(uri).map_err(|error| anyhow!("{error}"))?, !names_local_file(uri)),
 	};
+	let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
 	let blocks = (image.format == r_object_image::PixelFormat::Bc1 && image.layers <= 1 && image.depth <= 1 && image.width % 4 == 0 && image.height % 4 == 0).then(|| image.levels.clone());
 	let mut image = r_object_image::to_rgba8(&image);
 	let level = image.levels.first().context("sky face without pixels")?;
@@ -2229,8 +2223,9 @@ pub struct RendererInner {
 	layers: std::sync::OnceLock<ids::LayerPipelines>,
 	/// The lights' voxels' bake, made the first time a view has lit effects ([`voxel_field`])
 	voxel_field: std::sync::OnceLock<voxel_field::Baker>,
-	/// The clouds' volumes, made the first time a view draws Terrain Clouds ([`clouds`])
-	clouds: std::sync::OnceLock<clouds::Volumes>,
+	/// Studio's cloud volume, loaded the first time a view draws Terrain Clouds ([`clouds`]), or why it
+	/// could not be
+	clouds: std::sync::OnceLock<Result<clouds::Volumes, String>>,
 	/// The pre-2022 materials' detail normal maps, made the first time a scene draws one ([`detail`])
 	detail_maps: Mutex<Option<detail::DetailCache>>,
 	/// What kept textures' levels go up through (texture_files)
@@ -2251,8 +2246,6 @@ pub struct RendererInner {
 	cutout_bindless: Option<megabuffer::BindlessTable>,
 	/// Lazily compiled compute & render pipelines for GPU culling, effect occlusion, and particle/beam expansion
 	indirect_pipelines: Arc<indirect::IndirectPipelines>,
-	/// The default sky's sun and moon ([`own_sky`]), each made at its first use.
-	own_bodies: [std::sync::OnceLock<Arc<GpuTexture>>; 2],
 	/// Optional CPU-only prewarmed resources consumed once on wake (`R_OBJECT_CPU_PREWARM=0` leaves empty)
 	prewarm: prewarm::CpuPrewarm,
 	/// When a live frame the GPU had no room for last let go of what the renderer keeps ([`Renderer::make_room`])
@@ -3835,7 +3828,6 @@ impl Renderer {
 				bindless,
 				cutout_bindless,
 				indirect_pipelines,
-				own_bodies: Default::default(),
 				prewarm,
 				room_made: Mutex::new(None),
 				#[cfg(test)]
@@ -5054,17 +5046,6 @@ impl Renderer {
 			self.megabuffer.register(&self.gpu, &loaded, &cpu, lod0_pos);
 		}
 		Ok(loaded)
-	}
-
-	/// The default sky's sun or moon ([`own_sky`]).
-	fn own_body(&self, body: own_sky::Body) -> Result<Arc<GpuTexture>> {
-		let made = &self.own_bodies[body as usize];
-		if let Some(image) = made.get() {
-			return Ok(image.clone());
-		}
-		let label = if body == own_sky::Body::Sun { "the sun" } else { "the moon" };
-		let image = Arc::new(GpuTexture::upload(&self.gpu, label, &own_sky::body_image(body), TextureUse::Color)?);
-		Ok(made.get_or_init(|| image).clone())
 	}
 
 	/// A union's mesh, its normals smoothed at `smoothing` degrees (PartOperation.SmoothingAngle).
@@ -8974,7 +8955,7 @@ impl Renderer {
 		frame.color_shift_bottom = Vec4::from((shift_bottom * if environment.global_shadows { COLOR_SHIFT_BOTTOM_SHADOWED } else { 1.0 }, 0.0)).into();
 		// Terrain Clouds dim it by their cover towards it from the camera (notes/render.md "Clouds")
 		if environment.viewport.is_none() {
-			frame.cloud_sun = [clouds::sun_cover(camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
+			frame.cloud_sun = [clouds::sun_cover(&self.assets, camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
 		}
 		frame.cloud_sun[3] = scene.time;
 		// Flat ambient: AMBIENT_SCALE · colour², Ambient and OutdoorAmbient combined by a per-channel maximum in
@@ -9380,7 +9361,16 @@ impl Renderer {
 				sky_uniform.glare_sun = atmosphere.sun;
 			}
 		}
-		let volume = environment.clouds.filter(|_| sky_on > 0.5).map(|_| self.clouds.get_or_init(|| clouds::load(&self.gpu)));
+		let volume = match environment.clouds.filter(|_| sky_on > 0.5) {
+			Some(_) => match self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)) {
+				Ok(volume) => Some(volume),
+				Err(error) => {
+					stats.missing.push(format!("Terrain Clouds: {error}"));
+					None
+				}
+			},
+			None => None,
+		};
 		let (buffer_width, buffer_height) = clouds::buffer_size(render_width, render_height, supersample);
 		if volume.is_some() {
 			// an Atmosphere fades them by its Density whatever its Haze, over a skybox drawn from its images
@@ -10807,11 +10797,9 @@ impl Renderer {
 			return bodies;
 		}
 		let optional = lighting.default_sky_unused();
-		// (the default sky's sun and moon are r-object's own images: nothing is loaded for them)
-		let image = |uri: &str| match (own_sky::body(uri), self.sky_stream()) {
-			(Some(body), _) => self.own_body(body),
-			(None, Some(stream)) => stream.image(self, uri, TextureUse::Color),
-			(None, None) => self.load_whole(uri, TextureUse::Color),
+		let image = |uri: &str| match self.sky_stream() {
+			Some(stream) => stream.image(self, uri, TextureUse::Color),
+			None => self.load_whole(uri, TextureUse::Color),
 		};
 		let mut load = |uri: &str| match image(uri) {
 			Err(error) if error.is::<streaming::Pending>() => None,
@@ -12469,9 +12457,9 @@ mod viewport_frame_tests {
 		assert_eq!(uv_mode(TEX_MATERIAL, false, &Geometry::Block, 0), UV_PLANAR);
 	}
 
-	/// The default sky is r-object's own ([`own_sky`]), so without a Roblox install (a CI runner, a machine
-	/// without Studio) a world misses nothing of it; a ViewportFrame without a Sky draws no sky and takes
-	/// no light from one, and misses nothing either.
+	/// Without a Roblox install (a CI runner, a machine without Studio) the default sky is r-object's own
+	/// stand-in ([`own_sky`], [`own_art::file`]), so a world misses nothing of it; a ViewportFrame without
+	/// a Sky draws no sky and takes no light from one, and misses nothing either.
 	#[test]
 	fn a_viewport_frame_without_a_sky_needs_no_built_in_sky() {
 		let state = std::env::temp_dir().join(format!("r-object-viewport-frame-sky-test-{}", std::process::id()));

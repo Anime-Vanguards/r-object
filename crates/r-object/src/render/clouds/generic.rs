@@ -1,12 +1,13 @@
 //! Terrain Clouds' generic model (clouds.wgsl): its figures and the sun's dimming near the camera. A
 //! plain single-scattering march, not calibrated against Studio (docs/rendering.md "Clouds").
 
-use super::{Tuning, Volume, own, threshold, tuned};
+use super::{CpuVolume, Tuning, cpu_volumes, threshold, tuned};
 use crate::scene::environment::Clouds;
 
-/// The generic model's figures (clouds.wgsl), chosen by eye. Color's exponent is as measured against Studio; Cover's thresholds
-/// were (`clouds`, `clouds-horizon`: each Cover's clouded share of the views) on the shape volume of a Studio install, and over
-/// r-object's own shape ([`own`]) they are its own choice.
+/// The generic model's figures (clouds.wgsl), chosen by eye; Cover's thresholds and Color's exponent
+/// as measured against Studio (`clouds`, `clouds-horizon`: each Cover's clouded share of the views) on an
+/// install's volumes. r-object's own volumes ([`super::own`]) are ranked so that the same thresholds cut
+/// off a known share of them, so one set serves both.
 pub const TUNING: Tuning = Tuning {
 	steps: 24.0,
 	detail: 0.13,
@@ -43,7 +44,7 @@ const STEPS: usize = 16;
 
 /// The field at a point of the layer's space (x and z across in units, y the height through it), as
 /// clouds.wgsl's `cloud_field` reads it at its finest level
-fn field(volumes: &(Volume, Volume), p: glam::Vec3, tuning: &Tuning) -> f32 {
+fn field(volumes: &(CpuVolume, CpuVolume), p: glam::Vec3, tuning: &Tuning) -> f32 {
 	let (shape, detail) = volumes;
 	shape.sample(glam::Vec3::new(p.x / TILE, p.z / TILE, p.y)) + tuning.detail * (detail.sample(p * tuning.detail_scale) * 2.0 - 1.0)
 }
@@ -51,13 +52,15 @@ fn field(volumes: &(Volume, Volume), p: glam::Vec3, tuning: &Tuning) -> f32 {
 /// The share of the sun's (or moon's) light Terrain Clouds take off for a camera at `camera` (studs)
 /// with the light coming from `towards`: the cloud the light's ray meets on its way through the layer
 /// to the camera's place, by Beer-Lambert as the sky's march dims its own light, the light keeping at
-/// least [`FLOOR`] of itself; 0 without clouds. It dims only what is near the camera
+/// least [`FLOOR`] of itself; 0 without clouds or volumes. It dims only what is near the camera
 /// (shadow.wgsl `cloud_sun`).
-pub fn sun_cover(camera: glam::Vec3, towards: glam::Vec3, clouds: Option<&Clouds>) -> f32 {
+pub fn sun_cover(assets: &r_object_assets::Assets, camera: glam::Vec3, towards: glam::Vec3, clouds: Option<&Clouds>) -> f32 {
 	let (Some(clouds), Some(towards)) = (clouds, towards.try_normalize()) else {
 		return 0.0;
 	};
-	let volumes = own::volumes();
+	let Some(volumes) = cpu_volumes(assets) else {
+		return 0.0;
+	};
 	let tuning = tuned();
 	let threshold = threshold(clouds.cover);
 	// thinning out as the camera nears the layer, as the sky's march does
