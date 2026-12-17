@@ -10,7 +10,7 @@ r-object, r-interface) has a site of its own; the tabs at the top of every page 
 
 - `collect.mjs`: this repository's part. It reads what CI's parity tests wrote and writes `parity.json` (and, in r-engine,
   the probes' results; in r-interface, the Play scenarios' steps, `tools/play/README.md`). The comment at its top says which
-  tests, and what a case and a match are. r-engine and r-interface test theirs in `collect.test.mjs`.
+  tests, and what a case and a match are. `collect.test.mjs` tests it.
 - `render.mjs`, `build.mjs`, `page.css`, `page.js`, `test.mjs`: the site itself. They are the same in all three
   repositories, so change them in all three together.
 
@@ -37,7 +37,8 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   lists every property, enum item and method of the classes r-object draws that changes the picture, by area, from
   Roblox's API reference. `probes.json` lists the scenes queued for recording in an unmodified Studio through its public
   API, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
-  Studio recording) matches when it passes and stands in for the members its comments quote; a member no test quotes,
+  Studio recording) matches when it passes and stands in for the members its comments quote (an enum item several
+  properties take, as `NormalId.Right`, only for the property it names too); a member no test quotes,
   and a scene not yet recorded, is a miss. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
   the suite stays green and the page lists it as a miss with that reason.
 - **Scenes:** the scene board's last comparison. A scene scores only when its Roblox frames come from an allowed source

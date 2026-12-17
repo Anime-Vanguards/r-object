@@ -30,7 +30,7 @@ fn one_particle(frame: Affine3A, age: f32, builder: InstanceBuilder) -> Particle
 }
 
 /// How far the top edge of the one particle's picture is turned clockwise on the screen, in degrees.
-fn turned_clockwise(emitter: &ParticleEmitter) -> f32 {
+pub(super) fn turned_clockwise(emitter: &ParticleEmitter) -> f32 {
 	let mut vertices: Vec<ParticleVertex> = Vec::new();
 	quads(emitter, &simulate(emitter), &front(), 1.0, None, &mut vertices);
 	let corner = |u: f32, v: f32| vertices.iter().find(|vertex| (vertex.uv[0] - u).abs() < 1e-5 && (vertex.uv[1] - v).abs() < 1e-5).map(|vertex| Vec3::from(vertex.position)).expect("a corner");
@@ -111,15 +111,15 @@ fn particles_inherit_their_parts_velocity() {
 }
 
 /// A renderer of its own with a folder for the images and meshes a test makes.
-struct Studio {
+pub(super) struct Studio {
 	renderer: super::Renderer,
 	state: std::path::PathBuf,
 }
 
-const SIDE: usize = 96;
+pub(super) const SIDE: usize = 96;
 
 impl Studio {
-	fn new(name: &str) -> Self {
+	pub(super) fn new(name: &str) -> Self {
 		let state = std::env::temp_dir().join(format!("r-object-documented-{name}-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
@@ -133,7 +133,7 @@ impl Studio {
 	}
 
 	/// An image `width` pixels wide of these RGBA pixels.
-	fn image(&self, name: &str, width: u32, pixels: &[[u8; 4]]) -> ContentId {
+	pub(super) fn image(&self, name: &str, width: u32, pixels: &[[u8; 4]]) -> ContentId {
 		let mut bytes = b"DDS ".to_vec();
 		let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
 		[124, 0x100f, pixels.len() as u32 / width, width, width * 4, 0, 1].into_iter().for_each(&mut word);
@@ -145,7 +145,7 @@ impl Studio {
 	}
 
 	/// A flat image of one colour.
-	fn flat(&self, name: &str, color: [u8; 4]) -> ContentId {
+	pub(super) fn flat(&self, name: &str, color: [u8; 4]) -> ContentId {
 		self.image(name, 16, &[color; 256])
 	}
 
@@ -154,10 +154,19 @@ impl Studio {
 		self.picture(&lit(model, light), background).iter().step_by(4).copied().collect()
 	}
 
-	fn picture(&self, scene: &Scene, background: f32) -> Vec<u8> {
+	pub(super) fn picture(&self, scene: &Scene, background: f32) -> Vec<u8> {
+		self.view(scene, background).0
+	}
+
+	/// What a picture of the scene could not draw as it should, and why.
+	pub(super) fn missing(&self, scene: &Scene) -> Vec<String> {
+		self.view(scene, 0.0).1
+	}
+
+	fn view(&self, scene: &Scene, background: f32) -> (Vec<u8>, Vec<String>) {
 		let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 30.0 }, background: Background::Color([background; 3]), bloom: false, ..Default::default() };
-		let (images, _) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
-		images[0].rgba.clone()
+		let (images, stats) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+		(images[0].rgba.clone(), stats.missing)
 	}
 }
 
@@ -168,7 +177,7 @@ impl Drop for Studio {
 }
 
 /// The scene of `model` in the dark: no ambient, no sun, no sky, until `light` sets some.
-fn lit(model: ModelBuilder, light: impl FnOnce(&mut crate::scene::Environment)) -> Scene {
+pub(super) fn lit(model: ModelBuilder, light: impl FnOnce(&mut crate::scene::Environment)) -> Scene {
 	let mut scene = extract(&model.into_document());
 	let environment = &mut scene.environment;
 	(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0);
@@ -178,7 +187,7 @@ fn lit(model: ModelBuilder, light: impl FnOnce(&mut crate::scene::Environment)) 
 	scene
 }
 
-fn daylight(environment: &mut crate::scene::Environment) {
+pub(super) fn daylight(environment: &mut crate::scene::Environment) {
 	environment.ambient = Vec3::splat(0.5);
 }
 

@@ -235,7 +235,7 @@ jobs:
           merge-multiple: true
       - name: Build the parity page
         run: |
-          node --test tools/parity-page/test.mjs
+          node --test tools/parity-page/test.mjs tools/parity-page/collect.test.mjs
           node tools/parity-page/collect.mjs --logs "$RUNNER_TEMP/test-logs" --board tools/board/board.json --results "$RUNNER_TEMP/results.json" --out "$RUNNER_TEMP/parity.json" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
           node tools/parity-page/build.mjs --data "$RUNNER_TEMP/parity.json" --results "$RUNNER_TEMP/results.json" --out "$RUNNER_TEMP/parity-page" --frames tools/board/frames
       - name: Keep the parity page

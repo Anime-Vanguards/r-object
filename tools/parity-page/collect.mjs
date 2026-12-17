@@ -44,6 +44,8 @@ export const DOC_TESTS = [
 	['scene::terrain::tests', 'scene/terrain_tests.rs', 'terrain'],
 	['render::gaps_tests', 'render/gaps_tests.rs', 'world-gui'],
 	['render::local_light_tests', 'render/local_light_tests.rs', 'lights'],
+	['render::vfx_docs_tests', 'render/vfx_docs_tests.rs', 'vfx'],
+	['render::particle_docs_tests', 'render/particle_docs_tests.rs', 'vfx'],
 ];
 
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
@@ -105,10 +107,36 @@ export function quoted(doc, known = new Set()) {
 	return keys;
 }
 
-// A documented case's key: its name up to a parenthesised remark ("Material.Neon (2022 materials)": "Material.Neon")
-const keyOf = (name) => name.replace(/\s*\(.*\)$/, '');
+// A documented case's key: its name up to a parenthesised remark ("Material.Neon (2022 materials)": "Material.Neon"; a
+// method's own "()" stays)
+const keyOf = (name) => name.replace(/\s+\(.*\)$/, '');
 // A documented rule (a sentence the docs state) is its own key: only a test that quotes it covers it
 const caseKey = (c) => (c.quote ? c.name : keyOf(c.name));
+// The property an enum item's case is about ("NormalId.Right (SpotLight.Face)": "SpotLight.Face"). One several properties
+// take has a case for each, and a test covers the cases of the properties it names alone.
+const takenBy = (c) => (c.quote ? null : /\(([A-Z]\w*\.[A-Z]\w*)\)$/.exec(c.name)?.[1] ?? null);
+
+// What covers what among the areas' cases: `covers(keys)`, the cases' names a test quoting `keys` stands in for with the
+// area of the first, and `isCovered(case, covered)`
+export function coverage(areas) {
+	const areaOfKey = new Map(), takers = new Map();
+	for (const area of areas) for (const c of area.cases) {
+		const key = caseKey(c);
+		if (!areaOfKey.has(key)) areaOfKey.set(key, area.id);
+		if (takenBy(c)) takers.set(key, [...(takers.get(key) ?? []), { name: c.name, property: takenBy(c), area: area.id }]);
+	}
+	const shared = (key) => (takers.get(key)?.length ?? 0) > 1;
+	return {
+		known: areaOfKey,
+		covers(keys) {
+			const named = new Set(keys);
+			const found = keys.filter((key) => areaOfKey.has(key)).flatMap((key) => (shared(key) ? takers.get(key).filter((taker) => named.has(taker.property)) : [{ name: key, area: areaOfKey.get(key) }]));
+			return { names: found.map((c) => c.name), area: found[0]?.area ?? null };
+		},
+		isCovered: (c, covered) => covered.has(takenBy(c) && shared(caseKey(c)) ? c.name : caseKey(c)),
+	};
+}
+
 // How many words of a documented rule a test must quote, in order, to cover it
 const QUOTED_WORDS = 6;
 
@@ -124,11 +152,7 @@ const lowerWords = (text) => ` ${(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).
 
 export function documentedCategory(results, documented, probes) {
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
-	const areaOfKey = new Map();
-	for (const area of documented.areas) for (const c of area.cases) {
-		const key = caseKey(c);
-		if (!areaOfKey.has(key)) areaOfKey.set(key, area.id);
-	}
+	const { known, covers, isCovered } = coverage(documented.areas);
 	const covered = new Set();
 	const rules = documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id })));
 	let doctests = 0;
@@ -140,10 +164,10 @@ export function documentedCategory(results, documented, probes) {
 		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 		for (const t of sourceTests(readFileSync(join(ROOT, path), 'utf8'))) {
 			const text = lowerWords(t.doc);
-			const keys = [...quoted(t.doc, areaOfKey)].filter((k) => areaOfKey.has(k));
+			const stands = covers([...quoted(t.doc, known)]);
 			for (const rule of rules) if (!covered.has(rule.key) && quotes(text, rule.quote)) covered.add(rule.key);
-			for (const k of keys) covered.add(k);
-			const area = areas.get(keys.length ? areaOfKey.get(keys[0]) : fallback);
+			for (const name of stands.names) covered.add(name);
+			const area = areas.get(stands.area ?? fallback);
 			const result = results.get(`${prefix}${t.fn}`);
 			const named = { name: t.fn.replaceAll('_', ' '), path, line: t.line };
 			if (t.ignore) area.tests.push({ ...named, ok: false, note: `known to differ: ${t.ignore}` });
@@ -161,7 +185,7 @@ export function documentedCategory(results, documented, probes) {
 	}
 	let members = 0, uncovered = 0;
 	const groups = [...areas.values()].map((area) => {
-		const misses = area.cases.filter((c) => !covered.has(caseKey(c)));
+		const misses = area.cases.filter((c) => !isCovered(c, covered));
 		members += area.cases.length;
 		uncovered += misses.length;
 		const failing = [
