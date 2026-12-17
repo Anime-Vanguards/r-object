@@ -12,6 +12,7 @@
 @group(0) @binding(7) var<storage, read> lights: array<Light>;
 // the opaque parts' depth (ForceField's contact glow; a 1x1 placeholder without ForceField)
 @group(0) @binding(8) var scene_depth: texture_depth_2d;
+// the Organic pattern's noise, made in render::organic_noise
 @group(0) @binding(9) var organic_noise: texture_2d<f32>;
 // the surface types' art (Studs, Inlet, ...), made in render::surface_atlas: shades, and normals with x in alpha and y in green
 @group(0) @binding(10) var surface_albedo: texture_2d<f32>;
@@ -308,7 +309,7 @@ fn material_frame(input: VertexOutput, instance: Instance) -> MaterialFrame {
 	return frame;
 }
 
-// The Organic pattern (notes/materials.md "Organic pattern"): Roblox's noise texture, read at 0.03
+// The Organic pattern (notes/materials.md "Organic pattern"): r-object's own noise texture, read at 0.03
 // noise uv per tile on MaterialVariants (per material on built-in ones), gives k; level
 // i = floor(8 k) picks two copies of the maps, shifted by sin(3 i, 7 i) and sin(3 (i + 1), 7 (i + 1))
 // tiles, cross-faded linearly by fract(8 k) (organic-variant).

@@ -198,16 +198,6 @@ impl Studio {
 		self.file(name, &dds(width, pixels))
 	}
 
-	/// An image the test makes in the place of one of Roblox's own files (`path` as in rbxasset://`path`), for a Studio made
-	/// [`Self::without_an_install`]: what r-object reads there is then the same on every machine.
-	pub(super) fn built_in_image(&self, path: &str, width: u32, pixels: &[[u8; 4]]) {
-		let content = self.state.join(NO_INSTALL);
-		assert!(content.is_dir(), "only a Studio made without_an_install reads the files a test makes for rbxasset://");
-		let path = content.join(path);
-		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-		std::fs::write(path, dds(width, pixels)).unwrap();
-	}
-
 	/// A flat image of one colour.
 	pub(super) fn flat(&self, name: &str, color: [u8; 4]) -> ContentId {
 		self.image(name, 16, &[color; 256])

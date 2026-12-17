@@ -248,14 +248,9 @@ fn a_terrain_details_tiles_are_studs_per_tile_across() {
 }
 
 /// How much of a picture of a TerrainDetail's top, 4 tiles across, differs from itself one tile on, with this MaterialPattern. The tile
-/// is dark with a bright corner. `noise` puts an image where Roblox's installs have the noise the Organic pattern reads
-/// (rbxasset://textures/noise.dds), each texel a gray of its own: r-object ships none, and without one it tiles Organic as Regular.
-fn apart_a_tile_on(name: &str, pattern: u32, noise: bool) -> f32 {
+/// is dark with a bright corner. No Roblox install is read: the Organic pattern tiles by r-object's own noise (render::organic_noise).
+fn apart_a_tile_on(name: &str, pattern: u32) -> f32 {
 	let studio = Studio::without_an_install(name);
-	if noise {
-		let grays: Vec<[u8; 4]> = (0..64u32 * 64).map(|texel| [(texel.wrapping_mul(0x9e37_79b9) >> 24) as u8; 3]).map(|[r, g, b]| [r, g, b, 255]).collect();
-		studio.built_in_image("textures/noise.dds", 64, &grays);
-	}
 	let pixels: Vec<[u8; 4]> = (0..256).map(|index| if index % 16 < 6 && index / 16 < 6 { [255; 4] } else { [0, 0, 0, 255] }).collect();
 	let map = studio.image("corner.dds", 16, &pixels);
 	let picture = top(&studio, &topped(&studio, &[("ColorMap", map.into()), ("StudsPerTile", 4.0f32.into()), ("MaterialPattern", Enum::from_u32(pattern).into())], daylight), 16.0);
@@ -267,7 +262,7 @@ fn apart_a_tile_on(name: &str, pattern: u32, noise: bool) -> f32 {
 /// TerrainDetail.MaterialPattern: "Determines texture tiling method.": Regular repeats its tile, Organic does not.
 #[test]
 fn a_terrain_details_pattern_repeats_or_not() {
-	let (regular, organic) = (apart_a_tile_on("terrain-pattern-regular", 0, true), apart_a_tile_on("terrain-pattern-organic", 1, true));
+	let (regular, organic) = (apart_a_tile_on("terrain-pattern-regular", 0), apart_a_tile_on("terrain-pattern-organic", 1));
 	assert!(regular < 0.02, "Regular: a tile on, the same: {regular}");
 	assert!(organic > 0.05, "Organic: not: {organic}");
 }

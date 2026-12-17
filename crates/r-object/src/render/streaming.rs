@@ -189,15 +189,6 @@ impl Renderer {
 		lines.into_iter().map(|(line, _)| line).collect()
 	}
 
-	pub(super) fn surface_image(&self, uri: &str) -> anyhow::Result<Arc<GpuTexture>> {
-		let Some(stream) = self.surface_stream() else { return self.load_whole(uri, TextureUse::Data) };
-		let result = stream.image(self, uri, TextureUse::Data);
-		if result.as_ref().is_err_and(|error| error.is::<Pending>()) {
-			stream.geometry_pending.store(true, Ordering::Release);
-		}
-		result
-	}
-
 	pub(super) fn surface_stream(&self) -> Option<&Arc<Loads>> {
 		static SURFACES: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *SURFACES.get_or_init(|| std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() != Ok("0")))
@@ -1367,7 +1358,7 @@ mod tests {
 	}
 
 	#[test]
-	fn window_queues_local_material_files_and_shared_atlases() {
+	fn window_queues_local_material_files() {
 		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
 		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
 		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
@@ -1384,12 +1375,10 @@ mod tests {
 		for _ in 0..2 {
 			assert!(maps.pending(&renderer, "rbxasset://missing.png", TextureUse::Color, &held));
 			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml"));
-			assert!(renderer.surface_image(super::super::ORGANIC_NOISE).err().unwrap().is::<Pending>());
 		}
-		assert_eq!(receive.try_iter().count(), 3);
+		assert_eq!(receive.try_iter().count(), 2);
 		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);
 		assert_eq!(renderer.packs.misses.load(Ordering::Relaxed), 0);
-		assert!(maps.retry_geometry());
 	}
 
 	#[test]

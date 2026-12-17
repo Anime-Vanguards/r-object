@@ -66,13 +66,7 @@ impl Bench {
 		let _ = std::fs::remove_dir_all(&state);
 		let content = state.join("content");
 		std::fs::create_dir_all(&content).unwrap();
-		// (what the Organic pattern reads: each texel a gray of its own, from a hash of its place)
-		let noise = image(|x, y| {
-			let gray = ((((y * 16 + x) as u32).wrapping_mul(0x9e37_79b1) ^ 0x5bd1_e995).wrapping_mul(0x85eb_ca6b) >> 24) as u8;
-			[gray, gray, gray, 255]
-		});
-		let files: Vec<(&str, Vec<u8>)> = files.iter().cloned().chain([("textures/noise.dds", dds(&noise))]).collect();
-		for (path, bytes) in &files {
+		for (path, bytes) in files {
 			let path = content.join(path);
 			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 			std::fs::write(path, bytes).unwrap();
@@ -91,7 +85,7 @@ impl Bench {
 		for (id, _) in images {
 			assets.fetch(&format!("rbxassetid://{id}")).expect("a stand-in");
 		}
-		for (path, _) in &files {
+		for (path, _) in files {
 			assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
 		}
 		let renderer = Renderer::new(super::test_gpu(), assets).expect("a renderer");
@@ -918,7 +912,6 @@ fn one_tile_on(pattern: u32) -> f32 {
 
 /// MaterialVariant.MaterialPattern: "Determines texture tiling method." The two patterns lay the same tile out differently.
 #[test]
-#[ignore = "known failing: needs a Roblox install's noise texture (textures/noise.dds), which public CI does not have"]
 fn a_variants_material_pattern_is_its_tiling() {
 	let (regular, organic) = (one_tile_on(0), one_tile_on(1));
 	assert!(regular > organic + 0.2, "Regular {regular}, Organic {organic}");
@@ -934,7 +927,6 @@ fn a_regular_pattern_repeats_tile_by_tile() {
 
 /// MaterialPattern.Organic (MaterialVariant.MaterialPattern): "Material pattern has less repetition, like stone or dirt."
 #[test]
-#[ignore = "known failing: needs a Roblox install's noise texture (textures/noise.dds), which public CI does not have"]
 fn an_organic_pattern_repeats_less() {
 	let alike = one_tile_on(1);
 	assert!(alike < 0.6, "{alike} alike one tile on");
@@ -1223,7 +1215,6 @@ fn a_rough_variants_reflections_by_its_content_map_are_dispersed() {
 
 /// G:parts/materials: "If desired, adjust the **Studs Per Tile** and **Pattern** values to change how the material looks."
 #[test]
-#[ignore = "known failing: needs a Roblox install's noise texture (textures/noise.dds), which public CI does not have"]
 fn studs_per_tile_and_pattern_change_how_a_variant_looks() {
 	let shown = |studs: f32, pattern: u32| {
 		let mut place = Place::new().variant("Worn", "Plastic", |builder| map(builder, "ColorMap", BLOTCH).with_property("StudsPerTile", studs).with_property("MaterialPattern", Enum::from_u32(pattern)));

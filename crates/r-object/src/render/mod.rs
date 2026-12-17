@@ -250,6 +250,7 @@ mod light_box;
 mod light_clusters;
 pub(crate) mod nv12;
 pub(crate) use nv12::VideoReadback;
+mod organic_noise;
 pub mod lightgrid;
 pub mod materials;
 pub mod particles;
@@ -1325,8 +1326,6 @@ fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
-/// The Organic pattern's noise: Studio's 32 x 32 gray noise (notes/materials.md "Organic pattern").
-const ORGANIC_NOISE: &str = "rbxasset://textures/noise.dds";
 /// Studio's wang index: per cell of a Wang-tiled material (pre-2022), the atlas cell to show.
 const WANG_INDEX: &str = "rbxasset://textures/wangIndex.dds";
 /// The key of a union's mesh in the cache: one for every SmoothingAngle it is drawn at.
@@ -2239,6 +2238,8 @@ pub struct RendererInner {
 	indirect_pipelines: Arc<indirect::IndirectPipelines>,
 	/// The surface types' shades and normals, made at their first use ([`surface_atlas`])
 	own_surfaces: std::sync::OnceLock<(Arc<GpuTexture>, Arc<GpuTexture>)>,
+	/// The Organic pattern's noise, made at its first use ([`organic_noise`])
+	own_organic: std::sync::OnceLock<Arc<GpuTexture>>,
 	/// Optional CPU-only prewarmed resources consumed once on wake (`R_OBJECT_CPU_PREWARM=0` leaves empty)
 	prewarm: prewarm::CpuPrewarm,
 	/// When a live frame the GPU had no room for last let go of what the renderer keeps ([`Renderer::make_room`])
@@ -3821,6 +3822,7 @@ impl Renderer {
 				cutout_bindless,
 				indirect_pipelines,
 				own_surfaces: Default::default(),
+				own_organic: Default::default(),
 				prewarm,
 				room_made: Mutex::new(None),
 				#[cfg(test)]
@@ -5052,6 +5054,15 @@ impl Renderer {
 		Ok(self.own_surfaces.get_or_init(|| maps).clone())
 	}
 
+	/// The Organic pattern's noise ([`organic_noise`]).
+	pub(super) fn own_organic_noise(&self) -> Result<Arc<GpuTexture>> {
+		if let Some(noise) = self.own_organic.get() {
+			return Ok(noise.clone());
+		}
+		let noise = Arc::new(GpuTexture::upload(&self.gpu, "organic noise", &organic_noise::image(), TextureUse::Data)?);
+		Ok(self.own_organic.get_or_init(|| noise).clone())
+	}
+
 	/// A union's mesh, its normals smoothed at `smoothing` degrees (PartOperation.SmoothingAngle).
 	fn load_union(&self, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>, smoothing: f32) -> Result<Arc<GpuMesh>> {
 		let local_snap = match (data, asset) {
@@ -5946,9 +5957,9 @@ impl Renderer {
 					let failures = self.failures(offline_view);
 					let missing_before = stats.missing.len();
 					let any_missing_before = stats.any_missing;
-					let (mut geometry, moving, frame, remembered, offline_fallback, all_stable, skipped_missing, live_grid) = self.prepare_geometry(scene, stats, neon_share, key.as_deref(), lease, views, defer_maps, last, clip)?;
+					let (mut geometry, moving, frame, offline_fallback, all_stable, skipped_missing, live_grid) = self.prepare_geometry(scene, stats, neon_share, key.as_deref(), lease, views, defer_maps, last, clip)?;
 					let had_failures = stats.missing.len() > missing_before || (stats.any_missing && !any_missing_before) || offline_fallback;
-					let retry = (had_failures && remembered).then(|| prepared::Retry::of(failures, self.failures(offline_view))).flatten();
+					let retry = had_failures.then(|| prepared::Retry::of(failures, self.failures(offline_view))).flatten();
 					let offline_only = offline_view && had_failures;
 					let keep = all_stable && (!had_failures || retry.is_some()) && key.as_ref().is_some_and(|key| !moving || self.preparations.repeated(key));
 					if keep && moving {
@@ -6278,9 +6289,6 @@ impl Renderer {
 		let missing_before = stats.missing.len();
 		let offline_view = self.assets.is_offline_view();
 		let offline_errors_before = offline_view.then(|| self.offline_errors());
-		// the textures loaded whole below whose levels could not be read: not a failure the texture
-		// cache remembers
-		let mut remembered = true;
 		// surface types draw in r-object's own art, never a Studio install's (surface_atlas)
 		let mut surface_missing = None;
 		let surface_maps = if scene.parts.iter().any(|part| surface_groups(part) != 0) {
@@ -6512,12 +6520,9 @@ impl Renderer {
 			eprintln!("profile: textures {:.1} ms", phase.elapsed().as_secs_f64() * 1000.0);
 		}
 		self.memory_checkpoint("textures");
-		// without the noise texture (no Studio install) Organic materials tile regularly
+		// Organic materials tile by r-object's own noise, never a Studio install's (organic_noise)
 		let organic = kept.iter().flatten().any(|part| part.organic) || keys.iter().any(|material| material.flags & TEX_ORGANIC != 0);
-		let organic_noise = organic.then(|| self.surface_image(ORGANIC_NOISE)).and_then(|noise| {
-			remembered &= self.remembered(&noise, ORGANIC_NOISE);
-			noise.map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok()
-		});
+		let organic_noise = if organic { self.own_organic_noise().map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok() } else { None };
 		stats.missing.extend(surface_missing);
 		stats.assets_ms = assets_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -6705,7 +6710,7 @@ impl Renderer {
 		}
 		// What it asked for may be shared by every part (an atlas): the next frame prepares it again.
 		let whole = key.is_none() || clip.is_none_or(|clip| !clip.maps.active()) || clip.map(|clip| clip.maps.requests()) == requests_before;
-		Ok((prepared, moving, frame, remembered, offline_fallback, all_stable && whole, skipped_missing, live_grid))
+		Ok((prepared, moving, frame, offline_fallback, all_stable && whole, skipped_missing, live_grid))
 	}
 
 	/// The pipeline cache to disk at a clip's end, its frames having left it ([`ClipKept`]).
@@ -6718,16 +6723,6 @@ impl Renderer {
 	/// Monotonic count of offline-view misses and isolated fallbacks across the preparation caches.
 	fn offline_errors(&self) -> u64 {
 		self.meshes.offline_errors() + self.textures.offline_errors() + self.packs.offline_errors() + self.skins.sources.offline_errors()
-	}
-
-	/// Whether a texture [`Renderer::load_whole`] gave (`loaded`) loaded, or failed as the texture cache
-	/// remembers (not its levels: the GPU's memory, its file), so a kept preparation may stand on the
-	/// failure until it is retried (prepared::Retry).
-	fn remembered<T>(&self, loaded: &Result<T>, uri: &str) -> bool {
-		if self.surface_stream().is_some() {
-			return loaded.is_ok() || self.textures.failed(&(content_key(uri), TextureUse::Data));
-		}
-		loaded.is_ok() || self.load_texture(uri, TextureUse::Data).is_err()
 	}
 
 	/// What the resource caches a scene's preparation loads through remember of failed loads now
@@ -11484,10 +11479,9 @@ type PartMesh = Result<((Arc<GpuMesh>, Affine3A, bool), bool)>;
 /// A fresh part's position in the scene and the rest of its inputs to [`Renderer::prepare_part`].
 type PartInput = (usize, PartMesh, PartMaterial, Vec<String>, Option<Part>);
 
-/// [`Renderer::prepare_geometry`]'s geometry and, in order, whether it moves, the frame's pieces, whether it
-/// was remembered, whether an offline stand-in drew, whether every part was stable and whether missing parts
-/// were skipped.
-type GeometryOutcome = (prepared::PreparedGeometry, bool, Option<prepared::FramePieces>, bool, bool, bool, bool, Option<Box<LiveGrid>>);
+/// [`Renderer::prepare_geometry`]'s geometry and, in order, whether it moves, the frame's pieces, whether an offline
+/// stand-in drew, whether every part was stable and whether missing parts were skipped.
+type GeometryOutcome = (prepared::PreparedGeometry, bool, Option<prepared::FramePieces>, bool, bool, bool, Option<Box<LiveGrid>>);
 
 /// The sky's light for [`Renderer::upload_environment`]: its ambient cube, and what the shown haze adds to the
 /// reflected sky's ([`environment::AtmosphereSky::light_over`]) with the reflected Atmosphere.
