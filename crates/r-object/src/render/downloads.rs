@@ -36,7 +36,11 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 			_ => {}
 		}
 		let forcefield = prune && super::materials::params(part.material).shading == super::materials::SHADING_FORCEFIELD;
-		if !forcefield {
+		if forcefield {
+			if let Some(texture) = part.forcefield_texture() {
+				image(texture, &mut out);
+			}
+		} else {
 			if let Some(appearance) = &part.surface_appearance {
 				let maps = [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map];
 				// (a published pack's maps stand in where the appearance names none of its own)

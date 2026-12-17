@@ -1588,11 +1588,12 @@ pub fn check_scene_reuse(job: &VideoJob, scenes: &SceneCache, times: &[f32]) -> 
 }
 
 /// Whether two frames' scenes draw the same image under the same camera: every field but the warnings
-/// (they are merged either way), the moment and the terrain (its drawn parts are compared), compared value for value, the cheap ones first. Scenes of different
+/// (they are merged either way), the moment (but for a ForceField's texture, which moves with it) and the terrain (its drawn
+/// parts are compared), compared value for value, the cheap ones first. Scenes of different
 /// documents (a producer's helpers each read the file again) name their instances by other referents
 /// and never compare equal: the frame is drawn.
 fn same_scene(a: &Scene, b: &Scene) -> bool {
-	let Scene { parts, lights, beams, highlights, kept_glass, particles, trails, guis, skipped_guis: _, environment, materials, warnings: _, lineage, live, setting, time: _, play, folder: _, live_edits: _, terrain: _, camera: _ } = a;
+	let Scene { parts, lights, beams, highlights, kept_glass, particles, trails, guis, skipped_guis: _, environment, materials, warnings: _, lineage, live, setting, time, play, folder: _, live_edits: _, terrain: _, camera: _ } = a;
 	*live == b.live
 		&& *play == b.play
 		&& *setting == b.setting
@@ -1608,6 +1609,7 @@ fn same_scene(a: &Scene, b: &Scene) -> bool {
 		&& *particles == b.particles
 		&& *parts == b.parts
 		&& *lineage == b.lineage
+		&& (*time == b.time || !parts.iter().any(|part| part.forcefield_texture().is_some()))
 }
 
 /// The most frames whose GUIs are found together ([`find_guis`]), and how many found wait for their
@@ -3835,6 +3837,26 @@ mod tests {
 		}
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A ForceField's texture moves with the moment alone: no frame of one is the frame before again.
+	#[test]
+	fn a_textured_forcefield_is_drawn_anew_at_every_moment() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::types::ContentId;
+		let scene = |material: u32, texture: &str| {
+			let mut model = ModelBuilder::new("Shield");
+			let part = model.part(&PartSpec { class: "MeshPart", material, ..Default::default() });
+			model.set(part, "MeshId", ContentId::from("rbxassetid://1"));
+			model.set(part, "TextureID", ContentId::from(texture));
+			crate::scene::extract::extract(&model.into_document())
+		};
+		for (material, texture, repeats) in [(1584, "rbxassetid://2", false), (1584, "", true), (272, "rbxassetid://2", true)] {
+			let first = scene(material, texture);
+			let next = Scene { time: 0.5, ..first.clone() };
+			assert!(same_scene(&first, &first), "{material} {texture:?}");
+			assert_eq!(same_scene(&first, &next), repeats, "{material} {texture:?}");
+		}
 	}
 
 	#[test]

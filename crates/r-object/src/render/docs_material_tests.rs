@@ -47,7 +47,7 @@ fn flat(color: [u8; 4]) -> Vec<[u8; 4]> {
 }
 
 /// An uncompressed DDS file of square `pixels`.
-fn dds(pixels: &[[u8; 4]]) -> Vec<u8> {
+pub(super) fn dds(pixels: &[[u8; 4]]) -> Vec<u8> {
 	let side = pixels.len().isqrt() as u32;
 	let mut bytes = b"DDS ".to_vec();
 	let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
@@ -2344,4 +2344,65 @@ fn a_pre_2022_sandstone_part_shows_its_2022_maps() {
 #[test]
 fn a_pre_2022_snow_part_shows_its_2022_maps() {
 	shows_its_only_maps("Snow");
+}
+
+/// The shades across a 4 x 4 stud MeshPart of `name` facing the camera, `seconds` into play, its UVs laid out over the whole 0:1
+/// space and its TextureID a ramp from black to white across them.
+fn ramp(name: &str, use_2022: bool, seconds: f32) -> Vec<i32> {
+	static BENCH: OnceLock<Bench> = OnceLock::new();
+	const RAMP: &str = "7000030";
+	let bench = BENCH.get_or_init(|| {
+		let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
+		let images = [("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
+		Bench::new("forcefield", &images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))])
+	});
+	let mut place = Place::new().serving("Use2022MaterialsXml", use_2022);
+	let size = Vector3::new(4.0, 4.0, 0.05);
+	let plate = InstanceBuilder::new("MeshPart")
+		.with_property("Size", size)
+		.with_property("InitialSize", size)
+		.with_property("MeshId", ContentId::from("rbxasset://meshes/plate.mesh"))
+		.with_property("Material", Enum::from_u32(material(name)))
+		.with_property("Anchored", true);
+	place.dom.insert(place.workspace, map(plate, "TextureID", RAMP));
+	let mut scene = place.scene(flat_light);
+	scene.time = seconds;
+	bench.picture(&scene, 0.0).row()
+}
+
+/// A ForceField shows every shade of its MeshPart's texture in its turn, the dark ones first: a window on the range, not the
+/// texture at once. How long it takes and how wide the window is the docs leave open, and nothing here holds them to a number.
+fn displays_its_textures_range(use_2022: bool) {
+	// the ramp as a SmoothPlastic part shows it tells which shade lies where
+	let shades = ramp("SmoothPlastic", use_2022, 0.0);
+	let mut darkest_first: Vec<usize> = (0..shades.len()).collect();
+	darkest_first.sort_by_key(|&column| shades[column]);
+	let (darkest, lightest) = (darkest_first[0], darkest_first[shades.len() - 1]);
+	assert!(shades[darkest] < 40 && shades[lightest] > 150, "the ramp: {shades:?}");
+
+	// ten seconds, 20 pictures of each
+	let pictures: Vec<Vec<i32>> = (0..200).map(|picture| ramp("ForceField", use_2022, picture as f32 / 20.0)).collect();
+	let least: Vec<i32> = (0..shades.len()).map(|column| pictures.iter().map(|picture| picture[column]).min().unwrap()).collect();
+	let shown = |picture: usize, column: usize| pictures[picture][column] > least[column] + 60;
+	let first = |column: usize| (0..pictures.len()).find(|&picture| shown(picture, column)).unwrap_or_else(|| panic!("shade {} never shows", shades[column]));
+	for pair in darkest_first.windows(2) {
+		// (a picture's leeway: neighbours may be one shade as drawn)
+		assert!(first(pair[0]) <= first(pair[1]) + 1, "shade {} shows at picture {}, before the darker {} at {}", shades[pair[1]], first(pair[1]), shades[pair[0]], first(pair[0]));
+	}
+	assert!(!shown(first(darkest), lightest) && !shown(first(lightest), darkest), "the darkest and the lightest show at once");
+}
+
+/// Material.ForceField (2022 materials), https://create.roblox.com/docs/reference/engine/enums/Material: "The MeshPart must also have
+/// a texture applied to its TextureID, and that texture image must have a wide value range since the material displays the range
+/// from dark/black to light/white values."
+#[test]
+fn a_2022_forcefield_displays_its_textures_range_from_dark_to_light() {
+	displays_its_textures_range(true);
+}
+
+/// Material.ForceField (pre-2022 materials), https://create.roblox.com/docs/reference/engine/enums/Material: "that texture image must
+/// have a wide value range since the material displays the range from dark/black to light/white values."
+#[test]
+fn a_pre_2022_forcefield_displays_its_textures_range_from_dark_to_light() {
+	displays_its_textures_range(false);
 }

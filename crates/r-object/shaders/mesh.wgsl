@@ -626,17 +626,29 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 // (forcefield-depth, -contact; forcefield-neon: a ship model's green quads at Transparency -0.5 and
 // 0.5 parallel to black, gray and green Neon at gaps of 0.03-3 studs, each quad within 0.8 of 255 on
 // average, where 0.3 left them 3.0 off, 14 at 0.1 studs: over bright Neon the glow's colour darkens
-// what shows through). TextureIDs only show as an animated band (forcefield-time), so the rest state
-// drawn here is untextured.
+// what shows through). Its mesh's texture shows where `forcefield_band` has come to.
 const FORCEFIELD_ALPHA: f32 = 0.052;
 const FORCEFIELD_RIM_EDGE: f32 = 0.42;
 const FORCEFIELD_CONTACT_REACH: f32 = 0.27;
 const FORCEFIELD_GLOW_POWER: f32 = 1.7;
+// How long the band takes through a texture's values and how far to either side of its middle it reaches. The docs give
+// neither: both are r-object's own choice until a Studio recording shows them.
+const FORCEFIELD_SWEEP_SECONDS: f32 = 2.0;
+const FORCEFIELD_BAND_REACH: f32 = 0.15;
 
-fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap: f32) -> vec4<f32> {
+// How much of a ForceField its mesh's texture makes visible at this texel: "the material displays the range from dark/black
+// to light/white values" (docs https://create.roblox.com/docs/reference/engine/enums/Material), the red channel against "a
+// sliding window of currently 'visible' range of values" and the alpha "how visible the texture pattern is"
+// (https://devforum.roblox.com/t/297785). At time 0 the window lies before black: nothing of the texture shows.
+fn forcefield_band(texel: vec4<f32>) -> f32 {
+	let middle = fract(frame.cloud_sun.w / FORCEFIELD_SWEEP_SECONDS) * (1.0 + 2.0 * FORCEFIELD_BAND_REACH) - FORCEFIELD_BAND_REACH;
+	return saturate(1.0 - abs(texel.r - middle) / FORCEFIELD_BAND_REACH) * texel.a;
+}
+
+fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap: f32, band: f32) -> vec4<f32> {
 	let rim = saturate(1.0 - n_dot_v / FORCEFIELD_RIM_EDGE);
 	let contact = saturate(1.0 - gap / FORCEFIELD_CONTACT_REACH);
-	let glow = pow(max(rim, contact), FORCEFIELD_GLOW_POWER);
+	let glow = max(pow(max(rim, contact), FORCEFIELD_GLOW_POWER), band);
 	let alpha = min(opacity * mix(FORCEFIELD_ALPHA, 1.0, glow), 1.0);
 	return vec4<f32>(albedo * radiance, max(alpha, 0.0));
 }
@@ -946,7 +958,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the colour map as decoded, before the textures' 2.9 % loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)
 	var colour_map = texel.rgb / TEXTURE_ALBEDO_SCALE;
-	if ((flags & TEX_COLOR) != 0u) {
+	if ((flags & TEX_COLOR) != 0u && shading != SHADING_FORCEFIELD) {
 		if ((flags & TEX_ALPHA_OVERLAY) != 0u) {
 			// a SurfaceAppearance in AlphaMode Overlay (and a body part's composite): the part colour and
 			// the tinted map mixed by the map's alpha in Roblox's gamma-2 colour space, then squared
@@ -1120,7 +1132,11 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// both faces draw; the interpolated normal against the view ray (instance.color.a holds 1 -
 		// Transparency unclamped)
 		let view = normalize(frame.camera_position.xyz - input.world_position);
-		return forcefield(surface.albedo, instance.params.w, alpha, abs(dot(normalize(input.world_normal), view)), depth_gap(input.clip));
+		var band = 0.0;
+		if ((flags & TEX_COLOR) != 0u) {
+			band = forcefield_band(raw_texel);
+		}
+		return forcefield(surface.albedo, instance.params.w, alpha, abs(dot(normalize(input.world_normal), view)), depth_gap(input.clip), band);
 	}
 	if (shading == SHADING_JOINT) {
 		// a Hinge's or Motor's pin and disc: their colour as shown times their light by vertex (`joint_light`)
@@ -1347,16 +1363,20 @@ fn surface_alpha(input: VertexOutput) -> f32 {
 	}
 	// the coordinate's derivatives above the branch, as in shade_surface
 	let coordinates = material_coordinates(input, instance, false);
+	if (instance.flags.x == SHADING_FORCEFIELD) {
+		let view = normalize(frame.camera_position.xyz - input.world_position);
+		var band = 0.0;
+		if ((flags & TEX_COLOR) != 0u) {
+			band = forcefield_band(material_texel(input.instance, MAT_COLOR, coordinates.uv, coordinates.organic, coordinates.wang));
+		}
+		return forcefield(vec3<f32>(0.0), 0.0, alpha, abs(dot(normalize(input.world_normal), view)), depth_gap(input.clip), band).a;
+	}
 	if ((flags & TEX_COLOR) != 0u && (flags & (TEX_ALPHA_OVERLAY | TEX_ALPHA_TINTMASK)) == 0u && alpha_is_coverage(flags)) {
 		if ((flags & TEX_ISOTROPIC) != 0u) {
 			alpha *= own_texture(input.instance, coordinates.uv, coordinates.organic.dx, coordinates.organic.dy).a;
 		} else {
 			alpha *= material_texel(input.instance, MAT_COLOR, coordinates.uv, coordinates.organic, coordinates.wang).a;
 		}
-	}
-	if (instance.flags.x == SHADING_FORCEFIELD) {
-		let view = normalize(frame.camera_position.xyz - input.world_position);
-		return forcefield(vec3<f32>(0.0), 0.0, alpha, abs(dot(normalize(input.world_normal), view)), depth_gap(input.clip)).a;
 	}
 	return alpha;
 }

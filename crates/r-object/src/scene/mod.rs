@@ -433,6 +433,14 @@ pub struct Part {
 	pub referent: Option<rbx_dom_weak::types::Ref>,
 }
 
+impl Part {
+	/// The texture a ForceField shows, its mesh's own (`MeshPart.TextureID`, `SpecialMesh.TextureId`): it moves with the
+	/// scene's time (mesh.wgsl `forcefield_band`), so two moments of a scene with one draw apart.
+	pub fn forcefield_texture(&self) -> Option<&String> {
+		self.texture.as_ref().filter(|_| self.material == crate::cost::FORCEFIELD && self.surface_appearance.is_none())
+	}
+}
+
 /// How long a truss is at most, in studs: "it must be 2*2*n studs where n is a multiple of 2 with a maximum of 512"
 /// (reference/engine/classes/TrussPart).
 pub const TRUSS_LONGEST: f32 = 512.0;

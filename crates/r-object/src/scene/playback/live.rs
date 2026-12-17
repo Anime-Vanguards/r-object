@@ -617,7 +617,7 @@ impl LiveState {
 		&self.resolved
 	}
 
-	/// Whether every time-evolving effect in `scene` (particles, ForceField onset, trails, scrolling beams)
+	/// Whether every time-evolving effect in `scene` (particles, ForceField onset, trails, scrolling beams, textured ForceFields)
 	/// produces the exact same result from `from` through `to` with no new actions or motion.
 	pub(crate) fn effects_still(&self, applied: &Document, scene: &crate::scene::Scene, from: f32, to: f32) -> bool {
 		if to == from {
@@ -669,7 +669,7 @@ impl LiveState {
 				}
 			}
 		}
-		true
+		!scene.parts.iter().any(|part| part.forcefield_texture().is_some())
 	}
 
 	/// What its history keeps for a resolution made anew ([`super::Scans`]).

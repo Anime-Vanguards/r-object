@@ -611,7 +611,7 @@ struct FrameUniform {
 	voxel_field: [f32; 4],
 	voxel_field_size: [f32; 4],
 	/// Terrain Clouds' dimming of the sun ([`clouds::sun_cover`]): x the share they take off, yz the
-	/// camera's X and Z, w unused
+	/// camera's X and Z; w the scene's time in seconds (a ForceField's texture moves with it)
 	cloud_sun: [f32; 4],
 	/// The view's lights by cluster ([`light_clusters`]): the tile side, tiles across and down, u32s a
 	/// cluster (0: none); the camera's forward axis and the slices per unit of ln(depth)
@@ -6895,20 +6895,21 @@ impl Renderer {
 				return (out, stable && !names_local_file(uri));
 			}
 			// a mesh texture Studio cannot load draws black (texture-missing "specialmesh", "meshpart":
-			// missing, refused or no image; filemesh-instance's under the default light, its sheen alone)
+			// missing, refused or no image; filemesh-instance's under the default light, its sheen alone); a
+			// ForceField, whose texture is no colour of its, as one without a texture
 			let mut black = false;
 			if let (Some(texture), Some(color)) = (&part.texture, &key.color)
 				&& part.surface_appearance.is_none()
 				&& color == texture
 				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
 			{
-				missing.push(format!("{}: {error:#} (drawn black)", part.path));
+				black = part.forcefield_texture().is_none();
+				missing.push(format!("{}: {error:#} ({})", part.path, if black { "drawn black" } else { "drawn without it" }));
 				if names_local_file(color) {
 					stable = false;
 				}
 				key.color = None;
 				flags &= !(TEX_COLOR | TEX_ALPHA_OVERLAY);
-				black = true;
 			}
 			let part_index = draws.len() as u32;
 			// Studio's head mesh (not the cylinder drawn while it is unavailable)
@@ -7135,7 +7136,8 @@ impl Renderer {
 			let transparency = if part.transparency <= opaque { 0.0 } else { part.transparency };
 			// a MeshPart's or SpecialMesh's own texture (TextureID, TextureContent, TextureId: part_material), not
 			// a SurfaceAppearance's map, a material's pack or a body part's composite
-			let part_texture = part.surface_appearance.is_none() && flags & TEX_COLOR != 0 && flags & (TEX_MATERIAL | TEX_ALPHA_OVERLAY | TEX_ALPHA_TRANSPARENCY | TEX_ALPHA_TINTMASK) == 0;
+			// (a ForceField's is neither its colour nor its coverage)
+			let part_texture = !forcefield && part.surface_appearance.is_none() && flags & TEX_COLOR != 0 && flags & (TEX_MATERIAL | TEX_ALPHA_OVERLAY | TEX_ALPHA_TRANSPARENCY | TEX_ALPHA_TINTMASK) == 0;
 			// an R15 character's Head at Transparency 0 shows it over its Color by its alpha, as a SurfaceAppearance in
 			// AlphaMode Overlay does (TEX_ALPHA_OVERLAY), a MeshPart's and a SpecialMesh's alike; past 0 as any part's
 			// (fixtures/texture-alpha-avatars.luau in a 0.747 client: a red Head under white, black or tan at alpha 0
@@ -8953,6 +8955,7 @@ impl Renderer {
 		if environment.viewport.is_none() {
 			frame.cloud_sun = [clouds::sun_cover(&self.assets, camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
 		}
+		frame.cloud_sun[3] = scene.time;
 		// Flat ambient: AMBIENT_SCALE · colour², Ambient and OutdoorAmbient combined by a per-channel maximum in
 		// the open (notes/render.md "Ambient"); a ViewportFrame's own Ambient instead
 		let ambient = environment.viewport.as_ref().map_or(linear(environment.ambient) * AMBIENT_SCALE, environment::viewport_ambient);
@@ -10935,8 +10938,11 @@ impl Renderer {
 			pack_proofs: Vec::new(),
 		};
 		if params.shading == materials::SHADING_FORCEFIELD {
-			// a ForceField's TextureID only shows as a band sweeping through its texel values over
-			// time (forcefield-time); between sweeps, the state drawn here, it looks untextured
+			// its mesh's texture shows as a band of its values alone (mesh.wgsl `forcefield_band`), in the part's colour
+			if let Some(texture) = part.forcefield_texture() {
+				material.key.color = Some(texture.clone());
+				material.flags |= TEX_COLOR;
+			}
 			return material;
 		}
 		let waiting = |uri: &str| streaming.is_some_and(|(maps, _)| maps.pack_pending(self, uri));

@@ -70,7 +70,7 @@ struct Frame {
 	voxel_field: vec4<f32>,
 	voxel_field_size: vec4<f32>,
 	// Terrain Clouds' dimming of the sun (render::clouds::sun_cover): x the share they take off, yz the
-	// camera's X and Z, w unused
+	// camera's X and Z; w the scene's time in seconds (mesh.wgsl `forcefield_band`)
 	cloud_sun: vec4<f32>,
 	// the view's lights by cluster (render::light_clusters, mesh.wgsl `light_cluster`): x the tile side
 	// in pixels, y tiles across, z tiles down, w u32s a cluster (0: no clusters, every light everywhere);

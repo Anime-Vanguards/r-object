@@ -71,7 +71,8 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 
 ## ForceField
 
-- **Material:** Unlit procedural pattern animated over time (`shaders/mesh.wgsl`, `forcefield-*` experiments), strongest at grazing angles and scaled by `Color` and `Transparency`.
+- **Material:** Unlit, strongest at grazing angles and near the surfaces it touches, scaled by `Color` and `Transparency` (`shaders/mesh.wgsl`, `forcefield-*` experiments).
+- **Its mesh's texture:** A `MeshPart`'s `TextureID` (a `SpecialMesh`'s `TextureId`) shows as a band of its values that moves from dark to light over time, as Roblox's docs describe ([`Enum.Material.ForceField`](https://create.roblox.com/docs/reference/engine/enums/Material), [announcement](https://devforum.roblox.com/t/297785)): its red channel decides when a texel shows, its alpha how much. A sweep takes 2 seconds and the band reaches 0.15 of the range to either side; the docs give neither number, and both wait for a Studio recording. At the start of a playback, in a still and in a `ViewportFrame`, nothing of the texture shows.
 - **Shadows:** Cast by `Transparency` as for any other material: full below 0.748, none from it up ([rendering.md](rendering.md#lighting-and-shadows)).
 - **`ForceField` instance:** On a character, draws Studio's legacy shield particles instead ([particles.md](particles.md)).
 

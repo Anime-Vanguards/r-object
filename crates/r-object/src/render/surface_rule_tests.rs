@@ -30,7 +30,13 @@ impl Rules {
 
 	/// `model` under Ambient alone, from `eye` towards `target`: its 320 x 180 picture's red channel.
 	fn flat(&self, model: ModelBuilder, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
+		self.flat_at(0.0, model, eye, target, fov)
+	}
+
+	/// [`Rules::flat`], `seconds` into play.
+	fn flat_at(&self, seconds: f32, model: ModelBuilder, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
 		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.time = seconds;
 		let environment = &mut scene.environment;
 		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::splat(0.5), Vec3::ZERO, 0.0);
 		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
@@ -268,6 +274,40 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 		let (shown, expected) = (at(&rules.flat(model, [0.0; 3], [0.0, 0.0, wall], 50.0), 160, 90), reference(forcefield_gray(128.0, &alphas)));
 		assert!((shown - expected).abs() <= 2, "a slab {gap} studs before a wall shows {shown}, {expected} expected");
 	}
+}
+
+/// "The ‘r’ channel of texture is used to calculate visibility of force field parts over time [...]. The alpha channel controls
+/// how visible the texture pattern is." (https://devforum.roblox.com/t/297785)
+#[test]
+fn a_forcefield_shows_its_texture_by_its_red_and_its_alpha() {
+	let rules = Rules::new("forcefield-texture");
+	let quad = rules.file("quad.mesh", &vertex_colour_tests::quad_mesh([255; 4]));
+	let shades_of = |texture: Option<String>| -> Vec<i32> {
+		let picture = |seconds: f32| {
+			let mut model = ModelBuilder::new("Shield");
+			let part = model.part(&PartSpec { class: "MeshPart", size: Vec3::new(4.0, 4.0, 0.05), color: [128; 3], material: 1584, cast_shadow: false, ..Default::default() });
+			model.set(part, "MeshContent", Content::from_uri(quad.as_str()));
+			model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
+			if let Some(texture) = &texture {
+				model.set(part, "TextureContent", Content::from_uri(texture.as_str()));
+			}
+			at(&rules.flat_at(seconds, model, [0.0, 0.0, -20.0], [0.0; 3], 20.0), 160, 90)
+		};
+		(0..60).map(|index| picture(index as f32 / 20.0)).collect()
+	};
+	let shades = |texel: Option<[u8; 4]>| {
+		shades_of(texel.map(|texel| rules.file(&format!("{texel:?}.dds").replace([' ', '[', ']', ','], "-"), &docs_material_tests::dds(&[texel; 256]))))
+	};
+	let most = |shades: &[i32]| shades.iter().copied().max().unwrap();
+	let (bare, red, white) = (shades(None), shades(Some([128, 0, 0, 255])), shades(Some([128, 255, 255, 255])));
+	assert!(bare.iter().all(|shade| *shade == bare[0]), "without a texture nothing moves: {bare:?}");
+	assert_eq!(red[0], bare[0], "at time 0 nothing of the texture shows");
+	assert!(most(&red) > bare[0] + 60, "{red:?} over {}", bare[0]);
+	assert_eq!(red, white, "green and blue change nothing");
+	assert_eq!(shades(Some([128, 128, 128, 0])), bare, "nor does a clear texture");
+	assert_eq!(shades_of(Some("rbxasset://textures/no-such-image.png".into())), bare, "nor one that cannot be loaded");
+	let half = most(&shades(Some([128, 128, 128, 128])));
+	assert!(half > bare[0] + 15 && half < most(&red) - 15, "half clear it shows {half}, between {} and {}", bare[0], most(&red));
 }
 
 #[test]
