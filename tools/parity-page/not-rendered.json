@@ -74,6 +74,21 @@
 			"name": "parts/materials: For each face you enable, expand the arrow to access and edit details such as its name, texture maps, studs per tile, and pattern.",
 			"kind": "Studio editor behaviour",
 			"reason": "where Studio's own window shows a custom material's settings"
+		},
+		{
+			"name": "effects/highlighting: The first Highlight rendered on the screen incurs most of the performance cost (up to 1 millisecond of GPU time on mobile devices).",
+			"kind": "performance advice",
+			"reason": "what a Highlight costs the GPU, with no effect on the picture"
+		},
+		{
+			"name": "effects/highlighting: On all platforms, highlights that are not visible on the screen (whether disabled or fully transparent) incur no performance cost.",
+			"kind": "performance advice",
+			"reason": "what a Highlight that does not show costs; that it does not show is a case of its own"
+		},
+		{
+			"name": "SurfaceGui.PixelsPerStud: Also be mindful that a large pixel density could negatively affect performance if the face of the adorned part is large enough.",
+			"kind": "performance advice",
+			"reason": "what a SurfaceGui's pixels cost; how many there are is a case of its own"
 		}
 	]
 }

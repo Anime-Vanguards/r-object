@@ -178,8 +178,7 @@ fn a_highlights_fill_transparency_shows_the_objects_colour() {
 	assert!((half[0] - own[0] / 2).abs() <= 2, "at 0.5 half of the object's own red {own:?} shows: {half:?}");
 }
 
-/// Highlight.FillTransparency: "Sets the visibility of the highlight's interior to any value between the default value of 0 (opaque) and 1
-/// (invisible)."
+/// Highlight.FillTransparency: "Sets the visibility of the highlight's interior to ... the default value of 0 (opaque) ..."
 #[test]
 #[ignore = "known failing: a Highlight without a FillTransparency takes the class's own default, 0.5, not the 0 the page states"]
 fn a_highlights_fill_is_opaque_by_default() {
@@ -202,8 +201,7 @@ fn a_highlights_outline_is_its_outline_color() {
 }
 
 /// Highlight.OutlineTransparency: "Sets the visibility of the highlight's outline to a value between 0 (opaque) and 1 (transparent)."
-/// Guide: "The OutlineTransparency property sets the visibility of the highlight's outline to any value between the default value of 0
-/// (opaque) and 1 (invisible)."
+/// Guide: "The OutlineTransparency property sets the visibility of the highlight's outline to ... the default value of 0 (opaque) ..."
 #[test]
 fn a_highlights_outline_fades_from_opaque_to_invisible() {
 	let studio = Studio::new("world-outline-transparency");
@@ -848,8 +846,8 @@ fn a_cylinder_handles_inner_radius_is_its_hole() {
 	assert_eq!(cylinder_shares(&studio, 360.0, 0.0), [1.0, 1.0], "a solid one has none");
 }
 
-/// CylinderHandleAdornment.Angle: "This property can be combined with InnerRadius to render a sector of a hollow cylinder."; InnerRadius:
-/// "This property can be combined with Angle to render a sector of a hollow cylinder."
+/// CylinderHandleAdornment.Angle: "This property can be combined with InnerRadius to render a sector of a hollow cylinder."
+/// CylinderHandleAdornment.InnerRadius: "This property can be combined with Angle to render a sector of a hollow cylinder."
 #[test]
 fn a_cylinder_handle_can_be_a_sector_of_a_hollow_one() {
 	let studio = Studio::new("world-hollow-sector");

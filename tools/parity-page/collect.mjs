@@ -52,6 +52,9 @@ export const DOC_TESTS = [
 	['render::particle_docs_tests', 'render/particle_docs_tests.rs', 'vfx'],
 	['render::recorded_light_sources_tests', 'render/recorded_light_sources_tests.rs', 'lights'],
 	['render::docs_material_tests', 'render/docs_material_tests.rs', 'materials'],
+	['render::world_docs_tests', 'render/world_docs_tests.rs', 'adornments'],
+	['render::camera_docs_tests', 'render/camera_docs_tests.rs', 'camera'],
+	['render::terrain_docs_tests', 'render/terrain_docs_tests.rs', 'terrain'],
 ];
 
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
@@ -110,6 +113,8 @@ export function quoted(doc, known = new Set()) {
 		if (m[1] === 'Enum') continue;
 		keys.add(m[2] === ':' || m[4] ? `${m[1]}:${m[3]}()` : `${m[1]}.${m[3]}`);
 	}
+	// (a Terrain's materials are cases of their own, beside Enum.Material's)
+	for (const m of doc.matchAll(/\bTerrain material ([A-Z]\w*)/g)) keys.add(`Terrain material ${m[1]}`);
 	return keys;
 }
 

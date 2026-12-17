@@ -355,19 +355,25 @@ fn a_metal_terrain_detail_reflects_in_its_own_color() {
 	}
 }
 
-/// TerrainDetail.MetalnessMap: "When Lighting.EnvironmentSpecularScale is 0, metalness has no effect."
+/// TerrainDetail.MetalnessMap and TerrainDetail.MetalnessMapContent: "When Lighting.EnvironmentSpecularScale is 0, metalness has no
+/// effect."
 #[test]
 fn metalness_does_nothing_without_environment_reflections() {
 	let studio = Studio::new("terrain-metalness-off");
 	let colors = colors(&studio);
 	let black = studio.flat("black.dds", [0, 0, 0, 255]);
-	let shown = |map: &ContentId, specular: f32| average(&top(&studio, &topped(&studio, &[("ColorMap", colors.red.clone().into()), ("MetalnessMap", map.clone().into())], outdoors(specular)), 8.0));
-	let apart = |specular: f32| {
-		let (metal, other) = (shown(&colors.white, specular), shown(&black, specular));
-		[0, 1, 2].map(|channel: usize| (metal[channel] - other[channel]).abs()).into_iter().max().unwrap()
-	};
-	assert!(apart(0.0) <= 2, "at 0: {}", apart(0.0));
-	assert!(apart(1.0) > 5, "at 1: {}", apart(1.0));
+	for name in ["MetalnessMap", "MetalnessMapContent"] {
+		let shown = |map: &ContentId, specular: f32| {
+			let map: Variant = if name == "MetalnessMap" { map.clone().into() } else { content(map).into() };
+			average(&top(&studio, &topped(&studio, &[("ColorMap", colors.red.clone().into()), (name, map)], outdoors(specular)), 8.0))
+		};
+		let apart = |specular: f32| {
+			let (metal, other) = (shown(&colors.white, specular), shown(&black, specular));
+			[0, 1, 2].map(|channel: usize| (metal[channel] - other[channel]).abs()).into_iter().max().unwrap()
+		};
+		assert!(apart(0.0) <= 2, "{name} at 0: {}", apart(0.0));
+		assert!(apart(1.0) > 5, "{name} at 1: {}", apart(1.0));
+	}
 }
 
 /// How bright the sun's reflection on the top is at its brightest over the top's least bright pixel, and the share of the picture at least
