@@ -363,7 +363,7 @@ fn leaf_part_members(document: &Document, root: Ref, named_by: &FastMap<Ref, Vec
 			if props::class_is_a(class, "BasePart")
 				|| props::class_is_a(class, "LayerCollector")
 				|| matches!(class, "Humanoid" | "Bone" | "Highlight" | "Beam" | "Trail" | "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles" | "Explosion" | "ForceField" | "MaterialVariant")
-				|| (class == "Attachment" && instance.parent() != root)
+				|| (class == "Attachment" && (instance.parent() != root || props::bool(instance, "Visible", false)))
 			{
 				return None;
 			}
@@ -803,6 +803,8 @@ fn walk_one(
 		if super::adornments::is_drawn_class(class) {
 			scene.parts.extend(super::adornments::parts(document, referent, instance).into_iter().map(Arc::new));
 		}
+		// an attachment that shows itself
+		scene.parts.extend(super::adornments::attachment(document, referent, instance).map(Arc::new));
 		if class == "ParticleEmitter"
 			&& let Some((emitter, warnings)) = emitters.remove(&referent)
 		{

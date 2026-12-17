@@ -540,6 +540,10 @@ impl KeptWalk {
 				marks.gui_world_only.entry(gui_root).or_default().insert(frame);
 				continue;
 			}
+			// (an attachment that begins to show itself is stepped from then on, not its skeleton alone)
+			if name_str == "Visible" && matches!(inst.class.as_str(), "Attachment" | "Bone") {
+				self.bone_host.clear();
+			}
 			if matches!(inst.class.as_str(), "Humanoid" | "Player" | "Players" | "Team" | "Teams") {
 				self.name_tags_dirty = true;
 			}
@@ -939,7 +943,8 @@ impl KeptWalk {
 		marks: &mut FastMarks,
 	) -> bool {
 		let class = instance.class.as_str();
-		if !matches!(class, "Attachment" | "Bone") {
+		// (one that shows itself is stepped again, its sphere moved)
+		if !matches!(class, "Attachment" | "Bone") || super::super::adornments::is_visible_attachment(instance) {
 			return false;
 		}
 		let slot_idx = self.index(referent);
@@ -2626,7 +2631,8 @@ fn slot_can_emit(document: &Document, instance: &Instance) -> bool {
 		return true;
 	}
 	if matches!(class, "Attachment" | "Bone") {
-		return document.dom.get_by_ref(instance.parent()).is_some_and(|parent| !props::is_a(parent, "BasePart") && !props::is_a(parent, "Attachment"));
+		return super::super::adornments::is_visible_attachment(instance)
+			|| document.dom.get_by_ref(instance.parent()).is_some_and(|parent| !props::is_a(parent, "BasePart") && !props::is_a(parent, "Attachment"));
 	}
 	false
 }
@@ -3067,6 +3073,14 @@ mod fuzz_tests {
 						make_cframe(rand_f32(&mut rng, -4.0, 4.0), rand_f32(&mut rng, -4.0, 4.0), rand_f32(&mut rng, -4.0, 4.0)),
 					);
 					changes.props.push((a, ustr("CFrame")));
+				}
+			}
+			// Attachments and Bones that begin and stop showing themselves (their spheres come, follow and go).
+			if step % 5 == 0 {
+				let shown = attachments[(step / 5) % attachments.len()];
+				if let Some(inst) = doc.dom.get_by_ref_mut(shown) {
+					inst.properties.insert(ustr("Visible"), Variant::Bool((step / 25) % 2 == 0));
+					changes.props.push((shown, ustr("Visible")));
 				}
 			}
 			// Mutate Texture tiling offsets every frame (exercises update_part_tiling).

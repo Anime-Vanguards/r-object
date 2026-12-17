@@ -53,9 +53,31 @@ pub(super) fn is_drawn_class(class: &str) -> bool {
 	DRAWN.contains(&class)
 }
 
-/// Whether `part` is an adornment's piece ([`parts`]: its class the adornment's).
+/// Whether `part` is an adornment's piece ([`parts`]: its class the adornment's) or an attachment's sphere ([`attachment`]).
 pub(crate) fn is_piece(part: &Part) -> bool {
-	DRAWN.contains(&part.class.as_str())
+	DRAWN.contains(&part.class.as_str()) || matches!(part.class.as_str(), "Attachment" | "Bone")
+}
+
+/// How wide a Visible attachment's sphere is: the docs say "small", no more, so this is r-object's own choice until a Studio
+/// recording gives it.
+const ATTACHMENT_WIDTH: f32 = 0.4;
+
+/// Whether an instance is an attachment that shows.
+pub(super) fn is_visible_attachment(instance: &Instance) -> bool {
+	matches!(instance.class.as_str(), "Attachment" | "Bone") && props::bool(instance, "Visible", false)
+}
+
+/// Attachment.Visible: "When set to true, the attachment renders as a small green sphere at its world position during gameplay"
+/// (create.roblox.com/docs/reference/engine/classes/Attachment#Visible), drawn as a SphereHandleAdornment is.
+pub(super) fn attachment(document: &Document, referent: Ref, instance: &Instance) -> Option<Part> {
+	if !is_visible_attachment(instance) {
+		return None;
+	}
+	let at = super::beams::world_cframe(document, referent)?.translation;
+	let path = document.path_of(referent);
+	let mut pieces = Pieces { path: &path, class: instance.class.as_str(), adorned: Adorned::default(), double_sided: false, parts: Vec::new() };
+	pieces.piece(Affine3A::from_translation(at.into()), Vec3::splat(ATTACHMENT_WIDTH), Geometry::Ball, Vec3::Y, 0.0, 1.0);
+	pieces.parts.pop()
 }
 
 /// The adornee's frame and box: a part's own; a model's (or a folder's) parts' box in world axes, about its middle.
