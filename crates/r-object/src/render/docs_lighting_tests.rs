@@ -93,7 +93,7 @@ fn saved(parts: &[PartSpec], properties: Properties) -> Scene {
 	all.extend(properties.iter().cloned());
 	model.child(root, lighting(&all, vec![]));
 	let mut bytes = Vec::new();
-	rbx_binary::to_writer(&mut bytes, &model.dom, &model.dom.root().children().to_vec()).unwrap();
+	rbx_binary::to_writer(&mut bytes, &model.dom, model.dom.root().children()).unwrap();
 	crate::scene::extract::extract(&crate::scene::load::read_bytes(&bytes).unwrap())
 }
 
