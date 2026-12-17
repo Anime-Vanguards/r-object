@@ -98,7 +98,7 @@ fn span(degrees: f32) -> f32 {
 /// moves 2 studs right and looks up, or turns its back on it.
 #[test]
 fn a_cameras_cframe_places_and_turns_its_view() {
-	let studio = Studio::new("camera-cframe");
+	let studio = Studio::without_an_install("camera-cframe");
 	let middle = |frame: Affine3A| {
 		let seen = seen(&studio, &place(&[white(Vec3::splat(2.0), 0.0, 0.0, 20.0)], frame, &[("FieldOfView", 40.0f32.into())]), 200, 200);
 		let shown: Vec<(usize, usize)> = (0..200 * 200).map(|index| (index % 200, index / 200)).filter(|&(x, y)| seen.at(x, y)).collect();
@@ -117,7 +117,7 @@ fn a_cameras_cframe_places_and_turns_its_view() {
 /// that many degrees tall at its distance fills the view from bottom to top, and half of it fills half.
 #[test]
 fn a_cameras_field_of_view_is_vertical() {
-	let studio = Studio::new("camera-fov");
+	let studio = Studio::without_an_install("camera-fov");
 	for fov in [30.0f32, 70.0, 100.0] {
 		for (width, height) in [(320, 160), (160, 320)] {
 			let [_, tall] = square(&studio, span(fov) * 0.5, &[("FieldOfView", fov.into())], width, height).across();
@@ -129,7 +129,7 @@ fn a_cameras_field_of_view_is_vertical() {
 /// Camera.FieldOfView: "This property is clamped between 1 and 120 degrees and defaults at 70."
 #[test]
 fn a_cameras_field_of_view_is_clamped_and_defaults_to_70() {
-	let studio = Studio::new("camera-fov-clamped");
+	let studio = Studio::without_an_install("camera-fov-clamped");
 	for (given, degrees) in [(None, 70.0), (Some(170.0f32), 120.0), (Some(0.01), 1.0)] {
 		let properties: Vec<(&str, Variant)> = given.map(|fov| ("FieldOfView", fov.into())).into_iter().collect();
 		let [_, tall] = square(&studio, span(degrees) * 0.5, &properties, 200, 200).across();
@@ -142,7 +142,7 @@ fn a_cameras_field_of_view_is_clamped_and_defaults_to_70() {
 /// the vertical FOV is kept constant."
 #[test]
 fn a_vertical_field_of_view_holds_as_the_viewport_is_resized() {
-	let studio = Studio::new("camera-fov-vertical");
+	let studio = Studio::without_an_install("camera-fov-vertical");
 	let shares = [(200, 200), (400, 200), (100, 200)].map(|(width, height)| {
 		let [wide, tall] = square(&studio, span(60.0) * 0.4, &[("FieldOfView", 60.0f32.into()), ("FieldOfViewMode", Enum::from_u32(0).into())], width, height).across();
 		[wide / width as f32, tall / height as f32]
@@ -157,7 +157,7 @@ fn a_vertical_field_of_view_holds_as_the_viewport_is_resized() {
 /// vertical FOV might be changed to keep the diagonal FOV constant."
 #[test]
 fn a_diagonal_field_of_view_is_from_corner_to_corner() {
-	let studio = Studio::new("camera-fov-diagonal");
+	let studio = Studio::without_an_install("camera-fov-diagonal");
 	for (width, height) in [(300, 300), (400, 200), (200, 400)] {
 		// a plate of the viewport's own shape, half the angle's studs from corner to corner
 		let diagonal = (width as f32).hypot(height as f32);
@@ -173,7 +173,7 @@ fn a_diagonal_field_of_view_is_from_corner_to_corner() {
 /// resized."
 #[test]
 fn a_max_axis_field_of_view_is_along_the_longer_side() {
-	let studio = Studio::new("camera-fov-max-axis");
+	let studio = Studio::without_an_install("camera-fov-max-axis");
 	for (width, height) in [(400, 200), (200, 400), (300, 300)] {
 		let across = square(&studio, span(80.0) * 0.4, &[("FieldOfViewMode", Enum::from_u32(2).into()), ("MaxAxisFieldOfView", 80.0f32.into())], width, height).across();
 		let longer = width.max(height) as f32;
@@ -186,7 +186,7 @@ fn a_max_axis_field_of_view_is_along_the_longer_side() {
 /// viewport the angle its mode holds is that viewport's.
 #[test]
 fn a_saved_field_of_view_is_updated_to_the_viewport() {
-	let studio = Studio::new("camera-fov-saved");
+	let studio = Studio::without_an_install("camera-fov-saved");
 	// saved at 50 degrees in 200 x 100: along the longer side, twice its tangent
 	let longer = 2.0 * (2.0 * 25f32.to_radians().tan()).atan().to_degrees();
 	let properties: [(&str, Variant); 3] = [("FieldOfViewMode", Enum::from_u32(2).into()), ("FieldOfView", 50.0f32.into()), ("ViewportSize", Vector2::new(200.0, 100.0).into())];
@@ -202,7 +202,7 @@ fn a_saved_field_of_view_is_updated_to_the_viewport() {
 /// always between -0.1 and -0.5."
 #[test]
 fn nothing_shows_nearer_than_the_near_plane() {
-	let studio = Studio::new("camera-near-plane");
+	let studio = Studio::without_an_install("camera-near-plane");
 	let plate = |ahead: f32| square_at(&studio, ahead);
 	let plane = (1..=60).map(|step| step as f32 * 0.01).find(|&ahead| plate(ahead)).expect("a plate 0.6 studs off shows");
 	assert!((0.1..=0.5).contains(&plane), "the near plane is {plane} studs off");
@@ -228,7 +228,7 @@ fn orthographic(mode: u32, size: f32) -> Vec<(&'static str, Variant)> {
 /// perspective camera, where parallel lines in 3D converge on the screen and objects get smaller in the distance."
 #[test]
 fn an_orthographic_camera_shows_things_the_same_size_at_any_distance() {
-	let studio = Studio::new("camera-orthographic");
+	let studio = Studio::without_an_install("camera-orthographic");
 	let wide = |properties: &[(&str, Variant)], ahead: f32| seen(&studio, &place(&[white(Vec3::new(4.0, 4.0, 1.0), 0.0, 0.0, ahead)], Affine3A::IDENTITY, properties), 200, 200).across()[0];
 	for ahead in [2.0, 20.0, 300.0] {
 		assert!(close(wide(&orthographic(0, 10.0), ahead), 80.0), "{ahead} studs off: {}", wide(&orthographic(0, 10.0), ahead));
@@ -272,7 +272,7 @@ fn a_max_axis_orthographic_size_is_the_longer_side() {
 
 /// That the axis of `mode`, `pixels` long, spans OrthographicSize studs, whatever the viewport's shape.
 fn ortho_mode(mode: u32, pixels: impl Fn(f32, f32) -> f32) {
-	let studio = Studio::new(&format!("camera-orthographic-{mode}"));
+	let studio = Studio::without_an_install(&format!("camera-orthographic-{mode}"));
 	for (width, height) in [(400, 200), (200, 400), (200, 200)] {
 		for size in [10.0f32, 40.0] {
 			let across = square(&studio, 4.0, &orthographic(mode, size), width, height).across();
@@ -286,7 +286,7 @@ fn ortho_mode(mode: u32, pixels: impl Fn(f32, f32) -> f32) {
 /// and viewport. (What its values stretch by the docs leave open.)
 #[test]
 fn pixels_are_square() {
-	let studio = Studio::new("camera-square-pixels");
+	let studio = Studio::without_an_install("camera-square-pixels");
 	let mut cameras: Vec<Vec<(&str, Variant)>> = (0..4).map(|mode| orthographic(mode, 20.0)).collect();
 	cameras.extend([("FieldOfView", 0), ("DiagonalFieldOfView", 1), ("MaxAxisFieldOfView", 2)].map(|(angle, mode)| vec![("FieldOfViewMode", Enum::from_u32(mode).into()), (angle, 70.0f32.into())]));
 	for properties in &cameras {
@@ -302,7 +302,7 @@ fn pixels_are_square() {
 /// highlight while the focus is at the plate, and none while it is far from it. (How far is far the docs leave open.)
 #[test]
 fn visuals_near_the_focus_are_more_detailed() {
-	let studio = Studio::new("camera-focus");
+	let studio = Studio::without_an_install("camera-focus");
 	// its front turned halfway between the camera and the sun overhead
 	let plate = PartSpec { name: "Plate".into(), size: Vec3::new(6.0, 6.0, 0.2), cframe: Affine3A::from_translation(Vec3::Z * -10.0) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_4), color: [10; 3], ..Default::default() };
 	let brightest = |focus: Vec3| {

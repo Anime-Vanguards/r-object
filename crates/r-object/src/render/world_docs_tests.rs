@@ -147,7 +147,7 @@ const SHOWN: [[i32; 3]; 3] = [[255, 100, 50], [0, 255, 125], [75, 150, 255]];
 /// and [75, 150, 255]: opaque, the interior is that colour.
 #[test]
 fn a_highlights_interior_is_its_fill_color() {
-	let studio = Studio::new("world-fill-color");
+	let studio = Studio::without_an_install("world-fill-color");
 	for shown in SHOWN {
 		let highlight = InstanceBuilder::new("Highlight").with_property("FillColor", colour(shown)).with_property("FillTransparency", 0.0f32).with_property("OutlineTransparency", 1.0f32);
 		let shot = view(&studio, &lit(highlighted(highlight), daylight), FRONT);
@@ -162,7 +162,7 @@ fn a_highlights_interior_is_its_fill_color() {
 /// and the guide's pictures at 0, 0.5 and 1.
 #[test]
 fn a_highlights_fill_transparency_shows_the_objects_colour() {
-	let studio = Studio::new("world-fill-transparency");
+	let studio = Studio::without_an_install("world-fill-transparency");
 	let shown = |color: [u8; 3], transparency: Option<f32>| {
 		let mut model = ModelBuilder::new("Docs");
 		let body = model.part(&PartSpec { name: "Body".into(), size: Vec3::splat(4.0), color, ..Default::default() });
@@ -182,7 +182,7 @@ fn a_highlights_fill_transparency_shows_the_objects_colour() {
 #[test]
 #[ignore = "known failing: a Highlight without a FillTransparency takes the class's own default, 0.5, not the 0 the page states"]
 fn a_highlights_fill_is_opaque_by_default() {
-	let studio = Studio::new("world-fill-default");
+	let studio = Studio::without_an_install("world-fill-default");
 	let shown = |highlight: InstanceBuilder| view(&studio, &lit(highlighted(highlight.with_property("FillColor", colour([0, 0, 255]))), daylight), FRONT).middle();
 	assert_eq!(shown(InstanceBuilder::new("Highlight")), shown(InstanceBuilder::new("Highlight").with_property("FillTransparency", 0.0f32)));
 }
@@ -190,7 +190,7 @@ fn a_highlights_fill_is_opaque_by_default() {
 /// Highlight.OutlineColor: "Sets the Color3 value of the highlight's outline.", and the guide's three colours.
 #[test]
 fn a_highlights_outline_is_its_outline_color() {
-	let studio = Studio::new("world-outline-color");
+	let studio = Studio::without_an_install("world-outline-color");
 	for shown in SHOWN {
 		let highlight = InstanceBuilder::new("Highlight").with_property("OutlineColor", colour(shown)).with_property("FillTransparency", 1.0f32);
 		let shot = view(&studio, &lit(highlighted(highlight), daylight), FRONT);
@@ -204,7 +204,7 @@ fn a_highlights_outline_is_its_outline_color() {
 /// Guide: "The OutlineTransparency property sets the visibility of the highlight's outline to ... the default value of 0 (opaque) ..."
 #[test]
 fn a_highlights_outline_fades_from_opaque_to_invisible() {
-	let studio = Studio::new("world-outline-transparency");
+	let studio = Studio::without_an_install("world-outline-transparency");
 	let shown = |transparency: Option<f32>| {
 		let mut highlight = InstanceBuilder::new("Highlight").with_property("OutlineColor", colour([0, 255, 0])).with_property("FillTransparency", 1.0f32);
 		if let Some(transparency) = transparency {
@@ -226,7 +226,7 @@ fn a_highlights_outline_fades_from_opaque_to_invisible() {
 /// relationship."
 #[test]
 fn a_highlight_applies_to_its_adornee_not_its_parent() {
-	let studio = Studio::new("world-highlight-adornee");
+	let studio = Studio::without_an_install("world-highlight-adornee");
 	let mut model = ModelBuilder::new("Docs");
 	let parts = [-2.0f32, 2.0].map(|x| model.part(&PartSpec { name: format!("At{x}"), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(Vec3::X * x), color: [120; 3], ..Default::default() }));
 	let highlight = model.child(parts[0], InstanceBuilder::new("Highlight").with_property("FillColor", colour([0, 255, 125])).with_property("FillTransparency", 0.0f32));
@@ -258,7 +258,7 @@ fn half_hidden(studio: &Studio, mode: u32) -> Shot {
 /// highlighted object. This means the viewer is always able to see the highlight".
 #[test]
 fn an_always_on_top_highlight_shows_through_a_wall() {
-	let shot = half_hidden(&Studio::new("world-highlight-on-top"), 0);
+	let shot = half_hidden(&Studio::without_an_install("world-highlight-on-top"), 0);
 	for right in [-1.5, -0.5, 0.5, 1.5] {
 		assert_eq!(shot.studs(right, 0.0), [0, 255, 0], "{right} studs to the right");
 	}
@@ -269,7 +269,7 @@ fn an_always_on_top_highlight_shows_through_a_wall() {
 /// effect displays with respect to other objects in the world."
 #[test]
 fn an_occluded_highlight_is_hidden_behind_a_wall() {
-	let shot = half_hidden(&Studio::new("world-highlight-occluded"), 1);
+	let shot = half_hidden(&Studio::without_an_install("world-highlight-occluded"), 1);
 	for right in [-1.5, -0.5] {
 		assert!(dark(shot.studs(right, 0.0)), "the wall shows, {right} studs to the right: {:?}", shot.studs(right, 0.0));
 	}
@@ -281,7 +281,7 @@ fn an_occluded_highlight_is_hidden_behind_a_wall() {
 /// Highlight.Enabled: "Sets whether or not the highlight is enabled."; guide: "a disabled Highlight doesn't display".
 #[test]
 fn a_disabled_highlight_does_not_display() {
-	let studio = Studio::new("world-highlight-enabled");
+	let studio = Studio::without_an_install("world-highlight-enabled");
 	let shown = |builder: InstanceBuilder| view(&studio, &lit(highlighted(builder), daylight), FRONT).0;
 	let plain = shown(InstanceBuilder::new("Folder"));
 	assert!(shown(InstanceBuilder::new("Highlight").with_property("Enabled", false)) == plain);
@@ -293,7 +293,7 @@ fn a_disabled_highlight_does_not_display() {
 /// client-side at a time. If you add more than this limit, the additional Highlight instances are silently ignored."
 #[test]
 fn only_255_highlights_display() {
-	let studio = Studio::new("world-highlight-limit");
+	let studio = Studio::without_an_install("world-highlight-limit");
 	let mut model = ModelBuilder::new("Docs");
 	// 17 x 16 plates, 0.4 studs apart
 	let at = |index: usize| ((index % 17) as f32 * 0.4 - 3.2, (index / 17) as f32 * 0.4 - 3.0);
@@ -311,7 +311,7 @@ fn only_255_highlights_display() {
 /// Guide: "The highlight displays on the object with its default property values that create a white outline and a red tint overlay."
 #[test]
 fn a_default_highlight_is_a_white_outline_and_a_red_tint() {
-	let studio = Studio::new("world-highlight-default");
+	let studio = Studio::without_an_install("world-highlight-default");
 	let shown = |builder: InstanceBuilder| view(&studio, &lit(highlighted(builder), daylight), FRONT);
 	let (plain, shot) = (shown(InstanceBuilder::new("Folder")), shown(InstanceBuilder::new("Highlight")));
 	let outline = shot.reach(|pixel| pixel == [255; 3]);
@@ -325,7 +325,7 @@ fn a_default_highlight_is_a_white_outline_and_a_red_tint() {
 /// GuiBase3d.Color3: "Sets the color of this GuiBase3d object."
 #[test]
 fn an_adornment_is_its_color() {
-	let studio = Studio::new("world-adornment-color");
+	let studio = Studio::without_an_install("world-adornment-color");
 	for class in ["BoxHandleAdornment", "SphereHandleAdornment", "SurfaceSelection"] {
 		for (color, shown) in [(RED, [true, false]), (GREEN, [false, true])] {
 			let mut adornment = InstanceBuilder::new(class).with_property("Color3", color);
@@ -342,7 +342,7 @@ fn an_adornment_is_its_color() {
 /// GuiBase3d.Transparency: "Sets the transparency of this GuiBase3d object, where 1 is invisible and 0 is fully visible."
 #[test]
 fn an_adornments_transparency_runs_from_visible_to_invisible() {
-	let studio = Studio::new("world-adornment-transparency");
+	let studio = Studio::without_an_install("world-adornment-transparency");
 	let shown = |transparency: f32, background: f32| {
 		let handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Color3", RED).with_property("Size", Vector3::new(3.0, 3.0, 3.0)).with_property("Transparency", transparency);
 		view_over(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::ONE, handle)), FRONT, background).middle()
@@ -358,7 +358,7 @@ fn an_adornments_transparency_runs_from_visible_to_invisible() {
 /// GuiBase3d: "An abstract class for 3D GUI elements that are rendered in the world.": twice as far off, an adornment looks half as big.
 #[test]
 fn an_adornment_is_in_the_world() {
-	let studio = Studio::new("world-adornment-in-world");
+	let studio = Studio::without_an_install("world-adornment-in-world");
 	let scene = in_the_dark(adorned(InstanceBuilder::new("SphereHandleAdornment").with_property("Radius", 1.0f32)));
 	let [near_by, far] = [20.0f32, 40.0].map(|away| looking(&studio, &scene, CameraSpec::LookAt { eye: [0.0, 0.0, -away], target: [0.0; 3], fov: 10.0 }, 0.0).size()[0]);
 	assert!((near_by / far - 2.0).abs() < 0.08, "{near_by} against {far}");
@@ -368,7 +368,7 @@ fn an_adornment_is_in_the_world() {
 /// its adornee, even if the adornee moves."
 #[test]
 fn an_adornment_moves_and_turns_with_its_adornee() {
-	let studio = Studio::new("world-adornment-follows");
+	let studio = Studio::without_an_install("world-adornment-follows");
 	let shown = |frame: Affine3A| {
 		let handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Color3", WHITE).with_property("Size", Vector3::new(1.0, 0.5, 0.5)).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * 1.5)));
 		view(&studio, &in_the_dark(adorned_at(frame, Vec3::ONE, handle)), FRONT).reach(bright)
@@ -388,7 +388,7 @@ fn an_adornment_moves_and_turns_with_its_adornee() {
 /// property must be set to a 3D object for the handles to appear."
 #[test]
 fn handles_surround_the_part_they_adorn() {
-	let studio = Studio::new("world-part-adornment");
+	let studio = Studio::without_an_install("world-part-adornment");
 	for class in ["Handles", "ArcHandles", "SurfaceSelection"] {
 		let shown = |adorn: bool| {
 			let mut model = ModelBuilder::new("Docs");
@@ -413,7 +413,7 @@ fn handles_surround_the_part_they_adorn() {
 /// adorning. They render in 3D positioned relative to the "adornee", not to their parent." (SelectionBox is the class that inherits it.)
 #[test]
 fn a_selection_box_stands_about_its_adornee_not_its_parent() {
-	let studio = Studio::new("world-instance-adornment");
+	let studio = Studio::without_an_install("world-instance-adornment");
 	let mut model = ModelBuilder::new("Docs");
 	let [holder, target] = [2.0f32, -2.0].map(|x| model.part(&PartSpec { name: format!("At{x}"), size: Vec3::splat(1.0), cframe: Affine3A::from_translation(Vec3::X * x), transparency: 1.0, ..Default::default() }));
 	let selection = model.child(holder, InstanceBuilder::new("SelectionBox").with_property("Color3", WHITE).with_property("LineThickness", 0.05f32));
@@ -437,7 +437,7 @@ fn selection(class: &str, surface_transparency: Option<f32>, line: f32) -> Insta
 /// SelectionBox.LineThickness: "If set to 0, the outline will not be visible at all."
 #[test]
 fn a_selection_box_without_thickness_has_no_outline() {
-	let studio = Studio::new("world-line-thickness");
+	let studio = Studio::without_an_install("world-line-thickness");
 	let shown = |line: f32| view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(3.0), selection("SelectionBox", None, line))), FRONT).count(bright);
 	assert_eq!(shown(0.0), 0);
 	assert!(shown(0.1) > 0 && shown(0.3) > shown(0.1), "a thicker one covers more");
@@ -453,7 +453,7 @@ fn outline([r, g, _]: [i32; 3]) -> bool {
 }
 
 fn surface_color(class: &str) {
-	let studio = Studio::new(&format!("world-surface-color-{class}"));
+	let studio = Studio::without_an_install(&format!("world-surface-color-{class}"));
 	let shot = selected(&studio, class, Some(0.0), 0.0);
 	let [r, g, b] = shot.middle();
 	assert!(g > 120 && r.max(b) < 12, "the surface is SurfaceColor3: {r} {g} {b}");
@@ -461,7 +461,7 @@ fn surface_color(class: &str) {
 }
 
 fn surface_transparency(class: &str) {
-	let studio = Studio::new(&format!("world-surface-transparency-{class}"));
+	let studio = Studio::without_an_install(&format!("world-surface-transparency-{class}"));
 	// (off the middle, where a sphere has its rings)
 	let inside = |transparency: Option<f32>, background: f32| selected(&studio, class, transparency, background).studs(0.5, 0.5);
 	assert!(dark(inside(None, 0.0)) && dark(inside(Some(1.0), 0.0)), "invisible at 1, the default");
@@ -513,7 +513,7 @@ fn facing_side(side: Vec3) -> Vec3 {
 /// of NormalId: +X, +Y, +Z, -X, -Y, -Z.
 #[test]
 fn a_surface_selection_appears_on_its_target_surface() {
-	let studio = Studio::new("world-target-surface");
+	let studio = Studio::without_an_install("world-target-surface");
 	for (target, _) in SIDES.iter().enumerate() {
 		let mut model = ModelBuilder::new("Docs");
 		let root = model.model;
@@ -530,7 +530,7 @@ fn a_surface_selection_appears_on_its_target_surface() {
 /// Enum.AdornCullingMode.Never: "Never culls adornment. Adornment is always visible."
 #[test]
 fn an_adornment_never_culled_shows_at_any_distance() {
-	let studio = Studio::new("world-never-culled");
+	let studio = Studio::without_an_install("world-never-culled");
 	for away in [50.0f32, 2_000.0, 20_000.0] {
 		let handle = InstanceBuilder::new("SphereHandleAdornment").with_property("Radius", 1.0f32).with_property("AdornCullingMode", Enum::from_u32(1));
 		let fov = 2.0 * (4.0f32 / away).atan().to_degrees();
@@ -543,7 +543,7 @@ fn an_adornment_never_culled_shows_at_any_distance() {
 /// SizeRelativeOffset."
 #[test]
 fn a_handles_cframe_places_and_turns_it_after_its_offset() {
-	let studio = Studio::new("world-handle-cframe");
+	let studio = Studio::without_an_install("world-handle-cframe");
 	let turned = Affine3A::from_translation(Vec3::new(0.0, 1.0, 0.0)) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2);
 	let handle = InstanceBuilder::new("BoxHandleAdornment")
 		.with_property("Color3", WHITE)
@@ -559,7 +559,7 @@ fn a_handles_cframe_places_and_turns_it_after_its_offset() {
 /// adornment's relative position based on the adornee's" size.
 #[test]
 fn a_handle_stands_in_its_adornees_centre_until_offset_by_its_size() {
-	let studio = Studio::new("world-size-relative-offset");
+	let studio = Studio::without_an_install("world-size-relative-offset");
 	let middle = |width: f32, offset: Option<f32>| {
 		let mut handle = InstanceBuilder::new("SphereHandleAdornment").with_property("Color3", WHITE).with_property("Radius", 0.5f32);
 		if let Some(offset) = offset {
@@ -579,7 +579,7 @@ fn a_handle_stands_in_its_adornees_centre_until_offset_by_its_size() {
 /// adornments and objects based on their relative position in the 3D space."
 #[test]
 fn a_z_index_orders_only_adornments_always_on_top() {
-	let studio = Studio::new("world-z-index");
+	let studio = Studio::without_an_install("world-z-index");
 	let nearer_shows = |on_top: bool, near: i32, far: i32| {
 		let mut model = ModelBuilder::new("Docs");
 		let root = model.model;
@@ -613,7 +613,7 @@ fn measured(studio: &Studio, handle: InstanceBuilder) -> [f32; 4] {
 type Sized<'a> = (&'a [(&'a str, Variant)], [f32; 3]);
 
 fn sized(class: &str, cases: &[Sized]) {
-	let studio = Studio::new(&format!("world-size-{class}"));
+	let studio = Studio::without_an_install(&format!("world-size-{class}"));
 	for (properties, [x, y, z]) in cases {
 		let handle = properties.iter().fold(InstanceBuilder::new(class), |handle, (name, value)| handle.with_property(*name, value.clone()));
 		let got = measured(&studio, handle);
@@ -657,7 +657,7 @@ fn a_pyramid_handle_is_its_size_and_height_in_studs() {
 /// LineHandleAdornment.Length: "The length of the line in studs."
 #[test]
 fn a_line_handle_is_its_length_in_studs() {
-	let studio = Studio::new("world-line-length");
+	let studio = Studio::without_an_install("world-line-length");
 	for length in [1.0f32, 3.0] {
 		let scene = in_the_dark(adorned(InstanceBuilder::new("LineHandleAdornment").with_property("Length", length).with_property("Thickness", 4.0f32)));
 		let [width, _] = view(&studio, &scene, SIDEWAYS).size();
@@ -667,7 +667,7 @@ fn a_line_handle_is_its_length_in_studs() {
 
 /// What AdornShading says of a handle of this class: lit or not, behind a wall or not.
 fn shaded(class: &str) {
-	let studio = Studio::new(&format!("world-shading-{class}"));
+	let studio = Studio::without_an_install(&format!("world-shading-{class}"));
 	let shown = |shading: Option<u32>, on_top: bool, behind: bool, light: f32| {
 		let mut handle = InstanceBuilder::new(class).with_property("AlwaysOnTop", on_top).with_property("ZIndex", 1i32);
 		handle = match class {
@@ -747,7 +747,7 @@ fn a_pyramid_handles_shading_picks_its_pass() {
 
 /// Whether the inside of a handle of this class shows to a camera in it, as DoubleSided says.
 fn both_faces(class: &str) {
-	let studio = Studio::new(&format!("world-double-sided-{class}"));
+	let studio = Studio::without_an_install(&format!("world-double-sided-{class}"));
 	let inside = |double_sided: bool| {
 		let mut handle = InstanceBuilder::new(class).with_property("DoubleSided", double_sided);
 		handle = match class {
@@ -799,7 +799,7 @@ fn a_double_sided_pyramid_handle_shows_from_inside() {
 /// default, it is drawn as a solid, capped cone." Seen from its base, what is inside a hollow one shows, and nothing in a capped one.
 #[test]
 fn a_cone_handle_is_capped_unless_hollow() {
-	let studio = Studio::new("world-cone-hollow");
+	let studio = Studio::without_an_install("world-cone-hollow");
 	let shown = |hollow: Option<bool>| {
 		let mut cone = InstanceBuilder::new("ConeHandleAdornment").with_property("Color3", RED).with_property("Radius", 2.0f32).with_property("Height", 4.0f32);
 		if let Some(hollow) = hollow {
@@ -841,7 +841,7 @@ fn cylinder_shares(studio: &Studio, angle: f32, inner: f32) -> [f32; 2] {
 /// InnerRadius is 1, the adornment will be a hollow cylinder with a "wall thickness" of 1 stud."
 #[test]
 fn a_cylinder_handles_inner_radius_is_its_hole() {
-	let studio = Studio::new("world-inner-radius");
+	let studio = Studio::without_an_install("world-inner-radius");
 	assert_eq!(cylinder_shares(&studio, 360.0, 1.0), [1.0, 0.0], "a wall of 1 stud about an empty hole");
 	assert_eq!(cylinder_shares(&studio, 360.0, 0.0), [1.0, 1.0], "a solid one has none");
 }
@@ -850,7 +850,7 @@ fn a_cylinder_handles_inner_radius_is_its_hole() {
 /// CylinderHandleAdornment.InnerRadius: "This property can be combined with Angle to render a sector of a hollow cylinder."
 #[test]
 fn a_cylinder_handle_can_be_a_sector_of_a_hollow_one() {
-	let studio = Studio::new("world-hollow-sector");
+	let studio = Studio::without_an_install("world-hollow-sector");
 	for (angle, share) in [(90.0, 0.25), (180.0, 0.5), (270.0, 0.75)] {
 		let [wall, hole] = cylinder_shares(&studio, angle, 1.0);
 		assert!((wall - share).abs() < 0.02 && hole == 0.0, "{angle} degrees: {wall} of the wall, {hole} of the hole");
@@ -866,7 +866,7 @@ fn halves(studio: &Studio) -> ContentId {
 /// ImageHandleAdornment.Image: "The image to draw for the adornment."; ImageHandleAdornment.Size: "The size of the image in studs."
 #[test]
 fn an_image_handle_draws_its_image_at_its_size() {
-	let studio = Studio::new("world-image-handle");
+	let studio = Studio::without_an_install("world-image-handle");
 	let image = halves(&studio);
 	let handle = InstanceBuilder::new("ImageHandleAdornment").with_property("Image", image).with_property("Size", Vector2::new(4.0, 2.0)).with_property("DoubleSided", true);
 	let shot = view(&studio, &lit(adorned(handle), daylight), FRONT);
@@ -879,7 +879,7 @@ fn an_image_handle_draws_its_image_at_its_size() {
 /// ImageHandleAdornment.DoubleSided: "This property determines whether to render both faces of polygons in the adornment."
 #[test]
 fn a_double_sided_image_handle_shows_from_both_sides() {
-	let studio = Studio::new("world-image-double-sided");
+	let studio = Studio::without_an_install("world-image-double-sided");
 	let image = studio.flat("white.dds", [255; 4]);
 	let shown = |double_sided: bool| {
 		let handle = InstanceBuilder::new("ImageHandleAdornment").with_property("Image", image.clone()).with_property("Size", Vector2::new(4.0, 4.0)).with_property("DoubleSided", double_sided);
@@ -906,7 +906,7 @@ fn wireframe(lines: &str) -> InstanceBuilder {
 /// visual thickness does not change relative to the adornment's distance from the viewer's camera."
 #[test]
 fn a_wireframes_lines_are_as_many_pixels_wide_at_any_distance() {
-	let studio = Studio::new("world-wireframe-thickness");
+	let studio = Studio::without_an_install("world-wireframe-thickness");
 	for thickness in [3.0f32, 8.0] {
 		let scene = in_the_dark(adorned(wireframe(&format!("0 -300 0 0 300 0 1 1 1 0 {thickness}"))));
 		for away in [10.0f32, 80.0] {
@@ -921,7 +921,7 @@ fn a_wireframes_lines_are_as_many_pixels_wide_at_any_distance() {
 /// keeping the X and Z axes unchanged."
 #[test]
 fn a_wireframes_scale_stretches_each_axis() {
-	let studio = Studio::new("world-wireframe-scale");
+	let studio = Studio::without_an_install("world-wireframe-scale");
 	let cross = "-1 0 0 1 0 0 1 1 1 0 2\n0 -1 0 0 1 0 1 1 1 0 2\n0 0 -1 0 0 1 1 1 1 0 2";
 	for (scale, [x, y, z]) in [(Vector3::new(1.0, 1.0, 1.0), [2.0, 2.0, 2.0]), (Vector3::new(1.0, 2.0, 1.0), [2.0, 4.0, 2.0])] {
 		let got = measured(&studio, wireframe(cross).with_property("Scale", scale));
@@ -947,7 +947,7 @@ fn top_handle(studio: &Studio, style: Option<u32>) -> (f32, f32) {
 /// Enum.HandlesStyle.Resize: "Renders Handles as sphere shapes for resizing an adornee along its face axes (the default style)."
 #[test]
 fn resize_handles_are_spheres() {
-	let studio = Studio::new("world-handles-resize");
+	let studio = Studio::without_an_install("world-handles-resize");
 	for style in [Some(0), None] {
 		let (below, above) = top_handle(&studio, style);
 		assert!(below > 3.0 && (below - above).abs() <= 2.0, "as wide above its middle as below it: {below} and {above} pixels");
@@ -958,7 +958,7 @@ fn resize_handles_are_spheres() {
 /// "Sets the GUI style of the handles."
 #[test]
 fn movement_handles_are_arrows_that_point_away() {
-	let (below, above) = top_handle(&Studio::new("world-handles-movement"), Some(1));
+	let (below, above) = top_handle(&Studio::without_an_install("world-handles-movement"), Some(1));
 	assert!(below > above * 2.0, "it narrows to a point away from the part: {below} then {above} pixels");
 }
 
@@ -994,7 +994,7 @@ fn boarded(class: &str, gui: InstanceBuilder) -> ModelBuilder {
 }
 
 fn on_top(class: &str) {
-	let studio = Studio::new(&format!("world-on-top-{class}"));
+	let studio = Studio::without_an_install(&format!("world-on-top-{class}"));
 	let shown = |on_top: Option<bool>, behind: bool| {
 		let mut builder = gui(class);
 		if let Some(on_top) = on_top {
@@ -1037,7 +1037,7 @@ fn lit_gui(studio: &Studio, class: &str, properties: &[(&str, Variant)], light: 
 }
 
 fn brightness(class: &str) {
-	let studio = Studio::new(&format!("world-brightness-{class}"));
+	let studio = Studio::without_an_install(&format!("world-brightness-{class}"));
 	let shown = |brightness: f32, influence: f32, on_top: bool| lit_gui(&studio, class, &[("Brightness", brightness.into()), ("LightInfluence", influence.into()), ("AlwaysOnTop", on_top.into())], 0.4);
 	let levels = [0.0f32, 0.5, 1.0, 2.0].map(|level| shown(level, 0.0, false)[0]);
 	assert!(levels[0] < 4 && levels.windows(2).all(|pair| pair[1] > pair[0] + 15), "{class}: its light grows with Brightness: {levels:?}");
@@ -1066,7 +1066,7 @@ fn a_surface_guis_brightness_scales_its_light_with_plain_frames() {
 }
 
 fn light_influence(class: &str) {
-	let studio = Studio::new(&format!("world-light-influence-{class}"));
+	let studio = Studio::without_an_install(&format!("world-light-influence-{class}"));
 	let shown = |influence: f32, light: f32| lit_gui(&studio, class, &[("LightInfluence", influence.into())], light);
 	assert_eq!(shown(0.0, 0.0), shown(0.0, 0.6), "{class} at 0: the lighting has no effect");
 	assert!(bright(shown(0.0, 0.0)), "{class}");
@@ -1106,7 +1106,7 @@ fn shows_from(studio: &Studio, class: &str, max_distance: Option<f32>, away: f32
 /// and it will render infinitely far away."
 #[test]
 fn a_billboard_stops_rendering_past_its_max_distance_with_plain_frames() {
-	let studio = Studio::new("world-max-distance-billboard");
+	let studio = Studio::without_an_install("world-max-distance-billboard");
 	assert!(shows_from(&studio, "BillboardGui", Some(100.0), 90.0) && !shows_from(&studio, "BillboardGui", Some(100.0), 110.0));
 	for limit in [Some(0.0), Some(f32::INFINITY), None] {
 		assert!(shows_from(&studio, "BillboardGui", limit, 5_000.0), "{limit:?} is no limit");
@@ -1118,7 +1118,7 @@ fn a_billboard_stops_rendering_past_its_max_distance_with_plain_frames() {
 /// infinitely far away."
 #[test]
 fn a_surface_gui_stops_rendering_past_its_max_distance_with_plain_frames() {
-	let studio = Studio::new("world-max-distance-surface");
+	let studio = Studio::without_an_install("world-max-distance-surface");
 	assert!(shows_from(&studio, "SurfaceGui", Some(100.0), 90.0) && !shows_from(&studio, "SurfaceGui", Some(100.0), 110.0));
 	assert!(shows_from(&studio, "SurfaceGui", Some(0.0), 5_000.0), "0 is no limit");
 }
@@ -1127,7 +1127,7 @@ fn a_surface_gui_stops_rendering_past_its_max_distance_with_plain_frames() {
 #[test]
 #[ignore = "known failing: a SurfaceGui without a MaxDistance takes the class's own default, 0 (no limit), not the 1000 the page states"]
 fn a_surface_gui_stops_rendering_past_1000_studs_by_default_with_plain_frames() {
-	let studio = Studio::new("world-max-distance-default");
+	let studio = Studio::without_an_install("world-max-distance-default");
 	assert!(shows_from(&studio, "SurfaceGui", None, 900.0) && !shows_from(&studio, "SurfaceGui", None, 1_100.0));
 }
 
@@ -1136,7 +1136,7 @@ fn a_surface_gui_stops_rendering_past_1000_studs_by_default_with_plain_frames() 
 /// NormalId.Left (SurfaceGuiBase.Face), NormalId.Bottom (SurfaceGuiBase.Face) and NormalId.Front (SurfaceGuiBase.Face).
 #[test]
 fn a_surface_gui_is_on_its_face_with_plain_frames() {
-	let studio = Studio::new("world-gui-face");
+	let studio = Studio::without_an_install("world-gui-face");
 	for face in 0..6u32 {
 		let mut model = ModelBuilder::new("Docs");
 		let board = model.part(&PartSpec { name: "Board".into(), size: Vec3::new(2.0, 3.0, 4.0), color: [0; 3], ..Default::default() });
@@ -1151,7 +1151,7 @@ fn a_surface_gui_is_on_its_face_with_plain_frames() {
 /// SurfaceGuiBase.Adornee: "BasePart on which to apply the SurfaceGui, overriding the default parent association."
 #[test]
 fn a_surface_gui_is_on_its_adornee_before_its_parent_with_plain_frames() {
-	let studio = Studio::new("world-surface-adornee");
+	let studio = Studio::without_an_install("world-surface-adornee");
 	for adorn in [false, true] {
 		let mut model = ModelBuilder::new("Docs");
 		let [parent, other] = [2.0f32, -2.0].map(|x| model.part(&PartSpec { name: format!("At{x}"), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(Vec3::X * x), color: [0; 3], ..Default::default() }));
@@ -1169,7 +1169,7 @@ fn a_surface_gui_is_on_its_adornee_before_its_parent_with_plain_frames() {
 /// or attachment."
 #[test]
 fn a_billboard_is_at_its_adornee_before_its_parent_with_plain_frames() {
-	let studio = Studio::new("world-billboard-adornee");
+	let studio = Studio::without_an_install("world-billboard-adornee");
 	for (adornee, want) in [(0, [-2.0, 0.0]), (1, [2.0, 0.0]), (2, [2.0, 2.0])] {
 		let mut model = ModelBuilder::new("Docs");
 		let [parent, other] = [2.0f32, -2.0].map(|x| model.part(&PartSpec { name: format!("At{x}"), cframe: Affine3A::from_translation(Vec3::X * x), transparency: 1.0, ..Default::default() }));
@@ -1200,7 +1200,7 @@ fn placed(studio: &Studio, from: Vec3, size: Vec3, properties: &[(&str, Variant)
 /// orientation."
 #[test]
 fn a_billboards_studs_offset_is_in_the_cameras_axes_with_plain_frames() {
-	let studio = Studio::new("world-studs-offset");
+	let studio = Studio::without_an_install("world-studs-offset");
 	for from in [FRONT, SIDEWAYS, Vec3::Z, Vec3::ONE.normalize()] {
 		let [right, up, ..] = placed(&studio, from, Vec3::ONE, &[("StudsOffset", Vector3::new(2.0, 1.0, 0.0).into())]);
 		assert!(near(right, 2.0) && near(up, 1.0), "from {from}: {right} right and {up} up");
@@ -1211,7 +1211,7 @@ fn a_billboards_studs_offset_is_in_the_cameras_axes_with_plain_frames() {
 /// orientation, in units half the dimensions of the model's Camera-aligned bounding box."
 #[test]
 fn a_billboards_extents_offset_is_in_halves_of_its_adornees_box_with_plain_frames() {
-	let studio = Studio::new("world-extents-offset");
+	let studio = Studio::without_an_install("world-extents-offset");
 	// a part 4 x 3 x 6: 4 wide from the front, 6 from the side
 	for (from, offset, want) in [(FRONT, [1.0, 1.0], [2.0, 1.5]), (SIDEWAYS, [1.0, 1.0], [3.0, 1.5]), (FRONT, [-0.5, 0.0], [-1.0, 0.0])] {
 		let [right, up, ..] = placed(&studio, from, Vec3::new(4.0, 3.0, 6.0), &[("ExtentsOffset", Vector3::new(offset[0], offset[1], 0.0).into())]);
@@ -1223,7 +1223,7 @@ fn a_billboards_extents_offset_is_in_halves_of_its_adornees_box_with_plain_frame
 /// where its middle was, whatever its size.
 #[test]
 fn a_billboards_size_offset_moves_it_by_its_size_with_plain_frames() {
-	let studio = Studio::new("world-size-offset");
+	let studio = Studio::without_an_install("world-size-offset");
 	for [wide, tall] in [[1.0f32, 2.0], [3.0, 1.0]] {
 		let [right, up, width, height] = placed(&studio, FRONT, Vec3::ONE, &[("Size", udim2(wide, 0, tall, 0).into()), ("SizeOffset", Vector2::new(0.5, 0.5).into())]);
 		assert!(near(width, wide) && near(height, tall), "{width} x {height}");
@@ -1236,7 +1236,7 @@ fn a_billboards_size_offset_moves_it_by_its_size_with_plain_frames() {
 /// used as stud sizes in 3D space."
 #[test]
 fn a_billboards_size_is_studs_and_pixels_with_plain_frames() {
-	let studio = Studio::new("world-billboard-size");
+	let studio = Studio::without_an_install("world-billboard-size");
 	let wide = |size: UDim2, away: f32| {
 		let scene = in_the_dark(boarded("BillboardGui", small_billboard().with_property("Size", size)));
 		let shot = looking(&studio, &scene, CameraSpec::LookAt { eye: [0.0, 0.0, -away], target: [0.0; 3], fov: 40.0 }, 0.0);
@@ -1253,7 +1253,7 @@ fn a_billboards_size_is_studs_and_pixels_with_plain_frames() {
 /// BillboardGui.ClipsDescendants: "portions of GuiObjects that fall outside of the BillboardGui canvas borders will not be drawn."
 #[test]
 fn a_billboard_clips_what_is_outside_its_canvas_with_plain_frames() {
-	let studio = Studio::new("world-billboard-clips");
+	let studio = Studio::without_an_install("world-billboard-clips");
 	let shown = |clips: bool, at: f32| {
 		let child = frame(ORANGE, udim2(1.0, 0, 1.0, 0)).with_property("Position", udim2(at, 0, 0.0, 0));
 		let billboard = InstanceBuilder::new("BillboardGui").with_property("Size", udim2(2.0, 0, 2.0, 0)).with_property("LightInfluence", 0.0f32).with_property("ClipsDescendants", clips).with_child(child);
@@ -1281,7 +1281,7 @@ fn surface_widths(studio: &Studio, properties: &[(&str, Variant)]) -> [f32; 2] {
 /// "virtual pixels" which makes SurfaceGuis pixel-to-pixel compatible with ScreenGuis."
 #[test]
 fn a_fixed_size_surface_gui_is_canvas_size_pixels_across_with_plain_frames() {
-	let studio = Studio::new("world-canvas-size");
+	let studio = Studio::without_an_install("world-canvas-size");
 	for (canvas, studs) in [(200.0f32, 2.0), (400.0, 1.0)] {
 		let [pixels, whole] = surface_widths(&studio, &[("SizingMode", Enum::from_u32(0).into()), ("CanvasSize", Vector2::new(canvas, 400.0).into()), ("PixelsPerStud", 25.0f32.into())]);
 		assert!(near(pixels, studs) && near(whole, 4.0), "100 of {canvas} pixels: {pixels} studs of {whole}");
@@ -1293,7 +1293,7 @@ fn a_fixed_size_surface_gui_is_canvas_size_pixels_across_with_plain_frames() {
 #[test]
 #[ignore = "known failing: a SurfaceGui without a SizingMode takes the class's own default, FixedSize, not the PixelsPerStud the page states"]
 fn a_surface_gui_has_pixels_per_stud_by_default_with_plain_frames() {
-	let studio = Studio::new("world-sizing-mode-default");
+	let studio = Studio::without_an_install("world-sizing-mode-default");
 	let [pixels, _] = surface_widths(&studio, &[("CanvasSize", Vector2::new(800.0, 800.0).into()), ("PixelsPerStud", 50.0f32.into())]);
 	assert!(near(pixels, 2.0), "100 pixels at 50 a stud: {pixels} studs");
 }
@@ -1303,7 +1303,7 @@ fn a_surface_gui_has_pixels_per_stud_by_default_with_plain_frames() {
 /// will cause the various GuiObjects within to appear smaller if they are kept the same size."
 #[test]
 fn a_surface_gui_has_its_pixels_per_stud_with_plain_frames() {
-	let studio = Studio::new("world-pixels-per-stud");
+	let studio = Studio::without_an_install("world-pixels-per-stud");
 	for (density, studs) in [(50.0f32, 2.0), (100.0, 1.0)] {
 		let [pixels, whole] = surface_widths(&studio, &[("SizingMode", Enum::from_u32(1).into()), ("PixelsPerStud", density.into()), ("CanvasSize", Vector2::new(123.0, 45.0).into())]);
 		assert!(near(pixels, studs) && near(whole, 4.0), "100 pixels at {density} a stud: {pixels} studs of {whole}");
@@ -1314,7 +1314,7 @@ fn a_surface_gui_has_its_pixels_per_stud_with_plain_frames() {
 /// twice as wide, 100 pixels are twice as many studs at a fixed size and as many as before by Enum.SurfaceGuiSizingMode.PixelsPerStud.
 #[test]
 fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas_with_plain_frames() {
-	let studio = Studio::new("world-sizing-mode");
+	let studio = Studio::without_an_install("world-sizing-mode");
 	let studs = |mode: u32, width: f32| {
 		let mut model = ModelBuilder::new("Docs");
 		let board = model.part(&PartSpec { name: "Board".into(), size: Vec3::new(width, 3.0, 0.5), color: [0; 3], ..Default::default() });
@@ -1332,7 +1332,7 @@ fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas_with_plain_frames() {
 /// SurfaceGui from the surface)."
 #[test]
 fn a_surface_guis_z_offset_layers_it_without_lifting_it_with_plain_frames() {
-	let studio = Studio::new("world-z-offset");
+	let studio = Studio::without_an_install("world-z-offset");
 	let blue_over = |orange: f32, blue: f32| {
 		let mut model = ModelBuilder::new("Docs");
 		let board = model.part(&PartSpec { name: "Board".into(), size: Vec3::new(3.0, 3.0, 0.5), color: [0; 3], ..Default::default() });

@@ -150,6 +150,21 @@ pub(super) struct Studio {
 
 pub(super) const SIDE: usize = 96;
 
+/// The folder a Studio made without an install has for Roblox's content: empty, but for what a test puts there.
+const NO_INSTALL: &str = "no-roblox-install";
+
+/// An uncompressed DDS file `width` pixels wide of these RGBA pixels.
+fn dds(width: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+	let mut bytes = b"DDS ".to_vec();
+	let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
+	[124, 0x100f, pixels.len() as u32 / width, width, width * 4, 0, 1].into_iter().for_each(&mut word);
+	(0..11).for_each(|_| word(0));
+	[32, 0x41, 0, 32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000].into_iter().for_each(&mut word);
+	[0x1000, 0, 0, 0, 0].into_iter().for_each(&mut word);
+	bytes.extend(pixels.iter().flatten());
+	bytes
+}
+
 impl Studio {
 	pub(super) fn new(name: &str) -> Self {
 		Self::with(name, true)
@@ -165,7 +180,7 @@ impl Studio {
 		std::fs::create_dir_all(&state).unwrap();
 		let mut config = r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) };
 		if !install {
-			let empty = state.join("no-roblox-install");
+			let empty = state.join(NO_INSTALL);
 			std::fs::create_dir_all(&empty).unwrap();
 			config.studio_content = Some(empty);
 		}
@@ -180,14 +195,17 @@ impl Studio {
 
 	/// An image `width` pixels wide of these RGBA pixels.
 	pub(super) fn image(&self, name: &str, width: u32, pixels: &[[u8; 4]]) -> ContentId {
-		let mut bytes = b"DDS ".to_vec();
-		let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
-		[124, 0x100f, pixels.len() as u32 / width, width, width * 4, 0, 1].into_iter().for_each(&mut word);
-		(0..11).for_each(|_| word(0));
-		[32, 0x41, 0, 32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000].into_iter().for_each(&mut word);
-		[0x1000, 0, 0, 0, 0].into_iter().for_each(&mut word);
-		bytes.extend(pixels.iter().flatten());
-		self.file(name, &bytes)
+		self.file(name, &dds(width, pixels))
+	}
+
+	/// An image the test makes in the place of one of Roblox's own files (`path` as in rbxasset://`path`), for a Studio made
+	/// [`Self::without_an_install`]: what r-object reads there is then the same on every machine.
+	pub(super) fn built_in_image(&self, path: &str, width: u32, pixels: &[[u8; 4]]) {
+		let content = self.state.join(NO_INSTALL);
+		assert!(content.is_dir(), "only a Studio made without_an_install reads the files a test makes for rbxasset://");
+		let path = content.join(path);
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(path, dds(width, pixels)).unwrap();
 	}
 
 	/// A flat image of one colour.

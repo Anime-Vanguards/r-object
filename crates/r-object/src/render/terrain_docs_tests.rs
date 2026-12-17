@@ -130,7 +130,7 @@ fn content(id: &ContentId) -> Content {
 /// TerrainDetail.ColorMap and TerrainDetail.ColorMapContent "Determines the color of the surface."
 #[test]
 fn terrain_details_color_the_top_the_sides_and_the_bottom() {
-	let studio = Studio::new("terrain-details");
+	let studio = Studio::without_an_install("terrain-details");
 	let colors = colors(&studio);
 	for with_content in [false, true] {
 		let detail = |face: u32, map: &ContentId| if with_content { detail(face).with_property("ColorMapContent", content(map)) } else { detail(face).with_property("ColorMap", map.clone()) };
@@ -144,7 +144,7 @@ fn terrain_details_color_the_top_the_sides_and_the_bottom() {
 /// than one TerrainDetail objects with the same face exist under a MaterialVariant, only one of them works."
 #[test]
 fn a_terrain_detail_overrides_its_face_alone() {
-	let studio = Studio::new("terrain-detail-one");
+	let studio = Studio::without_an_install("terrain-detail-one");
 	let colors = colors(&studio);
 	let material = variant("Cap", ROCK).with_property("ColorMap", colors.green.clone()).with_child(detail(0).with_property("ColorMap", colors.red.clone()));
 	let scene = place(&custom("Cap", ROCK, [255; 3]), &[], &[], vec![material], daylight);
@@ -157,7 +157,7 @@ fn a_terrain_detail_overrides_its_face_alone() {
 /// TerrainDetail: "If a MaterialVariant has no TerrainDetail children, all faces are rendered as MaterialVariant specified."
 #[test]
 fn a_variant_without_details_is_on_every_face() {
-	let studio = Studio::new("terrain-variant");
+	let studio = Studio::without_an_install("terrain-variant");
 	let colors = colors(&studio);
 	let scene = place(&custom("Plain", ROCK, [255; 3]), &[], &[], vec![variant("Plain", ROCK).with_property("ColorMap", colors.green.clone())], daylight);
 	assert_eq!(faces(&studio, &scene).map(hue), ["green"; 6]);
@@ -166,7 +166,7 @@ fn a_variant_without_details_is_on_every_face() {
 /// Custom terrain materials: "You can choose a Material Variant to apply custom textures, or adjust the Color to tint the material."
 #[test]
 fn a_custom_materials_color_tints_its_variant() {
-	let studio = Studio::new("terrain-variant-tint");
+	let studio = Studio::without_an_install("terrain-variant-tint");
 	let white = colors(&studio).white;
 	for (color, want) in [([255, 0, 0], "red"), ([0, 0, 255], "blue"), ([255, 255, 255], "white")] {
 		for material in [Some("Tinted"), None] {
@@ -180,7 +180,7 @@ fn a_custom_materials_color_tints_its_variant() {
 /// MaterialVariant in MaterialService whose BaseMaterial matches or an empty string": one of another base material is not it.
 #[test]
 fn a_custom_materials_variant_is_one_of_its_base_material() {
-	let studio = Studio::new("terrain-variant-base");
+	let studio = Studio::without_an_install("terrain-variant-base");
 	let colors = colors(&studio);
 	let variants = || vec![variant("Same", GRASS).with_property("ColorMap", colors.red.clone()), variant("Same", ROCK).with_property("ColorMap", colors.green.clone())];
 	for (base, want) in [(GRASS, "red"), (ROCK, "green"), (1296, "white")] {
@@ -193,7 +193,7 @@ fn a_custom_materials_variant_is_one_of_its_base_material() {
 /// variant."
 #[test]
 fn a_slot_whose_variant_is_gone_keeps_its_tint() {
-	let studio = Studio::new("terrain-variant-gone");
+	let studio = Studio::without_an_install("terrain-variant-gone");
 	let map = colors(&studio).green;
 	let shown = |variants: Vec<InstanceBuilder>, name: &str| faces(&studio, &place(&custom(name, ROCK, [255, 0, 0]), &[], &[], variants, daylight));
 	let gone = shown(Vec::new(), "Mossy");
@@ -206,7 +206,7 @@ fn a_slot_whose_variant_is_gone_keeps_its_tint() {
 /// base material."
 #[test]
 fn a_material_override_is_on_the_terrain_too() {
-	let studio = Studio::new("terrain-override");
+	let studio = Studio::without_an_install("terrain-override");
 	let colors = colors(&studio);
 	let scene = |slot: u8| place(&block(slot, IVec3::splat(6)), &[], &[("GrassName", "Lawn".into())], vec![variant("Lawn", GRASS).with_property("ColorMap", colors.red.clone())], daylight);
 	assert_eq!(faces(&studio, &scene(GRASS_SLOT)).map(hue), ["red"; 6], "Grass");
@@ -238,7 +238,7 @@ fn edges(pixels: &[[i32; 3]]) -> usize {
 /// larger, and repeating less frequently."
 #[test]
 fn a_terrain_details_tiles_are_studs_per_tile_across() {
-	let studio = Studio::new("terrain-studs-per-tile");
+	let studio = Studio::without_an_install("terrain-studs-per-tile");
 	let map = halves(&studio, "stripes.dds", [0, 0, 0, 255], [255; 4]);
 	for (studs, want) in [(2.0f32, 16), (4.0, 8), (8.0, 4)] {
 		let scene = topped(&studio, &[("ColorMap", map.clone().into()), ("StudsPerTile", studs.into())], daylight);
@@ -247,20 +247,27 @@ fn a_terrain_details_tiles_are_studs_per_tile_across() {
 	}
 }
 
+/// How much of a picture of a TerrainDetail's top, 4 tiles across, differs from itself one tile on, with this MaterialPattern. The tile
+/// is dark with a bright corner. `noise` puts an image where Roblox's installs have the noise the Organic pattern reads
+/// (rbxasset://textures/noise.dds), each texel a gray of its own: r-object ships none, and without one it tiles Organic as Regular.
+fn apart_a_tile_on(name: &str, pattern: u32, noise: bool) -> f32 {
+	let studio = Studio::without_an_install(name);
+	if noise {
+		let grays: Vec<[u8; 4]> = (0..64u32 * 64).map(|texel| [(texel.wrapping_mul(0x9e37_79b9) >> 24) as u8; 3]).map(|[r, g, b]| [r, g, b, 255]).collect();
+		studio.built_in_image("textures/noise.dds", 64, &grays);
+	}
+	let pixels: Vec<[u8; 4]> = (0..256).map(|index| if index % 16 < 6 && index / 16 < 6 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+	let map = studio.image("corner.dds", 16, &pixels);
+	let picture = top(&studio, &topped(&studio, &[("ColorMap", map.into()), ("StudsPerTile", 4.0f32.into()), ("MaterialPattern", Enum::from_u32(pattern).into())], daylight), 16.0);
+	// (a tile is 40 pixels)
+	let moved = (0..SIDE * (SIDE - 40)).filter(|index| (picture[*index][0] - picture[index + SIDE * 40][0]).abs() > 60).count();
+	moved as f32 / (SIDE * (SIDE - 40)) as f32
+}
+
 /// TerrainDetail.MaterialPattern: "Determines texture tiling method.": Regular repeats its tile, Organic does not.
 #[test]
 fn a_terrain_details_pattern_repeats_or_not() {
-	let studio = Studio::new("terrain-pattern");
-	// a bright corner in a dark tile
-	let pixels: Vec<[u8; 4]> = (0..256).map(|index| if index % 16 < 6 && index / 16 < 6 { [255; 4] } else { [0, 0, 0, 255] }).collect();
-	let map = studio.image("corner.dds", 16, &pixels);
-	let apart = |pattern: u32| {
-		let picture = top(&studio, &topped(&studio, &[("ColorMap", map.clone().into()), ("StudsPerTile", 4.0f32.into()), ("MaterialPattern", Enum::from_u32(pattern).into())], daylight), 16.0);
-		// (a tile is 40 pixels)
-		let moved = (0..SIDE * (SIDE - 40)).filter(|index| (picture[*index][0] - picture[index + SIDE * 40][0]).abs() > 60).count();
-		moved as f32 / (SIDE * (SIDE - 40)) as f32
-	};
-	let (regular, organic) = (apart(0), apart(1));
+	let (regular, organic) = (apart_a_tile_on("terrain-pattern-regular", 0, true), apart_a_tile_on("terrain-pattern-organic", 1, true));
 	assert!(regular < 0.02, "Regular: a tile on, the same: {regular}");
 	assert!(organic > 0.05, "Organic: not: {organic}");
 }
@@ -281,7 +288,7 @@ fn glowing(studio: &Studio, properties: &[(&str, Variant)]) -> [[i32; 3]; 2] {
 /// contribution is across the surface."
 #[test]
 fn a_terrain_detail_glows_where_its_mask_is_white() {
-	let studio = Studio::new("terrain-emissive");
+	let studio = Studio::without_an_install("terrain-emissive");
 	let white = ("ColorMap", Variant::from(colors(&studio).white));
 	let glow = |strength: f32| glowing(&studio, &[white.clone(), ("EmissiveStrength", strength.into())]);
 	let levels = [0.0f32, 0.1, 0.3, 1.0].map(|strength| {
@@ -296,7 +303,7 @@ fn a_terrain_detail_glows_where_its_mask_is_white() {
 /// contribution."
 #[test]
 fn a_terrain_details_glow_is_tinted() {
-	let studio = Studio::new("terrain-emissive-tint");
+	let studio = Studio::without_an_install("terrain-emissive-tint");
 	let white = ("ColorMap", Variant::from(colors(&studio).white));
 	for (tint, want) in [(Color3::new(1.0, 0.0, 0.0), "red"), (Color3::new(0.0, 0.0, 1.0), "blue"), (Color3::new(1.0, 1.0, 1.0), "white"), (Color3::new(0.0, 0.0, 0.0), "black")] {
 		let [_, light] = glowing(&studio, &[white.clone(), ("EmissiveStrength", 1.0f32.into()), ("EmissiveTint", tint.into())]);
@@ -310,7 +317,7 @@ fn a_terrain_details_glow_is_tinted() {
 /// lighting contribution."
 #[test]
 fn a_strong_glow_is_clamped_to_white() {
-	let studio = Studio::new("terrain-emissive-clamp");
+	let studio = Studio::without_an_install("terrain-emissive-clamp");
 	let map = studio.flat("pale.dds", [255, 190, 160, 255]);
 	let glow = |strength: f32, tint: f32| glowing(&studio, &[("ColorMap", map.clone().into()), ("EmissiveStrength", strength.into()), ("EmissiveTint", Color3::new(tint, tint, tint).into())])[1];
 	let weak = glow(0.3, 1.0);
@@ -335,7 +342,7 @@ fn outdoors(specular: f32) -> impl FnOnce(&mut Environment) {
 /// light than non-metals."
 #[test]
 fn a_metal_terrain_detail_reflects_in_its_own_color() {
-	let studio = Studio::new("terrain-metalness");
+	let studio = Studio::without_an_install("terrain-metalness");
 	let colors = colors(&studio);
 	let smooth = studio.flat("smooth.dds", [0, 0, 0, 255]);
 	let black = studio.flat("black.dds", [0, 0, 0, 255]);
@@ -359,7 +366,7 @@ fn a_metal_terrain_detail_reflects_in_its_own_color() {
 /// effect."
 #[test]
 fn metalness_does_nothing_without_environment_reflections() {
-	let studio = Studio::new("terrain-metalness-off");
+	let studio = Studio::without_an_install("terrain-metalness-off");
 	let colors = colors(&studio);
 	let black = studio.flat("black.dds", [0, 0, 0, 255]);
 	for name in ["MetalnessMap", "MetalnessMapContent"] {
@@ -399,7 +406,7 @@ fn highlight(studio: &Studio, name: &str, roughness: u8) -> [f32; 2] {
 /// concentrated.", "Reflections on rough surfaces are more blurry and dispersed."
 #[test]
 fn a_terrain_details_reflections_are_sharp_when_smooth_and_wide_when_rough() {
-	let studio = Studio::new("terrain-roughness");
+	let studio = Studio::without_an_install("terrain-roughness");
 	for name in ["RoughnessMap", "RoughnessMapContent"] {
 		let [[smooth, smooth_share], [middling, middling_share], [rough, _]] = [30, 110, 255].map(|roughness| highlight(&studio, name, roughness));
 		assert!(smooth > middling + 10.0 && middling > rough, "{name}: brighter the smoother: {smooth} {middling} {rough}");
@@ -412,7 +419,7 @@ fn a_terrain_details_reflections_are_sharp_when_smooth_and_wide_when_rough() {
 /// the mesh surface."; "Modifies the lighting of the surface by adding bumps, dents, cracks, and curves without adding more polygons."
 #[test]
 fn a_flat_normal_map_changes_nothing_and_a_tilted_one_the_light() {
-	let studio = Studio::new("terrain-normal-map");
+	let studio = Studio::without_an_install("terrain-normal-map");
 	let white = colors(&studio).white;
 	for name in ["NormalMap", "NormalMapContent"] {
 		let shown = |normal: Option<[u8; 3]>| {
@@ -452,7 +459,7 @@ fn pool(studio: &Studio, floor: [u8; 3], properties: &[(&str, Variant)], light: 
 /// Terrain.WaterColor: "This Color3 value is blended with the water's base appearance to shift its overall hue."
 #[test]
 fn water_shows_the_hue_of_its_color() {
-	let studio = Studio::new("terrain-water-color");
+	let studio = Studio::without_an_install("terrain-water-color");
 	let shown = |color: Color3| pool(&studio, [128; 3], &[("WaterColor", color.into()), ("WaterReflectance", 0.0f32.into())], daylight);
 	let (red, blue) = (shown(Color3::new(1.0, 0.0, 0.0)), shown(Color3::new(0.0, 0.0, 1.0)));
 	assert!(red[0] > red[2] + 20 && blue[2] > blue[0] + 20, "{red:?} {blue:?}");
@@ -461,7 +468,7 @@ fn water_shows_the_hue_of_its_color() {
 /// Terrain.WaterTransparency: "The transparency of Terrain water, on a scale of 0 (fully opaque) to 1 (fully transparent)."
 #[test]
 fn water_hides_or_shows_its_floor_by_its_transparency() {
-	let studio = Studio::new("terrain-water-transparency");
+	let studio = Studio::without_an_install("terrain-water-transparency");
 	let seen = |transparency: f32| {
 		let [light, dark] = [[255; 3], [0; 3]].map(|floor| pool(&studio, floor, &[("WaterTransparency", transparency.into()), ("WaterReflectance", 0.0f32.into())], daylight));
 		light[0] - dark[0]
@@ -474,7 +481,7 @@ fn water_hides_or_shows_its_floor_by_its_transparency() {
 /// Terrain.WaterReflectance: "Controls how opaque Terrain water reflections are."
 #[test]
 fn water_reflects_by_its_reflectance() {
-	let studio = Studio::new("terrain-water-reflectance");
+	let studio = Studio::without_an_install("terrain-water-reflectance");
 	let shown = |reflectance: f32| pool(&studio, [60; 3], &[("WaterReflectance", reflectance.into()), ("WaterTransparency", 0.5f32.into())], outdoors(1.0));
 	let levels = [0.0f32, 0.5, 1.0].map(shown);
 	let apart = |a: [i32; 3], b: [i32; 3]| (0..3).map(|channel| (a[channel] - b[channel]).abs()).max().unwrap();
