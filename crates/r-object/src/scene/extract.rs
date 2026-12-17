@@ -944,17 +944,22 @@ fn read_highlight(document: &Document, referent: Ref, part_indices: &FastMap<Ref
 	})
 }
 
-/// r-object's own mesh for an R6 rig's block limb (render::own_art: a box a stud on each side, each face reading its rectangle
-/// of the classic clothing template), and the limb's size, at which a CharacterMesh for it is made.
+/// Studio's rounded meshes for an R6 rig's block limbs, and their size.
 fn r6_limb_mesh(name: &str) -> Option<(&'static str, Vec3)> {
-	let limb = ["Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"].iter().position(|limb| *limb == name)?;
-	Some((crate::render::own_art::R6_LIMBS[limb], if limb == 0 { Vec3::new(2.0, 2.0, 1.0) } else { Vec3::new(1.0, 2.0, 1.0) }))
+	match name {
+		"Torso" => Some(("rbxasset://avatar/meshes/torso.mesh", Vec3::new(2.0, 2.0, 1.0))),
+		"Left Arm" => Some(("rbxasset://avatar/meshes/leftarm.mesh", Vec3::new(1.0, 2.0, 1.0))),
+		"Right Arm" => Some(("rbxasset://avatar/meshes/rightarm.mesh", Vec3::new(1.0, 2.0, 1.0))),
+		"Left Leg" => Some(("rbxasset://avatar/meshes/leftleg.mesh", Vec3::new(1.0, 2.0, 1.0))),
+		"Right Leg" => Some(("rbxasset://avatar/meshes/rightleg.mesh", Vec3::new(1.0, 2.0, 1.0))),
+		_ => None,
+	}
 }
 
 /// A Humanoid's body part as its character draws it: in its BodyColors colour (an R15 limb group in
-/// one colour), an R6 rig's block limbs as r-object's own limb meshes (or the character's
+/// one colour), an R6 rig's block limbs as Studio's rounded limb meshes (or the character's
 /// CharacterMesh for the limb), and the composited texture of its body colours and clothing on R6
-/// limb meshes, an R15 limb group's TextureID over its colour.
+/// limb meshes and R15 MeshPart limbs, an R15 limb group's TextureID over the clothing.
 fn dress(part: &mut Part, name: &str, character: &Character) {
 	if (character.body_colors.is_some() || character.rig_type == 1)
 		&& let Some(color) = character.color(name)
@@ -965,14 +970,12 @@ fn dress(part: &mut Part, name: &str, character: &Character) {
 		if part.class != "Part" || !matches!(part.geometry, Geometry::Block) {
 			return;
 		}
-		// r-object's own limbs, scaled to the part; a CharacterMesh's mesh instead, authored at the limb's size
-		let Some((own, limb_size)) = r6_limb_mesh(name) else {
+		// the rounded limb meshes, scaled to the part (the R6 compare: Studio shows their bevels and
+		// the seams between them); a CharacterMesh's mesh instead, authored at the same size
+		let Some((mesh, initial_size)) = r6_limb_mesh(name) else {
 			return;
 		};
-		let (mesh, initial_size) = match character.limb_mesh(name) {
-			Some(limb) => (limb.mesh.clone(), limb_size),
-			None => (own.into(), Vec3::ONE),
-		};
+		let mesh = character.limb_mesh(name).map(|limb| limb.mesh.clone()).unwrap_or_else(|| mesh.into());
 		part.geometry = Geometry::MeshPart { mesh, initial_size, fidelity: 0 };
 	} else if part.class != "MeshPart" {
 		return;
@@ -984,8 +987,7 @@ fn dress(part: &mut Part, name: &str, character: &Character) {
 		if character.rig_type == 1 && part.composite.is_some() {
 			part.texture = None;
 		}
-		// An R6 CharacterMesh's own textures: the overlay covers the clothing and the base texture, which the clothing covers. (Its
-		// mesh's uv need not follow r-object's own layout of the clothing, which no documentation gives for such meshes.)
+		// An R6 CharacterMesh's own textures: the overlay covers the clothing and the base texture, which the clothing covers
 		if let Some(limb) = character.limb_mesh(name) {
 			if let Some(overlay) = &limb.overlay {
 				part.composite = None;
@@ -1524,10 +1526,10 @@ mod tests {
 			let scene = super::extract(&model.into_document());
 			scene.parts.into_iter().map(|part| (part.path.rsplit('.').next().unwrap_or_default().to_string(), part.body_part, part.geometry.clone())).collect::<Vec<_>>()
 		};
-		// R6 by default: Torso and Head are limbs, the Torso drawn as r-object's own torso mesh
+		// R6 by default: Torso and Head are limbs, the Torso drawn as Studio's rounded torso mesh
 		let r6 = scene(None, "Humanoid");
 		assert_eq!(r6.iter().filter(|(_, body, _)| *body == Some(0)).map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), ["Torso", "Head"]);
-		assert!(matches!(&r6[0].2, Geometry::MeshPart { mesh, .. } if mesh == crate::render::own_art::R6_LIMBS[0]));
+		assert!(matches!(&r6[0].2, Geometry::MeshPart { mesh, .. } if mesh.ends_with("torso.mesh")));
 		let r15 = scene(Some(1), "Humanoid");
 		assert_eq!(r15.iter().filter(|(_, body, _)| *body == Some(1)).map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), ["UpperTorso", "Head"]);
 		assert!(matches!(r15[0].2, Geometry::Block));
@@ -1861,10 +1863,26 @@ mod tests {
 				_ => assert_eq!(composite, None, "{name}"),
 			}
 		}
-		// R15: where the template's faces lie on an R15 body's meshes is not documented, so its parts draw no clothing (their
-		// TextureID alone makes a composite: r15_limb_groups_share_a_texture_and_a_colour)
+		// R15: a shirt dresses the torso and arms, pants the torso and legs, the graphic the torso
 		for (name, composite) in dressed(1, &["UpperTorso", "LowerTorso", "LeftLowerArm", "RightFoot", "Head"], &["Shirt", "Pants", "ShirtGraphic"]) {
-			assert_eq!(composite, None, "{name}");
+			let expected = match name.as_str() {
+				"UpperTorso" | "LowerTorso" => Some((Layout::R15Torso, shirt.clone(), pants.clone(), true)),
+				"LeftLowerArm" => Some((Layout::R15LeftArm, shirt.clone(), None, false)),
+				"RightFoot" => Some((Layout::R15RightLeg, None, pants.clone(), false)),
+				_ => None,
+			};
+			assert_eq!(composite, expected, "{name}");
+		}
+		// R15 Pants without a Shirt dress the torso and the legs, and leave the arms bare (Studio's R15
+		// rig in AvatarEditor.png or grid16.png pants, r-object's old r15-pants cases, in Studio 0.749's
+		// edit view and a 0.747 client, 2026-12-04; notes/render.md "Clothing")
+		for (name, composite) in dressed(1, &["UpperTorso", "LeftLowerArm", "RightFoot"], &["Pants"]) {
+			let expected = match name.as_str() {
+				"UpperTorso" => Some((Layout::R15Torso, None, pants.clone(), false)),
+				"RightFoot" => Some((Layout::R15RightLeg, None, pants.clone(), false)),
+				_ => None,
+			};
+			assert_eq!(composite, expected, "{name}");
 		}
 	}
 
@@ -1937,9 +1955,9 @@ mod tests {
 		assert_eq!(part("Head").color, glam::Vec3::new(1.0, 0.0, 0.0));
 		assert_eq!(part("Torso").color, glam::Vec3::new(0.0, 1.0, 0.0));
 		assert!((part("Left Arm").color - glam::Vec3::new(253.0, 234.0, 141.0) / 255.0).length() < 1e-3);
-		// the torso draws its CharacterMesh, the arm r-object's own limb; neither is composited
+		// the torso draws its CharacterMesh, the arm its rounded limb mesh; neither is composited
 		assert!(matches!(&part("Torso").geometry, Geometry::MeshPart { mesh, .. } if mesh == "rbxassetid://48112070"));
-		assert!(matches!(&part("Left Arm").geometry, Geometry::MeshPart { mesh, .. } if mesh == crate::render::own_art::R6_LIMBS[1]));
+		assert!(matches!(&part("Left Arm").geometry, Geometry::MeshPart { mesh, .. } if mesh.ends_with("leftarm.mesh")));
 		assert!(scene.parts.iter().all(|part| part.composite.is_none()));
 	}
 

@@ -1,4 +1,4 @@
-//! Pre-2022 Plastic's grain, made here and never read from a Roblox install. The documentation says of it only that "The default
+//! Pre-2022 Plastic's grain, for a machine without a Roblox install to read its own from (own_art). The documentation says of it only that "The default
 //! Plastic material has a very light texture, while the SmoothPlastic material has no texture at all" (reference/engine/classes/BasePart,
 //! Material), so what the grain looks like is r-object's own choice: low round bumps of four widths over one another, the widest
 //! about a tenth of a tile across, the same on every machine. It is the normal map of one tile, and tiles join: mesh.wgsl repeats it

@@ -180,8 +180,8 @@ pub struct BuiltInTextures {
 	pub studs_per_tile: f32,
 	/// The Organic pattern's noise frequency (noise uv per tile), when it tiles with it.
 	pub organic: Option<f32>,
-	/// The texture is a map of 4 x 4 tiles, a quarter of it a side; r-object's own index picks the tile of every
-	/// quarter-tile cell of the surface (render::wang_index).
+	/// The texture is a 4 x 4 atlas of quarter-tile cells; Studio's wang index picks the atlas cell
+	/// of every quarter-tile cell of the surface (the pre-2022 packs with `<tiling>2</tiling>`).
 	pub wang: bool,
 	pub far: Option<FarTiling>,
 	/// The normal map's far tiling: Foil's crumples, in both generations, blend into 4 x larger tiles with view depth
@@ -471,7 +471,7 @@ const TEXTURES_PRE2022: [(u32, BuiltInTextures); 18] = [
 	(1568, BuiltInTextures { normal_strength: GLASS_PRE2022_NORMAL_STRENGTH, ..pre(1568, 4.0) }), // Glass
 ];
 
-/// A pre-2022 material's detail normal map: layer `layer` of render::detail's array, `studs_per_tile` studs a tile from the
+/// A pre-2022 material's detail normal map: layer `layer` of [`DETAIL_MAPS`], `studs_per_tile` studs a tile from the
 /// part's texture offset in the material's own face frame, its slopes times `strength` added to the material's relief.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetailNormal {
@@ -480,11 +480,14 @@ pub struct DetailNormal {
 	pub strength: f32,
 }
 
+/// The detail normal maps (render::detail holds them as one array, a layer each): Plastic's grain, the
+/// `plastic/normaldetail.dds` of the user's own Roblox install (its own levels, which keep their relief to level 3 and
+/// fade it from level 4; read without anisotropy, mesh.wgsl `detail_slopes`).
+pub const DETAIL_MAPS: [&str; 1] = ["rbxasset://textures/plastic/normaldetail.dds"];
+
 /// Which pre-2022 materials show a detail normal map over their own relief, (material, layer, studs per tile,
-/// strength): Plastic its grain, r-object's own (render::plastic_grain; read without anisotropy, mesh.wgsl
-/// `detail_slopes`). The tile's size is from white 600-stud slabs straight down from 1.5 to 200 studs under a low sun
-/// (fixtures/materials-generation.luau "detail"); the strength, of a grain that is r-object's own, is r-object's own
-/// choice.
+/// strength): white 600-stud slabs straight down from 1.5 to 200 studs under a low sun
+/// (fixtures/materials-generation.luau "detail").
 const DETAIL_PRE2022: [(u32, u32, f32, f32); 1] = [(256, 0, 1.0 / 1.3, 0.5)];
 
 /// A material's detail normal map in a place with or without the 2022 materials (only the pre-2022 set has them).
@@ -732,13 +735,14 @@ mod tests {
 		assert_eq!((far(1312, false), far(880, false)), (None, None));
 	}
 
-	/// Pre-2022 Plastic shows a detail normal map, r-object's own grain; no other material and no 2022 one has one.
+	/// Pre-2022 Plastic shows a detail normal map, the install's grain; no other material and no 2022 one has one.
 	#[test]
 	fn pre2022_plastic_shows_its_grain() {
 		let detail = detail_normal(256, false).unwrap();
 		assert_eq!((detail.layer, detail.strength), (0, 0.5));
 		assert!((detail.studs_per_tile - 0.769).abs() < 0.001);
 		assert!(detail_normal(256, true).is_none());
+		assert_eq!(DETAIL_MAPS[0], "rbxasset://textures/plastic/normaldetail.dds");
 		for material in [272, 512, 800, 816, 1536, 1088, 832, 848, 528, 1056, 1072] {
 			assert!(detail_normal(material, false).is_none(), "{material}");
 		}

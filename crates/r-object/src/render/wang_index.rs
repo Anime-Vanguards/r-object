@@ -1,4 +1,4 @@
-//! The index of the pre-2022 materials' tile maps, made here and never read from a Roblox install.
+//! The index of the pre-2022 materials' tile maps, for a machine without a Roblox install to read theirs from (own_art).
 //!
 //! The pre-2022 maps the Materials guide lists for Brick, Cobblestone, Grass, Marble and WoodPlanks (parts/materials) each hold 4 x 4
 //! tiles. Put side by side, two tiles join without a seam only where the edges that meet are of one kind, and there are two kinds
@@ -51,9 +51,9 @@ fn tiles() -> Vec<[u8; 2]> {
 		.collect()
 }
 
-/// The index as an image: a cell's column in red and its row in green, 0 to 3 as thirds of the channel.
+/// The index as an image, as an install's file holds it: a cell's column in red and its row in alpha, 0 to 3 in steps of 64.
 pub(super) fn image() -> Image {
-	Image::from_rgba8(SIDE as u32, SIDE as u32, tiles().into_iter().flat_map(|[column, row]| [column * 85, row * 85, 0, 255]).collect())
+	Image::from_rgba8(SIDE as u32, SIDE as u32, tiles().into_iter().flat_map(|[column, row]| [column * 64, 0, 0, row * 64]).collect())
 }
 
 #[cfg(test)]
@@ -115,6 +115,7 @@ mod tests {
 		let image = image();
 		assert_eq!((image.width as usize, image.height as usize), (SIDE, SIDE));
 		assert_eq!(&tiles()[..4], [[1, 0], [3, 2], [0, 2], [1, 0]]);
-		assert_eq!(&image.levels[0][..8], [85, 0, 0, 255, 255, 170, 0, 255]);
+		// (as an install's file holds them: the column in red and the row in alpha, in steps of 64)
+		assert_eq!(&image.levels[0][..8], [64, 0, 0, 0, 192, 0, 0, 128]);
 	}
 }

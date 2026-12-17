@@ -1,4 +1,4 @@
-//! The Organic pattern's noise, made here and never read from a Roblox install. The documentation says of the pattern only that it
+//! The Organic pattern's noise, for a machine without a Roblox install to read its own from (own_art). The documentation says of the pattern only that it
 //! "has less repetition, like stone or dirt" (reference/engine/enums/MaterialPattern), so what the noise holds is r-object's own
 //! choice: a gray for every texel, each as likely as any other, the same on every machine. mesh.wgsl reads it between texels and
 //! past its edges, where it wraps (organic_layers).

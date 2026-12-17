@@ -1,9 +1,8 @@
 //! Legacy effects (notes/render.md "Legacy effects"): Fire, Smoke, Sparkles, Explosion and the
 //! ForceField instance are Studio's built-in particle effects. Each becomes the ParticleEmitters
-//! that draw it, with r-object's own particle images (render::own_art: never a Roblox install's) and
-//! the measured rates, sizes, motion and light, scaled by the instance's properties; the renderer
-//! simulates and draws them as any emitter's. The file names below (fire_main.dds and the like) name
-//! the install's textures the measurements were taken with; nothing reads them any more.
+//! that draw it, with Studio's textures (`content/textures/particles`) and the measured rates,
+//! sizes, motion and light, scaled by the instance's properties; the renderer simulates and draws
+//! them as any emitter's.
 
 use glam::{Affine3A, Vec2, Vec3};
 use rbx_dom_weak::Instance;
@@ -203,7 +202,7 @@ fn fire_systems() -> Vec<System> {
 		light_emission: 0.606,
 		rot_speed: (-70.0, 70.0),
 		linear: false,
-		..System::new("flame", crate::render::own_art::FLAME)
+		..System::new("flame", "rbxasset://textures/particles/fire_main.dds")
 	};
 	// the spark's half side by age over 2.6 s; its colour cools a little at mid-life (red and green 0.82
 	// and 0.87 of blue)
@@ -224,7 +223,7 @@ fn fire_systems() -> Vec<System> {
 		white_share: 0.49,
 		rot_speed: (-65.0, 65.0),
 		linear: false,
-		..System::new("sparks", crate::render::own_art::SPARK)
+		..System::new("sparks", "rbxasset://textures/particles/fire_sparks_main.dds")
 	};
 	vec![flame, sparks]
 }
@@ -272,7 +271,7 @@ fn sparkles_systems() -> Vec<System> {
 		light_emission: 1.0,
 		rot_speed: (-90.0, 90.0),
 		linear: false,
-		..System::new("stars", crate::render::own_art::STAR)
+		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
 	let cores = System { name: "cores", stream: Some("stars"), size: stars.size.iter().map(|&(time, size)| (time, size * 0.35)).collect(), brightness: 0.37, ..stars.clone() };
 	vec![stars, cores]
@@ -325,7 +324,7 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 		rot_speed: (-10.0, 10.0),
 		light_influence: 1.0,
 		linear: false,
-		..System::new("puffs", crate::render::own_art::PUFF)
+		..System::new("puffs", "rbxasset://textures/particles/smoke_main.dds")
 	}
 }
 
@@ -350,7 +349,7 @@ fn forcefield_systems() -> Vec<System> {
 		light_emission: 1.0,
 		alpha_ramp: (0.003, 0.002),
 		linear: false,
-		..System::new(name, crate::render::own_art::SHIELD)
+		..System::new(name, "rbxasset://textures/particles/forcefield_glow_main.dds")
 	};
 	let rings = |name: &'static str, offset: f32| System {
 		rate: 10.0,
@@ -364,7 +363,7 @@ fn forcefield_systems() -> Vec<System> {
 		light_emission: 1.0,
 		rot_speed: (-180.0, 180.0),
 		spin_texture: true,
-		..System::new(name, crate::render::own_art::SWIRL)
+		..System::new(name, "rbxasset://textures/particles/forcefield_vortex_main.dds")
 	};
 	let stars = System {
 		rate: 8.0,
@@ -377,7 +376,7 @@ fn forcefield_systems() -> Vec<System> {
 		transparency: vec![(0.0, 0.3), (0.7, 0.3), (1.0, 1.0)],
 		brightness: 1.5,
 		light_emission: 1.0,
-		..System::new("stars", crate::render::own_art::STAR)
+		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
 	vec![glow("glow", 5.1, 0.29), glow("inner", 4.4, 0.12), rings("rings", 0.2), rings("pink", -0.5), stars]
 }
@@ -410,7 +409,7 @@ fn explosion_systems() -> Vec<System> {
 		transparency: opacity(&[(0.0, 1.0), (0.042, 1.0), (0.12, 0.83), (0.18, 0.45), (0.28, 0.113), (0.36, 0.047), (0.45, 0.025), (0.55, 0.013), (0.73, 0.008), (0.91, 0.003), (1.0, 0.0)]),
 		brightness: 21.0,
 		alpha_ramp: cutoff,
-		..System::new("core", crate::render::own_art::FIREBALL)
+		..System::new("core", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
 	let shell = System {
 		count: 1,
@@ -420,7 +419,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 12.9,
 		light_emission: 1.0,
 		alpha_ramp: cutoff,
-		..System::new("shell", crate::render::own_art::SHOCKWAVE)
+		..System::new("shell", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
 	};
 	let halo = System {
 		count: 1,
@@ -430,7 +429,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 3.75,
 		light_emission: 1.0,
 		alpha_ramp: cutoff,
-		..System::new("halo", crate::render::own_art::HALO)
+		..System::new("halo", "rbxasset://textures/particles/explosion01_implosion_main.dds")
 	};
 	let debris = System {
 		count: 40,
@@ -444,7 +443,7 @@ fn explosion_systems() -> Vec<System> {
 		// adding their light (Studio's show bright over the fireball, never dark)
 		light_emission: 1.0,
 		alpha_ramp: cutoff,
-		..System::new("debris", crate::render::own_art::FIREBALL)
+		..System::new("debris", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
 	let wave = System {
 		count: 1,
@@ -454,7 +453,7 @@ fn explosion_systems() -> Vec<System> {
 		brightness: 0.25,
 		light_emission: 1.0,
 		alpha_ramp: cutoff,
-		..System::new("wave", crate::render::own_art::SHOCKWAVE)
+		..System::new("wave", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
 	};
 	// in drawing order (the same centre: back to front as listed)
 	vec![halo, wave, debris, shell, core]

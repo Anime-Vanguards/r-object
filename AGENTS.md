@@ -24,7 +24,7 @@ A change may never rest on:
 - Hooks, injected code, patched programs, or a simulator or harness that runs Studio or a Roblox client with any of them, and
   anything captured with one. The only exception is the maintainers' own recordings described in the first list. Pull requests
   from anyone else may not rest on such a tool or its recordings.
-- Code, shaders, tables, fonts, textures or other data copied from a Roblox install or program.
+- Code, shaders, tables, fonts, textures or other data copied from a Roblox install or program. Reading Roblox's built-in images, meshes and fonts from the user's own install at run time is allowed, where Roblox publishes no asset id for them; copying them into this repository, a test, a fixture or a release is not.
 - Roblox's Next Generation Physics Solver (its papers, patents and notes), a two-stage primal solver (a velocity or position
   solve, then a second stage that corrects constraint error from constraint Jacobians and Hessians), or the Augmented Vertex
   Block Descent method.

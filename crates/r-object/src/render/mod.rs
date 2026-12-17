@@ -278,11 +278,11 @@ mod streaming;
 mod surface_atlas;
 pub use streaming::ReadAhead;
 mod texels;
+mod wang_index;
 mod texture_files;
 pub mod texture_pack;
 pub mod trails;
 mod voxel_field;
-mod wang_index;
 pub use downloads::downloads;
 
 use std::collections::HashMap;
@@ -1250,9 +1250,12 @@ const SKY_CUBE_TEXELS: u32 = 256;
 /// 2 of 255, 98.8-99.9 % from the images).
 const SKY_IMAGE_TEXELS: u32 = 1024;
 
-/// The mesh of SpecialMesh MeshType Head: r-object's own rounded cylinder ([`own_art`]), filling the part's smaller horizontal
-/// extent and its height.
-const HEAD_MESH: &str = own_art::HEAD;
+/// The mesh of SpecialMesh MeshType Head (the classic rounded-cylinder head).
+const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";
+/// Its scale on a part a stud across and a stud tall: the mesh is 1.198 across and 1.202 tall, the head drawn
+/// 0.958 and 0.962 (a Roblox client, 0.747: ten sizes and Scales from the front and the side, 0.798-0.801
+/// on both axes).
+const HEAD_SCALE: f32 = 0.8;
 /// How much longer than wide a surface's texture footprint is read (mesh.wgsl ANISOTROPY too): a texture of one
 /// level of grey a mip on Decals tilted 50-78 degrees reads 7.1 of 255 off a client's at 8, 7.6 at 7, 7.5 at 9,
 /// 8.1 at 16 (fixtures/oblique-textures.luau)
@@ -1327,10 +1330,18 @@ fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
+/// The Organic pattern's noise: Studio's 32 x 32 gray noise (notes/materials.md "Organic pattern").
+const ORGANIC_NOISE: &str = "rbxasset://textures/noise.dds";
+/// Studio's wang index: per cell of a Wang-tiled material (pre-2022), the atlas cell to show.
+const WANG_INDEX: &str = "rbxasset://textures/wangIndex.dds";
 /// The key of a union's mesh in the cache: one for every SmoothingAngle it is drawn at.
 fn smoothed_key(key: String, smoothing: f32) -> String {
 	if smoothing > 0.0 { format!("{key}#smooth={smoothing}") } else { key }
 }
+/// Roblox's surface atlas (Studs, Glue / Weld, Inlet, Universal), albedo and DXT5nm normal
+/// (notes/render.md "Surfaces").
+const SURFACE_ALBEDO: &str = "rbxasset://textures/plastic/diffuse.dds";
+const SURFACE_NORMAL: &str = "rbxasset://textures/plastic/normal.dds";
 
 #[cfg(test)]
 mod surface_tests {
@@ -2137,8 +2148,10 @@ struct Defaults {
 	no_clouds: wgpu::TextureView,
 	/// The cloud volume's sampler, repeating every way
 	cloud_sampler: wgpu::Sampler,
-	/// The pre-2022 tile maps' index, r-object's own ([`wang_index`])
+	/// Studio's wang index, or without an install r-object's own (own_art); 1x1 should neither load: Wang materials then
+	/// tile regularly.
 	wang_index: Solid,
+	wang: bool,
 }
 
 pub struct Renderer {
@@ -2219,7 +2232,7 @@ pub struct RendererInner {
 	/// The clouds' volumes, made the first time a view draws Terrain Clouds ([`clouds`])
 	clouds: std::sync::OnceLock<clouds::Volumes>,
 	/// The pre-2022 materials' detail normal maps, made the first time a scene draws one ([`detail`])
-	detail_maps: std::sync::OnceLock<Arc<detail::DetailMaps>>,
+	detail_maps: Mutex<Option<detail::DetailCache>>,
 	/// What kept textures' levels go up through (texture_files)
 	staging: texture_files::Staging,
 	/// The bytes of material maps a render's views must be able to save for their levels to be read
@@ -2238,10 +2251,6 @@ pub struct RendererInner {
 	cutout_bindless: Option<megabuffer::BindlessTable>,
 	/// Lazily compiled compute & render pipelines for GPU culling, effect occlusion, and particle/beam expansion
 	indirect_pipelines: Arc<indirect::IndirectPipelines>,
-	/// The surface types' shades and normals, made at their first use ([`surface_atlas`])
-	own_surfaces: std::sync::OnceLock<(Arc<GpuTexture>, Arc<GpuTexture>)>,
-	/// The Organic pattern's noise, made at its first use ([`organic_noise`])
-	own_organic: std::sync::OnceLock<Arc<GpuTexture>>,
 	/// The default sky's sun and moon ([`own_sky`]), each made at its first use.
 	own_bodies: [std::sync::OnceLock<Arc<GpuTexture>>; 2],
 	/// Optional CPU-only prewarmed resources consumed once on wake (`R_OBJECT_CPU_PREWARM=0` leaves empty)
@@ -3488,6 +3497,7 @@ pub(crate) fn test_gpu() -> Arc<Gpu> {
 
 impl Renderer {
 	pub fn new(gpu: Arc<Gpu>, assets: r_object_assets::Assets) -> Result<Self> {
+		r_object_assets::set_stand_ins(own_art::file);
 		Self::new_with_prewarm(gpu, assets, None)
 	}
 
@@ -3648,8 +3658,17 @@ impl Renderer {
 				view_formats: &[],
 			})
 			.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-		// the pre-2022 tile maps tile by r-object's own index, never a Studio install's (wang_index)
-		let wang_index = GpuTexture::upload(&gpu, "tile index", &wang_index::image(), TextureUse::Data)?;
+		let wang_index = prewarm
+			.wang_index
+			.take()
+			.or_else(|| {
+				assets
+					.fetch(WANG_INDEX)
+					.ok()
+					.and_then(|fetched| r_object_image::decode(&fetched.bytes).ok())
+					.map(|image| r_object_image::to_rgba8(&image))
+			})
+			.and_then(|image| GpuTexture::upload(&gpu, WANG_INDEX, &image, TextureUse::Data).ok());
 		let defaults = Defaults {
 			no_bloom,
 			no_sky_images,
@@ -3701,7 +3720,8 @@ impl Renderer {
 					&[0; 8],
 				)
 				.create_view(&Default::default()),
-			wang_index: wang_index.into(),
+			wang: wang_index.is_some(),
+			wang_index: wang_index.unwrap_or_else(|| GpuTexture::solid(&gpu, "no wang index", [0, 0, 0, 0], TextureUse::Data)).into(),
 		};
 		let megabuffer = megabuffer::GeometryMegabuffer::new();
 		let bindless = gpu.supports_gpu_driven().then(|| {
@@ -3807,7 +3827,7 @@ impl Renderer {
 				layers: std::sync::OnceLock::new(),
 				voxel_field: std::sync::OnceLock::new(),
 				clouds: std::sync::OnceLock::new(),
-				detail_maps: std::sync::OnceLock::new(),
+				detail_maps: Mutex::new(None),
 				staging: texture_files::Staging::new(),
 				recent_keys: Mutex::default(),
 				residency_from: std::sync::atomic::AtomicU64::new(residency::FEEDBACK_FROM),
@@ -3815,8 +3835,6 @@ impl Renderer {
 				bindless,
 				cutout_bindless,
 				indirect_pipelines,
-				own_surfaces: Default::default(),
-				own_organic: Default::default(),
 				own_bodies: Default::default(),
 				prewarm,
 				room_made: Mutex::new(None),
@@ -4929,20 +4947,11 @@ impl Renderer {
 			Some((_, snap)) => snap.stamp.stamp_uri(uri),
 			None => canonical.to_owned(),
 		};
-		// r-object's own meshes are made, never read
-		let own = own_art::mesh(uri);
-		if own.is_none()
-			&& let Some(stream) = self.mesh_stream()
-		{
+		if let Some(stream) = self.mesh_stream() {
 			return self.cost_meshes.ready(&stamped).unwrap_or_else(|| Err(stream.occluder(self, uri)));
 		}
 		self.cost_meshes.get_or_load_checked(&stamped, &self.assets, || {
 			use resources::{LoadError, LoadOutcome};
-			if let Some(mesh) = own.clone() {
-				let mesh_stats = Arc::new(crate::cost::meshes::stats_of(&mesh, 0));
-				let bytes = mesh_stats.occluder.as_ref().map_or(0, |tris| tris.len() * std::mem::size_of::<[Vec3; 3]>()) as u64 + 256;
-				return Ok(LoadOutcome { value: CachedCostMesh { stats: mesh_stats, bytes }, keep: true, offline_fallback: false });
-			}
 			let (fetched, keep) = match &local_snap {
 				Some((path, snap)) => {
 					run_test_read_hook(path);
@@ -4984,19 +4993,14 @@ impl Renderer {
 		};
 		let mut fresh_cpu: Option<(geometry::CpuMesh, u32)> = None;
 		let cache_key = format!("mesh:{stamped}");
-		// r-object's own meshes are made, never read: at once, whatever the stream
-		let own = own_art::mesh(source);
-		if own.is_none()
-			&& let Some(stream) = self.mesh_stream()
-		{
+		if let Some(stream) = self.mesh_stream() {
 			// (one on disk is read here when the draw's budget allows: drawn in this frame)
 			let ready = self.meshes.ready(&cache_key).or_else(|| stream.inline_mesh(self, uri).then(|| self.meshes.ready(&cache_key)).flatten().filter(Result::is_ok));
 			return ready.unwrap_or_else(|| Err(stream.mesh(self, uri)));
 		}
 		let loaded = self.meshes.get_or_load_checked(&cache_key, &self.assets, || {
 			use resources::{LoadError, LoadOutcome, StampProof};
-			if own.is_none()
-				&& local_snap.is_none()
+			if local_snap.is_none()
 				&& let Some(pre) = self.prewarm.take_mesh(&cache_key)
 			{
 				if let Err(err) = self.gpu_room((std::mem::size_of_val(pre.cpu.vertices.as_slice()) + std::mem::size_of_val(pre.cpu.indices.as_slice())) as u64) {
@@ -5009,31 +5013,26 @@ impl Renderer {
 				}
 				return Ok(LoadOutcome { value: uploaded, keep: true, offline_fallback: false });
 			}
-			let (mut mesh, proof, keep) = match own.clone() {
-				Some(mesh) => (mesh, StampProof::Remote, true),
-				None => {
-					let (fetched, proof, keep) = match &local_snap {
-						Some((path, snap)) => {
-							run_test_read_hook(path);
-							match self.assets.fetch_local_with_snapshot(source, path, *snap) {
-								Ok((fetched, verified)) => (fetched, if verified { StampProof::Proven(stamped.clone()) } else { StampProof::Moved }, verified),
-								Err(error) => {
-									return Err(if snap.still_unchanged(path) { LoadError::Cached(anyhow!("{error}")) } else { LoadError::Uncached(anyhow!("{error}")) });
-								}
-							}
-						}
-						None => match self.assets.fetch(source) {
-							Ok(fetched) => (fetched, StampProof::Remote, true),
-							Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
-						},
-					};
-					match r_object_mesh::decode_mesh(&fetched.bytes) {
-						Ok(mesh) => (mesh, proof, keep),
+			let (fetched, proof, keep) = match &local_snap {
+				Some((path, snap)) => {
+					run_test_read_hook(path);
+					match self.assets.fetch_local_with_snapshot(source, path, *snap) {
+						Ok((fetched, verified)) => (fetched, if verified { StampProof::Proven(stamped.clone()) } else { StampProof::Moved }, verified),
 						Err(error) => {
-							let err = anyhow!("{uri}: {error}");
-							return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
+							return Err(if snap.still_unchanged(path) { LoadError::Cached(anyhow!("{error}")) } else { LoadError::Uncached(anyhow!("{error}")) });
 						}
 					}
+				}
+				None => match self.assets.fetch(source) {
+					Ok(fetched) => (fetched, StampProof::Remote, true),
+					Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
+				},
+			};
+			let mut mesh = match r_object_mesh::decode_mesh(&fetched.bytes) {
+				Ok(mesh) => mesh,
+				Err(error) => {
+					let err = anyhow!("{uri}: {error}");
+					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 				}
 			};
 			if level > 0 && !mesh.lods.is_empty() {
@@ -5055,26 +5054,6 @@ impl Renderer {
 			self.megabuffer.register(&self.gpu, &loaded, &cpu, lod0_pos);
 		}
 		Ok(loaded)
-	}
-
-	/// The surface types' art ([`surface_atlas`]).
-	fn own_surface_maps(&self) -> Result<(Arc<GpuTexture>, Arc<GpuTexture>)> {
-		if let Some(maps) = self.own_surfaces.get() {
-			return Ok(maps.clone());
-		}
-		let [shades, normals] = surface_atlas::images();
-		let upload = |label: &str, image: &r_object_image::Image| GpuTexture::upload(&self.gpu, label, image, TextureUse::Data).map(Arc::new);
-		let maps = (upload("surface shades", &shades)?, upload("surface normals", &normals)?);
-		Ok(self.own_surfaces.get_or_init(|| maps).clone())
-	}
-
-	/// The Organic pattern's noise ([`organic_noise`]).
-	pub(super) fn own_organic_noise(&self) -> Result<Arc<GpuTexture>> {
-		if let Some(noise) = self.own_organic.get() {
-			return Ok(noise.clone());
-		}
-		let noise = Arc::new(GpuTexture::upload(&self.gpu, "organic noise", &organic_noise::image(), TextureUse::Data)?);
-		Ok(self.own_organic.get_or_init(|| noise).clone())
 	}
 
 	/// The default sky's sun or moon ([`own_sky`]).
@@ -5871,11 +5850,15 @@ impl Renderer {
 					}
 					kind::WEDGE | kind::RIGHT_ANGLE_RAMP => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 					kind::HEAD => {
-						// the classic head, sized by the part's smaller horizontal extent and its height
-						// (notes/render.md "SpecialMesh")
+						// Studio's head mesh, sized by the part's smaller horizontal extent and its height
+						// (notes/render.md "SpecialMesh"); a block until the mesh is available
 						let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
 						let vertical = size.y * abs_scale.y;
-						(self.load_mesh(HEAD_MESH)?, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal))), false)
+						match self.load_mesh(HEAD_MESH) {
+							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal) * HEAD_SCALE)), false),
+							Err(error) if error.is::<streaming::Pending>() => return Err(error),
+							Err(_) => (primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal * 0.958, vertical * 0.962, horizontal * 0.958))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false),
+						}
 					}
 					_ => (primitive(Primitive::Block), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 				}
@@ -5978,9 +5961,9 @@ impl Renderer {
 					let failures = self.failures(offline_view);
 					let missing_before = stats.missing.len();
 					let any_missing_before = stats.any_missing;
-					let (mut geometry, moving, frame, offline_fallback, all_stable, skipped_missing, live_grid) = self.prepare_geometry(scene, stats, neon_share, key.as_deref(), lease, views, defer_maps, last, clip)?;
+					let (mut geometry, moving, frame, remembered, offline_fallback, all_stable, skipped_missing, live_grid) = self.prepare_geometry(scene, stats, neon_share, key.as_deref(), lease, views, defer_maps, last, clip)?;
 					let had_failures = stats.missing.len() > missing_before || (stats.any_missing && !any_missing_before) || offline_fallback;
-					let retry = had_failures.then(|| prepared::Retry::of(failures, self.failures(offline_view))).flatten();
+					let retry = (had_failures && remembered).then(|| prepared::Retry::of(failures, self.failures(offline_view))).flatten();
 					let offline_only = offline_view && had_failures;
 					let keep = all_stable && (!had_failures || retry.is_some()) && key.as_ref().is_some_and(|key| !moving || self.preparations.repeated(key));
 					if keep && moving {
@@ -6310,13 +6293,22 @@ impl Renderer {
 		let missing_before = stats.missing.len();
 		let offline_view = self.assets.is_offline_view();
 		let offline_errors_before = offline_view.then(|| self.offline_errors());
-		// surface types draw in r-object's own art, never a Studio install's (surface_atlas)
+		// the textures loaded whole below whose levels could not be read: not a failure the texture
+		// cache remembers
+		let mut remembered = true;
+		// (without a Studio install, r-object's own art: own_art)
 		let mut surface_missing = None;
-		let surface_maps = if scene.parts.iter().any(|part| surface_groups(part) != 0) {
-			self.own_surface_maps().map_err(|error| surface_missing = Some(format!("surface types: {error:#}"))).ok()
-		} else {
-			None
-		};
+		let surface_maps = scene
+			.parts
+			.iter()
+			.any(|part| surface_groups(part) != 0)
+			.then(|| {
+				let albedo = self.surface_image(SURFACE_ALBEDO);
+				let normal = self.surface_image(SURFACE_NORMAL);
+				remembered &= self.remembered(&albedo, SURFACE_ALBEDO) && self.remembered(&normal, SURFACE_NORMAL);
+				albedo.and_then(|albedo| normal.map(|normal| (albedo, normal))).map_err(|error| surface_missing = Some(format!("surface atlas: {error:#}"))).ok()
+			})
+			.flatten();
 		let highlighted: std::collections::HashSet<usize> = scene.highlights.iter().flat_map(|highlight| highlight.parts.iter().copied()).collect();
 		let kept_glass: std::collections::HashSet<usize> = scene.kept_glass.iter().copied().collect();
 		let flags: Vec<u8> = (0..scene.parts.len()).map(|position| u8::from(highlighted.contains(&position)) | (u8::from(kept_glass.contains(&position)) << 1)).collect();
@@ -6541,9 +6533,12 @@ impl Renderer {
 			eprintln!("profile: textures {:.1} ms", phase.elapsed().as_secs_f64() * 1000.0);
 		}
 		self.memory_checkpoint("textures");
-		// Organic materials tile by r-object's own noise, never a Studio install's (organic_noise)
+		// (without a Studio install, r-object's own noise: own_art; should it not load, Organic materials tile regularly)
 		let organic = kept.iter().flatten().any(|part| part.organic) || keys.iter().any(|material| material.flags & TEX_ORGANIC != 0);
-		let organic_noise = if organic { self.own_organic_noise().map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok() } else { None };
+		let organic_noise = organic.then(|| self.surface_image(ORGANIC_NOISE)).and_then(|noise| {
+			remembered &= self.remembered(&noise, ORGANIC_NOISE);
+			noise.map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok()
+		});
 		stats.missing.extend(surface_missing);
 		stats.assets_ms = assets_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -6624,8 +6619,8 @@ impl Renderer {
 		drop(last);
 		let prepared::Layout { mut instances, draws, part_draws, draw_parts, drawn, offsets } = laid;
 		cluster_boxes(&mut instances);
-		// the detail normal maps where a part draws one (pre-2022 Plastic)
-		let detail_maps = (!scene.materials.use_2022 && instances.iter().any(|instance| instance.lobe[2] > 0.0)).then(|| self.detail_maps());
+		// the detail normal maps where a part draws one (pre-2022 Plastic, Concrete, Slate and Wood)
+		let detail_maps = (!scene.materials.use_2022 && instances.iter().any(|instance| instance.lobe[2] > 0.0)).then(|| self.draw_detail_maps(&mut stats.missing)).flatten();
 		if profile {
 			eprintln!("profile: parts {:.1} ms ({} of {} prepared)", phase.elapsed().as_secs_f64() * 1000.0, fresh.len(), scene.parts.len());
 		}
@@ -6731,7 +6726,7 @@ impl Renderer {
 		}
 		// What it asked for may be shared by every part (an atlas): the next frame prepares it again.
 		let whole = key.is_none() || clip.is_none_or(|clip| !clip.maps.active()) || clip.map(|clip| clip.maps.requests()) == requests_before;
-		Ok((prepared, moving, frame, offline_fallback, all_stable && whole, skipped_missing, live_grid))
+		Ok((prepared, moving, frame, remembered, offline_fallback, all_stable && whole, skipped_missing, live_grid))
 	}
 
 	/// The pipeline cache to disk at a clip's end, its frames having left it ([`ClipKept`]).
@@ -6744,6 +6739,16 @@ impl Renderer {
 	/// Monotonic count of offline-view misses and isolated fallbacks across the preparation caches.
 	fn offline_errors(&self) -> u64 {
 		self.meshes.offline_errors() + self.textures.offline_errors() + self.packs.offline_errors() + self.skins.sources.offline_errors()
+	}
+
+	/// Whether a texture [`Renderer::load_whole`] gave (`loaded`) loaded, or failed as the texture cache
+	/// remembers (not its levels: the GPU's memory, its file), so a kept preparation may stand on the
+	/// failure until it is retried (prepared::Retry).
+	fn remembered<T>(&self, loaded: &Result<T>, uri: &str) -> bool {
+		if self.surface_stream().is_some() {
+			return loaded.is_ok() || self.textures.failed(&(content_key(uri), TextureUse::Data));
+		}
+		loaded.is_ok() || self.load_texture(uri, TextureUse::Data).is_err()
 	}
 
 	/// What the resource caches a scene's preparation loads through remember of failed loads now
@@ -6928,8 +6933,8 @@ impl Renderer {
 				flags &= !(TEX_COLOR | TEX_ALPHA_OVERLAY);
 			}
 			let part_index = draws.len() as u32;
-			// the classic head's mesh
-			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. });
+			// Studio's head mesh (not the cylinder drawn while it is unavailable)
+			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. }) && !Arc::ptr_eq(&mesh, &self.primitives[&Primitive::Cylinder]);
 			// decals project onto the box of what is drawn (a SpecialMesh head's mesh, not the part's
 			// 2-stud box), normalised to -0.5..0.5
 			let (box_min, box_max) = transformed_bounds(&local, mesh.bounds);
@@ -11120,7 +11125,7 @@ impl Renderer {
 				if textures.random_offset {
 					material.offset = part_offset(part);
 				}
-				if textures.wang {
+				if textures.wang && self.defaults.wang {
 					material.flags |= TEX_WANG;
 				}
 				if let Some(far) = textures.far {
@@ -11493,9 +11498,10 @@ type PartMesh = Result<((Arc<GpuMesh>, Affine3A, bool), bool)>;
 /// A fresh part's position in the scene and the rest of its inputs to [`Renderer::prepare_part`].
 type PartInput = (usize, PartMesh, PartMaterial, Vec<String>, Option<Part>);
 
-/// [`Renderer::prepare_geometry`]'s geometry and, in order, whether it moves, the frame's pieces, whether an offline
-/// stand-in drew, whether every part was stable and whether missing parts were skipped.
-type GeometryOutcome = (prepared::PreparedGeometry, bool, Option<prepared::FramePieces>, bool, bool, bool, Option<Box<LiveGrid>>);
+/// [`Renderer::prepare_geometry`]'s geometry and, in order, whether it moves, the frame's pieces, whether it
+/// was remembered, whether an offline stand-in drew, whether every part was stable and whether missing parts
+/// were skipped.
+type GeometryOutcome = (prepared::PreparedGeometry, bool, Option<prepared::FramePieces>, bool, bool, bool, bool, Option<Box<LiveGrid>>);
 
 /// The sky's light for [`Renderer::upload_environment`]: its ambient cube, and what the shown haze adds to the
 /// reflected sky's ([`environment::AtmosphereSky::light_over`]) with the reflected Atmosphere.
@@ -14761,7 +14767,7 @@ mod composited_body_part_tests {
 			adorned: None,
 			referent: None,
 		};
-		let mesh = || Geometry::MeshPart { mesh: own_art::R6_LIMBS[0].into(), initial_size: Vec3::ONE, fidelity: 0 };
+		let mesh = || Geometry::MeshPart { mesh: "rbxasset://avatar/meshes/torso.mesh".into(), initial_size: Vec3::new(2.0, 2.0, 1.0), fidelity: 0 };
 		let head_mesh = || Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, mesh: None, scale: Vec3::ONE, offset: Vec3::ZERO };
 		assert!(drawn_composited(&part("Torso", "Part", Some(0), mesh())));
 		assert!(drawn_composited(&part("Left Arm", "Part", Some(0), Geometry::Block)));

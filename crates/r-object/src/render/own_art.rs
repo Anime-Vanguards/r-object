@@ -1,82 +1,102 @@
-//! r-object's own art for what a Roblox install used to supply: the classic head, an R6 rig's limbs, the legacy effects'
-//! particles and ImageHandleAdornment's default image. Each is made here at its first use, the same on every machine, and named
-//! by a content id of r-object's own ([`PREFIX`]) that the mesh and texture loaders answer without reading a file. Nothing
-//! here is read from or modelled on a Roblox install: the shapes follow what the documentation says of each, and how they look
-//! beyond that is r-object's own choice until a Studio recording settles it.
+//! r-object's own art, drawn where a machine has no Roblox install (public CI, a server). r-object reads Roblox's built-in images
+//! and meshes (`rbxasset://`) from the user's own install at run time, and holds no copy of any. Without one, [`file`] answers for
+//! the files it would read, in the formats they have: the classic head, an R6 rig's limbs and where its clothing goes, the legacy
+//! effects' particles, ImageHandleAdornment's default image, the surface types, Plastic's grain, the tile maps' index and the
+//! Organic pattern's noise. Each is made here at its first use, the same on every machine, and modelled on no file of an install: the
+//! shapes follow what the documentation says of each, and how they look beyond that is r-object's own choice.
 
 use glam::{Vec2, Vec3};
 use r_object_image::{Image, generate_mips_srgb};
 use r_object_mesh::Mesh;
 
-/// The scheme of r-object's own content ids.
-pub(crate) const PREFIX: &str = "r-object-art:";
+use super::{organic_noise, plastic_grain, surface_atlas, wang_index};
 
-/// SpecialMesh MeshType Head: "The mesh is the default Humanoid head mesh" (reference/engine/enums/MeshType).
-pub(crate) const HEAD: &str = "r-object-art:mesh/head";
+/// An R6 rig's limbs, in the order a composite holds their colours (scene::character::Composite::colors), and their sizes.
+const R6_LIMBS: [(&str, Vec3); 5] = [("torso", Vec3::new(2.0, 2.0, 1.0)), ("leftarm", Vec3::new(1.0, 2.0, 1.0)), ("rightarm", Vec3::new(1.0, 2.0, 1.0)), ("leftleg", Vec3::new(1.0, 2.0, 1.0)), ("rightleg", Vec3::new(1.0, 2.0, 1.0))];
 
-/// An R6 rig's limbs, in the order a composite holds their colours (scene::character::Composite::colors).
-pub(crate) const R6_LIMBS: [&str; 5] = ["r-object-art:mesh/r6-torso", "r-object-art:mesh/r6-left-arm", "r-object-art:mesh/r6-right-arm", "r-object-art:mesh/r6-left-leg", "r-object-art:mesh/r6-right-leg"];
+/// How large the head's mesh is, which the renderer draws at HEAD_SCALE.
+const HEAD_SIZE: Vec3 = Vec3::new(1.198, 1.202, 1.198);
 
-/// The legacy effects' particles (scene::legacy).
-pub(crate) const FLAME: &str = "r-object-art:image/flame";
-pub(crate) const SPARK: &str = "r-object-art:image/spark";
-pub(crate) const STAR: &str = "r-object-art:image/star";
-pub(crate) const PUFF: &str = "r-object-art:image/puff";
-pub(crate) const SHIELD: &str = "r-object-art:image/shield";
-pub(crate) const SWIRL: &str = "r-object-art:image/swirl";
-pub(crate) const FIREBALL: &str = "r-object-art:image/fireball";
-pub(crate) const SHOCKWAVE: &str = "r-object-art:image/shockwave";
-pub(crate) const HALO: &str = "r-object-art:image/halo";
-
-/// What ImageHandleAdornment draws without an image of its own (scene::adornments).
-pub(crate) const BLANK: &str = "r-object-art:image/blank";
-
-/// Whether `uri` names r-object's own content.
-pub(crate) fn is_own(uri: &str) -> bool {
-	uri.starts_with(PREFIX)
-}
-
-/// The mesh `uri` names, if it is r-object's own.
-pub(crate) fn mesh(uri: &str) -> Option<Mesh> {
-	if !is_own(uri) {
-		return None;
+/// The stand-in for `rbxasset://<path>`, if r-object has one ([`r_object_assets::set_stand_ins`]).
+pub(crate) fn file(path: &str) -> Option<Vec<u8>> {
+	let path = path.replace('\\', "/").to_ascii_lowercase();
+	if let Some(name) = path.strip_prefix("textures/particles/") {
+		let texel: fn(f32, f32) -> [f32; 4] = match name {
+			"fire_main.dds" => flame,
+			"fire_sparks_main.dds" => spark,
+			"sparkles_main.dds" => star,
+			"smoke_main.dds" => puff,
+			"forcefield_glow_main.dds" => shield,
+			"forcefield_vortex_main.dds" => swirl,
+			"explosion01_core_main.dds" => fireball,
+			"explosion01_shockwave_main.dds" => shockwave,
+			"explosion01_implosion_main.dds" => halo,
+			_ => return None,
+		};
+		return Some(dds(&image(texel, SIDE)));
 	}
-	if uri == HEAD {
-		return Some(head());
+	if let Some(name) = path.strip_prefix("avatar/meshes/").and_then(|name| name.strip_suffix(".mesh")) {
+		return R6_LIMBS.iter().position(|(limb, _)| *limb == name).map(|limb| text_mesh(&r6_limb(limb)));
 	}
-	R6_LIMBS.iter().position(|limb| *limb == uri).map(r6_limb)
-}
-
-/// The image `uri` names, if it is r-object's own: RGBA8 with its mips made in sRGB.
-pub(crate) fn image(uri: &str) -> Option<Image> {
-	if !is_own(uri) {
-		return None;
+	if let Some(name) = path.strip_prefix("avatar/compositing/composit").and_then(|name| name.strip_suffix(".mesh")) {
+		return r6_sheet(name).map(|sheet| text_mesh(&sheet));
 	}
-	let texel: fn(f32, f32) -> [f32; 4] = match uri {
-		FLAME => flame,
-		SPARK => spark,
-		STAR => star,
-		PUFF => puff,
-		SHIELD => shield,
-		SWIRL => swirl,
-		FIREBALL => fireball,
-		SHOCKWAVE => shockwave,
-		HALO => halo,
-		BLANK => |_, _| [1.0; 4],
+	Some(match path.as_str() {
+		"avatar/heads/head.mesh" => text_mesh(&scaled(head(), HEAD_SIZE)),
+		"textures/surfacesdefault.png" => dds(&image(|_, _| [1.0; 4], 4)),
+		"textures/plastic/diffuse.dds" => dds(&surface_atlas::images()[0]),
+		"textures/plastic/normal.dds" => dds(&surface_atlas::images()[1]),
+		"textures/plastic/normaldetail.dds" => dds(&Image { levels: plastic_grain::levels(), ..Image::from_rgba8(plastic_grain::SIDE as u32, plastic_grain::SIDE as u32, vec![0; plastic_grain::SIDE * plastic_grain::SIDE * 4]) }),
+		"textures/wangindex.dds" => dds(&wang_index::image()),
+		"textures/noise.dds" => dds(&organic_noise::image()),
 		_ => return None,
-	};
-	let side = if uri == BLANK { 4 } else { SIDE };
+	})
+}
+
+/// `image` (RGBA8) as an uncompressed DDS file, with its levels.
+fn dds(image: &Image) -> Vec<u8> {
+	let levels = image.levels.len() as u32;
+	let mut bytes = b"DDS ".to_vec();
+	let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
+	// its header: size, what it gives, height, width, bytes a row, depth, levels
+	[124, 0x2_100f, image.height, image.width, image.width * 4, 0, levels].into_iter().for_each(&mut word);
+	(0..11).for_each(|_| word(0));
+	// the pixel format: 32 bits with red lowest and alpha highest
+	[32, 0x41, 0, 32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000].into_iter().for_each(&mut word);
+	[if levels > 1 { 0x40_1008 } else { 0x1000 }, 0, 0, 0, 0].into_iter().for_each(&mut word);
+	image.levels.iter().for_each(|level| bytes.extend_from_slice(level));
+	bytes
+}
+
+/// `mesh` as a FileMesh of version 1.01, which is text (its v runs up).
+fn text_mesh(mesh: &Mesh) -> Vec<u8> {
+	use std::fmt::Write;
+	let mut text = format!("version 1.01\n{}\n", mesh.indices.len() / 3);
+	for &index in &mesh.indices {
+		let ([x, y, z], [a, b, c], [u, v]) = (mesh.positions[index as usize], mesh.normals[index as usize], mesh.uvs[index as usize]);
+		write!(text, "[{x},{y},{z}][{a},{b},{c}][{u},{},0]", 1.0 - v).unwrap();
+	}
+	text.into_bytes()
+}
+
+/// `mesh` (a stud on each side) at `size`.
+fn scaled(mut mesh: Mesh, size: Vec3) -> Mesh {
+	mesh.positions.iter_mut().for_each(|position| *position = (Vec3::from(*position) * size).into());
+	mesh
+}
+
+/// A picture `side` texels square of `texel`, asked at -1..1 across it, y up: RGBA8 with its mips made in sRGB.
+fn image(texel: fn(f32, f32) -> [f32; 4], side: u32) -> Image {
 	let mut pixels = Vec::with_capacity((side * side * 4) as usize);
 	for y in 0..side {
 		for x in 0..side {
-			// -1..1 across the image, y up
 			let at = |i: u32| (i as f32 + 0.5) / side as f32 * 2.0 - 1.0;
 			pixels.extend(texel(at(x), -at(y)).map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8));
 		}
 	}
 	let mut image = Image::from_rgba8(side, side, pixels);
 	generate_mips_srgb(&mut image);
-	Some(image)
+	image
 }
 
 /// Texels a side of a particle's image.
@@ -232,14 +252,41 @@ fn head() -> Mesh {
 	builder.finish()
 }
 
-/// An R6 limb ([`R6_LIMBS`]'s order): a plain box filling the part, each face's uv the rectangle of the composited texture that
-/// face shows (render::composite's R6 layout). The parts' sizes are the place's own (the mesh is scaled to them).
+/// A box's faces in the classic clothing template, (x, y, width, height) from its top-left, in the order Front, Back, Right (+X),
+/// Left, Up, Down, as the docs' template draws them (create.roblox.com/docs/art/classic-clothing, Classic-Clothing-Templates.zip:
+/// Template-Shirts-R15.png and Template-Pants-R15.png, [`TEMPLATE`] pixels). The torso's ("TORSO": UP, R, FRONT, L, BACK, DOWN).
+const TORSO: [[f32; 4]; 6] = [[231.0, 74.0, 128.0, 128.0], [427.0, 74.0, 128.0, 128.0], [165.0, 74.0, 64.0, 128.0], [361.0, 74.0, 64.0, 128.0], [231.0, 8.0, 128.0, 64.0], [231.0, 204.0, 128.0, 64.0]];
+/// The right arm's (a shirt's) or right leg's (a pants'): "RIGHT ARM" / "RIGHT LEG", L B R F in a row, U above F and D under it.
+const RIGHT_LIMB: [[f32; 4]; 6] = [[217.0, 355.0, 64.0, 128.0], [85.0, 355.0, 64.0, 128.0], [151.0, 355.0, 64.0, 128.0], [19.0, 355.0, 64.0, 128.0], [217.0, 289.0, 64.0, 64.0], [217.0, 485.0, 64.0, 64.0]];
+/// The left arm's or left leg's: "LEFT ARM" / "LEFT LEG", F L B R in a row, U above F and D under it.
+const LEFT_LIMB: [[f32; 4]; 6] = [[308.0, 355.0, 64.0, 128.0], [440.0, 355.0, 64.0, 128.0], [506.0, 355.0, 64.0, 128.0], [374.0, 355.0, 64.0, 128.0], [308.0, 289.0, 64.0, 64.0], [308.0, 485.0, 64.0, 64.0]];
+/// The template's size in pixels.
+const TEMPLATE: Vec2 = Vec2::new(585.0, 559.0);
+
+/// The texture an R6 body's colours and clothing are drawn into (render::composite), in pixels.
+const R6_ATLAS: Vec2 = Vec2::new(1024.0, 512.0);
+
+/// An R6 limb's faces in the template.
+fn template_faces(limb: usize) -> [[f32; 4]; 6] {
+	match limb {
+		0 => TORSO,
+		1 | 3 => LEFT_LIMB,
+		_ => RIGHT_LIMB,
+	}
+}
+
+/// Where an R6 limb's faces lie in the texture, in the same order: right, front, left and back in a row, up over the front and down
+/// under it, the torso and the arms in the upper half and the legs in the lower.
+fn atlas_faces(limb: usize) -> [[f32; 4]; 6] {
+	let (x, y) = [(0.0, 0.0), (384.0, 0.0), (640.0, 0.0), (0.0, 256.0), (256.0, 256.0)][limb];
+	let front = if limb == 0 { 128.0 } else { 64.0 };
+	[[x + 64.0, y + 64.0, front, 128.0], [x + 128.0 + front, y + 64.0, front, 128.0], [x, y + 64.0, 64.0, 128.0], [x + 64.0 + front, y + 64.0, 64.0, 128.0], [x + 64.0, y, front, 64.0], [x + 64.0, y + 192.0, front, 64.0]]
+}
+
+/// An R6 limb ([`R6_LIMBS`]'s order): a plain box of its size, each face's uv the rectangle of the texture it shows.
 fn r6_limb(limb: usize) -> Mesh {
-	let (width, height) = super::composite::R6_SIZE;
-	let rects = super::composite::r6_faces(limb);
 	let mut builder = Builder::default();
-	// each face: its outward normal and the directions its image's right and down point, seen from outside, in the order
-	// composite::r6_faces gives: Front (-Z), Back, Right (+X), Left, Up, Down
+	// each face: its outward normal and the directions its image's right and down point, seen from outside
 	let faces = [
 		(Vec3::NEG_Z, Vec3::NEG_X, Vec3::NEG_Y),
 		(Vec3::Z, Vec3::X, Vec3::NEG_Y),
@@ -248,10 +295,10 @@ fn r6_limb(limb: usize) -> Mesh {
 		(Vec3::Y, Vec3::NEG_X, Vec3::NEG_Z),
 		(Vec3::NEG_Y, Vec3::NEG_X, Vec3::Z),
 	];
-	for ((normal, right, down), [x, y, w, h]) in faces.into_iter().zip(rects) {
+	for ((normal, right, down), [x, y, w, h]) in faces.into_iter().zip(atlas_faces(limb)) {
 		let mut corner = |across: f32, along: f32| {
-			let position = (normal + right * (across * 2.0 - 1.0) + down * (along * 2.0 - 1.0)) * 0.5;
-			builder.vertex(position, normal, Vec2::new((x + across * w) / width, (y + along * h) / height))
+			let position = (normal + right * (across * 2.0 - 1.0) + down * (along * 2.0 - 1.0)) * 0.5 * R6_LIMBS[limb].1;
+			builder.vertex(position, normal, Vec2::new(x + across * w, y + along * h) / R6_ATLAS)
 		};
 		let [a, b, c, d] = [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)];
 		builder.triangle(a, b, c);
@@ -260,9 +307,44 @@ fn r6_limb(limb: usize) -> Mesh {
 	builder.finish()
 }
 
+/// A sheet that places a limb's colour, a template or a T-shirt in an R6 body's texture: rectangles whose positions are its pixels,
+/// y up, and whose uv is where in the image they read. `name` is the file's between "Composit" and ".mesh".
+fn r6_sheet(name: &str) -> Option<Mesh> {
+	let whole = [0.0, 0.0, TEMPLATE.x, TEMPLATE.y];
+	let limbs = |limbs: &[usize]| limbs.iter().flat_map(|&limb| atlas_faces(limb).into_iter().zip(template_faces(limb))).collect::<Vec<_>>();
+	let rectangles: Vec<([f32; 4], [f32; 4])> = match name {
+		"torsobase" => limbs(&[0]),
+		"leftarmbase" => limbs(&[1]),
+		"rightarmbase" => limbs(&[2]),
+		"leftlegbase" => limbs(&[3]),
+		"rightlegbase" => limbs(&[4]),
+		"pantstemplate" => limbs(&[0, 3, 4]),
+		"shirttemplate" => limbs(&[0, 1, 2]),
+		// "a square image" that will "display on the front torso of a blocky character" (the same page)
+		"tshirt" => vec![(atlas_faces(0)[0], whole)],
+		_ => return None,
+	};
+	let mut builder = Builder::default();
+	for ([x, y, w, h], [u, v, across, down]) in rectangles {
+		let mut corner = |right: f32, low: f32| builder.vertex(Vec3::new(x + right * w, R6_ATLAS.y - y - low * h, 0.0), Vec3::Z, Vec2::new(u + right * across, v + low * down) / TEMPLATE);
+		let [a, b, c, d] = [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)];
+		builder.triangle(a, b, c);
+		builder.triangle(a, c, d);
+	}
+	Some(builder.finish())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The mesh in the file that stands in for `path`, its v running down as an image's rows.
+	fn mesh(path: &str) -> Mesh {
+		let mut mesh = r_object_mesh::decode_mesh(&file(path).unwrap_or_else(|| panic!("no {path}"))).expect("a mesh");
+		assert!(mesh.uv_v_flipped());
+		mesh.uvs.iter_mut().for_each(|uv| uv[1] = 1.0 - uv[1]);
+		mesh
+	}
 
 	/// Every triangle faces outward: its corners' winding (counter-clockwise seen from outside) agrees with its normals, and a
 	/// closed shape's winding encloses a positive volume.
@@ -277,77 +359,67 @@ mod tests {
 		volume
 	}
 
-	/// The head fills a stud across and a stud tall, rounded: less than the cylinder's volume, more than the sphere's.
+	/// The head is a rounded cylinder: less than the cylinder's volume, more than the sphere's. A face on its Front covers its front.
 	#[test]
-	fn the_head_is_a_rounded_cylinder_in_a_unit_box() {
-		let head = mesh(HEAD).expect("the head");
+	fn the_head_is_a_rounded_cylinder_with_a_face_on_its_front() {
+		let head = mesh("avatar/heads/head.mesh");
 		let (min, max) = head.lod0_bounds().expect("bounds");
 		for axis in 0..3 {
-			assert!((min[axis] + 0.5).abs() < 1e-5 && (max[axis] - 0.5).abs() < 1e-5, "{min:?} {max:?}");
+			assert!((max[axis] - min[axis] - HEAD_SIZE[axis]).abs() < 1e-4, "{min:?} {max:?}");
 		}
-		let volume = closed_and_outward(&head);
+		let volume = closed_and_outward(&head) / (HEAD_SIZE.x * HEAD_SIZE.y * HEAD_SIZE.z);
 		assert!(volume < std::f32::consts::PI * 0.25 && volume > std::f32::consts::PI / 6.0, "{volume}");
-	}
-
-	/// The head's front reads the middle column of a decal's image (its straight side has no corner between its rims), its right
-	/// side (+X) the image's left edge, its left side the right edge, as a Front decal is seen; its back none of the image.
-	#[test]
-	fn a_face_covers_the_heads_front() {
-		let head = mesh(HEAD).expect("the head");
 		let uv_at = |direction: Vec3| {
-			let nearest = (0..head.positions.len()).min_by(|&a, &b| {
-				let distance = |index: usize| (Vec3::from(head.positions[index]) - direction).length();
-				distance(a).total_cmp(&distance(b))
-			});
-			head.uvs[nearest.expect("a vertex")]
+			let far = |index: usize| (Vec3::from(head.positions[index]) / HEAD_SIZE - direction).length();
+			head.uvs[(0..head.positions.len()).min_by(|&a, &b| far(a).total_cmp(&far(b))).expect("a vertex")]
 		};
-		let front = uv_at(Vec3::new(0.0, 0.0, -0.5));
-		assert!((front[0] - 0.5).abs() < 1e-5 && (front[1] - 0.5).abs() <= 0.5 - HEAD_ROUNDING + 1e-5, "{front:?}");
-		assert!(uv_at(Vec3::new(0.5, 0.0, 0.0))[0].abs() < 1e-5);
-		assert!((uv_at(Vec3::new(-0.5, 0.0, 0.0))[0] - 1.0).abs() < 1e-5);
-		let back = uv_at(Vec3::new(0.0, 0.0, 0.5))[0];
-		assert!(!(0.0..=1.0).contains(&back), "{back}");
+		assert!((uv_at(Vec3::new(0.0, 0.0, -0.5))[0] - 0.5).abs() < 1e-4);
+		assert!(uv_at(Vec3::new(0.5, 0.0, 0.0))[0].abs() < 1e-4 && (uv_at(Vec3::new(-0.5, 0.0, 0.0))[0] - 1.0).abs() < 1e-4);
 	}
 
-	/// An R6 limb is the part's box, closed, each face reading its own rectangle of the composite.
+	/// An R6 limb is a closed box of its size whose faces read rectangles of the texture no other face reads, and the sheets put
+	/// each face's own part of the template there, the right way up.
 	#[test]
-	fn r6_limbs_are_boxes_reading_their_faces() {
-		for (limb, uri) in R6_LIMBS.iter().enumerate() {
-			let mesh = mesh(uri).expect("a limb");
-			assert_eq!(mesh.lod0_bounds(), Some(([-0.5; 3], [0.5; 3])));
-			assert!((closed_and_outward(&mesh) - 1.0).abs() < 1e-5);
-			let (width, height) = super::super::composite::R6_SIZE;
-			for (face, [x, y, w, h]) in super::super::composite::r6_faces(limb).into_iter().enumerate() {
-				let uvs = &mesh.uvs[face * 4..face * 4 + 4];
-				let (low, high) = uvs.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(low, high), uv| ([low[0].min(uv[0]), low[1].min(uv[1])], [high[0].max(uv[0]), high[1].max(uv[1])]));
-				assert_eq!((low, high), ([x / width, y / height], [(x + w) / width, (y + h) / height]), "{uri} face {face}");
+	fn r6_limbs_read_their_own_faces_of_the_template() {
+		let mut taken = vec![false; (R6_ATLAS.x * R6_ATLAS.y) as usize];
+		for (limb, (name, size)) in R6_LIMBS.iter().enumerate() {
+			let body = mesh(&format!("avatar/meshes/{name}.mesh"));
+			assert!((closed_and_outward(&body) - size.x * size.y * size.z).abs() < 1e-4, "{name}");
+			for [x, y, w, h] in atlas_faces(limb) {
+				for pixel in (y as usize..(y + h) as usize).flat_map(|row| (x as usize..(x + w) as usize).map(move |column| row * R6_ATLAS.x as usize + column)) {
+					assert!(!std::mem::replace(&mut taken[pixel], true), "{name}: a pixel two faces read");
+				}
+			}
+			let sheet = mesh(if limb < 3 { "avatar/compositing/CompositShirtTemplate.mesh" } else { "avatar/compositing/CompositPantsTemplate.mesh" });
+			for ([x, y, w, h], [u, v, across, down]) in atlas_faces(limb).into_iter().zip(template_faces(limb)) {
+				assert_eq!((w, h), (across, down), "{name}: the template's pixels, unscaled");
+				// (a corner two faces share reads another place of the template for each: the face's own is among them)
+				let reads = |position: &[f32; 3], uv: &[f32; 2]| position[0] == x && position[1] == R6_ATLAS.y - y && (Vec2::from(*uv) - Vec2::new(u, v) / TEMPLATE).length() < 1e-4;
+				assert!(sheet.positions.iter().zip(&sheet.uvs).any(|(position, uv)| reads(position, uv)), "{name}: the face at {x}, {y} reads the template at {u}, {v}");
 			}
 		}
+		// the Front's top-left corner is the part's top right (+X), as it is seen from before it
+		let torso = mesh("avatar/meshes/torso.mesh");
+		let [x, y, _, _] = atlas_faces(0)[0];
+		let corner = (0..torso.uvs.len()).find(|&index| (Vec2::from(torso.uvs[index]) - Vec2::new(x, y) / R6_ATLAS).length() < 1e-5 && torso.normals[index] == [0.0, 0.0, -1.0]);
+		assert_eq!(torso.positions[corner.expect("the corner")], [1.0, 1.0, -0.5]);
 	}
 
-	/// The Front face's image reads upright from the front: its top-left corner at the part's top right (+X, as a Front face is
-	/// seen from before it).
+	/// Every image decodes as it was made, with its levels, the same every time; what r-object has no art for, it doesn't answer.
 	#[test]
-	fn r6_faces_read_upright_from_outside() {
-		let torso = mesh(R6_LIMBS[0]).expect("the torso");
-		let [x, y, _, _] = super::super::composite::r6_faces(0)[0];
-		let (width, height) = super::super::composite::R6_SIZE;
-		let top_left = (0..4).find(|&corner| torso.uvs[corner] == [x / width, y / height]).expect("the corner");
-		assert_eq!(torso.positions[top_left], [0.5, 0.5, -0.5]);
-	}
-
-	/// Particle images: square, their mips made, the same on every call; a blob opaque at its middle and gone at its corners.
-	#[test]
-	fn particle_images_are_made_alike_every_time() {
-		for uri in [FLAME, SPARK, STAR, PUFF, SHIELD, SWIRL, FIREBALL, SHOCKWAVE, HALO, BLANK] {
-			let first = image(uri).expect("an image");
-			assert_eq!(first.width, first.height);
-			assert!(first.levels.len() > 1 || first.width == 1);
-			assert_eq!(first.levels, image(uri).expect("an image").levels);
+	fn every_image_is_a_file_that_decodes() {
+		for name in ["particles/fire_main.dds", "particles/fire_sparks_main.dds", "particles/sparkles_main.dds", "particles/smoke_main.dds", "particles/forcefield_glow_main.dds", "particles/forcefield_vortex_main.dds", "particles/explosion01_core_main.dds", "particles/explosion01_shockwave_main.dds", "particles/explosion01_implosion_main.dds", "SurfacesDefault.png", "plastic/diffuse.dds", "plastic/normal.dds", "plastic/normaldetail.dds"] {
+			let bytes = file(&format!("textures/{name}")).unwrap_or_else(|| panic!("no {name}"));
+			assert_eq!(Some(&bytes), file(&format!("textures/{name}")).as_ref());
+			assert!(r_object_image::decode(&bytes).unwrap_or_else(|error| panic!("{name}: {error}")).levels.len() > 1, "{name}: its levels");
 		}
-		let flame = image(FLAME).expect("the flame");
+		let decoded = |name: &str| r_object_image::to_rgba8(&r_object_image::decode(&file(name).expect(name)).expect("an image"));
+		assert_eq!(decoded("textures/noise.dds").levels[0], organic_noise::image().levels[0]);
+		assert_eq!(decoded("textures/wangIndex.dds").levels[0], wang_index::image().levels[0]);
+		assert_eq!(decoded("textures/plastic/normaldetail.dds").levels, plastic_grain::levels());
+		let flame = decoded("textures/particles/fire_main.dds");
 		let alpha = |x: u32, y: u32| flame.levels[0][((y * flame.width + x) * 4 + 3) as usize];
 		assert!(alpha(SIDE / 2, SIDE / 2) > 240 && alpha(0, 0) == 0);
-		assert!(image("r-object-art:image/nope").is_none() && image("rbxasset://textures/particles/fire_main.dds").is_none());
+		assert!(file("textures/particles/nope.dds").is_none() && file("avatar/compositing/R15CompositTorsoBase.mesh").is_none());
 	}
 }

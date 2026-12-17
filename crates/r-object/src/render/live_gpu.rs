@@ -19,7 +19,7 @@ use super::gpu_scene::{self, GpuScene, InstanceSlot, SlotBounds};
 use super::highlights::PreparedHighlights;
 use super::ids::IdPipelines;
 use super::{
-	ClipKept, DrawItem, EffectBindings, GPU_FULL, InstanceData, LightData, MaterialKey, PartContext, PartInput, PartMaterial, PartMesh, Renderer,
+	ClipKept, DrawItem, EffectBindings, GPU_FULL, InstanceData, LightData, MaterialKey, ORGANIC_NOISE, PartContext, PartInput, PartMaterial, PartMesh, Renderer,
 	TEX_DECAL, TEX_DECAL_FACE_ONLY, TEX_DECAL_MESH_UV, TEX_DECAL_TILED, TEX_ORGANIC, TextureUse, ViewRequest, grid_sun_for, light_box, light_grid_enabled, lightgrid, names_local_file,
 	particles, prepared, residency, resources, reuse, sort_point, surface_groups, transformed_bounds,
 };
@@ -1307,6 +1307,9 @@ impl Renderer {
 		let started = Instant::now();
 		let offline_view = self.assets.is_offline_view();
 		if clip.maps.refresh() {
+			if clip.maps.retry_geometry() {
+				return Ok(None);
+			}
 			for (pos, prepared) in cache.geometry.parts.iter().enumerate() {
 				if prepared.streaming {
 					cache.reusable[pos] = false;
@@ -2251,7 +2254,7 @@ impl Renderer {
 			}
 			if !cache.any_organic && keys.iter().any(|m| m.flags & TEX_ORGANIC != 0) {
 				cache.any_organic = true;
-				organic_noise = self.own_organic_noise().map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok();
+				organic_noise = self.surface_image(ORGANIC_NOISE).map_err(|error| stats.missing.push(format!("Organic pattern noise: {error:#}"))).ok();
 			}
 			let inputs: Vec<PartInput> = full_reprepare.iter().copied().zip(meshes).zip(keys).zip(material_missing).zip(plain).map(|((((pos, mesh), mat), mat_missing), plain)| (pos, mesh, mat, mat_missing, plain)).collect();
 			let mut reported_guard = clip.reported_parts.lock();
@@ -2391,7 +2394,7 @@ impl Renderer {
 		// 4. Detail normal maps check (only when pre-2022 materials).
 		if !scene.materials.use_2022 && !cache.any_detail_lobe && (layout_changed || !full_reprepare.is_empty()) && cache.instances.iter().any(|inst| inst.lobe[2] > 0.0) {
 			cache.any_detail_lobe = true;
-			detail_maps = Some(self.detail_maps());
+			detail_maps = self.draw_detail_maps(&mut stats.missing);
 		}
 
 		// 5. Incremental bit-exact framing bounds + resident material maps check.

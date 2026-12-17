@@ -1,10 +1,9 @@
 //! Character compositing (notes/render.md "Characters"): a Humanoid's body colours, Pants, Shirt and
-//! ShirtGraphic drawn into the texture its body parts sample. R6 limbs ([`super::own_art`]'s boxes) read one texture laid out
-//! as two copies of the classic clothing template side by side (create.roblox.com/docs/art/classic-clothing, its
-//! Classic-Clothing-Templates.zip: 585 x 559 pixels, each face of the torso, an arm or a leg a rectangle of it): the torso and
-//! arms on the left, the legs on the right, so each face of a limb reads the template's own pixels for it. An R15 limb group's
-//! texture is its TextureID over its body colour, at the image's own size. Drawn on the CPU, once per distinct composite (the
-//! texture cache keeps it).
+//! ShirtGraphic drawn into the texture its body parts sample, with Studio's own compositing meshes
+//! (`content/avatar/compositing`). Each of those meshes is a sheet whose positions are pixels of the
+//! target texture (y up) and whose uv points into the clothing template: the R6 atlas (1024 x 512)
+//! holds every limb, R15 has one texture per limb group (the torso 388 x 272, an arm or leg 264 x
+//! 284). Drawn on the CPU, once per distinct composite (the texture cache keeps it).
 
 use anyhow::{Context, Result, anyhow};
 
@@ -98,16 +97,17 @@ struct Sheet {
 }
 
 impl Sheet {
+	fn from_mesh(mesh: &r_object_mesh::Mesh) -> Sheet {
+		let flip = mesh.uv_v_flipped();
+		let uvs = mesh.uvs.iter().map(|&[u, v]| if flip { [u, 1.0 - v] } else { [u, v] }).collect();
+		let lod = mesh.lod0();
+		let triangles = lod.chunks_exact(3).map(|tri| [tri[0], tri[1], tri[2]]).collect();
+		Sheet { positions: mesh.positions.iter().map(|p| [p[0], p[1]]).collect(), uvs, triangles }
+	}
+
 	/// A rectangle (x0, y0, x1, y1, y up) showing the whole source upright.
 	fn quad([x0, y0, x1, y1]: [f32; 4]) -> Sheet {
 		Sheet { positions: vec![[x0, y1], [x1, y1], [x1, y0], [x0, y0]], uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], triangles: vec![[0, 1, 2], [0, 2, 3]] }
-	}
-
-	/// A rectangle of the target (x, y, width, height from its top-left, in pixels of a target `units_high` tall) showing the
-	/// rectangle `[u0, v0, u1, v1]` of the source upright.
-	fn region([x, y, w, h]: [f32; 4], [u0, v0, u1, v1]: [f32; 4], units_high: f32) -> Sheet {
-		let (top, bottom) = (units_high - y, units_high - y - h);
-		Sheet { positions: vec![[x, top], [x + w, top], [x + w, bottom], [x, bottom]], uvs: vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]], triangles: vec![[0, 1, 2], [0, 2, 3]] }
 	}
 }
 
@@ -223,46 +223,77 @@ fn draw(canvas: &mut Canvas, sheet: &Sheet, units_high: f32, scale: f32, fill: &
 	}
 }
 
-/// The classic clothing template's size in pixels (create.roblox.com/docs/art/classic-clothing, Classic-Clothing-Templates.zip:
-/// Template-Shirts-R15.png and Template-Pants-R15.png).
-const TEMPLATE: (f32, f32) = (585.0, 559.0);
+/// Where a layout's T-shirt graphic goes: R6's compositing mesh, or (R15's torso, which has none) a
+/// rectangle of the texture (x0, y0, x1, y1 in mesh units, y up), the graphic upright across it.
+enum GraphicSheet {
+	None,
+	Mesh(&'static str),
+	Quad([f32; 4]),
+}
 
-/// A box's faces in the template, (x, y, width, height) from its top-left, in the order Front, Back, Right, Left, Up, Down, as
-/// the docs' template draws them: each side seen from outside with its top up, Up seen from above with the front at its bottom,
-/// Down from below with the front at its top. The torso's ("TORSO": UP, R, FRONT, L, BACK, DOWN).
-const TORSO: [[f32; 4]; 6] = [[231.0, 74.0, 128.0, 128.0], [427.0, 74.0, 128.0, 128.0], [165.0, 74.0, 64.0, 128.0], [361.0, 74.0, 64.0, 128.0], [231.0, 8.0, 128.0, 64.0], [231.0, 204.0, 128.0, 64.0]];
-/// The right arm's (a shirt's) or right leg's (a pants'): "RIGHT ARM" / "RIGHT LEG", L B R F in a row, U above F and D under it.
-const RIGHT_LIMB: [[f32; 4]; 6] = [[217.0, 355.0, 64.0, 128.0], [85.0, 355.0, 64.0, 128.0], [151.0, 355.0, 64.0, 128.0], [19.0, 355.0, 64.0, 128.0], [217.0, 289.0, 64.0, 64.0], [217.0, 485.0, 64.0, 64.0]];
-/// The left arm's or left leg's: "LEFT ARM" / "LEFT LEG", F L B R in a row, U above F and D under it.
-const LEFT_LIMB: [[f32; 4]; 6] = [[308.0, 355.0, 64.0, 128.0], [440.0, 355.0, 64.0, 128.0], [506.0, 355.0, 64.0, 128.0], [374.0, 355.0, 64.0, 128.0], [308.0, 289.0, 64.0, 64.0], [308.0, 485.0, 64.0, 64.0]];
+/// The compositing meshes of a layout: per body region its base (body colour) sheet, the sheets that
+/// place the pants and shirt templates, and the T-shirt graphic's place.
+struct Sheets {
+	size: (f32, f32),
+	bases: Vec<&'static str>,
+	pants: &'static str,
+	shirt: &'static str,
+	graphic: GraphicSheet,
+}
 
-/// The R6 composite's size in pixels: two templates side by side, the torso and the arms (a shirt's) on the left, the legs (a
-/// pants') on the right.
-pub(crate) const R6_SIZE: (f32, f32) = (TEMPLATE.0 * 2.0, TEMPLATE.1);
-
-/// An R6 limb's faces in the template (limbs in the order the torso, left arm, right arm, left leg, right leg), and how far
-/// right of the composite's left edge its copy of the template lies.
-fn r6_template(limb: usize) -> ([[f32; 4]; 6], f32) {
-	match limb {
-		0 => (TORSO, 0.0),
-		1 => (LEFT_LIMB, 0.0),
-		2 => (RIGHT_LIMB, 0.0),
-		3 => (LEFT_LIMB, TEMPLATE.0),
-		_ => (RIGHT_LIMB, TEMPLATE.0),
+fn sheets(layout: Layout) -> Sheets {
+	match layout {
+		Layout::R6 => Sheets {
+			size: (1024.0, 512.0),
+			bases: vec![
+				"rbxasset://avatar/compositing/CompositTorsoBase.mesh",
+				"rbxasset://avatar/compositing/CompositLeftArmBase.mesh",
+				"rbxasset://avatar/compositing/CompositRightArmBase.mesh",
+				"rbxasset://avatar/compositing/CompositLeftLegBase.mesh",
+				"rbxasset://avatar/compositing/CompositRightLegBase.mesh",
+			],
+			pants: "rbxasset://avatar/compositing/CompositPantsTemplate.mesh",
+			shirt: "rbxasset://avatar/compositing/CompositShirtTemplate.mesh",
+			graphic: GraphicSheet::Mesh("rbxasset://avatar/compositing/CompositTShirt.mesh"),
+		},
+		Layout::R15Torso => Sheets {
+			size: (388.0, 272.0),
+			bases: vec!["rbxasset://avatar/compositing/R15CompositTorsoBase.mesh"],
+			pants: "rbxasset://avatar/compositing/R15CompositTorsoBase.mesh",
+			shirt: "rbxasset://avatar/compositing/R15CompositTorsoBase.mesh",
+			// the template's torso front (231..359 x 74..202), where R15CompositTorsoBase puts it
+			// (characters "r15-graphic-grid")
+			graphic: GraphicSheet::Quad([2.0, 70.0, 130.0, 198.0]),
+		},
+		Layout::R15LeftArm | Layout::R15LeftLeg => Sheets {
+			size: (264.0, 284.0),
+			bases: vec!["rbxasset://avatar/compositing/R15CompositLeftArmBase.mesh"],
+			pants: "rbxasset://avatar/compositing/R15CompositLeftArmBase.mesh",
+			shirt: "rbxasset://avatar/compositing/R15CompositLeftArmBase.mesh",
+			graphic: GraphicSheet::None,
+		},
+		Layout::R15RightArm | Layout::R15RightLeg => Sheets {
+			size: (264.0, 284.0),
+			bases: vec!["rbxasset://avatar/compositing/R15CompositRightArmBase.mesh"],
+			pants: "rbxasset://avatar/compositing/R15CompositRightArmBase.mesh",
+			shirt: "rbxasset://avatar/compositing/R15CompositRightArmBase.mesh",
+			graphic: GraphicSheet::None,
+		},
 	}
 }
 
-/// Where each face of an R6 limb lies in the composite: (x, y, width, height) from its top-left, in pixels, in the order Front,
-/// Back, Right (+X), Left, Up, Down.
-pub(crate) fn r6_faces(limb: usize) -> [[f32; 4]; 6] {
-	let (faces, offset) = r6_template(limb);
-	faces.map(|[x, y, w, h]| [x + offset, y, w, h])
+/// Pixels of the composited texture per unit of the compositing meshes: one, as Studio's (characters
+/// "r6-grid-close": 80 % within 2 at 1, 61 % at 0.5, 72 % at 2; `R_OBJECT_TUNE_COMPOSITE_SCALE` while
+/// measuring).
+fn composite_scale() -> f32 {
+	static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+	*SCALE.get_or_init(|| std::env::var("R_OBJECT_TUNE_COMPOSITE_SCALE").ok().and_then(|value| value.parse().ok()).unwrap_or(1.0))
 }
 
-/// The sheets that draw `limb`'s faces from the same faces of a template.
-fn r6_limb_sheets(limb: usize) -> impl Iterator<Item = Sheet> {
-	let (faces, offset) = r6_template(limb);
-	faces.into_iter().map(move |[x, y, w, h]| Sheet::region([x + offset, y, w, h], [x / TEMPLATE.0, y / TEMPLATE.1, (x + w) / TEMPLATE.0, (y + h) / TEMPLATE.1], R6_SIZE.1))
+fn load_sheet(assets: &r_object_assets::Assets, uri: &str) -> Result<Sheet> {
+	let fetched = assets.fetch(uri).map_err(|error| anyhow!("{error}"))?;
+	let mesh = r_object_mesh::decode_mesh(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
+	Ok(Sheet::from_mesh(&mesh))
 }
 
 fn load_source_checked(
@@ -307,48 +338,50 @@ fn canvas_checked(
 	snapshots: &std::collections::HashMap<String, (std::path::PathBuf, r_object_assets::FileSnapshot)>,
 ) -> std::result::Result<(Canvas, bool), super::resources::LoadError> {
 	use super::resources::LoadError;
-	let mut all_verified = true;
-	let mut load = |layer: &Layer| -> std::result::Result<Source, LoadError> {
-		let (source, verified) = load_source_checked(assets, &layer.image, snapshots)?;
-		all_verified &= verified;
-		Ok(source)
-	};
-	if composite.layout != Layout::R6 {
-		// an R15 limb group: its TextureID over its body colour, at the image's own size
-		let Some(overlay) = &composite.overlay else {
-			return Err(LoadError::Cached(anyhow!("an R15 composite without a TextureID")));
-		};
-		let source = load(overlay)?;
+	let sheets = sheets(composite.layout);
+	// where a classic template's faces lie on an R15 body's meshes is in an install's files alone, and no documentation says:
+	// without one a limb group shows its TextureID over its body colour, at the image's own size, and no clothing
+	if composite.layout != Layout::R6
+		&& let Some(overlay) = &composite.overlay
+		&& sheets.bases[0].strip_prefix("rbxasset://").is_none_or(|sheet| assets.studio_file(sheet).is_none())
+	{
+		let (source, verified) = load_source_checked(assets, &overlay.image, snapshots)?;
 		let (wide, high) = (source.width as f32, source.height as f32);
 		let mut canvas = Canvas::new(source.width, source.height);
-		let color = composite.colors.first().copied().unwrap_or([1.0; 3]);
-		draw(&mut canvas, &Sheet::quad([0.0, 0.0, wide, high]), high, 1.0, &Fill::Solid(color));
-		draw(&mut canvas, &Sheet::quad([0.0, 0.0, wide, high]), high, 1.0, &Fill::Image(&source, overlay.tint));
-		return Ok((canvas, all_verified));
-	}
-	let (units_wide, units_high) = R6_SIZE;
-	let mut canvas = Canvas::new(units_wide as u32, units_high as u32);
-	for (limb, color) in composite.colors.iter().enumerate().take(5) {
-		for sheet in r6_limb_sheets(limb) {
-			draw(&mut canvas, &sheet, units_high, 1.0, &Fill::Solid(*color));
+		for fill in [Fill::Solid(composite.colors.first().copied().unwrap_or([1.0; 3])), Fill::Image(&source, overlay.tint)] {
+			draw(&mut canvas, &Sheet::quad([0.0, 0.0, wide, high]), high, 1.0, &fill);
 		}
+		return Ok((canvas, verified));
 	}
-	// pants on the torso and the legs, the shirt over them on the torso and the arms, then the T-shirt on the torso's front ("a
-	// square image" that will "display on the front torso of a blocky character": the docs' classic clothing page)
-	for (layer, limbs) in [(&composite.pants, [0, 3, 4]), (&composite.shirt, [0, 1, 2])] {
-		let Some(layer) = layer else {
-			continue;
-		};
-		let source = load(layer)?;
-		for limb in limbs {
-			for sheet in r6_limb_sheets(limb) {
-				draw(&mut canvas, &sheet, units_high, 1.0, &Fill::Image(&source, layer.tint));
-			}
-		}
+	let scale = composite_scale();
+	let (units_wide, units_high) = sheets.size;
+	let mut canvas = Canvas::new((units_wide * scale).round() as u32, (units_high * scale).round() as u32);
+	for (uri, color) in sheets.bases.iter().zip(&composite.colors) {
+		draw(&mut canvas, &load_sheet(assets, uri).map_err(LoadError::Cached)?, units_high, scale, &Fill::Solid(*color));
 	}
-	if let Some(layer) = &composite.graphic {
-		let source = load(layer)?;
-		draw(&mut canvas, &Sheet::region(r6_faces(0)[0], [0.0, 0.0, 1.0, 1.0], units_high), units_high, 1.0, &Fill::Image(&source, layer.tint));
+	// in the compositing meshes' order (their z): pants, shirt, the T-shirt, then an R15 limb group's
+	// TextureID over the whole texture (its uv are the body meshes' own)
+	let graphic = match (&composite.graphic, &sheets.graphic) {
+		(Some(layer), GraphicSheet::Mesh(uri)) => Some((layer, load_sheet(assets, uri).map_err(LoadError::Cached)?)),
+		(Some(layer), GraphicSheet::Quad(rectangle)) => Some((layer, Sheet::quad(*rectangle))),
+		_ => None,
+	};
+	let mut layers: Vec<(&Layer, Sheet)> = Vec::new();
+	if let Some(layer) = &composite.pants {
+		layers.push((layer, load_sheet(assets, sheets.pants).map_err(LoadError::Cached)?));
+	}
+	if let Some(layer) = &composite.shirt {
+		layers.push((layer, load_sheet(assets, sheets.shirt).map_err(LoadError::Cached)?));
+	}
+	layers.extend(graphic);
+	if let Some(layer) = &composite.overlay {
+		layers.push((layer, Sheet::quad([0.0, 0.0, units_wide, units_high])));
+	}
+	let mut all_verified = true;
+	for (layer, sheet) in layers {
+		let (source, verified) = load_source_checked(assets, &layer.image, snapshots)?;
+		all_verified &= verified;
+		draw(&mut canvas, &sheet, units_high, scale, &Fill::Image(&source, layer.tint));
 	}
 	Ok((canvas, all_verified))
 }
@@ -403,29 +436,7 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-	use super::{Canvas, Fill, R6_SIZE, Sheet, Source, TEMPLATE, draw, r6_faces, r6_limb_sheets};
-
-	/// Each face of an R6 limb takes the template's own pixels for it, unmoved, the legs' in the right-hand copy: a template
-	/// whose every pixel names where it lies lands in the composite with each face's pixel at the face's place there.
-	#[test]
-	fn r6_faces_take_the_templates_own_pixels() {
-		let (width, height) = (TEMPLATE.0 as u32, TEMPLATE.1 as u32);
-		let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| [(x % 256) as u8, (y % 256) as u8, ((x / 256) * 16 + y / 256) as u8, 255])).collect();
-		let source = Source { width, height, pixels };
-		for limb in 0..5 {
-			let mut canvas = Canvas::new(R6_SIZE.0 as u32, R6_SIZE.1 as u32);
-			for sheet in r6_limb_sheets(limb) {
-				draw(&mut canvas, &sheet, R6_SIZE.1, 1.0, &Fill::Image(&source, [1.0; 3]));
-			}
-			let offset = if limb >= 3 { width } else { 0 };
-			for [x, y, w, h] in r6_faces(limb) {
-				let (x, y) = (x as u32 + (w as u32) / 2, y as u32 + (h as u32) / 2);
-				let pixel = canvas.pixels[(y * canvas.width + x) as usize].map(|value| (value * 255.0).round() as u32);
-				let (sx, sy) = (x - offset, y);
-				assert_eq!(pixel, [sx % 256, sy % 256, (sx / 256) * 16 + sy / 256, 255], "limb {limb} at {x}, {y}");
-			}
-		}
-	}
+	use super::{Canvas, Fill, Sheet, Source, draw};
 
 	/// A quad of two triangles over a 6 x 4 canvas, y up, uv over the whole source.
 	fn quad() -> Sheet {

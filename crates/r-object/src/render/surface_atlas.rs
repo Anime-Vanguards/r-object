@@ -1,4 +1,4 @@
-//! The surface types' art, made here and never read from a Roblox install: from what the documentation says of each
+//! The surface types' art, drawn where there is no Roblox install to read theirs from (own_art): made here from what the documentation says of each
 //! (reference/engine/enums/SurfaceType): Studs "Adds square studs across the surface", Inlet "Adds square holes across the surface
 //! where studs would be", Universal "Adds a checker pattern to the surface using studs and inlets", Glue and Weld "Adds an "X" pattern
 //! across the surface". How large, bright and steep the marks are is r-object's own choice.

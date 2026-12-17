@@ -10,9 +10,9 @@ Throughout this page, `<state dir>` refers to the active [state directory](build
 
 Assets are downloaded from Roblox on first use and cached under `<state dir>/assets`. Before rendering a still or video, `r-object` prefetches missing scene assets concurrently via Roblox's `assetdelivery` batch endpoint (for example, fetching 615 assets for a 19.7k-part map in ~4 s instead of ~40 s sequentially).
 
-Built-in textures, skies, and avatar meshes are read directly from your local Roblox installation (Studio first, falling back to Player). Pass `--offline` to disable network access and use cached files only.
+Built-in textures, skies, and avatar meshes are read at run time from your own Roblox installation (Studio first, falling back to Player), and `r-object` ships no copy of any. Pass `--offline` to disable network access and use cached files only.
 
-- **No Roblox install:** `rbxasset://` files cannot be read, and each one says so (`no Roblox Studio or Player install found to read it from`); `R_OBJECT_ROBLOX_CONTENT` can name a Roblox `content` folder instead.
+- **No Roblox install:** `r-object` draws art of its own for studs and the other surface types, pre-2022 Plastic's grain, the pre-2022 tile maps' index, the Organic pattern's noise, the classic head, R6 limbs and their clothing, the legacy effects' particles and an `ImageHandleAdornment`'s default image (`render::own_art`). Other `rbxasset://` files cannot be read, and each one says so (`no Roblox Studio or Player install found to read it from`); `R_OBJECT_ROBLOX_CONTENT` can name a Roblox `content` folder instead.
 - **Old avatar meshes:** places still carry `rbxasset://fonts/head.mesh`, `fonts/torso.mesh` and the four limbs, which Roblox no longer installs. A Roblox client (0.747) draws a part with one of them exactly as with the file Roblox now installs (`avatar/heads/head.mesh`, `avatar/meshes/torso.mesh`, ...), so `r-object` reads that file. Other built-in files Roblox has removed (old gear meshes and textures) are not found, and the render lists them as missing.
 
 ### Refused assets

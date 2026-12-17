@@ -22,8 +22,13 @@ use r_object::scene::build::{ModelBuilder, PartSpec, cframe};
 
 const SIZE: u32 = 160;
 const SLOW_SECONDS: f64 = 5.0;
-/// r-object's own particle images (render::own_art), never a Roblox install's
-const TEXTURES: [&str; 5] = ["r-object-art:image/star", "r-object-art:image/puff", "r-object-art:image/flame", "r-object-art:image/blank", "r-object-art:image/shield"];
+const TEXTURES: [&str; 5] = [
+	"rbxasset://textures/particles/sparkles_main.dds",
+	"rbxasset://textures/particles/smoke_main.dds",
+	"rbxasset://textures/particles/fire_main.dds",
+	"rbxasset://textures/particles/SquareParticle.png",
+	"rbxasset://textures/particles/forcefield_glow_main.dds",
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {

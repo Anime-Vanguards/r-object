@@ -26,6 +26,7 @@ enum Key {
 	Image(String, TextureUse),
 	Pack(String),
 	Sky,
+	Detail,
 	Mesh(String),
 	/// (a union with the bits of its SmoothingAngle)
 	Union(String, u32),
@@ -89,7 +90,7 @@ impl Key {
 			Key::Image(uri, _) => vec![Download::Asset(downloads::key_source(uri).to_owned())],
 			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Asset(uri.clone())],
 			Key::Union(uri, _) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
-			Key::InlineUnion(..) | Key::Sky => Vec::new(),
+			Key::InlineUnion(..) | Key::Sky | Key::Detail => Vec::new(),
 		}
 	}
 }
@@ -115,6 +116,8 @@ pub(super) struct Loads {
 	requested: AtomicBool,
 	/// Every request a draw made, whether or not it was queued already.
 	requests: AtomicU64,
+	// A shared material input changed. Unlike a part map this can affect the whole scene.
+	geometry_pending: AtomicBool,
 	#[cfg(test)]
 	done: parking_lot::Condvar,
 }
@@ -170,7 +173,7 @@ impl Renderer {
 		let mut lines = loads.loaded.lock().clone();
 		if let Some(&[textures, meshes, skins]) = loads.asked_from.get().filter(|_| list_used()) {
 			// (a key that names its asset as the window asked for it: a read-ahead of it fills this same entry)
-			let named = |uri: &str| !uri.starts_with(super::composite::KEY_PREFIX) && !super::own_art::is_own(uri) && super::local_snapshot_for(uri).is_none() && super::content_key(uri) == uri;
+			let named = |uri: &str| !uri.starts_with(super::composite::KEY_PREFIX) && super::local_snapshot_for(uri).is_none() && super::content_key(uri) == uri;
 			let mut found = Vec::new();
 			found.extend(self.textures.asked_since(textures).into_iter().filter(|((uri, _), _)| named(uri)).map(|((uri, usage), at)| (Key::Image(uri, usage), at)));
 			found.extend(self.meshes.asked_since(meshes).into_iter().filter_map(|(key, at)| Some((Key::Mesh(key.strip_prefix("mesh:").filter(|uri| named(uri))?.to_owned()), at))));
@@ -184,6 +187,15 @@ impl Renderer {
 		let mut lines: Vec<_> = lines.into_iter().collect();
 		lines.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 		lines.into_iter().map(|(line, _)| line).collect()
+	}
+
+	pub(super) fn surface_image(&self, uri: &str) -> anyhow::Result<Arc<GpuTexture>> {
+		let Some(stream) = self.surface_stream() else { return self.load_whole(uri, TextureUse::Data) };
+		let result = stream.image(self, uri, TextureUse::Data);
+		if result.as_ref().is_err_and(|error| error.is::<Pending>()) {
+			stream.geometry_pending.store(true, Ordering::Release);
+		}
+		result
 	}
 
 	pub(super) fn surface_stream(&self) -> Option<&Arc<Loads>> {
@@ -333,6 +345,10 @@ impl MapStream {
 		self.loads.get().is_some_and(|loads| !self.active() || loads.changed.swap(false, Ordering::AcqRel))
 	}
 
+	pub(super) fn retry_geometry(&self) -> bool {
+		self.loads.get().is_some_and(|loads| loads.geometry_pending.swap(false, Ordering::AcqRel))
+	}
+
 	/// The threads behind the queue. Each key is first loaded from disk alone, on threads that never
 	/// wait for the network; the ones that lack a file go on to the threads that download.
 	fn workers(renderer: &Renderer, loads: &Arc<Loads>) -> mpsc::SyncSender<Key> {
@@ -376,7 +392,8 @@ impl MapStream {
 			loads.finish(&key);
 		});
 		Self::spawn(LOCAL_WORKERS, "r-object-disk", receive, loads, move |loads, key| {
-			let miss = read(loads, &key);
+			// (the detail maps are read past the caches that drop an unfinished load)
+			let miss = if matches!(key, Key::Detail) { Some(LocalMiss::Busy) } else { read(loads, &key) };
 			match (miss, &fetcher) {
 				(None, _) => loads.finish(&key),
 				(Some(LocalMiss::Download), Some(fetcher)) => {
@@ -501,6 +518,9 @@ impl Loads {
 			Key::Occluder(uri) => {
 				let _ = worker.cost_mesh(uri, &crate::cost::meshes::canonical(uri));
 			}
+			Key::Detail => {
+				worker.detail_maps(&mut Vec::new());
+			}
 			Key::Sky => {
 				let wanted = self.sky.lock().wanted.take();
 				if let Some(environment) = wanted {
@@ -532,6 +552,11 @@ impl Loads {
 	pub(super) fn defer_capture(&self) {
 		self.requests.fetch_add(1, Ordering::AcqRel);
 		self.requested.store(true, Ordering::Release);
+	}
+
+	pub(super) fn detail(self: &Arc<Self>, renderer: &Renderer) {
+		self.geometry_pending.store(true, Ordering::Release);
+		self.schedule(renderer, Key::Detail);
 	}
 
 	pub(super) fn sky(self: &Arc<Self>, renderer: &Renderer, scene: &Scene) -> Arc<super::EnvironmentMaps> {
@@ -1342,7 +1367,7 @@ mod tests {
 	}
 
 	#[test]
-	fn window_queues_local_material_files() {
+	fn window_queues_local_material_files_and_shared_atlases() {
 		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
 		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
 		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
@@ -1359,10 +1384,41 @@ mod tests {
 		for _ in 0..2 {
 			assert!(maps.pending(&renderer, "rbxasset://missing.png", TextureUse::Color, &held));
 			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml"));
+			assert!(renderer.surface_image(super::super::SURFACE_ALBEDO).err().unwrap().is::<Pending>());
 		}
-		assert_eq!(receive.try_iter().count(), 2);
+		assert_eq!(receive.try_iter().count(), 3);
 		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);
 		assert_eq!(renderer.packs.misses.load(Ordering::Relaxed), 0);
+		assert!(maps.retry_geometry());
+	}
+
+	#[test]
+	fn a_window_does_not_lock_the_detail_array_while_it_loads() {
+		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
+			return;
+		}
+		let state = std::env::temp_dir().join(format!("r-object-window-detail-{}", std::process::id()));
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let loads = Arc::new(Loads::default());
+		let (send, receive) = mpsc::sync_channel(1);
+		assert!(loads.queue.set(send).is_ok());
+		renderer.stream = Some(loads.clone());
+		let (release, wait) = mpsc::channel();
+		let (ready, start) = mpsc::channel();
+		let loader = renderer.with_assets(renderer.assets.clone());
+		let load = std::thread::spawn(move || {
+			let _held = loader.detail_maps.lock();
+			ready.send(()).unwrap();
+			wait.recv_timeout(Duration::from_secs(10)).expect("window waited for the detail maps");
+		});
+		start.recv().unwrap();
+		for _ in 0..2 {
+			assert!(renderer.draw_detail_maps(&mut Vec::new()).is_none());
+		}
+		release.send(()).unwrap();
+		load.join().unwrap();
+		assert!(matches!(receive.try_recv(), Ok(Key::Detail)));
+		assert!(loads.geometry_pending.load(Ordering::Acquire));
 	}
 
 	#[test]

@@ -446,7 +446,7 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 				}
 				"ImageHandleAdornment" => {
 					let [width, height] = props::vec2(instance, "Size", [1.0, 1.0]);
-					let image = props::content(instance, &["ImageContent", "Image"]).filter(|image| !image.eq_ignore_ascii_case(DOCUMENTED_DEFAULT_IMAGE)).unwrap_or_else(|| DEFAULT_IMAGE.into());
+					let image = props::content(instance, &["ImageContent", "Image"]).unwrap_or_else(|| DEFAULT_IMAGE.into());
 					pieces.image(at, Vec3::new(width, height, FACE_DEPTH), image, color, transparency);
 				}
 				_ => {}
@@ -487,12 +487,8 @@ fn wire_lines(text: &str) -> Vec<WireLine> {
 
 /// How deep the flat pieces are: an image, a selected face.
 const FACE_DEPTH: f32 = 0.02;
-/// What an ImageHandleAdornment without an image draws. ImageContent "defaults to rbxasset://textures/SurfacesDefault.png"
-/// (reference/engine/classes/ImageHandleAdornment), a file of a Roblox install; r-object draws its own plain white image there
-/// instead (render::own_art), which the adornment's Color3 tints.
-const DEFAULT_IMAGE: &str = crate::render::own_art::BLANK;
-/// The documented default content id, which an instance read with its class's defaults carries.
-const DOCUMENTED_DEFAULT_IMAGE: &str = "rbxasset://textures/SurfacesDefault.png";
+/// ImageHandleAdornment.ImageContent "defaults to" this one.
+const DEFAULT_IMAGE: &str = "rbxasset://textures/SurfacesDefault.png";
 
 struct Pieces<'a> {
 	path: &'a str,

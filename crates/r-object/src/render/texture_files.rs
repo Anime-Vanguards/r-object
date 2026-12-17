@@ -55,7 +55,7 @@ pub(super) fn cacheable(key: &str) -> bool {
 
 /// The local file path a texture key names (no `#` fragment, composite or mask).
 fn local_file_path(key: &str) -> Option<PathBuf> {
-	if key.contains('#') || key.starts_with(super::composite::KEY_PREFIX) || super::own_art::is_own(key) || super::downloads::key_source(key) != key {
+	if key.contains('#') || key.starts_with(super::composite::KEY_PREFIX) || super::downloads::key_source(key) != key {
 		return None;
 	}
 	match r_object_assets::ContentId::parse(key) {
@@ -488,12 +488,6 @@ impl super::Renderer {
 				None => super::composite::snapshot_layers(uri),
 			};
 			return self.composite_texture_verified(uri, &stamped_key, &snaps);
-		}
-		// r-object's own images are made, never read
-		if let Some(image) = super::own_art::image(uri) {
-			let mut texture = GpuTexture::upload(&self.gpu, uri, &image, usage).map_err(LoadError::Cached)?;
-			texture.proof = StampProof::Remote;
-			return Ok(LoadOutcome { value: texture, keep: true, offline_fallback: false });
 		}
 		let config = self.assets.config();
 		let state_dir = &config.state_dir;

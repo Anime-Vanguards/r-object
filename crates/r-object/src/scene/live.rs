@@ -2235,7 +2235,7 @@ mod tests {
 								.with_name("Sparks")
 								.with_property("Enabled", false)
 								.with_property("Rate", 20.0f32)
-								.with_property("Texture", Variant::ContentId(ContentId::from(crate::render::own_art::STAR))),
+								.with_property("Texture", Variant::ContentId(ContentId::from("rbxasset://textures/particles/sparkles_main.dds"))),
 						);
 					let target_part = InstanceBuilder::new("Part")
 						.with_name("TargetPart")
@@ -2298,7 +2298,7 @@ mod tests {
 							properties: vec![
 								(ustr("Enabled"), false.into()),
 								(ustr("Rate"), 20.0f32.into()),
-								(ustr("Texture"), Variant::ContentId(ContentId::from(crate::render::own_art::STAR))),
+								(ustr("Texture"), Variant::ContentId(ContentId::from("rbxasset://textures/particles/sparkles_main.dds"))),
 							],
 							inline_refs: Vec::new(),
 						},

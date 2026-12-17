@@ -36,7 +36,7 @@ pub const R15_BODY_PARTS: [&str; 15] = [
 /// Which composited texture of a character a body part samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layout {
-	/// R6: every limb in one texture, two copies of the classic clothing template side by side (render::composite).
+	/// R6: every limb in one 1024 x 512 atlas.
 	R6,
 	R15Torso,
 	R15LeftArm,
@@ -199,26 +199,27 @@ impl Character {
 	pub fn composite(&self, limb: &str) -> Option<Composite> {
 		let color = |name: &str| self.colors.get(name).copied().unwrap_or(Vec3::splat(163.0 / 255.0)).to_array();
 		let (layout, colors, shirt, pants) = if self.rig_type == 1 {
-			// an R15 limb's texture holds its own colour (the parts of a group share it when their colours agree) under its
-			// group's TextureID. Where a classic shirt's or pants' faces lie on an R15 body's meshes is not in the documentation
-			// (only the template is: create.roblox.com/docs/art/classic-clothing), so R15 bodies draw no clothing.
-			let layout = match limb {
-				"UpperTorso" | "LowerTorso" => Layout::R15Torso,
-				"LeftUpperArm" | "LeftLowerArm" | "LeftHand" => Layout::R15LeftArm,
-				"RightUpperArm" | "RightLowerArm" | "RightHand" => Layout::R15RightArm,
-				"LeftUpperLeg" | "LeftLowerLeg" | "LeftFoot" => Layout::R15LeftLeg,
-				"RightUpperLeg" | "RightLowerLeg" | "RightFoot" => Layout::R15RightLeg,
+			// the templates' arm blocks dress a shirt's arms and a pants' legs, their torso both, with
+			// or without the other piece; an R15 limb's texture holds its own colour (the parts of a
+			// group share it when their colours agree)
+			let (shirt, pants) = (self.shirt.as_ref(), self.pants.as_ref());
+			let (layout, shirt, pants) = match limb {
+				"UpperTorso" | "LowerTorso" => (Layout::R15Torso, shirt, pants),
+				"LeftUpperArm" | "LeftLowerArm" | "LeftHand" => (Layout::R15LeftArm, shirt, None),
+				"RightUpperArm" | "RightLowerArm" | "RightHand" => (Layout::R15RightArm, shirt, None),
+				"LeftUpperLeg" | "LeftLowerLeg" | "LeftFoot" => (Layout::R15LeftLeg, None, pants),
+				"RightUpperLeg" | "RightLowerLeg" | "RightFoot" => (Layout::R15RightLeg, None, pants),
 				_ => return None,
 			};
-			(layout, vec![color(self.representative(limb).unwrap_or(limb))], None, None)
+			(layout, vec![color(self.representative(limb).unwrap_or(limb))], shirt, pants)
 		} else {
 			if !matches!(limb, "Torso" | "Left Arm" | "Right Arm" | "Left Leg" | "Right Leg") {
 				return None;
 			}
 			(Layout::R6, ["Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"].iter().map(|name| color(name)).collect(), self.shirt.as_ref(), self.pants.as_ref())
 		};
-		// a ShirtGraphic on the torso's front
-		let graphic = (layout == Layout::R6).then(|| self.graphic.clone()).flatten();
+		// a ShirtGraphic on the torso's front, R6's or R15's (characters: r15-graphic)
+		let graphic = matches!(layout, Layout::R6 | Layout::R15Torso).then(|| self.graphic.clone()).flatten();
 		// an R15 limb group's TextureID, drawn into the composite over the clothing (blurred to the
 		// composite's resolution as a client shows it, even without clothing: fine, fineplain)
 		let overlay = (self.rig_type == 1)

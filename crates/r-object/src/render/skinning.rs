@@ -644,14 +644,6 @@ impl Renderer {
 	}
 
 	fn skin_source(&self, uri: &str, local_snap: Option<&(std::path::PathBuf, r_object_assets::FileSnapshot)>, stamped: &str) -> std::result::Result<LoadOutcome<SkinSource>, LoadError> {
-		// r-object's own meshes have no bones
-		if super::own_art::is_own(uri) {
-			return Ok(LoadOutcome {
-				value: SkinSource { vertices: Vec::new(), joints: Vec::new(), weights: Vec::new(), bones: Vec::new(), used: Vec::new(), used_bits: Vec::new(), unweighted: false, facs: None, bytes: 64, proof: StampProof::Remote },
-				keep: true,
-				offline_fallback: false,
-			});
-		}
 		let (fetched, proof, keep) = match local_snap {
 			Some((path, snap)) => {
 				super::run_test_read_hook(path);

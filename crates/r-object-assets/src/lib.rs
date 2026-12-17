@@ -119,6 +119,17 @@ pub struct AssetConfig {
 	pub store: Option<PathBuf>,
 }
 
+/// Makes the file an `rbxasset://` path names, where no install has it (`None`: nothing stands in for it).
+pub type StandIns = fn(&str) -> Option<Vec<u8>>;
+
+static STAND_INS: std::sync::OnceLock<StandIns> = std::sync::OnceLock::new();
+
+/// What every [`Assets`] of this process answers with for an `rbxasset://` file the machine's Roblox install lacks, or that has no
+/// install (r-object's own art: the renderer sets it). An install's own file always comes first. The first call stays.
+pub fn set_stand_ins(stand_ins: StandIns) {
+	let _ = STAND_INS.set(stand_ins);
+}
+
 impl AssetConfig {
 	/// Defaults with the given state dir: Studio auto-detected, online, 64 MiB memory cache,
 	/// 16 concurrent downloads, no shared state dirs, no content store.
@@ -258,6 +269,8 @@ fn reason_suffix(reason: &Option<RefusalReason>) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
 	StudioInstall,
+	/// What the renderer draws where no install has the file ([`set_stand_ins`]).
+	StandIn,
 	LocalFile,
 	DiskCache,
 	Network,
@@ -924,6 +937,9 @@ impl Assets {
 				if let Some(file) = studio.and_then(|s| s.find(path)) {
 					let bytes = std::fs::read(&file).map_err(|e| AssetError::Io(format!("{uri}: {e}")))?;
 					return Ok(Fetched { uri: uri.to_string(), bytes, source: Source::StudioInstall });
+				}
+				if let Some(bytes) = STAND_INS.get().and_then(|stand_ins| stand_ins(path)) {
+					return Ok(Fetched { uri: uri.to_string(), bytes, source: Source::StandIn });
 				}
 				Err(if studio.is_some() { AssetError::NotFound(uri.to_string()) } else { AssetError::NoInstall(uri.to_string()) })
 			}

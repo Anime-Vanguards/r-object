@@ -12,12 +12,11 @@
 @group(0) @binding(7) var<storage, read> lights: array<Light>;
 // the opaque parts' depth (ForceField's contact glow; a 1x1 placeholder without ForceField)
 @group(0) @binding(8) var scene_depth: texture_depth_2d;
-// the Organic pattern's noise, made in render::organic_noise
 @group(0) @binding(9) var organic_noise: texture_2d<f32>;
-// the surface types' art (Studs, Inlet, ...), made in render::surface_atlas: shades, and normals with x in alpha and y in green
+// Roblox's surface atlas (Studs, Inlet, ...): albedo (DXT1) and normal (DXT5nm) tiles
 @group(0) @binding(10) var surface_albedo: texture_2d<f32>;
 @group(0) @binding(11) var surface_normal: texture_2d<f32>;
-// the pre-2022 tile maps' index, made in render::wang_index
+// Studio's wang index (pre-2022 Wang-tiled materials)
 @group(0) @binding(12) var wang_index: texture_2d<f32>;
 // the pre-2022 materials' detail normal maps, x in red and y in green, a layer each (render::detail)
 @group(0) @binding(23) var detail_maps: texture_2d_array<f32>;
@@ -309,7 +308,7 @@ fn material_frame(input: VertexOutput, instance: Instance) -> MaterialFrame {
 	return frame;
 }
 
-// The Organic pattern (notes/materials.md "Organic pattern"): r-object's own noise texture, read at 0.03
+// The Organic pattern (notes/materials.md "Organic pattern"): Roblox's noise texture, read at 0.03
 // noise uv per tile on MaterialVariants (per material on built-in ones), gives k; level
 // i = floor(8 k) picks two copies of the maps, shifted by sin(3 i, 7 i) and sin(3 (i + 1), 7 (i + 1))
 // tiles, cross-faded linearly by fract(8 k) (organic-variant).
@@ -342,14 +341,16 @@ fn organic_layers(uv: vec2<f32>, tiles: vec2<f32>, instance: Instance, inst: u32
 	return layers;
 }
 
-// A pre-2022 material's texture coordinate where its map holds 4 x 4 tiles (TEX_WANG): r-object's own index
-// (render::wang_index; 128 x 128, wrapping) names the tile of every quarter-tile cell of the surface, its
-// column in red and its row in green, 0..3 as thirds of the channel. Neighbouring cells' tiles join.
+// A pre-2022 Wang-tiled material's texture coordinate: the texture is a 4 x 4 atlas of quarter-tile
+// cells, and the wang index (128 x 128, wrapping) names the atlas cell of every quarter-tile cell of
+// the surface: column in red, row in alpha, 0..3 stored as multiples of 64 (material-swatches:
+// Brick 280 of 280 indices, Cobblestone 68 of 70; whole-frame NCC 0.83-0.97).
 fn wang_uv(uv: vec2<f32>) -> vec2<f32> {
 	let cells = uv * 4.0;
 	let cell = floor(cells);
 	let texel = vec2<i32>(cell - 128.0 * floor(cell / 128.0));
-	let atlas = round(textureLoad(wang_index, texel, 0).rg * 3.0);
+	let index = textureLoad(wang_index, texel, 0);
+	let atlas = round(vec2<f32>(index.r, index.a) * (255.0 / 64.0));
 	return (atlas + cells - cell) * 0.25;
 }
 
@@ -438,11 +439,10 @@ fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 // round the LOD mixed linearly by its fraction. A client reads them so, not as `studio_mips` mixes a material map's:
 // fitted against Plastic's grain from 1.5 to 12 studs, the strength it takes is 0.41-0.50 so, and 0.37-0.74 through
 // studio_mips' narrowed mix (at 9 and 12 studs, LOD 3.2 and 3.6, where level 4 is all but flat; 0.37-4.3 through the
-// GPU's own mix). Plastic's grain (layer 0) without anisotropy, at the longer footprint's LOD, as a
+// GPU's own mix). Plastic's grain (layer 0, the install's file) without anisotropy, at the longer footprint's LOD, as a
 // MeshPart's own texture (`own_texture`); the packs' with it, as material maps: a slab 45 degrees off at 8 studs,
 // client / r-object in the finest band, Plastic 0.82-0.84 with anisotropy and 0.97-0.99 without, Slate 1.01 and 1.16,
-// Concrete 1.03 and 1.18 (two sessions). All of it was fitted while Plastic drew a Roblox install's grain; r-object's
-// own (render::plastic_grain) is read the same way.
+// Concrete 1.03 and 1.18 (two sessions).
 fn detail_slopes(inst: u32, uv: vec2<f32>, layer: i32, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
 	let size = vec2<f32>(textureDimensions(detail_maps).xy);
 	let isotropic = layer == 0;
@@ -1001,7 +1001,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 	}
 	if (surface_group != 0u) {
-		// 128 in render::surface_atlas's shades is the part's own colour, decoded with a square as part colours are
+		// decoded with a square, relative to the tile's flat background (128): stud tops 1.14x,
+		// outlines 0.69x, Inlet floors 0.41x, whatever the part colour (surfaces: flat runs)
 		let tile = surface_albedo_texel * (255.0 / 128.0);
 		base *= tile * tile;
 	}
