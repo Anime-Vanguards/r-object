@@ -181,6 +181,24 @@ fn light_range_is_clamped_to_120_studs() {
 }
 
 #[test]
+fn extending_the_light_range_changes_nothing() {
+	// reference/engine/classes/Lighting, ExtendLightRangeTo120: "this property does not change that clamp." Scripts can't set
+	// it, but files hold it.
+	let range = |extend: u32, range: f32| {
+		let mut model = ModelBuilder::new("Docs");
+		let part = model.part(&PartSpec::default());
+		model.child(part, light("PointLight", &[("Range", range.into())]));
+		let root = model.dom.root_ref();
+		model.child(root, InstanceBuilder::new("Lighting").with_property("ExtendLightRangeTo120", Enum::from_u32(extend)));
+		super::extract::extract(&model.into_document()).lights[0].range
+	};
+	// Enum.RolloutState: Default, Disabled, Enabled
+	for extend in [0, 1, 2] {
+		assert_eq!([60.0, 90.0, 120.0, 500.0].map(|studs| range(extend, studs)), [60.0, 90.0, 120.0, 120.0], "{extend}");
+	}
+}
+
+#[test]
 fn light_brightness_defaults_to_1() {
 	// reference/engine/classes/Light, Brightness: "Sets how bright the emitted light is, defaults to 1."
 	for class in ["PointLight", "SpotLight", "SurfaceLight"] {
