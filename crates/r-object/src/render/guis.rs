@@ -252,7 +252,7 @@ impl GuiKey {
 	/// (gui-surface-misc: overflow), here up to a quarter of the canvas and 8 GUI pixels; with a glyph scale,
 	/// whole pixels of its layout (r_interface::alignment, so the canvas starts on its layout's grid in r-interface's atlas)
 	/// while that keeps the image within the largest texture.
-	fn margin(&self) -> [u32; 2] {
+	pub(super) fn margin(&self) -> [u32; 2] {
 		if self.clips {
 			return [0, 0];
 		}
@@ -2521,7 +2521,7 @@ impl Renderer {
 	/// Uploads GUI images, decoded on every core, adding their textures to `textures`: into the GPU
 	/// cache those marked so (each once, however many renders ask for it), the rest for the render that
 	/// asks alone.
-	fn upload_guis(&self, images: Vec<(GuiKey, Arc<GuiImage>, bool)>, textures: &mut GuiTextures, warnings: &mut Vec<String>, skipped: &mut HashMap<GuiKey, String>) {
+	pub(super) fn upload_guis(&self, images: Vec<(GuiKey, Arc<GuiImage>, bool)>, textures: &mut GuiTextures, warnings: &mut Vec<String>, skipped: &mut HashMap<GuiKey, String>) {
 		let mut wanted = Vec::new();
 		for (key, image, cached) in images {
 			match self.gui_textures.get(&key).filter(|_| cached) {

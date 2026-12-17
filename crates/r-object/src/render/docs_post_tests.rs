@@ -1,0 +1,704 @@
+//! What Roblox's public documentation (Roblox/creator-docs at 998990ac) says the post-processing effects do to a picture, one
+//! test per documented member or rule. Pages: reference/engine/classes/PostEffect, BloomEffect, BlurEffect,
+//! ColorCorrectionEffect, ColorGradingEffect, DepthOfFieldEffect and SunRaysEffect, reference/engine/enums/TonemapperPreset,
+//! environment/post-processing-effects. The rest of them: docs_light_tests.rs.
+
+use rbx_dom_weak::InstanceBuilder;
+use rbx_dom_weak::types::{Color3, Enum, Variant};
+
+use super::docs_light_tests::{Views, grey, lighting, skybox, view};
+use super::*;
+use crate::scene::build::{ModelBuilder, PartSpec};
+
+type Properties<'a> = &'a [(&'static str, Variant)];
+type Picture = Vec<[f32; 3]>;
+
+/// Where an effect is put.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Home {
+	Lighting,
+	CurrentCamera,
+	AnotherCamera,
+	Part,
+}
+
+const SIDE: u32 = 128;
+
+fn board(name: &str, at: Vec3, size: Vec3, color: [u8; 3]) -> PartSpec {
+	PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color, cast_shadow: false, ..Default::default() }
+}
+
+/// A light board and a black one before a blue sky, off the way to the sun.
+fn boards() -> Vec<PartSpec> {
+	vec![board("Light", Vec3::new(-12.0, 0.0, -40.0), Vec3::new(14.0, 14.0, 1.0), [240, 200, 120]), board("Dark", Vec3::new(12.0, 0.0, -40.0), Vec3::new(14.0, 14.0, 1.0), [20; 3])]
+}
+
+/// `parts` lit by the ambient, the sun 30 degrees up along -Z, with `effects` in their homes.
+fn place(views: &Views, parts: &[PartSpec], effects: Vec<(Home, InstanceBuilder)>, properties: Properties) -> Scene {
+	let mut model = ModelBuilder::new("Docs");
+	let mut holder = None;
+	for part in parts {
+		holder = Some(model.part(part));
+	}
+	let root = model.dom.root_ref();
+	let workspace = model.child(root, InstanceBuilder::new("Workspace"));
+	let other = model.child(workspace, InstanceBuilder::new("Camera").with_name("Other"));
+	let current = model.child(workspace, InstanceBuilder::new("Camera"));
+	model.set(workspace, "CurrentCamera", Variant::Ref(current));
+	let mut all: Vec<(&'static str, Variant)> = vec![("ClockTime", 12.0f32.into()), ("GeographicLatitude", (-36.5f32).into()), ("Ambient", grey(0.6)), ("OutdoorAmbient", grey(0.6))];
+	all.extend(properties.iter().cloned());
+	let lit = model.child(root, lighting(&all, vec![skybox(views, [[60, 90, 160]; 6])]));
+	for (home, effect) in effects {
+		let parent = match home {
+			Home::Lighting => lit,
+			Home::CurrentCamera => current,
+			Home::AnotherCamera => other,
+			Home::Part => holder.expect("a part"),
+		};
+		model.child(parent, effect);
+	}
+	crate::scene::extract::extract(&model.into_document())
+}
+
+fn ahead() -> ViewRequest {
+	ViewRequest { width: SIDE, height: SIDE, background: Background::Sky, bloom: true, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.3, -1.0], fov: 70.0 }, ..view(Vec3::ZERO, Vec3::NEG_Z) }
+}
+
+fn effect(class: &str, properties: Properties) -> InstanceBuilder {
+	InstanceBuilder::new(class).with_properties(properties.iter().cloned())
+}
+
+/// The [`boards`] with `effects` in Lighting.
+fn with(views: &Views, effects: Vec<InstanceBuilder>) -> Picture {
+	views.draw(&place(views, &boards(), effects.into_iter().map(|effect| (Home::Lighting, effect)).collect(), &[]), &ahead())
+}
+
+/// An effect of each class that shows in the picture of the [`boards`].
+fn strong(class: &str) -> InstanceBuilder {
+	match class {
+		"BloomEffect" => effect(class, &[("Intensity", 2.0f32.into()), ("Size", 30.0f32.into()), ("Threshold", 0.0f32.into())]),
+		"BlurEffect" => effect(class, &[("Size", 24.0f32.into())]),
+		"ColorCorrectionEffect" => effect(class, &[("Saturation", (-1.0f32).into())]),
+		"ColorGradingEffect" => effect(class, &[("TonemapperPreset", Enum::from_u32(1).into())]),
+		"DepthOfFieldEffect" => effect(class, &[("FocusDistance", 5.0f32.into()), ("InFocusRadius", 1.0f32.into()), ("FarIntensity", 1.0f32.into()), ("NearIntensity", 1.0f32.into())]),
+		"SunRaysEffect" => effect(class, &[("Intensity", 0.5f32.into()), ("Spread", 0.5f32.into())]),
+		_ => panic!("{class}"),
+	}
+}
+
+/// The most any channel of any pixel differs between two pictures.
+fn apart(a: &Picture, b: &Picture) -> f32 {
+	a.iter().zip(b).flat_map(|(a, b)| (0..3).map(move |channel| (a[channel] - b[channel]).abs())).fold(0.0, f32::max)
+}
+
+/// `class` works in Lighting and in the current camera, while Enabled, and nowhere else.
+fn works_enabled_in_lighting_or_the_camera(class: &str) {
+	let views = Views::new();
+	let shown = |home: Home, enabled: bool| views.draw(&place(&views, &boards(), vec![(home, strong(class).with_property("Enabled", enabled))], &[]), &ahead());
+	let bare = with(&views, vec![]);
+	let working = shown(Home::Lighting, true);
+	assert!(apart(&working, &bare) > 10.0, "{class} in Lighting changes the picture: {}", apart(&working, &bare));
+	assert!(shown(Home::CurrentCamera, true) == working, "{class} in the current camera");
+	for home in [Home::Lighting, Home::CurrentCamera] {
+		assert!(shown(home, false) == bare, "{class} not Enabled in {home:?}");
+	}
+	for home in [Home::AnotherCamera, Home::Part] {
+		assert!(shown(home, true) == bare, "{class} in {home:?}");
+	}
+}
+
+/// What each picture's effect adds to its own bare picture, at a low and at the highest quality level.
+fn changes_with_the_quality_level(class: &str) {
+	let views = Views::new();
+	let by = |level: u32| {
+		let request = ViewRequest { quality: Some(level), ..ahead() };
+		let [bare, shown] = [vec![], vec![(Home::Lighting, strong(class))]].map(|effects| views.draw(&place(&views, &boards(), effects, &[]), &request));
+		apart(&bare, &shown)
+	};
+	let (low, high) = (by(1), by(21));
+	assert!(high > 10.0 && low < high - 5.0, "{class}: changes {low} at level 1, {high} at 21");
+}
+
+/// classes/BloomEffect: "Like other post-processing effects, BloomEffect will only work while Enabled and when
+/// parented to Lighting or Workspace.CurrentCamera."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
+#[test]
+fn bloom_works_enabled_in_lighting_or_the_camera() {
+	works_enabled_in_lighting_or_the_camera("BloomEffect");
+}
+
+/// classes/BlurEffect: "Like other post-processing effects, BlurEffect will only work while Enabled and when parented to Lighting or
+/// Workspace.CurrentCamera."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BlurEffect
+#[test]
+fn blur_works_enabled_in_lighting_or_the_camera() {
+	works_enabled_in_lighting_or_the_camera("BlurEffect");
+}
+
+/// classes/ColorCorrectionEffect: "Like other post-processing effects, ColorCorrectionEffect will only work while Enabled and when
+/// parented to Lighting or Workspace.CurrentCamera."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+#[test]
+fn color_correction_works_enabled_in_lighting_or_the_camera() {
+	works_enabled_in_lighting_or_the_camera("ColorCorrectionEffect");
+}
+
+/// classes/DepthOfFieldEffect: "Like other post-processing effects, DepthOfFieldEffect will only work while Enabled and when parented to
+/// Lighting or Workspace.CurrentCamera."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect
+#[test]
+fn depth_of_field_works_enabled_in_lighting_or_the_camera() {
+	works_enabled_in_lighting_or_the_camera("DepthOfFieldEffect");
+}
+
+/// classes/SunRaysEffect: "Like other post-processing effects, SunRaysEffect will only work while Enabled and when parented to Lighting
+/// or Workspace.CurrentCamera."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect
+#[test]
+fn sun_rays_work_enabled_in_lighting_or_the_camera() {
+	works_enabled_in_lighting_or_the_camera("SunRaysEffect");
+}
+
+/// PostEffect.Enabled: "Toggles whether or not the PostEffect is enabled."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/PostEffect
+#[test]
+fn every_post_effect_can_be_turned_off() {
+	let views = Views::new();
+	let bare = with(&views, vec![]);
+	for class in ["BloomEffect", "BlurEffect", "ColorCorrectionEffect", "ColorGradingEffect", "DepthOfFieldEffect", "SunRaysEffect"] {
+		let [on, off] = [true, false].map(|enabled| with(&views, vec![strong(class).with_property("Enabled", enabled)]));
+		assert!(on != bare && off == bare, "{class}");
+		assert!(with(&views, vec![strong(class)]) == on, "{class} is on by default");
+	}
+}
+
+/// classes/PostEffect: "They change how the world looks after it has been rendered." What each pixel shows, not what made it, is what an
+/// effect takes: a part, a see-through part, a Neon one and the sky all lose their green and blue to one red tint.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/PostEffect
+#[test]
+fn post_effects_change_the_finished_picture() {
+	let views = Views::new();
+	let mut parts = boards();
+	parts.push(PartSpec { transparency: 0.5, ..board("Glassy", Vec3::new(0.0, -6.0, -30.0), Vec3::new(8.0, 8.0, 1.0), [80, 220, 220]) });
+	parts.push(PartSpec { material: 288, ..board("Neon", Vec3::new(0.0, 20.0, -40.0), Vec3::new(6.0, 6.0, 1.0), [80, 120, 255]) });
+	let shown = |effects: Vec<(Home, InstanceBuilder)>| views.draw(&place(&views, &parts, effects, &[]), &ahead());
+	let bare = shown(vec![]);
+	let red = shown(vec![(Home::Lighting, effect("ColorCorrectionEffect", &[("TintColor", Color3::new(1.0, 0.0, 0.0).into())]))]);
+	for (index, (bare, red)) in bare.iter().zip(&red).enumerate() {
+		assert!((bare[0] - red[0]).abs() <= 1.0 && red[1] == 0.0 && red[2] == 0.0, "pixel {index}: {bare:?} turns {red:?}");
+	}
+}
+
+/// classes/PostEffect: "They do not affect GuiObjects." A ScreenGui's orange half and its half-clear edge keep their colours over a world
+/// that every effect changes.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/PostEffect
+#[test]
+fn post_effects_leave_guis_alone() {
+	use super::gui_files::GuiImage;
+	use super::guis::plan;
+	let views = Views::new();
+	let request = ViewRequest { gui_scale: Some(1.0), ..ahead() };
+	let (side, orange) = (SIDE as usize, [230u8, 120, 40, 255]);
+	let shown = |effect: Option<InstanceBuilder>| {
+		let mut scene = place(&views, &boards(), effect.into_iter().map(|effect| (Home::Lighting, effect)).collect(), &[]);
+		let mut gui = ModelBuilder::new("Gui");
+		let player_gui = gui.child(gui.model, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+		gui.child(player_gui, InstanceBuilder::new("ScreenGui").with_name("Hud").with_property("ScreenInsets", Enum::from_u32(1)));
+		scene.guis = crate::scene::extract::extract(&gui.into_document()).guis;
+		assert_eq!(scene.guis.len(), 1);
+		// (the GUI's image as r-interface would lay it out: its left half orange, the rest clear)
+		let images = plan(&scene, &request.camera.place(None, SIDE, SIDE), &request)
+			.into_iter()
+			.map(|draw| {
+				let (columns, rows) = r_interface::image_size(draw.key.canvas(), draw.key.scale(), draw.key.margin());
+				let rgba: Vec<u8> = (0..rows).flat_map(|_| (0..columns).flat_map(|column| if column < columns / 2 { orange } else { [0; 4] })).collect();
+				(draw.key, Arc::new(GuiImage::from_rgba(columns, rows, rgba).unwrap()), false)
+			})
+			.collect();
+		let (mut textures, mut warnings, mut skipped) = (Default::default(), Vec::new(), Default::default());
+		views.renderer.upload_guis(images, &mut textures, &mut warnings, &mut skipped);
+		assert!(warnings.is_empty(), "{warnings:?}");
+		let (pending, mut stats) = views.renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
+		pending.into_iter().next().unwrap().finish(&mut stats).unwrap().rgba
+	};
+	let half = |image: &[u8], right: bool| -> Vec<u8> { image.chunks(4).enumerate().filter(|(at, _)| if right { at % side > side / 2 } else { at % side < side / 2 - 1 }).flat_map(|(_, pixel)| pixel.to_vec()).collect() };
+	let bare = shown(None);
+	assert!(half(&bare, false).chunks(4).all(|pixel| pixel.iter().zip(orange).all(|(shown, orange)| shown.abs_diff(orange) <= 1)), "the GUI's own colour");
+	for class in ["BloomEffect", "BlurEffect", "ColorCorrectionEffect", "ColorGradingEffect", "DepthOfFieldEffect", "SunRaysEffect"] {
+		let image = shown(Some(strong(class)));
+		assert!(half(&image, false) == half(&bare, false), "{class}: the GUI");
+		assert!(half(&image, true) != half(&bare, true), "{class}: the world beside it");
+	}
+}
+
+/// The level of the dark surround `pixels` right of a bright board's edge, with a BloomEffect; without one at `None`.
+fn halo(views: &Views, part: PartSpec, bloom: Option<[f32; 3]>, pixels: &[usize]) -> Vec<f32> {
+	let effects = bloom.map(|[intensity, size, threshold]| (Home::Lighting, effect("BloomEffect", &[("Intensity", intensity.into()), ("Size", size.into()), ("Threshold", threshold.into())])));
+	let mut scene = place(views, &[part], effects.into_iter().collect(), &[]);
+	scene.environment.sky = None;
+	let request = ViewRequest { width: 800, height: 800, background: Background::Color([0.0; 3]), bloom: true, ..view(Vec3::new(0.0, 0.0, 40.0), Vec3::ZERO) };
+	let drawn = views.draw(&scene, &request);
+	// the board is 10 of the 29.1 studs across the picture
+	let edge = 400 + (5.0f32 / (39.5 * 20f32.to_radians().tan()) * 400.0).ceil() as usize;
+	pixels.iter().map(|by| drawn[800 * 400 + edge + by][1]).collect()
+}
+
+fn lit_board(level: u8) -> PartSpec {
+	board("Board", Vec3::ZERO, Vec3::new(10.0, 10.0, 1.0), [level; 3])
+}
+
+/// BloomEffect.Intensity: "Determines the additive blending intensity." Nothing gets darker, and a higher one adds more.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
+#[test]
+fn blooms_intensity_is_how_much_it_adds() {
+	let views = Views::new();
+	let shown = |intensity: f32| with(&views, vec![effect("BloomEffect", &[("Intensity", intensity.into()), ("Size", 30.0f32.into()), ("Threshold", 0.0f32.into())])]);
+	let pictures = [0.0, 0.5, 1.5].map(shown);
+	for pair in pictures.windows(2) {
+		assert!(pair[0].iter().zip(&pair[1]).all(|(less, more)| (0..3).all(|channel| more[channel] >= less[channel] - 1.0)), "it only adds");
+		let mean = |picture: &Picture| picture.iter().map(|pixel| pixel[0]).sum::<f32>() / picture.len() as f32;
+		assert!(mean(&pair[1]) > mean(&pair[0]) + 3.0, "{} to {}", mean(&pair[0]), mean(&pair[1]));
+	}
+}
+
+/// BloomEffect.Size: "Determines the radius of the bloom in pixels."; "Size determines the radius of the bloom effect in pixels in a
+/// similar manner to BlurEffect.Size. Larger values create a wider bloom effect"
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
+#[test]
+fn blooms_size_is_how_far_it_reaches() {
+	let views = Views::new();
+	let beside: Vec<usize> = (3..200).collect();
+	// how many pixels from the board its glow still is a tenth of what it is right beside it
+	let radius = |size: f32| {
+		let halo = halo(&views, lit_board(230), Some([1.0, size, 0.0]), &beside);
+		assert!(halo[0] > 5.0, "{size}: {}", halo[0]);
+		halo.iter().position(|level| *level < halo[0] * 0.3).unwrap_or(halo.len())
+	};
+	let radii = [8.0, 24.0, 56.0].map(radius);
+	assert!(radii[0] < radii[1] && radii[1] < radii[2], "{radii:?}");
+}
+
+/// BloomEffect.Threshold: "Threshold determines how bright a color can be before it blooms. If set to 1, only pure white colors will
+/// bloom. If set to 0, all colors will bloom."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
+#[test]
+fn blooms_threshold_is_how_bright_a_color_must_be() {
+	let views = Views::new();
+	let glow = |level: u8, threshold: f32| halo(&views, lit_board(level), Some([2.0, 40.0, threshold]), &[6])[0];
+	assert!(glow(60, 0.0) > 1.0 && glow(120, 0.0) > 3.0 && glow(230, 0.0) > 5.0, "0: every colour, {} {} {}", glow(60, 0.0), glow(120, 0.0), glow(230, 0.0));
+	assert_eq!([60, 120, 230].map(|level| glow(level, 1.0)), [0.0; 3], "1: none short of white");
+	let white = halo(&views, PartSpec { material: 288, ..lit_board(255) }, Some([2.0, 40.0, 1.0]), &[6])[0];
+	assert!(white > 5.0, "but a light as white as the screen shows: {white}");
+}
+
+/// classes/BloomEffect: "It causes brighter colors to glow, similar to applying the neon Material to everything, including the Sky."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
+#[test]
+fn bloom_makes_parts_and_the_sky_glow() {
+	let views = Views::new();
+	let beside = [6];
+	let bare = halo(&views, lit_board(230), None, &beside)[0];
+	assert!(halo(&views, lit_board(230), Some([1.0, 40.0, 0.2]), &beside)[0] > bare + 5.0, "a light part glows as Neon does");
+	// a black board before a bright sky: the sky's glow lies over its edge
+	let black = board("Black", Vec3::new(0.0, 12.0, -40.0), Vec3::new(24.0, 24.0, 1.0), [0; 3]);
+	let shown = |bloom: bool| {
+		let effects = bloom.then(|| (Home::Lighting, effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", 40.0f32.into()), ("Threshold", 0.0f32.into())])));
+		views.draw(&place(&views, std::slice::from_ref(&black), effects.into_iter().collect(), &[]), &ahead())
+	};
+	let dark = |picture: &Picture| picture.iter().map(|pixel| pixel[2]).fold(f32::MAX, f32::min);
+	let (bare, glowing) = (shown(false), shown(true));
+	assert!(dark(&bare) < 3.0);
+	let lit = bare.iter().zip(&glowing).filter(|(bare, glowing)| bare[2] < 3.0 && glowing[2] > 5.0).count();
+	assert!(lit > 50, "{lit} pixels of the board");
+}
+
+/// classes/BloomEffect: "Also, it may render differently depending on your Studio settings (see the Quality Level settings in Rendering →
+/// Performance)."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
+#[test]
+fn bloom_depends_on_the_quality_level() {
+	changes_with_the_quality_level("BloomEffect");
+}
+
+/// environment/post-processing-effects: "Simulate a camera viewing a bright light and exaggerate its glow (bloom)."
+/// Source: docs https://create.roblox.com/docs/environment/post-processing-effects
+#[test]
+fn bloom_exaggerates_a_bright_lights_glow() {
+	let views = Views::new();
+	let light = || PartSpec { material: 288, ..lit_board(255) };
+	let pixels = [4, 20, 60];
+	let (own, exaggerated) = (halo(&views, light(), None, &pixels), halo(&views, light(), Some([3.0, 56.0, 0.5]), &pixels));
+	assert!(own[0] > 0.0 && own.iter().zip(&exaggerated).all(|(own, more)| *more > own + 5.0), "{own:?} by itself, {exaggerated:?} with the effect");
+}
+
+/// environment/post-processing-effects: "When this effect has a high value, parts with light colors glow."
+/// Source: docs https://create.roblox.com/docs/environment/post-processing-effects
+#[test]
+fn a_high_bloom_makes_light_colored_parts_glow() {
+	let views = Views::new();
+	let glow = |level: u8, intensity: f32| halo(&views, lit_board(level), Some([intensity, 40.0, 0.2]), &[6])[0];
+	assert!(glow(250, 4.0) > 15.0 && glow(250, 4.0) > glow(250, 0.2) + 10.0, "{} high, {} low", glow(250, 4.0), glow(250, 0.2));
+	assert!(glow(40, 4.0) < glow(250, 4.0) * 0.2, "a dark part: {}", glow(40, 4.0));
+}
+
+/// BlurEffect.Size: "Size controls the blur radius, measured in pixels. The larger the size, the blurrier the screen will become."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BlurEffect
+#[test]
+fn a_larger_blur_is_blurrier() {
+	let views = Views::new();
+	// the steepest step between two pixels of the boards' row
+	let request = ViewRequest { width: 512, height: 512, ..ahead() };
+	let steepest = |size: f32| {
+		let picture = views.draw(&place(&views, &boards(), vec![(Home::Lighting, effect("BlurEffect", &[("Size", size.into())]))], &[]), &request);
+		// (the boards stand in the view's lower half)
+		picture[512 * 360..512 * 361].windows(2).map(|pair| (pair[0][0] - pair[1][0]).abs()).fold(0.0, f32::max)
+	};
+	let steps = [0.0, 8.0, 24.0, 56.0].map(steepest);
+	assert!(steps[0] > 40.0 && steps.windows(2).all(|pair| pair[1] < pair[0] * 0.8), "{steps:?}");
+}
+
+/// classes/BlurEffect: "The BlurEffect applies a Gaussian blur to the entire rendered game world." A thin bright line turns into a bell
+/// curve, and no edge of a part, a Neon part or the sky stays sharp.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BlurEffect
+#[test]
+fn the_blur_is_gaussian_and_over_everything() {
+	let views = Views::new();
+	let line = board("Line", Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.3, 60.0, 0.1), [255; 3]);
+	let mut scene = place(&views, &[line], vec![(Home::Lighting, effect("BlurEffect", &[("Size", 24.0f32.into())]))], &[]);
+	scene.environment.sky = None;
+	let drawn = views.draw(&scene, &ViewRequest { width: 512, height: 512, bloom: false, background: Background::Color([0.0; 3]), ..view(Vec3::new(0.0, 0.0, 40.0), Vec3::ZERO) });
+	let levels: Vec<f32> = drawn[512 * 256..512 * 257].iter().map(|pixel| pixel[0]).collect();
+	let total: f32 = levels.iter().sum();
+	let middle = levels.iter().enumerate().map(|(x, level)| x as f32 * level).sum::<f32>() / total;
+	let sigma = (levels.iter().enumerate().map(|(x, level)| (x as f32 - middle).powi(2) * level).sum::<f32>() / total).sqrt();
+	let peak = levels.iter().copied().fold(0.0, f32::max);
+	assert!(peak > 20.0 && sigma > 2.0, "{peak} high, {sigma} pixels wide");
+	for (x, level) in levels.iter().enumerate() {
+		let bell = peak * (-(x as f32 - middle).powi(2) / (2.0 * sigma * sigma)).exp();
+		assert!((level - bell).abs() < peak * 0.12, "pixel {x}: {level}, a Gaussian's {bell}");
+	}
+	// the sharp edges of the whole picture, and what is left of them
+	let mut parts = boards();
+	parts.push(PartSpec { material: 288, ..board("Neon", Vec3::new(0.0, 22.0, -40.0), Vec3::new(8.0, 8.0, 1.0), [80, 120, 255]) });
+	parts.push(PartSpec { transparency: 0.4, ..board("Glassy", Vec3::new(0.0, -4.0, -40.0), Vec3::new(5.0, 10.0, 1.0), [255, 60, 60]) });
+	let sharpest = |effects: Vec<(Home, InstanceBuilder)>| {
+		let picture = views.draw(&place(&views, &parts, effects, &[]), &ViewRequest { bloom: false, ..ahead() });
+		let side = SIDE as usize;
+		(0..side * side - side).filter(|at| at % side != side - 1).map(|at| (0..3).map(|channel| (picture[at][channel] - picture[at + 1][channel]).abs().max((picture[at][channel] - picture[at + side][channel]).abs())).fold(0.0, f32::max)).fold(0.0, f32::max)
+	};
+	let (sharp, blurred) = (sharpest(vec![]), sharpest(vec![(Home::Lighting, effect("BlurEffect", &[("Size", 56.0f32.into())]))]));
+	assert!(sharp > 80.0 && blurred < sharp * 0.4, "{sharp} a pixel, {blurred} blurred");
+}
+
+/// The [`boards`]' light one, dark one and the sky, as a ColorCorrectionEffect leaves them.
+fn corrected(views: &Views, properties: Properties) -> [[f32; 3]; 3] {
+	let picture = with(views, vec![effect("ColorCorrectionEffect", properties)]);
+	let side = SIDE as usize;
+	[(side * 84 + 37), (side * 84 + 91), (side * 8 + 8)].map(|at| picture[at])
+}
+
+/// ColorCorrectionEffect.Brightness: "Determines by how much the brightness of pixel colors will be shifted."; "This property determines by
+/// how much the colors of pixels will be shifted."; environment/post-processing-effects: "Brightness — Sets the brightness of pixels."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+#[test]
+fn color_correction_brightness_shifts_every_pixel() {
+	let views = Views::new();
+	let levels = [-0.4f32, -0.1, 0.0, 0.1, 0.4].map(|brightness| corrected(&views, &[("Brightness", brightness.into())]));
+	for at in 0..3 {
+		for channel in 0..3 {
+			let values = levels.map(|level| level[at][channel]);
+			assert!(values.windows(2).all(|pair| pair[1] > pair[0] || (pair[0] == pair[1] && (pair[0] == 0.0 || pair[0] == 255.0))), "place {at}, channel {channel}: {values:?}");
+		}
+	}
+	let plain = with(&views, vec![]);
+	assert!(with(&views, vec![effect("ColorCorrectionEffect", &[("Brightness", 0.0f32.into())])]) == plain, "0 shifts nothing");
+}
+
+/// ColorCorrectionEffect.Saturation: "This property determines the change in intensity of pixel colors."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+#[test]
+fn color_correction_saturation_changes_how_intense_colors_are() {
+	let views = Views::new();
+	let spread = |color: [f32; 3]| color.iter().copied().fold(f32::MIN, f32::max) - color.iter().copied().fold(f32::MAX, f32::min);
+	let levels = [-0.8f32, -0.3, 0.0, 0.3].map(|saturation| corrected(&views, &[("Saturation", saturation.into())]));
+	for (at, what) in [(0, "the light board"), (2, "the sky")] {
+		let values = levels.map(|level| spread(level[at]));
+		assert!(values.windows(2).all(|pair| pair[1] > pair[0] + 2.0), "{what}: {values:?}");
+	}
+	let grey = levels.map(|level| spread(level[1]));
+	assert!(grey.iter().all(|spread| *spread <= 3.0), "a grey has none to change: {grey:?}");
+}
+
+/// ColorCorrectionEffect.TintColor: "Determines by how much the RGB channels of pixels are scaled."; "This property determines by what
+/// factors the RGB channels of pixel colors are scaled."; environment/post-processing-effects: "TintColor — Determines how much the RGB
+/// channels of pixels scale."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+#[test]
+fn color_correction_tint_scales_the_channels() {
+	let views = Views::new();
+	let plain = corrected(&views, &[]);
+	for tint in [[0.5f32, 1.0, 1.0], [1.0, 0.25, 0.75], [0.2, 0.4, 0.8]] {
+		let shown = corrected(&views, &[("TintColor", Color3::new(tint[0], tint[1], tint[2]).into())]);
+		for at in 0..3 {
+			for channel in 0..3 {
+				let scaled = plain[at][channel] * tint[channel];
+				assert!((shown[at][channel] - scaled).abs() <= 2.0, "{tint:?}, place {at}, channel {channel}: {} for {scaled}", shown[at][channel]);
+			}
+		}
+	}
+}
+
+/// classes/ColorCorrectionEffect: "ColorCorrectionEffect can be used to adjust several color-related properties at once, including
+/// Saturation, TintColor, Brightness and Contrast."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+#[test]
+fn one_color_correction_does_all_four_at_once() {
+	let views = Views::new();
+	let all: [(&'static str, Variant); 4] = [("Saturation", (-0.4f32).into()), ("TintColor", Color3::new(1.0, 0.7, 0.5).into()), ("Brightness", 0.1f32.into()), ("Contrast", 0.3f32.into())];
+	let together = with(&views, vec![effect("ColorCorrectionEffect", &all)]);
+	for left_out in 0..4 {
+		let three: Vec<(&'static str, Variant)> = all.iter().enumerate().filter(|(index, _)| *index != left_out).map(|(_, property)| property.clone()).collect();
+		assert!(apart(&with(&views, vec![effect("ColorCorrectionEffect", &three)]), &together) > 5.0, "{} counts among the others", all[left_out].0);
+	}
+}
+
+/// environment/post-processing-effects: "You can also use this effect to provide player feedback, such as tinting the screen red when their
+/// character's health is low."
+/// Source: docs https://create.roblox.com/docs/environment/post-processing-effects
+#[test]
+fn a_tint_in_the_players_camera_reddens_the_whole_screen() {
+	let views = Views::new();
+	let bare = with(&views, vec![]);
+	let hurt = views.draw(&place(&views, &boards(), vec![(Home::CurrentCamera, effect("ColorCorrectionEffect", &[("TintColor", Color3::new(1.0, 0.35, 0.35).into())]))], &[]), &ahead());
+	for (index, (bare, hurt)) in bare.iter().zip(&hurt).enumerate() {
+		let share = |pixel: &[f32; 3]| pixel[0] / (pixel[0] + pixel[1] + pixel[2]).max(1.0);
+		assert!(share(hurt) > share(bare) + 0.1 || bare.iter().all(|level| *level < 12.0), "pixel {index}: {bare:?} turns {hurt:?}");
+	}
+}
+
+/// How far apart a strong colour's channels are, and a light and a dark grey, under a ColorGradingEffect (`None`: without one).
+fn graded(views: &Views, preset: Option<u32>) -> [f32; 2] {
+	let parts = [
+		board("Colour", Vec3::new(-12.0, 0.0, -40.0), Vec3::new(10.0, 14.0, 1.0), [230, 60, 40]),
+		board("Light", Vec3::new(0.0, 0.0, -40.0), Vec3::new(10.0, 14.0, 1.0), [220; 3]),
+		board("Dark", Vec3::new(12.0, 0.0, -40.0), Vec3::new(10.0, 14.0, 1.0), [50; 3]),
+	];
+	let effects = preset.map(|preset| (Home::Lighting, effect("ColorGradingEffect", &[("TonemapperPreset", Enum::from_u32(preset).into())])));
+	let picture = views.draw(&place(views, &parts, effects.into_iter().collect(), &[]), &ViewRequest { bloom: false, ..ahead() });
+	let side = SIDE as usize;
+	let [colour, light, dark] = [37, 64, 91].map(|x| picture[side * 84 + x]);
+	// the saturation of the colour: its spread over its highest channel
+	let (high, low) = (colour.iter().copied().fold(f32::MIN, f32::max), colour.iter().copied().fold(f32::MAX, f32::min));
+	[(high - low) / high, light[0] - dark[0]]
+}
+
+/// ColorGradingEffect.TonemapperPreset, Enum.TonemapperPreset.Default: "Sets the tone mapper to use the post-2019 Roblox appearance which
+/// provides vivid colors and high contrasts.": the current look, what is drawn without the effect.
+/// Source: docs https://create.roblox.com/docs/reference/engine/enums/TonemapperPreset
+#[test]
+fn the_default_tonemapper_is_the_vivid_current_look() {
+	let views = Views::new();
+	assert_eq!(graded(&views, Some(0)), graded(&views, None));
+	let ([saturation, contrast], [retro_saturation, retro_contrast]) = (graded(&views, Some(0)), graded(&views, Some(1)));
+	assert!(saturation > retro_saturation && contrast > retro_contrast, "{saturation} and {contrast}, Retro {retro_saturation} and {retro_contrast}");
+}
+
+/// ColorGradingEffect.TonemapperPreset, Enum.TonemapperPreset.Retro: "Sets the tone mapper to imitate the pre-2019 Roblox appearance. Colors
+/// look less saturated and there is less contrast between them."
+/// Source: docs https://create.roblox.com/docs/reference/engine/enums/TonemapperPreset
+#[test]
+fn the_retro_tonemapper_is_less_saturated_and_flatter() {
+	let views = Views::new();
+	let ([saturation, contrast], [retro_saturation, retro_contrast]) = (graded(&views, None), graded(&views, Some(1)));
+	assert!(retro_saturation < saturation - 0.02, "saturation {retro_saturation}, {saturation} without");
+	assert!(retro_contrast < contrast - 5.0, "contrast {retro_contrast}, {contrast} without");
+}
+
+/// How blurred a light strip `distance` studs off is in a picture `height` pixels tall, by what a DepthOfFieldEffect focused 60 studs off
+/// within 20 changes of it.
+fn defocus(views: &Views, height: u32, distance: f32, near: f32, far: f32) -> f32 {
+	let strip = board("Strip", Vec3::new(0.0, 0.0, -distance), Vec3::new(distance * 0.05, distance * 3.0, 0.04), [255; 3]);
+	let wall = board("Wall", Vec3::new(0.0, 0.0, -distance - 1.0), Vec3::new(distance * 3.0, distance * 3.0, 1.0), [40; 3]);
+	let draw = |effects: Vec<(Home, InstanceBuilder)>| views.draw(&place(views, &[strip.clone(), wall.clone()], effects, &[]), &ViewRequest { width: 320, height, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+	let focus = effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", near.into()), ("FarIntensity", far.into())]);
+	apart(&draw(vec![]), &draw(vec![(Home::Lighting, focus)]))
+}
+
+/// DepthOfFieldEffect.FarIntensity: "Intensity of the far field blur, moving out in distance from the FocusDistance point plus InFocusRadius
+/// value."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect
+#[test]
+fn far_intensity_blurs_past_the_focus() {
+	let views = Views::new();
+	let far = [0.0, 0.4, 1.0].map(|intensity| defocus(&views, 180, 400.0, 0.0, intensity));
+	assert!(far[0] <= 1.0 && far[1] > 3.0 && far[2] > far[1] + 3.0, "400 studs off: {far:?}");
+	assert!(defocus(&views, 180, 8.0, 0.0, 1.0) <= 1.0, "nothing nearer than the focus: {}", defocus(&views, 180, 8.0, 0.0, 1.0));
+	assert!(defocus(&views, 180, 60.0, 0.0, 1.0) <= 1.0, "nor in it");
+}
+
+/// DepthOfFieldEffect.NearIntensity: "Intensity of the near field blur, between the camera and the FocusDistance point minus InFocusRadius
+/// value."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect
+#[test]
+fn near_intensity_blurs_before_the_focus() {
+	let views = Views::new();
+	// tall enough that a fifth of the largest blur still spreads past a pixel
+	let near = [0.0, 0.1, 0.5].map(|intensity| defocus(&views, 558, 5.0, intensity, 0.0));
+	assert!(near[0] <= 1.0 && near[1] > 3.0 && near[2] > near[1] + 3.0, "5 studs off: {near:?}");
+	assert!(defocus(&views, 558, 400.0, 1.0, 0.0) <= 1.0, "nothing past the focus: {}", defocus(&views, 558, 400.0, 1.0, 0.0));
+	assert!(defocus(&views, 558, 60.0, 1.0, 0.0) <= 1.0, "nor in it");
+}
+
+/// classes/DepthOfFieldEffect: "Also, it may render differently on low-end devices or depending on your Studio settings (see the Quality
+/// Level settings in Rendering → Performance)."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect
+#[test]
+fn depth_of_field_depends_on_the_quality_level() {
+	changes_with_the_quality_level("DepthOfFieldEffect");
+}
+
+/// classes/SunRaysEffect: "Also, it may not render on low-end devices, and it may render differently depending on your Studio settings (see
+/// the Quality Level settings in Rendering → Performance)."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect
+#[test]
+fn sun_rays_depend_on_the_quality_level() {
+	changes_with_the_quality_level("SunRaysEffect");
+}
+
+/// classes/BlurEffect: "Also, it may render differently on low-end devices and/or depending on your Studio settings (see the Quality Level
+/// settings in Rendering → Performance)."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BlurEffect
+#[test]
+#[ignore = "known failing: r-object draws a BlurEffect alike at every quality level; what Studio does at a low one needs a recording"]
+fn blur_depends_on_the_quality_level() {
+	changes_with_the_quality_level("BlurEffect");
+}
+
+/// classes/ColorCorrectionEffect: "Also, it may render differently depending on your Studio settings (see Editor Quality Level in
+/// Rendering)."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+#[test]
+#[ignore = "known failing: r-object draws a ColorCorrectionEffect alike at every quality level; what Studio does at a low one needs a recording"]
+fn color_correction_depends_on_the_quality_level() {
+	changes_with_the_quality_level("ColorCorrectionEffect");
+}
+
+/// environment/post-processing-effects: "Depending on your Studio settings, some effects may not appear. To increase your rendering quality
+/// level: ... Set it to the highest level."
+/// Source: docs https://create.roblox.com/docs/environment/post-processing-effects
+#[test]
+fn every_effect_appears_at_the_highest_quality_level_and_some_not_at_the_lowest() {
+	let views = Views::new();
+	let classes = ["BloomEffect", "BlurEffect", "ColorCorrectionEffect", "ColorGradingEffect", "DepthOfFieldEffect", "SunRaysEffect"];
+	let appear = |level: u32| {
+		let request = ViewRequest { quality: Some(level), ..ahead() };
+		let shown = |effects: Vec<(Home, InstanceBuilder)>| views.draw(&place(&views, &boards(), effects, &[]), &request);
+		let bare = shown(vec![]);
+		classes.map(|class| apart(&bare, &shown(vec![(Home::Lighting, strong(class))])) > 2.0)
+	};
+	assert_eq!(appear(21), [true; 6]);
+	assert!(appear(1).contains(&false), "{:?}", appear(1));
+}
+
+/// What a SunRaysEffect adds to each pixel of a view 90 degrees wide, whose middle is the sun at 12 and [`SUN_AHEAD`], of the sky and
+/// `parts`.
+fn rays(views: &Views, intensity: f32, spread: f32, latitude: f32, time: f32, parts: &[PartSpec]) -> Vec<f32> {
+	let request = ViewRequest { width: SIDE, height: SIDE, background: Background::Sky, bloom: false, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.5, -0.866], fov: 90.0 }, ..view(Vec3::ZERO, Vec3::NEG_Z) };
+	let shown = |effects: Vec<(Home, InstanceBuilder)>| views.draw(&place(views, parts, effects, &[("GeographicLatitude", latitude.into()), ("ClockTime", time.into())]), &request);
+	let rays = effect("SunRaysEffect", &[("Intensity", intensity.into()), ("Spread", spread.into())]);
+	let (bare, lit) = (shown(vec![]), shown(vec![(Home::Lighting, rays)]));
+	bare.iter().zip(&lit).map(|(bare, lit)| (0..3).map(|channel| lit[channel] - bare[channel]).sum::<f32>()).collect()
+}
+
+/// The pixel where the rays are the strongest, across and down: the middle of those within a tenth of the most.
+fn brightest(rays: &[f32]) -> [f32; 2] {
+	let most = rays.iter().copied().fold(0.0, f32::max);
+	let (mut sum, mut count) = ([0.0; 2], 0.0);
+	for (at, level) in rays.iter().enumerate() {
+		if *level > most * 0.9 {
+			sum[0] += (at % SIDE as usize) as f32;
+			sum[1] += (at / SIDE as usize) as f32;
+			count += 1.0;
+		}
+	}
+	sum.map(|sum| sum / count)
+}
+
+const SUN_AHEAD: f32 = -36.5;
+
+/// SunRaysEffect.Intensity: "Intensity determines the opacity of the sun rays. Values closer to 0 are less visible, while values closer to 1
+/// become more visible."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect
+#[test]
+fn sun_rays_intensity_is_how_visible_they_are() {
+	let views = Views::new();
+	let sums = [0.0, 0.05, 0.25, 1.0].map(|intensity| rays(&views, intensity, 0.5, SUN_AHEAD, 12.0, &[]).iter().sum::<f32>() / (SIDE * SIDE) as f32);
+	assert!(sums[0] == 0.0 && sums.windows(2).all(|pair| pair[1] > pair[0] + 1.0), "{sums:?}");
+}
+
+/// SunRaysEffect.Spread: "Spread determines how wide the sun rays will spread across the sky. Its value should be set between 0 and 1 as
+/// values outside that range have undefined behavior."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect
+#[test]
+fn sun_rays_spread_is_how_wide_they_are() {
+	let views = Views::new();
+	// the share of the rays 25 degrees and more from the sun, which is in the view's middle
+	let wide = |spread: f32| {
+		let rays = rays(&views, 0.05, spread, SUN_AHEAD, 12.0, &[]);
+		let outside = |at: usize| {
+			let half = SIDE as f32 / 2.0;
+			((at % SIDE as usize) as f32 - half).hypot((at / SIDE as usize) as f32 - half) > half * 25f32.to_radians().tan()
+		};
+		rays.iter().enumerate().filter(|(at, _)| outside(*at)).map(|(_, level)| level).sum::<f32>() / rays.iter().sum::<f32>()
+	};
+	let shares = [0.1, 0.4, 0.7, 1.0].map(wide);
+	assert!(shares.windows(2).all(|pair| pair[1] > pair[0] + 0.02), "{shares:?}");
+}
+
+/// classes/SunRaysEffect: "The SunRaysEffect renders a halo of light around sun."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SunRaysEffect
+#[test]
+fn sun_rays_are_a_halo_around_the_sun() {
+	let views = Views::new();
+	let rays = rays(&views, 0.1, 0.6, SUN_AHEAD, 12.0, &[]);
+	let half = SIDE as usize / 2;
+	let at = |x: usize, y: usize| rays[y * SIDE as usize + x];
+	for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+		let out = [10i32, 25, 45, 60].map(|by| at((half as i32 + dx * by) as usize, (half as i32 + dy * by) as usize));
+		assert!(out.windows(2).all(|pair| pair[0] > pair[1]) && out[2] > 0.0, "fading outwards on every side: {out:?}");
+	}
+}
+
+/// environment/post-processing-effects: "Render a halo of light that moves with the sun (sun rays)."
+/// Source: docs https://create.roblox.com/docs/environment/post-processing-effects
+#[test]
+fn the_halo_moves_with_the_sun() {
+	let views = Views::new();
+	// where the view shows the sun: 1 across the 45 degrees either side of its middle
+	let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.5, -0.866], fov: 90.0 }.place(None, SIDE, SIDE);
+	let half = SIDE as f32 / 2.0;
+	for (latitude, time) in [(SUN_AHEAD, 12.0), (SUN_AHEAD, 10.5), (SUN_AHEAD, 13.0), (-20.0, 12.0)] {
+		let clip = camera.view_projection(1.0) * environment::sun_direction(time, latitude).extend(0.0);
+		let sun = [half + clip.x / clip.w * half, half - clip.y / clip.w * half];
+		let halo = brightest(&rays(&views, 0.05, 0.15, latitude, time, &[]));
+		assert!((halo[0] - sun[0]).hypot(halo[1] - sun[1]) < 5.0, "at {time}, latitude {latitude}: the halo at {halo:?}, the sun at {sun:?}");
+	}
+}
+
+/// environment/post-processing-effects: "Objects between the player's camera and the sun shape this effect, allowing for realistic visuals of
+/// light and shadow."
+/// Source: docs https://create.roblox.com/docs/environment/post-processing-effects
+#[test]
+fn what_stands_before_the_sun_shapes_the_halo() {
+	let views = Views::new();
+	let sun = environment::sun_direction(12.0, SUN_AHEAD) * 60.0;
+	let blocker = |side: f32, off: Vec3| board("Blocker", sun + off, Vec3::new(side, side, 1.0), [0; 3]);
+	let total = |parts: &[PartSpec]| rays(&views, 0.1, 0.5, SUN_AHEAD, 12.0, parts);
+	let (open, half_hidden, hidden) = (total(&[]), total(&[blocker(60.0, Vec3::X * 30.0)]), total(&[blocker(60.0, Vec3::ZERO)]));
+	let sum = |rays: &[f32]| rays.iter().sum::<f32>();
+	assert!(sum(&hidden) < sum(&open) * 0.5 && sum(&hidden) < sum(&half_hidden) && sum(&half_hidden) < sum(&open), "{} open, {} half hidden, {} hidden", sum(&open), sum(&half_hidden), sum(&hidden));
+	// a wall before its right half leaves the halo to the left
+	let side = SIDE as usize;
+	let half = |rays: &[f32], right: bool| rays.iter().enumerate().filter(|(at, _)| (at % side >= side / 2) == right).map(|(_, level)| level).sum::<f32>();
+	assert!(half(&half_hidden, true) < half(&half_hidden, false), "{} right, {} left", half(&half_hidden, true), half(&half_hidden, false));
+}

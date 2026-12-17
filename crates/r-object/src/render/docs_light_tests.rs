@@ -8,29 +8,40 @@ use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::environment::{Atmosphere, Sky};
 
-struct Views {
-	renderer: Renderer,
-	state: std::path::PathBuf,
+pub(super) struct Views {
+	pub(super) renderer: Renderer,
+	pub(super) state: std::path::PathBuf,
 }
 
 impl Views {
-	fn new() -> Self {
+	pub(super) fn new() -> Self {
+		Self::with_studio(&[])
+	}
+
+	/// A renderer whose Studio holds `files` alone (their paths in its content folder), whatever is installed here.
+	pub(super) fn with_studio(files: &[(&str, Vec<u8>)]) -> Self {
 		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		let state = std::env::temp_dir().join(format!("r-object-docs-light-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let content = state.join("content");
+		std::fs::create_dir_all(&content).unwrap();
+		for (name, bytes) in files {
+			let path = content.join(name);
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(path, bytes).unwrap();
+		}
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
 	}
 
-	fn draw(&self, scene: &Scene, view: &ViewRequest) -> Vec<[f32; 3]> {
+	pub(super) fn draw(&self, scene: &Scene, view: &ViewRequest) -> Vec<[f32; 3]> {
 		let (images, _) = self.renderer.render(scene, std::slice::from_ref(view)).expect("a render");
 		images[0].rgba.chunks(4).map(|pixel| [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32]).collect()
 	}
 
 	/// The picture's middle pixel, 0 to 255.
-	fn middle(&self, scene: &Scene, view: &ViewRequest) -> [f32; 3] {
+	pub(super) fn middle(&self, scene: &Scene, view: &ViewRequest) -> [f32; 3] {
 		self.draw(scene, view)[((view.height / 2) * view.width + view.width / 2) as usize]
 	}
 }
@@ -41,19 +52,14 @@ impl Drop for Views {
 	}
 }
 
-fn view(eye: Vec3, target: Vec3) -> ViewRequest {
+pub(super) fn view(eye: Vec3, target: Vec3) -> ViewRequest {
 	ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 }, background: Background::Color([0.0, 0.0, 0.0]), bloom: false, ..Default::default() }
 }
 
-const UP: Vec3 = Vec3::new(0.0, 40.0, 1.0);
+pub(super) const UP: Vec3 = Vec3::new(0.0, 40.0, 1.0);
 
-/// `parts` under a Lighting without any light but what `properties` and `children` give it.
-fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> Scene {
-	let mut model = ModelBuilder::new("Docs");
-	for part in parts {
-		model.part(part);
-	}
-	let root = model.dom.root_ref();
+/// A Lighting without any light but what `properties` and `children` give it.
+pub(super) fn lighting(properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> InstanceBuilder {
 	let dark: [(&'static str, Variant); 7] = [
 		("LightingStyle", Enum::from_u32(0).into()),
 		("PrioritizeLightingQuality", true.into()),
@@ -63,18 +69,48 @@ fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], children: V
 		("EnvironmentDiffuseScale", 0.0f32.into()),
 		("EnvironmentSpecularScale", 0.0f32.into()),
 	];
-	let lighting = InstanceBuilder::new("Lighting").with_properties(dark).with_properties(properties.iter().cloned()).with_children(children);
-	model.child(root, lighting);
+	InstanceBuilder::new("Lighting").with_properties(dark).with_properties(properties.iter().cloned()).with_children(children)
+}
+
+/// `parts` under a [`lighting`].
+pub(super) fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> Scene {
+	let mut model = ModelBuilder::new("Docs");
+	for part in parts {
+		model.part(part);
+	}
+	let root = model.dom.root_ref();
+	model.child(root, lighting(properties, children));
 	crate::scene::extract::extract(&model.into_document())
 }
 
-fn grey(level: f32) -> Variant {
+pub(super) fn grey(level: f32) -> Variant {
 	Color3::new(level, level, level).into()
 }
 
 /// A slab whose top is at the origin's height, drawn whole by a [`view`] of the origin.
-fn slab(color: [u8; 3]) -> PartSpec {
+pub(super) fn slab(color: [u8; 3]) -> PartSpec {
 	PartSpec { name: "Slab".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -2.0, 0.0)), size: Vec3::new(80.0, 4.0, 80.0), color, cast_shadow: false, ..Default::default() }
+}
+
+/// A Sky without sun, moon or stars whose six images are each one colour: Bk, Dn, Ft, Lf, Rt, Up (they look along +Z, -Y,
+/// -Z, +X, -X and +Y: environment::roblox_sky_direction).
+pub(super) fn skybox(views: &Views, colors: [[u8; 3]; 6]) -> InstanceBuilder {
+	const FACES: [&str; 6] = ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"];
+	let mut sky = InstanceBuilder::new("Sky").with_property("CelestialBodiesShown", false);
+	for (name, color) in FACES.into_iter().zip(colors) {
+		sky = sky.with_property(name, rbx_dom_weak::types::ContentId::from(plain_image(views, color).as_str()));
+	}
+	sky
+}
+
+/// The address of an image of one colour.
+pub(super) fn plain_image(views: &Views, [r, g, b]: [u8; 3]) -> String {
+	let name = format!("plain-{r}-{g}-{b}.png");
+	let path = views.state.join(&name);
+	if !path.exists() {
+		crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
+	}
+	format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))
 }
 
 #[test]
@@ -239,7 +275,7 @@ fn fog_starts_at_fog_start_and_is_opaque_at_fog_end() {
 }
 
 /// The share of a surface's own light that reaches the camera through an Atmosphere: the light between the two [`boards`].
-fn through_atmosphere(views: &Views, distance: f32, properties: &[(&'static str, f32)]) -> f32 {
+pub(super) fn through_atmosphere(views: &Views, distance: f32, properties: &[(&'static str, f32)]) -> f32 {
 	let atmosphere = InstanceBuilder::new("Atmosphere").with_properties(properties.iter().map(|&(name, value)| (name, Variant::from(value))));
 	let difference = |children: Vec<InstanceBuilder>| {
 		let mut scene = scene(&boards(distance), &[("Ambient", grey(0.5))], children);

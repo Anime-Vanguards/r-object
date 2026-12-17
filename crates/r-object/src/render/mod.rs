@@ -205,6 +205,14 @@ mod tone_tests;
 mod sky_image_tests;
 #[cfg(test)]
 mod docs_light_tests;
+#[cfg(test)]
+mod docs_light_source_tests;
+#[cfg(test)]
+mod docs_lighting_tests;
+#[cfg(test)]
+mod docs_post_tests;
+#[cfg(test)]
+mod docs_sky_tests;
 pub mod environment;
 pub mod geometry;
 pub mod gpu;
