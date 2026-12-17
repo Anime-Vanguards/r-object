@@ -786,7 +786,7 @@ impl LiveState {
 		if wild(&action.target) || action.parent.as_deref().is_some_and(|path| path.contains('*')) || action.set.values().any(|value| value.as_str().is_some_and(|text| text.contains('*'))) {
 			self.wildcards = true;
 		}
-		let reaches = action.enabled.is_some() || action.time_scale.is_some() || action.emit.is_some() || action.clear || (action.class.is_some() && (!action.set.is_empty() || action.parent.is_some()));
+		let reaches = action.enabled.is_some() || action.time_scale.is_some() || action.emit.is_some() || action.texture_offset.is_some() || action.clear || (action.class.is_some() && (!action.set.is_empty() || action.parent.is_some()));
 		if reaches || action.emit.is_some() {
 			let targets = paths.get(&action.target)?;
 			if reaches {
@@ -1095,7 +1095,7 @@ impl LiveState {
 			grown.file_refs.push((referent, property));
 		}
 		// the actions' events
-		let mut lens: HashMap<Ref, [usize; 5]> = HashMap::new();
+		let mut lens: HashMap<Ref, [usize; 6]> = HashMap::new();
 		{
 			let r = &mut self.resolved;
 			let mut sink = TimelineSink { timelines: &mut r.timelines, raw: Some(&mut r.out_of_world), touched: Some(&mut lens) };
@@ -1194,7 +1194,7 @@ impl LiveState {
 
 	/// An effect's timeline after it was given events (`lens`: its lists' lengths before; None: made anew): the new ones
 	/// in time order after the old ones, as resolving sorts them, and taken out of the world where the playback takes it.
-	fn settle_timeline(&mut self, file: &Document, referent: Ref, lens: Option<[usize; 5]>, start: f32) {
+	fn settle_timeline(&mut self, file: &Document, referent: Ref, lens: Option<[usize; 6]>, start: f32) {
 		let r = &mut self.resolved;
 		let explosion = file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Explosion");
 		match r.out_of_world.get_mut(&referent) {
@@ -2158,6 +2158,7 @@ fn parents_only(action: &Action) -> bool {
 		&& action.enabled.is_none()
 		&& action.time_scale.is_none()
 		&& action.emit.is_none()
+		&& action.texture_offset.is_none()
 		&& !action.clear
 		&& !action.force
 		&& action.cframe.is_none()
@@ -2192,7 +2193,7 @@ fn in_world(file: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], parent_by_ref: 
 
 /// A timeline's lists after events were added at their ends (`lens`: their lengths before): each in time order, the
 /// new ones after the old ones at one time, as resolving sorts them all.
-fn merge(timeline: &mut Timeline, lens: [usize; 5]) {
+fn merge(timeline: &mut Timeline, lens: [usize; 6]) {
 	fn merged<T>(list: &mut [T], from: usize, at: impl Fn(&T) -> f32) {
 		if from >= list.len() {
 			return;
@@ -2207,6 +2208,7 @@ fn merge(timeline: &mut Timeline, lens: [usize; 5]) {
 	merged(&mut timeline.spawn_scale, lens[2], |event| event.0);
 	merged(&mut timeline.emits, lens[3], |burst| burst.at);
 	merged(&mut timeline.clears, lens[4], |&clear| clear);
+	merged(&mut timeline.offsets, lens[5], |event| event.0);
 }
 
 /// A channel's states on through its new events ([`Channel::finalize`] for the events after those its states follow),
@@ -2663,6 +2665,7 @@ impl ViewScan {
 				spawn_scale: masked(&base.spawn_scale, &view),
 				emits: base.emits.clone(),
 				clears: base.clears.clone(),
+				offsets: base.offsets.clone(),
 				time_curve: Default::default(),
 				spawn_curve: Default::default(),
 			}

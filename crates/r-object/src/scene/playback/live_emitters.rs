@@ -409,8 +409,11 @@ impl Resolved<'_> {
 	}
 
 	/// What a beam's scroll stands on from its switch's and its speed channel's last changes on ([`Steady`]); None
-	/// where its speed is tweened.
+	/// where its speed is tweened or its texture's offset is set.
 	fn beam_steady(&self, beam: &Beam) -> Option<Steady> {
+		if self.timelines.get(&beam.referent).is_some_and(|timeline| !timeline.offsets.is_empty()) {
+			return None;
+		}
 		let (enabled_from, enabled) = match self.timelines.get(&beam.referent).and_then(|timeline| timeline.enabled.last()) {
 			Some(&(at, on)) => (at, on),
 			None => (f32::NEG_INFINITY, false),

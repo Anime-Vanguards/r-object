@@ -243,6 +243,11 @@ pub struct Action {
 	/// ParticleEmitter:Clear(), Trail:Clear().
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub clear: bool,
+	/// Beam:SetTextureOffset(offset): where a beam's texture cycle stands from this time on, in cycles; its TextureSpeed goes
+	/// on from there. "Increasing the offset will act in the inverse direction to the TextureSpeed property", and it does
+	/// nothing to a beam without a texture.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub texture_offset: Option<f32>,
 	/// Emit, enabled, timeScale and clear apply only to instances of this class (or one inheriting it)
 	/// under the target (e.g. "Trail": a projectile's trails, not its emitters); `set` and `parent`
 	/// then apply to every such instance at or under it.
@@ -1645,14 +1650,16 @@ struct Timeline {
 	spawn_scale: Vec<(f32, f32)>,
 	emits: Vec<Burst>,
 	clears: Vec<f32>,
+	/// (time, offset) of each Beam:SetTextureOffset
+	offsets: Vec<(f32, f32)>,
 	time_curve: ScaleCurve,
 	spawn_curve: ScaleCurve,
 }
 
 impl Timeline {
-	/// The lengths of its lists of events: enabled, time_scale, spawn_scale, emits, clears.
-	fn lens(&self) -> [usize; 5] {
-		[self.enabled.len(), self.time_scale.len(), self.spawn_scale.len(), self.emits.len(), self.clears.len()]
+	/// The lengths of its lists of events: enabled, time_scale, spawn_scale, emits, clears, offsets.
+	fn lens(&self) -> [usize; 6] {
+		[self.enabled.len(), self.time_scale.len(), self.spawn_scale.len(), self.emits.len(), self.clears.len(), self.offsets.len()]
 	}
 
 	fn sorted(mut self, start: f32) -> Self {
@@ -1661,6 +1668,7 @@ impl Timeline {
 		self.spawn_scale.sort_by(|a, b| a.0.total_cmp(&b.0));
 		self.emits.sort_by(|a, b| a.at.total_cmp(&b.at));
 		self.clears.sort_by(f32::total_cmp);
+		self.offsets.sort_by(|a, b| a.0.total_cmp(&b.0));
 		self.time_curve = ScaleCurve::from_scales(&self.time_scale, start);
 		self.spawn_curve = ScaleCurve::from_scales(&self.spawn_scale, start);
 		self
@@ -2076,7 +2084,7 @@ type RefKeys = (Ref, &'static str, Vec<(f32, Ref)>);
 struct TimelineSink<'m> {
 	timelines: &'m mut std::collections::HashMap<Ref, Timeline>,
 	raw: Option<&'m mut OutOfWorld>,
-	touched: Option<&'m mut std::collections::HashMap<Ref, [usize; 5]>>,
+	touched: Option<&'m mut std::collections::HashMap<Ref, [usize; 6]>>,
 }
 
 impl TimelineSink<'_> {
@@ -2099,6 +2107,16 @@ fn reached<'r>(document: &Document, target: Ref, reach: Option<&'r [Ref]>) -> st
 	}
 }
 
+/// What an action's `set` and `parent` apply to of its `targets` ([`of_class`]): for an action given again to instances that
+/// came later, those of its class, and none without a class (a target itself is never one of them).
+fn set_on(action: &Action, document: &Document, targets: Vec<Ref>, reach: Option<&[Ref]>) -> Vec<Ref> {
+	match (reach, action.class.as_deref()) {
+		(None, class) => of_class(document, targets, class),
+		(Some(_), None) => Vec::new(),
+		(Some(reach), Some(class)) => reach.iter().copied().filter(|&referent| document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, class))).collect(),
+	}
+}
+
 /// What an action does to the effects at or under its target: their switches, TimeScales, bursts and clears (to those
 /// of `reach` only when it is given: [`reached`]).
 fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: &[f32], sink: &mut TimelineSink<'_>, reach: Option<&[Ref]>) -> Result<()> {
@@ -2116,8 +2134,32 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 		Some(components) if components.len() != 12 => bail!("playback: {}: an emit's cframe has 12 numbers, not {}", action.target, components.len()),
 		_ => {}
 	}
-	// A set-only or parent-only action touches no effect timeline; skip the path lookup and subtree walk.
-	if action.enabled.is_none() && action.time_scale.is_none() && action.emit.is_none() && !action.clear {
+	// a script's `effect.Enabled = false` or `effect.TimeScale = 0`: the target's own (or, with a class, every such effect's
+	// at or under it), as [`StateEvents::add`] sets them
+	let set_enabled = action.set.get("Enabled").and_then(|value| value.as_bool());
+	let set_scale = action.set.get("TimeScale").and_then(|value| value.as_f64()).map(|scale| (scale as f32).clamp(0.0, 1.0));
+	if set_enabled.is_some() || set_scale.is_some() {
+		for referent in set_on(action, document, paths.get(&action.target)?, reach) {
+			let Some(instance) = document.dom.get_by_ref(referent) else {
+				continue;
+			};
+			let class = instance.class.as_str();
+			let (enabled, scale) = (set_enabled.filter(|_| switchable(class)), set_scale.filter(|_| timed(class)));
+			if enabled.is_none() && scale.is_none() {
+				continue;
+			}
+			let Some(timeline) = sink.get(referent) else {
+				continue;
+			};
+			timeline.enabled.extend(enabled.map(|enabled| (at, enabled)));
+			if let Some(scale) = scale {
+				timeline.time_scale.push((quantize_step(grid, action.at), scale));
+				timeline.spawn_scale.push((at, scale));
+			}
+		}
+	}
+	// What only sets or parents touches no effect timeline otherwise; skip the path lookup and subtree walk.
+	if action.enabled.is_none() && action.time_scale.is_none() && action.emit.is_none() && action.texture_offset.is_none() && !action.clear {
 		return Ok(());
 	}
 	for target in paths.get(&action.target)? {
@@ -2133,7 +2175,8 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 			let does_scale = action.time_scale.is_some() && timed(class);
 			let does_emit = (class == "Explosion" && action.emit.is_some())
 				|| (class == "ParticleEmitter" && (matches!(action.emit, Some(Emit::Count(_))) || by_attributes.is_some()));
-			if !does_enabled && !does_scale && !does_emit && !action.clear {
+			let does_offset = action.texture_offset.is_some() && class == "Beam";
+			if !does_enabled && !does_scale && !does_emit && !does_offset && !action.clear {
 				continue;
 			}
 			let Some(timeline) = sink.get(referent) else {
@@ -2164,6 +2207,11 @@ fn effect_events(action: &Action, document: &Document, paths: &Paths<'_>, grid: 
 			}
 			if action.clear {
 				timeline.clears.push(at);
+			}
+			if let Some(offset) = action.texture_offset
+				&& does_offset
+			{
+				timeline.offsets.push((at, offset));
 			}
 		}
 	}
@@ -2215,12 +2263,7 @@ impl StateEvents {
 		let own = if action.set.is_empty() && action.parent.is_none() {
 			Vec::new()
 		} else {
-			match (reach, action.class.as_deref()) {
-				(None, class) if action.enabled.is_none() => of_class(document, std::mem::take(&mut targets), class),
-				(None, class) => of_class(document, targets.clone(), class),
-				(Some(_), None) => Vec::new(),
-				(Some(reach), Some(class)) => reach.iter().copied().filter(|&referent| document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, class))).collect(),
-			}
+			set_on(action, document, if action.enabled.is_none() { std::mem::take(&mut targets) } else { targets.clone() }, reach)
 		};
 		for &referent in &own {
 			for (name, value) in &action.set {
@@ -3639,6 +3682,7 @@ impl Resolved<'_> {
 				spawn_scale: masked(&base.spawn_scale, &view),
 				emits: base.emits.clone(),
 				clears: base.clears.clone(),
+				offsets: base.offsets.clone(),
 				time_curve: ScaleCurve::default(),
 				spawn_curve: ScaleCurve::default(),
 			}
@@ -4444,7 +4488,13 @@ impl Resolved<'_> {
 		};
 		let middle = |point: &TrailPoint| (point.position0 + point.position1) * 0.5;
 		let moved = |from: &TrailPoint, to: &TrailPoint| from.position0.distance(to.position0).max(from.position1.distance(to.position1));
-		let min_length = trail.min_length.max(1e-4);
+		// MinLength as it stood at each frame: "changing this property will only affect new segments that are drawn; any old
+		// segments that have already been drawn will maintain their current length"
+		// (create.roblox.com/docs/reference/engine/classes/Trail#MinLength)
+		let min_channel = self.channel(trail.referent, "MinLength");
+		let min_before = min_channel.and_then(|channel| channel.initial.as_ref()).and_then(|value| value.as_f64()).map(|value| value as f32);
+		let min_now = trail.min_length;
+		let min_at = |frame: f32| -> f32 { min_channel.map_or(min_now, |channel| channel.at_f32(frame).or(min_before).unwrap_or(min_now)) };
 		// With MinLength over 0 the newest point follows the attachments, keeping the time it was made,
 		// until it is MinLength from the point before (or there is none): then it stays, and the next
 		// frame makes a new one where the attachments are, checked at once. So a point is as old as the
@@ -4457,7 +4507,6 @@ impl Resolved<'_> {
 		// `fixtures/draw-order.luau` "minlength" in a Roblox client: MinLength 2 and 4 at 60 studs 0.024-
 		// 0.034 against 0.055-0.11, MinLength 6 at 600 studs, spaced twice it, 0.027-0.031 against 0.12,
 		// MinLength 0.05 and 0 as before). MinLength 0 keeps a point each frame the attachments moved.
-		let dragged = trail.min_length > 0.0;
 		let viewer = &self.playback.viewer;
 		let trail_eye = self.playback.trail_eye.map(Vec3::from);
 		let spacing = |point: &TrailPoint, frame: f32| -> f32 {
@@ -4467,6 +4516,7 @@ impl Resolved<'_> {
 				let c = &viewer[viewer.partition_point(|key| key.at <= frame + 1e-4).saturating_sub(1)].cframe;
 				Some(Vec3::new(c[0], c[1], c[2]))
 			};
+			let min_length = min_at(frame).max(1e-4);
 			eye.map_or(min_length, |eye| min_length / crate::render::distance_lod(eye.distance(middle(point))).max(TRAIL_LOD_FLOOR))
 		};
 		let lifetime = trail.lifetime.max(0.0);
@@ -4476,7 +4526,7 @@ impl Resolved<'_> {
 					&& scan.index <= self.frames.len()
 					&& scan.attachment0 == trail.attachment0
 					&& scan.attachment1 == trail.attachment1
-					&& scan.min_length.to_bits() == trail.min_length.to_bits()
+					&& (min_channel.is_some() || scan.min_length.to_bits() == trail.min_length.to_bits())
 					&& scan.anchor0.bits_eq(&anchor0)
 					&& scan.anchor1.bits_eq(&anchor1)
 					// (the points it let go of are expired under this Lifetime too)
@@ -4529,7 +4579,7 @@ impl Resolved<'_> {
 			}
 			idx += 1;
 			let mut point = sample(frame);
-			if dragged {
+			if min_at(frame) > 0.0 {
 				// the point following the attachments moves with them, or a new one starts there
 				let point = match pending.take() {
 					Some(following) => TrailPoint { position0: point.position0, position1: point.position1, ..following },
@@ -4543,10 +4593,12 @@ impl Resolved<'_> {
 				}
 				continue;
 			}
-			// a new point once either attachment moved MinLength from the last one
+			// (MinLength 0 from here on: the point that was following the attachments stays where it was)
+			points.extend(pending.take());
+			// a new point once either attachment moved from the last one
 			if !fresh
 				&& let Some(last) = points.last()
-				&& moved(last, &point) < min_length
+				&& moved(last, &point) < 1e-4
 			{
 				continue;
 			}
@@ -4671,8 +4723,18 @@ impl Resolved<'_> {
 			Some(scan) if scan.time <= time && scan.index <= self.frames.len() && scan.speed.to_bits() == speed.to_bits() => (scan.offset, scan.previous, scan.index),
 			_ => (0.0f64, None, 0usize),
 		};
+		// SetTextureOffset puts the cycle where it says, the image moved against a positive TextureSpeed's way; a beam without
+		// a texture keeps its own
+		let offsets: &[(f32, f32)] = if beam.texture.is_some() { &timeline.offsets } else { &[] };
+		let mut scanned = if first == 0 { f32::NEG_INFINITY } else { self.frames[first - 1] };
 		for &frame in &self.frames[first..] {
+			let put = offsets.iter().rev().find(|(at, _)| *at <= frame + 1e-6).filter(|(at, _)| *at > scanned + 1e-6);
+			scanned = frame;
 			if !self.drawn_frame(frame) {
+				// (set while the world was built: the cycle the first frame drawn starts from)
+				if let Some(&(_, put)) = put {
+					offset = -(put as f64);
+				}
 				continue;
 			}
 			if !timeline.enabled_at(frame) {
@@ -4684,6 +4746,9 @@ impl Resolved<'_> {
 				&& frame > prev
 			{
 				offset += (speed_at(frame) * (frame - prev)) as f64;
+			}
+			if let Some(&(_, put)) = put {
+				offset = -(put as f64);
 			}
 			previous = Some(frame);
 		}
