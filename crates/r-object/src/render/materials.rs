@@ -180,8 +180,8 @@ pub struct BuiltInTextures {
 	pub studs_per_tile: f32,
 	/// The Organic pattern's noise frequency (noise uv per tile), when it tiles with it.
 	pub organic: Option<f32>,
-	/// The texture is a 4 x 4 atlas of quarter-tile cells; Studio's wang index picks the atlas cell
-	/// of every quarter-tile cell of the surface (the pre-2022 packs with `<tiling>2</tiling>`).
+	/// The texture is a map of 4 x 4 tiles, a quarter of it a side; r-object's own index picks the tile of every
+	/// quarter-tile cell of the surface (render::wang_index).
 	pub wang: bool,
 	pub far: Option<FarTiling>,
 	/// The normal map's far tiling: Foil's crumples, in both generations, blend into 4 x larger tiles with view depth

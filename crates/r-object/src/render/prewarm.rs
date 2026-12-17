@@ -4,7 +4,7 @@
 //! it pre-decodes remote meshes (and their decal faces, hollow spheres, shadow clusters, and LOD0
 //! vertex counts), parses remote `TexturePack` XMLs, opens persisted `.tex` files and warms their
 //! OS page-cache pages, computes the CPU [`lightgrid::GridState`], builds the CPU environment
-//! cubemaps + specular prefilter chain + skybox mips, and prepares the BRDF LUT / Wang index.
+//! cubemaps + specular prefilter chain + skybox mips, and prepares the BRDF LUT.
 //!
 //! Kill switch: `R_OBJECT_CPU_PREWARM=0` disables pre-warming and restores the cold path byte-for-byte.
 
@@ -26,7 +26,7 @@ use super::resources::{DecalFaces, GpuTexture, TextureUse};
 use super::texture_files;
 use super::texture_pack::{self, TexturePack};
 use super::texels;
-use super::{HEAD_MESH, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest, WANG_INDEX};
+use super::{HEAD_MESH, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest};
 
 /// Cap on pre-opened `.tex` file handles retained in a standby [`CpuPrewarm`].
 const MAX_PREWARMED_TEXTURES: usize = 1024;
@@ -327,7 +327,6 @@ impl PrewarmedEnvironment {
 pub struct CpuPrewarm {
 	pub(super) supports_bc: bool,
 	pub(super) brdf_lut: Option<(u32, Vec<u16>)>,
-	pub(super) wang_index: Option<r_object_image::Image>,
 	pub(super) packs: Mutex<HashMap<String, TexturePack>>,
 	pub(super) textures: Mutex<HashMap<(String, TextureUse), GpuTexture>>,
 	pub(super) meshes: Mutex<HashMap<String, StoredPrewarmedMesh>>,
@@ -342,7 +341,6 @@ impl CpuPrewarm {
 		Self {
 			supports_bc: false,
 			brdf_lut: None,
-			wang_index: None,
 			packs: Mutex::new(HashMap::new()),
 			textures: Mutex::new(HashMap::new()),
 			meshes: Mutex::new(HashMap::new()),
@@ -367,14 +365,9 @@ impl CpuPrewarm {
 		let start = Instant::now();
 		let config = assets.config();
 
-		// 1. BRDF LUT + Wang index (used in Renderer::new)
+		// 1. BRDF LUT (used in Renderer::new)
 		let size = 128;
 		let brdf_lut = Some((size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [super::half(*a), super::half(*b)]).collect()));
-		let wang_index = assets
-			.fetch(WANG_INDEX)
-			.ok()
-			.and_then(|fetched| r_object_image::decode(&fetched.bytes).ok())
-			.map(|image| r_object_image::to_rgba8(&image));
 
 		// 2. Collect unique remote mesh / union descriptors.
 		let mut mesh_uris: HashSet<String> = HashSet::new();
@@ -614,7 +607,6 @@ impl CpuPrewarm {
 		Self {
 			supports_bc,
 			brdf_lut,
-			wang_index,
 			packs: Mutex::new(parsed_packs),
 			textures: Mutex::new(opened_textures),
 			meshes: Mutex::new(decoded_meshes),

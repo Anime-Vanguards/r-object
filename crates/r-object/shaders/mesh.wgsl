@@ -17,7 +17,7 @@
 // the surface types' art (Studs, Inlet, ...), made in render::surface_atlas: shades, and normals with x in alpha and y in green
 @group(0) @binding(10) var surface_albedo: texture_2d<f32>;
 @group(0) @binding(11) var surface_normal: texture_2d<f32>;
-// Studio's wang index (pre-2022 Wang-tiled materials)
+// the pre-2022 tile maps' index, made in render::wang_index
 @group(0) @binding(12) var wang_index: texture_2d<f32>;
 // the pre-2022 materials' detail normal maps, x in red and y in green, a layer each (render::detail)
 @group(0) @binding(23) var detail_maps: texture_2d_array<f32>;
@@ -342,16 +342,14 @@ fn organic_layers(uv: vec2<f32>, tiles: vec2<f32>, instance: Instance, inst: u32
 	return layers;
 }
 
-// A pre-2022 Wang-tiled material's texture coordinate: the texture is a 4 x 4 atlas of quarter-tile
-// cells, and the wang index (128 x 128, wrapping) names the atlas cell of every quarter-tile cell of
-// the surface: column in red, row in alpha, 0..3 stored as multiples of 64 (material-swatches:
-// Brick 280 of 280 indices, Cobblestone 68 of 70; whole-frame NCC 0.83-0.97).
+// A pre-2022 material's texture coordinate where its map holds 4 x 4 tiles (TEX_WANG): r-object's own index
+// (render::wang_index; 128 x 128, wrapping) names the tile of every quarter-tile cell of the surface, its
+// column in red and its row in green, 0..3 as thirds of the channel. Neighbouring cells' tiles join.
 fn wang_uv(uv: vec2<f32>) -> vec2<f32> {
 	let cells = uv * 4.0;
 	let cell = floor(cells);
 	let texel = vec2<i32>(cell - 128.0 * floor(cell / 128.0));
-	let index = textureLoad(wang_index, texel, 0);
-	let atlas = round(vec2<f32>(index.r, index.a) * (255.0 / 64.0));
+	let atlas = round(textureLoad(wang_index, texel, 0).rg * 3.0);
 	return (atlas + cells - cell) * 0.25;
 }
 

@@ -336,7 +336,7 @@ const TEX_DECAL_MESH_UV: u32 = 32768u;
 const TEX_DECAL_CENTERED: u32 = 65536u;
 // the normal map holds X and Y in red and green (BC5), Z reconstructed
 const TEX_NORMAL_RG: u32 = 131072u;
-// material textures are a 4 x 4 atlas of Wang cells laid out by the wang index (pre-2022)
+// material textures are a map of 4 x 4 tiles laid out by r-object's own index (pre-2022; render::wang_index)
 const TEX_WANG: u32 = 262144u;
 // a FileMesh's vertex colours tint the part's colour (MeshParts)
 const TEX_VERTEX_TINT: u32 = 524288u;

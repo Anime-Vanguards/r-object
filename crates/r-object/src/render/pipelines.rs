@@ -480,7 +480,7 @@ impl Pipelines {
 				// the surface atlas (Studs, Inlet, ...): albedo and normal
 				texture_entry(10, wgpu::TextureViewDimension::D2, float),
 				texture_entry(11, wgpu::TextureViewDimension::D2, float),
-				// Studio's wang index (pre-2022 Wang-tiled materials)
+				// the pre-2022 tile maps' index (render::wang_index)
 				texture_entry(12, wgpu::TextureViewDimension::D2, float),
 				// local lights' shadow maps (six faces per light with Shadows) and their view-projections
 				texture_entry(13, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Depth),

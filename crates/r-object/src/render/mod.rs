@@ -279,6 +279,7 @@ mod texture_files;
 pub mod texture_pack;
 pub mod trails;
 mod voxel_field;
+mod wang_index;
 pub use downloads::downloads;
 
 use std::collections::HashMap;
@@ -1326,8 +1327,6 @@ fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
-/// Studio's wang index: per cell of a Wang-tiled material (pre-2022), the atlas cell to show.
-const WANG_INDEX: &str = "rbxasset://textures/wangIndex.dds";
 /// The key of a union's mesh in the cache: one for every SmoothingAngle it is drawn at.
 fn smoothed_key(key: String, smoothing: f32) -> String {
 	if smoothing > 0.0 { format!("{key}#smooth={smoothing}") } else { key }
@@ -2132,10 +2131,8 @@ struct Defaults {
 	no_clouds: wgpu::TextureView,
 	/// The cloud volume's sampler, repeating every way
 	cloud_sampler: wgpu::Sampler,
-	/// Studio's wang index (a 1x1 stand-in without a Studio install: Wang materials then tile
-	/// regularly).
+	/// The pre-2022 tile maps' index, r-object's own ([`wang_index`])
 	wang_index: Solid,
-	wang: bool,
 }
 
 pub struct Renderer {
@@ -3644,17 +3641,8 @@ impl Renderer {
 				view_formats: &[],
 			})
 			.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-		let wang_index = prewarm
-			.wang_index
-			.take()
-			.or_else(|| {
-				assets
-					.fetch(WANG_INDEX)
-					.ok()
-					.and_then(|fetched| r_object_image::decode(&fetched.bytes).ok())
-					.map(|image| r_object_image::to_rgba8(&image))
-			})
-			.and_then(|image| GpuTexture::upload(&gpu, WANG_INDEX, &image, TextureUse::Data).ok());
+		// the pre-2022 tile maps tile by r-object's own index, never a Studio install's (wang_index)
+		let wang_index = GpuTexture::upload(&gpu, "tile index", &wang_index::image(), TextureUse::Data)?;
 		let defaults = Defaults {
 			no_bloom,
 			no_sky_images,
@@ -3706,8 +3694,7 @@ impl Renderer {
 					&[0; 8],
 				)
 				.create_view(&Default::default()),
-			wang: wang_index.is_some(),
-			wang_index: wang_index.unwrap_or_else(|| GpuTexture::solid(&gpu, "no wang index", [0, 0, 0, 0], TextureUse::Data)).into(),
+			wang_index: wang_index.into(),
 		};
 		let megabuffer = megabuffer::GeometryMegabuffer::new();
 		let bindless = gpu.supports_gpu_driven().then(|| {
@@ -11106,7 +11093,7 @@ impl Renderer {
 				if textures.random_offset {
 					material.offset = part_offset(part);
 				}
-				if textures.wang && self.defaults.wang {
+				if textures.wang {
 					material.flags |= TEX_WANG;
 				}
 				if let Some(far) = textures.far {
