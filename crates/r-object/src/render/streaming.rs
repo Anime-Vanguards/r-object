@@ -28,8 +28,9 @@ enum Key {
 	Sky,
 	Detail,
 	Mesh(String),
-	Union(String),
-	InlineUnion(Arc<Vec<u8>>),
+	/// (a union with the bits of its SmoothingAngle)
+	Union(String, u32),
+	InlineUnion(Arc<Vec<u8>>, u32),
 	Skin(String),
 	Occluder(String),
 }
@@ -88,8 +89,8 @@ impl Key {
 		match self {
 			Key::Image(uri, _) => vec![Download::Asset(downloads::key_source(uri).to_owned())],
 			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Asset(uri.clone())],
-			Key::Union(uri) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
-			Key::InlineUnion(_) | Key::Sky | Key::Detail => Vec::new(),
+			Key::Union(uri, _) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
+			Key::InlineUnion(..) | Key::Sky | Key::Detail => Vec::new(),
 		}
 	}
 }
@@ -505,11 +506,11 @@ impl Loads {
 			Key::Mesh(uri) => {
 				let _ = worker.load_mesh(uri);
 			}
-			Key::Union(uri) => {
-				let _ = worker.load_union(Some(uri), None);
+			Key::Union(uri, smoothing) => {
+				let _ = worker.load_union(Some(uri), None, f32::from_bits(*smoothing));
 			}
-			Key::InlineUnion(data) => {
-				let _ = worker.load_union(None, Some(data));
+			Key::InlineUnion(data, smoothing) => {
+				let _ = worker.load_union(None, Some(data), f32::from_bits(*smoothing));
 			}
 			Key::Skin(uri) => {
 				let _ = worker.load_skin_source(uri);
@@ -628,10 +629,10 @@ impl Loads {
 		self.request(renderer, Key::Mesh(uri.to_owned()))
 	}
 
-	pub(super) fn union(self: &Arc<Self>, renderer: &Renderer, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>) -> anyhow::Error {
+	pub(super) fn union(self: &Arc<Self>, renderer: &Renderer, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>, smoothing: f32) -> anyhow::Error {
 		let key = match data {
-			Some(data) => Key::InlineUnion(data.clone()),
-			None => Key::Union(asset.expect("union cache key requires an asset or data").to_owned()),
+			Some(data) => Key::InlineUnion(data.clone(), smoothing.to_bits()),
+			None => Key::Union(asset.expect("union cache key requires an asset or data").to_owned(), smoothing.to_bits()),
 		};
 		self.request(renderer, key)
 	}
@@ -1528,7 +1529,7 @@ mod tests {
 			part.class = "MeshPart".into();
 			part.geometry = match idx {
 				1 => Geometry::Special { mesh_type: crate::scene::extract::mesh_type::FILE_MESH, mesh: Some(uri.clone()), scale: Vec3::splat(4.0), offset: Vec3::ZERO },
-				3 => Geometry::Union { asset: Some(uri.clone()), mesh_data: None, initial_size: Vec3::ONE, use_part_color: true },
+				3 => Geometry::Union { asset: Some(uri.clone()), mesh_data: None, initial_size: Vec3::ONE, use_part_color: true, fidelity: 0, smoothing: 0.0 },
 				_ => Geometry::MeshPart { mesh: uri.clone(), initial_size: Vec3::ONE, fidelity: 0 },
 			};
 			let key = if union { format!("union:{uri}") } else { format!("mesh:{uri}") };

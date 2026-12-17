@@ -486,8 +486,9 @@ pub enum Geometry {
 	/// A part modified by a SpecialMesh / BlockMesh / CylinderMesh (`mesh_type` is `Enum.MeshType`, or
 	/// `extract::mesh_type::CYLINDER_MESH` for a CylinderMesh).
 	Special { mesh_type: u32, mesh: Option<String>, scale: Vec3, offset: Vec3 },
-	/// A union / negate / intersect operation: its mesh data, inline or behind `AssetId`.
-	Union { asset: Option<String>, mesh_data: Option<Arc<Vec<u8>>>, initial_size: Vec3, use_part_color: bool },
+	/// A union / negate / intersect operation: its mesh data, inline or behind `AssetId`, its `Enum.RenderFidelity` and its
+	/// SmoothingAngle in degrees (0: the mesh's own normals).
+	Union { asset: Option<String>, mesh_data: Option<Arc<Vec<u8>>>, initial_size: Vec3, use_part_color: bool, fidelity: u32, smoothing: f32 },
 	/// The collisions-only view's MeshPart or union: its decoded collision triangles (each hull its own
 	/// vertex colour), centred on the part and scaled by `size / initial_size`; `key` names the data
 	Collision { mesh: Arc<collision::Triangles>, key: u64, initial_size: Vec3 },

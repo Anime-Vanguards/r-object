@@ -1,5 +1,5 @@
 //! A view's draws as Roblox draws them from its camera (`ViewRequest::lod`, crate::lod; or a client's
-//! graphics quality level, `ViewRequest::quality`, crate::quality): each MeshPart at the level of its chain its
+//! graphics quality level, `ViewRequest::quality`, crate::quality): each MeshPart and union at the level of its chain its
 //! distance and fidelity give, and the parts the quality's view distance and size cull leave out drawing
 //! nothing. The preparation is shared by every view and kept between
 //! renders, so a view under levels of detail draws a copy of its draw list (the same draws in the same
@@ -91,8 +91,12 @@ pub(super) fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Came
 					let steps = *fidelity == lod::PERFORMANCE || (*fidelity == lod::AUTOMATIC && draw.mesh.high_quality > 1 && levels > 1);
 					steps.then(|| {
 						let by_distance = lod::level_at(lod::box_distance(eye, bounds.0, bounds.1), camera.fov);
-						(mesh, lod::fidelity_level(*fidelity, by_distance, levels, draw.mesh.high_quality), *fidelity == lod::PERFORMANCE && levels == 1 && by_distance > 0)
+						(mesh.clone(), lod::fidelity_level(*fidelity, by_distance, levels, draw.mesh.high_quality), *fidelity == lod::PERFORMANCE && levels == 1 && by_distance > 0)
 					})
+				}
+				Geometry::Union { asset, fidelity, .. } if draw.mesh.lods.len() > 1 => {
+					let by_distance = lod::level_at(lod::box_distance(eye, bounds.0, bounds.1), camera.fov);
+					Some((asset.clone().unwrap_or_else(|| part.path.clone()), lod::union_level(*fidelity, by_distance, draw.mesh.lods.len()), false))
 				}
 				_ => None,
 			};
@@ -100,7 +104,7 @@ pub(super) fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Came
 				report.culled += 1;
 			}
 			if let Some((mesh, level, unchained)) = stepping {
-				let counts = report.meshes.entry(mesh.clone()).or_default();
+				let counts = report.meshes.entry(mesh).or_default();
 				if drawn {
 					report.levels[level] += 1;
 					counts[level] += 1;

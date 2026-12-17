@@ -611,12 +611,14 @@ impl Key {
 				self.vector(*scale);
 				self.vector(*offset);
 			}
-			Geometry::Union { asset, mesh_data, initial_size, use_part_color } => {
+			Geometry::Union { asset, mesh_data, initial_size, use_part_color, fidelity, smoothing } => {
 				self.number(8);
 				self.texture(asset);
 				self.optional(mesh_data.as_ref(), |key, data| key.bytes(data));
 				self.vector(*initial_size);
 				self.number(*use_part_color as u64);
+				self.number(*fidelity as u64);
+				self.number(smoothing.to_bits() as u64);
 			}
 			Geometry::Collision { key, initial_size, .. } => {
 				self.number(9);

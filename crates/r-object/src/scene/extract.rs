@@ -1071,6 +1071,8 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			mesh_data: ["MeshData", "MeshData2", "SolidMeshHolder"].iter().find_map(|name| props::binary(instance, name)).map(Arc::new),
 			initial_size: props::vec3(instance, "InitialSize", size),
 			use_part_color: props::bool(instance, "UsePartColor", false),
+			fidelity: props::enum_value(instance, "RenderFidelity", 0),
+			smoothing: props::f32(instance, "SmoothingAngle", 0.0),
 		},
 		"NegateOperation" => return None,
 		"WedgePart" => Geometry::Wedge,

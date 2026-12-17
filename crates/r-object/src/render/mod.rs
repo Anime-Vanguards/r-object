@@ -1323,6 +1323,10 @@ fn drawn_composited(part: &Part) -> bool {
 const ORGANIC_NOISE: &str = "rbxasset://textures/noise.dds";
 /// Studio's wang index: per cell of a Wang-tiled material (pre-2022), the atlas cell to show.
 const WANG_INDEX: &str = "rbxasset://textures/wangIndex.dds";
+/// The key of a union's mesh in the cache: one for every SmoothingAngle it is drawn at.
+fn smoothed_key(key: String, smoothing: f32) -> String {
+	if smoothing > 0.0 { format!("{key}#smooth={smoothing}") } else { key }
+}
 
 #[cfg(test)]
 mod surface_tests {
@@ -5042,7 +5046,8 @@ impl Renderer {
 		Ok(self.own_surfaces.get_or_init(|| maps).clone())
 	}
 
-	fn load_union(&self, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>) -> Result<Arc<GpuMesh>> {
+	/// A union's mesh, its normals smoothed at `smoothing` degrees (PartOperation.SmoothingAngle).
+	fn load_union(&self, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>, smoothing: f32) -> Result<Arc<GpuMesh>> {
 		let local_snap = match (data, asset) {
 			(None, Some(asset)) => local_snapshot_for(asset),
 			_ => None,
@@ -5053,12 +5058,12 @@ impl Renderer {
 			_ => None,
 		};
 		let key = match (data, stamped_asset.as_deref()) {
-			(Some(data), _) => format!("union-data:{:016x}", fnv1a(data)),
-			(None, Some(stamped)) => format!("union:{stamped}"),
+			(Some(data), _) => smoothed_key(format!("union-data:{:016x}", fnv1a(data)), smoothing),
+			(None, Some(stamped)) => smoothed_key(format!("union:{stamped}"), smoothing),
 			(None, None) => return Err(anyhow!("union without mesh data or AssetId")),
 		};
 		if let Some(stream) = self.union_stream() {
-			return self.meshes.ready(&key).unwrap_or_else(|| Err(stream.union(self, asset, data)));
+			return self.meshes.ready(&key).unwrap_or_else(|| Err(stream.union(self, asset, data, smoothing)));
 		}
 		let mut fresh_cpu: Option<geometry::CpuMesh> = None;
 		let loaded = self.meshes.get_or_load_checked(&key, &self.assets, || {
@@ -5096,13 +5101,14 @@ impl Renderer {
 				},
 				(None, None, _) => unreachable!(),
 			};
-			let mesh = match r_object_mesh::decode_union(&bytes) {
+			let mut mesh = match r_object_mesh::decode_union(&bytes) {
 				Ok(mesh) => mesh,
 				Err(error) => {
 					let err = anyhow!("union: {error}");
 					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 				}
 			};
+			mesh.smooth(smoothing);
 			let cpu = geometry::from_mesh(&mesh);
 			if let Err(err) = self.gpu_room((std::mem::size_of_val(cpu.vertices.as_slice()) + std::mem::size_of_val(cpu.indices.as_slice())) as u64) {
 				return Err(LoadError::Uncached(err));
@@ -5750,8 +5756,8 @@ impl Renderer {
 				let reference = Vec3::select(initial_size.cmpgt(Vec3::splat(MESH_FLAT_EXTENT)), *initial_size, Vec3::ONE);
 				(gpu_mesh, Affine3A::from_scale(size / reference), true)
 			}
-			Geometry::Union { asset, mesh_data, initial_size, .. } => {
-				let gpu_mesh = self.load_union(asset.as_deref(), mesh_data.as_ref())?;
+			Geometry::Union { asset, mesh_data, initial_size, smoothing, .. } => {
+				let gpu_mesh = self.load_union(asset.as_deref(), mesh_data.as_ref(), *smoothing)?;
 				let (min, max) = gpu_mesh.bounds;
 				let extent = (max - min).max(Vec3::splat(1e-6));
 				let reference = if initial_size.min_element() > 1e-6 { *initial_size } else { extent };
@@ -11850,7 +11856,7 @@ mod joint_and_fallback_tests {
 		let (lit, dark) = (at(&block, 1.2)[0] as f32, at(&meshless, 1.2)[0] as f32);
 		assert!((0.78..0.86).contains(&(dark / lit)), "a MeshPart without a mesh {dark} against a block's {lit}");
 		// a union whose asset cannot be loaded draws nothing
-		let union = draw("Part", &|part| part.geometry = Geometry::Union { asset: Some("rbxassetid://1".into()), mesh_data: None, initial_size: Vec3::splat(4.0), use_part_color: true });
+		let union = draw("Part", &|part| part.geometry = Geometry::Union { asset: Some("rbxassetid://1".into()), mesh_data: None, initial_size: Vec3::splat(4.0), use_part_color: true, fidelity: 0, smoothing: 0.0 });
 		assert_eq!(at(&union, 1.2), [0, 0, 0], "a union whose data fails");
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
@@ -14071,11 +14077,11 @@ mod camera_reuse_tests {
 		let r = renderer(&state.join("state"));
 
 		std::fs::write(&path, csgmdl_v2(1.0)).unwrap();
-		let first = r.load_union(Some(&uri), None).unwrap();
+		let first = r.load_union(Some(&uri), None, 0.0).unwrap();
 		assert!((first.bounds.1.x - 1.0).abs() < 1e-3, "first union bounds {:?}", first.bounds);
 
 		std::fs::write(&path, csgmdl_v2(5.0)).unwrap();
-		let second = r.load_union(Some(&uri), None).unwrap();
+		let second = r.load_union(Some(&uri), None, 0.0).unwrap();
 		assert!((second.bounds.1.x - 5.0).abs() < 1e-3, "rewriting local union must reload geometry, got {:?}", second.bounds);
 
 		drop(r);

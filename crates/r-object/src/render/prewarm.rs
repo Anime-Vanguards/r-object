@@ -378,8 +378,9 @@ impl CpuPrewarm {
 
 		// 2. Collect unique remote mesh / union descriptors.
 		let mut mesh_uris: HashSet<String> = HashSet::new();
-		let mut union_uris: HashSet<String> = HashSet::new();
-		let mut union_data: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
+		// (by their keys in the cache, each with its SmoothingAngle)
+		let mut union_uris: HashMap<String, (String, f32)> = HashMap::new();
+		let mut union_data: HashMap<String, (Arc<Vec<u8>>, f32)> = HashMap::new();
 		for part in &scene.parts {
 			match &part.geometry {
 				Geometry::MeshPart { mesh, .. } => {
@@ -397,15 +398,15 @@ impl CpuPrewarm {
 				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. } => {
 					mesh_uris.insert(HEAD_MESH.to_string());
 				}
-				Geometry::Union { asset, mesh_data, .. } => {
+				Geometry::Union { asset, mesh_data, smoothing, .. } => {
 					if let Some(data) = mesh_data {
-						let key = format!("union-data:{:016x}", super::fnv1a(data));
-						union_data.entry(key).or_insert_with(|| data.clone());
+						let key = super::smoothed_key(format!("union-data:{:016x}", super::fnv1a(data)), *smoothing);
+						union_data.entry(key).or_insert_with(|| (data.clone(), *smoothing));
 					} else if let Some(uri) = asset
 						&& !uri.is_empty()
 						&& !super::names_local_file(uri)
 					{
-						union_uris.insert(uri.clone());
+						union_uris.insert(super::smoothed_key(format!("union:{}", super::content_key(uri)), *smoothing), (uri.clone(), *smoothing));
 					}
 				}
 				_ => {}
@@ -431,8 +432,8 @@ impl CpuPrewarm {
 
 		// 4. Decode meshes + unions, parse TexturePacks, build light grid, and build CPU environment.
 		let mesh_list: Vec<String> = mesh_uris.into_iter().collect();
-		let union_uri_list: Vec<String> = union_uris.into_iter().collect();
-		let union_data_list: Vec<(String, Arc<Vec<u8>>)> = union_data.into_iter().collect();
+		let union_uri_list: Vec<(String, (String, f32))> = union_uris.into_iter().collect();
+		let union_data_list: Vec<(String, (Arc<Vec<u8>>, f32))> = union_data.into_iter().collect();
 		let pack_list: Vec<String> = pack_uris.into_iter().collect();
 
 		let compress = compress_enabled();
@@ -440,8 +441,8 @@ impl CpuPrewarm {
 		let decoded_meshes: HashMap<String, StoredPrewarmedMesh> = mesh_list
 			.par_iter()
 			.filter_map(|uri| decode_remote_mesh(assets, uri, compress))
-			.chain(union_uri_list.par_iter().filter_map(|uri| decode_remote_union(assets, uri, compress)))
-			.chain(union_data_list.par_iter().filter_map(|(key, data)| decode_inline_union(key, data, compress)))
+			.chain(union_uri_list.par_iter().filter_map(|(key, (uri, smoothing))| decode_union(key, &assets.fetch(uri).ok()?.bytes, *smoothing, compress)))
+			.chain(union_data_list.par_iter().filter_map(|(key, (data, smoothing))| decode_union(key, data, *smoothing, compress)))
 			.collect();
 
 		let parsed_packs: HashMap<String, TexturePack> = pack_list
@@ -860,16 +861,9 @@ fn decode_remote_mesh(assets: &r_object_assets::Assets, uri: &str, compress: boo
 	Some((key, finish_cpu_mesh(cpu, true, compress)))
 }
 
-fn decode_remote_union(assets: &r_object_assets::Assets, uri: &str, compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
-	let fetched = assets.fetch(uri).ok()?;
-	let mesh = r_object_mesh::decode_union(&fetched.bytes).ok()?;
-	let cpu = geometry::from_mesh(&mesh);
-	let key = format!("union:{}", super::content_key(uri));
-	Some((key, finish_cpu_mesh(cpu, false, compress)))
-}
-
-fn decode_inline_union(key: &str, data: &[u8], compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
-	let mesh = r_object_mesh::decode_union(data).ok()?;
+fn decode_union(key: &str, data: &[u8], smoothing: f32, compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
+	let mut mesh = r_object_mesh::decode_union(data).ok()?;
+	mesh.smooth(smoothing);
 	let cpu = geometry::from_mesh(&mesh);
 	Some((key.to_string(), finish_cpu_mesh(cpu, false, compress)))
 }
@@ -883,12 +877,13 @@ fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, StoredP
 			let local = glam::Affine3A::from_scale(part.size / reference);
 			Some(super::transformed_bounds(&local, pm.data.bounds()))
 		}
-		Geometry::Union { asset, mesh_data, initial_size, .. } => {
+		Geometry::Union { asset, mesh_data, initial_size, smoothing, .. } => {
 			let key = match (mesh_data, asset.as_deref()) {
 				(Some(data), _) => format!("union-data:{:016x}", super::fnv1a(data)),
 				(None, Some(uri)) => format!("union:{}", super::content_key(uri)),
 				(None, None) => return None,
 			};
+			let key = super::smoothed_key(key, *smoothing);
 			let pm = meshes.get(&key)?;
 			let (min, max) = pm.data.bounds();
 			let extent = (max - min).max(Vec3::splat(1e-6));

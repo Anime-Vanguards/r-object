@@ -36,6 +36,7 @@ mod filemesh;
 mod rbxm;
 mod reader;
 mod skinning;
+mod smooth;
 mod solid;
 mod union;
 pub mod validate;

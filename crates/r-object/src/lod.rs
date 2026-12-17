@@ -173,6 +173,18 @@ pub fn fidelity_level(fidelity: u32, level: usize, levels: usize, high_quality: 
 	}
 }
 
+/// The level a solid modeled part draws at a distance level ([`level_at`]), of the `levels` its mesh has. Automatic: less than
+/// 250 studs, highest; 250-500 studs, medium; 500 or more studs, lowest; Precise: the highest at any distance
+/// (reference/engine/classes/PartOperation, reference/engine/enums/RenderFidelity).
+pub fn union_level(fidelity: u32, level: usize, levels: usize) -> usize {
+	match level {
+		_ if fidelity == PRECISE || levels < 2 => 0,
+		0 => 0,
+		1 => levels / 2,
+		_ => levels - 1,
+	}
+}
+
 /// The straight-line distance from `eye` to a box (0 inside it).
 pub fn box_distance(eye: Vec3, min: Vec3, max: Vec3) -> f32 {
 	(min - eye).max(eye - max).max(Vec3::ZERO).length()
