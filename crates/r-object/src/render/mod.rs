@@ -251,6 +251,7 @@ mod light_clusters;
 pub(crate) mod nv12;
 pub(crate) use nv12::VideoReadback;
 mod organic_noise;
+mod plastic_grain;
 pub mod lightgrid;
 pub mod materials;
 pub mod particles;
@@ -2214,7 +2215,7 @@ pub struct RendererInner {
 	/// could not be
 	clouds: std::sync::OnceLock<Result<clouds::Volumes, String>>,
 	/// The pre-2022 materials' detail normal maps, made the first time a scene draws one ([`detail`])
-	detail_maps: Mutex<Option<detail::DetailCache>>,
+	detail_maps: std::sync::OnceLock<Arc<detail::DetailMaps>>,
 	/// What kept textures' levels go up through (texture_files)
 	staging: texture_files::Staging,
 	/// The bytes of material maps a render's views must be able to save for their levels to be read
@@ -3800,7 +3801,7 @@ impl Renderer {
 				layers: std::sync::OnceLock::new(),
 				voxel_field: std::sync::OnceLock::new(),
 				clouds: std::sync::OnceLock::new(),
-				detail_maps: Mutex::new(None),
+				detail_maps: std::sync::OnceLock::new(),
 				staging: texture_files::Staging::new(),
 				recent_keys: Mutex::default(),
 				residency_from: std::sync::atomic::AtomicU64::new(residency::FEEDBACK_FROM),
@@ -6590,8 +6591,8 @@ impl Renderer {
 		drop(last);
 		let prepared::Layout { mut instances, draws, part_draws, draw_parts, drawn, offsets } = laid;
 		cluster_boxes(&mut instances);
-		// the detail normal maps where a part draws one (pre-2022 Plastic, Concrete, Slate and Wood)
-		let detail_maps = (!scene.materials.use_2022 && instances.iter().any(|instance| instance.lobe[2] > 0.0)).then(|| self.draw_detail_maps(&mut stats.missing)).flatten();
+		// the detail normal maps where a part draws one (pre-2022 Plastic)
+		let detail_maps = (!scene.materials.use_2022 && instances.iter().any(|instance| instance.lobe[2] > 0.0)).then(|| self.detail_maps());
 		if profile {
 			eprintln!("profile: parts {:.1} ms ({} of {} prepared)", phase.elapsed().as_secs_f64() * 1000.0, fresh.len(), scene.parts.len());
 		}

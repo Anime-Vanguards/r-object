@@ -438,10 +438,11 @@ fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang:
 // round the LOD mixed linearly by its fraction. A client reads them so, not as `studio_mips` mixes a material map's:
 // fitted against Plastic's grain from 1.5 to 12 studs, the strength it takes is 0.41-0.50 so, and 0.37-0.74 through
 // studio_mips' narrowed mix (at 9 and 12 studs, LOD 3.2 and 3.6, where level 4 is all but flat; 0.37-4.3 through the
-// GPU's own mix). Plastic's grain (layer 0, the install's file) without anisotropy, at the longer footprint's LOD, as a
+// GPU's own mix). Plastic's grain (layer 0) without anisotropy, at the longer footprint's LOD, as a
 // MeshPart's own texture (`own_texture`); the packs' with it, as material maps: a slab 45 degrees off at 8 studs,
 // client / r-object in the finest band, Plastic 0.82-0.84 with anisotropy and 0.97-0.99 without, Slate 1.01 and 1.16,
-// Concrete 1.03 and 1.18 (two sessions).
+// Concrete 1.03 and 1.18 (two sessions). All of it was fitted while Plastic drew a Roblox install's grain; r-object's
+// own (render::plastic_grain) is read the same way.
 fn detail_slopes(inst: u32, uv: vec2<f32>, layer: i32, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
 	let size = vec2<f32>(textureDimensions(detail_maps).xy);
 	let isotropic = layer == 0;
