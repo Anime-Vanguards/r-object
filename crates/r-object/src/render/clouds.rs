@@ -1,13 +1,12 @@
-//! Terrain Clouds: the sky pass marches each sky pixel's ray through the cloud volumes of the user's
-//! Studio install, the shape volume `content/sky/clouds.dds` (256 x 256 x 32, its mips by distance)
-//! eaten by the detail volume `cloudDetail3D.dds` (64³), cut where Cover puts its threshold, lit by the
-//! sun, the sky and the flat ambient, and laid over the sky; they also dim the sun on what is near the
-//! camera ([`sun_cover`]).
+//! Terrain Clouds: the sky pass marches each sky pixel's ray through r-object's own cloud volumes ([`own`]; no Roblox install is
+//! read for them), the shape volume (128 x 128 x 32, its mips by distance) eaten by the detail volume (32³), cut where Cover
+//! puts its threshold, lit by the sun, the sky and the flat ambient, and laid over the sky; they also dim the sun on what is
+//! near the camera ([`sun_cover`]).
 //! The model is a generic one (clouds.wgsl, [`generic`]; docs/rendering.md "Clouds"), not calibrated against Studio.
 
 use crate::scene::environment::{Atmosphere, Clouds};
 
-/// The Covers whose thresholds were measured ([`Tuning::thresholds`]), with 0 and 1 at the ends.
+/// The Covers that have a threshold of their own ([`Tuning::thresholds`]), with 0 and 1 at the ends.
 const COVERS: [f32; 5] = [0.3, 0.45, 0.6, 0.75, 0.9];
 
 /// The shape field's threshold by Cover, in between linearly.
@@ -55,8 +54,9 @@ pub struct Tuning {
 	pub multiple: f32,
 	/// Color's exponent
 	pub power: f32,
-	/// The threshold at Cover 0.3, 0.45, 0.6, 0.75 and 0.9 (clouds and clouds-horizon: each Cover's
-	/// clouded share of the views against Studio's)
+	/// The threshold at Cover 0.3, 0.45, 0.6, 0.75 and 0.9. They were fitted on the shape volume of a Studio install (clouds
+	/// and clouds-horizon: each Cover's clouded share of the views against Studio's); over r-object's own shape they are its
+	/// own choice
 	pub thresholds: [f32; 5],
 	/// The extinction's scale (Density's own scale)
 	pub extinction: f32,
@@ -65,7 +65,9 @@ pub struct Tuning {
 }
 
 mod generic;
+mod own;
 pub use generic::{TUNING, sun_cover};
+use own::Volume;
 
 
 fn tuned() -> Tuning {
@@ -158,28 +160,6 @@ pub fn buffer_size(render_width: u32, render_height: u32, supersample: u32) -> (
 }
 
 
-/// A DX10 DDS file's R8 3D texture: its size and each mip level's bytes.
-fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
-	if bytes.len() < 148 || &bytes[0..4] != b"DDS " || &bytes[84..88] != b"DX10" {
-		return None;
-	}
-	let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-	let (height, width, depth, levels) = (word(12), word(16), word(24).max(1), word(28).max(1));
-	// DXGI_FORMAT_R8_UNORM, a 3D resource
-	if word(128) != 61 || word(132) != 4 {
-		return None;
-	}
-	let mut at = 148;
-	let mut out = Vec::new();
-	for level in 0..levels {
-		let size = [(width >> level).max(1), (height >> level).max(1), (depth >> level).max(1)];
-		let length = (size[0] * size[1] * size[2]) as usize;
-		out.push(bytes.get(at..at + length)?.to_vec());
-		at += length;
-	}
-	Some(([width, height, depth], out))
-}
-
 /// A volume and its mips as an R8 3D texture.
 fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], levels: &[Vec<u8>]) -> wgpu::TextureView {
 	let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -204,40 +184,23 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 	texture.create_view(&Default::default())
 }
 
-/// Studio's cloud volumes, the shape's and the detail's.
+/// r-object's own cloud volumes on the GPU, the shape's and the detail's.
 pub struct Volumes {
 	pub shape: wgpu::TextureView,
 	pub detail: wgpu::TextureView,
 }
 
-fn load_volume(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets, path: &str) -> Result<wgpu::TextureView, String> {
-	let file = assets.studio_file(path).ok_or_else(|| format!("rbxasset://{path}: no Studio install has it"))?;
-	let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-	let (size, levels) = read_volume(&bytes).ok_or_else(|| format!("{}: not an R8 3D DDS", file.display()))?;
-	Ok(upload(gpu, path, size, &levels))
+/// r-object's own cloud volumes ([`own`]) with their mips.
+pub fn load(gpu: &super::gpu::Gpu) -> Volumes {
+	let (shape, detail) = own::volumes();
+	Volumes { shape: upload(gpu, "cloud shape", shape.size, &shape.levels), detail: upload(gpu, "cloud detail", detail.size, &detail.levels) }
 }
 
-/// Studio's cloud volumes from its install, with their mips, or why not.
-pub fn load(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets) -> Result<Volumes, String> {
-	Ok(Volumes { shape: load_volume(gpu, assets, "sky/clouds.dds")?, detail: load_volume(gpu, assets, "sky/cloudDetail3D.dds")? })
-}
-
-/// A volume's first level on the CPU: its size (x, y, z) and texels, x fastest.
-struct CpuVolume {
-	size: [usize; 3],
-	texels: Vec<u8>,
-}
-
-impl CpuVolume {
-	fn read(assets: &r_object_assets::Assets, path: &str) -> Option<Self> {
-		let bytes = std::fs::read(assets.studio_file(path)?).ok()?;
-		let ([width, height, depth], mut levels) = read_volume(&bytes)?;
-		Some(Self { size: [width as usize, height as usize, depth as usize], texels: levels.swap_remove(0) })
-	}
-
-	/// Trilinear, repeating every way, texel centres at (i + 0.5) / n, as the sampler reads it.
+impl Volume {
+	/// The first level at `at` (each coordinate 0 to 1 across the volume): trilinear, repeating every way, texel centres at
+	/// (i + 0.5) / n, as the sampler reads it.
 	fn sample(&self, at: glam::Vec3) -> f32 {
-		let [nx, ny, nz] = self.size;
+		let [nx, ny, nz] = self.size.map(|side| side as usize);
 		let x = at.x * nx as f32 - 0.5;
 		let y = at.y * ny as f32 - 0.5;
 		let z = at.z * nz as f32 - 0.5;
@@ -249,20 +212,13 @@ impl CpuVolume {
 			for (dy, wy) in [(0.0, 1.0 - fy), (1.0, fy)] {
 				for (dx, wx) in [(0.0, 1.0 - fx), (1.0, fx)] {
 					let index = (wrap(z0 + dz, nz) * ny + wrap(y0 + dy, ny)) * nx + wrap(x0 + dx, nx);
-					sum += wx * wy * wz * self.texels[index] as f32;
+					sum += wx * wy * wz * self.levels[0][index] as f32;
 				}
 			}
 		}
 		sum / 255.0
 	}
 }
-
-/// The shape and detail volumes on the CPU, read once.
-fn cpu_volumes(assets: &r_object_assets::Assets) -> Option<&'static (CpuVolume, CpuVolume)> {
-	static VOLUMES: std::sync::OnceLock<Option<(CpuVolume, CpuVolume)>> = std::sync::OnceLock::new();
-	VOLUMES.get_or_init(|| Some((CpuVolume::read(assets, "sky/clouds.dds")?, CpuVolume::read(assets, "sky/cloudDetail3D.dds")?))).as_ref()
-}
-
 
 /// A 1 x 1 x 1 stand-in: no clouds drawn.
 pub fn empty(gpu: &super::gpu::Gpu) -> wgpu::TextureView {
@@ -312,23 +268,11 @@ mod tests {
 	}
 
 	#[test]
-	fn reads_an_r8_volume_and_its_levels() {
-		let mut bytes = vec![0u8; 148];
-		bytes[0..4].copy_from_slice(b"DDS ");
-		bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
-		bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
-		bytes[24..28].copy_from_slice(&2u32.to_le_bytes());
-		bytes[28..32].copy_from_slice(&2u32.to_le_bytes());
-		bytes[84..88].copy_from_slice(b"DX10");
-		bytes[128..132].copy_from_slice(&61u32.to_le_bytes());
-		bytes[132..136].copy_from_slice(&4u32.to_le_bytes());
-		bytes.extend((0..32 + 4).map(|value| value as u8));
-		let (size, levels) = read_volume(&bytes).unwrap();
-		assert_eq!(size, [4, 4, 2]);
-		assert_eq!(levels.iter().map(Vec::len).collect::<Vec<_>>(), [32, 4]);
-		assert_eq!(levels[1], [32, 33, 34, 35]);
-		bytes.truncate(bytes.len() - 1);
-		assert!(read_volume(&bytes).is_none(), "a level cut short");
+	fn a_volume_is_read_between_its_texels_and_round_its_edges() {
+		let volume = Volume { size: [2, 1, 1], levels: vec![vec![0, 255]] };
+		let read = |x: f32| volume.sample(glam::Vec3::new(x, 0.5, 0.5));
+		assert_eq!((read(0.25), read(0.75)), (0.0, 1.0), "at the texels' middles");
+		assert!((read(0.5) - 0.5).abs() < 1e-6 && (read(0.0) - 0.5).abs() < 1e-6 && (read(1.0) - 0.5).abs() < 1e-6, "between them, and round the edge");
+		assert!((read(1.25) - read(0.25)).abs() < 1e-6, "it repeats");
 	}
-
 }

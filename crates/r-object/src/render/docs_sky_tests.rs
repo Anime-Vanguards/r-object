@@ -1,5 +1,6 @@
 //! What Roblox's public documentation (Roblox/creator-docs at 998990ac) says the Sky, an Atmosphere and Clouds look like, read
-//! off pictures of a sky whose every image is the tests' own, one test per documented member or rule. Pages:
+//! off pictures of a sky whose images are the tests' own, or the default sky's and the clouds' that r-object makes itself
+//! (render::own_sky, render::clouds::own; no Roblox install is read), one test per documented member or rule. Pages:
 //! reference/engine/classes/Sky, Atmosphere and Clouds, environment/skybox, atmosphere and clouds. The rest of them:
 //! docs_light_tests.rs.
 
@@ -13,41 +14,34 @@ use crate::scene::load::Document;
 
 type Properties<'a> = &'a [(&'static str, Variant)];
 
-/// The six sides in the order Bk, Dn, Ft, Lf, Rt, Up: where each is seen, its name in Roblox's files, and the colour of
-/// [`studio`]'s own image there. The front is along -Z, as a part's and a camera's is, and the back opposite it. The docs
+/// The six sides in the order Bk, Dn, Ft, Lf, Rt, Up: where each is seen, its name in the files the sides default to, and the
+/// colour of the image the tests give it where they tell the sides apart ([`turned`]). The front is along -Z, as a part's and a camera's is, and the back opposite it. The docs
 /// don't say which of +X and -X a skybox's left is, seen from inside: +X is r-object's.
 const SIDES: [(Vec3, &str, [u8; 3]); 6] = [(Vec3::Z, "bk", [200, 40, 40]), (Vec3::NEG_Y, "dn", [40, 200, 40]), (Vec3::NEG_Z, "ft", [40, 40, 200]), (Vec3::X, "lf", [200, 200, 40]), (Vec3::NEG_X, "rt", [40, 200, 200]), (Vec3::Y, "up", [200, 40, 200])];
 const CONTENT: [&str; 6] = ["SkyboxBackContent", "SkyboxDownContent", "SkyboxFrontContent", "SkyboxLeftContent", "SkyboxRightContent", "SkyboxUpContent"];
 const IDS: [&str; 6] = ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"];
 const WHITE: [u8; 3] = [250; 3];
 
-fn png([r, g, b]: [u8; 3]) -> Vec<u8> {
-	crate::output::encode_png(8, 8, &[r, g, b, 255].repeat(64), true).unwrap()
+fn close(shown: [f32; 3], expected: [f32; 3]) -> bool {
+	shown.iter().zip(expected).all(|(shown, expected)| (shown - expected).abs() <= 2.0)
 }
 
-/// A cloud volume of `width` x `width` x `height` texels, each `texel` of its number.
-fn volume(width: u32, height: u32, texel: impl Fn(u32) -> u8) -> Vec<u8> {
-	let mut bytes = vec![0u8; 148];
-	bytes[..4].copy_from_slice(b"DDS ");
-	bytes[84..88].copy_from_slice(b"DX10");
-	// height, width, depth, mip levels, DXGI_FORMAT_R8_UNORM, a 3D texture
-	for (at, value) in [(12, width), (16, width), (24, height), (28, 1), (128, 61), (132, 4)] {
-		bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+/// The address of a file holding `image`, one of those r-object makes itself for the default sky.
+fn own_file(views: &Views, name: &str, image: &r_object_image::Image) -> String {
+	let path = views.state.join(format!("own-{name}.png"));
+	crate::output::write_png(&path, image.width, image.height, &image.levels[0], true).unwrap();
+	format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))
+}
+
+/// What each of the [`SIDES`] shows of r-object's own image of the file it defaults to (`sky512_<name>.tex`): a Sky whose every
+/// side is set to a copy of that image.
+fn own_sides(views: &Views) -> [[f32; 3]; 6] {
+	let mut sky = InstanceBuilder::new("Sky");
+	for (property, (_, name, _)) in IDS.into_iter().zip(SIDES) {
+		let own = own_sky::side(&format!("rbxasset://textures/sky/sky512_{name}.tex")).unwrap_or_else(|| panic!("r-object's own {name}"));
+		sky = sky.with_property(property, ContentId::from(own_file(views, name, &own).as_str()));
 	}
-	bytes.extend((0..width * width * height).map(texel));
-	bytes
-}
-
-/// A renderer whose Studio has the files a Sky and Clouds default to, each made here: the [`SIDES`], a red sun, a green moon
-/// and clouds of noise.
-fn studio() -> Views {
-	let names = SIDES.map(|(_, name, _)| format!("textures/sky/sky512_{name}.tex"));
-	let mut files: Vec<(&str, Vec<u8>)> = names.iter().zip(SIDES).map(|(name, (_, _, color))| (name.as_str(), png(color))).collect();
-	files.push(("sky/sun.jpg", png([230, 0, 0])));
-	files.push(("sky/moon.jpg", png([0, 230, 0])));
-	files.push(("sky/clouds.dds", volume(64, 8, |at| (at.wrapping_mul(2_654_435_761) >> 24) as u8)));
-	files.push(("sky/cloudDetail3D.dds", volume(8, 8, |_| 128)));
-	Views::with_studio(&files)
+	sides(views, sky)
 }
 
 /// A view from the origin along `direction` of the sky's own values: a skybox texel reads as its image holds it.
@@ -73,18 +67,21 @@ fn image(views: &Views, property: &str, color: [u8; 3]) -> Variant {
 	if property.ends_with("Content") { Content::from_uri(uri.as_str()).into() } else { ContentId::from(uri.as_str()).into() }
 }
 
-/// `property` alone set: its side shows its image and the other five their own.
+/// `property` alone set: its side shows its image and the other five their own, the default sky's ([`own_sides`]).
 fn shows_on_its_side(property: &'static str, side: usize) {
-	let views = studio();
+	let views = Views::new();
+	let own = own_sides(&views);
 	let shown = sides(&views, InstanceBuilder::new("Sky").with_property(property, image(&views, property, WHITE)));
-	for (index, (_, name, color)) in SIDES.into_iter().enumerate() {
-		assert!(is(shown[index], if index == side { WHITE } else { color }), "{property}: the side {name} shows {:?}", shown[index]);
+	for (index, (_, name, _)) in SIDES.into_iter().enumerate() {
+		assert!(if index == side { is(shown[index], WHITE) } else { close(shown[index], own[index]) }, "{property}: the side {name} shows {:?}, r-object's own {:?}", shown[index], own[index]);
 	}
 }
 
-/// Every side but one set through `names`: that one shows the file it defaults to, `sky512_<name>.tex`.
+/// Every side but one set through `names`: that one shows the file it defaults to, `sky512_<name>.tex`, which is r-object's own
+/// image of it ([`own_sides`]) and nothing like the white of the others.
 fn defaults_to_its_file(names: [&'static str; 6], side: usize) {
-	let views = studio();
+	let views = Views::new();
+	let own = own_sides(&views);
 	let mut sky = InstanceBuilder::new("Sky");
 	for (index, property) in names.into_iter().enumerate() {
 		if index != side {
@@ -92,9 +89,10 @@ fn defaults_to_its_file(names: [&'static str; 6], side: usize) {
 		}
 	}
 	let shown = sides(&views, sky);
-	for (index, (_, name, color)) in SIDES.into_iter().enumerate() {
-		assert!(is(shown[index], if index == side { color } else { WHITE }), "{} unset: the side {name} shows {:?}", names[side], shown[index]);
+	for (index, (_, name, _)) in SIDES.into_iter().enumerate() {
+		assert!(if index == side { close(shown[index], own[index]) } else { is(shown[index], WHITE) }, "{} unset: the side {name} shows {:?}, r-object's own {:?}", names[side], shown[index], own[index]);
 	}
+	assert!(own[side].iter().all(|channel| *channel < 200.0), "r-object's own {} is told from white: {:?}", SIDES[side].1, own[side]);
 }
 
 /// Sky.SkyboxBackContent: "The Content image displayed on the back surface of the skybox."
@@ -275,17 +273,24 @@ fn overhead(sky: InstanceBuilder, time: f32, views: &Views) -> Scene {
 const NOON: f32 = 12.0;
 const MIDNIGHT: f32 = 0.0;
 
-/// `property` set to a blue image: the body overhead at `time` takes it; without, it shows its default (the red sun, the green
-/// moon of [`studio`]).
+/// `property` set to a blue image: the body overhead at `time` takes it; without, it shows the file the property defaults to
+/// (`sky/sun.jpg`, `sky/moon.jpg`), which is r-object's own image of it: the body looks as it does with a copy of that image set,
+/// and is no blue one.
 fn body_image(property: &'static str, time: f32, set: bool) {
-	let views = studio();
-	let mut sky = InstanceBuilder::new("Sky").with_property("StarCount", 0i32);
+	let views = Views::new();
+	let sky = || InstanceBuilder::new("Sky").with_property("StarCount", 0i32);
+	let shown = |sky: InstanceBuilder| views.middle(&overhead(sky, time, &views), &towards(Vec3::Y, 5.0, 16));
 	if set {
-		sky = sky.with_property(property, image(&views, property, [0, 0, 230]));
+		let shown = shown(sky().with_property(property, image(&views, property, [0, 0, 230])));
+		assert!(shown[2] > 150.0 && shown[0] < 5.0 && shown[1] < 5.0, "{property}: {shown:?}");
+		return;
 	}
-	let shown = views.middle(&overhead(sky, time, &views), &towards(Vec3::Y, 5.0, 16));
-	let channel = if set { 2 } else if time == NOON { 0 } else { 1 };
-	assert!(shown[channel] > 150.0 && (0..3).all(|other| other == channel || shown[other] < 5.0), "{property}: {shown:?}");
+	let (body, file) = if time == NOON { (own_sky::Body::Sun, "rbxasset://sky/sun.jpg") } else { (own_sky::Body::Moon, "rbxasset://sky/moon.jpg") };
+	assert_eq!(own_sky::body(file), Some(body));
+	let copy = own_file(&views, "body", &own_sky::body_image(body));
+	let copy: Variant = if property.ends_with("Content") { Content::from_uri(copy.as_str()).into() } else { ContentId::from(copy.as_str()).into() };
+	let (unset, own) = (shown(sky()), shown(sky().with_property(property, copy)));
+	assert!(close(unset, own) && unset[0] > 150.0, "{property}: {unset:?}, r-object's own {own:?}");
 }
 
 /// Sky.SunTextureContent: "The Content image displayed for the sun while using this skybox."
@@ -357,7 +362,7 @@ const NIGHT_SKY: Vec3 = Vec3::new(0.0, 0.4, -1.0);
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Sky
 #[test]
 fn celestial_bodies_shown_turns_the_sun_moon_and_stars() {
-	let views = studio();
+	let views = Views::new();
 	let sky = |shown: bool| InstanceBuilder::new("Sky").with_property("CelestialBodiesShown", shown);
 	for (time, channel) in [(NOON, 0), (MIDNIGHT, 1)] {
 		let [on, off] = [true, false].map(|shown| views.middle(&overhead(sky(shown), time, &views), &towards(Vec3::Y, 5.0, 16)));
@@ -371,16 +376,18 @@ fn celestial_bodies_shown_turns_the_sun_moon_and_stars() {
 /// Source: docs https://create.roblox.com/docs/environment/skybox
 #[test]
 fn a_sky_has_a_sun_a_moon_and_stars_by_default() {
-	let views = studio();
+	let views = Views::new();
 	let overhead = |time: f32| overhead(InstanceBuilder::new("Sky"), time, &views);
 	let body = |time: f32| views.middle(&overhead(time), &towards(Vec3::Y, 5.0, 16));
 	assert!(body(NOON)[0] > 150.0 && body(MIDNIGHT)[1] > 150.0, "{:?}, {:?}", body(NOON), body(MIDNIGHT));
 	assert!(lit_pixels(&views, &overhead(MIDNIGHT), NIGHT_SKY) > 50);
 }
 
-/// How wide the square image of the body overhead at `time` is seen, in degrees, by the pixels it covers.
+/// How wide the square image of the body overhead at `time` is seen, in degrees, by the pixels it covers: a red image for the
+/// sun and a green one for the moon, each lit all over.
 fn seen_width(views: &Views, property: &'static str, size: f32, time: f32) -> f32 {
 	let sky = InstanceBuilder::new("Sky").with_property(property, size).with_property("StarCount", 0i32);
+	let sky = sky.with_property("SunTextureId", image(views, "SunTextureId", [230, 0, 0])).with_property("MoonTextureId", image(views, "MoonTextureId", [0, 230, 0]));
 	let request = towards(Vec3::Y, 90.0, 200);
 	let covered = views.draw(&overhead(sky, time, views), &request).iter().filter(|pixel| pixel[0].max(pixel[1]) > 60.0).count();
 	// the view is 2 across at a distance of 1
@@ -393,7 +400,7 @@ fn seen_width(views: &Views, property: &'static str, size: f32, time: f32) -> f3
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Sky
 #[test]
 fn the_sun_is_seen_as_many_degrees_wide_as_it_says() {
-	let views = studio();
+	let views = Views::new();
 	for size in [5.0, 21.0, 45.0] {
 		let seen = seen_width(&views, "SunAngularSize", size, NOON);
 		assert!((seen - size).abs() < 1.0, "{size}: {seen}");
@@ -406,15 +413,17 @@ fn the_sun_is_seen_as_many_degrees_wide_as_it_says() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Sky
 #[test]
 fn the_moon_is_seen_as_many_degrees_wide_as_it_says() {
-	let views = studio();
+	let views = Views::new();
 	for size in [5.0, 11.0, 45.0] {
 		let seen = seen_width(&views, "MoonAngularSize", size, MIDNIGHT);
 		assert!((seen - size).abs() < 1.0, "{size}: {seen}");
 	}
 }
 
-fn turned(x: f32, y: f32, z: f32) -> InstanceBuilder {
-	InstanceBuilder::new("Sky").with_property("SkyboxOrientation", Vector3::new(x, y, z))
+/// A Sky whose every side is an image of its colour in [`SIDES`], turned by `x`, `y` and `z` degrees.
+fn turned(views: &Views, x: f32, y: f32, z: f32) -> InstanceBuilder {
+	let sky = InstanceBuilder::new("Sky").with_property("SkyboxOrientation", Vector3::new(x, y, z));
+	IDS.into_iter().zip(SIDES).fold(sky, |sky, (name, (_, _, color))| sky.with_property(name, image(views, name, color)))
 }
 
 /// Which of the [`SIDES`] is seen along each of them.
@@ -429,9 +438,9 @@ fn sides_seen(views: &Views, sky: InstanceBuilder) -> [usize; 6] {
 #[test]
 fn skybox_orientation_turns_the_sides_by_degrees_about_y_x_z() {
 	use glam::Mat3;
-	let views = studio();
+	let views = Views::new();
 	let turns = [(0.0f32, 90.0f32, 0.0f32), (90.0, 0.0, 0.0), (0.0, 0.0, 90.0), (90.0, 90.0, 0.0), (0.0, 90.0, 90.0), (90.0, 0.0, 90.0), (90.0, 90.0, 90.0), (180.0, 90.0, -90.0)];
-	let seen = turns.map(|(x, y, z)| sides_seen(&views, turned(x, y, z)));
+	let seen = turns.map(|(x, y, z)| sides_seen(&views, turned(&views, x, y, z)));
 	let expected = |order: [usize; 3], way: f32| {
 		turns.map(|(x, y, z)| {
 			let about = [Mat3::from_rotation_x((way * x).to_radians()), Mat3::from_rotation_y((way * y).to_radians()), Mat3::from_rotation_z((way * z).to_radians())];
@@ -451,11 +460,11 @@ fn skybox_orientation_turns_the_sides_by_degrees_about_y_x_z() {
 /// Source: docs https://create.roblox.com/docs/environment/skybox
 #[test]
 fn a_skybox_turns_on_past_a_full_turn() {
-	let views = studio();
-	let once = sides_seen(&views, turned(0.0, 90.0, 0.0));
-	assert_ne!(once, sides_seen(&views, turned(0.0, 0.0, 0.0)));
+	let views = Views::new();
+	let once = sides_seen(&views, turned(&views, 0.0, 90.0, 0.0));
+	assert_ne!(once, sides_seen(&views, turned(&views, 0.0, 0.0, 0.0)));
 	for (x, y, z) in [(0.0, 450.0, 0.0), (0.0, -270.0, 0.0), (360.0, 90.0, -720.0), (0.0, 3690.0, 0.0)] {
-		assert_eq!(sides_seen(&views, turned(x, y, z)), once, "{x}, {y}, {z}");
+		assert_eq!(sides_seen(&views, turned(&views, x, y, z)), once, "{x}, {y}, {z}");
 	}
 }
 
@@ -463,9 +472,9 @@ fn a_skybox_turns_on_past_a_full_turn() {
 /// Source: docs https://create.roblox.com/docs/environment/skybox
 #[test]
 fn the_sun_moon_and_stars_do_not_turn_with_the_skybox() {
-	let views = studio();
+	let views = Views::new();
 	for (time, direction) in [(NOON, Vec3::Y), (MIDNIGHT, Vec3::Y), (MIDNIGHT, NIGHT_SKY)] {
-		let [still, turned] = [turned(0.0, 0.0, 0.0), turned(40.0, 75.0, 20.0)].map(|sky| views.draw(&overhead(sky, time, &views), &towards(direction, 60.0, 128)));
+		let [still, turned] = [turned(&views, 0.0, 0.0, 0.0), turned(&views, 40.0, 75.0, 20.0)].map(|sky| views.draw(&overhead(sky, time, &views), &towards(direction, 60.0, 128)));
 		assert!(still.iter().any(|pixel| pixel[0].max(pixel[1]) > 20.0), "something to see at {time} along {direction}");
 		assert!(still == turned, "at {time} along {direction}");
 	}
@@ -475,7 +484,7 @@ fn the_sun_moon_and_stars_do_not_turn_with_the_skybox() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Sky
 #[test]
 fn star_count_is_how_many_stars_there_are() {
-	let views = studio();
+	let views = Views::new();
 	let stars = |count: i32| lit_pixels(&views, &overhead(InstanceBuilder::new("Sky").with_property("StarCount", count), MIDNIGHT, &views), NIGHT_SKY) as f32;
 	let [none, few, many] = [0, 1000, 3000].map(stars);
 	assert_eq!(none, 0.0);
@@ -486,7 +495,7 @@ fn star_count_is_how_many_stars_there_are() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Sky
 #[test]
 fn stars_need_celestial_bodies_shown() {
-	let views = studio();
+	let views = Views::new();
 	for count in [100, 3000, 5000] {
 		let stars = |shown: bool| lit_pixels(&views, &overhead(InstanceBuilder::new("Sky").with_property("StarCount", count).with_property("CelestialBodiesShown", shown), MIDNIGHT, &views), NIGHT_SKY);
 		assert!(stars(true) > 0 && stars(false) == 0, "{count}");
@@ -514,7 +523,7 @@ fn framed_ball(views: &Views, sky: InstanceBuilder) -> Vec<[f32; 3]> {
 /// Source: docs https://create.roblox.com/docs/environment/skybox
 #[test]
 fn a_sky_in_a_viewport_frame_is_reflected() {
-	let views = studio();
+	let views = Views::new();
 	let middle = |colors: [[u8; 3]; 6]| framed_ball(&views, skybox(&views, colors))[64 * 32 + 32];
 	let mut colors = [[30, 30, 30]; 6];
 	let dark = middle(colors);
@@ -533,7 +542,7 @@ fn a_sky_in_a_viewport_frame_is_reflected() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Sky
 #[test]
 fn a_viewport_frames_sky_uses_its_six_sides_alone() {
-	let views = studio();
+	let views = Views::new();
 	let colors = [[230, 30, 30], [30, 30, 30], [30, 230, 30], [30, 30, 230], [230, 230, 30], [200, 200, 200]];
 	let plain = framed_ball(&views, skybox(&views, colors));
 	let others: [(&'static str, Variant); 6] = [("CelestialBodiesShown", true.into()), ("SunAngularSize", 60.0f32.into()), ("MoonAngularSize", 60.0f32.into()), ("StarCount", 5000i32.into()), ("SunTextureId", image(&views, "SunTextureId", WHITE)), ("MoonTextureId", image(&views, "MoonTextureId", WHITE))];
@@ -573,7 +582,7 @@ const HORIZON: Vec3 = Vec3::new(0.0, 0.05, -1.0);
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Atmosphere
 #[test]
 fn the_atmosphere_has_its_own_hue() {
-	let views = studio();
+	let views = Views::new();
 	let shown = |r: f32, g: f32, b: f32| hazy(&views, &[], &[("Density", 0.3f32.into()), ("Haze", 3.0f32.into()), ("Color", color(r, g, b))], HORIZON);
 	let (red, blue, neutral) = (shown(0.9, 0.4, 0.4), shown(0.4, 0.4, 0.9), shown(0.6, 0.6, 0.6));
 	assert!(red[0] > red[2] + 20.0 && blue[2] > blue[0] + 20.0, "{red:?}, {blue:?}");
@@ -586,7 +595,7 @@ fn the_atmosphere_has_its_own_hue() {
 /// Source: docs https://create.roblox.com/docs/environment/atmosphere
 #[test]
 fn haze_spreads_the_atmospheres_color_over_the_sky() {
-	let views = studio();
+	let views = Views::new();
 	let tint = |haze: f32, direction: Vec3| {
 		let [r, _, b] = hazy(&views, &[], &[("Density", 0.3f32.into()), ("Haze", haze.into()), ("Color", color(0.3, 0.4, 0.9))], direction);
 		b - r
@@ -601,7 +610,7 @@ fn haze_spreads_the_atmospheres_color_over_the_sky() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Atmosphere
 #[test]
 fn glare_glows_around_the_sun() {
-	let views = studio();
+	let views = Views::new();
 	let shown = |glare: f32, direction: Vec3| hazy(&views, &[], &[("Density", 0.3f32.into()), ("Haze", 4.0f32.into()), ("Glare", glare.into()), ("Color", color(0.6, 0.6, 0.6))], direction)[0];
 	let (sun, aside) = (to_the_sun(), Vec3::new(-1.0, 0.5, 0.0));
 	let near = [0.0, 0.2, 1.0].map(|glare| shown(glare, sun));
@@ -614,7 +623,7 @@ fn glare_glows_around_the_sun() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Atmosphere
 #[test]
 fn glare_works_with_haze() {
-	let views = studio();
+	let views = Views::new();
 	let glow = |haze: f32| {
 		let shown = |glare: f32| hazy(&views, &[], &[("Density", 0.3f32.into()), ("Haze", haze.into()), ("Glare", glare.into()), ("Color", color(0.6, 0.6, 0.6))], to_the_sun())[0];
 		shown(3.0) - shown(0.0)
@@ -640,7 +649,7 @@ fn mountain(views: &Views, offset: f32) -> [f32; 2] {
 /// Source: docs https://create.roblox.com/docs/environment/atmosphere
 #[test]
 fn offset_silhouettes_what_is_far() {
-	let views = studio();
+	let views = Views::new();
 	let apart = [0.0, 0.5, 1.0].map(|offset| {
 		let [mountain, sky] = mountain(&views, offset);
 		(mountain - sky).abs()
@@ -654,7 +663,7 @@ fn offset_silhouettes_what_is_far() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Atmosphere
 #[test]
 fn the_atmospheres_fog_begins_where_start_distance_says() {
-	let views = studio();
+	let views = Views::new();
 	for start in [50.0f32, 200.0, 800.0] {
 		let share = |distance: f32| through_atmosphere(&views, distance, &[("Density", 0.6), ("StartDistance", start)]);
 		let (before, after, far) = (share(start * 0.95), share(start + 60.0), share(start + 200.0));
@@ -666,7 +675,7 @@ fn the_atmospheres_fog_begins_where_start_distance_says() {
 /// Source: docs https://create.roblox.com/docs/environment/atmosphere
 #[test]
 fn the_atmospheres_fog_starts_at_the_camera_by_default() {
-	let views = studio();
+	let views = Views::new();
 	let [unset, zero] = [vec![("Density", 0.9f32)], vec![("Density", 0.9), ("StartDistance", 0.0)]].map(|properties| [10.0, 30.0, 60.0].map(|distance| through_atmosphere(&views, distance, &properties)));
 	assert_eq!(unset, zero);
 	assert!(unset[0] < 0.99 && unset[1] < unset[0] - 0.02 && unset[2] < unset[1] - 0.02, "{unset:?}");
@@ -677,7 +686,7 @@ fn the_atmospheres_fog_starts_at_the_camera_by_default() {
 /// Source: docs https://create.roblox.com/docs/environment/atmosphere
 #[test]
 fn a_start_in_the_low_hundreds_clears_the_foreground() {
-	let views = studio();
+	let views = Views::new();
 	// the class's own density is the typical one
 	let plain = WeakDom::new(InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Lighting").with_child(InstanceBuilder::new("Atmosphere"))));
 	let density = crate::scene::extract::extract(&Document::new(plain)).environment.atmosphere.expect("an Atmosphere").density;
@@ -736,7 +745,7 @@ fn cloud_share(views: &Views, clouds: Properties) -> [f32; 2] {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Clouds
 #[test]
 fn clouds_take_their_color() {
-	let views = studio();
+	let views = Views::new();
 	let mean = |r: f32, g: f32, b: f32| {
 		let pixels = cloud_picture(&views, &cloudy(&views, "Terrain", Some(&[("Cover", 0.9f32.into()), ("Density", 0.8f32.into()), ("Color", color(r, g, b))]), vec![]));
 		[0, 1, 2].map(|channel| pixels.iter().map(|pixel| pixel[channel]).sum::<f32>() / pixels.len() as f32)
@@ -750,7 +759,7 @@ fn clouds_take_their_color() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Clouds
 #[test]
 fn cover_goes_from_a_sparse_sky_to_a_full_one() {
-	let views = studio();
+	let views = Views::new();
 	let shares = [0.0f32, 0.3, 0.6, 1.0].map(|cover| cloud_share(&views, &[("Cover", cover.into()), ("Density", 0.7f32.into())])[0]);
 	assert!(shares[0] < 0.1 && shares.windows(2).all(|pair| pair[1] > pair[0]) && shares[3] > 0.97, "{shares:?}");
 }
@@ -760,7 +769,7 @@ fn cover_goes_from_a_sparse_sky_to_a_full_one() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Clouds
 #[test]
 fn denser_clouds_hide_more_of_the_sky() {
-	let views = studio();
+	let views = Views::new();
 	let hidden = [0.0f32, 0.05, 0.3, 1.0].map(|density| cloud_share(&views, &[("Cover", 0.8f32.into()), ("Density", density.into())])[1]);
 	assert!(hidden[0] < 1.0 && hidden.windows(2).all(|pair| pair[1] > pair[0] + 0.5), "{hidden:?}");
 }
@@ -770,7 +779,7 @@ fn denser_clouds_hide_more_of_the_sky() {
 /// Source: docs https://create.roblox.com/docs/environment/clouds
 #[test]
 fn clouds_render_under_terrain_alone() {
-	let views = studio();
+	let views = Views::new();
 	let clouds: [(&'static str, Variant); 2] = [("Cover", 0.8f32.into()), ("Density", 0.8f32.into())];
 	let bare = cloud_picture(&views, &cloudy(&views, "Terrain", None, vec![]));
 	assert!(cloud_picture(&views, &cloudy(&views, "Terrain", Some(&clouds), vec![])) != bare, "under Terrain");
@@ -783,7 +792,7 @@ fn clouds_render_under_terrain_alone() {
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Atmosphere
 #[test]
 fn start_distance_leaves_clouds_and_a_density_of_0_alone() {
-	let views = studio();
+	let views = Views::new();
 	for distance in [100.0, 2000.0] {
 		let share = |start: f32| through_atmosphere(&views, distance, &[("Density", 0.0), ("StartDistance", start)]);
 		assert_eq!(share(0.0), share(500.0), "Density 0, {distance} studs off");
@@ -798,7 +807,7 @@ fn start_distance_leaves_clouds_and_a_density_of_0_alone() {
 #[test]
 #[ignore = "known failing: r-object draws the clouds of every moment in one place; the docs give their way (the global wind) and no speed, which a Studio recording has to"]
 fn clouds_drift_across_the_sky() {
-	let views = studio();
+	let views = Views::new();
 	let mut document = cloudy(&views, "Terrain", Some(&[("Cover", 0.6f32.into()), ("Density", 0.8f32.into())]), vec![]);
 	let [now, later] = [0.0, 120.0].map(|time| {
 		let playback = crate::scene::playback::Playback { time, ..Default::default() };

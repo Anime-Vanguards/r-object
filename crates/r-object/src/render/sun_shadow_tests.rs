@@ -38,10 +38,8 @@ impl Sun {
 		scene
 	}
 
-	/// A Sky of the test's own black images with no sun or moon drawn, for a test that checks every asset
-	/// loaded: a scene without a Sky draws Studio's default sky, whose textures are read from a Roblox
-	/// install and missing on a machine without one (CI). The sky lights nothing under [`Sun::lit`], and
-	/// the views draw a background colour.
+	/// A Sky of the test's own black images with no sun or moon drawn. The sky lights nothing under
+	/// [`Sun::lit`], and the views draw a background colour.
 	fn black_sky(&self) -> crate::scene::environment::Sky {
 		let path = self.state.join("black-sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();

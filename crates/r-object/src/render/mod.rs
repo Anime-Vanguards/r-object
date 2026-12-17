@@ -252,6 +252,7 @@ pub(crate) mod nv12;
 pub(crate) use nv12::VideoReadback;
 mod organic_noise;
 pub(crate) mod own_art;
+mod own_sky;
 mod plastic_grain;
 pub mod lightgrid;
 pub mod materials;
@@ -1817,16 +1818,22 @@ fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::PathBuf,
 	(sky_key, key, tint, atmosphere, glare_light, glare_tint)
 }
 
-/// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
+/// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks. A side of the default sky is
+/// r-object's own image ([`own_sky`]): nothing is fetched for it.
 fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(std::path::PathBuf, r_object_assets::FileSnapshot)>) -> Result<SkyFaceImages> {
-	let (fetched, verified) = match snap {
-		Some((path, snap)) => {
-			run_test_read_hook(path);
-			assets.fetch_local_with_snapshot(uri, path, *snap).map_err(|error| anyhow!("{error}"))?
+	let (image, verified) = match own_sky::side(uri) {
+		Some(image) => (image, true),
+		None => {
+			let (fetched, verified) = match snap {
+				Some((path, snap)) => {
+					run_test_read_hook(path);
+					assets.fetch_local_with_snapshot(uri, path, *snap).map_err(|error| anyhow!("{error}"))?
+				}
+				None => (assets.fetch(uri).map_err(|error| anyhow!("{error}"))?, !names_local_file(uri)),
+			};
+			(r_object_image::decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?, verified)
 		}
-		None => (assets.fetch(uri).map_err(|error| anyhow!("{error}"))?, !names_local_file(uri)),
 	};
-	let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow!("{uri}: {error}"))?;
 	let blocks = (image.format == r_object_image::PixelFormat::Bc1 && image.layers <= 1 && image.depth <= 1 && image.width % 4 == 0 && image.height % 4 == 0).then(|| image.levels.clone());
 	let mut image = r_object_image::to_rgba8(&image);
 	let level = image.levels.first().context("sky face without pixels")?;
@@ -2209,9 +2216,8 @@ pub struct RendererInner {
 	layers: std::sync::OnceLock<ids::LayerPipelines>,
 	/// The lights' voxels' bake, made the first time a view has lit effects ([`voxel_field`])
 	voxel_field: std::sync::OnceLock<voxel_field::Baker>,
-	/// Studio's cloud volume, loaded the first time a view draws Terrain Clouds ([`clouds`]), or why it
-	/// could not be
-	clouds: std::sync::OnceLock<Result<clouds::Volumes, String>>,
+	/// The clouds' volumes, made the first time a view draws Terrain Clouds ([`clouds`])
+	clouds: std::sync::OnceLock<clouds::Volumes>,
 	/// The pre-2022 materials' detail normal maps, made the first time a scene draws one ([`detail`])
 	detail_maps: std::sync::OnceLock<Arc<detail::DetailMaps>>,
 	/// What kept textures' levels go up through (texture_files)
@@ -2236,6 +2242,8 @@ pub struct RendererInner {
 	own_surfaces: std::sync::OnceLock<(Arc<GpuTexture>, Arc<GpuTexture>)>,
 	/// The Organic pattern's noise, made at its first use ([`organic_noise`])
 	own_organic: std::sync::OnceLock<Arc<GpuTexture>>,
+	/// The default sky's sun and moon ([`own_sky`]), each made at its first use.
+	own_bodies: [std::sync::OnceLock<Arc<GpuTexture>>; 2],
 	/// Optional CPU-only prewarmed resources consumed once on wake (`R_OBJECT_CPU_PREWARM=0` leaves empty)
 	prewarm: prewarm::CpuPrewarm,
 	/// When a live frame the GPU had no room for last let go of what the renderer keeps ([`Renderer::make_room`])
@@ -3809,6 +3817,7 @@ impl Renderer {
 				indirect_pipelines,
 				own_surfaces: Default::default(),
 				own_organic: Default::default(),
+				own_bodies: Default::default(),
 				prewarm,
 				room_made: Mutex::new(None),
 				#[cfg(test)]
@@ -5068,6 +5077,17 @@ impl Renderer {
 		Ok(self.own_organic.get_or_init(|| noise).clone())
 	}
 
+	/// The default sky's sun or moon ([`own_sky`]).
+	fn own_body(&self, body: own_sky::Body) -> Result<Arc<GpuTexture>> {
+		let made = &self.own_bodies[body as usize];
+		if let Some(image) = made.get() {
+			return Ok(image.clone());
+		}
+		let label = if body == own_sky::Body::Sun { "the sun" } else { "the moon" };
+		let image = Arc::new(GpuTexture::upload(&self.gpu, label, &own_sky::body_image(body), TextureUse::Color)?);
+		Ok(made.get_or_init(|| image).clone())
+	}
+
 	/// A union's mesh, its normals smoothed at `smoothing` degrees (PartOperation.SmoothingAngle).
 	fn load_union(&self, asset: Option<&str>, data: Option<&Arc<Vec<u8>>>, smoothing: f32) -> Result<Arc<GpuMesh>> {
 		let local_snap = match (data, asset) {
@@ -5421,7 +5441,7 @@ impl Renderer {
 				.spawn(|| {
 					self.environments.get_or_load(&key, || {
 						Ok(inner_pool().install(|| {
-							let fallback = environment::gradient_cube(64, Vec3::new(0.22, 0.42, 0.85), Vec3::new(0.62, 0.74, 0.92), Vec3::new(0.35, 0.33, 0.3));
+							let fallback = environment::gradient_cube(64, own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND);
 							let mut light = fallback.clone();
 							while light.size > SKY_LIGHT_TEXELS {
 								light = light.downsample();
@@ -8949,7 +8969,7 @@ impl Renderer {
 		frame.color_shift_bottom = Vec4::from((shift_bottom * if environment.global_shadows { COLOR_SHIFT_BOTTOM_SHADOWED } else { 1.0 }, 0.0)).into();
 		// Terrain Clouds dim it by their cover towards it from the camera (notes/render.md "Clouds")
 		if environment.viewport.is_none() {
-			frame.cloud_sun = [clouds::sun_cover(&self.assets, camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
+			frame.cloud_sun = [clouds::sun_cover(camera.eye, sun, environment.clouds.as_ref()), camera.eye.x, camera.eye.z, 0.0];
 		}
 		frame.cloud_sun[3] = scene.time;
 		// Flat ambient: AMBIENT_SCALE · colour², Ambient and OutdoorAmbient combined by a per-channel maximum in
@@ -9355,16 +9375,7 @@ impl Renderer {
 				sky_uniform.glare_sun = atmosphere.sun;
 			}
 		}
-		let volume = match environment.clouds.filter(|_| sky_on > 0.5) {
-			Some(_) => match self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)) {
-				Ok(volume) => Some(volume),
-				Err(error) => {
-					stats.missing.push(format!("Terrain Clouds: {error}"));
-					None
-				}
-			},
-			None => None,
-		};
+		let volume = environment.clouds.filter(|_| sky_on > 0.5).map(|_| self.clouds.get_or_init(|| clouds::load(&self.gpu)));
 		let (buffer_width, buffer_height) = clouds::buffer_size(render_width, render_height, supersample);
 		if volume.is_some() {
 			// an Atmosphere fades them by its Density whatever its Haze, over a skybox drawn from its images
@@ -10791,9 +10802,11 @@ impl Renderer {
 			return bodies;
 		}
 		let optional = lighting.default_sky_unused();
-		let image = |uri: &str| match self.sky_stream() {
-			Some(stream) => stream.image(self, uri, TextureUse::Color),
-			None => self.load_whole(uri, TextureUse::Color),
+		// (the default sky's sun and moon are r-object's own images: nothing is loaded for them)
+		let image = |uri: &str| match (own_sky::body(uri), self.sky_stream()) {
+			(Some(body), _) => self.own_body(body),
+			(None, Some(stream)) => stream.image(self, uri, TextureUse::Color),
+			(None, None) => self.load_whole(uri, TextureUse::Color),
 		};
 		let mut load = |uri: &str| match image(uri) {
 			Err(error) if error.is::<streaming::Pending>() => None,
@@ -12056,8 +12069,8 @@ mod tint_mask_tests {
 				emissive_tint: Vec3::ONE,
 			});
 			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
-			// the colour map loaded; without a Studio install the default sky and sun (rbxasset://) are
-			// missing too, and the sky drawn instead lights nothing here
+			// the colour map loaded: nothing can be missing here but a file an rbxasset:// name reads from a
+			// Studio install
 			assert!(stats.missing.iter().all(|reason| reason.contains("rbxasset://")), "{name}: missing {:?}", stats.missing);
 			let index = ((size / 2 * size + size / 2) * 4) as usize;
 			std::array::from_fn(|c| images[0].rgba[index + c] as i32)
@@ -12450,9 +12463,9 @@ mod viewport_frame_tests {
 		assert_eq!(uv_mode(TEX_MATERIAL, false, &Geometry::Block, 0), UV_PLANAR);
 	}
 
-	/// Without a Roblox install (a CI runner, a machine without Studio), the default sky's built-in
-	/// textures can't be read: a world misses them, but a ViewportFrame without a Sky draws no sky and
-	/// takes no light from one, so it misses nothing.
+	/// The default sky is r-object's own ([`own_sky`]), so without a Roblox install (a CI runner, a machine
+	/// without Studio) a world misses nothing of it; a ViewportFrame without a Sky draws no sky and takes
+	/// no light from one, and misses nothing either.
 	#[test]
 	fn a_viewport_frame_without_a_sky_needs_no_built_in_sky() {
 		let state = std::env::temp_dir().join(format!("r-object-viewport-frame-sky-test-{}", std::process::id()));
@@ -12466,7 +12479,7 @@ mod viewport_frame_tests {
 		let world = crate::scene::extract::extract(&model.into_document());
 		let request = ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 40.0 }, background: Background::Frame { color: [0.2, 0.4, 0.6], alpha: 1.0 }, bloom: false, ..Default::default() };
 		let (_, stats) = renderer.render(&world, std::slice::from_ref(&request)).unwrap();
-		assert!(stats.missing.iter().any(|missing| missing.contains("sky")), "a world misses the built-in sky: {:?}", stats.missing);
+		assert!(!stats.missing.iter().any(|missing| missing.contains("sky")), "a world misses nothing of the default sky: {:?}", stats.missing);
 		let mut framed = world.clone();
 		framed.in_viewport_frame(crate::scene::environment::ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Z, sky: None });
 		let (_, stats) = renderer.render(&framed, std::slice::from_ref(&request)).unwrap();
@@ -13496,7 +13509,7 @@ mod camera_reuse_tests {
 	use rbx_dom_weak::types::{Content, Vector3};
 
 	/// A renderer reading Roblox's built-in content from an empty folder, as on a machine without Studio or
-	/// the Player (CI's): the default sky's textures and the sun's cannot load wherever the tests run.
+	/// the Player (CI's): what a Roblox install would hold cannot load wherever the tests run.
 	fn renderer(state: &std::path::Path) -> Renderer {
 		let gpu = crate::render::test_gpu();
 		let no_install = state.join("no-roblox-install");
@@ -13637,17 +13650,18 @@ mod camera_reuse_tests {
 	}
 
 	/// A render reports each failed load once, however many views it draws. Each view loads the sun's
-	/// texture for itself, and without Roblox's built-in content (`renderer`) a render of three views
-	/// reported the sun's texture missing three times: a scene drawn again from two cameras reported more
+	/// texture for itself, and a render of three views of a sky whose sun's image cannot be had
+	/// reported it missing three times: a scene drawn again from two cameras reported more
 	/// failures than its first render from one.
 	#[test]
 	fn a_render_reports_each_failure_once_however_many_views_it_draws() {
 		let state = std::env::temp_dir().join(format!("r-object-failures-once-test-{}", std::process::id()));
 		let renderer = renderer(&state);
-		let scene = scene();
+		let mut scene = scene();
+		scene.environment.sky = Some(crate::scene::environment::Sky { sun_texture: "rbxasset://sky/no-such-sun.jpg".into(), ..Default::default() });
 		let views = [[14.0, 9.0, -16.0], [-12.0, 7.0, -18.0], [0.0, 14.0, -20.0]].map(view);
 		let (_, three) = renderer.render(&scene, &views).unwrap();
-		let sun = three.missing.iter().filter(|reason| reason.contains("sky/sun.jpg")).count();
+		let sun = three.missing.iter().filter(|reason| reason.contains("sky/no-such-sun.jpg")).count();
 		assert_eq!(sun, 1, "the sun's texture reported missing once: {:?}", three.missing);
 		let (_, one) = renderer.render(&scene, &views[..1]).unwrap();
 		assert_eq!(three.missing, one.missing, "three views report what one does");

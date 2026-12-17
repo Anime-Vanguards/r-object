@@ -1491,7 +1491,6 @@ mod tests {
 			(result.stats.missing.clone(), std::fs::read(result.views[0].file.as_ref().unwrap()).unwrap())
 		};
 		let (missing, by_path) = drawn(&render("absolute", &format!("file://{absolute}"), None));
-		// (without a Studio install its sky and sun are missing too, in every render here)
 		let no_quad = |missing: &[String]| missing.iter().any(|line| line.contains("Quad.mesh"));
 		assert!(!no_quad(&missing), "{missing:?}");
 		for (name, mesh) in [("relative", "output/Quad.mesh"), ("uri", "file://output/Quad.mesh")] {
