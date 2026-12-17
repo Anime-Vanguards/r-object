@@ -213,6 +213,10 @@ mod docs_lighting_tests;
 mod docs_post_tests;
 #[cfg(test)]
 mod docs_sky_tests;
+#[cfg(test)]
+mod recorded_light_tests;
+#[cfg(test)]
+mod recorded_light_sources_tests;
 pub mod environment;
 pub mod geometry;
 pub mod gpu;

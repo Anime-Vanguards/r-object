@@ -39,7 +39,9 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   API, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
   Studio recording) matches when it passes and stands in for the members its comments quote (an enum item several
   properties take, as `NormalId.Right`, only for the property it names too); a member no test quotes,
-  and a scene not yet recorded, is a miss. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
+  and a scene not yet recorded, is a miss. Once a scene is recorded, a test with the recorded value takes its case's place:
+  its comment says `Decides "<case>"`, one case a test, and names the recording's folder. A recording r-object's
+  constants were fitted on (`FITTED_ON`) decides nothing. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
   the suite stays green and the page lists it as a miss with that reason. `not-rendered.json` names the sentences no
   renderer can show, each with its kind (networking, physics, performance advice or page text: `collect.mjs` refuses any
   other) and reason: the page lists them as not scored, outside the totals. A sentence a picture could show, however hard

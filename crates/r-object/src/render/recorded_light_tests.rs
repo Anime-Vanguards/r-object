@@ -1,0 +1,266 @@
+//! Light sources against Studio recordings taken through the public API (studio-harness, Studio 0.751.630, graphics quality
+//! level 21): each scene is rebuilt from the recording's own script, and the floor's levels are read at the recording's
+//! camera, in the same picture: the whole view Studio drew, with its glow, of which the recording keeps the middle. The
+//! expected levels are the means of 4x4 pixels of the recorded picture round the point, 0 to 255.
+//!
+//! These hold what is right, and are not on the parity page: r-object's own constants for local lights were fitted on these
+//! recordings (materials::LOCAL_LIGHT_WIDEN, lights.wgsl POINT_SHADOW_WARP), so they are no independent match.
+
+use std::sync::OnceLock;
+
+use rbx_dom_weak::InstanceBuilder;
+use rbx_dom_weak::types::{Color3, Enum, Variant};
+
+use super::docs_light_tests::{Views, lighting};
+use super::*;
+use crate::scene::build::{ModelBuilder, PartSpec};
+
+/// What the board of recordings counts as a match (BOARD.md: pixels within 2 of 255).
+const MATCH: f32 = 2.0;
+
+struct Light {
+	class: &'static str,
+	at: Vec3,
+	brightness: f32,
+	range: f32,
+	color: [u8; 3],
+	shadows: bool,
+	/// A SpotLight's or SurfaceLight's Angle, pointing down.
+	angle: Option<f32>,
+}
+
+const fn point(x: f32, y: f32, z: f32, brightness: f32, range: f32, color: [u8; 3], shadows: bool) -> Light {
+	Light { class: "PointLight", at: Vec3::new(x, y, z), brightness, range, color, shadows, angle: None }
+}
+
+const WHITE: [u8; 3] = [255; 3];
+const WARM: [u8; 3] = [255, 200, 120];
+const BLUE: [u8; 3] = [120, 180, 255];
+
+/// A white floor of SmoothPlastic.
+fn floor(at: Vec3, size: Vec3) -> PartSpec {
+	PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(at), size, color: WHITE, material: 272, ..Default::default() }
+}
+
+/// `parts` at midnight without sun, moon or ambient light, and `lights` over them.
+fn night(parts: &[PartSpec], lights: &[Light]) -> Scene {
+	let mut model = ModelBuilder::new("Recorded");
+	for part in parts {
+		model.part(part);
+	}
+	for light in lights {
+		let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(light.at), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		let [r, g, b] = light.color.map(|channel| channel as f32 / 255.0);
+		let mut source = InstanceBuilder::new(light.class)
+			.with_property("Brightness", light.brightness)
+			.with_property("Range", light.range)
+			.with_property("Color", Color3::new(r, g, b))
+			.with_property("Shadows", light.shadows);
+		if let Some(angle) = light.angle {
+			// Enum.NormalId.Bottom
+			source = source.with_property("Angle", angle).with_property("Face", Enum::from_u32(4));
+		}
+		model.child(holder, source);
+	}
+	let root = model.dom.root_ref();
+	let properties = [("ClockTime", Variant::from(0.0f32)), ("GeographicLatitude", 0.0f32.into()), ("GlobalShadows", true.into()), ("ShadowSoftness", 0.2f32.into())];
+	model.child(root, lighting(&properties, vec![]));
+	crate::scene::extract::extract(&model.into_document())
+}
+
+/// The whole view the recordings were cut from (manifest.json: capture.view).
+const VIEW: (u32, u32) = (2880, 1620);
+
+/// A recorded scene as r-object draws it from the recording's camera, drawn once for all the tests that read it.
+pub(super) struct Recorded {
+	eye: Vec3,
+	target: Vec3,
+	/// The camera's vertical field of view.
+	fov: f32,
+	scene: fn() -> Scene,
+	picture: OnceLock<Vec<u8>>,
+}
+
+impl Recorded {
+	pub(super) const fn new(eye: Vec3, target: Vec3, fov: f32, scene: fn() -> Scene) -> Self {
+		Self { eye, target, fov, scene, picture: OnceLock::new() }
+	}
+
+	fn picture(&self) -> &[u8] {
+		self.picture.get_or_init(|| {
+			let camera = CameraSpec::LookAt { eye: self.eye.to_array(), target: self.target.to_array(), fov: self.fov };
+			let request = ViewRequest { width: VIEW.0, height: VIEW.1, camera, background: Background::Color([0.0; 3]), ..Default::default() };
+			let (images, _) = Views::new().renderer.render(&(self.scene)(), &[request]).expect("a render");
+			images.into_iter().next().unwrap().rgba
+		})
+	}
+
+	/// The mean of the 4x4 pixels round where the floor's point (x, z) shows.
+	fn level(&self, [x, z]: [f32; 2]) -> [f32; 3] {
+		let (width, height) = (VIEW.0 as f32, VIEW.1 as f32);
+		let ahead = (self.target - self.eye).normalize();
+		let right = ahead.cross(Vec3::Y).normalize();
+		let offset = Vec3::new(x, 0.0, z) - self.eye;
+		let scale = height / 2.0 / (self.fov.to_radians() / 2.0).tan() / offset.dot(ahead);
+		let at = [width / 2.0 + scale * offset.dot(right), height / 2.0 - scale * offset.dot(right.cross(ahead))].map(|pixel| pixel.round() as usize - 2);
+		let picture = self.picture();
+		[0, 1, 2].map(|channel| {
+			let block = (0..16).map(|index| picture[((at[1] + index / 4) * VIEW.0 as usize + at[0] + index % 4) * 4 + channel] as f32);
+			block.sum::<f32>() / 16.0
+		})
+	}
+}
+
+/// Every point of the floor (x, z) shows the level Studio recorded there.
+pub(super) fn assert_recorded(recorded: &Recorded, points: &[([f32; 2], [f32; 3])]) {
+	assert!(points.len() >= 4);
+	let mut misses = Vec::new();
+	for &([x, z], studio) in points {
+		let level = recorded.level([x, z]);
+		if level.iter().zip(studio).any(|(level, studio)| (level - studio).abs() > MATCH) {
+			misses.push(format!("({x}, {z}): {level:.1?}, Studio {studio:?}"));
+		}
+	}
+	assert!(misses.is_empty(), "{} of {} points differ: {}", misses.len(), points.len(), misses.join("; "));
+}
+
+/// Recording 3d-light/local-lights/2026-12-16-175822-88b69e: six lights and two blocks over one floor.
+fn local_lights() -> Scene {
+	let down = |class: &'static str, at: Vec3, brightness: f32, range: f32, angle: f32, color: [u8; 3], shadows: bool| Light { class, at, brightness, range, color, shadows, angle: Some(angle) };
+	let lights = [
+		point(-18.0, 3.0, -10.0, 1.0, 10.0, WHITE, false),
+		point(0.0, 3.0, -10.0, 4.0, 16.0, WARM, false),
+		point(18.0, 4.0, -10.0, 2.0, 20.0, BLUE, true),
+		down("SpotLight", Vec3::new(-18.0, 8.0, 10.0), 3.0, 14.0, 45.0, WHITE, false),
+		down("SpotLight", Vec3::new(0.0, 8.0, 10.0), 2.0, 14.0, 110.0, [255, 120, 120], true),
+		down("SurfaceLight", Vec3::new(18.0, 6.0, 10.0), 2.0, 10.0, 70.0, [140, 255, 140], false),
+	];
+	let blocker = |x: f32, z: f32| PartSpec { name: "Blocker".into(), cframe: Affine3A::from_translation(Vec3::new(x, 1.5, z)), size: Vec3::new(2.0, 3.0, 2.0), color: [200; 3], ..Default::default() };
+	night(&[floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(80.0, 1.0, 60.0)), blocker(21.0, -8.0), blocker(3.0, 12.0)], &lights)
+}
+
+static LOCAL_LIGHTS: Recorded = Recorded::new(Vec3::new(0.0, 26.0, 26.0), Vec3::ZERO, 55.0, local_lights);
+
+/// PointLight.Range 10, PointLight.Brightness 1, white, three studs over the floor. Points: right under the light, 3 studs to
+/// the left, 2 to the right, and 4 to the right where the warm light's edge adds to it.
+/// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
+#[test]
+fn recorded_point_light_of_range_10() {
+	assert_recorded(&LOCAL_LIGHTS, &[([-18.0, -10.0], [224.6; 3]), ([-21.0, -10.0], [206.4; 3]), ([-16.0, -10.0], [215.6; 3]), ([-14.0, -10.0], [215.4, 209.0, 201.0])]);
+}
+
+/// PointLight.Brightness 4 and PointLight.Color (255, 200, 120): the colour goes to white where the light is strongest.
+/// Points: right under the light, 4 and 8 studs to its left, 8 studs out on the slant, and 8 and 12 studs towards the camera.
+/// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
+#[test]
+#[ignore = "known failing: 4 studs to the left of the light its blue is 215.3 where Studio has 213.2"]
+fn recorded_bright_warm_point_light() {
+	let points = [
+		([0.0, -10.0], [255.0, 255.0, 249.0]),
+		([-4.0, -10.0], [254.0, 249.1, 213.2]),
+		([-8.0, -10.0], [237.0, 214.9, 136.8]),
+		([-6.0, -4.0], [235.2, 212.1, 133.0]),
+		([0.0, -2.0], [242.8, 225.1, 153.1]),
+		([0.0, 2.0], [225.5, 192.0, 113.3]),
+	];
+	assert_recorded(&LOCAL_LIGHTS, &points);
+}
+
+/// PointLight.Shadows true with PointLight.Range 20 and PointLight.Color (120, 180, 255). Points: right under the light, 6 and 10
+/// studs towards the camera, and 9 studs out on the slant.
+/// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
+#[test]
+fn recorded_blue_point_light_with_shadows() {
+	let points = [([18.0, -10.0], [171.0, 225.0, 247.0]), ([18.0, -4.0], [121.2, 188.3, 230.0]), ([18.0, 0.0], [91.2, 157.3, 209.9]), ([14.0, -2.0], [118.9, 186.1, 228.7])];
+	assert_recorded(&LOCAL_LIGHTS, &points);
+}
+
+/// SpotLight.Angle 110, SpotLight.Range 14, SpotLight.Brightness 2, SpotLight.Shadows true, eight studs over the floor: how
+/// its light falls off towards the cone's edge. Points: the cone's middle, 2, 4, 6 and 8 studs to its left, and 4 studs behind it.
+/// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
+#[test]
+fn recorded_wide_spot_light() {
+	let points = [
+		([0.0, 10.0], [249.8, 181.8, 181.3]),
+		([-2.0, 10.0], [242.2, 152.4, 152.4]),
+		([-4.0, 10.0], [225.2, 112.6, 112.6]),
+		([-6.0, 10.0], [177.0, 62.0, 62.0]),
+		([-8.0, 10.0], [69.8, 15.9, 15.9]),
+		([0.0, 6.0], [224.8, 112.2, 112.2]),
+	];
+	assert_recorded(&LOCAL_LIGHTS, &points);
+}
+
+/// Recording 3d-light/point-light-variants/2026-12-16-175910-be90ef: six PointLights over one floor.
+fn variants() -> Scene {
+	let lights = [
+		point(-36.0, 3.0, -18.0, 2.0, 16.0, WHITE, false),
+		point(0.0, 3.0, -18.0, 2.0, 16.0, WARM, false),
+		point(36.0, 3.0, -18.0, 4.0, 16.0, WHITE, false),
+		point(-36.0, 3.0, 18.0, 4.0, 16.0, WARM, false),
+		point(0.0, 3.0, 18.0, 2.0, 16.0, WHITE, true),
+		point(36.0, 4.0, 18.0, 2.0, 20.0, BLUE, true),
+	];
+	night(&[floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(120.0, 1.0, 84.0))], &lights)
+}
+
+static VARIANTS: Recorded = Recorded::new(Vec3::new(0.0, 160.0, 40.0), Vec3::ZERO, 55.0, variants);
+
+/// PointLight.Range 16 and PointLight.Brightness 2, white. Points: right under the light, and 4, 8 and 11 studs out.
+/// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
+#[test]
+fn recorded_point_light_of_range_16() {
+	assert_recorded(&VARIANTS, &[([-36.0, -18.0], [249.6; 3]), ([-32.0, -18.0], [232.1; 3]), ([-28.0, -18.0], [206.0; 3]), ([-25.0, -18.0], [187.8; 3])]);
+}
+
+/// PointLight.Brightness 4, white: twice the light of the same PointLight at 2. Points: right under it, and 4, 8 and 11 studs out.
+/// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
+#[test]
+fn recorded_point_light_of_brightness_4() {
+	assert_recorded(&VARIANTS, &[([36.0, -18.0], [255.0; 3]), ([32.0, -18.0], [254.0; 3]), ([28.0, -18.0], [238.1; 3]), ([25.0, -18.0], [227.0; 3])]);
+}
+
+/// PointLight.Color (255, 200, 120) at PointLight.Brightness 2. Points: right under the light, and 4, 8 and 11 studs out.
+/// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
+#[test]
+#[ignore = "known failing: right under the light it draws (249.2, 239.0, 182.0) where Studio has (250.1, 240.2, 185.2)"]
+fn recorded_warm_point_light() {
+	let points = [([0.0, -18.0], [250.1, 240.2, 185.2]), ([4.0, -18.0], [231.9, 206.5, 125.3]), ([8.0, -18.0], [205.8, 169.5, 87.0]), ([11.0, -18.0], [187.4, 147.7, 70.3])];
+	assert_recorded(&VARIANTS, &points);
+}
+
+/// PointLight.Shadows true, white, Range 16, with nothing in the light's way. Points: right under it, and 4, 8 and 11 studs out.
+/// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
+#[test]
+fn recorded_point_light_with_shadows() {
+	assert_recorded(&VARIANTS, &[([0.0, 18.0], [252.4; 3]), ([4.0, 18.0], [232.0; 3]), ([8.0, 18.0], [204.7; 3]), ([11.0, 18.0], [182.3; 3])]);
+}
+
+/// Recording 3d-light/point-light-peak/2026-12-16-175858-ddb074: lights 1, 2, 4 and 7 studs over four floors, two of SmoothPlastic
+/// and two of Plastic (which the tests do not read: they have no Plastic texture to draw it with).
+fn peaks() -> Scene {
+	let row = |z: f32, brightness: f32, range: f32| [(-54.0, 1.0), (-18.0, 2.0), (18.0, 4.0), (54.0, 7.0)].map(|(x, height)| point(x, height, z, brightness, range, WHITE, false));
+	let lights: Vec<Light> = [(-44.0, 2.0, 16.0), (-8.0, 2.0, 16.0), (20.0, 1.0, 8.0), (40.0, 1.0, 8.0)].into_iter().flat_map(|(z, brightness, range)| row(z, brightness, range)).collect();
+	let floors = [(-44.0, 34.0, 272), (-8.0, 34.0, 256), (20.0, 18.0, 272), (40.0, 18.0, 256)];
+	night(&floors.map(|(z, depth, material)| PartSpec { material, ..floor(Vec3::new(0.0, -0.5, z), Vec3::new(144.0, 1.0, depth)) }), &lights)
+}
+
+static PEAKS: Recorded = Recorded::new(Vec3::new(0.0, 228.0, 53.0), Vec3::new(0.0, 0.0, -4.0), 55.0, peaks);
+
+/// PointLight.Range 16 at heights of 1, 2, 4 and 7 studs: how bright the floor gets. Points: right under each
+/// light, and 8 studs beside the one 1 stud up, 2, 4 and 8 beside the others.
+/// Recording: 3d-light/point-light-peak/2026-12-16-175858-ddb074 (repeat 2).
+#[test]
+fn recorded_floor_under_lights_of_range_16() {
+	let points = [(-54.0, 246.6), (-46.0, 130.5), (-18.0, 248.4), (-16.0, 237.9), (-14.0, 219.2), (-10.0, 182.5), (18.0, 249.5), (16.0, 244.9), (14.0, 237.8), (10.0, 219.6), (54.0, 249.7), (52.0, 248.9), (50.0, 244.4), (46.0, 235.2)];
+	assert_recorded(&PEAKS, &points.map(|(x, level)| ([x, -44.0], [level; 3])));
+}
+
+/// PointLight.Range 8 at heights of 2, 4 and 7 studs. Points: right under each light, 2 studs beside the first two, and 4 beside
+/// the second and the third (there past the third's reach).
+/// Recording: 3d-light/point-light-peak/2026-12-16-175858-ddb074 (repeat 2).
+#[test]
+fn recorded_floor_under_lights_of_range_8() {
+	let points = [(-18.0, 231.0), (-16.0, 208.2), (18.0, 231.6), (16.0, 222.6), (14.0, 207.2), (54.0, 174.7), (50.0, 2.0)];
+	assert_recorded(&PEAKS, &points.map(|(x, level)| ([x, 20.0], [level; 3])));
+}

@@ -50,6 +50,7 @@ export const DOC_TESTS = [
 	['render::local_light_tests', 'render/local_light_tests.rs', 'lights'],
 	['render::vfx_docs_tests', 'render/vfx_docs_tests.rs', 'vfx'],
 	['render::particle_docs_tests', 'render/particle_docs_tests.rs', 'vfx'],
+	['render::recorded_light_sources_tests', 'render/recorded_light_sources_tests.rs', 'lights'],
 ];
 
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
@@ -154,6 +155,33 @@ export function quotes(text, quote) {
 }
 const lowerWords = (text) => ` ${(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(' ')} `;
 
+// Recordings r-object's own constants were fitted on, or chosen between fits by (named beside those constants): agreeing with
+// them proves nothing, so no case may be decided by one. A fit adds its recordings here.
+export const FITTED_ON = [
+	'3d-light/local-lights/2026-12-16-175822-88b69e',
+	'3d-light/point-light-variants/2026-12-16-175910-be90ef',
+	'3d-light/point-light-specular/2026-12-16-180601-fb9e67',
+	'3d-light/point-light-peak/2026-12-16-175858-ddb074',
+	'3d-surface/materials/2026-12-16-175834-8fec45',
+];
+
+// The queued scene's case a test decides: its comments say `Decides "<case>"` and name the recording the expected value was
+// read from (`3d-light/audit-lighting-ambient-0-0-0/2026-12-16-175822-88b69e`). One case a test, so that each stays a case
+// of its own whether it matches or not; null when a test decides none.
+export function decides(doc, probes) {
+	const named = [...doc.matchAll(/\bDecides "([^"]+)"/g)].map((m) => m[1]);
+	if (named.length === 0) return null;
+	if (named.length > 1) throw new Error(`collect: one test decides ${named.length} cases (${named.join('; ')}): write one test for each`);
+	const fitted = FITTED_ON.find((recording) => doc.includes(recording));
+	if (fitted) throw new Error(`collect: a test decides "${named[0]}" by ${fitted}, which r-object's constants were fitted on`);
+	const probe = probes.find((p) => p.cases.includes(named[0]));
+	if (!probe) throw new Error(`collect: a test decides "${named[0]}", which no scene of probes.json has`);
+	const recording = /\b([\w-]+\/[\w-]+)\/\d{4}-\d\d-\d\d-\d{6}-[0-9a-f]{6}\b/.exec(doc)?.[1];
+	const scene = probe.probe.endsWith('*') ? recording?.startsWith(probe.probe.slice(0, -1)) : recording === probe.probe;
+	if (!scene) throw new Error(`collect: the test that decides "${named[0]}" must name a recording of ${probe.probe}${recording ? `, not of ${recording}` : ''}`);
+	return named[0];
+}
+
 // What a documented sentence may be about for no renderer to be able to show it (not-rendered.json)
 export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text'];
 
@@ -176,6 +204,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
 	const { known, covers, isCovered } = coverage(documented.areas);
 	const covered = new Set();
+	const decided = new Set();
 	const rules = documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id })));
 	let doctests = 0;
 	for (const [module, file, fallback] of DOC_TESTS) {
@@ -186,6 +215,8 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 		for (const t of sourceTests(readFileSync(join(ROOT, path), 'utf8'))) {
 			const text = lowerWords(t.doc);
+			const recorded = decides(t.doc, probes.probes);
+			if (recorded) decided.add(recorded);
 			const stands = covers([...quoted(t.doc, known)]);
 			for (const rule of rules) if (!covered.has(rule.key) && quotes(text, rule.quote)) covered.add(rule.key);
 			for (const name of stands.names) covered.add(name);
@@ -202,8 +233,8 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	for (const p of probes.probes) {
 		const area = areas.get(p.page);
 		if (!area) throw new Error(`collect: probe ${p.probe} goes to area ${p.page}, which documented.json does not have`);
-		for (const c of p.cases) area.probes.push({ name: `${c} (Studio)`, path: `${HERE}/probes.json`, note: `not measured: Studio recording ${p.probe} queued` });
-		probeCases += p.cases.length;
+		for (const c of p.cases) if (!decided.has(c)) area.probes.push({ name: `${c} (Studio)`, path: `${HERE}/probes.json`, note: `not measured: Studio recording ${p.probe} queued` });
+		probeCases += p.cases.filter((c) => !decided.has(c)).length;
 	}
 	let members = 0, uncovered = 0, aside = 0;
 	const groups = [...areas.values()].map((area) => {
