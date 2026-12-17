@@ -55,6 +55,9 @@ export const DOC_TESTS = [
 	['render::world_docs_tests', 'render/world_docs_tests.rs', 'adornments'],
 	['render::camera_docs_tests', 'render/camera_docs_tests.rs', 'camera'],
 	['render::terrain_docs_tests', 'render/terrain_docs_tests.rs', 'terrain'],
+	['render::docs_parts_tests', 'render/docs_parts_tests.rs', 'parts'],
+	['render::docs_meshes_tests', 'render/docs_meshes_tests.rs', 'meshes'],
+	['render::docs_surfaces_tests', 'render/docs_surfaces_tests.rs', 'surfaces'],
 ];
 
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';

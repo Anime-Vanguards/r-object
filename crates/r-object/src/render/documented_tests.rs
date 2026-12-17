@@ -3,7 +3,7 @@
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref, Vector3};
+use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref, Variant, Vector3};
 
 use super::camera::{Camera, CameraSpec};
 use super::particles::{ParticleVertex, quads, simulate};
@@ -110,6 +110,38 @@ fn particles_inherit_their_parts_velocity() {
 	}
 }
 
+/// An instance to make, once or with another property each time (an `InstanceBuilder` is neither read nor cloned).
+#[derive(Clone)]
+pub(super) struct Made {
+	pub(super) class: &'static str,
+	name: Option<&'static str>,
+	properties: Vec<(&'static str, Variant)>,
+}
+
+impl Made {
+	pub(super) fn new(class: &'static str) -> Self {
+		Self { class, name: None, properties: Vec::new() }
+	}
+
+	pub(super) fn with_name(mut self, name: &'static str) -> Self {
+		self.name = Some(name);
+		self
+	}
+
+	/// With this value for `property`, in place of the one it had.
+	pub(super) fn with_property(mut self, property: &'static str, value: impl Into<Variant>) -> Self {
+		self.properties.retain(|(name, _)| *name != property);
+		self.properties.push((property, value.into()));
+		self
+	}
+}
+
+impl From<Made> for InstanceBuilder {
+	fn from(made: Made) -> Self {
+		made.properties.into_iter().fold(InstanceBuilder::new(made.class).with_name(made.name.unwrap_or(made.class)), |builder, (name, value)| builder.with_property(name, value))
+	}
+}
+
 /// A renderer of its own with a folder for the images and meshes a test makes.
 pub(super) struct Studio {
 	pub(super) renderer: super::Renderer,
@@ -120,13 +152,27 @@ pub(super) const SIDE: usize = 96;
 
 impl Studio {
 	pub(super) fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-documented-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		Self { renderer: super::Renderer::new(super::test_gpu(), assets).expect("a renderer"), state }
+		Self::with(name, true)
 	}
 
-	fn file(&self, name: &str, bytes: &[u8]) -> ContentId {
+	/// One that finds no Roblox install's content: what it draws takes nothing from Roblox's files.
+	pub(super) fn without_an_install(name: &str) -> Self {
+		Self::with(name, false)
+	}
+
+	fn with(name: &str, install: bool) -> Self {
+		let state = std::env::temp_dir().join(format!("r-object-documented-{name}-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let mut config = r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) };
+		if !install {
+			let empty = state.join("no-roblox-install");
+			std::fs::create_dir_all(&empty).unwrap();
+			config.studio_content = Some(empty);
+		}
+		Self { renderer: super::Renderer::new(super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer"), state }
+	}
+
+	pub(super) fn file(&self, name: &str, bytes: &[u8]) -> ContentId {
 		let path = self.state.join(name);
 		std::fs::write(&path, bytes).unwrap();
 		ContentId::from(format!("file:///{}", path.display().to_string().replace('\\', "/")).as_str())
@@ -258,7 +304,7 @@ fn a_decals_emissive_mask_glows_in_the_dark() {
 	assert!(glows(masked().with_property("EmissiveTint", Color3::new(0.0, 0.0, 0.0))) < 10);
 }
 
-fn morning(environment: &mut crate::scene::Environment) {
+pub(super) fn morning(environment: &mut crate::scene::Environment) {
 	(environment.clock_time, environment.geographic_latitude, environment.brightness) = (9.0, 30.0, 2.0);
 }
 
@@ -333,8 +379,8 @@ fn a_see_through_part_still_fully_reflects() {
 	assert!(over(1.0, 1.0, 0.0) < 5, "a fully transparent part reflects nothing");
 }
 
-/// MeshType: "The mesh is a prism.", "The mesh is a pyramid.", "The mesh is a parallel ramp.", "The mesh is a right angle ramp.", "The
-/// mesh is a corner wedge."
+/// MeshType: "The mesh is a prism.", "The mesh is a pyramid.", "The mesh is a parallel ramp."; Enum.MeshType.RightAngleRamp: "The mesh is a
+/// right angle ramp."; Enum.MeshType.CornerWedge: "The mesh is a corner wedge."
 #[test]
 fn the_older_mesh_types_have_their_own_shapes() {
 	let studio = Studio::new("mesh-types");
@@ -513,7 +559,7 @@ fn particles_keep_what_they_were_emitted_with() {
 }
 
 /// Union mesh data (CSGMDL version 2, XOR-obfuscated as the mesh crate reads it) of one quad of these corners facing `normal`.
-fn one_face_union(corners: [Vec3; 4], normal: Vec3) -> Vec<u8> {
+pub(super) fn one_face_union(corners: [Vec3; 4], normal: Vec3) -> Vec<u8> {
 	const KEY: [u8; 31] = [86, 46, 110, 88, 49, 32, 48, 4, 52, 105, 12, 119, 12, 1, 94, 0, 26, 96, 55, 105, 29, 82, 43, 7, 79, 36, 89, 101, 83, 4, 122];
 	let mut bytes = b"CSGMDL".to_vec();
 	let word = |bytes: &mut Vec<u8>, value: u32| bytes.extend_from_slice(&value.to_le_bytes());

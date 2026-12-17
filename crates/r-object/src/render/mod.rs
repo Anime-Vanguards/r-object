@@ -227,6 +227,12 @@ mod docs_sky_tests;
 mod recorded_light_tests;
 #[cfg(test)]
 mod recorded_light_sources_tests;
+#[cfg(test)]
+mod docs_parts_tests;
+#[cfg(test)]
+mod docs_meshes_tests;
+#[cfg(test)]
+mod docs_surfaces_tests;
 pub mod environment;
 pub mod geometry;
 pub mod gpu;

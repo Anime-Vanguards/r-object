@@ -42,7 +42,8 @@ fn constant(value: f32) -> NumberSequence {
 }
 
 /// BasePart.LocalTransparencyModifier: "This property modifies the local part's transparency through the following formula, with
-/// resulting values clamped between 0 and 1. 1 - ((1 - Transparency) x (1 - LocalTransparencyModifier))", and its table.
+/// resulting values clamped between 0 and 1. 1 - ((1 - Transparency) x (1 - LocalTransparencyModifier))", and its table; BasePart.Transparency: "See also
+/// LocalTransparencyModifier as a multiplier to Transparency that's only visible to the local client."
 #[test]
 fn a_local_transparency_modifier_multiplies_what_shows_of_a_part() {
 	for (modifier, drawn) in [(0.0f32, 0.5f32), (0.25, 0.625), (0.5, 0.75), (0.75, 0.875)] {

@@ -94,8 +94,8 @@ impl ModelBuilder {
 		self.dom.insert(self.model, builder)
 	}
 
-	pub fn child(&mut self, parent: Ref, builder: InstanceBuilder) -> Ref {
-		self.dom.insert(parent, builder)
+	pub fn child(&mut self, parent: Ref, builder: impl Into<InstanceBuilder>) -> Ref {
+		self.dom.insert(parent, builder.into())
 	}
 
 	pub fn set(&mut self, instance: Ref, name: &str, value: impl Into<Variant>) {
