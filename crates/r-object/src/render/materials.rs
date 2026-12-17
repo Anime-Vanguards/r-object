@@ -175,7 +175,10 @@ pub type Maps = [Option<&'static str>; 4];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuiltInTextures {
 	pub maps: Maps,
-	/// The colour map's alpha masks where the part colour tints it (the 2022 materials', Glass aside).
+	/// The colour map's alpha masks where the part colour tints it, in both generations, Glass aside. Pre-2022 Brick, Cobblestone,
+	/// CorrodedMetal, Fabric and WoodPlanks have such maps: in a Studio recording through the public API (0.751.630,
+	/// studio-harness `3d-surface/materials/2026-12-16-175834-8fec45`) the tops of a grey Brick and CorrodedMetal block drew 19 and
+	/// 37 of 255 too dark with the colour over the whole map, and 2 and 10 with the mask; Brick's mortar is as light as Studio's.
 	pub tint_mask: bool,
 	pub studs_per_tile: f32,
 	/// The Organic pattern's noise frequency (noise uv per tile), when it tiles with it.
@@ -426,7 +429,7 @@ const fn current(material: u32) -> BuiltInTextures {
 
 /// A pre-2022 material, tiling regularly from a random offset per part.
 const fn pre(material: u32, studs_per_tile: f32) -> BuiltInTextures {
-	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: false, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
+	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
 }
 
 /// A pre-2022 material tiled in Wang cells.
@@ -645,6 +648,9 @@ mod tests {
 			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
 		}
 		assert_eq!(built_in_textures(800, false).and_then(|slate| slate.far).map(|far| far.scale), Some(0.25));
+		// the part's colour leaves Brick's mortar and CorrodedMetal's rust as their maps have them, and tints Glass all over
+		assert!([848, 1040].iter().all(|&material| built_in_textures(material, false).is_some_and(|textures| textures.tint_mask)));
+		assert!([true, false].iter().all(|&generation| built_in_textures(1568, generation).is_some_and(|glass| !glass.tint_mask)));
 		// pre-2022 DiamondPlate keeps its colour map
 		assert_eq!(built_in_textures(1056, false).map(|textures| textures.skip_color), Some(false));
 	}
