@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { FITTED_ON, coverage, decides, notRendered, quoted } from './collect.mjs';
+import { FITTED_ON, coverage, decides, ignoredNote, notRendered, quoted } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -21,6 +21,11 @@ test('an enum item several properties take is covered only for the property a te
 	assert.deepEqual(covered('Mode.Loop'), { area: 'vfx', names: ['Mode.Loop (Jet.Mode)'] });
 	assert.deepEqual(covered('Rock.Moss'), { area: 'vfx', names: ['Rock.Moss (old ones)'] });
 	assert.deepEqual(covered('Jet:Stop()'), { area: 'vfx', names: ['Jet:Stop()'] });
+});
+
+test('an ignored test is known to differ, or not measured while it waits for a Studio recording', () => {
+	assert.equal(ignoredNote('known failing: 10 pieces'), 'known to differ: known failing: 10 pieces');
+	assert.equal(ignoredNote('pending Studio recording x: y'), 'not measured: pending Studio recording x: y');
 });
 
 test('only sentences of the docs about something no renderer can show are left unscored, each with its reason', () => {

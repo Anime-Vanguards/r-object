@@ -1573,6 +1573,7 @@ fn puff(size: f32) -> f32 {
 /// Smoke.Size: "Also note also that the size of the particles is not 1-to-1 with studs; in fact, the size of the smoke particle is more than twice
 /// as large."
 #[test]
+#[ignore = "pending Studio recording particle-size-in-studs: its width in studs passes only because a particle's square is drawn at twice its Size, from a source no longer accepted"]
 fn smoke_is_more_than_twice_its_size() {
 	for size in [1.0f32, 5.0, 25.0, 60.0] {
 		assert!(puff(size) > 2.0 * size, "Size {size}: {}", puff(size));
@@ -1581,6 +1582,7 @@ fn smoke_is_more_than_twice_its_size() {
 
 /// Smoke.Size: "At the largest size, smoke particles can render larger than 200 studs wide!"
 #[test]
+#[ignore = "pending Studio recording particle-size-in-studs: its width in studs passes only because a particle's square is drawn at twice its Size, from a source no longer accepted"]
 fn the_largest_smoke_is_over_200_studs_wide() {
 	assert!(puff(100.0) > 200.0 && puff(400.0) == puff(100.0), "{}", puff(100.0));
 }

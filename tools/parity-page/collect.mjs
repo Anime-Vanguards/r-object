@@ -182,8 +182,11 @@ export function decides(doc, probes) {
 	return named[0];
 }
 
+// An ignored test's note: one whose engine value no accepted source backs yet ("pending Studio ...") is not known to differ
+export const ignoredNote = (reason) => (reason.startsWith('pending Studio') ? `not measured: ${reason}` : `known to differ: ${reason}`);
+
 // What a documented sentence may be about for no renderer to be able to show it (not-rendered.json)
-export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text'];
+export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour'];
 
 // The cases of not-rendered.json by name, each named as documented.json names it and of one of NOT_RENDERED's kinds
 export function notRendered(list, areas) {
@@ -223,7 +226,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			const area = areas.get(stands.area ?? fallback);
 			const result = results.get(`${prefix}${t.fn}`);
 			const named = { name: t.fn.replaceAll('_', ' '), path, line: t.line };
-			if (t.ignore) area.tests.push({ ...named, ok: false, note: `known to differ: ${t.ignore}` });
+			if (t.ignore) area.tests.push({ ...named, ok: false, note: ignoredNote(t.ignore) });
 			else if (result === 'ok') area.tests.push({ ...named, ok: true });
 			else area.tests.push({ ...named, ok: false, note: result === 'failed' ? 'fails' : 'no result in the test logs' });
 			doctests++;

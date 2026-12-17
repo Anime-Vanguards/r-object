@@ -59,6 +59,11 @@
 			"name": "environment/post-processing-effects: If you wish to recreate a full pre‑2019 Roblox look for your game, experiment with Enum.TonemapperPreset.Retro and set the brightness of all lights to a...",
 			"kind": "page text",
 			"reason": "advice on what to set for an older look; what Enum.TonemapperPreset.Retro draws is a case of its own, which a test checks"
+		},
+		{
+			"name": "ParticleEmitter.LightInfluence: By default, this value is 1 if inserted with Studio tools.",
+			"kind": "Studio editor behaviour",
+			"reason": "what Studio's tools set on an emitter they insert, not what a renderer draws"
 		}
 	]
 }

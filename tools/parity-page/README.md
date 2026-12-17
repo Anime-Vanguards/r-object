@@ -42,8 +42,10 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   and a scene not yet recorded, is a miss. Once a scene is recorded, a test with the recorded value takes its case's place:
   its comment says `Decides "<case>"`, one case a test, and names the recording's folder. A recording r-object's
   constants were fitted on (`FITTED_ON`) decides nothing. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
-  the suite stays green and the page lists it as a miss with that reason. `not-rendered.json` names the sentences no
-  renderer can show, each with its kind (networking, physics, performance advice or page text: `collect.mjs` refuses any
+  the suite stays green and the page lists it as a miss with that reason. One that passes only through a value no accepted
+  source backs goes in as `#[ignore = "pending Studio recording <probe>: <reason>"]`, a miss listed as not measured.
+  `not-rendered.json` names the sentences no renderer can show, each with its kind (networking, physics, performance
+  advice, page text or Studio editor behaviour, which is what Studio's tools do when inserting: `collect.mjs` refuses any
   other) and reason: the page lists them as not scored, outside the totals. A sentence a picture could show, however hard
   to pin down, stays a miss.
 - **Scenes:** the scene board's last comparison. A scene scores only when its Roblox frames come from an allowed source
