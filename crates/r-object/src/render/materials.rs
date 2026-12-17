@@ -72,26 +72,28 @@ pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 
 /// How much wider a PointLight's or SpotLight's highlight is than the sun's on the same surface, as an addition to the
 /// lobe's width α = roughness² (shaders/mesh.wgsl `local_light`, which mirrors it): SmoothPlastic shines as if at
-/// √(0.4² + 0.06) = 0.47 under them and at 0.4 under the sun. Studio recordings through the public API (0.751.630,
+/// √(0.4² + 0.055) = 0.46 under them and at 0.4 under the sun. Studio recordings through the public API (0.751.630,
 /// studio-harness `3d-light/point-light-specular/2026-12-16-180601-fb9e67` and `3d-light/local-lights/2026-12-16-175822-88b69e`):
 /// seen low over the floor, Studio's reflection of a PointLight is a broad, flat rise (SmoothPlastic 241 to 245 of 255
 /// where the unwidened lobe peaks at 254-255, a blue light's 156 to 159 where it reached 203), while the sun-lit scenes
 /// (`atmosphere-sky`, `fog`, `materials`) hold SmoothPlastic at 0.4 for the sun: the sun's highlight alone at 0.5 drops
 /// atmosphere-sky from 99.3 to 93.6 % of pixels within 2 of 255 and fog from 99.8 to 93.5 %. Widening only the distribution and not the masking term, a widening falling with the light's
 /// distance (Karis 2013's sphere-light terms) and a cap on the highlight all fit the recordings worse. SurfaceLights keep
-/// the material's lobe: no recording shows theirs.
-pub const LOCAL_LIGHT_WIDEN: f32 = 0.06;
+/// the material's lobe: no recording shows theirs. Those fits gave 0.06; 0.055 comes from fitting it, the next constant and
+/// the built-in glow together (bloom.rs BUILT_IN_GLOW names the recordings and what it gained).
+pub const LOCAL_LIGHT_WIDEN: f32 = 0.055;
 
 /// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes, where the sun's
-/// takes all of it (shaders/mesh.wgsl `local_light`, which mirrors it): F90 = F0 + 0.8 (1 - F0), the Schlick form with an
+/// takes all of it (shaders/mesh.wgsl `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an
 /// F90 below 1 (Filament's documentation, "Specular BRDF", F_Schlick(VoH, f0, f90)). Studio recordings through the
 /// public API (0.751.630, studio-harness `3d-light/local-lights/2026-12-16-175822-88b69e` and
 /// `3d-light/point-light-specular/2026-12-16-180601-fb9e67`): on the floor between the camera and a light, where the
 /// half vector leans far from the view, the full rise reads 2 to 3 of 255 brighter than Studio. 0.8 brings local-lights
 /// from 95.1 to 96.6 % of pixels within 2 and point-light-specular from 98.9 to 99.1. 0.5 and 0.9 do worse (95.8, 96.3),
 /// a steeper (1 - v·h)⁶ (95.5) and n·v in place of v·h (91.6) do too. Taking the same factor for the sun drops materials,
-/// and SurfaceLights keep the full rise, as no recording shows theirs.
-pub const LOCAL_LIGHT_FRESNEL: f32 = 0.8;
+/// and SurfaceLights keep the full rise, as no recording shows theirs. Fitted together with the width and the built-in glow
+/// (bloom.rs BUILT_IN_GLOW) it is 0.6: the glow then gives part of what the rise had to.
+pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 const F0: f32 = 0.04;

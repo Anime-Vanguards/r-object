@@ -489,7 +489,7 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // metal's share rising from black; what Part.Reflectance and Glass keep on top of their mirror image,
 // shade_surface).
 // `rise_share` is how much of Schlick's rise from F0 toward white the light's Fresnel term takes: 1 for the sun,
-// LOCAL_LIGHT_FRESNEL for a PointLight or SpotLight (F90 = F0 + 0.8 (1 - F0)).
+// LOCAL_LIGHT_FRESNEL for a PointLight or SpotLight (F90 = F0 + 0.6 (1 - F0)).
 struct Lit {
 	light: vec3<f32>,
 	glint: vec3<f32>,
@@ -526,10 +526,10 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 
 // A PointLight's or SpotLight's highlight is wider than the sun's on the same surface: the lobe's width α = r² takes
 // this much more, r' = √(r² + it) (render::materials LOCAL_LIGHT_WIDEN, where the recordings behind it are named)
-const LOCAL_LIGHT_WIDEN: f32 = 0.06;
+const LOCAL_LIGHT_WIDEN: f32 = 0.055;
 // and its Fresnel term rises less toward white at a low angle: Schlick's rise times this
 // (render::materials LOCAL_LIGHT_FRESNEL)
-const LOCAL_LIGHT_FRESNEL: f32 = 0.8;
+const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 
 // What one light adds at a surface point, into the light's own share (`sum`: its light, and with `bare` its
 // glint, `direct_light`) and the far surfaces' voxels (`voxels`); nothing at all beyond its Range and its

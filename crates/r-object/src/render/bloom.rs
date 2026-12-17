@@ -41,8 +41,8 @@ const BLOOM_WEIGHTING: [f32; 2] = [0.016, 0.010];
 const BLOOM_REFERENCE_HEIGHT: f32 = 1116.0;
 /// Each level's full weight, first to last: on the way up a level adds the coarser one (upsampled
 /// bilinearly, then blurred by a tent of BLOOM_TENTS texels) to its own texels times its weight. The
-/// built-in bloom keeps log2(24) - 0.9 = 3.68 levels, the fourth at 0.685 of its weight (bloom_levels):
-/// inside large sources they add up to 3.76 x the excess (neon-slabs-bloom: the weaker channels
+/// built-in bloom kept log2(24) - 0.9 = 3.68 levels when they were fitted, the fourth at 0.685 of its weight
+/// (bloom_levels): inside large sources they add up to 3.76 x the excess (neon-slabs-bloom: the weaker channels
 /// inside saturated panels, 3.4-3.85; at 3.88 they read 3 of 255 over Studio's); the first fades
 /// within ~3 px of a source's edge, the fourth ends the halo ~52 px out (bloom-wide, bloom-kernel).
 /// Refitted with the deeper levels' taps (BLOOM_TAPS) on the halo metric of the whole bloom set
@@ -90,14 +90,18 @@ const GLOW_TIERS: [[f32; 5]; 3] = [
 	[BLOOM_THRESHOLD, BUILT_IN_GLOW, BLOOM_WEIGHTING[0], 0.0, 0.0],
 ];
 
-/// The built-in glow's strength, times the chain's level weights (a BloomEffect's Intensity takes its place). Studio
-/// 0.751 through its public API (studio-harness `3d-surface/materials/2026-12-16-175834-8fec45`: a grey (163, 162, 165)
-/// Neon block in the sun at ClockTime 14, 2880 x 1620): the halo on the floor round it is 1.25 times r-object's at 1
-/// over the pixels where Studio's three takes agree, 10-15 of 255 brighter at its edge. 1.3 fits it best (whole frame
-/// within 2 of 255: 51.1 % at 1, 53.0 / 53.1 / 53.0 % at 1.25 / 1.3 / 1.35, 52.1 % at 2); a wider halo (Size 32, 40) or
-/// a narrower one (16, 20) fits worse. On one Neon colour a lower threshold (1.90 as a BloomEffect's, against 1.99)
-/// fits as well; the strength is kept, as it makes nothing glow that did not.
-const BUILT_IN_GLOW: f32 = 1.3;
+/// The built-in glow's strength, times the chain's level weights, and its width (a BloomEffect's Intensity and Size take
+/// their place). Fitted together with materials::LOCAL_LIGHT_WIDEN and LOCAL_LIGHT_FRESNEL on three recordings of Studio
+/// 0.751 through its public API (studio-harness `3d-light/local-lights/2026-12-16-175822-88b69e`,
+/// `3d-light/point-light-variants/2026-12-16-175910-be90ef` and `3d-surface/neon-ladder/2026-12-17-023450-0262b3`: Neon
+/// tiles of rising brightness in the dark): the pixels within 2 of 255 go from 98.47, 99.42 and 71.83 % at 1.3 and Size 24
+/// to 99.09, 99.54 and 72.82 %, and those of `3d-surface/materials/2026-12-16-175834-8fec45`, which 1.3 was fitted on,
+/// from 53.12 to 53.28 %. A wider, weaker glow (1.1 at Size 28) does better on the ladder alone (73.13 %) and leaves the
+/// floor right under the lights darker than Studio's; a stronger one at Size 26 or 28 does worse on all four. The parity
+/// page counts none of them (tools/parity-page/collect.mjs, FITTED_ON).
+const BUILT_IN_GLOW: f32 = 1.2;
+/// As a BloomEffect.Size.
+const BUILT_IN_GLOW_SIZE: f32 = 26.0;
 
 /// `R_OBJECT_TUNE_GLOW="threshold,amplitude,weighting,luminance weighting,luminance peak"` replaces the glow tier
 /// below 12 a view draws, for fits.
@@ -169,13 +173,13 @@ fn bloom_levels(size: f32, amplitude: f32) -> [f32; 5] {
 /// Neon bar's halo in the dark 0.8 studs out reads 78 of 255 at level 11 with a BloomEffect of Threshold
 /// 0.8 and without, 145 with it at 12) and the built-in glow takes the level's strength (GLOW_TIERS).
 pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality) -> Bloom {
-	let built_in = Bloom { threshold: BLOOM_THRESHOLD, levels: bloom_levels(24.0, BUILT_IN_GLOW), cap: BLOOM_CAP, weighting: BLOOM_WEIGHTING, taps: BLOOM_TAPS, tents: BLOOM_TENTS, grid_height: BLOOM_REFERENCE_HEIGHT, luminance: [0.0; 2], own: 0.0 };
+	let built_in = Bloom { threshold: BLOOM_THRESHOLD, levels: bloom_levels(BUILT_IN_GLOW_SIZE, BUILT_IN_GLOW), cap: BLOOM_CAP, weighting: BLOOM_WEIGHTING, taps: BLOOM_TAPS, tents: BLOOM_TENTS, grid_height: BLOOM_REFERENCE_HEIGHT, luminance: [0.0; 2], own: 0.0 };
 	if !quality.bloom_effect || quality.glow < 2 {
 		let [threshold, amplitude, weighting, luminance_weighting, luminance_peak] = match quality.glow {
 			tier @ 0..=1 => tuned_glow().unwrap_or(GLOW_TIERS[tier as usize]),
 			_ => GLOW_TIERS[2],
 		};
-		return Bloom { threshold, levels: bloom_levels(24.0, amplitude), weighting: [weighting, BLOOM_WEIGHTING[1] * weighting / BLOOM_WEIGHTING[0]], luminance: [luminance_weighting, luminance_peak], ..built_in };
+		return Bloom { threshold, levels: bloom_levels(BUILT_IN_GLOW_SIZE, amplitude), weighting: [weighting, BLOOM_WEIGHTING[1] * weighting / BLOOM_WEIGHTING[0]], luminance: [luminance_weighting, luminance_peak], ..built_in };
 	}
 	let mut combined: Option<(f32, f32, f32)> = None;
 	for effect in &environment.effects {
@@ -218,17 +222,17 @@ mod tests {
 		}
 		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).levels, [0.0; 5], "Intensity 0 removes every halo");
 		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).level_count(), 0);
-		assert_eq!(bloom_of(Vec::new()).level_count(), 4, "the built-in bloom keeps 3.68 levels");
+		assert_eq!(bloom_of(Vec::new()).level_count(), 4, "the built-in bloom keeps 3.80 levels");
 	}
 
-	/// Studio's glow round a grey Neon block is 1.3 times the chain's at Intensity 1 (studio-harness
-	/// 3d-surface/materials/2026-12-16-175834-8fec45); a BloomEffect of Intensity 1 keeps the chain's own weights.
+	/// Studio's built-in glow is 1.2 times the chain's at Intensity 1 and Size 26 (the recordings [`BUILT_IN_GLOW`] names); a
+	/// BloomEffect of Intensity 1 keeps the chain's own weights.
 	#[test]
 	fn the_built_in_glow_is_stronger_than_an_intensity_1_bloom() {
 		let built_in = bloom_of(Vec::new());
-		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: (BLOOM_THRESHOLD - BLOOM_EFFECT_THRESHOLD_OFFSET) / 1.951 }]);
+		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: BUILT_IN_GLOW_SIZE, threshold: (BLOOM_THRESHOLD - BLOOM_EFFECT_THRESHOLD_OFFSET) / 1.951 }]);
 		for level in 0..4 {
-			assert!((built_in.levels[level] / effect.levels[level] - 1.3).abs() < 1e-5, "level {level}: {} against {}", built_in.levels[level], effect.levels[level]);
+			assert!((built_in.levels[level] / effect.levels[level] - 1.2).abs() < 1e-5, "level {level}: {} against {}", built_in.levels[level], effect.levels[level]);
 		}
 		let at = |level: u32| bloom_parameters(&Environment::default(), &Quality::new(level, false, true));
 		assert!((at(6).levels[0] / built_in.levels[0] - 0.8).abs() < 1e-5, "levels 6-11 keep 0.8 of it");

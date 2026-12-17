@@ -190,6 +190,7 @@ export const FITTED_ON = [
 	'3d-light/point-light-specular/2026-12-16-180601-fb9e67',
 	'3d-light/point-light-peak/2026-12-16-175858-ddb074',
 	'3d-surface/materials/2026-12-16-175834-8fec45',
+	'3d-surface/neon-ladder/2026-12-17-023450-0262b3',
 ];
 
 // The queued scene's case a test decides: its comments say `Decides "<case>"` and name the recording the expected value was

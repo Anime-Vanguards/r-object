@@ -3,8 +3,9 @@
 //! camera, in the same picture: the whole view Studio drew, with its glow, of which the recording keeps the middle. The
 //! expected levels are the means of 4x4 pixels of the recorded picture round the point, 0 to 255.
 //!
-//! These hold what is right, and are not on the parity page: r-object's own constants for local lights were fitted on these
-//! recordings (materials::LOCAL_LIGHT_WIDEN, lights.wgsl POINT_SHADOW_WARP), so they are no independent match.
+//! These hold what is right, and are not on the parity page: r-object's own constants for local lights and the built-in glow
+//! were fitted on these recordings (materials::LOCAL_LIGHT_WIDEN, bloom::BUILT_IN_GLOW, lights.wgsl POINT_SHADOW_WARP), so
+//! they are no independent match.
 
 use std::sync::OnceLock;
 
@@ -153,7 +154,6 @@ fn recorded_point_light_of_range_10() {
 /// Points: right under the light, 4 and 8 studs to its left, 8 studs out on the slant, and 8 and 12 studs towards the camera.
 /// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
 #[test]
-#[ignore = "known failing: 4 studs to the left of the light its blue is 215.3 where Studio has 213.2"]
 fn recorded_bright_warm_point_light() {
 	let points = [
 		([0.0, -10.0], [255.0, 255.0, 249.0]),
@@ -223,7 +223,7 @@ fn recorded_point_light_of_brightness_4() {
 /// PointLight.Color (255, 200, 120) at PointLight.Brightness 2. Points: right under the light, and 4, 8 and 11 studs out.
 /// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
 #[test]
-#[ignore = "known failing: right under the light it draws (249.2, 239.0, 182.0) where Studio has (250.1, 240.2, 185.2)"]
+#[ignore = "known failing: right under the light it draws (249.2, 238.5, 181.0) where Studio has (250.1, 240.2, 185.2)"]
 fn recorded_warm_point_light() {
 	let points = [([0.0, -18.0], [250.1, 240.2, 185.2]), ([4.0, -18.0], [231.9, 206.5, 125.3]), ([8.0, -18.0], [205.8, 169.5, 87.0]), ([11.0, -18.0], [187.4, 147.7, 70.3])];
 	assert_recorded(&VARIANTS, &points);
