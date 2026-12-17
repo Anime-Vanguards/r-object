@@ -843,8 +843,11 @@ fn decode_remote_mesh(assets: &r_object_assets::Assets, uri: &str, compress: boo
 		Some((source, level)) => (source, level.parse::<usize>().ok()?),
 		None => (uri, 0),
 	};
-	let fetched = assets.fetch(source).ok()?;
-	let mut mesh = r_object_mesh::decode_mesh(&fetched.bytes).ok()?;
+	// r-object's own meshes are made, never read
+	let mut mesh = match super::own_art::mesh(source) {
+		Some(mesh) => mesh,
+		None => r_object_mesh::decode_mesh(&assets.fetch(source).ok()?.bytes).ok()?,
+	};
 	if level > 0 && !mesh.lods.is_empty() {
 		mesh.lods = vec![mesh.lods[level.min(mesh.lods.len() - 1)].clone()];
 	}

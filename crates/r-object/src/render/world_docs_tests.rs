@@ -890,11 +890,11 @@ fn a_double_sided_image_handle_shows_from_both_sides() {
 }
 
 /// ImageHandleAdornment.ImageContent: "It is the backing content for ImageHandleAdornment.Image and defaults to
-/// rbxasset://textures/SurfacesDefault.png."
+/// rbxasset://textures/SurfacesDefault.png." That is a file of a Roblox install: r-object draws its own image there.
 #[test]
 fn an_image_handle_without_an_image_draws_the_default_one() {
 	let drawn = |handle: InstanceBuilder| in_the_dark(adorned(handle)).parts.iter().flat_map(|part| part.decals.iter().map(|decal| decal.texture.clone())).collect::<Vec<_>>();
-	assert_eq!(drawn(InstanceBuilder::new("ImageHandleAdornment")), ["rbxasset://textures/SurfacesDefault.png"]);
+	assert_eq!(drawn(InstanceBuilder::new("ImageHandleAdornment")), [crate::render::own_art::BLANK]);
 	assert_eq!(drawn(InstanceBuilder::new("ImageHandleAdornment").with_property("ImageContent", rbx_dom_weak::types::Content::from_uri("rbxassetid://5"))), ["rbxassetid://5"]);
 }
 

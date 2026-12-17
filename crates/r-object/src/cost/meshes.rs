@@ -122,10 +122,14 @@ impl Meshes {
 							r_object_mesh::decode_union(&fetched.bytes).map(|mesh| (mesh, len)).map_err(|error| error.to_string())
 						}),
 						// the file Roblox clients draw, with the levels Roblox made for it
-						Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh: Some(mesh), .. } => assets.fetch(mesh).map_err(|error| error.to_string()).and_then(|fetched| {
-							let len = fetched.bytes.len() as u64;
-							r_object_mesh::decode_mesh(&fetched.bytes).map(|mesh| (mesh, len)).map_err(|error| error.to_string())
-						}),
+						// (r-object's own meshes are made, never read)
+						Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh: Some(mesh), .. } => match crate::render::own_art::mesh(mesh) {
+							Some(own) => Ok((own, 0)),
+							None => assets.fetch(mesh).map_err(|error| error.to_string()).and_then(|fetched| {
+								let len = fetched.bytes.len() as u64;
+								r_object_mesh::decode_mesh(&fetched.bytes).map(|mesh| (mesh, len)).map_err(|error| error.to_string())
+							}),
+						},
 						_ => return None,
 					};
 					Some((key, result.map(|(mesh, file_bytes)| Arc::new(stats_of(&mesh, file_bytes)))))

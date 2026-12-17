@@ -170,7 +170,7 @@ impl Renderer {
 		let mut lines = loads.loaded.lock().clone();
 		if let Some(&[textures, meshes, skins]) = loads.asked_from.get().filter(|_| list_used()) {
 			// (a key that names its asset as the window asked for it: a read-ahead of it fills this same entry)
-			let named = |uri: &str| !uri.starts_with(super::composite::KEY_PREFIX) && super::local_snapshot_for(uri).is_none() && super::content_key(uri) == uri;
+			let named = |uri: &str| !uri.starts_with(super::composite::KEY_PREFIX) && !super::own_art::is_own(uri) && super::local_snapshot_for(uri).is_none() && super::content_key(uri) == uri;
 			let mut found = Vec::new();
 			found.extend(self.textures.asked_since(textures).into_iter().filter(|((uri, _), _)| named(uri)).map(|((uri, usage), at)| (Key::Image(uri, usage), at)));
 			found.extend(self.meshes.asked_since(meshes).into_iter().filter_map(|(key, at)| Some((Key::Mesh(key.strip_prefix("mesh:").filter(|uri| named(uri))?.to_owned()), at))));

@@ -251,6 +251,7 @@ mod light_clusters;
 pub(crate) mod nv12;
 pub(crate) use nv12::VideoReadback;
 mod organic_noise;
+pub(crate) mod own_art;
 mod plastic_grain;
 pub mod lightgrid;
 pub mod materials;
@@ -1248,12 +1249,9 @@ const SKY_CUBE_TEXELS: u32 = 256;
 /// 2 of 255, 98.8-99.9 % from the images).
 const SKY_IMAGE_TEXELS: u32 = 1024;
 
-/// The mesh of SpecialMesh MeshType Head (the classic rounded-cylinder head).
-const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";
-/// Its scale on a part a stud across and a stud tall: the mesh is 1.198 across and 1.202 tall, the head drawn
-/// 0.958 and 0.962 (a Roblox client, 0.747: ten sizes and Scales from the front and the side, 0.798-0.801
-/// on both axes).
-const HEAD_SCALE: f32 = 0.8;
+/// The mesh of SpecialMesh MeshType Head: r-object's own rounded cylinder ([`own_art`]), filling the part's smaller horizontal
+/// extent and its height.
+const HEAD_MESH: &str = own_art::HEAD;
 /// How much longer than wide a surface's texture footprint is read (mesh.wgsl ANISOTROPY too): a texture of one
 /// level of grey a mip on Decals tilted 50-78 degrees reads 7.1 of 255 off a client's at 8, 7.6 at 7, 7.5 at 9,
 /// 8.1 at 16 (fixtures/oblique-textures.luau)
@@ -4922,11 +4920,20 @@ impl Renderer {
 			Some((_, snap)) => snap.stamp.stamp_uri(uri),
 			None => canonical.to_owned(),
 		};
-		if let Some(stream) = self.mesh_stream() {
+		// r-object's own meshes are made, never read
+		let own = own_art::mesh(uri);
+		if own.is_none()
+			&& let Some(stream) = self.mesh_stream()
+		{
 			return self.cost_meshes.ready(&stamped).unwrap_or_else(|| Err(stream.occluder(self, uri)));
 		}
 		self.cost_meshes.get_or_load_checked(&stamped, &self.assets, || {
 			use resources::{LoadError, LoadOutcome};
+			if let Some(mesh) = own.clone() {
+				let mesh_stats = Arc::new(crate::cost::meshes::stats_of(&mesh, 0));
+				let bytes = mesh_stats.occluder.as_ref().map_or(0, |tris| tris.len() * std::mem::size_of::<[Vec3; 3]>()) as u64 + 256;
+				return Ok(LoadOutcome { value: CachedCostMesh { stats: mesh_stats, bytes }, keep: true, offline_fallback: false });
+			}
 			let (fetched, keep) = match &local_snap {
 				Some((path, snap)) => {
 					run_test_read_hook(path);
@@ -4968,14 +4975,19 @@ impl Renderer {
 		};
 		let mut fresh_cpu: Option<(geometry::CpuMesh, u32)> = None;
 		let cache_key = format!("mesh:{stamped}");
-		if let Some(stream) = self.mesh_stream() {
+		// r-object's own meshes are made, never read: at once, whatever the stream
+		let own = own_art::mesh(source);
+		if own.is_none()
+			&& let Some(stream) = self.mesh_stream()
+		{
 			// (one on disk is read here when the draw's budget allows: drawn in this frame)
 			let ready = self.meshes.ready(&cache_key).or_else(|| stream.inline_mesh(self, uri).then(|| self.meshes.ready(&cache_key)).flatten().filter(Result::is_ok));
 			return ready.unwrap_or_else(|| Err(stream.mesh(self, uri)));
 		}
 		let loaded = self.meshes.get_or_load_checked(&cache_key, &self.assets, || {
 			use resources::{LoadError, LoadOutcome, StampProof};
-			if local_snap.is_none()
+			if own.is_none()
+				&& local_snap.is_none()
 				&& let Some(pre) = self.prewarm.take_mesh(&cache_key)
 			{
 				if let Err(err) = self.gpu_room((std::mem::size_of_val(pre.cpu.vertices.as_slice()) + std::mem::size_of_val(pre.cpu.indices.as_slice())) as u64) {
@@ -4988,26 +5000,31 @@ impl Renderer {
 				}
 				return Ok(LoadOutcome { value: uploaded, keep: true, offline_fallback: false });
 			}
-			let (fetched, proof, keep) = match &local_snap {
-				Some((path, snap)) => {
-					run_test_read_hook(path);
-					match self.assets.fetch_local_with_snapshot(source, path, *snap) {
-						Ok((fetched, verified)) => (fetched, if verified { StampProof::Proven(stamped.clone()) } else { StampProof::Moved }, verified),
+			let (mut mesh, proof, keep) = match own.clone() {
+				Some(mesh) => (mesh, StampProof::Remote, true),
+				None => {
+					let (fetched, proof, keep) = match &local_snap {
+						Some((path, snap)) => {
+							run_test_read_hook(path);
+							match self.assets.fetch_local_with_snapshot(source, path, *snap) {
+								Ok((fetched, verified)) => (fetched, if verified { StampProof::Proven(stamped.clone()) } else { StampProof::Moved }, verified),
+								Err(error) => {
+									return Err(if snap.still_unchanged(path) { LoadError::Cached(anyhow!("{error}")) } else { LoadError::Uncached(anyhow!("{error}")) });
+								}
+							}
+						}
+						None => match self.assets.fetch(source) {
+							Ok(fetched) => (fetched, StampProof::Remote, true),
+							Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
+						},
+					};
+					match r_object_mesh::decode_mesh(&fetched.bytes) {
+						Ok(mesh) => (mesh, proof, keep),
 						Err(error) => {
-							return Err(if snap.still_unchanged(path) { LoadError::Cached(anyhow!("{error}")) } else { LoadError::Uncached(anyhow!("{error}")) });
+							let err = anyhow!("{uri}: {error}");
+							return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 						}
 					}
-				}
-				None => match self.assets.fetch(source) {
-					Ok(fetched) => (fetched, StampProof::Remote, true),
-					Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
-				},
-			};
-			let mut mesh = match r_object_mesh::decode_mesh(&fetched.bytes) {
-				Ok(mesh) => mesh,
-				Err(error) => {
-					let err = anyhow!("{uri}: {error}");
-					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 				}
 			};
 			if level > 0 && !mesh.lods.is_empty() {
@@ -5834,15 +5851,11 @@ impl Renderer {
 					}
 					kind::WEDGE | kind::RIGHT_ANGLE_RAMP => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 					kind::HEAD => {
-						// Studio's head mesh, sized by the part's smaller horizontal extent and its height
-						// (notes/render.md "SpecialMesh"); a block until the mesh is available
+						// the classic head, sized by the part's smaller horizontal extent and its height
+						// (notes/render.md "SpecialMesh")
 						let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
 						let vertical = size.y * abs_scale.y;
-						match self.load_mesh(HEAD_MESH) {
-							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal) * HEAD_SCALE)), false),
-							Err(error) if error.is::<streaming::Pending>() => return Err(error),
-							Err(_) => (primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal * 0.958, vertical * 0.962, horizontal * 0.958))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false),
-						}
+						(self.load_mesh(HEAD_MESH)?, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal))), false)
 					}
 					_ => (primitive(Primitive::Block), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 				}
@@ -6895,8 +6908,8 @@ impl Renderer {
 				flags &= !(TEX_COLOR | TEX_ALPHA_OVERLAY);
 			}
 			let part_index = draws.len() as u32;
-			// Studio's head mesh (not the cylinder drawn while it is unavailable)
-			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. }) && !Arc::ptr_eq(&mesh, &self.primitives[&Primitive::Cylinder]);
+			// the classic head's mesh
+			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. });
 			// decals project onto the box of what is drawn (a SpecialMesh head's mesh, not the part's
 			// 2-stud box), normalised to -0.5..0.5
 			let (box_min, box_max) = transformed_bounds(&local, mesh.bounds);
@@ -14734,7 +14747,7 @@ mod composited_body_part_tests {
 			adorned: None,
 			referent: None,
 		};
-		let mesh = || Geometry::MeshPart { mesh: "rbxasset://avatar/meshes/torso.mesh".into(), initial_size: Vec3::new(2.0, 2.0, 1.0), fidelity: 0 };
+		let mesh = || Geometry::MeshPart { mesh: own_art::R6_LIMBS[0].into(), initial_size: Vec3::ONE, fidelity: 0 };
 		let head_mesh = || Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, mesh: None, scale: Vec3::ONE, offset: Vec3::ZERO };
 		assert!(drawn_composited(&part("Torso", "Part", Some(0), mesh())));
 		assert!(drawn_composited(&part("Left Arm", "Part", Some(0), Geometry::Block)));
