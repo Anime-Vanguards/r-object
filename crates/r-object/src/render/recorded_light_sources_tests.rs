@@ -141,7 +141,7 @@ fn recorded_point_light_brightness_2() {
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
 fn recorded_point_light_brightness_10() {
-	assert_recorded(&LIGHT_SOURCES, &[([-35.0, -28.0], [255.0, 255.0, 255.0]), ([-39.0, -28.0], [255.0, 255.0, 255.0]), ([-43.0, -28.0], [245.0625, 244.875, 245.5]), ([-44.5, -28.0], [215.875, 215.125, 216.875])]);
+	assert_recorded(&LIGHT_SOURCES, &[([-35.0, -28.0], [255.0; 3]), ([-39.0, -28.0], [255.0; 3]), ([-43.0, -28.0], [245.0625, 244.875, 245.5]), ([-44.5, -28.0], [215.875, 215.125, 216.875])]);
 }
 
 /// Decides "PointLight Color red". Points: right under the light, 2 studs to its left, 4 studs to its left, 3 studs
@@ -227,7 +227,7 @@ fn recorded_spot_light_brightness_2() {
 #[test]
 #[ignore = "known failing: 4 studs to the left of the light it draws 79.0 where Studio has 75.6"]
 fn recorded_spot_light_brightness_10() {
-	assert_recorded(&LIGHT_SOURCES, &[([21.0, -14.0], [255.0, 255.0, 255.0]), ([19.0, -14.0], [244.4375, 244.0625, 244.625]), ([18.0, -14.0], [187.375, 186.4375, 188.3125]), ([17.0, -14.0], [75.5625, 74.75, 75.5625])]);
+	assert_recorded(&LIGHT_SOURCES, &[([21.0, -14.0], [255.0; 3]), ([19.0, -14.0], [244.4375, 244.0625, 244.625]), ([18.0, -14.0], [187.375, 186.4375, 188.3125]), ([17.0, -14.0], [75.5625, 74.75, 75.5625])]);
 }
 
 /// Decides "SpotLight Color red". Points: right under the light, 2 studs to its left, 3 studs to its left, 3 studs
@@ -292,7 +292,7 @@ fn recorded_spot_light_face_front() {
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
 fn recorded_surface_light_range_4() {
-	assert_recorded(&LIGHT_SOURCES, &[([-35.0, 14.0], [99.6875, 99.0, 101.125]), ([-37.0, 14.0], [12.5625, 12.4375, 13.0]), ([-38.0, 14.0], [1.375, 1.375, 1.375]), ([-35.0, 11.0], [1.0, 1.0, 1.0])]);
+	assert_recorded(&LIGHT_SOURCES, &[([-35.0, 14.0], [99.6875, 99.0, 101.125]), ([-37.0, 14.0], [12.5625, 12.4375, 13.0]), ([-38.0, 14.0], [1.375; 3]), ([-35.0, 11.0], [1.0; 3])]);
 }
 
 /// Decides "SurfaceLight.Range 8". Points: right under the light, 2 studs to its left, 3 studs to its left, 3 studs
@@ -341,7 +341,7 @@ fn recorded_surface_light_brightness_2() {
 #[test]
 #[ignore = "known failing: 4 studs to the left of the light it draws 82.3 where Studio has 73.4"]
 fn recorded_surface_light_brightness_10() {
-	assert_recorded(&LIGHT_SOURCES, &[([-35.0, 28.0], [255.0, 255.0, 255.0]), ([-37.0, 28.0], [253.25, 253.125, 253.25]), ([-38.0, 28.0], [214.0, 213.5625, 214.375]), ([-39.0, 28.0], [73.4375, 72.75, 71.875])]);
+	assert_recorded(&LIGHT_SOURCES, &[([-35.0, 28.0], [255.0; 3]), ([-37.0, 28.0], [253.25, 253.125, 253.25]), ([-38.0, 28.0], [214.0, 213.5625, 214.375]), ([-39.0, 28.0], [73.4375, 72.75, 71.875])]);
 }
 
 /// Decides "SurfaceLight Color red". Points: right under the light, 2 studs to its left, 3 studs to its left, 3 studs
@@ -357,7 +357,7 @@ fn recorded_surface_light_color_red() {
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
 fn recorded_surface_light_shadows_true() {
-	assert_recorded(&LIGHT_SOURCES, &[([-7.0, 28.0], [172.1875, 171.1875, 174.0]), ([-9.0, 28.0], [120.875, 120.0, 122.5625]), ([-4.0, 28.0], [1.0, 1.0, 1.0]), ([-7.0, 25.0], [40.3125, 39.875, 41.0])]);
+	assert_recorded(&LIGHT_SOURCES, &[([-7.0, 28.0], [172.1875, 171.1875, 174.0]), ([-9.0, 28.0], [120.875, 120.0, 122.5625]), ([-4.0, 28.0], [1.0; 3]), ([-7.0, 25.0], [40.3125, 39.875, 41.0])]);
 }
 
 /// Decides "SurfaceLight Shadows false". Points: right under the light, 2 studs to its left, past the post beside it,
@@ -373,7 +373,7 @@ fn recorded_surface_light_shadows_false() {
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
 fn recorded_surface_light_angle_30() {
-	assert_recorded(&LIGHT_SOURCES, &[([21.0, 28.0], [172.125, 171.1875, 174.0]), ([20.5, 28.0], [171.375, 170.375, 173.25]), ([19.0, 28.0], [1.0, 1.0, 1.0]), ([21.0, 25.0], [1.0, 1.0, 1.0])]);
+	assert_recorded(&LIGHT_SOURCES, &[([21.0, 28.0], [172.125, 171.1875, 174.0]), ([20.5, 28.0], [171.375, 170.375, 173.25]), ([19.0, 28.0], [1.0; 3]), ([21.0, 25.0], [1.0; 3])]);
 }
 
 /// Decides "SurfaceLight.Angle 90". Points: right under the light, 2 studs to its left, 3 studs to its left, 3 studs
@@ -397,5 +397,5 @@ fn recorded_surface_light_angle_180() {
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
 fn recorded_surface_light_face_front() {
-	assert_recorded(&LIGHT_SOURCES, &[([-21.0, 42.0], [1.0, 1.0, 1.0]), ([-21.0, 37.0], [20.5, 20.125, 21.0625]), ([-21.0, 35.0], [57.8125, 57.375, 59.0625]), ([-23.0, 36.0], [30.875, 30.4375, 31.5])]);
+	assert_recorded(&LIGHT_SOURCES, &[([-21.0, 42.0], [1.0; 3]), ([-21.0, 37.0], [20.5, 20.125, 21.0625]), ([-21.0, 35.0], [57.8125, 57.375, 59.0625]), ([-23.0, 36.0], [30.875, 30.4375, 31.5])]);
 }

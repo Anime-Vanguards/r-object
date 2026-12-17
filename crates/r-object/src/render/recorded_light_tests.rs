@@ -116,6 +116,9 @@ impl Recorded {
 /// Every point of the floor (x, z) shows the level Studio recorded there.
 pub(super) fn assert_recorded(recorded: &Recorded, points: &[([f32; 2], [f32; 3])]) {
 	assert!(points.len() >= 4);
+	// (a mean of 16 pixels is a whole number of sixteenths)
+	let rounded: Vec<f32> = points.iter().flat_map(|&(_, studio)| studio).filter(|level| (level * 16.0).fract() != 0.0).collect();
+	assert!(rounded.is_empty(), "rounded off the recording, so they can pass where its own levels would not: {rounded:?}");
 	let mut misses = Vec::new();
 	for &([x, z], studio) in points {
 		let level = recorded.level([x, z]);
@@ -124,6 +127,13 @@ pub(super) fn assert_recorded(recorded: &Recorded, points: &[([f32; 2], [f32; 3]
 		}
 	}
 	assert!(misses.is_empty(), "{} of {} points differ: {}", misses.len(), points.len(), misses.join("; "));
+}
+
+/// 194.0625, the recording's, was once written as 194.1, and a point 2.06 off passed.
+#[test]
+#[should_panic(expected = "rounded off the recording")]
+fn a_level_rounded_off_the_recording_is_refused() {
+	assert_recorded(&LOCAL_LIGHTS, &[([0.0, 0.0], [194.0625; 3]), ([1.0, 0.0], [194.0625; 3]), ([2.0, 0.0], [194.0625; 3]), ([3.0, 0.0], [194.1; 3])]);
 }
 
 /// Recording 3d-light/local-lights/2026-12-16-175822-88b69e: six lights and two blocks over one floor.
@@ -148,7 +158,7 @@ static LOCAL_LIGHTS: Recorded = Recorded::new(Vec3::new(0.0, 26.0, 26.0), Vec3::
 /// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
 #[test]
 fn recorded_point_light_of_range_10() {
-	assert_recorded(&LOCAL_LIGHTS, &[([-18.0, -10.0], [224.6; 3]), ([-21.0, -10.0], [206.4; 3]), ([-16.0, -10.0], [215.6; 3]), ([-14.0, -10.0], [215.4, 209.0, 201.0])]);
+	assert_recorded(&LOCAL_LIGHTS, &[([-18.0, -10.0], [224.625; 3]), ([-21.0, -10.0], [206.375; 3]), ([-16.0, -10.0], [215.5625; 3]), ([-14.0, -10.0], [215.375, 209.0, 201.0])]);
 }
 
 /// PointLight.Brightness 4 and PointLight.Color (255, 200, 120): the colour goes to white where the light is strongest.
@@ -158,11 +168,11 @@ fn recorded_point_light_of_range_10() {
 fn recorded_bright_warm_point_light() {
 	let points = [
 		([0.0, -10.0], [255.0, 255.0, 249.0]),
-		([-4.0, -10.0], [254.0, 249.1, 213.2]),
-		([-8.0, -10.0], [237.0, 214.9, 136.8]),
-		([-6.0, -4.0], [235.2, 212.1, 133.0]),
-		([0.0, -2.0], [242.8, 225.1, 153.1]),
-		([0.0, 2.0], [225.5, 192.0, 113.3]),
+		([-4.0, -10.0], [254.0, 249.0625, 213.25]),
+		([-8.0, -10.0], [237.0, 214.9375, 136.75]),
+		([-6.0, -4.0], [235.25, 212.125, 133.0]),
+		([0.0, -2.0], [242.75, 225.125, 153.125]),
+		([0.0, 2.0], [225.5, 192.0, 113.3125]),
 	];
 	assert_recorded(&LOCAL_LIGHTS, &points);
 }
@@ -172,7 +182,7 @@ fn recorded_bright_warm_point_light() {
 /// Recording: 3d-light/local-lights/2026-12-16-175822-88b69e (repeat 3).
 #[test]
 fn recorded_blue_point_light_with_shadows() {
-	let points = [([18.0, -10.0], [171.0, 225.0, 247.0]), ([18.0, -4.0], [121.2, 188.3, 230.0]), ([18.0, 0.0], [91.2, 157.3, 209.9]), ([14.0, -2.0], [118.9, 186.1, 228.7])];
+	let points = [([18.0, -10.0], [171.0, 225.0, 247.0]), ([18.0, -4.0], [121.25, 188.3125, 230.0]), ([18.0, 0.0], [91.1875, 157.3125, 209.9375]), ([14.0, -2.0], [118.9375, 186.0625, 228.6875])];
 	assert_recorded(&LOCAL_LIGHTS, &points);
 }
 
@@ -182,12 +192,12 @@ fn recorded_blue_point_light_with_shadows() {
 #[test]
 fn recorded_wide_spot_light() {
 	let points = [
-		([0.0, 10.0], [249.8, 181.8, 181.3]),
-		([-2.0, 10.0], [242.2, 152.4, 152.4]),
-		([-4.0, 10.0], [225.2, 112.6, 112.6]),
+		([0.0, 10.0], [249.75, 181.8125, 181.3125]),
+		([-2.0, 10.0], [242.1875, 152.4375, 152.4375]),
+		([-4.0, 10.0], [225.1875, 112.625, 112.625]),
 		([-6.0, 10.0], [177.0, 62.0, 62.0]),
-		([-8.0, 10.0], [69.8, 15.9, 15.9]),
-		([0.0, 6.0], [224.8, 112.2, 112.2]),
+		([-8.0, 10.0], [69.8125, 15.9375, 15.9375]),
+		([0.0, 6.0], [224.8125, 112.25, 112.25]),
 	];
 	assert_recorded(&LOCAL_LIGHTS, &points);
 }
@@ -211,14 +221,14 @@ static VARIANTS: Recorded = Recorded::new(Vec3::new(0.0, 160.0, 40.0), Vec3::ZER
 /// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
 #[test]
 fn recorded_point_light_of_range_16() {
-	assert_recorded(&VARIANTS, &[([-36.0, -18.0], [249.6; 3]), ([-32.0, -18.0], [232.1; 3]), ([-28.0, -18.0], [206.0; 3]), ([-25.0, -18.0], [187.8; 3])]);
+	assert_recorded(&VARIANTS, &[([-36.0, -18.0], [249.5625, 249.5625, 249.5]), ([-32.0, -18.0], [232.0625; 3]), ([-28.0, -18.0], [206.0; 3]), ([-25.0, -18.0], [187.8125; 3])]);
 }
 
 /// PointLight.Brightness 4, white: twice the light of the same PointLight at 2. Points: right under it, and 4, 8 and 11 studs out.
 /// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
 #[test]
 fn recorded_point_light_of_brightness_4() {
-	assert_recorded(&VARIANTS, &[([36.0, -18.0], [255.0; 3]), ([32.0, -18.0], [254.0; 3]), ([28.0, -18.0], [238.1; 3]), ([25.0, -18.0], [227.0; 3])]);
+	assert_recorded(&VARIANTS, &[([36.0, -18.0], [255.0; 3]), ([32.0, -18.0], [254.0; 3]), ([28.0, -18.0], [238.0625; 3]), ([25.0, -18.0], [227.0; 3])]);
 }
 
 /// PointLight.Color (255, 200, 120) at PointLight.Brightness 2. Points: right under the light, and 4, 8 and 11 studs out.
@@ -226,7 +236,7 @@ fn recorded_point_light_of_brightness_4() {
 #[test]
 #[ignore = "known failing: right under the light it draws (249.2, 238.5, 181.0) where Studio has (250.1, 240.2, 185.2)"]
 fn recorded_warm_point_light() {
-	let points = [([0.0, -18.0], [250.1, 240.2, 185.2]), ([4.0, -18.0], [231.9, 206.5, 125.3]), ([8.0, -18.0], [205.8, 169.5, 87.0]), ([11.0, -18.0], [187.4, 147.7, 70.3])];
+	let points = [([0.0, -18.0], [250.0625, 240.1875, 185.25]), ([4.0, -18.0], [231.9375, 206.5, 125.3125]), ([8.0, -18.0], [205.75, 169.5, 87.0]), ([11.0, -18.0], [187.4375, 147.6875, 70.3125])];
 	assert_recorded(&VARIANTS, &points);
 }
 
@@ -234,7 +244,7 @@ fn recorded_warm_point_light() {
 /// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
 #[test]
 fn recorded_point_light_with_shadows() {
-	assert_recorded(&VARIANTS, &[([0.0, 18.0], [252.4; 3]), ([4.0, 18.0], [232.0; 3]), ([8.0, 18.0], [204.7; 3]), ([11.0, 18.0], [182.3; 3])]);
+	assert_recorded(&VARIANTS, &[([0.0, 18.0], [252.375; 3]), ([4.0, 18.0], [232.0; 3]), ([8.0, 18.0], [204.6875; 3]), ([11.0, 18.0], [182.3125; 3])]);
 }
 
 /// Recording 3d-light/point-light-peak/2026-12-16-175858-ddb074: lights 1, 2, 4 and 7 studs over four floors, two of SmoothPlastic
@@ -253,8 +263,23 @@ static PEAKS: Recorded = Recorded::new(Vec3::new(0.0, 228.0, 53.0), Vec3::new(0.
 /// Recording: 3d-light/point-light-peak/2026-12-16-175858-ddb074 (repeat 2).
 #[test]
 fn recorded_floor_under_lights_of_range_16() {
-	let points = [(-54.0, 246.6), (-46.0, 130.5), (-18.0, 248.4), (-16.0, 237.9), (-14.0, 219.2), (-10.0, 182.5), (18.0, 249.5), (16.0, 244.9), (14.0, 237.8), (10.0, 219.6), (54.0, 249.7), (52.0, 248.9), (50.0, 244.4), (46.0, 235.2)];
-	assert_recorded(&PEAKS, &points.map(|(x, level)| ([x, -44.0], [level; 3])));
+	let points = [
+		([-54.0, -44.0], [246.625; 3]),
+		([-46.0, -44.0], [130.5; 3]),
+		([-18.0, -44.0], [248.375; 3]),
+		([-16.0, -44.0], [237.9375; 3]),
+		([-14.0, -44.0], [219.25; 3]),
+		([-10.0, -44.0], [182.5; 3]),
+		([18.0, -44.0], [249.5; 3]),
+		([16.0, -44.0], [244.875; 3]),
+		([14.0, -44.0], [237.75; 3]),
+		([10.0, -44.0], [219.625; 3]),
+		([54.0, -44.0], [249.6875; 3]),
+		([52.0, -44.0], [248.875, 248.875, 248.8125]),
+		([50.0, -44.0], [244.375; 3]),
+		([46.0, -44.0], [235.25; 3]),
+	];
+	assert_recorded(&PEAKS, &points);
 }
 
 /// PointLight.Range 8 at heights of 2, 4 and 7 studs. Points: right under each light, 2 studs beside the first two, and 4 beside
@@ -262,6 +287,14 @@ fn recorded_floor_under_lights_of_range_16() {
 /// Recording: 3d-light/point-light-peak/2026-12-16-175858-ddb074 (repeat 2).
 #[test]
 fn recorded_floor_under_lights_of_range_8() {
-	let points = [(-18.0, 231.0), (-16.0, 208.2), (18.0, 231.6), (16.0, 222.6), (14.0, 207.2), (54.0, 174.7), (50.0, 2.0)];
-	assert_recorded(&PEAKS, &points.map(|(x, level)| ([x, 20.0], [level; 3])));
+	let points = [
+		([-18.0, 20.0], [231.0; 3]),
+		([-16.0, 20.0], [208.1875; 3]),
+		([18.0, 20.0], [231.625; 3]),
+		([16.0, 20.0], [222.5625; 3]),
+		([14.0, 20.0], [207.25; 3]),
+		([54.0, 20.0], [174.6875; 3]),
+		([50.0, 20.0], [2.0; 3]),
+	];
+	assert_recorded(&PEAKS, &points);
 }
