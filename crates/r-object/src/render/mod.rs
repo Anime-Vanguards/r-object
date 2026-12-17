@@ -184,6 +184,8 @@ mod particle_docs_tests;
 #[cfg(test)]
 mod vfx_docs_tests;
 #[cfg(test)]
+mod docs_material_tests;
+#[cfg(test)]
 mod gaps_tests;
 #[cfg(test)]
 mod glass_tests;

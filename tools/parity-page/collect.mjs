@@ -51,6 +51,7 @@ export const DOC_TESTS = [
 	['render::vfx_docs_tests', 'render/vfx_docs_tests.rs', 'vfx'],
 	['render::particle_docs_tests', 'render/particle_docs_tests.rs', 'vfx'],
 	['render::recorded_light_sources_tests', 'render/recorded_light_sources_tests.rs', 'lights'],
+	['render::docs_material_tests', 'render/docs_material_tests.rs', 'materials'],
 ];
 
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again in an unmodified Studio';
