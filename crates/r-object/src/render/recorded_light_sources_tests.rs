@@ -148,7 +148,7 @@ fn recorded_point_light_brightness_10() {
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "not counted: within 2 of 255 only since the constants were refitted, after a discarded trial had seen this recording: the next recording of the scene decides it"]
+#[ignore = "pending Studio recording audit-light-sources on its new layout: within 2 of 255 only since the constants were refitted, after a discarded trial had seen this recording"]
 fn recorded_point_light_color_red() {
 	assert_recorded(&LIGHT_SOURCES, &[([-21.0, -28.0], [180.0, 43.5, 44.8]), ([-23.0, -28.0], [173.9, 50.1, 51.0]), ([-25.0, -28.0], [215.2, 187.9, 190.0]), ([-21.0, -31.0], [165.6, 44.3, 45.6])]);
 }
@@ -215,7 +215,7 @@ fn recorded_spot_light_brightness_half() {
 /// behind it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-024414-f7abdd (repeat 1).
 #[test]
-#[ignore = "not counted: within 2 of 255 only since the constants were refitted, after a discarded trial had seen this recording: the next recording of the scene decides it"]
+#[ignore = "pending Studio recording audit-light-sources on its new layout: within 2 of 255 only since the constants were refitted, after a discarded trial had seen this recording"]
 fn recorded_spot_light_brightness_2() {
 	assert_recorded(&LIGHT_SOURCES, &[([7.0, -14.0], [220.7, 220.1, 221.7]), ([5.0, -14.0], [166.1, 165.2, 167.6]), ([4.0, -14.0], [102.5, 101.9, 103.8]), ([7.0, -17.0], [113.1, 112.6, 114.4])]);
 }

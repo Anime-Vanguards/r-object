@@ -633,6 +633,7 @@ fn top_and_bottom(views: &Views, time: f32, properties: Properties) -> [[f32; 3]
 }
 
 /// environment/lighting: "The ColorShift_Top property sets a hue that reflects from surfaces facing the sun or moon."
+/// Lighting.ColorShift_Top: "The hue represented in light reflected from surfaces facing the sun or moon."
 /// Source: docs https://create.roblox.com/docs/environment/lighting
 #[test]
 fn color_shift_top_shows_under_the_sun_and_the_moon() {
