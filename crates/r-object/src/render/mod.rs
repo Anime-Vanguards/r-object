@@ -186,6 +186,10 @@ mod vfx_docs_tests;
 #[cfg(test)]
 mod docs_material_tests;
 #[cfg(test)]
+mod plain_frames;
+#[cfg(test)]
+mod world_docs_tests;
+#[cfg(test)]
 mod camera_docs_tests;
 #[cfg(test)]
 mod terrain_docs_tests;
