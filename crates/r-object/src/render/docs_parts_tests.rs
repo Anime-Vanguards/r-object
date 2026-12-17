@@ -330,8 +330,9 @@ fn a_part_is_fully_visible_by_default() {
 	assert_eq!(shown(Some(1.0), 0.0).area(), 0.0);
 }
 
-/// The local modifier of a part's transparency "is useful for when a part should not render for a specific client, such as how the player
-/// does not see their character's body parts when they zoom into first person mode": at 1 nothing of an opaque part renders.
+/// BasePart.LocalTransparencyModifier: "It does not replicate from client to server and is useful for when a part should not render for a
+/// specific client, such as how the player does not see their character's body parts when they zoom into first person mode": at 1 nothing
+/// of an opaque part renders. (Whether it replicates is not a picture, and is not checked here.)
 #[test]
 fn a_part_hidden_for_this_client_does_not_render() {
 	let studio = Studio::without_an_install("part-hidden");
