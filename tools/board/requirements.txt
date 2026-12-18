@@ -1,3 +1,3 @@
 # The scene board scorer's Python packages (board.py score and test_board.py), pinned; CI installs them before its tool tests.
 numpy==2.2.3
-pillow==11.1.0
+pillow==13.0.0
