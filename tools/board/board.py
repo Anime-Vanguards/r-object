@@ -323,7 +323,6 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	text = r_object_script(c, ctx)
 	# The client sets Camera.FieldOfView, while --camera draws the value as given.
 	cam = {"mode": "lookAt", **c["camera"]}
-	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
 	# The recorded frame may be the centre of a larger view (recorded_view): r-object then draws that view, with the field
 	# of view that puts the case's frame in its centre, and its frame is cut the same way. What follows the view's size
 	# (the glow's reach, GUI laid out in pixels) is then drawn for the same view on both sides.
@@ -332,6 +331,9 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		cam["fov"] = math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"]) / 2) * size[1] / c["size"][1]))
 		if cam["fov"] > 120.0:
 			return c, f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}"
+	# Camera.FieldOfView "is clamped between 1 and 120 degrees" (the Camera reference), and the client clamps the value it
+	# sets, the whole view's: a case narrower than 1 degree shows its frame at the view's 1 degree
+	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
 	vdir = d / c["key"]
 	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@{recorded_scale(c):g}", "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
