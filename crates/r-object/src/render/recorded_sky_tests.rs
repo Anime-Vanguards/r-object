@@ -1,4 +1,4 @@
-//! Sky and Atmosphere against recordings of Studio 0.751.0.7511587 at graphics quality level 21, one scene a case, as our own
+//! Sky, Atmosphere and Clouds against recordings of Studio 0.751.0.7511587 at graphics quality level 21, one scene a case, as our own
 //! automation tool recorded them (studio-automation): each scene's place file (fixtures/recorded) drawn from the recording's
 //! camera and lit by Roblox's default sky, which r-object reads from the user's own install (recorded_scenes.rs: such a case is
 //! compared on a machine that has one, and the parity page counts it from that run's record). The points were fixed from the
@@ -32,6 +32,12 @@ static AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_5: Shot = Shot::installed("audit-atmosp
 static AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_10: Shot = Shot::installed("audit-atmosphere-atmosphere-glare-10", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_COLOR_RED: Shot = Shot::installed("audit-atmosphere-atmosphere-color-red", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DECAY_BLUE: Shot = Shot::installed("audit-atmosphere-atmosphere-decay-blue", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
+
+static SKY_SKYBOXORIENTATION_0_90_0: Shot = Shot::installed("audit-sky-sky-skyboxorientation-0-90-0", [0.0, 3.0, 30.0], [0.0, 8.0, 0.0], 70.0);
+static SKY_SKYBOXORIENTATION_45_0_0: Shot = Shot::installed("audit-sky-sky-skyboxorientation-45-0-0", [0.0, 3.0, 30.0], [0.0, 8.0, 0.0], 70.0);
+
+static CLOUDS_COVER_0_3: Shot = Shot::installed("audit-clouds-clouds-cover-0-3", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);
+static CLOUDS_COVER_1: Shot = Shot::installed("audit-clouds-clouds-cover-1", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);
 
 /// Decides "Sky.SunAngularSize 5". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5, +0); 5
@@ -526,5 +532,76 @@ fn recorded_atmosphere_decay_blue() {
 		([2159, 911], [224.0, 241.0, 255.0]),
 		([2148, 792], [120.8125, 188.0, 235.125]),
 		([2126, 555], [97.4375, 184.0, 215.0]),
+	]);
+}
+
+/// Decides "Sky.SkyboxOrientation (0, 90, 0)". A Sky in Lighting with its default faces: SunAngularSize, MoonAngularSize,
+/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This scene:
+/// Sky.SkyboxOrientation (0, 90, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees right, +15
+/// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
+/// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-0-90-0/2026-12-18-154832-87675d and
+/// 2026-12-18-162523-ab89d2 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_sky_skyboxorientation_0_90_0() {
+	SKY_SKYBOXORIENTATION_0_90_0.shows(&[
+		([1440, 564], [97.875, 185.4375, 213.0]),
+		([1019, 500], [93.0, 177.0, 210.0]),
+		([1907, 606], [168.75, 200.25, 211.5625]),
+		([901, 709], [135.8125, 188.9375, 209.1875]),
+	]);
+}
+
+/// Decides "Sky.SkyboxOrientation (45, 0, 0)". A Sky in Lighting with its default faces: SunAngularSize, MoonAngularSize,
+/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This scene:
+/// Sky.SkyboxOrientation (45, 0, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees right, +15
+/// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
+/// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-45-0-0/2026-12-18-154840-b0bbc8 and
+/// 2026-12-18-162515-5e3031 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_sky_skyboxorientation_45_0_0() {
+	SKY_SKYBOXORIENTATION_45_0_0.shows(&[
+		([1440, 564], [122.0, 195.8125, 217.0]),
+		([1019, 500], [144.8125, 201.5, 217.0]),
+		([1907, 606], [100.0, 191.0, 217.0]),
+		([901, 709], [104.0, 190.0625, 215.0]),
+	]);
+}
+
+/// Decides "Clouds.Cover 0.3". Clouds under Workspace.Terrain: Cover 0.3, 0.6 and 1; Density 0.2 and 1; Color red; camera
+/// looking up at 30 degrees at ClockTime 14. This scene: Clouds.Cover 0.3. Points: sky +0 degrees right, +0 up of the
+/// view's middle; sky -25 degrees right, +10 up of the view's middle; sky +25 degrees right, +8 up of the view's middle;
+/// sky -12 degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees
+/// right, +18 up of the view's middle. Recording:
+/// automation/3d-light/audit-clouds-clouds-cover-0-3/2026-12-18-161039-3905f0 and 2026-12-18-165208-be3e2f
+/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[ignore = "known failing: 1 of 6 differ: [901,606] [85.0, 168.0, 203.0], Studio [121.625, 183.625, 209.6875]"]
+#[test]
+fn recorded_clouds_cover_0_3() {
+	CLOUDS_COVER_0_3.shows(&[
+		([1440, 810], [90.25, 176.5625, 209.0]),
+		([901, 606], [121.625, 183.625, 209.6875]),
+		([1979, 647], [89.0, 173.0, 206.75]),
+		([1194, 1056], [96.0, 189.0, 212.0]),
+		([1750, 1098], [121.0625, 191.5, 211.4375]),
+		([1440, 434], [88.6875, 163.4375, 200.75]),
+	]);
+}
+
+/// Decides "Clouds.Cover 1". Clouds under Workspace.Terrain: Cover 0.3, 0.6 and 1; Density 0.2 and 1; Color red; camera
+/// looking up at 30 degrees at ClockTime 14. This scene: Clouds.Cover 1. Points: sky +0 degrees right, +0 up of the view's
+/// middle; sky -25 degrees right, +10 up of the view's middle; sky +25 degrees right, +8 up of the view's middle; sky -12
+/// degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees right,
+/// +18 up of the view's middle. Recording: automation/3d-light/audit-clouds-clouds-cover-1/2026-12-18-161055-e9811c and
+/// 2026-12-18-165152-7a168d (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[ignore = "known failing: 6 of 6 differ: [1440,810] [184.0, 184.0, 184.0], Studio [156.0, 171.0, 194.0]; [901,606] [184.0, 184.0, 184.0], Studio [156.0, 171.0, 193.0]"]
+#[test]
+fn recorded_clouds_cover_1() {
+	CLOUDS_COVER_1.shows(&[
+		([1440, 810], [156.0, 171.0, 194.0]),
+		([901, 606], [156.0, 171.0, 193.0]),
+		([1979, 647], [156.0, 171.0, 194.0]),
+		([1194, 1056], [156.0, 173.0, 195.0]),
+		([1750, 1098], [156.0, 173.0, 195.0]),
+		([1440, 434], [156.0, 167.5, 192.0]),
 	]);
 }

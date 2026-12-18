@@ -6,6 +6,13 @@
 use rbx_dom_weak::types::{Color3, Enum};
 
 use super::recorded_light_tests::{Block, Case};
+use super::recorded_scenes::Shot;
+
+static LIGHTING_FOGSTART_20: Shot = Shot::installed("audit-lighting-fogstart-lighting-fogstart-20", [0.0, 6.0, 20.0], [0.0, 4.0, -20.0], 70.0);
+static LIGHTING_FOGSTART_60: Shot = Shot::installed("audit-lighting-fogstart-lighting-fogstart-60", [0.0, 6.0, 20.0], [0.0, 4.0, -20.0], 70.0);
+static LIGHTING_EXTENDLIGHTRANGETO120_TRUE: Shot = Shot::installed("audit-lighting-extendlightrangeto120-lighting-extendlightrangeto120-true", [0.0, 108.747, 129.6], [0.0, 0.0, 0.0], 50.0);
+static LIGHTING_ENVIRONMENTDIFFUSESCALE_0_5: Shot = Shot::installed("audit-lighting-environmentdiffusescale-lighting-environmentdiffusescale-0-5", [18.0, 14.0, 18.0], [0.0, 2.0, 0.0], 50.0);
+static LIGHTING_ENVIRONMENTSPECULARSCALE_0_5: Shot = Shot::installed("audit-lighting-environmentspecularscale-lighting-environmentspecularscale-0-5", [18.0, 14.0, 18.0], [0.0, 2.0, 0.0], 50.0);
 
 /// Eye, target and vertical field of view
 const LAYOUT_1_CAMERA: ([f32; 3], [f32; 3], f32) = ([3.0, 24.0, 30.0], [1.0, 1.0, 0.0], 50.0);
@@ -878,5 +885,91 @@ fn recorded_lighting_environmentspecularscale_0() {
 		([11.0, 0.0, 0.0], [70.0, 69.875, 71.9375]),
 		([11.0, 2.5, -5.0], [68.0, 67.3125, 69.3125]),
 		([14.0, 3.0, -1.0], [67.5, 66.5, 68.5]),
+	]);
+}
+
+/// Decides "Lighting.FogStart 20". Lighting.FogStart 20 with FogEnd 100: how much FogColor do blocks at 10 to 110 studs
+/// take? Points: block 20 studs away, front; block 30 studs away, front; block 40 studs away, front; block 60 studs away,
+/// front; block 80 studs away, front; block 110 studs away, front. Recording:
+/// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-20/2026-12-18-131034-9e1398 and 2026-12-18-142718-f8b758
+/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_lighting_fogstart_20() {
+	LIGHTING_FOGSTART_20.shows(&[
+		([772, 868], [83.1875, 82.4375, 84.0625]),
+		([1001, 829], [111.9375, 111.4375, 112.125]),
+		([1168, 810], [132.4375, 132.0, 133.0]),
+		([1440, 791], [161.0, 161.0, 161.0]),
+		([1680, 781], [180.1875, 180.0625, 180.3125]),
+		([2019, 773], [191.0, 191.0, 191.0]),
+	]);
+}
+
+/// Decides "Lighting.FogStart 60". Lighting.FogStart 60 with FogEnd 100: how much FogColor do blocks at 10 to 110 studs
+/// take? Points: block 20 studs away, front; block 30 studs away, front; block 40 studs away, front; block 60 studs away,
+/// front; block 80 studs away, front; block 110 studs away, front. Recording:
+/// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-60/2026-12-18-131034-f7e4d5 and 2026-12-18-142718-882af8
+/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_lighting_fogstart_60() {
+	LIGHTING_FOGSTART_60.shows(&[
+		([772, 868], [70.25, 70.0, 72.0]),
+		([1001, 829], [70.375, 70.0, 72.0]),
+		([1168, 810], [70.375, 70.0, 72.0]),
+		([1440, 791], [70.8125, 70.0, 72.0]),
+		([1680, 781], [165.0, 165.0, 165.0]),
+		([2019, 773], [191.0, 191.0, 191.0]),
+	]);
+}
+
+/// Decides "Lighting.ExtendLightRangeTo120 true". A PointLight of Range 120, alone in the dark, with
+/// Lighting.ExtendLightRangeTo120 left alone: how far does it reach? Points: floor 0 studs from under the light, aside;
+/// floor 20 studs from under the light, aside; floor 40 studs from under the light, aside; floor 60 studs from under the
+/// light, aside; floor 80 studs from under the light, beyond. Recording:
+/// automation/3d-light/audit-lighting-extendlightrangeto120-lighting-extendlightrangeto120-true/2026-12-18-131034-c05e72
+/// and 2026-12-18-142718-1e3d2a (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_lighting_extendlightrangeto120_true() {
+	LIGHTING_EXTENDLIGHTRANGETO120_TRUE.shows(&[
+		([1440, 810], [171.25, 170.625, 173.25]),
+		([1645, 810], [58.9375, 58.1875, 60.0625]),
+		([1851, 810], [33.0625, 32.375, 34.0]),
+		([2056, 810], [23.0, 23.0, 23.5625]),
+		([1440, 422], [18.0625, 18.0, 18.875]),
+	]);
+}
+
+/// Decides "Lighting.EnvironmentDiffuseScale 0.5". Lighting.EnvironmentDiffuseScale on a grey floor, a grey block, a Metal
+/// ball and a white Neon cube, everything else at the harness's baseline. This scene: Lighting.EnvironmentDiffuseScale 0.5.
+/// Points: open floor, left; block, top; block, right face; block, front face; Neon cube, front; Neon cube, top. Recording:
+/// 3d-light/audit-lighting-environmentdiffusescale-lighting-environmentdiffusescale-0-5/2026-12-17-025114-948165
+/// (studio-public-api, take 2 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_lighting_environmentdiffusescale_0_5() {
+	LIGHTING_ENVIRONMENTDIFFUSESCALE_0_5.shows(&[
+		([710, 879], [183.0625, 192.0, 201.0]),
+		([1440, 705], [185.6875, 195.4375, 204.5]),
+		([1509, 859], [99.0, 125.0, 145.0625]),
+		([1371, 859], [99.0, 125.0, 145.0]),
+		([1077, 810], [255.0, 255.0, 255.0]),
+		([1120, 742], [255.0, 255.0, 255.0]),
+	]);
+}
+
+/// Decides "Lighting.EnvironmentSpecularScale 0.5". Lighting.EnvironmentSpecularScale on a grey floor, a grey block, a
+/// Metal ball and a white Neon cube, everything else at the harness's baseline. This scene:
+/// Lighting.EnvironmentSpecularScale 0.5. Points: open floor, left; block, top; block, right face; block, front face; Neon
+/// cube, front; Neon cube, top. Recording:
+/// 3d-light/audit-lighting-environmentspecularscale-lighting-environmentspecularscale-0-5/2026-12-17-025141-0b0db0
+/// (studio-public-api, take 3 read). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_lighting_environmentspecularscale_0_5() {
+	LIGHTING_ENVIRONMENTSPECULARSCALE_0_5.shows(&[
+		([710, 879], [188.0, 200.0, 211.0]),
+		([1440, 705], [189.8125, 201.9375, 212.625]),
+		([1509, 859], [116.4375, 152.6875, 176.0]),
+		([1371, 859], [116.6875, 152.125, 176.0]),
+		([1077, 810], [255.0, 255.0, 255.0]),
+		([1120, 742], [255.0, 255.0, 255.0]),
 	]);
 }
