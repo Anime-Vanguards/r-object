@@ -1123,12 +1123,14 @@ fn a_surface_gui_stops_rendering_past_its_max_distance_with_plain_frames() {
 	assert!(shows_from(&studio, "SurfaceGui", Some(0.0), 5_000.0), "0 is no limit");
 }
 
-/// SurfaceGui.MaxDistance: "The default value of 1000 works fine for most cases."
+/// SurfaceGui.MaxDistance: "The default value of 1000 works fine for most cases." Studio differs from the page: a new SurfaceGui's
+/// MaxDistance reads 0, no limit, in a client our own automation tool ran (studio-automation,
+/// automation/3d-draw/world-defaults/2026-12-18-144153-8a32f5) and in an unmodified Studio's Edit view (studio-public-api,
+/// ui-world/defaults/2026-12-18-030430-9cf5cc). So a SurfaceGui saved without one is drawn however far away it is, as at 5000 studs.
 #[test]
-#[ignore = "known failing: a SurfaceGui without a MaxDistance takes the class's own default, 0 (no limit), not the 1000 the page states"]
-fn a_surface_gui_stops_rendering_past_1000_studs_by_default_with_plain_frames() {
+fn a_surface_gui_without_a_max_distance_shows_however_far_away_with_plain_frames() {
 	let studio = Studio::without_an_install("world-max-distance-default");
-	assert!(shows_from(&studio, "SurfaceGui", None, 900.0) && !shows_from(&studio, "SurfaceGui", None, 1_100.0));
+	assert!(shows_from(&studio, "SurfaceGui", None, 1_100.0) && shows_from(&studio, "SurfaceGui", None, 5_000.0));
 }
 
 /// SurfaceGuiBase.Face: "NormalId face of the SurfaceGui parent (or its Adornee) upon which to apply the SurfaceGui.", the part's +X, +Y,
@@ -1289,13 +1291,15 @@ fn a_fixed_size_surface_gui_is_canvas_size_pixels_across_with_plain_frames() {
 }
 
 /// SurfaceGui.SizingMode: "When set to Enum.SurfaceGuiSizingMode.PixelsPerStud (default), the SurfaceGui renders with a variable size based
-/// on PixelsPerStud and the surface's size in studs."
+/// on PixelsPerStud and the surface's size in studs." Studio differs from the page: a new SurfaceGui's SizingMode reads FixedSize in a
+/// client our own automation tool ran (studio-automation, automation/3d-draw/world-defaults/2026-12-18-144153-8a32f5) and in an
+/// unmodified Studio's Edit view (studio-public-api, ui-world/defaults/2026-12-18-030430-9cf5cc). So a SurfaceGui saved without one keeps
+/// its CanvasSize across the face: 100 of 800 pixels are half a stud of a 4 stud face, not the 2 studs 50 pixels a stud would make.
 #[test]
-#[ignore = "known failing: a SurfaceGui without a SizingMode takes the class's own default, FixedSize, not the PixelsPerStud the page states"]
-fn a_surface_gui_has_pixels_per_stud_by_default_with_plain_frames() {
+fn a_surface_gui_without_a_sizing_mode_has_a_fixed_size_with_plain_frames() {
 	let studio = Studio::without_an_install("world-sizing-mode-default");
-	let [pixels, _] = surface_widths(&studio, &[("CanvasSize", Vector2::new(800.0, 800.0).into()), ("PixelsPerStud", 50.0f32.into())]);
-	assert!(near(pixels, 2.0), "100 pixels at 50 a stud: {pixels} studs");
+	let [pixels, whole] = surface_widths(&studio, &[("CanvasSize", Vector2::new(800.0, 800.0).into()), ("PixelsPerStud", 50.0f32.into())]);
+	assert!(near(pixels, 0.5) && near(whole, 4.0), "100 of 800 pixels: {pixels} studs of {whole}");
 }
 
 /// SurfaceGui.PixelsPerStud: "Determines the density of pixels used for each world-space stud to render the contents of the SurfaceGui.
