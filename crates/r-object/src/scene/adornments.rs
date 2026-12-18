@@ -37,10 +37,13 @@ const DRAWN: [&str; 15] = [
 	"WireframeHandleAdornment",
 ];
 
-/// An AlwaysOnTop handle adornment, and a SelectionSphere, draw eight times as bright (they bloom): Color (1, 0.2, 0.6)
-/// reads 255 / 147 / 250 where it reads 223 / 31 / 158 without (the tone curve gives 255 / 148 / 250 at 8 times the
-/// radiance, 245 / 57 / 206 at twice); a SelectionSphere's green 255 at the rim. Their colour is scaled by its root.
-const BRIGHT: f32 = 2.828_427;
+/// An AlwaysOnTop handle adornment, and a SelectionSphere's outline, draw four times as bright (they bloom). A SelectionSphere of the
+/// default Color3 (13, 105, 172) reads 9 / 202 / 243, green and blue 3.94 and 4.0 times the unlit level through the tone curve,
+/// and drawn at 4 times the radiance the AlwaysOnTop handles' cores and the glow they cast on their blocks match too: of the
+/// 19 adornment cases of the recording (3d-draw/audit-adornments/2026-12-18-144153-efd1e4, and an unmodified Studio's Edit takes
+/// 3d-draw/audit-adornments/2026-12-18-212044-2ad372, the same within 1 level), 12 hold at 4 times, 8 at 3.6 or 4.4, 7 at 8
+/// (eight times was read off a 0.747 client's (1, 0.2, 0.6) handle without its bloom). Their colour is scaled by its root.
+const BRIGHT: f32 = 2.0;
 
 /// A SelectionSphere's radius over its adornee's smallest side, and what it adds: 1.195 studs about a 2-stud cube, 0.70
 /// about a 4 x 1 x 2 part (seen from 12 studs, 134.5 and 78.5 pixels across at 720).
@@ -237,15 +240,21 @@ fn spike(sides: u32, turned: f32, open: bool) -> Geometry {
 	shape.geometry()
 }
 
-/// A flat ring one stud across, both ways, in a box one stud deep: what a camera-facing outline needs at any turn.
+/// A SelectionSphere's outline: the side of a ball one stud across that faces +Z, less a cap round +Z, in a box one stud deep.
+/// The vertex shader turns +Z to the camera, so the ball's surface shows round its rim, hidden where its adornee covers it.
 fn ring() -> Geometry {
-	const STEPS: u32 = 64;
-	const INNER: f32 = 0.5 * 0.97;
-	let mut shape = Shape::new(&[3]);
-	for step in 0..STEPS {
-		let (a, b) = (std::f32::consts::TAU * step as f32 / STEPS as f32, std::f32::consts::TAU * (step + 1) as f32 / STEPS as f32);
-		for out in [Vec3::Z, Vec3::NEG_Z] {
-			shape.face(&[around(a, INNER, 0.0), around(a, 0.5, 0.0), around(b, 0.5, 0.0), around(b, INNER, 0.0)], out);
+	const AROUND: u32 = 64;
+	const DOWN: u32 = 16;
+	let at = |across: u32, down: u32| {
+		let tilt = OUTLINE_HOLE + (std::f32::consts::FRAC_PI_2 - OUTLINE_HOLE) * down as f32 / DOWN as f32;
+		let turn = std::f32::consts::TAU * across as f32 / AROUND as f32;
+		Vec3::new(tilt.sin() * turn.cos(), tilt.sin() * turn.sin(), tilt.cos()) * 0.5
+	};
+	let mut shape = Shape::new(&[3, OUTLINE_HOLE.to_bits()]);
+	for across in 0..AROUND {
+		for down in 0..DOWN {
+			let corners = [at(across, down), at(across + 1, down), at(across + 1, down + 1), at(across, down + 1)];
+			shape.face(&corners, corners[0] + corners[2]);
 		}
 	}
 	for z in [-0.5f32, 0.5] {
@@ -257,6 +266,13 @@ fn ring() -> Geometry {
 	}
 	shape.geometry()
 }
+
+/// A SelectionSphere's outline leaves out the ball's surface within this angle of the way to the camera: a hole 0.4 of its
+/// radius across where it shows in front of its adornee (asin 0.4). Its default ball about a 3-stud cube shows only where it
+/// pokes out of the faces, and the one in front lacks its upper part: the ball with this hole covers 0.959 of what the
+/// recording shows of it and adds nothing else, a whole ball 0.81, a ring in the plane through its middle 0.09, the hole at
+/// 23 or 25 degrees 0.951 and 0.941 (recording 3d-draw/audit-adornments/2026-12-18-144153-efd1e4, three takes alike).
+const OUTLINE_HOLE: f32 = 0.411_517;
 
 /// The middles of a box's faces, by NormalId: the way out and its axis.
 const FACES: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
@@ -376,14 +392,26 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		"SelectionSphere" => {
 			let radius = SPHERE_PER_SIDE * size.min_element() + SPHERE_ADDS;
 			let at = Affine3A::from_translation(frame.translation.into());
-			pieces.piece(at, Vec3::splat(2.0 * radius), Geometry::Ball, props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
+			// (the surface a hair inside its outline, which shows over it)
+			pieces.piece(at, Vec3::splat(2.0 * radius * 0.99), Geometry::Ball, props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
 			pieces.adorned.outline = true;
 			pieces.piece(at, Vec3::splat(2.0 * radius), ring(), color, transparency, BRIGHT);
 		}
 		"SurfaceSelection" => {
+			// a frame round the face: a bar SURFACE_BAR square along each of its edges, reaching to their outer sides
 			let out = FACES[props::enum_value(instance, "TargetSurface", 0).min(5) as usize];
-			let across = Vec3::ONE - out.abs();
-			pieces.piece(frame * Affine3A::from_translation(out * (size * 0.5).dot(out.abs())), size * across + out.abs() * FACE_DEPTH, Geometry::Block, color, transparency, 1.0);
+			let axis = if out.x != 0.0 { 0 } else if out.y != 0.0 { 1 } else { 2 };
+			let middle = out * (size * 0.5).dot(out.abs());
+			for along in [(axis + 1) % 3, (axis + 2) % 3] {
+				let side = 3 - axis - along;
+				for sign in [-1.0f32, 1.0] {
+					let mut at = middle;
+					at[side] = sign * size[side] * 0.5;
+					let mut bar = Vec3::splat(SURFACE_BAR);
+					bar[along] = size[along] + SURFACE_BAR;
+					pieces.piece(frame * Affine3A::from_translation(at), bar, Geometry::Block, color, transparency, 1.0);
+				}
+			}
 		}
 		"Handles" | "ArcHandles" => {
 			pieces.adorned.on_top = Some(0);
@@ -487,8 +515,13 @@ fn wire_lines(text: &str) -> Vec<WireLine> {
 		.collect()
 }
 
-/// How deep the flat pieces are: an image, a selected face.
+/// How deep the flat pieces are: an image.
 const FACE_DEPTH: f32 = 0.02;
+/// A SurfaceSelection's bars, square, in studs: on the Top of a 3-stud cube the frame reaches 0.2 studs past each edge, outwards
+/// and upwards, its back bar 502.9-508.5 and 513.3 pixels down where the recording shows 502.5-508, 512, the front one
+/// 546-552 and 561.7 for 546.5-552.5 and 562, its sides 1721.6-1814.6 across for 1722-1814 (0.15 or 0.25 studs are 2 pixels
+/// off; recording 3d-draw/audit-adornments/2026-12-18-144153-efd1e4). The docs give no size; one adornee size was recorded.
+const SURFACE_BAR: f32 = 0.4;
 /// ImageHandleAdornment.ImageContent "defaults to" this one.
 const DEFAULT_IMAGE: &str = "rbxasset://textures/SurfacesDefault.png";
 

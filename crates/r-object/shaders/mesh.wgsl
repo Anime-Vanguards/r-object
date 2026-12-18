@@ -149,18 +149,16 @@ fn joint_light(normal: vec3<f32>) -> vec3<f32> {
 }
 
 // Where the two adornments that look to the camera put a vertex: a line instance.texture.x pixels wide along its Z, and a ball's
-// outline, the circle at which the camera's rays touch it
+// outline (scene::adornments::ring), its +Z turned to the camera
 fn adorned_position(position: vec3<f32>, instance: Instance) -> vec3<f32> {
 	let eye = frame.camera_position.xyz;
 	if (instance.texture.y > 0.0) {
 		let center = instance.model[3].xyz;
-		let radius = 0.5 * length(instance.model[0].xyz);
-		let away = max(distance(eye, center), radius * 1.001);
+		let diameter = length(instance.model[0].xyz);
 		let toward = normalize(eye - center);
 		let right = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(toward.y) > 0.99), toward));
 		let up = cross(toward, right);
-		let touching = radius * sqrt(1.0 - (radius / away) * (radius / away));
-		return center + toward * (radius * radius / away) + (right * position.x + up * position.y) * (2.0 * touching);
+		return center + (right * position.x + up * position.y + toward * position.z) * diameter;
 	}
 	let axis = (instance.model * vec4<f32>(0.0, 0.0, position.z, 1.0)).xyz;
 	let depth = max((frame.view_proj * vec4<f32>(axis, 1.0)).w, 0.0);

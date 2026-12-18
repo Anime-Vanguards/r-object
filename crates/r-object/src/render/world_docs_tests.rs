@@ -332,7 +332,9 @@ fn an_adornment_is_its_color() {
 			if class == "SurfaceSelection" {
 				adornment = adornment.with_property("TargetSurface", Enum::from_u32(5));
 			}
-			let [r, g, b] = view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(2.0), adornment)), FRONT).middle();
+			let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(2.0), adornment)), FRONT);
+			// (a surface selection is a frame round the face: its lower bar)
+			let [r, g, b] = if class == "SurfaceSelection" { shot.studs(0.0, -1.0) } else { shot.middle() };
 			assert_eq!([r > 120, g > 120], shown, "{class}: {r} {g} {b}");
 			assert!(r.min(g).max(b) < 12, "{class}: {r} {g} {b}");
 		}
@@ -462,8 +464,8 @@ fn surface_color(class: &str) {
 
 fn surface_transparency(class: &str) {
 	let studio = Studio::without_an_install(&format!("world-surface-transparency-{class}"));
-	// (off the middle, where a sphere has its rings)
-	let inside = |transparency: Option<f32>, background: f32| selected(&studio, class, transparency, background).studs(0.5, 0.5);
+	// (off the middle, where a sphere has its rings, and inside a sphere's outline)
+	let inside = |transparency: Option<f32>, background: f32| selected(&studio, class, transparency, background).studs(0.35, 0.25);
 	assert!(dark(inside(None, 0.0)) && dark(inside(Some(1.0), 0.0)), "invisible at 1, the default");
 	assert_eq!(inside(Some(0.0), 0.0), inside(Some(0.0), 1.0), "at 0 nothing shows through");
 	let (over_black, over_white) = (inside(Some(0.5), 0.0), inside(Some(0.5), 1.0));
@@ -521,8 +523,15 @@ fn a_surface_selection_appears_on_its_target_surface() {
 		let selection = model.child(root, InstanceBuilder::new("SurfaceSelection").with_property("Color3", WHITE).with_property("TargetSurface", Enum::from_u32(target as u32)));
 		model.set(selection, "Adornee", body);
 		let scene = in_the_dark(model);
+		// the frame, 0.4 studs wide on the face's edges (scene::adornments), covers 0.8 x (a + b) studs² of an a x b face; from the
+		// opposite side only the 0.2 that stands past the body's outline shows, from a side next to it one bar (by count: the top
+		// and bottom views are turned 45 degrees)
+		let across = Vec3::new(2.0, 3.0, 4.0).element_sum() - Vec3::new(2.0, 3.0, 4.0)[target % 3];
+		let per_stud = (SIDE as f32 / SPAN).powi(2);
 		for (index, side) in SIDES.into_iter().enumerate() {
-			assert_eq!(bright(view(&studio, &scene, facing_side(side)).middle()), index == target, "side {target} from {side}");
+			let shot = view(&studio, &scene, facing_side(side));
+			let framed = shot.count(bright) as f32 > 0.8 * 0.8 * across * per_stud && !bright(shot.middle());
+			assert_eq!(framed, index == target, "side {target} from {side}: {} pixels", shot.count(bright));
 		}
 	}
 }

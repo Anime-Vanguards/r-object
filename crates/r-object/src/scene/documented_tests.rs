@@ -489,10 +489,14 @@ fn an_image_handle_shows_its_image() {
 /// SurfaceSelection: "highlights a particular face (TargetSurface) of its Adornee."
 #[test]
 fn a_surface_selection_covers_its_face() {
-	let face = |surface: u32| adorning(InstanceBuilder::new("SurfaceSelection").with_property("TargetSurface", Enum::from_u32(surface))).remove(0);
-	let (right, top) = (face(0), face(1));
-	assert!(Vec3::from(right.cframe.translation).distance(Vec3::new(1.0, 5.0, 0.0)) < 1e-3 && right.size.x < 0.1 && (right.size.y, right.size.z) == (4.0, 2.0));
-	assert!(Vec3::from(top.cframe.translation).distance(Vec3::new(0.0, 7.0, 0.0)) < 1e-3 && top.size.y < 0.1 && (top.size.x, top.size.z) == (2.0, 2.0));
+	// a frame round the face (the adornee 2 x 4 x 2 studs): four bars 0.4 studs square in its plane, reaching 0.2 past its edges
+	let face = |surface: u32| adorning(InstanceBuilder::new("SurfaceSelection").with_property("TargetSurface", Enum::from_u32(surface)));
+	for (surface, low, high) in [(0, Vec3::new(0.8, -2.2, -1.2), Vec3::new(1.2, 2.2, 1.2)), (1, Vec3::new(-1.2, 1.8, -1.2), Vec3::new(1.2, 2.2, 1.2))] {
+		let bars = face(surface);
+		assert!(bars.len() == 4 && bars.iter().all(|bar| (bar.size.min_element() - 0.4).abs() < 1e-4), "face {surface}");
+		let reach = bars.iter().map(|bar| Vec3::from(bar.cframe.translation) - Vec3::Y * 5.0).zip(&bars).fold((Vec3::MAX, Vec3::MIN), |(lowest, highest), (at, bar)| (lowest.min(at - bar.size * 0.5), highest.max(at + bar.size * 0.5)));
+		assert!((reach.0 - low).abs().max_element() < 1e-4 && (reach.1 - high).abs().max_element() < 1e-4, "face {surface}: {reach:?}");
+	}
 }
 
 /// Handles.Faces: "Sets which sides the GUI handles will appear."; HandlesStyle: "Renders Handles as sphere shapes" or "as directional arrow

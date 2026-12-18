@@ -4,6 +4,8 @@
 //! unrounded, at points fixed before any of them was recorded (recorded_scenes.rs draws each scene and says how a point is read).
 //! A point where the takes themselves differ by more than 2 decides nothing, and its case is left out. Written by a script from
 //! the recordings: change the scene or its points, never a level.
+//! The adornment scene's levels are an unmodified Studio's too: its two Edit takes (studio-harness
+//! 3d-draw/audit-adornments/2026-12-18-212044-2ad372) read every point here within 0.1, and every pixel within 1 of these takes.
 
 use super::recorded_scenes::Shot;
 
@@ -116,7 +118,7 @@ static ADORNMENTS: Shot = Shot::new("audit-adornments", [0.0, 35.509, 42.318], [
 /// the line down the front's edge; the line along the front's bottom. Recording:
 /// 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [891, 624]: [66.8, 83.2, 114.4], Studio [62.4375, 74.6875, 111.1875]"]
+#[ignore = "known failing: 1 of 5 differ: [891, 624]: [66.4, 77.9, 114.4], Studio [62.4375, 74.6875, 111.1875]"]
 fn adornments_selectionbox_linethickness_0_05() {
 	ADORNMENTS.shows(&[
 		([884, 532], [177.6875, 177.0, 179.0]),
@@ -145,7 +147,6 @@ fn adornments_selectionbox_linethickness_0_3() {
 /// edge; the line down the front's edge; the line along the front's bottom. Recording:
 /// 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 3 of 5 differ: [1329, 590]: [125.8, 65.6, 173.0], Studio [124.0, 45.8125, 173.0]; [1370, 590]: [27.0, 105.1, 175.0], Studio [25.5625, 103.0, 175.0]; [1330, 624]: [247.1, 219.2, 151.7], Studio [246.75, 188.6875, 150.9375]"]
 fn adornments_selectionbox_surfacetransparency_0_5() {
 	ADORNMENTS.shows(&[
 		([1329, 532], [81.0, 79.0, 205.0]),
@@ -159,7 +160,6 @@ fn adornments_selectionbox_surfacetransparency_0_5() {
 /// Decides "SelectionSphere". Points: the block's top; the block's front; over the top's back edge; right of the block; left
 /// of the block. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 2 of 5 differ: [1551, 532]: [174.0, 173.0, 175.0], Studio [9.0, 202.0, 243.0]; [1551, 590]: [70.0, 70.0, 72.0], Studio [9.0, 202.0, 243.0]"]
 fn adornments_selectionsphere() {
 	ADORNMENTS.shows(&[
 		([1551, 532], [9.0, 202.0, 243.0]),
@@ -173,7 +173,6 @@ fn adornments_selectionsphere() {
 /// Decides "SurfaceSelection on Top". Points: top, back left; top, back right; top, front left; top, front right; front, left;
 /// front, right. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 6 of 6 differ: [1748, 520]: [3.0, 101.0, 175.0], Studio [174.0625, 173.0625, 176.0]; [1792, 520]: [3.0, 101.0, 175.0], Studio [174.0625, 173.0, 176.0]; [1754, 543]: [5.4, 101.0, 175.0], Studio [175.0, 173.25, 176.0]; [1799, 543]: [8.5, 102.0, 175.0], Studio [175.0, 173.0, 176.0]; [1752, 590]: [94.9,"]
 fn adornments_surfaceselection_on_top() {
 	ADORNMENTS.shows(&[
 		([1748, 520], [174.0625, 173.0625, 176.0]),
@@ -200,7 +199,6 @@ fn adornments_boxhandleadornment_alwaysontop_false() {
 /// Decides "BoxHandleAdornment, AlwaysOnTop true". Points: the block's top; the block's front; its end outside the block; the
 /// block's front, over it. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 3 of 4 differ: [822, 725]: [96.4, 78.6, 72.0], Studio [95.6875, 74.625, 72.0]; [885, 714]: [255.0, 252.0, 1.0], Studio [255.0, 241.375, 0.0]; [850, 725]: [156.0, 105.8, 72.0], Studio [154.0625, 89.0, 72.0]"]
 fn adornments_boxhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([824, 660], [185.125, 179.9375, 181.0]),
@@ -225,7 +223,7 @@ fn adornments_conehandleadornment_alwaysontop_false() {
 /// Decides "ConeHandleAdornment, AlwaysOnTop true". Points: it over the block, lower; it over the block, middle; the block's
 /// front, upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 4 of 4 differ: [1315, 663]: [255.0, 252.0, 3.0], Studio [255.0, 242.0, 2.0]; [1314, 643]: [255.0, 252.0, 2.1], Studio [255.0, 242.5625, 1.0]; [1315, 707]: [129.5, 92.5, 72.0], Studio [126.8125, 81.375, 72.0]; [1317, 737]: [133.3, 93.7, 71.0], Studio [129.75, 80.125, 69.8125]"]
+#[ignore = "known failing: 2 of 4 differ: [1315, 707]: [129.0, 81.8, 72.0], Studio [126.8125, 81.375, 72.0]; [1317, 737]: [133.3, 81.9, 71.0], Studio [129.75, 80.125, 69.8125]"]
 fn adornments_conehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1315, 663], [255.0, 242.0, 2.0]),
@@ -250,7 +248,7 @@ fn adornments_cylinderhandleadornment_alwaysontop_false() {
 /// Decides "CylinderHandleAdornment, AlwaysOnTop true". Points: its top end; its side over the block; the block's front,
 /// upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 4 of 4 differ: [1812, 647]: [255.0, 253.0, 1.0], Studio [255.0, 244.0, 0.0]; [1818, 682]: [255.0, 251.5, 4.0], Studio [255.0, 240.0, 2.0]; [1815, 702]: [200.0, 138.0, 72.0], Studio [199.0, 109.125, 72.6875]; [1809, 737]: [91.8, 76.4, 70.9], Studio [89.125, 72.125, 70.5625]"]
+#[ignore = "known failing: 1 of 4 differ: [1809, 737]: [91.5, 72.7, 70.9], Studio [89.125, 72.125, 70.5625]"]
 fn adornments_cylinderhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1812, 647], [255.0, 244.0, 0.0]),
@@ -275,7 +273,7 @@ fn adornments_spherehandleadornment_alwaysontop_false() {
 /// Decides "SphereHandleAdornment, AlwaysOnTop true". Points: its cap over the top; its cap before the front; the block's top
 /// corner; the block's front corner. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 4 of 4 differ: [740, 820]: [255.0, 253.0, 2.0], Studio [255.0, 244.0, 1.0]; [740, 902]: [255.0, 253.0, 1.0], Studio [255.0, 244.0, 0.0]; [718, 791]: [232.8, 207.6, 184.0], Studio [233.25, 197.875, 185.0]; [801, 923]: [190.9, 124.1, 56.6], Studio [196.3125, 97.75, 55.25]"]
+#[ignore = "known failing: 1 of 4 differ: [801, 923]: [190.4, 94.7, 56.6], Studio [196.3125, 97.75, 55.25]"]
 fn adornments_spherehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([740, 820], [255.0, 244.0, 1.0]),
@@ -300,7 +298,7 @@ fn adornments_pyramidhandleadornment_alwaysontop_false() {
 /// Decides "PyramidHandleAdornment, AlwaysOnTop true". Points: it over the block, lower; it over the block, middle; the
 /// block's front, upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 4 of 4 differ: [1299, 826]: [255.0, 252.0, 2.0], Studio [255.0, 243.0, 1.0]; [1299, 804]: [255.0, 253.0, 2.0], Studio [255.0, 244.0, 0.5]; [1300, 875]: [124.5, 90.0, 72.0], Studio [121.1875, 79.9375, 72.0]; [1302, 905]: [79.8, 72.5, 71.0], Studio [77.5, 69.875, 70.125]"]
+#[ignore = "known failing: 2 of 4 differ: [1300, 875]: [124.5, 80.2, 72.0], Studio [121.1875, 79.9375, 72.0]; [1302, 905]: [79.8, 71.0, 71.0], Studio [77.5, 69.875, 70.125]"]
 fn adornments_pyramidhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1299, 826], [255.0, 243.0, 1.0]),
