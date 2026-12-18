@@ -3,18 +3,18 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-materials": {
-			"commit": "1f8369ad94c25ce9415d0cd05839a2f6e9d991bf",
+			"commit": "13cd10f821688eed07574e5ee52816893a1ee265",
 			"pins": {},
 			"studio": "0.751.630.7511057",
 			"date": "2026-12-18",
 			"sources": {
-				"crates/r-object/src": "6042296131c74d70fe1b4b104bafbfec2c2fe6a158a6b161c85c2ab945dd94fc",
+				"crates/r-object/src": "af03b190bd56bce2c7a0b1f2c9151cfb79f4510dd75a9ad21b77e01440194fa0",
 				"crates/r-object/shaders": "113167da0372b809486de9e3023fa801eb6872b1b2cd67060c03590dbd807534",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "c3ffb8cd952bd79f8b1b510a6c37fc8bff10d61263fd1aae9d52c177593b5229",
-				"fixtures/recorded": "f5ca4f758e8625913b640048c950a95087b207e2be28a2c1276c603547233820",
+				"fixtures/recorded": "e35444ecb67c9a5a05841e7aa966e92865631968a29f147e3b0cf0c71886a203",
 				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
 			},
 			"cases": {
