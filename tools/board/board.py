@@ -1,11 +1,14 @@
-"""r-object's scene board (tools/board/README.md): scenes built in code and drawn by r-object.
+"""r-object's scene board (tools/board/README.md): scenes built in code, drawn by r-object and compared pixel by pixel with
+recorded Roblox frames under their own noise floor.
 
     python tools/board/board.py list [--groups a,b]
     python tools/board/board.py render --r-object <r-object.exe> [--groups a,b] [--run <name>]
+    python tools/board/board.py score [--groups a,b] [--run <name>] [--frames] [--write]
     python tools/board/board.py check
 
-render draws every case with r-object into BOARD_RUNS/<run>; check is that board.json, the last comparison the parity page
-shows, names frames that are there.
+render draws every case with r-object into BOARD_RUNS/<run>; score compares them with the recorded Roblox frames in
+BOARD_CACHE and, with --write, writes board.json (and with --frames the page's frames) here; check is that the frames
+board.json names are there.
 """
 
 import argparse
@@ -32,6 +35,12 @@ RUNS = Path(os.environ.get("BOARD_RUNS", "board-runs"))
 # This machine's r-interface, r-engine and session queue (BOARD_CACHE/machine.json: rInterface, rInterfaceBin, rEngine,
 # sessionQueue).
 MACHINE = json.loads((CACHE / "machine.json").read_text()) if (CACHE / "machine.json").exists() else {}
+
+
+# The recording the Roblox frames come from (BOARD_CACHE/client.json): `id` names its folder under refs/, `build`, `studio`
+# and `source` are what board.json and the page say about it.
+CLIENT = json.loads((CACHE / "client.json").read_text(encoding="utf-8")) if (CACHE / "client.json").exists() else None
+SCHEMA = 1
 
 
 def log(*parts):
@@ -266,6 +275,9 @@ def r_object_env(c):
 		env.update(R_OBJECT_R_INTERFACE=MACHINE["rInterface"], R_INTERFACE_BIN=MACHINE["rInterfaceBin"], R_OBJECT_STATE_DIR=state + "-gui")
 	else:
 		env["R_OBJECT_STATE_DIR"] = state
+		# (with none of the three set, r-object still looks for an r-interface beside its checkout and on PATH, and a checkout found
+		# there builds itself; a path that is no r-interface makes it skip every GUI instead, Roblox's own included)
+		env["R_OBJECT_R_INTERFACE"] = str(RUNS.parent / "no-r-interface")
 	if MACHINE.get("rEngine"):
 		env.setdefault("R_OBJECT_R_ENGINE", MACHINE["rEngine"])
 	return env
@@ -298,8 +310,16 @@ def render_case(c, r_object, out):
 	# The client sets Camera.FieldOfView, while --camera draws the value as given.
 	cam = {"mode": "lookAt", **c["camera"]}
 	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
+	# The recorded frame may be the centre of a larger view (recorded_view): r-object then draws that view, with the field
+	# of view that puts the case's frame in its centre, and its frame is cut the same way. What follows the view's size
+	# (the glow's reach, GUI laid out in pixels) is then drawn for the same view on both sides.
+	size = recorded_view(c) or tuple(c["size"])
+	if size != tuple(c["size"]):
+		cam["fov"] = math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"]) / 2) * size[1] / c["size"][1]))
+		if cam["fov"] > 120.0:
+			return c, f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}"
 	vdir = d / c["key"]
-	args = ["--camera", json.dumps(cam), "--size", f"{c['size'][0]}x{c['size'][1]}@1", "--quality", str(c["quality"])]
+	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@1", "--quality", str(c["quality"])]
 	if c.get("time") is not None:
 		args += ["--time", repr(c["time"])]
 	args += lighting_sets(c)
@@ -331,13 +351,63 @@ def render_case(c, r_object, out):
 		if not view.exists():
 			view = vdir / view.name
 		script_errors = (res.get("script") or {}).get("errors") or []
-		shutil.copyfile(view, png)
+		if size == tuple(c["size"]):
+			shutil.copyfile(view, png)
+		else:
+			from PIL import Image
+			x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
+			Image.open(view).convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
 		if script_errors:
 			(d / f"{c['key']}.errors.json").write_text(json.dumps(script_errors, indent=1))
 		given.write_text(json.dumps(now), encoding="utf-8")
 		return c, None
 	except Exception as err:  # noqa: BLE001 - r-object's failure is the case's result
 		return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
+
+
+# --- the Roblox takes ---
+
+def ref_dir(c):
+	"""A case's recorded Roblox frames: take-<n>.webp (lossless), each with a .json saying how it was taken."""
+	if CLIENT is None:
+		raise SystemExit(f"board: no recorded Roblox frames: {CACHE / 'client.json'} is missing")
+	return CACHE / "refs" / CLIENT["id"] / c["key"]
+
+
+def recorded_view(c):
+	"""The size of the view a case's recorded frames were cut from the centre of (their .json's `view`, with
+	`centre_of_view`), or None: no takes, or frames that are the whole view. Takes cut from views of different sizes do
+	not stand for one another, so a case that has them is refused."""
+	if CLIENT is None:
+		return None
+	views = set()
+	for take in takes(c):
+		meta = json.loads(take.with_suffix(".json").read_text(encoding="utf-8"))
+		if meta.get("centre_of_view") and meta.get("view"):
+			views.add(tuple(meta["view"]))
+		else:
+			views.add(tuple(c["size"]))
+	if len(views) > 1:
+		raise SystemExit(f"board: {c['group']}/{c['name']} has takes cut from views of different sizes ({sorted(views)})")
+	view = next(iter(views), None)
+	if view is not None and ((view[0] - c["size"][0]) % 2 or (view[1] - c["size"][1]) % 2):
+		raise SystemExit(f"board: {c['group']}/{c['name']} was recorded from a {view[0]}x{view[1]} view, which has no centred {c['size'][0]}x{c['size'][1]} frame")
+	return None if view is None or view == tuple(c["size"]) else view
+
+
+def takes(c):
+	d = ref_dir(c)
+	return sorted(d.glob("take-*.webp")) if d.exists() else []
+
+
+def sides(c, run, held=None):
+	"""The client's takes a case is scored against, and the frame scored: r-object's in `run`, or with `held` the client's
+	own take of that number, scored against its other takes as r-object would be (the rule's test of the client)."""
+	tk = takes(c)
+	if held is None:
+		return tk, run / c["group"] / f"{c['key']}.png"
+	own = ref_dir(c) / f"take-{held}.webp"
+	return [t for t in tk if t != own], own
 
 
 # --- exclusive sessions ----------------------------------------------------------------------------------------
@@ -425,8 +495,499 @@ def cmd_render(a):
 	log(f"board: rendered {len(cases)} cases in {time.time() - t0:.0f} s, {len(fails)} failed")
 
 
+# --- scoring ---------------------------------------------------------------------------------------------------
+
+NEAR_SHARE = 0.001
+NEAR_LEVELS = 3
+
+
+def load_rgb(path):
+	import numpy as np
+	from PIL import Image
+	return np.asarray(Image.open(path).convert("RGB"), dtype=np.int16)
+
+
+# What a GUI case's client leaves of its own GUI holds Roblox's logo and a glyph of its icon font (README.md "GUI cases"):
+# their boxes, (x, y, width, height) in px, and the colour of the disc and pill around them.
+CLIENT_ICONS = ((26, 22, 24, 24), (82, 24, 26, 20))
+CLIENT_ICON_FILL = (18, 18, 21)
+
+
+def load_frame(c, path):
+	"""A frame of case `c` to score or show: load_rgb, and in a GUI case both sides' icons covered alike, so the board
+	publishes no picture of Roblox's logo and counts nothing there. Every frame scored or written goes through here."""
+	img = load_rgb(path)
+	if not c.get("gui"):
+		return img
+	img = img.copy()
+	for x, y, w, h in CLIENT_ICONS:
+		img[y:y + h, x:x + w] = CLIENT_ICON_FILL
+	return img
+
+
+def grow_max(a, r):
+	"""Each value the largest within r pixels of it (a square; the edges held)."""
+	import numpy as np
+	h, w = a.shape
+	pad = np.pad(a, r, mode="edge")
+	out = a.copy()
+	for dy in range(2 * r + 1):
+		for dx in range(2 * r + 1):
+			np.maximum(out, pad[dy:dy + h, dx:dx + w], out=out)
+	return out
+
+
+def tile_starts(n, size):
+	"""Where the tiles of `size` start along n px: every `size`, the last against the far edge (one tile when n is
+	smaller)."""
+	if n <= size:
+		return [0]
+	t = list(range(0, n - size + 1, size))
+	return t if t[-1] == n - size else t + [n - size]
+
+
+def integral(a):
+	"""The summed-area table of a 2-D array (one row and column of zeros before it)."""
+	import numpy as np
+	out = np.zeros((a.shape[0] + 1, a.shape[1] + 1), dtype=np.int64)
+	out[1:, 1:] = a.astype(np.int64).cumsum(0).cumsum(1)
+	return out
+
+
+def box_sum(sums, y0, y1, x0, x1):
+	return int(sums[y1, x1] - sums[y0, x1] - sums[y1, x0] + sums[y0, x0])
+
+
+def calibration_half(key):
+	"""1 for the half of the scenes held out of the rule's calibration, 0 for the half it was fitted on."""
+	return int(hashlib.sha1(key.encode()).hexdigest(), 16) % 2
+
+
+def tile_tests(frames, dists, past, spread):
+	"""The rule's two tests in every tile (README.md "The rule"): `dists` are the frame's channel distances to each take,
+	`past` its pixels past the floor that count, `spread` the client's own. Returns the tiles as (x0, y0, x1, y1), the
+	ones that hold too many pixels past the floor and the ones too far from the takes, each as (tile, figure, limit)."""
+	import numpy as np
+	h, w = past.shape
+	ys, xs = tile_starts(h, TILE), tile_starts(w, TILE)
+	boxes = [[(x, y, min(x + TILE, w), min(y + TILE, h)) for x in xs] for y in ys]
+	pasts, noisy = integral(past), integral(spread > 1)
+	mine = [integral(d) for d in dists]
+	pair = {}
+	for i in range(len(frames)):
+		for j in range(i + 1, len(frames)):
+			pair[(i, j)] = pair[(j, i)] = integral(np.abs(frames[i] - frames[j]).max(axis=2))
+	own = np.zeros((len(ys), len(xs)))
+	for a, row in enumerate(boxes):
+		for b, (x0, y0, x1, y1) in enumerate(row):
+			n = (y1 - y0) * (x1 - x0)
+			own[a, b] = max(min(box_sum(pair[(i, j)], y0, y1, x0, x1) for j in range(len(frames)) if j != i)
+				for i in range(len(frames))) / n
+	own = grow_max(own, 1)
+	crowded, far = [], []
+	for a, row in enumerate(boxes):
+		for b, (x0, y0, x1, y1) in enumerate(row):
+			n = (y1 - y0) * (x1 - x0)
+			count = box_sum(pasts, y0, y1, x0, x1)
+			if count:
+				X0, Y0, X1, Y1 = max(0, x0 - TILE), max(0, y0 - TILE), min(w, x1 + TILE), min(h, y1 + TILE)
+				allowed = COUNT_K * box_sum(noisy, Y0, Y1, X0, X1) * n / ((Y1 - Y0) * (X1 - X0)) + COUNT_C
+				if count > allowed:
+					crowded.append(((x0, y0, x1, y1), count, allowed))
+			dist = min(box_sum(m, y0, y1, x0, x1) for m in mine) / n
+			allowed = DIST_K * own[a, b] + DIST_A
+			if dist > allowed:
+				far.append(((x0, y0, x1, y1), dist, allowed))
+	return [t for row in boxes for t in row], crowded, far
+
+
+# The rule's constants (README.md "Where the constants come from") were fitted in December 2026 on the takes the board had
+# then, which r-object no longer accepts as a source, and have not changed since: the client's take 3 of half the
+# scenes (calibration_half 0), scored against its takes 1 and 2 exactly as r-object's frame is, had to match at least
+# 97.5 % of them, and of the settings that did these pass the fewest of r-object's frames. On the other half, held out of
+# the fit, that take matched 96.2 %.
+# A pixel's noise floor: the largest channel difference between the client's takes within FLOOR_REACH px of it, at
+# least 1/255 (one take's edge or speck can sit a pixel off another's).
+FLOOR_REACH = 1
+# The frame is judged in tiles of TILE px, the last row and column of them against the far edge.
+TILE = 64
+# A tile may hold at most COUNT_K pixels past the floor for each pixel whose takes differ by more than 1/255 (per tile,
+# counted over the 3 x 3 tiles around it), plus COUNT_C: the client places its specks, stars and texture edges anew in
+# each session, so a third take lands past the first two's floor about as often as they differ from each other.
+COUNT_K = 3.0
+COUNT_C = 16
+# A tile's mean distance to the nearest take may be at most DIST_K x the client's own (each take's mean distance to its
+# nearest other take, the largest of them, and the largest of the 3 x 3 tiles around it) plus DIST_A levels: a frame a
+# little off everywhere can stay within the floor at most pixels, and fails this.
+DIST_K = 1.5
+DIST_A = 2.0
+# Past this share of pixels whose takes differ, the client does not repeat itself closely enough for each pixel to be
+# held to its floor (README.md "When the client varies"): the client places some 2022 material textures anew in every
+# session (take 2 is take 1 shifted), so the floor covers most of a textured floor and r-object would match with any pattern.
+# Such a scene is decided window by window (fit_windows). Measured: the textured materials 5.8-96 %, everything else at
+# most 3.9 % (quality/glass).
+VARIES_SHARE = 0.05
+# The windows a varying scene is cut into, in px, and the share of a window's pixels that must vary for it to be judged.
+FIT_WIN = 48
+FIT_JUDGED = 0.05
+# A window fails when r-object's fit is worse than FIT_K times the client's own fit plus FIT_A levels. A scene matches when
+# at most FIT_FAILING of its windows fail, the median of r-object's fit over the client's own is at most FIT_MEDIAN, and
+# its tiles pass (the count test outside the judged windows). FIT_K is the calibration's (above): at 1.5 the client's
+# third take failed 18 of the varying scenes it was tried on.
+FIT_K = 3.0
+FIT_A = 2.0
+FIT_FAILING = 0.1
+FIT_MEDIAN = 1.2
+# Past this median own fit (RMS levels) the client's takes do not fit each other at any shift: they show different
+# things (a cube that wins in one session and loses in the next measured 87-111), and pixels cannot decide the scene: it
+# `varies`. A texture placed anew, even on a ball or per tile, measured at most 54.
+FIT_OWN_MAX = 64.0
+LUMA = (0.299, 0.587, 0.114)
+
+
+class FitFrame:
+	"""A frame as the window search needs it: colour, grey, the grey's FFT and the sum of squared grey under every
+	window, and its windows' FFTs as they are asked for."""
+
+	def __init__(self, rgb):
+		import numpy as np
+		self.rgb = rgb.astype(np.float64)
+		self.g = self.rgb @ np.array(LUMA)
+		h, w = self.g.shape
+		self.shape = (h, w)
+		sq = np.zeros((h + 1, w + 1))
+		sq[1:, 1:] = (self.g ** 2).cumsum(0).cumsum(1)
+		y, x = np.arange(h - FIT_WIN + 1)[:, None], np.arange(w - FIT_WIN + 1)[None, :]
+		self.win_sq = sq[y + FIT_WIN, x + FIT_WIN] - sq[y, x + FIT_WIN] - sq[y + FIT_WIN, x] + sq[y, x]
+		self.fft = np.fft.rfft2(self.g)
+		self.windows = {}
+
+	def window(self, y, x):
+		import numpy as np
+		if (y, x) not in self.windows:
+			t = self.g[y:y + FIT_WIN, x:x + FIT_WIN]
+			self.windows[(y, x)] = (np.conj(np.fft.rfft2(t, s=self.shape)), float((t ** 2).sum()))
+		return self.windows[(y, x)]
+
+
+def best_fit(src, y, x, dst):
+	"""The RMS colour difference between src's window at (y, x) and the place in dst where its grey fits best (the least
+	squared difference at any shift, by FFT correlation)."""
+	import numpy as np
+	tf, tsq = src.window(y, x)
+	corr = np.fft.irfft2(dst.fft * tf, s=dst.shape)
+	vh, vw = dst.win_sq.shape
+	by, bx = divmod(int(np.argmin(dst.win_sq - 2 * corr[:vh, :vw] + tsq)), vw)
+	d = src.rgb[y:y + FIT_WIN, x:x + FIT_WIN] - dst.rgb[by:by + FIT_WIN, bx:bx + FIT_WIN]
+	return float(np.sqrt((d ** 2).mean()))
+
+
+def fit_windows(frames, r, varying):
+	"""Each judged window of a varying scene as (x, y, r-object's fit, the client's own fit): r-object's window looked up in every
+	take, the best of them, and each take's window looked up in the others, the worst take's best."""
+	import numpy as np
+
+	def starts(n):
+		s = list(range(0, n - FIT_WIN + 1, FIT_WIN))
+		return s if s[-1] == n - FIT_WIN else s + [n - FIT_WIN]
+
+	h, w = varying.shape
+	if h < FIT_WIN or w < FIT_WIN:
+		return []
+	takes = [FitFrame(f) for f in frames]
+	rf = FitFrame(r)
+	out = []
+	for y in starts(h):
+		for x in starts(w):
+			if varying[y:y + FIT_WIN, x:x + FIT_WIN].mean() < FIT_JUDGED:
+				continue
+			own = max(min(best_fit(t, y, x, o) for o in takes if o is not t) for t in takes)
+			fit = min(best_fit(rf, y, x, t) for t in takes)
+			out.append((x, y, fit, own))
+			# (a window's FFT is the size of the whole frame and serves its own place alone: kept for every window, a
+			# case's would take most of a gigabyte)
+			for f in (*takes, rf):
+				f.windows.pop((y, x), None)
+	return out
+
+
+def score_case(c, run, held=None):
+	import numpy as np
+	tk, png = sides(c, run, held)
+	out = {"group": c["group"], "name": c["name"], "key": c["key"], "takes": len(tk), "size": list(c["size"]), "quality": c["quality"]}
+	# (the view both sides were drawn at, when the frames are the centre of a larger one: recorded_view)
+	if held is None and recorded_view(c):
+		out["view"] = list(recorded_view(c))
+	if len(tk) < 2:
+		out["status"] = "uncaptured"
+		return out
+	moving = [t.stem for t in tk if not json.loads(t.with_suffix(".json").read_text()).get("settled", True)]
+	if moving:
+		# (the case needs more settle frames, or frames=1 if what it shows never stops moving)
+		out.update(status="unsettled", reason=f"the client was still changing at its last frame ({', '.join(moving)})")
+		return out
+	errs = run / c["group"] / f"{c['key']}.errors.json"
+	if held is not None and not png.exists():
+		out.update(status="uncaptured", reason=f"no client take {held}")
+		return out
+	if not png.exists():
+		out.update(status="differs", reason="r-object drew nothing (render failed)")
+		return out
+	frames = [load_frame(c, p) for p in tk]
+	h, w, _ = frames[0].shape
+	r = load_frame(c, png)
+	if r.shape != frames[0].shape:
+		out.update(status="differs", reason=f"r-object drew {r.shape[1]}x{r.shape[0]}, the client {w}x{h}")
+		return out
+	spread = np.zeros((h, w), dtype=np.int16)
+	for i in range(len(frames)):
+		for j in range(i + 1, len(frames)):
+			spread = np.maximum(spread, np.abs(frames[i] - frames[j]).max(axis=2))
+	floor = np.maximum(grow_max(spread, FLOOR_REACH), 1)
+	dists = [np.abs(r - f).max(axis=2) for f in frames]
+	d = np.min(np.stack(dists), axis=0)
+	past = d > floor
+	n = h * w
+	client_share = float((spread > 1).sum()) / n
+	past_share = float(past.sum()) / n
+	d0 = dists[0]
+	at = np.unravel_index(int(np.argmax(d - floor)), d.shape)
+	out.update({
+		"size": [w, h],
+		"clientShare": round(client_share, 6),
+		"clientMax": int(spread.max()),
+		"pastShare": round(past_share, 6),
+		"pastPixels": int(past.sum()),
+		"within2": round(float((d0 <= 2).sum()) / n, 6),
+		"within8": round(float((d0 <= 8).sum()) / n, 6),
+		"maxDiff": int(d.max()),
+		"maxPast": int((d - floor).max()),
+		"maxAt": [int(at[1]), int(at[0])],
+	})
+	# (a varying scene, README.md "When the client varies": inside a judged window the fit decides, not the count of
+	# pixels, as two takes can agree there by chance)
+	judged = np.zeros((h, w), dtype=bool)
+	fit_fails = False
+	if client_share > VARIES_SHARE:
+		fits = fit_windows(frames, r, spread > 1)
+		if not fits:
+			out.update(status="varies", reason="the client's takes differ on most pixels, and the frame is too small to "
+				"compare in windows")
+			return out
+		ratio = np.array([f / max(o, 0.5) for _, _, f, o in fits])
+		own = float(np.median([o for _, _, _, o in fits]))
+		failing = [(x, y) for x, y, f, o in fits if f > FIT_K * o + FIT_A]
+		out["fit"] = {"windows": len(fits), "failing": len(failing), "median": round(float(np.median(ratio)), 3),
+			"worst": round(float(ratio.max()), 3), "own": round(own, 2)}
+		out["_windows"] = fits  # (for frame_images; not written out)
+		if own > FIT_OWN_MAX:
+			out.update(status="varies", reason=f"the client's takes do not fit each other at any shift (RMS {own:.0f}/255 "
+				"at the median window): pixels cannot decide this scene")
+			return out
+		for x, y, _, _ in fits:
+			judged[y:y + FIT_WIN, x:x + FIT_WIN] = True
+		fit_fails = len(failing) > FIT_FAILING * len(fits) or out["fit"]["median"] > FIT_MEDIAN
+	tiles, crowded, far = tile_tests(frames, dists, past & ~judged, spread)
+	out["tiles"] = {"size": TILE, "count": len(tiles), "crowded": len(crowded), "far": len(far)}
+	if crowded:
+		_, count, allowed = max(crowded, key=lambda t: t[1] - t[2])
+		out["tiles"]["mostPast"] = [count, round(allowed, 1)]
+	if far:
+		_, dist, allowed = max(far, key=lambda t: t[1] - t[2])
+		out["tiles"]["furthest"] = [round(dist, 2), round(allowed, 2)]
+	# (what the page's difference shows red, and where it crops to: r-object's pixels past the floor in the tiles that fail)
+	bad = np.zeros((h, w), dtype=bool)
+	for (x0, y0, x1, y1), _, _ in crowded + far:
+		bad[y0:y1, x0:x1] = True
+	out["_bad"] = bad & past  # (for frame_images; not written out)
+	if "fit" in out:
+		for x, y, f, o in out["_windows"]:
+			if f > FIT_K * o + FIT_A:
+				bad[y:y + FIT_WIN, x:x + FIT_WIN] = True
+	if bad.any():
+		ys, xs = np.nonzero(bad)
+		out["region"] = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+	tol = c.get("tolerance")
+	if not crowded and not far and not fit_fails:
+		out["status"] = "matches"
+	elif tol and "fit" not in out and past_share <= tol.get("share", 0) and out["maxPast"] <= tol.get("levels", 255):
+		out["status"] = "tolerated"
+		out["tolerance"] = tol
+	else:
+		out["status"] = "differs"
+		out["near"] = "fit" not in out and (past_share < NEAR_SHARE or out["maxPast"] <= NEAR_LEVELS)
+	if errs.exists():
+		out["rObjectErrors"] = json.loads(errs.read_text())[:3]
+	return out
+
+
+# The page's frames are lossy WebP at this quality, for looking at: the verdicts come from the lossless frames.
+FRAME_QUALITY = 85
+# A case that differs shows its frames cropped to this much of the picture at most, at native pixels: the window
+# holding the most pixels past the floor (the whole region when it fits).
+CROP = (320, 180)
+
+
+def crop_window(past, w, h):
+	"""(x, y, cw, ch): the crop of a w x h frame that shows the most of `past`, at most CROP in size."""
+	import numpy as np
+	cw, ch = min(w, CROP[0]), min(h, CROP[1])
+	if not past.any():
+		return (w - cw) // 2, (h - ch) // 2, cw, ch
+	ys, xs = np.nonzero(past)
+	x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+	if x1 - x0 <= cw and y1 - y0 <= ch:
+		x = min(max((x0 + x1 - cw) // 2, 0), w - cw)
+		y = min(max((y0 + y1 - ch) // 2, 0), h - ch)
+		return x, y, cw, ch
+	sat = np.zeros((h + 1, w + 1), dtype=np.int64)
+	sat[1:, 1:] = past.astype(np.int64).cumsum(0).cumsum(1)
+	counts = sat[ch:, cw:] - sat[:-ch, cw:] - sat[ch:, :-cw] + sat[:-ch, :-cw]
+	y, x = np.unravel_index(int(np.argmax(counts)), counts.shape)
+	return int(x), int(y), cw, ch
+
+
+def frame_images(c, run, res, folder, held=None):
+	"""The page's frames of a case, written under `folder` as <group>/<case>.<side>.webp: for a case that matches the
+	client's frame; for one that differs the client's frame, r-object's and their difference (grey where r-object is within the
+	client's noise floor, red where it is past it, brighter by how far, x4 so 1/255 steps show), cropped alike to
+	where they differ most. Returns their entries for the results."""
+	import numpy as np
+	from PIL import Image
+	tk, png = sides(c, run, held)
+	a = load_frame(c, tk[0])
+	h, w, _ = a.shape
+	shown = [("client", "Roblox client", a)]
+	box = (0, 0, w, h)
+	if res["status"] != "matches" and png.exists():
+		r = load_frame(c, png)
+		if r.shape == a.shape:
+			frames = [load_frame(c, p) for p in tk]
+			d = np.min(np.stack([np.abs(r - f).max(axis=2) for f in frames]), axis=0)
+			past = res.get("_bad")
+			past = np.zeros((h, w), dtype=bool) if past is None else past.copy()
+			level = np.clip(d * 4, 0, 255).astype(np.uint8)
+			caption = "Difference (x4; red: past the client's noise floor, in the tiles that fail)"
+			if "_windows" in res:
+				# (a varying scene: each judged window grey by r-object's fit over its limit, red where it fails)
+				for x, y, fit, own in res["_windows"]:
+					over = fit / (FIT_K * own + FIT_A)
+					level[y:y + FIT_WIN, x:x + FIT_WIN] = min(255, int(160 * over))
+					if over > 1:
+						past[y:y + FIT_WIN, x:x + FIT_WIN] = True
+				caption = ("Difference (x4; red: past the floor in the tiles that fail; where the client varies, each "
+					"window by r-object's fit over its limit, red past it)")
+			heat = np.stack([level, level, level], axis=2)
+			heat[past] = np.stack([np.maximum(level[past], 96), level[past] // 5, level[past] // 5], axis=1)
+			shown += [("r-object", "r-object", r), ("difference", caption, heat)]
+			x, y, cw, ch = crop_window(past, w, h)
+			box = (x, y, x + cw, y + ch)
+	x0, y0, x1, y1 = box
+	where = "" if box == (0, 0, w, h) else f", pixels {x0}-{x1} by {y0}-{y1} of {w}x{h}"
+	out = []
+	for side, caption, img in shown:
+		rel = f"{c['group']}/{frame_stem(c['name'])}.{side}.webp"
+		dest = folder / rel
+		dest.parent.mkdir(parents=True, exist_ok=True)
+		Image.fromarray(img[y0:y1, x0:x1].astype(np.uint8)).save(dest, quality=FRAME_QUALITY, method=6)
+		out.append({"src": rel, "caption": caption + where, "width": x1 - x0, "height": y1 - y0})
+	return out
+
+
+# A case the board cannot score: the client has no two takes of it, was still changing when they were taken, or its
+# takes differ too widely for pixels to decide it.
+UNSCORED = ("uncaptured", "unsettled", "varies")
+
+
+# Cases scored at once
+SCORE_THREADS = min(8, os.cpu_count() or 1)
+
+
+def cmd_score(a):
+	if a.client_take and (a.write or a.frames):
+		raise SystemExit("board: --client-take tests the rule on the client; it writes no board.json or frames")
+	run = run_dir(a.run)
+	groups = load_groups(a.groups, a.per_group)
+
+	def one(item):
+		title, c = item
+		res = score_case(c, run, a.client_take)
+		res["title"] = title
+		if a.frames and res["status"] not in UNSCORED:
+			res["frames"] = frame_images(c, run, res, HERE / "frames", a.client_take)
+		res.pop("_windows", None)
+		res.pop("_bad", None)
+		return res
+
+	# (on threads: a varying scene's window search is FFTs, which numpy runs without the GIL)
+	with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
+		results = list(pool.map(one, [(title, c) for _, title, cases in groups for c in cases]))
+	by = {}
+	for r in results:
+		by.setdefault(r["group"], []).append(r)
+	for gid, rs in by.items():
+		scored = [r for r in rs if r["status"] not in UNSCORED]
+		m = sum(r["status"] == "matches" for r in scored)
+		log(f"{gid:24s} {m:4d} / {len(scored):4d} match ({len(rs) - len(scored)} uncaptured, unsettled or varying)")
+	scored = [r for r in results if r["status"] not in UNSCORED]
+	m = sum(r["status"] == "matches" for r in scored)
+	log(f"{'all':24s} {m:4d} / {len(scored):4d} match")
+	out = Path(a.out) if a.out else run / "scores.json"
+	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), "cases": results}
+	out.write_text(json.dumps(doc, indent=1))
+	if a.write:
+		if a.frames:
+			# (a frame no case shows any more goes, so the folder holds exactly what board.json names)
+			named = {f["src"] for r in results for f in r.get("frames", [])}
+			for path in (HERE / "frames").rglob("*.webp"):
+				if path.relative_to(HERE / "frames").as_posix() not in named:
+					os.remove(path)
+		board = {"schema": SCHEMA, "r_object": a.r_object_sha or "", "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE,
+			"groups": [{"id": gid, "title": title} for gid, title, _ in groups], "cases": [
+				{k: r[k] for k in r if k not in ("title",)} for r in results]}
+		if a.client_check:
+			board["clientCheck"] = client_check(Path(a.client_check), results)
+		(HERE / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
+	log(f"board: scores in {out}")
+
+
+RULE = ("A scene matches when r-object differs from the Roblox client no more than the client differs from itself. Each "
+	"scene is captured in fresh client sessions, the second running the scenes in reverse order. A pixel's noise floor "
+	f"is the largest channel difference between the client's takes within {FLOOR_REACH} px of it, at least 1/255. In "
+	f"every {TILE} px tile, r-object may have at most {COUNT_K:g} pixels further than the floor from the nearest take for "
+	"each pixel whose takes differ by more than 1/255 (counted over the 3 x 3 tiles around it), plus "
+	f"{COUNT_C}, and its mean distance to the nearest take may be at most {DIST_K:g} times the client's own, plus "
+	f"{DIST_A:g}/255. Where the client places textures anew in each session (its takes differ on more than "
+	f"{VARIES_SHARE * 100:g} % of the pixels), r-object's {FIT_WIN} px windows must also fit the takes at some shift: at "
+	f"most {FIT_FAILING * 100:g} % of them worse than {FIT_K:g} times the client's own fit plus {FIT_A:g}/255, the "
+	f"median at most {FIT_MEDIAN:g} times. The constants were set on earlier recordings and have "
+	"not changed.")
+
+
+def client_check(path, results):
+	"""The rule tried on the client itself (README.md "Tried on the client"): a score --client-take file of these cases,
+	as how many scenes with that take it matches and how many more of them sit near the floor, over every scene with
+	that take and over the half held out of the rule's calibration (calibration_half)."""
+	doc = json.loads(path.read_text())
+	keys = {(r["group"], r["name"]): r["key"] for r in results}
+	held = [r for r in doc["cases"] if keys.get((r["group"], r["name"])) == r["key"] and r["status"] not in UNSCORED]
+	if not doc.get("heldTake") or len(held) < 100:
+		raise SystemExit(f"board: {path} scores {len(held)} of these scenes with a held client take: run score --client-take again")
+
+	def counts(rs):
+		return {"scored": len(rs), "matches": sum(r["status"] == "matches" for r in rs),
+			"near": sum(r["status"] == "differs" and bool(r.get("near")) for r in rs)}
+
+	return {"take": doc["heldTake"], **counts(held), "heldOut": counts([r for r in held if calibration_half(r["key"])])}
+
+
 # The frame paths the parity page takes (tools/parity-page/render.mjs FRAME_SRC)
 FRAME_SRC = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:webp|png|jpg)")
+
+
+def frame_stem(name):
+	return re.sub(r"[^A-Za-z0-9_.-]", lambda m: f"_{ord(m.group()):x}_", name)
 
 
 def cmd_check(a):
@@ -457,7 +1018,7 @@ def cmd_list(a):
 def main():
 	p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	sub = p.add_subparsers(dest="cmd", required=True)
-	for name in ("list", "render", "check"):
+	for name in ("list", "render", "score", "check"):
 		s = sub.add_parser(name)
 		s.add_argument("--groups", type=lambda v: set(v.split(",")), default=None)
 		s.add_argument("--limit", type=int, default=0)
@@ -466,8 +1027,15 @@ def main():
 		if name == "render":
 			s.add_argument("--r-object", required=True)
 			s.add_argument("--parallel", type=int, default=2)
+		if name == "score":
+			s.add_argument("--frames", action="store_true")
+			s.add_argument("--write", action="store_true")
+			s.add_argument("--out")
+			s.add_argument("--r-object-sha")
+			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
+			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
 	a = p.parse_args()
-	{"list": cmd_list, "render": cmd_render, "check": cmd_check}[a.cmd](a)
+	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

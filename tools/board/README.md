@@ -10,11 +10,110 @@ capture or score: it draws its scenes with r-object alone.
 A scene changed since then no longer matches its pictures. `board.json` marks it `"status": "stale"` with the reason and
 without pictures or scores, and it counts as a miss until it is recorded again.
 
+## The rule
+
+A scene matches when r-object differs from the client no more than the client differs from itself.
+
+- Each scene is recorded in two sessions ("takes"), the second running the scenes in reverse order, so anything one scene
+  leaves behind for the next shows up as Roblox's own noise instead of hiding in both takes.
+- A pixel's noise floor is the largest channel difference between the client's takes within 1 px of it
+  (`FLOOR_REACH`), at least 1/255. A pixel of r-object's is past the floor when it is further than that from the nearest
+  take.
+- The frame is judged in 64 px tiles (`TILE`; the last row and column of them against the far edge), with two tests in
+  each:
+  - count: at most 3 pixels past the floor (`COUNT_K`) for each pixel whose takes differ by more than 1/255, counted
+    over the 3 x 3 tiles around it and scaled to one tile, plus 16 (`COUNT_C`);
+  - distance: r-object's mean distance to the nearest take at most 1.5 times the client's own (`DIST_K`; each take's mean
+    distance to its nearest other take, the largest of them, and the largest of the 3 x 3 tiles around it), plus
+    2/255 (`DIST_A`). A frame a little off everywhere can stay within the floor at most pixels; this test catches it.
+- r-object matches when every tile passes both. A scene where the client varies widely is also judged by its windows' fit
+  (below). The constants are explained under "Where the constants come from".
+- A scene that differs is "near the floor" when under 0.1 % of its pixels are past the floor, or none is more than
+  3/255 past it.
+- A case may state a looser `tolerance` only with a written `reason`; such cases are counted apart, never as exact.
+
+## The recorded frames
+
+`score` compares r-object with frames recorded from Roblox, kept outside the repository: `BOARD_CACHE/client.json` (`id`,
+`build`, `studio` and `source`, which board.json and the page repeat) and `BOARD_CACHE/refs/<id>/<scene key>/take-<n>.webp`
+(lossless), each with a `.json` saying how it was taken. `source` is one of the sources the parity page accepts
+(`page.mjs`). Studio's view cannot be made as small as most cases' frames, so a take may be the centre of a slightly larger
+view, drawn with the wider field of view that puts the case's frame there; its `.json` says so (`view`, `centre_of_view`).
+`render` then draws that same view with r-object and cuts its frame the same way, so whatever follows the view's size is
+drawn for the same view on both sides. Takes cut from views of different sizes do not stand for one another. A frame whose last two pictures, 30 frames apart, differ on more than 0.1 % of their pixels is marked
+unsettled and not scored. A recording session draws the same check scene at its start and after every 20 scenes; takes
+between two check pictures that differ on more than 0.2 % of their pixels are rejected and recorded again. The check scene
+clears everything a case's own reset clears, the camera's children and the board's FogColor included: a ColorCorrectionEffect
+left on the camera, or a case's fog colour, otherwise changed it and rejected every take after that case.
+
+### One build per comparison
+
+Takes of a scene are compared only within one Roblox build, Studio's and the recorder's alike. The board's frames are
+recorded by our own automation tool (a rendered Roblox client run by a script at identity 2, Studio 0.751.0.7511587,
+its view at device scale 1.5 and render quality level 21), with Studio 0.751.0.7511587 in Edit mode for what that client cannot draw (EditableMesh and
+SmoothingAngle at identity 2, moving textures) and to settle a difference between the two. The first 576 Studio takes are
+0.751.630.7511057 and stay in their own folder: a scene that has only those counts as matching when the simulator agrees
+with them, and never as missing because of them. A simulator take that differs from a Studio take of another build is
+retaken in Studio on the simulator's build before it counts as a difference. The simulator's agreement with Studio is
+measured with the board's own rule, the simulator's two takes setting the floor and Studio's take scored against them: a
+take held to one take of the other recorder fails on every star field, which moves between any two takes.
+
+What that client could not record on 2026-12-18 goes to Studio: Plastic's material grain (the client draws Plastic
+flat whatever its Graphics Quality slider, with Use2022Materials on and the camera a few studs away; Studio Edit draws the
+grain), so the surfaces and materials groups; parts made with EditableMesh or SmoothingAngle (not at identity 2); and moving
+textures (no frame clock).
+
+### When the client varies
+
+The client places some 2022 material textures anew in every session: take 2 is take 1 shifted (Cobblestone by 97,79
+px, Slate by 15,36 in one pair). The noise floor then covers most of a textured floor, and r-object would match there with
+any pattern, turned or not. So a scene whose takes differ on more than `VARIES_SHARE` of their pixels (5 %; the textured
+materials measure 5.8-96 %, everything else at most 3.9 %) is decided window by window instead (`decide_varying`):
+
+- The tiles' tests hold as for any scene, but pixels inside a judged window (below) are not counted.
+- Where the takes differ, the frame is cut into `FIT_WIN` (48) px windows. Each of r-object's windows is looked up in every take at
+  any shift (FFT correlation of the grey; the fit is the RMS colour difference at the best place), and each take's window
+  in the other takes the same way: that is the client's own fit, how well the client matches itself once shifted.
+- A window fails when r-object's fit is past `FIT_K` (3) times the client's own plus `FIT_A` (2) levels. The scene matches
+  when at most `FIT_FAILING` (10 %) of its windows fail, r-object's median fit over the client's own is at most `FIT_MEDIAN`
+  (1.2), and its tiles pass. Inside a judged window the fit decides, not the count of pixels: two takes can agree there
+  by chance.
+- A scene whose takes do not fit each other at any shift (median own fit past `FIT_OWN_MAX`) still `varies`: not scored.
+  Takes that show different things measure 87-111; a texture placed anew, on a
+  ball or per tile, at most 54.
+
+The page shows a decided scene's windows over the difference: brighter where r-object fits worse, red past the limit.
+
+At `FIT_K` 1.5 the client's own third take failed the windows of 18 varying scenes (grazing views of Cobblestone,
+Slate and Sand, the legacy Brick and WoodPlanks, explosions at age 9); the fit set it to 3.
+
+### Not scored
+
+A scene the client's frames cannot decide is not scored: `unsettled`, `varies`, or `uncaptured` (fewer than two
+takes). The page lists it apart, in its group below the scored scenes and with its reason, and counts it in no bar: the
+board's share is of the scenes that are scored, and the Scenes page says how many are not and why (`page.mjs`).
+
+### Tried on the client
+
+`score --client-take 3` scores a third client take against the other two exactly as r-object's frame is scored, and so
+measures how often the rule fails the client itself. Kept with `score --write --client-check <that scores file>`, it is
+in `board.json` as `clientCheck` (the take, how many scenes it scored, how many match and how many more are near the
+floor, over all of them and as `heldOut` over the half held out of that fit), and the Scenes page's "How it's
+measured" states it beside the rule as the rule's check: it is the most r-object could expect to match, and a scene that fails it there is one
+where the rule is too strict rather than r-object wrong.
+
+### Where the constants come from
+
+The rule and its constants are the ones the board has had since December 2026, and did not change with the recordings. They
+were fitted then on repeated takes of half the scenes, from a capture setup r-object no longer accepts as a source.
+`score --client-take 3`, above, says how well they suit the accepted recordings.
+
 ## Running it
 
 ```
 python tools/board/board.py list                                          # the groups and how many scenes each has
 python tools/board/board.py render --r-object <r-object.exe> --run <name> # draw them all, into BOARD_RUNS/<name>
+python tools/board/board.py score --run <name>                            # compare a run with the recorded frames (--write: board.json)
 python tools/board/board.py check                                         # the frames board.json names are there (CI runs it)
 ```
 

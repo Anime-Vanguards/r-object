@@ -131,5 +131,50 @@ class Scripts(unittest.TestCase):
 			self.assertIn("return build(CONTEXT)", script)
 
 
+class Score(unittest.TestCase):
+	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
+
+	def score(self, change=None, takes=2, settled=True, other=None):
+		import numpy as np
+		from PIL import Image
+		case = {"group": "shapes", "name": "block", "key": "k" * 24, "size": [320, 180], "quality": 21}
+		base = np.full((180, 320, 3), 120, dtype=np.uint8)
+		base[60:120, 100:200] = 200
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			refs = root / "refs" / "made-up" / case["key"]
+			refs.mkdir(parents=True)
+			for n in range(1, takes + 1):
+				frame = base if n == 1 or other is None else other(base.copy())
+				Image.fromarray(frame).save(refs / f"take-{n}.webp", lossless=True)
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": settled}))
+			(root / "run" / "shapes").mkdir(parents=True)
+			mine = base.copy()
+			Image.fromarray(change(mine) if change else mine).save(root / "run" / "shapes" / f"{case['key']}.png")
+			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+				return board.score_case(case, root / "run")
+
+	def test_the_same_picture_matches(self):
+		self.assertEqual(self.score()["status"], "matches")
+
+	def test_a_missing_square_and_a_small_shade_everywhere_differ(self):
+		def gone(frame):
+			frame[60:120, 100:200] = 120
+			return frame
+
+		self.assertEqual(self.score(gone)["status"], "differs")
+		shade = self.score(lambda frame: frame + 3)
+		self.assertEqual((shade["status"], shade["near"], shade["tiles"]["far"] > 0), ("differs", True, True))
+
+	def test_a_scene_without_two_settled_takes_is_not_scored(self):
+		self.assertEqual(self.score(takes=1)["status"], "uncaptured")
+		self.assertEqual(self.score(settled=False)["status"], "unsettled")
+
+	def test_takes_of_different_things_decide_nothing(self):
+		import numpy as np
+		noise = np.random.default_rng(1).integers(0, 256, (180, 320, 3), dtype=np.uint8)
+		self.assertEqual(self.score(other=lambda frame: noise)["status"], "varies")
+
+
 if __name__ == "__main__":
 	unittest.main()
