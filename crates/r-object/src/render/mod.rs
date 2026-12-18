@@ -228,6 +228,14 @@ mod recorded_light_tests;
 #[cfg(test)]
 mod recorded_light_sources_tests;
 #[cfg(test)]
+mod recorded_lighting_tests;
+#[cfg(test)]
+mod recorded_mixed_lights_tests;
+#[cfg(test)]
+mod recorded_post_tests;
+#[cfg(test)]
+mod recorded_sky_tests;
+#[cfg(test)]
 mod recorded_scenes;
 #[cfg(test)]
 mod recorded_faces;

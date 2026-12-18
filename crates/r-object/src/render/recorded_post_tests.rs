@@ -1,0 +1,681 @@
+//! Post effects against recordings of Studio 0.751.630.7511057 at graphics quality level 21, one scene a case: through its public API
+//! (studio-harness), or (none in this file) by maintainers with our own automation tool (studio-automation). No light from the sky's
+//! images reaches a surface that is read. The points were fixed from the scenes' geometry before any of them was recorded;
+//! recorded_light_tests.rs says how a level is read.
+
+use rbx_dom_weak::InstanceBuilder;
+use rbx_dom_weak::types::{Color3, Enum};
+
+use super::recorded_light_tests::{Block, Case};
+
+/// Eye, target and vertical field of view
+const LAYOUT_1_CAMERA: ([f32; 3], [f32; 3], f32) = ([0.0, 0.0, 30.0], [0.0, 0.0, 0.0], 50.0);
+const LAYOUT_1: [Block; 11] = [
+	([400.0, 400.0, 1.0], [0.0, 0.0, -1.0], [20, 20, 20], 272),
+	([4.0, 4.0, 1.0], [-10.0, 2.5, 0.0], [40, 40, 40], 272),
+	([4.0, 4.0, 1.0], [-5.0, 2.5, 0.0], [80, 80, 80], 272),
+	([4.0, 4.0, 1.0], [0.0, 2.5, 0.0], [120, 120, 120], 272),
+	([4.0, 4.0, 1.0], [5.0, 2.5, 0.0], [160, 160, 160], 272),
+	([4.0, 4.0, 1.0], [10.0, 2.5, 0.0], [255, 255, 255], 272),
+	([4.0, 4.0, 1.0], [-10.0, -2.5, 0.0], [200, 40, 40], 272),
+	([4.0, 4.0, 1.0], [-5.0, -2.5, 0.0], [40, 200, 40], 272),
+	([4.0, 4.0, 1.0], [0.0, -2.5, 0.0], [40, 40, 200], 272),
+	([4.0, 4.0, 1.0], [5.0, -2.5, 0.0], [230, 140, 40], 272),
+	([4.0, 4.0, 1.0], [10.0, -2.5, 0.0], [40, 200, 220], 272),
+];
+/// Eye, target and vertical field of view
+const LAYOUT_2_CAMERA: ([f32; 3], [f32; 3], f32) = ([0.0, 0.0, 30.0], [0.0, 0.0, 0.0], 50.0);
+const LAYOUT_2: [Block; 4] = [
+	([400.0, 400.0, 1.0], [0.0, 0.0, -1.0], [20, 20, 20], 272),
+	([8.0, 8.0, 1.0], [-6.0, 0.0, 0.0], [255, 255, 255], 272),
+	([0.5, 8.0, 1.0], [4.0, 0.0, 0.0], [255, 255, 255], 272),
+	([4.0, 4.0, 1.0], [9.0, 0.0, 0.0], [200, 40, 40], 272),
+];
+/// Eye, target and vertical field of view
+const LAYOUT_3_CAMERA: ([f32; 3], [f32; 3], f32) = ([0.0, 0.0, 30.0], [0.0, 0.0, 0.0], 50.0);
+const LAYOUT_3: [Block; 4] = [
+	([400.0, 400.0, 1.0], [0.0, 0.0, -1.0], [255, 255, 255], 272),
+	([4.0, 10.0, 1.0], [-6.0, 0.0, 0.0], [255, 255, 255], 288),
+	([1.0, 1.0, 1.0], [4.0, 2.0, 0.0], [255, 255, 255], 288),
+	([1.0, 1.0, 1.0], [9.0, -2.0, 0.0], [255, 120, 40], 288),
+];
+/// Eye, target and vertical field of view
+const LAYOUT_4_CAMERA: ([f32; 3], [f32; 3], f32) = ([0.0, 0.0, 0.0], [0.0, 0.0, -10.0], 50.0);
+const LAYOUT_4: [Block; 13] = [
+	([2000.0, 2000.0, 1.0], [0.0, 0.0, -300.0], [20, 20, 20], 272),
+	([0.48, 3.2, 0.5], [-3.04, 0.0, -8.25], [255, 255, 255], 272),
+	([0.48, 3.2, 0.5], [-2.56, 0.0, -8.25], [60, 60, 60], 272),
+	([0.96, 6.4, 0.5], [-3.84, 0.0, -16.25], [255, 255, 255], 272),
+	([0.96, 6.4, 0.5], [-2.88, 0.0, -16.25], [60, 60, 60], 272),
+	([1.68, 11.2, 0.5], [-2.8, 0.0, -28.25], [255, 255, 255], 272),
+	([1.68, 11.2, 0.5], [-1.12, 0.0, -28.25], [60, 60, 60], 272),
+	([2.4, 16.0, 0.5], [1.6, 0.0, -40.25], [255, 255, 255], 272),
+	([2.4, 16.0, 0.5], [4.0, 0.0, -40.25], [60, 60, 60], 272),
+	([3.6, 24.0, 0.5], [10.8, 0.0, -60.25], [255, 255, 255], 272),
+	([3.6, 24.0, 0.5], [14.4, 0.0, -60.25], [60, 60, 60], 272),
+	([6.6, 44.0, 0.5], [35.2, 0.0, -110.25], [255, 255, 255], 272),
+	([6.6, 44.0, 0.5], [41.8, 0.0, -110.25], [60, 60, 60], 272),
+];
+
+/// Decides "ColorCorrectionEffect.Brightness 0.3". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-brightness-0-3/2026-12-17-232604-83d8aa (repeat
+/// 1).
+#[test]
+fn recorded_colorcorrectioneffect_brightness_0_3() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", 0.3f32).with_property("Contrast", 0.0f32).with_property("Saturation", 0.0f32).with_property("TintColor", Color3::new(1.0, 1.0, 1.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [97.0, 97.0, 97.0]),
+		([-5.0, 2.5, 0.5], [145.0, 145.0, 145.0]),
+		([0.0, 2.5, 0.5], [198.5625, 198.5625, 198.5625]),
+		([5.0, 2.5, 0.5], [242.75, 242.75, 242.75]),
+		([10.0, 2.5, 0.5], [255.0, 255.0, 255.0]),
+		([-10.0, -2.5, 0.5], [255.0, 97.0, 97.0]),
+		([-5.0, -2.5, 0.5], [97.0, 255.0, 97.0]),
+		([0.0, -2.5, 0.5], [97.0, 97.0, 255.0]),
+		([5.0, -2.5, 0.5], [255.0, 222.125, 97.0]),
+		([10.0, -2.5, 0.5], [97.0, 255.0, 255.0]),
+		([0.0, 5.5, -0.5], [82.0, 82.0, 82.0]),
+	]);
+}
+
+/// Decides "ColorCorrectionEffect.Brightness -0.3". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-brightness-minus0-3/2026-12-17-232645-8a37c6
+/// (repeat 1).
+#[test]
+fn recorded_colorcorrectioneffect_brightness_minus_0_3() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", -0.3f32).with_property("Contrast", 0.0f32).with_property("Saturation", 0.0f32).with_property("TintColor", Color3::new(1.0, 1.0, 1.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [0.0, 0.0, 0.0]),
+		([-5.0, 2.5, 0.5], [0.0, 0.0, 0.0]),
+		([0.0, 2.5, 0.5], [45.5625, 45.5625, 45.5625]),
+		([5.0, 2.5, 0.5], [89.75, 89.75, 89.75]),
+		([10.0, 2.5, 0.5], [148.0, 148.0, 148.0]),
+		([-10.0, -2.5, 0.5], [121.0, 0.0, 0.0]),
+		([-5.0, -2.5, 0.5], [0.0, 121.0, 0.0]),
+		([0.0, -2.5, 0.5], [0.0, 0.0, 121.0]),
+		([5.0, -2.5, 0.5], [137.75, 69.125, 0.0]),
+		([10.0, -2.5, 0.5], [0.0, 121.0, 133.0]),
+		([0.0, 5.5, -0.5], [0.0, 0.0, 0.0]),
+	]);
+}
+
+/// Decides "ColorCorrectionEffect.Contrast 1". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-contrast-1/2026-12-17-232736-db9ba8 (repeat 1).
+#[test]
+fn recorded_colorcorrectioneffect_contrast_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", 0.0f32).with_property("Contrast", 1.0f32).with_property("Saturation", 0.0f32).with_property("TintColor", Color3::new(1.0, 1.0, 1.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [0.0, 0.0, 0.0]),
+		([-5.0, 2.5, 0.5], [9.375, 9.375, 9.375]),
+		([0.0, 2.5, 0.5], [116.5625, 116.5625, 116.5625]),
+		([5.0, 2.5, 0.5], [204.75, 204.75, 204.75]),
+		([10.0, 2.5, 0.5], [255.0, 255.0, 255.0]),
+		([-10.0, -2.5, 0.5], [255.0, 0.0, 0.0]),
+		([-5.0, -2.5, 0.5], [0.0, 255.0, 0.0]),
+		([0.0, -2.5, 0.5], [0.0, 0.0, 255.0]),
+		([5.0, -2.5, 0.5], [255.0, 164.125, 0.0]),
+		([10.0, -2.5, 0.5], [0.0, 255.0, 255.0]),
+		([0.0, 5.5, -0.5], [0.0, 0.0, 0.0]),
+	]);
+}
+
+/// Decides "ColorCorrectionEffect.Contrast -1". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-contrast-minus1/2026-12-17-232828-c21e9d (repeat
+/// 1).
+#[test]
+fn recorded_colorcorrectioneffect_contrast_minus_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", 0.0f32).with_property("Contrast", -1.0f32).with_property("Saturation", 0.0f32).with_property("TintColor", Color3::new(1.0, 1.0, 1.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [127.0, 127.0, 127.0]),
+		([-5.0, 2.5, 0.5], [127.0, 127.0, 127.0]),
+		([0.0, 2.5, 0.5], [127.0, 127.0, 127.0]),
+		([5.0, 2.5, 0.5], [127.0, 127.0, 127.0]),
+		([10.0, 2.5, 0.5], [127.0, 127.0, 127.0]),
+		([-10.0, -2.5, 0.5], [127.0, 127.0, 127.0]),
+		([-5.0, -2.5, 0.5], [127.0, 127.0, 127.0]),
+		([0.0, -2.5, 0.5], [127.0, 127.0, 127.0]),
+		([5.0, -2.5, 0.5], [127.0, 127.0, 127.0]),
+		([10.0, -2.5, 0.5], [127.0, 127.0, 127.0]),
+		([0.0, 5.5, -0.5], [127.0, 127.0, 127.0]),
+	]);
+}
+
+/// Decides "ColorCorrectionEffect.Saturation 1". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-saturation-1/2026-12-17-232920-9488b4 (repeat 1).
+#[test]
+fn recorded_colorcorrectioneffect_saturation_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", 0.0f32).with_property("Contrast", 0.0f32).with_property("Saturation", 1.0f32).with_property("TintColor", Color3::new(1.0, 1.0, 1.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [20.5, 20.5, 20.5]),
+		([-5.0, 2.5, 0.5], [68.375, 68.375, 68.375]),
+		([0.0, 2.5, 0.5], [122.0, 122.0, 122.0]),
+		([5.0, 2.5, 0.5], [166.0, 166.0, 166.0]),
+		([10.0, 2.5, 0.5], [224.0, 224.0, 224.0]),
+		([-10.0, -2.5, 0.5], [255.0, 0.0, 0.0]),
+		([-5.0, -2.5, 0.5], [0.0, 255.0, 0.0]),
+		([0.0, -2.5, 0.5], [0.6875, 0.6875, 255.0]),
+		([5.0, -2.5, 0.5], [255.0, 136.125, 0.0]),
+		([10.0, -2.5, 0.5], [0.0, 255.0, 255.0]),
+		([0.0, 5.5, -0.5], [5.375, 5.375, 5.375]),
+	]);
+}
+
+/// Decides "ColorCorrectionEffect.Saturation -1". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-saturation-minus1/2026-12-17-233005-fbdffc (repeat
+/// 1).
+#[test]
+fn recorded_colorcorrectioneffect_saturation_minus_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", 0.0f32).with_property("Contrast", 0.0f32).with_property("Saturation", -1.0f32).with_property("TintColor", Color3::new(1.0, 1.0, 1.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [20.5, 20.5, 20.5]),
+		([-5.0, 2.5, 0.5], [68.375, 68.375, 68.375]),
+		([0.0, 2.5, 0.5], [122.0, 122.0, 122.0]),
+		([5.0, 2.5, 0.5], [166.0, 166.0, 166.0]),
+		([10.0, 2.5, 0.5], [224.0, 224.0, 224.0]),
+		([-10.0, -2.5, 0.5], [80.4375, 80.4375, 80.4375]),
+		([-5.0, -2.5, 0.5], [118.0, 118.0, 118.0]),
+		([0.0, -2.5, 0.5], [40.0, 40.0, 40.0]),
+		([5.0, -2.5, 0.5], [155.125, 155.125, 155.125]),
+		([10.0, -2.5, 0.5], [138.8125, 138.8125, 138.8125]),
+		([0.0, 5.5, -0.5], [5.375, 5.375, 5.375]),
+	]);
+}
+
+/// Decides "ColorCorrectionEffect.TintColor red". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
+/// picture; TintColor multiplies it. Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row;
+/// tile 4 of the upper row; tile 5 of the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower
+/// row; tile 4 of the lower row; tile 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorcorrectioneffect-colorcorrectioneffect-tintcolor-red/2026-12-17-233055-1e7ca1 (repeat 1).
+#[test]
+fn recorded_colorcorrectioneffect_tintcolor_red() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorCorrectionEffect").with_property("Brightness", 0.0f32).with_property("Contrast", 0.0f32).with_property("Saturation", 0.0f32).with_property("TintColor", Color3::new(1.0, 0.0, 0.0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [20.5, 0.0, 0.0]),
+		([-5.0, 2.5, 0.5], [68.375, 0.0, 0.0]),
+		([0.0, 2.5, 0.5], [122.0, 0.0, 0.0]),
+		([5.0, 2.5, 0.5], [166.0, 0.0, 0.0]),
+		([10.0, 2.5, 0.5], [224.0, 0.0, 0.0]),
+		([-10.0, -2.5, 0.5], [197.75, 0.0, 0.0]),
+		([-5.0, -2.5, 0.5], [20.4375, 0.0, 0.0]),
+		([0.0, -2.5, 0.5], [20.4375, 0.0, 0.0]),
+		([5.0, -2.5, 0.5], [214.0, 0.0, 0.0]),
+		([10.0, -2.5, 0.5], [20.5, 0.0, 0.0]),
+		([0.0, 5.5, -0.5], [5.375, 0.0, 0.0]),
+	]);
+}
+
+/// Decides "ColorGradingEffect.TonemapperPreset Default". ColorGradingEffect.TonemapperPreset: the tone mapping curve.
+/// Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row; tile 4 of the upper row; tile 5 of
+/// the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower row; tile 4 of the lower row; tile
+/// 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorgradingeffect-colorgradingeffect-tonemapperpreset-default/2026-12-17-233150-cb9ff8
+/// (repeat 1).
+#[test]
+fn recorded_colorgradingeffect_tonemapperpreset_default() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into()), ("ExposureCompensation", 0.9f32.into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorGradingEffect").with_property("TonemapperPreset", Enum::from_u32(0))] }.shows(&[
+		([-10.0, 2.5, 0.5], [36.0, 36.0, 36.0]),
+		([-5.0, 2.5, 0.5], [108.0, 108.0, 108.0]),
+		([0.0, 2.5, 0.5], [170.0, 170.0, 170.0]),
+		([5.0, 2.5, 0.5], [208.625, 208.625, 208.625]),
+		([10.0, 2.5, 0.5], [244.0, 244.0, 244.0]),
+		([-10.0, -2.5, 0.5], [230.0, 36.0, 36.0]),
+		([-5.0, -2.5, 0.5], [36.0, 230.0, 36.0]),
+		([0.0, -2.5, 0.5], [36.0, 36.0, 230.0]),
+		([5.0, -2.5, 0.5], [239.0, 192.0, 36.0]),
+		([10.0, -2.5, 0.5], [36.0, 230.0, 236.8125]),
+		([0.0, 5.5, -0.5], [10.0, 10.0, 10.0]),
+	]);
+}
+
+/// Decides "ColorGradingEffect.TonemapperPreset Retro". ColorGradingEffect.TonemapperPreset: the tone mapping curve.
+/// Points: tile 1 of the upper row; tile 2 of the upper row; tile 3 of the upper row; tile 4 of the upper row; tile 5 of
+/// the upper row; tile 1 of the lower row; tile 2 of the lower row; tile 3 of the lower row; tile 4 of the lower row; tile
+/// 5 of the lower row; wall between the rows.
+/// Recording: 3d-light/audit-colorgradingeffect-colorgradingeffect-tonemapperpreset-retro/2026-12-17-233227-f3f736 (repeat
+/// 1).
+#[test]
+fn recorded_colorgradingeffect_tonemapperpreset_retro() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into()), ("ExposureCompensation", 0.9f32.into())];
+	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![InstanceBuilder::new("ColorGradingEffect").with_property("TonemapperPreset", Enum::from_u32(1))] }.shows(&[
+		([-10.0, 2.5, 0.5], [57.0, 57.0, 57.0]),
+		([-5.0, 2.5, 0.5], [109.0, 109.0, 109.0]),
+		([0.0, 2.5, 0.5], [166.6875, 166.6875, 166.6875]),
+		([5.0, 2.5, 0.5], [224.0, 224.0, 224.0]),
+		([10.0, 2.5, 0.5], [255.0, 255.0, 255.0]),
+		([-10.0, -2.5, 0.5], [255.0, 57.0, 57.0]),
+		([-5.0, -2.5, 0.5], [57.0, 255.0, 57.0]),
+		([0.0, -2.5, 0.5], [57.0, 57.0, 255.0]),
+		([5.0, -2.5, 0.5], [255.0, 195.125, 57.0]),
+		([10.0, -2.5, 0.5], [57.0, 255.0, 255.0]),
+		([0.0, 5.5, -0.5], [26.0, 26.0, 26.0]),
+	]);
+}
+
+/// Decides "BlurEffect.Size 2". BlurEffect.Size: the size of the blur. Points: white square, 0.2 studs inside its left
+/// edge; white square, 0.5 studs inside its left edge; white square, 4 studs inside its left edge; wall 0.2 studs left of
+/// where the white square hides it; wall 0.5 studs left of where the white square hides it; wall 1 studs left of where the
+/// white square hides it; middle of the thin bar; middle of the red square.
+/// Recording: 3d-light/audit-blureffect-blureffect-size-2/2026-12-17-232506-d7d717 (repeat 1).
+#[test]
+fn recorded_blureffect_size_2() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_2_CAMERA, parts: &LAYOUT_2, lighting, children: vec![InstanceBuilder::new("BlurEffect").with_property("Size", 2.0f32)] }.shows(&[
+		([-9.8, 0.0, 0.5], [223.75, 223.75, 223.75]),
+		([-9.5, 0.0, 0.5], [224.0, 224.0, 224.0]),
+		([-6.0, 0.0, 0.5], [224.0, 224.0, 224.0]),
+		([-10.54, 0.0, -0.5], [6.5, 6.5, 6.5]),
+		([-10.84, 0.0, -0.5], [5.375, 5.375, 5.375]),
+		([-11.34, 0.0, -0.5], [5.375, 5.375, 5.375]),
+		([4.0, 0.0, 0.5], [224.0, 224.0, 224.0]),
+		([9.0, 0.0, 0.5], [197.875, 20.0, 20.0]),
+	]);
+}
+
+/// Decides "BlurEffect.Size 12". BlurEffect.Size: the size of the blur. Points: white square, 0.2 studs inside its left
+/// edge; white square, 0.5 studs inside its left edge; white square, 4 studs inside its left edge; wall 0.2 studs left of
+/// where the white square hides it; wall 0.5 studs left of where the white square hides it; wall 1 studs left of where the
+/// white square hides it; middle of the thin bar; middle of the red square.
+/// Recording: 3d-light/audit-blureffect-blureffect-size-12/2026-12-17-232417-76ab7c (repeat 1).
+#[test]
+fn recorded_blureffect_size_12() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_2_CAMERA, parts: &LAYOUT_2, lighting, children: vec![InstanceBuilder::new("BlurEffect").with_property("Size", 12.0f32)] }.shows(&[
+		([-9.8, 0.0, 0.5], [214.5, 214.5, 214.5]),
+		([-9.5, 0.0, 0.5], [224.0, 224.0, 224.0]),
+		([-6.0, 0.0, 0.5], [224.0, 224.0, 224.0]),
+		([-10.54, 0.0, -0.5], [26.75, 26.75, 26.75]),
+		([-10.84, 0.0, -0.5], [5.0, 5.0, 5.0]),
+		([-11.34, 0.0, -0.5], [5.0, 5.0, 5.0]),
+		([4.0, 0.0, 0.5], [217.75, 217.75, 217.75]),
+		([9.0, 0.0, 0.5], [198.0, 20.0, 20.0]),
+	]);
+}
+
+/// Decides "BlurEffect.Size 56". BlurEffect.Size: the size of the blur. Points: white square, 0.2 studs inside its left
+/// edge; white square, 0.5 studs inside its left edge; white square, 4 studs inside its left edge; wall 0.2 studs left of
+/// where the white square hides it; wall 0.5 studs left of where the white square hides it; wall 1 studs left of where the
+/// white square hides it; middle of the thin bar; middle of the red square.
+/// Recording: 3d-light/audit-blureffect-blureffect-size-56/2026-12-17-232535-481223 (repeat 1).
+#[ignore = "known failing: 6 of 8 points differ: [-9.5, 0, 0.5]: [201.5, 201.5, 201.5], Studio [204.2, 204.2, 204.2]; [-6, 0, 0.5]: [221.0, 221.0, 221.0], Studio [224.0, 224.0, 224.0]; [-10.54, 0, -0.5]: [103.5, 103.5, 103.5], Studio [106.0, 106.0"]
+#[test]
+fn recorded_blureffect_size_56() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_2_CAMERA, parts: &LAYOUT_2, lighting, children: vec![InstanceBuilder::new("BlurEffect").with_property("Size", 56.0f32)] }.shows(&[
+		([-9.8, 0.0, 0.5], [174.0, 174.0, 174.0]),
+		([-9.5, 0.0, 0.5], [204.25, 204.25, 204.25]),
+		([-6.0, 0.0, 0.5], [224.0, 224.0, 224.0]),
+		([-10.54, 0.0, -0.5], [106.0, 106.0, 106.0]),
+		([-10.84, 0.0, -0.5], [51.5, 51.5, 51.5]),
+		([-11.34, 0.0, -0.5], [6.25, 6.25, 6.25]),
+		([4.0, 0.0, 0.5], [115.5, 115.5, 115.5]),
+		([9.0, 0.0, 0.5], [198.0, 20.0, 20.0]),
+	]);
+}
+
+/// Decides "BloomEffect.Intensity 0.4". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
+/// brightness above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of
+/// where the white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white
+/// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
+/// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-intensity-0-4/2026-12-17-231901-834dfa (repeat 1).
+#[ignore = "known failing: 2 of 9 points differ: [-8.57, 0, -0.5]: [164.2, 164.2, 160.8], Studio [162.0, 162.0, 160.2]; [-8.87, 0, -0.5]: [80.0, 80.0, 77.2], Studio [77.0, 77.0, 75.2]"]
+#[test]
+fn recorded_bloomeffect_intensity_0_4() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 0.4f32).with_property("Size", 24.0f32).with_property("Threshold", 1.0f32)] }.shows(&[
+		([-8.57, 0.0, -0.5], [162.0, 162.0, 160.25]),
+		([-8.87, 0.0, -0.5], [77.0, 77.0, 75.25]),
+		([-9.27, 0.0, -0.5], [23.5, 23.5, 22.75]),
+		([-9.77, 0.0, -0.5], [4.25, 4.25, 4.25]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [137.0, 137.0, 134.4375]),
+		([4.0, 3.4, -0.5], [25.0625, 25.0625, 24.0]),
+		([9.0, -2.9, -0.5], [138.6875, 35.25, 1.0]),
+		([9.0, -3.4, -0.5], [26.4375, 4.75, 0.0]),
+	]);
+}
+
+/// Decides "BloomEffect.Intensity 3". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
+/// brightness above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of
+/// where the white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white
+/// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
+/// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-intensity-3/2026-12-17-231946-467147 (repeat 1).
+#[ignore = "known failing: 4 of 9 points differ: [-8.87, 0, -0.5]: [219.2, 219.2, 217.2], Studio [216.2, 216.2, 214.0]; [-9.27, 0, -0.5]: [122.2, 122.2, 119.2], Studio [119.8, 119.8, 115.2]; [4, 3.4, -0.5]: [129.1, 129.1, 125.3], Studio [124.4, 12"]
+#[test]
+fn recorded_bloomeffect_intensity_3() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 3.0f32).with_property("Size", 24.0f32).with_property("Threshold", 1.0f32)] }.shows(&[
+		([-8.57, 0.0, -0.5], [250.5, 250.5, 249.5]),
+		([-8.87, 0.0, -0.5], [216.25, 216.25, 214.0]),
+		([-9.27, 0.0, -0.5], [119.75, 119.75, 115.25]),
+		([-9.77, 0.0, -0.5], [28.0, 28.0, 27.0]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [245.625, 245.625, 244.6875]),
+		([4.0, 3.4, -0.5], [124.375, 124.375, 120.1875]),
+		([9.0, -2.9, -0.5], [246.0, 154.5625, 3.75]),
+		([9.0, -3.4, -0.5], [129.5, 31.875, 1.0]),
+	]);
+}
+
+/// Decides "BloomEffect.Size 8". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the brightness
+/// above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of where the
+/// white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white bar hides
+/// it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs above the
+/// white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-size-8/2026-12-17-232125-d9cf51 (repeat 1).
+#[ignore = "known failing: 3 of 9 points differ: [-8.57, 0, -0.5]: [45.2, 45.2, 44.2], Studio [48.5, 48.5, 46.8]; [4, 2.9, -0.5]: [37.7, 37.7, 36.2], Studio [39.8, 39.8, 38.0]; [9, -2.9, -0.5]: [36.2, 6.7, 0.0], Studio [38.9, 7.3, 0.0]"]
+#[test]
+fn recorded_bloomeffect_size_8() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 1.0f32).with_property("Size", 8.0f32).with_property("Threshold", 1.0f32)] }.shows(&[
+		([-8.57, 0.0, -0.5], [48.5, 48.5, 46.75]),
+		([-8.87, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([-9.27, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([-9.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [39.75, 39.75, 38.0]),
+		([4.0, 3.4, -0.5], [0.0, 0.0, 0.0]),
+		([9.0, -2.9, -0.5], [38.875, 7.3125, 0.0]),
+		([9.0, -3.4, -0.5], [0.0, 0.0, 0.0]),
+	]);
+}
+
+/// Decides "BloomEffect.Size 56". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the brightness
+/// above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of where the
+/// white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white bar hides
+/// it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs above the
+/// white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-size-56/2026-12-17-232039-b67b1a (repeat 1).
+#[ignore = "known failing: 6 of 9 points differ: [-8.87, 0, -0.5]: [195.0, 195.0, 192.0], Studio [198.5, 198.5, 195.2]; [-9.27, 0, -0.5]: [105.0, 105.0, 102.0], Studio [112.0, 112.0, 109.2]; [-9.77, 0, -0.5]: [23.2, 23.2, 21.8], Studio [26.0, 26.0"]
+#[test]
+fn recorded_bloomeffect_size_56() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 1.0f32).with_property("Size", 56.0f32).with_property("Threshold", 1.0f32)] }.shows(&[
+		([-8.57, 0.0, -0.5], [239.0, 239.0, 237.75]),
+		([-8.87, 0.0, -0.5], [198.5, 198.5, 195.25]),
+		([-9.27, 0.0, -0.5], [112.0, 112.0, 109.25]),
+		([-9.77, 0.0, -0.5], [26.0, 26.0, 25.25]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [223.4375, 223.4375, 221.375]),
+		([4.0, 3.4, -0.5], [110.5, 110.5, 107.3125]),
+		([9.0, -2.9, -0.5], [225.1875, 102.4375, 2.0]),
+		([9.0, -3.4, -0.5], [115.6875, 26.875, 0.625]),
+	]);
+}
+
+/// Decides "BloomEffect.Threshold 0.5". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
+/// brightness above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of
+/// where the white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white
+/// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
+/// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-threshold-0-5/2026-12-17-232215-113bbf (repeat 1).
+#[ignore = "known failing: 3 of 9 points differ: [-8.87, 0, -0.5]: [159.2, 159.2, 155.0], Studio [154.5, 154.5, 152.2]; [4, 3.4, -0.5]: [67.1, 67.1, 64.2], Studio [64.6, 64.6, 62.4]; [9, -3.4, -0.5]: [70.6, 14.2, 0.0], Studio [68.2, 13.4, 0.0]"]
+#[test]
+fn recorded_bloomeffect_threshold_0_5() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 1.0f32).with_property("Size", 24.0f32).with_property("Threshold", 0.5f32)] }.shows(&[
+		([-8.57, 0.0, -0.5], [228.5, 228.5, 226.5]),
+		([-8.87, 0.0, -0.5], [154.5, 154.5, 152.25]),
+		([-9.27, 0.0, -0.5], [61.0, 61.0, 58.5]),
+		([-9.77, 0.0, -0.5], [11.75, 11.75, 11.5]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [213.1875, 213.1875, 210.6875]),
+		([4.0, 3.4, -0.5], [64.5625, 64.5625, 62.375]),
+		([9.0, -2.9, -0.5], [214.375, 86.25, 1.75]),
+		([9.0, -3.4, -0.5], [68.25, 13.4375, 0.0]),
+	]);
+}
+
+/// Decides "BloomEffect.Threshold 2". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
+/// brightness above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of
+/// where the white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white
+/// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
+/// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-threshold-2/2026-12-17-232308-7d56c0 (repeat 1).
+#[ignore = "known failing: 2 of 9 points differ: [-8.87, 0, -0.5]: [112.8, 112.8, 110.5], Studio [108.5, 108.5, 105.0]; [9, -3.4, -0.5]: [42.5, 7.9, 0.0], Studio [40.4, 7.5, 0.0]"]
+#[test]
+fn recorded_bloomeffect_threshold_2() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 1.0f32).with_property("Size", 24.0f32).with_property("Threshold", 2.0f32)] }.shows(&[
+		([-8.57, 0.0, -0.5], [196.0, 196.0, 193.0]),
+		([-8.87, 0.0, -0.5], [108.5, 108.5, 105.0]),
+		([-9.27, 0.0, -0.5], [36.5, 36.5, 35.0]),
+		([-9.77, 0.0, -0.5], [6.5, 6.5, 6.5]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [172.375, 172.375, 169.8125]),
+		([4.0, 3.4, -0.5], [38.1875, 38.1875, 37.0]),
+		([9.0, -2.9, -0.5], [174.5, 53.0625, 1.0]),
+		([9.0, -3.4, -0.5], [40.4375, 7.5, 0.0]),
+	]);
+}
+
+/// Decides "BloomEffect.Enabled false". BloomEffect: Intensity is the glow's strength, Size its spread, Threshold the
+/// brightness above which things glow. Points: wall 0.3 studs left of where the white bar hides it; wall 0.6 studs left of
+/// where the white bar hides it; wall 1 studs left of where the white bar hides it; wall 1.5 studs left of where the white
+/// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
+/// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
+/// Recording: 3d-light/audit-bloomeffect-bloomeffect-enabled-false/2026-12-17-231810-0075e9 (repeat 1).
+#[ignore = "known failing: 2 of 9 points differ: [-8.87, 0, -0.5]: [112.8, 112.8, 110.5], Studio [108.5, 108.5, 105.0]; [9, -3.4, -0.5]: [42.5, 7.9, 0.0], Studio [40.4, 7.5, 0.0]"]
+#[test]
+fn recorded_bloomeffect_enabled_false() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
+	Case { camera: LAYOUT_3_CAMERA, parts: &LAYOUT_3, lighting, children: vec![InstanceBuilder::new("BloomEffect").with_property("Intensity", 1.0f32).with_property("Size", 24.0f32).with_property("Threshold", 1.0f32).with_property("Enabled", false)] }.shows(&[
+		([-8.57, 0.0, -0.5], [196.0, 196.0, 193.0]),
+		([-8.87, 0.0, -0.5], [108.5, 108.5, 105.0]),
+		([-9.27, 0.0, -0.5], [36.5, 36.5, 35.0]),
+		([-9.77, 0.0, -0.5], [6.5, 6.5, 6.5]),
+		([-10.77, 0.0, -0.5], [0.0, 0.0, 0.0]),
+		([4.0, 2.9, -0.5], [172.375, 172.375, 169.8125]),
+		([4.0, 3.4, -0.5], [38.1875, 38.1875, 37.0]),
+		([9.0, -2.9, -0.5], [174.5, 53.0625, 1.0]),
+		([9.0, -3.4, -0.5], [40.4375, 7.5, 0.0]),
+	]);
+}
+
+/// Decides "DepthOfFieldEffect.FocusDistance 10". DepthOfFieldEffect: FocusDistance is where focus lies, InFocusRadius how
+/// deep the sharp band is, FarIntensity and NearIntensity how blurred things beyond and before it are. Points: board 8
+/// studs away, 2 % of its depth into the white side; board 8 studs away, 0.6 % of its depth into the white side; board 8
+/// studs away, 0.6 % of its depth into the dark side; board 8 studs away, 2 % of its depth into the dark side; board 16
+/// studs away, 2 % of its depth into the white side; board 16 studs away, 0.6 % of its depth into the white side; board 16
+/// studs away, 0.6 % of its depth into the dark side; board 16 studs away, 2 % of its depth into the dark side; board 28
+/// studs away, 2 % of its depth into the white side; board 28 studs away, 0.6 % of its depth into the white side; board 28
+/// studs away, 0.6 % of its depth into the dark side; board 28 studs away, 2 % of its depth into the dark side; board 40
+/// studs away, 2 % of its depth into the white side; board 40 studs away, 0.6 % of its depth into the white side; board 40
+/// studs away, 0.6 % of its depth into the dark side; board 40 studs away, 2 % of its depth into the dark side; board 60
+/// studs away, 2 % of its depth into the white side; board 60 studs away, 0.6 % of its depth into the white side; board 60
+/// studs away, 0.6 % of its depth into the dark side; board 60 studs away, 2 % of its depth into the dark side; board 110
+/// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
+/// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
+/// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-focusdistance-10/2026-12-17-233306-5c5bac (repeat 1).
+#[ignore = "known failing: 3 of 24 points differ: [-1.792, 0, -28]: [45.0, 45.0, 45.0], Studio [42.2, 42.2, 42.2]; [3.04, 0, -40]: [61.0, 61.0, 61.0], Studio [46.0, 46.0, 46.0]; [12.96, 0, -60]: [81.2, 81.2, 81.2], Studio [65.5, 65.5, 65.5]"]
+#[test]
+fn recorded_depthoffieldeffect_focusdistance_10() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_4_CAMERA, parts: &LAYOUT_4, lighting, children: vec![InstanceBuilder::new("DepthOfFieldEffect").with_property("InFocusRadius", 5.0f32).with_property("NearIntensity", 0.75f32).with_property("FarIntensity", 0.75f32).with_property("FocusDistance", 10.0f32)] }.shows(&[
+		([-2.96, 0.0, -8.0], [224.0, 224.0, 224.0]),
+		([-2.848, 0.0, -8.0], [224.0, 224.0, 224.0]),
+		([-2.752, 0.0, -8.0], [42.0, 42.0, 42.0]),
+		([-2.64, 0.0, -8.0], [42.0, 42.0, 42.0]),
+		([-3.68, 0.0, -16.0], [224.0, 224.0, 224.0]),
+		([-3.456, 0.0, -16.0], [224.0, 224.0, 224.0]),
+		([-3.264, 0.0, -16.0], [42.0, 42.0, 42.0]),
+		([-3.04, 0.0, -16.0], [42.0, 42.0, 42.0]),
+		([-2.52, 0.0, -28.0], [224.0, 224.0, 224.0]),
+		([-2.128, 0.0, -28.0], [224.0, 224.0, 224.0]),
+		([-1.792, 0.0, -28.0], [42.25, 42.25, 42.25]),
+		([-1.4, 0.0, -28.0], [42.0, 42.0, 42.0]),
+		([2.0, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([2.56, 0.0, -40.0], [223.75, 223.75, 223.75]),
+		([3.04, 0.0, -40.0], [46.0, 46.0, 46.0]),
+		([3.6, 0.0, -40.0], [42.0, 42.0, 42.0]),
+		([11.4, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.24, 0.0, -60.0], [222.5, 222.5, 222.5]),
+		([12.96, 0.0, -60.0], [65.5, 65.5, 65.5]),
+		([13.8, 0.0, -60.0], [42.0, 42.0, 42.0]),
+		([36.3, 0.0, -110.0], [224.0, 224.0, 224.0]),
+		([37.84, 0.0, -110.0], [218.5, 218.5, 218.5]),
+		([39.16, 0.0, -110.0], [94.25, 94.25, 94.25]),
+		([40.7, 0.0, -110.0], [43.0, 43.0, 43.0]),
+	]);
+}
+
+/// Decides "DepthOfFieldEffect.FocusDistance 40". DepthOfFieldEffect: FocusDistance is where focus lies, InFocusRadius how
+/// deep the sharp band is, FarIntensity and NearIntensity how blurred things beyond and before it are. Points: board 8
+/// studs away, 2 % of its depth into the white side; board 8 studs away, 0.6 % of its depth into the white side; board 8
+/// studs away, 0.6 % of its depth into the dark side; board 8 studs away, 2 % of its depth into the dark side; board 16
+/// studs away, 2 % of its depth into the white side; board 16 studs away, 0.6 % of its depth into the white side; board 16
+/// studs away, 0.6 % of its depth into the dark side; board 16 studs away, 2 % of its depth into the dark side; board 28
+/// studs away, 2 % of its depth into the white side; board 28 studs away, 0.6 % of its depth into the white side; board 28
+/// studs away, 0.6 % of its depth into the dark side; board 28 studs away, 2 % of its depth into the dark side; board 40
+/// studs away, 2 % of its depth into the white side; board 40 studs away, 0.6 % of its depth into the white side; board 40
+/// studs away, 0.6 % of its depth into the dark side; board 40 studs away, 2 % of its depth into the dark side; board 60
+/// studs away, 2 % of its depth into the white side; board 60 studs away, 0.6 % of its depth into the white side; board 60
+/// studs away, 0.6 % of its depth into the dark side; board 60 studs away, 2 % of its depth into the dark side; board 110
+/// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
+/// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
+/// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-focusdistance-40/2026-12-17-233351-0f80d3 (repeat 1).
+#[ignore = "known failing: 7 of 24 points differ: [-2.848, 0, -8]: [217.0, 217.0, 217.0], Studio [220.2, 220.2, 220.2]; [-2.752, 0, -8]: [111.5, 111.5, 111.5], Studio [116.8, 116.8, 116.8]; [-3.456, 0, -16]: [216.8, 216.8, 216.8], Studio [219.5, 2"]
+#[test]
+fn recorded_depthoffieldeffect_focusdistance_40() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_4_CAMERA, parts: &LAYOUT_4, lighting, children: vec![InstanceBuilder::new("DepthOfFieldEffect").with_property("InFocusRadius", 5.0f32).with_property("NearIntensity", 0.75f32).with_property("FarIntensity", 0.75f32).with_property("FocusDistance", 40.0f32)] }.shows(&[
+		([-2.96, 0.0, -8.0], [225.0, 225.0, 225.0]),
+		([-2.848, 0.0, -8.0], [220.25, 220.25, 220.25]),
+		([-2.752, 0.0, -8.0], [116.75, 116.75, 116.75]),
+		([-2.64, 0.0, -8.0], [43.0, 43.0, 43.0]),
+		([-3.68, 0.0, -16.0], [225.0, 225.0, 225.0]),
+		([-3.456, 0.0, -16.0], [219.5, 219.5, 219.5]),
+		([-3.264, 0.0, -16.0], [110.25, 110.25, 110.25]),
+		([-3.04, 0.0, -16.0], [43.0, 43.0, 43.0]),
+		([-2.52, 0.0, -28.0], [225.0, 225.0, 225.0]),
+		([-2.128, 0.0, -28.0], [224.0, 224.0, 224.0]),
+		([-1.792, 0.0, -28.0], [61.0, 61.0, 61.0]),
+		([-1.4, 0.0, -28.0], [43.0, 43.0, 43.0]),
+		([2.0, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([2.56, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([3.04, 0.0, -40.0], [42.0, 42.0, 42.0]),
+		([3.6, 0.0, -40.0], [42.0625, 42.0625, 42.0625]),
+		([11.4, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.24, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.96, 0.0, -60.0], [42.1875, 42.1875, 42.1875]),
+		([13.8, 0.0, -60.0], [42.1875, 42.1875, 42.1875]),
+		([36.3, 0.0, -110.0], [224.0, 224.0, 224.0]),
+		([37.84, 0.0, -110.0], [223.75, 223.75, 223.75]),
+		([39.16, 0.0, -110.0], [48.0, 48.0, 48.0]),
+		([40.7, 0.0, -110.0], [42.5625, 42.5625, 42.5625]),
+	]);
+}
+
+/// Decides "DepthOfFieldEffect.InFocusRadius 30". DepthOfFieldEffect: FocusDistance is where focus lies, InFocusRadius how
+/// deep the sharp band is, FarIntensity and NearIntensity how blurred things beyond and before it are. Points: board 8
+/// studs away, 2 % of its depth into the white side; board 8 studs away, 0.6 % of its depth into the white side; board 8
+/// studs away, 0.6 % of its depth into the dark side; board 8 studs away, 2 % of its depth into the dark side; board 16
+/// studs away, 2 % of its depth into the white side; board 16 studs away, 0.6 % of its depth into the white side; board 16
+/// studs away, 0.6 % of its depth into the dark side; board 16 studs away, 2 % of its depth into the dark side; board 28
+/// studs away, 2 % of its depth into the white side; board 28 studs away, 0.6 % of its depth into the white side; board 28
+/// studs away, 0.6 % of its depth into the dark side; board 28 studs away, 2 % of its depth into the dark side; board 40
+/// studs away, 2 % of its depth into the white side; board 40 studs away, 0.6 % of its depth into the white side; board 40
+/// studs away, 0.6 % of its depth into the dark side; board 40 studs away, 2 % of its depth into the dark side; board 60
+/// studs away, 2 % of its depth into the white side; board 60 studs away, 0.6 % of its depth into the white side; board 60
+/// studs away, 0.6 % of its depth into the dark side; board 60 studs away, 2 % of its depth into the dark side; board 110
+/// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
+/// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
+/// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-infocusradius-30/2026-12-17-233431-6bd7a3 (repeat 1).
+#[ignore = "known failing: 2 of 24 points differ: [-2.848, 0, -8]: [217.0, 217.0, 217.0], Studio [224.0, 224.0, 224.0]; [-2.752, 0, -8]: [111.5, 111.5, 111.5], Studio [59.0, 59.0, 59.0]"]
+#[test]
+fn recorded_depthoffieldeffect_infocusradius_30() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_4_CAMERA, parts: &LAYOUT_4, lighting, children: vec![InstanceBuilder::new("DepthOfFieldEffect").with_property("FocusDistance", 40.0f32).with_property("NearIntensity", 0.75f32).with_property("FarIntensity", 0.75f32).with_property("InFocusRadius", 30.0f32)] }.shows(&[
+		([-2.96, 0.0, -8.0], [225.0, 225.0, 225.0]),
+		([-2.848, 0.0, -8.0], [224.0, 224.0, 224.0]),
+		([-2.752, 0.0, -8.0], [59.0, 59.0, 59.0]),
+		([-2.64, 0.0, -8.0], [42.875, 42.875, 42.875]),
+		([-3.68, 0.0, -16.0], [224.0, 224.0, 224.0]),
+		([-3.456, 0.0, -16.0], [224.0, 224.0, 224.0]),
+		([-3.264, 0.0, -16.0], [42.0, 42.0, 42.0]),
+		([-3.04, 0.0, -16.0], [42.0, 42.0, 42.0]),
+		([-2.52, 0.0, -28.0], [224.0, 224.0, 224.0]),
+		([-2.128, 0.0, -28.0], [224.0, 224.0, 224.0]),
+		([-1.792, 0.0, -28.0], [42.0, 42.0, 42.0]),
+		([-1.4, 0.0, -28.0], [42.0, 42.0, 42.0]),
+		([2.0, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([2.56, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([3.04, 0.0, -40.0], [42.0, 42.0, 42.0]),
+		([3.6, 0.0, -40.0], [42.0625, 42.0625, 42.0625]),
+		([11.4, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.24, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.96, 0.0, -60.0], [42.1875, 42.1875, 42.1875]),
+		([13.8, 0.0, -60.0], [42.1875, 42.1875, 42.1875]),
+		([36.3, 0.0, -110.0], [224.0, 224.0, 224.0]),
+		([37.84, 0.0, -110.0], [224.0, 224.0, 224.0]),
+		([39.16, 0.0, -110.0], [42.9375, 42.9375, 42.9375]),
+		([40.7, 0.0, -110.0], [42.5625, 42.5625, 42.5625]),
+	]);
+}
+
+/// Decides "DepthOfFieldEffect.NearIntensity 1". DepthOfFieldEffect: FocusDistance is where focus lies, InFocusRadius how
+/// deep the sharp band is, FarIntensity and NearIntensity how blurred things beyond and before it are. Points: board 8
+/// studs away, 2 % of its depth into the white side; board 8 studs away, 0.6 % of its depth into the white side; board 8
+/// studs away, 0.6 % of its depth into the dark side; board 8 studs away, 2 % of its depth into the dark side; board 16
+/// studs away, 2 % of its depth into the white side; board 16 studs away, 0.6 % of its depth into the white side; board 16
+/// studs away, 0.6 % of its depth into the dark side; board 16 studs away, 2 % of its depth into the dark side; board 28
+/// studs away, 2 % of its depth into the white side; board 28 studs away, 0.6 % of its depth into the white side; board 28
+/// studs away, 0.6 % of its depth into the dark side; board 28 studs away, 2 % of its depth into the dark side; board 40
+/// studs away, 2 % of its depth into the white side; board 40 studs away, 0.6 % of its depth into the white side; board 40
+/// studs away, 0.6 % of its depth into the dark side; board 40 studs away, 2 % of its depth into the dark side; board 60
+/// studs away, 2 % of its depth into the white side; board 60 studs away, 0.6 % of its depth into the white side; board 60
+/// studs away, 0.6 % of its depth into the dark side; board 60 studs away, 2 % of its depth into the dark side; board 110
+/// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
+/// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
+/// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-nearintensity-1/2026-12-17-233514-bc0931 (repeat 1).
+#[ignore = "known failing: 6 of 24 points differ: [-2.848, 0, -8]: [217.0, 217.0, 217.0], Studio [220.2, 220.2, 220.2]; [-2.752, 0, -8]: [111.5, 111.5, 111.5], Studio [116.8, 116.8, 116.8]; [-3.456, 0, -16]: [216.8, 216.8, 216.8], Studio [219.5, 2"]
+#[test]
+fn recorded_depthoffieldeffect_nearintensity_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
+	Case { camera: LAYOUT_4_CAMERA, parts: &LAYOUT_4, lighting, children: vec![InstanceBuilder::new("DepthOfFieldEffect").with_property("FocusDistance", 40.0f32).with_property("InFocusRadius", 5.0f32).with_property("FarIntensity", 0.0f32).with_property("NearIntensity", 1.0f32)] }.shows(&[
+		([-2.96, 0.0, -8.0], [225.0, 225.0, 225.0]),
+		([-2.848, 0.0, -8.0], [220.25, 220.25, 220.25]),
+		([-2.752, 0.0, -8.0], [116.75, 116.75, 116.75]),
+		([-2.64, 0.0, -8.0], [43.0, 43.0, 43.0]),
+		([-3.68, 0.0, -16.0], [225.0, 225.0, 225.0]),
+		([-3.456, 0.0, -16.0], [219.5, 219.5, 219.5]),
+		([-3.264, 0.0, -16.0], [110.25, 110.25, 110.25]),
+		([-3.04, 0.0, -16.0], [43.0, 43.0, 43.0]),
+		([-2.52, 0.0, -28.0], [225.0, 225.0, 225.0]),
+		([-2.128, 0.0, -28.0], [224.0, 224.0, 224.0]),
+		([-1.792, 0.0, -28.0], [61.0, 61.0, 61.0]),
+		([-1.4, 0.0, -28.0], [43.0, 43.0, 43.0]),
+		([2.0, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([2.56, 0.0, -40.0], [224.0, 224.0, 224.0]),
+		([3.04, 0.0, -40.0], [42.0, 42.0, 42.0]),
+		([3.6, 0.0, -40.0], [42.0625, 42.0625, 42.0625]),
+		([11.4, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.24, 0.0, -60.0], [224.0, 224.0, 224.0]),
+		([12.96, 0.0, -60.0], [42.1875, 42.1875, 42.1875]),
+		([13.8, 0.0, -60.0], [42.1875, 42.1875, 42.1875]),
+		([36.3, 0.0, -110.0], [224.0, 224.0, 224.0]),
+		([37.84, 0.0, -110.0], [224.0, 224.0, 224.0]),
+		([39.16, 0.0, -110.0], [42.6875, 42.6875, 42.6875]),
+		([40.7, 0.0, -110.0], [42.5625, 42.5625, 42.5625]),
+	]);
+}
