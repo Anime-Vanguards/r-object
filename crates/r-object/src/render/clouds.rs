@@ -57,7 +57,7 @@ pub struct Tuning {
 	/// Color's exponent
 	pub power: f32,
 	/// The threshold at Cover 0.3, 0.45, 0.6, 0.75 and 0.9 (clouds and clouds-horizon: each Cover's
-	/// clouded share of the views against Studio's)
+	/// clouded share of the views against Studio's; where Studio's views come from: [`generic::TUNING`])
 	pub thresholds: [f32; 5],
 	/// The extinction's scale (Density's own scale)
 	pub extinction: f32,

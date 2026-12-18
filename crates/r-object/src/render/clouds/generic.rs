@@ -8,6 +8,11 @@ use crate::scene::environment::Clouds;
 /// as measured against Studio (`clouds`, `clouds-horizon`: each Cover's clouded share of the views) on an
 /// install's volumes. r-object's own volumes ([`super::own`]) are ranked so that the same thresholds cut
 /// off a known share of them, so one set serves both.
+///
+/// Studio's views were taken by `r-object studio calibrate clouds` (2026-10-17) and `clouds-horizon` (2026-11-30):
+/// the scenes built by Luau through Studio's own MCP server in an unmodified Studio, and the viewport's pixels read
+/// with PrintWindow. The pictures are kept in the maintainers' `out/calibrate/clouds/` and `out/calibrate/clouds-horizon/`
+/// (86 and 82 files), not in the repository.
 pub const TUNING: Tuning = Tuning {
 	steps: 24.0,
 	detail: 0.13,
