@@ -28,6 +28,9 @@ pub mod job;
 pub mod lint;
 pub mod lod;
 pub(crate) mod mixer_rules;
+/// The gain a placed Sound is mixed at for its distance from the listener ([`mixer_rules::attenuation`]), for a program that
+/// shows or tests what the mixer will apply (r-interface's docs cases of Sound.RollOffMode and SoundService.RolloffScale).
+pub use mixer_rules::{RollOffMode, attenuation};
 pub mod mp4;
 pub mod nvenc;
 pub mod output;
