@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { collect, DOC_TESTS, MODULES, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
-import { validate, validateResults } from '../parity-page/render.mjs';
+import { renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
 import { ALLOWED_SOURCES, boardCategory, caseResults, percent } from './page.mjs';
 
 const frame = (group, name, side) => ({ src: `${group}/${name}.${side}.webp`, caption: side, width: 640, height: 360 });
@@ -190,10 +190,24 @@ test('r-object\'s parity data puts the documented behaviour first, then the scen
 	assert.equal(results.categories.scenes['Part shapes'].wedge.frames.length, 2);
 });
 
-test('a measured rule held to frames from a source that is not allowed is a miss, whatever its test says', () => {
+test('a measured rule held to frames from a source that is not allowed is listed apart as not measured on this page, whatever its test says', () => {
 	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
 	const rules = data.categories.find((c) => c.id === 'rendering');
-	assert.ok(rules.groups.every((g) => g.match === 0 && g.total === 1 && /^not measured: /.test(g.failing[0].note)));
+	assert.ok(rules.groups.every((g) => g.match === 0 && g.total === 0 && g.failing.length === 0 && g.unscored.length === 1 && /^not measured on this page: /.test(g.unscored[0].reason)));
+	assert.deepEqual(validate(data), []);
+});
+
+test('a category that scores nothing because its source is not allowed reads "not measured on this page" with its count, never 0%', () => {
+	const old = board([scene('shapes', 'block'), scene('shapes', 'wedge')]);
+	delete old.client.source;
+	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: old });
+	const svg = renderSummarySvg(data);
+	assert.match(svg, /Scenes 2 not measured on this page/);
+	assert.doesNotMatch(svg, /Scenes 0%/);
+	assert.match(svg, new RegExp(`Measured rules ${MODULES.length} not measured on this page`));
+	const site = renderSite(data);
+	const index = (Array.isArray(site) ? site : site.pages ?? []).find((p) => p.dir === '')?.html ?? '';
+	assert.match(index, /2 not measured on this page/);
 });
 
 test('without a board, r-object\'s parity data is the documented behaviour and the measured rules, with no results', () => {

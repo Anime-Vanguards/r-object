@@ -70,7 +70,7 @@ export const DOC_TESTS = [
 	['render::recorded_materials_tests', 'render/recorded_materials_tests.rs', 'materials'],
 ];
 
-const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again from a source CONTRIBUTING.md allows';
+const NOT_MEASURED = 'not measured on this page: its expected values were read from frames of a capture setup r-object no longer accepts as a source; its scene is being recorded again from a source CONTRIBUTING.md allows';
 
 // `ok`, `failed` or `ignored` per test name, from every log in `dir`
 // (libtest's --logfile puts an #[ignore] reason or a should_panic message between the result and the name:
@@ -434,8 +434,14 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 			const line = source.split('\n').findIndex((text) => new RegExp(`\\bfn ${fn}\\(`).test(text));
 			return { name: fn.replaceAll('_', ' '), path, ...(line >= 0 ? { line: line + 1 } : {}) };
 		};
-		const failing = tests.filter(([, result]) => !recorded || result !== 'ok').map((t) => ({ ...named(t), ...(recorded ? {} : { note: NOT_MEASURED }) }));
-		const passing = recorded ? tests.filter(([, result]) => result === 'ok').map(named) : [];
+		// (a module whose frames are not a recording from an allowed source scores nothing: its tests are listed apart as not
+		// measured on this page, counted neither as matches nor as misses, until its scenes are recorded again)
+		if (!recorded) {
+			groups.push({ name, total: 0, match: 0, failing: [], passing: [], unscored: tests.map((t) => ({ ...named(t), reason: NOT_MEASURED })) });
+			continue;
+		}
+		const failing = tests.filter(([, result]) => result !== 'ok').map(named);
+		const passing = tests.filter(([, result]) => result === 'ok').map(named);
 		groups.push({ name, total: tests.length, match: passing.length, failing, passing });
 	}
 	const documented = JSON.parse(readFileSync(join(ROOT, HERE, 'documented.json'), 'utf8'));
@@ -456,7 +462,7 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 			how: [
 				'A test matches when its pixels are within tolerance of a Roblox Studio recording of the same scene, made through the public API unless said otherwise here.',
 				...(automated.length ? [`Maintainers recorded the scenes of ${automated.join(', ')} with ${AUTOMATION_TOOL}.`] : []),
-				'Tests marked not measured were written against frames of a Roblox client taken with a capture setup r-object no longer accepts as a source. Until their scenes are recorded again from a source CONTRIBUTING.md allows, none counts as a match; the tests still guard r-object\'s pixels against regressions.',
+				'Tests listed as not measured on this page were written against frames of a Roblox client taken with a capture setup r-object no longer accepts as a source. Until their scenes are recorded again from a source CONTRIBUTING.md allows they are listed apart, as neither matches nor misses; the tests still guard r-object\'s pixels against regressions.',
 			],
 			groups,
 		}],

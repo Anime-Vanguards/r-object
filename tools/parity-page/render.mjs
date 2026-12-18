@@ -190,8 +190,16 @@ export function unscored(item) {
 	return item.groups ? item.groups.reduce((n, g) => n + unscored(g), 0) : (item.unscored?.length ?? 0);
 }
 
+// Whether every case a category or group lists as not scored is one not measured on this page (its frames came from a source
+// the engine no longer accepts): such a row says so, never a 0% or a 0 / 0
+const NOT_MEASURED_HERE = 'not measured on this page';
+function onlyNotMeasured(item) {
+	const reasons = item.groups ? item.groups.flatMap((g) => (g.unscored ?? []).map((u) => u.reason)) : (item.unscored ?? []).map((u) => u.reason);
+	return reasons.length > 0 && reasons.every((r) => String(r).startsWith(NOT_MEASURED_HERE));
+}
+
 // A row of something that scores nothing, only cases it does not score, says so in place of a 0% bar
-const scoredRow = (item, n) => (item.total === 0 && n > 0 ? { ...item, total: undefined, note: `${count(n)} not scored` } : item);
+const scoredRow = (item, n) => (item.total === 0 && n > 0 ? { ...item, total: undefined, note: `${count(n)} ${onlyNotMeasured(item.cat ?? item.g ?? item) ? NOT_MEASURED_HERE : 'not scored'}` } : item);
 
 // The line below a list that counts what the list's bars leave out
 const notScored = (n, what = '') => (n > 0 ? `<p class="more">${what}${count(n)} more not scored</p>` : '');
@@ -432,7 +440,7 @@ export function renderSite(data, results = null) {
 	for (const { cat } of catKids) {
 		const groupSlugs = slugs(cat.groups.map((g) => g.name));
 		const groupKids = cat.groups.map((g, i) => scoredRow({ g, label: esc(g.name), href: `${groupSlugs[i]}/`, match: g.match, total: g.total }, unscored(g)));
-		const catCrumb = scoredRow({ label: cat.name, ...totals(cat) }, unscored(cat));
+		const catCrumb = scoredRow({ cat, label: cat.name, ...totals(cat) }, unscored(cat));
 		// (a coverage matrix is its own page beside the groups', its folder unique among theirs)
 		const cov = cat.coverage ? coverageCrumb(cat, slugs([...cat.groups.map((g) => g.name), 'Coverage']).at(-1)) : null;
 		// (the category's own row and its groups' share one N / M width, so all their bars line up)
@@ -447,7 +455,7 @@ export function renderSite(data, results = null) {
 
 		for (const [i, { g }] of groupKids.entries()) {
 			const groupDir = `${cat.id}/${groupSlugs[i]}/`;
-			const groupCrumb = scoredRow({ label: g.name, match: g.match, total: g.total }, unscored(g));
+			const groupCrumb = scoredRow({ g, label: g.name, match: g.match, total: g.total }, unscored(g));
 			const cases = [...g.failing.map((f) => ({ ...f, passing: false })), ...(g.passing ?? []).map((p) => ({ ...p, passing: true }))];
 			// (the cases not scored take their folder names after the scored ones, so those keep theirs)
 			const caseSlugs = slugs([...cases, ...(g.unscored ?? [])].map((c) => c.name));
@@ -519,19 +527,23 @@ export function renderSummarySvg(data, theme = 'light') {
 	const c = SUMMARY_THEMES[theme];
 	if (!c) throw new Error(`renderSummarySvg: no theme ${theme}`);
 	const width = 640, top = 40, row = 52, barTop = 26, barHeight = 10;
-	const cats = data.categories.map((cat) => ({ name: cat.name, ...totals(cat) }));
+	const cats = data.categories.map((cat) => ({ name: cat.name, ...totals(cat), apart: unscored(cat), notHere: onlyNotMeasured(cat) }));
+	// (a category that scores nothing reads as its count not scored, never as 0%)
+	const figure = (t) => (t.total === 0 && t.apart > 0 ? `${count(t.apart)} ${t.notHere ? NOT_MEASURED_HERE : 'not scored'}` : `${percent(t.match, t.total)} (${count(t.match)} / ${count(t.total)})`);
 	const rows = Math.max(cats.length, 1);
 	const height = top + (rows - 1) * row + barTop + barHeight + 2;
 	const when = `${data.version ? `v${data.version}, ` : ''}${day(data.measured)}`;
 	const label = cats.length
-		? cats.map((t) => `${t.name} ${percent(t.match, t.total)} (${count(t.match)} / ${count(t.total)})`).join(', ')
+		? cats.map((t) => `${t.name} ${figure(t)}`).join(', ')
 		: 'nothing scored yet';
 	const body = cats.length ? cats.map((t, i) => {
 		const y = top + i * row;
 		const w = t.total === 0 ? 0 : (t.match / t.total) * width;
 		const fill = w > 0 ? `<rect x="0" y="${y + barTop}" width="${w.toFixed(2)}" height="${barHeight}" rx="4" fill="${STANDING_COLORS[standing(t.match, t.total)]}"/>` : '';
 		return `<text x="0" y="${y + 16}">${esc(t.name)}</text>`
-			+ `<text x="${width}" y="${y + 16}" text-anchor="end" class="f"><tspan class="b">${percent(t.match, t.total)}</tspan>  ${count(t.match)} / ${count(t.total)}</text>`
+			+ (t.total === 0 && t.apart > 0
+				? `<text x="${width}" y="${y + 16}" text-anchor="end" class="f m">${esc(figure(t))}</text>`
+				: `<text x="${width}" y="${y + 16}" text-anchor="end" class="f"><tspan class="b">${percent(t.match, t.total)}</tspan>  ${count(t.match)} / ${count(t.total)}</text>`)
 			+ `<rect x="0" y="${y + barTop}" width="${width}" height="${barHeight}" rx="4" fill="${c.track}"/>${fill}`;
 	}).join('\n') : `<text x="0" y="${top + 16}" class="m">Nothing scored yet.</text>`;
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="title">
