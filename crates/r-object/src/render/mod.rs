@@ -228,6 +228,12 @@ mod recorded_light_tests;
 #[cfg(test)]
 mod recorded_light_sources_tests;
 #[cfg(test)]
+mod recorded_scenes;
+#[cfg(test)]
+mod recorded_faces;
+#[cfg(test)]
+mod recorded_materials_tests;
+#[cfg(test)]
 mod docs_parts_tests;
 #[cfg(test)]
 mod docs_meshes_tests;
@@ -4800,7 +4806,7 @@ impl Renderer {
 			let view_lease = self.reuse.lease(&self.gpu);
 			// the worlds their ViewportFrames show: a window's drawn by this view's camera, a framed one's by
 			// its own
-			let worlds = self.render_worlds(scene, gui_plan, view, prepared.bounds, kept.map(|(kept, _)| kept), &mut stats.warnings);
+			let worlds = self.render_worlds(scene, gui_plan, &gui_textures, view, prepared.bounds, kept.map(|(kept, _)| kept), &mut stats.warnings);
 			let view_guis = self.gui_geometry(scene, gui_plan, &gui_textures, &worlds, &view_lease);
 			for draw in gui_plan {
 				let Some(gui) = scene.guis.get(draw.gui) else {
@@ -9453,7 +9459,7 @@ impl Renderer {
 		// frame's memory going round instead of doubling (a 1080p view's AO took 4-sample colour and depth
 		// as big as the main pass's, 95 MB beside them)
 		spans.mark("sky");
-		let bloom = bloom::bloom_parameters(environment, &quality);
+		let bloom = bloom::bloom_parameters(environment, &quality, height);
 		let bloom_count = bloom.level_count();
 		let bloom_on = request.bloom && request.linear_scale.is_none() && bloom_count > 0 && environment.viewport.is_none();
 		// the pipelines the passes from here on draw with, made side by side where this view is the first
@@ -9772,8 +9778,8 @@ impl Renderer {
 			let layout = if addend.is_some() { &self.pipelines.bloom_pair_layout } else { &self.pipelines.bloom_layout };
 			device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("bloom"), layout, entries: &entries })
 		};
-		// the exposed scene clamped and averaged onto the working grid (1116 px tall), the chain of
-		// half-resolution levels down (the first keeping the excess over the threshold), then back up:
+		// the exposed scene clamped and averaged onto the working grid (the picture's own pixels), the chain
+		// of half-resolution levels down (the first keeping the excess over the threshold), then back up:
 		// each level adds the coarser one, upsampled and blurred by a tent, to its own texels; the
 		// resolve samples the first level
 		let mut bloom_views: Vec<wgpu::TextureView> = Vec::new();
@@ -9784,8 +9790,9 @@ impl Renderer {
 		let mut bloom_texel = 1.0f32;
 		let mut bloom_weight = 1.0f32;
 		if bloom_on {
-			let footprint = render_height as f32 / bloom.grid_height;
-			let working = (((render_width as f32 / footprint).ceil() as u32).max(1), bloom.grid_height as u32);
+			// (a supersampled render's pixels are averaged onto the picture's: the glow is the picture's, not the render's)
+			let footprint = supersample as f32;
+			let working = (width, height);
 			bloom_texel = 2.0 * footprint;
 			// (source.w past 1: how much of the threshold's peak reads the luminance; footprint.z how much of the
 			// weighting does)

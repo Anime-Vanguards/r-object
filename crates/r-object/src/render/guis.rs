@@ -309,6 +309,14 @@ pub struct GuiTexture {
 	/// Where its texture goes once dropped: a frame's own image's, after that frame is submitted
 	/// ([`GuiUploads`])
 	recycle: Option<Arc<GuiUploads>>,
+	/// Where r-interface laid out the GUI's ViewportFrames in it (gui_files::Frames): where their worlds are drawn over it
+	/// ([`FramedDraw::place`]).
+	frames: Option<super::gui_files::Frames>,
+}
+
+/// Where r-interface laid out the ViewportFrame of `index` in a GUI's image (its texture's [`GuiTexture::frames`]).
+fn laid(texture: Option<&GuiTexture>, index: usize) -> Option<crate::scene::guis::Laid> {
+	texture.and_then(|texture| texture.frames.as_deref()).and_then(|frames| frames.get(index).copied().flatten())
 }
 
 impl Drop for GuiTexture {
@@ -712,11 +720,13 @@ fn texture_uv(key: &GuiKey, fit: &Fit, width: u32, height: u32) -> [f32; 2] {
 
 /// How far a GUI's ViewportFrames reach past the canvas, GUI pixels (left, top, right, bottom): r-object draws their worlds
 /// itself, r-interface's content does not hold them. One wholly past the canvas is not drawn (notes/render.md "Past the canvas").
-fn viewport_reach(gui: &Gui, key: &GuiKey) -> [f32; 4] {
+/// Each where r-interface laid it out (`frames`, when it said: gui_files::Frames), else where it places itself.
+fn viewport_reach(gui: &Gui, key: &GuiKey, frames: Option<&[Option<crate::scene::guis::Laid>]>) -> [f32; 4] {
 	let [width, height] = key.canvas();
 	let mut reach = [0.0f32; 4];
-	for viewport in &gui.viewports {
-		let [left, top, right, bottom] = viewport.rect_within(key.inner(), key.canvas());
+	for (index, viewport) in gui.viewports.iter().enumerate() {
+		let laid = frames.and_then(|frames| frames.get(index).copied().flatten());
+		let [left, top, right, bottom] = viewport.placed(key.inner(), laid).fractions(key.canvas());
 		if right > 0.0 && bottom > 0.0 && left < 1.0 && top < 1.0 {
 			for (side, past) in reach.iter_mut().zip([-left * width, -top * height, (right - 1.0) * width, (bottom - 1.0) * height]) {
 				*side = side.max(past);
@@ -803,23 +813,109 @@ pub(super) struct GuiDraw {
 	/// A name tag's content this view draws (scene::guis::NameTag::content: its text size, what of it);
 	/// `None`: the GUI's own.
 	tag: Option<(usize, crate::scene::guis::TagPart)>,
+	/// The number each of the GUI's viewports has in its image (scene::guis::VIEWPORT_ATTRIBUTE), by the viewport's index;
+	/// `None`: its index, the image drawn for this reading of the GUI. An older picture kept in view numbers the frames of
+	/// the GUI it was drawn for ([`Moment::put_on`]), a frame it does not know none.
+	numbers: Option<Vec<Option<usize>>>,
 }
 
 /// A framed ViewportFrame of a GUI draw (scene::guis::Framed): its world drawn by its own camera at
 /// about the size the view shows the frame, laid inside the frame's rect under what the GUI draws over
-/// it (`over`'s image; none when nothing does).
+/// it (`over`'s image; none when nothing does). Its rect is known once the GUI's image is ([`FramedDraw::place`]).
 #[derive(Clone)]
 struct FramedDraw {
 	/// Its index in the GUI's viewports.
 	viewport: usize,
+	/// How large the view shows it, wherever it is.
+	shown: Shown,
+	over: Option<GuiKey>,
+	over_snaps: Arc<[(PathBuf, Option<r_object_assets::FileSnapshot>)]>,
+}
+
+/// How large a view shows a framed ViewportFrame of its GUI: its picture's height in pixels for the frame's rect.
+#[derive(Clone, Copy)]
+enum Shown {
+	/// A SurfaceGui's: as tall as the view shows the frame's sides (projected); else (a corner behind the camera) as tall as
+	/// the GUI's image draws it.
+	Surface(SurfaceSeen),
+	/// This many pixels a GUI pixel of the frame's height: a BillboardGui's on the screen, a ScreenGui's at its GUI scale.
+	Pixels(f32),
+}
+
+/// A SurfaceGui's canvas as a view's camera sees it: the canvas's top-left corner and its two sides in the world (a point of
+/// the canvas lies at `corner + across · u + down · v` for its fractions u and v), the camera's eye, axes and near plane, its
+/// focal length in the pixels the GUI is drawn in, and the scale of the GUI's image.
+#[derive(Clone, Copy)]
+struct SurfaceSeen {
+	corner: Vec3,
+	across: Vec3,
+	down: Vec3,
+	eye: Vec3,
+	right: Vec3,
+	up: Vec3,
+	back: Vec3,
+	near: f32,
+	focal: f32,
+	scale: f32,
+}
+
+impl Shown {
+	/// The picture's height for a frame at `rect` (canvas fractions: left, top, right, bottom) and `pixels` (x, y, width, height
+	/// in GUI pixels).
+	fn height(&self, rect: [f32; 4], pixels: [f32; 4]) -> f32 {
+		match self {
+			Shown::Surface(seen) => {
+				let project = |(u, v): (f32, f32)| {
+					let relative = seen.corner + seen.across * u + seen.down * v - seen.eye;
+					let depth = -relative.dot(seen.back);
+					(depth > seen.near).then(|| glam::Vec2::new(relative.dot(seen.right) / depth, relative.dot(seen.up) / depth) * seen.focal)
+				};
+				match [(rect[0], rect[1]), (rect[2], rect[1]), (rect[0], rect[3]), (rect[2], rect[3])].map(project) {
+					[Some(a), Some(b), Some(c), Some(d)] => a.distance(c).max(b.distance(d)),
+					_ => pixels[3] * seen.scale,
+				}
+			}
+			Shown::Pixels(per) => pixels[3] * per,
+		}
+	}
+}
+
+/// Where a framed ViewportFrame's world is drawn over its GUI's image ([`FramedDraw::place`]).
+struct FramedPlace {
 	/// Its rect in canvas fractions (left, top, right, bottom).
 	rect: [f32; 4],
 	/// Its picture's size in pixels, at the frame's own proportions.
 	size: (u32, u32),
-	over: Option<GuiKey>,
-	over_snaps: Arc<[(PathBuf, Option<r_object_assets::FileSnapshot>)]>,
 	/// Its UIGradient's t over it (scene::guis::Gradient::plane).
 	plane: [f32; 3],
+	/// Its corners' radius in canvas fractions (scene::guis::Viewport::corner).
+	corner: [f32; 2],
+}
+
+impl FramedDraw {
+	/// Where its world is drawn over the GUI's image `texture` (`draw`'s own): in the rect r-interface drew the frame's
+	/// background in, which that image carries ([`GuiTexture::frames`]), so the world lies on its backdrop; without one, where
+	/// the frame places itself (scene::guis::Viewport::placed). None when the frame has no size there.
+	fn place(&self, draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, texture: Option<&GuiTexture>) -> Option<FramedPlace> {
+		let canvas = draw.key.canvas();
+		let placed = viewport.placed(draw.key.inner(), draw.number(self.viewport).and_then(|number| laid(texture, number)));
+		let rect = placed.fractions(canvas);
+		let [_, _, width, tall] = placed.rect;
+		if !(width > 0.0 && tall > 0.0) {
+			return None;
+		}
+		// at the frame's own proportions (its camera's aspect), as tall as it shows: a smaller picture
+		// stretched across a wider frame would show its world squeezed
+		let shown = self.shown.height(rect, placed.rect);
+		let fit = (MAX_TEXTURE / shown.max(shown * width / tall)).min(1.0);
+		let rows = (shown * fit).round().clamp(FRAMED_MIN, MAX_TEXTURE);
+		let columns = (rows * width / tall).round().clamp(FRAMED_MIN, MAX_TEXTURE);
+		let plane = match &viewport.kind {
+			ViewportKind::Framed(crate::scene::guis::Framed { gradient: Some(gradient), .. }) => gradient.plane([width, tall]),
+			_ => [0.0; 3],
+		};
+		Some(FramedPlace { rect, size: (columns as u32, rows as u32), plane, corner: viewport.corner(placed, canvas) })
+	}
 }
 
 /// Where canvas fractions lie in the uv of a GUI's quad: it spans its texture's extent, margins included, over 0..u and 0..v.
@@ -852,6 +948,14 @@ impl QuadPlace {
 }
 
 impl GuiDraw {
+	/// The number the GUI's viewport of `index` has in this draw's image ([`GuiDraw::numbers`]).
+	fn number(&self, index: usize) -> Option<usize> {
+		match &self.numbers {
+			None => Some(index),
+			Some(numbers) => numbers.get(index).copied().flatten(),
+		}
+	}
+
 	/// The corners of the quad an image drawn with `fit` covers: as planned for the key's own, else further out in its plane.
 	fn corners_for(&self, fit: &Fit) -> [Vec3; 4] {
 		if *fit == self.key.fit() {
@@ -896,10 +1000,9 @@ impl GuiDraw {
 /// longer than a GUI image's, at the frame's proportions.
 const FRAMED_MIN: f32 = 8.0;
 
-/// A GUI's framed ViewportFrames as a draw of it shows them: on a canvas of `canvas` GUI pixels, its
-/// image keyed as `key`, the picture's height given by `height` (the frame's rect in canvas fractions
-/// and in GUI pixels → pixels).
-fn plan_framed(gui: &Gui, canvas: [f32; 2], key: &GuiKey, height: &dyn Fn([f32; 4], [f32; 4]) -> f32) -> Vec<FramedDraw> {
+/// A GUI's framed ViewportFrames as a draw of it shows them: its image keyed as `key`, the view showing them so large
+/// (`shown`). Where each one is drawn is known with the image ([`FramedDraw::place`]).
+fn plan_framed(gui: &Gui, key: &GuiKey, shown: Shown) -> Vec<FramedDraw> {
 	gui.viewports
 		.iter()
 		.enumerate()
@@ -907,19 +1010,6 @@ fn plan_framed(gui: &Gui, canvas: [f32; 2], key: &GuiKey, height: &dyn Fn([f32; 
 			let ViewportKind::Framed(framed) = &viewport.kind else {
 				return None;
 			};
-			let layout = key.inner();
-			let rect = viewport.rect_within(layout, canvas);
-			let pixels = viewport.pixels_within(layout);
-			let (width, tall) = (pixels[2], pixels[3]);
-			if !(width > 0.0 && tall > 0.0) {
-				return None;
-			}
-			// at the frame's own proportions (its camera's aspect), as tall as it shows: a smaller picture
-			// stretched across a wider frame would show its world squeezed
-			let shown = height(rect, pixels);
-			let fit = (MAX_TEXTURE / shown.max(shown * width / tall)).min(1.0);
-			let rows = (shown * fit).round().clamp(FRAMED_MIN, MAX_TEXTURE);
-			let columns = (rows * width / tall).round().clamp(FRAMED_MIN, MAX_TEXTURE);
 			let (over, over_snaps) = match framed.over.as_ref() {
 				Some((_, base_hash)) => {
 					let (stamped, snaps) = crate::scene::guis::stamp_gui_hash(*base_hash, &framed.over_local_files);
@@ -927,8 +1017,7 @@ fn plan_framed(gui: &Gui, canvas: [f32; 2], key: &GuiKey, height: &dyn Fn([f32; 
 				}
 				None => (None, Arc::from([])),
 			};
-			let plane = framed.gradient.as_ref().map_or([0.0; 3], |gradient| gradient.plane([width, tall]));
-			Some(FramedDraw { viewport: index, rect, size: (columns as u32, rows as u32), over, over_snaps, plane })
+			Some(FramedDraw { viewport: index, shown, over, over_snaps })
 		})
 		.collect()
 }
@@ -1059,11 +1148,9 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				let [left, top, right, bottom] = key.extent();
 				// a framed ViewportFrame's picture as tall as the view shows the frame (its sides projected),
 				// else as tall as the GUI's image draws it
-				let shown = |rect: [f32; 4], pixels: [f32; 4]| match [(rect[0], rect[1]), (rect[2], rect[1]), (rect[0], rect[3]), (rect[2], rect[3])].map(|(u, v)| project(surface.point(u, v))) {
-					[Some(a), Some(b), Some(c), Some(d)] => a.distance(c).max(b.distance(d)),
-					_ => pixels[3] * key.scale(),
-				};
-				let framed = plan_framed(gui, surface.canvas, &key, &shown);
+				let origin = surface.point(0.0, 0.0);
+				let seen = SurfaceSeen { corner: origin, across: surface.point(1.0, 0.0) - origin, down: surface.point(0.0, 1.0) - origin, eye: camera.eye, right: across, up: upward, back, near: camera.near, focal, scale: key.scale() };
+				let framed = plan_framed(gui, &key, Shown::Surface(seen));
 				draws.push(GuiDraw {
 					gui: index,
 					key,
@@ -1077,6 +1164,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: None,
 					framed,
 					tag: None,
+					numbers: None,
 				});
 			}
 			GuiKind::Billboard(billboard) => {
@@ -1143,7 +1231,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				let (right_edge, bottom_edge) = (left + pixel_width + 2.0 * margin_x, top + pixel_height + 2.0 * margin_y);
 				let corner = |px: f32, py: f32| camera.eye - back * depth + right * ((px - grid_width * 0.5) * depth / focal) + up * ((grid_height * 0.5 - py) * depth / focal);
 				// a framed ViewportFrame's picture as tall as the frame is on the screen
-				let framed = plan_framed(gui, key.canvas(), &key, &|rect: [f32; 4], _| (rect[3] - rect[1]) * pixel_height);
+				let framed = plan_framed(gui, &key, Shown::Pixels(pixel_height / key.canvas()[1].max(1e-6)));
 				draws.push(GuiDraw {
 					gui: index,
 					key,
@@ -1158,6 +1246,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: None,
 					framed,
 					tag: None,
+					numbers: None,
 				});
 			}
 			GuiKind::Screen(screen) => {
@@ -1197,7 +1286,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				// probes, frames in a ScreenGui in Studio 0.747 at 1.5x: a part's edge ramps over about three
 				// device pixels); in an image smaller than Studio's view, at the pixels it covers (a picture
 				// minified would alias)
-				let framed = plan_framed(gui, key.canvas(), &key, &|_, pixels: [f32; 4]| pixels[3] * gui_scale.min(1.0));
+				let framed = plan_framed(gui, &key, Shown::Pixels(gui_scale.min(1.0)));
 				draws.push(GuiDraw {
 					gui: index,
 					key,
@@ -1211,6 +1300,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: Some(screen.display_order),
 					framed,
 					tag: None,
+					numbers: None,
 				});
 			}
 
@@ -1295,6 +1385,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 						screen: None,
 						framed: Vec::new(),
 						tag: Some((size, part)),
+						numbers: None,
 					});
 				}
 			}
@@ -1322,6 +1413,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: Some(i32::MAX),
 					framed: Vec::new(),
 					tag: None,
+					numbers: None,
 				});
 			}
 		}
@@ -1643,13 +1735,16 @@ struct Moment {
 	key: GuiKey,
 	/// By the frame's index in the GUI's viewports.
 	overs: Vec<(usize, Option<GuiKey>)>,
+	/// The frames of the GUI's viewports then, by index: what its image numbers so (scene::guis::VIEWPORT_ATTRIBUTE).
+	frames: Vec<rbx_dom_weak::types::Ref>,
 	textures: Vec<(GuiKey, Arc<GuiTexture>)>,
 	sampled: Instant,
 }
 
 impl Moment {
-	fn of(draw: &GuiDraw, sampled: Instant) -> Self {
-		Self { key: draw.key, overs: draw.framed.iter().map(|framed| (framed.viewport, framed.over)).collect(), textures: Vec::new(), sampled }
+	fn of(draw: &GuiDraw, gui: &Gui, sampled: Instant) -> Self {
+		let frames = gui.viewports.iter().map(|viewport| viewport.frame).collect();
+		Self { key: draw.key, overs: draw.framed.iter().map(|framed| (framed.viewport, framed.over)).collect(), frames, textures: Vec::new(), sampled }
 	}
 
 	/// Takes its images out of `found`; whether its own is there. What draws
@@ -1662,16 +1757,20 @@ impl Moment {
 
 	/// `draw` with these images: on today's quad, over today's worlds. Every
 	/// frame's world stays in view: one the picture does not know yet has nothing
-	/// drawn over it until the next.
-	fn put_on(&self, draw: &mut GuiDraw, textures: &mut GuiTextures) {
+	/// drawn over it until the next. Each frame is known by itself, not its
+	/// place: the picture's own frames' worlds lie where it drew their
+	/// backgrounds, whatever frames came or went since.
+	fn put_on(&self, draw: &mut GuiDraw, gui: &Gui, textures: &mut GuiTextures) {
 		// A moving billboard can change resolution every frame. Map the
 		// picture's margins onto today's canvas.
 		if draw.key.extent() != self.key.extent() {
 			draw.corners = draw.corners_in(self.key.extent());
 		}
 		draw.key = self.key;
-		for framed in &mut draw.framed {
-			framed.over = self.overs.iter().find(|(viewport, _)| *viewport == framed.viewport).and_then(|(_, over)| *over);
+		draw.numbers = Some(gui.viewports.iter().map(|viewport| self.frames.iter().position(|frame| *frame == viewport.frame)).collect());
+		for at in 0..draw.framed.len() {
+			let number = draw.number(draw.framed[at].viewport);
+			draw.framed[at].over = number.and_then(|number| self.overs.iter().find(|(viewport, _)| *viewport == number)).and_then(|(_, over)| *over);
 		}
 		textures.extend(self.textures.iter().cloned());
 	}
@@ -1755,7 +1854,7 @@ impl WindowGuis {
 			};
 			let display = next.entry(id).or_insert_with_key(|id| self.displays.remove(id).unwrap_or_default());
 			if !cold {
-				let mut picture = Moment::of(draw, now);
+				let mut picture = Moment::of(draw, gui, now);
 				if picture.fill(&textures) {
 					display.picture = Some(picture);
 				}
@@ -1763,7 +1862,7 @@ impl WindowGuis {
 				display.failed = false;
 			} else {
 				if self.pending.is_none() {
-					display.request = Some(Moment::of(draw, now));
+					display.request = Some(Moment::of(draw, gui, now));
 				}
 				if let Some(picture) = &display.picture {
 					let age = now.duration_since(picture.sampled);
@@ -1772,7 +1871,7 @@ impl WindowGuis {
 						oldest = oldest.max(age);
 						// Two displays asking for the same new content may
 						// have different previous pictures. Keep their real keys.
-						picture.put_on(draw, &mut textures);
+						picture.put_on(draw, gui, &mut textures);
 						*shown.last_mut().expect("pushed above") = true;
 					} else {
 						display.picture = None;
@@ -1892,7 +1991,7 @@ impl Renderer {
 			}
 		};
 		let fit = image.fit.unwrap_or_else(|| key.fit());
-		Ok(GuiTexture { texture, group, uv: texture_uv(key, &fit, width, height), fit, recycle: recycle.cloned() })
+		Ok(GuiTexture { texture, group, uv: texture_uv(key, &fit, width, height), fit, recycle: recycle.cloned(), frames: image.frames.clone() })
 	}
 
 	/// Encodes premultiply passes directly from `atlas` into one [`GuiTexture`] per `(key, (w, h), origin)` cell
@@ -2020,7 +2119,8 @@ impl Renderer {
 				pass.draw(0..3, 0..1);
 			}
 			let texture = GpuTexture::whole(raw, view, width, height, [true, false, false], u64::from(width) * u64::from(height) * 4);
-			made.push(GuiTexture { texture, group, uv: texture_uv(key, &fit, width, height), fit, recycle: recycle.clone() });
+			// (where r-interface laid out its frames: said with its atlas's report, render_with)
+			made.push(GuiTexture { texture, group, uv: texture_uv(key, &fit, width, height), fit, recycle: recycle.clone(), frames: None });
 		}
 		Ok(made)
 	}
@@ -2058,7 +2158,8 @@ impl Renderer {
 		for (atlas, list) in groups {
 			let spec: Vec<AtlasCellSpec<'_>> = list.iter().map(|&(_, cell)| cell).collect();
 			let made = self.encode_atlas_cells(&mut encoder, atlas, &spec)?;
-			for ((index, _), texture) in list.into_iter().zip(made) {
+			for ((index, _), mut texture) in list.into_iter().zip(made) {
+				texture.frames = items[index].1.frames.clone();
 				slots[index] = Some(texture);
 			}
 		}
@@ -2092,7 +2193,8 @@ impl Renderer {
 					None => match gui.solid.filter(|_| key.inset().is_none() && Arc::ptr_eq(content, &gui.content)) {
 						Some(rgba) => {
 							if let Ok(mut image) = GuiImage::from_rgba(1, 1, rgba.to_vec()) {
-								image.fit = Some(key.fit_reaching(viewport_reach(gui, &key))).filter(|fit| *fit != key.fit());
+								// (drawn without r-interface: no layout object in it, its frames where they place themselves)
+								image.fit = Some(key.fit_reaching(viewport_reach(gui, &key, None))).filter(|fit| *fit != key.fit());
 								images.insert(key, (Arc::new(image), true));
 							} else {
 								missing.push((frame, key, gui, content, snaps));
@@ -2268,6 +2370,7 @@ impl Renderer {
 					match made {
 						Ok(mut image) => {
 							image.fit = (fit != key.fit()).then_some(fit);
+							image.frames = piece.frames;
 							let writing = Instant::now();
 							let file = directory.join(key.file_name());
 							let bytes = image.file_bytes();
@@ -2355,7 +2458,9 @@ impl Renderer {
 				.zip(&drawn_with)
 				.map(|((key, gui, content, snaps), fit)| {
 					let dom = (key.inset().is_none() && Arc::ptr_eq(content, &gui.content)).then(|| gui.dom.clone()).flatten();
-					r_interface::Request { content: laid_out(key, content), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui) }
+					// (the GUI's own content numbers its frames; what draws over one numbers none)
+					let frames = if Arc::ptr_eq(content, &gui.content) { gui.viewports.len() } else { 0 };
+					r_interface::Request { content: laid_out(key, content), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui), frames }
 				})
 				.collect();
 			let (pieces, report) = r_interface::render_with(&r_interface, &requests, scales.0, scales.1, &directory, offline, |encoder, atlas, offset, sizes, cells| {
@@ -2367,12 +2472,18 @@ impl Renderer {
 			})?;
 			let mut drawn = Vec::new();
 			let reaches = report.reaches.into_iter().chain(std::iter::repeat(None));
-			for ((((key, gui, ..), piece), fit), reach) in members.iter().zip(pieces).zip(&drawn_with).zip(reaches) {
+			let laid = report.frames.into_iter().chain(std::iter::repeat(None));
+			for (((((key, gui, ..), mut piece), fit), reach), frames) in members.iter().zip(pieces).zip(&drawn_with).zip(reaches).zip(laid) {
+				// (where r-interface laid out its ViewportFrames goes with the image their backgrounds are in)
+				match &mut piece {
+					r_interface::Rendered::Image(image) => image.frames = frames.clone(),
+					r_interface::Rendered::Direct { texture, .. } => texture.frames = frames.clone(),
+				}
 				// what its content needs: the key's own fit from an r-interface that does not say
 				let wanted = reach.map_or_else(
 					|| key.fit(),
 					|reach| {
-						let framed = viewport_reach(gui, key);
+						let framed = viewport_reach(gui, key, frames.as_deref());
 						let reach: [f32; 4] = std::array::from_fn(|side| reach[side].max(framed[side]));
 						let wanted = key.fit_reaching(reach);
 						self.gui_reaches.note(gui, wanted != key.fit(), reach);
@@ -2615,7 +2726,7 @@ impl Renderer {
 					}
 				};
 				let fit = image.fit.unwrap_or_else(|| key.fit());
-				made.push((key, cached, GuiTexture { texture, group, uv: texture_uv(&key, &fit, width, height), fit, recycle: recycle.cloned() }));
+				made.push((key, cached, GuiTexture { texture, group, uv: texture_uv(&key, &fit, width, height), fit, recycle: recycle.cloned(), frames: image.frames.clone() }));
 			}
 			for (key, cached, texture) in made {
 				let texture = if cached { self.gui_textures.get_or_load(&key, || Ok(texture)) } else { Ok(Arc::new(texture)) };
@@ -2829,13 +2940,16 @@ impl Renderer {
 	/// The worlds a view's GUIs show (scene::guis::Viewport), by the draw's index: a window's drawn by
 	/// this view's camera, at the view's size, transparent where it draws nothing; each framed
 	/// ViewportFrame's by its own camera, at the size the view shows it. Problems go into `warnings`.
-	pub(super) fn render_worlds(&self, scene: &Scene, draws: &[GuiDraw], request: &ViewRequest, bounds: Option<(Vec3, Vec3)>, clip: Option<&super::ClipKept>, warnings: &mut Vec<String>) -> HashMap<usize, Worlds> {
+	#[allow(clippy::too_many_arguments)]
+	pub(super) fn render_worlds(&self, scene: &Scene, draws: &[GuiDraw], textures: &HashMap<GuiKey, Arc<GuiTexture>>, request: &ViewRequest, bounds: Option<(Vec3, Vec3)>, clip: Option<&super::ClipKept>, warnings: &mut Vec<String>) -> HashMap<usize, Worlds> {
 		let mut worlds: HashMap<usize, Worlds> = HashMap::new();
 		let world_clip = |key: String| clip.map(|clip| self.world_clip(clip, key));
 		for (index, draw) in draws.iter().enumerate() {
 			let Some(gui) = scene.guis.get(draw.gui) else {
 				continue;
 			};
+			// (the image the frames' backgrounds are drawn in: where r-interface laid them out)
+			let texture = textures.get(&draw.key).map(Arc::as_ref);
 			for (at, framed) in draw.framed.iter().enumerate() {
 				let Some(viewport) = gui.viewports.get(framed.viewport) else {
 					continue;
@@ -2843,9 +2957,12 @@ impl Renderer {
 				let ViewportKind::Framed(frame) = &viewport.kind else {
 					continue;
 				};
+				let Some(place) = framed.place(draw, viewport, texture) else {
+					continue;
+				};
 				let picture = ViewRequest {
-					width: framed.size.0,
-					height: framed.size.1,
+					width: place.size.0,
+					height: place.size.1,
 					camera: frame.instance.map_or(super::camera::CameraSpec::CFrame { components: frame.camera, fov: frame.fov, near: None }, super::camera::CameraSpec::Instance),
 					background: super::Background::Transparent,
 					msaa: request.msaa,
@@ -2875,9 +2992,10 @@ impl Renderer {
 				}
 			}
 			let windows = gui.viewports.iter().filter(|viewport| viewport.kind == ViewportKind::Window).count();
-			let (Some(viewport), GuiKind::Surface(surface)) = (gui.viewports.iter().find(|viewport| viewport.kind == ViewportKind::Window), &gui.kind) else {
+			let (Some(at), GuiKind::Surface(_)) = (gui.viewports.iter().position(|viewport| viewport.kind == ViewportKind::Window), &gui.kind) else {
 				continue;
 			};
+			let viewport = &gui.viewports[at];
 			if draw.overlay {
 				warnings.push(format!("{}: an AlwaysOnTop window (its world not drawn)", gui.path));
 				continue;
@@ -2925,7 +3043,9 @@ impl Renderer {
 					{
 						let view = texture.create_view(&Default::default());
 						let share_view = image.opaque_share.as_ref().map(|share| share.create_view(&Default::default()));
-						worlds.entry(index).or_default().window = Some(Window { texture, view, share: image.opaque_share, share_view, rect: viewport.rect(surface.canvas), tint: viewport.tint, corner: viewport.corner(surface.canvas) });
+						// (in the rect r-interface drew the frame's background in, as a framed one)
+						let (placed, canvas) = (viewport.placed(draw.key.inner(), draw.number(at).and_then(|number| laid(textures.get(&draw.key).map(Arc::as_ref), number))), draw.key.canvas());
+						worlds.entry(index).or_default().window = Some(Window { texture, view, share: image.opaque_share, share_view, rect: placed.fractions(canvas), tint: viewport.tint, corner: viewport.corner(placed, canvas) });
 					}
 				}
 				Err(error) => warnings.push(format!("{}: its window's world not drawn ({error:#})", gui.path)),
@@ -2979,6 +3099,10 @@ impl Renderer {
 				let Some(viewport) = scene.guis.get(draw.gui).and_then(|gui| gui.viewports.get(framed.viewport)) else {
 					continue;
 				};
+				// (where render_worlds drew its picture for: the rect of its background in the GUI's image)
+				let Some(placed) = framed.place(draw, viewport, Some(texture.as_ref())) else {
+					continue;
+				};
 				// what draws over it: its own image (a missing one, r-interface having failed, as nothing), on a quad of its own when
 				// that image holds the canvas otherwise than the GUI's
 				let over = framed.over.and_then(|key| textures.get(&key)).cloned();
@@ -2986,11 +3110,11 @@ impl Renderer {
 					Some(over) => (QuadPlace::of(draw, over), quad(over)),
 					None => (QuadPlace::of(draw, texture), own.clone()),
 				};
-				let mut corner = place.corner(viewport.corner_within(draw.key.inner(), draw.key.canvas()));
+				let mut corner = place.corner(placed.corner);
 				// its Rotation, and the quad's pixels per uv across over down (it turns in the canvas's pixels)
 				corner[2] = viewport.rotation.to_radians();
 				corner[3] = place.pixels_across_over_down(draw.key.canvas());
-				let mut uniform = WindowUniform { rect: place.rect(framed.rect), tint: viewport.tint, plane: [framed.plane[0], framed.plane[1], framed.plane[2], 0.0], mode: [1.0, 0.0, 0.0, 0.0], corner, ..Default::default() };
+				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [1.0, 0.0, 0.0, 0.0], corner, ..Default::default() };
 				if let ViewportKind::Framed(crate::scene::guis::Framed { gradient: Some(gradient), .. }) = &viewport.kind {
 					uniform.mode = [1.0, gradient.colors.len() as f32, gradient.transparency.len() as f32, 0.0];
 					for (slot, (time, color)) in uniform.colors.iter_mut().zip(&gradient.colors) {
@@ -3435,7 +3559,7 @@ mod tests {
 		let atlas = Arc::new(atlas);
 		let cells: [([u32; 2], (u32, u32)); 3] = [([0, 0], (256, 256)), ([13, 201], (40, 59)), ([255, 0], (1, 260))];
 		let keys: Vec<GuiKey> = cells.iter().enumerate().map(|(index, (_, (w, h)))| GuiKey::new(index as u64, [*w as f32, *h as f32], 1.0, true)).collect();
-		let images: Vec<r_interface::Image> = cells.iter().map(|(at, (w, h))| r_interface::Image { width: *w, height: *h, rgba: Vec::new(), texture: Some(r_interface::AtlasCell { atlas: atlas.clone(), at: *at }), stable: true }).collect();
+		let images: Vec<r_interface::Image> = cells.iter().map(|(at, (w, h))| r_interface::Image { width: *w, height: *h, rgba: Vec::new(), texture: Some(r_interface::AtlasCell { atlas: atlas.clone(), at: *at }), stable: true, frames: None }).collect();
 		let textures = renderer.gui_textures_on_gpu(keys.iter().map(|key| (key, key.fit())).zip(&images)).expect("textures made");
 		let direct_spec: Vec<AtlasCellSpec> = keys.iter().zip(&cells).map(|(key, (at, size))| ((key, key.fit()), *size, *at)).collect();
 		let direct_textures = renderer.gui_textures_from_atlas(atlas.as_ref(), &direct_spec).expect("direct textures made");
@@ -3627,7 +3751,7 @@ mod tests {
 			max_distance: 0.0,
 			clips: false,
 			z_index_behavior: 1,
-			viewports: vec![Viewport { placement: vec![frame], tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, rotation: 0.0 }],
+			viewports: vec![Viewport { placement: vec![frame], tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, rotation: 0.0, frame: rbx_dom_weak::types::Ref::none() }],
 			solid: None,
 			scale_invariant: false,
 		};
@@ -3638,11 +3762,13 @@ mod tests {
 		let [framed] = draws[0].framed.as_slice() else {
 			panic!("one framed ViewportFrame");
 		};
-		assert!(framed.rect.iter().zip([0.05, 0.1, 0.95, 0.9]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", framed.rect);
+		// (where it places itself: no image of the GUI says otherwise)
+		let place = framed.place(&draws[0], &scene.guis[0].viewports[framed.viewport], None).expect("a frame of some size");
+		assert!(place.rect.iter().zip([0.05, 0.1, 0.95, 0.9]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", place.rect);
 		// as tall as the frame shows (0.8 of 6 studs 20 studs off at a 40-degree field: 0.8 of 297 pixels),
 		// at its own proportions (0.9 x 8 by 0.8 x 6 studs)
 		let tall = 0.8 * (6.0 * 720.0 * 0.5 / 20f32.to_radians().tan() / 20.0).round();
-		assert_eq!(framed.size, ((tall.round() * 7.2 / 4.8).round() as u32, tall.round() as u32));
+		assert_eq!(place.size, ((tall.round() * 7.2 / 4.8).round() as u32, tall.round() as u32));
 		// what draws over it: an image of its own, the GUI's canvas and scale
 		assert_eq!(framed.over, Some(GuiKey { content: 99, ..draws[0].key }));
 		assert_eq!(draws[0].keys().collect::<Vec<_>>(), [draws[0].key, GuiKey { content: 99, ..draws[0].key }]);
@@ -3663,6 +3789,7 @@ mod tests {
 			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, over_local_files: Vec::new(), gradient: None }),
 			corner_radius: None,
 			rotation: 0.0,
+			frame: rbx_dom_weak::types::Ref::none(),
 		};
 		let gui = |inset: bool| Gui {
 			path: "PlayerGui.View".into(),
@@ -3691,12 +3818,14 @@ mod tests {
 			let [draw] = draws.as_slice() else {
 				panic!("one ScreenGui");
 			};
-			let sizes: Vec<(u32, u32)> = draw.framed.iter().map(|framed| framed.size).collect();
+			let place = |framed: &FramedDraw| framed.place(draw, &scene.guis[0].viewports[framed.viewport], None).expect("a frame of some size");
+			let sizes: Vec<(u32, u32)> = draw.framed.iter().map(|framed| place(framed).size).collect();
 			// (5120 x 1440: the whole frame's 2646 x 744 GUI pixels drawn 2048 x 576, its proportions kept)
 			assert_eq!(sizes, [whole, half], "{width} x {height}, inset {inset}");
 			// (in the canvas of the whole view its image covers, from the top bar's foot down when inset)
 			let top = if inset { 58.0 * draw.key.scale() / height as f32 } else { 0.0 };
-			assert!(draw.framed[1].rect.iter().zip([0.5, top, 1.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", draw.framed[1].rect);
+			let rect = place(&draw.framed[1]).rect;
+			assert!(rect.iter().zip([0.5, top, 1.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-5), "{rect:?}");
 			assert!(draw.overlay && draw.screen == Some(-5));
 		}
 	}
@@ -4169,6 +4298,7 @@ mod tests {
 				screen: None,
 				framed: Vec::new(),
 				tag: None,
+				numbers: None,
 			};
 			assert_eq!(draw.corners_for(&key.fit_reaching([0.0; 4])), draw.corners, "a GUI that fits: the quad as planned");
 			for side in 0..4 {
@@ -4341,7 +4471,8 @@ mod tests {
 				panic!("one framed ViewportFrame");
 			};
 			let expected = [(origin[0] + 10.0) / 800.0, (origin[1] + 20.0) / 600.0, (origin[0] + 110.0) / 800.0, (origin[1] + 70.0) / 600.0];
-			assert!(framed.rect.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "ScreenInsets {insets}: {:?}, not {expected:?}", framed.rect);
+			let rect = framed.place(draw, &scene.guis[0].viewports[framed.viewport], None).expect("a frame of some size").rect;
+			assert!(rect.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "ScreenInsets {insets}: {rect:?}, not {expected:?}");
 		}
 	}
 
@@ -4399,7 +4530,7 @@ mod tests {
 		let work = dir.join("work");
 		let reqs: Vec<r_interface::Request> = draws_for_race
 			.iter()
-			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]) })
+			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]), frames: 0 })
 			.collect();
 		let (staged_race, stable_race) = r_interface::stage_local_files(&reqs, &work);
 		assert_eq!(stable_race, vec![false, false], "moving file between plan() and r-interface staging must be marked unstable");
@@ -4409,7 +4540,7 @@ mod tests {
 		let draws_settled = plan(&scene, &camera, &request);
 		let reqs_settled: Vec<r_interface::Request> = draws_settled
 			.iter()
-			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]) })
+			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]), frames: 0 })
 			.collect();
 		let (staged_a, stable_a) = r_interface::stage_local_files(&reqs_settled, &work);
 		assert_eq!(stable_a, vec![true, true], "unchanged file must be marked stable");
@@ -5033,15 +5164,18 @@ mod tests {
 		};
 		let camera = view.camera.place(None, 64, 64);
 		let image = || Arc::new(GuiImage::from_rgba(1, 1, vec![255; 4]).unwrap());
+		// (each frame itself, the same from draw to draw)
+		let ids = [rbx_dom_weak::types::Ref::new(), rbx_dom_weak::types::Ref::new()];
 		let frames = |count: u64, over: u64| -> Vec<Viewport> {
 			(0..count)
-				.map(|_| Viewport {
+				.map(|index| Viewport {
 					kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, instance: None, over: Some((Arc::new(Vec::new()), over)), over_local_files: Vec::new(), gradient: None }),
 					placement: vec![Placement { size: [1.0, 0.0, 1.0, 0.0], position: [0.0; 4], anchor: [0.0; 2] }],
 					tint: [1.0; 4],
 					scene: Arc::new(Scene::default()),
 					corner_radius: None,
 					rotation: 0.0,
+					frame: ids[index as usize],
 				})
 				.collect()
 		};
@@ -5307,5 +5441,270 @@ mod tests {
 		assert!(!draw_batches_on_caller(true, false));
 		assert!(!draw_batches_on_caller(false, true));
 		assert!(!draw_batches_on_caller(false, false));
+	}
+
+	/// Where a frame of [`laid_out_frames`] has its background drawn (x, y, width, height in GUI pixels), the UIScale over it,
+	/// and its part's colour.
+	type LaidOutFrame = ([f32; 4], f32, [u8; 3]);
+
+	/// The scenes of ViewportFrames placed by layout objects: a ScreenGui holding grey ViewportFrames, each frame's world a lit
+	/// 4-stud part in a colour of its own seen from (0, 0, 10) at a field of 40 degrees, in an 800 x 600 view at a GUI pixel a
+	/// pixel. With each one, where its frames' backgrounds are drawn by the documented rules of the layout objects (x, y,
+	/// width, height in GUI pixels), the UIScale over each, and each one's part colour. The holders draw nothing.
+	fn laid_out_frames(case: &str) -> (Scene, Vec<LaidOutFrame>) {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{CFrame, Color3, Enum, Matrix3, UDim, UDim2, Variant, Vector2, Vector3};
+
+		const RED: [u8; 3] = [255, 0, 0];
+		const BLUE: [u8; 3] = [0, 0, 255];
+		let mut model = ModelBuilder::new("Scene");
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+		let screen = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_name("Slots"));
+		let at = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let holder = |model: &mut ModelBuilder, position: UDim2, size: UDim2| {
+			model.child(screen, InstanceBuilder::new("Frame").with_property("Position", position).with_property("Size", size).with_property("BackgroundTransparency", 1.0f32).with_property("BorderSizePixel", 0i32))
+		};
+		let frame = |model: &mut ModelBuilder, parent, name: &str, position: UDim2, size: UDim2, color: [u8; 3]| {
+			let frame = model.child(
+				parent,
+				InstanceBuilder::new("ViewportFrame")
+					.with_name(name)
+					.with_property("Position", position)
+					.with_property("Size", size)
+					.with_property("BackgroundColor3", Color3::new(0.5, 0.5, 0.5))
+					.with_property("BorderSizePixel", 0i32),
+			);
+			let part = model.part(&PartSpec { name: "Block".into(), size: glam::Vec3::splat(4.0), color, cast_shadow: false, ..Default::default() });
+			model.dom.transfer_within(part, frame);
+			let camera = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 10.0), Matrix3::identity())).with_property("FieldOfView", 40.0f32));
+			model.set(frame, "CurrentCamera", Variant::Ref(camera));
+			frame
+		};
+		let list = |padding: i32| InstanceBuilder::new("UIListLayout").with_property("FillDirection", Enum::from_u32(0)).with_property("Padding", UDim::new(0.0, padding)).with_property("SortOrder", Enum::from_u32(0));
+		let expected = match case {
+			// placed by its own Position
+			"control" => {
+				frame(&mut model, screen, "Control", at(100, 100), at(120, 120), RED);
+				vec![([100.0, 100.0, 120.0, 120.0], 1.0, RED)]
+			}
+			// a horizontal list sorted by name, padding 20: A first
+			"list" => {
+				let row = holder(&mut model, at(100, 100), at(400, 140));
+				model.child(row, list(20));
+				frame(&mut model, row, "B", at(0, 0), at(120, 120), RED);
+				frame(&mut model, row, "A", at(0, 0), at(120, 120), BLUE);
+				vec![([240.0, 100.0, 120.0, 120.0], 1.0, RED), ([100.0, 100.0, 120.0, 120.0], 1.0, BLUE)]
+			}
+			// two 120 px cells, cell padding 20, whatever the frames' own size
+			"grid" => {
+				let grid = holder(&mut model, at(100, 100), at(400, 140));
+				model.child(grid, InstanceBuilder::new("UIGridLayout").with_property("CellSize", at(120, 120)).with_property("CellPadding", at(20, 20)).with_property("SortOrder", Enum::from_u32(0)));
+				frame(&mut model, grid, "G1", at(0, 0), at(60, 60), RED);
+				frame(&mut model, grid, "G2", at(0, 0), at(60, 60), BLUE);
+				vec![([100.0, 100.0, 120.0, 120.0], 1.0, RED), ([240.0, 100.0, 120.0, 120.0], 1.0, BLUE)]
+			}
+			// padding left and top 20
+			"padding" => {
+				let padded = holder(&mut model, at(100, 100), at(200, 200));
+				model.child(padded, InstanceBuilder::new("UIPadding").with_property("PaddingLeft", UDim::new(0.0, 20)).with_property("PaddingTop", UDim::new(0.0, 20)));
+				frame(&mut model, padded, "Padded", at(0, 0), at(120, 120), RED);
+				vec![([120.0, 120.0, 120.0, 120.0], 1.0, RED)]
+			}
+			// a 240 px frame in a container scaled by half: drawn 120 px, its world too
+			"scale" => {
+				let scaled = holder(&mut model, at(100, 100), at(240, 240));
+				model.child(scaled, InstanceBuilder::new("UIScale").with_property("Scale", 0.5f32));
+				frame(&mut model, scaled, "Scaled", at(0, 0), at(240, 240), RED);
+				vec![([100.0, 100.0, 120.0, 120.0], 0.5, RED)]
+			}
+			// 160 x 80 squared by its constraint (FitWithinMaxSize): 80 x 80
+			"aspect" => {
+				let squared = frame(&mut model, screen, "Squared", at(100, 100), at(160, 80), RED);
+				model.child(squared, InstanceBuilder::new("UIAspectRatioConstraint").with_property("AspectRatio", 1.0f32));
+				vec![([100.0, 100.0, 80.0, 80.0], 1.0, RED)]
+			}
+			// a holder of no size of its own grown to its frame (AutomaticSize XY), anchored at its middle
+			"automatic" => {
+				let grown = holder(&mut model, at(400, 300), at(0, 0));
+				model.set(grown, "AnchorPoint", Vector2::new(0.5, 0.5));
+				model.set(grown, "AutomaticSize", Enum::from_u32(3));
+				frame(&mut model, grown, "Held", at(0, 0), at(120, 120), RED);
+				vec![([340.0, 240.0, 120.0, 120.0], 1.0, RED)]
+			}
+			// a row of slots in such a holder anchored at its bottom middle: 260 x 120 ending at the view's foot
+			"row" => {
+				let grown = holder(&mut model, at(400, 600), at(0, 0));
+				model.set(grown, "AnchorPoint", Vector2::new(0.5, 1.0));
+				model.set(grown, "AutomaticSize", Enum::from_u32(3));
+				model.child(grown, list(20));
+				frame(&mut model, grown, "R1", at(0, 0), at(120, 120), RED);
+				frame(&mut model, grown, "R2", at(0, 0), at(120, 120), BLUE);
+				vec![([270.0, 480.0, 120.0, 120.0], 1.0, RED), ([410.0, 480.0, 120.0, 120.0], 1.0, BLUE)]
+			}
+			other => panic!("no case {other}"),
+		};
+		let scene = crate::scene::extract::extract(&model.into_document());
+		assert_eq!((scene.guis.len(), scene.guis[0].viewports.len()), (1, expected.len()), "{case}: {:?}", scene.warnings);
+		(scene, expected)
+	}
+
+	const LAID_OUT_CASES: [&str; 8] = ["control", "list", "grid", "padding", "scale", "aspect", "automatic", "row"];
+
+	/// The view of [`laid_out_frames`]: 800 x 600 over black, a GUI pixel a pixel.
+	fn laid_out_view() -> ViewRequest {
+		use crate::render::camera::CameraSpec;
+		ViewRequest { width: 800, height: 600, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 40.0 }, background: super::super::Background::Color([0.0; 3]), bloom: false, gui_scale: Some(1.0), ..Default::default() }
+	}
+
+	/// Which of a [`laid_out_frames`] scene's frames a viewport is: by its part's colour.
+	fn laid_out_index(viewport: &crate::scene::guis::Viewport, expected: &[LaidOutFrame]) -> usize {
+		let color = viewport.scene.parts[0].color;
+		expected.iter().position(|(_, _, own)| (glam::Vec3::new(own[0] as f32, own[1] as f32, own[2] as f32) / 255.0 - color).abs().max_element() < 0.01).expect("a frame of the case")
+	}
+
+	/// In an image of a [`laid_out_frames`] scene, each frame's grey background is where `expected` says, and its part's colour
+	/// lies inside it alone: centred in it, as tall as the 4-stud face 8 studs off at 40 degrees shows in the frame (0.687 of
+	/// it), so a world drawn at another place or size (a list's other slot, a scaled frame's full size) fails.
+	fn assert_worlds_on_backdrops(rgba: &[u8], expected: &[LaidOutFrame], case: &str) {
+		let width = 800usize;
+		let pixel = |x: usize, y: usize| -> [i32; 3] { std::array::from_fn(|channel| rgba[(y * width + x) * 4 + channel] as i32) };
+		let grey = |p: [i32; 3]| (p[0] - p[1]).abs() < 10 && (p[1] - p[2]).abs() < 10 && (100..160).contains(&p[0]);
+		for ([x, y, w, h], _, color) in expected {
+			let (x, y, w, h) = (*x as usize, *y as usize, *w as usize, *h as usize);
+			// the background, its corners in and just outside them the view's black
+			for (cx, cy) in [(x + 3, y + 3), (x + w - 4, y + 3), (x + 3, y + h - 4), (x + w - 4, y + h - 4)] {
+				assert!(grey(pixel(cx, cy)), "{case}: the background of the frame at {x}, {y} at {cx}, {cy}: {:?}", pixel(cx, cy));
+			}
+			for (cx, cy) in [(x - 3, y + h / 2), (x + w + 2, y + h / 2), (x + w / 2, y.saturating_sub(3)), (x + w / 2, (y + h + 2).min(599))] {
+				assert!(!grey(pixel(cx, cy)) || y + h >= 600, "{case}: past the frame at {x}, {y} at {cx}, {cy}: {:?}", pixel(cx, cy));
+			}
+			// its part: every pixel of its colour inside the frame, centred, at the frame's size
+			let own = |p: [i32; 3]| (0..3).all(|channel| if color[channel] > 128 { p[channel] > 150 } else { p[channel] < 90 });
+			let (mut low, mut high) = ([usize::MAX; 2], [0usize; 2]);
+			for py in 0..600 {
+				for px in 0..width {
+					if own(pixel(px, py)) {
+						(low, high) = ([low[0].min(px), low[1].min(py)], [high[0].max(px), high[1].max(py)]);
+					}
+				}
+			}
+			assert!(low[0] <= high[0], "{case}: no part of colour {color:?}");
+			assert!(low[0] + 1 >= x && low[1] + 1 >= y && high[0] <= x + w && high[1] <= y + h, "{case}: the part of colour {color:?} at {low:?}..{high:?}, past its frame at {x}, {y}, {w} x {h}");
+			let (across, down) = ((low[0] + high[0] + 1) as f32 / 2.0, (low[1] + high[1] + 1) as f32 / 2.0);
+			assert!((across - (x as f32 + w as f32 / 2.0)).abs() <= 2.0 && (down - (y as f32 + h as f32 / 2.0)).abs() <= 2.0, "{case}: the part of colour {color:?} centred at {across}, {down}, not its frame's middle");
+			let tall = (high[1] + 1 - low[1]) as f32;
+			let face = 4.0 / (2.0 * 8.0 * 20f32.to_radians().tan()) * h as f32;
+			assert!((tall - face).abs() <= 3.0, "{case}: the part of colour {color:?} {tall} pixels tall, not {face} (its frame's {h})");
+		}
+	}
+
+	/// A framed ViewportFrame's world is drawn where the GUI's image says r-interface laid the frame out (gui_files::Frames),
+	/// which is where its background is in that image: a UIListLayout's or UIGridLayout's slot, inside a UIPadding, at a
+	/// UIScale's size, at a UIAspectRatioConstraint's, in an AutomaticSize holder. Before, each world went where the frame's
+	/// own Size, Position and AnchorPoint put it: a list's two worlds in its first slot, a scaled frame's at full size. The
+	/// images here are the test's own, with the backgrounds where the layout objects' documented rules put them.
+	#[test]
+	fn a_framed_world_is_drawn_where_its_guis_image_laid_its_frame_out() {
+		let state = std::env::temp_dir().join(format!("r-object-laid-frames-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let request = laid_out_view();
+		let camera = request.camera.place(None, request.width, request.height);
+		for case in LAID_OUT_CASES {
+			let (scene, expected) = laid_out_frames(case);
+			let gui = &scene.guis[0];
+			let mut images = Vec::new();
+			for draw in plan(&scene, &camera, &request) {
+				assert_eq!(draw.key.canvas(), [800.0, 600.0], "{case}: the whole view");
+				let (columns, rows) = r_interface::image_size(draw.key.canvas(), draw.key.scale(), draw.key.margin());
+				for key in draw.keys() {
+					// the GUI's own image: the frames' grey backgrounds, and where they are; what draws over a frame: nothing
+					let own = key == draw.key;
+					let inside = |column: u32, row: u32| expected.iter().any(|([x, y, w, h], ..)| (*x..x + w).contains(&(column as f32 + 0.5)) && (*y..y + h).contains(&(row as f32 + 0.5)));
+					let rgba: Vec<u8> = (0..rows).flat_map(|row| (0..columns).flat_map(move |column| if own && inside(column, row) { [128, 128, 128, 255] } else { [0; 4] })).collect();
+					let mut image = GuiImage::from_rgba(columns, rows, rgba).unwrap();
+					if own {
+						let frames: Vec<Option<crate::scene::guis::Laid>> = gui.viewports.iter().map(|viewport| expected.get(laid_out_index(viewport, &expected)).map(|(rect, scale, _)| crate::scene::guis::Laid { rect: *rect, scale: *scale })).collect();
+						image.frames = Some(super::super::gui_files::Frames::from(frames));
+					}
+					images.push((key, Arc::new(image), false));
+				}
+			}
+			let (mut textures, mut warnings, mut skipped) = (HashMap::new(), Vec::new(), HashMap::new());
+			renderer.upload_guis(images, &mut textures, &mut warnings, &mut skipped);
+			assert!(warnings.is_empty(), "{case}: {warnings:?}");
+			let (pending, mut stats) = renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
+			let image = pending.into_iter().next().unwrap().finish(&mut stats).unwrap();
+			assert!(stats.warnings.iter().all(|warning| warning.starts_with("nothing to frame")), "{case}: {:?}", stats.warnings);
+			assert_worlds_on_backdrops(&image.rgba, &expected, case);
+		}
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// The same scenes drawn through the r-interface R_OBJECT_R_INTERFACE names: each world's rect is the rect r-interface drew
+	/// its frame's background in, found in the picture, and its part lies on that background alone. Skipped unless the variable
+	/// names one (not whichever r-interface happens to be beside the checkout or on the PATH), or when this process draws its
+	/// GUIs in process (another test's stand-in).
+	#[test]
+	fn viewport_frame_worlds_lie_on_their_backdrops_through_r_interface() {
+		if r_interface::drawn_in_process() {
+			eprintln!("skipped: this process draws its GUIs in process (another test's stand-in for r-interface)");
+			return;
+		}
+		let Some(found) = r_interface::locate().filter(|_| std::env::var_os("R_OBJECT_R_INTERFACE").is_some_and(|value| !value.is_empty())) else {
+			eprintln!("skipped: R_OBJECT_R_INTERFACE names no r-interface");
+			return;
+		};
+		let state = std::env::temp_dir().join(format!("r-object-laid-frames-r-interface-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let request = laid_out_view();
+		let camera = request.camera.place(None, request.width, request.height);
+		let grey = |p: &[u8]| (p[0] as i32 - p[1] as i32).abs() < 10 && (p[1] as i32 - p[2] as i32).abs() < 10 && (100..160).contains(&p[0]);
+		for case in LAID_OUT_CASES {
+			let (scene, expected) = laid_out_frames(case);
+			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			assert!(stats.warnings.iter().all(|warning| warning.starts_with("nothing to frame")), "{case}: r-interface at {}: {:?}", found.display(), stats.warnings);
+			let rgba = &images[0].rgba;
+			// each world's rect, from the image r-interface drew
+			let draws = plan(&scene, &camera, &request);
+			let (mut warnings, mut skipped) = (Vec::new(), HashMap::new());
+			let textures = renderer.gui_textures_reported(&scene, &draws.iter().collect::<Vec<_>>(), &mut warnings, &mut skipped);
+			let draw = &draws[0];
+			let texture = textures.get(&draw.key).map(Arc::as_ref);
+			assert!(texture.is_some_and(|texture| texture.frames.is_some()), "{case}: r-interface at {} says nothing of where it laid its ViewportFrames out", found.display());
+			for framed in &draw.framed {
+				let viewport = &scene.guis[0].viewports[framed.viewport];
+				let ([x, y, w, h], ..) = expected[laid_out_index(viewport, &expected)];
+				let place = framed.place(draw, viewport, texture).expect("a frame of some size");
+				let world = [place.rect[0] * 800.0, place.rect[1] * 600.0, (place.rect[2] - place.rect[0]) * 800.0, (place.rect[3] - place.rect[1]) * 600.0];
+				// its background in the picture: the grey run through its middle row and column
+				let (middle_x, middle_y) = ((world[0] + world[2] / 2.0) as usize, (world[1] + world[3] / 2.0) as usize);
+				let run = |along: &dyn Fn(usize) -> usize, from: usize, end: usize| {
+					let mut low = from;
+					while low > 0 && grey(&rgba[along(low - 1)..along(low - 1) + 3]) {
+						low -= 1;
+					}
+					let mut high = from;
+					while high + 1 < end && grey(&rgba[along(high + 1)..along(high + 1) + 3]) {
+						high += 1;
+					}
+					(low as f32, (high + 1) as f32)
+				};
+				// (from the frame's corner in: its middle holds the part)
+				let (left, right) = run(&|column| (middle_y.min(y as usize + 3) * 800 + column) * 4, middle_x, 800);
+				let (top, bottom) = run(&|row| (row * 800 + middle_x.min(x as usize + 3)) * 4, middle_y.min(y as usize + 3), 600);
+				let backdrop = [left, top, right - left, bottom - top];
+				assert!(world.iter().zip(backdrop).all(|(a, b)| (a - b).abs() <= 1.0), "{case}: the world at {world:?}, its background at {backdrop:?}");
+				assert!(world.iter().zip([x, y, w, h]).all(|(a, b)| (a - b).abs() <= 0.5), "{case}: the world at {world:?}, not where the layout puts its frame: {:?}", [x, y, w, h]);
+			}
+			assert_worlds_on_backdrops(rgba, &expected, case);
+		}
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
 	}
 }

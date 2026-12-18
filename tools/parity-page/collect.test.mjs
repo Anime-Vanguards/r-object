@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { FITTED_ON, coverage, coversRule, decides, ignoredNote, markShared, notRendered, quoted } from './collect.mjs';
+import { FITTED_ON, coverage, coversRule, decides, drawsOwnArt, facesNote, ignoredNote, ownArtNote, markShared, notRendered, quoted } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -26,6 +26,15 @@ test('an enum item several properties take is covered only for the property a te
 test('an ignored test is known to differ, or not measured while it waits for a Studio recording', () => {
 	assert.equal(ignoredNote('known failing: 10 pieces'), 'known to differ: known failing: 10 pieces');
 	assert.equal(ignoredNote('pending Studio recording x: y'), 'not measured: pending Studio recording x: y');
+	assert.equal(ignoredNote("undecided: Studio's own takes differ"), "not decided: Studio's own takes differ");
+});
+
+test('the page says how many blocks are judged by their faces, how many match and how many nothing can decide', () => {
+	assert.equal(facesNote([{ doc: 'Decides "a". Points: its top.', ok: true }]), null);
+	const doc = 'Decides "a". Judged by its faces.';
+	const note = facesNote([{ doc, ok: true }, { doc, ok: false, ignore: 'known failing: 3 darker' }, { doc, ok: false, ignore: "undecided: Studio's own takes differ" }, { doc, ok: false }, { doc: 'Decides "b".', ok: true }]);
+	assert.match(note, /^Studio places many textures differently each time.*For 4 recorded blocks/);
+	assert.match(note, /3 of the 4 can be decided that way, and 1 match\. The other 1 stay misses/);
 });
 
 test('an item with several cases is covered for a remark only by a test that writes the case\'s whole name', () => {
@@ -80,4 +89,13 @@ test('a test decides the one queued case it names, from that scene\'s recording'
 	assert.throws(() => decides(`Decides "PointLight.Range 5". Recording: 3d-light/audit-light-sources/${RECORDING}`, probes), /no scene of probes.json has/);
 	assert.throws(() => decides(`Decides "PointLight.Range 4" and Decides "PointLight.Range 8": 3d-light/audit-light-sources/${RECORDING}`, probes), /one test decides 2 cases/);
 	assert.throws(() => decides(`Decides "PointLight.Range 4". Recording: ${FITTED_ON[0]}`, probes), /constants were fitted on/);
+});
+
+test('a test of something r-object draws with its own art is counted for its sentence alone, and the page says so by group', () => {
+	assert.ok(drawsOwnArt(['Fire.Color']) && drawsOwnArt(['Part.Size', 'SurfaceType.Studs']) && drawsOwnArt(['CharacterMesh:GetChildren()']));
+	assert.ok(!drawsOwnArt(['Part.Size', 'SurfaceType.Smooth', 'Firework.Color', 'ImageHandleAdornment.Size']));
+	assert.equal(ownArtNote([{ name: 'Parts', own: 0 }]), null);
+	const note = ownArtNote([{ name: 'Parts', own: 5 }, { name: 'Sky', own: 0 }, { name: 'Effects', own: 30 }]);
+	assert.match(note, /^35 of the matching tests \(Parts: 5; Effects: 30\) are of things r-object draws with art of its own/);
+	assert.match(note, /Roblox's own art for it is not compared there\..*it alone says whether the picture matches\.$/);
 });

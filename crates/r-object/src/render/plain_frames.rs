@@ -28,6 +28,9 @@ struct Sheet {
 	scale: f64,
 	/// How far past its canvas the GUI being drawn reaches, in GUI pixels (left, top, right, bottom); r-object makes room for it
 	reach: [f64; 4],
+	/// Where it drew the numbered ViewportFrames of the GUI being drawn (scene::guis::VIEWPORT_ATTRIBUTE), as r-interface says
+	/// it: the number, x, y, width and height in GUI pixels of the atlas, and the UIScale (none here)
+	viewports: Vec<[f64; 6]>,
 }
 
 impl Sheet {
@@ -60,6 +63,11 @@ impl Sheet {
 			let (width, height) = (within[2] - within[0], within[3] - within[1]);
 			let (left, top) = (within[0] + along(position.x, width), within[1] + along(position.y, height));
 			let rect = [left, top, left + along(size.x, width), top + along(size.y, height)];
+			if let Some(Variant::Attributes(attributes)) = frame.properties.get(&"Attributes".into())
+				&& let Some(Variant::Float64(number)) = attributes.get(crate::scene::guis::VIEWPORT_ATTRIBUTE)
+			{
+				self.viewports.push([*number, rect[0] / self.scale, rect[1] / self.scale, (rect[2] - rect[0]) / self.scale, (rect[3] - rect[1]) / self.scale, 1.0]);
+			}
 			let seen = !matches!(frame.properties.get(&"BackgroundTransparency".into()), Some(Variant::Float32(transparency)) if *transparency >= 1.0);
 			if seen {
 				let color = match frame.properties.get(&"BackgroundColor3".into()) {
@@ -95,14 +103,15 @@ impl InProcess for PlainFrames {
 		let [width, height] = [width, height].map(|side| side.parse::<f64>().map(|side| (side * scale).round()));
 		let (width, height) = (width?, height?);
 		let dom = rbx_binary::from_reader(std::fs::read(option("--model")?)?.as_slice())?;
-		let mut sheet = Sheet { width: width as usize, rows: vec![0; width as usize * height as usize * 4], scale, reach: [0.0; 4] };
-		let mut reaches = Vec::new();
+		let mut sheet = Sheet { width: width as usize, rows: vec![0; width as usize * height as usize * 4], scale, reach: [0.0; 4], viewports: Vec::new() };
+		let (mut reaches, mut viewports) = (Vec::new(), Vec::new());
 		let all = [0.0, 0.0, width, height];
 		for (index, &screen) in dom.root().children().iter().enumerate() {
 			sheet.reach = [0.0; 4];
 			sheet.children(&dom, screen, all, all);
 			reaches.push(serde_json::json!({ "displayOrder": index, "reach": sheet.reach }));
+			viewports.push(serde_json::json!({ "displayOrder": index, "viewports": std::mem::take(&mut sheet.viewports) }));
 		}
-		Ok((serde_json::json!({ "width": width as u64, "height": height as u64, "renderErrors": [], "summary": { "status": "ok", "transparent": true, "worldReach": reaches } }), sheet.rows))
+		Ok((serde_json::json!({ "width": width as u64, "height": height as u64, "renderErrors": [], "summary": { "status": "ok", "transparent": true, "worldReach": reaches, "viewports": viewports } }), sheet.rows))
 	}
 }

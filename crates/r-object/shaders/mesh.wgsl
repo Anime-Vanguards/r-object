@@ -1168,7 +1168,17 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
 	let shadow = sun_shade(input.world_position, geometric_normal) * cloud_sun(input.world_position);
-	let sun = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0);
+	// A surface drawn from a material's texture pack (its colour map, with its normal and roughness maps) keeps all of the
+	// sun's diffuse light: in Studio the sunlit tops of the 2022 materials Plaster, Carpet, Leather, Cardboard, RoofShingles,
+	// CeramicTiles, Brick and WoodPlanks read 1 to 4 % brighter in linear light than with the share their sky specular takes
+	// from it, while their shaded faces match; Plastic and SmoothPlastic, which have no pack (pre-2022 Plastic's grain is a
+	// detail map alone), read as with that share (the audit-materials-* scenes of 2026-12-17 22:16-22:26Z; the 16 stud blocks
+	// of 2026-12-18 03:45-06:26Z, not looked at for it, agree)
+	var sun_surface = surface;
+	if ((flags & (TEX_MATERIAL | TEX_COLOR)) == (TEX_MATERIAL | TEX_COLOR)) {
+		sun_surface.sky_share = 0.0;
+	}
+	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here

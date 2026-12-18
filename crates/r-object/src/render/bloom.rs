@@ -8,8 +8,9 @@
 //! texels weigh the 4 x 4 finer texels around their centre and each by its brightness
 //! (BLOOM_WEIGHTING), the first keeping its brightest channel's excess over the threshold, then back up
 //! the chain, every level stored as R11G11B10 floats keep it; the first level is added to x before the
-//! tone curve. Threshold and cap in tone-curve input units. The chain runs on a working grid of a fixed
-//! height, so the halo keeps its size relative to the image.
+//! tone curve. Threshold and cap in tone-curve input units. The chain runs on the picture's own pixels, and
+//! how many levels it keeps follows the bloom's Size times the picture's height ([`bloom_levels`]): a taller
+//! picture of the same scene keeps more levels, so its glow is wider in pixels and stronger beside the source.
 
 use crate::quality::Quality;
 use crate::scene::Environment;
@@ -37,8 +38,20 @@ const BLOOM_CAP: f32 = 7.75;
 /// 3 px line at EV -2 whose best texel is 4.44 glows less than a 4 px one whose texel is 4.55 and
 /// fully covered, as a threshold of 4.10 against 3.92 would).
 const BLOOM_WEIGHTING: [f32; 2] = [0.016, 0.010];
-/// The working grid's height in pixels: the capture viewport's, the only one Studio was measured at.
-const BLOOM_REFERENCE_HEIGHT: f32 = 1116.0;
+/// The picture height at which a bloom's Size counts as it is: the levels a bloom keeps follow Size x the picture's
+/// height / this ([`bloom_levels`]). Measured on Studio 0.751 pictures taken through its public API at two view
+/// heights, the glow beside a white Neon block in linear light by distance from its edge: in a 404 px tall view
+/// (the scene board's `color/rgb-*-neon` against the same scenes with a plain part, and `neon/white-night`) it is 1.35 at
+/// 1-2 px, 0.50 at 5-6, 0.11 at 10-12 and ends 26 px out; in a 1620 px tall one (studio-harness
+/// `3d-surface/neon-ladder/2026-12-17-023450-0262b3`) 4.95 at 2 px, 2.07 at 10, 0.94 at 20, 0.23 at 40 and ends
+/// 90 px out. The chain on a grid of one fixed height, as before, gave 2.77 / 0.73 / 0.11 and an end 18 px out at
+/// the first and a glow a third as wide as Studio's at the second (rms of the log error against Studio's profile
+/// 0.71 and 2.89); on the picture's pixels with this at 1050 the two fit to 0.07 and 0.09, at 1097 to 0.12 and
+/// 0.20. Drawn by r-object at 404 px with this from 950 to 1070 against the board's 14 glowing Neon scenes, the share
+/// of pixels within 32 px of the part that are 3 or more of 255 off is lowest at 1050-1060 (0.98 %, 2.11 % at 1080,
+/// 2.26 % at 1025, 4.81 % at 950), and the glow there is neither brighter nor darker than Studio's on average. Not
+/// measured: a view between 404 and 1620 px tall.
+const BLOOM_SIZE_HEIGHT: f32 = 1050.0;
 /// Each level's full weight, first to last: on the way up a level adds the coarser one (upsampled
 /// bilinearly, then blurred by a tent of BLOOM_TENTS texels) to its own texels times its weight. The
 /// built-in bloom kept log2(24) - 0.9 = 3.68 levels when they were fitted, the fourth at 0.685 of its weight
@@ -90,24 +103,36 @@ const GLOW_TIERS: [[f32; 5]; 3] = [
 	[BLOOM_THRESHOLD, BUILT_IN_GLOW, BLOOM_WEIGHTING[0], 0.0, 0.0],
 ];
 
-/// The built-in glow's strength, times the chain's level weights, and its width (a BloomEffect's Intensity and Size take
-/// their place). Fitted together with materials::LOCAL_LIGHT_WIDEN and LOCAL_LIGHT_FRESNEL on three recordings of Studio
-/// 0.751 through its public API (studio-harness `3d-light/local-lights/2026-12-16-175822-88b69e`,
-/// `3d-light/point-light-variants/2026-12-16-175910-be90ef` and `3d-surface/neon-ladder/2026-12-17-023450-0262b3`: Neon
-/// tiles of rising brightness in the dark): the pixels within 2 of 255 go from 98.47, 99.42 and 71.83 % at 1.3 and Size 24
-/// to 99.09, 99.54 and 72.82 %, and those of `3d-surface/materials/2026-12-16-175834-8fec45`, which 1.3 was fitted on,
-/// from 53.12 to 53.28 %. A wider, weaker glow (1.1 at Size 28) does better on the ladder alone (73.13 %) and leaves the
-/// floor right under the lights darker than Studio's; a stronger one at Size 26 or 28 does worse on all four. The parity
-/// page counts none of them (tools/parity-page/collect.mjs, FITTED_ON).
-const BUILT_IN_GLOW: f32 = 1.2;
+/// The built-in glow is a BloomEffect at its defaults: Intensity 1 and Size 24 (its default Threshold of 2 is
+/// [`BLOOM_THRESHOLD`] within half a percent). In Studio 0.751 a BloomEffect of Intensity 1, Size 24 and Threshold 2
+/// leaves the picture as it is without one: the scene board's (tools/board) `neon/red` and `neon/red-bloom`,
+/// `neon/white` and `neon/white-bloom`, by day and at night, differ by under 0.003 in linear light at every distance
+/// from the block. (1.3 at Size 24 and then 1.2 at Size 26 were fitted before on recordings of one picture height,
+/// where the strength made up for the chain's grid of a fixed height: [`BLOOM_SIZE_HEIGHT`]. materials::LOCAL_LIGHT_WIDEN
+/// and LOCAL_LIGHT_FRESNEL were fitted together with that 1.2.) The board's glowing Neon scenes chose
+/// BLOOM_SIZE_HEIGHT, so their matching proves no more than the fit; the neon-ladder recording is in
+/// tools/parity-page/collect.mjs FITTED_ON.
+const BUILT_IN_GLOW: f32 = 1.0;
 /// As a BloomEffect.Size.
-const BUILT_IN_GLOW_SIZE: f32 = 26.0;
+const BUILT_IN_GLOW_SIZE: f32 = 24.0;
 
 /// `R_OBJECT_TUNE_GLOW="threshold,amplitude,weighting,luminance weighting,luminance peak"` replaces the glow tier
 /// below 12 a view draws, for fits.
 fn tuned_glow() -> Option<[f32; 5]> {
 	let values: Vec<f32> = std::env::var("R_OBJECT_TUNE_GLOW").ok()?.split(',').filter_map(|part| part.trim().parse().ok()).collect();
 	values.try_into().ok()
+}
+
+/// `R_OBJECT_TUNE_BLOOM="height=1050,view=404,glow=1,size=24"`, for fits: [`BLOOM_SIZE_HEIGHT`], the height the levels
+/// are counted for instead of the picture's (a picture cut from a taller view), and the built-in glow's strength and
+/// Size. Keys left out keep their values.
+fn tuned_bloom(key: &str) -> Option<f32> {
+	static TUNED: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+	let tuned = TUNED.get_or_init(|| {
+		let text = std::env::var("R_OBJECT_TUNE_BLOOM").unwrap_or_default();
+		text.split(',').filter_map(|pair| pair.split_once('=')).filter_map(|(key, value)| Some((key.trim().to_string(), value.trim().parse().ok()?))).collect()
+	});
+	tuned.iter().find(|(name, _)| name == key).map(|(_, value)| *value)
 }
 
 /// The bloom a view draws: every value of the chain that a scene's effects or a graphics quality level
@@ -126,8 +151,6 @@ pub(super) struct Bloom {
 	pub taps: [f32; 5],
 	/// Each level's tent radius on the way up, in texels of the level it blurs (BLOOM_TENTS)
 	pub tents: [f32; 4],
-	/// The working grid's height in pixels
-	pub grid_height: f32,
 	/// How much the downsamples' weighting, and the first level's peak against the threshold, read the
 	/// luminance instead of the brightest channel (0 for the brightest channel)
 	pub luminance: [f32; 2],
@@ -142,16 +165,21 @@ impl Bloom {
 	}
 }
 
-/// The levels a bloom of BloomEffect.Size `size` keeps and their weights: log2(size) - 0.9 of them,
-/// the last one partly, Size held to 6-56. Chain fits per run (bloom-effect, bloom-effect-size) keep
-/// 2.1 levels at Size 8 (2.1 predicted), 2.67 at 12 (2.68), 3.05 at 16 (3.10), 3.69 at 24 (3.68),
-/// 4.1 at 32 (4.10), 4.46 at 40 (4.42) and 4.9 at 56 (4.91); Size 2 and 4 draw alike (~1.7) and 80
-/// as 56.
-fn bloom_levels(size: f32, amplitude: f32) -> [f32; 5] {
+/// The levels a bloom of BloomEffect.Size `size` keeps in a picture `height` pixels tall, and their weights:
+/// log2(radius) - 0.9 of them, the last one partly, for a radius of size x height / [`BLOOM_SIZE_HEIGHT`] pixels held
+/// to 6-56 (the documentation: Size "determines the radius of the bloom effect in pixels"; that it grows with the
+/// picture's height is measured, BLOOM_SIZE_HEIGHT). Each level's texels are twice the one before's, in the picture's
+/// pixels, so one more level doubles how far the glow reaches. Chain fits per run at a 1116 px tall picture
+/// (bloom-effect, bloom-effect-size) keep 2.1 levels at Size 8, 2.67 at 12, 3.05 at 16, 3.69 at 24, 4.1 at 32, 4.46
+/// at 40 and 4.9 at 56 (this gives 0.09 more than each); Size 2 and 4 draw alike there (~1.7) and 80 as 56. Whether
+/// those two ends hold the radius, as here, or the Size before the height comes in is not measured: no recording
+/// has a small Size in a small picture or a large one in a tall picture.
+fn bloom_levels(size: f32, height: f32, amplitude: f32) -> [f32; 5] {
 	if size <= 0.0 {
 		return [0.0; 5];
 	}
-	let count = size.clamp(6.0, 56.0).log2() - 0.9;
+	let radius = size * height / tuned_bloom("height").unwrap_or(BLOOM_SIZE_HEIGHT);
+	let count = radius.clamp(6.0, 56.0).log2() - 0.9;
 	std::array::from_fn(|index| BLOOM_LEVEL_WEIGHTS[index] * (count - index as f32).clamp(0.0, 1.0) * amplitude)
 }
 
@@ -172,14 +200,16 @@ fn bloom_levels(size: f32, amplitude: f32) -> [f32; 5] {
 /// At a graphics quality level (crate::quality::Quality) below 12 BloomEffects add nothing (a white
 /// Neon bar's halo in the dark 0.8 studs out reads 78 of 255 at level 11 with a BloomEffect of Threshold
 /// 0.8 and without, 145 with it at 12) and the built-in glow takes the level's strength (GLOW_TIERS).
-pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality) -> Bloom {
-	let built_in = Bloom { threshold: BLOOM_THRESHOLD, levels: bloom_levels(BUILT_IN_GLOW_SIZE, BUILT_IN_GLOW), cap: BLOOM_CAP, weighting: BLOOM_WEIGHTING, taps: BLOOM_TAPS, tents: BLOOM_TENTS, grid_height: BLOOM_REFERENCE_HEIGHT, luminance: [0.0; 2], own: 0.0 };
+pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality, height: u32) -> Bloom {
+	let height = tuned_bloom("view").unwrap_or(height as f32);
+	let (glow, glow_size) = (tuned_bloom("glow").unwrap_or(BUILT_IN_GLOW), tuned_bloom("size").unwrap_or(BUILT_IN_GLOW_SIZE));
+	let built_in = Bloom { threshold: BLOOM_THRESHOLD, levels: bloom_levels(glow_size, height, glow), cap: BLOOM_CAP, weighting: BLOOM_WEIGHTING, taps: BLOOM_TAPS, tents: BLOOM_TENTS, luminance: [0.0; 2], own: 0.0 };
 	if !quality.bloom_effect || quality.glow < 2 {
 		let [threshold, amplitude, weighting, luminance_weighting, luminance_peak] = match quality.glow {
 			tier @ 0..=1 => tuned_glow().unwrap_or(GLOW_TIERS[tier as usize]),
 			_ => GLOW_TIERS[2],
 		};
-		return Bloom { threshold, levels: bloom_levels(BUILT_IN_GLOW_SIZE, amplitude), weighting: [weighting, BLOOM_WEIGHTING[1] * weighting / BLOOM_WEIGHTING[0]], luminance: [luminance_weighting, luminance_peak], ..built_in };
+		return Bloom { threshold, levels: bloom_levels(glow_size, height, amplitude), weighting: [weighting, BLOOM_WEIGHTING[1] * weighting / BLOOM_WEIGHTING[0]], luminance: [luminance_weighting, luminance_peak], ..built_in };
 	}
 	let mut combined: Option<(f32, f32, f32)> = None;
 	for effect in &environment.effects {
@@ -194,7 +224,7 @@ pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality) -> 
 	match combined {
 		Some((intensity, size, threshold)) => Bloom {
 			threshold: 1.951 * threshold + BLOOM_EFFECT_THRESHOLD_OFFSET,
-			levels: bloom_levels(size, intensity),
+			levels: bloom_levels(size, height, intensity),
 			own: if size > 0.0 { 0.0 } else { intensity },
 			..built_in
 		},
@@ -206,8 +236,11 @@ pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality) -> 
 mod tests {
 	use super::*;
 
+	/// The picture height the chain's fits per run were made at
+	const HEIGHT: u32 = 1116;
+
 	fn bloom_of(effects: Vec<PostEffect>) -> Bloom {
-		bloom_parameters(&Environment { effects, ..Default::default() }, &Quality::top())
+		bloom_parameters(&Environment { effects, ..Default::default() }, &Quality::top(), HEIGHT)
 	}
 
 	/// A cutscene lights its impact with a Size-60 Intensity-8 BloomEffect in the Camera over
@@ -222,21 +255,43 @@ mod tests {
 		}
 		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).levels, [0.0; 5], "Intensity 0 removes every halo");
 		assert_eq!(bloom_of(vec![bloom(0.0, 24.0, 2.0)]).level_count(), 0);
-		assert_eq!(bloom_of(Vec::new()).level_count(), 4, "the built-in bloom keeps 3.80 levels");
+		assert_eq!(bloom_of(Vec::new()).level_count(), 4, "the built-in bloom keeps 3.77 levels at 1116 px");
 	}
 
-	/// Studio's built-in glow is 1.2 times the chain's at Intensity 1 and Size 26 (the recordings [`BUILT_IN_GLOW`] names); a
-	/// BloomEffect of Intensity 1 keeps the chain's own weights.
+	/// Studio's built-in glow is a BloomEffect at its defaults: a scene with a BloomEffect of Intensity 1, Size 24 and
+	/// Threshold 2 is drawn as the same scene without one (the recordings [`BUILT_IN_GLOW`] names).
 	#[test]
-	fn the_built_in_glow_is_stronger_than_an_intensity_1_bloom() {
+	fn the_built_in_glow_is_a_bloom_effect_at_its_defaults() {
 		let built_in = bloom_of(Vec::new());
-		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: BUILT_IN_GLOW_SIZE, threshold: (BLOOM_THRESHOLD - BLOOM_EFFECT_THRESHOLD_OFFSET) / 1.951 }]);
-		for level in 0..4 {
-			assert!((built_in.levels[level] / effect.levels[level] - 1.2).abs() < 1e-5, "level {level}: {} against {}", built_in.levels[level], effect.levels[level]);
-		}
-		let at = |level: u32| bloom_parameters(&Environment::default(), &Quality::new(level, false, true));
+		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 2.0 }]);
+		assert_eq!(built_in.levels, effect.levels);
+		assert!((effect.threshold / built_in.threshold - 1.0).abs() < 0.005, "{} against {}", effect.threshold, built_in.threshold);
+		assert_eq!(Bloom { threshold: built_in.threshold, ..effect }, built_in);
+		let at = |level: u32| bloom_parameters(&Environment::default(), &Quality::new(level, false, true), HEIGHT);
 		assert!((at(6).levels[0] / built_in.levels[0] - 0.8).abs() < 1e-5, "levels 6-11 keep 0.8 of it");
 		assert_eq!(at(12).levels, built_in.levels);
+	}
+
+	/// The levels follow Size times the picture's height: the built-in glow keeps 2.31 levels in a 404 px tall picture
+	/// (its glow ends 26 px from a Neon block in Studio), 3.73 at 1080 and 4.31 at 1620 (90 px), and a Size twice as
+	/// large in a picture half as tall keeps the same levels (the recordings [`BLOOM_SIZE_HEIGHT`] names).
+	#[test]
+	fn a_taller_picture_keeps_more_levels() {
+		let at = |size: f32, height: u32| bloom_parameters(&Environment { effects: vec![PostEffect::Bloom { intensity: 1.0, size, threshold: 2.0 }], ..Default::default() }, &Quality::top(), height);
+		let built_in = |height: u32| bloom_parameters(&Environment::default(), &Quality::top(), height);
+		for (height, levels, last) in [(404, 3, 0.31), (1080, 4, 0.73), (1620, 5, 0.31)] {
+			let bloom = built_in(height);
+			assert_eq!(bloom.level_count(), levels, "{height} px");
+			let share = bloom.levels[levels - 1] / BLOOM_LEVEL_WEIGHTS[levels - 1];
+			assert!((share - last).abs() < 0.01, "{height} px: the last level at {share}");
+			assert_eq!(bloom.levels, at(24.0, height).levels);
+		}
+		assert_eq!(at(48.0, 540).levels, at(24.0, 1080).levels);
+		assert_eq!(at(12.0, 1620).levels, at(18.0, 1080).levels);
+		// the radius is held to 6-56 px: a small Size in a small picture keeps the levels of 6 px, a large one in a
+		// tall picture those of 56
+		assert_eq!(at(8.0, 404).levels, at(2.0, 1080).levels);
+		assert_eq!(at(56.0, 2160).levels, at(56.0, 1080).levels);
 	}
 
 	/// Below graphics quality level 12 a BloomEffect adds nothing and the built-in glow takes the level's tier:
@@ -244,7 +299,7 @@ mod tests {
 	#[test]
 	fn a_quality_level_picks_its_glow() {
 		let effect = vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 0.8 }];
-		let at = |level: u32, effects: Vec<PostEffect>| bloom_parameters(&Environment { effects, ..Default::default() }, &Quality::new(level, false, true));
+		let at = |level: u32, effects: Vec<PostEffect>| bloom_parameters(&Environment { effects, ..Default::default() }, &Quality::new(level, false, true), HEIGHT);
 		assert_eq!(at(12, effect.clone()), bloom_of(effect.clone()), "12 draws the BloomEffect");
 		assert_eq!(at(21, Vec::new()), bloom_of(Vec::new()));
 		for level in [1, 5, 6, 11] {

@@ -4,9 +4,17 @@
 //! `R_OBJECT_GUI_CODE`, the folder's second half, so a build whose GUI images could differ never reads
 //! another's; render::guis only finds, reads and uploads them.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 
 use super::gui_fit::Fit;
+use crate::scene::guis::Laid;
+
+/// Where r-interface laid out the ViewportFrames whose worlds render::guis draws over a GUI's image, by their place in
+/// [`crate::scene::guis::Gui::viewports`] (None: one it did not say of). Only from the image the frames' backgrounds are drawn
+/// in, so a world is drawn on its own backdrop.
+pub type Frames = Arc<[Option<Laid>]>;
 
 /// Premultiplied, one level: a GUI is read texel by texel at its 4x MSAA sample positions, as a Roblox
 /// client rasterises its content (gui.wgsl `gui_sample`, fixtures/world-guis.luau "sampling": no mips),
@@ -39,6 +47,9 @@ pub struct GuiImage {
 	pub(super) compressed: Vec<u8>,
 	/// The fit it was drawn with, when not its key's own (content past the key's margins)
 	pub(super) fit: Option<Fit>,
+	/// Where r-interface laid out the GUI's ViewportFrames in it ([`Frames`]); None from an r-interface that does not say, and
+	/// for an image of nothing that marks them (what draws over a frame, a solid fill)
+	pub(super) frames: Option<Frames>,
 }
 
 /// A `.gui` file: this, then width, height, levels and the number of pieces (u32, little-endian),
@@ -50,6 +61,13 @@ const GUI_FILE_HEADER: usize = 24;
 /// then as the others.
 const GUI_FIT_MAGIC: &[u8; 8] = b"RORGUI4\0";
 const GUI_FIT_HEADER: usize = GUI_FILE_HEADER + 20;
+/// [`GUI_FILE_MAGIC`]'s and [`GUI_FIT_MAGIC`]'s files with where r-interface laid out the GUI's ViewportFrames: after the header
+/// (and the fit) their number (u32), then each one's six words: 1 when it is known else 0, then x, y, width, height and
+/// UIScale (f32); then as the others.
+const GUI_FRAMES_MAGIC: &[u8; 8] = b"RORGUI5\0";
+const GUI_FIT_FRAMES_MAGIC: &[u8; 8] = b"RORGUI6\0";
+/// The words of one frame in a file.
+const FRAME_WORDS: usize = 6;
 /// The decompressed bytes of a piece: a big image's pieces spread over the cores (one zstd frame each
 /// left a frame's upload waiting 3-4 ms on its largest image).
 pub(super) const GUI_CHUNK: usize = 512 << 10;
@@ -99,17 +117,44 @@ impl GuiImage {
 			compressed.extend_from_slice(&compressor.compress(piece)?);
 			ends.push(compressed.len() as u32);
 		}
-		Ok(Self { width, height, levels, ends, compressed, fit: None })
+		Ok(Self { width, height, levels, ends, compressed, fit: None, frames: None })
 	}
 
 	/// A `.gui` file's bytes, if it is one this build reads.
 	pub(super) fn from_file(bytes: &[u8]) -> Option<Self> {
-		let own_fit = bytes.starts_with(GUI_FIT_MAGIC);
-		let header = if own_fit { GUI_FIT_HEADER } else { GUI_FILE_HEADER };
-		if !(own_fit || bytes.starts_with(GUI_FILE_MAGIC)) || bytes.len() < header {
+		let (own_fit, laid) = match bytes.get(..8)? {
+			magic if magic == GUI_FILE_MAGIC => (false, false),
+			magic if magic == GUI_FIT_MAGIC => (true, false),
+			magic if magic == GUI_FRAMES_MAGIC => (false, true),
+			magic if magic == GUI_FIT_FRAMES_MAGIC => (true, true),
+			_ => return None,
+		};
+		let mut header = if own_fit { GUI_FIT_HEADER } else { GUI_FILE_HEADER };
+		if bytes.len() < header {
 			return None;
 		}
 		let word = |at: usize| bytes.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+		let frames = if laid {
+			let count = word(header)? as usize;
+			let start = header + 4;
+			header = start.checked_add(count.checked_mul(FRAME_WORDS * 4)?)?;
+			if bytes.len() < header {
+				return None;
+			}
+			let frames: Vec<Option<Laid>> = (0..count)
+				.map(|index| {
+					let at = start + index * FRAME_WORDS * 4;
+					let value = |slot: usize| f32::from_bits(word(at + slot * 4).unwrap_or(0));
+					(word(at) == Some(1)).then(|| Laid { rect: [value(1), value(2), value(3), value(4)], scale: value(5) })
+				})
+				.collect();
+			if frames.iter().flatten().any(|laid| !(laid.rect.iter().all(|side| side.is_finite()) && laid.scale.is_finite())) {
+				return None;
+			}
+			Some(Frames::from(frames))
+		} else {
+			None
+		};
 		let (width, height, levels, pieces) = (word(8)?, word(12)?, word(16)?, word(20)? as usize);
 		if width == 0 || height == 0 || levels == 0 || levels > 32 {
 			return None;
@@ -134,19 +179,37 @@ impl GuiImage {
 			return None;
 		}
 		let compressed = bytes[data..].to_vec();
-		Some(Self { width, height, levels, ends, compressed, fit })
+		Some(Self { width, height, levels, ends, compressed, fit, frames })
 	}
 
 	/// What a `.gui` file holds.
 	pub(super) fn file_bytes(&self) -> Vec<u8> {
-		let mut bytes = Vec::with_capacity(GUI_FIT_HEADER + self.ends.len() * 4 + self.compressed.len());
-		bytes.extend_from_slice(if self.fit.is_some() { GUI_FIT_MAGIC } else { GUI_FILE_MAGIC });
+		let frames = self.frames.as_deref().map_or(0, |frames| 4 + frames.len() * FRAME_WORDS * 4);
+		let mut bytes = Vec::with_capacity(GUI_FIT_HEADER + frames + self.ends.len() * 4 + self.compressed.len());
+		bytes.extend_from_slice(match (self.fit.is_some(), self.frames.is_some()) {
+			(false, false) => GUI_FILE_MAGIC,
+			(true, false) => GUI_FIT_MAGIC,
+			(false, true) => GUI_FRAMES_MAGIC,
+			(true, true) => GUI_FIT_FRAMES_MAGIC,
+		});
 		for word in [self.width, self.height, self.levels, self.ends.len() as u32] {
 			bytes.extend_from_slice(&word.to_le_bytes());
 		}
 		if let Some(fit) = &self.fit {
 			for word in std::iter::once(fit.scale.to_bits()).chain(fit.margins) {
 				bytes.extend_from_slice(&word.to_le_bytes());
+			}
+		}
+		if let Some(frames) = self.frames.as_deref() {
+			bytes.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+			for laid in frames {
+				let words = match laid {
+					Some(Laid { rect: [x, y, width, height], scale }) => [1, x.to_bits(), y.to_bits(), width.to_bits(), height.to_bits(), scale.to_bits()],
+					None => [0; FRAME_WORDS],
+				};
+				for word in words {
+					bytes.extend_from_slice(&word.to_le_bytes());
+				}
 			}
 		}
 		let mut start = 0;
@@ -210,5 +273,26 @@ mod tests {
 		let mut broken = own.clone();
 		broken[24..28].copy_from_slice(&f32::NAN.to_le_bytes());
 		assert!(GuiImage::from_file(&broken).is_none());
+	}
+
+	/// An image that says where r-interface laid out its GUI's ViewportFrames keeps that in its file, the frames it did not
+	/// say of as unknown, with or without a fit of its own.
+	#[test]
+	fn a_file_keeps_where_its_viewport_frames_were_laid_out() {
+		let pixels: Vec<u8> = (0..6 * 4 * 4).map(|value| value as u8).collect();
+		let mut image = GuiImage::from_rgba(6, 4, pixels).unwrap();
+		image.frames = Some(Frames::from(vec![Some(Laid { rect: [140.0, 0.0, 120.0, 120.0], scale: 1.0 }), None, Some(Laid { rect: [420.5, 220.0, 120.0, 120.0], scale: 0.5 })]));
+		for fit in [None, Some(Fit { scale: 0.75, margins: [1, 0, 3, 2] })] {
+			image.fit = fit;
+			let bytes = image.file_bytes();
+			assert!(bytes.starts_with(if fit.is_some() { b"RORGUI6\0" } else { b"RORGUI5\0" }));
+			let read = GuiImage::from_file(&bytes).unwrap();
+			assert_eq!((read.fit, read.frames.as_deref(), read.file_bytes() == bytes), (fit, image.frames.as_deref(), true));
+			assert_eq!((&read.ends, &read.compressed), (&image.ends, &image.compressed));
+			assert!((0..bytes.len()).all(|length| GuiImage::from_file(&bytes[..length]).is_none()));
+		}
+		// none of its frames laid out: still an image that says so
+		image.frames = Some(Frames::from(vec![None]));
+		assert_eq!(GuiImage::from_file(&image.file_bytes()).unwrap().frames.as_deref(), Some(&[None][..]));
 	}
 }

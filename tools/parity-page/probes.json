@@ -2,7 +2,7 @@
 	"queued": "2026-12-16",
 	"probes": [
 		{
-			"probe": "3d-surface/audit-materials-realistic-2022",
+			"probe": "3d-surface/audit-materials-realistic-2022*",
 			"page": "materials",
 			"cases": [
 				"Material.Plastic, LightingStyle Realistic (2022 materials)",
@@ -51,7 +51,7 @@
 			]
 		},
 		{
-			"probe": "3d-surface/audit-materials-realistic-pre-2022",
+			"probe": "3d-surface/audit-materials-realistic-pre-2022*",
 			"page": "materials",
 			"cases": [
 				"Material.Plastic, LightingStyle Realistic (pre-2022 materials)",

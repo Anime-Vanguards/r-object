@@ -1,0 +1,222 @@
+{
+	"schema": 1,
+	"repo": "r-object",
+	"groups": {
+		"documented-materials": {
+			"commit": "1f8369ad94c25ce9415d0cd05839a2f6e9d991bf",
+			"pins": {},
+			"studio": "0.751.630.7511057",
+			"date": "2026-12-18",
+			"sources": {
+				"crates/r-object/src": "6042296131c74d70fe1b4b104bafbfec2c2fe6a158a6b161c85c2ab945dd94fc",
+				"crates/r-object/shaders": "113167da0372b809486de9e3023fa801eb6872b1b2cd67060c03590dbd807534",
+				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
+				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
+				"crates/r-object-mesh/src": "c3ffb8cd952bd79f8b1b510a6c37fc8bff10d61263fd1aae9d52c177593b5229",
+				"fixtures/recorded": "f5ca4f758e8625913b640048c950a95087b207e2be28a2c1276c603547233820",
+				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
+			},
+			"cases": {
+				"materials realistic 2022 material plastic lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"materials realistic 2022 material neon lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"materials realistic 2022 material salt lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.109
+					}
+				},
+				"materials realistic 2022 material cardboard lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"materials realistic 2022 material carpet lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.312
+					}
+				},
+				"materials realistic 2022 material roofshingles lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.625
+					}
+				},
+				"materials realistic 2022 material leather lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.5
+					}
+				},
+				"materials realistic 2022 material plaster lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
+					}
+				},
+				"materials realistic 2022 material rubber lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.875
+					}
+				},
+				"materials realistic pre 2022 material neon lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"materials realistic pre 2022 material ice lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.293
+					}
+				},
+				"materials realistic pre 2022 material cardboard lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"materials realistic pre 2022 material carpet lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.312
+					}
+				},
+				"materials realistic pre 2022 material roofshingles lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.625
+					}
+				},
+				"materials realistic pre 2022 material leather lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.5
+					}
+				},
+				"materials realistic pre 2022 material plaster lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
+					}
+				},
+				"materials realistic pre 2022 material rubber lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.875
+					}
+				},
+				"materials soft 2022 material salt lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.145
+					}
+				},
+				"materials soft 2022 material cardboard lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.188
+					}
+				},
+				"materials soft 2022 material carpet lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.312
+					}
+				},
+				"materials soft 2022 material roofshingles lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.625
+					}
+				},
+				"materials soft 2022 material leather lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.438
+					}
+				},
+				"materials soft 2022 material plaster lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
+					}
+				},
+				"materials soft 2022 material rubber lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.875
+					}
+				},
+				"materials soft pre 2022 material ice lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.036
+					}
+				},
+				"materials soft pre 2022 material cardboard lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.188
+					}
+				},
+				"materials soft pre 2022 material carpet lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.312
+					}
+				},
+				"materials soft pre 2022 material roofshingles lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.625
+					}
+				},
+				"materials soft pre 2022 material leather lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.438
+					}
+				},
+				"materials soft pre 2022 material plaster lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
+					}
+				},
+				"materials soft pre 2022 material rubber lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.875
+					}
+				},
+				"materials realistic 2022 large 5 material wood lightingstyle realistic 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.497
+					}
+				},
+				"materials realistic pre 2022 large 4 material slate lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.367
+					}
+				}
+			}
+		}
+	}
+}

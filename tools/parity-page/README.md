@@ -58,6 +58,30 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   (studio-harness, or studio-automation for our own automation tool's); otherwise each is a miss, not measured. Comparisons with r-object's own earlier output are
   regression tests and never count.
 
+## Cases that need Roblox installed
+
+A recorded scene lit by Roblox's default sky can only be compared on a machine with Roblox installed: r-object reads that sky from
+the user's own install and holds no copy of it. CI has none. There such a test draws its scene, so a crash still fails, and compares
+nothing; the page counts its case from the record of a run on a PC with Roblox Studio installed:
+
+```
+node tools/parity-page/check-installed.mjs --studio <version>
+```
+
+runs the groups that have no current record (`--all`: every group; `--group <id>`: one) and writes `data/parity/installed.json`, which is
+committed: per group Studio's version, the date and the commit, per case the verdict and the largest difference from Studio, and the
+digests of the group's sources. Results only, nothing from the install. `--list` shows what is current. `installed.mjs` has the
+format; it is the same file in r-interface.
+
+- A test says what its scene needs twice, and the two must agree or `collect.mjs` stops: its scene is made with `Shot::installed`
+  (not `Shot::new`), and its comment says "Needs Roblox's default sky from an install." A scene with a sky of its own is compared
+  in CI like any other test.
+- A case counts from the record only where CI did not compare it. A test that fails in CI keeps its failure.
+- A record is out of date, and its cases unmeasured again, once anything a case runs through has changed: the renderer's source and
+  shaders, the crates that fetch and decode what it draws, the recorded scenes (`installed-sources.mjs`). So the command has to run
+  again after such a change; `collect.mjs` says which groups are out of date.
+- The page marks each such case, gives their number apart and names Studio's version and the date of the run.
+
 ## parity.json (schema 1)
 
 ```json

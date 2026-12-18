@@ -378,6 +378,12 @@ fn gui_textures_on_gpu() -> bool {
 
 static IN_PROCESS: std::sync::OnceLock<Arc<dyn InProcess>> = std::sync::OnceLock::new();
 
+/// Whether this process's GUIs are drawn in process ([`draw_in_process`]): a test's stand-in for r-interface.
+#[cfg(test)]
+pub(crate) fn drawn_in_process() -> bool {
+	IN_PROCESS.get().is_some()
+}
+
 /// Has r-object's GUIs drawn by `drawer` in this process from now on ([`InProcess`]); false when one was set already.
 pub fn draw_in_process(drawer: Arc<dyn InProcess>) -> bool {
 	IN_PROCESS.set(drawer).is_ok()
@@ -486,6 +492,10 @@ pub struct Request {
 	/// The world GUI whose content this is ("BillboardGui", "SurfaceGui"; None: a ScreenGui's or a name tag's): r-interface
 	/// draws it as a client draws that kind's content ([`WORLD_ATTRIBUTE`]).
 	pub world: Option<&'static str>,
+	/// How many ViewportFrames its content numbers for r-interface to say where it laid them out
+	/// ([`crate::scene::guis::VIEWPORT_ATTRIBUTE`]): the GUI's own content's, its [`crate::scene::guis::Gui::viewports`]; 0 for
+	/// other content (what draws over a frame, a name tag's).
+	pub frames: usize,
 }
 
 /// The attribute of an atlas ScreenGui naming the world GUI whose content it holds: r-interface (R11b on) draws a Path2D there
@@ -501,6 +511,11 @@ pub const CANVAS_ATTRIBUTE: &str = "RInterfaceWorldCanvas";
 /// What a render's report says when the r-interface it found ignores [`WORLD_ATTRIBUTE`]: world GUIs' Path2Ds and billboards'
 /// TextScaled text are drawn as a ScreenGui's, as before.
 pub const OLD_R_INTERFACE_WORLD: &str = "draws world GUIs as ScreenGuis (r-interface without R11b's RInterfaceWorldGui): Path2Ds in SurfaceGuis and BillboardGuis are drawn with a ScreenGui's soft edge, and BillboardGui TextScaled text at a ScreenGui's whole size, where a Roblox client draws them otherwise (update r-interface)";
+
+/// What a render's report says when the r-interface it found does not say where it laid out the ViewportFrames whose worlds
+/// r-object draws ([`crate::scene::guis::VIEWPORT_ATTRIBUTE`]): their worlds are drawn at the frames' own Size, Position and
+/// AnchorPoint, apart from their backdrops where a layout object places or sizes a frame.
+pub const OLD_R_INTERFACE_VIEWPORTS: &str = "does not say where it laid out ViewportFrames (r-interface without RInterfaceViewport): their worlds are drawn at each frame's own Size, Position and AnchorPoint, apart from their backgrounds where a UIListLayout, UIGridLayout, UIPadding, UIScale, UIAspectRatioConstraint or AutomaticSize places or sizes the frame (update r-interface)";
 
 /// Whether r-interface drew world GUIs' content as such: an r-interface that reads [`WORLD_ATTRIBUTE`] reports its world layers
 /// (`worldGuis` in the service's summary, `world` on the scene's layers); an older one neither.
@@ -529,6 +544,8 @@ pub struct Image {
 	/// True when every local file read for this GUI matched the snapshot taken when its key was
 	/// built; false when any local file moved, so the image is drawn once and not kept under that key.
 	pub stable: bool,
+	/// Where r-interface laid out the ViewportFrames its request numbers ([`Report::frames`]).
+	pub frames: Option<super::gui_files::Frames>,
 }
 
 impl Image {
@@ -564,6 +581,9 @@ pub struct Report {
 	/// How far each request's content draws past its canvas (left, top, right, bottom in GUI pixels), in their order: none of
 	/// one that clips, nor from an r-interface that does not say.
 	pub(super) reaches: Vec<Option<[f32; 4]>>,
+	/// Where r-interface laid out the ViewportFrames each request numbers ([`Request::frames`]), in the requests' order: none of
+	/// one that numbers none, nor from an r-interface that does not say ([`laid_frames`]).
+	pub(super) frames: Vec<Option<super::gui_files::Frames>>,
 }
 
 /// Device pixels of a GUI's image: its canvas at `scale` and the margins on both sides.
@@ -603,6 +623,53 @@ fn reaches(summary: &serde_json::Value, count: usize, scene: impl FnOnce() -> Op
 		}
 	}
 	reaches
+}
+
+/// Where r-interface laid out the ViewportFrames each request of an atlas numbers ([`crate::scene::guis::VIEWPORT_ATTRIBUTE`]),
+/// by the request's index (its ScreenGui's DisplayOrder): the service's summary says (`viewports`), else the scene's layers do.
+/// Each rect r-interface drew a frame's background in is moved from the atlas to its GUI's canvas, which begins `cells` and
+/// the request's left and top margins in (device pixels at `scale`): the GUI's image is cut there. None for a request that
+/// numbers no frame; for every request when r-interface says nothing of them (the bool: false, an r-interface without them).
+fn laid_frames(summary: &serde_json::Value, requests: &[Request], cells: &[(u32, u32)], scale: f32, scene: impl FnOnce() -> Option<Vec<u8>>) -> (Vec<Option<super::gui_files::Frames>>, bool) {
+	#[derive(serde::Deserialize)]
+	#[serde(rename_all = "camelCase")]
+	struct Layer {
+		display_order: f64,
+		#[serde(default)]
+		viewports: Option<Vec<[f32; 6]>>,
+	}
+	#[derive(serde::Deserialize)]
+	struct Scene {
+		#[serde(default)]
+		layers: Vec<Layer>,
+	}
+	let layers = match summary.get("viewports").filter(|viewports| !viewports.is_null()) {
+		Some(told) => serde_json::from_value::<Vec<Layer>>(told.clone()).ok(),
+		None => scene().and_then(|scene| serde_json::from_slice::<Scene>(&scene).ok()).map(|scene| scene.layers).filter(|layers| layers.iter().any(|layer| layer.viewports.is_some())),
+	};
+	let Some(layers) = layers else {
+		return (vec![None; requests.len()], false);
+	};
+	let frames = requests
+		.iter()
+		.zip(cells)
+		.enumerate()
+		.map(|(index, (request, &(cell_x, cell_y)))| {
+			if request.frames == 0 {
+				return None;
+			}
+			let origin = [(cell_x + request.margins[0]) as f32 / scale, (cell_y + request.margins[1]) as f32 / scale];
+			let mut frames = vec![None; request.frames];
+			let listed = layers.iter().filter(|layer| layer.display_order == index as f64).flat_map(|layer| layer.viewports.iter().flatten());
+			for &[number, x, y, width, height, under] in listed {
+				if let Some(frame) = frames.get_mut(number as usize).filter(|_| number >= 0.0 && number.fract() == 0.0) {
+					*frame = Some(crate::scene::guis::Laid { rect: [x - origin[0], y - origin[1], width, height], scale: under });
+				}
+			}
+			Some(super::gui_files::Frames::from(frames))
+		})
+		.collect();
+	(frames, true)
 }
 
 /// The children of a GUI root that only shape a GuiObject: under a LayerCollector they do nothing,
@@ -767,6 +834,7 @@ fn render_with_offset<T>(
 		}
 		report.milliseconds += more_report.milliseconds;
 		report.reaches.extend(more_report.reaches);
+		report.frames.extend(more_report.frames);
 		return Ok((images, report));
 	}
 	let slot = Slot::take();
@@ -1254,7 +1322,7 @@ fn atlas_cells(texture: Arc<wgpu::Texture>, sizes: &[(u32, u32)], cells: &[(u32,
 		.iter()
 		.zip(cells)
 		.zip(stable)
-		.map(|((&(w, h), &(cell_x, cell_y)), &stable)| Image { width: w, height: h, rgba: Vec::new(), texture: Some(AtlasCell { atlas: texture.clone(), at: [cell_x, cell_y] }), stable })
+		.map(|((&(w, h), &(cell_x, cell_y)), &stable)| Image { width: w, height: h, rgba: Vec::new(), texture: Some(AtlasCell { atlas: texture.clone(), at: [cell_x, cell_y] }), stable, frames: None })
 		.collect();
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
 	Ok((images, report))
@@ -1297,6 +1365,11 @@ fn render_atlas_with<T>(
 		}
 		report_problems(summary, &mut report, "");
 		report.reaches = reaches(summary, requests.len(), || None);
+		let said;
+		(report.frames, said) = laid_frames(summary, requests, cells, scale, || None);
+		if !said && requests.iter().any(|request| request.frames > 0) {
+			report.warnings.push(format!("r-interface at {} {OLD_R_INTERFACE_VIEWPORTS}", r_interface.display()));
+		}
 		let stable = keepable(summary);
 		return match drawn {
 			InMemory::Direct { textures, .. } => {
@@ -1360,6 +1433,16 @@ fn render_atlas_with<T>(
 	}
 	report_problems(&summary, &mut report, "");
 	report.reaches = if requests.iter().any(|request| request.world.is_some() && request.margins != [0; 4]) { reaches(&summary, requests.len(), || std::fs::read(out.join("scene.json")).ok()) } else { vec![None; requests.len()] };
+	// (only a render that sent numbered frames reads the scene for them)
+	if requests.iter().any(|request| request.frames > 0) {
+		let said;
+		(report.frames, said) = laid_frames(&summary, requests, cells, scale, || std::fs::read(out.join("scene.json")).ok());
+		if !said {
+			report.warnings.push(format!("r-interface at {} {OLD_R_INTERFACE_VIEWPORTS}", r_interface.display()));
+		}
+	} else {
+		report.frames = vec![None; requests.len()];
+	}
 	// (nothing of it kept when a font was missing)
 	let stable: Vec<bool> = stable.into_iter().map(|stable| stable && keepable(&summary)).collect();
 	if let Some(texture) = texture {
@@ -1390,7 +1473,7 @@ fn render_atlas_with<T>(
 			let start = ((row * width + cell_x) * 4) as usize;
 			rgba.extend_from_slice(&pixels[start..start + (w * 4) as usize]);
 		}
-		images.push(Image { width: w, height: h, rgba, texture: None, stable: stable[index] });
+		images.push(Image { width: w, height: h, rgba, texture: None, stable: stable[index], frames: None });
 	}
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
 	if profile {
@@ -1588,7 +1671,7 @@ pub fn render_chrome(r_interface: &Installation, chrome: &Chrome, base: &Path, o
 		bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 	}
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary) }, report))
+	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary), frames: None }, report))
 }
 
 /// Several states of Roblox's own GUI for r-interface to draw in one run ([`render_chrome_run`]): the fixture that goes through them
@@ -1657,7 +1740,7 @@ pub(crate) fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, 
 			if (drawn_width, drawn_height) != (width, height) {
 				bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 			}
-			Ok(Image { width, height, rgba, texture: None, stable })
+			Ok(Image { width, height, rgba, texture: None, stable, frames: None })
 		})
 		.collect();
 	let _ = std::fs::remove_dir_all(&out);
@@ -2202,6 +2285,7 @@ mod direct {
 			"glyphScale": drawn["glyphScale"],
 			"worldGuis": drawn["worldGuis"],
 			"worldReach": drawn["worldReach"],
+			"viewports": drawn["viewports"],
 			"roblox": drawn["roblox"],
 			"seconds": (seconds * 1000.0).round() / 1000.0,
 			"phases": result["phases"],
@@ -2383,7 +2467,7 @@ mod tests {
 		let gui = dom.insert(dom.root_ref(), InstanceBuilder::new("BillboardGui"));
 		let mut content = Vec::new();
 		rbx_binary::to_writer(&mut content, &dom, &[gui]).unwrap();
-		let request = |margins: [u32; 4], world| Request { content: Arc::new(content.clone()), dom: None, canvas: [40.0, 20.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world };
+		let request = |margins: [u32; 4], world| Request { content: Arc::new(content.clone()), dom: None, canvas: [40.0, 20.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world, frames: 0 };
 		let requests = [request([8, 4, 100, 0], Some("BillboardGui")), request([0; 4], Some("BillboardGui")), request([8, 8, 8, 8], None)];
 		assert_eq!(cell_size([40.0, 20.0], 2.0, requests[0].margins), (80 + 108, 40 + 4));
 		let (atlas, roots) = atlas_dom(&requests, &[(2, 2), (2, 60), (2, 110)], (256, 256), 2.0, &HashMap::new(), false).unwrap();
@@ -2409,6 +2493,33 @@ mod tests {
 		assert_eq!(reaches(&serde_json::json!({"worldReach": null}), 2, || None), vec![None, None]);
 	}
 
+	/// Where r-interface laid out the ViewportFrames an atlas's requests number comes back for each request from its canvas's
+	/// corner (the cell and its left and top margins in, at the atlas's scale), each frame by its number: from the summary,
+	/// else from the scene's layers; a frame r-interface did not list is unknown; nothing at all from an r-interface that says
+	/// nothing of them.
+	#[test]
+	fn where_r_interface_laid_out_the_viewport_frames_comes_back_for_each_gui() {
+		let request = |margins: [u32; 4], frames| Request { content: Arc::new(Vec::new()), dom: None, canvas: [400.0, 300.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world: None, frames };
+		let requests = [request([0; 4], 2), request([0; 4], 0), request([8, 4, 8, 4], 3)];
+		let cells = [(2, 2), (2, 700), (900, 2)];
+		let laid = |x: f32, y: f32, width: f32, height: f32, scale: f32| Some(crate::scene::guis::Laid { rect: [x, y, width, height], scale });
+		let told = serde_json::json!({"viewports": [
+			{"displayOrder": 2, "viewports": [[2, 470, 31, 120, 120, 0.5], [0, 454, 3, 80, 80, 1]]},
+			{"displayOrder": 0, "viewports": [[1, 71, 1, 60, 60, 1], [0, 1, 1, 60, 60, 1]]},
+		]});
+		let (frames, said) = laid_frames(&told, &requests, &cells, 2.0, || panic!("the summary says"));
+		assert!(said);
+		assert_eq!(frames[0].as_deref(), Some(&[laid(0.0, 0.0, 60.0, 60.0, 1.0), laid(70.0, 0.0, 60.0, 60.0, 1.0)][..]));
+		assert_eq!(frames[1], None, "a GUI that numbers no frame");
+		assert_eq!(frames[2].as_deref(), Some(&[laid(0.0, 0.0, 80.0, 80.0, 1.0), None, laid(16.0, 28.0, 120.0, 120.0, 0.5)][..]));
+		let scene = br#"{"layers":[{"displayOrder":0,"draw":[],"viewports":[[0,1,1,60,60,1]]},{"displayOrder":1,"draw":[]}]}"#;
+		let (frames, said) = laid_frames(&serde_json::json!({}), &requests[..2], &cells[..2], 2.0, || Some(scene.to_vec()));
+		assert!(said);
+		assert_eq!(frames[0].as_deref(), Some(&[laid(0.0, 0.0, 60.0, 60.0, 1.0), None][..]));
+		let (frames, said) = laid_frames(&serde_json::json!({}), &requests, &cells, 2.0, || Some(br#"{"layers":[{"displayOrder":0,"draw":[]}]}"#.to_vec()));
+		assert!(!said && frames.iter().all(Option::is_none), "an r-interface without them");
+	}
+
 	/// An image drawn with more room than its content needs is cut to what it needs, its canvas where it was.
 	#[test]
 	fn an_image_is_cut_to_the_margins_it_needs() {
@@ -2416,7 +2527,7 @@ mod tests {
 		let canvas = [2.0, 1.0];
 		let (width, height) = from.size(canvas);
 		let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 0, 255])).collect();
-		let cut = Image { width, height, rgba, texture: None, stable: true }.cut(&from, &to, canvas);
+		let cut = Image { width, height, rgba, texture: None, stable: true, frames: None }.cut(&from, &to, canvas);
 		assert_eq!((cut.width, cut.height, cut.stable), (5, 2, true));
 		let expected: Vec<u8> = (1..3u8).flat_map(|y| (2..7u8).flat_map(move |x| [x, y, 0, 255])).collect();
 		assert_eq!(cut.rgba, expected);
@@ -2493,6 +2604,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			z_index_behavior: 1,
 			local_snaps: Arc::from(Vec::new()),
 			world: Some("BillboardGui"),
+			frames: 0,
 		};
 		let kept = |r_interface: &Path| {
 			let (images, report) = render(&Installation::checkout(r_interface.to_path_buf()), std::slice::from_ref(&request), 1.0, None, &root.join("base"), true).unwrap();
@@ -2649,7 +2761,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		};
 		let request = |class: &str, world: Option<&'static str>, keep_dom: bool| {
 			let (bytes, gui_dom) = content(class);
-			Request { content: bytes, dom: keep_dom.then_some(gui_dom), canvas: [40.0, 20.0], margins: [0; 4], z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world }
+			Request { content: bytes, dom: keep_dom.then_some(gui_dom), canvas: [40.0, 20.0], margins: [0; 4], z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world, frames: 0 }
 		};
 		let requests_from_bytes = [request("BillboardGui", Some("BillboardGui"), false), request("SurfaceGui", Some("SurfaceGui"), false), request("ScreenGui", None, false)];
 		let requests_from_dom = [request("BillboardGui", Some("BillboardGui"), true), request("SurfaceGui", Some("SurfaceGui"), true), request("ScreenGui", None, true)];

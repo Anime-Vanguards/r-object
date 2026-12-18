@@ -135,8 +135,9 @@ pub struct Gui {
 /// A GUI's ViewportFrame that draws a world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Viewport {
-	/// The frame's place in its GUI: each GuiObject's Size, Position and AnchorPoint from the GUI's child
-	/// down to the frame ([`Viewport::rect`] lays them out in a canvas).
+	/// The frame's own place in its GUI: each GuiObject's Size, Position and AnchorPoint from the GUI's child
+	/// down to the frame, without the layout objects that move or size it; where its world is drawn when r-interface does
+	/// not say where it laid the frame out ([`Viewport::placed`]).
 	pub placement: Vec<Placement>,
 	/// `ImageColor3` (sRGB 0..1) and the image's opacity, 1 - `ImageTransparency`.
 	pub tint: [f32; 4],
@@ -149,6 +150,9 @@ pub struct Viewport {
 	/// Its Rotation (degrees, clockwise): a Roblox client turns its picture with its background, as one
 	/// layer, about the frame's centre (fixtures/screen-guis.luau "vp-rotation").
 	pub rotation: f32,
+	/// The ViewportFrame itself: which frame an image drawn for another reading of the GUI numbered so
+	/// ([`VIEWPORT_ATTRIBUTE`]; render::guis keeps an older picture in view while the next loads).
+	pub frame: Ref,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +214,28 @@ impl Gradient {
 	}
 }
 
+/// The attribute (a number) that numbers a ViewportFrame whose world render::guis draws in its GUI's content, as in
+/// [`Gui::viewports`]: r-interface, which draws the frame's background, says where it laid each one out ([`Laid`]).
+pub const VIEWPORT_ATTRIBUTE: &str = "RInterfaceViewport";
+
+/// Where r-interface laid out a ViewportFrame whose background it drew ([`VIEWPORT_ATTRIBUTE`]; read with the GUI's image,
+/// render::r_interface): the rect that background is drawn in (x, y, width, height in GUI pixels from the canvas's top-left
+/// corner) and the UIScale over it. A world drawn there lies on its backdrop wherever its list or grid slot, padding, UIScale,
+/// aspect ratio or AutomaticSize holder put the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Laid {
+	pub rect: [f32; 4],
+	pub scale: f32,
+}
+
+impl Laid {
+	/// Its rect in fractions of a canvas of `canvas` GUI pixels: left, top, right, bottom.
+	pub fn fractions(&self, canvas: [f32; 2]) -> [f32; 4] {
+		let [x, y, width, height] = self.rect;
+		[x / canvas[0], y / canvas[1], (x + width) / canvas[0], (y + height) / canvas[1]]
+	}
+}
+
 /// A GuiObject's Size, Position and AnchorPoint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
@@ -236,42 +262,29 @@ impl Placement {
 }
 
 impl Viewport {
-	/// The frame's rect (x, y, width, height) in a canvas of `canvas` GUI pixels.
-	pub fn pixels(&self, canvas: [f32; 2]) -> [f32; 4] {
-		self.pixels_within([0.0, 0.0, canvas[0], canvas[1]])
+	/// Where its world is drawn when its GUI is laid out in `layout` (x, y, width, height in GUI pixels of the canvas: a
+	/// ScreenGui's inset canvas within the view, else the whole canvas): where r-interface laid the frame out (`laid`, read with
+	/// the GUI's image, render::guis), so that the world lies on the background r-interface drew for it. Without that (a GUI
+	/// drawn without r-interface, a solid one, which holds no layout object; an r-interface that does not say), at its own
+	/// Size, Position and AnchorPoint and its ancestors' ([`Viewport::placement`]).
+	pub fn placed(&self, layout: [f32; 4], laid: Option<Laid>) -> Laid {
+		laid.unwrap_or_else(|| Laid { rect: self.placement.iter().fold(layout, |rect, placement| placement.layout(rect)), scale: 1.0 })
 	}
 
-	/// The frame's rect (x, y, width, height) when its GUI is laid out in `layout` (x, y, width, height in
-	/// GUI pixels of a larger canvas: a ScreenGui's inset canvas within the view).
-	pub fn pixels_within(&self, layout: [f32; 4]) -> [f32; 4] {
-		self.placement.iter().fold(layout, |rect, placement| placement.layout(rect))
+	/// [`Viewport::placed`] on a canvas of `canvas` GUI pixels laid out whole, in canvas fractions: left, top, right, bottom.
+	pub fn rect(&self, canvas: [f32; 2], laid: Option<Laid>) -> [f32; 4] {
+		self.placed([0.0, 0.0, canvas[0], canvas[1]], laid).fractions(canvas)
 	}
 
-	/// The frame's rect in canvas fractions: left, top, right, bottom.
-	pub fn rect(&self, canvas: [f32; 2]) -> [f32; 4] {
-		self.rect_within([0.0, 0.0, canvas[0], canvas[1]], canvas)
-	}
-
-	/// [`Viewport::rect`] with the GUI laid out in `layout` within `canvas` ([`Viewport::pixels_within`]).
-	pub fn rect_within(&self, layout: [f32; 4], canvas: [f32; 2]) -> [f32; 4] {
-		let [x, y, width, height] = self.pixels_within(layout);
-		[x / canvas[0], y / canvas[1], (x + width) / canvas[0], (y + height) / canvas[1]]
-	}
-
-	/// Its corners' radius in canvas fractions (across, down), as r-interface rounds the background: the scale of
-	/// the frame's shorter side plus the offset, at most half that side; zero without a UICorner.
-	pub fn corner(&self, canvas: [f32; 2]) -> [f32; 2] {
-		self.corner_within([0.0, 0.0, canvas[0], canvas[1]], canvas)
-	}
-
-	/// [`Viewport::corner`] with the GUI laid out in `layout` within `canvas` ([`Viewport::pixels_within`]).
-	pub fn corner_within(&self, layout: [f32; 4], canvas: [f32; 2]) -> [f32; 2] {
+	/// Its corners' radius in canvas fractions (across, down) where it is `placed`, as r-interface rounds the background: the
+	/// scale of the frame's shorter side plus the offset under its UIScale, at most half that side; zero without a UICorner.
+	pub fn corner(&self, placed: Laid, canvas: [f32; 2]) -> [f32; 2] {
 		let Some([scale, offset]) = self.corner_radius else {
 			return [0.0, 0.0];
 		};
-		let [_, _, width, height] = self.pixels_within(layout);
+		let [_, _, width, height] = placed.rect;
 		let shortest = width.min(height).max(0.0);
-		let radius = (scale * shortest + offset).clamp(0.0, shortest / 2.0);
+		let radius = (scale * shortest + offset * placed.scale).clamp(0.0, shortest / 2.0);
 		[radius / canvas[0].max(1e-6), radius / canvas[1].max(1e-6)]
 	}
 }
@@ -1190,13 +1203,17 @@ fn analyze_gui_2d(dom: &WeakDom, root: Ref, allow_solid_fill: bool, allow_scale_
 	if root_has_component {
 		return (None, false);
 	}
-	// Check if every visible GuiObject draws nothing at all (transparent plain Frame, no border/stroke).
+	// Check if every visible GuiObject draws nothing at all (transparent plain Frame, no border/stroke), and is placed by its
+	// Size, Position and AnchorPoint alone (no AutomaticSize, no SizeConstraint), as a ViewportFrame's world is without
+	// r-interface (scene::guis::Viewport::placed)
 	let all_transparent = visible.iter().all(|&id| {
 		let Some(inst) = dom.get_by_ref(id) else {
 			return false;
 		};
 		inst.class == "Frame"
 			&& props::f32(inst, "BackgroundTransparency", 0.0) >= 1.0
+			&& props::enum_value(inst, "AutomaticSize", 0) == 0
+			&& props::enum_value(inst, "SizeConstraint", 0) == 0
 			&& !has_ui_component(dom, id)
 	});
 	if all_transparent {
@@ -1675,17 +1692,30 @@ struct GuiContent {
 /// The GUI's subtree as a binary model of its own (references to instances outside it cleared) and
 /// the local files referenced inside it: what r-interface draws. A ViewportFrame's world is left out: r-interface
 /// draws a ViewportFrame's background alone (render::guis draws the world), and a world that moves
-/// would otherwise make a new image (a new r-interface call) every frame. When `direct_dom_only` is true,
-/// skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned [`WeakDom`] directly.
+/// would otherwise make a new image (a new r-interface call) every frame. Each frame of `drawn` (the frames whose worlds
+/// render::guis draws, in [`Gui::viewports`]' order) is numbered so in [`VIEWPORT_ATTRIBUTE`], for r-interface to say where it
+/// laid it out. When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
+/// [`WeakDom`] directly.
+#[allow(clippy::too_many_arguments)]
 fn content(
 	document: &Document,
 	referent: Ref,
+	drawn: &[Ref],
 	allow_solid_fill: bool,
 	allow_scale_invariant: bool,
 	direct_dom_only: bool,
 	build_patch: bool,
 ) -> Result<GuiContent, rbx_binary::EncodeError> {
-	let (dom, clone, doc_map, patch_safe_tree) = subtree_gui_only_mapped(document, referent, build_patch);
+	let (mut dom, clone, doc_map, patch_safe_tree) = subtree_gui_only_mapped(document, referent, build_patch);
+	for (index, frame) in drawn.iter().enumerate() {
+		if let Some(copy) = doc_map.get(frame).and_then(|&copy| dom.get_by_ref_mut(copy)) {
+			let attributes = match copy.properties.remove(&rbx_dom_weak::ustr("Attributes")) {
+				Some(Variant::Attributes(attributes)) => attributes,
+				_ => rbx_dom_weak::types::Attributes::new(),
+			};
+			copy.properties.insert(rbx_dom_weak::ustr("Attributes"), Variant::Attributes(attributes.with(VIEWPORT_ATTRIBUTE, Variant::Float64(index as f64))));
+		}
+	}
 	let (solid, scale_invariant) = analyze_gui_2d(&dom, clone, allow_solid_fill, allow_scale_invariant);
 	let want_patch = build_patch && direct_dom_only && solid.is_none() && patch_safe_tree;
 	let (bytes, base_hash, local_files, patch) = if direct_dom_only {
@@ -1908,14 +1938,16 @@ fn draw_order(dom: &WeakDom, gui: Ref, global: bool) -> Vec<Ref> {
 }
 
 /// Has a GuiObject draw none of its own, its place and what it holds kept (no layout moves): its
-/// background and border, image, text, scroll bars and strokes. A ViewportFrame draws only its
+/// background and border, image, text, scroll bars, strokes and shadows. A ViewportFrame draws only its
 /// background in r-interface, so what draws over two frames with nothing shown between them (an emote
-/// portrait's rim and bust) is one content, one image.
+/// portrait's rim and bust) is one content, one image. A shadow kept would be drawn a second time, over
+/// the world: with the background gone, one shown behind its parent (ShowBehindParent, the default)
+/// fills the parent's shape.
 fn clear_own(dom: &mut WeakDom, referent: Ref) {
-	let strokes: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "UIStroke")).collect();
-	for stroke in strokes {
-		if let Some(stroke) = dom.get_by_ref_mut(stroke) {
-			stroke.properties.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
+	let decorations: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|child| matches!(child.class.as_str(), "UIStroke" | "UIShadow"))).collect();
+	for decoration in decorations {
+		if let Some(decoration) = dom.get_by_ref_mut(decoration) {
+			decoration.properties.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
 		}
 	}
 	let Some(instance) = dom.get_by_ref_mut(referent) else {
@@ -2046,7 +2078,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			let corner_radius = corner_radius(document, item);
 			let rotation = props::f32(item, "Rotation", 0.0);
 			let Some((camera, fov, instance)) = camera else {
-				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, rotation });
+				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, rotation, frame: child });
 				frames.drawn.push(child);
 				continue;
 			};
@@ -2059,7 +2091,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				None => (None, Vec::new()),
 			};
 			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over, over_local_files, gradient: gradient(document, item) });
-			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, rotation }));
+			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, rotation, frame: child }));
 		}
 	}
 	if !framed.is_empty() {
@@ -2551,11 +2583,13 @@ fn read_inner(
 	// through the frame's own camera (a portal arm drawn over the screen by a camera that follows the
 	// player's)
 	let (viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
+	// (the frames whose worlds are drawn, numbered in the content as in `viewports`)
+	let drawn = frames.drawn.clone();
 	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
 	let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
 	let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
 	let GuiContent { bytes: content, base_hash: base_content_hash, dom, local_files, solid, scale_invariant, patch } =
-		match content(document, referent, allow_solid_fill, allow_scale_invariant, direct_dom_only, keep && direct_world) {
+		match content(document, referent, &drawn, allow_solid_fill, allow_scale_invariant, direct_dom_only, keep && direct_world) {
 		Ok(result) => result,
 		Err(error) => {
 			warnings.push(format!("{path}: could not serialise the GUI (not drawn): {error}"));
@@ -2983,7 +3017,7 @@ mod tests {
 		assert_eq!(framed.camera, [0.0, 1.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
 		assert_eq!(framed.fov, 40.0);
 		assert_eq!(viewport.tint, [1.0, 0.5, 0.25, 0.75]);
-		assert!(viewport.rect([800.0, 600.0]).iter().zip([0.05, 0.1, 0.95, 0.9]).all(|(a, b)| (a - b).abs() < 1e-6));
+		assert!(viewport.rect([800.0, 600.0], None).iter().zip([0.05, 0.1, 0.95, 0.9]).all(|(a, b)| (a - b).abs() < 1e-6));
 		// lit by the frame's own light, its one part
 		assert_eq!(viewport.scene.parts.len(), 1);
 		assert!(viewport.scene.environment.viewport.is_some());
@@ -3075,7 +3109,7 @@ mod tests {
 			panic!("not framed");
 		};
 		assert_eq!((framed.camera, framed.fov), ([1.0, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], 35.0));
-		assert_eq!(viewport.rect([1323.0, 744.0]), [0.0, 0.0, 1.0, 1.0]);
+		assert_eq!(viewport.rect([1323.0, 744.0], None), [0.0, 0.0, 1.0, 1.0]);
 		assert_eq!(viewport.tint, [1.0; 4]);
 		assert!(framed.over.is_none() && framed.gradient.is_none());
 		assert_eq!(viewport.scene.parts.len(), 2);
@@ -3084,6 +3118,71 @@ mod tests {
 		// r-interface draws the ScreenGui with the frame as a plain Frame, its world left out
 		let content = rbx_binary::from_reader(gui.content.as_slice()).unwrap();
 		assert!(content.descendants().all(|instance| !matches!(instance.class.as_str(), "ViewportFrame" | "WorldModel" | "Part" | "Camera")));
+	}
+
+	/// The ViewportFrames whose worlds r-object draws are numbered in the GUI's content as in its viewports (RInterfaceViewport),
+	/// for r-interface to say where it laid each one out; nothing else is. A GUI of transparent frames is drawn without
+	/// r-interface (solid) only while nothing but their own Size, Position and AnchorPoint places them: an AutomaticSize
+	/// holder or a SizeConstraint goes through r-interface, which lays it out.
+	#[test]
+	fn the_frames_whose_worlds_are_drawn_are_numbered_for_r_interface() {
+		use rbx_dom_weak::types::{CFrame, Matrix3, Variant};
+		let gui_of = |automatic: u32, constraint: u32| {
+			let mut model = ModelBuilder::new("Scene");
+			let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+			let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_name("Slots"));
+			let holder = model.child(
+				gui,
+				InstanceBuilder::new("Frame")
+					.with_property("BackgroundTransparency", 1.0f32)
+					.with_property("Size", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 0)))
+					.with_property("AutomaticSize", Enum::from_u32(automatic))
+					.with_property("SizeConstraint", Enum::from_u32(constraint)),
+			);
+			for (name, x, color) in [("Left", 0, [255, 0, 0]), ("Right", 140, [0, 0, 255])] {
+				let frame = model.child(
+					holder,
+					InstanceBuilder::new("ViewportFrame")
+						.with_name(name)
+						.with_property("Position", UDim2::new(UDim::new(0.0, x), UDim::new(0.0, 0)))
+						.with_property("Size", UDim2::new(UDim::new(0.0, 120), UDim::new(0.0, 120)))
+						.with_property("BackgroundTransparency", 1.0f32),
+				);
+				let part = model.part(&PartSpec { name: "Block".into(), size: Vec3::splat(4.0), color, ..Default::default() });
+				model.dom.transfer_within(part, frame);
+				let camera = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 10.0), Matrix3::identity())));
+				model.set(frame, "CurrentCamera", Variant::Ref(camera));
+			}
+			// an unseen frame of no world: not numbered
+			model.child(holder, InstanceBuilder::new("Frame").with_name("Plain").with_property("BackgroundTransparency", 1.0f32));
+			let scene = extract(model);
+			assert_eq!(scene.guis.len(), 1, "{:?}", scene.warnings);
+			scene.guis[0].clone()
+		};
+		let gui = gui_of(3, 0);
+		assert_eq!(gui.viewports.len(), 2);
+		assert_eq!(gui.solid, None, "an AutomaticSize holder goes through r-interface");
+		let content = rbx_binary::from_reader(gui.content.as_slice()).unwrap();
+		let mut numbered = Vec::new();
+		for instance in content.descendants() {
+			if let Some(Variant::Attributes(attributes)) = instance.properties.get(&rbx_dom_weak::ustr("Attributes"))
+				&& let Some(value) = attributes.get(super::VIEWPORT_ATTRIBUTE)
+			{
+				numbered.push((instance.name.to_string(), value.clone()));
+			}
+		}
+		numbered.sort_by(|a, b| a.0.cmp(&b.0));
+		let number = |name: &str| match numbered.iter().find(|(found, _)| found == name) {
+			Some((_, Variant::Float64(number))) => *number as usize,
+			other => panic!("{name}: {other:?} in {numbered:?}"),
+		};
+		assert_eq!(numbered.len(), 2, "the frames with worlds alone: {numbered:?}");
+		// each number the frame's place in the GUI's viewports: its world's part
+		assert_eq!(gui.viewports[number("Left")].scene.parts[0].color, Vec3::new(1.0, 0.0, 0.0));
+		assert_eq!(gui.viewports[number("Right")].scene.parts[0].color, Vec3::new(0.0, 0.0, 1.0));
+		// placed by their own Size and Position alone: drawn without r-interface; a SizeConstraint: through it
+		assert_eq!(gui_of(0, 0).solid, Some([0, 0, 0, 0]));
+		assert_eq!(gui_of(0, 2).solid, None);
 	}
 
 	#[test]
@@ -3111,13 +3210,17 @@ mod tests {
 		};
 		// r-interface's radius: the scale of the shorter side plus the offset, at most half that side; 400 x 300
 		// in an 800 x 600 canvas
+		let own = |viewport: &super::Viewport| viewport.corner(viewport.placed([0.0, 0.0, 800.0, 600.0], None), [800.0, 600.0]);
 		let circle = corner(Some(UDim::new(0.5, 0)), None);
 		assert_eq!(circle.corner_radius, Some([0.5, 0.0]));
-		assert_eq!(circle.corner([800.0, 600.0]), [150.0 / 800.0, 150.0 / 600.0]);
-		assert_eq!(corner(Some(UDim::new(0.1, 20)), None).corner([800.0, 600.0]), [50.0 / 800.0, 50.0 / 600.0]);
-		assert_eq!(corner(Some(UDim::new(1.0, 0)), None).corner([800.0, 600.0]), [150.0 / 800.0, 150.0 / 600.0]);
+		assert_eq!(own(&circle), [150.0 / 800.0, 150.0 / 600.0]);
+		assert_eq!(own(&corner(Some(UDim::new(0.1, 20)), None)), [50.0 / 800.0, 50.0 / 600.0]);
+		assert_eq!(own(&corner(Some(UDim::new(1.0, 0)), None)), [150.0 / 800.0, 150.0 / 600.0]);
 		// a UICorner the file leaves at its default: 8 pixels
-		assert_eq!(corner(None, None).corner([800.0, 600.0]), [8.0 / 800.0, 8.0 / 600.0]);
+		assert_eq!(own(&corner(None, None)), [8.0 / 800.0, 8.0 / 600.0]);
+		// laid out by r-interface: its rect, and the offset under its UIScale (a 240 x 160 frame at half scale)
+		let half = super::Laid { rect: [10.0, 20.0, 120.0, 80.0], scale: 0.5 };
+		assert_eq!(corner(Some(UDim::new(0.1, 20)), None).corner(half, [800.0, 600.0]), [18.0 / 800.0, 18.0 / 600.0]);
 		// a current engine's file: the radius in the corners, CornerRadius left at its default
 		assert_eq!(corner(Some(UDim::new(0.0, 8)), Some(UDim::new(0.5, 0))).corner_radius, Some([0.5, 0.0]));
 	}
@@ -3132,6 +3235,74 @@ mod tests {
 		assert!(framed.over.is_none());
 		// its image transparent: no world to draw
 		assert!(portrait(1.0, true).guis[0].viewports.is_empty());
+	}
+
+	/// An item's preview in a ScreenGui: a backdrop, a ViewportFrame of background transparency `background` holding a
+	/// part, and a caption drawn after it with a UIShadow of its own; the backdrop and the frame have one when asked.
+	fn shadowed_preview(backdrop_shadow: bool, frame_shadow: bool, background: f32) -> crate::scene::Scene {
+		use rbx_dom_weak::types::{CFrame, Matrix3};
+		let mut model = ModelBuilder::new("Scene");
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+		let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_name("Shop"));
+		let backdrop = model.child(gui, InstanceBuilder::new("Frame").with_name("Backdrop").with_property("Size", UDim2::new(UDim::new(0.0, 200), UDim::new(0.0, 240))));
+		let frame = model.child(
+			gui,
+			InstanceBuilder::new("ViewportFrame")
+				.with_name("Preview")
+				.with_property("Position", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 20)))
+				.with_property("Size", UDim2::new(UDim::new(0.0, 160), UDim::new(0.0, 160)))
+				.with_property("BackgroundTransparency", background)
+				.with_property("CameraCFrame", CFrame::new(Vector3::new(0.0, 0.0, 8.0), Matrix3::identity())),
+		);
+		let world = model.child(frame, InstanceBuilder::new("WorldModel"));
+		model.child(world, InstanceBuilder::new("Part").with_name("Item").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+		let caption = model.child(
+			gui,
+			InstanceBuilder::new("TextLabel").with_name("Caption").with_property("Position", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 190))).with_property("Size", UDim2::new(UDim::new(0.0, 160), UDim::new(0.0, 30))).with_property("Text", "Item"),
+		);
+		for (parent, shadowed) in [(backdrop, backdrop_shadow), (frame, frame_shadow), (caption, true)] {
+			if shadowed {
+				model.child(parent, InstanceBuilder::new("UIShadow"));
+			}
+		}
+		extract(model)
+	}
+
+	/// What draws over a ViewportFrame's world (a caption after an item's preview) draws no shadow of what lies under
+	/// the world: the GUI's own image draws each shadow once, beneath what it belongs to (classes/UIShadow: "all shadows
+	/// are rendered below the parent instance"), as when nothing follows the frame. Before, the frame's or the backdrop's
+	/// shadow was drawn again over the world and, that object's background cleared, filled its shape (ShowBehindParent,
+	/// the default): the world's parts came out black.
+	#[test]
+	fn shadows_beneath_a_viewport_frames_world_are_not_drawn_over_it() {
+		use rbx_dom_weak::types::Variant;
+		// each UIShadow's parent's name, and whether it draws
+		let shadows = |bytes: &[u8]| -> Vec<(String, bool)> {
+			let dom = rbx_binary::from_reader(bytes).unwrap();
+			dom.descendants()
+				.filter(|instance| instance.class == "UIShadow")
+				.map(|shadow| (dom.get_by_ref(shadow.parent()).map_or(String::new(), |parent| parent.name.clone()), !matches!(shadow.properties.get(&rbx_dom_weak::ustr("Enabled")), Some(Variant::Bool(false)))))
+				.collect()
+		};
+		for (case, backdrop, frame, background) in [("the frame's shadow", false, true, 0.0), ("the frame's shadow over its transparent background", false, true, 1.0), ("an earlier backdrop's shadow", true, false, 0.0)] {
+			let scene = shadowed_preview(backdrop, frame, background);
+			let gui = &scene.guis[0];
+			let [viewport] = gui.viewports.as_slice() else {
+				panic!("{case}: one ViewportFrame: {}", gui.viewports.len());
+			};
+			let super::ViewportKind::Framed(framed) = &viewport.kind else {
+				panic!("{case}: not framed");
+			};
+			// beneath the world, in the GUI's own image: the shadow under it and the caption's
+			let owner = if backdrop { "Backdrop" } else { "Preview" };
+			let under = shadows(&gui.content);
+			assert!(under.len() == 2 && under.iter().all(|(_, on)| *on) && under.iter().any(|(name, _)| name == owner), "{case}: {under:?}");
+			// over the world: the caption's alone
+			let (over, _) = framed.over.as_ref().expect("the caption draws over it");
+			let over = shadows(over);
+			let shown: Vec<&str> = over.iter().filter(|(_, on)| *on).map(|(name, _)| name.as_str()).collect();
+			assert_eq!(shown, ["Caption"], "{case}: {over:?}");
+		}
 	}
 
 	#[test]

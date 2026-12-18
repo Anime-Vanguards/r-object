@@ -1,0 +1,166 @@
+// node --test tools/parity-page/installed.test.mjs: r-object's cases that need a Roblox install (installed.mjs is the same file in
+// r-interface, whose own tests cover it; these hold r-object's use of it)
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { modules, toRun } from './check-installed.mjs';
+import { DOC_TESTS, NEEDS_SKY, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
+import { INSTALLED_FILE, NEEDS, installedGroup, loadInstalled, readInstalled, withInstalled } from './installed.mjs';
+import { SOURCES, groupId, sourcesOf } from './installed-sources.mjs';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const FILE = `//! Recorded scenes.
+static SUNLIT: Shot = Shot::installed("sunlit", [0.0; 3], [0.0; 3], 50.0);
+static LAMPLIT: Shot = Shot::new("lamplit", [0.0; 3], [0.0; 3], 50.0);
+
+/// Decides "a". Points: its top. ${NEEDS_SKY}
+#[test]
+fn sunlit_a() {
+	SUNLIT.shows(&[]);
+}
+
+/// Decides "b". Judged by its faces. ${NEEDS_SKY}
+#[test]
+fn sunlit_b() {
+	shows_faces(&SUNLIT, "b");
+}
+
+/// Decides "c". Points: its top.
+#[test]
+fn lamplit_c() {
+	LAMPLIT.shows(&[]);
+}
+`;
+const [SUNLIT_A, SUNLIT_B, LAMPLIT_C] = sourceTests(FILE);
+const PATH = 'crates/r-object/src/render/recorded_x_tests.rs';
+const named = (t) => ({ name: t.fn.replaceAll('_', ' '), path: PATH, line: t.line });
+
+test('a test needs an install exactly when its scene is made with Shot::installed, and its comment must say so', () => {
+	assert.deepEqual([SUNLIT_A, SUNLIT_B, LAMPLIT_C].map((t) => needsInstall(t, FILE)), [true, true, false]);
+	// a comparison that would be skipped unannounced, and an announcement nothing stands behind
+	assert.throws(() => needsInstall({ ...SUNLIT_A, doc: 'Decides "a".' }, FILE), /does not say/);
+	assert.throws(() => needsInstall({ ...LAMPLIT_C, doc: `Decides "c". ${NEEDS_SKY}` }, FILE), /reads no scene made with Shot::installed/);
+	assert.throws(() => needsInstall({ ...SUNLIT_A, body: 'fn sunlit_a() {\n\tOTHER.shows(&[]);\n}' }, FILE), /neither Shot::new nor Shot::installed/);
+	// a test of no recorded scene needs none
+	assert.equal(needsInstall({ fn: 'plain', doc: 'Part.Size', body: 'fn plain() {\n\tassert!(true);\n}' }, FILE), false);
+});
+
+test('without a comparison a passing test is not run, never a match; with one it is what the comparison found', () => {
+	const at = (t, pass, worst) => ({ path: `C:/checkout/${PATH}`, line: t.line + 1, pass, worst });
+	const blind = installCase(named(SUNLIT_A), SUNLIT_A, 'ok', null);
+	assert.deepEqual([blind.ok, blind.needs, blind.not_run], [false, NEEDS, true]);
+	// (another test's comparison is not this one's)
+	assert.equal(installCase(named(SUNLIT_A), SUNLIT_A, 'ok', [at(SUNLIT_B, true, 0.5)]).not_run, true);
+	const seen = installCase(named(SUNLIT_A), SUNLIT_A, 'ok', [at(SUNLIT_A, true, 1.25)]);
+	assert.deepEqual([seen.ok, seen.needs, seen.not_run, seen.numbers], [true, NEEDS, undefined, { largest_difference: 1.25 }]);
+	const off = installCase(named(SUNLIT_A), SUNLIT_A, 'failed', [at(SUNLIT_A, false, 9)]);
+	assert.deepEqual([off.ok, off.not_run, off.numbers], [false, undefined, { largest_difference: 9 }]);
+	// a test that fails where nothing was compared (CI: a crash) is a failure, which no record answers
+	const crashed = installCase(named(SUNLIT_A), SUNLIT_A, 'failed', null);
+	assert.deepEqual([crashed.ok, crashed.not_run, crashed.note], [false, undefined, 'fails']);
+});
+
+test('the comparisons a run wrote are read as written, and anything else is refused', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'r-object-scored-test-'));
+	try {
+		writeFileSync(join(dir, 'scored-1.tsv'), `crates\\r-object\\src\\render\\a.rs\t12\tpass\t0.125\ncrates/r-object/src/render/a.rs\t20\tfail\t7.500\n`);
+		writeFileSync(join(dir, 'other.txt'), 'not a record');
+		assert.deepEqual(readScored(dir), [{ path: 'crates/r-object/src/render/a.rs', line: 12, pass: true, worst: 0.125 }, { path: 'crates/r-object/src/render/a.rs', line: 20, pass: false, worst: 7.5 }]);
+		writeFileSync(join(dir, 'scored-2.tsv'), 'a.rs\t3\tok\t1\n');
+		assert.throws(() => readScored(dir), /not a comparison/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// A checkout holding every source, and the record of a run in it: `body(root, id, record)`
+function checkout(body) {
+	const root = mkdtempSync(join(tmpdir(), 'r-object-installed-test-'));
+	const put = (path, text) => {
+		mkdirSync(dirname(join(root, path)), { recursive: true });
+		writeFileSync(join(root, path), text);
+	};
+	try {
+		for (const { path } of SOURCES) put(/\.\w+$/.test(path) ? path : `${path}/a.txt`, `${path}\n`);
+		put('crates/r-object/src/render/mesh.rs', 'fn draw() {}\n');
+		put('fixtures/recorded/scene.rbxl', 'a scene\n');
+		const id = groupId('materials');
+		const ran = { passing: [{ name: 'sunlit a', needs: NEEDS, numbers: { largest_difference: 1.25 } }], failing: [{ name: 'sunlit b', needs: NEEDS, note: 'fails', numbers: { largest_difference: 9 } }] };
+		const group = installedGroup(id, ran, { root, commit: 'b'.repeat(40), pins: {}, studio: '0.751.630.7511057', date: '2026-12-18', sources: SOURCES });
+		put(INSTALLED_FILE, JSON.stringify({ schema: 1, repo: 'r-object', groups: { [id]: group } }));
+		body(root, id, put);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+const load = (root) => loadInstalled({ root, pins: {}, sources: sourcesOf() });
+
+test('a recorded run counts its cases, each with its numbers, where CI could not run them', () => {
+	checkout((root, id) => {
+		const installed = load(root);
+		assert.deepEqual([Object.keys(installed.groups), installed.stale], [[id], []]);
+		assert.deepEqual(installed.groups[id].cases, { 'sunlit a': { result: 'pass', numbers: { largest_difference: 1.25 } }, 'sunlit b': { result: 'fail', note: 'fails', numbers: { largest_difference: 9 } } });
+		const ci = { name: 'Materials', total: 3, match: 1, passing: [{ name: 'lamplit c' }], failing: [installCase(named(SUNLIT_A), SUNLIT_A, 'ok', null), installCase(named(SUNLIT_B), SUNLIT_B, 'ok', null)].map(({ ok, ...c }) => c) };
+		const page = withInstalled(ci, id, installed);
+		assert.deepEqual([page.total, page.match, page.passing.map((c) => c.name), page.failing.map((c) => c.name)], [3, 2, ['lamplit c', 'sunlit a'], ['sunlit b']]);
+		assert.deepEqual(page.passing[1].installed, { studio: '0.751.630.7511057', date: '2026-12-18', commit: 'b'.repeat(40) });
+		assert.match(page.failing[0].note, /^on a PC with Studio installed: fails/);
+		// a test that failed in CI keeps its failure, whatever the record says
+		const crashed = withInstalled({ ...ci, failing: [{ ...installCase(named(SUNLIT_A), SUNLIT_A, 'failed', null) }] }, id, installed);
+		assert.deepEqual([crashed.match, crashed.failing[0].note], [1, 'fails']);
+	});
+});
+
+test('a change to the code a case runs through, or to a recorded scene, puts the run out of date', () => {
+	for (const [path, text] of [['crates/r-object/src/render/mesh.rs', 'fn draw() { /* otherwise */ }\n'], ['fixtures/recorded/scene.rbxl', 'another scene\n'], ['crates/r-object/shaders/a.txt', 'another shader\n'], ['crates/r-object-assets/src/new.rs', 'fn fetch() {}\n']]) {
+		checkout((root, id, put) => {
+			assert.deepEqual(load(root).stale, []);
+			put(path, text);
+			const { groups, stale } = load(root);
+			assert.deepEqual([Object.keys(groups), stale.map((s) => s.group), stale[0].cases], [[], [id], ['sunlit a', 'sunlit b']], path);
+			assert.match(stale[0].why, new RegExp(`^${SOURCES.find((s) => path.startsWith(s.path)).path} changed$`), path);
+			// (and its cases are unmeasured again)
+			const ci = { name: 'Materials', total: 1, match: 0, passing: [], failing: [{ name: 'sunlit a', needs: NEEDS, not_run: true, note: 'not run here' }] };
+			assert.equal(withInstalled(ci, id, { groups, stale }).match, 0);
+		});
+	}
+	// what no case runs through changes nothing
+	checkout((root, id, put) => {
+		put('docs/rendering.md', 'words\n');
+		assert.deepEqual(load(root).stale, []);
+	});
+});
+
+test('the command runs the groups with no current record, every one, or the one asked for', () => {
+	const ids = ['documented-materials', 'documented-parts'];
+	const installed = { groups: { 'documented-materials': {} }, stale: [] };
+	assert.deepEqual(toRun(installed, ids), ['documented-parts']);
+	assert.deepEqual(toRun(installed, ids, { all: true }), ids);
+	assert.deepEqual(toRun(installed, ids, { only: 'documented-materials' }), ['documented-materials']);
+	assert.throws(() => toRun(installed, ids, { only: 'documented-sky' }), /no group documented-sky/);
+});
+
+test("r-object's sources exist, and every test of its recorded scenes says what its scene needs", () => {
+	for (const { path } of SOURCES) assert.ok(existsSync(join(REPO, path)), path);
+	const needing = modules(REPO);
+	for (const [module, file] of DOC_TESTS) {
+		const source = readFileSync(join(REPO, 'crates/r-object/src', file), 'utf8');
+		const needs = sourceTests(source).filter((t) => needsInstall(t, source));
+		assert.equal(needs.length > 0, needing.includes(module), module);
+	}
+});
+
+test("a recorded run's commit is one this checkout comes from", (t) => {
+	const installed = readInstalled(REPO);
+	if (!installed) return t.skip(`no ${INSTALLED_FILE} yet`);
+	const git = (...args) => execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+	for (const [id, group] of Object.entries(installed.groups)) {
+		// (the published repository's commits have other names: there the sources' digests alone say whether a run is current)
+		try { git('cat-file', '-e', `${group.commit}^{commit}`); } catch { continue; }
+		assert.doesNotThrow(() => git('merge-base', '--is-ancestor', group.commit, 'HEAD'), `${id}: ${group.commit} is no ancestor of HEAD`);
+	}
+});

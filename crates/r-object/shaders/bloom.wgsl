@@ -5,8 +5,9 @@
 // more than the inner and each the less the brighter it is; the first level keeps only its
 // brightest channel's excess over the threshold. Going up, each level adds the coarser one,
 // upsampled bilinearly and blurred by a tent. Every level is stored as Studio stores it, in
-// R11G11B10 floats. The resolve samples the first level bilinearly. The chain runs on a working
-// grid 1116 pixels tall (the capture viewport's), so the halo keeps its size relative to the image.
+// R11G11B10 floats. The resolve samples the first level bilinearly. The chain runs on the picture's
+// own pixels (a supersampled render averaged down to them first); how many levels it keeps follows the
+// bloom's Size and the picture's height (render/bloom.rs bloom_levels).
 
 struct BloomParams {
 	// x exposure multiplier, y threshold, z cap, w 1 or more: keep only the excess over the threshold
