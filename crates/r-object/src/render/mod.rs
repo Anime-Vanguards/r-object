@@ -863,12 +863,17 @@ pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
 const SUN_MSAA_VARIANCE: f32 = 0.091;
 /// The moments' warp over a cascade's depth (-1..1 across its sphere) and their least variance (of
 /// the warped depth squared): an occluder Δ studs in front of a receiver lets 1 / (1 + (Δ / L)²)
-/// through, L = √variance · radius / warp, 0.37 studs in the cascade round the camera (shadow-gap:
+/// through, L = √variance · radius / warp, 0.45 studs in the cascade round the camera (shadow-gap:
 /// plates 0.3, 0.6 and 1.2 studs in front of boards turned 45-75° from the sun leave 0.56-0.68,
-/// 0.11-0.14 and 0 of the light, whatever the turn). A weak warp: where the filter mixes depths
+/// 0.11-0.14 and 0 of the light, whatever the turn; with SUN_DARKEN this draws 0.62, 0.20 and 0, where
+/// the earlier 0.37 studs drew 0.49, 0.07 and 0). A weak warp: where the filter mixes depths
 /// (wider filters over the plates' narrow bands) Studio lets more through than a strong one does.
+/// The variance is 1.5 times shadow-gap's 0.000356: on the scene board's recordings (see SUN_DARKEN),
+/// with SUN_DARKEN's 0.20, over 100 of its floor and shadow-edge scenes, 1.5 and 2 times it draw 2.9 and
+/// 3.0 % fewer pixels past the board's floor than before, 1 time 1.9 % fewer and half of it 0.2 % more;
+/// over all 715 of them, 1.5 times draws 2.8 % fewer, 1 time 1.7 %.
 const SUN_WARP: f32 = 1.0;
-const SUN_LEAST_VARIANCE: f32 = 0.000356;
+const SUN_LEAST_VARIANCE: f32 = 0.000534;
 /// L grows with the cascade's radius up to this many studs (SunCascade::least_variance): the Roblox
 /// client (0.747, quality 21, fixtures/sun-shadows.luau "leaks" and "plates") lets nothing under plates
 /// 3 to 8 studs over a floor (Δ 6.8-18.2) in any cascade, out to its shadows' reach, at fields of view
@@ -877,8 +882,15 @@ const SUN_LEAST_VARIANCE: f32 = 0.000356;
 /// growth below the cap).
 const SUN_LEAK_MOST: f32 = 3.6;
 /// Lit shares up to this go black, the rest rescaled (Studio's leak reduction: shadow-cascades' edge
-/// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up; see SUN_SHADOWS' filter)
-const SUN_DARKEN: f32 = 0.22;
+/// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up; see SUN_SHADOWS' filter). The scene board's
+/// recordings (Studio 0.751, quality 21, a 644 x 404 view; studio-automation, 2026-12-18) fix the cut: on 317,000
+/// pixels of open floor in the penumbra of 83 scenes, away from ambient occlusion, the recorded shadow factor
+/// (through the inverse tone curve) is r-object's lit share before this cut, rescaled from 0.201 up (the median;
+/// 0.206 once each scene's lit floor level is regressed out). Over 715 board scenes whose misses lie mostly on
+/// the floor and shadow edges (Studio Edit takes of 230 of them match the recordings within 2/255 on 97.9 % of
+/// the pixels where r-object differs), 0.20 draws 1.7 % fewer pixels past the board's floor than 0.22,
+/// and 2.8 % fewer with SUN_LEAST_VARIANCE's leak; the 150 matching scenes held as a guard still match.
+const SUN_DARKEN: f32 = 0.20;
 
 /// `R_OBJECT_TUNE_SUN_SHADOWS` replaces quality 21's splits, texels, filter and the darkening, for fits:
 /// `splits;texels;scale,least,most;darken`, each list comma-separated, a part left empty kept as it is.
