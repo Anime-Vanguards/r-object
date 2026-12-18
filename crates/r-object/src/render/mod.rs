@@ -5831,7 +5831,11 @@ impl Renderer {
 				let (min, max) = gpu_mesh.bounds;
 				let extent = (max - min).max(Vec3::splat(1e-6));
 				let reference = if initial_size.min_element() > 1e-6 { *initial_size } else { extent };
-				let center = (min + max) * 0.5;
+				// r-engine's REngineMesh lies in the part's own frame at its InitialSize (r_object_mesh's rengine.rs), not
+				// centred on its bounds: centred, a union of a 4-stud cube and a 5-stud ball, whose frame is the cube's (its mesh
+				// from -2 to 4 across), drew the ball a stud short of where Studio shows it (3d-surface/audit-unions/2026-12-18-180603-99eb75)
+				let own_frame = mesh_data.as_ref().is_some_and(|data| data.starts_with(b"RENGMESH"));
+				let center = if own_frame { Vec3::ZERO } else { (min + max) * 0.5 };
 				(gpu_mesh, Affine3A::from_scale(size / reference) * Affine3A::from_translation(-center), true)
 			}
 			// collision data is centred on the part, in the mesh's unscaled space (scene::collision)
