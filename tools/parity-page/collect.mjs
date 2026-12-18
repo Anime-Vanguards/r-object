@@ -69,6 +69,7 @@ export const DOC_TESTS = [
 	['render::docs_surfaces_tests', 'render/docs_surfaces_tests.rs', 'surfaces'],
 	['render::recorded_materials_tests', 'render/recorded_materials_tests.rs', 'materials'],
 	['render::recorded_camera_tests', 'render/recorded_camera_tests.rs', 'camera'],
+	['render::recorded_parts_tests', 'render/recorded_parts_tests.rs', 'parts'],
 ];
 
 const NOT_MEASURED = 'not measured on this page: its expected values were read from frames of a capture setup r-object no longer accepts as a source; its scene is being recorded again from a source CONTRIBUTING.md allows';
