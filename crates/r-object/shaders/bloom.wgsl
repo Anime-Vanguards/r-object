@@ -7,7 +7,7 @@
 // upsampled bilinearly and blurred by a tent. Every level is stored as Studio stores it, in
 // R11G11B10 floats. The resolve samples the first level bilinearly. The chain runs on the picture's
 // own pixels (a supersampled render averaged down to them first); how many levels it keeps follows the
-// bloom's Size and the picture's height (render/bloom.rs bloom_levels).
+// bloom's Size and the square root of the picture's area (render/bloom.rs bloom_levels).
 
 struct BloomParams {
 	// x exposure multiplier, y threshold, z cap, w 1 or more: keep only the excess over the threshold

@@ -9459,7 +9459,7 @@ impl Renderer {
 		// frame's memory going round instead of doubling (a 1080p view's AO took 4-sample colour and depth
 		// as big as the main pass's, 95 MB beside them)
 		spans.mark("sky");
-		let bloom = bloom::bloom_parameters(environment, &quality, height);
+		let bloom = bloom::bloom_parameters(environment, &quality, width, height);
 		let bloom_count = bloom.level_count();
 		let bloom_on = request.bloom && request.linear_scale.is_none() && bloom_count > 0 && environment.viewport.is_none();
 		// the pipelines the passes from here on draw with, made side by side where this view is the first
