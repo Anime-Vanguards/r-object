@@ -20,11 +20,20 @@ const RADIUS: f32 = 34.3;
 /// The AO runs at about this many pixels tall (an integer fraction of the render), whatever the
 /// render's size: every pixel of the capture's view; the disk keeps its size in the render's pixels.
 const WORKING_HEIGHT: f32 = 1116.0;
-/// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) (1 - |P - C|^2 / RANGE^2)^2)), v = P - n t - C in studs, t the depth
-/// tolerance.
-const STRENGTH: f32 = 1.75;
-const BIAS: f32 = 0.018;
+/// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) ((1 - |P - C|^2 / RANGE^2)^2 + TAIL (1 - |P - C|^2 / TAIL_RANGE^2)^2))),
+/// each bracket at least 0, v = P - n t - C in studs, t the depth tolerance.
+/// STRENGTH and BIAS refitted with TAIL (below) on the scene board's studio-automation takes (2026-12-18: its coplanar
+/// panels standing on the floor, contacts, bars and silhouettes, and a sample of its floor-and-shadow scenes; they were
+/// 1.75 and 0.018 without it).
+const STRENGTH: f32 = 1.6;
+const BIAS: f32 = 0.08;
 const RANGE: f32 = 5.95;
+/// What a sample far behind the pixel's plane still counts (TAIL, its fall-off's reach TAIL_RANGE studs): a Roblox client
+/// darkens a wall 10 studs behind a ball by ~4 % beside the ball's edge, 40 studs behind by under 1 %, 160 studs not at all
+/// (the scene board's silhouette-ball-d1 to d64, the same picture at four sizes, gaps of 2.5 to 160 studs), and a wall 30
+/// studs behind a thin bar by 1-3 %, the bar's own edge pixels with it (the edges group's bars).
+const TAIL: f32 = 0.12;
+const TAIL_RANGE: f32 = 50.0;
 /// The depth tolerance: a sample counts as t = TOLERANCE 50^(2 - POWER) depth^POWER studs lower than it is over the
 /// pixel's plane (0.19 studs at 50 studs of view depth, 0.69 at 100), so that a crease's occlusion goes with distance and
 /// in narrow fields of view (ao-size, ao-depth, ao-dolly, ao-relief).
@@ -46,13 +55,15 @@ const HISTORY_TILE: u32 = 16;
 const DISK_LIST: u64 = 64;
 
 /// The model's parameters: `R_OBJECT_TUNE_AO="radius=34.3,strength=1.75,..."` (keys radius, strength, bias, range,
-/// depth, power, fade, fade_width, blur, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// tail, tail_range, depth, power, fade, fade_width, blur, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: f32,
 	strength: f32,
 	bias: f32,
 	range: f32,
+	tail: f32,
+	tail_range: f32,
 	tolerance: f32,
 	power: f32,
 	fade_depth: f32,
@@ -70,6 +81,8 @@ fn tune() -> Tune {
 			strength: STRENGTH,
 			bias: BIAS,
 			range: RANGE,
+			tail: TAIL,
+			tail_range: TAIL_RANGE,
 			tolerance: TOLERANCE,
 			power: POWER,
 			fade_depth: FADE_DEPTH,
@@ -89,6 +102,8 @@ fn tune() -> Tune {
 				"strength" => tune.strength = value,
 				"bias" => tune.bias = value,
 				"range" => tune.range = value,
+				"tail" => tune.tail = value,
+				"tail_range" => tune.tail_range = value,
 				"depth" => tune.tolerance = value,
 				"power" => tune.power = value,
 				"fade" => tune.fade_depth = value,
@@ -115,6 +130,8 @@ struct AoUniform {
 	params: [f32; 4],
 	/// x the blur's tolerance, y the difference in depth that counts as none, z the fade's depth, w its width
 	extra: [f32; 4],
+	/// x what a far sample counts (TAIL), y the square of its reach (studs²)
+	tail: [f32; 4],
 }
 
 impl AoUniform {
@@ -130,6 +147,7 @@ impl AoUniform {
 			up: axis(matrix.y_axis * tan, tune.strength),
 			params: [tune.tolerance * 50f32.powf(2.0 - tune.power), tune.power, tune.range, tune.bias],
 			extra: [tune.blur, OWN, tune.fade_depth, tune.fade_width],
+			tail: [tune.tail, tune.tail_range * tune.tail_range, 0.0, 0.0],
 		}
 	}
 }
@@ -936,6 +954,44 @@ mod tests {
 		let unkept = crate::render::ClipKept::new();
 		assert!(Some(frame(4.0, Some(&unkept))) == last, "a clip's frame without keeping is the kept one's");
 		assert!(unkept.ao.kept.lock().is_none(), "an occlusion was kept");
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A wall far behind a part still darkens beside the part's edge, less the farther it is, and not at all 160 studs
+	/// behind (TAIL: the scene board's silhouette-ball-d4, -d16 and -d64 read 0.957, 0.994 and 1.000 of the open wall there
+	/// in a Roblox client): a black block before a white wall under the flat ambient alone, the wall 1 to 3 pixels off the
+	/// block's edge against the open wall.
+	#[test]
+	fn a_wall_far_behind_a_part_darkens_beside_its_edge_less_with_the_gap() {
+		let state = std::env::temp_dir().join(format!("r-object-ao-tail-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let (width, height) = (320u32, 200u32);
+		// the block 4 studs across, 10 studs from the camera, filling the same pixels whatever the gap
+		let darkening = |gap: f32| {
+			let mut model = crate::scene::build::ModelBuilder::new("Tail");
+			let part = |name: &str, at: Vec3, size: Vec3, color: [u8; 3]| crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color, cast_shadow: false, ..Default::default() };
+			model.part(&part("Block", Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 1.0), [0, 0, 0]));
+			model.part(&part("Wall", Vec3::new(0.0, 0.0, -0.5 - gap - 0.5), Vec3::new(4000.0, 4000.0, 1.0), [255, 255, 255]));
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.5), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.5], target: [0.0, 0.0, 0.0], fov: 40.0 }, bloom: false, ..Default::default() };
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			let rgba = &images[0].rgba;
+			let at = |x: u32, y: u32| rgba[((y * width + x) * 4) as usize] as f32;
+			// the block's right edge along the middle row, then the wall 1-3 pixels past it and 60 past it
+			let row = height / 2;
+			let edge = (width / 2..width).find(|&x| at(x, row) > 40.0).expect("the wall right of the block");
+			let beside = (edge + 1..edge + 4).map(|x| at(x, row)).sum::<f32>() / 3.0;
+			at(edge + 60, row) - beside
+		};
+		let (near, far, beyond) = (darkening(10.0), darkening(40.0), darkening(160.0));
+		assert!(near > 2.0, "a wall 10 studs behind darkens beside the block ({near} of 255)");
+		assert!(far < near, "less 40 studs behind ({far} against {near})");
+		assert!(beyond.abs() < 0.5, "none 160 studs behind ({beyond})");
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
 	}

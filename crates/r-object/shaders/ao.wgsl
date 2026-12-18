@@ -19,6 +19,8 @@ struct AoParams {
 	// x the blur's tolerance (studs at 50 studs of view depth, growing as its square), y the difference in depth that
 	// counts as none (a share of the depth), z the fade's view depth and w its width (studs)
 	extra: vec4<f32>,
+	// x what a sample far behind the pixel's plane still counts, y the square of that fall-off's reach (studs²)
+	tail: vec4<f32>,
 }
 
 // each pixel's surface depth (the prepass's, the farthest covered sample's with several; 0: none)
@@ -82,7 +84,8 @@ fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
 
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C:
-// A = max(0, 1 - strength mean(max(0, v^.n - bias) (1 - |P - C|^2 / range^2)^2)), faded out with the view depth.
+// A = max(0, 1 - strength mean(max(0, v^.n - bias) ((1 - |P - C|^2 / range^2)^2 + tail (1 - |P - C|^2 / reach^2)^2))),
+// each bracket at least 0, faded out with the view depth.
 @fragment
 fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
@@ -119,7 +122,8 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let w = point(q, extent, d) - centre;
 		let v = w - lower;
 		let falloff = max(0.0, 1.0 - dot(w, w) / range2);
-		sum += max(0.0, dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12)) - ao.params.w) * falloff * falloff;
+		let far = max(0.0, 1.0 - dot(w, w) / ao.tail.y);
+		sum += max(0.0, dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12)) - ao.params.w) * (falloff * falloff + ao.tail.x * far * far);
 	}
 	let a = max(0.0, 1.0 - ao.up.w * sum / f32(SAMPLES));
 	return vec4<f32>(1.0 - fade * (1.0 - a), 0.0, 0.0, 1.0);
