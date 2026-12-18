@@ -14508,7 +14508,7 @@ mod star_tests {
 		let most = lit(0.0, true, 5000);
 		assert_eq!(lit(0.0, true, 10000), most, "StarCount past 5,000 draws 5,000's");
 		assert!(count(&most) as f32 > 1.4 * shown as f32, "5,000 stars over 3,000: {} against {shown}", count(&most));
-		// in the day's hours a quarter of midnight's light: fewer pixels over 2 of 255
+		// at dawn 0.4 of midnight's light: fewer pixels over 2 of 255
 		let dawn = count(&lit(5.5, true, 3000));
 		assert!(dawn > 0 && dawn < shown, "{dawn} star pixels at 5.5 against {shown}");
 		drop(renderer);
@@ -14523,9 +14523,10 @@ mod star_tests {
 		assert_eq!(star_light(7.3, 1.0), 0.0);
 		assert_eq!(star_light(16.7, 1.0), 0.0);
 		assert!((star_light(7.2, 1.0) - 0.453).abs() < 0.01 && (star_light(16.8, 1.0) - 0.456).abs() < 0.01);
-		// the night's stars against the day's either side of 5.165 and 18.835
-		assert!(star_light(5.16, 1.0) > 0.98 && (star_light(5.17, 1.0) - 0.235).abs() < 0.01);
-		assert!((star_light(18.83, 1.0) - 0.218).abs() < 0.01 && star_light(18.84, 1.0) > 0.92);
+		// the night's stars against the twilight's either side of 5.165 and 18.835 (the twilight's shares fitted to the board's
+		// sim recordings, environment::STAR_TIME)
+		assert!(star_light(5.16, 1.0) > 0.98 && (star_light(5.17, 1.0) - 0.36).abs() < 0.01);
+		assert!((star_light(18.83, 1.0) - 0.303).abs() < 0.01 && star_light(18.84, 1.0) > 0.92);
 		assert!((star_light(-0.5, 1.0) - star_light(23.5, 1.0)).abs() < 1e-6);
 		assert!((star_light(0.0, 0.0) - 0.89).abs() < 1e-6 && (star_light(0.0, 0.5) - 0.945).abs() < 1e-6);
 	}

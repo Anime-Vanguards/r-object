@@ -123,11 +123,17 @@ fn body(texture: texture_2d<f32>, centre: vec4<f32>, direction: vec3<f32>) -> ve
 // each face of a cube, each cell's chance its solid angle times the density.
 const STAR_CELLS: u32 = 64u;
 const STAR_ABOVE: f32 = 0.6;
-// A star's light (the tone curve's input it adds, summed over its pixels, at midnight and 0 EV; log10)
-// at the quantiles below: from every star more than 50 degrees up in eight views (3,980 stars),
-// 0.17 its median
+// How many stars are strewn for each of StarCount, and each one's light (the tone curve's input it adds,
+// summed over its pixels, at midnight and 0 EV; log10) at the quantiles below: fitted to the scene
+// board's night scenes as our own automation tool recorded them (studio-automation, Studio 0.751.0.7511587,
+// two sessions each). On 24 views at midnight (103 scenes), r-object's stars, strewn four ways each,
+// against the takes' star count and their counts by height over the sky (12-25, 25-50, 50-100, 100
+// and more levels; a star a local peak at least 12 over a dark, smooth sky): chi-square 128, against
+// 753 with the client 0.747's figures; their count 0.98 of the takes', 0.94 on 64 scenes left out of
+// the fit (0.67 before).
+const STAR_DENSITY: f32 = 0.97;
 const STAR_QUANTILES = array<f32, 10>(0.0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 1.0);
-const STAR_LOG_LIGHT = array<f32, 10>(-1.75, -1.387, -1.283, -1.059, -0.773, -0.475, -0.273, -0.17, 0.029, 0.12);
+const STAR_LOG_LIGHT = array<f32, 10>(-1.472, -1.1, -0.98, -0.77, -0.54, -0.299, -0.113, -0.018, 0.165, 0.249);
 // Their colours, four kinds (rgb over their mean, each within 0.008 of it): white, blue, purple and
 // orange, and the shares of stars up to each (0.391, 0.237, 0.221, 0.15)
 const STAR_COLOURS = array<vec3<f32>, 4>(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.708, 0.908, 1.384), vec3<f32>(0.929, 0.455, 1.616), vec3<f32>(1.366, 0.91, 0.724));
@@ -267,7 +273,7 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		let star = normalize(star_direction(face, s, t));
 		// the cell's chance: its solid angle at the star times the stars a steradian there
 		let solid = cell_angle / pow(1.0 + s * s + t * t, 1.5);
-		let density = count * select(1.0 - STAR_ABOVE, STAR_ABOVE, star.y > 0.0) / 6.2831853;
+		let density = count * STAR_DENSITY * select(1.0 - STAR_ABOVE, STAR_ABOVE, star.y > 0.0) / 6.2831853;
 		if (star_unit(r0) >= density * solid) {
 			continue;
 		}

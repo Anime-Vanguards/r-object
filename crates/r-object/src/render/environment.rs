@@ -736,11 +736,18 @@ pub const STARS_MAX: i32 = 5000;
 /// none from 7.25 to 16.75 (the switches each fall within 0.01 hours: 5.16 0.99, 5.17 0.23; 18.83
 /// 0.22, 18.84 0.98; 7.2 0.45, 7.3 none; 16.7 none, 16.8 0.46; the Sun- and MoonAngularSize change
 /// nothing; sky-elements stars-dusk, Studio's at 18.5, 0.19). Hours past midnight count on from 24.
+///
+/// The dusk's and dawn's shares from 18.0 to 18.835 and 5.165 to 6.0 are fitted to the scene board's night scenes recorded
+/// with our own automation tool (studio-automation, Studio 0.751.0.7511587, two sessions each): at each ClockTime, the factor on this
+/// table's share at which r-object's star count matches the takes' (its stars drawn at 0.5, 1, 2 and 3.5 times the share, two
+/// strewings each). Each share takes the scene-weighted factor of the ClockTimes within 0.15 hours of it, or its twilight's
+/// (dawn 1.54 from 9 scenes at 5.5-6.0; dusk 1.38 from 33 scenes at 17.9-18.66). Midnight's 1.0 stays the reference; the night's
+/// shares stay: 0.92-1.04 of the takes' count at 1, 2, 3, 21 and 23.9 o'clock (2-10 scenes each), 0.87 at 19 (3 scenes).
 const STAR_TIME: [(f32, f32); 32] = [
-	(5.165, 0.234),
-	(5.25, 0.244),
-	(5.5, 0.249),
-	(6.0, 0.25),
+	(5.165, 0.359),
+	(5.25, 0.375),
+	(5.5, 0.4),
+	(6.0, 0.358),
 	(6.25, 0.342),
 	(6.5, 0.461),
 	(7.25, 0.452),
@@ -749,10 +756,10 @@ const STAR_TIME: [(f32, f32); 32] = [
 	(16.75, 0.455),
 	(17.5, 0.463),
 	(17.75, 0.37),
-	(18.0, 0.263),
-	(18.25, 0.235),
-	(18.5, 0.215),
-	(18.835, 0.218),
+	(18.0, 0.368),
+	(18.25, 0.311),
+	(18.5, 0.358),
+	(18.835, 0.302),
 	(18.836, 0.925),
 	(19.0, 0.925),
 	(19.5, 0.93),
