@@ -731,6 +731,8 @@ def score_case(c, run, held=None):
 		out["view"] = list(recorded_view(c))
 	if len(tk) < 2:
 		out["status"] = "uncaptured"
+		if len(tk) == 1:
+			out["reason"] = "its second take is still to be recorded"
 		return out
 	moving = [t.stem for t in tk if not json.loads(t.with_suffix(".json").read_text()).get("settled", True)]
 	if moving:
@@ -907,7 +909,7 @@ def frame_images(c, run, res, folder, held=None):
 
 # A case the board cannot score: the client has no two takes of it, was still changing when they were taken, or its
 # takes differ too widely for pixels to decide it.
-UNSCORED = ("uncaptured", "unsettled", "varies")
+UNSCORED = ("uncaptured", "unsettled", "varies", "excluded")
 
 
 # Cases scored at once
@@ -919,10 +921,15 @@ def cmd_score(a):
 		raise SystemExit("board: --client-take tests the rule on the client; it writes no board.json or frames")
 	run = run_dir(a.run)
 	groups = load_groups(a.groups, a.per_group)
+	apart = json.loads(Path(a.unscored).read_text(encoding="utf-8")) if a.unscored else {}
 
 	def one(item):
 		title, c = item
 		res = score_case(c, run, a.client_take)
+		# (a scene listed apart for a reason of its own: --unscored, key -> reason, read from the files its rulings name)
+		if c["key"] in apart:
+			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
+			res.update(status="excluded", reason=apart[c["key"]])
 		res["title"] = title
 		if a.frames and res["status"] not in UNSCORED:
 			res["frames"] = frame_images(c, run, res, HERE / "frames", a.client_take)
@@ -939,7 +946,7 @@ def cmd_score(a):
 	for gid, rs in by.items():
 		scored = [r for r in rs if r["status"] not in UNSCORED]
 		m = sum(r["status"] == "matches" for r in scored)
-		log(f"{gid:24s} {m:4d} / {len(scored):4d} match ({len(rs) - len(scored)} uncaptured, unsettled or varying)")
+		log(f"{gid:24s} {m:4d} / {len(scored):4d} match ({len(rs) - len(scored)} uncaptured, unsettled, varying or set apart)")
 	scored = [r for r in results if r["status"] not in UNSCORED]
 	m = sum(r["status"] == "matches" for r in scored)
 	log(f"{'all':24s} {m:4d} / {len(scored):4d} match")
@@ -959,6 +966,9 @@ def cmd_score(a):
 				{k: r[k] for k in r if k not in ("title",)} for r in results]}
 		if a.client_check:
 			board["clientCheck"] = client_check(Path(a.client_check), results)
+		# (other rulings' columns, each its own category on the page, never merged into this rule's count: --columns)
+		if a.columns:
+			board["columns"] = json.loads(Path(a.columns).read_text(encoding="utf-8"))
 		(HERE / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
 	log(f"board: scores in {out}")
 
@@ -1045,6 +1055,8 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
+			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
+			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category")
 	a = p.parse_args()
 	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)
 

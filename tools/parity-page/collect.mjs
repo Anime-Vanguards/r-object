@@ -455,7 +455,7 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 		commit,
 		version,
 		measured,
-		categories: [documentedCategory(results, documented, probes, apart, { scored, installed }), ...(scenes ? [scenes.category] : []), {
+		categories: [documentedCategory(results, documented, probes, apart, { scored, installed }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
 			id: 'rendering',
 			name: 'Measured rules',
 			match: 'Rules measured on Roblox that r-object follows.',

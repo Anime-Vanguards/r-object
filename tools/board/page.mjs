@@ -55,7 +55,8 @@ export function caseResults(c) {
 const UNSCORED = {
 	varies: ['the client\'s own takes differ too widely for pixels to decide it', 'where the client\'s own takes differ too widely for pixels to decide them'],
 	unsettled: ['the client was still changing when its frames were taken', 'where the client was still changing when its frames were taken'],
-	uncaptured: ['no client frames of it yet', 'with no client frames yet'],
+	uncaptured: ['fewer than two client takes of it yet', 'with fewer than two client takes yet'],
+	excluded: ['set apart for the reason on its row', 'set apart, each with its reason'],
 };
 const SCORED = new Set(['matches', 'differs']);
 // A scene that was changed after it was recorded: a miss with its reason, and no pictures (README.md)
@@ -119,6 +120,7 @@ export function boardCategory(board) {
 	// (the page says what a match is in one plain sentence; the rule, what it is measured on and its checks are behind
 	// its "How it's measured" link)
 	return {
+		extra: columnCategories(board),
 		category: {
 			id: 'scenes',
 			name: 'Scenes',
@@ -135,6 +137,25 @@ export function boardCategory(board) {
 		},
 		results,
 	};
+}
+
+// Other rulings' columns (board.json `columns`): each its own category beside Scenes, never merged into its count. A case
+// that matches is passing, one that differs failing (with its reason, if it has one), any other listed apart with its reason.
+function columnCategories(board) {
+	const titles = new Map(board.groups.map(({ id, title }) => [id, title]));
+	return (board.columns ?? []).map((col) => {
+		const groups = [];
+		for (const [id, title] of titles) {
+			const cases = col.cases.filter((c) => c.group === id);
+			if (!cases.length) continue;
+			const path = `tools/board/groups/${id.replaceAll('-', '_')}.py`;
+			const passing = cases.filter((c) => c.status === 'matches').map((c) => ({ name: c.name, path }));
+			const failing = cases.filter((c) => c.status === 'differs').map((c) => ({ name: c.name, path, ...(c.reason ? { note: c.reason } : {}) }));
+			const unscored = cases.filter((c) => !SCORED.has(c.status)).map((c) => ({ name: c.name, path, reason: c.reason ?? UNSCORED[c.status]?.[0] ?? c.status }));
+			groups.push({ name: title, total: passing.length + failing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}) });
+		}
+		return { id: col.id, name: col.name, match: col.match, how: [...col.how, `Measured on r-object ${board.r_object.slice(0, 7)} against ${board.client.studio}.`], groups };
+	});
 }
 
 // A board measured against a source that is not allowed: every scene listed apart as not measured on this page, with the

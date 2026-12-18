@@ -119,12 +119,12 @@ test('a scene the client\'s frames cannot decide is listed apart with its reason
 	]));
 	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2], ['Mesh parts', 0, 0]]);
 	assert.deepEqual(category.groups[0].unscored, [
-		{ name: 'ball', path: 'tools/board/groups/shapes.py', reason: 'no client frames of it yet' },
+		{ name: 'ball', path: 'tools/board/groups/shapes.py', reason: 'fewer than two client takes of it yet' },
 		{ name: 'spin', path: 'tools/board/groups/shapes.py', reason: 'the client was still changing when its frames were taken' },
 	]);
 	assert.deepEqual(category.groups[1].unscored.map((u) => u.reason), ['the client\'s takes do not fit each other at any shift']);
 	assert.match(category.how.at(-2), /^0 of the 1 scenes that differ are near the floor/);
-	assert.match(category.how.at(-1), /^3 scenes are not scored and are listed apart: 1 where the client's own takes differ too widely for pixels to decide them, 1 where the client was still changing when its frames were taken, 1 with no client frames yet\.$/);
+	assert.match(category.how.at(-1), /^3 scenes are not scored and are listed apart: 1 where the client's own takes differ too widely for pixels to decide them, 1 where the client was still changing when its frames were taken, 1 with fewer than two client takes yet\.$/);
 	assert.deepEqual(Object.keys(results['Part shapes']), ['block', 'wedge']);
 	assert.deepEqual(results['Mesh parts'], {});
 	assert.doesNotMatch(boardCategory(board([scene('shapes', 'block')])).category.match, /not scored/);
@@ -158,6 +158,26 @@ test('a board whose client is not an allowed source scores nothing: every scene 
 	assert.ok(tool.how.some((p) => p.startsWith('Maintainers recorded the Roblox frames with our own automation tool, which injects code')));
 	old.client.source = 'studio-public-api';
 	assert.ok(!boardCategory(old).category.how.some((p) => /automation/.test(p)));
+});
+
+test('a scene set apart for a reason of its own is listed apart with it, and other rulings\' columns are categories of their own beside Scenes', () => {
+	const b = board([scene('shapes', 'block'), { group: 'shapes', name: 'lit-soft', key: 'k2', size: [640, 360], quality: 21, status: 'excluded', reason: 'lit Soft: waiting on a Studio play-test take of Soft sky light' },
+		{ group: 'shapes', name: 'one-take', key: 'k3', size: [640, 360], quality: 21, takes: 1, status: 'uncaptured', reason: 'its second take is still to be recorded' }]);
+	b.columns = [{ id: 'scenes-stars', name: 'Scenes: night sky, star statistics', match: 'Night scenes.', how: ['How.'], cases: [
+		{ group: 'shapes', name: 'block', key: 'k1', status: 'matches' },
+		{ group: 'shapes', name: 'night', key: 'k4', status: 'differs', reason: 'the takes\' stars disagree' },
+		{ group: 'mesh-parts', name: 'sky', key: 'k5', status: 'excluded', reason: 'not decidable' }] }];
+	const { category, extra } = boardCategory(b);
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 1]]);
+	assert.deepEqual(category.groups[0].unscored.map((u) => u.reason), ['lit Soft: waiting on a Studio play-test take of Soft sky light', 'its second take is still to be recorded']);
+	assert.equal(extra.length, 1);
+	assert.deepEqual(extra[0].groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2], ['Mesh parts', 0, 0]]);
+	assert.equal(extra[0].groups[0].failing[0].note, 'the takes\' stars disagree');
+	assert.equal(extra[0].groups[1].unscored[0].reason, 'not decidable');
+	const { data, results } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: b });
+	assert.deepEqual(data.categories.map((c) => c.id), ['documented', 'scenes', 'scenes-stars', 'rendering']);
+	assert.deepEqual(validate(data), []);
+	assert.deepEqual(validateResults(data, results), []);
 });
 
 test('a scene changed after it was recorded is a miss with its reason and no pictures, whatever the board\'s client', () => {
