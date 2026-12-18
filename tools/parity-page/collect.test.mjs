@@ -1,8 +1,10 @@
 // collect.mjs's own tests (r-object's part of the page; test.mjs is the same in all three repositories)
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { FITTED_ON, coverage, coversRule, decides, drawsOwnArt, facesNote, ignoredNote, ownArtNote, markShared, notRendered, quoted } from './collect.mjs';
+import { FITTED_ON, coverage, coversRule, decides, drawsOwnArt, facesNote, ignoredNote, ownArtNote, markShared, notRendered, quoted, readLogs } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -21,6 +23,32 @@ test('an enum item several properties take is covered only for the property a te
 	assert.deepEqual(covered('Mode.Loop'), { area: 'vfx', names: ['Mode.Loop (Jet.Mode)'] });
 	assert.deepEqual(covered('Rock.Moss'), { area: 'vfx', names: ['Rock.Moss (old ones)'] });
 	assert.deepEqual(covered('Jet:Stop()'), { area: 'vfx', names: ['Jet:Stop()'] });
+});
+
+test('a log gives every test its result, an ignored one with its reason before the name too', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'r-object-logs-test-'));
+	try {
+		writeFileSync(join(dir, '0-0.log'), [
+			'ok render::post::blur_12',
+			'ignored render::post::plain',
+			'ignored: known failing: 9 of 9 points differ: [-20.66665, 6.2, -1.26]: [127.0, 131.0, 137.0], Studio [127.8, 147.2, 158.5] render::sky::density_0_6',
+			'failed render::post::bloom',
+			'failed: panicked with the wrong message render::post::panics',
+			'',
+		].join('\n'));
+		writeFileSync(join(dir, 'run.txt'), 'test render::sky::haze ... ignored, needs a Studio install\ntest render::sky::glare ... FAILED\n');
+		assert.deepEqual(Object.fromEntries(readLogs(dir)), {
+			'render::post::blur_12': 'ok',
+			'render::post::plain': 'ignored',
+			'render::sky::density_0_6': 'ignored',
+			'render::post::bloom': 'failed',
+			'render::post::panics': 'failed',
+			'render::sky::haze': 'ignored',
+			'render::sky::glare': 'failed',
+		});
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test('an ignored test is known to differ, or not measured while it waits for a Studio recording', () => {

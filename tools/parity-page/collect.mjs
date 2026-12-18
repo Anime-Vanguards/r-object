@@ -73,11 +73,13 @@ export const DOC_TESTS = [
 const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; it counts as a miss until the scene is recorded again from a source CONTRIBUTING.md allows';
 
 // `ok`, `failed` or `ignored` per test name, from every log in `dir`
+// (libtest's --logfile puts an #[ignore] reason or a should_panic message between the result and the name:
+// `ignored: known failing: … render::x::y`, so a module whose tests are all ignored still shows it ran)
 export function readLogs(dir) {
 	const results = new Map();
 	for (const file of readdirSync(dir).filter((name) => name.endsWith('.log') || name.endsWith('.txt'))) {
 		for (const line of readFileSync(join(dir, file), 'utf8').split(/\r?\n/)) {
-			const shard = /^(ok|failed|ignored) (\S+)$/.exec(line.trim());
+			const shard = /^(ok|failed|ignored)(?:: .*)? (\S+)$/.exec(line.trim());
 			if (shard) results.set(shard[2], shard[1]);
 			const plain = /^test (\S+) \.\.\. (ok|FAILED|ignored)\b/.exec(line.trim());
 			if (plain) results.set(plain[1], plain[2] === 'FAILED' ? 'failed' : plain[2]);
