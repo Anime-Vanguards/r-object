@@ -266,6 +266,8 @@ mod recorded_parts_tests;
 #[cfg(test)]
 mod recorded_tricks_tests;
 #[cfg(test)]
+mod recorded_world_tests;
+#[cfg(test)]
 mod docs_parts_tests;
 #[cfg(test)]
 mod docs_meshes_tests;
