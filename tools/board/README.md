@@ -110,6 +110,8 @@ were fitted then on repeated takes of half the scenes, from a capture setup r-ob
 
 ## Running it
 
+`score` and `test_board.py` need numpy and Pillow: `python -m pip install -r tools/board/requirements.txt`.
+
 ```
 python tools/board/board.py list                                          # the groups and how many scenes each has
 python tools/board/board.py render --r-object <r-object.exe> --run <name> # draw them all, into BOARD_RUNS/<name>

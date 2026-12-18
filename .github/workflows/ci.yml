@@ -60,6 +60,12 @@ jobs:
         run: cargo test --release --locked -p r-object-image -p r-object-mesh -p r-object-assets
       - name: Clippy
         run: cargo clippy --release --locked --workspace --all-targets
+      # The board's Python tests need numpy and Pillow wheels (tools/board/requirements.txt), which exist for a known Python
+      # only: the interpreter is pinned rather than left to the runner image's default.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
       # The runner that shares r-object's library tests over the jobs below, and the scene board's page data and its check
       # that the frames board.json names are there (tools/board/README.md). They need no build, and run after a
       # failed step too.
@@ -70,6 +76,8 @@ jobs:
         run: |
           node --test tools/ci/test.mjs
           node --test tools/board/test.mjs
+          python --version
+          python -m pip install --disable-pip-version-check --quiet -r tools/board/requirements.txt
           python tools/board/test_board.py
           python tools/board/board.py check
 
