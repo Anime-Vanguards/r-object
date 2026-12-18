@@ -1073,8 +1073,9 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			// files as AssetId
 			asset: props::content(instance, &["Content", "AssetId"]),
 			// newer files keep the mesh in MeshData2 (a shared string), unpublished unions in
-			// SolidMeshHolder (union-sources "holed", "joined")
-			mesh_data: ["MeshData", "MeshData2", "SolidMeshHolder"].iter().find_map(|name| props::binary(instance, name)).map(Arc::new),
+			// SolidMeshHolder (union-sources "holed", "joined"); a result r-engine's GeometryService made in REngineMesh (its own
+			// encoding, r_object_mesh::decode_union reads it), in the part's frame at its InitialSize
+			mesh_data: ["MeshData", "MeshData2", "SolidMeshHolder", "REngineMesh"].iter().find_map(|name| props::binary(instance, name)).map(Arc::new),
 			initial_size: props::vec3(instance, "InitialSize", size),
 			use_part_color: props::bool(instance, "UsePartColor", false),
 			fidelity: props::enum_value(instance, "RenderFidelity", 0),
@@ -1811,6 +1812,11 @@ mod tests {
 		// an unpublished union's mesh inline in SolidMeshHolder
 		match union(vec![("SolidMeshHolder", Variant::NetAssetRef(NetAssetRef::new(b"\x03\x01SolidMesh".to_vec())))]) {
 			Some(Geometry::Union { mesh_data: Some(data), .. }) => assert!(data.starts_with(b"\x03\x01")),
+			other => panic!("{other:?}"),
+		}
+		// a result r-engine's GeometryService made: its mesh in REngineMesh, a BinaryString of r-engine's own
+		match union(vec![("REngineMesh", Variant::BinaryString(b"RENGMESH\x01\x00\x00\x00".to_vec().into()))]) {
+			Some(Geometry::Union { asset: None, mesh_data: Some(data), .. }) => assert!(data.starts_with(b"RENGMESH")),
 			other => panic!("{other:?}"),
 		}
 	}

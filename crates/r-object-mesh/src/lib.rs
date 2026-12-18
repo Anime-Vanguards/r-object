@@ -35,6 +35,7 @@ mod draco;
 mod filemesh;
 mod rbxm;
 mod reader;
+mod rengine;
 mod skinning;
 mod smooth;
 mod solid;
@@ -167,6 +168,10 @@ pub enum MeshFormat {
 	Solid {
 		version: u8,
 	},
+	/// A solid modeling result's `REngineMesh`, r-engine's own encoding (`RENGMESH`)
+	REngine {
+		version: u32,
+	},
 }
 
 #[derive(Clone, Debug, Default)]
@@ -267,6 +272,8 @@ pub fn decode_union(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	let mut mesh = if bytes.starts_with(b"<roblox") {
 		let mesh_data = rbxm::find_mesh_data(bytes)?.ok_or(MeshError::NoUnionData)?;
 		union::decode(&mesh_data)?
+	} else if rengine::is_rengine_mesh(bytes) {
+		rengine::decode(bytes)?
 	} else {
 		union::decode(bytes)?
 	};
@@ -289,7 +296,7 @@ pub fn decode_any(bytes: &[u8]) -> Result<Mesh, MeshError> {
 pub enum Kind {
 	/// `version x.xx`
 	FileMesh,
-	/// `CSGMDL` (plain or obfuscated header) or `CSGK`
+	/// `CSGMDL` (plain or obfuscated header) or `CSGK`, or r-engine's `RENGMESH`
 	Union,
 	/// A Roblox model (`<roblox!` binary or `<roblox` XML); may hold union mesh data
 	Model,
@@ -300,7 +307,7 @@ pub enum Kind {
 pub fn sniff(bytes: &[u8]) -> Kind {
 	if bytes.starts_with(b"version ") {
 		Kind::FileMesh
-	} else if union::is_union_data(bytes) {
+	} else if union::is_union_data(bytes) || rengine::is_rengine_mesh(bytes) {
 		Kind::Union
 	} else if bytes.starts_with(b"<roblox") {
 		Kind::Model

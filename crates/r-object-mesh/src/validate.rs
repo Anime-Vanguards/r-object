@@ -88,7 +88,7 @@ pub fn stats(mesh: &Mesh) -> Stats {
 			*used = true;
 		}
 	}
-	let union = matches!(mesh.format, MeshFormat::Union { .. } | MeshFormat::Solid { .. });
+	let union = matches!(mesh.format, MeshFormat::Union { .. } | MeshFormat::Solid { .. } | MeshFormat::REngine { .. });
 	for (vertex, &used) in in_lod0.iter().enumerate() {
 		let finite = mesh.positions[vertex].iter().all(|value| value.is_finite())
 			&& mesh.normals.get(vertex).is_none_or(|normal| normal.iter().all(|value| value.is_finite()))
