@@ -11,8 +11,8 @@
 //! the test hands over, such a case would pass whatever r-object does with the property.
 //!
 //! A scene is one of two kinds, said where its [`Shot`] is made:
-//! - Lit by a sky of its own (`installed: false`). It reads no Roblox install, so every machine draws it alike, and it is always
-//!   compared. No scene of this kind is recorded yet, so it has no constructor: the first one adds it.
+//! - [`Shot::new`]: lit by a sky of its own, or taking no light from the sky at all. It reads no Roblox install, so every machine
+//!   draws it alike, and it is always compared.
 //! - [`Shot::installed`]: lit by Roblox's default sky, which r-object reads from the user's own install and holds no copy of. On a
 //!   machine without one (public CI) such a scene is drawn, so that a crash still fails, and nothing is compared: its cases are
 //!   scored on a machine that has an install, and the parity page counts them from that run's record
@@ -117,6 +117,11 @@ fn note(at: &Location, verdict: &Verdict) {
 }
 
 impl Shot {
+	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
+	pub(super) const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, picture: OnceLock::new() }
+	}
+
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	pub(super) const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
 		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, picture: OnceLock::new() }
