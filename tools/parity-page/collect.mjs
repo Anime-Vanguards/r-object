@@ -68,6 +68,7 @@ export const DOC_TESTS = [
 	['render::docs_meshes_tests', 'render/docs_meshes_tests.rs', 'meshes'],
 	['render::docs_surfaces_tests', 'render/docs_surfaces_tests.rs', 'surfaces'],
 	['render::recorded_materials_tests', 'render/recorded_materials_tests.rs', 'materials'],
+	['render::recorded_camera_tests', 'render/recorded_camera_tests.rs', 'camera'],
 ];
 
 const NOT_MEASURED = 'not measured on this page: its expected values were read from frames of a capture setup r-object no longer accepts as a source; its scene is being recorded again from a source CONTRIBUTING.md allows';
@@ -249,7 +250,7 @@ export const NEEDS_SKY = "Needs Roblox's default sky from an install.";
 // nothing without one, and its comment says so. A test whose comment and scene disagree is refused: one that skipped its comparison
 // unannounced would count as a match.
 export function needsInstall(test, source) {
-	const kinds = new Map([...source.matchAll(/\bstatic\s+(\w+)\s*:\s*Shot\s*=\s*Shot::(new|installed)\(/g)].map((m) => [m[1], m[2]]));
+	const kinds = new Map([...source.matchAll(/\bstatic\s+(\w+)\s*:\s*Shot\s*=\s*Shot::(new|installed)(?:_through_its_camera)?\(/g)].map((m) => [m[1], m[2]]));
 	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\(|\bshows_faces\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
 	const unknown = read.filter((name) => !kinds.has(name));
 	if (unknown.length) throw new Error(`collect: ${test.fn} reads ${unknown.join(', ')}, which its file makes with neither Shot::new nor Shot::installed`);

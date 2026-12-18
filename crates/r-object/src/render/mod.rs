@@ -242,6 +242,8 @@ mod recorded_faces;
 #[cfg(test)]
 mod recorded_materials_tests;
 #[cfg(test)]
+mod recorded_camera_tests;
+#[cfg(test)]
 mod docs_parts_tests;
 #[cfg(test)]
 mod docs_meshes_tests;

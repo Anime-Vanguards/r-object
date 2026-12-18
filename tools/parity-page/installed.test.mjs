@@ -49,6 +49,22 @@ test('a test needs an install exactly when its scene is made with Shot::installe
 	assert.equal(needsInstall({ fn: 'plain', doc: 'Part.Size', body: 'fn plain() {\n\tassert!(true);\n}' }, FILE), false);
 });
 
+test('a scene seen through the Camera its place file holds needs an install like any scene lit by the default sky', () => {
+	const file = `static THROUGH: Shot = Shot::installed_through_its_camera("lens");\n\n/// Decides "d". ${NEEDS_SKY}\n#[test]\nfn lens_d() {\n\tTHROUGH.shows(&[]);\n}\n`;
+	const [lens] = sourceTests(file);
+	assert.equal(needsInstall(lens, file), true);
+	assert.throws(() => needsInstall({ ...lens, doc: 'Decides "d".' }, file), /does not say/);
+	// so check-installed runs the module that holds it
+	const root = mkdtempSync(join(tmpdir(), 'installed-through-'));
+	try {
+		mkdirSync(join(root, 'crates/r-object/src/render'), { recursive: true });
+		writeFileSync(join(root, 'crates/r-object/src/render/lens_tests.rs'), file);
+		assert.deepEqual(modules(root, [['render::lens_tests', 'render/lens_tests.rs', 'camera']]), ['render::lens_tests']);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('without a comparison a passing test is not run, never a match; with one it is what the comparison found', () => {
 	const at = (t, pass, worst) => ({ path: `C:/checkout/${PATH}`, line: t.line + 1, pass, worst });
 	const blind = installCase(named(SUNLIT_A), SUNLIT_A, 'ok', null);
