@@ -3,13 +3,13 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-materials": {
-			"commit": "13cd10f821688eed07574e5ee52816893a1ee265",
+			"commit": "99ebf8b63f2cd92e47365aa250441a08e215a506",
 			"pins": {},
-			"studio": "0.751.630.7511057",
+			"studio": "0.751.0.7511587",
 			"date": "2026-12-18",
 			"sources": {
-				"crates/r-object/src": "af03b190bd56bce2c7a0b1f2c9151cfb79f4510dd75a9ad21b77e01440194fa0",
-				"crates/r-object/shaders": "113167da0372b809486de9e3023fa801eb6872b1b2cd67060c03590dbd807534",
+				"crates/r-object/src": "e368e59baa238ee83d3d0bc8b73919b8764cec6b89500c8a073af2452e05a7e6",
+				"crates/r-object/shaders": "92c5e1ac7b6776b114ff5600986737185b8976570d5df64029d69c1a523ac89e",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
