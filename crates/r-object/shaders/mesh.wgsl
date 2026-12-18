@@ -1455,9 +1455,14 @@ fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool
 // Glass shows the opaque scene through it, moved against its normal: sampled at P - k cos^p(θ) n⊥,
 // n⊥ the shading normal's part across the view's axis and θ its angle to that axis, at the glass's
 // depth (glass-refraction-law: Balls 3, 6 and 12 studs across magnify what is behind them alike
-// whatever their size, distance and how far behind the background is; per ring of the ball k 0.49
-// at its centre falling to 0.40 at n⊥ 0.93 at Transparency 0.7, fitted k = 1.7 (1 - T), p = 0.25
-// over T 0.6 / 0.7 / 0.8; panes turned 15, 35 and 55 degrees shift it by that times the sine of the
+// whatever their size, distance and how far behind the background is; p = 0.25). The push grows
+// with opacity and levels off: k = 0.9 (1 - T)^0.72 (GLASS_REFRACTION, GLASS_REFRACTION_POWER), from
+// the scene board's Glass balls before red and blue stripes, recorded with our own automation tool
+// (Studio 0.751.0.7511587, two takes each): a fixed k matches each best at 0.7 (T 0.3), 0.5 (T 0.6) and
+// 0.1-0.2 (T 0.9), where k = 1.7 (1 - T), fitted before on balls at T 0.6-0.8 from captures no
+// longer an allowed source, gave 1.19, 0.68 and 0.17. Checked on the board's 30 glass fuzz scenes (balls,
+// blocks and cylinders turned and at other sizes): pixels past the board's floor 2.76 -> 2.34 %, 18
+// better and 1 worse, fuzz-11 matching. Panes turned 15, 35 and 55 degrees shift it by that times the sine of the
 // turn; an inside-out sphere mesh draws its far half, whose inward normals shrink it). Off the view's
 // axis GLASS_OFF_AXIS of what taking n⊥ across the direction to the camera adds on the screen is added,
 // each screen coordinate times 1 - |x|³ of the pixel's own place x on that axis (glass-client "offaxis":
@@ -1487,7 +1492,8 @@ fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool
 // nearer than the far half where its samples pushed down land). Transparent parts, particles, beams
 // and other Glass behind it do not show (glass-compose: each hidden on the half behind the pane, an
 // opaque Neon block seen whole), so it replaces what is behind it.
-const GLASS_REFRACTION: f32 = 1.7;
+const GLASS_REFRACTION: f32 = 0.9;
+const GLASS_REFRACTION_POWER: f32 = 0.72;
 const GLASS_REFRACTION_FALLOFF: f32 = 0.25;
 const GLASS_PAST: f32 = 2.36;
 const GLASS_PAST_LOW_GROWTH: f32 = 0.32;
@@ -1548,7 +1554,7 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	let forward = normalize(vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w));
 	let across = glass_normal - forward * dot(glass_normal, forward);
 	let past = max(t - 1.0, 0.0);
-	var strength = GLASS_REFRACTION * (1.0 - t);
+	var strength = GLASS_REFRACTION * pow(max(1.0 - t, 0.0), GLASS_REFRACTION_POWER);
 	var falloff = GLASS_REFRACTION_FALLOFF;
 	if (t > 1.0) {
 		// glass-highlight's law up to T 4, where the bubbles' meets it
