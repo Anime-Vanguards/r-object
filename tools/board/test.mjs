@@ -137,13 +137,17 @@ const allLogs = () => new Map([
 	...DOC_TESTS.map(([module]) => [`${module}::some_test`, 'ok']),
 ]);
 
-test('a board whose client is not an allowed source scores nothing: every scene is a miss, not measured', () => {
+test('a board whose client is not an allowed source scores nothing: every scene is listed apart as not measured on this page', () => {
 	const old = board([scene('shapes', 'block'), scene('shapes', 'wedge', { status: 'differs', pastShare: 0.2, tiles: far }), scene('shapes', 'spin', { status: 'unsettled' })]);
 	delete old.client.source;
 	const { category, results } = boardCategory(old);
-	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 0, 3]]);
-	assert.ok(category.groups[0].failing.every((c) => /^not measured: /.test(c.note)));
-	assert.match(category.how[0], /^None of these 3 scenes is measured\./);
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 0, 0]]);
+	assert.deepEqual(category.groups[0].failing, []);
+	assert.equal(category.groups[0].unscored.length, 3);
+	assert.ok(category.groups[0].unscored.every((c) => /^not measured on this page: /.test(c.reason)));
+	assert.match(category.how[0], /^Not measured on this page: these 3 scenes/);
+	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: old });
+	assert.deepEqual(validate(data), []);
 	assert.deepEqual(results, {});
 	old.client.source = 'some-capture-tool';
 	assert.equal(boardCategory(old).category.groups[0].match, 0);
@@ -168,9 +172,9 @@ test('a scene changed after it was recorded is a miss with its reason and no pic
 	assert.deepEqual(validateResults(data, results), []);
 	delete measured.client.source;
 	const unmeasured = boardCategory(measured).category.groups[0];
-	assert.deepEqual([unmeasured.match, unmeasured.total], [0, 2]);
-	assert.deepEqual(unmeasured.failing[1], miss);
-	assert.match(unmeasured.failing[0].note, /^not measured: /);
+	assert.deepEqual([unmeasured.match, unmeasured.total], [0, 0]);
+	assert.deepEqual(unmeasured.unscored.map((c) => c.name), ['block', 'wedge']);
+	assert.ok(unmeasured.unscored.every((c) => /^not measured on this page: /.test(c.reason)));
 });
 
 test('r-object\'s parity data puts the documented behaviour first, then the scenes, and passes the page\'s own checks', () => {

@@ -67,7 +67,7 @@ const STALE = 'stale';
 export const AUTOMATION = 'studio-automation';
 export const AUTOMATION_TOOL = 'our own automation tool, which injects code to start and drive Studio and measures only through documented scripting APIs, ordinary input and screen captures';
 export const ALLOWED_SOURCES = ['studio-public-api', AUTOMATION];
-const NOT_MEASURED = 'not measured: the Roblox frames it was compared with came from a capture setup r-object no longer accepts as a source; it counts as a miss until it is recorded again from a source CONTRIBUTING.md allows';
+const NOT_MEASURED = 'not measured on this page: the Roblox frames it was compared with came from a capture setup r-object no longer accepts as a source; it is being recorded again from a source CONTRIBUTING.md allows';
 
 // The Scenes category and its results, from board.json. A scene the client's frames cannot decide is listed apart with
 // its reason, in no bar: the share is of the scenes that are scored. A board whose client is not an allowed source
@@ -137,14 +137,15 @@ export function boardCategory(board) {
 	};
 }
 
-// Every scene of a board measured against a source that is not allowed, as a miss with the reason
+// A board measured against a source that is not allowed: every scene listed apart as not measured on this page, with the
+// reason, and counted neither as a match nor as a miss (a 0 of every scene read as r-object drawing none of them alike)
 function unmeasuredBoard(board) {
 	const groups = [];
 	for (const { id, title } of board.groups) {
 		const path = `tools/board/groups/${id.replaceAll('-', '_')}.py`;
 		const cases = board.cases.filter((c) => c.group === id);
 		if (!cases.length) continue;
-		groups.push({ name: title, total: cases.length, match: 0, failing: cases.map((c) => ({ name: c.name, path, note: c.status === STALE ? c.reason : NOT_MEASURED })), passing: [] });
+		groups.push({ name: title, total: 0, match: 0, failing: [], passing: [], unscored: cases.map((c) => ({ name: c.name, path, reason: NOT_MEASURED })) });
 	}
 	return {
 		category: {
@@ -152,7 +153,7 @@ function unmeasuredBoard(board) {
 			name: 'Scenes',
 			match: 'Scenes r-object draws the same as Roblox.',
 			how: [
-				`None of these ${board.cases.length} scenes is measured. Their Roblox frames (${board.measured.slice(0, 10)}, r-object ${board.r_object.slice(0, 7)}) were taken with a capture setup r-object no longer accepts as a source, so each counts as a miss until it is recorded again from a source CONTRIBUTING.md allows.`,
+				`Not measured on this page: these ${board.cases.length} scenes' Roblox frames (${board.measured.slice(0, 10)}, r-object ${board.r_object.slice(0, 7)}) were taken with a capture setup r-object no longer accepts as a source. They are being recorded again from a source CONTRIBUTING.md allows; until that board is published they are listed apart, as neither matches nor misses.`,
 				'The scenes themselves stay: tools/board draws them with r-object to show what a change does.',
 			],
 			groups,
