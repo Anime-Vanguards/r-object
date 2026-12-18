@@ -240,3 +240,19 @@ fn a_character_meshs_overlay_covers_clothing_and_its_base_texture() {
 		assert!(torso.composite.is_none(), "nothing is drawn over the overlay (a shirt: {shirt})");
 	}
 }
+
+/// CharacterMesh.OverlayTextureContent: "Setting either OverlayTextureContent or CharacterMesh.OverlayTextureId updates the other;
+/// both reflect the same texture." A file that holds only one of the two shows the same overlay either way, over a base texture
+/// and a Shirt alike.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/CharacterMesh#OverlayTextureContent
+#[test]
+fn a_character_meshs_overlay_is_the_same_texture_by_content_or_id() {
+	let base = || InstanceBuilder::new("CharacterMesh").with_property("MeshId", 48112070i64).with_property("BaseTextureId", 11i64);
+	for shirt in [false, true] {
+		let by_id = r6_torso(base().with_property("OverlayTextureId", 12i64), shirt);
+		let by_content = r6_torso(base().with_property("OverlayTextureContent", rbx_dom_weak::types::Content::from_uri("rbxassetid://12")), shirt);
+		assert_eq!(by_id.texture.as_deref(), Some("rbxassetid://12"), "by OverlayTextureId (a shirt: {shirt})");
+		assert_eq!(by_content.texture, by_id.texture, "by OverlayTextureContent (a shirt: {shirt})");
+		assert_eq!(by_content.composite.is_none(), by_id.composite.is_none(), "what is drawn over it (a shirt: {shirt})");
+	}
+}
