@@ -2,19 +2,79 @@
 	"schema": 1,
 	"repo": "r-object",
 	"groups": {
-		"documented-materials": {
-			"commit": "024f427673fe85c79f25786b18c9713e7052ab37",
+		"documented-camera": {
+			"commit": "20a68bcba1bce310230187a9387687803e11ad15",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-18",
 			"sources": {
-				"crates/r-object/src": "73eb0f5451eece29a358eeca0357ca54c5a2342831a2191650934334759912b2",
-				"crates/r-object/shaders": "92c5e1ac7b6776b114ff5600986737185b8976570d5df64029d69c1a523ac89e",
+				"crates/r-object/src": "b92782bc75b2c42f4350abd21519e42cb985e2c22d3fc157ce8173a3ca6b58a2",
+				"crates/r-object/shaders": "bc1c17f598d734da76a152be347c6cf272853e9ce5b1776f488a49857bdb9a40",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "6a7e7681ac9fb8fb7366112695938c407dde35273f1811d4557b3198c63d89fb",
-				"fixtures/recorded": "e35444ecb67c9a5a05841e7aa966e92865631968a29f147e3b0cf0c71886a203",
+				"fixtures/recorded": "dfb5cb15a58a588f0f214a5f0eef7f295f5ef83041e7d8d36557fcd11159f6e3",
+				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
+			},
+			"cases": {
+				"camera camera fieldofview 1": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"camera camera fieldofview 20": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.938
+					}
+				},
+				"camera camera fieldofview 70": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.062
+					}
+				},
+				"camera camera fieldofview 120": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.5
+					}
+				},
+				"camera fieldofviewmode vertical": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
+					}
+				},
+				"camera fieldofviewmode diagonal": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.062
+					}
+				},
+				"camera fieldofviewmode maxaxis": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.25
+					}
+				}
+			}
+		},
+		"documented-materials": {
+			"commit": "20a68bcba1bce310230187a9387687803e11ad15",
+			"pins": {},
+			"studio": "0.751.0.7511587",
+			"date": "2026-12-18",
+			"sources": {
+				"crates/r-object/src": "b92782bc75b2c42f4350abd21519e42cb985e2c22d3fc157ce8173a3ca6b58a2",
+				"crates/r-object/shaders": "bc1c17f598d734da76a152be347c6cf272853e9ce5b1776f488a49857bdb9a40",
+				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
+				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
+				"crates/r-object-mesh/src": "6a7e7681ac9fb8fb7366112695938c407dde35273f1811d4557b3198c63d89fb",
+				"fixtures/recorded": "dfb5cb15a58a588f0f214a5f0eef7f295f5ef83041e7d8d36557fcd11159f6e3",
 				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
 			},
 			"cases": {
@@ -120,16 +180,28 @@
 						"largest_difference": 1.875
 					}
 				},
+				"materials soft 2022 material plastic lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.938
+					}
+				},
+				"materials soft 2022 material woodplanks lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.875
+					}
+				},
 				"materials soft 2022 material salt lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.145
+						"largest_difference": 1.191
 					}
 				},
 				"materials soft 2022 material cardboard lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.188
+						"largest_difference": 1.25
 					}
 				},
 				"materials soft 2022 material carpet lightingstyle soft 2022 materials": {
@@ -141,13 +213,13 @@
 				"materials soft 2022 material roofshingles lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.625
+						"largest_difference": 1.688
 					}
 				},
 				"materials soft 2022 material leather lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.562
 					}
 				},
 				"materials soft 2022 material plaster lightingstyle soft 2022 materials": {
@@ -162,16 +234,22 @@
 						"largest_difference": 1.875
 					}
 				},
+				"materials soft pre 2022 material plastic lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.875
+					}
+				},
 				"materials soft pre 2022 material ice lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.036
+						"largest_difference": 1.088
 					}
 				},
 				"materials soft pre 2022 material cardboard lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.188
+						"largest_difference": 1.25
 					}
 				},
 				"materials soft pre 2022 material carpet lightingstyle soft pre 2022 materials": {
@@ -183,13 +261,13 @@
 				"materials soft pre 2022 material roofshingles lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.625
+						"largest_difference": 1.688
 					}
 				},
 				"materials soft pre 2022 material leather lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.562
 					}
 				},
 				"materials soft pre 2022 material plaster lightingstyle soft pre 2022 materials": {
