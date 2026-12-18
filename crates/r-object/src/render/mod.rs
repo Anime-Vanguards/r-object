@@ -870,6 +870,32 @@ const SUN_LEAK_MOST: f32 = 3.6;
 /// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up; see SUN_SHADOWS' filter)
 const SUN_DARKEN: f32 = 0.22;
 
+/// `R_OBJECT_TUNE_SUN_SHADOWS` replaces quality 21's splits, texels, filter and the darkening, for fits:
+/// `splits;texels;scale,least,most;darken`, each list comma-separated, a part left empty kept as it is.
+fn tuned_sun_shadows() -> &'static (SunShadowQuality, f32) {
+	static TUNED: std::sync::OnceLock<(SunShadowQuality, f32)> = std::sync::OnceLock::new();
+	TUNED.get_or_init(|| {
+		let mut tuned = (SUN_SHADOWS, SUN_DARKEN);
+		let Ok(text) = std::env::var("R_OBJECT_TUNE_SUN_SHADOWS") else { return tuned };
+		let lists: Vec<Vec<f32>> = text.split(';').map(|list| list.split(',').filter_map(|number| number.trim().parse().ok()).collect()).collect();
+		let list = |index: usize| lists.get(index).filter(|list| !list.is_empty());
+		if let Some(splits) = list(0) {
+			tuned.0.splits = Box::leak(splits.clone().into_boxed_slice());
+		}
+		if let Some(texels) = list(1) {
+			tuned.0.texels = Box::leak(texels.iter().map(|texels| *texels as u32).collect::<Vec<_>>().into_boxed_slice());
+		}
+		if let Some(&[scale, least, most]) = list(2).map(Vec::as_slice) {
+			tuned.0.filter = (scale, least, most);
+		}
+		if let Some(&[darken]) = list(3).map(Vec::as_slice) {
+			tuned.1 = darken;
+		}
+		assert_eq!(tuned.0.splits.len(), tuned.0.texels.len(), "R_OBJECT_TUNE_SUN_SHADOWS: as many texels as splits");
+		tuned
+	})
+}
+
 /// Up to this ShadowSoftness the blur's sigma goes as √(softness / texel), which shadow-softness fitted on Studio's
 /// edges at 0-1; past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
 const SUN_SOFTNESS_ROOT: f32 = 0.2;
@@ -1025,7 +1051,7 @@ fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environm
 	let (Some(reach), true, Some(bounds)) = (sun_reach(quality, environment), prepared.sun_shadows, prepared.bounds) else {
 		return Vec::new();
 	};
-	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, bounds, environment.shadow_softness, &SUN_SHADOWS);
+	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, bounds, environment.shadow_softness, &tuned_sun_shadows().0);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
 }
@@ -9022,7 +9048,7 @@ impl Renderer {
 		}
 		// the shadow maps reach to `gone` from the camera, fading into the light grid's voxel sun from `full`
 		// (mesh.wgsl sun_shade; both 0 at a level without the maps: the voxels everywhere)
-		frame.shadow = [reach.full, SUN_WARP, reach.gone, SUN_DARKEN];
+		frame.shadow = [reach.full, SUN_WARP, reach.gone, tuned_sun_shadows().1];
 		// Lighting's fog, also at the default FogEnd of 100000 (atmosphere-explore: black tiles 1024-4096
 		// studs away read 6.6 / 13 / 25 of 255 without an Atmosphere); its colour shows like a sky texel,
 		// 1.935 · FogColor² (fog). The sky is not fogged.
