@@ -21,10 +21,22 @@ pub const SHADING_ADORN: u32 = 6;
 pub const PLASTIC: u32 = 256;
 pub const NEON: u32 = 288;
 
-/// ForceField's radiance as a multiple of c² (c the part colour in 0..1): where its rim saturates
-/// the alpha at 1 (Transparency -1 and -2), white reads x = 1.92-1.94 and a ship model's green
-/// 1.91-1.93 · c² per channel at -2 and 0 EV (forcefield-basics; notes/render.md "ForceField").
-pub const FORCEFIELD_RADIANCE: f32 = 1.93;
+/// ForceField's radiance as a multiple of c² (c the part colour in 0..1). Fitted on the scene board's ForceField scenes,
+/// recorded with our own automation tool (Studio 0.751.0.7511587, two takes each): a block, ball and cylinder of (0.6, 0.8, 1)
+/// at Transparency 0-0.9 and tinted blocks in front of red and blue stripes. Swept on 11 of the 21 (Ball-t0, Ball-t0.6,
+/// Block-t0.3, Block-t0.9, Cylinder-t0, Cylinder-t0.6, layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): the pixels
+/// past the board's floor are 4.93 % at 1.93, 2.93 % at 1.85, 3.71 % at 1.8 and 4.85 % at 1.75; inside the block the share
+/// 2 or more of 255 off is 26.1 / 2.6 / 1.8 / 7.4 %. Checked on the other 10: past the floor 3.38 -> 2.71 %, inside the
+/// block 11.3 -> 1.9 % and its mean difference +0.33 -> +0.09. Over a bright background the lower value is worse
+/// (ForceField-over-neon 1.44 -> 2.07 %, ForceField-over-sky 0.19 -> 0.38 %): the blend over bright light is not yet
+/// Roblox's. (1.93 before, from captures that are no longer an allowed source.)
+pub const FORCEFIELD_RADIANCE: f32 = 1.85;
+
+/// [`FORCEFIELD_RADIANCE`], or `R_OBJECT_TUNE_FORCEFIELD=<radiance>` for fits.
+fn forcefield_radiance() -> f32 {
+	static TUNED: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+	*TUNED.get_or_init(|| std::env::var("R_OBJECT_TUNE_FORCEFIELD").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(FORCEFIELD_RADIANCE))
+}
 
 /// Studs per tile of the built-in materials' textures (material-swatches: every pattern repeats
 /// every 8 studs).
@@ -131,7 +143,7 @@ pub fn params(material: u32) -> MaterialParams {
 		// Glass
 		1568 => MaterialParams { shading: SHADING_GLASS, roughness: 0.05, metalness: 0.0, emissive: 0.0, f0: F0 },
 		// ForceField: unlit, emissive is its radiance per c² (the shader's forcefield())
-		1584 => MaterialParams { shading: SHADING_FORCEFIELD, roughness: 1.0, metalness: 0.0, emissive: FORCEFIELD_RADIANCE, f0: F0 },
+		1584 => MaterialParams { shading: SHADING_FORCEFIELD, roughness: 1.0, metalness: 0.0, emissive: forcefield_radiance(), f0: F0 },
 		_ => standard(0.75, 0.0),
 	}
 }
