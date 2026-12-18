@@ -496,7 +496,7 @@ pub enum Geometry {
 	/// A MeshPart: the mesh asset scaled by `size / initial_size`.
 	MeshPart { mesh: String, initial_size: Vec3, fidelity: u32 },
 	/// A part modified by a SpecialMesh / BlockMesh / CylinderMesh (`mesh_type` is `Enum.MeshType`, or
-	/// `extract::mesh_type::CYLINDER_MESH` for a CylinderMesh).
+	/// `extract::mesh_type::CYLINDER_MESH` for a CylinderMesh, `BLOCK_MESH` for a BlockMesh).
 	Special { mesh_type: u32, mesh: Option<String>, scale: Vec3, offset: Vec3 },
 	/// A union / negate / intersect operation: its mesh data, inline or behind `AssetId`, its `Enum.RenderFidelity` and its
 	/// SmoothingAngle in degrees (0: the mesh's own normals).

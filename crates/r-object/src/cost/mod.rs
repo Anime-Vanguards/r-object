@@ -474,6 +474,8 @@ fn geometry_label(part: &Part) -> String {
 			(mesh_type::FILE_MESH, Some(mesh)) => format!("SpecialMesh {}", short(mesh)),
 			// the same cylinder turned upright: labelled (and batched) as before it stood up
 			(mesh_type::CYLINDER_MESH, _) => "SpecialMesh Cylinder".into(),
+			// a BlockMesh, the Brick's block without its surface types: labelled (and batched) as before
+			(mesh_type::BLOCK_MESH, _) => "SpecialMesh Brick".into(),
 			(kind, _) => format!("SpecialMesh {}", props::enum_name("MeshType", kind).unwrap_or("?")),
 		},
 		Geometry::Union { .. } => format!("Union {}", meshes::mesh_key(&part.geometry).unwrap_or_default()),
@@ -1051,7 +1053,7 @@ fn occluder_shape(part: &Part, meshes: &Meshes) -> Result<(Vec<[Vec3; 3]>, Optio
 		// a Brick SpecialMesh hides as a block of its own size does (`fixtures/draw-order.luau` "cull": in a Roblox
 		// client a 10 x 10 one 30 studs off dropped a beam and a square standing behind it, head-on and from aside,
 		// as a block did); other kinds never occlude (staff: cylinder ones)
-		Geometry::Special { mesh_type: mesh_type::BRICK, scale, offset, .. } => Ok((cull::block_triangles(&(part.cframe * glam::Affine3A::from_translation(*offset)), part.size * scale.abs()).to_vec(), None)),
+		Geometry::Special { mesh_type: mesh_type::BRICK | mesh_type::BLOCK_MESH, scale, offset, .. } => Ok((cull::block_triangles(&(part.cframe * glam::Affine3A::from_translation(*offset)), part.size * scale.abs()).to_vec(), None)),
 		Geometry::Special { .. } => Err(Some("a SpecialMesh".to_string())),
 		_ => Err(None),
 	}

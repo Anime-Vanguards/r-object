@@ -1610,6 +1610,15 @@ mod surface_tests {
 		assert_eq!(surface_groups(&block(272, Geometry::Block)), 0);
 		assert_eq!(surface_groups(&block(256, Geometry::MeshPart { mesh: String::new(), initial_size: Vec3::ONE, fidelity: 0 })), 0);
 		assert_eq!(surface_groups(&block(256, Geometry::Cylinder)), 1 << 4 | 2 << 8 | 4 << 16);
+		// a SpecialMesh Sphere, Cylinder or Brick as its primitive; other types, a BlockMesh and a CylinderMesh none
+		use crate::scene::extract::mesh_type as kind;
+		let special = |mesh_type: u32| block(256, Geometry::Special { mesh_type, mesh: None, scale: Vec3::ONE, offset: Vec3::ZERO });
+		assert_eq!(surface_groups(&special(kind::BRICK)), surface_groups(&block(256, Geometry::Block)));
+		assert_eq!(surface_groups(&special(kind::SPHERE)), surface_groups(&block(256, Geometry::Ball)));
+		assert_eq!(surface_groups(&special(kind::CYLINDER)), surface_groups(&block(256, Geometry::Cylinder)));
+		for mesh_type in [kind::HEAD, kind::TORSO, kind::WEDGE, kind::CORNER_WEDGE, kind::BLOCK_MESH, kind::CYLINDER_MESH, kind::FILE_MESH] {
+			assert_eq!(surface_groups(&special(mesh_type)), 0, "MeshType {mesh_type}");
+		}
 	}
 }
 
@@ -1633,14 +1642,19 @@ const JOINT_DISC: (f32, f32, Vec3) = (0.25, 0.8, Vec3::splat(0.1225));
 /// The surface types a part shows (`InstanceData.flags.z`): per NormalId face 4 bits, 0 for none or
 /// 1 + the atlas group (Studs, Glue / Weld, Inlet, Universal). Only Plastic primitives draw them, on
 /// every face but a cylinder's caps (surfaces, surfaces-shapes: other materials, meshes and caps
-/// show nothing); Hinge, Motor and SteppingMotor are geometry of their own.
+/// show nothing), and a SpecialMesh of MeshType Sphere, Cylinder or Brick as the Ball, Cylinder and Block do
+/// (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: Plastic parts with studs on top; its Head,
+/// Torso and Wedge, a BlockMesh and a CylinderMesh show none); Hinge, Motor and SteppingMotor are geometry of their own.
 fn surface_groups(part: &Part) -> u32 {
-	if part.material != 256 || !matches!(part.geometry, Geometry::Block | Geometry::Wedge | Geometry::CornerWedge | Geometry::Cylinder | Geometry::Ball) {
+	use crate::scene::extract::mesh_type as kind;
+	let primitive = matches!(part.geometry, Geometry::Block | Geometry::Wedge | Geometry::CornerWedge | Geometry::Cylinder | Geometry::Ball | Geometry::Special { mesh_type: kind::SPHERE | kind::CYLINDER | kind::BRICK, .. });
+	if part.material != 256 || !primitive {
 		return 0;
 	}
+	let cylinder = matches!(part.geometry, Geometry::Cylinder | Geometry::Special { mesh_type: kind::CYLINDER, .. });
 	let mut packed = 0;
 	for (face, surface) in part.surfaces.iter().enumerate() {
-		if matches!(part.geometry, Geometry::Cylinder) && (face == 0 || face == 3) {
+		if cylinder && (face == 0 || face == 3) {
 			continue;
 		}
 		let group = match surface {
@@ -1665,7 +1679,7 @@ fn uv_mode(flags: u32, is_mesh: bool, geometry: &Geometry, surfaces: u32) -> u32
 		UV_MESH
 	} else if is_mesh {
 		UV_BOX
-	} else if matches!(geometry, Geometry::Ball) {
+	} else if matches!(geometry, Geometry::Ball | Geometry::Special { mesh_type: crate::scene::extract::mesh_type::SPHERE, .. }) {
 		UV_BALL
 	} else {
 		UV_PLANAR

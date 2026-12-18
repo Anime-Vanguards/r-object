@@ -32,6 +32,10 @@ pub mod mesh_type {
 	/// smaller of its X and Z, where MeshType Cylinder lies along X (board meshes/cylindermesh: a Roblox client
 	/// draws a 2-stud part at Scale (1, 1.5, 1) as a cylinder 3 tall and 2 across)
 	pub const CYLINDER_MESH: u32 = 0x100;
+	/// Not an `Enum.MeshType`: a BlockMesh, drawn as a SpecialMesh of MeshType Brick is, but without the part's surface types
+	/// (studs), which a Brick SpecialMesh shows (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: on Plastic
+	/// parts with studs on top, the Brick's top has them, the BlockMesh's none)
+	pub const BLOCK_MESH: u32 = 0x101;
 	/// Not an `Enum.MeshType` either: a SpecialMesh whose file stores a value the enum has no item for, drawn as its
 	/// mesh's box
 	pub const UNKNOWN: u32 = u32::MAX;
@@ -1178,7 +1182,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			"SpecialMesh" | "FileMesh" | "BlockMesh" | "CylinderMesh" if is_mesh_capable && !has_mesh_modifier => {
 				has_mesh_modifier = true;
 				let mesh_type = match child.class.as_str() {
-					"BlockMesh" => mesh_type::BRICK,
+					"BlockMesh" => mesh_type::BLOCK_MESH,
 					"CylinderMesh" => mesh_type::CYLINDER_MESH,
 					"FileMesh" => mesh_type::FILE_MESH,
 					// a file can store any number: only a CylinderMesh extracts as CYLINDER_MESH
@@ -1779,6 +1783,7 @@ mod tests {
 			assert_eq!(special(value), super::mesh_type::UNKNOWN, "MeshType {value}");
 		}
 		assert_eq!(extracted(InstanceBuilder::new("CylinderMesh")), super::mesh_type::CYLINDER_MESH);
+		assert_eq!(extracted(InstanceBuilder::new("BlockMesh")), super::mesh_type::BLOCK_MESH);
 	}
 
 	/// Studio draws at most 255 Highlights at once: the first 255 in the file are kept, with a warning

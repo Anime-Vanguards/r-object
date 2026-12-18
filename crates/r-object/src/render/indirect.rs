@@ -1823,7 +1823,7 @@ impl IndirectScene {
 				let m = part.cframe * Affine3A::from_scale(Vec3::new(part.size.x, side, side));
 				(Mat4::from(m), cube_ic, cube_fi, cube_bv, 0u32)
 			}
-			Geometry::Special { mesh_type: crate::scene::extract::mesh_type::BRICK, scale, offset, .. } => {
+			Geometry::Special { mesh_type: crate::scene::extract::mesh_type::BRICK | crate::scene::extract::mesh_type::BLOCK_MESH, scale, offset, .. } => {
 				let m = part.cframe * Affine3A::from_translation(*offset) * Affine3A::from_scale(part.size * scale.abs());
 				(Mat4::from(m), cube_ic, cube_fi, cube_bv, 0u32)
 			}
