@@ -986,7 +986,11 @@ def cmd_score(a):
 				"cases": sum(r.get("client") == e["client"]["id"] for r in results)} for e in others]
 		# (other rulings' columns, each its own category on the page, never merged into this rule's count: --columns)
 		if a.columns:
-			board["columns"] = json.loads(Path(a.columns).read_text(encoding="utf-8"))
+			cols = json.loads(Path(a.columns).read_text(encoding="utf-8"))
+			board["columns"] = [c for c in cols if not c.get("retired")]
+			# (a withdrawn ruling's column, {retired: {date, reason}}: kept with its results, never on the page)
+			if any(c.get("retired") for c in cols):
+				board["retiredColumns"] = [c for c in cols if c.get("retired")]
 		(HERE / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
 	log(f"board: scores in {out}")
 
@@ -1075,7 +1079,7 @@ def main():
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
 			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source}, keys: [...]}: those scenes' frames from that recording")
-			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category")
+			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category; one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
 	a = p.parse_args()
 	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)
 

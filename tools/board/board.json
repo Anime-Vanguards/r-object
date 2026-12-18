@@ -1,7 +1,7 @@
 {
 "schema":1,
 "r_object":"6e60dc52e9e2e3185403ca61adb454464f7df084",
-"measured":"2026-12-18T19:45:20Z",
+"measured":"2026-12-18T22:17:45Z",
 "client":{
 "build":"0.751.0.7511587",
 "studio":"Roblox Studio 0.751.0.7511587, a rendered client driven by our own automation tool (a 644 x 404 view at device scale 1.5, graphics quality 21, two takes of each scene in separate sessions)",
@@ -4479,7 +4479,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4492,7 +4492,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4505,7 +4505,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4531,7 +4531,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4544,7 +4544,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4557,7 +4557,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4583,7 +4583,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4596,7 +4596,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4609,7 +4609,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4635,7 +4635,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4648,7 +4648,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4661,7 +4661,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4687,7 +4687,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4700,7 +4700,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4713,7 +4713,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4739,7 +4739,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4752,7 +4752,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4765,7 +4765,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4791,7 +4791,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4804,7 +4804,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4817,7 +4817,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4843,7 +4843,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4856,7 +4856,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4869,7 +4869,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4895,7 +4895,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4908,7 +4908,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4921,7 +4921,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4947,7 +4947,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4960,7 +4960,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4973,7 +4973,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -4999,7 +4999,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5012,7 +5012,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5025,7 +5025,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5103,7 +5103,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5116,7 +5116,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5129,7 +5129,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5155,7 +5155,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5168,7 +5168,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5181,7 +5181,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5207,7 +5207,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5220,7 +5220,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5233,7 +5233,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5259,7 +5259,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5272,7 +5272,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5285,7 +5285,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5311,7 +5311,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5324,7 +5324,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5337,7 +5337,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5363,7 +5363,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5376,7 +5376,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5389,7 +5389,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5415,7 +5415,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5428,7 +5428,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5441,7 +5441,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5467,7 +5467,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5480,7 +5480,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5493,7 +5493,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5519,7 +5519,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5532,7 +5532,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5545,7 +5545,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5571,7 +5571,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5584,7 +5584,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5597,7 +5597,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5623,7 +5623,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5636,7 +5636,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5649,7 +5649,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5675,7 +5675,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5688,7 +5688,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5701,7 +5701,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5727,7 +5727,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5740,7 +5740,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5753,7 +5753,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5779,7 +5779,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5792,7 +5792,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5805,7 +5805,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5831,7 +5831,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5844,7 +5844,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5857,7 +5857,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5883,7 +5883,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5896,7 +5896,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5909,7 +5909,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5935,7 +5935,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5948,7 +5948,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5961,7 +5961,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -5987,7 +5987,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6000,7 +6000,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6013,7 +6013,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6156,7 +6156,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6169,7 +6169,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6195,7 +6195,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6208,7 +6208,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6221,7 +6221,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6247,7 +6247,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6260,7 +6260,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6273,7 +6273,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6299,7 +6299,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6312,7 +6312,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6429,7 +6429,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6637,7 +6637,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6663,7 +6663,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6676,7 +6676,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6689,7 +6689,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6702,7 +6702,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6715,7 +6715,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6728,7 +6728,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6741,7 +6741,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6754,7 +6754,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6767,7 +6767,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6793,7 +6793,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6806,7 +6806,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6819,7 +6819,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6832,7 +6832,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6845,7 +6845,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6858,7 +6858,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -6962,7 +6962,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7027,7 +7027,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7040,7 +7040,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7053,7 +7053,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7066,7 +7066,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7092,7 +7092,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7131,7 +7131,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7144,7 +7144,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7170,7 +7170,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7209,7 +7209,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7300,7 +7300,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7365,7 +7365,7 @@
 ],
 "quality":21,
 "status":"excluded",
-"reason":"the simulator draws Plastic without its texture: recorded in Studio, its takes still to come"
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials",
@@ -7592,47 +7592,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.295143,
-"clientMax":45,
-"pastShare":0.068503,
-"pastPixels":15783,
-"within2":0.702413,
-"within8":0.857726,
-"maxDiff":45,
-"maxPast":28,
-"maxAt":[
-325,
-158
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.964,
-"worst":1.7,
-"own":7.13
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -7685,51 +7646,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.294813,
-"clientMax":139,
-"pastShare":0.11362,
-"pastPixels":26178,
-"within2":0.6751,
-"within8":0.74395,
-"maxDiff":138,
-"maxPast":125,
-"maxAt":[
-412,
-278
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.977,
-"worst":2.284,
-"own":20.15
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":1,
-"mostPast":[
-1562,
-16.0
-],
-"furthest":[
-23.52,
-21.68
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -7793,47 +7711,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.311137,
-"clientMax":128,
-"pastShare":0.044327,
-"pastPixels":10213,
-"within2":0.674679,
-"within8":0.761254,
-"maxDiff":110,
-"maxPast":88,
-"maxAt":[
-331,
-143
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.72,
-"worst":1.009,
-"own":16.66
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -7886,47 +7765,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.29197,
-"clientMax":68,
-"pastShare":0.055482,
-"pastPixels":12783,
-"within2":0.707348,
-"within8":0.871441,
-"maxDiff":76,
-"maxPast":60,
-"maxAt":[
-323,
-90
-],
-"fit":{
-"windows":42,
-"failing":0,
-"median":0.899,
-"worst":1.866,
-"own":7.03
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -7979,47 +7819,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.31276,
-"clientMax":121,
-"pastShare":0.063546,
-"pastPixels":14641,
-"within2":0.674592,
-"within8":0.758524,
-"maxDiff":113,
-"maxPast":100,
-"maxAt":[
-395,
-91
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.553,
-"worst":1.043,
-"own":16.38
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8072,47 +7873,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.30451,
-"clientMax":206,
-"pastShare":0.087695,
-"pastPixels":20205,
-"within2":0.682192,
-"within8":0.761541,
-"maxDiff":207,
-"maxPast":196,
-"maxAt":[
-390,
-79
-],
-"fit":{
-"windows":42,
-"failing":0,
-"median":0.922,
-"worst":2.249,
-"own":14.11
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8176,47 +7938,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.304727,
-"clientMax":51,
-"pastShare":0.098325,
-"pastPixels":22654,
-"within2":0.683815,
-"within8":0.79316,
-"maxDiff":51,
-"maxPast":46,
-"maxAt":[
-329,
-345
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.926,
-"worst":1.973,
-"own":8.75
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8269,47 +7992,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.312391,
-"clientMax":119,
-"pastShare":0.073511,
-"pastPixels":16937,
-"within2":0.668503,
-"within8":0.711736,
-"maxDiff":120,
-"maxPast":88,
-"maxAt":[
-236,
-91
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":1.029,
-"worst":1.242,
-"own":31.36
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8362,47 +8046,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.150022,
-"clientMax":20,
-"pastShare":0.08678,
-"pastPixels":19994,
-"within2":0.898845,
-"within8":0.995213,
-"maxDiff":19,
-"maxPast":18,
-"maxAt":[
-207,
-322
-],
-"fit":{
-"windows":42,
-"failing":1,
-"median":0.918,
-"worst":7.151,
-"own":1.2
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8455,47 +8100,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.258416,
-"clientMax":104,
-"pastShare":0.07852,
-"pastPixels":18091,
-"within2":0.775946,
-"within8":0.938316,
-"maxDiff":109,
-"maxPast":104,
-"maxAt":[
-187,
-111
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.823,
-"worst":2.639,
-"own":5.45
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8548,47 +8154,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.301975,
-"clientMax":123,
-"pastShare":0.086905,
-"pastPixels":20023,
-"within2":0.687413,
-"within8":0.769102,
-"maxDiff":118,
-"maxPast":111,
-"maxAt":[
-418,
-265
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.845,
-"worst":2.955,
-"own":19.34
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8641,51 +8208,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.307205,
-"clientMax":160,
-"pastShare":0.135135,
-"pastPixels":31135,
-"within2":0.669661,
-"within8":0.723611,
-"maxDiff":175,
-"maxPast":167,
-"maxAt":[
-320,
-173
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":1.083,
-"worst":2.459,
-"own":20.53
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":2,
-"mostPast":[
-1562,
-16.0
-],
-"furthest":[
-38.65,
-35.24
-]
-},
-"region":[
-0,
-128,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8749,47 +8273,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.309492,
-"clientMax":100,
-"pastShare":0.108585,
-"pastPixels":25018,
-"within2":0.678563,
-"within8":0.738785,
-"maxDiff":103,
-"maxPast":96,
-"maxAt":[
-386,
-227
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.98,
-"worst":1.435,
-"own":24.95
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8842,47 +8327,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.3002,
-"clientMax":35,
-"pastShare":0.0527,
-"pastPixels":12142,
-"within2":0.703524,
-"within8":0.899466,
-"maxDiff":29,
-"maxPast":22,
-"maxAt":[
-408,
-172
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.974,
-"worst":1.765,
-"own":5.55
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -8935,47 +8381,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.31151,
-"clientMax":110,
-"pastShare":0.063203,
-"pastPixels":14562,
-"within2":0.673073,
-"within8":0.756853,
-"maxDiff":88,
-"maxPast":76,
-"maxAt":[
-239,
-108
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.953,
-"worst":1.197,
-"own":14.43
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9028,47 +8435,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.201033,
-"clientMax":14,
-"pastShare":0.053407,
-"pastPixels":12305,
-"within2":0.873216,
-"within8":0.997826,
-"maxDiff":19,
-"maxPast":18,
-"maxAt":[
-207,
-322
-],
-"fit":{
-"windows":43,
-"failing":1,
-"median":1.03,
-"worst":7.171,
-"own":1.6
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9121,47 +8489,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.313342,
-"clientMax":102,
-"pastShare":0.087956,
-"pastPixels":20265,
-"within2":0.667917,
-"within8":0.725547,
-"maxDiff":109,
-"maxPast":100,
-"maxAt":[
-424,
-90
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.876,
-"worst":2.514,
-"own":15.45
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9214,40 +8543,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.044418,
-"clientMax":89,
-"pastShare":0.04125,
-"pastPixels":9504,
-"within2":0.937808,
-"within8":0.974457,
-"maxDiff":72,
-"maxPast":53,
-"maxAt":[
-293,
-158
-],
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9259,40 +8556,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.040013,
-"clientMax":64,
-"pastShare":0.04237,
-"pastPixels":9762,
-"within2":0.944987,
-"within8":0.977687,
-"maxDiff":70,
-"maxPast":52,
-"maxAt":[
-353,
-230
-],
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-512,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9304,47 +8569,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.05569,
-"clientMax":139,
-"pastShare":0.042274,
-"pastPixels":9740,
-"within2":0.923112,
-"within8":0.946944,
-"maxDiff":143,
-"maxPast":112,
-"maxAt":[
-261,
-145
-],
-"fit":{
-"windows":14,
-"failing":0,
-"median":1.117,
-"worst":1.607,
-"own":17.06
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9356,47 +8582,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.079358,
-"clientMax":96,
-"pastShare":0.043316,
-"pastPixels":9980,
-"within2":0.904544,
-"within8":0.936146,
-"maxDiff":100,
-"maxPast":89,
-"maxAt":[
-415,
-232
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":1.121,
-"worst":1.815,
-"own":11.8
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9408,47 +8595,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.072244,
-"clientMax":89,
-"pastShare":0.035981,
-"pastPixels":8290,
-"within2":0.91395,
-"within8":0.950265,
-"maxDiff":86,
-"maxPast":69,
-"maxAt":[
-237,
-202
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":1.054,
-"worst":1.709,
-"own":6.83
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9460,47 +8608,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.075833,
-"clientMax":80,
-"pastShare":0.032205,
-"pastPixels":7420,
-"within2":0.919063,
-"within8":0.955556,
-"maxDiff":78,
-"maxPast":60,
-"maxAt":[
-393,
-211
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":1.197,
-"worst":2.215,
-"own":5.83
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9512,47 +8621,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.05197,
-"clientMax":75,
-"pastShare":0.048225,
-"pastPixels":11111,
-"within2":0.917535,
-"within8":0.954484,
-"maxDiff":83,
-"maxPast":82,
-"maxAt":[
-345,
-160
-],
-"fit":{
-"windows":14,
-"failing":0,
-"median":1.017,
-"worst":1.476,
-"own":7.77
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9564,47 +8634,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.080877,
-"clientMax":99,
-"pastShare":0.03372,
-"pastPixels":7769,
-"within2":0.907591,
-"within8":0.940152,
-"maxDiff":109,
-"maxPast":90,
-"maxAt":[
-346,
-196
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":0.953,
-"worst":1.367,
-"own":10.51
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9616,47 +8647,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.05339,
-"clientMax":139,
-"pastShare":0.042522,
-"pastPixels":9797,
-"within2":0.928815,
-"within8":0.964045,
-"maxDiff":142,
-"maxPast":135,
-"maxAt":[
-295,
-172
-],
-"fit":{
-"windows":14,
-"failing":0,
-"median":1.024,
-"worst":4.293,
-"own":10.44
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1280,
-676.2
-]
-},
-"region":[
-0,
-256,
-576,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9668,47 +8660,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.076029,
-"clientMax":110,
-"pastShare":0.031615,
-"pastPixels":7284,
-"within2":0.927391,
-"within8":0.973407,
-"maxDiff":80,
-"maxPast":63,
-"maxAt":[
-257,
-183
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":0.929,
-"worst":2.229,
-"own":4.13
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9720,47 +8673,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.062565,
-"clientMax":73,
-"pastShare":0.03691,
-"pastPixels":8504,
-"within2":0.933641,
-"within8":0.975686,
-"maxDiff":82,
-"maxPast":58,
-"maxAt":[
-278,
-147
-],
-"fit":{
-"windows":15,
-"failing":0,
-"median":1.002,
-"worst":1.346,
-"own":4.37
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9772,47 +8686,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.081094,
-"clientMax":79,
-"pastShare":0.031363,
-"pastPixels":7226,
-"within2":0.906641,
-"within8":0.943785,
-"maxDiff":59,
-"maxPast":49,
-"maxAt":[
-277,
-176
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":0.993,
-"worst":1.844,
-"own":7.42
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-290,
-16.0
-]
-},
-"region":[
-0,
-256,
-128,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9824,47 +8699,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.115951,
-"clientMax":157,
-"pastShare":0.091107,
-"pastPixels":20991,
-"within2":0.88691,
-"within8":0.939609,
-"maxDiff":120,
-"maxPast":107,
-"maxAt":[
-247,
-226
-],
-"fit":{
-"windows":24,
-"failing":0,
-"median":0.815,
-"worst":1.555,
-"own":8.93
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":15,
-"far":0,
-"mostPast":[
-1420,
-566.3
-]
-},
-"region":[
-0,
-0,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9876,51 +8712,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.093181,
-"clientMax":85,
-"pastShare":0.116406,
-"pastPixels":26820,
-"within2":0.843207,
-"within8":0.935725,
-"maxDiff":95,
-"maxPast":91,
-"maxAt":[
-188,
-168
-],
-"fit":{
-"windows":20,
-"failing":0,
-"median":1.233,
-"worst":2.685,
-"own":5.13
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":11,
-"far":3,
-"mostPast":[
-2597,
-19.7
-],
-"furthest":[
-4.51,
-2.17
-]
-},
-"region":[
-384,
-128,
-640,
-320
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -9932,51 +8725,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.059961,
-"clientMax":53,
-"pastShare":0.057435,
-"pastPixels":13233,
-"within2":0.913108,
-"within8":0.964492,
-"maxDiff":78,
-"maxPast":73,
-"maxAt":[
-271,
-155
-],
-"fit":{
-"windows":12,
-"failing":2,
-"median":1.294,
-"worst":7.125,
-"own":4.47
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":4,
-"far":2,
-"mostPast":[
-1528,
-17.0
-],
-"furthest":[
-2.4,
-2.06
-]
-},
-"region":[
-240,
-128,
-576,
-256
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10033,47 +8783,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.170868,
-"clientMax":182,
-"pastShare":0.086806,
-"pastPixels":20000,
-"within2":0.829284,
-"within8":0.882535,
-"maxDiff":190,
-"maxPast":189,
-"maxAt":[
-266,
-172
-],
-"fit":{
-"windows":31,
-"failing":0,
-"median":0.937,
-"worst":3.184,
-"own":14.45
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":11,
-"far":0,
-"mostPast":[
-510,
-75.0
-]
-},
-"region":[
-0,
-0,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10209,47 +8920,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.158689,
-"clientMax":195,
-"pastShare":0.09806,
-"pastPixels":22593,
-"within2":0.846345,
-"within8":0.900117,
-"maxDiff":199,
-"maxPast":189,
-"maxAt":[
-269,
-187
-],
-"fit":{
-"windows":31,
-"failing":0,
-"median":1.109,
-"worst":2.025,
-"own":9.49
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":11,
-"far":0,
-"mostPast":[
-510,
-75.0
-]
-},
-"region":[
-0,
-0,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10261,47 +8933,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.132296,
-"clientMax":124,
-"pastShare":0.105872,
-"pastPixels":24393,
-"within2":0.819115,
-"within8":0.904918,
-"maxDiff":104,
-"maxPast":92,
-"maxAt":[
-93,
-197
-],
-"fit":{
-"windows":29,
-"failing":0,
-"median":1.106,
-"worst":2.282,
-"own":10.32
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-1910,
-745.3
-]
-},
-"region":[
-512,
-192,
-640,
-320
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10313,47 +8946,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.100508,
-"clientMax":92,
-"pastShare":0.042157,
-"pastPixels":9713,
-"within2":0.890781,
-"within8":0.932457,
-"maxDiff":100,
-"maxPast":76,
-"maxAt":[
-103,
-142
-],
-"fit":{
-"windows":16,
-"failing":0,
-"median":1.079,
-"worst":2.602,
-"own":15.55
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":1,
-"far":0,
-"mostPast":[
-574,
-299.0
-]
-},
-"region":[
-512,
-192,
-576,
-256
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10406,47 +9000,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.119818,
-"clientMax":167,
-"pastShare":0.084744,
-"pastPixels":19525,
-"within2":0.872826,
-"within8":0.922088,
-"maxDiff":160,
-"maxPast":125,
-"maxAt":[
-238,
-225
-],
-"fit":{
-"windows":24,
-"failing":0,
-"median":0.929,
-"worst":2.691,
-"own":11.1
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":13,
-"far":0,
-"mostPast":[
-972,
-46.5
-]
-},
-"region":[
-0,
-0,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10589,51 +9144,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.211871,
-"clientMax":11,
-"pastShare":0.35033,
-"pastPixels":80716,
-"within2":0.664944,
-"within8":0.684783,
-"maxDiff":32,
-"maxPast":30,
-"maxAt":[
-310,
-153
-],
-"fit":{
-"windows":41,
-"failing":41,
-"median":8.972,
-"worst":12.564,
-"own":1.64
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":24,
-"mostPast":[
-1562,
-16.0
-],
-"furthest":[
-24.82,
-5.27
-]
-},
-"region":[
-0,
-48,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10694,47 +9206,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.306597,
-"clientMax":56,
-"pastShare":0.100473,
-"pastPixels":23149,
-"within2":0.681094,
-"within8":0.776302,
-"maxDiff":48,
-"maxPast":40,
-"maxAt":[
-320,
-274
-],
-"fit":{
-"windows":43,
-"failing":0,
-"median":0.866,
-"worst":1.854,
-"own":8.85
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1562,
-16.0
-]
-},
-"region":[
-0,
-192,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10746,51 +9219,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.157192,
-"clientMax":14,
-"pastShare":0.35033,
-"pastPixels":80716,
-"within2":0.6649,
-"within8":0.683958,
-"maxDiff":58,
-"maxPast":57,
-"maxAt":[
-256,
-329
-],
-"fit":{
-"windows":42,
-"failing":41,
-"median":12.046,
-"worst":28.366,
-"own":1.1
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":24,
-"mostPast":[
-1562,
-16.0
-],
-"furthest":[
-32.62,
-5.19
-]
-},
-"region":[
-0,
-48,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10802,51 +9232,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.247791,
-"clientMax":104,
-"pastShare":0.3473,
-"pastPixels":80018,
-"within2":0.664883,
-"within8":0.683611,
-"maxDiff":94,
-"maxPast":90,
-"maxAt":[
-271,
-333
-],
-"fit":{
-"windows":42,
-"failing":36,
-"median":4.46,
-"worst":12.862,
-"own":5.08
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":24,
-"mostPast":[
-1562,
-16.0
-],
-"furthest":[
-63.4,
-11.78
-]
-},
-"region":[
-0,
-48,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -10858,51 +9245,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.300877,
-"clientMax":212,
-"pastShare":0.177439,
-"pastPixels":40882,
-"within2":0.664926,
-"within8":0.684661,
-"maxDiff":175,
-"maxPast":127,
-"maxAt":[
-363,
-266
-],
-"fit":{
-"windows":43,
-"failing":1,
-"median":1.328,
-"worst":3.499,
-"own":15.72
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":13,
-"mostPast":[
-1562,
-16.0
-],
-"furthest":[
-57.67,
-45.36
-]
-},
-"region":[
-0,
-64,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11067,47 +9411,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.144271,
-"clientMax":32,
-"pastShare":0.067457,
-"pastPixels":15542,
-"within2":0.840391,
-"within8":0.94849,
-"maxDiff":39,
-"maxPast":38,
-"maxAt":[
-321,
-289
-],
-"fit":{
-"windows":22,
-"failing":0,
-"median":0.961,
-"worst":1.132,
-"own":5.38
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1284,
-16.0
-]
-},
-"region":[
-0,
-256,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11119,47 +9424,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.157569,
-"clientMax":149,
-"pastShare":0.092773,
-"pastPixels":21375,
-"within2":0.81076,
-"within8":0.86128,
-"maxDiff":166,
-"maxPast":143,
-"maxAt":[
-274,
-172
-],
-"fit":{
-"windows":22,
-"failing":0,
-"median":1.064,
-"worst":1.534,
-"own":18.32
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1284,
-16.0
-]
-},
-"region":[
-0,
-256,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11171,47 +9437,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.155082,
-"clientMax":197,
-"pastShare":0.077769,
-"pastPixels":17918,
-"within2":0.818242,
-"within8":0.880595,
-"maxDiff":200,
-"maxPast":172,
-"maxAt":[
-330,
-107
-],
-"fit":{
-"windows":22,
-"failing":0,
-"median":1.356,
-"worst":2.239,
-"own":11.99
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":5,
-"far":0,
-"mostPast":[
-1284,
-16.0
-]
-},
-"region":[
-0,
-256,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11223,47 +9450,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.225638,
-"clientMax":38,
-"pastShare":0.084371,
-"pastPixels":19439,
-"within2":0.764505,
-"within8":0.919327,
-"maxDiff":50,
-"maxPast":38,
-"maxAt":[
-280,
-161
-],
-"fit":{
-"windows":38,
-"failing":0,
-"median":1.05,
-"worst":2.913,
-"own":4.65
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":4,
-"far":0,
-"mostPast":[
-1230,
-16.0
-]
-},
-"region":[
-0,
-256,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11275,51 +9463,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.240373,
-"clientMax":158,
-"pastShare":0.143225,
-"pastPixels":32999,
-"within2":0.7226,
-"within8":0.794223,
-"maxDiff":177,
-"maxPast":163,
-"maxAt":[
-272,
-172
-],
-"fit":{
-"windows":38,
-"failing":1,
-"median":1.227,
-"worst":4.267,
-"own":13.86
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":4,
-"far":2,
-"mostPast":[
-1230,
-16.0
-],
-"furthest":[
-39.6,
-39.39
-]
-},
-"region":[
-0,
-128,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11331,47 +9476,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.254735,
-"clientMax":185,
-"pastShare":0.049974,
-"pastPixels":11514,
-"within2":0.738121,
-"within8":0.838082,
-"maxDiff":192,
-"maxPast":127,
-"maxAt":[
-171,
-133
-],
-"fit":{
-"windows":38,
-"failing":0,
-"median":0.832,
-"worst":1.312,
-"own":16.53
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":4,
-"far":0,
-"mostPast":[
-1230,
-16.0
-]
-},
-"region":[
-0,
-256,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11543,51 +9649,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.11451,
-"clientMax":115,
-"pastShare":0.071953,
-"pastPixels":16578,
-"within2":0.891419,
-"within8":0.949818,
-"maxDiff":133,
-"maxPast":124,
-"maxAt":[
-404,
-159
-],
-"fit":{
-"windows":30,
-"failing":0,
-"median":1.38,
-"worst":3.657,
-"own":4.25
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":2,
-"mostPast":[
-421,
-29.0
-],
-"furthest":[
-29.07,
-18.76
-]
-},
-"region":[
-384,
-128,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11599,51 +9662,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.166558,
-"clientMax":124,
-"pastShare":0.083477,
-"pastPixels":19233,
-"within2":0.808793,
-"within8":0.884978,
-"maxDiff":117,
-"maxPast":109,
-"maxAt":[
-423,
-156
-],
-"fit":{
-"windows":31,
-"failing":0,
-"median":1.194,
-"worst":2.307,
-"own":8.46
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":1,
-"mostPast":[
-421,
-28.0
-],
-"furthest":[
-19.05,
-17.78
-]
-},
-"region":[
-384,
-128,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11655,51 +9675,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.172591,
-"clientMax":126,
-"pastShare":0.081693,
-"pastPixels":18822,
-"within2":0.806988,
-"within8":0.884453,
-"maxDiff":135,
-"maxPast":124,
-"maxAt":[
-418,
-158
-],
-"fit":{
-"windows":31,
-"failing":0,
-"median":1.149,
-"worst":2.743,
-"own":6.77
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":1,
-"mostPast":[
-421,
-29.5
-],
-"furthest":[
-33.27,
-26.1
-]
-},
-"region":[
-384,
-128,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11711,47 +9688,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.166536,
-"clientMax":143,
-"pastShare":0.078108,
-"pastPixels":17996,
-"within2":0.814566,
-"within8":0.887279,
-"maxDiff":122,
-"maxPast":112,
-"maxAt":[
-142,
-173
-],
-"fit":{
-"windows":31,
-"failing":0,
-"median":1.059,
-"worst":2.936,
-"own":9.12
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-421,
-29.5
-]
-},
-"region":[
-448,
-296,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -11840,47 +9778,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.13918,
-"clientMax":105,
-"pastShare":0.090547,
-"pastPixels":20862,
-"within2":0.837457,
-"within8":0.91329,
-"maxDiff":104,
-"maxPast":94,
-"maxAt":[
-432,
-157
-],
-"fit":{
-"windows":30,
-"failing":0,
-"median":0.959,
-"worst":2.996,
-"own":7.12
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":3,
-"far":0,
-"mostPast":[
-494,
-16.0
-]
-},
-"region":[
-448,
-296,
-640,
-360
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -12161,47 +10060,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.537131,
-"clientMax":91,
-"pastShare":0.207938,
-"pastPixels":47909,
-"within2":0.414648,
-"within8":0.698867,
-"maxDiff":108,
-"maxPast":78,
-"maxAt":[
-421,
-273
-],
-"fit":{
-"windows":85,
-"failing":13,
-"median":1.101,
-"worst":25.954,
-"own":5.47
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":0,
-"far":9,
-"furthest":[
-38.54,
-22.04
-]
-},
-"region":[
-0,
-48,
-640,
-336
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -12213,47 +10073,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.812352,
-"clientMax":147,
-"pastShare":0.067088,
-"pastPixels":15457,
-"within2":0.19467,
-"within8":0.450512,
-"maxDiff":184,
-"maxPast":147,
-"maxAt":[
-149,
-341
-],
-"fit":{
-"windows":99,
-"failing":1,
-"median":0.992,
-"worst":3.774,
-"own":21.03
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":0,
-"far":1,
-"furthest":[
-30.27,
-26.45
-]
-},
-"region":[
-384,
-64,
-448,
-144
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -12306,47 +10127,8 @@
 360
 ],
 "quality":21,
-"view":[
-644,
-404
-],
-"clientShare":0.554948,
-"clientMax":178,
-"pastShare":0.222886,
-"pastPixels":51353,
-"within2":0.491623,
-"within8":0.751897,
-"maxDiff":154,
-"maxPast":144,
-"maxAt":[
-573,
-326
-],
-"fit":{
-"windows":86,
-"failing":24,
-"median":1.443,
-"worst":6.458,
-"own":6.48
-},
-"tiles":{
-"size":64,
-"count":60,
-"crowded":0,
-"far":12,
-"furthest":[
-84.06,
-32.03
-]
-},
-"region":[
-0,
-48,
-640,
-336
-],
-"status":"differs",
-"near":false
+"status":"excluded",
+"reason":"a textured scene: it waits for a texture-placement rule whose limits come from Roblox's own take-to-take spread"
 },
 {
 "group":"materials-legacy",
@@ -147383,1238 +145165,6 @@
 ],
 "columns":[
 {
-"id":"scenes-faces",
-"name":"Scenes: texture placement, face rule",
-"match":"Textured scenes whose material r-object draws on the same faces, at the same scale and tone, as Roblox.",
-"how":[
-"The simulator places 2022 material textures anew in every session, so its two takes of these scenes differ by 2 % of the pixels or more and no picture can match them pixel by pixel. Each textured face is judged instead: r-object's face against the takes' average, with a rule frozen before r-object's numbers were seen.",
-"Its negative control: 3,924 pictures of another material in the same layout and 54 colour tints of the textured part, judged as if r-object had drawn them, of which none passes.",
-"Recorded with our own automation tool, two takes of each scene. Not merged into the Scenes count."
-],
-"cases":[
-{
-"group":"materials-legacy",
-"name":"Brick",
-"key":"d855fab7475bfc07ce175537",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Brick-ball",
-"key":"0ac4091ab114b4e9f3c1a579",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Brick-cylinder",
-"key":"ec29c18d7500f0673bb696e1",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Cobblestone",
-"key":"57aca03575f8ee14d3810291",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Concrete",
-"key":"ee84317903a0beec2d1eda21",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"CorrodedMetal",
-"key":"1d62847be3fcc43a8f759ea4",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"DiamondPlate",
-"key":"df874d1435accc7374416b62",
-"status":"matches"
-},
-{
-"group":"materials-legacy",
-"name":"DiamondPlate-ball",
-"key":"f54183d3e31e890c500098ef",
-"status":"matches"
-},
-{
-"group":"materials-legacy",
-"name":"DiamondPlate-cylinder",
-"key":"b7d08e2eee215fe2d55093ee",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"DiamondPlate-reflectance-0.5",
-"key":"6d27568c6ef40bc7fc728b1c",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Fabric",
-"key":"f1bf06315306470d007ff00d",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Foil",
-"key":"4befa223ed5d59141486b7c9",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Foil-reflectance-0.5",
-"key":"7b2c321304d46085da2c8d98",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Granite",
-"key":"977e9e0b03dfda4a558ae2c2",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Grass",
-"key":"13a5b1fa00d5ea803ce9b78d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Ice",
-"key":"6c226a5788c9b2499cf5d862",
-"status":"matches"
-},
-{
-"group":"materials-legacy",
-"name":"Ice-reflectance-0.5",
-"key":"ca16a7ab0b40fe6298634e00",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Marble",
-"key":"b6fe3f6be0954a847dec5372",
-"status":"matches"
-},
-{
-"group":"materials-legacy",
-"name":"Marble-reflectance-0.5",
-"key":"75f19bada42c744ba16b3a03",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Metal",
-"key":"718a8c609cdc4893b32793b6",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Metal-reflectance-0.5",
-"key":"6dcb2b5a6817e19b9e4ed24e",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Pebble",
-"key":"f58ea954a940baefba49df19",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Sand",
-"key":"a492109d02f85e7795688191",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"Slate",
-"key":"5185eec8da4ba2f446c4db3d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Wood",
-"key":"e6a5b8c48ba6dae9b8052ecb",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Wood-ball",
-"key":"c2bf9760171431fe3e5cf16d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"Wood-cylinder",
-"key":"2c9b1d5c9cf169b4dc0ef27b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"WoodPlanks",
-"key":"944773cbe8ebd5c51d240b2f",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"colored-black",
-"key":"5921f2ccb3cb48c3edd9c146",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"colored-blue",
-"key":"9f93f6b7671f6b3dc30aaf1b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"colored-red",
-"key":"f30ec3f69f73b56276141dca",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"colored-white",
-"key":"8b5d46047d0dd2a12fc59305",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-00",
-"key":"f0d187bb503504dc224084c2",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-01",
-"key":"7d54ebeb66e0e62c209a0139",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-02",
-"key":"8dc2c9ad6c3a95d36be72916",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-03",
-"key":"e2911deaa142409a125ccbd3",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-04",
-"key":"80db43d81f519d707b7cde06",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-05",
-"key":"aac205efc2aabcb59de9e1dc",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-06",
-"key":"00aa3808486285939788fde9",
-"status":"differs"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-07",
-"key":"5959c94e9fb219c1cc9cb05e",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-08",
-"key":"5858b0d2f29069fd7b566842",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-09",
-"key":"bf86c55c0b5470831f9ae411",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-10",
-"key":"046399416fc7d08828f1bd15",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-11",
-"key":"45db16a628bb01bd73bfb424",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-15",
-"key":"d5346cda411e0a94e471a318",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-16",
-"key":"a7de53a5e0a26f429ab1af08",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"fuzz-18",
-"key":"53977ba258d8a095feaddcc6",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row0-grazing",
-"key":"a8092b39740c83ceabe4907e",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row0-low-sun",
-"key":"50432e2065e6caa0c5ef0cdd",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row0-night-lamp",
-"key":"8f39ea72dc3b7044124b76b9",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row1-night-lamp",
-"key":"bad84bd6cb70d2c956a56b5f",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row2-grazing",
-"key":"4a7801e62b48fd336fbdebaa",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row2-low-sun",
-"key":"26d4214d4b93ce8c095dac3b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row2-night-lamp",
-"key":"f3f7aa79d8182a7c7460f2ed",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"row3-night-lamp",
-"key":"412768ec96978f75dbd03dc9",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials-legacy",
-"name":"tiny-parts",
-"key":"443419f7819f4473f03682b0",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Asphalt",
-"key":"233e28113f36f38ef3d4913a",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Asphalt-ball-red",
-"key":"d29b35428c2bc08e29722eab",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Asphalt-low-sun",
-"key":"c6aa6d32417586dd86a52d6f",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Basalt",
-"key":"31ae91019637ff951dd2877f",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Basalt-ball-red",
-"key":"739a61950f8ec7930465ad5d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Basalt-low-sun",
-"key":"7d79c862b1382462367636d3",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CeramicTiles-ball-red",
-"key":"d28b289b878f2e303f769a85",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CeramicTiles-low-sun",
-"key":"210015f2500c5426fc415c67",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"ClayRoofTiles",
-"key":"c00af05cd6f4352c2d05c15c",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"ClayRoofTiles-ball-red",
-"key":"768ad486d83f946035ca4f5f",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"ClayRoofTiles-low-sun",
-"key":"1e776e557a9733e824832dd5",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Cobblestone",
-"key":"ab654ac16550dd741001f986",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Cobblestone-ball-red",
-"key":"307ebc3abd9ed0e576048c4c",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Cobblestone-low-sun",
-"key":"66d5a02f955393b2168dacc3",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Cobblestone-night-pointlight",
-"key":"2571c2014001ff4d2db41091",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Concrete",
-"key":"c2643e2ad2110d1c19fd1888",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Concrete-ball-red",
-"key":"01057284d7a428d4f3fb46c3",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Concrete-low-sun",
-"key":"5d5f429a7fcb65dcb3ad6a39",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Concrete-night-pointlight",
-"key":"d1a2ab0ace3d5cbbf2998857",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"CorrodedMetal",
-"key":"7d4432e14b4f9607678606fe",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CorrodedMetal-ball-red",
-"key":"3f96b80743fce276241332bc",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CorrodedMetal-low-sun",
-"key":"2c981bd94c8148ceea5f039c",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CorrodedMetal-night-pointlight",
-"key":"6378f9fc272df7d35222e54c",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CrackedLava",
-"key":"962bb6f551d17957f6449211",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CrackedLava-ball-red",
-"key":"1f8decf4010b273408db0933",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"CrackedLava-low-sun",
-"key":"ea9a5ba89d617461fc57f3ee",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"DiamondPlate",
-"key":"b01aeede43b308df4b31cbb2",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"DiamondPlate-ball-red",
-"key":"cdcea2db9cdfeb2a68ddac68",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"DiamondPlate-low-sun",
-"key":"521c559c28c321692f8c6f86",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"DiamondPlate-night-pointlight",
-"key":"9478d259944d4bf5a0b2f9ce",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Fabric",
-"key":"959ca8c235bedd43ac665ed3",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Fabric-ball-red",
-"key":"233b2ae13c9284a7c7b3464d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Fabric-low-sun",
-"key":"b270905e86fc8c2d445db7ef",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Fabric-night-pointlight",
-"key":"28127817122745c8b122a558",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Foil",
-"key":"148b6c9563e617fe95f736a0",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Foil-ball-red",
-"key":"8b1fd144295661e7743352d7",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Foil-low-sun",
-"key":"b7c67fafac081feb67b19b50",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Foil-night-pointlight",
-"key":"e7ba7d8e5c7f4ec0d7b5f33d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Glacier",
-"key":"db6cbf4cc7d041f4ed0852a0",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Glacier-ball-red",
-"key":"cf6d3478377192a2f0acac1b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Glacier-low-sun",
-"key":"11fb6b429c8accd2f9efbc51",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Granite",
-"key":"9f1f0e571ffa16bdc05ec1e8",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Granite-ball-red",
-"key":"3388458c6a8b2101f9fd277a",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Granite-low-sun",
-"key":"078e9c0efea761394d9b5f28",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Granite-night-pointlight",
-"key":"0445c7de1e09b688f8cf5ae8",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Grass",
-"key":"3cbec6a5a8bac6237838d941",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Grass-ball-red",
-"key":"8cf26d5a398aef2d98e8807a",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Grass-low-sun",
-"key":"2ebe4528595670917490da7e",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Grass-night-pointlight",
-"key":"7756cde01a7aa0cdb12bd49b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Ground",
-"key":"04f1e88029a39b286990035b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Ground-ball-red",
-"key":"1ca36bc28c948258713bf113",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Ground-low-sun",
-"key":"380b3592c322e5d183aa684f",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Ice",
-"key":"62b8091ac9c3f6cf400bd722",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Ice-ball-red",
-"key":"ab1d983ac13acb4e8b2a630c",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Ice-low-sun",
-"key":"8183dcf207e4169baceb43fc",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Ice-night-pointlight",
-"key":"5a73e3b3b4023664d1284dd7",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"LeafyGrass",
-"key":"19a286706d5f9159430d3471",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"LeafyGrass-ball-red",
-"key":"da494e5fa9f012acedf09c05",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"LeafyGrass-low-sun",
-"key":"80cb89b7c5802d37f96c5aa6",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Leather",
-"key":"0a0170c1ddeb90297991b996",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Leather-ball-red",
-"key":"e774e33ad65f6ae8ac04c2e4",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Limestone",
-"key":"35de6d392841d62a1e3f55f6",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Limestone-ball-red",
-"key":"2a9bceaadd530ebc16d45719",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Limestone-low-sun",
-"key":"89449d9936c26a5b9e570932",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Marble",
-"key":"1563bee7b4a09a0987263c9c",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Marble-ball-red",
-"key":"68eb93de3681d1a4502ad442",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Marble-low-sun",
-"key":"f61d5a0527c473c07e9c891e",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Marble-night-pointlight",
-"key":"c1cba89c2078353a1430a560",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Metal",
-"key":"a550cb48ca7bd8434f0810dd",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Metal-ball-red",
-"key":"57294cf6cd77f4aec04d8f2b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Metal-low-sun",
-"key":"47674c599b8adeb98af40d45",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Metal-night-pointlight",
-"key":"bdc83e0858dc462499b64b51",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Mud",
-"key":"ecace400b4767c19276c77e6",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Mud-ball-red",
-"key":"476b5d2561565ce219b3394a",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Mud-low-sun",
-"key":"ee2c6c04a76c9dde1cc40f71",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Pavement",
-"key":"f353b823263bfe87164f9474",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Pavement-ball-red",
-"key":"2b07bc5e8622557ba334d4f5",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Pavement-low-sun",
-"key":"8011975710f8b9cb8b06b94b",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Pebble",
-"key":"d7d3f9d075d7982418a4ef32",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Pebble-ball-red",
-"key":"9aa181a46ea2ca76d9679e26",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Pebble-low-sun",
-"key":"547e0348bb518e8adae4ec77",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Pebble-night-pointlight",
-"key":"a9c7edf4b12d2dcb994582f9",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Rock",
-"key":"5cc60603bf2d44252db31794",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Rock-ball-red",
-"key":"f338095330bd0ed79d00619f",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Rock-low-sun",
-"key":"2588c607cad8d340a3ebcfc7",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Rock-night-pointlight",
-"key":"37e274f15fbf739a0bd8cee6",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"RoofShingles",
-"key":"bb1be9f8028df01d1ae305fa",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"RoofShingles-ball-red",
-"key":"6687e91b56d8158a02bfd098",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"RoofShingles-low-sun",
-"key":"e8b54f68538ca54600647fc4",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Rubber-low-sun",
-"key":"8961eada661af75234829fbf",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Salt",
-"key":"c01922846d923bfee22ddf97",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Salt-ball-red",
-"key":"8357a05a11c0d97a22ff21ca",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Salt-low-sun",
-"key":"07fb02173c6195b61c5b5a24",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Sand",
-"key":"4de8e131425157e9c130b209",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Sand-ball-red",
-"key":"7cfe9fd1b3fd762af657ab44",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Sand-low-sun",
-"key":"9aabaf9110d7001ffe22b939",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Sand-night-pointlight",
-"key":"6d9a64dc32e014c9c1d95003",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Sandstone",
-"key":"75b70e1fe8f2b13f9eb08ed6",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Sandstone-ball-red",
-"key":"12f8e59a1ad457f2349b82f9",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Sandstone-low-sun",
-"key":"3ca54b1d1793bf303ab368f2",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Slate",
-"key":"f31aa6de7d94823efc3bf592",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Slate-ball-red",
-"key":"a29706abc25ad777202d3515",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Slate-low-sun",
-"key":"609a2f62a0305670eb7585b4",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Slate-night-pointlight",
-"key":"84eca8c6a11497e1dc348610",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Snow",
-"key":"01ea16ba4e584720484ef2d2",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Snow-ball-red",
-"key":"0c07398319d87efdb3bef097",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Snow-low-sun",
-"key":"26f6081295addb2126fea235",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Wood",
-"key":"cbe9550802ae84b8d88d3bf1",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"Wood-ball-red",
-"key":"799be3dcd6158189abcf92f3",
-"status":"matches"
-},
-{
-"group":"materials",
-"name":"Wood-low-sun",
-"key":"973d151a4201613611697aba",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"Wood-night-pointlight",
-"key":"2b3ca892a613dc3e39938f03",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"WoodPlanks",
-"key":"0e8207f733a210f8f73147b1",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"WoodPlanks-ball-red",
-"key":"86c59068eea6da759d606851",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"WoodPlanks-low-sun",
-"key":"fdfda9fe90d6e655a2924a70",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-07",
-"key":"8bffc6cdfb68afd2ed3ef2dd",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-12",
-"key":"d0298b8f75ee88a1905f5833",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-13",
-"key":"afa1a024dc390099c8ae5a28",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-14",
-"key":"483406757278f854e93a287a",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"fuzz-15",
-"key":"5436ad106e44c81d3728b25d",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-17",
-"key":"615e75398078aa1659be3121",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-20",
-"key":"77215be2d986c665457f3f56",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"fuzz-21",
-"key":"1044368acb4617dcfbf2a5f4",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-23",
-"key":"5b19777f1696a5886f117885",
-"status":"differs"
-},
-{
-"group":"materials",
-"name":"fuzz-26",
-"key":"0010cf3d0ccb7dc783c9e462",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-33",
-"key":"01e0255211bc3a837d090c94",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-},
-{
-"group":"materials",
-"name":"fuzz-38",
-"key":"a391967343b32d5e91e9f0d0",
-"status":"excluded",
-"reason":"the face rule cannot decide it on these takes"
-}
-]
-},
-{
 "id":"scenes-stars",
 "name":"Scenes: night sky, star statistics",
 "match":"Night scenes r-object draws the same as Roblox, its stars held to how many and how bright, not where.",
@@ -151030,6 +147580,1244 @@
 "status":"differs"
 }
 ]
+}
+],
+"retiredColumns":[
+{
+"id":"scenes-faces",
+"name":"Scenes: texture placement, face rule",
+"match":"Textured scenes whose material r-object draws on the same faces, at the same scale and tone, as Roblox.",
+"how":[
+"The simulator places 2022 material textures anew in every session, so its two takes of these scenes differ by 2 % of the pixels or more and no picture can match them pixel by pixel. Each textured face is judged instead: r-object's face against the takes' average, with a rule frozen before r-object's numbers were seen.",
+"Its negative control: 3,924 pictures of another material in the same layout and 54 colour tints of the textured part, judged as if r-object had drawn them, of which none passes.",
+"Recorded with our own automation tool, two takes of each scene. Not merged into the Scenes count."
+],
+"cases":[
+{
+"group":"materials-legacy",
+"name":"Brick",
+"key":"d855fab7475bfc07ce175537",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Brick-ball",
+"key":"0ac4091ab114b4e9f3c1a579",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Brick-cylinder",
+"key":"ec29c18d7500f0673bb696e1",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Cobblestone",
+"key":"57aca03575f8ee14d3810291",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Concrete",
+"key":"ee84317903a0beec2d1eda21",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"CorrodedMetal",
+"key":"1d62847be3fcc43a8f759ea4",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"DiamondPlate",
+"key":"df874d1435accc7374416b62",
+"status":"matches"
+},
+{
+"group":"materials-legacy",
+"name":"DiamondPlate-ball",
+"key":"f54183d3e31e890c500098ef",
+"status":"matches"
+},
+{
+"group":"materials-legacy",
+"name":"DiamondPlate-cylinder",
+"key":"b7d08e2eee215fe2d55093ee",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"DiamondPlate-reflectance-0.5",
+"key":"6d27568c6ef40bc7fc728b1c",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Fabric",
+"key":"f1bf06315306470d007ff00d",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Foil",
+"key":"4befa223ed5d59141486b7c9",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Foil-reflectance-0.5",
+"key":"7b2c321304d46085da2c8d98",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Granite",
+"key":"977e9e0b03dfda4a558ae2c2",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Grass",
+"key":"13a5b1fa00d5ea803ce9b78d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Ice",
+"key":"6c226a5788c9b2499cf5d862",
+"status":"matches"
+},
+{
+"group":"materials-legacy",
+"name":"Ice-reflectance-0.5",
+"key":"ca16a7ab0b40fe6298634e00",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Marble",
+"key":"b6fe3f6be0954a847dec5372",
+"status":"matches"
+},
+{
+"group":"materials-legacy",
+"name":"Marble-reflectance-0.5",
+"key":"75f19bada42c744ba16b3a03",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Metal",
+"key":"718a8c609cdc4893b32793b6",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Metal-reflectance-0.5",
+"key":"6dcb2b5a6817e19b9e4ed24e",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Pebble",
+"key":"f58ea954a940baefba49df19",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Sand",
+"key":"a492109d02f85e7795688191",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"Slate",
+"key":"5185eec8da4ba2f446c4db3d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Wood",
+"key":"e6a5b8c48ba6dae9b8052ecb",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Wood-ball",
+"key":"c2bf9760171431fe3e5cf16d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"Wood-cylinder",
+"key":"2c9b1d5c9cf169b4dc0ef27b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"WoodPlanks",
+"key":"944773cbe8ebd5c51d240b2f",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"colored-black",
+"key":"5921f2ccb3cb48c3edd9c146",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"colored-blue",
+"key":"9f93f6b7671f6b3dc30aaf1b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"colored-red",
+"key":"f30ec3f69f73b56276141dca",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"colored-white",
+"key":"8b5d46047d0dd2a12fc59305",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-00",
+"key":"f0d187bb503504dc224084c2",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-01",
+"key":"7d54ebeb66e0e62c209a0139",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-02",
+"key":"8dc2c9ad6c3a95d36be72916",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-03",
+"key":"e2911deaa142409a125ccbd3",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-04",
+"key":"80db43d81f519d707b7cde06",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-05",
+"key":"aac205efc2aabcb59de9e1dc",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-06",
+"key":"00aa3808486285939788fde9",
+"status":"differs"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-07",
+"key":"5959c94e9fb219c1cc9cb05e",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-08",
+"key":"5858b0d2f29069fd7b566842",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-09",
+"key":"bf86c55c0b5470831f9ae411",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-10",
+"key":"046399416fc7d08828f1bd15",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-11",
+"key":"45db16a628bb01bd73bfb424",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-15",
+"key":"d5346cda411e0a94e471a318",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-16",
+"key":"a7de53a5e0a26f429ab1af08",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"fuzz-18",
+"key":"53977ba258d8a095feaddcc6",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row0-grazing",
+"key":"a8092b39740c83ceabe4907e",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row0-low-sun",
+"key":"50432e2065e6caa0c5ef0cdd",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row0-night-lamp",
+"key":"8f39ea72dc3b7044124b76b9",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row1-night-lamp",
+"key":"bad84bd6cb70d2c956a56b5f",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row2-grazing",
+"key":"4a7801e62b48fd336fbdebaa",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row2-low-sun",
+"key":"26d4214d4b93ce8c095dac3b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row2-night-lamp",
+"key":"f3f7aa79d8182a7c7460f2ed",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"row3-night-lamp",
+"key":"412768ec96978f75dbd03dc9",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials-legacy",
+"name":"tiny-parts",
+"key":"443419f7819f4473f03682b0",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Asphalt",
+"key":"233e28113f36f38ef3d4913a",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Asphalt-ball-red",
+"key":"d29b35428c2bc08e29722eab",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Asphalt-low-sun",
+"key":"c6aa6d32417586dd86a52d6f",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Basalt",
+"key":"31ae91019637ff951dd2877f",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Basalt-ball-red",
+"key":"739a61950f8ec7930465ad5d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Basalt-low-sun",
+"key":"7d79c862b1382462367636d3",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CeramicTiles-ball-red",
+"key":"d28b289b878f2e303f769a85",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CeramicTiles-low-sun",
+"key":"210015f2500c5426fc415c67",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"ClayRoofTiles",
+"key":"c00af05cd6f4352c2d05c15c",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"ClayRoofTiles-ball-red",
+"key":"768ad486d83f946035ca4f5f",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"ClayRoofTiles-low-sun",
+"key":"1e776e557a9733e824832dd5",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Cobblestone",
+"key":"ab654ac16550dd741001f986",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Cobblestone-ball-red",
+"key":"307ebc3abd9ed0e576048c4c",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Cobblestone-low-sun",
+"key":"66d5a02f955393b2168dacc3",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Cobblestone-night-pointlight",
+"key":"2571c2014001ff4d2db41091",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Concrete",
+"key":"c2643e2ad2110d1c19fd1888",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Concrete-ball-red",
+"key":"01057284d7a428d4f3fb46c3",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Concrete-low-sun",
+"key":"5d5f429a7fcb65dcb3ad6a39",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Concrete-night-pointlight",
+"key":"d1a2ab0ace3d5cbbf2998857",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"CorrodedMetal",
+"key":"7d4432e14b4f9607678606fe",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CorrodedMetal-ball-red",
+"key":"3f96b80743fce276241332bc",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CorrodedMetal-low-sun",
+"key":"2c981bd94c8148ceea5f039c",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CorrodedMetal-night-pointlight",
+"key":"6378f9fc272df7d35222e54c",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CrackedLava",
+"key":"962bb6f551d17957f6449211",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CrackedLava-ball-red",
+"key":"1f8decf4010b273408db0933",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"CrackedLava-low-sun",
+"key":"ea9a5ba89d617461fc57f3ee",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"DiamondPlate",
+"key":"b01aeede43b308df4b31cbb2",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"DiamondPlate-ball-red",
+"key":"cdcea2db9cdfeb2a68ddac68",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"DiamondPlate-low-sun",
+"key":"521c559c28c321692f8c6f86",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"DiamondPlate-night-pointlight",
+"key":"9478d259944d4bf5a0b2f9ce",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Fabric",
+"key":"959ca8c235bedd43ac665ed3",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Fabric-ball-red",
+"key":"233b2ae13c9284a7c7b3464d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Fabric-low-sun",
+"key":"b270905e86fc8c2d445db7ef",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Fabric-night-pointlight",
+"key":"28127817122745c8b122a558",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Foil",
+"key":"148b6c9563e617fe95f736a0",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Foil-ball-red",
+"key":"8b1fd144295661e7743352d7",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Foil-low-sun",
+"key":"b7c67fafac081feb67b19b50",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Foil-night-pointlight",
+"key":"e7ba7d8e5c7f4ec0d7b5f33d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Glacier",
+"key":"db6cbf4cc7d041f4ed0852a0",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Glacier-ball-red",
+"key":"cf6d3478377192a2f0acac1b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Glacier-low-sun",
+"key":"11fb6b429c8accd2f9efbc51",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Granite",
+"key":"9f1f0e571ffa16bdc05ec1e8",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Granite-ball-red",
+"key":"3388458c6a8b2101f9fd277a",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Granite-low-sun",
+"key":"078e9c0efea761394d9b5f28",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Granite-night-pointlight",
+"key":"0445c7de1e09b688f8cf5ae8",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Grass",
+"key":"3cbec6a5a8bac6237838d941",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Grass-ball-red",
+"key":"8cf26d5a398aef2d98e8807a",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Grass-low-sun",
+"key":"2ebe4528595670917490da7e",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Grass-night-pointlight",
+"key":"7756cde01a7aa0cdb12bd49b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Ground",
+"key":"04f1e88029a39b286990035b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Ground-ball-red",
+"key":"1ca36bc28c948258713bf113",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Ground-low-sun",
+"key":"380b3592c322e5d183aa684f",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Ice",
+"key":"62b8091ac9c3f6cf400bd722",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Ice-ball-red",
+"key":"ab1d983ac13acb4e8b2a630c",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Ice-low-sun",
+"key":"8183dcf207e4169baceb43fc",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Ice-night-pointlight",
+"key":"5a73e3b3b4023664d1284dd7",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"LeafyGrass",
+"key":"19a286706d5f9159430d3471",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"LeafyGrass-ball-red",
+"key":"da494e5fa9f012acedf09c05",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"LeafyGrass-low-sun",
+"key":"80cb89b7c5802d37f96c5aa6",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Leather",
+"key":"0a0170c1ddeb90297991b996",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Leather-ball-red",
+"key":"e774e33ad65f6ae8ac04c2e4",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Limestone",
+"key":"35de6d392841d62a1e3f55f6",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Limestone-ball-red",
+"key":"2a9bceaadd530ebc16d45719",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Limestone-low-sun",
+"key":"89449d9936c26a5b9e570932",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Marble",
+"key":"1563bee7b4a09a0987263c9c",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Marble-ball-red",
+"key":"68eb93de3681d1a4502ad442",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Marble-low-sun",
+"key":"f61d5a0527c473c07e9c891e",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Marble-night-pointlight",
+"key":"c1cba89c2078353a1430a560",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Metal",
+"key":"a550cb48ca7bd8434f0810dd",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Metal-ball-red",
+"key":"57294cf6cd77f4aec04d8f2b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Metal-low-sun",
+"key":"47674c599b8adeb98af40d45",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Metal-night-pointlight",
+"key":"bdc83e0858dc462499b64b51",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Mud",
+"key":"ecace400b4767c19276c77e6",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Mud-ball-red",
+"key":"476b5d2561565ce219b3394a",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Mud-low-sun",
+"key":"ee2c6c04a76c9dde1cc40f71",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Pavement",
+"key":"f353b823263bfe87164f9474",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Pavement-ball-red",
+"key":"2b07bc5e8622557ba334d4f5",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Pavement-low-sun",
+"key":"8011975710f8b9cb8b06b94b",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Pebble",
+"key":"d7d3f9d075d7982418a4ef32",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Pebble-ball-red",
+"key":"9aa181a46ea2ca76d9679e26",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Pebble-low-sun",
+"key":"547e0348bb518e8adae4ec77",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Pebble-night-pointlight",
+"key":"a9c7edf4b12d2dcb994582f9",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Rock",
+"key":"5cc60603bf2d44252db31794",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Rock-ball-red",
+"key":"f338095330bd0ed79d00619f",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Rock-low-sun",
+"key":"2588c607cad8d340a3ebcfc7",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Rock-night-pointlight",
+"key":"37e274f15fbf739a0bd8cee6",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"RoofShingles",
+"key":"bb1be9f8028df01d1ae305fa",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"RoofShingles-ball-red",
+"key":"6687e91b56d8158a02bfd098",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"RoofShingles-low-sun",
+"key":"e8b54f68538ca54600647fc4",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Rubber-low-sun",
+"key":"8961eada661af75234829fbf",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Salt",
+"key":"c01922846d923bfee22ddf97",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Salt-ball-red",
+"key":"8357a05a11c0d97a22ff21ca",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Salt-low-sun",
+"key":"07fb02173c6195b61c5b5a24",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Sand",
+"key":"4de8e131425157e9c130b209",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Sand-ball-red",
+"key":"7cfe9fd1b3fd762af657ab44",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Sand-low-sun",
+"key":"9aabaf9110d7001ffe22b939",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Sand-night-pointlight",
+"key":"6d9a64dc32e014c9c1d95003",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Sandstone",
+"key":"75b70e1fe8f2b13f9eb08ed6",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Sandstone-ball-red",
+"key":"12f8e59a1ad457f2349b82f9",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Sandstone-low-sun",
+"key":"3ca54b1d1793bf303ab368f2",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Slate",
+"key":"f31aa6de7d94823efc3bf592",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Slate-ball-red",
+"key":"a29706abc25ad777202d3515",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Slate-low-sun",
+"key":"609a2f62a0305670eb7585b4",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Slate-night-pointlight",
+"key":"84eca8c6a11497e1dc348610",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Snow",
+"key":"01ea16ba4e584720484ef2d2",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Snow-ball-red",
+"key":"0c07398319d87efdb3bef097",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Snow-low-sun",
+"key":"26f6081295addb2126fea235",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Wood",
+"key":"cbe9550802ae84b8d88d3bf1",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"Wood-ball-red",
+"key":"799be3dcd6158189abcf92f3",
+"status":"matches"
+},
+{
+"group":"materials",
+"name":"Wood-low-sun",
+"key":"973d151a4201613611697aba",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"Wood-night-pointlight",
+"key":"2b3ca892a613dc3e39938f03",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"WoodPlanks",
+"key":"0e8207f733a210f8f73147b1",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"WoodPlanks-ball-red",
+"key":"86c59068eea6da759d606851",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"WoodPlanks-low-sun",
+"key":"fdfda9fe90d6e655a2924a70",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-07",
+"key":"8bffc6cdfb68afd2ed3ef2dd",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-12",
+"key":"d0298b8f75ee88a1905f5833",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-13",
+"key":"afa1a024dc390099c8ae5a28",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-14",
+"key":"483406757278f854e93a287a",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"fuzz-15",
+"key":"5436ad106e44c81d3728b25d",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-17",
+"key":"615e75398078aa1659be3121",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-20",
+"key":"77215be2d986c665457f3f56",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"fuzz-21",
+"key":"1044368acb4617dcfbf2a5f4",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-23",
+"key":"5b19777f1696a5886f117885",
+"status":"differs"
+},
+{
+"group":"materials",
+"name":"fuzz-26",
+"key":"0010cf3d0ccb7dc783c9e462",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-33",
+"key":"01e0255211bc3a837d090c94",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+},
+{
+"group":"materials",
+"name":"fuzz-38",
+"key":"a391967343b32d5e91e9f0d0",
+"status":"excluded",
+"reason":"the face rule cannot decide it on these takes"
+}
+],
+"retired":{
+"date":"2026-12-18",
+"reason":"On four takes of a sample of these scenes, 9 of the 13 that passed on two takes could no longer be decided: the simulator's own takes of a textured scene differ past the rule's frozen limits. The column overstated, so it is withdrawn and its scenes count as undecided in Scenes."
+}
 }
 ]
 }

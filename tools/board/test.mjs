@@ -167,6 +167,9 @@ test('a scene set apart for a reason of its own is listed apart with it, and oth
 		{ group: 'shapes', name: 'block', key: 'k1', status: 'matches' },
 		{ group: 'shapes', name: 'night', key: 'k4', status: 'differs', reason: 'the takes\' stars disagree' },
 		{ group: 'mesh-parts', name: 'sky', key: 'k5', status: 'excluded', reason: 'not decidable' }] }];
+	// (a withdrawn ruling's column stays in board.json with its results and is no category of the page)
+	b.retiredColumns = [{ id: 'scenes-faces', name: 'Scenes: texture placement, face rule', match: 'Textured scenes.', how: ['How.'], retired: { date: '2026-12-18', reason: 'It overstated.' },
+		cases: [{ group: 'shapes', name: 'block', key: 'k1', status: 'matches' }] }];
 	const { category, extra } = boardCategory(b);
 	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 1]]);
 	assert.deepEqual(category.groups[0].unscored.map((u) => u.reason), ['lit Soft: waiting on a Studio play-test take of Soft sky light', 'its second take is still to be recorded']);
