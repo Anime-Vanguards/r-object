@@ -6,7 +6,7 @@ category (tools/parity-page/collect.mjs, README.md here).
 
 Reads the reference pages of github.com/Roblox/creator-docs (content/en-us/reference/engine) and lists, by area, every
 property of the classes r-object draws that changes the picture, every item of the enums those properties take, and
-the methods that change what is drawn. Each is a case: it matches only when a test in DOC_TESTS (collect.mjs) quotes it
+the methods that change what is drawn. Each is a case: it matches only when a test of a documented test module (README.md "Adding a test module") quotes it
 and passes, the test's expected value coming from the docs or a Studio recording. One with no such test is a miss, as
 are the Studio recordings still to be made (probes.json here), each listed with its probe. Rerun this when the docs
 move on, and commit the result.

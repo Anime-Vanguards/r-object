@@ -70,6 +70,7 @@ Tests that need a Studio install or the network skip themselves without them. Pa
 - **One change per PR.** Keep diffs focused. Don't reformat files you aren't otherwise changing.
 - **Tests come with every behavior change.** A new test should fail without the fix. Run the full test command before you finish, and report what you ran and what it printed.
 - **Match the surrounding style.** Tabs for indentation, the existing naming and module layout. Don't add dependencies without saying why in the PR.
+- **A new parity test module names itself.** It joins the parity page through a `// parity-page: ...` line at the top of its own file, never a new row in `tools/parity-page/collect.mjs` ([its README](tools/parity-page/README.md), "Adding a test module").
 - **Parity claims need measurements from an allowed source.** Only the sources in "Sources" above. When a change is meant to match Roblox Studio, say what was measured (Studio version, the scene, the numbers before and after), and end the commit with a `Source:` line.
 - **Only content you're allowed to share.** No models, places, images, meshes, fonts or text from Roblox games or from Roblox itself. Tests and fixtures build their own scenes.
 - **No secrets or personal data.** Never write cookies (`.ROBLOSECURITY`), tokens, keys, local user paths, machine names or emails into code, tests, logs, commits or PR text.

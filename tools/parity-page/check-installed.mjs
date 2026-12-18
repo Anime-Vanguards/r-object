@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DOC_TESTS, documentedCategory, readLogs, readScored, sourceTests } from './collect.mjs';
+import { docTests, documentedCategory, readLogs, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, SCHEMA, installedGroup, installedProblems, loadInstalled, readInstalled } from './installed.mjs';
 import { SOURCES, exportedText, groupId, sourcesOf } from './installed-sources.mjs';
 
@@ -25,7 +25,7 @@ const SRC = 'crates/r-object/src';
 const HERE = 'tools/parity-page';
 
 // The test modules with a scene that needs an install: their files make one with Shot::installed
-export function modules(root = ROOT, tests = DOC_TESTS) {
+export function modules(root = ROOT, tests = docTests(root)) {
 	return tests.filter(([, file]) => /\bShot::installed(?:_through_its_camera)?\(/.test(readFileSync(join(root, SRC, file), 'utf8'))).map(([module]) => module);
 }
 
@@ -42,7 +42,8 @@ export function records(results, scored) {
 // Every test of the modules that need an install, as passed: what `records` names the cases from before any has run
 function named(root = ROOT) {
 	const results = new Map();
-	for (const [module, file] of DOC_TESTS.filter(([module]) => modules(root).includes(module))) {
+	const needing = modules(root);
+	for (const [module, file] of docTests(root).filter(([module]) => needing.includes(module))) {
 		for (const t of sourceTests(readFileSync(join(root, SRC, file), 'utf8'))) results.set(`${module}::${t.fn}`, t.ignore ? 'ignored' : 'ok');
 	}
 	return results;

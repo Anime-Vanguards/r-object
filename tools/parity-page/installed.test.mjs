@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { modules, toRun } from './check-installed.mjs';
-import { DOC_TESTS, NEEDS_SKY, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
+import { NEEDS_SKY, docTests, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, installedGroup, loadInstalled, readInstalled, withInstalled } from './installed.mjs';
 import { SOURCES, groupId, sourcesOf } from './installed-sources.mjs';
 
@@ -163,7 +163,7 @@ test('the command runs the groups with no current record, every one, or the one 
 test("r-object's sources exist, and every test of its recorded scenes says what its scene needs", () => {
 	for (const { path } of SOURCES) assert.ok(existsSync(join(REPO, path)), path);
 	const needing = modules(REPO);
-	for (const [module, file] of DOC_TESTS) {
+	for (const [module, file] of docTests(REPO)) {
 		const source = readFileSync(join(REPO, 'crates/r-object/src', file), 'utf8');
 		const needs = sourceTests(source).filter((t) => needsInstall(t, source));
 		assert.equal(needs.length > 0, needing.includes(module), module);

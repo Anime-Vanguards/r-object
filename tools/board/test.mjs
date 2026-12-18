@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collect, DOC_TESTS, MODULES, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
+import { collect, docTests, measuredModules, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
 import { renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
 import { ALLOWED_SOURCES, boardCategory, caseResults, percent } from './page.mjs';
 
@@ -133,8 +133,8 @@ test('a scene the client\'s frames cannot decide is listed apart with its reason
 
 // every test of the measured-rule and documented modules, passing
 const allLogs = () => new Map([
-	...MODULES.map(([module]) => [`render::${module}::some_test`, 'ok']),
-	...DOC_TESTS.map(([module]) => [`${module}::some_test`, 'ok']),
+	...measuredModules().map(([module]) => [`render::${module}::some_test`, 'ok']),
+	...docTests().map(([module]) => [`${module}::some_test`, 'ok']),
 ]);
 
 test('a board whose client is not an allowed source scores nothing: every scene is listed apart as not measured on this page', () => {
@@ -224,7 +224,7 @@ test('a category that scores nothing because its source is not allowed reads "no
 	const svg = renderSummarySvg(data);
 	assert.match(svg, /Scenes 2 not measured on this page/);
 	assert.doesNotMatch(svg, /Scenes 0%/);
-	assert.match(svg, new RegExp(`Measured rules ${MODULES.length} not measured on this page`));
+	assert.match(svg, new RegExp(`Measured rules ${measuredModules().length} not measured on this page`));
 	const site = renderSite(data);
 	const index = (Array.isArray(site) ? site : site.pages ?? []).find((p) => p.dir === '')?.html ?? '';
 	assert.match(index, /2 not measured on this page/);

@@ -37,7 +37,7 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
 - **Documented behaviour:** `documented.json`, written by `python tools/parity-page/documented.py <creator-docs checkout>`,
   lists every property, enum item and method of the classes r-object draws that changes the picture, by area, from
   Roblox's API reference. `probes.json` lists the scenes queued for recording in Studio, each with the cases it decides. A test of `DOC_TESTS` in `collect.mjs` (its expected value from the docs or a
-  Studio recording) matches when it passes and stands in for the members its comments quote (an enum item several
+  Studio recording; see "Adding a test module" below) matches when it passes and stands in for the members its comments quote (an enum item several
   properties take, as `NormalId.Right`, only for the property it names too, and one with a case for each of several
   remarks, as `Material.Brick (pre-2022 materials)`, only where it writes the case's whole name) and for the sentences
   they quote (one the pages of several members share, only for the members it names); a member no test quotes,
@@ -54,9 +54,34 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   (`client.source` in board.json, `ALLOWED_SOURCES` in `tools/board/page.mjs`: `studio-public-api`, or `studio-automation` for recordings
   maintainers made with our own automation tool, which the page names as such); otherwise every scene is a miss, not
   measured.
-- **Measured rules:** the tests of `MODULES`. A module's tests count only when its header names a Studio recording
+- **Measured rules:** the tests of `MODULES` (see "Adding a test module" below). A module's tests count only when its header names a Studio recording
   (studio-harness, or studio-automation for our own automation tool's); otherwise each is a miss, not measured. Comparisons with r-object's own earlier output are
   regression tests and never count.
+
+## Adding a test module
+
+A new test module joins the page through one line at the top of its own file, so that modules added at the same time never
+edit the same line elsewhere. Put it in the comments before any code, usually as the file's first line:
+
+```rust
+// parity-page: doc-tests area=lighting
+```
+
+for a module of documented behaviour, where `area` is an area of `documented.json` (the one its tests go to when they quote
+no member that names one), and
+
+```rust
+// parity-page: measured-rules group="Sun shadows"
+```
+
+for a module of measured rules, which is a file in `crates/r-object/src/render/`; `group` is its group's name on the page.
+A documented module's path in the test names is its file's (`render/docs_sky_tests.rs` is `render::docs_sky_tests`); a
+module declared some other way, with `#[path]` say, adds it: `module=scene::terrain::tests`.
+
+`collect.mjs` finds the markers itself (`registered()`), and adds their modules after the rows of `DOC_TESTS` and `MODULES`.
+Those lists hold the modules from before the markers: don't add rows to them. A module that is in a list and has a marker
+too must say the same in both, and a marker that is misspelled, below the code or missing a field stops the run, as does
+a module with no results in the test logs.
 
 ## Cases that need Roblox installed
 

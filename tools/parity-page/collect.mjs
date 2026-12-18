@@ -8,9 +8,9 @@
 //
 // Three categories. Documented: what Roblox's API reference documents about the classes r-object draws
 // (documented.json, from documented.py), each property, enum item and method a case, and the Studio recordings still to
-// be made (probes.json); the tests of DOC_TESTS, whose expected values come from the docs or from a recording of an
+// be made (probes.json); the tests of DOC_TESTS and the doc-tests markers, whose expected values come from the docs or from a recording of an
 // unmodified Studio through its public API or one maintainers made with our own automation tool, match the members they quote when they pass. Scenes: the scene board's
-// (tools/board/README.md), from --board. Measured rules: the render tests of MODULES, held to a Roblox client's frames;
+// (tools/board/README.md), from --board. Measured rules: the render tests of MODULES and the measured-rules markers, held to a Roblox client's frames;
 // a module counts as measured only when its frames are a Studio recording (its header names studio-harness, or
 // studio-automation for our own automation tool's).
 // --repo and --commit default to CI's GITHUB_REPOSITORY and GITHUB_SHA.
@@ -28,6 +28,17 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = 'crates/r-object/src';
 const HERE = 'tools/parity-page';
 
+// A test module joins the page by a marker in the comments at the top of its own file, so that lanes adding modules at the same
+// time never edit one shared line (README.md "Adding a test module"):
+//
+//   // parity-page: doc-tests area=<an area of documented.json> [module=<its path in the test names>]
+//   // parity-page: measured-rules group="<the group's name on the page>"
+//
+// MODULES and DOC_TESTS below are the rows from before the markers, kept until the branches that still append to them have
+// landed. Each run reads both: the lists' rows in their places, then the markers' other rows by file (`docTests`,
+// `measuredModules`). A module in a list and in a marker must say the same in both, or the run stops.
+
+// Measured rules: the module's name under render/ and its group. New rows go in a marker at the top of the test file, not here.
 export const MODULES = [
 	['tone_tests', 'Tone curve, fog and bloom'],
 	['quality_tests', 'Graphics quality levels'],
@@ -41,7 +52,7 @@ export const MODULES = [
 
 // Test modules whose expected values come from Roblox's documentation or a Studio recording through the public API:
 // the module's path in the test names, its source file under crates/r-object/src, and the Documented area its tests go
-// to when they quote no member that names one
+// to when they quote no member that names one. New rows go in a marker at the top of the test file, not here.
 export const DOC_TESTS = [
 	['scene::documented_tests', 'scene/documented_tests.rs', 'vfx'],
 	['render::documented_tests', 'render/documented_tests.rs', 'surfaces'],
@@ -72,6 +83,90 @@ export const DOC_TESTS = [
 	['render::recorded_meshes_tests', 'render/recorded_meshes_tests.rs', 'meshes'],
 	['render::recorded_parts_tests', 'render/recorded_parts_tests.rs', 'parts'],
 ];
+
+// The fields each kind of marker takes, and which of them it must give
+const MARKED = { 'doc-tests': { fields: ['area', 'module'], needs: ['area'] }, 'measured-rules': { fields: ['group'], needs: ['group'] } };
+
+// A source file's parity-page marker, `{ kind, fields }`, or null. `file` names it in errors. It must be in the comments at the top
+// of the file, before any code, where no test's comments can take it in; one file has one at most.
+export function marker(source, file) {
+	let found = null, code = false;
+	source.split(/\r?\n/).forEach((line, i) => {
+		const m = /^\s*\/\/!?\s*parity-page\s*:(.*)$/.exec(line);
+		if (!m) {
+			if (!/^\s*(\/\/.*)?$/.test(line)) code = true;
+			return;
+		}
+		const at = `${file}:${i + 1}`;
+		if (code) throw new Error(`collect: ${at}: a parity-page marker goes in the comments at the top of its file, before any code`);
+		if (found) throw new Error(`collect: ${at}: a second parity-page marker: a file has one`);
+		const kind = /^\s*([a-z-]+)/.exec(m[1])?.[1];
+		const spec = MARKED[kind];
+		if (!spec) throw new Error(`collect: ${at}: "${m[1].trim()}" is no parity-page marker: it begins with ${Object.keys(MARKED).join(' or ')}`);
+		const rest = m[1].slice(m[1].indexOf(kind) + kind.length).trim();
+		const fields = {};
+		for (const f of rest.matchAll(/([a-z]+)=(?:"([^"]*)"|([^\s"]+))|(\S+)/g)) {
+			if (f[4] || !spec.fields.includes(f[1])) throw new Error(`collect: ${at}: ${kind} takes ${spec.fields.map((n) => `${n}=`).join(' and ')}, not "${f[0]}"`);
+			if (f[1] in fields) throw new Error(`collect: ${at}: ${f[1]}= given twice`);
+			fields[f[1]] = f[2] ?? f[3];
+		}
+		for (const name of spec.needs) if (!fields[name]) throw new Error(`collect: ${at}: ${kind} needs ${name}=`);
+		found = { kind, fields };
+	});
+	return found;
+}
+
+// Every .rs file under `dir`, by its path from there with `/`, in order
+function rustFiles(dir, under = '') {
+	return readdirSync(join(dir, under), { withFileTypes: true })
+		.flatMap((entry) => (entry.isDirectory() ? rustFiles(dir, `${under}${entry.name}/`) : entry.name.endsWith('.rs') ? [`${under}${entry.name}`] : []))
+		.sort();
+}
+
+// The rows the markers of r-object's sources under `root` give: `docs` as DOC_TESTS's, `measured` as MODULES's, each by file. A
+// documented module's path in the test names is its file's (render/docs_x_tests.rs: render::docs_x_tests) unless module= says
+// otherwise; a measured one's file is in render/, as MODULES's are.
+export function registered(root = ROOT) {
+	const docs = [], measured = [];
+	for (const file of rustFiles(join(root, SRC))) {
+		const source = readFileSync(join(root, SRC, file), 'utf8');
+		if (!source.includes('parity-page')) continue;
+		const found = marker(source, `${SRC}/${file}`);
+		if (!found) continue;
+		if (found.kind === 'doc-tests') docs.push([found.fields.module ?? file.replace(/(\/mod)?\.rs$/, '').replaceAll('/', '::'), file, found.fields.area]);
+		else if (/^render\/[^/]+\.rs$/.test(file)) measured.push([file.slice('render/'.length, -'.rs'.length), found.fields.group]);
+		else throw new Error(`collect: ${SRC}/${file}: a measured-rules module is a file in ${SRC}/render/`);
+	}
+	return { docs, measured };
+}
+
+// One list of `listed`'s rows and `found`'s (the markers'): the listed rows as they are and in their places, so that a page from
+// before the markers reads the same, then the others in `found`'s order. A module both give must have the same row in both, and
+// no two rows may name one file (a row's second field, where it has one, for DOC_TESTS): else the run stops.
+export function union(listed, found, what) {
+	const show = (row) => JSON.stringify(row);
+	const rows = [...listed];
+	const byModule = new Map(listed.map((row) => [row[0], row]));
+	for (const row of found) {
+		const had = byModule.get(row[0]);
+		if (had && show(had) !== show(row)) throw new Error(`collect: ${row[0]} is ${show(had)} in ${what} and ${show(row)} by its marker: make them say the same`);
+		if (had) continue;
+		byModule.set(row[0], row);
+		rows.push(row);
+	}
+	if (what === 'DOC_TESTS') {
+		const byFile = new Map();
+		for (const [module, file] of rows) {
+			if (byFile.has(file) && byFile.get(file) !== module) throw new Error(`collect: ${file} is both ${byFile.get(file)} and ${module}: one module a file`);
+			byFile.set(file, module);
+		}
+	}
+	return rows;
+}
+
+// The documented test modules, DOC_TESTS's and the markers', and the measured-rule ones, MODULES's and the markers'
+export const docTests = (root = ROOT) => union(DOC_TESTS, registered(root).docs, 'DOC_TESTS');
+export const measuredModules = (root = ROOT) => union(MODULES, registered(root).measured, 'MODULES');
 
 const NOT_MEASURED = 'not measured on this page: its expected values were read from frames of a capture setup r-object no longer accepts as a source; its scene is being recorded again from a source CONTRIBUTING.md allows';
 
@@ -324,7 +419,7 @@ export function notRendered(list, areas) {
 	return byName;
 }
 
-export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, partial = false } = {}) {
+export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, partial = false, root = ROOT, tests = docTests(root) } = {}) {
 	const shownByNone = notRendered(apart, documented.areas);
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
 	const { known, covers, isCovered } = coverage(documented.areas);
@@ -333,14 +428,14 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	const rules = markShared(documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id, member: /^[A-Z]\w*[.:]\w+(?:\(\))?(?=: )/.exec(c.name)?.[0] }))));
 	let doctests = 0;
 	const all = [];
-	for (const [module, file, fallback] of DOC_TESTS) {
+	for (const [module, file, fallback] of tests) {
 		const path = `${SRC}/${file}`;
 		if (!areas.has(fallback)) throw new Error(`collect: ${module} goes to area ${fallback}, which documented.json does not have`);
 		const prefix = `${module}::`;
 		const ran = [...results].filter(([test]) => test.startsWith(prefix));
 		if (ran.length === 0 && partial) continue;
 		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
-		const source = readFileSync(join(ROOT, path), 'utf8');
+		const source = readFileSync(join(root, path), 'utf8');
 		for (const t of sourceTests(source)) {
 			const text = lowerWords(t.doc);
 			const recorded = decides(t.doc, probes.probes);
@@ -423,13 +518,13 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	};
 }
 
-export function collect(results, { repo, commit, measured = new Date().toISOString(), board = null, scored = null, installed = null }) {
-	const version = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(ROOT, 'Cargo.toml'), 'utf8'))?.[1] ?? null;
+export function collect(results, { repo, commit, measured = new Date().toISOString(), board = null, scored = null, installed = null, root = ROOT, modules = measuredModules(root), tests = docTests(root) }) {
+	const version = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, 'Cargo.toml'), 'utf8'))?.[1] ?? null;
 	const groups = [];
 	const automated = [];
-	for (const [module, name] of MODULES) {
+	for (const [module, name] of modules) {
 		const path = `${SRC}/render/${module}.rs`;
-		const source = readFileSync(join(ROOT, path), 'utf8');
+		const source = readFileSync(join(root, path), 'utf8');
 		const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
 		if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness|studio-automation/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
 		// (a module's frames count only when they are a Studio recording through the public API, or our own automation tool's)
@@ -453,9 +548,9 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 		const passing = tests.filter(([, result]) => result === 'ok').map(named);
 		groups.push({ name, total: tests.length, match: passing.length, failing, passing });
 	}
-	const documented = JSON.parse(readFileSync(join(ROOT, HERE, 'documented.json'), 'utf8'));
-	const probes = JSON.parse(readFileSync(join(ROOT, HERE, 'probes.json'), 'utf8'));
-	const apart = JSON.parse(readFileSync(join(ROOT, HERE, 'not-rendered.json'), 'utf8'));
+	const documented = JSON.parse(readFileSync(join(root, HERE, 'documented.json'), 'utf8'));
+	const probes = JSON.parse(readFileSync(join(root, HERE, 'probes.json'), 'utf8'));
+	const apart = JSON.parse(readFileSync(join(root, HERE, 'not-rendered.json'), 'utf8'));
 	const scenes = board ? boardCategory(board) : null;
 	const data = {
 		schema: 1,
@@ -464,7 +559,7 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 		commit,
 		version,
 		measured,
-		categories: [documentedCategory(results, documented, probes, apart, { scored, installed }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
+		categories: [documentedCategory(results, documented, probes, apart, { scored, installed, root, tests }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
 			id: 'rendering',
 			name: 'Measured rules',
 			match: 'Rules measured on Roblox that r-object follows.',

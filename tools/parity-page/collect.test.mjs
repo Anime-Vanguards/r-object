@@ -1,10 +1,10 @@
 // collect.mjs's own tests (r-object's part of the page; test.mjs is the same in all three repositories)
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { FITTED_ON, coverage, coversRule, decides, drawsOwnArt, facesNote, ignoredNote, ownArtNote, markShared, notRendered, quoted, readLogs } from './collect.mjs';
+import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, ignoredNote, marker, measuredModules, ownArtNote, markShared, notRendered, quoted, readLogs, registered, union } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -129,4 +129,109 @@ test('a test of something r-object draws with its own art is counted for its sen
 	const note = ownArtNote([{ name: 'Parts', own: 5 }, { name: 'Sky', own: 0 }, { name: 'Effects', own: 30 }]);
 	assert.match(note, /^35 of the matching tests \(Parts: 5; Effects: 30\) are of things r-object draws with art of its own/);
 	assert.match(note, /Roblox's own art for it is not compared there\..*it alone says whether the picture matches\.$/);
+});
+
+// A checkout of r-object's sources in a temporary folder with two test modules, a documented one and a measured-rule one. `docs`
+// and `rules` are the first line of each module's file: a marker, or a blank line where a list names the module instead (so that
+// its tests keep their lines either way).
+function checkout({ docs = '', rules = '' } = {}) {
+	const root = mkdtempSync(join(tmpdir(), 'r-object-markers-test-'));
+	const write = (path, text) => {
+		mkdirSync(join(root, path, '..'), { recursive: true });
+		writeFileSync(join(root, path), text);
+	};
+	const url = 'https://create.roblox.com/docs/reference/engine/classes/Lamp';
+	write('Cargo.toml', '[package]\nversion = "1.2.3"\n');
+	write('tools/parity-page/documented.json', JSON.stringify({ source: { repo: 'Roblox/creator-docs', commit: '998990ac00000000', studio: '0.751' }, areas: [{ id: 'lights', name: 'Lights', cases: [{ name: 'Lamp.Face', kind: 'property', url }, { name: 'Lamp.Range', kind: 'property', url }] }] }));
+	write('tools/parity-page/probes.json', JSON.stringify({ probes: [] }));
+	write('tools/parity-page/not-rendered.json', JSON.stringify({ cases: [] }));
+	write('crates/r-object/src/render/lamp_docs_tests.rs', `${docs}\n//! Lamps as their docs page says.\n\n/// reference/engine/classes/Lamp: Lamp.Face picks the side it shines from\n#[test]\nfn lamp_face_side() {}\n`);
+	write('crates/r-object/src/render/lamp_rule_tests.rs', `${rules}\n//! Lamp brightness against a Studio recording (studio-automation).\n\n#[test]\nfn bright() {}\n`);
+	write('crates/r-object/src/render/mod.rs', '// no marker here\nmod lamp_docs_tests;\n');
+	return root;
+}
+const DOC_ROW = ['render::lamp_docs_tests', 'render/lamp_docs_tests.rs', 'lights'];
+const RULE_ROW = ['lamp_rule_tests', 'Lamp rules'];
+const DOC_MARK = '// parity-page: doc-tests area=lights';
+const RULE_MARK = '// parity-page: measured-rules group="Lamp rules"';
+const lampLogs = new Map([['render::lamp_docs_tests::lamp_face_side', 'ok'], ['render::lamp_rule_tests::bright', 'ok']]);
+// parity.json as collect.mjs writes it, of a checkout `checkout` made, with `listed` as the lists
+function page(root, listed = { docs: [], rules: [] }) {
+	const found = registered(root);
+	const tests = union(listed.docs, found.docs, 'DOC_TESTS');
+	const modules = union(listed.rules, found.measured, 'MODULES');
+	const { data } = collect(lampLogs, { root, repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', measured: '2026-12-19T00:00:00.000Z', tests, modules });
+	return `${JSON.stringify(data, null, '\t')}\n`;
+}
+
+test('a test module named only by the marker at the top of its file counts on the page', () => {
+	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	try {
+		assert.deepEqual(registered(root), { docs: [DOC_ROW], measured: [RULE_ROW] });
+		const data = JSON.parse(page(root));
+		const lights = data.categories.find((c) => c.id === 'documented').groups[0];
+		assert.deepEqual([lights.name, lights.match, lights.total], ['Lights', 1, 2]);
+		assert.deepEqual(lights.passing.map((t) => [t.name, t.path, t.line]), [['lamp face side', 'crates/r-object/src/render/lamp_docs_tests.rs', 6]]);
+		assert.deepEqual(lights.failing.map((t) => t.name), ['Lamp.Range']);
+		const rules = data.categories.find((c) => c.id === 'rendering').groups;
+		assert.deepEqual(rules.map((g) => [g.name, g.match, g.total]), [['Lamp rules', 1, 1]]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('parity.json reads the same byte for byte whether the lists or the markers name a module, or both alike', () => {
+	const listed = { docs: [DOC_ROW], rules: [RULE_ROW] };
+	const byList = checkout();
+	const byMarker = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	try {
+		const before = page(byList, listed);
+		assert.equal(page(byMarker), before);
+		assert.equal(page(byMarker, listed), before);
+	} finally {
+		rmSync(byList, { recursive: true, force: true });
+		rmSync(byMarker, { recursive: true, force: true });
+	}
+	// (the lists' rows keep their places, so a page from before the markers reads the same: the markers' others come after)
+	assert.deepEqual(docTests().slice(0, DOC_TESTS.length), DOC_TESTS);
+	assert.deepEqual(measuredModules().slice(0, MODULES.length), MODULES);
+	assert.deepEqual(union([['b', 'B']], [['a', 'A'], ['b', 'B'], ['c', 'C']], 'MODULES'), [['b', 'B'], ['a', 'A'], ['c', 'C']]);
+});
+
+test('a module both a list and its marker name is one row when they agree', () => {
+	assert.deepEqual(union([DOC_ROW], [DOC_ROW], 'DOC_TESTS'), [DOC_ROW]);
+	assert.deepEqual(union([RULE_ROW], [RULE_ROW], 'MODULES'), [RULE_ROW]);
+	assert.deepEqual(union([DOC_ROW], [DOC_ROW, ['scene::x', 'scene/x.rs', 'vfx']], 'DOC_TESTS'), [DOC_ROW, ['scene::x', 'scene/x.rs', 'vfx']]);
+});
+
+test('a module a list and its marker name differently stops the run', () => {
+	assert.throws(() => union([DOC_ROW], [['render::lamp_docs_tests', 'render/lamp_docs_tests.rs', 'vfx']], 'DOC_TESTS'), /render::lamp_docs_tests is .*"lights".* in DOC_TESTS and .*"vfx".* by its marker: make them say the same/);
+	assert.throws(() => union([RULE_ROW], [['lamp_rule_tests', 'Lamps']], 'MODULES'), /lamp_rule_tests is .* in MODULES and .* by its marker/);
+	// (and one file read as two modules, which would count its tests twice)
+	assert.throws(() => union([DOC_ROW], [['render::lamps', 'render/lamp_docs_tests.rs', 'lights']], 'DOC_TESTS'), /render\/lamp_docs_tests\.rs is both render::lamp_docs_tests and render::lamps/);
+	const root = checkout({ docs: '// parity-page: doc-tests area=vfx' });
+	try {
+		assert.throws(() => page(root, { docs: [DOC_ROW], rules: [] }), /make them say the same/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('a marker is read from the comments at the top of its file, and one that is wrong stops the run', () => {
+	assert.deepEqual(marker('// parity-page: doc-tests area=terrain module=scene::terrain::tests\r\n//! Terrain.\r\nuse super::*;\r\n', 'f.rs'), { kind: 'doc-tests', fields: { area: 'terrain', module: 'scene::terrain::tests' } });
+	assert.deepEqual(marker('//! Lights.\n//! parity-page: measured-rules group="Tone, fog and bloom"\n', 'f.rs'), { kind: 'measured-rules', fields: { group: 'Tone, fog and bloom' } });
+	assert.equal(marker('//! Lights.\nfn x() {}\n', 'f.rs'), null);
+	assert.throws(() => marker('use super::*;\n// parity-page: doc-tests area=lights\n', 'f.rs'), /f\.rs:2: a parity-page marker goes in the comments at the top of its file/);
+	assert.throws(() => marker('// parity-page: doc-tests area=lights\n// parity-page: doc-tests area=vfx\n', 'f.rs'), /f\.rs:2: a second parity-page marker/);
+	assert.throws(() => marker('// parity-page: doc-tests\n', 'f.rs'), /doc-tests needs area=/);
+	assert.throws(() => marker('// parity-page: doc-tests area=lights group="x"\n', 'f.rs'), /doc-tests takes area= and module=, not "group="x""/);
+	assert.throws(() => marker('// parity-page: doc-test area=lights\n', 'f.rs'), /is no parity-page marker/);
+	const root = checkout();
+	try {
+		mkdirSync(join(root, 'crates/r-object/src/scene'));
+		writeFileSync(join(root, 'crates/r-object/src/scene/lamp_rule_tests.rs'), '// parity-page: measured-rules group="Lamps"\n');
+		assert.throws(() => registered(root), /scene\/lamp_rule_tests\.rs: a measured-rules module is a file in crates\/r-object\/src\/render\//);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
