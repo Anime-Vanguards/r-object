@@ -301,15 +301,19 @@ export function facesNote(tests) {
 	return `Studio places many textures differently each time a part is built, so no two of its pictures of such a block are alike. For ${judged.length} recorded blocks the average colour, contrast and pattern size of their faces are compared instead of exact pixels, with five pictures from Studio; a block counts only if its own pictures agree by that measure and it tells the material from every other one in the scene, from a plain face and from noise. ${decided} of the ${judged.length} can be decided that way, and ${matching} match. The other ${undecided} stay misses because Studio's pictures can't decide them, not because r-object is known to draw them wrong.`;
 }
 
-// What a documented sentence may be about for no renderer to be able to show it (not-rendered.json)
-export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour', 'localization'];
+// What a documented sentence may be about for no renderer to be able to show it (not-rendered.json). `input`: what decides
+// only who gets input, such as whether a GUI's buttons take clicks, which r-interface takes and counts; a member may be of that
+// kind too (SurfaceGuiBase.Active changes nothing in a picture), a member of any other kind may not.
+export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour', 'localization', 'input'];
+export const INPUT = 'input';
 
 // The cases of not-rendered.json by name, each named as documented.json names it and of one of NOT_RENDERED's kinds
 export function notRendered(list, areas) {
 	const sentences = new Set(areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => c.name)));
+	const members = new Set(areas.flatMap((a) => a.cases.filter((c) => !c.quote).map((c) => c.name)));
 	const byName = new Map();
 	for (const c of list.cases) {
-		if (!sentences.has(c.name)) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json`);
+		if (!sentences.has(c.name) && !(c.kind === INPUT && members.has(c.name))) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json${members.has(c.name) ? ' (a member may be only of kind input)' : ''}`);
 		if (!NOT_RENDERED.includes(c.kind)) throw new Error(`collect: not-rendered.json: "${c.name}" is of kind "${c.kind}", not one of ${NOT_RENDERED.join(', ')}`);
 		if (!c.reason) throw new Error(`collect: not-rendered.json: "${c.name}" gives no reason`);
 		if (byName.has(c.name)) throw new Error(`collect: not-rendered.json names "${c.name}" twice`);
@@ -363,16 +367,18 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		for (const c of p.cases) if (!decided.has(c)) area.probes.push({ name: `${c} (Studio)`, path: `${HERE}/probes.json`, note: `not measured: Studio recording ${p.probe} queued` });
 		probeCases += p.cases.filter((c) => !decided.has(c)).length;
 	}
-	let members = 0, uncovered = 0, aside = 0;
+	let members = 0, uncovered = 0, aside = 0, asideMembers = 0;
 	const groups = [...areas.values()].map((area) => {
 		const left = area.cases.filter((c) => !isCovered(c, covered));
 		const misses = left.filter((c) => !shownByNone.has(c.name));
 		// (one a test covers after all is scored by that test)
 		const unscored = left.filter((c) => shownByNone.has(c.name)).map((c) => {
 			const { kind, reason } = shownByNone.get(c.name);
-			return { name: c.name, path: `${HERE}/not-rendered.json`, reason: `not something a renderer can show (${kind}): ${reason} (${c.url})` };
+			const why = kind === INPUT ? `input only, r-interface's to count: ${reason}` : `not something a renderer can show (${kind}): ${reason}`;
+			return { name: c.name, path: `${HERE}/not-rendered.json`, reason: `${why} (${c.url})` };
 		});
 		aside += unscored.length;
+		asideMembers += left.filter((c) => shownByNone.has(c.name) && !c.quote).length;
 		members += area.cases.length;
 		uncovered += misses.length;
 		const failing = [
@@ -408,7 +414,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			...(faces ? [faces] : []),
 			...(ownArt ? [ownArt] : []),
 			...(onPc.length ? [`${onPc.length} cases are of scenes lit by Roblox's default sky, which r-object reads from an installed Roblox and holds no copy of. CI has no install: it draws those scenes, so that a crash still fails, and compares nothing. They are scored on a PC with Roblox Studio installed, and that run's results are committed (data/parity/installed.json: per case the verdict and the largest difference from Studio, with Studio's version and the date). Each such case is marked and counts in the totals as that run found it; ${onPc.filter((c) => c.not_run).length} have no current result and count as misses. A result is out of date, and its cases unmeasured again, as soon as the renderer's code or a recorded scene changes.`] : []),
-			...(aside ? [`${aside} of those sentences are about something no renderer can show: ${NOT_RENDERED.join(', ')}. Each is listed on its area's page as not scored, with its reason, and is in no total.`] : []),
+			...(aside ? [`${aside} of those ${asideMembers ? `members and sentences (${asideMembers} members, all of them input)` : 'sentences'} are about something no renderer can show: ${NOT_RENDERED.join(', ')}. Each is listed on its area's page as not scored, with its reason, and is in no total; what is input only is r-interface's to count.`] : []),
 			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
 		],
 		groups,

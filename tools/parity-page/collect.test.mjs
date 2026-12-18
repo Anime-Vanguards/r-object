@@ -98,6 +98,9 @@ test('only sentences of the docs about something no renderer can show are left u
 	assert.throws(() => of({ name: 'Jet: Gone.' }), /no sentence/);
 	assert.throws(() => of({ kind: 'hard to measure' }), /not one of/);
 	assert.throws(() => of({ reason: '' }), /no reason/);
+	// a member only as input: what decides who gets input and changes nothing in a picture
+	assert.equal(of({ name: 'Jet.Rate', kind: 'input' }).size, 1);
+	assert.throws(() => of({ name: 'Jet.Rate', kind: 'networking' }), /only of kind input/);
 	const read = (file) => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
 	notRendered(read('./not-rendered.json'), read('./documented.json').areas);
 });

@@ -184,6 +184,26 @@
 			"name": "Decal.AutoLocalize: This property only applies to non-PBR decals.",
 			"kind": "localization",
 			"reason": "which decals the localization service may capture for translation, done before a place is drawn"
+		},
+		{
+			"name": "SurfaceGuiBase.Active",
+			"kind": "input",
+			"reason": "whether the SurfaceGui's buttons take clicks and taps (\"Determines whether the SurfaceGui sinks user input\"); nothing in the picture changes with it. r-interface has no case for it yet"
+		},
+		{
+			"name": "SurfaceGuiBase.Active: Determines whether the SurfaceGui sinks user input; true by default.",
+			"kind": "input",
+			"reason": "whether a click or tap on the SurfaceGui stops there or reaches the world behind it; nothing in the picture changes with it. r-interface has no case for it yet"
+		},
+		{
+			"name": "BillboardGui.Active",
+			"kind": "input",
+			"reason": "whether the BillboardGui's buttons take clicks (\"Controls whether the descendants will receive input events\"); nothing in the picture changes with it. r-interface counts it: GUI API \"BillboardGui.Active\" and GUI as documented \"BillboardGui.Active: If the BillboardGui contains a GuiButton, that button will become clickable only if Active is set to true on both the BillboardGui and the button\""
+		},
+		{
+			"name": "SurfaceGui.ToolPunchThroughDistance",
+			"kind": "input",
+			"reason": "how far from the SurfaceGui a Tool's clicks pass through it to the world; nothing in the picture changes with it. r-interface has no case for it yet"
 		}
 	]
 }
