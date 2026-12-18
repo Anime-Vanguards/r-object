@@ -10940,10 +10940,13 @@ fn tone_curve(environment: &crate::scene::Environment) -> f32 {
 const TECHNOLOGY_COMPATIBILITY: u32 = 2;
 
 /// The share of ColorShift_Bottom's light that is drawn under GlobalShadows, where the documentation calls it "very hard to
-/// identify". OUR OWN CHOICE, like its strength without them (as much light as the sun gives the faces towards it): the
-/// documentation says which surfaces it colours and that Brightness scales it, and gives no strength
-/// (docs/rendering.md, "Choices of our own").
-const COLOR_SHIFT_BOTTOM_SHADOWED: f32 = 0.1;
+/// identify". Measured: the recorded lighting cases with ColorShift_Bottom red and green (recorded_lighting_tests.rs; our own
+/// automation tool's recordings, Studio 0.751.0.7511587) show faces turned from the sun 0.6 of 255 off the same faces without
+/// it, where 0.1 drew them 8 to 10 too bright; shares of 0 and 0.005 both put every point within 1. The scene board's three
+/// ColorShift_Bottom scenes draw 12 % fewer pixels past its rule with 0.005. Its strength without GlobalShadows stays OUR OWN
+/// CHOICE (as much light as the sun gives the faces towards it): the documentation gives none (docs/rendering.md, "Choices of
+/// our own").
+const COLOR_SHIFT_BOTTOM_SHADOWED: f32 = 0.005;
 
 /// Whether the scene's Technology is Compatibility, which a Roblox client draws as Future through
 /// ColorGradingEffect's Retro tone curve: the scene board's technology and lighting-style groups (client 0.747,

@@ -585,6 +585,9 @@ fn every_property_of_the_lighting_guide_changes_the_picture() {
 		// (a Sun at 9 without quality first: the style shows in the voxels alone)
 		let (before, after) = match name {
 			"LightingStyle" => (shown(&[("PrioritizeLightingQuality", false.into())]), shown(&[("PrioritizeLightingQuality", false.into()), (name, value)])),
+			// (Lighting.ColorShift_Bottom: "the influence of `ColorShift_Bottom` can be very hard to identify when
+			// `Class.Lighting.GlobalShadows|GlobalShadows` is enabled": it shows with them off)
+			"ColorShift_Bottom" => (shown(&[("GlobalShadows", false.into())]), shown(&[("GlobalShadows", false.into()), (name, value)])),
 			// (TimeOfDay counts where no ClockTime is set)
 			"TimeOfDay" => (plain.clone(), {
 				let all = [(name, value), ("GeographicLatitude", 23.5f32.into()), ("Brightness", 1.0f32.into()), ("GlobalShadows", true.into()), ("OutdoorAmbient", grey(0.3))];

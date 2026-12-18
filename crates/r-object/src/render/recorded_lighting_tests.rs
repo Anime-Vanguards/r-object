@@ -582,7 +582,6 @@ fn recorded_lighting_colorshift_top_0_255_0() {
 /// floor, left; block, top.
 /// Recording: 3d-light/audit-lighting-colorshift-bottom-lighting-colorshift-bottom-255-0-0/2026-12-17-234907-aa5715 (repeat
 /// 1).
-#[ignore = "known failing: 3 of 5 points differ: [0, 2.5, 2]: [79.0, 69.0, 71.0], Studio [70.4, 70.0, 72.0]; [11, 2.5, -5]: [77.0, 68.0, 70.0], Studio [68.0, 67.3, 69.3]; [7.5, 4, 2]: [79.0, 69.0, 71.0], Studio [70.5, 70.0, 72.0]"]
 #[test]
 fn recorded_lighting_colorshift_bottom_255_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ColorShift_Bottom", Color3::new(1.0, 0.0, 0.0).into())];
@@ -600,7 +599,6 @@ fn recorded_lighting_colorshift_bottom_255_0_0() {
 /// floor, left; block, top.
 /// Recording: 3d-light/audit-lighting-colorshift-bottom-lighting-colorshift-bottom-0-255-0/2026-12-17-234829-03ff12 (repeat
 /// 3).
-#[ignore = "known failing: 3 of 5 points differ: [0, 2.5, 2]: [70.0, 78.0, 71.0], Studio [70.4, 70.0, 72.0]; [11, 2.5, -5]: [69.0, 77.0, 70.0], Studio [68.0, 67.3, 69.3]; [7.5, 4, 2]: [70.0, 78.0, 71.0], Studio [70.5, 70.0, 72.0]"]
 #[test]
 fn recorded_lighting_colorshift_bottom_0_255_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ColorShift_Bottom", Color3::new(0.0, 1.0, 0.0).into())];
