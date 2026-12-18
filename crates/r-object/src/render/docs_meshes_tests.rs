@@ -551,15 +551,35 @@ fn a_file_mesh_type_takes_the_mesh_id() {
 	assert!((shown(special(6)).area() - 1.0).abs() < 0.2, "a Brick ignores it");
 }
 
-/// Enum.MeshType.Prism: "The mesh is a prism."; Enum.MeshType.Pyramid: "The mesh is a pyramid." A triangular prism is a triangle from one
-/// side and full from the others; a pyramid a triangle from every side, on a full base.
+/// A white floor under a morning sun, seen from above, with a red 2-stud part on it whose SpecialMesh is of this type (none: an
+/// empty floor): the part and its shadow show in the middle.
+pub(super) fn on_a_floor(studio: &Studio, mesh_type: Option<u32>) -> Shot {
+	let mut model = ModelBuilder::new("Docs");
+	model.part(&PartSpec { name: "Floor".into(), size: Vec3::new(40.0, 1.0, 40.0), cframe: Affine3A::from_translation(Vec3::NEG_Y * 0.5), color: [255; 3], ..Default::default() });
+	if let Some(mesh_type) = mesh_type {
+		let part = model.part(&PartSpec { name: "Body".into(), size: Vec3::splat(2.0), cframe: Affine3A::from_translation(Vec3::Y), color: [255, 0, 0], ..Default::default() });
+		model.child(part, special(mesh_type));
+	}
+	let scene = lit(model, |environment| {
+		(environment.clock_time, environment.geographic_latitude, environment.brightness, environment.global_shadows) = (9.0, 30.0, 2.0, true);
+		environment.ambient = Vec3::splat(0.2);
+	});
+	shoot(studio, &scene, &view(Vec3::Y, 0.0))
+}
+
+/// Enum.MeshType.Prism: "The mesh is a prism."; Enum.MeshType.Pyramid: "The mesh is a pyramid." Both types are deprecated, and Studio
+/// draws nothing for them, no mesh and no shadow (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890): a recording of what Roblox
+/// does, which this holds r-object to over the one-line summaries. A part of either type covers nothing from any side and leaves a sunlit
+/// floor as an empty one, where a Brick and its shadow show.
 #[test]
-fn a_prism_and_a_pyramid() {
+fn a_prism_and_a_pyramid_draw_nothing() {
 	let studio = Studio::without_an_install("mesh-prism");
-	let prism = fills(&studio, 7);
-	assert!((prism[0].min(prism[1]) - 0.5).abs() < 0.05 && (prism[0].max(prism[1]) - 1.0).abs() < 0.05 && (prism[2] - 1.0).abs() < 0.05, "a prism: {prism:?}");
-	let pyramid = fills(&studio, 8);
-	assert!((pyramid[0] - 0.5).abs() < 0.05 && (pyramid[1] - 0.5).abs() < 0.05 && (pyramid[2] - 1.0).abs() < 0.05, "a pyramid: {pyramid:?}");
+	let empty = on_a_floor(&studio, None);
+	assert!(on_a_floor(&studio, Some(6)).furthest(&empty) > 60, "a Brick and its shadow show");
+	for mesh_type in [7, 8] {
+		assert_eq!(fills(&studio, mesh_type), [0.0; 3], "MeshType {mesh_type} covers nothing");
+		assert!(on_a_floor(&studio, Some(mesh_type)).furthest(&empty) <= 2, "MeshType {mesh_type} leaves the floor as it is, with no shadow");
+	}
 }
 
 /// PartOperation.RenderFidelity: "The default value is Automatic, meaning the part's detail is based on its distance from the camera as

@@ -112,6 +112,8 @@ fn fill(part: &Part) -> Option<Fill> {
 	match &part.geometry {
 		// lg-shapes: a 24 x 4 x 24 block drawn as the head FileMesh leaves the floor open
 		Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. } => None,
+		// (a type that draws nothing fills nothing)
+		geometry if mesh_type::draws_nothing(geometry) => None,
 		// (a SpecialMesh fills the mesh's box, the part's size times Scale moved by Offset: those must be numbers too)
 		Geometry::Special { scale, offset, .. } if !scale.is_finite() || !offset.is_finite() => None,
 		// lg-shapes: a SpecialMesh sphere closes the floor as 0.89 of its ellipsoid's volume share would; the light-grid

@@ -388,9 +388,11 @@ fn a_see_through_part_still_fully_reflects() {
 }
 
 /// MeshType: "The mesh is a prism.", "The mesh is a pyramid.", "The mesh is a parallel ramp."; Enum.MeshType.RightAngleRamp: "The mesh is a
-/// right angle ramp."; Enum.MeshType.CornerWedge: "The mesh is a corner wedge."
+/// right angle ramp."; Enum.MeshType.CornerWedge: "The mesh is a corner wedge." All five types are deprecated. Studio draws the corner
+/// wedge, and nothing at all for the other four, no mesh and no shadow (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890): a
+/// recording of what Roblox does, which this holds r-object to over the one-line summaries.
 #[test]
-fn the_older_mesh_types_have_their_own_shapes() {
+fn the_older_mesh_types() {
 	let studio = Studio::new("mesh-types");
 	let covered = |mesh_type: u32, turned: f32| {
 		let mut model = ModelBuilder::new("Docs");
@@ -400,9 +402,13 @@ fn the_older_mesh_types_have_their_own_shapes() {
 	};
 	let side = std::f32::consts::FRAC_PI_2;
 	let (front, across) = (covered(6, 0.0), covered(6, side));
-	for (mesh_type, name, from_front, from_side) in [(7, "prism", 0.5, 1.0), (8, "pyramid", 0.5, 0.5), (9, "parallel ramp", 1.0, 0.5), (10, "right angle ramp", 1.0, 0.5), (11, "corner wedge", 0.5, 0.5)] {
-		let seen = (covered(mesh_type, 0.0) / front, covered(mesh_type, side) / across);
-		assert!((seen.0 - from_front).abs() < 0.18 && (seen.1 - from_side).abs() < 0.18, "a {name} covers {seen:?} of a block from its front and side");
+	let seen = (covered(11, 0.0) / front, covered(11, side) / across);
+	assert!((seen.0 - 0.5).abs() < 0.18 && (seen.1 - 0.5).abs() < 0.18, "a corner wedge covers {seen:?} of a block from its front and side");
+	let empty = super::docs_meshes_tests::on_a_floor(&studio, None);
+	assert!(super::docs_meshes_tests::on_a_floor(&studio, Some(11)).furthest(&empty) > 60, "a corner wedge and its shadow show");
+	for (mesh_type, name) in [(7, "prism"), (8, "pyramid"), (9, "parallel ramp"), (10, "right angle ramp")] {
+		assert_eq!((covered(mesh_type, 0.0), covered(mesh_type, side)), (0.0, 0.0), "a {name} covers nothing from its front and side");
+		assert!(super::docs_meshes_tests::on_a_floor(&studio, Some(mesh_type)).furthest(&empty) <= 2, "a {name} leaves the floor as it is, with no shadow");
 	}
 }
 

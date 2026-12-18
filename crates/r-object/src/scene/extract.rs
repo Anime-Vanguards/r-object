@@ -39,6 +39,14 @@ pub mod mesh_type {
 	/// Not an `Enum.MeshType` either: a SpecialMesh whose file stores a value the enum has no item for, drawn as its
 	/// mesh's box
 	pub const UNKNOWN: u32 = u32::MAX;
+
+	/// Whether a SpecialMesh's type draws nothing at all: Prism, Pyramid, ParallelRamp and RightAngleRamp, which the docs list as
+	/// deprecated (reference/engine/enums/MeshType), show no mesh and cast no shadow in Studio, where CornerWedge, deprecated too,
+	/// still draws its corner wedge (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: grey Plastic parts of
+	/// 4 studs; the floor and the shadows of the row behind show where each would stand).
+	pub fn draws_nothing(geometry: &crate::scene::Geometry) -> bool {
+		matches!(geometry, crate::scene::Geometry::Special { mesh_type: PRISM | PYRAMID | PARALLEL_RAMP | RIGHT_ANGLE_RAMP, .. })
+	}
 }
 
 /// Studio draws at most this many Highlights at once, the first in the file's order

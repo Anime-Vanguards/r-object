@@ -6892,6 +6892,10 @@ impl Renderer {
 			transform_only_ok: false,
 		};
 		let mut stable = true;
+		// a SpecialMesh of MeshType Prism, Pyramid, ParallelRamp or RightAngleRamp (deprecated) draws nothing, no shadow either
+		if crate::scene::extract::mesh_type::draws_nothing(&part.geometry) {
+			return (out, stable);
+		}
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{

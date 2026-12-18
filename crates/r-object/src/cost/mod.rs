@@ -525,6 +525,7 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 			mesh_type::HEAD => vec![846],
 			mesh_type::CYLINDER | mesh_type::CYLINDER_MESH => vec![96],
 			mesh_type::WEDGE => vec![10],
+			mesh_type::PRISM | mesh_type::PYRAMID | mesh_type::PARALLEL_RAMP | mesh_type::RIGHT_ANGLE_RAMP => vec![0],
 			_ => vec![12],
 		},
 		geometry => meshes.of(geometry).map(|stats| stats.lods.clone()).unwrap_or_else(|| vec![0]),
