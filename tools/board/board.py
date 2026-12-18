@@ -42,6 +42,9 @@ MACHINE = json.loads((CACHE / "machine.json").read_text()) if (CACHE / "machine.
 # The recording the Roblox frames come from (BOARD_CACHE/client.json): `id` names its folder under refs/, `build`, `studio`
 # and `source` are what board.json and the page say about it.
 CLIENT = json.loads((CACHE / "client.json").read_text(encoding="utf-8")) if (CACHE / "client.json").exists() else None
+# Scenes whose frames come from another recording than CLIENT's (score --refs-from): key -> that recording's client entry
+# ({id, build, studio, source}); its takes are in BOARD_CACHE/refs/<its id>/<key>. The board's client cannot record them.
+REFS_FROM = {}
 SCHEMA = 1
 
 
@@ -382,7 +385,7 @@ def ref_dir(c):
 	"""A case's recorded Roblox frames: take-<n>.webp (lossless), each with a .json saying how it was taken."""
 	if CLIENT is None:
 		raise SystemExit(f"board: no recorded Roblox frames: {CACHE / 'client.json'} is missing")
-	return CACHE / "refs" / CLIENT["id"] / c["key"]
+	return CACHE / "refs" / REFS_FROM.get(c["key"], CLIENT)["id"] / c["key"]
 
 
 def recorded_view(c):
@@ -922,6 +925,10 @@ def cmd_score(a):
 	run = run_dir(a.run)
 	groups = load_groups(a.groups, a.per_group)
 	apart = json.loads(Path(a.unscored).read_text(encoding="utf-8")) if a.unscored else {}
+	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
+	for entry in others:
+		for k in entry["keys"]:
+			REFS_FROM[k] = entry["client"]
 
 	def one(item):
 		title, c = item
@@ -930,6 +937,8 @@ def cmd_score(a):
 		if c["key"] in apart:
 			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
 			res.update(status="excluded", reason=apart[c["key"]])
+		if c["key"] in REFS_FROM and res["status"] != "excluded":
+			res["client"] = REFS_FROM[c["key"]]["id"]
 		res["title"] = title
 		if a.frames and res["status"] not in UNSCORED:
 			res["frames"] = frame_images(c, run, res, HERE / "frames", a.client_take)
@@ -966,6 +975,9 @@ def cmd_score(a):
 				{k: r[k] for k in r if k not in ("title",)} for r in results]}
 		if a.client_check:
 			board["clientCheck"] = client_check(Path(a.client_check), results)
+		if others:
+			board["otherClients"] = [{**{k: e["client"][k] for k in ("id", "build", "studio", "source")},
+				"cases": sum(r.get("client") == e["client"]["id"] for r in results)} for e in others]
 		# (other rulings' columns, each its own category on the page, never merged into this rule's count: --columns)
 		if a.columns:
 			board["columns"] = json.loads(Path(a.columns).read_text(encoding="utf-8"))
@@ -1056,6 +1068,7 @@ def main():
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
+			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source}, keys: [...]}: those scenes' frames from that recording")
 			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category")
 	a = p.parse_args()
 	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)

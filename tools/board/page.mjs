@@ -129,6 +129,8 @@ export function boardCategory(board) {
 				board.rule,
 				`Measured on r-object ${board.r_object.slice(0, 7)} against ${board.client.studio}, at graphics quality ${quality.size > 1 ? '21 but in the quality scenes' : [...quality][0]}.`,
 				...(board.client.source === AUTOMATION ? [`Maintainers recorded the Roblox frames with ${AUTOMATION_TOOL}.`] : []),
+				// (scenes the board's recorder cannot record, scored against another allowed recording instead: board.json otherClients)
+				...(board.otherClients ?? []).filter((o) => ALLOWED_SOURCES.includes(o.source)).map((o) => `${o.cases} scenes that recorder cannot draw were scored against ${o.studio} instead.`),
 				...tried,
 				`${near} of the ${differs.length} scenes that differ are near the floor: under 0.1 % of their pixels past it, or none more than 3/255 past it.`,
 				...notScored,
