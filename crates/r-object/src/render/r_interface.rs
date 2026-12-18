@@ -208,21 +208,47 @@ fn locate_with_diagnosed(
 	{
 		return Ok(Some(Installation::checkout(root)));
 	}
+	// A checkout found without being named (beside r-object, or on the PATH) is used only once it has a native build:
+	// r-interface builds its native app on first use, a long Rust build no one asked for. Name it to have that happen.
 	if let Some(sibling) = checkout.map(|dir| dir.join("..").join("r-interface"))
 		&& let Some(root) = checkout_root(&sibling)
 	{
-		return Ok(Some(Installation::checkout(root)));
+		if built(&root) {
+			return Ok(Some(Installation::checkout(root)));
+		}
+		note_unbuilt(&root);
 	}
 	// (a checkout anywhere on the PATH before a program on its own)
 	if let Some(root) = folders.iter().find_map(|dir| checkout_from_path_entry(dir)) {
-		return Ok(Some(Installation::checkout(root)));
+		if built(&root) {
+			return Ok(Some(Installation::checkout(root)));
+		}
+		note_unbuilt(&root);
 	}
 	Ok(program_on_path(Path::new(if cfg!(windows) { "r-interface.exe" } else { "r-interface" }), &folders).map(|program| Installation::program(program, cwd)))
 }
 
+/// Whether an r-interface checkout has built its native app (a manifest in its state dir, [`native_manifest`]).
+fn built(root: &Path) -> bool {
+	native_manifest(root).is_some()
+}
+
+/// Says once a run that an r-interface checkout was found but left out, having no native build.
+fn note_unbuilt(root: &Path) {
+	static NOTED: std::sync::Once = std::sync::Once::new();
+	NOTED.call_once(|| {
+		eprintln!(
+			"r-object: not using the r-interface checkout at {}: it has no native build yet, and building it is a long Rust build. \
+			 Build it there (`node tools/native-app/build.mjs`), or name it in R_OBJECT_R_INTERFACE to build it on first use.",
+			root.display()
+		)
+	});
+}
+
 /// The r-interface to use, if there is one: the checkout or program `R_OBJECT_R_INTERFACE` names, then the checkout
 /// `R_INTERFACE_HOME` names, then a sibling `../r-interface` beside an `r-object` checkout, then an `r-interface` /
-/// `r-interface.mjs` on `PATH` that is inside a checkout, then the `r-interface` program on `PATH`. `folder` is the job's
+/// `r-interface.mjs` on `PATH` that is inside a checkout, then the `r-interface` program on `PATH`. A sibling or `PATH`
+/// checkout counts only once it has a native build ([`built`]). `folder` is the job's
 /// caller's working directory, when this process works elsewhere (the service): a program is started there.
 /// Returns `Err` when `R_OBJECT_R_INTERFACE` is explicitly set to a path that is neither, instead of
 /// silently falling through to another installation.
@@ -2740,6 +2766,9 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		std::fs::create_dir_all(&checkout).unwrap();
 		std::fs::create_dir_all(r_interface.join("cli")).unwrap();
 		std::fs::write(r_interface.join("cli").join("r-interface.mjs"), "").unwrap();
+		// built, so the checkout beside r-object counts (an unbuilt one is passed over)
+		std::fs::create_dir_all(r_interface.join(".cache").join("native-app")).unwrap();
+		std::fs::write(r_interface.join(".cache").join("native-app").join("manifest.json"), "{}").unwrap();
 		// Node's name for it: off Windows the real path (the temporary folder is behind a symbolic link on macOS)
 		let name = if cfg!(windows) { plain(&r_interface) } else { r_interface.canonicalize().unwrap() };
 		let direct = |path: &Path| !path.components().any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::CurDir));
@@ -2772,6 +2801,9 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			let dir = root.join(name);
 			std::fs::create_dir_all(dir.join("cli")).unwrap();
 			std::fs::write(dir.join("cli").join("r-interface.mjs"), "").unwrap();
+			// built: a checkout beside r-object or on the PATH counts only with a native build
+			std::fs::create_dir_all(dir.join(".cache").join("native-app")).unwrap();
+			std::fs::write(dir.join(".cache").join("native-app").join("manifest.json"), "{}").unwrap();
 			// (as r-interface names itself: the temporary folder is behind a symbolic link on macOS)
 			named(&dir)
 		};
@@ -2858,10 +2890,21 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		// a checkout wins: R_INTERFACE_HOME's, the one beside r-object's, and one on the PATH behind the program
 		let at_home = checkout("home");
 		assert_eq!(locate_with_diagnosed(None, Some(at_home.clone().into_os_string()), None, Some(path.clone()), None), Ok(Some(Installation::checkout(at_home))));
+		// a checkout found without being named counts once it has a native build: an unbuilt one beside r-object would
+		// build itself on first use, so the program on the PATH draws instead
 		let beside = checkout("workspace/r-interface");
 		std::fs::create_dir_all(root.join("workspace").join("r-object")).unwrap();
+		assert_eq!(locate_with_diagnosed(None, None, Some(root.join("workspace").join("r-object")), Some(path.clone()), None), found(&first));
+		let build = |checkout: &Path| {
+			std::fs::create_dir_all(checkout.join(".cache").join("native-app")).unwrap();
+			std::fs::write(checkout.join(".cache").join("native-app").join("manifest.json"), r#"{"buildFingerprint":"0123456789abcdef"}"#).unwrap();
+		};
+		build(&beside);
 		assert_eq!(locate_with_diagnosed(None, None, Some(root.join("workspace").join("r-object")), Some(path.clone()), None), Ok(Some(Installation::checkout(beside))));
 		let on_path = checkout("behind");
+		let unbuilt_behind = std::env::join_paths(std::env::split_paths(&path).chain([on_path.join("cli")])).unwrap();
+		assert_eq!(locate_with_diagnosed(None, None, None, Some(unbuilt_behind), None), found(&first), "an unbuilt checkout on the PATH is passed over");
+		build(&on_path);
 		let behind = std::env::join_paths(std::env::split_paths(&path).chain([on_path.join("cli")])).unwrap();
 		let wins = locate_with_diagnosed(None, None, None, Some(behind), None).unwrap().unwrap();
 		assert!(!wins.is_program() && wins.canonicalize().unwrap() == on_path.canonicalize().unwrap(), "{wins:?}");
