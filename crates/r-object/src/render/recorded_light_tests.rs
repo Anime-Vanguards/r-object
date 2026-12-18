@@ -124,8 +124,13 @@ fn assert_levels(picture: &[u8], eye: Vec3, target: Vec3, fov: f32, points: impl
 	let rounded: Vec<f32> = points.iter().flat_map(|&(_, studio)| studio).filter(|level| (level * 16.0).fract() != 0.0).collect();
 	assert!(rounded.is_empty(), "rounded off the recording, so they can pass where its own levels would not: {rounded:?}");
 	let mut misses = Vec::new();
+	// R_OBJECT_PRINT_LEVELS: every point's level beside Studio's, for fitting (the test decides as before)
+	let print = std::env::var_os("R_OBJECT_PRINT_LEVELS").is_some();
 	for (point, studio) in points {
 		let level = level(picture, eye, target, fov, point);
+		if print {
+			eprintln!("level {point} {level:?} studio {studio:?}");
+		}
 		if level.iter().zip(studio).any(|(level, studio)| (level - studio).abs() > MATCH) {
 			misses.push(format!("{point}: {level:.1?}, Studio {studio:.1?}"));
 		}
