@@ -47,7 +47,8 @@ pub struct Recording {
 }
 
 /// Runs `script` in r-engine for `seconds` of play-mode time (60 frames a second) and records it into `out`.
-/// Errors when the run put nothing in the Workspace; error lines of a run that did are in `errors`.
+/// Errors when the run failed with nothing in the Workspace; error lines of a run that built something are in `errors`. A run
+/// that ended well with an empty Workspace is a scene of its own (the sky and the horizon): `report["instances"]` is 0.
 pub fn record(script: &Path, seconds: f32, options: &Options, out: &Path) -> Result<Recording> {
 	if !seconds.is_finite() || seconds <= 0.0 {
 		bail!("a script's recording duration must be finite and positive (got {seconds})");
@@ -92,12 +93,8 @@ pub fn record(script: &Path, seconds: f32, options: &Options, out: &Path) -> Res
 		.filter(|line| line["kind"] == "error")
 		.filter_map(|line| line["message"].as_str().map(str::to_string))
 		.collect();
-	if summary["instances"].as_u64().unwrap_or(0) == 0 {
-		let why = summary["failure"].as_str().map(str::to_string).or_else(|| errors.first().cloned());
-		match why {
-			Some(why) => bail!("{}: {why}", script.display()),
-			None => bail!("{}: the script put nothing in the Workspace (parent what it builds to workspace)", script.display()),
-		}
+	if let Some(why) = nothing_built(&summary, &errors) {
+		bail!("{}: {why}", script.display());
 	}
 	let report = json!({
 		"script": crate::output::plain_path(script).display().to_string(),
@@ -109,6 +106,19 @@ pub fn record(script: &Path, seconds: f32, options: &Options, out: &Path) -> Res
 	});
 	crate::output::write_json_atomic(&out.join("script.json"), &report, true)?;
 	Ok(Recording { scene: out.join("scene.rbxm"), playback: out.join("playback.json"), report, errors })
+}
+
+/// Why a run that left the Workspace empty has nothing to draw: its failure, else its first error line. None for a run that
+/// built something, and for one that ended well with an empty Workspace, which is drawn as it is.
+fn nothing_built(summary: &Value, errors: &[String]) -> Option<String> {
+	if summary["instances"].as_u64().unwrap_or(0) != 0 {
+		return None;
+	}
+	let why = summary["failure"].as_str().map(str::to_string).or_else(|| errors.first().cloned());
+	if why.is_none() && summary["status"] != "ok" {
+		return Some("the run failed before it put anything in the Workspace".to_string());
+	}
+	why
 }
 
 /// The JSON summary `r-engine record` printed on stdout, if it printed one.
@@ -126,6 +136,20 @@ fn finished(code: Option<i32>, summary: Option<&Value>) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A script that ends well with nothing in the Workspace is a scene (the board's `sky/horizon` is the sky alone); one that
+	/// failed before it built anything is an error with its reason.
+	#[test]
+	fn an_empty_workspace_is_drawn_unless_the_run_failed() {
+		assert_eq!(nothing_built(&json!({ "status": "ok", "instances": 0 }), &[]), None);
+		assert_eq!(nothing_built(&json!({ "status": "error", "instances": 0, "failure": "boom" }), &[]), Some("boom".to_string()));
+		assert_eq!(nothing_built(&json!({ "status": "ok", "instances": 0 }), &["line 3: nil".to_string()]), Some("line 3: nil".to_string()));
+		assert_eq!(nothing_built(&json!({ "status": "error", "instances": 2, "failure": "boom" }), &[]), None);
+		assert_eq!(
+			nothing_built(&json!({ "status": "error", "instances": 0 }), &[]),
+			Some("the run failed before it put anything in the Workspace".to_string())
+		);
+	}
 
 	/// A script that errors after building something is drawn with its errors listed, whether r-engine exits 0 or, as it
 	/// does since its failed runs exit 1, 1 with status `error`; an exit 1 without that summary is still a failure.

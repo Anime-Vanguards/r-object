@@ -648,6 +648,9 @@ fn record_script(input: &str, out: Option<PathBuf>, suffix: &str, seconds: f32, 
 	for error in &recording.errors {
 		eprintln!("r-object: script error: {error}");
 	}
+	if recording.report["instances"].as_u64() == Some(0) {
+		eprintln!("r-object: the script put nothing in the Workspace: drawing the empty world (parent what it builds to workspace)");
+	}
 	Ok((out, recording))
 }
 
