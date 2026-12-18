@@ -244,6 +244,8 @@ mod recorded_materials_tests;
 #[cfg(test)]
 mod recorded_camera_tests;
 #[cfg(test)]
+mod recorded_meshes_tests;
+#[cfg(test)]
 mod recorded_parts_tests;
 #[cfg(test)]
 mod docs_parts_tests;

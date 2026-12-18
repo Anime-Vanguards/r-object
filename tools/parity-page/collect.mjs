@@ -69,6 +69,7 @@ export const DOC_TESTS = [
 	['render::docs_surfaces_tests', 'render/docs_surfaces_tests.rs', 'surfaces'],
 	['render::recorded_materials_tests', 'render/recorded_materials_tests.rs', 'materials'],
 	['render::recorded_camera_tests', 'render/recorded_camera_tests.rs', 'camera'],
+	['render::recorded_meshes_tests', 'render/recorded_meshes_tests.rs', 'meshes'],
 	['render::recorded_parts_tests', 'render/recorded_parts_tests.rs', 'parts'],
 ];
 
