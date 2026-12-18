@@ -31,6 +31,8 @@ Core modules: `crates/r-object/src/scene/` (loading and extraction), `crates/r-o
 
 **Coplanar faces:** Where two opaque faces lie in one plane, the part whose centre lies further along +X shows, whichever was made first, as in a Roblox client (0.747) seen from the front; two parts in the same place show the one made later. A client's choice for parts at one distance from the camera is not always the scene's to decide (it can change from session to session), so r-object keeps this one order.
 
+**See-through parts at one place:** Where two see-through parts are at the same distance from the camera and the same size, the one made first draws over the one made later, whichever way each is turned and from either side. Measured with two crossed half-transparent panes on one centre: a Studio 0.751 recording, and our own automation tool's recordings of the same scene made in the other order, with the panes' turns swapped, and seen from the left and the right (two takes each, from separate sessions, alike). A larger part at the same distance still draws before a smaller one.
+
 ## Color and tone-mapping pipeline
 
 Shared rules in `shaders/common.wgsl`:
