@@ -1695,6 +1695,82 @@ impl LocalFillers {
 		}
 		(through, lit, any_blocked)
 	}
+
+	/// Per axis (X, Y, Z), what each voxel lets through of a local light's voxel light crossing it along that axis, by
+	/// the same rule as [`transmission_candidates`] with that axis in the place of Y: the parts covering half or more of
+	/// the voxel's cross-section across the axis close it, each by its opacity times how deep it reaches along the axis
+	/// ([`deep`]). A plate across a layer then closes it to light going up or down, not to light going along it, and an
+	/// upright wall to light going through it, not along it. A voxel any turned part reaches keeps `iso`, the one
+	/// transmission of every axis.
+	pub(super) fn axis_transmission(&self, candidates: &[u32], min: Vec3, dims: [usize; 3], iso: &[f32]) -> [Vec<f32>; 3] {
+		let [nx, ny, nz] = dims;
+		let count = nx * ny * nz;
+		let mut through: [Vec<f32>; 3] = std::array::from_fn(|_| vec![1.0f32; count]);
+		let mut full: [Vec<bool>; 3] = std::array::from_fn(|_| vec![false; count]);
+		let mut open: [foldhash::HashMap<usize, [f32; CELLS * CELLS]>; 3] = std::array::from_fn(|_| foldhash::HashMap::with_hasher(Default::default()));
+		let mut turned = vec![false; count];
+		let cell = VOXEL / CELLS as f32;
+		let overlap = |lo: f32, hi: f32, start: f32| (hi.min(start + cell) - lo.max(start)).clamp(0.0, cell) / cell;
+		for &idx in candidates {
+			let lf = &self.fillers[idx as usize];
+			let filler = &lf.filler;
+			let Some((first, last)) = reach(filler, min, dims) else {
+				continue;
+			};
+			let (lo, hi) = (Vec3::from(lf.lo), Vec3::from(lf.hi));
+			for y in first[1]..=last[1] {
+				for z in first[2]..=last[2] {
+					for x in first[0]..=last[0] {
+						let voxel = x + nx * (z + nz * y);
+						let at = min + Vec3::new(x as f32, y as f32, z as f32) * VOXEL;
+						let inside = (hi.min(at + VOXEL) - lo.max(at)).max(Vec3::ZERO);
+						if inside.min_element() <= 1e-3 {
+							continue;
+						}
+						if !filler.aligned {
+							turned[voxel] = true;
+							continue;
+						}
+						for axis in 0..3 {
+							let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+							let factor = 1.0 - filler.opacity * deep(inside[axis]);
+							if inside[u] >= VOXEL && inside[w] >= VOXEL {
+								full[axis][voxel] = true;
+								through[axis][voxel] *= factor;
+								continue;
+							}
+							if !full[axis][voxel] {
+								let entry = open[axis].entry(voxel).or_insert([1.0; CELLS * CELLS]);
+								for k in 0..CELLS {
+									let ow = overlap(lo[w], hi[w], at[w] + k as f32 * cell);
+									if ow == 0.0 {
+										continue;
+									}
+									for i in 0..CELLS {
+										entry[CELLS * k + i] *= 1.0 - (overlap(lo[u], hi[u], at[u] + i as f32 * cell) * ow).min(1.0);
+									}
+								}
+							}
+							through[axis][voxel] *= factor;
+						}
+					}
+				}
+			}
+		}
+		for axis in 0..3 {
+			for (&voxel, cells) in &open[axis] {
+				if !full[axis][voxel] && 1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32) < LOCAL_COVER {
+					through[axis][voxel] = 1.0;
+				}
+			}
+		}
+		for (voxel, _) in turned.iter().enumerate().filter(|(_, turned)| **turned) {
+			for axis in &mut through {
+				axis[voxel] = iso[voxel];
+			}
+		}
+		through
+	}
 }
 
 /// The scene's grid, carrying the sun while it is up ([`grid_sun`]).
