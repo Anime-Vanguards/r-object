@@ -1178,6 +1178,18 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if ((flags & (TEX_MATERIAL | TEX_COLOR)) == (TEX_MATERIAL | TEX_COLOR)) {
 		sun_surface.sky_share = 0.0;
 	}
+	// On a part with no textures at all (no colour, normal, metalness or roughness map, no material pack, no Decal) and with
+	// EnvironmentSpecularScale 0 the sun's highlight is as wide as a local light's, r' = √(r² + LOCAL_LIGHT_WIDEN), fading to
+	// the material's own lobe at EnvironmentSpecularScale 1. The recorded lighting cases (recorded_lighting_tests.rs, all at
+	// scale 0; our own automation tool's recordings, Studio 0.751.0.7511587) read a broader, lower highlight on SmoothPlastic
+	// in the sun: a dark tile 3 of 255 low at Brightness 2 and 6 low at 10, the far floor 2 high. Fitted on half of the 135
+	// recorded light cases (0.055 the best of 0.02-0.10: 33 -> 43 passing), the other half 33 -> 40. At the default scale of 1
+	// the scene board's recordings want none of it (widened there, 100 shadow scenes drew 12.7 % more pixels past the rule);
+	// its 97 scenes below 0.5 drew 0.9 % fewer with it faded so, 18 closer and 4 further. A surface drawn from textures keeps
+	// its lobe: the recorded Rubber cases (recorded_materials_tests.rs) read 2 of 255 high with it widened.
+	if ((flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_DECAL)) == 0u) {
+		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + LOCAL_LIGHT_WIDEN * (1.0 - saturate(frame.environment.y)), 1.0));
+	}
 	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {

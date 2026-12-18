@@ -71,7 +71,8 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
 		None if plate.decal => (0.0, 0.0, materials::DECAL_ROUGHNESS),
-		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
+		// (a part with no textures: the sun's lobe widened as a local light's at EnvironmentSpecularScale 0, none at 1, mesh.wgsl)
+		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::LOCAL_LIGHT_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = match (plate.maps, plate.normal) {
@@ -230,7 +231,8 @@ fn the_sun_s_light_is_the_microfacet_model() {
 	}
 }
 
-/// Parts without textures shine at their material's roughness, a Decal at its own whatever its part's.
+/// Parts without textures shine at their material's roughness, widened as a local light's highlight is
+/// (materials::LOCAL_LIGHT_WIDEN) at EnvironmentSpecularScale 0; a Decal at its own roughness whatever its part's.
 #[test]
 fn parts_and_decals_shine_at_their_roughness() {
 	let kit = Kit::new("parts");
@@ -326,9 +328,9 @@ impl Kit {
 	}
 }
 
-/// A PointLight's highlight is wider than the sun's on the same surface (materials::LOCAL_LIGHT_WIDEN): a black
-/// SmoothPlastic plate in its mirror direction reflects what the law gives at √(0.4² + 0.06), per unit of the light a
-/// white plate takes, and not the sun's sharper peak at 0.4.
+/// A PointLight's highlight is wider than the material's own lobe (materials::LOCAL_LIGHT_WIDEN): a black
+/// SmoothPlastic plate in its mirror direction reflects what the law gives at √(0.4² + 0.055), per unit of the light a
+/// white plate takes, and not the sharper peak of 0.4 itself.
 #[test]
 fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
 	let kit = Kit::new("lamp");
@@ -338,7 +340,7 @@ fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
 		let drawn = black / (white - black);
 		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
 		let sun_s = lamp_law(place, 0.0, 1.0);
-		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the sun's lobe: {sun_s})");
+		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the unwidened lobe: {sun_s})");
 	}
 	let place = Place { view: 50.0, turn: 0.0, about: 0.0 };
 	assert!(lamp_law(place, 0.0, 1.0) > 1.5 * lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL));
