@@ -232,22 +232,27 @@ def r_object_side(c):
 NO_CHROME = ('\tpcall(function()\n\t\tlocal starter = game:GetService("StarterGui")\n'
 	'\t\tstarter:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)\n\t\tstarter:SetCore("TopbarEnabled", false)\n\tend)\n')
 # Lighting properties r-object's scripts cannot write (the prelude's write is skipped there), given to r-object as playback sets
-# instead, so its picture follows them as the client's does. Enum items by their number (LightingStyle Realistic 0,
-# Soft 1; Technology Legacy 0 to Future 4). An r-object that ignores a set draws as before (Technology, checked on 8f7bbb41).
+# instead, as the client has them after loading the case's place (lighting_sets). Enum items by their number
+# (LightingStyle Realistic 0, Soft 1; Technology Legacy 0 to Future 4).
 SET_ON_R_OBJECT = {"LightingStyle": {"LightingStyle.Realistic": 0, "LightingStyle.Soft": 1}, "PrioritizeLightingQuality": None,
 	"Technology": {"Technology.Legacy": 0, "Technology.Voxel": 1, "Technology.Compatibility": 2,
 		"Technology.ShadowMap": 3, "Technology.Future": 4}}
 
 
 def lighting_sets(c):
-	out = []
-	for name, value in c["context"].get("lighting") or []:
-		if name not in SET_ON_R_OBJECT:
-			continue
-		items = SET_ON_R_OBJECT[name]
-		text = str(items[value["$e"]]) if items else ("true" if value else "false")
-		out += ["--set", f"Lighting.{name}={text}"]
-	return out
+	"""The three as the client has them once it has loaded the case's place. The place file holds what the case names (Future,
+	Realistic and true where it names none) and no RBX_LightingTechnologyUnifiedMigration attribute, so loading it turns its
+	Technology into LightingStyle and PrioritizeLightingQuality as r-object's own place loader does (scene/environment.rs
+	migrate_lighting_style): Future Realistic and true, ShadowMap Soft and true, any other Soft and false, whatever the file
+	saves of the two. The client's frames show it: in the lighting-style group's room and yard, the frames of one Technology
+	are identical whatever LightingStyle and PrioritizeLightingQuality the place saves (the board's recorded client frames, two takes each)."""
+	named = {name: value for name, value in c["context"].get("lighting") or [] if name in SET_ON_R_OBJECT}
+	if not named:
+		return []
+	technology = SET_ON_R_OBJECT["Technology"][named["Technology"]["$e"]] if "Technology" in named else 4
+	style, prioritize = {4: (0, True), 3: (1, True)}.get(technology, (1, False))
+	return ["--set", f"Lighting.Technology={technology}", "--set", f"Lighting.LightingStyle={style}",
+		"--set", f"Lighting.PrioritizeLightingQuality={'true' if prioritize else 'false'}"]
 
 
 def r_object_script(c, ctx=None):

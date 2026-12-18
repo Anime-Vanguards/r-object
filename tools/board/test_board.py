@@ -131,6 +131,27 @@ class Scripts(unittest.TestCase):
 			self.assertIn("return build(CONTEXT)", script)
 
 
+class LightingSets(unittest.TestCase):
+	def sets(self, **lighting):
+		light = [[name, {"$e": f"{name}.{value}"} if isinstance(value, str) else value] for name, value in lighting.items()]
+		return board.lighting_sets({"context": {"lighting": light}})
+
+	def test_the_client_has_what_the_place_technology_becomes(self):
+		drawn = lambda technology, style, prioritize: ["--set", f"Lighting.Technology={technology}", "--set",
+			f"Lighting.LightingStyle={style}", "--set", f"Lighting.PrioritizeLightingQuality={prioritize}"]
+		for saved in (("Realistic", True), ("Soft", False), ("Soft", True)):
+			given = {"LightingStyle": saved[0], "PrioritizeLightingQuality": saved[1]}
+			self.assertEqual(self.sets(Technology="Future", **given), drawn(4, 0, "true"))
+			self.assertEqual(self.sets(Technology="ShadowMap", **given), drawn(3, 1, "true"))
+			for other, value in (("Voxel", 1), ("Compatibility", 2), ("Legacy", 0)):
+				self.assertEqual(self.sets(Technology=other, **given), drawn(value, 1, "false"))
+			# (the place saves Future where the case names no Technology)
+			self.assertEqual(self.sets(**given), drawn(4, 0, "true"))
+
+	def test_a_case_naming_none_of_the_three_gets_no_sets(self):
+		self.assertEqual(self.sets(ClockTime=14.5), [])
+
+
 class Places(unittest.TestCase):
 	def test_a_place_case_is_keyed_by_its_file_and_drawn_from_it(self):
 		case = next(c for c in board.all_cases() if c.get("place_file"))
