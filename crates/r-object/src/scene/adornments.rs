@@ -428,7 +428,9 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 					let length = props::f32(instance, "Length", 5.0);
 					pieces.adorned.pixels = props::f32(instance, "Thickness", 1.0).max(0.0);
 					if pieces.adorned.pixels > 0.0 {
-						pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(1.0, 1.0, length), Geometry::Block, color, transparency, bright);
+						// (drawn on top, but no brighter: an AlwaysOnTop line shows its Color3 as one that isn't, unlike the other
+						// handles, recording 3d-draw/audit-adornments/2026-12-18-144153-efd1e4)
+						pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(1.0, 1.0, length), Geometry::Block, color, transparency, 1.0);
 					}
 				}
 				"WireframeHandleAdornment" => {
