@@ -1,5 +1,5 @@
-//! Lighting's properties against recordings of Studio 0.751.0.7511587 and 0.751.630.7511057 at graphics quality level 21, one scene a case: through its public API
-//! (studio-harness), or by maintainers with our own automation tool (studio-automation). No light from the sky's
+//! Lighting's properties against recordings of Studio 0.751.0.7511587 and 0.751.630.7511057 at graphics quality level 21, one scene a
+//! case: through its public API (studio-harness), or by maintainers with our own automation tool (studio-automation). No light from the sky's
 //! images reaches a surface that is read. The points were fixed from the scenes' geometry before any of them was recorded;
 //! recorded_light_tests.rs says how a level is read.
 
@@ -76,8 +76,8 @@ fn recorded_lighting_ambient_255_255_255() {
 
 /// Decides "Lighting.OutdoorAmbient (0, 0, 0)". Lighting.OutdoorAmbient: the hue applied to outdoor areas. Points: open
 /// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front.
-/// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-0/2026-12-18-143213-70ec12
-/// (studio-automation, take 1 read).
+/// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-0/2026-12-18-143213-70ec12 and
+/// 2026-12-18-160533-306296 (studio-automation, take 1 read).
 #[ignore = "known failing: 1 of 6 points differ: [-12, 0, 8]: [185.0, 184.0, 186.0], Studio [182.8, 181.9, 183.9]"]
 #[test]
 fn recorded_lighting_outdoorambient_0_0_0() {
@@ -95,7 +95,7 @@ fn recorded_lighting_outdoorambient_0_0_0() {
 /// Decides "Lighting.OutdoorAmbient (0, 0, 255)". Lighting.OutdoorAmbient: the hue applied to outdoor areas. Points: open
 /// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front.
 /// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-255/2026-12-18-143213-143b13
-/// (studio-automation, take 1 read).
+/// and 2026-12-18-160524-9c2def (studio-automation, take 1 read).
 #[ignore = "known failing: 1 of 6 points differ: [-12, 0, 8]: [185.0, 184.0, 219.0], Studio [182.8, 181.9, 218.0]"]
 #[test]
 fn recorded_lighting_outdoorambient_0_0_255() {
@@ -114,8 +114,8 @@ fn recorded_lighting_outdoorambient_0_0_255() {
 /// open floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block,
 /// front.
 /// Recording:
-/// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-255-255-255/2026-12-18-143213-3c1732
-/// (studio-automation, take 1 read).
+/// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-255-255-255/2026-12-18-143213-3c1732 and
+/// 2026-12-18-160516-b58b99 (studio-automation, take 1 read).
 #[test]
 fn recorded_lighting_outdoorambient_255_255_255() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
@@ -530,7 +530,7 @@ fn recorded_lighting_geographiclatitude_66_5() {
 /// Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's shadow
 /// at 14 o'clock; dark tile; red tile.
 /// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-90/2026-12-18-143213-036be1
-/// (studio-automation, take 1 read).
+/// and 2026-12-18-160605-fab2b4 (studio-automation, take 1 read).
 #[test]
 fn recorded_lighting_geographiclatitude_90() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 90.0f32.into())];
@@ -713,8 +713,8 @@ fn recorded_lighting_exposurecompensation_3() {
 /// inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its front edge;
 /// floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9 studs from its
 /// front edge; middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0/2026-12-18-143213-3c19e7
-/// (studio-automation, take 1 read).
+/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0/2026-12-18-143213-3c19e7 and
+/// 2026-12-18-160500-4f2cd1 (studio-automation, take 1 read).
 #[ignore = "known failing: 1 of 7 points differ: [-4.5, 0, 6.1]: [107.3, 106.4, 109.0], Studio [96.8, 96.2, 98.6]"]
 #[test]
 fn recorded_lighting_shadowsoftness_0() {
@@ -735,8 +735,8 @@ fn recorded_lighting_shadowsoftness_0() {
 /// inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its front edge;
 /// floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9 studs from its
 /// front edge; middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0-5/2026-12-18-143213-bf2ca0
-/// (studio-automation, take 1 read).
+/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0-5/2026-12-18-143213-bf2ca0 and
+/// 2026-12-18-160452-0391a7 (studio-automation, take 1 read).
 #[ignore = "known failing: 3 of 7 points differ: [-4.5, 0, 6.1]: [123.6, 122.7, 125.2], Studio [126.5, 125.8, 128.2]; [-4.5, 0, 6.35]: [158.6, 157.8, 160.2], Studio [160.6, 159.9, 162.2]; [-4.5, 0, 6.8]: [178.5, 177.7, 180.2], Studio [180.6, 179.6"]
 #[test]
 fn recorded_lighting_shadowsoftness_0_5() {
@@ -757,8 +757,8 @@ fn recorded_lighting_shadowsoftness_0_5() {
 /// inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its front edge;
 /// floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9 studs from its
 /// front edge; middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-1/2026-12-18-143213-164fc6
-/// (studio-automation, take 1 read).
+/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-1/2026-12-18-143213-164fc6 and
+/// 2026-12-18-160444-41ff7c (studio-automation, take 1 read).
 #[ignore = "known failing: 1 of 7 points differ: [-4.5, 0, 6.1]: [124.5, 123.6, 126.2], Studio [127.3, 126.4, 129.1]"]
 #[test]
 fn recorded_lighting_shadowsoftness_1() {
@@ -776,8 +776,8 @@ fn recorded_lighting_shadowsoftness_1() {
 
 /// Decides "Lighting.GlobalShadows false". Lighting.GlobalShadows: whether the sun's and moon's shadows are drawn. Points:
 /// middle of the slab's shadow at 14 o'clock; room, floor; floor 1 studs before the block; open floor, left; block, front.
-/// Recording: automation/3d-light/audit-lighting-globalshadows-lighting-globalshadows-false/2026-12-18-143213-d7120f
-/// (studio-automation, take 1 read).
+/// Recording: automation/3d-light/audit-lighting-globalshadows-lighting-globalshadows-false/2026-12-18-143213-d7120f and
+/// 2026-12-18-160557-0e6c5f (studio-automation, take 1 read).
 #[test]
 fn recorded_lighting_globalshadows_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GlobalShadows", false.into())];
@@ -795,7 +795,7 @@ fn recorded_lighting_globalshadows_false() {
 /// middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red tile.
 /// Recording:
 /// automation/3d-light/audit-lighting-prioritizelightingquality-lighting-prioritizelightingquality-false/2026-12-18-143213-0192cf
-/// (studio-automation, take 1 read).
+/// and 2026-12-18-160508-3ae821 (studio-automation, take 1 read).
 #[ignore = "known failing: 3 of 8 points differ: [-12, 0, 8]: [194.0, 193.0, 195.0], Studio [191.9, 191.0, 193.0]; [5, 0.2, 8]: [53.0, 53.0, 53.0], Studio [56.0, 56.0, 56.0]; [9, 0.2, 8]: [201.0, 27.0, 27.0], Studio [202.0, 30.0, 30.0]"]
 #[test]
 fn recorded_lighting_prioritizelightingquality_false() {
@@ -815,8 +815,8 @@ fn recorded_lighting_prioritizelightingquality_false() {
 /// Decides "Lighting.LightingStyle Soft". Lighting.LightingStyle: the style of the lighting. Points: open floor, left; open
 /// floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red
 /// tile.
-/// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-18-143213-5e3930
-/// (studio-automation, take 1 read).
+/// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-18-143213-5e3930 and
+/// 2026-12-18-160541-576c7a (studio-automation, take 1 read).
 #[ignore = "known failing: 3 of 8 points differ: [-12, 0, 8]: [194.0, 193.0, 195.0], Studio [191.9, 191.0, 193.0]; [5, 0.2, 8]: [53.0, 53.0, 53.0], Studio [56.0, 56.0, 56.0]; [9, 0.2, 8]: [201.0, 27.0, 27.0], Studio [202.0, 30.0, 30.0]"]
 #[test]
 fn recorded_lighting_lightingstyle_soft() {
@@ -837,7 +837,7 @@ fn recorded_lighting_lightingstyle_soft() {
 /// open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile;
 /// red tile.
 /// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-realistic/2026-12-18-143213-8356db
-/// (studio-automation, take 1 read).
+/// and 2026-12-18-160549-abb40e (studio-automation, take 1 read).
 #[ignore = "known failing: 3 of 8 points differ: [-12, 0, 8]: [194.0, 193.0, 195.0], Studio [191.9, 191.0, 193.0]; [5, 0.2, 8]: [53.0, 53.0, 53.0], Studio [56.0, 56.0, 56.0]; [9, 0.2, 8]: [201.0, 27.0, 27.0], Studio [202.0, 30.0, 30.0]"]
 #[test]
 fn recorded_lighting_lightingstyle_realistic() {

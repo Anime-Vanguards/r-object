@@ -1,5 +1,5 @@
-//! Post effects against recordings of Studio 0.751.630.7511057 at graphics quality level 21, one scene a case: through its public API
-//! (studio-harness), or (none in this file) by maintainers with our own automation tool (studio-automation). No light from the sky's
+//! Post effects against recordings of Studio 0.751.0.7511587 and 0.751.630.7511057 at graphics quality level 21, one scene a case:
+//! through its public API (studio-harness), or by maintainers with our own automation tool (studio-automation). No light from the sky's
 //! images reaches a surface that is read. The points were fixed from the scenes' geometry before any of them was recorded;
 //! recorded_light_tests.rs says how a level is read.
 
@@ -55,6 +55,14 @@ const LAYOUT_4: [Block; 13] = [
 	([3.6, 24.0, 0.5], [14.4, 0.0, -60.25], [60, 60, 60], 272),
 	([6.6, 44.0, 0.5], [35.2, 0.0, -110.25], [255, 255, 255], 272),
 	([6.6, 44.0, 0.5], [41.8, 0.0, -110.25], [60, 60, 60], 272),
+];
+/// Eye, target and vertical field of view
+const LAYOUT_5_CAMERA: ([f32; 3], [f32; 3], f32) = ([0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
+const LAYOUT_5: [Block; 4] = [
+	([1000.0, 0.2, 2000.0], [-491.5, 60.1, 0.0], [163, 162, 165], 272),
+	([1000.0, 0.2, 2000.0], [511.5, 60.1, 0.0], [163, 162, 165], 272),
+	([3.0, 0.2, 1000.0], [10.0, 60.1, -507.66], [163, 162, 165], 272),
+	([3.0, 0.2, 1000.0], [10.0, 60.1, 495.34], [163, 162, 165], 272),
 ];
 
 /// Decides "ColorCorrectionEffect.Brightness 0.3". ColorCorrectionEffect: Brightness, Contrast and Saturation adjust the
@@ -677,5 +685,81 @@ fn recorded_depthoffieldeffect_nearintensity_1() {
 		([37.84, 0.0, -110.0], [224.0, 224.0, 224.0]),
 		([39.16, 0.0, -110.0], [42.6875, 42.6875, 42.6875]),
 		([40.7, 0.0, -110.0], [42.5625, 42.5625, 42.5625]),
+	]);
+}
+
+/// Decides "SunRaysEffect.Intensity 0.05". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from
+/// the sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of
+/// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-05/2026-12-18-160909-049da2
+/// (studio-automation, take 1 read).
+#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [63.0, 69.2, 93.2], Studio [69.2, 75.9, 102.0]; [12.944, 60, -1.377]: [43.0, 47.0, 64.0], Studio [47.0, 51.9, 70.9]; [7.984, 60, -9.432]: [58.1, 64.1, 86.4], Studio [65.4, 71.6"]
+#[test]
+fn recorded_sunrayseffect_intensity_0_05() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Spread", 1.0f32).with_property("Intensity", 0.05f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
+		([12.016, 60.0, -2.883], [69.1875, 75.875, 102.0]),
+		([12.944, 60.0, -1.377], [47.0, 51.9375, 70.875]),
+		([7.984, 60.0, -9.432], [65.375, 71.625, 97.1875]),
+		([7.056, 60.0, -10.938], [44.1875, 48.8125, 67.0]),
+		([15.739, 60.0, -9.691], [50.9375, 55.5, 76.625]),
+		([20.644, 60.0, -12.711], [34.1875, 37.375, 51.1875]),
+	]);
+}
+
+/// Decides "SunRaysEffect.Intensity 0.5". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from
+/// the sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of
+/// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-5/2026-12-18-160917-188aff
+/// (studio-automation, take 1 read).
+#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [212.8, 219.6, 236.6], Studio [219.7, 225.2, 240.2]; [12.944, 60, -1.377]: [179.0, 188.0, 214.0], Studio [188.5, 197.1, 221.2]; [7.984, 60, -9.432]: [206.8, 214.1, 233.1], Stud"]
+#[test]
+fn recorded_sunrayseffect_intensity_0_5() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Spread", 1.0f32).with_property("Intensity", 0.5f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
+		([12.016, 60.0, -2.883], [219.6875, 225.1875, 240.1875]),
+		([12.944, 60.0, -1.377], [188.5, 197.125, 221.25]),
+		([7.984, 60.0, -9.432], [215.75, 221.9375, 238.0625]),
+		([7.056, 60.0, -10.938], [183.0, 191.4375, 217.0]),
+		([15.739, 60.0, -9.691], [195.1875, 203.4375, 225.25]),
+		([20.644, 60.0, -12.711], [156.1875, 165.3125, 195.125]),
+	]);
+}
+
+/// Decides "SunRaysEffect.Spread 0.1". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from the
+/// sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of the
+/// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-0-1/2026-12-18-160925-b94b03 (studio-automation,
+/// take 1 read).
+#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [220.8, 226.6, 240.9], Studio [229.9, 234.7, 245.8]; [12.944, 60, -1.377]: [126.5, 136.5, 168.0], Studio [143.0, 152.7, 184.2]; [7.984, 60, -9.432]: [214.9, 221.5, 237.7], Stud"]
+#[test]
+fn recorded_sunrayseffect_spread_0_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.25f32).with_property("Spread", 0.1f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
+		([12.016, 60.0, -2.883], [229.875, 234.6875, 245.8125]),
+		([12.944, 60.0, -1.377], [143.0, 152.6875, 184.25]),
+		([7.984, 60.0, -9.432], [226.625, 231.75, 244.3125]),
+		([7.056, 60.0, -10.938], [135.5625, 145.9375, 178.25]),
+		([15.739, 60.0, -9.691], [227.6875, 232.625, 244.6875]),
+		([20.644, 60.0, -12.711], [128.375, 137.25, 169.8125]),
+	]);
+}
+
+/// Decides "SunRaysEffect.Spread 1". SunRaysEffect: Intensity is the rays' strength, Spread how far they reach from the
+/// sun. Points: ceiling 14 degrees right of the sun; ceiling 20 degrees right of the sun; ceiling 14 degrees left of the
+/// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
+/// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-1/2026-12-18-160934-18cedb (studio-automation,
+/// take 1 read).
+#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [168.0, 177.6, 205.4], Studio [177.6, 186.2, 212.9]; [12.944, 60, -1.377]: [128.0, 138.0, 169.2], Studio [137.9, 147.9, 180.0]; [7.984, 60, -9.432]: [159.7, 169.4, 198.5], Stud"]
+#[test]
+fn recorded_sunrayseffect_spread_1() {
+	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
+	Case { camera: LAYOUT_5_CAMERA, parts: &LAYOUT_5, lighting, children: vec![InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.25f32).with_property("Spread", 1.0f32), InstanceBuilder::new("Sky").with_property("SunAngularSize", 60.0f32)] }.shows(&[
+		([12.016, 60.0, -2.883], [177.625, 186.1875, 212.9375]),
+		([12.944, 60.0, -1.377], [137.875, 147.875, 180.0]),
+		([7.984, 60.0, -9.432], [172.0, 181.1875, 208.375]),
+		([7.056, 60.0, -10.938], [132.0, 141.1875, 174.0]),
+		([15.739, 60.0, -9.691], [145.75, 155.625, 186.1875]),
+		([20.644, 60.0, -12.711], [105.75, 114.3125, 145.6875]),
 	]);
 }
