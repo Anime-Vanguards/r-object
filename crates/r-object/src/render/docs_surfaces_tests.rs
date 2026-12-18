@@ -815,6 +815,18 @@ fn a_surface_appearances_color_map_content_is_its_colour() {
 	assert_eq!(hue(look(&studio, bare, FRONT).at(0.5, 0.5)), 0);
 }
 
+/// SurfaceAppearance.TexturePackContent: "It is the backing storage for SurfaceAppearance.TexturePack: when the object is published, the
+/// engine bakes its individual texture maps into a single texture pack asset and stores the resulting reference here." An appearance
+/// that holds no map of its own and only this pack draws the pack's colour map.
+#[test]
+fn a_surface_appearances_texture_pack_content_holds_its_maps() {
+	let studio = Studio::without_an_install("appearance-texture-pack");
+	let green = studio.flat("green.dds", GREEN);
+	let pack = format!("<roblox>\n  <texturepack_version>2</texturepack_version>\n  <alphamode>0</alphamode>\n  <tiling>1</tiling>\n  <color>{}</color>\n</roblox>\n", green.as_str());
+	let pack = studio.file("pack.xml", pack.as_bytes());
+	assert_eq!(hue(look(&studio, card(&studio, appearance().with_property("TexturePackContent", content(&pack))), FRONT).at(0.5, 0.5)), 1);
+}
+
 /// SurfaceAppearance.Color: "Applies a tint to your existing colormap." A yellow map under a cyan tint is green.
 #[test]
 fn a_surface_appearances_color_tints_its_map() {
