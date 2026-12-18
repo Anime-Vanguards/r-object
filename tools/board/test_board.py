@@ -131,6 +131,19 @@ class Scripts(unittest.TestCase):
 			self.assertIn("return build(CONTEXT)", script)
 
 
+class Places(unittest.TestCase):
+	def test_a_place_case_is_keyed_by_its_file_and_drawn_from_it(self):
+		case = next(c for c in board.all_cases() if c.get("place_file"))
+		self.assertEqual(case["scene"], "place")
+		self.assertTrue((board.PLACES / case["place_file"]).exists())
+		key = board.case_key(case)
+		with tempfile.TemporaryDirectory() as folder:
+			other = Path(folder) / case["place_file"]
+			other.write_bytes((board.PLACES / case["place_file"]).read_bytes() + b" ")
+			with mock.patch.object(board, "PLACES", Path(folder)):
+				self.assertNotEqual(board.case_key(case), key, "the key covers the place file's bytes")
+
+
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 

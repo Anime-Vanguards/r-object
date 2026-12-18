@@ -26,6 +26,9 @@ def cases():
 		out.append(case(f"box-in-box-{mat}", world=[floor(), part(Color=c3(0.2, 0.8, 1), Transparency=0.6,
 			Material=e(f"Material.{mat}"), Size=v3(4, 4, 4), CFrame=cf(0, 2, 0)), part(Color=c3(1, 0.5, 0), Transparency=0.3,
 			Size=v3(2, 2, 2), CFrame=cf(0, 2, 0, 0, 30, 0))], cam=camera((5, 4, 7), (0, 2, 0), 50)))
+	# the crossed SmoothPlastic panes as a saved place, the blue one first in the file (and, in its XML, with the higher
+	# referent): parts tied in distance and size draw the one made first on top, and from a place that is the file's order
+	out.append(case("crossed-from-place", place_file="crossed-from-place.rbxlx", cam=FRONT))
 	out.append(case("ball-through-pane", world=[floor(), pane((0.9, 0.9, 0.9), 0, 0.5), part(Shape=e("PartType.Ball"),
 		Color=c3(1, 0.2, 0.2), Transparency=0.5, Size=v3(3, 3, 3), CFrame=cf(0, 2, 0))], cam=FRONT))
 	out.append(case("camera-in-transparent-part", world=[floor(), part(Color=c3(0.3, 0.6, 1), Transparency=0.5,

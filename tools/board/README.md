@@ -135,3 +135,8 @@ A group is a module in `groups/` with `TITLE`, `ORDER` and `cases()`; `kit.py` h
 `floor`, `inst`, `lighting`, `camera`, typed values). Most cases use the generic scene (`scenes/world.luau`): Lighting
 pairs, then instance specs, then calls. A scene with its own builder lives in `scenes/`. Scenes are synthetic or use
 public catalog assets by id. A case's name is its file name: letters, digits, `.`, `_` and `-`.
+
+A case can also be a saved place (`case(..., place_file="<name>.rbxlx")`, the file in `places/`): its Workspace is the
+scene, made as the place loads. `scenes/place.luau` resets everything else as `board.reset` does and leaves the Workspace's
+parts alone, and r-object draws the place file itself, so the case checks how r-object reads a place too. The case's key
+covers the file's bytes.

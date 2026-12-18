@@ -29,6 +29,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SCENES = HERE / "scenes"
+# Place files a case's scene is (kit.case place_file)
+PLACES = HERE / "places"
 GROUPS = HERE / "groups"
 CACHE = Path(os.environ.get("BOARD_CACHE", "board-cache"))
 RUNS = Path(os.environ.get("BOARD_RUNS", "board-runs"))
@@ -117,6 +119,8 @@ def case_key(c):
 		"camera": c["camera"], "size": c["size"], "quality": c["quality"], "settle": c["settle"], "frames": c["frames"]}
 	if "time" in c:
 		body["time"] = c["time"]
+	if c.get("place_file"):
+		body["place_file"] = hashlib.sha256((PLACES / c["place_file"]).read_bytes()).hexdigest()
 	if c.get("gui"):
 		body["gui"] = True
 	return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
@@ -335,7 +339,9 @@ def render_case(c, r_object, out):
 	for old in (png, given, d / f"{c['key']}.errors.json"):
 		old.unlink(missing_ok=True)
 	script.write_text(text, encoding="utf-8")
-	cmd = [r_object, "render", str(script), *args, "--out", str(vdir), "--json"]
+	# (a case whose scene is a place file: r-object draws the file itself, the place as it loads; its key covers the file)
+	source_file = PLACES / c["place_file"] if c.get("place_file") else script
+	cmd = [r_object, "render", str(source_file), *args, "--out", str(vdir), "--json"]
 	if place:
 		(d / f"{c['key']}.materials.rbxlx").write_text(place, encoding="utf-8")
 		cmd += ["--materials-from", str(d / f"{c['key']}.materials.rbxlx")]
