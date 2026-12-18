@@ -131,6 +131,21 @@ names itself.
 Before every scene `board.reset` (in `scenes/_board.luau`) empties the Workspace, Lighting and MaterialService and puts
 back every Lighting property a case may set. A case that sets one the reset does not put back is refused.
 
+### Classes of difference
+
+A scene matches only when every cause of its differences is put right, so a fix to one cause seldom flips a scene on its
+own. `classes.py` shows which causes a build still gets wrong, over a fixed sample of 100 scenes (`classes-sample.json`):
+
+```
+python tools/board/classes.py --r-object <r-object.exe> --run <name>
+```
+
+It draws each scene as `render` does, and again without shadows, without ambient occlusion and with part ids, and puts
+every pixel past the floor in one class: sun shadow, AO, open floor, sky, part edges or part faces (the order and the tests
+are in its header). For each class it prints the pixels, how many scenes would match with that class alone put right (the
+recorded pixels put in), how many that class alone keeps from matching once everything else is right, and the scenes with
+the most of it. A change that cuts its class's pixels and the scenes it blocks is progress, whether or not a scene flips.
+
 ## Writing cases
 
 A group is a module in `groups/` with `TITLE`, `ORDER` and `cases()`; `kit.py` has the helpers (`case`, `part`,

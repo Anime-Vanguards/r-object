@@ -312,7 +312,9 @@ def gui_mismatch(c, guis):
 	return None
 
 
-def render_case(c, r_object, out):
+def render_case(c, r_object, out, extra=(), extra_env=None):
+	"""Draws case `c` with `r_object` into `out`; `extra` adds command-line options and `extra_env` environment settings
+	(classes.py draws the same view without shadows, without AO and with part ids)."""
 	d = out / c["group"]
 	d.mkdir(parents=True, exist_ok=True)
 	png = d / f"{c['key']}.png"
@@ -335,11 +337,15 @@ def render_case(c, r_object, out):
 	if c.get("time") is not None:
 		args += ["--time", repr(c["time"])]
 	args += lighting_sets(c)
+	args += list(extra)
 	# r-object's side of a case is not all in its key (the script's chrome, the playback sets), so a frame is drawn again
 	# when what r-object would be given now differs from what it was given then
 	given = d / f"{c['key']}.given.json"
 	now = {"script": text, "args": args, "place": place or ""}
 	env = r_object_env(c)
+	if extra_env:
+		env.update(extra_env)
+		now["env"] = dict(sorted(extra_env.items()))
 	if c.get("gui"):
 		now["r_interface"] = [env["R_OBJECT_R_INTERFACE"], env["R_INTERFACE_BIN"]]
 	if png.exists() and given.exists() and json.loads(given.read_text(encoding="utf-8")) == now:

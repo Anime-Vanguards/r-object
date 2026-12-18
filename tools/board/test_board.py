@@ -210,5 +210,55 @@ class Score(unittest.TestCase):
 		self.assertEqual(self.score(other=lambda frame: noise)["status"], "varies")
 
 
+class Classes(unittest.TestCase):
+	"""classes.py on a made-up frame: sky above a floor (part 1) with a block (part 2) on it, each class wrong in a patch."""
+
+	def frames(self):
+		import numpy as np
+		base = np.full((180, 320, 3), 150, dtype=np.int16)
+		ids = np.ones((180, 320), dtype=np.int64)
+		ids[:60] = 0
+		ids[80:140, 100:160] = 2
+		r = base.copy()
+		patches = {"sun shadow": (slice(150, 170), slice(200, 260), -10), "AO": (slice(141, 147), slice(100, 160), -10),
+			"open floor": (slice(100, 110), slice(250, 300), 5), "sky": (slice(10, 20), slice(10, 50), 5),
+			"part faces": (slice(100, 110), slice(120, 140), 5)}
+		for ys, xs, step in patches.values():
+			r[ys, xs] += step
+		noshadow, noao = r.copy(), r.copy()
+		ys, xs, _ = patches["sun shadow"]
+		noshadow[ys, xs] = base[ys, xs]
+		ys, xs, _ = patches["AO"]
+		noao[ys, xs] = base[ys, xs]
+		return base, r, noshadow, noao, ids, patches
+
+	def test_each_patch_takes_its_class(self):
+		import classes
+		base, r, noshadow, noao, ids, patches = self.frames()
+		cls = classes.classify(r, noshadow, noao, ids, {1})
+		for name, (ys, xs, _) in patches.items():
+			self.assertEqual(int(cls[ys, xs][2, 2]), classes.CLASSES.index(name), name)
+		self.assertEqual(int(cls[80, 130]), classes.CLASSES.index("part edges"))
+		# (the floor beside a part stays the floor's; the sky's row at the horizon is the floor's silhouette)
+		self.assertEqual(int(cls[79, 130]), classes.CLASSES.index("open floor"))
+		self.assertEqual(int(cls[59, 130]), classes.CLASSES.index("part edges"))
+
+	def test_the_oracle_names_the_class_that_keeps_a_scene_from_matching(self):
+		import classes
+		base, r, noshadow, noao, ids, patches = self.frames()
+		cls = classes.classify(r, noshadow, noao, ids, {1})
+		status, past = classes.judge([base, base], r)
+		self.assertEqual(status, "differs")
+		alone, blocks = classes.oracle([base, base], r, cls, past)
+		self.assertFalse(any(alone.values()))
+		self.assertEqual({name for name, b in blocks.items() if b}, set(patches))
+		only_shadow = base.copy()
+		ys, xs, step = patches["sun shadow"]
+		only_shadow[ys, xs] += step
+		status, past = classes.judge([base, base], only_shadow)
+		alone, blocks = classes.oracle([base, base], only_shadow, cls, past)
+		self.assertEqual((alone["sun shadow"], blocks["sun shadow"], blocks["AO"]), (True, True, False))
+
+
 if __name__ == "__main__":
 	unittest.main()
