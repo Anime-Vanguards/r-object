@@ -14706,11 +14706,11 @@ mod pipeline_tests {
 mod coplanar_tests {
 	use super::*;
 
-	/// Where two opaque faces share a plane, the part further along +X shows, whichever was made first (prepared::draw_order:
-	/// a Roblox client's choice in the board's coplanar order-* pairs); two parts in one place keep the scene's order, the
-	/// later shown.
+	/// Where two opaque faces share a plane, the part in the world cell further along +X shows, whichever was made first;
+	/// within one cell the part made last (prepared::draw_order: a Roblox client's choice in the board's coplanar order-*
+	/// pairs, the panels at -1 and +1 either side of the cell edge at 0, those at +5 and +7 and at -21 and -19 inside one).
 	#[test]
-	fn coplanar_faces_show_the_part_further_along_x_whatever_the_order() {
+	fn coplanar_faces_show_the_part_in_the_cell_further_along_x_or_the_one_made_last() {
 		let state = std::env::temp_dir().join(format!("r-object-coplanar-test-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let gpu = crate::render::test_gpu();
@@ -14719,7 +14719,7 @@ mod coplanar_tests {
 		let environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
 		// straight at two 4-stud panels whose front faces lie at z = 0, overlapping from x = -1 to 1
 		let size = 64u32;
-		let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0, 0.0, 0.0], fov: 30.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let request = |x: f32| ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [x, 0.0, 12.0], target: [x, 0.0, 0.0], fov: 30.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 		let red = |x: f32, depth: f32| crate::scene::build::PartSpec { name: "Red".into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, -depth / 2.0)), size: Vec3::new(4.0, 4.0, depth), color: [230, 40, 25], cast_shadow: false, ..Default::default() };
 		let blue = |x: f32, depth: f32| crate::scene::build::PartSpec { name: "Blue".into(), color: [25, 75, 240], ..red(x, depth) };
 		let middle = |specs: &[crate::scene::build::PartSpec]| -> [u8; 3] {
@@ -14729,16 +14729,26 @@ mod coplanar_tests {
 			}
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			scene.environment = environment.clone();
-			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			let look = (specs[0].cframe.translation.x + specs[1].cframe.translation.x) / 2.0;
+			let (images, _) = renderer.render(&scene, std::slice::from_ref(&request(look))).unwrap();
 			let pixel = &images[0].rgba[(((size / 2) * size + size / 2) * 4) as usize..][..3];
 			[pixel[0], pixel[1], pixel[2]]
 		};
 		let shows_blue = |pixel: [u8; 3]| pixel[2] > pixel[0] + 40;
+		// either side of the cell edge at x = 0: the +X panel
 		for (red_x, blue_x, blue_depth) in [(-1.0, 1.0, 0.4), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0)] {
 			for blue_first in [false, true] {
 				let (r, b) = (red(red_x, 0.4), blue(blue_x, blue_depth));
 				let pixel = middle(&if blue_first { [b, r] } else { [r, b] });
 				assert_eq!(shows_blue(pixel), blue_x > red_x, "red at x {red_x}, blue at x {blue_x} {blue_depth} deep, blue made first {blue_first}: {pixel:?}");
+			}
+		}
+		// inside one cell: the one made last
+		for (red_x, blue_x) in [(5.0, 7.0), (-21.0, -19.0)] {
+			for blue_first in [false, true] {
+				let (r, b) = (red(red_x, 0.4), blue(blue_x, 0.4));
+				let pixel = middle(&if blue_first { [b, r] } else { [r, b] });
+				assert_eq!(shows_blue(pixel), !blue_first, "red at x {red_x}, blue at x {blue_x}, blue made first {blue_first}: {pixel:?}");
 			}
 		}
 		// in one place: the later

@@ -932,15 +932,18 @@ impl Layout {
 }
 
 /// The order parts' draws go down in, and so which of two opaque faces in one plane shows where they overlap: the later
-/// draw, as the depth test keeps the later of equal depths. A Roblox client shows the same face whichever part was
-/// made first where their centres differ along X: the one further along +X (the scene board's coplanar group:
-/// 10 pairs of panels whose overlapping front faces share a plane, each made in both orders, the +X panel in every
-/// one in two sessions of a 0.747 client; notes/render.md "Coplanar faces"). Parts with their centres at one X (two
-/// in one place) keep the order of the scene, the later over the earlier, as the client draws them.
+/// draw, as the depth test keeps the later of equal depths. A Roblox client draws the parts of one world cell
+/// ([`super::culling::CLUSTER_CELL`] along X: 128 studs from 0) in the order they were made and the cells along +X after
+/// those before them (the scene board's coplanar group, two sessions each: panels at X -1 and +1, either side of the cell
+/// edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21 and -19,
+/// each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
+/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides.
 pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
-	let along = |part: &PreparedPart| part.draws.first().map_or(f32::NEG_INFINITY, |draw| draw.center.x);
-	let mut order: Vec<(f32, usize)> = parts.iter().enumerate().map(|(index, part)| (along(part), index)).collect();
-	order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+	let cell = |part: &PreparedPart| {
+		part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite()).map_or(i64::MIN, |x| x.floor() as i64)
+	};
+	let mut order: Vec<(i64, usize)> = parts.iter().enumerate().map(|(index, part)| (cell(part), index)).collect();
+	order.sort_unstable();
 	order.into_iter().map(|(_, index)| index).collect()
 }
 
