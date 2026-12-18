@@ -3,12 +3,12 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-materials": {
-			"commit": "dbe6743608c31665b7095a725fe096967908da52",
+			"commit": "1e9e60fcc8338f1b27814c64b55148ddac113af7",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-18",
 			"sources": {
-				"crates/r-object/src": "c00121725494072bdc797b9e614a7ab0b0b9f02e3e8c69d8980d01adbefe9c36",
+				"crates/r-object/src": "e9c568eddd64dd32f5a18c370c52e29ce6d34361daf1f235d71a9fbed6e3f860",
 				"crates/r-object/shaders": "92c5e1ac7b6776b114ff5600986737185b8976570d5df64029d69c1a523ac89e",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
