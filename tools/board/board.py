@@ -374,6 +374,9 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		now["env"] = dict(sorted(extra_env.items()))
 	if c.get("gui"):
 		now["r_interface"] = [env["R_OBJECT_R_INTERFACE"], env["R_INTERFACE_BIN"]]
+	# (the engine that runs a .luau case's script is part of what r-object is given: a frame drawn with another one is drawn again)
+	if env.get("R_OBJECT_R_ENGINE"):
+		now["r_engine"] = env["R_OBJECT_R_ENGINE"]
 	if png.exists() and given.exists() and json.loads(given.read_text(encoding="utf-8")) == now:
 		return c, None
 	for old in (png, given, d / f"{name}.errors.json"):
