@@ -63,6 +63,15 @@ flat whatever its Graphics Quality slider, with Use2022Materials on and the came
 grain), so the surfaces and materials groups; parts made with EditableMesh or SmoothingAngle (not at identity 2); and moving
 textures (no frame clock).
 
+### Takes recorded before their textures loaded
+
+The recorder's asset wait covered only some material packs (2026-12-19), so a take of a textured scene can be recorded
+mid-load: the same scene sharp in one take and blurred or flat in the other (Concrete 7.04 against 3.18 at close range). Such
+takes do not stand for the client. A scene whose own parts use a textured material (`places_textures`) has its takes' fine
+detail compared first: the spread of each take's grey minus its 5 x 5 box blur (`fine_detail`). When the highest is more than
+`TAKES_DETAIL_AGREE` (1.25) times the lowest, the scene is listed apart, "takes disagree", and recorded again; with one take,
+"one take, load not confirmed". It is not counted as a miss either way.
+
 ### When the client varies
 
 The client places some 2022 material textures anew in every session: take 2 is take 1 shifted (Cobblestone by 97,79

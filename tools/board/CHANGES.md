@@ -2,6 +2,42 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: takes recorded before their textures loaded set apart; the window fit for texture placement only
+
+Scenes: 305 of 3,180 → 240 of 3,144 (listed apart: 571 → 607). Each change below; a scene is counted under the first that
+applies, in this order:
+
+- **Takes that disagree on texture detail set apart.** The recorder waited for the textures of Metal, Glass and Foil only, so a
+  take of a scene in another textured material could be recorded before they loaded: sharp in one take, flat in the other. A
+  textured scene's takes are now compared on fine detail (the spread of the frame minus a 2 px blur); 91 scenes whose highest
+  is more than 1.25 times their lowest are listed apart and recorded again: 50 that matched, 36 that differed, 5 newly
+  recorded. In 38 of them one take shows under a third of the other's detail (grazing/far-Pavement-80: 10.23 against 0.18;
+  every disagreeing material variant has one take at 1.48, plain Plastic's), so a match against such a pair took the flat take into the floor
+  and proved little. A textured scene with one take reads "one take, load not confirmed".
+- **R15 clothing set apart.** The client's two takes of 29 R15 avatars disagree on their clothing (likely one taken before it was
+  composited): listed apart until two takes agree. 2 had matched.
+- **The window fit judges texture placement only.** A scene whose takes differ on more than 5 % of the pixels is judged window by
+  window, at any shift, because the client places a textured material anew in each session. A spot check of the 117 scenes it
+  decided found 98 placing textures and 19 with other causes (14 moving, 3 offset as a whole, 2 avatars). Only scenes whose own
+  parts use a textured material (not Glass) or a MaterialVariant with its own texture map are fitted now; the others count as
+  not matching until they can be scored strictly: 16 animated-texture scenes that matched now differ.
+- **A detail check on the fit.** A flat window fits a flat patch anywhere, so r-object's fine detail where the takes vary must lie
+  within 0.5 times the takes' lowest and 1.5 times their highest. The bounds were set after the spot check (they flag its misses)
+  and are tested on the next recordings without retuning: 2 Grass scenes that matched now differ, as do 3 shiny Compatibility
+  scenes scored for the first time.
+- **Emitters drawn at the moment their take is kept.** r-object drew the moment the script built a scene, before Fire, Smoke,
+  Sparkles or a ParticleEmitter had emitted anything (68 of 69 effects scenes drew no particle). A scene that builds an emitter
+  is now drawn at its kept frame's time: 150 redrawn, 5 more match (three particle orientations, fire-far-60 and fire-far-200).
+- **More scenes recorded.** 48 scenes got their second take (trusses among them), and 5 more vary for reasons other than texture
+  placement (terrain and water, which r-object does not draw, and a material variant that overrides Plastic): all differ.
+- **Every Compatibility-lit scene scored against Studio Edit.** The other 29 have their two Edit takes now: all differ.
+- **ShadowMap scenes back apart.** The 12 Soft ShadowMap scenes of the technology group released provisionally go back apart:
+  their highlights differ from Studio Edit's. Each had one take, so no count changes.
+- **Three flipbooks set apart.** A flipbook emitted from a Part spawns its particles at random places in each session, so the 3
+  such scenes are listed apart until they are emitted from an Attachment.
+- **Texture load marked.** Scenes in 2022 textured materials other than Metal, Glass and Foil (494) carry "texture load
+  unverified" on their verdict until the recorder waits for those textures too: 74 of the 240 matches.
+
 ## 2026-12-19: scored on r-object 9fb7debb, with more scenes judged and two drawing fixes
 
 Scenes: 259 of 2,799 → 305 of 3,180 (listed apart: 952 → 571). Each change below, in that order:

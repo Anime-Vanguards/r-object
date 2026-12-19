@@ -738,6 +738,23 @@ def places_textures(c):
 	return bool(found & TEXTURED_MATERIALS or variants & textured)
 
 
+# Takes of a textured scene agree when their fine detail (fine_detail) is within this ratio of each other (OBJ-SURF-2's measure;
+# a take recorded before its textures loaded measured 2-5x less at close range, 12-19)
+TAKES_DETAIL_AGREE = 1.25
+
+
+def fine_detail(img):
+	"""The spread (standard deviation) of a frame's grey minus its 5 x 5 box blur (a 2 px blur): how much texture detail it shows."""
+	import numpy as np
+	g = img.astype(np.float64) @ np.array(LUMA)
+	p = np.pad(g, 2, mode="edge")
+	c = p.cumsum(0).cumsum(1)
+	c = np.pad(c, ((1, 0), (1, 0)))
+	h, w = g.shape
+	box = (c[5:5 + h, 5:5 + w] - c[:h, 5:5 + w] - c[5:5 + h, :w] + c[:h, :w]) / 25
+	return float((g - box).std())
+
+
 def detail(img, mask):
 	"""The mean absolute Laplacian of a frame's grey over `mask`: how much fine detail it draws there."""
 	import numpy as np
@@ -824,7 +841,8 @@ def score_case(c, run, held=None):
 	if len(tk) < 2:
 		out["status"] = "uncaptured"
 		if len(tk) == 1:
-			out["reason"] = "its second take is still to be recorded"
+			out["reason"] = ("one take, its textures' load not confirmed: a second take is still to be recorded" if places_textures(c)
+				else "its second take is still to be recorded")
 		return out
 	moving = [t.stem for t in tk if not json.loads(t.with_suffix(".json").read_text()).get("settled", True)]
 	if moving:
@@ -839,6 +857,14 @@ def score_case(c, run, held=None):
 		out.update(status="differs", reason="r-object drew nothing (render failed)")
 		return out
 	frames = [load_frame(c, p) for p in tk]
+	# (a textured scene whose takes disagree on fine detail had one captured before its textures loaded: set apart, not a miss;
+	# 12-19, OBJ-SURF-2 and the coordinator: the recorder's asset wait covered only Metal, Glass and Foil)
+	if held is None and places_textures(c):
+		fine = [fine_detail(f) for f in frames]
+		if min(fine) <= 0 or max(fine) / min(fine) > TAKES_DETAIL_AGREE:
+			out.update(status="excluded", reason=f"the client's takes disagree on texture detail ({', '.join(f'{d:.2f}' for d in fine)}): "
+				"one was likely taken before its textures loaded, so it is recorded again", takesDetail=[round(d, 2) for d in fine])
+			return out
 	h, w, _ = frames[0].shape
 	r = load_frame(c, png)
 	if r.shape != frames[0].shape:
@@ -1116,7 +1142,9 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"lowest and {DETAIL_HIGH:g} times their highest. A scene whose takes differ that much for another reason (moving "
 	"content, or content that differs between sessions) is not decided by windows and counts as not matching. The "
 	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
-	"a spot check of the window-fit matches, and are tested on the next recordings.")
+	"a spot check of the window-fit matches, and are tested on the next recordings. A textured scene whose takes differ in "
+	f"fine detail by more than {round((TAKES_DETAIL_AGREE - 1) * 100)} %, or that has one take, is listed apart: one take was "
+	"likely recorded before its textures loaded.")
 
 
 def client_check(path, results):

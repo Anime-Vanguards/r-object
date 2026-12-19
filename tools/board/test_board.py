@@ -218,6 +218,14 @@ class Score(unittest.TestCase):
 		self.assertFalse(board.places_textures({"context": {"world": [dict(variant, props=[["Name", "V"]]), part]}}))
 		self.assertFalse(board.places_textures({"context": {"world": [part]}}))
 
+	def test_textured_takes_that_disagree_on_detail_are_set_apart(self):
+		import numpy as np
+		noise = np.random.default_rng(1).integers(0, 256, (180, 320, 3), dtype=np.uint8)
+		apart = self.score(other=lambda frame: noise, material="Concrete")
+		self.assertEqual((apart["status"], len(apart["takesDetail"])), ("excluded", 2))
+		self.assertIn("load not confirmed", self.score(takes=1, material="Concrete")["reason"])
+		self.assertEqual(self.score(material="Concrete")["status"], "matches", "takes that agree are scored as before")
+
 
 class Classes(unittest.TestCase):
 	"""classes.py on a made-up frame: sky above a floor (part 1) with a block (part 2) on it, each class wrong in a patch."""
