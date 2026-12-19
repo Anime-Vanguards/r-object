@@ -1,9 +1,12 @@
-//! Glass against a Roblox 0.747 client's frames (fixtures/glass-client.luau; notes/materials.md "Glass"): the
-//! sky it reflects by its own Fresnel whatever EnvironmentSpecularScale and tinted by its colour, the light
-//! opaque Glass gives up at grazing angles, its Reflectance's mirror image whatever the light, the sky in
-//! place of a Glass MeshPart's vertex alpha, the push off the view's axis, and no refraction below graphics
-//! quality level 16. Each scene has a uniform white or black Sky of its own (8 x 8 file faces), so nothing
-//! waits on Roblox's built-in textures.
+//! Glass (notes/materials.md "Glass"): the sky it reflects by its own Fresnel whatever EnvironmentSpecularScale and tinted
+//! by its colour, the light opaque Glass gives up at grazing angles, its Reflectance's mirror image whatever the light, the
+//! sky in place of a Glass MeshPart's vertex alpha, the push off the view's axis, and no refraction below graphics quality
+//! level 16. Each scene has a uniform white or black Sky of its own (8 x 8 file faces), so nothing waits on Roblox's
+//! built-in textures. The refraction is held to recordings maintainers made with our own automation tool
+//! (studio-automation) of a Roblox Studio 0.751.0.7511587 client at identity 2, 512 x 348, under a black sky (a built-in
+//! black texture of Studio's on every face), at graphics quality levels 21 and 15; two takes in fresh sessions
+//! (automation/rules/glass: level 21 2026-12-19-mxu5q3uk and 2026-12-19-mxu6z4jn, level 15 2026-12-19-mxu6zlxi and
+//! 2026-12-19-mxu7015n; their largest changes 166 and 164, 182 and 182, 3 and 3).
 
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -82,7 +85,10 @@ fn ball(model: &mut ModelBuilder, name: &str, color: [u8; 3], transparency: f32)
 /// Reflectance's mirror image reads the same lit by Ambient alone as on a face no light reaches; a Glass
 /// MeshPart whose vertex alpha is 0 shows the sky in its place before a black wall. Before, the sky's
 /// reflection scaled with EnvironmentSpecularScale and took no tint, opaque Glass shaded as SmoothPlastic,
-/// the mirror was lit by half the diffuse light, and the MeshPart drew as opaque black Glass.
+/// the mirror was lit by half the diffuse light, and the MeshPart drew as opaque black Glass. Not measured: the client's
+/// opaque Glass floor under the PointLight differs between two fresh takes (44 % of its pixels, up to 27 of 255), and the
+/// parts that reflect a white sky wait for a sky the client draws uniformly white (an EditableImage skybox draws Roblox's
+/// default sky).
 #[test]
 fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 	let bench = Bench::new("shading");
@@ -155,7 +161,9 @@ fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 
 /// What Glass shows behind it moves off the view's axis (a pane facing the camera 10 studs aside moves the
 /// stripes behind it, where before nothing moved), and nothing moves below graphics quality level 16 (a Ball
-/// over stripes shows them as they are beside it).
+/// over stripes shows them as they are beside it). The client under a black sky (views pane-aside-10, ball-stripes-l21,
+/// ball-stripes-l15): the largest change 164-166 of 255 through the off-axis pane, 182 through the Ball at level 21,
+/// 3 at level 15.
 #[test]
 fn glass_moves_what_is_behind_it_off_axis_and_only_from_quality_16() {
 	let bench = Bench::new("refraction");
@@ -175,26 +183,26 @@ fn glass_moves_what_is_behind_it_off_axis_and_only_from_quality_16() {
 	let mut model = ModelBuilder::new("Pane");
 	stripes(&mut model, 0.0);
 	model.part(&PartSpec { name: "Pane".into(), size: Vec3::new(3.0, 3.0, 0.2), color: [255, 255, 255], material: GLASS, transparency: 0.7, cast_shadow: false, ..Default::default() });
-	let scene = bench.scene(model, true, |env| env.ambient = Vec3::splat(0.7));
+	let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
 	let (eye, target) = camera(10.0);
 	let image = bench.image(&scene, eye, target, 40.0, width, height, None);
 	// the pane spans 48 px round 160 px from the middle (either side is looked at); its rows through the
 	// middle against rows above it
 	let side = |middle: u32| moved(&image, height / 2, height / 2 - 40, middle - 18, middle + 18);
 	let off_axis = side(256 + 160).max(side(256 - 160));
-	assert!(off_axis > 60.0, "the stripes behind an off-axis pane move: the largest change {off_axis}");
+	assert!(off_axis > 60.0, "the stripes behind an off-axis pane move: the largest change {off_axis}, the client 164-166");
 
 	// a 6-stud Ball at Transparency 0.7 on the view's axis at quality levels 15 and 21
 	let mut model = ModelBuilder::new("Ball");
 	stripes(&mut model, 0.0);
 	ball(&mut model, "Ball", [255, 255, 255], 0.7);
-	let scene = bench.scene(model, true, |env| env.ambient = Vec3::splat(0.7));
+	let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
 	let (eye, target) = camera(0.0);
 	let low = bench.image(&scene, eye, target, 40.0, width, height, Some(15));
 	let top = bench.image(&scene, eye, target, 40.0, width, height, Some(21));
 	// the Ball is 96 px across: the middle half of its row against the row 70 px above it
 	let still = moved(&low, height / 2, height / 2 - 70, 256 - 24, 256 + 24);
 	let bent = moved(&top, height / 2, height / 2 - 70, 256 - 24, 256 + 24);
-	assert!(still < 30.0, "below level 16 the Ball shows the stripes as they are: the largest change {still}");
-	assert!(bent > 60.0, "from level 16 it bends them: the largest change {bent}");
+	assert!(still < 30.0, "below level 16 the Ball shows the stripes as they are: the largest change {still}, the client 3");
+	assert!(bent > 60.0, "from level 16 it bends them: the largest change {bent}, the client 182");
 }
