@@ -78,7 +78,9 @@ part drawn with maps (any material but `FLAT_FREE`: SmoothPlastic, Neon, Glass, 
 MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scenes marked texture load unverified
 (`score --unverified`: the recorder's per-take rule, `unverifiedForTake`, over each scene's own takes) are gated the same way.
 A scene that draws a MaterialVariant (`score --variants-unverified`, or a take's `material_variants_unverified`) may not
-match at all until the recorder checks a variant's own images: a match is listed apart, a miss stays a miss, marked. That
+match at all until the recorder checks a variant's own images: a match is listed apart, a miss stays a miss, marked. A miss
+in a material whose texture files the recorder's map does not hold yet (`score --texture-pending`) is marked "texture pending":
+it stays in the count, and the page says how many may be the reference's misses rather than r-object's. That
 holds the takes to flatness, not to r-object's own textures. A scene below it, or whose floor was not drawn, may not match:
 a match is listed apart as "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
 since the floor cannot tell loaded takes from flat ones well enough to move a miss out of the count (on 88 scenes whose takes

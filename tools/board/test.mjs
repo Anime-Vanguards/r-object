@@ -109,6 +109,8 @@ test('misses whose reference texture load is unverified stay in the count, with 
 	]));
 	assert.deepEqual(category.groups.map((g) => [g.match, g.total]), [[1, 2], [0, 1]]);
 	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are scored against takes whose textures may not have loaded .* without them, 1 of 2 scenes match \(50 %\)\.$/);
+	const pending = boardCategory(board([scene('shapes', 'wedge', { status: 'differs', pastShare: 0.3, tiles: both, near: false, texturePending: ['Wood'] })])).category;
+	assert.match(pending.how.at(-1), /^1 of the 1 scenes that differ draw a material whose texture files the recorder does not map yet \(texture pending\)/);
 });
 
 test('the rule\'s check on the client itself is stated beside it, on the scenes held out of its calibration', () => {

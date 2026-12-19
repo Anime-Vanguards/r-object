@@ -1178,6 +1178,7 @@ def cmd_score(a):
 	unverified = set(json.loads(Path(a.unverified).read_text(encoding="utf-8"))) if a.unverified else set()
 	UNVERIFIED.clear()
 	UNVERIFIED.update(unverified)
+	pending = json.loads(Path(a.texture_pending).read_text(encoding="utf-8")) if a.texture_pending else {}
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
 	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
@@ -1194,6 +1195,12 @@ def cmd_score(a):
 			res["textureLoad"] = "unverified"
 			if res["status"] == "differs" and not res.get("reason") and c["key"] not in notes:
 				res["reason"] = "texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+		# (a miss in a material whose texture files the recorder's map does not hold yet: texture pending, not a renderer miss;
+		# still counted, score --texture-pending)
+		if c["key"] in pending and res.get("status") == "differs":
+			res["texturePending"] = pending[c["key"]]
+			if not res.get("reason") and c["key"] not in notes:
+				res["reason"] = f"texture pending: the recorder's texture files for {', '.join(pending[c['key']])} are not mapped yet, so this miss may be the reference's, not r-object's"
 		# (a known cause of a scene's difference, shown as its miss's note: score --notes)
 		if c["key"] in notes and res.get("status") == "differs" and not res.get("reason"):
 			res["reason"] = notes[c["key"]]
@@ -1342,6 +1349,7 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
+			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: their misses are marked texture pending")
 			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")

@@ -1,7 +1,7 @@
 {
 "schema":1,
 "r_object":"9fb7debb",
-"measured":"2026-12-19T13:45:15Z",
+"measured":"2026-12-19T15:01:45Z",
 "client":{
 "build":"0.751.0.7511587",
 "studio":"Roblox Studio 0.751.0.7511587, a rendered client driven by our own automation tool (a 644 x 404 view at device scale 1.5, graphics quality 21, two takes of each scene in separate sessions)",
@@ -15945,7 +15945,7 @@
 "group":"material-variants",
 "name":"Concrete-slate-studs4",
 "key":"28a43a2040321c600f1db8b7",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -15955,14 +15955,18 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"status":"excluded",
+"reason":"the client's takes disagree on texture detail (2.63, 1.48): one was likely taken before its textures loaded, so it is recorded again",
+"takesDetail":[
+2.63,
+1.48
+]
 },
 {
 "group":"material-variants",
 "name":"Concrete-slate-studs10",
 "key":"df8eb78c712a59775dcd7c2e",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -15972,14 +15976,18 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"status":"excluded",
+"reason":"the client's takes disagree on texture detail (3.76, 1.48): one was likely taken before its textures loaded, so it is recorded again",
+"takesDetail":[
+3.76,
+1.48
+]
 },
 {
 "group":"material-variants",
 "name":"Concrete-no-maps",
 "key":"bec80d637ccbfc79829ae0b4",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -15989,14 +15997,54 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"takesDetail":[
+1.48,
+1.48
+],
+"clientShare":2.2e-05,
+"clientMax":2,
+"pastShare":0.339848,
+"pastPixels":78301,
+"within2":0.955807,
+"within8":0.997626,
+"maxDiff":19,
+"maxPast":18,
+"maxAt":[
+207,
+322
+],
+"tiles":{
+"size":64,
+"count":60,
+"crowded":33,
+"far":9,
+"mostPast":[
+4096,
+16.0
+],
+"furthest":[
+2.9,
+2.03
+]
+},
+"region":[
+0,
+64,
+640,
+360
+],
+"status":"differs",
+"near":false,
+"variantTextureLoad":"unverified",
+"referenceTextureLoad":"unverified",
+"reason":"reference texture load unverified: its textures cover too little of the frame to check (695 px)",
+"textureLoad":"unverified"
 },
 {
 "group":"material-variants",
 "name":"Concrete-organic",
 "key":"e73c31f664cb3679e03624db",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -16006,14 +16054,18 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"status":"excluded",
+"reason":"the client's takes disagree on texture detail (2.76, 1.17): one was likely taken before its textures loaded, so it is recorded again",
+"takesDetail":[
+2.76,
+1.17
+]
 },
 {
 "group":"material-variants",
 "name":"Concrete-override",
 "key":"e5b9f74eb16981661b8d9e76",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -16023,8 +16075,12 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"status":"excluded",
+"reason":"the client's takes disagree on texture detail (1.48, 2.57): one was likely taken before its textures loaded, so it is recorded again",
+"takesDetail":[
+1.48,
+2.57
+]
 },
 {
 "group":"material-variants",
@@ -16183,7 +16239,7 @@
 "group":"material-variants",
 "name":"Wood-sandstone-studs1",
 "key":"32b5059755209fb0552668ff",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -16193,14 +16249,63 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"takesDetail":[
+1.48,
+1.48
+],
+"flatDetail":1.74,
+"texturedDetail":[
+1.84,
+1.84
+],
+"texturedPixels":71348,
+"clientShare":9e-06,
+"clientMax":2,
+"pastShare":0.348628,
+"pastPixels":80324,
+"within2":0.669306,
+"within8":0.730538,
+"maxDiff":67,
+"maxPast":66,
+"maxAt":[
+398,
+239
+],
+"tiles":{
+"size":64,
+"count":60,
+"crowded":33,
+"far":25,
+"mostPast":[
+4091,
+16.4
+],
+"furthest":[
+17.96,
+2.01
+]
+},
+"region":[
+0,
+64,
+640,
+360
+],
+"status":"differs",
+"near":false,
+"variantTextureLoad":"unverified",
+"referenceTextureLoad":"unverified",
+"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (1.84, 1.84) than the scene drawn without textures (1.74): both may have been taken before their textures loaded",
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"material-variants",
 "name":"Wood-sandstone-studs4",
 "key":"6ae7352ec37e43b6a4ffce5b",
-"takes":1,
+"takes":2,
 "size":[
 640,
 360
@@ -16210,8 +16315,57 @@
 644,
 404
 ],
-"status":"uncaptured",
-"reason":"one take, its textures' load not confirmed: a second take is still to be recorded"
+"takesDetail":[
+3.23,
+3.23
+],
+"flatDetail":1.75,
+"texturedDetail":[
+5.32,
+5.32
+],
+"texturedPixels":67768,
+"clientShare":4e-06,
+"clientMax":2,
+"pastShare":0.232131,
+"pastPixels":53483,
+"within2":0.874744,
+"within8":0.995668,
+"maxDiff":20,
+"maxPast":19,
+"maxAt":[
+379,
+142
+],
+"tiles":{
+"size":64,
+"count":60,
+"crowded":33,
+"far":13,
+"mostPast":[
+3152,
+16.4
+],
+"furthest":[
+3.56,
+2.03
+]
+},
+"region":[
+0,
+64,
+640,
+360
+],
+"status":"differs",
+"near":false,
+"variantTextureLoad":"unverified",
+"referenceTextureLoad":"unverified",
+"reason":"reference texture load unverified: it draws a MaterialVariant, whose own images no check of the recorder covers yet",
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"material-variants",
@@ -16726,7 +16880,10 @@
 "variantTextureLoad":"unverified",
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it draws a MaterialVariant, whose own images no check of the recorder covers yet",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"material-variants",
@@ -20275,7 +20432,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (4.14, 3.02) than the scene drawn without textures (2.59): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"color",
@@ -20337,7 +20497,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (3.23, 2.93) than the scene drawn without textures (2.78): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"color",
@@ -20389,7 +20552,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: its textures cover too little of the frame to check (0 px)",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"color",
@@ -20441,7 +20607,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: its textures cover too little of the frame to check (0 px)",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"color",
@@ -35691,7 +35860,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -35837,7 +36009,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -36013,7 +36188,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -36530,7 +36708,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -36601,7 +36782,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -37348,7 +37532,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: its textures cover too little of the frame to check (0 px)",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -37419,7 +37606,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"decals",
@@ -43230,6 +43420,9 @@
 "near":false,
 "textureLoad":"unverified",
 "reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -46908,6 +47101,9 @@
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (9.14, 9.09) than the scene drawn without textures (9.71): both may have been taken before their textures loaded",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -47034,6 +47230,9 @@
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (8.66, 8.86) than the scene drawn without textures (8.02): both may have been taken before their textures loaded",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -47285,6 +47484,9 @@
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (8.87, 8.78) than the scene drawn without textures (8.77): both may have been taken before their textures loaded",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -47603,6 +47805,9 @@
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -47933,6 +48138,9 @@
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -48263,6 +48471,9 @@
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -48601,6 +48812,9 @@
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
 "textureLoad":"unverified",
+"texturePending":[
+"Wood"
+],
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -124444,7 +124658,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"avatars",
@@ -124500,7 +124717,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"avatars",
@@ -124569,7 +124789,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"avatars",
@@ -124855,7 +125078,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"avatars",
@@ -131732,7 +131958,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"quality",
@@ -136056,7 +136285,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: its textures cover too little of the frame to check (800 px)",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"coplanar",
@@ -136739,7 +136971,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (7.87, 7.86) than the scene drawn without textures (5.80): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"coplanar",
@@ -150920,7 +151155,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"crowds",
@@ -150990,7 +151228,10 @@
 "status":"differs",
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"crowds",
@@ -151081,7 +151322,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"crowds",
@@ -151220,7 +151464,10 @@
 "status":"differs",
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"crowds",
@@ -151272,7 +151519,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151348,7 +151598,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (5.78, 6.72) than the scene drawn without textures (5.19): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151424,7 +151677,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (5.90, 6.80) than the scene drawn without textures (5.27): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151496,7 +151752,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (7.90, 9.41) than the scene drawn without textures (7.45): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151572,7 +151831,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (6.10, 7.07) than the scene drawn without textures (5.49): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151648,7 +151910,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (17.37, 17.99) than the scene drawn without textures (15.73): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151710,7 +151975,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (17.96, 18.15) than the scene drawn without textures (18.10): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151786,7 +152054,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (8.13, 9.43) than the scene drawn without textures (7.65): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -151900,7 +152171,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (10.45, 10.67) than the scene drawn without textures (11.25): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -151958,7 +152232,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (14.87, 15.06) than the scene drawn without textures (16.38): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -152016,7 +152293,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (8.02, 8.21) than the scene drawn without textures (8.94): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -152074,7 +152354,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (11.56, 11.68) than the scene drawn without textures (12.07): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -152149,7 +152432,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -152242,7 +152528,11 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (7.02, 7.91) than the scene drawn without textures (5.96): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Slate",
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -152394,7 +152684,11 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (8.01, 7.87) than the scene drawn without textures (5.96): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Slate",
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -152470,7 +152764,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (5.75, 5.71) than the scene drawn without textures (5.59): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -152532,7 +152829,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (8.12, 7.85) than the scene drawn without textures (10.30): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -153592,7 +153892,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -153667,7 +153970,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -153742,7 +154048,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -153817,7 +154126,10 @@
 "status":"differs",
 "near":false,
 "textureLoad":"unverified",
-"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+"reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"composite",
@@ -153893,7 +154205,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (5.61, 6.26) than the scene drawn without textures (6.18): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -153955,7 +154270,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (19.33, 20.52) than the scene drawn without textures (19.85): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -154027,7 +154345,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (7.90, 7.72) than the scene drawn without textures (9.05): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -154103,7 +154424,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (7.24, 7.28) than the scene drawn without textures (8.10): both may have been taken before their textures loaded",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Wood"
+]
 },
 {
 "group":"composite",
@@ -163335,7 +163659,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Asphalt"
+]
 },
 {
 "group":"not-emulated",
@@ -163659,7 +163986,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Water"
+]
 },
 {
 "group":"not-emulated",
@@ -163771,7 +164101,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Slate"
+]
 },
 {
 "group":"not-emulated",
@@ -164796,7 +165129,10 @@
 "status":"differs",
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Water"
+]
 },
 {
 "group":"not-emulated",
@@ -164831,7 +165167,10 @@
 "status":"differs",
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Water"
+]
 },
 {
 "group":"not-emulated",
@@ -164887,7 +165226,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Water"
+]
 },
 {
 "group":"not-emulated",
@@ -164943,7 +165285,10 @@
 "near":false,
 "referenceTextureLoad":"unverified",
 "reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Water"
+]
 },
 {
 "group":"not-emulated",
@@ -164978,7 +165323,10 @@
 "status":"differs",
 "reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly",
 "referenceTextureLoad":"unverified",
-"textureLoad":"unverified"
+"textureLoad":"unverified",
+"texturePending":[
+"Water"
+]
 }
 ],
 "otherClients":[

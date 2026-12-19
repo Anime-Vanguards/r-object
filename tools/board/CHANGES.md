@@ -2,6 +2,18 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: misses in materials the recorder does not map yet read "texture pending"
+
+Scenes: 223 of 3,119 → 223 of 3,122 (7.1 %; listed apart: 646 → 643).
+
+- **Texture pending.** The recorder's map of material texture files holds 36 materials now (the newer eight among them); a
+  scene that draws one it does not hold yet (Wood, Slate, Asphalt, CorrodedMetal, Water) is scored as before, but its miss
+  reads "texture pending": it stays in the count, and the page says how many there are (66: 49 Wood, 10 Asphalt, 6 Water,
+  3 Slate), since the reference may be the one at fault. The list follows the recorder's map at every publish, so it shrinks
+  as the map grows. Without these and the reference texture load unverified misses, 223 of 2,590 match (8.6 %).
+- **New takes.** 7 MaterialVariant scenes got their second take: 4 are listed apart as their takes disagree (one drawn
+  before the variant's image loaded), 3 are misses marked as unverified.
+
 ## 2026-12-19: the texture load mark comes from each take's own check
 
 Scenes: 224 of 3,121 → 223 of 3,119 (7.2 %; listed apart: 644 → 646). Misses marked reference texture load unverified:

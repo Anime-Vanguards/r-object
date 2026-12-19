@@ -108,6 +108,10 @@ export function boardCategory(board) {
 	// (misses whose takes did not clear their untextured floor stay in the count, the headline; the share without them beside it)
 	const unsure = differs.filter((c) => c.referenceTextureLoad === 'unverified').length;
 	const matched = board.cases.filter((c) => c.status === 'matches').length;
+	const pending = differs.filter((c) => c.texturePending).length;
+	const pendingLine = pending
+		? [`${pending} of the ${differs.length} scenes that differ draw a material whose texture files the recorder does not map yet (texture pending): they stay in the count, but may not be r-object's misses.`]
+		: [];
 	const unsureLine = unsure
 		? [`${unsure} of the ${differs.length} scenes that differ are scored against takes whose textures may not have loaded (reference texture load unverified), so they may not be real misses: without them, ${matched} of ${matched + differs.length - unsure} scenes match (${percent(matched / (matched + differs.length - unsure))}).`]
 		: [];
@@ -140,6 +144,7 @@ export function boardCategory(board) {
 				...tried,
 				`${near} of the ${differs.length} scenes that differ are near the floor: under 0.1 % of their pixels past it, or none more than 3/255 past it.`,
 				...unsureLine,
+				...pendingLine,
 				...notScored,
 			],
 			groups,
