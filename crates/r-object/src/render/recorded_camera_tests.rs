@@ -1,8 +1,8 @@
-//! The camera against recordings of Studio 0.751.0.7511587 at graphics quality level 21 that maintainers made with our own automation
-//! tool (studio-automation): one test per recorded case, its levels those of the take that agrees best with the others,
-//! unrounded, at points fixed before any of them was recorded (recorded_scenes.rs draws each scene and says how a point is read).
-//! A point where the takes themselves differ by more than 2 decides nothing, and its case is left out. Written by a script from
-//! the recordings: change the scene or its points, never a level.
+//! The camera against recordings at graphics quality level 21: of Studio 0.751.0.7511587, made by maintainers with our own
+//! automation tool (studio-automation), and for the near plane an unmodified Studio's Edit view. One test per recorded case, its
+//! levels those of the take that agrees best with the others, unrounded, at points fixed before any of them was recorded
+//! (recorded_scenes.rs draws each scene and says how a point is read). A point where the takes themselves differ by more than 2
+//! decides nothing, and its case is left out. Written from the recordings: change the scene or its points, never a level.
 
 use super::recorded_scenes::Shot;
 
@@ -121,17 +121,18 @@ fn camera_fieldofviewmode_maxaxis() {
 	]);
 }
 
-static CAMERA_A_PART_INSIDE_CAMERA_NEARPLANEZ: Shot = Shot::installed("audit-camera-a-part-inside-camera-nearplanez", [0.0, 5.0, 20.0], [0.0, 5.0, 0.0], 70.0);
+static CAMERA_A_PART_INSIDE_CAMERA_NEARPLANEZ: Shot = Shot::installed("audit-camera-near-plane-plate", [0.0, 5.0, 20.0], [0.0, 5.0, 0.0], 70.0);
 
-/// Decides "A part inside Camera.NearPlaneZ". Points: the red pole; the orange pole; the pink pole; the floor, right; the
-/// floor, left; the sky. Recording: 3d-draw/audit-camera-a-part-inside-camera-nearplanez/2026-12-18-144153-456674. Needs
-/// Roblox's default sky from an install.
+/// Decides "A part inside Camera.NearPlaneZ": a red plate whose side towards the lens is 0.04 studs from it, inside NearPlaneZ
+/// (-0.1), is cut away and the ring of poles shows as without it; a near plane nearer than the plate would draw it over the whole
+/// view. Points, the FieldOfView 70 scene's, fixed before any recording: the red pole; the orange pole; the pink pole; the floor,
+/// right; the floor, left; the sky. Recording: an unmodified Studio's Edit view (studio-public-api, Studio 0.751.630.7511057),
+/// 3d-draw/audit-camera-near-plane-plate/2026-12-19-043933-85203d. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "undecided: the plate's one side that faces the lens lies at the lens itself, so any near plane cuts it: the scene looks the same with a near plane of 0.1 as of 0.01. A take with the plate's front a little inside 0.1 decides it"]
 fn camera_a_part_inside_camera_nearplanez() {
 	CAMERA_A_PART_INSIDE_CAMERA_NEARPLANEZ.shows(&[
 		([1440, 810], [183.0, 39.0, 50.0]),
-		([2194, 810], [183.0, 145.3125, 50.5625]),
+		([2194, 810], [183.0, 145.25, 50.5]),
 		([686, 810], [183.0, 39.0, 166.0]),
 		([1671, 1196], [105.125, 130.4375, 160.1875]),
 		([1209, 1099], [110.0, 137.0, 165.0]),
