@@ -2,6 +2,23 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: scored on r-object a3b0a1d7, every scene drawn again
+
+Scenes: 215 of 2,771 → 252 of 2,770 (7.8 % → 9.1 %; listed apart: 994 → 995).
+
+- **A newer r-object and r-engine.** Every scene is drawn again with r-object a3b0a1d7 instead of 9fb7debb, and its script run by
+  r-engine 781f61be instead of ee6887f9: 38 more scenes match and one stops (edges/decal-alpha-edge-d5, at most 2/255 past the floor).
+  Over the 2,767 scenes scored both times, the mean share of pixels past the floor goes from 11.5 % to 9.9 %; 521 scenes come
+  at least a point closer and 67 move at least a point away, banding (12) and particles (11) most often. The two largest of those are
+  ForceField scenes: materials/ForceField-floor-grazing (2 % to 42 %, at most 4/255 past) and crowds/forcefield-layers-8 (17 % to 35 %).
+- **Unions placed and shaded as Roblox does.** The two usepartcolor unions go from 25 % and 26 % of pixels past the floor to 9 % and
+  10 %, and the intersections from 16 % and 14 % to 9 % and 5 %. The smoothing-angle scenes hardly move (15-30 %).
+- **Studio-only materials follow the recorder's library.** The list is read from it at every publish: Carpet joins, CorrodedMetal leaves.
+- **No verdict without a texture check.** 4 scenes that would now match are listed apart, since no untextured render of them can be drawn
+  to check their textures against (3 mesh parts whose script sets the material, and a terrain close-up).
+- **New takes.** 8 material-variants scenes got their second take: 3 differ, 4 wait for Studio takes of Brick, and one is listed
+  apart as its takes disagree.
+
 ## 2026-12-19: scenes in materials the recorder cannot load are scored against Studio only
 
 Scenes: 223 of 3,122 → 215 of 2,771 (7.1 % → 7.8 %; listed apart: 643 → 994).
