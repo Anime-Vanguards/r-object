@@ -636,11 +636,15 @@ struct ScriptArgs {
 	/// Service/Name=<dir|file> (repeatable; r-engine's --mount)
 	#[arg(long, value_name = "SERVICE/NAME=PATH")]
 	mount: Vec<String>,
+	/// How a .luau input runs: "play", as a game's script, or "edit", as a plugin's code in Studio with no play test, which may
+	/// write what a game's scripts can't, such as a union's SmoothingAngle (r-engine's --mode)
+	#[arg(long, value_parser = ["play", "edit"], default_value = "play")]
+	mode: String,
 }
 
 impl ScriptArgs {
 	fn options(&self, offline: bool) -> r_object::script::Options<'_> {
-		r_object::script::Options { context: self.context.as_deref(), mounts: &self.mount, offline }
+		r_object::script::Options { context: self.context.as_deref(), mounts: &self.mount, edit: self.mode == "edit", offline }
 	}
 }
 

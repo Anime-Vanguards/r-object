@@ -28,12 +28,14 @@ pub fn locate() -> Option<PathBuf> {
 	binary.is_file().then_some(binary)
 }
 
-/// What a script's run is given: `--context` (its Context fields, JSON) and `--mount`
-/// (`Service/Name=<dir|file>`, for its requires).
+/// What a script's run is given: `--context` (its Context fields, JSON), `--mount`
+/// (`Service/Name=<dir|file>`, for its requires) and `--mode edit`.
 #[derive(Default)]
 pub struct Options<'a> {
 	pub context: Option<&'a str>,
 	pub mounts: &'a [String],
+	/// Run as a plugin's code runs in Studio with no play test, not as a game's: it may write what only plugins may
+	pub edit: bool,
 	pub offline: bool,
 }
 
@@ -67,6 +69,9 @@ pub fn record(script: &Path, seconds: f32, options: &Options, out: &Path) -> Res
 	// A class mount at the service itself is a no-op (the service already exists).
 	if options.mounts.is_empty() {
 		command.arg("--instance").arg("ReplicatedStorage=ReplicatedStorage");
+	}
+	if options.edit {
+		command.args(["--mode", "edit"]);
 	}
 	if options.offline {
 		command.arg("--offline");

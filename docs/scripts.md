@@ -25,6 +25,7 @@ end
 r-object render Build.luau --views front,iso --context '{"Floors":3}'
 r-object render Build.luau --time 1                   # After 1 s of tweens and task.wait()
 r-object render Build.luau --mount ReplicatedStorage/Shared=src/shared
+r-object render Build.luau --mode edit                # As a plugin's code, which may write more
 r-object video Build.luau --duration 2
 ```
 
@@ -35,6 +36,7 @@ r-object video Build.luau --duration 2
 - **Timeline capture:** `r-object render` records up to `--time` (default `0`, which captures what the script builds synchronously) and renders that timestamp. `r-object video` records through the clip duration. The generated recording is the playback. Passing `--playback` is rejected, while CLI overrides like `--emit`, `--set`, and `--tween` layer on top ([playback.md](playback.md)). A script's clip plays the sounds its run recorded ([video.md](video.md#sound)).
 - **`EditableMesh` and `EditableImage`:** `r-engine` records a `MeshPart` bound to an `EditableMesh` as a snapshot of the mesh (a `file://` FileMesh under its state dir's `editable-meshes`) and an `EditableImage` as a PNG under `editable-images`. `r-object` draws such a `MeshPart` without any shadow, as Roblox does. A part made from the mesh's `CreateDataModelContentAsync` copy casts shadows in Roblox: `r-engine` (after v0.15.0) records its snapshot under `mesh-copies` instead, and `r-object` draws it with them.
 - **Mounting dependencies (`--mount`):** Pass `--mount Service/Name=<dir|file>` (repeatable) to mount Luau directories or model files for `require`, as `r-engine --mount` does. Script runs always start in a clean world without mounting unrelated default projects or Studio snapshots. `--offline` is forwarded to `r-engine`.
+- **Edit mode (`--mode edit`):** The script runs as a plugin's code does in Studio with no play test, so it may write properties that a game's scripts can't, such as a union's `SmoothingAngle`. The default is `--mode play`.
 - **Outputs:** Standard render/video outputs go to `--out` (default `<state dir>/out/<script>`, or `<script>-video` for video), along with the raw recording (`scene.rbxm`, `playback.json`, `events.json`, and `script.json`) under `<out>/record/`. The CLI summary includes a `script` block with status, frame count, instance count, and errors (also printed as `r-object: script error: ...`). A script that errors is still drawn, with status `error`, although `r-engine record` exits `1` for it. If the script leaves `Workspace` empty, `r-object` fails with an error explaining why.
 
 ## Locating `r-engine`
