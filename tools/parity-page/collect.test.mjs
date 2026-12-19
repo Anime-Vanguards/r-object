@@ -132,6 +132,9 @@ test('only sentences of the docs about something no renderer can show are left u
 	assert.equal(of({ name: 'Jet.Rate', kind: 'input' }).size, 1);
 	assert.equal(of({ name: 'Jet.Rate', kind: 'script value' }).size, 1);
 	assert.throws(() => of({ name: 'Jet.Rate', kind: 'networking' }), /only of kind input or script value/);
+	// what r-interface's drawing decides alone: a sentence, never a member
+	assert.equal(of({ kind: 'drawn by r-interface' }).size, 1);
+	assert.throws(() => of({ name: 'Jet.Rate', kind: 'drawn by r-interface' }), /only of kind input or script value/);
 	const read = (file) => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
 	notRendered(read('./not-rendered.json'), read('./documented.json').areas);
 });

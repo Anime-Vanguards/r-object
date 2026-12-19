@@ -422,15 +422,21 @@ export function facesNote(tests) {
 	return `Studio places many textures differently each time a part is built, so no two of its pictures of such a block are alike. For ${judged.length} recorded blocks the average colour, contrast and pattern size of their faces are compared instead of exact pixels, with five pictures from Studio; a block counts only if its own pictures agree by that measure and it tells the material from every other one in the scene, from a plain face and from noise. ${decided} of the ${judged.length} can be decided that way, and ${matching} match. The other ${undecided} stay misses because Studio's pictures can't decide them, not because r-object is known to draw them wrong.`;
 }
 
-// What a documented sentence may be about for no renderer to be able to show it (not-rendered.json). `input`: what decides
-// only who gets input, such as whether a GUI's buttons take clicks; `script value`: a value scripts read that changes nothing
-// drawn, such as BillboardGui.CurrentDistance. r-interface takes and counts both, so a member may be of these kinds too
-// (SurfaceGuiBase.Active changes nothing in a picture); a member of any other kind may not.
-export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour', 'localization', 'input', 'script value'];
+// What a documented sentence may be about for r-object not to score it (not-rendered.json): what no renderer can show, or
+// what r-interface counts. `input`: what decides only who gets input, such as whether a GUI's buttons take clicks; `script
+// value`: a value scripts read that changes nothing drawn, such as BillboardGui.CurrentDistance; `drawn by r-interface`: what
+// r-interface's drawing of a GUI decides alone, such as a GuiObject wholly outside a BillboardGui's canvas not being drawn
+// (r-object's tests draw GUIs with a stand-in, render/plain_frames.rs, so a test of it here would test the stand-in). r-interface
+// counts all three, each such case naming r-interface's own. A member may be of the first two too (SurfaceGuiBase.Active changes
+// nothing in a picture); a member of any other kind may not.
+export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour', 'localization', 'input', 'script value', 'drawn by r-interface'];
 export const INPUT = 'input';
 export const SCRIPT_VALUE = 'script value';
+export const DRAWN_BY_R_INTERFACE = 'drawn by r-interface';
 // What the page says the kinds r-interface counts are, ahead of each one's reason
-const COUNTED_IN_R_INTERFACE = { [INPUT]: 'input only', [SCRIPT_VALUE]: 'read by scripts' };
+const COUNTED_IN_R_INTERFACE = { [INPUT]: 'input only', [SCRIPT_VALUE]: 'read by scripts', [DRAWN_BY_R_INTERFACE]: 'drawn by r-interface' };
+// The kinds a member (not only a sentence) may be of
+const MEMBER_KINDS = [INPUT, SCRIPT_VALUE];
 
 // The cases of not-rendered.json by name, each named as documented.json names it and of one of NOT_RENDERED's kinds
 export function notRendered(list, areas) {
@@ -438,7 +444,7 @@ export function notRendered(list, areas) {
 	const members = new Set(areas.flatMap((a) => a.cases.filter((c) => !c.quote).map((c) => c.name)));
 	const byName = new Map();
 	for (const c of list.cases) {
-		if (!sentences.has(c.name) && !(COUNTED_IN_R_INTERFACE[c.kind] && members.has(c.name))) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json${members.has(c.name) ? ` (a member may be only of kind ${Object.keys(COUNTED_IN_R_INTERFACE).join(' or ')})` : ''}`);
+		if (!sentences.has(c.name) && !(MEMBER_KINDS.includes(c.kind) && members.has(c.name))) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json${members.has(c.name) ? ` (a member may be only of kind ${MEMBER_KINDS.join(' or ')})` : ''}`);
 		if (!NOT_RENDERED.includes(c.kind)) throw new Error(`collect: not-rendered.json: "${c.name}" is of kind "${c.kind}", not one of ${NOT_RENDERED.join(', ')}`);
 		if (!c.reason) throw new Error(`collect: not-rendered.json: "${c.name}" gives no reason`);
 		if (byName.has(c.name)) throw new Error(`collect: not-rendered.json names "${c.name}" twice`);
@@ -539,7 +545,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			...(faces ? [faces] : []),
 			...(ownArt ? [ownArt] : []),
 			...(onPc.length ? [`${onPc.length} cases are of scenes lit by Roblox's default sky, which r-object reads from an installed Roblox and holds no copy of. CI has no install: it draws those scenes, so that a crash still fails, and compares nothing. They are scored on a PC with Roblox Studio installed, and that run's results are committed (data/parity/installed.json: per case the verdict and the largest difference from Studio, with Studio's version and the date). Each such case is marked and counts in the totals as that run found it; ${onPc.filter((c) => c.not_run).length} have no current result and count as misses. A result is out of date, and its cases unmeasured again, as soon as the renderer's code or a recorded scene changes.`] : []),
-			...(aside ? [`${aside} of those ${asideMembers ? `members and sentences (${asideMembers} members, all of them input or read by scripts)` : 'sentences'} are about something no renderer can show: ${NOT_RENDERED.join(', ')}. Each is listed on its area's page as not scored, with its reason, and is in no total; what is input only or read by scripts is r-interface's to count.`] : []),
+			...(aside ? [`${aside} of those ${asideMembers ? `members and sentences (${asideMembers} members, all of them input or read by scripts)` : 'sentences'} are listed apart: about something no renderer can show (${NOT_RENDERED.filter((kind) => !COUNTED_IN_R_INTERFACE[kind]).join(', ')}), or r-interface's to count (${Object.values(COUNTED_IN_R_INTERFACE).join(', ')}), each of those naming r-interface's case. Each is listed on its area's page as not scored, with its reason, and is in no total.`] : []),
 			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
 		],
 		groups,

@@ -229,6 +229,11 @@
 			"name": "BillboardGui.DistanceStep: The property defaults to 0.",
 			"kind": "script value",
 			"reason": "the default of a value that only rounds what scripts read; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.DistanceStep (default): The property defaults to 0\""
+		},
+		{
+			"name": "BillboardGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
+			"kind": "drawn by r-interface",
+			"reason": "r-object cuts a BillboardGui's GuiObjects at its canvas when ClipsDescendants is true; one wholly outside the canvas is left out by r-interface's drawing, which r-object's tests stand in for with plain frames that draw whatever they are handed. r-interface counts it: GUI containers API (docs-gui_containers_api) \"BillboardGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render\""
 		}
 	]
 }
