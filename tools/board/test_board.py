@@ -252,6 +252,13 @@ class Score(unittest.TestCase):
 		self.assertIn("too little", self.score(material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
 		self.assertIn("cannot be checked", self.score(material="Concrete")["reason"], "no floor drawn: a match may not stand")
 
+	def test_a_scene_drawing_an_unchecked_material_variant_may_not_match(self):
+		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):
+			self.assertEqual(self.score()["status"], "excluded")
+			miss = self.score(lambda frame: frame + 3)
+			self.assertEqual((miss["status"], miss["variantTextureLoad"], miss["referenceTextureLoad"]), ("differs", "unverified", "unverified"))
+		self.assertEqual(self.score()["status"], "matches")
+
 	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
 		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")
 		self.assertEqual(self.score()["status"], "matches")

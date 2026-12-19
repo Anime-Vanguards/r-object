@@ -2,6 +2,21 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: the texture load mark comes from each take's own check
+
+Scenes: 224 of 3,121 → 223 of 3,119 (7.2 %; listed apart: 644 → 646). Misses marked reference texture load unverified:
+431 → 516; without them, 223 of 2,603 (8.6 %).
+
+- **One rule for the mark.** The interim list (the recorder's coverage list plus the board's own match) gives way to the
+  recorder's per-take rule: a material a scene declares stays unverified unless every one of its pack's files was in that
+  take's own successful check, so a take with no such check verifies nothing. 1,245 scenes are marked, up from 1,038: Metal,
+  Glass and Foil scenes whose takes were never checked join, and ForceField, which has no pack, leaves. sky/horizon, newly
+  marked and with no untextured render to clear, no longer matches.
+- **MaterialVariant scenes may not match.** No check covers a variant's own images yet, so none of the 64 variant scenes may
+  match until one does (a match is listed apart, a miss stays a miss, marked); 7 have a verdict today, all misses. Terrain
+  scenes are marked too (49).
+- **New takes.** 2 misses whose takes disagree are listed apart, and 2 variant scenes got their second take.
+
 ## 2026-12-19: a match counts only when its takes clear an untextured render of the scene
 
 Scenes: 240 of 3,144 → 224 of 3,121 (7.6 % → 7.2 %; listed apart: 607 → 644). 431 of the misses are scored against takes

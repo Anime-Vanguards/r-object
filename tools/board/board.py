@@ -747,6 +747,9 @@ def places_textures(c):
 
 # Scenes whose takes' textures may have been captured before they loaded (score --unverified, from the recorder's coverage list)
 UNVERIFIED = set()
+# Scenes that draw a MaterialVariant, whose own images no check covers yet (score --variants-unverified; a take's .json
+# `material_variants_unverified` adds its scene): none may match until one does
+VARIANTS_UNVERIFIED = set()
 # Materials drawn without maps, which flat_case leaves as they are
 FLAT_FREE = {"SmoothPlastic", "Neon", "Glass"}
 
@@ -757,6 +760,12 @@ def needs_loaded_check(c, tk):
 	(`materials_unverified`, written by the recorder)."""
 	return (places_textures(c) or c["key"] in UNVERIFIED
 		or any(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("materials_unverified") for t in tk))
+
+
+def variants_unverified(c):
+	"""Whether a scene draws a MaterialVariant no check covered: listed (VARIANTS_UNVERIFIED), or a take's .json says so."""
+	return c["key"] in VARIANTS_UNVERIFIED or any(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("material_variants_unverified")
+		for t in takes(c))
 
 
 def has_maps(c):
@@ -911,6 +920,9 @@ def score_case(c, run, held=None):
 	count; only takes that disagree (direct evidence the reference is unstable) list a miss apart."""
 	out = _score_case(c, run, held)
 	floor = out.pop("_floor", None)
+	if held is None and out["status"] in ("matches", "differs") and variants_unverified(c):
+		out["variantTextureLoad"] = "unverified"
+		floor = floor or "it draws a MaterialVariant, whose own images no check of the recorder covers yet"
 	if floor and out["status"] == "matches":
 		out.update(status="excluded", reason=f"texture load unverified: {floor}")
 	elif floor and out["status"] == "differs":
@@ -1166,6 +1178,8 @@ def cmd_score(a):
 	unverified = set(json.loads(Path(a.unverified).read_text(encoding="utf-8"))) if a.unverified else set()
 	UNVERIFIED.clear()
 	UNVERIFIED.update(unverified)
+	VARIANTS_UNVERIFIED.clear()
+	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
 	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
 	for entry in others:
 		for k in entry["keys"]:
@@ -1255,7 +1269,8 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	"textures' load the recorder could not verify, is listed apart when its takes disagree by "
 	f"more than {round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail, or it has one take. It may match only when the lower "
 	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise a match "
-	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified.")
+	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified. A scene that draws a MaterialVariant may not match "
+	"either, until the recorder checks a variant's own images.")
 
 
 def client_check(path, results):
@@ -1327,6 +1342,7 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
+			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
