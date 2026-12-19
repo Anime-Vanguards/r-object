@@ -271,11 +271,23 @@ const QUOTED_WORDS = 6;
 // Whether a test's comments, as lowercase words, quote `quote` (a rule's lowercase words): QUOTED_WORDS of them in a row,
 // or all of a shorter one
 export function quotes(text, quote) {
-	const w = quote.split(' ');
-	const n = Math.min(QUOTED_WORDS, w.length);
-	for (let i = 0; i + n <= w.length; i++) if (text.includes(` ${w.slice(i, i + n).join(' ')} `)) return true;
-	return false;
+	let rule = quoteRuns.get(quote);
+	if (!rule) {
+		const w = quote.split(' ');
+		const n = Math.min(QUOTED_WORDS, w.length);
+		quoteRuns.set(quote, rule = { n, runs: wordRuns(w, n) });
+	}
+	if (text !== asked.text) asked = { text, runs: new Map() };
+	let has = asked.runs.get(rule.n);
+	// (the words with a space on both sides)
+	if (!has) asked.runs.set(rule.n, has = new Set(wordRuns(text.split(' ').slice(1, -1), rule.n)));
+	return rule.runs.some((run) => has.has(run));
 }
+// Every `n` words in a row of `words`. A page asks about every rule for one test after another, so quotes keeps the runs of
+// the rules and of the last text: searching each text for each run was 104 of the 128 s of tools/board/test.mjs
+const wordRuns = (words, n) => Array.from({ length: Math.max(0, words.length - n + 1) }, (_, i) => words.slice(i, i + n).join(' '));
+const quoteRuns = new Map();
+let asked = { text: null, runs: null };
 // Marks the rules whose words another member's page has too ("Reflections on smooth surfaces are sharp and concentrated", of a
 // MaterialVariant's, a TerrainDetail's and a SurfaceAppearance's RoughnessMap): quoting one does not tell whose it is
 export function markShared(rules) {
