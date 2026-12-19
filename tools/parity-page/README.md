@@ -87,7 +87,7 @@ a module with no results in the test logs.
 
 A recorded scene lit by Roblox's default sky can only be compared on a machine with Roblox installed: r-object reads that sky from
 the user's own install and holds no copy of it. CI has none. There such a test draws its scene, so a crash still fails, and compares
-nothing, and the case is "not run here": in neither the matches nor the misses, listed apart with its reason. The page counts it from
+nothing, and the case is "not run here": listed apart from the misses with its reason, and not matching in the share. The page counts it from
 the maintainers' run instead, a run on a PC with Roblox Studio installed, while that run's record is current:
 
 ```
@@ -147,8 +147,11 @@ draws it as a small bar with its share. `path` and `line` link a case's results 
 A case with `"installed": { "studio": "...", "date": "...", "commit": "..." }`, matching or not, was checked in the maintainers' run
 named (above). A group may also list `notRun`: cases the run behind the page could not check, each `{ "name": "...", "reason": "..." }`
 with what it lacked ("not run here"), and `unscored`: cases it does not score, in the same form (a scene whose Roblox frames cannot
-decide it, say). Neither is in a bar nor in `total`; the pages count them apart, and the group's page lists them below the scored
-cases with their reasons. A group that scores nothing has `total` 0 and reads "N not run here" or "N not scored" in place of a bar.
+decide it, say). Neither is in `total`, but a
+share counts the cases not run here as not matching (`match` of `total` plus their number), so they never raise it; only
+unscored cases stay out of it; the pages count them apart, and the group's page lists them below the scored
+cases with their reasons. A group that scores nothing has `total` 0: with cases not run here it is a 0% bar, with only
+unscored ones it reads "N not scored" in place of a bar.
 `build.mjs` refuses data that does not validate (`validate()` in `render.mjs`).
 
 ## Results (results.json)
