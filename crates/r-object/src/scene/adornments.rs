@@ -394,8 +394,15 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		"SelectionSphere" => {
 			let radius = SPHERE_PER_SIDE * size.min_element() + SPHERE_ADDS;
 			let at = Affine3A::from_translation(frame.translation.into());
-			// (the surface a hair inside its outline, which shows over it)
-			pieces.piece(at, Vec3::splat(2.0 * radius * 0.99), Geometry::Ball, props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
+			// the surface, unlit: a see-through one blends over the outline, an opaque one lies under it. About a 1.5-stud ball in
+			// an unmodified Studio's two Edit takes (the scene board's tricks/selsphere-*, alike), cyan surfaces (0, 0.8, 1) at
+			// SurfaceTransparency 0.5 over the default outline read 2 / 201 / 236, between the surface's own 0 / 199 / 223 and the
+			// outline's 9 / 202 / 243, and at 0 under a cyan outline 0 / 255 / 255, the outline alone. (The hundredth of the radius
+			// either way keeps the two balls' triangles apart: a client's, both see-through, speckle where they cross,
+			// tricks/selsphere-outline-t-0.5-fill-0.5.)
+			let surface = props::f32(instance, "SurfaceTransparency", 1.0);
+			let apart = if surface > super::OPAQUE_TRANSPARENCY { 1.01 } else { 0.99 };
+			pieces.piece(at, Vec3::splat(2.0 * radius * apart), Geometry::Ball, props::color(instance, "SurfaceColor3", color), surface, 1.0);
 			pieces.adorned.outline = true;
 			let hole = ((radius - OUTLINE_WIDTH).max(0.0) / radius).asin();
 			pieces.piece(at, Vec3::splat(2.0 * radius), ring(hole), color, transparency, BRIGHT);
@@ -405,6 +412,9 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 			let out = FACES[props::enum_value(instance, "TargetSurface", 0).min(5) as usize];
 			let axis = if out.x != 0.0 { 0 } else if out.y != 0.0 { 1 } else { 2 };
 			let middle = out * (size * 0.5).dot(out.abs());
+			// its Transparency does nothing, whatever GuiBase3d.Transparency's docs say: the bars read the same at 0 and 0.5 (the
+			// scene board's tricks/surfacesel-Top and -transparent, two Studio Edit takes) and show whole at 1 (tricks/surfacesel-t-1)
+			let transparency = 0.0;
 			for along in [(axis + 1) % 3, (axis + 2) % 3] {
 				let side = 3 - axis - along;
 				for sign in [-1.0f32, 1.0] {
@@ -648,6 +658,31 @@ mod tests {
 		let Geometry::Collision { mesh, .. } = &sphere[0].geometry else { panic!("{:?}", sphere[0].geometry) };
 		let nearest = mesh.positions.iter().filter(|at| at[0].hypot(at[1]) > 1e-6).map(|at| at[2]).fold(f32::MIN, f32::max);
 		assert!((nearest - 0.5 * (0.2f32 / 1.2).asin().cos()).abs() < 1e-4, "the outline's hole: {nearest}");
+
+		// a see-through surface lies over the outline, an opaque one under it
+		for (transparency, over) in [(0.5f32, true), (0.0, false)] {
+			let mut model = ModelBuilder::new("Adorned");
+			let root = model.model;
+			let target = model.part(&PartSpec { name: "T".into(), size: Vec3::splat(2.0), ..Default::default() });
+			let sphere = model.child(root, InstanceBuilder::new("SelectionSphere").with_name("Sphere").with_property("SurfaceTransparency", transparency));
+			model.set(sphere, "Adornee", target);
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let (surface, outline): (Vec<_>, Vec<_>) = scene.parts.iter().filter(|part| super::is_piece(part)).partition(|part| matches!(part.geometry, Geometry::Ball));
+			assert_eq!((surface.len(), outline.len()), (1, 1));
+			assert_eq!(surface[0].size.x > outline[0].size.x, over, "SurfaceTransparency {transparency}");
+		}
+
+		// a SurfaceSelection's Transparency does nothing
+		for transparency in [0.0f32, 0.5, 1.0] {
+			let mut model = ModelBuilder::new("Adorned");
+			let root = model.model;
+			let target = model.part(&PartSpec { name: "T".into(), ..Default::default() });
+			let selection = model.child(root, InstanceBuilder::new("SurfaceSelection").with_property("Transparency", transparency));
+			model.set(selection, "Adornee", target);
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let bars: Vec<_> = scene.parts.iter().filter(|part| super::is_piece(part)).collect();
+			assert!(bars.len() == 4 && bars.iter().all(|bar| bar.transparency == 0.0), "Transparency {transparency}");
+		}
 
 		let handle = &pieces("Handle")[0];
 		assert!((at(handle) - Vec3::new(0.0, 2.5, 0.0)).length() < 1e-5 && handle.size == Vec3::new(3.0, 1.0, 1.0));
