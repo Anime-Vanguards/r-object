@@ -26,6 +26,8 @@ struct Plate {
 	color: u8,
 	/// a black Decal over a part
 	decal: bool,
+	/// in a place with the 2022 materials
+	use_2022: bool,
 	/// a normal map of one direction, its x and y
 	normal: Option<(u8, u8)>,
 }
@@ -40,11 +42,11 @@ struct Place {
 }
 
 fn maps(color: u8, metalness: u8, roughness: u8) -> Plate {
-	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, normal: None }
+	Plate { maps: Some((color, metalness, roughness)), material: 272, color: 255, decal: false, use_2022: true, normal: None }
 }
 
 fn part(material: u32, color: u8) -> Plate {
-	Plate { maps: None, material, color, decal: false, normal: None }
+	Plate { maps: None, material, color, decal: false, use_2022: true, normal: None }
 }
 
 fn sun() -> Vec3 {
@@ -70,7 +72,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
-		None if plate.decal => (0.0, 0.0, materials::decal_roughness(plate.material)),
+		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
 		// (a part with no textures: the sun's lobe widened as a local light's at EnvironmentSpecularScale 0, none at 1, mesh.wgsl)
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::LOCAL_LIGHT_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
 	};
@@ -84,7 +86,8 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
 	let m = metalness * scale * fade;
-	let f0 = 0.04 * (1.0 - m) + albedo * m;
+	let dielectric = if plate.decal { materials::decal_shine(plate.material, plate.use_2022).1 } else { 0.04 };
+	let f0 = dielectric * (1.0 - m) + albedo * m;
 	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
 	// per π of the sun's radiance, as the diffuse term is
 	let lobe_at = |roughness: f32| {
@@ -174,6 +177,7 @@ impl Kit {
 			}
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.materials.use_2022 = plate.use_2022;
 		let environment = &mut scene.environment;
 		// (the renderer's own target is 10 bits of √: the dim ones under a brighter sun)
 		let brightness = (0.4 / expected).clamp(1.0, 10.0);
@@ -252,6 +256,10 @@ fn parts_and_decals_shine_at_their_roughness() {
 		kit.check("white SmoothPlastic", part(272, 255), place, 0.0, 0.01);
 		if place.turn < 40.0 {
 			kit.check("a black Decal", Plate { decal: true, ..part(272, 255) }, place, 0.0, 0.03);
+			// (its part's material and the place's material set give it another roughness and reflectance)
+			for use_2022 in [false, true] {
+				kit.check("a black Decal over Metal", Plate { decal: true, use_2022, ..part(1088, 255) }, place, 0.0, 0.03);
+			}
 		}
 	}
 }

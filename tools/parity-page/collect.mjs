@@ -319,6 +319,14 @@ export const FITTED_ON = [
 	'3d-light/point-light-peak/2026-12-16-175858-ddb074',
 	'3d-surface/materials/2026-12-16-175834-8fec45',
 	'3d-surface/neon-ladder/2026-12-17-023450-0262b3',
+	'3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e',
+	'3d-surface/decal-shine-realistic-off/2026-12-19-192332-515462',
+	'3d-surface/decal-shine-soft-mirror/2026-12-19-184041-1941bf',
+	'3d-surface/decal-shine-soft-off/2026-12-19-184811-b8a251',
+	'3d-surface/decal-shine-2022-mirror/2026-12-19-202413-35056e',
+	'3d-surface/decal-shine-2022-off/2026-12-19-203402-cc22fa',
+	'3d-surface/decal-shine-late-2022-mirror/2026-12-19-213901-1c9e13',
+	'3d-surface/decal-shine-late-2022-off/2026-12-19-220738-559145',
 ];
 
 // The queued scene's case a test decides: its comments say `Decides "<case>"` and name the recording the expected value was

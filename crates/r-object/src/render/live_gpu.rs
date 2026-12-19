@@ -2147,7 +2147,7 @@ impl Renderer {
 			let stand_ins = Some(&clip.stand_ins);
 			let offline_errors_before = offline_view.then(|| self.offline_errors());
 			let dropped_before = dropped_now;
-			let context = PartContext { neon_share, viewport, surface_maps: surface_maps.is_some(), play: scene.play, stand_ins, local_keys: None };
+			let context = PartContext { neon_share, use_2022: scene.materials.use_2022, viewport, surface_maps: surface_maps.is_some(), play: scene.play, stand_ins, local_keys: None };
 			let preloaded: Mutex<Vec<Arc<resources::GpuTexture>>> = Mutex::default();
 			let meshes: Vec<PartMesh> = if full_reprepare.len() >= 16 {
 				use rayon::prelude::*;

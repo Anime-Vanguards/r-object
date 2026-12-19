@@ -6437,7 +6437,7 @@ impl Renderer {
 		let highlighted: std::collections::HashSet<usize> = scene.highlights.iter().flat_map(|highlight| highlight.parts.iter().copied()).collect();
 		let kept_glass: std::collections::HashSet<usize> = scene.kept_glass.iter().copied().collect();
 		let flags: Vec<u8> = (0..scene.parts.len()).map(|position| u8::from(highlighted.contains(&position)) | (u8::from(kept_glass.contains(&position)) << 1)).collect();
-		let context = PartContext { neon_share, viewport: scene.environment.viewport.is_some(), surface_maps: surface_maps.is_some(), play: scene.play, stand_ins, local_keys: key.map(|key| &key.local_keys) };
+		let context = PartContext { neon_share, use_2022: scene.materials.use_2022, viewport: scene.environment.viewport.is_some(), surface_maps: surface_maps.is_some(), play: scene.play, stand_ins, local_keys: key.map(|key| &key.local_keys) };
 		let table = (key.is_some() || clip.is_some_and(|c| c.live_gpu && gpu_scene::enabled()))
 			.then(|| prepared::part_context(&scene.materials, neon_share, context.viewport, context.surface_maps, context.play));
 		// the parts the last frame of a clip prepared the same (prepared::ClipGeometry), the others looked
@@ -7182,6 +7182,7 @@ impl Renderer {
 					tiling = [decal.uv_scale[0], decal.uv_scale[1], decal.uv_offset[0], decal.uv_offset[1]];
 				}
 				let instance_index = instances.len() as u32;
+				let (shine, reflectance) = materials::decal_shine(part.material, context.use_2022);
 				let world = part.cframe * local;
 				// below Transparency 0 the opacity keeps growing as 1 - Transparency times the texel's alpha,
 				// at most 1 (`fs_decal`; vfx-decal-negative: an effect's ring, alpha at most 0.45, shows
@@ -7191,12 +7192,12 @@ impl Renderer {
 					model: Mat4::from(world).to_cols_array_2d(),
 					normal_matrix: Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d(),
 					color: [color.x, color.y, color.z, 1.0 - decal.transparency.min(1.0)],
-					params: [materials::decal_roughness(part.material), 0.0, 0.0, 0.0],
+					params: [shine, 0.0, 0.0, 0.0],
 					size: [box_size.x, box_size.y, box_size.z, 4.0],
 					flags: [materials::SHADING_STANDARD, decal_flags, decal.face.min(5), 0],
 					tiling,
 					part_inverse: part_inverse.to_cols_array_2d(),
-					specular: specular_params(&materials::params(272)),
+					specular: [reflectance, 0.0, 0.0, 0.0],
 					material: [emission.x, emission.y, emission.z, 0.0],
 					texture: [0.0, surface.rotation.to_radians(), 0.0, 0.0],
 					tint: [1.0; 4],
@@ -11625,6 +11626,8 @@ fn each_of<T: Send>(scene: &Scene, positions: &[usize], f: impl Fn(usize, &Part)
 /// with the scene's MaterialService).
 struct PartContext<'a> {
 	neon_share: f32,
+	/// The place has the 2022 materials (`Materials::use_2022`)
+	use_2022: bool,
 	/// In a ViewportFrame: MeshParts draw their vertex alpha
 	viewport: bool,
 	/// The surface types' atlas loaded
