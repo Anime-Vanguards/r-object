@@ -159,6 +159,16 @@ pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 const F0: f32 = 0.04;
 
+/// 2022 Rubber's specular reflectance at normal incidence: four fifths of [`F0`]. With F0 its reflections were too strong
+/// in every view while its shaded face matched (the sky's light, so its colour map is right): fitted on Studio Edit's block
+/// (3d-surface/audit-materials-realistic-2022, takes 2-6), whose sunlit top read 1.5 / 1.0 / 1.3 of 255 too bright, flat
+/// from back to front (0.7 / 0.1 / 0.4 so; its worst point 1.88 -> 1.00); checked on the board's sim Rubber cases, not
+/// used for the fit: the red ball's highlight 5.1 / 7.2 / 7.6 too bright -> 3.6 / -1.1 / -1.7, a wall 0.7 / 0.5 / 0.9 ->
+/// 0.0 / -0.5 / -0.1, a floor at grazing 2.4 / 2.0 / 2.2 -> 1.7 / 1.1 / 1.4 (the ball's shaded body 1.2 / 0.5 / 0.9 ->
+/// 0.8 / -2.1 / -2.6). A rougher lobe instead (its roughness map x1.15) overshot the ball's highlight and brightened the
+/// top further.
+const RUBBER_F0: f32 = 0.032;
+
 const fn standard(roughness: f32, metalness: f32) -> MaterialParams {
 	MaterialParams { shading: SHADING_STANDARD, roughness, metalness, emissive: 0.0, f0: F0 }
 }
@@ -193,6 +203,8 @@ pub fn params(material: u32) -> MaterialParams {
 		1568 => MaterialParams { shading: SHADING_GLASS, roughness: 0.05, metalness: 0.0, emissive: 0.0, f0: F0 },
 		// ForceField: unlit, emissive is its radiance per c² (the shader's forcefield())
 		1584 => MaterialParams { shading: SHADING_FORCEFIELD, roughness: 1.0, metalness: 0.0, emissive: forcefield_radiance(), f0: F0 },
+		// Rubber: reflects less than other dielectrics (RUBBER_F0)
+		2311 => MaterialParams { f0: RUBBER_F0, ..standard(0.75, 0.0) },
 		_ => standard(0.75, 0.0),
 	}
 }
