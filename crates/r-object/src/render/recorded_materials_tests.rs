@@ -161,7 +161,6 @@ fn materials_realistic_2022_material_salt_lightingstyle_realistic_2022_materials
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, left: 5.5 too bright"]
 fn materials_realistic_2022_material_forcefield_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([2073, 873], [59.875, 83.375, 114.8125]),
@@ -416,7 +415,6 @@ fn materials_realistic_pre_2022_material_glass_lightingstyle_realistic_pre_2022_
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, left: 5.5 too bright"]
 fn materials_realistic_pre_2022_material_forcefield_lightingstyle_realistic_pre_2022_materials() {
 	MATERIALS_REALISTIC_PRE_2022.shows(&[
 		([2073, 873], [59.875, 83.375, 114.8125]),
@@ -899,7 +897,6 @@ fn materials_soft_2022_material_glass_lightingstyle_soft_2022_materials() {
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, left: 5.5 too bright"]
 fn materials_soft_2022_material_forcefield_lightingstyle_soft_2022_materials() {
 	MATERIALS_SOFT_2022.shows(&[
 		([2073, 873], [59.3125, 82.9375, 114.4375]),
@@ -1370,7 +1367,6 @@ fn materials_soft_pre_2022_material_glass_lightingstyle_soft_pre_2022_materials(
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of its 6 points differ, most front, left: 5.5 too bright"]
 fn materials_soft_pre_2022_material_forcefield_lightingstyle_soft_pre_2022_materials() {
 	MATERIALS_SOFT_PRE_2022.shows(&[
 		([2073, 873], [59.3125, 82.9375, 114.4375]),

@@ -651,6 +651,13 @@ const FORCEFIELD_ALPHA: f32 = 0.052;
 const FORCEFIELD_RIM_EDGE: f32 = 0.42;
 const FORCEFIELD_CONTACT_REACH: f32 = 0.27;
 const FORCEFIELD_GLOW_POWER: f32 = 1.7;
+// The contact glow takes the depth behind this much of a pixel row up (Studio's edit view, blocks 0.005-0.1 studs over a
+// floor from 40 and 65 degrees up: 3d-surface/ff-floor-realistic-40 and -65). At the pixel itself the floor's slope is missed
+// and the glow read 2 to 9 of 255 high, the more the flatter the view; so read, ten faces are within 0.5 rms with the reach
+// and the power as they were, and a block standing on the floor seen from a third angle goes from 5.5 high to 0.9 low.
+// It is always the row above, not the farther side: before slabs leaning back and forward 50 degrees (ff-slab-slopes) the glow
+// read 4 to 5 high and 6 to 8 low without it, all within 0.7 with it.
+const FORCEFIELD_DEPTH_ROW: f32 = 0.4;
 // How long the band takes through a texture's values and how far to either side of its middle it reaches. The docs give
 // neither: both are r-object's own choice until a Studio recording shows them.
 const FORCEFIELD_SWEEP_SECONDS: f32 = 2.0;
@@ -676,9 +683,13 @@ fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap:
 // The view-depth distance (studs) from a fragment to the opaque surface behind it: the projection is
 // reversed-Z infinite, depth = near / view depth (camera_position.w is near; nothing behind reads 0)
 fn depth_gap(position: vec4<f32>) -> f32 {
-	let behind = textureLoad(scene_depth, vec2<i32>(position.xy), 0);
+	let pixel = vec2<i32>(position.xy);
 	let near = frame.camera_position.w;
-	return near / max(behind, 1e-9) - near / max(position.z, 1e-9);
+	let behind = near / max(textureLoad(scene_depth, pixel, 0), 1e-9);
+	// (held to the glow's reach: at the edge of what is behind, the row above is another surface)
+	let above = near / max(textureLoad(scene_depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0), 1e-9);
+	let slope = clamp(above - behind, -FORCEFIELD_CONTACT_REACH, FORCEFIELD_CONTACT_REACH);
+	return behind + FORCEFIELD_DEPTH_ROW * slope - near / max(position.z, 1e-9);
 }
 
 // Where a surface reads its material maps (shade_surface; the residency feedback, fs_residency): its
