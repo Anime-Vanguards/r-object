@@ -80,32 +80,36 @@ fn billboard_width(lower: Option<f32>, upper: Option<f32>, distance: f32) -> f32
 	draw.key.canvas()[0] * draw.key.scale()
 }
 
-/// BillboardGui.DistanceLowerLimit: "Determines the distance in studs at which the BillboardGui will stop scaling larger in size.", "If the CurrentDistance of the BillboardGui is below this value, it will not scale any
-/// larger than it would at this distance."
-/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BillboardGui
+/// BillboardGui.DistanceLowerLimit: "Determines the distance in studs at which the BillboardGui will stop scaling larger in size.", "If the
+/// CurrentDistance of the BillboardGui is below this value, it will not scale any larger than it would at this distance." Studio differs
+/// from the page (the property is deprecated): 2-stud billboards at one depth, one with a DistanceLowerLimit of 40 nearer than that,
+/// draw alike in an unmodified Studio's Edit view (studio-public-api, 3d-draw/world-billboard-distance/2026-12-19-043908-dd1409) and in
+/// its play test's client (3d-draw-play/world-billboard-distance/2026-12-19-050016-e932e9). So the limit changes nothing drawn.
+/// Source: studio-public-api 3d-draw/world-billboard-distance/2026-12-19-043908-dd1409
 #[test]
-fn a_billboard_grows_no_larger_than_at_its_distance_lower_limit() {
+fn a_billboards_distance_lower_limit_changes_nothing_drawn() {
 	let free = billboard_width(None, None, 10.0);
-	let held = billboard_width(Some(20.0), None, 10.0);
-	let at_limit = billboard_width(None, None, 20.0);
-	assert!((held - at_limit).abs() <= 1.0, "at 10 studs with a lower limit of 20 it is as wide as at 20: {held} against {at_limit}");
-	assert!(free > held * 1.8, "without the limit it is twice as wide: {free}");
-	assert!((billboard_width(Some(5.0), None, 10.0) - free).abs() <= 1.0, "a limit nearer than the camera changes nothing");
-	assert!((billboard_width(Some(0.0), None, 10.0) - free).abs() <= 1.0, "a billboard without the property has a limit of 0");
+	for limit in [20.0, 5.0, 0.0] {
+		let held = billboard_width(Some(limit), None, 10.0);
+		assert!((held - free).abs() <= 1.0, "at 10 studs with a lower limit of {limit} it is as wide as without: {held} against {free}");
+	}
+	assert!(free > billboard_width(None, None, 20.0) * 1.8, "and it still shrinks with distance");
 }
 
 /// BillboardGui.DistanceUpperLimit: "Determines the distance in studs at which the BillboardGui will stop scaling smaller in size.", "The
-/// default value is -1, meaning the property is ignored by default.", "it will not scale any smaller than it would at this distance. This property is
-/// ignored if the value is less than 0."
-/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BillboardGui
+/// default value is -1, meaning the property is ignored by default.", "it will not scale any smaller than it would at this distance. This
+/// property is ignored if the value is less than 0." Studio differs from the page (the property is deprecated): 2-stud billboards at one
+/// depth, one with a DistanceUpperLimit of 20 nearer than it, draw alike in an unmodified Studio's Edit view (studio-public-api,
+/// 3d-draw/world-billboard-distance/2026-12-19-043908-dd1409) and in its play test's client
+/// (3d-draw-play/world-billboard-distance/2026-12-19-050016-e932e9). So the limit changes nothing drawn, whatever its value.
+/// Source: studio-public-api 3d-draw/world-billboard-distance/2026-12-19-043908-dd1409
 #[test]
-fn a_billboard_shrinks_no_smaller_than_at_its_distance_upper_limit() {
-	let held = billboard_width(None, Some(20.0), 40.0);
-	let at_limit = billboard_width(None, None, 20.0);
-	assert!((held - at_limit).abs() <= 1.0, "at 40 studs with an upper limit of 20 it is as wide as at 20: {held} against {at_limit}");
+fn a_billboards_distance_upper_limit_changes_nothing_drawn() {
 	let free = billboard_width(None, None, 40.0);
-	assert!((billboard_width(None, Some(-1.0), 40.0) - free).abs() <= 1.0, "a limit below 0 is ignored");
-	assert!((free * 2.0 - at_limit).abs() <= 2.0, "without the property the billboard shrinks with distance: {free} against {at_limit}");
+	for limit in [20.0, -1.0] {
+		let held = billboard_width(None, Some(limit), 40.0);
+		assert!((held - free).abs() <= 1.0, "at 40 studs with an upper limit of {limit} it is as wide as without: {held} against {free}");
+	}
 }
 
 /// A place with two players: `Local` (the first, the one the picture is for) and `Other`.

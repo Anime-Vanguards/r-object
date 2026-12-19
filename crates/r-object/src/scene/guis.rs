@@ -1010,9 +1010,6 @@ pub struct BillboardGui {
 	/// StudsOffsetWorldSpace plus ExtentsOffsetWorldSpace times the box's half size, both in the adornee's own
 	/// axes, turned into the world's (studs).
 	pub world_offset: Vec3,
-	/// DistanceLowerLimit and DistanceUpperLimit in studs: nearer than the first the billboard grows no larger, farther than
-	/// the second it shrinks no smaller; an upper limit below 0 is ignored
-	pub distance_limits: [f32; 2],
 }
 
 impl BillboardGui {
@@ -1022,20 +1019,6 @@ impl BillboardGui {
 	/// looks down the part's x axis, (0, 1, 0) 2.57 studs up with the camera 25 degrees down that axis and 4.15
 	/// at 50, (0, 0, 1) 5 studs nearer, the part turned about either axis too (30 billboards, within 1.3 px of
 	/// this; half the world box, as r-object used, missed by up to 47 px).
-	/// The depth that sizes the scale part of Size: `depth` as it would be at the distance held within the limits.
-	pub fn sizing_depth(&self, depth: f32, distance: f32) -> f32 {
-		let [lower, upper] = self.distance_limits;
-		if !(distance > 0.0 && distance.is_finite()) {
-			return depth;
-		}
-		let mut held = distance;
-		if upper >= 0.0 {
-			held = held.min(upper);
-		}
-		held = held.max(lower);
-		depth * held / distance
-	}
-
 	pub fn offset(&self, right: Vec3, up: Vec3, back: Vec3) -> Vec3 {
 		let reach = |axis: Vec3| self.half_axes.iter().map(|half| axis.dot(*half).abs()).sum::<f32>();
 		self.camera_offset + self.extents_offset * Vec3::new(reach(right), reach(up), reach(back))
@@ -2429,7 +2412,6 @@ fn billboard(instance: &Instance, frame: Affine3A, half: Vec3) -> BillboardGui {
 		camera_offset: props::vec3(instance, "StudsOffset", Vec3::ZERO),
 		extents_offset: props::vec3(instance, "ExtentsOffset", Vec3::ZERO),
 		world_offset,
-		distance_limits: [props::f32(instance, "DistanceLowerLimit", 0.0), props::f32(instance, "DistanceUpperLimit", -1.0)],
 	}
 }
 

@@ -1197,10 +1197,11 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				}
 				// whole device pixels: AbsoluteSize is round(1.5 · (studs · pixels per stud + offset)) / 1.5
 				// (probes at depths 10-80 and fields of view 40 and 70)
+				// (DistanceLowerLimit, DistanceUpperLimit and DistanceStep change nothing drawn: Studio's Edit view and a play
+				// test's client draw 2-stud billboards at one depth alike with and without them, 3d-draw/world-billboard-distance)
 				let [x_scale, x_offset, y_scale, y_offset] = billboard.size;
-				let sizing = billboard.sizing_depth(depth, relative.length());
-				let pixel_width = (x_scale * focal / sizing + x_offset * gui_scale).round();
-				let pixel_height = (y_scale * focal / sizing + y_offset * gui_scale).round();
+				let pixel_width = (x_scale * focal / depth + x_offset * gui_scale).round();
+				let pixel_height = (y_scale * focal / depth + y_offset * gui_scale).round();
 				if pixel_width < 1.0 || pixel_height < 1.0 {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "zero pixel size".into() });
 					continue;
@@ -3702,7 +3703,7 @@ mod tests {
 	fn batches_are_made_frame_by_frame() {
 		let gui = |path: &str| Gui {
 			path: path.into(),
-			kind: GuiKind::Billboard(crate::scene::guis::BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [0.0; 4], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO, distance_limits: [0.0, -1.0] }),
+			kind: GuiKind::Billboard(crate::scene::guis::BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [0.0; 4], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO }),
 			content: Arc::new(Vec::new()),
 			dom: None,
 			base_content_hash: 0,
@@ -3752,7 +3753,7 @@ mod tests {
 		use crate::render::camera::CameraSpec;
 		use crate::scene::guis::{BillboardGui, Framed, Placement, Viewport};
 
-		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [8.0, 0.0, 6.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO, distance_limits: [0.0, -1.0] };
+		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [8.0, 0.0, 6.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO };
 		let frame = Placement { size: [0.9, 0.0, 0.8, 0.0], position: [0.5, 0.0, 0.5, 0.0], anchor: [0.5, 0.5] };
 		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None };
 		let gui = Gui {
@@ -4372,7 +4373,7 @@ mod tests {
 		use crate::render::camera::CameraSpec;
 		use crate::scene::guis::BillboardGui;
 
-		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [24.0, 0.0, 12.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO, distance_limits: [0.0, -1.0] };
+		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [24.0, 0.0, 12.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO };
 		let gui = Gui {
 			path: "Billboard".into(),
 			kind: GuiKind::Billboard(billboard),
