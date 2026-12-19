@@ -1327,8 +1327,8 @@ impl Pipelines {
 	}
 
 	/// The sun's shadow pass for decals (`vs_decal_shadow`, `fs_decal_shadow`; render::DrawItem::decal with casts_shadow):
-	/// single-sided as `sun_depth_front` draws the rest, only the faces turned towards the sun casting (whether a client's
-	/// decal on a face turned away from the sun casts is not measured).
+	/// single-sided as `sun_depth_front` draws the rest, only the faces turned towards the sun casting, as a
+	/// client's: a Decal or Texture on a hidden part's Bottom casts nothing (the scene board's tricks/caster-hidden-*-bottom).
 	pub fn decal_shadow(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
 		self.decal_shadow.get_or_init(|| {
 			let _making = making(&self.made, &"decal shadow");

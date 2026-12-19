@@ -3391,16 +3391,21 @@ fn light_shadow_matrices_at(light: &ShadowLight) -> [Mat4; 6] {
 }
 
 /// The Brightness a local light lights with at most. A client draws a SpotLight of Brightness 1e4, 1e8, 1e20, 1e38 and
-/// infinity alike, within 1 level (OBJ-TRICKS Edit takes, board tricks/spot-brightness-*; notes/render.md: linear to 100),
-/// where r-object's grew with it and flooded the floor from 1e38 on; between 100 and 1e4 not measured yet (cap-* scenes).
+/// infinity alike, within 1 level (the scene board's tricks/spot-brightness-*, two Studio Edit takes), where r-object's grew
+/// with it and flooded the floor from 1e38 on. Up to there it still grows (tricks/spot-brightness-cap-*: 10,209 pixels at 250 or
+/// more at Brightness 100, 12,631 at 300, 13,735 at 1000, 14,240 at 3000 and 14,529 at 1e4; r-object's 10,110, 12,564, 13,687,
+/// 14,214 and 14,522), so the cap lies between 3000 and 1e4 or a little past it, where the picture no longer tells.
 const LIGHT_BRIGHTNESS_CAP: f32 = 1e4;
 
 /// Which channels of a local light's Color a client cannot light with: one below 0, or too large to decode (its
 /// Color^2.2 times the Brightness past a float), or NaN, while the light is on (Brightness above 0). Each such channel reads
 /// 0 wherever the light reaches a surface facing it, a hard-edged black: a SpotLight of Color (-1, -1, -1) or (1e30, 1e30,
-/// 1e30) at Brightness 5 over a sunlit floor blacks out its whole footprint to 0, 0, 0, the two alike to the pixel (OBJ-TRICKS
-/// Edit takes, board tricks/spot-color-negative and spot-color-huge), where r-object took the colour as 0 or as infinite.
-/// One channel alone, a tiny negative, a dim light and the light's shadow: tricks/spot-color-* (recording queued).
+/// 1e30) at Brightness 5 over a sunlit floor blacks out its whole footprint to 0, 0, 0, the two alike to the pixel (the scene
+/// board's tricks/spot-color-negative and -huge), where r-object took the colour as 0 or as infinite. So does a light of
+/// Brightness 0.05; a channel of -1, -0.001 or 1e30 alone goes, the others light as they would; what the light's own shadow
+/// covers stays as it is without the light; a SurfaceLight blacks out the sides its size reaches round to (tricks/spot-color-*,
+/// surface-color-negative). A PointLight in a client also blacks out the rest of the screen tiles it falls in, past its Range, in
+/// steps of 48 pixels (tricks/point-color-negative): r-object stops at the Range.
 fn light_void(color: Vec3, brightness: f32) -> Vec3 {
 	let on = brightness > 0.0;
 	let one = |c: f32| {

@@ -402,11 +402,6 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		let cos_half = select(light.direction.w, min(light.direction.w, SURFACE_LIGHT_NARROWEST), kind == 2u);
 		strength *= select(light_cone(dot(-l, light.direction.xyz), cos_half), 1.0, straight);
 	}
-	// a channel of its Color it cannot light with is black wherever its fade and cone reach a surface facing it, the
-	// shadowed part included, with a hard edge (render::light_data)
-	if (strength > 0.0 && dot(geometric_normal, l) > 0.0) {
-		share.blackout = light.blackout.xyz;
-	}
 	if (light.shadow.x >= 0.0 && strength > 0.0) {
 		strength *= light_shadow(light, world_position, geometric_normal);
 		if (kind == 2u && light.extra.z > 0.0) {
@@ -433,6 +428,11 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	var wrap = 0.0;
 	if (kind == 2u) {
 		wrap = sqrt(light.right.w * light.up.w) / distance;
+	}
+	// a channel of its Color it cannot light with is black, with a hard edge, wherever the light adds any: where its fade, cone
+	// and shadow leave some of it and the surface takes it, a SurfaceLight's as far round as its size lights (render::light_void)
+	if (strength > 0.0 && dot(geometric_normal, l) + wrap > 0.0) {
+		share.blackout = light.blackout.xyz;
 	}
 	share.l = l;
 	share.radiance = light.color.xyz * strength;

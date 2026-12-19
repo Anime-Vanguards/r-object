@@ -2016,9 +2016,10 @@ fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 // part's face triangles drawn from the sun, kept where the decal draws (decal_left_out) and its colour map's alpha times
 // 1 - the decal's Transparency (instance.color.a) is over SHADOW_CUT_OPACITY, at the decal's own image coordinate
 // (material_coordinates). Two Studio Edit takes of a floating block at Transparency 1: a Top Texture of an opaque image
-// casts a full square, a face Decal faint shadows of its strokes, a Decal at Transparency 1 nothing. The cut at the
-// SurfaceAppearance's opacity is r-object's first model, not measured: a Texture's Transparency between 0 and 1 and a
-// part's Transparency under 1 are still to be taken.
+// casts a full square, a face Decal faint shadows of its strokes, a Decal at Transparency 1 nothing. The cut is the
+// SurfaceAppearance's: an opaque Texture at Transparency 0.5 casts its whole shadow and at 0.9 none, a disc on a part at
+// Transparency 0.8 casts the disc alone and at 0.5 the part's own shadow covers it, and with CastShadow off nothing casts
+// (the scene board's tricks/caster-hidden-*; where between 0.5 and 0.9 a decal stops is not measured).
 @vertex
 fn vs_decal_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
 	var output = vertex_output(input, instance_index);
