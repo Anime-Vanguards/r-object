@@ -65,7 +65,6 @@ fn part_edges_basepart_cframe_turned_45_degrees_on_every_axis() {
 /// would fall; the floor further out. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 4 points differ, most the floor where its shadow would fall: 3.0 too bright"]
 fn part_edges_basepart_castshadow_false() {
 	PART_EDGES.shows(&[
 		([393, 758], [117.0, 153.625, 177.0]),

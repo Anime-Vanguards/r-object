@@ -12,7 +12,6 @@ static EMPTY_MESHES: Shot = Shot::installed("audit-empty-meshes", [0.0, 12.856, 
 /// shadow. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 1 of its 5 points differ, most its shadow: 2.2 too dark"]
 fn empty_meshes_filemesh_without_a_meshid() {
 	EMPTY_MESHES.shows(&[
 		([699, 510], [114.0, 133.25, 160.9375]),
@@ -143,7 +142,6 @@ fn special_mesh_meshtype_prism() {
 /// Decides "MeshType.Pyramid". About Enum.MeshType.Pyramid as SpecialMesh.MeshType. Points: upper middle; left; right; lower
 /// middle. Recording: 3d-surface/audit-special-mesh/2026-12-18-203639-ed8836. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 4 points differ, most right: 2.8 too dark"]
 fn special_mesh_meshtype_pyramid() {
 	SPECIAL_MESH.shows(&[
 		([920, 720], [114.0, 131.125, 159.0]),
