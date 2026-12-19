@@ -44,13 +44,18 @@ pub fn f32(instance: &Instance, name: &str, fallback: f32) -> f32 {
 	}
 }
 
-/// The transparency an instance draws with: its Transparency under its LocalTransparencyModifier.
+/// The transparency an instance draws with: its Transparency under its LocalTransparencyModifier. A NaN in either draws as 0:
+/// a part of Transparency NaN, or of LocalTransparencyModifier NaN, shows and casts its shadow as an opaque one in Studio
+/// (OBJ-TRICKS Edit takes, board tricks/caster-t-nan and caster-ltm-nan: within 1 level of the same part at Transparency -0.5
+/// and -10, which draw as 0), where reading NaN through `< 1` dropped the part.
 pub fn transparency(instance: &Instance) -> f32 {
-	faded(f32(instance, "Transparency", 0.0), local_transparency(instance))
+	let own = f32(instance, "Transparency", 0.0);
+	faded(if own.is_nan() { 0.0 } else { own }, local_transparency(instance))
 }
 
 pub fn local_transparency(instance: &Instance) -> f32 {
-	f32(instance, "LocalTransparencyModifier", 0.0)
+	let modifier = f32(instance, "LocalTransparencyModifier", 0.0);
+	if modifier.is_nan() { 0.0 } else { modifier }
 }
 
 /// `1 - (1 - transparency) * (1 - modifier)`, from 0 to 1: the formula BasePart.LocalTransparencyModifier documents. A modifier of 0
@@ -284,7 +289,7 @@ mod tests {
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::{Content, ContentId};
 
-	use super::content;
+	use super::{content, transparency};
 
 	/// A file's own texture properties before the class's defaults (particle-orient-texture)
 	#[test]
@@ -303,5 +308,16 @@ mod tests {
 		// neither: the class's default (Roblox's sparkles)
 		let neither = dom(InstanceBuilder::new("ParticleEmitter"));
 		assert!(content(neither.root(), &names).is_some_and(|uri| uri.contains("sparkles")));
+	}
+
+	/// A Transparency or LocalTransparencyModifier of NaN draws as 0 (OBJ-TRICKS Edit takes: Studio shows such a part opaque);
+	/// numbers outside 0 to 1 stay as they are.
+	#[test]
+	fn a_nan_transparency_draws_as_none() {
+		let part = |name: &str, value: f32| rbx_dom_weak::WeakDom::new(InstanceBuilder::new("Part").with_property(name, value));
+		assert_eq!(transparency(part("Transparency", f32::NAN).root()), 0.0);
+		assert_eq!(transparency(part("LocalTransparencyModifier", f32::NAN).root()), 0.0);
+		assert_eq!(transparency(part("Transparency", -0.5).root()), -0.5);
+		assert_eq!(transparency(part("Transparency", 2.0).root()), 2.0);
 	}
 }
