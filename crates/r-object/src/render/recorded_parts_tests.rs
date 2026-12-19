@@ -274,6 +274,34 @@ fn part_shapes_cornerwedgepart() {
 	]);
 }
 
+static SHADOW_RECEIVERS: Shot = Shot::installed("audit-shadow-receivers", [0.0, 12.856, 15.321], [0.0, 0.0, 0.0], 50.0);
+
+/// Decides "A shadow cast upon a part with CastShadow true". About BasePart.CastShadow. Points: the shadow's middle; the
+/// shadow's far end; the plate, lit, front; the plate, lit, back. Recording:
+/// automation/3d-surface/audit-shadow-receivers/2026-12-19-082351-48ac98. Needs Roblox's default sky from an install.
+#[test]
+fn shadow_receivers_a_shadow_cast_upon_a_part_with_castshadow_true() {
+	SHADOW_RECEIVERS.shows(&[
+		([1085, 847], [171.0, 203.0, 221.0]),
+		([1146, 895], [171.0, 203.0, 221.0]),
+		([602, 930], [233.125, 238.875, 243.0]),
+		([1140, 677], [232.0, 238.0625, 242.75]),
+	]);
+}
+
+/// Decides "A shadow cast upon a part with CastShadow false". About BasePart.CastShadow. Points: the shadow's middle; the
+/// shadow's far end; the plate, lit, front; the plate, lit, back. Recording:
+/// automation/3d-surface/audit-shadow-receivers/2026-12-19-082351-48ac98. Needs Roblox's default sky from an install.
+#[test]
+fn shadow_receivers_a_shadow_cast_upon_a_part_with_castshadow_false() {
+	SHADOW_RECEIVERS.shows(&[
+		([2100, 847], [171.0, 203.0, 221.0]),
+		([2190, 894], [171.0, 203.0, 221.0]),
+		([1866, 922], [231.75, 238.0625, 242.1875]),
+		([1740, 677], [231.9375, 238.0, 242.0]),
+	]);
+}
+
 static SURFACE_TYPES: Shot = Shot::installed("audit-surface-types", [0.0, 13.375, 15.94], [0.0, 0.0, 0.0], 50.0);
 
 /// Decides "SurfaceType.Smooth on the top face". About Enum.SurfaceType.Smooth as BasePart.TopSurface. Points: top, the middle
