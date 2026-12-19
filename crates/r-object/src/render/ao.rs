@@ -20,15 +20,12 @@ const RADIUS: f32 = 34.3;
 /// The AO runs at about this many pixels tall (an integer fraction of the render), whatever the
 /// render's size: every pixel of the capture's view; the disk keeps its size in the render's pixels.
 const WORKING_HEIGHT: f32 = 1116.0;
-/// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) ((1 - |P - C|^2 / RANGE^2)^2 + TAIL (1 - |P - C|^2 / TAIL_RANGE^2)^2))),
-/// each bracket at least 0, v = P - n t - C in studs, t the depth tolerance.
-/// STRENGTH and BIAS refitted with TAIL (below) on the scene board's studio-automation takes (2026-12-18: its coplanar
-/// panels standing on the floor, contacts, bars and silhouettes, and a sample of its floor-and-shadow scenes; they were
-/// 1.75 and 0.018 without it).
-const STRENGTH: f32 = 1.6;
-const BIAS: f32 = 0.08;
+/// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) (f^2 + TAIL ((1 - |P - C|^2 / TAIL_RANGE^2) (1 - f))^2))),
+/// f = 1 - |P - C|^2 / RANGE^2, each bracket at least 0, v = P - n t - C in studs, t the depth tolerance.
+const STRENGTH: f32 = 1.75;
+const BIAS: f32 = 0.018;
 const RANGE: f32 = 5.95;
-/// What a sample far behind the pixel's plane still counts (TAIL, its fall-off's reach TAIL_RANGE studs): a Roblox client
+/// What a sample beyond RANGE still counts (TAIL, its fall-off's reach TAIL_RANGE studs; nearer samples as before): a Roblox client
 /// darkens a wall 10 studs behind a ball by ~4 % beside the ball's edge, 40 studs behind by under 1 %, 160 studs not at all
 /// (the scene board's silhouette-ball-d1 to d64, the same picture at four sizes, gaps of 2.5 to 160 studs), and a wall 30
 /// studs behind a thin bar by 1-3 %, the bar's own edge pixels with it (the edges group's bars).

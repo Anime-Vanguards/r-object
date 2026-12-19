@@ -84,7 +84,7 @@ fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
 
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C:
-// A = max(0, 1 - strength mean(max(0, v^.n - bias) ((1 - |P - C|^2 / range^2)^2 + tail (1 - |P - C|^2 / reach^2)^2))),
+// A = max(0, 1 - strength mean(max(0, v^.n - bias) (f^2 + tail ((1 - |P - C|^2 / reach^2) (1 - f))^2))), f = 1 - |P - C|^2 / range^2,
 // each bracket at least 0, faded out with the view depth.
 @fragment
 fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
@@ -122,7 +122,8 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let w = point(q, extent, d) - centre;
 		let v = w - lower;
 		let falloff = max(0.0, 1.0 - dot(w, w) / range2);
-		let far = max(0.0, 1.0 - dot(w, w) / ao.tail.y);
+		// (beyond the range alone: nearer samples count as before)
+		let far = max(0.0, 1.0 - dot(w, w) / ao.tail.y) * (1.0 - falloff);
 		sum += max(0.0, dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12)) - ao.params.w) * (falloff * falloff + ao.tail.x * far * far);
 	}
 	let a = max(0.0, 1.0 - ao.up.w * sum / f32(SAMPLES));
