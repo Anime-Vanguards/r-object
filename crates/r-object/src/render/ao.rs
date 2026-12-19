@@ -40,12 +40,15 @@ const RANGE: f32 = 5.95;
 const TAIL: f32 = 0.2;
 const TAIL_RANGE: f32 = 42.0;
 /// The depth tolerance: a sample counts as t = TOLERANCE 50^(2 - POWER) depth^POWER studs lower than it is over the
-/// pixel's plane (0.19 studs at 50 studs of view depth, 0.69 at 100), so that a crease's occlusion goes with distance and
-/// in narrow fields of view (ao-size, ao-depth, ao-dolly, ao-relief).
+/// pixel's plane (0.19 studs at 50 studs of view depth, 0.43 at 100, 2.3 at 400), so that a crease's occlusion goes with
+/// distance and in narrow fields of view (ao-size, ao-depth, ao-dolly, ao-relief). POWER was 1.88 (0.69 studs at 100):
+/// with it a crease seen from 150 or 400 studs through a narrow view showed none of the client's 2-3 levels of darkening
+/// (the scene board's coplanar gap-*-d150, coplanar-d400; 2026-12-19).
 const TOLERANCE: f32 = 7.55e-5;
-const POWER: f32 = 1.88;
-/// The fade with the view depth, 1 / (1 + e^((depth - FADE_DEPTH) / FADE_WIDTH)) (ao-fade, ao-far).
-const FADE_DEPTH: f32 = 127.5;
+const POWER: f32 = 1.2;
+/// The fade with the view depth, 1 / (1 + e^((depth - FADE_DEPTH) / FADE_WIDTH)) (ao-fade, ao-far). FADE_DEPTH was 127.5,
+/// from Studio 0.747's pictures; the board's takes (Studio 0.751) keep the crease's band out to 400 studs (coplanar-d400).
+const FADE_DEPTH: f32 = 600.0;
 const FADE_WIDTH: f32 = 4.1;
 /// The half-resolution results are blurred with those whose view depth is within BLUR_TOLERANCE (depth / 50)^2 studs
 /// (ao-relief, ao-thin). A pixel takes the four round it by their distance over OWN of its depth and the difference in
