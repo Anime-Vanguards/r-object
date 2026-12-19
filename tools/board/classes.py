@@ -3,9 +3,9 @@
     python tools/board/classes.py --r-object <r-object.exe> --run <name> [--sample tools/board/classes-sample.json]
         [--parallel 2] [--top 5]
 
-Each scene of the sample is drawn four times with the build: as the board draws it, with the sun's shadow lifted (a copy of
-this checkout's shaders/shadow.wgsl whose sun_shade lets all of the sun through, by R_OBJECT_SHADER_DIR: run it from the
-checkout the build was made from), without ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids (--ids).
+Each scene of the sample is drawn four times with the build: as the board draws it, with the sun's shadow lifted (the
+build's own shaders from `r-object shaders`, sun_shade letting all of the sun through, by R_OBJECT_SHADER_DIR), without
+ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids (--ids).
 GlobalShadows stays as the scene sets it, so what else it switches (the light grid's sky occlusion) stays in every drawing.
 Every pixel past the board's floor (the rule in board.py, unchanged) then takes the first class that holds for it:
 
@@ -49,17 +49,29 @@ VARIANTS = {
 SUN_SHADE = "fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {\n"
 
 
-def sunless_shaders(folder):
-	"""A shader folder for R_OBJECT_SHADER_DIR holding this checkout's shadow.wgsl with sun_shade letting all of the sun through
-	(the rest of the build's shaders are its own): the drawing the sun-shadow class is read against."""
-	source = Path(__file__).resolve().parents[2] / "crates" / "r-object" / "shaders" / "shadow.wgsl"
-	text = source.read_bytes().decode("utf-8").replace("\n", "\n")
-	if text.count(SUN_SHADE) != 1:
-		raise SystemExit(f"classes: {source} has no single `{SUN_SHADE.strip()}` to lift the sun's shadow in")
-	text = text.replace(SUN_SHADE, SUN_SHADE + "\treturn 1.0;\n}\n\nfn sun_shade_as_drawn(position: vec3<f32>, normal: vec3<f32>) -> f32 {\n")
-	folder.mkdir(parents=True, exist_ok=True)
-	(folder / "shadow.wgsl").write_bytes(text.encode("utf-8"))
-	return folder
+def sunless_shaders(folder, r_object):
+	"""A shader folder for R_OBJECT_SHADER_DIR in which sun_shade lets all of the sun through: the build's own shaders (`r-object
+	shaders`, which a build checks its folder against) with shadow.wgsl edited; for a build older than that command, this
+	checkout's shadow.wgsl. One folder per build, kept and reused. The drawing the sun-shadow class is read against."""
+	import hashlib
+	import subprocess
+	exe = Path(r_object).resolve()
+	stat = exe.stat()
+	shaders = folder / f"shaders-{hashlib.sha1(f'{exe}|{stat.st_size}|{stat.st_mtime_ns}'.encode()).hexdigest()[:12]}"
+	wgsl = shaders / "shadow.wgsl"
+	if not wgsl.exists():
+		made = subprocess.run([str(exe), "shaders", str(shaders)], capture_output=True, text=True)
+		if made.returncode != 0 or not wgsl.exists():
+			source = Path(__file__).resolve().parents[2] / "crates" / "r-object" / "shaders" / "shadow.wgsl"
+			shaders.mkdir(parents=True, exist_ok=True)
+			wgsl.write_bytes(source.read_bytes())
+	text = wgsl.read_bytes().decode("utf-8").replace("\r\n", "\n")
+	if "fn sun_shade_as_drawn(" not in text:
+		if text.count(SUN_SHADE) != 1:
+			raise SystemExit(f"classes: {wgsl} has no single `{SUN_SHADE.strip()}` to lift the sun's shadow in")
+		text = text.replace(SUN_SHADE, SUN_SHADE + "\treturn 1.0;\n}\n\nfn sun_shade_as_drawn(position: vec3<f32>, normal: vec3<f32>) -> f32 {\n")
+		wgsl.write_bytes(text.encode("utf-8"))
+	return shaders
 
 
 MATCHING = ("matches", "tolerated")
@@ -163,7 +175,7 @@ def main():
 	cases = [by_name[name] for name in wanted if name in by_name]
 	runs = {"": board.run_dir(a.run), **{v: board.run_dir(f"{a.run}+{v}") for v in VARIANTS}}
 	scratch = board.run_dir(f"{a.run}+oracle")
-	VARIANTS["noshadow"] = ([], {"R_OBJECT_SHADER_DIR": str(sunless_shaders(runs["noshadow"] / "shaders"))})
+	VARIANTS["noshadow"] = ([], {"R_OBJECT_SHADER_DIR": str(sunless_shaders(runs["noshadow"], a.r_object))})
 
 	def draw(job):
 		c, variant = job
