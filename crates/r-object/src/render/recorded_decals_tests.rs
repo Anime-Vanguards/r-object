@@ -66,7 +66,6 @@ fn decals_textures_normalid_back_faceinstance_face() {
 /// Decides "NormalId.Left (FaceInstance.Face)". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn decals_textures_normalid_left_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
 		([1925, 431], [219.0, 232.0, 238.0]),
@@ -109,7 +108,6 @@ fn decals_textures_decal_color3_red() {
 /// Decides "Decal.Transparency 0.5". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn decals_textures_decal_transparency_0_5() {
 	DECALS_TEXTURES.shows(&[
 		([596, 676], [178.0, 191.0, 242.0]),
@@ -124,7 +122,6 @@ fn decals_textures_decal_transparency_0_5() {
 /// Decides "Decal.ZIndex over a second decal". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn decals_textures_decal_zindex_over_a_second_decal() {
 	DECALS_TEXTURES.shows(&[
 		([1078, 676], [231.8125, 238.0, 242.0]),
@@ -154,7 +151,6 @@ fn decals_textures_texture_studspertileu_v_1() {
 /// square 3; square 4; square 5; square 6. Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn decals_textures_texture_studspertileu_v_4() {
 	DECALS_TEXTURES.shows(&[
 		([2043, 676], [231.0, 237.0, 242.0]),
@@ -169,7 +165,6 @@ fn decals_textures_texture_studspertileu_v_4() {
 /// Decides "Texture.OffsetStudsU 0.5". Points: square 1; square 2; square 3; square 4. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn decals_textures_texture_offsetstudsu_0_5() {
 	DECALS_TEXTURES.shows(&[
 		([2563, 692], [231.0, 237.0, 242.0]),
