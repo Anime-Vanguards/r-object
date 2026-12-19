@@ -503,9 +503,11 @@ mod tests {
 		assert!(under(IVec3::new(0, 0, 0)) < 0.05);
 		let beside = under(IVec3::new(-1, 0, 0));
 		assert!(beside > 0.2 && beside < 0.8, "{beside}");
-		// a plate 0.4 thick across the voxel closes it; a 1-stud cube leaves it open; Transparency 0.5 half of it
+		// a plate 0.4 thick across the voxel closes it; a 1-stud cube, a sixteenth of its cross-section, dims it by (1/16 / 0.5)^2
+		// (lightgrid::covered_through); Transparency 0.5 half of it
 		assert!(kept(Vec3::new(2.0, 6.0, 2.0), Vec3::new(4.0, 0.4, 4.0), 0.0, IVec3::new(0, 0, 0)) < 0.05);
-		assert!(kept(Vec3::new(2.0, 6.0, 2.0), Vec3::ONE, 0.0, IVec3::new(0, 0, 0)) > 0.99);
+		let cube = kept(Vec3::new(2.0, 6.0, 2.0), Vec3::ONE, 0.0, IVec3::new(0, 0, 0));
+		assert!((cube - (1.0 - 1.0 / 64.0)).abs() < 0.01, "{cube}");
 		let half = kept(Vec3::new(2.0, 6.0, 2.0), block, 0.5, IVec3::new(0, 0, 0));
 		assert!((half - 0.5).abs() < 0.01, "{half}");
 	}

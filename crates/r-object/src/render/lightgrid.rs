@@ -5343,8 +5343,8 @@ pub(super) mod tests {
 				}
 			}
 			for (voxel, cells) in open {
-				if !full[voxel] && 1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32) < LOCAL_COVER {
-					through[voxel] = 1.0;
+				if !full[voxel] {
+					through[voxel] = covered_through(1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32), through[voxel]);
 				}
 			}
 			through
