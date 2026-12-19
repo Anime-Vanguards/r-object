@@ -672,8 +672,12 @@ pub fn glare_light(clock_time: f32, latitude_degrees: f32) -> (Vec3, Vec3) {
 /// sky-night, sky-elements dim: a white skybox per channel; a ball lit by the sky alone follows it):
 /// none from 6.5 to 17.5, orange at dawn and dusk, purple near the horizon early in the night.
 /// (ClockTime, above, below) as display (√) multipliers, linear between, round the clock; fitted to
-/// every sky pixel within 0.002 rms ([`tint_at`] blends them).
-const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 28] = [
+/// every sky pixel within 0.002 rms ([`tint_at`] blends them). The colour above the horizon at 18.3 is our own automation
+/// tool's (studio-automation sim-53d9d2c, the scene board's sky/default-18.3 and sky/default-12 from one camera): between
+/// 18.25 and 18.5 Studio's red and green above the horizon fall faster than the line between them, the sky drawn 1.4 to 2.1
+/// of 255 too red at 18.3 with it; at this point the scene draws 83 % fewer pixels past the board's rule, and the three
+/// lights scenes at 18.3 from another camera 18 % fewer, their sky within 0.6 above (below the horizon as before).
+const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 29] = [
 	(0.0, [0.202, 0.202, 0.202], [0.093, 0.093, 0.093]),
 	(2.0, [0.147, 0.147, 0.147], [0.162, 0.162, 0.162]),
 	(4.0, [0.086, 0.086, 0.084], [0.207, 0.207, 0.278]),
@@ -693,6 +697,7 @@ const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 28] = [
 	(17.875, [0.627, 0.473, 0.358], [0.547, 0.473, 0.398]),
 	(18.0, [0.500, 0.296, 0.143], [0.398, 0.296, 0.197]),
 	(18.25, [0.193, 0.143, 0.102], [0.322, 0.222, 0.272]),
+	(18.3, [0.112, 0.109, 0.110], [0.317, 0.217, 0.277]),
 	(18.5, [0.092, 0.093, 0.092], [0.296, 0.196, 0.296]),
 	(18.75, [0.094, 0.095, 0.094], [0.297, 0.197, 0.297]),
 	(19.0, [0.101, 0.102, 0.101], [0.297, 0.196, 0.297]),
