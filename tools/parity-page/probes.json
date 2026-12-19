@@ -930,6 +930,14 @@
 				"Two crossing slabs at Transparency 0.5",
 				"A slab through a block at Transparency 0.5"
 			]
+		},
+		{
+			"probe": "obj-tricks/studio-edit-tricks",
+			"page": "lights",
+			"cases": [
+				"SpotLight.Color below 0",
+				"SpotLight.Color past what decodes"
+			]
 		}
 	]
 }

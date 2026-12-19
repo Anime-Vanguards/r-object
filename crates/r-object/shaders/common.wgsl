@@ -162,6 +162,9 @@ struct Light {
 	// shadow's grazing darkening goes by (the longest of the shadowed lights at its position); z tan(half-angle)
 	// of an aimed SurfaceLight; w first dense layer in light_shadow_moments (-1 if none)
 	extra: vec4<f32>,
+	// rgb 1 for each channel of its Color that a client cannot light with (below 0, or too large to decode): that channel
+	// reads 0 wherever the light reaches (render::light_data, `local_light_share`)
+	blackout: vec4<f32>,
 }
 
 // Studio keeps the lights' voxels within this many studs of the camera: particles reading them

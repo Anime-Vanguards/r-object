@@ -264,6 +264,8 @@ mod recorded_meshes_tests;
 #[cfg(test)]
 mod recorded_parts_tests;
 #[cfg(test)]
+mod recorded_tricks_tests;
+#[cfg(test)]
 mod docs_parts_tests;
 #[cfg(test)]
 mod docs_meshes_tests;
@@ -728,6 +730,8 @@ struct LightData {
 	/// one aimed face (0: six faces); w: the first of its shadow's moment layers, a SurfaceLight's in
 	/// `light_shadow_moments`, a point or spot light's in `light_point_moments` (-1 without)
 	extra: [f32; 4],
+	/// rgb: 1 for each channel of its Color a client cannot light with ([`light_void`]), 0 otherwise; w unused
+	blackout: [f32; 4],
 }
 
 #[repr(C)]
@@ -3379,6 +3383,26 @@ fn light_shadow_matrices_at(light: &ShadowLight) -> [Mat4; 6] {
 	faces.map(|(direction, up)| projection * Mat4::look_at_rh(position, position + direction, up))
 }
 
+/// The Brightness a local light lights with at most. A client draws a SpotLight of Brightness 1e4, 1e8, 1e20, 1e38 and
+/// infinity alike, within 1 level (OBJ-TRICKS Edit takes, board tricks/spot-brightness-*; notes/render.md: linear to 100),
+/// where r-object's grew with it and flooded the floor from 1e38 on; between 100 and 1e4 not measured yet (cap-* scenes).
+const LIGHT_BRIGHTNESS_CAP: f32 = 1e4;
+
+/// Which channels of a local light's Color a client cannot light with: one below 0, or too large to decode (its
+/// Color^2.2 times the Brightness past a float), or NaN, while the light is on (Brightness above 0). Each such channel reads
+/// 0 wherever the light reaches a surface facing it, a hard-edged black: a SpotLight of Color (-1, -1, -1) or (1e30, 1e30,
+/// 1e30) at Brightness 5 over a sunlit floor blacks out its whole footprint to 0, 0, 0, the two alike to the pixel (OBJ-TRICKS
+/// Edit takes, board tricks/spot-color-negative and spot-color-huge), where r-object took the colour as 0 or as infinite.
+/// One channel alone, a tiny negative, a dim light and the light's shadow: tricks/spot-color-* (recording queued).
+fn light_void(color: Vec3, brightness: f32) -> Vec3 {
+	let on = brightness > 0.0;
+	let one = |c: f32| {
+		let decoded = c.max(0.0).powf(2.2) * (brightness * LIGHT_SCALE * std::f32::consts::PI);
+		if on && (c.is_nan() || c < 0.0 || !decoded.is_finite()) { 1.0 } else { 0.0 }
+	};
+	Vec3::new(one(color.x), one(color.y), one(color.z))
+}
+
 /// A local light for the shader: its position (a SurfaceLight's face centre), the direction it faces
 /// (the parent's `Face` normal), the cone's cos(Angle / 2), its radiance and Range, a SurfaceLight's
 /// face axes with their half extents, and whether it has Shadows (each view gives shadow map layers
@@ -3430,12 +3454,16 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 	}
 	// Color decodes with a 2.2 power (light-range: (0.2, 0.5, 0.8) reads 0.028, 0.215, 0.613); Range
 	// is not clamped to 60 (light-range: Range 120 fades at 120)
-	// a negative Brightness lights nothing, here as in the voxels particles read (not measured in
-	// Studio; none of one game's 326 lights)
-	let color = light.color.max(Vec3::ZERO).powf(2.2) * (light.brightness.max(0.0) * LIGHT_SCALE * std::f32::consts::PI);
+	// a negative Brightness lights nothing, here as in the voxels particles read (light-negative; OBJ-TRICKS Edit takes,
+	// board tricks/spot-brightness--1/-5/-100 with Shadows and without, point- and surface-brightness--5: as no light), and
+	// a Brightness of NaN nothing either (tricks/spot-brightness-nan); past LIGHT_BRIGHTNESS_CAP it lights as at the cap
+	let brightness = light.brightness.max(0.0).min(LIGHT_BRIGHTNESS_CAP);
+	let void = light_void(light.color, brightness);
+	let finite = |v: Vec3| Vec3::select(v.is_finite_mask(), v, Vec3::ZERO);
+	let color = finite(light.color.max(Vec3::ZERO).powf(2.2) * (brightness * LIGHT_SCALE * std::f32::consts::PI));
 	// what its voxels give decodes with a square (light-particle-voxels orange: green 0.105-0.115 of
 	// red where Color² gives 0.111, Color^2.2 0.089)
-	let voxel_color = light.color.max(Vec3::ZERO).powf(2.0) * (light.brightness.max(0.0) * LIGHT_SCALE);
+	let voxel_color = finite(light.color.max(Vec3::ZERO).powf(2.0) * (brightness * LIGHT_SCALE));
 	LightData {
 		position: [position.x, position.y, position.z, kind],
 		direction: [direction.x, direction.y, direction.z, (light.angle.clamp(0.0, 180.0).to_radians() * 0.5).cos()],
@@ -3445,6 +3473,7 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 		shadow: [-1.0, if light.shadows { 1.0 } else { 0.0 }, apex, 0.0],
 		voxel_color: [voxel_color.x, voxel_color.y, voxel_color.z, voxel_reach(light.range.max(0.0))],
 		extra: [if light.placed { 0.0 } else { 1.0 }, light.range, aim, 0.0],
+		blackout: [void.x, void.y, void.z, 0.0],
 	}
 }
 
@@ -12717,6 +12746,23 @@ mod shadow_caster_tests {
 
 	/// The cut itself (the engine, 0.747: plates in steps of 0.00005 cast the sun's full shadow up to
 	/// Transparency 0.74795 and none from 0.748, whatever their Material).
+	#[test]
+	fn a_light_voids_the_channels_its_colour_cannot_light_with() {
+		let void = |c: [f32; 3], b: f32| light_void(Vec3::from(c), b).to_array();
+		assert_eq!(void([1.0, 0.5, 0.0], 5.0), [0.0; 3]);
+		assert_eq!(void([-1.0, -1.0, -1.0], 5.0), [1.0; 3]);
+		assert_eq!(void([1e30, 1e30, 1e30], 5.0), [1.0; 3]);
+		assert_eq!(void([1.0, -1.0, f32::NAN], 5.0), [0.0, 1.0, 1.0]);
+		// a light that is off voids nothing
+		assert_eq!(void([-1.0, -1.0, -1.0], 0.0), [0.0; 3]);
+		// past the cap a light lights as at it, and nothing it gives the shader is infinite
+		let spot = |brightness: f32| crate::scene::Light { path: "SpotLight".into(), kind: LightKind::Spot, cframe: Affine3A::IDENTITY, part_size: Vec3::ONE, color: Vec3::ONE, brightness, range: 14.0, angle: 60.0, face: 4, shadows: false, placed: false };
+		let capped = light_data(&spot(f32::INFINITY));
+		let cap = light_data(&spot(LIGHT_BRIGHTNESS_CAP));
+		assert_eq!(capped.color, cap.color);
+		assert!(capped.color.iter().all(|c| c.is_finite()));
+	}
+
 	#[test]
 	fn a_part_casts_shadows_below_the_cut_in_its_transparency() {
 		for (transparency, casts) in [(-1.0, true), (0.0, true), (0.5, true), (0.747, true), (0.74795, true), (0.748, false), (0.75, false), (0.999, false), (1.0, false)] {

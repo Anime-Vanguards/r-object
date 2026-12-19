@@ -515,6 +515,8 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 struct Lit {
 	light: vec3<f32>,
 	glint: vec3<f32>,
+	// the channels a local light blacks out here (lights.wgsl `LightShare.blackout`); only `local_lights` sets it
+	blackout: vec3<f32>,
 }
 
 // The Fresnel rise of the sun's highlight on a part with no textures (render::materials SUN_RISE_BEND, SUN_RISE_SHARE)
@@ -599,6 +601,7 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare, LOCAL_LIGHT_FRESNEL, -1.0, 0.0, face);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
+	(*sum).blackout = max((*sum).blackout, share.blackout);
 }
 
 // How much of the lights' voxels a surface takes of its albedo: its diffuse's share, and a metal's metalness too, so a
@@ -618,6 +621,7 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	var sum: Lit;
 	sum.light = vec3<f32>(0.0);
 	sum.glint = vec3<f32>(0.0);
+	sum.blackout = vec3<f32>(0.0);
 	// a view with no local light: nothing, without the reach, the cluster and the voxels (no field is baked
 	// without lights, and the lights' own voxels are none)
 	if (frame.counts.x == 0u) {
@@ -1441,6 +1445,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 		color += instance.material.rgb * colour_map * emissive_texel;
 	}
+	// a local light's Color channel it cannot light with leaves that channel black, whatever else lights the point
+	color = select(color, vec3<f32>(0.0), local.blackout > vec3<f32>(0.5));
 	return vec4<f32>(color, alpha);
 }
 

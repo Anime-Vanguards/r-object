@@ -337,10 +337,12 @@ struct LightShare {
 	l: vec3<f32>,
 	radiance: vec3<f32>,
 	wrap: f32,
+	// the channels this light blacks out at the point (`Light.blackout`): where it reaches a surface facing it
+	blackout: vec3<f32>,
 }
 
 fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: vec3<f32>, far: f32, distant: f32, read_at: vec3<f32>) -> LightShare {
-	var share = LightShare(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0.0);
+	var share = LightShare(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
 	let light = lights[index];
 	if (lights_from_voxels()) {
 		// LightingStyle Soft, a level lighting none per pixel: the voxels alone, near and far; a light
@@ -399,6 +401,11 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		// straight ahead of a SurfaceLight's face the cone is whole at any Angle, 0 included (light-angle-small)
 		let cos_half = select(light.direction.w, min(light.direction.w, SURFACE_LIGHT_NARROWEST), kind == 2u);
 		strength *= select(light_cone(dot(-l, light.direction.xyz), cos_half), 1.0, straight);
+	}
+	// a channel of its Color it cannot light with is black wherever its fade and cone reach a surface facing it, the
+	// shadowed part included, with a hard edge (render::light_data)
+	if (strength > 0.0 && dot(geometric_normal, l) > 0.0) {
+		share.blackout = light.blackout.xyz;
 	}
 	if (light.shadow.x >= 0.0 && strength > 0.0) {
 		strength *= light_shadow(light, world_position, geometric_normal);
