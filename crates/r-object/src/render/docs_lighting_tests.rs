@@ -481,6 +481,43 @@ fn quality_first_keeps_the_shadow_maps_at_lower_levels() {
 /// this scene: the floor ends before the first pillar. The shadows' half is quality_first_keeps_the_shadow_maps_at_lower_levels.)
 #[test]
 fn prioritize_lighting_quality_draws_as_recorded_at_lower_levels() {
+	// (level, Technology, farthest right-side pillar drawn, [floor x3, pillar faces x2])
+	let misses = pillars_as_recorded(&[
+		(5, 3, 20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
+		(5, 1, 20, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
+		(9, 3, 20, [[188.0, 203.0, 212.0], [188.0, 202.875, 212.0], [188.0, 202.375, 212.0], [203.0, 221.0, 230.3125], [203.0, 221.0, 230.5625]]),
+		(9, 1, 20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
+		(13, 3, 40, [[188.75, 203.9375, 213.0], [188.5, 203.0, 213.0], [188.75, 203.0625, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
+		(13, 1, 40, [[188.0, 202.8125, 212.0], [188.0, 202.25, 212.0], [188.0, 202.0, 212.0], [203.0, 221.0, 230.375], [203.0, 221.0, 230.75]]),
+		(21, 3, 40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
+		(21, 1, 40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
+	]);
+	assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// Lighting.PrioritizeLightingQuality: "As the rendering quality level reduces, a setting of `true` prioritizes features such as
+/// advanced shadows and high-quality shaders at closer distances, while a setting of `false` prioritizes view distance."
+/// The same recording (automation/obj-board/side/view-distance/sim-53d9d2c) at the levels r-object does not yet draw as the client
+/// does, 1 and 17, held to the same points and farthest pillar as [`prioritize_lighting_quality_draws_as_recorded_at_lower_levels`]
+/// (take 1, equal in take 2): at 1 the client draws the floor and the right-side pillars out to #10 (500 studs), at 17 all of
+/// them, with either setting.
+#[test]
+#[ignore = "known failing: at graphics quality level 1 r-object culls the floor and the near pillars the client draws (its view distance measured from a Camera.Focus out at the far target; OBJ-WORLD-2 is on culling from Camera.Focus); at 17 the board's frames still differ at the pillars' edge pixels (open)"]
+fn prioritize_lighting_quality_draws_as_recorded_at_levels_1_and_17() {
+	let misses = pillars_as_recorded(&[
+		(1, 3, 10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
+		(1, 1, 10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
+		(17, 3, 40, [[188.9375, 204.0, 213.0], [188.75, 203.6875, 213.0], [189.0, 203.9375, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
+		(17, 1, 40, [[188.9375, 204.0, 213.0], [188.6875, 203.375, 213.0], [189.0, 203.5, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
+	]);
+	assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// The view-distance recording's scene drawn at each `(level, Technology, farthest right-side pillar, levels)`: what differs from the
+/// recording, the floor at three points and two pillars' faces (means of 4x4 pixels, within 2/255) and the farthest right-side pillar
+/// drawn. The scene: tools/board/scenes/_board.luau board.LIGHTING, ClockTime 14 and the style the place's Technology migrates to,
+/// a 64-stud floor and 3 x 24 x 3 white pillars every 50 studs along -Z, alternately at x = -3 and 3, seen from (6, 6, 20) along the row.
+fn pillars_as_recorded(recorded: &[(u32, u32, u32, [[f32; 3]; 5])]) -> Vec<String> {
 	const VIEW: (u32, u32) = (640, 360);
 	let (eye, target, fov) = (Vec3::new(6.0, 6.0, 20.0), Vec3::new(0.0, 6.0, -1000.0), 40.0f32);
 	let grey = |level: f32| Variant::from(Color3::new(level, level, level));
@@ -525,20 +562,9 @@ fn prioritize_lighting_quality_draws_as_recorded_at_lower_levels() {
 		(VIEW.0 as f32 / 2.0 + scale * offset.dot(right), VIEW.1 as f32 / 2.0 - scale * offset.dot(right.cross(ahead)))
 	};
 	let views = Views::new();
-	// (level, Technology, farthest right-side pillar drawn, [floor x3, pillar faces x2])
-	let recorded: [(u32, u32, u32, [[f32; 3]; 5]); 8] = [
-		(5, 3, 20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(5, 1, 20, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(9, 3, 20, [[188.0, 203.0, 212.0], [188.0, 202.875, 212.0], [188.0, 202.375, 212.0], [203.0, 221.0, 230.3125], [203.0, 221.0, 230.5625]]),
-		(9, 1, 20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(13, 3, 40, [[188.75, 203.9375, 213.0], [188.5, 203.0, 213.0], [188.75, 203.0625, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-		(13, 1, 40, [[188.0, 202.8125, 212.0], [188.0, 202.25, 212.0], [188.0, 202.0, 212.0], [203.0, 221.0, 230.375], [203.0, 221.0, 230.75]]),
-		(21, 3, 40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-		(21, 1, 40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-	];
 	let points = [Vec3::new(-10.0, 0.0, -28.0), Vec3::new(2.0, 0.0, -24.0), Vec3::new(14.0, 0.0, -30.0), Vec3::new(-3.0, 12.0, -48.5), Vec3::new(3.0, 10.0, -98.5)];
 	let mut misses = Vec::new();
-	for (level, technology, farthest, levels) in recorded {
+	for &(level, technology, farthest, levels) in recorded {
 		let request = ViewRequest {
 			width: VIEW.0,
 			height: VIEW.1,
@@ -572,7 +598,7 @@ fn prioritize_lighting_quality_draws_as_recorded_at_lower_levels() {
 			misses.push(format!("level {level}, Technology {technology}: pillars drawn to #{drawn}, recorded #{farthest}"));
 		}
 	}
-	assert!(misses.is_empty(), "{}", misses.join("\n"));
+	misses
 }
 
 /// Lighting.ShadowSoftness: "Controls how blurry the shadows are."; environment/lighting: "The ShadowSoftness property adjusts how
