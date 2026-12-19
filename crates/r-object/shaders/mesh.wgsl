@@ -1031,7 +1031,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	surface.roughness = instance.params.x;
 	surface.metalness = instance.params.y;
 	if ((flags & TEX_ROUGHNESS) != 0u) {
-		surface.roughness = roughness_texel;
+		// a 2022 metal pack's map pulled toward the material's own roughness by instance.lobe.y (0 for every other map:
+		// render::materials::METAL_ROUGHNESS_PULL)
+		surface.roughness = mix(roughness_texel, instance.params.x, instance.lobe.y);
 	}
 	if ((flags & TEX_METALNESS) != 0u) {
 		surface.metalness = metalness_texel;

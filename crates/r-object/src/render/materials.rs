@@ -279,7 +279,8 @@ pub struct BuiltInTextures {
 	pub normal_falloff: (f32, f32),
 	/// A lobe widening with the view depth where the pack has no roughness map: (roughness at depth 0, the GGX
 	/// width α = roughness²'s growth per stud of depth); growth 0: the material's roughness at every depth (2022
-	/// Foil: FOIL_LOBE).
+	/// Foil: FOIL_LOBE). Where the pack has a roughness map: (its pull toward the material's own roughness, 0), the
+	/// shader's roughness mix(map, the material's, pull); 0 the map alone ([`METAL_ROUGHNESS_PULL`]).
 	pub lobe: (f32, f32),
 }
 
@@ -613,7 +614,11 @@ pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTexture
 					_ => 1.0,
 				},
 				normal_falloff: if material == 1072 { tune_foil_normal().map_or(FOIL_NORMAL_FALLOFF, |(_, falloff)| falloff) } else { (1.0, 0.0) },
-				lobe: if material == 1072 { foil_lobe() } else { (0.0, 0.0) },
+				lobe: match material {
+					1072 => foil_lobe(),
+					1040 | 1056 | 1088 => (METAL_ROUGHNESS_PULL, 0.0),
+					_ => (0.0, 0.0),
+				},
 				normal_far: (material == 1072).then_some(FOIL_FAR),
 				far: FAR_2022.iter().find(|(value, _)| *value == material).map(|&(_, far)| far),
 				..textures
@@ -626,6 +631,15 @@ pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTexture
 		})
 	}
 }
+
+/// How far the 2022 metal packs' roughness maps (CorrodedMetal, DiamondPlate, Metal) are pulled toward their material's own
+/// roughness (0.7, 0.4, 0.35): r-object read them too far apart, so their sunlit tops took too little of the sun.
+/// Fitted on Studio Edit's 2022 Metal block (3d-surface/audit-materials-realistic-2022, takes 2-6), whose top read 6.4 / 4.8 /
+/// 3.1 of 255 too dark (-0.1 / 0.0 / 0.3 so, its texture's correlation 0.47 -> 0.76); checked on blocks the fit did not use:
+/// the same scene's DiamondPlate top 12.6 too dark -> 6.8 and CorrodedMetal 5.8 too bright -> 3.9, and Studio Edit's 16-stud
+/// DiamondPlate block (audit-materials-realistic-2022-large-2) 12.4 -> 9.2, its CorrodedMetal unchanged. Their tops are still
+/// far more contrasty than Studio's (the sun's glints per texel); half-strength normal maps change that little.
+pub const METAL_ROUGHNESS_PULL: f32 = 0.3;
 
 /// `R_OBJECT_TUNE_FOIL_NORMAL=<strength>,<depth>,<power>`: Foil's normal strength law in either generation, for fits.
 fn tune_foil_normal() -> Option<(f32, (f32, f32))> {
@@ -788,6 +802,23 @@ mod tests {
 		assert_eq!(lobe(1072, false).1, 0.0);
 		for material in [1056, 1088, 800] {
 			assert_eq!(lobe(material, true).1, 0.0);
+		}
+	}
+
+	/// The 2022 metal packs' roughness maps are pulled toward their material's roughness (METAL_ROUGHNESS_PULL), each with a
+	/// roughness map to pull; no other pack's, and no pre-2022 one's.
+	#[test]
+	fn metal_packs_pull_their_roughness_maps() {
+		let textures = |material, generation| built_in_textures(material, generation).unwrap();
+		for material in [1040, 1056, 1088] {
+			let metal = textures(material, true);
+			assert_eq!(metal.lobe, (METAL_ROUGHNESS_PULL, 0.0), "material {material}");
+			assert!(metal.maps[3].is_some(), "material {material} has a roughness map to pull");
+			assert!(params(material).metalness > 0.0);
+			assert_eq!(textures(material, false).lobe, (0.0, 0.0), "pre-2022 material {material}");
+		}
+		for material in [800, 2311, 2306] {
+			assert_eq!(textures(material, true).lobe, (0.0, 0.0), "material {material}");
 		}
 	}
 

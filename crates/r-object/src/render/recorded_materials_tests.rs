@@ -99,7 +99,7 @@ fn materials_realistic_2022_material_brick_lightingstyle_realistic_2022_material
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 12.6 too low"]
+#[ignore = "known failing: its top's steps across is 9.2 too high"]
 fn materials_realistic_2022_material_diamondplate_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.DiamondPlate, LightingStyle Realistic (2022 materials)");
 }
@@ -117,7 +117,6 @@ fn materials_realistic_2022_material_foil_lightingstyle_realistic_2022_materials
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 6.4 too low"]
 fn materials_realistic_2022_material_metal_lightingstyle_realistic_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_2022, "audit-materials-realistic-2022 | Material.Metal, LightingStyle Realistic (2022 materials)");
 }
@@ -778,7 +777,7 @@ fn materials_soft_2022_material_foil_lightingstyle_soft_2022_materials() {
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its top's mean is 6.4 too low"]
+#[ignore = "known failing: its front's mean is 3.9 too high"]
 fn materials_soft_2022_material_metal_lightingstyle_soft_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_2022, "audit-materials-soft-2022 | Material.Metal, LightingStyle Soft (2022 materials)");
 }
