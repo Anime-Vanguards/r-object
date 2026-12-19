@@ -2,6 +2,28 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: a scene's textures count as loaded only above an untextured render of it
+
+Scenes: 240 of 3,144 → 224 of 2,690 (listed apart: 607 → 1,075). Each change below; a scene is counted under the first that
+applies, in this order:
+
+- **Texture load marked from the recorder's coverage list (interim).** A scene is marked texture load unverified when the sim
+  lane's coverage list says it declares a 2022 material the recorder's asset check skipped, or uses a MaterialVariant or
+  terrain (920), or when the board finds a legacy textured material the list does not report (118): 1,038 scenes, up from 494.
+  This is interim: it gives way to the recorder's own per-take record of what its check verified once that lands.
+- **Agreeing takes must clear an untextured render.** Two takes can agree by both having been taken before their textures
+  loaded. A scene that places textures or is marked counts as loaded only when the lower take shows at least 1.5 times the
+  fine detail of r-object's render of the same scene with every mapped material made SmoothPlastic, measured where that render
+  and r-object's textured one differ (where the textures are). Otherwise it is listed apart, "texture load unverified", and
+  neither matches nor differs: 13 matches and 293 misses. Textures covering under a 32 x 32 patch cannot be checked: 3 matches
+  and 66 misses. A scene whose untextured render cannot be drawn (materials its script sets, terrain, avatars): 72 misses.
+- **Marked scenes' takes compared on detail.** 7 marked scenes whose takes disagree on fine detail are listed apart.
+- **14 scenes added, not yet recorded:** 12 flipbooks emitted from an Attachment, which places their particles alike in every
+  session, and 2 that show one black decal on plates of six materials, seen from the sun's mirror angle and
+  from its side, for a decal's shine ignoring its part's material (issue #51).
+
+Of the 74 marked matches before, 63 still match; 82 of the 224 matches are marked under the wider list.
+
 ## 2026-12-19: takes recorded before their textures loaded set apart; the window fit for texture placement only
 
 Scenes: 305 of 3,180 → 240 of 3,144 (listed apart: 571 → 607). Each change below; a scene is counted under the first that

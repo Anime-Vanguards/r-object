@@ -1,7 +1,7 @@
 """Decals and Textures on all six faces: StudsPerTile, offsets, Color3 tint, transparency, ZIndex and stacking, on
 parts of every shape. Images are the client's own rbxasset:// files, so neither side needs the network."""
 
-from kit import camera, case, cf, c3, e, floor, inst, part, rng, v3
+from kit import camera, case, cf, c3, e, floor, inst, lighting, part, rng, v3
 
 TITLE = "Decals and textures"
 ORDER = 9
@@ -27,6 +27,22 @@ def decal(face, image=FACE, **props):
 
 def texture(face, image=GRID, **props):
 	return inst("Texture", {"Face": e(f"NormalId.{face}"), "Texture": image, **props})
+
+# issue #51's plates (decal-shine-*): a row across the view, each turned to face away from the sun
+SHINE_PLATES = [
+	part(Name="SmoothPlastic", Material=e("Material.SmoothPlastic"), Color=c3(99 / 255, 95 / 255, 98 / 255), Size=v3(12, 1, 12), CFrame=cf(-20.342, 10, 28.4816, 0, 54.465, 0),
+		children=[decal("Top", CIRCLE, Color3=c3(0, 0, 0))]),
+	part(Name="Plastic", Material=e("Material.Plastic"), Color=c3(99 / 255, 95 / 255, 98 / 255), Size=v3(12, 1, 12), CFrame=cf(-12.2052, 10, 17.089, 0, 54.465, 0),
+		children=[decal("Top", CIRCLE, Color3=c3(0, 0, 0))]),
+	part(Name="Sand", Material=e("Material.Sand"), Color=c3(99 / 255, 95 / 255, 98 / 255), Size=v3(12, 1, 12), CFrame=cf(-4.0684, 10, 5.6963, 0, 54.465, 0),
+		children=[decal("Top", CIRCLE, Color3=c3(0, 0, 0))]),
+	part(Name="Fabric", Material=e("Material.Fabric"), Color=c3(99 / 255, 95 / 255, 98 / 255), Size=v3(12, 1, 12), CFrame=cf(4.0684, 10, -5.6963, 0, 54.465, 0),
+		children=[decal("Top", CIRCLE, Color3=c3(0, 0, 0))]),
+	part(Name="Metal", Material=e("Material.Metal"), Color=c3(99 / 255, 95 / 255, 98 / 255), Size=v3(12, 1, 12), CFrame=cf(12.2052, 10, -17.089, 0, 54.465, 0),
+		children=[decal("Top", CIRCLE, Color3=c3(0, 0, 0))]),
+	part(Name="Glass", Material=e("Material.Glass"), Color=c3(99 / 255, 95 / 255, 98 / 255), Size=v3(12, 1, 12), CFrame=cf(20.342, 10, -28.4816, 0, 54.465, 0),
+		children=[decal("Top", CIRCLE, Color3=c3(0, 0, 0))]),
+]
 
 
 def cases():
@@ -75,4 +91,13 @@ def cases():
 		out.append(case(f"fuzz-{seed:02d}", world=[floor(), part(Color=c3(round(r.random(), 2), 0.6, 0.6), Size=v3(4, 4, 4),
 			CFrame=cf(0, 2, 0), Material=e("Material." + r.choice(["SmoothPlastic", "Plastic", "Wood", "Metal"])), children=kids)],
 			cam=FACE_CAM[face]))
+	# r-object issue #51 (a Decal's shine ignores its part's Material, OBJ-SURF-2's repro): the same black decal on the top of
+	# plates of six materials in a row, the sun at ClockTime 14.5 on the equator, seen at FieldOfView 12 from the sun's mirror
+	# angle and from the sun's side. The plates' row and turn come from the sun's direction there, (-0.5583, 0.7276, -0.3987)
+	# (Lighting:GetSunDirection(); the mirror camera is 250 studs out along its reflection).
+	for view, eye in (("mirror", (139.5691, 192.3899, 99.6822)), ("off", (-139.5691, 192.3899, -99.6822))):
+		out.append(case(f"decal-shine-{view}", world=SHINE_PLATES + [inst("Sky", {}, parent="Lighting")],
+			light=lighting(ClockTime=14.5, GeographicLatitude=0, Brightness=3, Ambient=c3(70 / 255, 70 / 255, 70 / 255),
+				OutdoorAmbient=c3(70 / 255, 70 / 255, 70 / 255), EnvironmentDiffuseScale=1, EnvironmentSpecularScale=1, ExposureCompensation=0),
+			cam=camera(eye, (0, 10.5, 0), 12)))
 	return out

@@ -72,6 +72,16 @@ detail compared first: the spread of each take's grey minus its 5 x 5 box blur (
 `TAKES_DETAIL_AGREE` (1.25) times the lowest, the scene is listed apart, "takes disagree", and recorded again; with one take,
 "one take, load not confirmed". It is not counted as a miss either way.
 
+Two takes can also agree by both being flat. So agreeing takes count as loaded only when the lower shows at least
+`TAKES_ABOVE_FLAT` (1.5) times the fine detail of r-object's untextured render of the same scene: `flat_case` makes every
+part drawn with maps (any material but `FLAT_FREE`: SmoothPlastic, Neon, Glass, ForceField) SmoothPlastic and drops its
+MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scenes marked texture load unverified
+(`score --unverified`) are gated the same way, and one that fails is listed apart as "texture load unverified". That
+holds the takes to flatness, not to r-object's own textures. A scene below it is listed apart; one whose floor was not
+drawn is listed apart too, since its load cannot be checked. The same check gates a scene whose take's `.json` lists
+`materials_unverified` (materials with no verified 2022 pack, written by the recorder), even one whose textured material
+`places_textures` cannot see.
+
 ### When the client varies
 
 The client places some 2022 material textures anew in every session: take 2 is take 1 shifted (Cobblestone by 97,79

@@ -52,14 +52,32 @@ def tween_case(name, prop="OffsetStudsU", goal=4.0, style="Linear", dir_="Out", 
 	return case(name, scene=SCENE, world=world or tex_world(), cam=cam, time=LATE, tweens=[tween])
 
 
-def flipbook(layout, mode="Loop", rate=0.01, texture=T + "AvatarEditorImages/Sheet.png", **props):
+# the static Attachment fixture's scale (the sim thread's, 12-19): everything 16 times larger, the same view
+FLIP_SCALE = 16
+
+
+def flipbook(layout, mode="Loop", rate=0.01, texture=T + "AvatarEditorImages/Sheet.png", attach=False, size=4, **props):
+	k = FLIP_SCALE if attach else 1
 	base = {"Texture": texture, "FlipbookLayout": e(f"ParticleFlipbookLayout.{layout}"),
 		"FlipbookMode": e(f"ParticleFlipbookMode.{mode}"), "FlipbookFramerate": nr(rate), "Rate": 0, "Speed": nr(0),
-		"Lifetime": nr(1000), "Size": ns(4), "Transparency": ns(0), "Color": cs((1, 1, 1)), "LightEmission": 0,
+		"Lifetime": nr(1000), "Size": ns(size * k), "Transparency": ns(0), "Color": cs((1, 1, 1)), "LightEmission": 0,
 		"LightInfluence": 0, "Rotation": nr(0), "RotSpeed": nr(0), "Drag": 0, "Acceleration": v3(0, 0, 0)}
 	base.update(props)
-	return [floor(), part(Size=v3(0.2, 0.2, 0.2), CFrame=cf(0, 3, 0), Transparency=1, children=[
-		inst("ParticleEmitter", base, id_="P")])]
+	if not attach:
+		return [floor(), part(Size=v3(0.2, 0.2, 0.2), CFrame=cf(0, 3, 0), Transparency=1, children=[
+			inst("ParticleEmitter", base, id_="P")])]
+	# the static fixture: frozen at birth (TimeScale 0 before the case's Emit(1), no random start tile; with blending on a flipbook
+	# keeps changing between tiles), born at a fixed point (an Attachment at the part's origin; a part's own emitter spawns at a
+	# random point inside it), and the scene scaled by FLIP_SCALE
+	base.update({"TimeScale": 0, "FlipbookStartRandom": False})
+	return [floor(Size=v3(64 * k, k, 64 * k), CFrame=cf(0, -0.5 * k, 0)),
+		part(Size=v3(0.2 * k, 0.2 * k, 0.2 * k), CFrame=cf(0, 3 * k, 0), Transparency=1, children=[
+			inst("Attachment", {}, children=[inst("ParticleEmitter", base, id_="P")])])]
+
+
+def flip_cam(eye, target, fov, attach):
+	k = FLIP_SCALE if attach else 1
+	return camera(tuple(v * k for v in eye), tuple(v * k for v in target), fov)
 
 
 def cases():
@@ -108,11 +126,16 @@ def cases():
 	for layout in ("Grid2x2", "Grid4x4", "Grid8x8"):
 		tex = T + "grid4.png" if layout == "Grid2x2" else T + "AvatarEditorImages/Sheet.png"
 		for mode in ("Loop", "OneShot", "PingPong"):
-			out.append(case(f"flipbook-{layout}-{mode}", scene=SCENE, world=flipbook(layout, mode, texture=tex), cam=fcam,
-				actions=[["P", "Emit", 1]], time=LATE))
-	out.append(case("flipbook-grid4x4-tinted", scene=SCENE, world=flipbook("Grid4x4", Color=cs((0.3, 1, 0.5))), cam=fcam,
-		actions=[["P", "Emit", 1]], time=LATE))
-	out.append(case("flipbook-grid8x8-close", scene=SCENE, world=flipbook("Grid8x8", Size=ns(8)), cam=camera((0, 3, -5), (0, 3, 0), 70),
-		actions=[["P", "Emit", 1]], time=LATE))
-	out.append(case("flipbook-none-same-texture", scene=SCENE, world=flipbook("None"), cam=fcam, actions=[["P", "Emit", 1]], time=LATE))
+			for attach in (False, True):
+				out.append(case(f"flipbook-{layout}-{mode}" + ("-attachment" if attach else ""), scene=SCENE,
+					world=flipbook(layout, mode, texture=tex, attach=attach), cam=flip_cam((0, 3, -7), (0, 3, 0), 50, attach),
+					actions=[["P", "Emit", 1]], time=LATE))
+	for attach in (False, True):
+		tail = "-attachment" if attach else ""
+		out.append(case("flipbook-grid4x4-tinted" + tail, scene=SCENE, world=flipbook("Grid4x4", attach=attach, Color=cs((0.3, 1, 0.5))),
+			cam=flip_cam((0, 3, -7), (0, 3, 0), 50, attach), actions=[["P", "Emit", 1]], time=LATE))
+		out.append(case("flipbook-grid8x8-close" + tail, scene=SCENE, world=flipbook("Grid8x8", attach=attach, size=8),
+			cam=flip_cam((0, 3, -5), (0, 3, 0), 70, attach), actions=[["P", "Emit", 1]], time=LATE))
+		out.append(case("flipbook-none-same-texture" + tail, scene=SCENE, world=flipbook("None", attach=attach),
+			cam=flip_cam((0, 3, -7), (0, 3, 0), 50, attach), actions=[["P", "Emit", 1]], time=LATE))
 	return out

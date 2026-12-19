@@ -327,8 +327,9 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	(classes.py draws the same view without shadows, without AO and with part ids)."""
 	d = out / c["group"]
 	d.mkdir(parents=True, exist_ok=True)
-	png = d / f"{c['key']}.png"
-	script = d / f"{c['key']}.luau"
+	name = c.get("draw_key", c["key"])  # (flat_case draws under a name of its own, its takes and settings the case's)
+	png = d / f"{name}.png"
+	script = d / f"{name}.luau"
 	ctx, place = r_object_side(c)
 	text = r_object_script(c, ctx)
 	# The client sets Camera.FieldOfView, while --camera draws the value as given.
@@ -344,7 +345,7 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	# Camera.FieldOfView "is clamped between 1 and 120 degrees" (the Camera reference), and the client clamps the value it
 	# sets, the whole view's: a case narrower than 1 degree shows its frame at the view's 1 degree
 	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
-	vdir = d / c["key"]
+	vdir = d / name
 	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@{recorded_scale(c):g}", "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
 	# draws on (its stage), so a case that builds one is drawn on a stage that has one (places/clouds-stage.rbxlx; its Lighting
@@ -363,7 +364,7 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	args += list(extra)
 	# r-object's side of a case is not all in its key (the script's chrome, the playback sets), so a frame is drawn again
 	# when what r-object would be given now differs from what it was given then
-	given = d / f"{c['key']}.given.json"
+	given = d / f"{name}.given.json"
 	now = {"script": text, "args": args, "place": place or ""}
 	env = r_object_env(c)
 	if extra_env:
@@ -373,17 +374,17 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		now["r_interface"] = [env["R_OBJECT_R_INTERFACE"], env["R_INTERFACE_BIN"]]
 	if png.exists() and given.exists() and json.loads(given.read_text(encoding="utf-8")) == now:
 		return c, None
-	for old in (png, given, d / f"{c['key']}.errors.json"):
+	for old in (png, given, d / f"{name}.errors.json"):
 		old.unlink(missing_ok=True)
 	script.write_text(text, encoding="utf-8")
 	# (a case whose scene is a place file: r-object draws the file itself, the place as it loads; its key covers the file)
 	source_file = PLACES / c["place_file"] if c.get("place_file") else script
 	cmd = [r_object, "render", str(source_file), *args, "--out", str(vdir), "--json"]
 	if place:
-		(d / f"{c['key']}.materials.rbxlx").write_text(place, encoding="utf-8")
-		cmd += ["--materials-from", str(d / f"{c['key']}.materials.rbxlx")]
+		(d / f"{name}.materials.rbxlx").write_text(place, encoding="utf-8")
+		cmd += ["--materials-from", str(d / f"{name}.materials.rbxlx")]
 	p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-	(d / f"{c['key']}.log").write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
+	(d / f"{name}.log").write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
 	try:
 		res = json.loads(p.stdout.strip().splitlines()[-1])
 		wrong = gui_mismatch(c, res.get("guis") or {})
@@ -401,7 +402,7 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 			x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
 			Image.open(view).convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
 		if script_errors:
-			(d / f"{c['key']}.errors.json").write_text(json.dumps(script_errors, indent=1))
+			(d / f"{name}.errors.json").write_text(json.dumps(script_errors, indent=1))
 		given.write_text(json.dumps(now), encoding="utf-8")
 		return c, None
 	except Exception as err:  # noqa: BLE001 - r-object's failure is the case's result
@@ -540,7 +541,13 @@ def cmd_render(a):
 	with futures.ThreadPoolExecutor(max_workers=a.parallel) as pool:
 		def draw(c):
 			gate.wait()
-			return render_case(c, a.r_object, out)
+			got = render_case(c, a.r_object, out)
+			# (a textured case's untextured floor, flat_case: drawn beside it as <key>-flat.png)
+			if not got[1] and has_maps(c) and not c.get("place_file"):
+				flat_err = render_case(flat_case(c), a.r_object, out)[1]
+				if flat_err:
+					return c, f"its untextured floor: {flat_err}"
+			return got
 
 		for c, err in pool.map(draw, cases):
 			if err:
@@ -738,13 +745,79 @@ def places_textures(c):
 	return bool(found & TEXTURED_MATERIALS or variants & textured)
 
 
+# Scenes whose takes' textures may have been captured before they loaded (score --unverified, from the recorder's coverage list)
+UNVERIFIED = set()
+# Materials drawn without maps, which flat_case leaves as they are
+FLAT_FREE = {"SmoothPlastic", "Neon", "Glass"}
+
+
+def needs_loaded_check(c, tk):
+	"""Whether a scene's takes must pass the loaded check (TAKES_DETAIL_AGREE, TAKES_ABOVE_FLAT) before it can be scored: it places
+	textures, it is marked texture load unverified (UNVERIFIED), or a take's .json lists materials with no verified 2022 pack
+	(`materials_unverified`, written by the recorder)."""
+	return (places_textures(c) or c["key"] in UNVERIFIED
+		or any(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("materials_unverified") for t in tk))
+
+
+def has_maps(c):
+	"""Whether a case's own parts use a material drawn with maps (any but FLAT_FREE) or a textured MaterialVariant: it has an
+	untextured floor to draw (flat_case)."""
+	found = set()
+
+	def walk(specs):
+		for spec in specs or []:
+			for name, value in spec.get("props") or []:
+				if name == "Material" and isinstance(value, dict):
+					found.add(str(value.get("$e", "")).split(".")[-1])
+			walk(spec.get("children"))
+	walk((c.get("context") or {}).get("world"))
+	return bool(found - FLAT_FREE) or places_textures(c)
+
+
+def flat_case(c):
+	"""A case drawn without its textures: every part of a material drawn with maps (not FLAT_FREE) made SmoothPlastic, no MaterialVariant and no
+	MaterialService override, the rest as the case has it. r-object's frame of it is the floor a take must clear to count as
+	loaded (TAKES_ABOVE_FLAT): an untextured render of the same scene, so a take is held to flatness, not to r-object's textures."""
+	flat = json.loads(json.dumps(c))
+	flat["draw_key"] = c["key"] + "-flat"
+	ctx = flat.get("context") or {}
+
+	def walk(specs):
+		kept = []
+		for spec in specs or []:
+			if spec.get("class") == "MaterialVariant":
+				continue
+			props = []
+			for name, value in spec.get("props") or []:
+				if name == "MaterialVariant":
+					continue
+				if name == "Material" and isinstance(value, dict) and str(value.get("$e", "")).split(".")[-1] not in FLAT_FREE:
+					value = {"$e": str(value["$e"]).rsplit(".", 1)[0] + ".SmoothPlastic"}
+				props.append([name, value])
+			kept.append(dict(spec, props=props, **({"children": walk(spec["children"])} if spec.get("children") else {})))
+		return kept
+	ctx["world"] = walk(ctx.get("world"))
+	ctx["services"] = [t for t in ctx.get("services") or [] if t[0] != "MaterialService" or t[1] == "Use2022Materials"]
+	return flat
+
+
 # Takes of a textured scene agree when their fine detail (fine_detail) is within this ratio of each other (OBJ-SURF-2's measure;
 # a take recorded before its textures loaded measured 2-5x less at close range, 12-19)
 TAKES_DETAIL_AGREE = 1.25
+# ... and count as loaded only when the lower of them shows at least this times the fine detail of r-object's untextured render
+# of the scene (flat_case): two takes can agree by both being flat. The coordinator's value (12-19), set before any scores were
+# seen with it, and not tuned on them.
+TAKES_ABOVE_FLAT = 1.5
+# Both sides of that are measured where the textures are: the pixels where r-object's frame of the scene and its untextured frame
+# differ by more than TEXTURED_LEVELS (r-object's textures only say where, not how much). A whole frame would let the untextured
+# floor and sky around a small textured part outweigh it. Fewer than TEXTURED_MIN such pixels (a 32 x 32 patch) cannot be checked.
+TEXTURED_LEVELS = 4
+TEXTURED_MIN = 1024
 
 
-def fine_detail(img):
-	"""The spread (standard deviation) of a frame's grey minus its 5 x 5 box blur (a 2 px blur): how much texture detail it shows."""
+def fine_detail(img, mask=None):
+	"""The spread (standard deviation) of a frame's grey minus its 5 x 5 box blur (a 2 px blur), over `mask` or the whole frame: how
+	much texture detail it shows."""
 	import numpy as np
 	g = img.astype(np.float64) @ np.array(LUMA)
 	p = np.pad(g, 2, mode="edge")
@@ -752,7 +825,7 @@ def fine_detail(img):
 	c = np.pad(c, ((1, 0), (1, 0)))
 	h, w = g.shape
 	box = (c[5:5 + h, 5:5 + w] - c[:h, 5:5 + w] - c[5:5 + h, :w] + c[:h, :w]) / 25
-	return float((g - box).std())
+	return float((g - box)[mask].std()) if mask is not None else float((g - box).std())
 
 
 def detail(img, mask):
@@ -841,7 +914,7 @@ def score_case(c, run, held=None):
 	if len(tk) < 2:
 		out["status"] = "uncaptured"
 		if len(tk) == 1:
-			out["reason"] = ("one take, its textures' load not confirmed: a second take is still to be recorded" if places_textures(c)
+			out["reason"] = ("one take, its textures' load not confirmed: a second take is still to be recorded" if needs_loaded_check(c, tk)
 				else "its second take is still to be recorded")
 		return out
 	moving = [t.stem for t in tk if not json.loads(t.with_suffix(".json").read_text()).get("settled", True)]
@@ -859,11 +932,31 @@ def score_case(c, run, held=None):
 	frames = [load_frame(c, p) for p in tk]
 	# (a textured scene whose takes disagree on fine detail had one captured before its textures loaded: set apart, not a miss;
 	# 12-19, OBJ-SURF-2 and the coordinator: the recorder's asset wait covered only Metal, Glass and Foil)
-	if held is None and places_textures(c):
+	if held is None and needs_loaded_check(c, tk):
 		fine = [fine_detail(f) for f in frames]
 		if min(fine) <= 0 or max(fine) / min(fine) > TAKES_DETAIL_AGREE:
 			out.update(status="excluded", reason=f"the client's takes disagree on texture detail ({', '.join(f'{d:.2f}' for d in fine)}): "
 				"one was likely taken before its textures loaded, so it is recorded again", takesDetail=[round(d, 2) for d in fine])
+			return out
+		flat_png = run / c["group"] / f"{c['key']}-flat.png"
+		if not flat_png.exists():
+			out.update(status="excluded", reason="texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
+				takesDetail=[round(d, 2) for d in fine])
+			return out
+		flat_frame, drawn = load_frame(c, flat_png), load_frame(c, png)
+		same = flat_frame.shape == drawn.shape == frames[0].shape
+		textured = (np.abs(drawn.astype(np.int16) - flat_frame.astype(np.int16)).max(axis=2) > TEXTURED_LEVELS) if same else np.zeros(1, bool)
+		if textured.sum() < TEXTURED_MIN:
+			out.update(status="excluded", reason=f"texture load unverified: its textures cover too little of the frame to check "
+				f"({int(textured.sum())} px)", takesDetail=[round(d, 2) for d in fine])
+			return out
+		on = [fine_detail(f, textured) for f in frames]
+		flat = fine_detail(flat_frame, textured)
+		out.update(flatDetail=round(flat, 2), texturedDetail=[round(d, 2) for d in on], texturedPixels=int(textured.sum()))
+		if min(on) < TAKES_ABOVE_FLAT * flat:
+			out.update(status="excluded", reason=f"texture load unverified: where the textures are, the client's takes show little more "
+				f"detail ({', '.join(f'{d:.2f}' for d in on)}) than the scene drawn without textures ({flat:.2f}): both may have been taken "
+				"before their textures loaded, so it is recorded again", takesDetail=[round(d, 2) for d in fine])
 			return out
 	h, w, _ = frames[0].shape
 	r = load_frame(c, png)
@@ -1057,6 +1150,8 @@ def cmd_score(a):
 	apart = json.loads(Path(a.unscored).read_text(encoding="utf-8")) if a.unscored else {}
 	notes = json.loads(Path(a.notes).read_text(encoding="utf-8")) if a.notes else {}
 	unverified = set(json.loads(Path(a.unverified).read_text(encoding="utf-8"))) if a.unverified else set()
+	UNVERIFIED.clear()
+	UNVERIFIED.update(unverified)
 	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
 	for entry in others:
 		for k in entry["keys"]:
@@ -1142,9 +1237,10 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"lowest and {DETAIL_HIGH:g} times their highest. A scene whose takes differ that much for another reason (moving "
 	"content, or content that differs between sessions) is not decided by windows and counts as not matching. The "
 	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
-	"a spot check of the window-fit matches, and are tested on the next recordings. A textured scene whose takes differ in "
-	f"fine detail by more than {round((TAKES_DETAIL_AGREE - 1) * 100)} %, or that has one take, is listed apart: one take was "
-	"likely recorded before its textures loaded.")
+	"a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose "
+	"textures' load the recorder could not verify, counts as loaded only when its takes agree within "
+	f"{round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail and the lower shows at least {TAKES_ABOVE_FLAT:g} times the fine "
+	"detail of the scene drawn without textures; otherwise, or with one take, it is listed apart and recorded again.")
 
 
 def client_check(path, results):

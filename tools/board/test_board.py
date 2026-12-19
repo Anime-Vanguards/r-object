@@ -168,7 +168,7 @@ class Places(unittest.TestCase):
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 
-	def score(self, change=None, takes=2, settled=True, other=None, material=None):
+	def score(self, change=None, takes=2, settled=True, other=None, material=None, flat=None, unverified=None, scene=None):
 		import numpy as np
 		from PIL import Image
 		case = {"group": "shapes", "name": "block", "key": "k" * 24, "size": [320, 180], "quality": 21}
@@ -176,6 +176,9 @@ class Score(unittest.TestCase):
 			case["context"] = {"world": [{"props": [["Material", {"$e": f"Enum.Material.{material}"}]]}]}
 		base = np.full((180, 320, 3), 120, dtype=np.uint8)
 		base[60:120, 100:200] = 200
+		plain = base.copy()
+		if scene:
+			base = scene(base.copy())
 		with tempfile.TemporaryDirectory() as folder:
 			root = Path(folder)
 			refs = root / "refs" / "made-up" / case["key"]
@@ -183,10 +186,12 @@ class Score(unittest.TestCase):
 			for n in range(1, takes + 1):
 				frame = base if n == 1 or other is None else other(base.copy())
 				Image.fromarray(frame).save(refs / f"take-{n}.webp", lossless=True)
-				(refs / f"take-{n}.json").write_text(json.dumps({"settled": settled}))
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": settled, **({"materials_unverified": unverified} if unverified else {})}))
 			(root / "run" / "shapes").mkdir(parents=True)
 			mine = base.copy()
 			Image.fromarray(change(mine) if change else mine).save(root / "run" / "shapes" / f"{case['key']}.png")
+			if flat is not None:
+				Image.fromarray(flat(base.copy(), plain.copy())).save(root / "run" / "shapes" / f"{case['key']}-flat.png")
 			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
 				return board.score_case(case, root / "run")
 
@@ -224,7 +229,38 @@ class Score(unittest.TestCase):
 		apart = self.score(other=lambda frame: noise, material="Concrete")
 		self.assertEqual((apart["status"], len(apart["takesDetail"])), ("excluded", 2))
 		self.assertIn("load not confirmed", self.score(takes=1, material="Concrete")["reason"])
-		self.assertEqual(self.score(material="Concrete")["status"], "matches", "takes that agree are scored as before")
+
+	def test_textured_takes_count_as_loaded_only_above_the_untextured_render(self):
+		import numpy as np
+		grain = np.random.default_rng(2).integers(150, 251, (60, 100, 1), dtype=np.uint8)
+
+		def textured(frame):
+			frame[60:120, 100:200] = grain
+			return frame
+
+		untextured = lambda drawn, plain: plain
+		self.assertEqual(self.score(scene=textured, material="Concrete", flat=untextured)["status"], "matches", "loaded takes")
+		# (takes as flat as the untextured render, where r-object draws a texture)
+		flat_takes = self.score(change=textured, material="Concrete", flat=untextured)
+		self.assertEqual((flat_takes["status"], "little more" in flat_takes["reason"]), ("excluded", True))
+		self.assertIn("too little", self.score(scene=textured, material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
+		self.assertIn("cannot be checked", self.score(scene=textured, material="Concrete")["reason"], "no floor drawn: fails closed")
+
+	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
+		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")
+		self.assertEqual(self.score()["status"], "matches")
+
+	def test_the_untextured_floor_keeps_the_scene_but_its_textures(self):
+		variant = {"class": "MaterialVariant", "props": [["Name", "V"], ["ColorMap", "rbxassetid://1"]], "parent": "MaterialService"}
+		wood = {"class": "Part", "props": [["Material", {"$e": "Material.Wood"}], ["MaterialVariant", "V"], ["Size", 1]]}
+		neon = {"class": "Part", "props": [["Material", {"$e": "Material.Neon"}]]}
+		case = {"key": "k", "context": {"world": [variant, wood, neon], "services": [["MaterialService", "Use2022Materials", True],
+			["MaterialService", "WoodName", "V"]]}}
+		flat = board.flat_case(case)
+		self.assertEqual((flat["key"], flat["draw_key"]), ("k", "k-flat"))
+		self.assertEqual(flat["context"]["world"], [{"class": "Part", "props": [["Material", {"$e": "Material.SmoothPlastic"}], ["Size", 1]]}, neon])
+		self.assertEqual(flat["context"]["services"], [["MaterialService", "Use2022Materials", True]])
+		self.assertFalse(board.places_textures(flat))
 
 
 class Classes(unittest.TestCase):
