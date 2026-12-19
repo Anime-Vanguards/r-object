@@ -2,22 +2,28 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
-## 2026-12-19: a scene's textures count as loaded only above an untextured render of it
+## 2026-12-19: a match counts only when its takes clear an untextured render of the scene
 
-Scenes: 240 of 3,144 → 224 of 2,690 (listed apart: 607 → 1,075). Each change below; a scene is counted under the first that
-applies, in this order:
+Scenes: 240 of 3,144 → 224 of 3,121 (7.6 % → 7.2 %; listed apart: 607 → 644). 431 of the misses are scored against takes
+whose textures may not have loaded: without them, 224 of 2,690 (8.3 %). The first count is the page's headline. Each change
+below; a scene is counted under the first that applies, in this order:
 
 - **Texture load marked from the recorder's coverage list (interim).** A scene is marked texture load unverified when the sim
   lane's coverage list says it declares a 2022 material the recorder's asset check skipped, or uses a MaterialVariant or
   terrain (920), or when the board finds a legacy textured material the list does not report (118): 1,038 scenes, up from 494.
   This is interim: it gives way to the recorder's own per-take record of what its check verified once that lands.
-- **Agreeing takes must clear an untextured render.** Two takes can agree by both having been taken before their textures
-  loaded. A scene that places textures or is marked counts as loaded only when the lower take shows at least 1.5 times the
-  fine detail of r-object's render of the same scene with every mapped material made SmoothPlastic, measured where that render
-  and r-object's textured one differ (where the textures are). Otherwise it is listed apart, "texture load unverified", and
-  neither matches nor differs: 13 matches and 293 misses. Textures covering under a 32 x 32 patch cannot be checked: 3 matches
-  and 66 misses. A scene whose untextured render cannot be drawn (materials its script sets, terrain, avatars): 72 misses.
-- **Marked scenes' takes compared on detail.** 7 marked scenes whose takes disagree on fine detail are listed apart.
+- **A match must clear an untextured render.** Two takes can agree by both having been taken before their textures loaded. A
+  scene that places textures or is marked may match only when the lower take shows at least 1.5 times the fine detail of
+  r-object's render of the same scene with every mapped material made SmoothPlastic, measured where that render and r-object's
+  textured one differ (where the textures are). A match that does not is listed apart, "texture load unverified": 13 below the
+  floor, and 3 whose textures cover under a 32 x 32 patch.
+- **Misses stay misses.** The floor cannot tell loaded takes from flat ones well enough to take a miss out of the count: on
+  the 88 scenes whose takes disagree, it caught 56 of the takes taken before loading, and it fails some takes that plainly
+  show their texture. So a miss that does not clear it stays a miss, marked "reference texture load unverified": 293 below the
+  floor, 66 with too little texture to check, 72 whose untextured render cannot be drawn (materials a script sets, terrain,
+  avatars).
+- **Marked scenes' takes compared on detail.** 7 marked scenes whose takes disagree on fine detail are listed apart: direct
+  evidence their reference is unstable.
 - **14 scenes added, not yet recorded:** 12 flipbooks emitted from an Attachment, which places their particles alike in every
   session, and 2 that show one black decal on plates of six materials, seen from the sun's mirror angle and
   from its side, for a decal's shine ignoring its part's material (issue #51).

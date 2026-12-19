@@ -105,6 +105,12 @@ export function boardCategory(board) {
 	}
 	const differs = board.cases.filter((c) => c.status === 'differs');
 	const near = differs.filter((c) => c.near).length;
+	// (misses whose takes did not clear their untextured floor stay in the count, the headline; the share without them beside it)
+	const unsure = differs.filter((c) => c.referenceTextureLoad === 'unverified').length;
+	const matched = board.cases.filter((c) => c.status === 'matches').length;
+	const unsureLine = unsure
+		? [`${unsure} of the ${differs.length} scenes that differ are scored against takes whose textures may not have loaded (reference texture load unverified), so they may not be real misses: without them, ${matched} of ${matched + differs.length - unsure} scenes match (${percent(matched / (matched + differs.length - unsure))}).`]
+		: [];
 	const quality = new Set(board.cases.map((c) => c.quality ?? 21));
 	const apart = Object.keys(UNSCORED).map((status) => [status, board.cases.filter((c) => c.status === status).length]).filter(([, n]) => n);
 	const notScored = apart.length
@@ -133,6 +139,7 @@ export function boardCategory(board) {
 				...(board.otherClients ?? []).filter((o) => ALLOWED_SOURCES.includes(o.source)).map((o) => `${o.cases} scenes that recorder cannot draw as Roblox does were scored against ${o.studio} instead.`),
 				...tried,
 				`${near} of the ${differs.length} scenes that differ are near the floor: under 0.1 % of their pixels past it, or none more than 3/255 past it.`,
+				...unsureLine,
 				...notScored,
 			],
 			groups,

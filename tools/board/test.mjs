@@ -101,6 +101,16 @@ test('the Scenes category counts each group and lists its scenes, and says how m
 	assert.deepEqual(Object.keys(results), ['Part shapes', 'Mesh parts']);
 });
 
+test('misses whose reference texture load is unverified stay in the count, with the share without them beside it', () => {
+	const { category } = boardCategory(board([
+		scene('shapes', 'block'),
+		scene('shapes', 'wedge', { status: 'differs', pastShare: 0.3, tiles: both, near: false, referenceTextureLoad: 'unverified' }),
+		scene('mesh-parts', 'tetra', { status: 'differs', pastShare: 0.3, tiles: both, near: false }),
+	]));
+	assert.deepEqual(category.groups.map((g) => [g.match, g.total]), [[1, 2], [0, 1]]);
+	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are scored against takes whose textures may not have loaded .* without them, 1 of 2 scenes match \(50 %\)\.$/);
+});
+
 test('the rule\'s check on the client itself is stated beside it, on the scenes held out of its calibration', () => {
 	const tried = board([scene('shapes', 'block')]);
 	tried.clientCheck = { take: 3, scored: 1037, matches: 1005, near: 9, heldOut: { scored: 512, matches: 493, near: 5 } };

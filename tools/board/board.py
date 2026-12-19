@@ -905,6 +905,21 @@ def fit_windows(frames, r, varying):
 
 
 def score_case(c, run, held=None):
+	"""One case's verdict (_score_case), with its loaded check applied (coordinator 12-19): a scene whose takes did not clear
+	their untextured floor may not match, so a match is listed apart as texture load unverified, but a miss stays a miss, marked
+	referenceTextureLoad unverified. The floor cannot tell loaded takes from flat ones well enough to move a miss out of the
+	count; only takes that disagree (direct evidence the reference is unstable) list a miss apart."""
+	out = _score_case(c, run, held)
+	floor = out.pop("_floor", None)
+	if floor and out["status"] == "matches":
+		out.update(status="excluded", reason=f"texture load unverified: {floor}")
+	elif floor and out["status"] == "differs":
+		out["referenceTextureLoad"] = "unverified"
+		out["reason"] = out.get("reason") or f"reference texture load unverified: {floor}"
+	return out
+
+
+def _score_case(c, run, held=None):
 	import numpy as np
 	tk, png = sides(c, run, held)
 	out = {"group": c["group"], "name": c["name"], "key": c["key"], "takes": len(tk), "size": list(c["size"]), "quality": c["quality"]}
@@ -938,26 +953,25 @@ def score_case(c, run, held=None):
 			out.update(status="excluded", reason=f"the client's takes disagree on texture detail ({', '.join(f'{d:.2f}' for d in fine)}): "
 				"one was likely taken before its textures loaded, so it is recorded again", takesDetail=[round(d, 2) for d in fine])
 			return out
+		# (the floor: what it finds goes in _floor, applied to the verdict by score_case)
+		out["takesDetail"] = [round(d, 2) for d in fine]
 		flat_png = run / c["group"] / f"{c['key']}-flat.png"
-		if not flat_png.exists():
-			out.update(status="excluded", reason="texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-				takesDetail=[round(d, 2) for d in fine])
-			return out
-		flat_frame, drawn = load_frame(c, flat_png), load_frame(c, png)
-		same = flat_frame.shape == drawn.shape == frames[0].shape
-		textured = (np.abs(drawn.astype(np.int16) - flat_frame.astype(np.int16)).max(axis=2) > TEXTURED_LEVELS) if same else np.zeros(1, bool)
-		if textured.sum() < TEXTURED_MIN:
-			out.update(status="excluded", reason=f"texture load unverified: its textures cover too little of the frame to check "
-				f"({int(textured.sum())} px)", takesDetail=[round(d, 2) for d in fine])
-			return out
-		on = [fine_detail(f, textured) for f in frames]
-		flat = fine_detail(flat_frame, textured)
-		out.update(flatDetail=round(flat, 2), texturedDetail=[round(d, 2) for d in on], texturedPixels=int(textured.sum()))
-		if min(on) < TAKES_ABOVE_FLAT * flat:
-			out.update(status="excluded", reason=f"texture load unverified: where the textures are, the client's takes show little more "
-				f"detail ({', '.join(f'{d:.2f}' for d in on)}) than the scene drawn without textures ({flat:.2f}): both may have been taken "
-				"before their textures loaded, so it is recorded again", takesDetail=[round(d, 2) for d in fine])
-			return out
+		flat_frame = load_frame(c, flat_png) if flat_png.exists() else None
+		drawn = load_frame(c, png)
+		if flat_frame is None:
+			out["_floor"] = "it cannot be checked, as r-object's untextured render of it was not drawn"
+		else:
+			same = flat_frame.shape == drawn.shape == frames[0].shape
+			textured = (np.abs(drawn.astype(np.int16) - flat_frame.astype(np.int16)).max(axis=2) > TEXTURED_LEVELS) if same else np.zeros(1, bool)
+			if textured.sum() < TEXTURED_MIN:
+				out["_floor"] = f"its textures cover too little of the frame to check ({int(textured.sum())} px)"
+			else:
+				on = [fine_detail(f, textured) for f in frames]
+				flat = fine_detail(flat_frame, textured)
+				out.update(flatDetail=round(flat, 2), texturedDetail=[round(d, 2) for d in on], texturedPixels=int(textured.sum()))
+				if min(on) < TAKES_ABOVE_FLAT * flat:
+					out["_floor"] = (f"where the textures are, the client's takes show little more detail ({', '.join(f'{d:.2f}' for d in on)}) "
+						f"than the scene drawn without textures ({flat:.2f}): both may have been taken before their textures loaded")
 	h, w, _ = frames[0].shape
 	r = load_frame(c, png)
 	if r.shape != frames[0].shape:
@@ -1238,9 +1252,10 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	"content, or content that differs between sessions) is not decided by windows and counts as not matching. The "
 	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
 	"a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose "
-	"textures' load the recorder could not verify, counts as loaded only when its takes agree within "
-	f"{round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail and the lower shows at least {TAKES_ABOVE_FLAT:g} times the fine "
-	"detail of the scene drawn without textures; otherwise, or with one take, it is listed apart and recorded again.")
+	"textures' load the recorder could not verify, is listed apart when its takes disagree by "
+	f"more than {round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail, or it has one take. It may match only when the lower "
+	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise a match "
+	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified.")
 
 
 def client_check(path, results):

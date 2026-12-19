@@ -76,9 +76,12 @@ Two takes can also agree by both being flat. So agreeing takes count as loaded o
 `TAKES_ABOVE_FLAT` (1.5) times the fine detail of r-object's untextured render of the same scene: `flat_case` makes every
 part drawn with maps (any material but `FLAT_FREE`: SmoothPlastic, Neon, Glass, ForceField) SmoothPlastic and drops its
 MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scenes marked texture load unverified
-(`score --unverified`) are gated the same way, and one that fails is listed apart as "texture load unverified". That
-holds the takes to flatness, not to r-object's own textures. A scene below it is listed apart; one whose floor was not
-drawn is listed apart too, since its load cannot be checked. The same check gates a scene whose take's `.json` lists
+(`score --unverified`) are gated the same way. That
+holds the takes to flatness, not to r-object's own textures. A scene below it, or whose floor was not drawn, may not match:
+a match is listed apart as "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
+since the floor cannot tell loaded takes from flat ones well enough to move a miss out of the count (on 88 scenes whose takes
+disagree it caught 56 of the unloaded takes). Only takes that disagree list a miss apart. The page gives the share both
+ways: the headline counts the marked misses, a line beside it leaves them out. The same check gates a scene whose take's `.json` lists
 `materials_unverified` (materials with no verified 2022 pack, written by the recorder), even one whose textured material
 `places_textures` cannot see.
 

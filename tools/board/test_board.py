@@ -240,11 +240,17 @@ class Score(unittest.TestCase):
 
 		untextured = lambda drawn, plain: plain
 		self.assertEqual(self.score(scene=textured, material="Concrete", flat=untextured)["status"], "matches", "loaded takes")
-		# (takes as flat as the untextured render, where r-object draws a texture)
-		flat_takes = self.score(change=textured, material="Concrete", flat=untextured)
-		self.assertEqual((flat_takes["status"], "little more" in flat_takes["reason"]), ("excluded", True))
-		self.assertIn("too little", self.score(scene=textured, material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
-		self.assertIn("cannot be checked", self.score(scene=textured, material="Concrete")["reason"], "no floor drawn: fails closed")
+		def duller(drawn, plain):
+			plain[60:120, 100:200] = 206  # (as flat as the takes, a shade off)
+			return plain
+
+		# (takes as flat as the untextured render: a match is listed apart, a miss stays a miss, marked)
+		flat_match = self.score(material="Concrete", flat=duller)
+		self.assertEqual((flat_match["status"], "little more" in flat_match["reason"]), ("excluded", True))
+		flat_miss = self.score(change=textured, material="Concrete", flat=untextured)
+		self.assertEqual((flat_miss["status"], flat_miss["referenceTextureLoad"]), ("differs", "unverified"))
+		self.assertIn("too little", self.score(material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
+		self.assertIn("cannot be checked", self.score(material="Concrete")["reason"], "no floor drawn: a match may not stand")
 
 	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
 		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")
