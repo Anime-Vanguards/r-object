@@ -97,6 +97,28 @@ fn fixtures() -> PathBuf {
 	Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/recorded")
 }
 
+/// The scene fixtures/recorded/<name>.rbxl holds, and the view of it `from` at the recordings' size.
+fn read(name: &str, from: &View) -> (crate::scene::Scene, ViewRequest) {
+	let path = fixtures().join(format!("{name}.rbxl"));
+	let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+	let mut document = read_bytes(&bytes).expect("a place");
+	document.read_relative_to(&fixtures());
+	let scene = crate::scene::extract::extract(&document);
+	let camera = match *from {
+		View::LookAt { eye, target, fov } => CameraSpec::LookAt { eye, target, fov },
+		// (never the default view a scene without a Camera gets: that would compare another picture)
+		View::ItsOwn => CameraSpec::Instance(scene.camera.unwrap_or_else(|| panic!("{name} holds no Camera to draw through"))),
+	};
+	let request = ViewRequest { width: VIEW.0, height: VIEW.1, camera, ..Default::default() };
+	(scene, request)
+}
+
+/// The name tags ([`guis::name_tags`]) a view of a recorded scene draws. No picture is drawn, so it needs no install.
+pub(super) fn name_tags(name: &str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<(String, crate::scene::guis::TagPart, f32)> {
+	let (scene, request) = read(name, &View::LookAt { eye, target, fov });
+	guis::name_tags(&scene, &request.camera.place(None, request.width, request.height), &request)
+}
+
 /// The mean of the 4x4 pixels round a point, per channel.
 fn level(rgba: &[u8], [x, y]: [usize; 2]) -> [f32; 3] {
 	[0, 1, 2].map(|channel| (0..16).map(|index| rgba[((y - 2 + index / 4) * VIEW.0 as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0)
@@ -134,17 +156,7 @@ impl Shot {
 
 	fn picture(&self) -> &Picture {
 		self.picture.get_or_init(|| {
-			let path = fixtures().join(format!("{}.rbxl", self.scene));
-			let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-			let mut document = read_bytes(&bytes).expect("a place");
-			document.read_relative_to(&fixtures());
-			let scene = crate::scene::extract::extract(&document);
-			let camera = match self.camera {
-				View::LookAt { eye, target, fov } => CameraSpec::LookAt { eye, target, fov },
-				// (never the default view a scene without a Camera gets: that would compare another picture)
-				View::ItsOwn => CameraSpec::Instance(scene.camera.unwrap_or_else(|| panic!("{} holds no Camera to draw through", self.scene))),
-			};
-			let request = ViewRequest { width: VIEW.0, height: VIEW.1, camera, ..Default::default() };
+			let (scene, request) = read(self.scene, &self.camera);
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
 			let (mut images, stats) = renderer.render(&scene, &[request]).expect("a render");
 			let missing = stats.missing.into_iter().filter(|what| what.contains("rbxassetid://") || what.contains("rbxasset://")).collect();

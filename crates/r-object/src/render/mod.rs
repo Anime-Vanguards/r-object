@@ -246,6 +246,8 @@ mod recorded_effects_tests;
 #[cfg(test)]
 mod recorded_faces;
 #[cfg(test)]
+mod recorded_name_tag_tests;
+#[cfg(test)]
 mod recorded_materials_tests;
 #[cfg(test)]
 mod recorded_truss_tests;

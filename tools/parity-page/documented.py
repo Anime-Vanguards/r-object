@@ -67,6 +67,8 @@ AREAS = [
 			"PlayerToHideFrom", "Size", "SizeOffset", "StudsOffset", "StudsOffsetWorldSpace"]),
 		("SurfaceGui", ["AlwaysOnTop", "Brightness", "CanvasSize", "LightInfluence", "MaxDistance", "PixelsPerStud", "SizingMode",
 			"ToolPunchThroughDistance", "ZOffset"]),
+		# (the name and health bar a client draws over a humanoid's head: r-object draws them, r-engine owns the properties)
+		("Humanoid", ["DisplayDistanceType", "HealthDisplayDistance", "NameDisplayDistance", "NameOcclusion"]),
 	]),
 ]
 
@@ -101,6 +103,7 @@ ENUM_ITEMS = {
 	("ParticleEmitter", "EmissionDirection"), ("Camera", "FieldOfViewMode"), ("MaterialVariant", "BaseMaterial"),
 	("MaterialVariant", "MaterialPattern"), ("ColorGradingEffect", "TonemapperPreset"), ("Handles", "Style"),
 	("SurfaceGui", "SizingMode"), ("SurfaceGuiBase", "Face"),
+	("Humanoid", "DisplayDistanceType"), ("Humanoid", "NameOcclusion"),
 }
 
 # Terrain draws these materials (Terrain page and the "Terrain" guide's material list)

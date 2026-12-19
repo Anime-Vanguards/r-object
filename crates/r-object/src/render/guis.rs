@@ -1427,6 +1427,13 @@ pub(super) fn plan(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec
 	plan_with_skips(scene, camera, request).0
 }
 
+/// The name tags a view draws: each one's GUI path, what of it is drawn and how opaque. What tests read of a name, whose text
+/// their stand-in for r-interface (plain_frames.rs) does not draw.
+#[cfg(test)]
+pub(super) fn name_tags(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec<(String, crate::scene::guis::TagPart, f32)> {
+	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, 1.0 - draw.params[2]))).collect()
+}
+
 /// The GUI draws of a view, uploaded: each one's texture and vertex range.
 pub(super) struct ViewGuis {
 	buffer: Option<wgpu::Buffer>,
