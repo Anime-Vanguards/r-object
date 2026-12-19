@@ -38,10 +38,11 @@ const OPAQUE_SHARE: &str = include_str!("../../shaders/opaque_share.wgsl");
 pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// Load a WGSL shader from `$R_OBJECT_SHADER_DIR/<name>` when set, falling back to `embedded`.
-/// Lets WGSL edits take effect without rebuilding the binary.
+/// Lets WGSL edits take effect without rebuilding the binary; the folder is checked against the build's shaders before
+/// a device starts (render::shader_dir).
 pub(crate) fn shader_source(name: &str, embedded: &'static str) -> std::borrow::Cow<'static, str> {
-	if let Some(dir) = std::env::var_os("R_OBJECT_SHADER_DIR").filter(|value| !value.is_empty()) {
-		let path = std::path::Path::new(&dir).join(name);
+	if let Some(dir) = super::shader_dir::dir() {
+		let path = dir.join(name);
 		match std::fs::read_to_string(&path) {
 			Ok(text) => return std::borrow::Cow::Owned(text),
 			Err(err) => eprintln!("r-object: R_OBJECT_SHADER_DIR could not read {}: {err}", path.display()),

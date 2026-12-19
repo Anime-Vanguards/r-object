@@ -115,6 +115,10 @@ Where Roblox's documentation names an effect and gives no strength or formula, `
 
 A live scene (`Scene::live`) is prepared every frame: its skinned meshes are written over in place.
 
+## Shader edits without a build
+
+`r-object shaders <folder>` writes the build's WGSL shaders into a new folder with `base.txt`, the hash of each. Edit them there and draw with `R_OBJECT_SHADER_DIR=<folder>`: no build, and each run says which shaders it draws edited. A folder made from another build's shaders is refused before anything draws: its copies of the shaders the build has changed since would draw in place of the build's, and a file the build no longer reads would draw nothing. The message names the shaders that differ; make a folder for the build at hand and carry the edits over (`R_OBJECT_SHADER_DIR_UNCHECKED=1` draws with a folder unchecked). Such runs work in their own process, not the render service, and keep a pipeline cache of their own per folder contents ([service.md](service.md)).
+
 ## Code entry points
 
 - `render::Renderer::render_view` and `render/mod.rs` — Top-level view rendering and pass ordering.

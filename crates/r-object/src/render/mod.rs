@@ -292,6 +292,7 @@ pub mod resources;
 mod reuse;
 mod runs;
 mod shadow_reuse;
+pub mod shader_dir;
 pub mod r_interface;
 mod skinning;
 mod streaming;

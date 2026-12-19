@@ -491,11 +491,6 @@ fn pipeline_cache_on() -> bool {
 	!std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "0")
 }
 
-/// The folder `R_OBJECT_SHADER_DIR` names, whose shaders stand in for the built-in ones (render::pipelines `shader_source`).
-fn shader_dir() -> Option<PathBuf> {
-	std::env::var_os("R_OBJECT_SHADER_DIR").filter(|value| !value.is_empty()).map(PathBuf::from)
-}
-
 /// Names what the shaders in `dir` are: a hash of every `.wgsl` file's name and bytes there, so the folder edited,
 /// or another folder, gets another name, and a copy of it elsewhere the same.
 fn shader_dir_tag(dir: &std::path::Path) -> String {
@@ -838,7 +833,7 @@ impl Gpu {
 		}
 		let key = wgpu::util::pipeline_cache_key(&found.adapter.get_info())?;
 		let state = crate::output::state_dir();
-		let located = CacheFile::locate(&state, &key, shader_dir().as_deref());
+		let located = CacheFile::locate(&state, &key, super::shader_dir::dir().as_deref());
 		if located.oversized() {
 			return None;
 		}
@@ -863,6 +858,8 @@ impl Gpu {
 	}
 
 	async fn create(instance: wgpu::Instance, adapter: wgpu::Adapter, memory_hints: wgpu::MemoryHints, preloaded_cache: Option<&[u8]>) -> Result<Self> {
+		// a shader folder made from other shaders than the build's is refused before anything draws with it
+		super::shader_dir::checked()?;
 		let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
 			| wgpu::Features::TIMESTAMP_QUERY
 			| wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
@@ -916,7 +913,7 @@ impl Gpu {
 			&& let Some(key) = wgpu::util::pipeline_cache_key(&adapter_info)
 		{
 			let state = crate::output::state_dir();
-			let located = CacheFile::locate(&state, &key, shader_dir().as_deref());
+			let located = CacheFile::locate(&state, &key, super::shader_dir::dir().as_deref());
 			let file = located.file.clone();
 			let preloaded = preloaded_cache.filter(|data| data.len() <= MAX_PIPELINE_CACHE);
 			let owned_data;

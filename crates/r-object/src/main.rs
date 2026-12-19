@@ -60,6 +60,15 @@ enum Command {
 	/// Draw ViewportFrames for another program (r-interface): one JSON request a line on stdin,
 	/// one JSON reply a line on stdout, until stdin closes (docs/viewport-worker.md)
 	ViewportWorker(ViewportWorkerArgs),
+	/// Write this build's shaders into a new folder, with base.txt naming them: edit them there and draw with
+	/// R_OBJECT_SHADER_DIR=<folder>, no build needed. A folder made from another build's shaders is refused.
+	Shaders(ShadersArgs),
+}
+
+#[derive(clap::Args)]
+struct ShadersArgs {
+	/// The new folder (one that holds no .wgsl file yet)
+	folder: PathBuf,
 }
 
 #[derive(clap::Args)]
@@ -2494,7 +2503,7 @@ fn sends_its_work(command: &Command, here: bool) -> bool {
 /// Whether `command` works only on the paths it was given, so it needs no checkout, state dir or
 /// store. Without a per-user cache folder these commands still run.
 fn uses_no_binary_defaults(command: &Command) -> bool {
-	matches!(command, Command::Inspect(_) | Command::Diff(_) | Command::Studio(StudioCommand::Export { .. }))
+	matches!(command, Command::Inspect(_) | Command::Diff(_) | Command::Studio(StudioCommand::Export { .. }) | Command::Shaders(_))
 }
 
 /// Chooses this binary's checkout, state dir and store before a command reads them, which is what
@@ -2546,6 +2555,11 @@ fn run(command: Command) -> Result<()> {
 		Command::Diff(args) => diff(args),
 		Command::Cost(args) => cost(args),
 		Command::ViewportWorker(args) => r_object::viewport::serve(assets(args.offline)?, &mut ()),
+		Command::Shaders(args) => {
+			r_object::render::shader_dir::write(&args.folder, r_object::render::shader_dir::SHADERS)?;
+			println!("{} shaders of this build in {}: edit them there and draw with R_OBJECT_SHADER_DIR={}", r_object::render::shader_dir::SHADERS.len(), args.folder.display(), args.folder.display());
+			Ok(())
+		}
 	}
 }
 
