@@ -77,14 +77,19 @@ pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 pub const TEXTURE_ALBEDO: f32 = 0.971;
 
 /// The roughness a Decal or Texture shines with where it has no roughness map, by its part's `Enum.Material`:
-/// [`DECAL_ROUGHNESS_SMOOTH`] over SmoothPlastic, [`DECAL_ROUGHNESS`] over anything else.
+/// [`DECAL_ROUGHNESS_SMOOTH`] over SmoothPlastic, [`DECAL_ROUGHNESS_PLASTIC`] over Plastic, [`DECAL_ROUGHNESS`] over anything
+/// else. Not simply the part's own roughness: over SmoothPlastic the layer shines sharper than the part's 0.4.
 pub const fn decal_roughness(part_material: u32) -> f32 {
-	if part_material == 272 { DECAL_ROUGHNESS_SMOOTH } else { DECAL_ROUGHNESS }
+	match part_material {
+		272 => DECAL_ROUGHNESS_SMOOTH,
+		256 => DECAL_ROUGHNESS_PLASTIC,
+		_ => DECAL_ROUGHNESS,
+	}
 }
 
 /// A Decal's or Texture's roughness over most materials: a plain middle value of our own. The scene board's
-/// studio-automation takes (sim-53d9d2c) keep it over Plastic and Wood (decals/fuzz-25, -27, texture-on-Wedge: 0.25 or
-/// 0.3 there makes them worse) and are indifferent over Metal.
+/// studio-automation takes (sim-53d9d2c) don't move it over Wood (0.45, 0.6 and 0.7 alike) and lean only slightly rougher
+/// over Metal (decals/fuzz-26).
 pub const DECAL_ROUGHNESS: f32 = 0.45;
 
 /// A Decal's or Texture's roughness over SmoothPlastic, fitted on the scene board's studio-automation takes (sim-53d9d2c):
@@ -92,6 +97,12 @@ pub const DECAL_ROUGHNESS: f32 = 0.45;
 /// 0.25 the grazing group's textured floors fall from 6.79 to 0.71 summed shares of pixels past the floor (fuzz-06 0.49
 /// -> 0.06), and the decals group's scenes over SmoothPlastic from 2.92 to 2.58; 0.2 and 0.3 do less.
 pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.25;
+
+/// A Decal's or Texture's roughness over Plastic: Plastic's own (see [`params`]). On the scene board's studio-automation
+/// takes (sim-53d9d2c) the decals group's 8 scenes over Plastic fall from 0.60 to 0.42 summed shares of pixels past the
+/// floor (fuzz-23 0.19 -> 0.08, fuzz-25 0.06 -> 0.04); 0.7 does as well save fuzz-23 alone, and 0.25-0.3 do worse.
+/// avatars, characters and crowds, whose heads carry their faces' Decals over Plastic, stay within 0.3 %.
+pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.6;
 
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
