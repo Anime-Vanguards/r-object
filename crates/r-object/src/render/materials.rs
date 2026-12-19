@@ -677,6 +677,13 @@ pub fn untextured_level(material: u32, use_2022: bool) -> f32 {
 	}
 }
 
+/// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
+/// terrain always does: the pre-2022 maps the Materials guide lists are those of parts, and the terrain's materials take the
+/// guide's 2022 maps (scene::terrain), whether or not the place uses the 2022 materials on its parts (own choice where it doesn't).
+pub fn shows_2022(class: &str, use_2022: bool) -> bool {
+	use_2022 || class == "Terrain"
+}
+
 /// The textures a built-in material shows in a place with or without the 2022 materials. One without maps of its own before
 /// them shows the same in both ([`MAPS_PRE2022`]).
 pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTextures> {

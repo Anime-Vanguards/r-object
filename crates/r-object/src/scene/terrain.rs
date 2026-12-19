@@ -13,9 +13,10 @@
 //!   WaterWaveSpeed times a minute; Decoration grows animated grass on Grass, GrassLength long, swaying in Workspace.GlobalWind.
 //!
 //! Our own choices where the docs say nothing: the surface is a surface net (Gibson, "Constrained elastic surface nets", 1998)
-//! over occupancy sampled at the cell centres, crossing at 0.5; Roblox's terrain textures are not used, each material is its tint
-//! with a gentle procedural brightness variation of our own; waves are two crossed sine trains whose crest-to-trough height is
-//! WaterWaveSize; grass is thin blades, [`GRASS_PER_STUD2`] per square stud, GrassLength studs tall.
+//! over occupancy sampled at the cell centres, crossing at 0.5; a default material shows the maps the Materials guide lists for it
+//! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part, and a custom material without a MaterialVariant is
+//! its tint with a gentle procedural brightness variation of our own; waves are two crossed sine trains whose crest-to-trough
+//! height is WaterWaveSize; grass is thin blades, [`GRASS_PER_STUD2`] per square stud, GrassLength studs tall.
 //!
 //! The voxels: a Terrain in a place file keeps them in `SmoothGrid`, whose format is not documented and not read here (the
 //! scene says so). r-engine's recorder writes them in the [`VOXELS`] property instead, a format of our own ([`Voxels::encode`]).
@@ -68,6 +69,9 @@ pub const WATER_COLOR: Vec3 = Vec3::new(0.05, 0.33, 0.36);
 pub const WATER_TRANSPARENCY: f32 = 0.3;
 /// Terrain.WaterReflectance's default: "1"
 pub const WATER_REFLECTANCE: f32 = 1.0;
+/// Studs a built-in material's tile is across on the terrain, as on a part (render::materials, BUILT_IN_STUDS_PER_TILE): the
+/// terrain's chunks are placed a whole number of tiles apart, so their textures meet without a seam
+const BUILT_IN_TILE: f32 = 8.0;
 /// Grass blades per square stud of grass facing up (own)
 pub const GRASS_PER_STUD2: f32 = 1.5;
 /// A blade's width at its foot in studs (own)
@@ -427,9 +431,10 @@ fn wind(document: &Document, terrain: &Instance) -> Vec3 {
 	}
 }
 
+#[allow(clippy::type_complexity)]
 struct Meshed {
-	/// Each chunk's, with its vertices' slots
-	solid: Vec<(IVec3, Arc<Triangles>, Arc<Vec<u8>>)>,
+	/// Each chunk's, with its vertices' slots and its triangles' (the cell each lies on: [`surface`])
+	solid: Vec<(IVec3, Arc<Triangles>, Arc<Vec<u8>>, Arc<Vec<u8>>)>,
 	water: Vec<(IVec3, Arc<Triangles>)>,
 	grass: Vec<(IVec3, Arc<Vec<Blade>>)>,
 }
@@ -482,13 +487,13 @@ pub(crate) fn add(document: &Document, scene: &mut Scene) {
 		}
 	};
 	let dresses = dresses(&voxels, &look, &scene.materials);
-	for (chunk, triangles, slots) in &meshed.solid {
+	for (chunk, triangles, _, faces) in &meshed.solid {
 		let key = hash_of((key, "solid", chunk.to_array()));
 		if dresses.iter().all(Option::is_none) {
 			scene.parts.extend(part(&path, referent, triangles, key, None, 0.0, 0.0, true, false).map(Arc::new));
 			continue;
 		}
-		let (plain, dressed) = undress(triangles, slots, &dresses);
+		let (plain, dressed) = undress(triangles, faces, &dresses);
 		scene.parts.extend(part(&path, referent, &plain, key, None, 0.0, 0.0, true, false).map(Arc::new));
 		for ((slot, variant), triangles) in &dressed {
 			let Some(dress) = &dresses[usize::from(*slot)] else { continue };
@@ -537,8 +542,8 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 	((cycle * steps).round() % steps) / steps
 }
 
-/// A custom material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
-/// faces up, to the sides and down take (Enum.TerrainFace's order), and its tint
+/// A textured material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
+/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), and its tint
 struct Dress {
 	base: u32,
 	faces: [(String, f32); 3],
@@ -550,13 +555,12 @@ pub(super) fn detail_name(variant: &str, face: u32) -> String {
 	format!("{variant}\0terrain {face}")
 }
 
-/// Each slot's MaterialVariant: the one it names, else its base material's override. A slot without one, or whose variant is gone,
-/// is drawn in its colour.
+/// Each slot's MaterialVariant: the one it names, else its base material's override. A default slot (2 to 22) that SetMaterialSlot
+/// never set and that has no variant shows its material's own maps, those the Materials guide lists for it (the render's built-in
+/// materials, 2022 maps), in its MaterialColors tint, as a part of that material in that colour does. Any other slot without a
+/// variant, or whose variant is gone, is drawn in its colour.
 fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Option<Dress>> {
 	let mut dresses: Vec<Option<Dress>> = (0..SLOTS).map(|_| None).collect();
-	if materials.variants.is_empty() {
-		return dresses;
-	}
 	for (slot, dress) in dresses.iter_mut().enumerate() {
 		let entry = voxels.slots.iter().rev().find(|entry| usize::from(entry.slot) == slot);
 		let own = slot.checked_sub(2).and_then(|index| DEFAULT_MATERIALS.get(index)).and_then(|name| material_value(name));
@@ -568,7 +572,12 @@ fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Op
 				None => continue,
 			},
 		};
-		let Some(variant) = materials.variant(base, name) else { continue };
+		let Some(variant) = materials.variant(base, name) else {
+			if entry.is_none() {
+				*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint: look.colors[slot] });
+			}
+			continue;
+		};
 		let face = |face: u32| {
 			let detail = detail_name(&variant.name, face);
 			let shown = materials.variants.iter().find(|other| other.base_material == base && other.name == detail).unwrap_or(variant);
@@ -582,13 +591,13 @@ fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Op
 }
 
 /// A chunk's triangles apart: those of the slots without a dress, and by slot and face those of the ones with, in their tint. A
-/// triangle is its first vertex's slot's, and up, to the side or down by the axis it faces most.
+/// triangle is its cell's slot's (`faces`, one a triangle: [`surface`]), and up, to the side or down by the axis it faces most.
 #[allow(clippy::type_complexity)]
-fn undress(triangles: &Triangles, slots: &[u8], dresses: &[Option<Dress>]) -> (Triangles, BTreeMap<(u8, usize), Triangles>) {
+fn undress(triangles: &Triangles, faces: &[u8], dresses: &[Option<Dress>]) -> (Triangles, BTreeMap<(u8, usize), Triangles>) {
 	let mut plain = Triangles { indices: Vec::new(), ..triangles.clone() };
 	let mut dressed: BTreeMap<(u8, usize), (Triangles, BTreeMap<u32, u32>)> = BTreeMap::new();
-	for triangle in triangles.indices.as_chunks::<3>().0 {
-		let slot = slots[triangle[0] as usize];
+	for (index, triangle) in triangles.indices.as_chunks::<3>().0.iter().enumerate() {
+		let slot = faces[index];
 		let Some(dress) = dresses.get(usize::from(slot)).and_then(Option::as_ref) else {
 			plain.indices.extend_from_slice(triangle);
 			continue;
@@ -757,10 +766,13 @@ const CUBE_EDGES: [(IVec3, IVec3); 12] = [
 ];
 
 /// A surface net of `values` through one chunk: a quad around every edge this chunk owns (its lower sample inside the chunk)
-/// where `crosses(inside, outside)` says the surface is drawn; `color` gives a vertex its colour and slot from its cube
-fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool, color: impl Fn(IVec3, Vec3) -> ([u8; 3], u8)) -> (Triangles, Vec<u8>) {
+/// where `crosses(inside, outside)` says the surface is drawn; `color` gives a vertex its colour and slot from its cube. Each quad
+/// is the side of the cell its edge leaves, which Terrain gives "the material of the cell": its two triangles' slots, in the
+/// last list, are that cell's.
+fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool, color: impl Fn(IVec3, Vec3) -> ([u8; 3], u8)) -> (Triangles, Vec<u8>, Vec<u8>) {
 	let mut mesh = Triangles::default();
 	let mut slots = Vec::new();
+	let mut faces = Vec::new();
 	let mut vertex_of: Vec<Option<u32>> = vec![None; (SIDE * SIDE * SIDE) as usize];
 	let mut vertex = |mesh: &mut Triangles, slots: &mut Vec<u8>, cube: IVec3| -> Option<u32> {
 		if cube.min_element() < 0 || cube.max_element() > CHUNK {
@@ -803,11 +815,13 @@ fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool
 					} else {
 						mesh.indices.extend_from_slice(&[quad[0], quad[2], quad[1], quad[0], quad[3], quad[2]]);
 					}
+					let cell = field.slot[if outward > 0.0 { lo } else { hi }];
+					faces.extend_from_slice(&[cell, cell]);
 				}
 			}
 		}
 	}
-	(mesh, slots)
+	(mesh, slots, faces)
 }
 
 /// A gentle brightness variation of our own (value noise, 8 studs across), 0.94 to 1.06
@@ -862,7 +876,7 @@ fn mesh(voxels: &Voxels, look: &Look) -> Meshed {
 	for (x, y, z) in chunks {
 		let chunk = IVec3::new(x, y, z);
 		let field = Field::of(voxels, chunk);
-		let (solid, slots) = surface(
+		let (solid, slots, faces) = surface(
 			&field,
 			&field.solid,
 			|inside, outside| field.solid[inside] > ISO && field.solid[outside] <= ISO,
@@ -873,10 +887,10 @@ fn mesh(voxels: &Voxels, look: &Look) -> Meshed {
 		);
 		let water_inside = |index: usize| field.liquid[index] > ISO && field.solid[index] <= ISO;
 		let open = |index: usize| field.liquid[index] <= ISO && field.solid[index] <= ISO;
-		let (water, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), |_, _| (look.water.color, WATER_SLOT));
+		let (water, _, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), |_, _| (look.water.color, WATER_SLOT));
 		let blades = grass(&solid, &slots, look);
 		if !solid.indices.is_empty() {
-			meshed.solid.push((chunk, Arc::new(solid), Arc::new(slots)));
+			meshed.solid.push((chunk, Arc::new(solid), Arc::new(slots), Arc::new(faces)));
 		}
 		if !water.indices.is_empty() {
 			meshed.water.push((chunk, Arc::new(water)));

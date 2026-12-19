@@ -63,7 +63,7 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 			}
 			// a plain part's built-in material: its maps
 			let plain = part.surface_appearance.is_none() && part.texture.is_none() && part.composite.is_none() && !matches!(part.geometry, Geometry::Special { .. });
-			if let Some(textures) = super::materials::built_in_textures(part.material, scene.materials.use_2022).filter(|_| plain) {
+			if let Some(textures) = super::materials::built_in_textures(part.material, super::materials::shows_2022(&part.class, scene.materials.use_2022)).filter(|_| plain) {
 				for map in textures.maps.into_iter().flatten() {
 					out.push(Download::Asset(format!("rbxassetid://{map}")));
 				}

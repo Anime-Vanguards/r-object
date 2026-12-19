@@ -32,12 +32,16 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - A default slot draws its MaterialColors colour; with default colours these are the colour key table of the Environmental
   terrain guide. A slot entry (SetMaterialSlot) draws its tint, also over a default slot. A cleared or unset slot draws bright
   purple, 255, 0, 255 (the shade is our own).
-- Roblox's terrain textures are not used: a material without a MaterialVariant is its tint with a gentle brightness variation of
-  our own, drawn untextured (SmoothPlastic).
+- A default slot that SetMaterialSlot never set and that has no MaterialVariant shows its material's maps, those the Materials
+  guide lists for it, in their 2022 version whatever MaterialService.Use2022Materials says (the guide's pre-2022 maps are those of
+  parts). They are tinted by the slot's MaterialColors colour as a part's colour tints them, and tile every 8 studs as on a part,
+  projected along the axis the surface faces most (own until measured). Water has no maps listed and keeps its own look.
+- Any other slot without a MaterialVariant is its tint with a gentle brightness variation of our own, drawn untextured
+  (SmoothPlastic).
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
-  or Bottom. A triangle is of the slot of its first vertex and of the face its normal is nearest to (own), so two materials meet
-  at an edge, unblended. A default slot whose colour was not set takes its variant untinted (own).
+  or Bottom. Each quad of the surface is the side of one cell, and its triangles take that cell's slot (Terrain: "the material of
+  the cell") and the face their normal is nearest to (own), so two materials meet at their cells' common side, unblended. A default slot whose colour was not set takes its variant untinted (own).
 
 ## Shape, water and grass (our own where the docs say nothing)
 

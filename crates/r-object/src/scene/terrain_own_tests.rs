@@ -116,3 +116,45 @@ fn a_playback_action_changes_the_terrain() {
 	let water: Vec<&Part> = terrain_parts(&scene, WATER_SUFFIX).collect();
 	assert!(!water.is_empty() && water.iter().all(|part| part.transparency == 0.9), "{:?}", scene.warnings);
 }
+
+/// A default slot shows its own material (the renderer's built-in maps, those the Materials guide lists) in its MaterialColors
+/// tint, each chunk's centre a whole number of tiles from the world's so the tiles meet; a slot SetMaterialSlot set without a
+/// MaterialVariant stays its tint on SmoothPlastic, and so does a cleared one.
+#[test]
+fn default_slots_show_their_materials() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::ZERO, IVec3::splat(1), full(ROCK));
+	fill(&mut voxels, IVec3::new(10, 0, 0), IVec3::new(11, 1, 1), full(40));
+	voxels.slots.push(SlotEntry { slot: 40, base: 1280, color: [190, 90, 60], cleared: false, variant: String::new() });
+	let scene = drawn(&voxels, vec![]);
+	let parts: Vec<&Part> = terrain_parts(&scene, "Terrain").collect();
+	let rock: Vec<&&Part> = parts.iter().filter(|part| part.material == 896).collect();
+	assert!(!rock.is_empty() && rock.iter().all(|part| part.material_variant.is_empty()), "the rock is drawn as Rock");
+	for part in &rock {
+		let tiles = Vec3::from(part.cframe.translation) / BUILT_IN_TILE;
+		assert!(tiles.round().abs_diff_eq(tiles, 1e-4), "a chunk off the tiles: {tiles} tiles");
+	}
+	let custom: Vec<&&Part> = parts.iter().filter(|part| part.material == SMOOTH_PLASTIC).collect();
+	assert!(!custom.is_empty(), "the custom slot stays untextured");
+	assert!(solid(&scene).iter().all(|(p, color)| near(*color, if p.x < 20.0 { [102, 108, 111] } else { [190, 90, 60] })));
+}
+
+/// Each cell's side takes its own material, so two full cells of two default materials side by side meet where the cells do: the
+/// Rock cell's top stays over x 0 to 4 and the Grass cell's over 4 to 8, a tie in occupancy giving neither a share of the other.
+#[test]
+fn materials_meet_where_their_cells_do() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::ZERO, IVec3::ZERO, full(ROCK));
+	fill(&mut voxels, IVec3::X, IVec3::X, full(GRASS));
+	let scene = drawn(&voxels, vec![]);
+	let tops = |material: u32| -> Vec<f32> {
+		triangles(terrain_parts(&scene, "Terrain").filter(|part| part.material == material))
+			.iter()
+			.filter(|(_, normal)| normal.normalize().y > 0.9)
+			.map(|([a, b, c], _)| (a.x + b.x + c.x) / 3.0)
+			.collect()
+	};
+	let (rock, grass) = (tops(896), tops(1280));
+	assert!(!rock.is_empty() && rock.iter().all(|x| *x < 4.0), "Rock's top: {rock:?}");
+	assert!(!grass.is_empty() && grass.iter().all(|x| *x > 4.0), "Grass's top: {grass:?}");
+}

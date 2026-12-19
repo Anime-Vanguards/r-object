@@ -11367,7 +11367,7 @@ impl Renderer {
 				// has no grain under a low sun, high-pass 0.21 against a "Block" beside it 6.70; R15's
 				// MeshPart limbs in the R15 compare); other materials keep theirs ("Left Arm" in Brick)
 				[None, None, None, None, None]
-			} else if let Some(textures) = materials::built_in_textures(part.material, materials.use_2022) {
+			} else if let Some(textures) = materials::built_in_textures(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 				material.studs_per_tile = textures.studs_per_tile;
 				if textures.random_offset {
 					material.offset = part_offset(part);
@@ -11401,7 +11401,7 @@ impl Renderer {
 					maps[0] = None;
 				}
 				if maps[0].is_none() {
-					material.albedo = materials::untextured_level(part.material, materials.use_2022);
+					material.albedo = materials::untextured_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				}
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
@@ -11412,7 +11412,7 @@ impl Renderer {
 				material.normal_strength = textures.normal_strength;
 				material.normal_falloff = textures.normal_falloff;
 				material.lobe = textures.lobe;
-				material.detail = materials::detail_normal(part.material, materials.use_2022);
+				material.detail = materials::detail_normal(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				maps
 			} else {
 				// pre-2022 Plastic: its grain alone, from a random offset per part as the client's
