@@ -1177,8 +1177,13 @@ mod tests {
 				assert_eq!(at(saved, exposure).1, 0.0, "{saved} at {exposure}");
 			}
 		}
-		assert_eq!(read_with(true, Some(2), true, Vec::new()).2, crate::scene::Environment::default().brightness);
-		assert_eq!(read_with(true, Some(1), false, Vec::new()).2, crate::scene::Environment::default().brightness);
+		// (a place with the marker, and a Voxel place, saving no Brightness read the class's default unconverted)
+		let unsaved = match crate::scene::props::default(rbx_dom_weak::ustr("Lighting"), rbx_dom_weak::ustr("Brightness")) {
+			Some(Variant::Float32(value)) => *value,
+			other => panic!("Lighting's Brightness default: {other:?}"),
+		};
+		assert_eq!(read_with(true, Some(2), true, Vec::new()).2, unsaved);
+		assert_eq!(read_with(true, Some(1), false, Vec::new()).2, unsaved);
 	}
 
 	/// The attributes Studio leaves on a Lighting it migrates (environment::migrate_lighting_style, migrate_compatibility): the
