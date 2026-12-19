@@ -410,21 +410,31 @@ struct Blade {
 	color: [u8; 3],
 }
 
-/// The Terrain a document draws: Workspace.Terrain in a place, a Terrain at the top of a recording's scene
+/// The Terrain a document draws: Workspace.Terrain in a place, a Terrain at the top of a recording's scene. Where both are there,
+/// the one that holds voxels: a playback gives a recording, which has no Workspace, an empty Workspace.Terrain to hold its Clouds
+/// (load::Document::give_lighting), and that must not hide the Terrain the run built.
 pub fn find(document: &Document) -> Option<Ref> {
 	let dom = &document.dom;
 	let root = dom.root();
 	let of_class = |parent: &Instance, class: &str| parent.children().iter().copied().find(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == class));
-	of_class(root, "Workspace").and_then(|workspace| dom.get_by_ref(workspace)).and_then(|workspace| of_class(workspace, "Terrain")).or_else(|| of_class(root, "Terrain"))
+	// (its own bytes: a class default SmoothGrid holds none)
+	let holds_voxels = |terrain: Ref| dom.get_by_ref(terrain).is_some_and(|terrain| props::binary(terrain, VOXELS).is_some() || props::binary(terrain, SMOOTH_GRID).is_some());
+	let in_workspace = of_class(root, "Workspace").and_then(|workspace| dom.get_by_ref(workspace)).and_then(|workspace| of_class(workspace, "Terrain"));
+	match (in_workspace, of_class(root, "Terrain")) {
+		(Some(in_workspace), Some(at_root)) if !holds_voxels(in_workspace) && holds_voxels(at_root) => Some(at_root),
+		(Some(in_workspace), _) => Some(in_workspace),
+		(None, at_root) => at_root,
+	}
 }
 
 fn wind(document: &Document, terrain: &Instance) -> Vec3 {
 	let dom = &document.dom;
 	let workspace = dom.root().children().iter().filter_map(|&child| dom.get_by_ref(child)).find(|instance| instance.class == "Workspace");
 	match workspace {
-		Some(workspace) => props::vec3(workspace, "GlobalWind", Vec3::ZERO),
+		// (a recording's Terrain sits at the root, under no Workspace, whatever Workspace a playback added)
+		Some(workspace) if terrain.parent() != dom.root_ref() => props::vec3(workspace, "GlobalWind", Vec3::ZERO),
 		// A recording has no Workspace: its recorder writes the wind onto the Terrain
-		None => match terrain.properties.get(&rbx_dom_weak::ustr("GlobalWind")) {
+		_ => match terrain.properties.get(&rbx_dom_weak::ustr("GlobalWind")) {
 			Some(Variant::Vector3(wind)) => Vec3::new(wind.x, wind.y, wind.z),
 			_ => Vec3::ZERO,
 		},

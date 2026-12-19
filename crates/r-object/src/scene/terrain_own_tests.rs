@@ -158,3 +158,23 @@ fn materials_meet_where_their_cells_do() {
 	assert!(!rock.is_empty() && rock.iter().all(|x| *x < 4.0), "Rock's top: {rock:?}");
 	assert!(!grass.is_empty() && grass.iter().all(|x| *x > 4.0), "Grass's top: {grass:?}");
 }
+
+/// A recording has no Workspace: r-engine writes the run's Terrain at its root, with the wind on it. A playback gives such a
+/// document an empty Workspace.Terrain to hold its Clouds (load::Document::give_lighting); the run's Terrain is still the one drawn,
+/// in the wind its recorder wrote.
+#[test]
+fn a_recordings_terrain_is_drawn_under_a_playback() {
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	let terrain = InstanceBuilder::new("Terrain")
+		.with_name("Terrain")
+		.with_property(VOXELS, Variant::BinaryString(meadow(GRASS).encode().into()))
+		.with_property("Decoration", true)
+		.with_property("GlobalWind", Vector3::new(30.0, 0.0, 0.0));
+	dom.insert(root, terrain);
+	let mut document = Document::new(dom);
+	document.give_lighting(None);
+	let scene = extract(&document);
+	assert!(!solid(&scene).is_empty(), "the run's terrain is drawn: {:?}", scene.warnings);
+	assert_eq!(scene.terrain.as_ref().unwrap().look.wind, Vec3::new(30.0, 0.0, 0.0));
+}
