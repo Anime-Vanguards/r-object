@@ -353,35 +353,6 @@ fn ambient_and_outdoor_ambient_mix_by_the_grid() {
 	assert!((both - a.max(o)).abs() < 0.5, "open: Ambient {a}, OutdoorAmbient {o}, both {both}");
 }
 
-/// Anti-aliasing by level: none at 1-16, 4 samples from 17, as `msaa` asks no more.
-#[test]
-fn a_level_draws_its_samples() {
-	let at = |quality: Option<u32>, msaa: u32, two: bool| view_samples(&ViewRequest { quality, msaa, ..Default::default() }, two);
-	assert_eq!([None, Some(21), Some(18), Some(17), Some(16), Some(1)].map(|quality| at(quality, 4, true)), [4, 4, 4, 4, 1, 1]);
-	assert_eq!(at(Some(17), 4, false), 4);
-	assert_eq!((at(Some(21), 1, true), at(Some(17), 1, true)), (1, 1));
-	// a view that asks for 2 itself (a ViewportFrame's picture at level 17)
-	assert_eq!((at(None, 2, true), at(None, 2, false), at(Some(16), 2, true)), (2, 4, 1));
-}
-
-/// A view without a level draws level 21 under its scene's LightingStyle and PrioritizeLightingQuality, as a Roblox client
-/// at 21 does, which is what `--quality 21` draws: with PrioritizeLightingQuality true as before (Realistic's switches are
-/// [`Quality::top`]'s); under Realistic with it false local lights per pixel only to 284 studs; under Soft with it false no
-/// sun shadow maps.
-#[test]
-fn a_view_without_a_level_draws_21_under_its_scenes_lighting() {
-	use crate::quality::Quality;
-	for (soft, prioritize) in [(false, true), (true, true), (false, false), (true, false)] {
-		let environment = crate::scene::Environment { lighting_style: if soft { crate::scene::environment::LIGHTING_STYLE_SOFT } else { 0 }, prioritize_lighting_quality: prioritize, ..Default::default() };
-		let without = view_quality(&ViewRequest::default(), &environment);
-		assert_eq!(without, view_quality(&ViewRequest { quality: Some(21), ..Default::default() }, &environment), "soft {soft}, prioritize {prioritize}");
-		assert_eq!(without, Quality::new(21, soft, prioritize));
-	}
-	let realistic = |prioritize: bool| crate::scene::Environment { prioritize_lighting_quality: prioritize, ..Default::default() };
-	assert_eq!(view_quality(&ViewRequest::default(), &realistic(true)), Quality::top());
-	assert_eq!(view_quality(&ViewRequest::default(), &realistic(false)).light_reach, 284.0);
-}
-
 /// The same in the picture: the floor 2 studs past a 4-stud block on the side away from the sun (26 degrees up) lies in
 /// the block's sharp shadow where the sun's shadow maps are drawn; under Soft with PrioritizeLightingQuality false a view
 /// without a level draws none, and the voxel sun leaves that floor as lit as open floor
@@ -454,34 +425,4 @@ fn a_level_culls_round_the_focus_too() {
 	let from_camera = ViewRequest { camera: CameraSpec::CFrame { components: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 10.0, near: None }, ..view(Vec3::ZERO, Vec3::NEG_Z, 10.0, Some(1)) };
 	let level = views.level(&scene, from_camera);
 	assert!(level > 60.0, "a CFrame camera at level 1: drawn ({level})");
-}
-
-/// A part's cluster: the box round every part whose middle shares its 128 x 64 x 128-stud cell (`cluster`: a ball's far
-/// side follows a part 68 studs off in its cell, of any material, and a bar whose middle is in the cell while it reaches
-/// past it; not a part across X = 128 or Y = 64).
-#[test]
-fn parts_share_the_box_of_their_cell() {
-	let instance = |middle: Vec3, size: Vec3| {
-		let mut data = InstanceData::zeroed();
-		data.part_inverse = Mat4::from(Affine3A::from_scale_rotation_translation(size, glam::Quat::IDENTITY, middle)).inverse().to_cols_array_2d();
-		data
-	};
-	let mut instances = vec![
-		instance(Vec3::new(32.0, 32.0, 32.0), Vec3::splat(4.0)),
-		instance(Vec3::new(100.0, 32.0, 100.0), Vec3::splat(4.0)),
-		// its middle in the cell, reaching past X = 128
-		instance(Vec3::new(120.0, 32.0, 32.0), Vec3::new(40.0, 4.0, 4.0)),
-		// across X = 128, over Y = 64
-		instance(Vec3::new(140.0, 32.0, 32.0), Vec3::splat(4.0)),
-		instance(Vec3::new(32.0, 70.0, 32.0), Vec3::splat(4.0)),
-	];
-	cluster_boxes(&mut instances);
-	let cluster = |index: usize| (Vec3::from_slice(&instances[index].cluster_low[..3]), Vec3::from_slice(&instances[index].cluster_high[..3]));
-	let shared = (Vec3::new(30.0, 30.0, 30.0), Vec3::new(140.0, 34.0, 102.0));
-	for index in 0..3 {
-		let (low, high) = cluster(index);
-		assert!(low.abs_diff_eq(shared.0, 1e-3) && high.abs_diff_eq(shared.1, 1e-3), "part {index}: {low} {high}");
-	}
-	assert!(cluster(3).0.abs_diff_eq(Vec3::new(138.0, 30.0, 30.0), 1e-3));
-	assert!(cluster(4).1.abs_diff_eq(Vec3::new(34.0, 72.0, 34.0), 1e-3));
 }

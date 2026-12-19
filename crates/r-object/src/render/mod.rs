@@ -212,6 +212,8 @@ mod quality_tests;
 #[cfg(test)]
 mod tone_tests;
 #[cfg(test)]
+mod internal_tests;
+#[cfg(test)]
 mod sky_image_tests;
 #[cfg(test)]
 mod docs_light_tests;

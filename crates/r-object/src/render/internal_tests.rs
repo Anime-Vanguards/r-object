@@ -1,0 +1,190 @@
+//! Checks of r-object's own drawing against itself: no Roblox recording or docs back them, so they are no parity case (the
+//! parity page's Measured rules row leaves them out). They guard the renderer's internals: depth-of-field layers, the sun's
+//! cascade atlas, the quality levels' sample counts and switches, and the parts' cluster boxes.
+
+use super::*;
+use crate::scene::build::{ModelBuilder, PartSpec};
+
+/// The sun at ClockTime 16.2, GeographicLatitude 38, alone (no ambient or environment light), for the cascade check.
+struct Sun {
+	renderer: Renderer,
+	state: std::path::PathBuf,
+}
+
+impl Sun {
+	fn new() -> Self {
+		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		let state = std::env::temp_dir().join(format!("r-object-internal-test-{}-{id}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+	}
+
+	fn lit(mut scene: Scene) -> Scene {
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+		(environment.clock_time, environment.geographic_latitude, environment.shadow_softness, environment.brightness) = (16.2, 38.0, 0.2, 2.0);
+		scene
+	}
+}
+
+impl Drop for Sun {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.state);
+	}
+}
+
+// (from post_tests.rs)
+/// Each depth-of-field layer draws what it did when every layer looked through all that blends for its step: the
+/// same draws, in blend order, under any steps, a draw past the steps' end in the layer of step 0, none of a step
+/// with no layer.
+#[test]
+fn depth_of_field_layers_draw_what_each_step_holds() {
+	let mut seed = 0x51f1_5eedu32;
+	let mut random = move |below: u32| {
+		seed ^= seed << 13;
+		seed ^= seed >> 17;
+		seed ^= seed << 5;
+		seed % below
+	};
+	for round in 0..200 {
+		let count = random(60) as usize;
+		let far_steps: Vec<u8> = (0..count.saturating_sub(random(4) as usize)).map(|_| random(super::post::FAR_STEPS + 1) as u8).collect();
+		let mut steps: Vec<u8> = (0..random(6)).map(|_| random(super::post::FAR_STEPS + 1) as u8).collect();
+		steps.sort_unstable_by(|a, b| b.cmp(a));
+		steps.dedup();
+		let looked: Vec<Vec<usize>> = steps.iter().map(|&step| (0..count).filter(|&index| far_steps.get(index).copied().unwrap_or(0) == step).collect()).collect();
+		assert_eq!(super::layer_draws(&far_steps, count, &steps), looked, "round {round}");
+	}
+}
+
+// (from sun_shadow_tests.rs)
+/// A cascade's blurs drawn over its casters' texels alone, into an atlas of those places ([`SunPlace`]),
+/// shade every pixel as its whole square drawn does: casters near and far, turned and round, a view whose
+/// first cascades hold none of them, one in a scene with no caster at all.
+#[test]
+fn cascades_drawn_by_their_casters_texels_shade_as_their_whole_squares() {
+	use std::sync::atomic::Ordering;
+	struct Whole;
+	impl Drop for Whole {
+		fn drop(&mut self) {
+			SUN_ATLAS_WHOLE.store(false, Ordering::Relaxed);
+		}
+	}
+	let sun = Sun::new();
+	let scene = |casters: usize, maps: bool| {
+		let mut model = ModelBuilder::new("Casters");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(700.0, 1.0, 700.0), color: [255; 3], cast_shadow: false, ..Default::default() });
+		let mut seed = 0x2b5e_91d3u32;
+		let mut random = move || {
+			seed ^= seed << 13;
+			seed ^= seed >> 17;
+			seed ^= seed << 5;
+			seed as f32 / u32::MAX as f32
+		};
+		for index in 0..casters {
+			// most of them within 60 studs of the middle, the rest out to 300
+			let spread = if index % 4 == 3 { 300.0 } else { 60.0 };
+			let size = Vec3::new(1.0 + random() * 9.0, 1.0 + random() * 14.0, 1.0 + random() * 9.0);
+			let at = Vec3::new((random() * 2.0 - 1.0) * spread, size.y / 2.0 + random() * 6.0, (random() * 2.0 - 1.0) * spread);
+			let turn = glam::Quat::from_euler(glam::EulerRot::YXZ, random() * 6.0, random() * 0.8, random() * 0.8);
+			model.part(&PartSpec { name: format!("Caster{index}"), cframe: Affine3A::from_rotation_translation(turn, at), size, color: [90, 120, 200], shape: (index % 5 == 0).then_some(0), ..Default::default() });
+		}
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		scene.environment.sun_shadow_maps = maps;
+		scene
+	};
+	let look = |eye: [f32; 3], target: [f32; 3], width: u32, height: u32| ViewRequest { width, height, camera: CameraSpec::LookAt { eye, target, fov: 70.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let views = [
+		look([20.0, 12.0, -30.0], [0.0, 2.0, 0.0], 640, 360),
+		look([0.0, 320.0, -10.0], [0.0, 0.0, 0.0], 512, 512),
+		// (the casters far behind it or far ahead: none in its first cascades)
+		look([-330.0, 6.0, -330.0], [-345.0, 2.0, -345.0], 480, 270),
+		look([250.0, 40.0, 250.0], [0.0, 0.0, 0.0], 640, 360),
+		ViewRequest { msaa: 1, supersample: 2, ..look([-40.0, 5.0, 10.0], [60.0, 3.0, -20.0], 320, 240) },
+	];
+	let draw = |scene: &Scene| -> Vec<Vec<u8>> { sun.renderer.render(scene, &views).unwrap().0.into_iter().map(|image| image.rgba).collect() };
+	let (some, none) = (scene(48, true), scene(0, true));
+	let by_texels = [draw(&some), draw(&none)];
+	let whole = {
+		let _whole = Whole;
+		SUN_ATLAS_WHOLE.store(true, Ordering::Relaxed);
+		[draw(&some), draw(&none)]
+	};
+	for (casters, (texels, whole)) in ["48 casters", "no caster"].into_iter().zip(by_texels.iter().zip(&whole)) {
+		for (view, (texels, whole)) in texels.iter().zip(whole).enumerate() {
+			let apart = texels.as_chunks::<4>().0.iter().zip(whole.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+			assert_eq!(apart, 0, "{casters}, view {view}: {apart} pixels are not those of the whole squares");
+		}
+	}
+	// (and the maps shade what is seen: without them the views differ)
+	let unshaded = draw(&scene(48, false));
+	for view in [0, 1, 3, 4] {
+		let apart = by_texels[0][view].as_chunks::<4>().0.iter().zip(unshaded[view].as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+		assert!(apart > 200, "view {view}: the sun's maps shade {apart} pixels");
+	}
+}
+
+// (from quality_tests.rs)
+/// Anti-aliasing by level: none at 1-16, 4 samples from 17, as `msaa` asks no more.
+#[test]
+fn a_level_draws_its_samples() {
+	let at = |quality: Option<u32>, msaa: u32, two: bool| view_samples(&ViewRequest { quality, msaa, ..Default::default() }, two);
+	assert_eq!([None, Some(21), Some(18), Some(17), Some(16), Some(1)].map(|quality| at(quality, 4, true)), [4, 4, 4, 4, 1, 1]);
+	assert_eq!(at(Some(17), 4, false), 4);
+	assert_eq!((at(Some(21), 1, true), at(Some(17), 1, true)), (1, 1));
+	// a view that asks for 2 itself (a ViewportFrame's picture at level 17)
+	assert_eq!((at(None, 2, true), at(None, 2, false), at(Some(16), 2, true)), (2, 4, 1));
+}
+
+// (from quality_tests.rs)
+/// A view without a level draws level 21 under its scene's LightingStyle and PrioritizeLightingQuality, as a Roblox client
+/// at 21 does, which is what `--quality 21` draws: with PrioritizeLightingQuality true as before (Realistic's switches are
+/// [`Quality::top`]'s); under Realistic with it false local lights per pixel only to 284 studs; under Soft with it false no
+/// sun shadow maps.
+#[test]
+fn a_view_without_a_level_draws_21_under_its_scenes_lighting() {
+	use crate::quality::Quality;
+	for (soft, prioritize) in [(false, true), (true, true), (false, false), (true, false)] {
+		let environment = crate::scene::Environment { lighting_style: if soft { crate::scene::environment::LIGHTING_STYLE_SOFT } else { 0 }, prioritize_lighting_quality: prioritize, ..Default::default() };
+		let without = view_quality(&ViewRequest::default(), &environment);
+		assert_eq!(without, view_quality(&ViewRequest { quality: Some(21), ..Default::default() }, &environment), "soft {soft}, prioritize {prioritize}");
+		assert_eq!(without, Quality::new(21, soft, prioritize));
+	}
+	let realistic = |prioritize: bool| crate::scene::Environment { prioritize_lighting_quality: prioritize, ..Default::default() };
+	assert_eq!(view_quality(&ViewRequest::default(), &realistic(true)), Quality::top());
+	assert_eq!(view_quality(&ViewRequest::default(), &realistic(false)).light_reach, 284.0);
+}
+
+// (from quality_tests.rs)
+/// A part's cluster: the box round every part whose middle shares its 128 x 64 x 128-stud cell (`cluster`: a ball's far
+/// side follows a part 68 studs off in its cell, of any material, and a bar whose middle is in the cell while it reaches
+/// past it; not a part across X = 128 or Y = 64).
+#[test]
+fn parts_share_the_box_of_their_cell() {
+	let instance = |middle: Vec3, size: Vec3| {
+		let mut data = InstanceData::zeroed();
+		data.part_inverse = Mat4::from(Affine3A::from_scale_rotation_translation(size, glam::Quat::IDENTITY, middle)).inverse().to_cols_array_2d();
+		data
+	};
+	let mut instances = vec![
+		instance(Vec3::new(32.0, 32.0, 32.0), Vec3::splat(4.0)),
+		instance(Vec3::new(100.0, 32.0, 100.0), Vec3::splat(4.0)),
+		// its middle in the cell, reaching past X = 128
+		instance(Vec3::new(120.0, 32.0, 32.0), Vec3::new(40.0, 4.0, 4.0)),
+		// across X = 128, over Y = 64
+		instance(Vec3::new(140.0, 32.0, 32.0), Vec3::splat(4.0)),
+		instance(Vec3::new(32.0, 70.0, 32.0), Vec3::splat(4.0)),
+	];
+	cluster_boxes(&mut instances);
+	let cluster = |index: usize| (Vec3::from_slice(&instances[index].cluster_low[..3]), Vec3::from_slice(&instances[index].cluster_high[..3]));
+	let shared = (Vec3::new(30.0, 30.0, 30.0), Vec3::new(140.0, 34.0, 102.0));
+	for index in 0..3 {
+		let (low, high) = cluster(index);
+		assert!(low.abs_diff_eq(shared.0, 1e-3) && high.abs_diff_eq(shared.1, 1e-3), "part {index}: {low} {high}");
+	}
+	assert!(cluster(3).0.abs_diff_eq(Vec3::new(138.0, 30.0, 30.0), 1e-3));
+	assert!(cluster(4).1.abs_diff_eq(Vec3::new(34.0, 72.0, 34.0), 1e-3));
+}
