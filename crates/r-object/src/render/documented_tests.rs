@@ -56,7 +56,7 @@ fn born(frame: Affine3A, builder: InstanceBuilder) -> (f32, bool) {
 	(-top.x.atan2(top.y).to_degrees(), u.x * v.y - u.y * v.x > 0.0)
 }
 
-/// Decides "ParticleEmitter.Rotation" and "ParticleEmitter.RotSpeed": a newborn particle's turn on the screen. Studio turns the
+/// ParticleEmitter.Rotation and ParticleEmitter.RotSpeed: a newborn particle's turn on the screen. Studio turns the
 /// picture anticlockwise by Rotation, and by RotSpeed times the life the particle has left, so it is born at Rotation + RotSpeed ·
 /// Lifetime and a positive RotSpeed turns it clockwise to its Rotation (the documentation calls Rotation clockwise; Studio turns it
 /// the other way). A VelocityPerpendicular card moving away from the camera is drawn as a camera-facing one; one moving towards it
