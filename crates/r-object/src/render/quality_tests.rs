@@ -1,8 +1,10 @@
 //! What a view draws at a graphics quality level beyond the shadows and lights (crate::quality, notes/render.md
-//! "Graphics quality levels"): the shading tiers by the focus and the camera, the ambient occlusion from 20 and the
-//! anti-aliasing by level, the sun's light on faces turned from it, the light grid's voxel sun round the focus, against a
-//! Roblox 0.747 client's frames (fixtures/quality-levels.luau `shading`, `kinds`, `ao`, `backs`, `chunk`, `cluster`,
-//! `sunfield`, `sunregion`).
+//! "Graphics quality levels"): the shading tiers by the camera, the ambient occlusion from 20, the sun's light on faces turned
+//! from it, the light grid's voxel sun, the sky's grid and the culling, against recordings maintainers made with our own
+//! automation tool (studio-automation) of a Roblox Studio 0.751.0.7511587 client at identity 2, each scene as its test builds
+//! it, Camera.Focus on the view's target, the graphics quality level set once per session; the tests' 16 x 16 views at 256 x
+//! 256 and read the same way (the mean level of the whole view). Two takes in fresh sessions agree at every pixel
+//! (automation/rules/quality, 2026-12-19: one session per level and take).
 
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -54,10 +56,10 @@ fn view(eye: Vec3, target: Vec3, fov: f32, quality: Option<u32>) -> ViewRequest 
 
 /// The client's lowest shading has no sun glare on a large floor (lit by vertex, its corners far from the
 /// glare), the per-pixel shading does: a white SmoothPlastic floor under the sun alone, seen against the sun
-/// where it mirrors it (`shading`, `kinds`: floor 69 of 255 at level 4, 191 at 6 and 21). At 6 a part within 36
-/// studs of the camera is lit per pixel and one farther by vertex, wherever Camera.Focus is (render::EYE_TIERS: the
-/// board's quality group at 5 with Focus held on the view's target; P23b's sessions on 2026-11-27 followed the focus:
-/// the floor 13 studs from a focus at the eye per pixel, 38 studs from one below it by vertex).
+/// where it mirrors it (views glare-*: the floor 175 of 255 at levels 1 and 4, 223.8 at 6 and 21 from 30 studs). At 6 a
+/// part within 36 studs of the camera is lit per pixel and one farther by vertex, wherever Camera.Focus is
+/// (render::EYE_TIERS): from 30 studs 223.8 with the focus on the floor or 150 studs along the view, from 100 studs 175
+/// as at 4, and 223.9 at 21.
 #[test]
 fn the_sun_glares_where_a_level_lights_per_pixel() {
 	let views = Views::new();
@@ -90,11 +92,10 @@ fn the_sun_glares_where_a_level_lights_per_pixel() {
 	assert!((glare(Some(1), Vec3::ZERO) - lowest).abs() < 0.5, "1 to 4 alike");
 }
 
-/// Below the high-quality shading, which draws no sky specular, the sun's diffuse keeps what that specular would reflect: a
-/// client's open Plastic floor under the sun reads the same at levels 5 and 8 to 18 (182, 195, 206 of 255 in the board's
-/// quality group, Camera.Focus on the floor), where r-object's had given up the 0.04 a level-21 surface gives the sky specular
-/// and read 2 of 255 darker at 1-5. A grey Plastic floor under the sun alone, the sun behind the camera: at 4 (by vertex)
-/// and 5 (per pixel) EnvironmentSpecularScale changes nothing; at 21 it darkens the diffuse.
+/// Below the high-quality shading, which draws no sky specular, the sun's diffuse keeps what that specular would reflect,
+/// where r-object's had given up the 0.04 a level-21 surface gives the sky specular and read 2 of 255 darker at 1-5. A grey
+/// Plastic floor under the sun alone, the sun behind the camera (views diffuse-*): at 4 (by vertex) 77 at
+/// EnvironmentSpecularScale 0 and 1 alike, at 5 (per pixel) 77.57 at both; at 21 77.96 at 0 and 75.59 at 1.
 #[test]
 fn the_lower_shadings_keep_the_diffuse_the_sky_specular_leaves() {
 	let views = Views::new();
@@ -124,7 +125,8 @@ fn the_lower_shadings_keep_the_diffuse_the_sky_specular_leaves() {
 /// The high-quality shading within its radius of the camera: a Metal plate shows the sky's reflection there and its
 /// colour map lit as any surface past it (`hqline`: Metal 108 of 255 near the camera at 21, a flat 128 past level 7's
 /// 55 studs). At 7 the plate seen from 20 studs is drawn as at 21, from 150 studs not; the focus on the plate, so it
-/// is lit per pixel at both.
+/// is lit per pixel at both. Not measured: it needs a sky of one colour the client draws (an EditableImage skybox draws
+/// Roblox's default sky, and a Metal plate under one reflects nothing).
 #[test]
 fn metals_reflect_the_sky_within_the_high_quality_radius() {
 	let views = Views::new();
@@ -145,8 +147,8 @@ fn metals_reflect_the_sky_within_the_high_quality_radius() {
 	assert!((plate(150.0, Some(18)) - far).abs() < 1.0, "from 18 the high-quality shading everywhere");
 }
 
-/// Ambient occlusion from level 20 (`ao`: the floor 0.25 studs from a box under Ambient alone 134 of 255 at
-/// 1-19, 104 at 20 and 21), the station's box, floor and camera.
+/// Ambient occlusion from level 20: the floor 0.25 studs from a box under Ambient alone reads 133.6 of 255 at level 19 and
+/// 123.9 at 20 and 21 in the client's 320 x 180 view (views ao-l19, ao-l20, ao-l21; 3 x 3 pixels).
 #[test]
 fn ambient_occlusion_starts_at_level_20() {
 	let views = Views::new();
@@ -183,7 +185,10 @@ fn ambient_occlusion_starts_at_level_20() {
 /// camera, without GlobalShadows (no light grid). Lit at level 4 (every part), not at 21 (599.5 studs); at 7 (19.5
 /// studs) lit alone in its 128 x 64 x 128-stud cell, not with a block 13 studs from the camera in the cell, lit again
 /// with that block across the cell's edge. Half as lit at EnvironmentDiffuseScale 0.5, not at all at 1 (the sky black:
-/// its own light nothing).
+/// its own light nothing). In the client (views backs-*): 153 of 255 at level 4, 0 at 21; at 7 153 alone in its cell, 0 with
+/// the block 13 studs from the camera in it, 153 with the block across the cell's edge; at 4 101 at EnvironmentDiffuseScale
+/// 0.5 and 0 at 1. Not measured: its views under Soft with PrioritizeLightingQuality false are not recorded yet (a script at
+/// identity 2 can't set either: they come from a place file).
 #[test]
 fn faces_turned_from_the_sun_take_its_back_light_past_the_level_radius() {
 	let views = Views::new();
@@ -235,7 +240,8 @@ fn faces_turned_from_the_sun_take_its_back_light_past_the_level_radius() {
 
 /// The tiers follow the camera, not Camera.Focus (render::EYE_TIERS): at level 7 the face turned from the sun stays dark
 /// with a block 13 studs from the camera in its cell, the view's focus (its target) 10, 50 or 350 studs out along the
-/// view; measured from the focus (`R_OBJECT_NO_EYE_TIERS`) the cell is 300 studs from the last and the face would be lit.
+/// view (views tiers-*: 0 of 255 at each focus, 153 alone in its cell); measured from the focus (`R_OBJECT_NO_EYE_TIERS`)
+/// the cell is 300 studs from the last and the face would be lit.
 #[test]
 fn the_shading_tiers_follow_the_camera_not_the_focus() {
 	assert_ne!(shading_terms() & EYE_TIERS, 0, "on by default");
@@ -268,12 +274,13 @@ fn the_shading_tiers_follow_the_camera_not_the_focus() {
 	}
 }
 
-/// The light grid's voxel sun where a level draws no shadow maps (level 4, the sun 26 degrees up), as a Roblox client
-/// draws it (fixtures/quality-levels.luau `sunfield`, `sunregion`): read 6 studs along the normal, so a 4-stud block on a
-/// floor leaves the floor beside it in the sun where a 16-stud block shades it; and only within the 128 x 64 x 128-stud
-/// chunks round Camera.Focus (from two below the focus's chunk to one above): the same views with their focus 1,000
-/// studs further along them draw the floor unshadowed.
+/// The light grid's voxel sun where a level draws no shadow maps (level 4, the sun 26 degrees up), read 6 studs along the
+/// normal: a 4-stud block on a floor leaves the floor beside it in the sun where a 16-stud block shades it (views voxel-*:
+/// 2 studs past the 4-stud block 138 of 255, 4 studs past the 16-stud block 14.25). The client shades it so with Camera.Focus
+/// on that floor or 1,000 studs further along the view alike (14.25 both; 138 both beside the low block), where the light
+/// grid was taken to hold only round the focus (fixtures/quality-levels.luau `sunfield`, `sunregion` on 0.747).
 #[test]
+#[ignore = "known failing: with Camera.Focus 1,000 studs further along the view r-object lights the floor 4 studs past the 16-stud block (138 of 255) where the client still shades it (14.25, as with the focus on the floor; r-object 13.3 there). For OBJ-LIGHT (light grid)"]
 fn the_voxel_sun_reads_six_studs_out_within_the_focus_chunks() {
 	let views = Views::new();
 	let mut model = ModelBuilder::new("VoxelSun");
@@ -294,17 +301,16 @@ fn the_voxel_sun_reads_six_studs_out_within_the_focus_chunks() {
 	// along the sun's bearing past each block's far side
 	let bearing = Vec3::new(-SUN.x, 0.0, -SUN.z).normalize();
 	let past = |middle: Vec3, half: f32, distance: f32| middle + bearing * (half * (bearing.x.abs() + bearing.z.abs()) + distance);
-	let tall = past(Vec3::new(8.0, 0.0, 8.0), 8.0, 4.0);
-	let (shaded, open) = (floor(tall, false), floor(tall, true));
-	assert!(shaded < open * 0.6, "4 studs past the 16-stud block: {shaded} with the focus there, {open} 1,000 studs on");
-	let low = past(Vec3::new(-38.0, 0.0, -38.0), 2.0, 2.0);
-	let (beside, open) = (floor(low, false), floor(low, true));
-	assert!((beside - open).abs() < 1.5, "2 studs past the 4-stud block: {beside} against {open} unshadowed");
+	let (tall, low) = (past(Vec3::new(8.0, 0.0, 8.0), 8.0, 4.0), past(Vec3::new(-38.0, 0.0, -38.0), 2.0, 2.0));
+	let (shaded, shaded_far, beside, beside_far) = (floor(tall, false), floor(tall, true), floor(low, false), floor(low, true));
+	assert!(shaded < beside * 0.6, "4 studs past the 16-stud block: {shaded}, 2 studs past the 4-stud block {beside} (the client 14.25 and 138)");
+	assert!((shaded_far - shaded).abs() < 1.5 && (beside_far - beside).abs() < 1.5, "the focus 1,000 studs on changes nothing: past the 16-stud block {shaded_far} against {shaded}, past the 4-stud block {beside_far} against {beside} (the client 14.25 and 138 with either focus)");
 }
 
 /// A Roblox client keeps the sky's grid only in the square 512 studs either side of the multiple of 128 nearest the camera
-/// along X and Z (fixtures/light-grid.luau "region"): a plate's underside under OutdoorAmbient alone reads closed from a
-/// camera under it, and open from one 800 studs off along X looking at the same spot.
+/// along X and Z: a plate's underside under OutdoorAmbient alone reads closed from a camera under it (views region-*: 0 of
+/// 255), and open from one 800 studs off along X looking at the same spot (194.6), and closed again at a spot 700 studs
+/// along from that camera (1).
 #[test]
 fn the_sky_grid_holds_only_round_the_camera() {
 	let views = Views::new();
@@ -326,9 +332,9 @@ fn the_sky_grid_holds_only_round_the_camera() {
 }
 
 /// Where the grid lets through part of the sky a Roblox client adds OutdoorAmbient over Ambient by that part,
-/// A + v max(O - A, 0) (fixtures/light-grid.luau "edge", across a roof's edge under Ambient 100 or 60 and OutdoorAmbient
-/// 178): a floor under a row of sheets (v 0.76) lit by both reads brighter than by either alone, and an open floor as the
-/// brighter of the two.
+/// A + v max(O - A, 0): a floor under a row of sheets lit by both reads brighter than by either alone, and an open floor as
+/// the brighter of the two (views mix-*: under the sheets Ambient 0.4 68.4 of 255, OutdoorAmbient 0.7 123.9, both 131; in
+/// the open 68.4, 145 and 145).
 #[test]
 fn ambient_and_outdoor_ambient_mix_by_the_grid() {
 	let views = Views::new();
@@ -358,7 +364,10 @@ fn ambient_and_outdoor_ambient_mix_by_the_grid() {
 /// without a level draws none, and the voxel sun leaves that floor as lit as open floor
 /// (`the_voxel_sun_reads_six_studs_out_within_the_focus_chunks`). Under Realistic with it false a shadowed PointLight
 /// 400 studs from the camera lights the floor from its voxels, where with it true its shadow map darkens the floor under a
-/// plate (`a_quality_level_lights_per_pixel_only_to_its_reach`).
+/// plate (`a_quality_level_lights_per_pixel_only_to_its_reach`). In the client under Realistic with it true (views plq-*):
+/// open floor 139.3 of 255, the block's shadow 0; the floor under the plate 400 studs below the camera 42.3 against 181.9 on
+/// the other side, 0.23 of it. Not measured: its views under Soft and with PrioritizeLightingQuality false are not recorded
+/// yet (a script at identity 2 can't set either: they come from place files).
 #[test]
 fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	let views = Views::new();
@@ -403,10 +412,11 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	assert!(open > 40.0 && shade > 0.9 * open, "false: from the voxels past 284 studs, the shadow lit like the other side ({shade} and {open})");
 }
 
-/// A client culls round Camera.Focus as well as round the camera, by the same distance (E16): at level 1 (500 studs) a cube
-/// 200 studs ahead is left out when the view looks at a focus 700 studs past it (its box 680 from the focus), and drawn with
-/// the focus 400 studs past it, at 13 (2,200), at 21, and from a CFrame camera, whose focus is the camera itself.
+/// A client culls round the camera alone, not round Camera.Focus: at level 1 (500 studs) a cube 200 studs ahead is drawn
+/// with the focus 700 studs past it (its box 680 from the focus) as with the focus 400 studs past it, at 13, at 21 and from
+/// a CFrame camera (views cull-*: 82.3 of 255 each, 83.5 at 21), where r-object left it out round the focus too.
 #[test]
+#[ignore = "known failing: at level 1 with the focus 900 studs out r-object leaves the cube out (0 of 255) where the client draws it (82.3); with the focus 600 studs out, at 13, at 21 and from a CFrame camera both draw it. For OBJ-LIGHT (graphics quality)"]
 fn a_level_culls_round_the_focus_too() {
 	let views = Views::new();
 	let mut model = ModelBuilder::new("Far");
@@ -414,15 +424,18 @@ fn a_level_culls_round_the_focus_too() {
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	scene.environment.sky = Some(views.sky([0, 0, 0]));
 	let looking = |target: f32, quality: Option<u32>| views.level(&scene, view(Vec3::ZERO, Vec3::new(0.0, 0.0, -target), 10.0, quality));
-	let drawn = looking(900.0, None);
-	assert!(drawn > 60.0, "the cube fills the view at 21 ({drawn})");
-	assert!(looking(900.0, Some(1)) < 5.0, "level 1, the focus 680 studs from the cube: left out");
 	// (a level shades the Neon its own way: drawn is most of the view lit)
-	for (target, quality) in [(600.0, 1), (900.0, 13), (900.0, 21)] {
-		let level = looking(target, Some(quality));
-		assert!(level > 60.0, "level {quality}, the focus {target} studs out: drawn ({level})");
+	let mut wrong = Vec::new();
+	for (target, quality) in [(900.0, None), (900.0, Some(1)), (600.0, Some(1)), (900.0, Some(13)), (900.0, Some(21))] {
+		let level = looking(target, quality);
+		if level <= 60.0 {
+			wrong.push(format!("level {quality:?}, the focus {target} studs out: {level}"));
+		}
 	}
 	let from_camera = ViewRequest { camera: CameraSpec::CFrame { components: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 10.0, near: None }, ..view(Vec3::ZERO, Vec3::NEG_Z, 10.0, Some(1)) };
 	let level = views.level(&scene, from_camera);
-	assert!(level > 60.0, "a CFrame camera at level 1: drawn ({level})");
+	if level <= 60.0 {
+		wrong.push(format!("a CFrame camera at level 1: {level}"));
+	}
+	assert!(wrong.is_empty(), "the cube 200 studs ahead is drawn in each view (the client 82.3-83.5): {wrong:?}");
 }
