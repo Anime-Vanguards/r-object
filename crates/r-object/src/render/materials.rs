@@ -98,6 +98,27 @@ pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 /// the built-in glow together (bloom.rs BUILT_IN_GLOW names the recordings and what it gained).
 pub const LOCAL_LIGHT_WIDEN: f32 = 0.055;
 
+/// How much lower the sun's highlight peaks on a part with no textures at EnvironmentSpecularScale 1 (scaled with it): as
+/// high as the lobe at √(r² + it) peaks, while away from the peak it falls as the part's own lobe (shaders/mesh.wgsl
+/// `direct_light`, the smaller of the two). The scene board's frames from our own automation tool (studio-automation
+/// sim-53d9d2c): looking down at the sun's glint on a SmoothPlastic floor (camera/straight-down) r-object peaked 9 to 11 of
+/// 255 over Studio, where Studio's glint stands 24 over the floor around it against r-object's 37; on a Reflectance 0.5
+/// ball 15 over. Over 120 board scenes (the 28 with the most floor glint and OBJ-SHADOW's 100 shadow scenes), widening the
+/// whole lobe by 0.02 drew 10 % fewer pixels past the board's rule but brightened the floors of 25 scenes that matched
+/// (its tails, +0.3 to +0.8 of 255). Lowering the peak alone drew 2.2, 4.0, 7.7, 7.0 and 1.8 % fewer by 0.02, 0.03, 0.04,
+/// 0.05 and 0.06 (at 0.04 28 scenes closer and 4 further; past 0.05 the top views' glints fall below Studio's while the
+/// balls' come closer), and on 120 other daytime board scenes picked at random 0.3 % fewer at 0.04, 17 closer and 3
+/// further. Scaling the sun's specular instead (0.65) drew 72 % more, and the sun's Fresnel rise at 0.6 of Schlick's,
+/// which flattens a floor's glint with a low sun ahead, 1.6 % fewer but 49 scenes further.
+pub const SUN_PEAK_WIDEN: f32 = 0.04;
+
+/// Of what the lobe at √(r² + SUN_PEAK_WIDEN) has beyond the part's own (its wider shoulders), this share is added back
+/// (shaders/mesh.wgsl `direct_light`): the scene board's open floors want more light round the glint than the part's own
+/// tails give. OBJ-SHADOW's class sample (91 scenes whose takes agree), pixels past the board's rule against SUN_PEAK_WIDEN
+/// 0: SUN_PEAK_WIDEN alone 1,193,646 -> 1,164,105, with 0.25 of the shoulders 1,113,490, with 0.5 1,103,836 but 20,000 more
+/// in the sun's shadows.
+pub const SUN_PEAK_TAIL: f32 = 0.25;
+
 /// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes, where the sun's
 /// takes all of it (shaders/mesh.wgsl `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an
 /// F90 below 1 (Filament's documentation, "Specular BRDF", F_Schlick(VoH, f0, f90)). Studio recordings through the

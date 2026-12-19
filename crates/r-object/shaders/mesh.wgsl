@@ -499,12 +499,15 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // shade_surface).
 // `rise_share` is how much of Schlick's rise from F0 toward white the light's Fresnel term takes: 1 for the sun,
 // LOCAL_LIGHT_FRESNEL for a PointLight or SpotLight (F90 = F0 + 0.6 (1 - F0)).
+// `peak_widen` lowers the highlight's peak: the lobe is the smaller of the surface's own and the one at
+// r' = √(r² + peak_widen), plus SUN_PEAK_TAIL of what the wider one has beyond it (0: the surface's own; the sun's,
+// SUN_PEAK_WIDEN).
 struct Lit {
 	light: vec3<f32>,
 	glint: vec3<f32>,
 }
 
-fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, rise_share: f32) -> Lit {
+fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, rise_share: f32, peak_widen: f32) -> Lit {
 	var lit: Lit;
 	lit.light = vec3<f32>(0.0);
 	lit.glint = vec3<f32>(0.0);
@@ -524,7 +527,12 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 		lit.light = diffuse * radiance;
 		return lit;
 	}
-	let lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
+	var lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
+	if (peak_widen > 0.0) {
+		let wide = sqrt(min(surface.roughness * surface.roughness + peak_widen, 1.0));
+		let wide_lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), wide) * n_dot_l;
+		lobe = min(lobe, wide_lobe) + SUN_PEAK_TAIL * max(wide_lobe - lobe, 0.0);
+	}
 	lit.light = (diffuse + lobe * f * surface.glossy) * radiance;
 	if (bare) {
 		let bare_f0 = surface.f0 * (1.0 - surface.metalness);
@@ -536,6 +544,11 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 // A PointLight's or SpotLight's highlight is wider than the sun's on the same surface: the lobe's width α = r² takes
 // this much more, r' = √(r² + it) (render::materials LOCAL_LIGHT_WIDEN, where the recordings behind it are named)
 const LOCAL_LIGHT_WIDEN: f32 = 0.055;
+// The sun's highlight on a part with no textures peaks as a lobe this much wider would, r' = √(r² + it), at
+// EnvironmentSpecularScale 1 (render::materials SUN_PEAK_WIDEN, where the board scenes behind it are named)
+const SUN_PEAK_WIDEN: f32 = 0.04;
+// and of what that wider lobe has beyond the surface's own, this much is added (render::materials SUN_PEAK_TAIL)
+const SUN_PEAK_TAIL: f32 = 0.25;
 // and its Fresnel term rises less toward white at a low angle: Schlick's rise times this
 // (render::materials LOCAL_LIGHT_FRESNEL)
 const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
@@ -552,7 +565,7 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 		lobe_surface.roughness = sqrt(min(surface.roughness * surface.roughness + LOCAL_LIGHT_WIDEN, 1.0));
 		rise_share = LOCAL_LIGHT_FRESNEL;
 	}
-	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare, rise_share);
+	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare, rise_share, 0.0);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
 }
@@ -1203,10 +1216,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the scene board's recordings want none of it (widened there, 100 shadow scenes drew 12.7 % more pixels past the rule);
 	// its 97 scenes below 0.5 drew 0.9 % fewer with it faded so, 18 closer and 4 further. A surface drawn from textures keeps
 	// its lobe: the recorded Rubber cases (recorded_materials_tests.rs) read 2 of 255 high with it widened.
+	// Its peak is lower still by SUN_PEAK_WIDEN times the scale, its tails the lobe's own (render::materials SUN_PEAK_WIDEN).
+	var sun_peak = 0.0;
 	if ((flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_DECAL)) == 0u) {
 		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + LOCAL_LIGHT_WIDEN * (1.0 - saturate(frame.environment.y)), 1.0));
+		sun_peak = SUN_PEAK_WIDEN * saturate(frame.environment.y);
 	}
-	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0);
+	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0, sun_peak);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here

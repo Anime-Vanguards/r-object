@@ -86,11 +86,22 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let m = metalness * scale * fade;
 	let f0 = 0.04 * (1.0 - m) + albedo * m;
 	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
-	let r = roughness.max(0.089);
-	let (alpha, k) = (r * r, (r + 1.0).powi(2) / 8.0);
 	// per π of the sun's radiance, as the diffuse term is
-	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
-	let lobe = d * 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+	let lobe_at = |roughness: f32| {
+		let r = roughness.max(0.089);
+		let (alpha, k) = (r * r, (r + 1.0).powi(2) / 8.0);
+		let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
+		d * 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k))
+	};
+	// (a part with no textures: its peak as low as the lobe's at √(r² + SUN_PEAK_WIDEN · scale), its tails its own plus
+	// SUN_PEAK_TAIL of what the wider lobe has beyond them)
+	let lobe = match plate.maps {
+		None if !plate.decal => {
+			let (own, wide) = (lobe_at(roughness), lobe_at((roughness * roughness + materials::SUN_PEAK_WIDEN * scale.clamp(0.0, 1.0)).min(1.0).sqrt()));
+			own.min(wide) + materials::SUN_PEAK_TAIL * (wide - own).max(0.0)
+		}
+		_ => lobe_at(roughness),
+	};
 	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + lobe * f)
 }
 
@@ -369,4 +380,6 @@ fn the_shader_widens_local_lights_by_the_documented_amount() {
 	let source = include_str!("../../shaders/mesh.wgsl");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_FRESNEL: f32 = {:?};", materials::LOCAL_LIGHT_FRESNEL)), "mesh.wgsl's LOCAL_LIGHT_FRESNEL differs from materials::LOCAL_LIGHT_FRESNEL");
+	assert!(source.contains(&format!("const SUN_PEAK_WIDEN: f32 = {:?};", materials::SUN_PEAK_WIDEN)), "mesh.wgsl's SUN_PEAK_WIDEN differs from materials::SUN_PEAK_WIDEN");
+	assert!(source.contains(&format!("const SUN_PEAK_TAIL: f32 = {:?};", materials::SUN_PEAK_TAIL)), "mesh.wgsl's SUN_PEAK_TAIL differs from materials::SUN_PEAK_TAIL");
 }
