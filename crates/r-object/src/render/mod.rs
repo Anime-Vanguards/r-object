@@ -1636,7 +1636,7 @@ mod surface_tests {
 /// A MeshPart without a mesh draws its box at this share of its albedo, as a vertex colour of 0.8
 /// would (a Roblox client 0.747 and Studio alike: blue (60, 160, 230) 15, 82, 133 against a block's
 /// 22, 112, 167 under flat Ambient, white 149 against 182, red 112 / 146, gray 58 / 82, Plastic and
-/// SmoothPlastic; a FileMesh without a MeshId draws its box as bright as a block).
+/// SmoothPlastic).
 const MESHLESS_BOX_ALBEDO: f32 = 0.64;
 
 /// `Enum.SurfaceType` values drawn as geometry of their own ([`Renderer::push_joints`]).
@@ -5894,10 +5894,13 @@ impl Renderer {
 				// and occlusion passes).
 				let abs_scale = scale.abs();
 				match *mesh_type {
-					kind::FILE_MESH => {
-						let uri = mesh.as_ref().context("FileMesh without MeshId")?;
-						(self.load_mesh(uri)?, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(*scale)), true)
-					}
+					kind::FILE_MESH => match mesh {
+						Some(uri) => (self.load_mesh(uri)?, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(*scale)), true),
+						// without a MeshId: a cube 1 stud a side times the mesh's Scale, at the part's middle moved by its Offset,
+						// whatever the part's size (automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713: a FileMesh
+						// and a SpecialMesh of type FileMesh in 4-stud parts, each a cube a quarter of the part across, with its shadow)
+						None => (primitive(Primitive::Block), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(*scale)), false),
+					},
 					kind::SPHERE => (primitive(Primitive::Sphere), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 					// a Part Cylinder of the mesh's box: along X, round at the smaller of its Y and Z (specialmesh-sizes: its top
 					// view is a rectangle; fixtures/special-cylinders.luau in a Roblox client, 0.747: a 10 x 10 x 1 part draws
@@ -6977,10 +6980,9 @@ impl Renderer {
 				Err(error) => {
 					missing.push(format!("{}: {error:#}", part.path));
 					stable &= !local_mesh;
-					// an R6 limb's mesh (Studio's own, or a CharacterMesh's) or a FileMesh's without a MeshId:
-					// the part's box, so the shape is still there (texture-missing "specialmesh-empty-mesh"; a
-					// Roblox client drew a limb whose CharacterMesh fails as its box, plain in one session and
-					// darker in another)
+					// an R6 limb's mesh (Studio's own, or a CharacterMesh's) that fails: the part's box, so the shape
+					// is still there (a Roblox client drew a limb whose CharacterMesh fails as its box, plain in one
+					// session and darker in another; a FileMesh without a MeshId is a cube of its own, part_mesh)
 					(self.primitives[&Primitive::Block].clone(), Affine3A::from_scale(part.size), false)
 				}
 			};
