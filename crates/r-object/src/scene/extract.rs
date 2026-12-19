@@ -1119,7 +1119,10 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			initial_size: props::vec3(instance, "InitialSize", size),
 			use_part_color: props::bool(instance, "UsePartColor", false),
 			fidelity: props::enum_value(instance, "RenderFidelity", 0),
-			smoothing: props::f32(instance, "SmoothingAngle", 0.0),
+			// Studio draws a result GeometryService made the same at every SmoothingAngle set on it: a block cut by a cylinder keeps
+			// the sharp seam between the two, 26 degrees apart, at 0, 30 and 89 alike (Studio 0.751, Edit, the scene board's
+			// csg-*-smoothing-*, two takes each within 2 of 255 of each other)
+			smoothing: if instance.properties.contains_key(&rbx_dom_weak::ustr("REngineMesh")) { 0.0 } else { props::f32(instance, "SmoothingAngle", 0.0) },
 		},
 		"WedgePart" => Geometry::Wedge,
 		"CornerWedgePart" => Geometry::CornerWedge,
@@ -1868,6 +1871,13 @@ mod tests {
 		match union(vec![("REngineMesh", Variant::BinaryString(b"RENGMESH\x01\x00\x00\x00".to_vec().into()))]) {
 			Some(Geometry::Union { asset: None, mesh_data: Some(data), .. }) => assert!(data.starts_with(b"RENGMESH")),
 			other => panic!("{other:?}"),
+		}
+		// (its SmoothingAngle changes nothing in Studio; a union from a file is smoothed at its own)
+		for (mesh, data, drawn) in [("REngineMesh", &b"RENGMESH\x01\x00\x00\x00"[..], 0.0), ("MeshData", &b"mesh"[..], 89.0)] {
+			match union(vec![(mesh, Variant::BinaryString(data.to_vec().into())), ("SmoothingAngle", Variant::Float32(89.0))]) {
+				Some(Geometry::Union { smoothing, .. }) => assert_eq!(smoothing, drawn, "{mesh}"),
+				other => panic!("{other:?}"),
+			}
 		}
 	}
 
