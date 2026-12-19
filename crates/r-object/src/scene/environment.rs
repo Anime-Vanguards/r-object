@@ -103,26 +103,26 @@ pub(crate) fn migrate_lighting_style(lighting: &mut Instance) -> Option<u32> {
 pub(crate) const TECHNOLOGY_COMPATIBILITY: u32 = 2;
 
 /// What Studio does to a Compatibility place's Lighting (`lighting` in `dom`) as it opens it without [`MIGRATED_LIGHTING`],
-/// beside the style [`migrate_lighting_style`] gives: [`compatibility_effects`] where the file saves none of its own, and its
-/// Brightness. Studio's edit view (0.751.0.7511587, read before any script ran) adds the pair to a Compatibility place's Lighting that saves
-/// no children, or only a disabled BloomEffect (kept), and none where it saves an enabled BloomEffect and a ColorGradingEffect (both
-/// kept). Every other saved child (one ColorGradingEffect alone, an enabled BloomEffect alone, another effect, a Sky) is not read
-/// yet (tech-reads2): no pair there, as before. It also turns Brightness 1 at ExposureCompensation 0 into 1.98125 (an unsaved
-/// Brightness reads 1 in such a file); other values are not read yet (tech-reads2) and keep theirs.
+/// beside the style [`migrate_lighting_style`] gives (Studio's edit view, 0.751.0.7511587, read before any script ran, on
+/// Compatibility places saving no effect, a disabled BloomEffect, an enabled one, an enabled or a disabled ColorGradingEffect,
+/// an enabled BloomEffect and a ColorGradingEffect, a disabled BloomEffect and a disabled ColorGradingEffect, and an enabled
+/// ColorCorrectionEffect):
+/// - its first saved ColorGradingEffect is enabled and given the Retro tonemapper (a Voxel place reads a saved preset 0 as
+///   Default: the migration does it), or where it saves none, a ColorGradingEffect "ColorGrading" (Retro) is added;
+/// - where it saves no enabled BloomEffect, a BloomEffect "Bloom" (Intensity 0, Size 24, Threshold 0.95) is added, beside a
+///   disabled one it keeps;
+/// - what is added comes after the saved children, the ColorGradingEffect first; other children (a ColorCorrectionEffect) do not
+///   count and are kept (a Sky is not read);
+/// - Brightness 1 at ExposureCompensation 0 becomes 1.98125 (an unsaved Brightness reads 1 in such a file); other values are not
+///   read yet (tech-reads2's grid) and keep theirs.
 pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: rbx_dom_weak::types::Ref) {
-	use rbx_dom_weak::types::Variant;
+	use rbx_dom_weak::types::{Enum, Variant};
 	let Some(instance) = dom.get_by_ref(lighting) else {
 		return;
 	};
-	let only_disabled_blooms = instance.children().iter().all(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "BloomEffect" && !props::bool(child, "Enabled", true)));
-	// (Where the file saves an enabled BloomEffect and a ColorGradingEffect, its ColorGradingEffect saved with TonemapperPreset 0
-	// reads Retro after the open. Whether the open makes it Retro or Studio reads 0 as Retro anywhere is not read yet, a Voxel
-	// place's control in tech-reads2: here only that case is made Retro.)
 	let children: Vec<&Instance> = instance.children().iter().filter_map(|&child| dom.get_by_ref(child)).collect();
-	let saved_pair = children.iter().all(|child| child.class == "BloomEffect" || child.class == "ColorGradingEffect")
-		&& children.iter().any(|child| child.class == "BloomEffect" && props::bool(child, "Enabled", true))
-		&& children.iter().any(|child| child.class == "ColorGradingEffect");
-	let gradings: Vec<rbx_dom_weak::types::Ref> = if saved_pair { children.iter().filter(|child| child.class == "ColorGradingEffect").map(|child| child.referent()).collect() } else { Vec::new() };
+	let grading = children.iter().find(|child| child.class == "ColorGradingEffect").map(|child| child.referent());
+	let enabled_bloom = children.iter().any(|child| child.class == "BloomEffect" && props::bool(child, "Enabled", true));
 	let brightness = props::f32(instance, "Brightness", 1.0);
 	let exposure = props::f32(instance, "ExposureCompensation", 0.0);
 	if brightness == 1.0 && exposure == 0.0 {
@@ -131,15 +131,18 @@ pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: r
 			instance.properties.insert(rbx_dom_weak::ustr("ExposureCompensation"), Variant::Float32(0.0));
 		}
 	}
-	for grading in gradings {
-		if let Some(grading) = dom.get_by_ref_mut(grading) {
-			grading.properties.insert(rbx_dom_weak::ustr("TonemapperPreset"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(1)));
+	let [added_grading, added_bloom] = compatibility_effects();
+	match grading.and_then(|grading| dom.get_by_ref_mut(grading)) {
+		Some(grading) => {
+			grading.properties.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(true));
+			grading.properties.insert(rbx_dom_weak::ustr("TonemapperPreset"), Variant::Enum(Enum::from_u32(1)));
+		}
+		None => {
+			dom.insert(lighting, added_grading);
 		}
 	}
-	if only_disabled_blooms {
-		for effect in compatibility_effects() {
-			dom.insert(lighting, effect);
-		}
+	if !enabled_bloom {
+		dom.insert(lighting, added_bloom);
 	}
 }
 

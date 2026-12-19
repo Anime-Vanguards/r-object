@@ -1073,10 +1073,11 @@ mod tests {
 		}
 	}
 
-	/// A Compatibility place opened without the migration marker gets what Studio adds under its Lighting: a ColorGradingEffect
-	/// "ColorGrading" (Retro) and a BloomEffect "Bloom" (Intensity 0, Size 24, Threshold 0.95), beside a disabled BloomEffect the
-	/// file saves (kept), and none beside a saved enabled BloomEffect and ColorGradingEffect. Its Brightness 1 at exposure 0
-	/// (unsaved too) becomes 1.98125. Not with the marker, not for another Technology, not in a model file.
+	/// A Compatibility place opened without the migration marker gets what Studio does to its Lighting
+	/// (environment::migrate_compatibility): a saved ColorGradingEffect enabled and made Retro, else a "ColorGrading" (Retro) added;
+	/// a "Bloom" (Intensity 0, Size 24, Threshold 0.95) added unless an enabled BloomEffect is saved; a ColorCorrectionEffect
+	/// counting for neither; Brightness 1 at exposure 0 (unsaved too) 1.98125. Not with the marker, not for another Technology,
+	/// not in a model file.
 	#[test]
 	fn a_compatibility_place_gets_studios_color_grading_and_bloom() {
 		use crate::scene::environment::PostEffect;
@@ -1136,6 +1137,22 @@ mod tests {
 		let (children, effects, _) = read_with(true, Some(2), false, &saved);
 		assert_eq!(children, ["SavedBloom", "SavedGrading"]);
 		assert_eq!(effects, vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]);
+		// each of Studio's single-effect places: what is kept, made Retro and added
+		let grading = |enabled: bool| InstanceBuilder::new("ColorGradingEffect").with_name("SavedGrading").with_property("Enabled", enabled).with_property("TonemapperPreset", Enum::from_u32(0));
+		let enabled_bloom = InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32);
+		let correction = InstanceBuilder::new("ColorCorrectionEffect").with_name("SavedCorrection").with_property("Brightness", 0.1f32);
+		let bloom_added = PostEffect::Bloom { intensity: 0.0, size: 24.0, threshold: 0.95 };
+		for (label, saved, children, effects) in [
+			("an enabled ColorGrading", vec![grading(true)], vec!["Bloom", "SavedGrading"], vec![PostEffect::ColorGrading { tonemapper: 1 }, bloom_added.clone()]),
+			("a disabled ColorGrading", vec![grading(false)], vec!["Bloom", "SavedGrading"], vec![PostEffect::ColorGrading { tonemapper: 1 }, bloom_added.clone()]),
+			("an enabled Bloom", vec![enabled_bloom.clone()], vec!["ColorGrading", "SavedBloom"], vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]),
+		] {
+			let (got, drawn, _) = read_with(true, Some(2), false, &saved);
+			assert_eq!(got, children, "{label}");
+			assert_eq!(drawn, effects, "{label}");
+		}
+		let (got, _, _) = read_with(true, Some(2), false, &[correction]);
+		assert_eq!(got, ["Bloom", "ColorGrading", "SavedCorrection"], "a ColorCorrection counts for neither");
 		// Brightness: unsaved (1 in such a file) and 1 saved become 1.98125; another Technology's and the marker's keep theirs
 		assert_eq!(read_with(true, Some(2), false, &[]).2, 1.98125);
 		assert_eq!(read_with(true, None, false, &[]).2, 1.98125);
