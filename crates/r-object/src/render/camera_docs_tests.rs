@@ -297,22 +297,32 @@ fn pixels_are_square() {
 	}
 }
 
-/// Camera.Focus: "It's important this property is set, as certain visuals will be more detailed and will update more frequently depending
-/// on how close they are to the focus point.": at a middling graphics level a dark plate that mirrors the sun into the camera shows the
-/// highlight while the focus is at the plate, and none while it is far from it. (How far is far the docs leave open.)
+/// Camera.Focus changes neither what a graphics quality level draws nor how it is lit. The reference page leaves open which visuals
+/// "will be more detailed" near it, and how; a client recorded at levels 1, 5, 9, 13, 17 and 21 with its Focus held 1,020 studs ahead
+/// of the camera, every frame, draws the floor and the pillars near the camera and lights them as r-object does by their distance
+/// from the camera (studio-automation side/view-distance/sim-53d9d2c: ShadowMap-q1 to q21, pixel for pixel but 0.4 % at 17). By
+/// their distance from the focus level 1 left them out, and 5, 9, 13 and 17 lit 34, 5.9, 5.5 and 5.7 % of the picture otherwise.
+/// So a dark plate that mirrors the sun into the camera draws alike with the focus on it and 5,000 studs away, highlight and all,
+/// within the 2 of 255 a recording is held to (the sun's light grid, which keeps its place by the focus, moves a pixel by 1 or 2).
 #[test]
-fn visuals_near_the_focus_are_more_detailed() {
+fn a_far_focus_changes_nothing_near_the_camera() {
 	let studio = Studio::without_an_install("camera-focus");
 	// its front turned halfway between the camera and the sun overhead
 	let plate = PartSpec { name: "Plate".into(), size: Vec3::new(6.0, 6.0, 0.2), cframe: Affine3A::from_translation(Vec3::Z * -10.0) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_4), color: [10; 3], ..Default::default() };
-	let brightest = |focus: Vec3| {
+	let draw = |level: u32, focus: Vec3| {
 		let mut scene = place(std::slice::from_ref(&plate), Affine3A::IDENTITY, &[("Focus", cframe(Affine3A::from_translation(focus)).into())]);
 		(scene.environment.clock_time, scene.environment.geographic_latitude) = (12.0, 0.0);
 		scene.environment.brightness = 2.0;
-		let request = ViewRequest { width: 100, height: 100, camera: CameraSpec::Current.in_scene(&scene), background: Background::Color([0.0; 3]), bloom: false, quality: Some(8), ..Default::default() };
-		let (images, _) = studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
-		images[0].rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[1]).max().unwrap()
+		let request = ViewRequest { width: 100, height: 100, camera: CameraSpec::Current.in_scene(&scene), background: Background::Color([0.0; 3]), bloom: false, quality: Some(level), ..Default::default() };
+		let (mut images, _) = studio.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		images.remove(0).rgba
 	};
-	let (near, far) = (brightest(Vec3::Z * -10.0), brightest(Vec3::X * 5000.0));
-	assert!(near > far + 40, "{near} by the focus, {far} far from it");
+	let brightest = |rgba: &[u8]| rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[1]).max().unwrap();
+	for level in [1, 5, 9, 13, 17, 21] {
+		let (near, far) = (draw(level, Vec3::Z * -10.0), draw(level, Vec3::X * 5000.0));
+		let apart = near.iter().zip(&far).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+		assert!(apart <= 2, "level {level}: {apart} apart, the brightest {} by the focus and {} far from it", brightest(&near), brightest(&far));
+		// (the plate is there to be compared, with the sun's highlight at the levels that light it per pixel)
+		assert!(brightest(&far) > if level >= 9 { 100 } else { 0 }, "level {level}: {}", brightest(&far));
+	}
 }

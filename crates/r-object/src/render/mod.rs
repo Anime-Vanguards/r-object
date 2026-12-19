@@ -4998,8 +4998,7 @@ impl Renderer {
 			let client = view.quality.filter(|_| view.lod.is_none()).map(|_| view_quality(view, &scene.environment));
 			// (an orthographic view is drawn at full detail: which its distances leave out is not documented)
 			let lod = view.lod.or(client.map(|quality| crate::lod::Lod { quality: quality.level, cull: true })).map(|lod| (lod, view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1)))).filter(|(_, camera)| camera.pull == 0.0).map(|(lod, camera)| {
-				let focus = view_focus(&view.camera, &camera, prepared.bounds);
-				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, focus, lod, client.as_ref());
+				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, lod, client.as_ref());
 				if let Some(geometry) = geometry {
 					prepared.casters = Some(std::mem::replace(&mut prepared.geometry, Arc::new(geometry)));
 				}

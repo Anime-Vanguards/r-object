@@ -411,30 +411,26 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	assert!(open > 40.0 && shade > 0.9 * open, "false: from the voxels past 284 studs, the shadow lit like the other side ({shade} and {open})");
 }
 
-/// A client culls round the camera alone, not round Camera.Focus: at level 1 (500 studs) a cube 200 studs ahead is drawn
-/// with the focus 700 studs past it (its box 680 from the focus) as with the focus 400 studs past it, at 13, at 21 and from
-/// a CFrame camera (views cull-*: 82.3 of 255 each, 83.5 at 21), where r-object left it out round the focus too.
+/// A client culls by the distance from the camera alone, wherever Camera.Focus is: at level 1 (500 studs) a cube 200 studs
+/// ahead is drawn with the focus 900 studs out (its box 680 from the focus), as from a CFrame camera, whose focus is the
+/// camera itself (the board's view-distance scenes: a client at level 1 with its Focus held 1,020 studs ahead draws the floor
+/// and the pillars near its camera). Past the level's distance from the camera it is left out.
 #[test]
-#[ignore = "known failing: at level 1 with the focus 900 studs out r-object leaves the cube out (0 of 255) where the client draws it (82.3); with the focus 600 studs out, at 13, at 21 and from a CFrame camera both draw it. For OBJ-LIGHT (graphics quality)"]
-fn a_level_culls_round_the_focus_too() {
+fn a_level_culls_round_the_camera_alone() {
 	let views = Views::new();
 	let mut model = ModelBuilder::new("Far");
 	model.part(&PartSpec { name: "Cube".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -210.0)), size: Vec3::splat(20.0), color: [255; 3], material: 288, ..Default::default() });
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	scene.environment.sky = Some(views.sky([0, 0, 0]));
-	let looking = |target: f32, quality: Option<u32>| views.level(&scene, view(Vec3::ZERO, Vec3::new(0.0, 0.0, -target), 10.0, quality));
+	let looking = |eye: f32, target: f32, quality: Option<u32>| views.level(&scene, view(Vec3::new(0.0, 0.0, eye), Vec3::new(0.0, 0.0, -target), 10.0, quality));
+	assert!(looking(0.0, 900.0, None) > 60.0, "the cube fills the view at 21");
 	// (a level shades the Neon its own way: drawn is most of the view lit)
-	let mut wrong = Vec::new();
-	for (target, quality) in [(900.0, None), (900.0, Some(1)), (600.0, Some(1)), (900.0, Some(13)), (900.0, Some(21))] {
-		let level = looking(target, quality);
-		if level <= 60.0 {
-			wrong.push(format!("level {quality:?}, the focus {target} studs out: {level}"));
-		}
+	for (target, quality) in [(900.0, 1), (600.0, 1), (900.0, 13)] {
+		let level = looking(0.0, target, Some(quality));
+		assert!(level > 60.0, "level {quality}, the focus {target} studs out: drawn ({level})");
 	}
+	assert!(looking(400.0, 900.0, Some(1)) < 5.0, "level 1, the cube's box 600 studs from the camera: left out");
 	let from_camera = ViewRequest { camera: CameraSpec::CFrame { components: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 10.0, near: None }, ..view(Vec3::ZERO, Vec3::NEG_Z, 10.0, Some(1)) };
 	let level = views.level(&scene, from_camera);
-	if level <= 60.0 {
-		wrong.push(format!("a CFrame camera at level 1: {level}"));
-	}
-	assert!(wrong.is_empty(), "the cube 200 studs ahead is drawn in each view (the client 82.3-83.5): {wrong:?}");
+	assert!(level > 60.0, "a CFrame camera at level 1: drawn ({level})");
 }

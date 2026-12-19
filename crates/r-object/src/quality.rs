@@ -74,8 +74,7 @@ pub struct Quality {
 	pub glass_refraction: bool,
 	/// SunRaysEffect and DepthOfFieldEffect (from 16).
 	pub sun_rays_depth_of_field: bool,
-	/// A part farther from the camera (to its world box) is not drawn, nor one whose cluster's box is farther from
-	/// Camera.Focus ([`Quality::near_focus`]).
+	/// A part farther from the camera (to its world box) is not drawn.
 	pub view_distance: f32,
 	/// A part whose Size's length · 3,780 is under its centre's distance · tan(fov / 2) times this is not
 	/// drawn.
@@ -111,13 +110,13 @@ const SUN_REACH_UNPRIORITIZED: [f32; 5] = [84.0, 136.0, 208.0, 308.0, 440.0];
 /// Level 21's reach (render::SUN_SHADOWS: the client's shadow stops 587.5 studs from the camera).
 const SUN_REACH_TOP: f32 = crate::render::SUN_SHADOWS.reach;
 
-/// The view distance by level, from the camera to a part's box and from Camera.Focus to its cluster's
-/// ([`Quality::near_focus`]): a client's round figures (E16: one isolated cube stepped across each in 0.5 %
-/// steps, the Focus on the cube for the camera's and 200 studs from the camera for the Focus's, both the same at
-/// every level: 499.6 drawn / 502.1 not at 1, 799.2 / 804.4 at 2, 1,195 / 1,202 at 3, 1,599.5 / 1,604.5 at 4, 8
-/// and 12, 2,189 / 2,200 at 13, 2,999 / 3,011 at 14, 3,985 / 4,004 at 15, 5,968 / 6,006 at 16, 9,994 / 10,043 at
-/// 17, 99,725 / 100,728 at 21 with the fog off, from the Focus 99,875 / 100,376 at 18 and 21; the P23 pillars, `far`
-/// and `farfine`, agree). Under PrioritizeLightingQuality false the same.
+/// The view distance by level, from the camera to a part's box: a client's round figures (E16: one isolated cube stepped
+/// across each in 0.5 % steps: 499.6 drawn / 502.1 not at 1, 799.2 / 804.4 at 2, 1,195 / 1,202 at 3, 1,599.5 / 1,604.5 at 4, 8
+/// and 12, 2,189 / 2,200 at 13, 2,999 / 3,011 at 14, 3,985 / 4,004 at 15, 5,968 / 6,006 at 16, 9,994 / 10,043 at 17, 99,725 /
+/// 100,728 at 21 with the fog off; the P23 pillars, `far` and `farfine`, agree). Wherever Camera.Focus is: in the board's
+/// view-distance scenes a client at level 1 with its Focus held 1,020 studs ahead draws the floor and the pillars near its
+/// camera, and r-object's frame drawn by the camera alone is that client's to the level. Under PrioritizeLightingQuality false
+/// the same.
 fn view_distance(level: u32) -> f32 {
 	match level {
 		0 | 1 => 500.0,
@@ -312,15 +311,6 @@ impl Quality {
 		}
 		let distance = center.distance(eye) * (fov.to_radians() * 0.5).tan();
 		distance <= 0.0 || diameter * 3780.0 >= distance * self.size_cull
-	}
-
-	/// Whether a part whose cluster has this box is within the view distance of the view's focus (Camera.Focus): a
-	/// client draws no part of a cluster farther, however near the camera (E16, measured in Roblox 0.747 and 0.748, a
-	/// playing client: from the focus's position, its rotation and Camera.CameraSubject aside, from the render step
-	/// that wrote it; a cluster is the parts whose middles share a 128 x 64 x 128-stud cell,
-	/// render::culling::cluster_boxes).
-	pub fn near_focus(&self, focus: glam::Vec3, (low, high): (glam::Vec3, glam::Vec3)) -> bool {
-		crate::lod::box_distance(focus, low, high) <= self.view_distance
 	}
 }
 
