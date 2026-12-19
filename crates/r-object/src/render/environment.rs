@@ -679,10 +679,14 @@ pub fn glare_light(clock_time: f32, latitude_degrees: f32) -> (Vec3, Vec3) {
 /// lights scenes at 18.3 from another camera 18 % fewer, their sky within 0.6 above (below the horizon as before). The point
 /// at 3 o'clock likewise (sun/clock-3-sky against sun/clock-12-sky): the line from 2 to 4 drew the sky near the horizon too
 /// blue and above it too dark (R and G 10-15 % under Studio's, blue 10 % over); with it the four night scenes at 2.84 to
-/// 3.31 draw 376,000 -> 122,000 pixels past the rule (the point picked of three by all four).
+/// 3.31 draw 376,000 -> 122,000 pixels past the rule (the point picked of three by all four). The night's points too (the
+/// board's 144 scenes at 19.4 to 2.5 o'clock, the sky's colours scaled in the sky pass alone): the colour above the horizon
+/// 6 % up at 19.5 to 21 and at 2 (21 o'clock's 5 scenes 252,000 -> 55,000 pixels past the rule, 2 matching; 19.5's 4
+/// 342,000 -> 259,000; 2's 5 88,000 -> 68,000) but not at midnight, where it drew the sky seen upwards 6 times the pixels;
+/// the colour below it 3 % up at 23 and midnight (midnight's 124 scenes 4.0 -> 3.2 million, 11 matching where none did).
 const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 30] = [
-	(0.0, [0.202, 0.202, 0.202], [0.093, 0.093, 0.093]),
-	(2.0, [0.147, 0.147, 0.147], [0.162, 0.162, 0.162]),
+	(0.0, [0.202, 0.202, 0.202], [0.096, 0.096, 0.096]),
+	(2.0, [0.156, 0.156, 0.156], [0.162, 0.162, 0.162]),
 	(3.0, [0.122, 0.126, 0.116], [0.199, 0.199, 0.202]),
 	(4.0, [0.086, 0.086, 0.084], [0.207, 0.207, 0.278]),
 	(4.5, [0.123, 0.124, 0.139], [0.271, 0.238, 0.284]),
@@ -705,12 +709,12 @@ const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 30] = [
 	(18.5, [0.092, 0.093, 0.092], [0.296, 0.196, 0.296]),
 	(18.75, [0.094, 0.095, 0.094], [0.297, 0.197, 0.297]),
 	(19.0, [0.101, 0.102, 0.101], [0.297, 0.196, 0.297]),
-	(19.5, [0.108, 0.110, 0.108], [0.297, 0.197, 0.297]),
-	(20.0, [0.120, 0.122, 0.120], [0.296, 0.196, 0.296]),
-	(21.0, [0.137, 0.137, 0.137], [0.197, 0.197, 0.197]),
+	(19.5, [0.114, 0.117, 0.114], [0.297, 0.197, 0.297]),
+	(20.0, [0.127, 0.129, 0.127], [0.296, 0.196, 0.296]),
+	(21.0, [0.145, 0.145, 0.145], [0.197, 0.197, 0.197]),
 	(22.0, [0.162, 0.162, 0.162], [0.162, 0.162, 0.162]),
-	(23.0, [0.184, 0.184, 0.184], [0.126, 0.126, 0.126]),
-	(24.0, [0.202, 0.202, 0.202], [0.093, 0.093, 0.093]),
+	(23.0, [0.184, 0.184, 0.184], [0.130, 0.130, 0.130]),
+	(24.0, [0.202, 0.202, 0.202], [0.096, 0.096, 0.096]),
 ];
 
 /// How much of the night's sky, drawn and as light, is the sky's light itself, by ClockTime: all of
