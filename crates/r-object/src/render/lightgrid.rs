@@ -1320,6 +1320,25 @@ pub(super) struct LocalFillers {
 	grid: LocalGrid,
 }
 
+/// How many points along each axis a turned part's box is sampled at in a voxel ([`LocalFillers::axis_transmission`]): a
+/// quarter stud apart, so a 0.5-stud wall turned a degree covers about what the same wall aligned does (at 8, half a stud apart,
+/// it met two sample planes and covered twice as much).
+const SAMPLES: usize = 16;
+
+/// Whether a turned part's cover of a local light's voxels is worked out per axis from its box like an aligned part's
+/// ([`LocalFillers::axis_transmission`]), rather than the one transmission of every axis, which let a turned block beside a
+/// lamp shade nothing where the same block aligned shaded the floor behind it (the client shades both alike).
+/// Fitted on the scene board's lighting-style dusk, room and night under Voxel, ShadowMap and Compatibility (9 scenes):
+/// pixels more than 4/255 off the client 48.11 % -> 45.52 %, mean |difference| 5.597 -> 5.577; checked on OBJ-TECH's soft-lamp
+/// recordings (a shadowed PointLight at night beside an aligned and a turned 2 x 4 x 2 block, a ball, a plate; 22 scenes, two takes,
+/// not fitted on): 1.21 % -> 0.50 %, 0.935 -> 0.876, no kind of scene worse, and the floor behind the aligned block darkened by 4.9
+/// and the turned one 4.7-5.0 where the client darkens it 4.2-4.5 and 5.1-5.2 (2.8 and none before).
+/// `R_OBJECT_TURNED_COVER_ONE` goes back to the one transmission.
+fn turned_cover_sampled() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var_os("R_OBJECT_TURNED_COVER_ONE").is_none())
+}
+
 /// How deep inside a voxel's layer a part closes it in full for a local light's voxels ([`LocalFillers`]).
 const LOCAL_DEPTH: f32 = 0.4;
 
@@ -1329,6 +1348,43 @@ fn deep(inside: f32) -> f32 {
 }
 /// The share of a voxel's cross-section parts cover from which they close it for a local light's voxels.
 const LOCAL_COVER: f32 = 0.5;
+
+/// What below [`LOCAL_COVER`] a voxel's parts take of the light they would take from it up: (cover / LOCAL_COVER)^this.
+const LOCAL_COVER_POWER: f32 = 2.0;
+
+/// What a voxel whose parts cover `cover` of its cross-section and let `through` of a local light's voxel light through
+/// keeps of it ([`LocalFillers`]): `through` from [`LOCAL_COVER`] up, below it 1 - (1 - through) * (cover / LOCAL_COVER)^
+/// [`LOCAL_COVER_POWER`], so a part covering less than half a voxel dims it by less, where it let all of it through before.
+/// Fitted on the scene board's lighting-style dusk, room and night under Voxel, ShadowMap and Compatibility (9 scenes):
+/// pixels more than 4/255 off the client 48.11 % -> 45.52 %, mean |difference| 5.597 -> 5.577; checked on OBJ-TECH's soft-lamp
+/// recordings (a shadowed PointLight at night beside an aligned and a turned 2 x 4 x 2 block, a ball, a plate; 22 scenes, two takes,
+/// not fitted on): 1.21 % -> 0.50 %, 0.935 -> 0.876, no kind of scene worse, and the floor behind the aligned block darkened by 4.9
+/// and the turned one 4.7-5.0 where the client darkens it 4.2-4.5 and 5.1-5.2 (2.8 and none before).
+/// `R_OBJECT_LOCAL_COVER_OPEN` goes back to letting all of it through below LOCAL_COVER; `R_OBJECT_TUNE_LOCAL_COVER` =
+/// `<threshold>,<power>` replaces both, for fits.
+fn covered_through(cover: f32, through: f32) -> f32 {
+	static TUNED: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
+	let tuned = TUNED.get_or_init(|| {
+		let text = std::env::var("R_OBJECT_TUNE_LOCAL_COVER").ok()?;
+		let mut parts = text.split(',').map(|part| part.trim().parse::<f32>().ok());
+		Some((parts.next()??, parts.next().flatten().unwrap_or(f32::INFINITY)))
+	});
+	static OPEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	let open = *OPEN.get_or_init(|| std::env::var_os("R_OBJECT_LOCAL_COVER_OPEN").is_some());
+	let tuned = tuned.or(Some((LOCAL_COVER, if open { f32::INFINITY } else { LOCAL_COVER_POWER })));
+	match tuned {
+		None => through,
+		Some((threshold, power)) => {
+			if cover >= threshold {
+				through
+			} else if power.is_infinite() {
+				1.0
+			} else {
+				1.0 - (1.0 - through) * (cover / threshold.max(1e-6)).powf(power)
+			}
+		}
+	}
+}
 
 impl LocalFillers {
 	pub(super) fn new(scene: &Scene) -> Self {
@@ -1684,8 +1740,8 @@ impl LocalFillers {
 			}
 		}
 		for (voxel, cells) in open {
-			if !full[voxel] && 1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32) < LOCAL_COVER {
-				through[voxel] = 1.0;
+			if !full[voxel] {
+				through[voxel] = covered_through(1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32), through[voxel]);
 			}
 		}
 		let any_blocked = through.iter().any(|&v| v != 1.0);
@@ -1730,7 +1786,61 @@ impl LocalFillers {
 							continue;
 						}
 						if !filler.aligned {
-							turned[voxel] = true;
+							if !turned_cover_sampled() {
+								turned[voxel] = true;
+								continue;
+							}
+							// (a turned part: its box sampled at SAMPLES^3 points in the voxel; per axis, a cell of the cross-section is
+							// covered by the share of its sample columns that meet the box, and the part reaches as deep as the longest run)
+							let mut hit = [[[false; SAMPLES]; SAMPLES]; SAMPLES];
+							let mut any = false;
+							let step = VOXEL / SAMPLES as f32;
+							for (ix, plane) in hit.iter_mut().enumerate() {
+								for (iy, row) in plane.iter_mut().enumerate() {
+									for (iz, inside) in row.iter_mut().enumerate() {
+										let point = Vec3A::from(at) + Vec3A::new(ix as f32 + 0.5, iy as f32 + 0.5, iz as f32 + 0.5) * step;
+										let local = (filler.inverse * (point - filler.center)).abs();
+										*inside = local.cmple(filler.half).all();
+										any |= *inside;
+									}
+								}
+							}
+							if !any {
+								continue;
+							}
+							for axis in 0..3 {
+								let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+								let index = |a: usize, b: usize, c: usize| {
+									let mut at = [0usize; 3];
+									(at[axis], at[u], at[w]) = (a, b, c);
+									hit[at[0]][at[1]][at[2]]
+								};
+								let mut deepest = 0usize;
+								let mut cover = [0.0f32; CELLS * CELLS];
+								let per = SAMPLES / CELLS;
+								for bu in 0..SAMPLES {
+									for bw in 0..SAMPLES {
+										let run = (0..SAMPLES).filter(|&a| index(a, bu, bw)).count();
+										deepest = deepest.max(run);
+										if run > 0 {
+											cover[CELLS * (bw / per) + bu / per] += 1.0 / (per * per) as f32;
+										}
+									}
+								}
+								let factor = 1.0 - filler.opacity * deep(deepest as f32 * step);
+								if cover.iter().all(|&share| share >= 1.0) {
+									full[axis][voxel] = true;
+									through[axis][voxel] *= factor;
+									continue;
+								}
+								if !full[axis][voxel] {
+									let entry = open[axis].entry(voxel).or_insert([1.0; CELLS * CELLS]);
+									for (cell, share) in entry.iter_mut().zip(cover) {
+										*cell *= 1.0 - share.min(1.0);
+									}
+								}
+								through[axis][voxel] *= factor;
+							}
 							continue;
 						}
 						for axis in 0..3 {
@@ -1761,8 +1871,8 @@ impl LocalFillers {
 		}
 		for axis in 0..3 {
 			for (&voxel, cells) in &open[axis] {
-				if !full[axis][voxel] && 1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32) < LOCAL_COVER {
-					through[axis][voxel] = 1.0;
+				if !full[axis][voxel] {
+					through[axis][voxel] = covered_through(1.0 - cells.iter().sum::<f32>() / ((CELLS * CELLS) as f32), through[axis][voxel]);
 				}
 			}
 		}
@@ -5137,6 +5247,31 @@ pub(super) mod tests {
 				assert_eq!((state.origin, state.dims), (expected.origin, expected.dims), "step {step}");
 				assert!(state.values == expected.values && state.sun == expected.sun, "step {step}: the kept propagation differs from the grid built anew");
 			}
+		}
+	}
+
+	/// A wall turned 1 degree about Y closes the voxels it stands in along each axis as the same wall aligned does
+	/// (LocalFillers::axis_transmission, turned_cover_sampled): light crossing it is held back, light going along it is not.
+	#[test]
+	fn a_turned_walls_voxels_pass_light_per_axis_as_an_aligned_walls() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let along = |degrees: f32| -> [Vec<f32>; 3] {
+			let mut model = ModelBuilder::new("Wall");
+			let cframe = glam::Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(degrees.to_radians()), Vec3::new(6.0, 4.0, 2.0));
+			model.part(&PartSpec { cframe, size: Vec3::new(0.5, 8.0, 3.6), ..Default::default() });
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let fillers = LocalFillers::new(&scene);
+			let (min, dims) = (Vec3::ZERO, [3, 2, 1]);
+			let candidates = fillers.query(min, dims);
+			let (iso, _, _) = fillers.transmission_candidates(&candidates, min, dims, Vec3::new(2.0, 2.0, 2.0), 100.0);
+			fillers.axis_transmission(&candidates, min, dims, &iso)
+		};
+		let (aligned, turned) = (along(0.0), along(1.0));
+		// the wall's voxel (4..8, 0..4, 0..4): closed across it (X), open along it (Y, Z), turned or not
+		let voxel = 1;
+		assert!(aligned[0][voxel] < 0.05 && turned[0][voxel] < 0.05, "across: {} aligned, {} turned", aligned[0][voxel], turned[0][voxel]);
+		for axis in [1, 2] {
+			assert!((aligned[axis][voxel] - turned[axis][voxel]).abs() < 0.1, "axis {axis}: {} aligned, {} turned", aligned[axis][voxel], turned[axis][voxel]);
 		}
 	}
 
