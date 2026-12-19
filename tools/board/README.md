@@ -81,6 +81,16 @@ materials measure 5.8-96 %, everything else at most 3.9 %) is decided window by 
 - A scene whose takes do not fit each other at any shift (median own fit past `FIT_OWN_MAX`) still `varies`: not scored.
   Takes that show different things measure 87-111; a texture placed anew, on a
   ball or per tile, at most 54.
+- The window fit is for that one cause (2026-12-19). A scene whose takes vary that much is window-fitted only when its own
+  parts use a textured material (`TEXTURED_MATERIALS`, `places_textures`) or a MaterialVariant with a texture map of its own.
+  One whose takes vary for another reason (moving content, content that differs between sessions) differs, with that reason,
+  until it can be scored strictly. A material that a scene's script sets (on a mesh it builds, or terrain) is not seen, so
+  such a scene counts as varying for another reason.
+- On top of the fit, r-object's fine detail over the varying pixels (the mean absolute Laplacian of grey) must lie within
+  `DETAIL_LOW` (0.5) times the takes' lowest and `DETAIL_HIGH` (1.5) times their highest: a flat window fits a flat patch
+  anywhere, so a frame missing a texture, or over-detailing one, could pass the fit alone. These two bounds were set after a
+  spot check of the window-fit matches (they flag the misses it found), not on earlier recordings, so the next fresh
+  recordings are their held-out test, and they are not retuned on it.
 
 The page shows a decided scene's windows over the difference: brighter where r-object fits worse, red past the limit.
 

@@ -168,10 +168,12 @@ class Places(unittest.TestCase):
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 
-	def score(self, change=None, takes=2, settled=True, other=None):
+	def score(self, change=None, takes=2, settled=True, other=None, material=None):
 		import numpy as np
 		from PIL import Image
 		case = {"group": "shapes", "name": "block", "key": "k" * 24, "size": [320, 180], "quality": 21}
+		if material:
+			case["context"] = {"world": [{"props": [["Material", {"$e": f"Enum.Material.{material}"}]]}]}
 		base = np.full((180, 320, 3), 120, dtype=np.uint8)
 		base[60:120, 100:200] = 200
 		with tempfile.TemporaryDirectory() as folder:
@@ -204,10 +206,17 @@ class Score(unittest.TestCase):
 		self.assertEqual(self.score(takes=1)["status"], "uncaptured")
 		self.assertEqual(self.score(settled=False)["status"], "unsettled")
 
-	def test_takes_of_different_things_decide_nothing(self):
+	def test_untextured_takes_of_different_things_count_as_not_matching(self):
 		import numpy as np
 		noise = np.random.default_rng(1).integers(0, 256, (180, 320, 3), dtype=np.uint8)
-		self.assertEqual(self.score(other=lambda frame: noise)["status"], "varies")
+		self.assertEqual(self.score(other=lambda frame: noise)["status"], "differs")
+
+	def test_a_material_variant_with_its_own_texture_places_textures(self):
+		variant = {"class": "MaterialVariant", "props": [["Name", "V"], ["ColorMap", "rbxassetid://1"]]}
+		part = {"class": "Part", "props": [["Material", {"$e": "Material.Plastic"}], ["MaterialVariant", "V"]]}
+		self.assertTrue(board.places_textures({"context": {"world": [variant, part]}}))
+		self.assertFalse(board.places_textures({"context": {"world": [dict(variant, props=[["Name", "V"]]), part]}}))
+		self.assertFalse(board.places_textures({"context": {"world": [part]}}))
 
 
 class Classes(unittest.TestCase):

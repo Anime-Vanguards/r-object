@@ -312,6 +312,16 @@ def gui_mismatch(c, guis):
 	return None
 
 
+EMITTERS = {"Fire", "Smoke", "Sparkles", "ParticleEmitter", "Explosion"}
+
+
+def emits(c):
+	"""Whether a case's Context builds something that emits over time (EMITTERS)."""
+	def walk(specs):
+		return any(spec.get("class") in EMITTERS or walk(spec.get("children")) for spec in specs or [])
+	return walk((c.get("context") or {}).get("world"))
+
+
 def render_case(c, r_object, out, extra=(), extra_env=None):
 	"""Draws case `c` with `r_object` into `out`; `extra` adds command-line options and `extra_env` environment settings
 	(classes.py draws the same view without shadows, without AO and with part ids)."""
@@ -341,8 +351,14 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	# is empty, so every Lighting value stays the recording's)
 	if any(s.get("class") == "Clouds" for s in ctx.get("world") or []):
 		args += ["--lighting-from", str(PLACES / "clouds-stage.rbxlx")]
-	if c.get("time") is not None:
-		args += ["--time", repr(c["time"])]
+	# A case's own time, or else, for a case that builds an emitter, the moment the client's take is kept: its kept frame / 60.
+	# (12-19, OBJ-DOCS: without it r-object drew the moment the script built the scene, before Fire, Smoke or Sparkles had
+	# emitted anything: 68 of 69 effects scenes drew no particle.) The default is not in the case's key, so the takes stand.
+	time = c.get("time")
+	if time is None and emits(c):
+		time = (c["settle"] + 30 * (c["frames"] - 1)) / 60
+	if time is not None:
+		args += ["--time", repr(time)]
 	args += lighting_sets(c)
 	args += list(extra)
 	# r-object's side of a case is not all in its key (the script's chrome, the playback sets), so a frame is drawn again
@@ -687,6 +703,48 @@ FIT_MEDIAN = 1.2
 # things (a cube that wins in one session and loses in the next measured 87-111), and pixels cannot decide the scene: it
 # `varies`. A texture placed anew, even on a ball or per tile, measured at most 54.
 FIT_OWN_MAX = 64.0
+# The window fit is for one cause only (coordinator 12-19, after a spot check of the window-fit matches): takes that differ because
+# the client places a textured material anew in every session. A scene whose takes vary for another reason (moving content,
+# content that differs between sessions) cannot be decided window by window and counts as not matching until it can be scored
+# strictly. A scene places textures anew when its own parts use one of these materials (2022 or legacy textures).
+TEXTURED_MATERIALS = {"Asphalt", "Basalt", "Brick", "Cardboard", "Carpet", "CeramicTiles", "ClayRoofTiles", "Cobblestone", "Concrete",
+	"CorrodedMetal", "CrackedLava", "DiamondPlate", "Fabric", "Foil", "Glacier", "Granite", "Grass", "Ground", "Ice", "LeafyGrass",
+	"Leather", "Limestone", "Marble", "Metal", "Mud", "Pavement", "Pebble", "Plaster", "Rock", "RoofShingles", "Rubber", "Salt",
+	"Sand", "Sandstone", "Slate", "Snow", "Wood", "WoodPlanks"}  # (not Glass: it has no surface pattern to place)
+# And on top, for those scenes: r-object's detail over the varying pixels (the mean absolute Laplacian of grey) must lie within
+# DETAIL_LOW x the takes' lowest and DETAIL_HIGH x their highest. A flat window fits a flat patch anywhere, so a frame missing a
+# texture or over-detailing one could pass the fit. These two were set AFTER the 12-19 spot check of the window-fit matches (they
+# flag its 14 misses there); the next fresh takes are their held-out test, and they are not to be retuned on it.
+DETAIL_LOW = 0.5
+DETAIL_HIGH = 1.5
+
+
+def places_textures(c):
+	"""Whether a case's own parts use a material the client places anew in every session (TEXTURED_MATERIALS), or a
+	MaterialVariant with a texture map of its own. (A material a scene's script sets, as on a built mesh, is not seen here.)"""
+	found, variants, textured = set(), set(), set()
+
+	def walk(specs):
+		for spec in specs or []:
+			props = dict(pair for pair in spec.get("props") or [] if len(pair) == 2)
+			if spec.get("class") == "MaterialVariant" and any(str(k).endswith("Map") and v for k, v in props.items()):
+				textured.add(props.get("Name", "MaterialVariant"))
+			if isinstance(props.get("Material"), dict):
+				found.add(str(props["Material"].get("$e", "")).split(".")[-1])
+			if props.get("MaterialVariant"):
+				variants.add(props["MaterialVariant"])
+			walk(spec.get("children"))
+	walk((c.get("context") or {}).get("world"))
+	return bool(found & TEXTURED_MATERIALS or variants & textured)
+
+
+def detail(img, mask):
+	"""The mean absolute Laplacian of a frame's grey over `mask`: how much fine detail it draws there."""
+	import numpy as np
+	g = img.astype(np.float64) @ np.array(LUMA)
+	lap = np.zeros_like(g)
+	lap[1:-1, 1:-1] = np.abs(4 * g[1:-1, 1:-1] - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:])
+	return float(lap[mask].mean()) if mask.any() else 0.0
 LUMA = (0.299, 0.587, 0.114)
 
 
@@ -816,6 +874,11 @@ def score_case(c, run, held=None):
 	judged = np.zeros((h, w), dtype=bool)
 	fit_fails = False
 	if client_share > VARIES_SHARE:
+		if not places_textures(c):
+			out.update(status="differs", reason="the client's takes differ on most pixels for a reason other than texture placement "
+				"(moving content, or content that differs between sessions): it cannot be decided window by window, and counts as "
+				"not matching until it can be scored strictly")
+			return out
 		fits = fit_windows(frames, r, spread > 1)
 		if not fits:
 			out.update(status="varies", reason="the client's takes differ on most pixels, and the frame is too small to "
@@ -834,6 +897,12 @@ def score_case(c, run, held=None):
 		for x, y, _, _ in fits:
 			judged[y:y + FIT_WIN, x:x + FIT_WIN] = True
 		fit_fails = len(failing) > FIT_FAILING * len(fits) or out["fit"]["median"] > FIT_MEDIAN
+		takes_detail = [detail(f, spread > 1) for f in frames]
+		r_detail = detail(r, spread > 1)
+		out["fit"]["detail"] = {"r_object": round(r_detail, 2), "takes": [round(d, 2) for d in takes_detail]}
+		if not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail):
+			fit_fails = True
+			out["fit"]["detail"]["outside"] = True
 	tiles, crowded, far = tile_tests(frames, dists, past & ~judged, spread)
 	out["tiles"] = {"size": TILE, "count": len(tiles), "crowded": len(crowded), "far": len(far)}
 	if crowded:
@@ -863,6 +932,10 @@ def score_case(c, run, held=None):
 	else:
 		out["status"] = "differs"
 		out["near"] = "fit" not in out and (past_share < NEAR_SHARE or out["maxPast"] <= NEAR_LEVELS)
+		if out.get("fit", {}).get("detail", {}).get("outside") and not crowded and not far:
+			d = out["fit"]["detail"]
+			out["reason"] = (f"r-object draws {'less' if d['r_object'] < min(d['takes']) else 'more'} fine detail where the client's takes "
+				f"vary ({d['r_object']} against the takes' {min(d['takes'])}-{max(d['takes'])}) than the window fit allows")
 	if errs.exists():
 		out["rObjectErrors"] = json.loads(errs.read_text())[:3]
 	return out
@@ -957,6 +1030,7 @@ def cmd_score(a):
 	groups = load_groups(a.groups, a.per_group)
 	apart = json.loads(Path(a.unscored).read_text(encoding="utf-8")) if a.unscored else {}
 	notes = json.loads(Path(a.notes).read_text(encoding="utf-8")) if a.notes else {}
+	unverified = set(json.loads(Path(a.unverified).read_text(encoding="utf-8"))) if a.unverified else set()
 	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
 	for entry in others:
 		for k in entry["keys"]:
@@ -966,6 +1040,11 @@ def cmd_score(a):
 		title, c = item
 		res = score_case(c, run, a.client_take)
 		# (a scene listed apart for a reason of its own: --unscored, key -> reason, read from the files its rulings name)
+		# (a scene whose textures may have been captured before they loaded: its verdict stands but is marked, score --unverified)
+		if c["key"] in unverified and res.get("status") in ("matches", "differs"):
+			res["textureLoad"] = "unverified"
+			if res["status"] == "differs" and not res.get("reason") and c["key"] not in notes:
+				res["reason"] = "texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
 		# (a known cause of a scene's difference, shown as its miss's note: score --notes)
 		if c["key"] in notes and res.get("status") == "differs" and not res.get("reason"):
 			res["reason"] = notes[c["key"]]
@@ -1033,8 +1112,11 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"{DIST_A:g}/255. Where the client places textures anew in each session (its takes differ on more than "
 	f"{VARIES_SHARE * 100:g} % of the pixels), r-object's {FIT_WIN} px windows must also fit the takes at some shift: at "
 	f"most {FIT_FAILING * 100:g} % of them worse than {FIT_K:g} times the client's own fit plus {FIT_A:g}/255, the "
-	f"median at most {FIT_MEDIAN:g} times. The constants were set on earlier recordings and have "
-	"not changed.")
+	f"median at most {FIT_MEDIAN:g} times, and r-object's fine detail there must lie within {DETAIL_LOW:g} times the takes' "
+	f"lowest and {DETAIL_HIGH:g} times their highest. A scene whose takes differ that much for another reason (moving "
+	"content, or content that differs between sessions) is not decided by windows and counts as not matching. The "
+	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
+	"a spot check of the window-fit matches, and are tested on the next recordings.")
 
 
 def client_check(path, results):
@@ -1106,6 +1188,7 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
+			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
 			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source}, keys: [...]}: those scenes' frames from that recording")
