@@ -192,6 +192,10 @@ pub struct Scene {
 	/// (measured in a playtest 2026-10-16: refused, unauthorized and missing Color, Normal and Metalness
 	/// maps all draw; notes/render.md "SurfaceAppearance").
 	pub play: bool,
+	/// Its world was made by a script r-object ran (a `.luau` input), not read from a place or model file. See-through
+	/// parts tied in distance and size draw the one made first on top when a script made them, and the one later in the
+	/// file on top when they were read from one (render: the blended order's ties).
+	pub scripted: bool,
 	/// The folder its job's caller works in ([`load::Document::relative_to`]): r-interface's release program is started
 	/// there (render::r_interface). None: the process's own.
 	pub folder: Option<std::path::PathBuf>,

@@ -1013,6 +1013,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 		{
 			if let Some(playback) = &playback {
 				document.play = playback.play;
+				document.scripted = playback.scripted;
 				document.salt = playback.salt.clone();
 				lent_lighting = scenes.give_lighting(&mut document, playback, lighting_from)?;
 			}
@@ -1072,6 +1073,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 					crate::say(&format!("{FRAME_BY_FRAME} stills of {}'s playback in {} s: `r-object video --times a,b,c --format png` draws moments from one load, about a third of the time each", path.display(), STILL_WINDOW.as_secs()));
 				}
 				document.play = playback.play;
+				document.scripted = playback.scripted;
 				document.salt = playback.salt.clone();
 				lent_lighting = scenes.give_lighting(&mut document, playback, lighting_from)?;
 				let scene = if job.cost.is_some() {

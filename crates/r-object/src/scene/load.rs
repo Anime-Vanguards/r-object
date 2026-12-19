@@ -36,6 +36,8 @@ pub struct Document {
 	/// Drawn as a running game draws it, a recording of play (the playback's `play`): see
 	/// [`super::Scene::play`].
 	pub play: bool,
+	/// Its world was made by a script r-object ran, not read from the file ([`super::Scene::scripted`]).
+	pub scripted: bool,
 	/// The folder its content's relative local paths are read from ([`Document::read_relative_to`]);
 	/// `None`: the process's working directory.
 	pub relative_to: Option<PathBuf>,
@@ -465,7 +467,7 @@ impl Document {
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, seeds: HashMap::new(), play: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, seeds: HashMap::new(), play: false, scripted: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -584,7 +586,7 @@ impl Document {
 				queue.extend(instance.children().iter().copied());
 			}
 		}
-		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), seeds: self.seeds.clone(), play: self.play, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), seeds: self.seeds.clone(), play: self.play, scripted: self.scripted, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Gives the document a Lighting for a playback to change, in place of its own: a copy of

@@ -9729,14 +9729,17 @@ impl Renderer {
 		// in their part does not count, vfx-sibling-order's pairs on parts keeping their sizes' order).
 		// Parts at one distance draw the larger first too (an effect's rings: eight Glass spheres on one
 		// centre, 7.42 to 4.67 studs across in no order in the file, each ring drawn where no smaller
-		// sphere covers it). Parts tied in distance and size draw the one made first over the others, drawn
-		// last: two crossed half-transparent panes on one centre show the first-made one on top whichever
-		// way each is turned and from either side (Studio 0.751, the scene board's `sorting/crossed-SmoothPlastic`,
-		// and its side set `sorting-ties`: made in the other order, turns swapped, seen from the left and the
-		// right). Beams tied in distance keep their order in the file: Studio's order there follows no rule
+		// sphere covers it). Parts tied in distance and size that a script made draw the one made first over
+		// the others, drawn last: two crossed half-transparent panes on one centre show the first-made one on top
+		// whichever way each is turned and from either side (Studio 0.751, the scene board's
+		// `sorting/crossed-SmoothPlastic`, and its side set `sorting-ties`: made in the other order, turns swapped,
+		// seen from the left and the right). Read from a file they tie the other way round, the one later in the
+		// file on top (`sorting/crossed-from-place`, the same panes saved in a place with the blue one first: red on
+		// top in a Studio 0.751 Edit view of the place and in our own automation tool's client, whose children list
+		// blue first). Beams tied in distance keep their order in the file: Studio's order there follows no rule
 		// (beam-ties: the same pairs swap between a head-on and an oblique view)
 		let tie = |blended: &Blended, place: usize| match blended {
-			Blended::Part(draw) => (0, 0.0, -draw.bound.1, -(place as i64)),
+			Blended::Part(draw) => (0, 0.0, -draw.bound.1, if scene.scripted { -(place as i64) } else { place as i64 }),
 			Blended::Decal(_) => (0, 0.0, f32::MAX, 0),
 			Blended::Beam(_) | Blended::Trail(_) => (0, 0.0, 0.0, 0),
 			Blended::Particles(draw) => (1, draw.moved, -prepared.particles.summary(draw.emitter).map_or(0.0, |s| s.largest_size), 0),

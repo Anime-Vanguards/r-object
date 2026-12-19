@@ -1168,6 +1168,7 @@ impl<'a> Builder<'a> {
 	fn document_proven(&self) -> Result<(Document, bool, Option<r_object_assets::FileStamp>)> {
 		let mut document = scene::load::read_bytes(&self.bytes)?;
 		document.play = self.playback.play;
+		document.scripted = self.playback.scripted;
 		document.salt = self.playback.salt.clone();
 		if let Some(select) = self.select {
 			document.select(select)?;
@@ -1594,9 +1595,10 @@ pub fn check_scene_reuse(job: &VideoJob, scenes: &SceneCache, times: &[f32]) -> 
 /// documents (a producer's helpers each read the file again) name their instances by other referents
 /// and never compare equal: the frame is drawn.
 fn same_scene(a: &Scene, b: &Scene) -> bool {
-	let Scene { parts, lights, beams, highlights, kept_glass, particles, trails, guis, skipped_guis: _, environment, materials, warnings: _, lineage, live, setting, time, play, folder: _, live_edits: _, terrain: _, camera: _ } = a;
+	let Scene { parts, lights, beams, highlights, kept_glass, particles, trails, guis, skipped_guis: _, environment, materials, warnings: _, lineage, live, setting, time, play, scripted, folder: _, live_edits: _, terrain: _, camera: _ } = a;
 	*live == b.live
 		&& *play == b.play
+		&& *scripted == b.scripted
 		&& *setting == b.setting
 		&& parts.len() == b.parts.len()
 		&& *environment == b.environment

@@ -1150,7 +1150,12 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		view.view.quality = args.quality;
 		view.view.gui_scale = gui_scale;
 	}
-	let playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &args.enable, disable: &args.disable, changes: Some(&args.changes) })?;
+	let mut playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &args.enable, disable: &args.disable, changes: Some(&args.changes) })?;
+	if script.is_some()
+		&& let Some(recorded) = playback.playback.as_mut()
+	{
+		recorded.scripted = true;
+	}
 	let job = Job {
 		input: args.input,
 		select: args.select,
@@ -1346,6 +1351,11 @@ fn video(mut args: VideoArgs) -> Result<()> {
 	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
 	let view = r_object::render::ViewRequest { width, height, camera, background, msaa: args.msaa, bloom: !args.no_bloom, lod, quality: args.quality, gui_scale, ..Default::default() };
 	let mut playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: None, emit: &args.emit, enable: &args.enable, disable: &args.disable, changes: Some(&args.changes) })?;
+	if script.is_some()
+		&& let Some(recorded) = playback.playback.as_mut()
+	{
+		recorded.scripted = true;
+	}
 	// an effect plays by its emitters' attributes at 0 (`--emit =attributes`),
 	// unless told what it emits (its Lighting's changes or a property's say nothing of that)
 	let emissions = args.playback.is_some() || !args.emit.is_empty() || !args.enable.is_empty() || !args.disable.is_empty();

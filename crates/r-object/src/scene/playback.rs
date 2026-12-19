@@ -86,6 +86,10 @@ pub struct Playback {
 	/// ([`super::Scene::play`]).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub play: bool,
+	/// The recording is of a script r-object ran (a `.luau` input): the world is what the script made, not a file's
+	/// ([`super::Scene::scripted`]).
+	#[serde(skip)]
+	pub scripted: bool,
 	/// The camera the playback was watched through (a recording's camera track: `r-object video
 	/// --camera-track` gives it), each key from its moment until the next: Studio updates only the
 	/// emitters it could draw, so one out of that camera's view neither emits nor ages ([`ViewerKey`]).
