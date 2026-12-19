@@ -903,7 +903,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		return None;
 	}
 	let snaps: [Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6] = Default::default();
-	let (_sky_key, key, tint, atmosphere, glare_light, glare_tint) = super::environment_cache_key(scene, &snaps);
+	let (_sky_key, key, tint, reflected_tint, atmosphere, glare_light, glare_tint) = super::environment_cache_key(scene, &snaps);
 	let lighting = &scene.environment;
 	let built = super::inner_pool().install(|| -> Option<PrewarmedEnvironment> {
 		let faces_res: Vec<anyhow::Result<super::SkyFaceImages>> = sky.skybox.par_iter().map(|uri| super::decode_sky_face(assets, uri, None)).collect();
@@ -987,6 +987,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		});
 		let skybox = upright_tinted.as_deref().unwrap_or(cube_ref);
 		let drawn_final = drawn_cube.as_ref().unwrap_or(if tint.is_some() { cube_ref } else { reflected });
+		// what surfaces reflect takes the time of day's tint once more outside the moon's hours (environment::reflected_tint)
+		let reflected_tinted = reflected_tint.map(|tint| reflected.reflected_under(tint));
+		let reflected = reflected_tinted.as_ref().unwrap_or(reflected);
 
 		let sky_halves = PrewarmedHalves::from_raw(super::cube_to_halves(drawn_final, None), compress);
 		let haze_sky = haze.as_ref().map(|(_, h)| h);
