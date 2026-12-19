@@ -3,11 +3,13 @@
     python tools/board/classes.py --r-object <r-object.exe> --run <name> [--sample tools/board/classes-sample.json]
         [--parallel 2] [--top 5]
 
-Each scene of the sample is drawn four times with the build: as the board draws it, without shadows (Lighting.GlobalShadows
-off), without ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids (--ids). Every pixel past the board's floor
-(the rule in board.py, unchanged) then takes the first class that holds for it:
+Each scene of the sample is drawn four times with the build: as the board draws it, with the sun's shadow lifted (a copy of
+this checkout's shaders/shadow.wgsl whose sun_shade lets all of the sun through, by R_OBJECT_SHADER_DIR: run it from the
+checkout the build was made from), without ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids (--ids).
+GlobalShadows stays as the scene sets it, so what else it switches (the light grid's sky occlusion) stays in every drawing.
+Every pixel past the board's floor (the rule in board.py, unchanged) then takes the first class that holds for it:
 
-    sun shadow   the frame changes by more than 1 level without shadows, not without AO
+    sun shadow   the frame changes by more than 1 level with the sun's shadow lifted, not without AO
     AO           the frame changes by more than 1 level without AO
     open floor   a pixel of the part named Floor (or Baseplate) that neither changes
     sky          no part at the pixel
@@ -39,10 +41,24 @@ FLOOR_NAMES = ("Floor", "Baseplate")
 # the floor are counted apart from the fixable ones (the board's own rule and count are unchanged).
 STEADY_SHARE = 0.02
 VARIANTS = {
-	"noshadow": (["--set", "Lighting.GlobalShadows=false"], None),
+	"noshadow": ([], None),  # (its R_OBJECT_SHADER_DIR is set by sunless_shaders)
 	"noao": ([], {"R_OBJECT_TUNE_AO": "strength=0"}),
 	"ids": (["--ids"], None),
 }
+SUN_SHADE = "fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {\n"
+
+
+def sunless_shaders(folder):
+	"""A shader folder for R_OBJECT_SHADER_DIR holding this checkout's shadow.wgsl with sun_shade letting all of the sun through
+	(the rest of the build's shaders are its own): the drawing the sun-shadow class is read against."""
+	source = Path(__file__).resolve().parents[2] / "crates" / "r-object" / "shaders" / "shadow.wgsl"
+	text = source.read_bytes().decode("utf-8").replace("\r\n", "\n")
+	if text.count(SUN_SHADE) != 1:
+		raise SystemExit(f"classes: {source} has no single `{SUN_SHADE.strip()}` to lift the sun's shadow in")
+	text = text.replace(SUN_SHADE, SUN_SHADE + "\treturn 1.0;\n}\n\nfn sun_shade_as_drawn(position: vec3<f32>, normal: vec3<f32>) -> f32 {\n")
+	folder.mkdir(parents=True, exist_ok=True)
+	(folder / "shadow.wgsl").write_bytes(text.encode("utf-8"))
+	return folder
 
 
 def judge(frames, r):
@@ -136,6 +152,7 @@ def main():
 	missing = [name for name in wanted if name not in by_name]
 	cases = [by_name[name] for name in wanted if name in by_name]
 	runs = {"": board.run_dir(a.run), **{v: board.run_dir(f"{a.run}+{v}") for v in VARIANTS}}
+	VARIANTS["noshadow"] = ([], {"R_OBJECT_SHADER_DIR": str(sunless_shaders(runs["noshadow"] / "shaders"))})
 
 	def draw(job):
 		c, variant = job
