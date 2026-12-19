@@ -598,8 +598,8 @@ const TRUSS_DIAGONAL: (f32, f32) = (1.0 - TRUSS_BEAM * 0.25, 1.0 - TRUSS_BEAM * 
 /// - AlternatingSupports (0): every face, the same seen from outside each: from its top left to its bottom right in
 ///   the first segment (from the axis's negative end, up the axis), the other way in the next, and so on;
 /// - BridgeStyleSupports (1): the two faces across the truss's first cross axis (X for a Y truss), from bottom left to
-///   top right in the first half and the other way in the second, the two faces' diagonals over each other seen
-///   along that axis;
+///   top right in the first half and the other way in the second, the middle segment of an odd count with the second
+///   half, the two faces' diagonals over each other seen along that axis;
 /// - NoSupports (2): none.
 ///
 /// A single segment has no diagonals in any style (a client, 0.747: ten trusses 0.5 to 7 studs long, and the board's
@@ -654,7 +654,7 @@ pub fn truss(segments: u32, axis: usize, style: u32) -> CpuMesh {
 		// top left to bottom right seen from outside
 		let falling = |normal: Vec3| match style {
 			0 => Some(segment % 2 == 0),
-			1 if normal.x != 0.0 => Some((2 * segment >= segments) == (normal.x > 0.0)),
+			1 if normal.x != 0.0 => Some((2 * segment + 1 >= segments) == (normal.x > 0.0)),
 			_ => None,
 		};
 		for normal in [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z] {
@@ -1061,6 +1061,23 @@ mod tests {
 			let point = hit(&alternating, at, direction).expect("a diagonal near the top left");
 			let expected = if segment % 2 == 0 { TRUSS_DIAGONAL.0 } else { -TRUSS_DIAGONAL.1 };
 			assert!((point.z - expected).abs() < 1e-4, "segment {segment}: {point:?}");
+		}
+		// BridgeStyleSupports with an odd count: the middle segment's diagonals run as the second half's (the sim's
+		// audit-part-shapes 2 x 6 x 2 truss, automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4: the -X face's
+		// diagonal meets the front post at the 4-stud ring as at the 6-stud one, a stub r-object lacked there). Seen along
+		// -X from outside +X, near the top of each opening on the +Z side: the near face's diagonal in the middle and last
+		// segments, nothing in the first (its diagonals pass there near the bottom)
+		let odd = truss(3, 1, 1);
+		let size3 = Vec3::new(2.0, 6.0, 2.0);
+		for segment in 0..3 {
+			let top = segment as f32 * 2.0 - 3.0 + 1.75;
+			let point = first_hit(&odd, Vec3::new(2.0, top - 0.2, 0.55) / size3, Vec3::NEG_X).map(|point| point * size3);
+			if segment == 0 {
+				assert!(point.is_none(), "segment 0: {point:?}");
+			} else {
+				let point = point.expect("the near face's diagonal near the top");
+				assert!((point.x - TRUSS_DIAGONAL.0).abs() < 1e-4, "segment {segment}: {point:?}");
+			}
 		}
 		// a single segment: the frame alone
 		let cube = truss(1, 1, 0);
