@@ -5,6 +5,117 @@
 
 use super::recorded_scenes::Shot;
 
+static PART_EDGES: Shot = Shot::installed("audit-part-edges", [0.0, 17.755, 21.159], [0.0, 0.0, 0.0], 50.0);
+
+/// Decides "BasePart.Size at its 0.001 minimum". Points: the part; left of it; right of it; over it. Recording:
+/// automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an install.
+#[test]
+fn part_edges_basepart_size_at_its_0_001_minimum() {
+	PART_EDGES.shows(&[
+		([746, 617], [115.3125, 133.75, 160.75]),
+		([717, 617], [116.5, 134.0, 161.0]),
+		([775, 617], [115.0, 133.0, 160.0]),
+		([739, 593], [115.0, 133.4375, 160.5]),
+	]);
+}
+
+/// Decides "BasePart.Size 0.05 thin plate". Points: its wide side, back upper; its wide side, upper; its wide side, middle;
+/// its wide side, front upper. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's
+/// default sky from an install.
+#[test]
+fn part_edges_basepart_size_0_05_thin_plate() {
+	PART_EDGES.shows(&[
+		([1206, 464], [182.5, 128.0, 60.25]),
+		([1201, 488], [182.4375, 128.0, 60.0]),
+		([1208, 506], [182.4375, 128.0, 60.375]),
+		([1194, 513], [182.5, 128.0, 60.0]),
+	]);
+}
+
+/// Decides "Coplanar plates of two colours". Points: the red plate alone, back; the red plate alone, left; the blue plate
+/// alone, right; the blue plate alone, front; where they meet, left; where they meet, right. Recording:
+/// automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an install.
+#[test]
+fn part_edges_coplanar_plates_of_two_colours() {
+	PART_EDGES.shows(&[
+		([1664, 605], [232.0, 32.5, 40.0625]),
+		([1578, 668], [236.0, 33.9375, 41.0625]),
+		([1826, 692], [21.0, 30.625, 242.0]),
+		([1720, 746], [22.1875, 31.3125, 245.0]),
+		([1645, 658], [232.0, 32.625, 39.9375]),
+		([1758, 703], [236.0, 30.9375, 38.125]),
+	]);
+}
+
+/// Decides "BasePart.CFrame turned 45 degrees on every axis". Points: the stud face, upper; the stud face, lower; the stud
+/// face, left; the upper face; its shadow. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs
+/// Roblox's default sky from an install.
+#[test]
+fn part_edges_basepart_cframe_turned_45_degrees_on_every_axis() {
+	PART_EDGES.shows(&[
+		([2111, 506], [124.9375, 161.8125, 184.8125]),
+		([2170, 618], [117.1875, 153.6875, 177.25]),
+		([2062, 570], [118.25, 154.375, 177.75]),
+		([2245, 430], [157.0, 179.0, 196.0]),
+		([2282, 733], [46.0, 74.125, 110.0]),
+	]);
+}
+
+/// Decides "BasePart.CastShadow false". Points: the part's front, upper; the part's front, lower; the floor where its shadow
+/// would fall; the floor further out. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 4 points differ, most the floor where its shadow would fall: 3.0 too bright"]
+fn part_edges_basepart_castshadow_false() {
+	PART_EDGES.shows(&[
+		([393, 758], [117.0, 153.625, 177.0]),
+		([537, 940], [117.0, 153.75, 177.0]),
+		([749, 1056], [138.0, 151.0, 172.0625]),
+		([793, 1056], [135.9375, 148.5625, 171.0]),
+	]);
+}
+
+/// Decides "BasePart.CastShadow true". Points: the part's front, upper; the part's front, lower; its shadow; its shadow,
+/// further out. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an
+/// install.
+#[test]
+fn part_edges_basepart_castshadow_true() {
+	PART_EDGES.shows(&[
+		([1069, 758], [117.0, 153.125, 177.0]),
+		([1154, 940], [117.0, 153.0625, 177.0]),
+		([1337, 1056], [44.1875, 70.4375, 106.0]),
+		([1381, 1056], [44.125, 70.375, 106.0]),
+	]);
+}
+
+/// Decides "BasePart.Transparency 1 casts no shadow". Points: where the part stands, upper; where the part stands, lower; the
+/// floor where its shadow would fall; the floor further out. Recording:
+/// automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an install.
+#[test]
+fn part_edges_basepart_transparency_1_casts_no_shadow() {
+	PART_EDGES.shows(&[
+		([1778, 758], [21.5625, 30.8125, 241.5]),
+		([1749, 940], [101.9375, 120.875, 151.0]),
+		([1925, 1056], [101.0, 119.25, 150.0625]),
+		([1969, 1056], [101.0, 119.0, 149.9375]),
+	]);
+}
+
+/// Decides "BasePart.Color outside 0-1 (Color3.new(2, 0.5, -1))". Points: top, back left; top, back right; top, front left;
+/// top, front right; front, left; front, right. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn part_edges_basepart_color_outside_0_1_color3_new_2_0_5_minus_1() {
+	PART_EDGES.shows(&[
+		([2235, 839], [231.0, 164.625, 34.4375]),
+		([2379, 839], [231.0, 164.1875, 34.125]),
+		([2289, 940], [231.1875, 164.5, 33.6875]),
+		([2443, 940], [231.0625, 164.25, 33.4375]),
+		([2294, 1050], [182.75, 119.75, 28.0625]),
+		([2449, 1050], [182.8125, 120.125, 28.9375]),
+	]);
+}
+
 static PART_SHAPES: Shot = Shot::installed("audit-part-shapes", [0.0, 26.632, 31.739], [0.0, 0.0, 0.0], 50.0);
 
 /// Decides "PartType.Block at 4x4x4". About Enum.PartType.Block as Part.Shape. Points: top, left; top, right; front, left;
