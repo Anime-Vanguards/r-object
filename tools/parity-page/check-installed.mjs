@@ -35,12 +35,15 @@ export function records(results, scored) {
 	const read = (file) => JSON.parse(readFileSync(join(ROOT, HERE, file), 'utf8'));
 	const documented = read('documented.json');
 	const category = documentedCategory(results, documented, read('probes.json'), read('not-rendered.json'), { scored, partial: true });
-	const needing = (g) => ({ failing: g.failing.filter((c) => c.needs === NEEDS), passing: g.passing.filter((c) => c.needs === NEEDS) });
+	// (a case that did not run is in the group's `notRun` (installed.mjs withInstalled), no longer among its misses: it needs an install
+	// like the ones that ran)
+	const unrun = (g) => (g.notRun ?? []).map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reason }));
+	const needing = (g) => ({ failing: [...g.failing.filter((c) => c.needs === NEEDS), ...unrun(g)], passing: g.passing.filter((c) => c.needs === NEEDS) });
 	return Object.fromEntries(documented.areas.map((area, at) => [groupId(area.id), needing(category.groups[at])]).filter(([, g]) => g.failing.length + g.passing.length));
 }
 
 // Every test of the modules that need an install, as passed: what `records` names the cases from before any has run
-function named(root = ROOT) {
+export function named(root = ROOT) {
 	const results = new Map();
 	const needing = modules(root);
 	for (const [module, file] of docTests(root).filter(([module]) => needing.includes(module))) {
@@ -65,6 +68,8 @@ async function main(argv) {
 	const publicText = await exportedText(ROOT);
 	const installed = loadInstalled({ root: ROOT, pins: {}, sources: sourcesOf(), publicText });
 	const ids = Object.keys(records(named(), null));
+	// (no group at all, with test modules that need an install, is a fault here, never "every group is current")
+	if (!ids.length && modules().length) throw new Error(`${modules().join(', ')} need an install, and no group was found for their cases`);
 	const run = toRun(installed, ids, { all: opts.all, only: opts.group });
 	if (opts.list) {
 		for (const [id, g] of Object.entries(installed?.groups ?? {})) console.log(`current: ${id}: ${Object.keys(g.cases).length} cases (Studio ${g.studio}, ${g.date}, ${g.commit.slice(0, 7)})`);

@@ -194,10 +194,13 @@ export function sourceTests(source) {
 	for (let i = 0; i < lines.length; i++) {
 		if (!/^\s*#\[test\]/.test(lines[i])) continue;
 		let j = i + 1, ignore = null;
-		for (; j < lines.length && /^\s*#\[/.test(lines[j]); j++) {
-			const m = /^\s*#\[ignore(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\]/.exec(lines[j]);
+		const ignoreOf = (line) => {
+			const m = /^\s*#\[ignore(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\]/.exec(line);
 			if (m) ignore = m[1] ?? 'ignored';
-		}
+		};
+		// (the attribute may stand before #[test] as well as after it)
+		for (let k = i - 1; k >= 0 && /^\s*#\[/.test(lines[k]); k--) ignoreOf(lines[k]);
+		for (; j < lines.length && /^\s*#\[/.test(lines[j]); j++) ignoreOf(lines[j]);
 		const fn = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)/.exec(lines[j]);
 		if (!fn) continue;
 		const doc = [];

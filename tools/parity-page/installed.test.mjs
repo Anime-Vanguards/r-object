@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { modules, toRun } from './check-installed.mjs';
+import { modules, named as unplayed, records, toRun } from './check-installed.mjs';
 import { NEEDS_SKY, docTests, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, installedGroup, loadInstalled, readInstalled, withInstalled } from './installed.mjs';
 import { SOURCES, groupId, sourcesOf } from './installed-sources.mjs';
@@ -161,6 +161,18 @@ test('the command runs the groups with no current record, every one, or the one 
 	assert.deepEqual(toRun(installed, ids, { all: true }), ids);
 	assert.deepEqual(toRun(installed, ids, { only: 'documented-materials' }), ['documented-materials']);
 	assert.throws(() => toRun(installed, ids, { only: 'documented-sky' }), /no group documented-sky/);
+});
+
+test('the command finds a group for every test that needs an install before any has run, so a record out of date is made again', () => {
+	const needing = modules(REPO);
+	const wanted = docTests(REPO).filter(([module]) => needing.includes(module)).flatMap(([, file]) => {
+		const source = readFileSync(join(REPO, 'crates/r-object/src', file), 'utf8');
+		return sourceTests(source).filter((t) => !t.ignore && needsInstall(t, source)).map((t) => t.fn.replaceAll('_', ' '));
+	});
+	const found = Object.values(records(unplayed(REPO), null)).flatMap((g) => [...g.failing, ...g.passing]);
+	assert.ok(wanted.length > 0);
+	assert.deepEqual(found.map((c) => c.name).sort(), wanted.sort());
+	assert.ok(found.every((c) => c.needs === NEEDS && c.not_run === true));
 });
 
 test("r-object's sources exist, and every test of its recorded scenes says what its scene needs", () => {
