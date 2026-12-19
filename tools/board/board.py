@@ -352,11 +352,13 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	# is empty, so every Lighting value stays the recording's)
 	if any(s.get("class") == "Clouds" for s in ctx.get("world") or []):
 		args += ["--lighting-from", str(PLACES / "clouds-stage.rbxlx")]
-	# A case's own time, or else, for a case that builds an emitter, the moment the client's take is kept: its kept frame / 60.
+	# A case's own time, or else, for a case that builds an emitter or a GeometryService union, intersection or subtraction, the
+	# moment the client's take is kept: its kept frame / 60.
 	# (12-19, OBJ-DOCS: without it r-object drew the moment the script built the scene, before Fire, Smoke or Sparkles had
-	# emitted anything: 68 of 69 effects scenes drew no particle.) The default is not in the case's key, so the takes stand.
+	# emitted anything: 68 of 69 effects scenes drew no particle. 12-19, OBJ-PARTS: GeometryService's async operations yield, so
+	# at time 0 a CSG case showed its source parts and not the result.) The default is not in the case's key, so the takes stand.
 	time = c.get("time")
-	if time is None and emits(c):
+	if time is None and (emits(c) or (c.get("context") or {}).get("csg")):
 		time = (c["settle"] + 30 * (c["frames"] - 1)) / 60
 	if time is not None:
 		args += ["--time", repr(time)]

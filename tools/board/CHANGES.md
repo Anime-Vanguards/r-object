@@ -2,6 +2,17 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: CSG scenes drawn once GeometryService has built them
+
+Scenes: 223 of 3,122, unchanged (listed apart: 643; a MaterialVariant scene got its second take and is listed apart).
+
+- **CSG drawn at the kept moment.** GeometryService's union, intersection and subtraction yield, so r-object drew the 15
+  mesh-parts CSG scenes at the moment their script ran: the two source parts, not the result. Like the emitter scenes, a case
+  that builds one is now drawn at the moment the client's take is kept (not part of its key, so its takes stand). None match
+  yet: intersections and subtractions come closer (31 % → 14-17 % of pixels past the floor), while the two unions show
+  r-engine's own union mesh (a smaller, faceted ball) and move from 9 % and 24 % to 25 % and 26 %; the source parts had
+  looked closer than the union r-engine builds.
+
 ## 2026-12-19: misses in materials the recorder does not map yet read "texture pending"
 
 Scenes: 223 of 3,119 → 223 of 3,122 (7.1 %; listed apart: 646 → 643).
