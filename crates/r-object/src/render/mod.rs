@@ -1660,6 +1660,7 @@ const JOINT_DISC: (f32, f32, Vec3) = (0.25, 0.8, Vec3::splat(0.1225));
 /// show nothing), and a SpecialMesh of MeshType Sphere, Cylinder or Brick as the Ball, Cylinder and Block do
 /// (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: Plastic parts with studs on top; its Head,
 /// Torso and Wedge, a BlockMesh and a CylinderMesh show none); Hinge, Motor and SteppingMotor are geometry of their own.
+/// A part drawn through a MaterialVariant shows none either ([`PartMaterial::varied`]).
 fn surface_groups(part: &Part) -> u32 {
 	use crate::scene::extract::mesh_type as kind;
 	let primitive = matches!(part.geometry, Geometry::Block | Geometry::Wedge | Geometry::CornerWedge | Geometry::Cylinder | Geometry::Ball | Geometry::Special { mesh_type: kind::SPHERE | kind::CYLINDER | kind::BRICK, .. });
@@ -1785,6 +1786,11 @@ struct PartMaterial {
 	/// Provenance of any local TexturePack files read while resolving this material (empty when no
 	/// local pack was read).
 	pack_proofs: Vec<(String, resources::StampProof)>,
+	/// The part shows a MaterialVariant, its own or its base material's override, in place of the built-in material: a
+	/// Plastic one draws no surface types then, its studs neither (Studio's edit view,
+	/// 3d-surface/audit-material-variants/2026-12-19-182044-061865: three Plastic blocks of a variant and one under
+	/// SetBaseMaterialOverride, each with TopSurface Studs, all smooth).
+	varied: bool,
 }
 
 /// A stable pseudo-random offset in tiles for a part, standing in for the random one Studio picks
@@ -6932,7 +6938,7 @@ impl Renderer {
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{
-			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, pack_proofs, .. } = material;
+			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, lobe, albedo, far, detail, pack_proofs, varied, .. } = material;
 			if detail.is_some() {
 				// a detail map lies in the material's face frame, from its texture offset, maps or none
 				flags |= TEX_MATERIAL;
@@ -7217,7 +7223,7 @@ impl Renderer {
 			let world = part.cframe * local;
 			let model = Mat4::from(world);
 			let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose());
-			let surfaces = if context.surface_maps { surface_groups(part) } else { 0 };
+			let surfaces = if context.surface_maps && !varied { surface_groups(part) } else { 0 };
 			let uv_mode = uv_mode(flags, is_mesh, &part.geometry, surfaces);
 			// the drawn shape's size (a ball's diameter, a cylinder's length and diameter); meshes
 			// project onto the part's box
@@ -11053,6 +11059,7 @@ impl Renderer {
 			far: [0.0; 2],
 			detail: None,
 			pack_proofs: Vec::new(),
+			varied: false,
 		};
 		if params.shading == materials::SHADING_FORCEFIELD {
 			// its mesh's texture shows as a band of its values alone (mesh.wgsl `forcefield_band`), in the part's colour
@@ -11168,6 +11175,7 @@ impl Renderer {
 			// material textures: the part's MaterialVariant (or the base material's override), else
 			// the built-in material's maps; the colour map's texels sRGB-encoded
 			let variant = materials.variant(part.material, &part.material_variant);
+			material.varied = variant.is_some();
 			// (what the variant's colour map's alpha does: set with the map)
 			let mut variant_alpha = 0;
 			// a variant shades as its maps make it, whatever its base material: without a roughness map at 127 / 255 (the

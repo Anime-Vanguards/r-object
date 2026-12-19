@@ -1,7 +1,8 @@
-//! Materials against recordings of an unmodified Studio through its public API (studio-harness, Studio 0.751.630.7511057), at
-//! graphics quality level 21: one test a recorded case, its levels the recording's own, unrounded (recorded_scenes.rs draws
-//! each scene and says how a point is read; recorded_faces.rs how a block is judged whose texture Studio places differently
-//! each time). Written by a script from the recordings: change r-object, not a level.
+//! Materials against recordings of an unmodified Studio through its public API (studio-harness, Studio 0.751.630.7511057;
+//! audit-material-variants 0.751.0.7511587), at graphics quality level 21: one test a recorded case, its levels the
+//! recording's own, unrounded (recorded_scenes.rs draws each scene and says how a point is read; recorded_faces.rs how a block
+//! is judged whose texture Studio places differently each time). Written by a script from the recordings: change r-object, not
+//! a level.
 
 use super::recorded_faces::shows_faces;
 use super::recorded_scenes::Shot;
@@ -1975,4 +1976,212 @@ fn materials_realistic_pre_2022_large_5_material_wood_lightingstyle_realistic_pr
 #[ignore = "undecided: can't be told from noise (top)"]
 fn materials_realistic_pre_2022_large_5_material_woodplanks_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_5, "audit-materials-realistic-pre-2022-large-5 | Material.WoodPlanks, LightingStyle Realistic (pre-2022 materials)");
+}
+
+static MATERIAL_VARIANTS: Shot = Shot::installed("audit-material-variants", [0.0, 26.632, 31.739], [0.0, 0.0, 0.0], 50.0);
+
+/// Decides "MaterialVariant on Plastic, MaterialPattern Regular, StudsPerTile 1". Points: top, back left; top, back right;
+/// top, front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 6 of its 6 points differ, most front, right: 3.4 too bright"]
+fn material_variants_materialvariant_on_plastic_materialpattern_regular_studspertile_1() {
+	MATERIAL_VARIANTS.shows(&[
+		([1077, 521], [172.375, 176.875, 185.125]),
+		([1149, 521], [172.5, 177.3125, 185.6875]),
+		([1065, 559], [171.75, 177.0, 185.5625]),
+		([1140, 559], [171.75, 176.9375, 185.375]),
+		([1064, 612], [83.1875, 108.4375, 126.1875]),
+		([1139, 612], [84.0625, 109.375, 127.1875]),
+	]);
+}
+
+/// Decides "MaterialVariant on Plastic, MaterialPattern Regular, StudsPerTile 10". Points: top, back left; top, back right;
+/// top, front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most top, back right: 3.7 too bright"]
+fn material_variants_materialvariant_on_plastic_materialpattern_regular_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1295, 521], [168.6875, 176.0, 186.6875]),
+		([1367, 521], [162.6875, 160.375, 168.375]),
+		([1290, 559], [178.1875, 172.375, 179.875]),
+		([1365, 559], [182.0625, 190.3125, 201.5]),
+		([1289, 612], [93.8125, 122.875, 144.3125]),
+		([1365, 612], [83.8125, 97.4375, 113.625]),
+	]);
+}
+
+/// Decides "MaterialVariant on Plastic, MaterialPattern Organic, StudsPerTile 10". Points: top, back left; top, back right;
+/// top, front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+fn material_variants_materialvariant_on_plastic_materialpattern_organic_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1513, 521], [146.25, 153.5625, 160.25]),
+		([1585, 521], [136.5625, 141.75, 147.5]),
+		([1515, 559], [170.6875, 169.5, 179.25]),
+		([1590, 559], [165.625, 169.0625, 175.3125]),
+		([1515, 612], [74.9375, 96.375, 110.5625]),
+		([1591, 612], [85.0625, 100.5, 117.875]),
+	]);
+}
+
+/// Decides "MaterialVariant on Wood, MaterialPattern Regular, StudsPerTile 1". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most front, left: 3.1 too bright"]
+fn material_variants_materialvariant_on_wood_materialpattern_regular_studspertile_1() {
+	MATERIAL_VARIANTS.shows(&[
+		([1731, 521], [171.0625, 175.8125, 184.125]),
+		([1803, 521], [170.9375, 176.0625, 184.25]),
+		([1740, 559], [170.25, 175.6875, 184.1875]),
+		([1815, 559], [170.0625, 175.5, 183.875]),
+		([1741, 612], [84.5625, 109.6875, 127.375]),
+		([1816, 612], [84.3125, 109.5625, 127.375]),
+	]);
+}
+
+/// Decides "MaterialVariant on Wood, MaterialPattern Regular, StudsPerTile 10". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 3 of its 6 points differ, most front, right: 3.7 too bright"]
+fn material_variants_materialvariant_on_wood_materialpattern_regular_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1038, 645], [168.9375, 175.5625, 186.0625]),
+		([1118, 645], [161.0625, 161.25, 170.0625]),
+		([1023, 693], [178.5625, 172.0625, 179.5625]),
+		([1107, 693], [184.6875, 192.75, 203.25]),
+		([1022, 751], [103.625, 134.75, 156.375]),
+		([1106, 751], [93.0, 106.6875, 123.9375]),
+	]);
+}
+
+/// Decides "MaterialVariant on Wood, MaterialPattern Organic, StudsPerTile 10". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most front, right: 2.6 too bright"]
+fn material_variants_materialvariant_on_wood_materialpattern_organic_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1279, 645], [148.6875, 157.625, 164.5625]),
+		([1360, 645], [130.3125, 136.3125, 141.5625]),
+		([1273, 693], [176.75, 174.0625, 183.9375]),
+		([1357, 693], [172.6875, 175.8125, 182.3125]),
+		([1273, 751], [85.3125, 107.875, 123.0]),
+		([1356, 751], [93.3125, 110.3125, 128.875]),
+	]);
+}
+
+/// Decides "MaterialVariant on Slate, MaterialPattern Regular, StudsPerTile 1". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most front, right: 3.3 too bright"]
+fn material_variants_materialvariant_on_slate_materialpattern_regular_studspertile_1() {
+	MATERIAL_VARIANTS.shows(&[
+		([1520, 645], [171.875, 177.3125, 185.75]),
+		([1601, 645], [171.375, 176.625, 184.875]),
+		([1523, 693], [172.5625, 177.8125, 185.8125]),
+		([1607, 693], [172.0625, 177.3125, 185.375]),
+		([1524, 751], [92.4375, 118.6875, 136.3125]),
+		([1607, 751], [92.1875, 118.125, 135.9375]),
+	]);
+}
+
+/// Decides "MaterialVariant on Slate, MaterialPattern Regular, StudsPerTile 10". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 3 of its 6 points differ, most front, right: 3.5 too bright"]
+fn material_variants_materialvariant_on_slate_materialpattern_regular_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1762, 645], [167.875, 174.25, 185.1875]),
+		([1842, 645], [160.375, 160.8125, 170.625]),
+		([1773, 693], [175.9375, 168.5625, 176.4375]),
+		([1857, 693], [179.3125, 189.125, 200.8125]),
+		([1774, 751], [103.75, 134.1875, 155.3125]),
+		([1858, 751], [94.3125, 108.1875, 125.1875]),
+	]);
+}
+
+/// Decides "MaterialVariant on Slate, MaterialPattern Organic, StudsPerTile 10". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most front, right: 2.5 too bright"]
+fn material_variants_materialvariant_on_slate_materialpattern_organic_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([990, 799], [147.625, 156.75, 163.875]),
+		([1080, 799], [128.1875, 134.1875, 138.4375]),
+		([972, 859], [178.8125, 175.1875, 184.0]),
+		([1065, 859], [173.3125, 175.625, 181.1875]),
+		([970, 925], [94.375, 117.6875, 132.4375]),
+		([1064, 925], [103.375, 120.0, 138.875]),
+	]);
+}
+
+/// Decides "MaterialVariant on Metal, MaterialPattern Regular, StudsPerTile 1". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.1 too bright"]
+fn material_variants_materialvariant_on_metal_materialpattern_regular_studspertile_1() {
+	MATERIAL_VARIANTS.shows(&[
+		([1260, 799], [171.75, 177.3125, 185.6875]),
+		([1350, 799], [171.75, 177.1875, 185.625]),
+		([1253, 859], [172.25, 177.4375, 185.6875]),
+		([1346, 859], [172.0625, 177.75, 186.125]),
+		([1252, 925], [103.3125, 130.5, 149.0625]),
+		([1346, 925], [103.3125, 130.5625, 148.875]),
+	]);
+}
+
+/// Decides "MaterialVariant on Metal, MaterialPattern Regular, StudsPerTile 10". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+fn material_variants_materialvariant_on_metal_materialpattern_regular_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1530, 799], [179.75, 185.4375, 197.125]),
+		([1620, 799], [165.125, 164.0625, 173.5]),
+		([1534, 859], [176.3125, 169.25, 177.3125]),
+		([1627, 859], [180.375, 190.3125, 202.0625]),
+		([1534, 925], [115.125, 147.3125, 168.75]),
+		([1628, 925], [105.125, 119.5625, 137.3125]),
+	]);
+}
+
+/// Decides "MaterialVariant on Metal, MaterialPattern Organic, StudsPerTile 10". Points: top, back left; top, back right; top,
+/// front left; top, front right; front, left; front, right. Recording:
+/// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, back left: 2.1 too dark"]
+fn material_variants_materialvariant_on_metal_materialpattern_organic_studspertile_10() {
+	MATERIAL_VARIANTS.shows(&[
+		([1800, 799], [143.8125, 154.0, 161.6875]),
+		([1890, 799], [124.5625, 130.5625, 135.4375]),
+		([1815, 859], [175.0, 171.375, 181.1875]),
+		([1908, 859], [169.8125, 172.5, 178.375]),
+		([1816, 925], [97.0625, 120.3125, 135.3125]),
+		([1910, 925], [106.3125, 122.1875, 140.4375]),
+	]);
+}
+
+/// Decides "MaterialService:SetBaseMaterialOverride(Plastic)". Points: top, back left; top, back right; top, front left; top,
+/// front right; front, left; front, right. Recording: 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 4 of its 6 points differ, most top, back left: 4.9 too bright"]
+fn material_variants_materialservice_setbasematerialoverride_plastic() {
+	MATERIAL_VARIANTS.shows(&[
+		([929, 994], [180.875, 178.375, 185.3125]),
+		([1032, 994], [155.4375, 165.0625, 172.9375]),
+		([905, 1072], [173.75, 173.4375, 179.0]),
+		([1012, 1072], [142.0625, 146.375, 152.875]),
+		([903, 1148], [79.9375, 103.6875, 118.125]),
+		([1011, 1148], [99.6875, 120.0625, 134.4375]),
+	]);
 }

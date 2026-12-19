@@ -611,6 +611,31 @@ fn a_parts_material_variant_replaces_its_default_material() {
 	alike("a name of another material's variant", shown("Wooden", false), painted([255; 3]), 2);
 }
 
+/// A Plastic part shown through a MaterialVariant, its own or its base material's override, draws none of its surface types: Studio
+/// draws such blocks with TopSurface Studs smooth (3d-surface/audit-material-variants/2026-12-19-182044-061865). The built-in Plastic
+/// keeps its studs, and so does a part naming a variant there is none of.
+#[test]
+fn a_plastic_part_shown_through_a_variant_draws_no_studs() {
+	const STUDS: u32 = 3;
+	let shown = |variant: &str, overridden: bool, surface: u32| {
+		let mut place = Place::new().variant("Red", "Plastic", |builder| map(builder, "ColorMap", RED));
+		if overridden {
+			place = place.serving("PlasticName", "Red");
+		}
+		let part = place.block("Plastic", variant, Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [255; 3], 0.0);
+		for face in ["FrontSurface", "BackSurface"] {
+			place.dom.get_by_ref_mut(part).unwrap().properties.insert(rbx_dom_weak::ustr(face), Enum::from_u32(surface).into());
+		}
+		bench().bare(&place.scene(high_sun)).rgba
+	};
+	for (what, variant, overridden) in [("the built-in material", "", false), ("no such variant", "Green", false)] {
+		assert_ne!(shown(variant, overridden, STUDS), shown(variant, overridden, 0), "{what}: no studs drawn");
+	}
+	for (what, variant, overridden) in [("its own variant", "Red", false), ("the override", "", true), ("no such variant, the override", "Green", true)] {
+		assert!(shown(variant, overridden, STUDS) == shown(variant, overridden, 0), "{what}: studs drawn");
+	}
+}
+
 /// MaterialService.Use2022Materials: "When it's false, built-in materials use the material pack before 2022. When it's true, built-in
 /// materials use the material pack released in 2022." A Brick part shows the ColorMap of the pack the place picks.
 #[test]
