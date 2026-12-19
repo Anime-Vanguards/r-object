@@ -1084,7 +1084,7 @@ mod tests {
 		use rbx_dom_weak::types::{Attributes, Enum, Variant};
 		use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
-		let read_with = |place: bool, technology: Option<u32>, marker: bool, saved: &[InstanceBuilder]| {
+		let read_with = |place: bool, technology: Option<u32>, marker: bool, saved: Vec<InstanceBuilder>| {
 			let mut lighting = InstanceBuilder::new("Lighting").with_property("LightingStyle", Variant::Enum(Enum::from_u32(0))).with_property("PrioritizeLightingQuality", true);
 			if let Some(technology) = technology {
 				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
@@ -1093,7 +1093,7 @@ mod tests {
 				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", true));
 			}
 			for child in saved {
-				lighting = lighting.with_child(child.clone());
+				lighting = lighting.with_child(child);
 			}
 			let mut root = InstanceBuilder::new("DataModel").with_child(lighting);
 			if place {
@@ -1110,16 +1110,17 @@ mod tests {
 			(children, environment.effects, environment.brightness)
 		};
 		// a Compatibility place whose Lighting saves `lighting`'s properties beside Technology 2: its Brightness as drawn
-		let read_with_lighting = |lighting: InstanceBuilder| -> f32 {
+		let read_with_lighting = |lighting: InstanceBuilder| -> (f32, f32) {
 			let lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(2)));
 			let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(lighting).with_child(InstanceBuilder::new("Workspace")));
 			let mut bytes = Vec::new();
 			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
-			crate::scene::extract::environment(&super::read_bytes(&bytes).unwrap()).unwrap().brightness
+			let environment = crate::scene::extract::environment(&super::read_bytes(&bytes).unwrap()).unwrap();
+			(environment.brightness, environment.exposure_compensation)
 		};
-		let disabled_bloom = InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Enabled", false).with_property("Intensity", 0.4f32);
+		let disabled_bloom = || InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Enabled", false).with_property("Intensity", 0.4f32);
 		let read = |place: bool, technology: Option<u32>, marker: bool, saved_bloom: bool| {
-			let (children, effects, _) = read_with(place, technology, marker, if saved_bloom { std::slice::from_ref(&disabled_bloom) } else { &[] });
+			let (children, effects, _) = read_with(place, technology, marker, if saved_bloom { vec![disabled_bloom()] } else { Vec::new() });
 			(children, effects)
 		};
 		let added = vec![PostEffect::ColorGrading { tonemapper: 1 }, PostEffect::Bloom { intensity: 0.0, size: 24.0, threshold: 0.95 }];
@@ -1138,43 +1139,104 @@ mod tests {
 			assert_eq!(read(true, Some(technology), false, false).0, Vec::<String>::new(), "Technology {technology}");
 		}
 		// a saved enabled BloomEffect and ColorGradingEffect: both kept, no pair, the ColorGradingEffect's preset 0 read as Retro
-		let saved = [
+		let saved = vec![
 			InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32),
 			InstanceBuilder::new("ColorGradingEffect").with_name("SavedGrading").with_property("TonemapperPreset", Enum::from_u32(0)),
 		];
-		let (children, effects, _) = read_with(true, Some(2), false, &saved);
+		let (children, effects, _) = read_with(true, Some(2), false, saved);
 		assert_eq!(children, ["SavedBloom", "SavedGrading"]);
 		assert_eq!(effects, vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]);
 		// each of Studio's single-effect places: what is kept, made Retro and added
 		let grading = |enabled: bool| InstanceBuilder::new("ColorGradingEffect").with_name("SavedGrading").with_property("Enabled", enabled).with_property("TonemapperPreset", Enum::from_u32(0));
-		let enabled_bloom = InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32);
-		let correction = InstanceBuilder::new("ColorCorrectionEffect").with_name("SavedCorrection").with_property("Brightness", 0.1f32);
+		let enabled_bloom = || InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32);
+		let correction = || InstanceBuilder::new("ColorCorrectionEffect").with_name("SavedCorrection").with_property("Brightness", 0.1f32);
 		let bloom_added = PostEffect::Bloom { intensity: 0.0, size: 24.0, threshold: 0.95 };
 		for (label, saved, children, effects) in [
 			("an enabled ColorGrading", vec![grading(true)], vec!["Bloom", "SavedGrading"], vec![PostEffect::ColorGrading { tonemapper: 1 }, bloom_added.clone()]),
 			("a disabled ColorGrading", vec![grading(false)], vec!["Bloom", "SavedGrading"], vec![PostEffect::ColorGrading { tonemapper: 1 }, bloom_added.clone()]),
-			("an enabled Bloom", vec![enabled_bloom.clone()], vec!["ColorGrading", "SavedBloom"], vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]),
+			("an enabled Bloom", vec![enabled_bloom()], vec!["ColorGrading", "SavedBloom"], vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]),
 		] {
-			let (got, drawn, _) = read_with(true, Some(2), false, &saved);
+			let (got, drawn, _) = read_with(true, Some(2), false, saved);
 			assert_eq!(got, children, "{label}");
 			assert_eq!(drawn, effects, "{label}");
 		}
-		let (got, _, _) = read_with(true, Some(2), false, &[correction]);
+		let (got, _, _) = read_with(true, Some(2), false, vec![correction()]);
 		assert_eq!(got, ["Bloom", "ColorGrading", "SavedCorrection"], "a ColorCorrection counts for neither");
 		// Brightness: unsaved (1 in such a file) and 1 saved become 1.98125; another Technology's and the marker's keep theirs
-		assert!((read_with(true, Some(2), false, &[]).2 - 1.98125).abs() < 1e-5);
-		assert!((read_with(true, None, false, &[]).2 - 1.98125).abs() < 1e-5);
-		// the published conversion at Studio's two read points, and a saved Brightness at another exposure kept
+		assert!((read_with(true, Some(2), false, Vec::new()).2 - 1.98125).abs() < 1e-5);
+		assert!((read_with(true, None, false, Vec::new()).2 - 1.98125).abs() < 1e-5);
+		// the published conversion at every point of Studio's grid, at every exposure, and the exposure made 0
 		let at = |brightness: f32, exposure: f32| {
 			let lighting = InstanceBuilder::new("Lighting").with_property("Brightness", brightness).with_property("ExposureCompensation", exposure);
 			read_with_lighting(lighting)
 		};
-		assert!((crate::scene::environment::compatibility_brightness(1.0) - 1.98125).abs() < 1e-5);
-		assert!((crate::scene::environment::compatibility_brightness(2.5) - 3.135266).abs() < 1e-5);
-		assert!((at(2.5, 0.0) - 3.135266).abs() < 1e-5);
-		assert_eq!(at(2.5, 0.5), 2.5);
-		assert_eq!(read_with(true, Some(2), true, &[]).2, crate::scene::Environment::default().brightness);
-		assert_eq!(read_with(true, Some(1), false, &[]).2, crate::scene::Environment::default().brightness);
+		for (saved, read) in [(0.5, 0.560_574_3), (1.0, 1.981_249_2), (2.0, 3.133_386_4), (2.5, 3.135_266), (3.0, 3.135_266)] {
+			assert!((crate::scene::environment::compatibility_brightness(saved) - read).abs() < 1e-6, "{saved}");
+			for exposure in [-1.0, 0.0, 0.5] {
+				assert!((at(saved, exposure).0 - read).abs() < 1e-6, "{saved} at {exposure}");
+				assert_eq!(at(saved, exposure).1, 0.0, "{saved} at {exposure}");
+			}
+		}
+		assert_eq!(read_with(true, Some(2), true, Vec::new()).2, crate::scene::Environment::default().brightness);
+		assert_eq!(read_with(true, Some(1), false, Vec::new()).2, crate::scene::Environment::default().brightness);
+	}
+
+	/// The attributes Studio leaves on a Lighting it migrates (environment::migrate_lighting_style, migrate_compatibility): the
+	/// marker and the file's Technology on every place (Legacy recorded as 1, none saved as 2), and on a Compatibility place the
+	/// Brightness and ExposureCompensation it had and RBX_LightingCompatibilityMigrated. A Voxel place gets no backups; a place
+	/// with the marker keeps its attributes as saved.
+	#[test]
+	fn a_migrated_lighting_gets_studios_attributes() {
+		use rbx_dom_weak::types::{Attributes, Enum, Variant};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+		let attributes = |technology: Option<u32>, saved: &[(&str, f32)], marker: bool| -> Vec<(String, String)> {
+			let mut lighting = InstanceBuilder::new("Lighting");
+			if let Some(technology) = technology {
+				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
+			}
+			for &(name, value) in saved {
+				lighting = lighting.with_property(name, value);
+			}
+			if marker {
+				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", true));
+			}
+			let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(lighting).with_child(InstanceBuilder::new("Workspace")));
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
+			let document = super::read_bytes(&bytes).unwrap();
+			let lighting = document.dom.get_by_ref(document.lighting.unwrap()).unwrap();
+			let mut out: Vec<(String, String)> = match lighting.properties.get(&rbx_dom_weak::ustr("Attributes")) {
+				Some(Variant::Attributes(attributes)) => attributes.iter().map(|(name, value)| (name.clone(), format!("{value:?}"))).collect(),
+				_ => Vec::new(),
+			};
+			out.sort();
+			out
+		};
+		let pairs = |items: &[(&str, &str)]| -> Vec<(String, String)> {
+			let mut out: Vec<(String, String)> = items.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+			out.sort();
+			out
+		};
+		let compatibility = |brightness: &str, exposure: &str, original: &str| {
+			pairs(&[
+				("RBX_BackupBrightness", brightness),
+				("RBX_BackupExposureCompensation", exposure),
+				("RBX_LightingCompatibilityMigrated", "Bool(true)"),
+				("RBX_LightingTechnologyUnifiedMigration", "Bool(true)"),
+				("RBX_OriginalTechnologyOnFileLoad", original),
+			])
+		};
+		assert_eq!(attributes(Some(2), &[], false), compatibility("Float64(1.0)", "Float64(0.0)", "Float64(2.0)"));
+		assert_eq!(attributes(None, &[], false), compatibility("Float64(1.0)", "Float64(0.0)", "Float64(2.0)"));
+		assert_eq!(attributes(Some(2), &[("Brightness", 2.5), ("ExposureCompensation", 0.5)], false), compatibility("Float64(2.5)", "Float64(0.5)", "Float64(2.0)"));
+		let plain = |original: &str| pairs(&[("RBX_LightingTechnologyUnifiedMigration", "Bool(true)"), ("RBX_OriginalTechnologyOnFileLoad", original)]);
+		assert_eq!(attributes(Some(1), &[("Brightness", 3.0), ("ExposureCompensation", 0.5)], false), plain("Float64(1.0)"));
+		assert_eq!(attributes(Some(0), &[], false), plain("Float64(1.0)"), "Legacy recorded as Voxel");
+		assert_eq!(attributes(Some(3), &[], false), plain("Float64(3.0)"));
+		assert_eq!(attributes(Some(4), &[], false), plain("Float64(4.0)"));
+		assert_eq!(attributes(Some(5), &[], false), plain("Float64(5.0)"));
+		assert_eq!(attributes(Some(2), &[], true), pairs(&[("RBX_LightingTechnologyUnifiedMigration", "Bool(true)")]), "the marker");
 	}
 
 	/// What an archive's reader could not give back is a note on the document and the first of its

@@ -96,7 +96,25 @@ pub(crate) fn migrate_lighting_style(lighting: &mut Instance) -> Option<u32> {
 	};
 	lighting.properties.insert(rbx_dom_weak::ustr("LightingStyle"), Variant::Enum(Enum::from_u32(style)));
 	lighting.properties.insert(rbx_dom_weak::ustr("PrioritizeLightingQuality"), Variant::Bool(prioritize_quality));
+	// (Studio leaves on the Lighting it migrates (edit view, 0.751.0.7511587): RBX_LightingTechnologyUnifiedMigration true and
+	// RBX_OriginalTechnologyOnFileLoad, the file's Technology (Legacy recorded as 1, a Lighting saving none as 2), on every place; on a
+	// Compatibility place also RBX_BackupBrightness and RBX_BackupExposureCompensation, the values it had before (1 and 0 where it saved
+	// none), and RBX_LightingCompatibilityMigrated true. A Voxel place gets no backups.)
+	set_attribute(lighting, MIGRATED_LIGHTING, Variant::Bool(true));
+	set_attribute(lighting, "RBX_OriginalTechnologyOnFileLoad", Variant::Float64(f64::from(if technology == 0 { 1 } else { technology })));
 	Some(technology)
+}
+
+/// Sets attribute `name` of `instance` to `value`, beside the attributes it has.
+fn set_attribute(instance: &mut Instance, name: &str, value: rbx_dom_weak::types::Variant) {
+	use rbx_dom_weak::types::{Attributes, Variant};
+	let key = rbx_dom_weak::ustr("Attributes");
+	let mut attributes = match instance.properties.remove(&key) {
+		Some(Variant::Attributes(attributes)) => attributes,
+		_ => Attributes::new(),
+	};
+	attributes.insert(name.to_string(), value);
+	instance.properties.insert(key, Variant::Attributes(attributes));
 }
 
 /// `Enum.Technology.Compatibility`'s value.
@@ -113,9 +131,9 @@ pub(crate) const TECHNOLOGY_COMPATIBILITY: u32 = 2;
 ///   disabled one it keeps;
 /// - what is added comes after the saved children, the ColorGradingEffect first; other children (a ColorCorrectionEffect) do not
 ///   count and are kept (a Sky is not read);
-/// - at ExposureCompensation 0, Brightness becomes [`compatibility_brightness`] of it (an unsaved Brightness reads 1 in such a
-///   file): 1 reads 1.98125 and 2.5 reads 3.135266 in Studio, as the conversion gives them. At another ExposureCompensation, which
-///   the posts leave out, it keeps its own until Studio is read there (tech-reads2's grid).
+/// - Brightness becomes [`compatibility_brightness`] of it (an unsaved Brightness reads 1 in such a file) and ExposureCompensation
+///   0, whatever it saved: Studio's grid of saved Brightness 0.5, 1, 2, 2.5 and 3 at ExposureCompensation -1, 0 and 0.5 reads
+///   0.5605743, 1.9812492, 3.1333864, 3.135266 and 3.135266 at every exposure, as the conversion gives them, and 0 for the exposure.
 pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: rbx_dom_weak::types::Ref) {
 	use rbx_dom_weak::types::{Enum, Variant};
 	let Some(instance) = dom.get_by_ref(lighting) else {
@@ -126,10 +144,12 @@ pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: r
 	let enabled_bloom = children.iter().any(|child| child.class == "BloomEffect" && props::bool(child, "Enabled", true));
 	let brightness = props::f32(instance, "Brightness", 1.0);
 	let exposure = props::f32(instance, "ExposureCompensation", 0.0);
-	if exposure == 0.0 {
-		if let Some(instance) = dom.get_by_ref_mut(lighting) {
-			instance.properties.insert(rbx_dom_weak::ustr("Brightness"), Variant::Float32(compatibility_brightness(brightness)));
-		}
+	if let Some(instance) = dom.get_by_ref_mut(lighting) {
+		instance.properties.insert(rbx_dom_weak::ustr("Brightness"), Variant::Float32(compatibility_brightness(brightness)));
+		instance.properties.insert(rbx_dom_weak::ustr("ExposureCompensation"), Variant::Float32(0.0));
+		set_attribute(instance, "RBX_BackupBrightness", Variant::Float64(f64::from(brightness)));
+		set_attribute(instance, "RBX_BackupExposureCompensation", Variant::Float64(f64::from(exposure)));
+		set_attribute(instance, "RBX_LightingCompatibilityMigrated", Variant::Bool(true));
 	}
 	let [added_grading, added_bloom] = compatibility_effects();
 	match grading.and_then(|grading| dom.get_by_ref_mut(grading)) {
