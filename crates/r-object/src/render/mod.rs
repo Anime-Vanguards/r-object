@@ -1889,6 +1889,8 @@ struct SkyFaceImages {
 	radiance: environment::SkyFace,
 	light: environment::SkyFace,
 	blocks: Option<Vec<Vec<u8>>>,
+	/// A BC1 image's levels under the first as RGBA8 texels, for a GPU that can't take its blocks ([`sky_texel_levels`])
+	below: Option<Vec<Vec<u8>>>,
 	width: u32,
 	height: u32,
 	/// True when the face is remote or its local file bytes were proven to match its snapshot.
@@ -1970,8 +1972,29 @@ fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(s
 	};
 	let (width, height) = (image.width, image.height);
 	let rgba = std::mem::take(&mut image.levels[0]);
+	let below = blocks.is_some().then(|| image.levels.split_off(1));
 	let face = environment::SkyFace { width, height, pixels: environment::SkyPixels::Texels { rgba, radiance: table } };
-	Ok(SkyFaceImages { radiance: face, light, blocks, width, height, verified })
+	Ok(SkyFaceImages { radiance: face, light, blocks, below, width, height, verified })
+}
+
+/// Six skybox faces as RGBA8 levels, [level][face], from the first of at most SKY_IMAGE_TEXELS a side, with that level's size:
+/// the images' own smaller levels where all six are square, of one size and have as many (`below`: BC1 images, the levels the
+/// GPU reads of their blocks, so the sky is the same in either form), box-filtered ones otherwise.
+fn sky_texel_levels(images: &[&[u8]], below: Vec<Option<Vec<Vec<u8>>>>, sizes: &[(u32, u32)], width: u32, height: u32) -> (u32, u32, Vec<Vec<Vec<u8>>>) {
+	let alike = width == height && sizes.iter().all(|size| *size == (width, height));
+	let own: Option<Vec<Vec<Vec<u8>>>> = below.into_iter().collect();
+	let Some(own) = own.filter(|faces| alike && faces.iter().all(|face| face.len() == faces[0].len())) else {
+		return build_sky_rgba_mips(images, width, height);
+	};
+	let count = own[0].len() + 1;
+	let first = (0..count).find(|&level| (width >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0);
+	let levels = (first..count)
+		.map(|level| match level {
+			0 => images.iter().map(|face| face.to_vec()).collect(),
+			_ => own.iter().map(|face| face[level - 1].clone()).collect(),
+		})
+		.collect();
+	((width >> first).max(1), (height >> first).max(1), levels)
 }
 
 /// Box-filters six skybox RGBA8 faces down to mip levels starting at `<= SKY_IMAGE_TEXELS`.
@@ -2072,8 +2095,10 @@ struct SkyImages {
 	rotation: glam::Mat3,
 	tint: Option<(Vec3, Vec3)>,
 	atmosphere: Option<environment::AtmosphereParams>,
-	/// The default sky's square block images, which a cube's seamless filtering blends where two meet (sky.wgsl
-	/// `skybox`); images stretched over their faces are each sampled on their own, edges clamped.
+	/// The default sky's own images (Sky::default's six sky512 files), blocks or texels alike: a cube's seamless filtering
+	/// blends them where two meet (sky.wgsl `skybox`). A custom sky's images, square or not, are each sampled on their own,
+	/// edges clamped: Studio draws a custom sky of six square 256 x 256 images with a step at its seams
+	/// (lane-sky-seam-custom-square).
 	seamless: bool,
 }
 
@@ -2180,7 +2205,7 @@ struct SkyBase {
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
 	/// light and the Atmosphere's fade read (environment_maps)
 	upright: Option<(environment::CubeImage, environment::CubeImage)>,
-	/// The sky pass's images, their size in bytes, and whether they are the seamless square blocks (SkyImages::seamless)
+	/// The sky pass's images, their size in bytes, and whether they are the default sky's own (SkyImages::seamless)
 	images: Option<(wgpu::TextureView, u64, bool)>,
 	bytes: u64,
 	/// True when every local skybox face was proven to match its snapshot (`false` if any moved).
@@ -2250,6 +2275,9 @@ pub struct Renderer {
 	pub assets: r_object_assets::Assets,
 	inner: Arc<RendererInner>,
 	stream: Option<Arc<streaming::Loads>>,
+	/// Whether the sky pass takes BC1 skybox images as their blocks: the GPU's BC support, which a test can turn off
+	/// ([`Renderer::without_sky_blocks`]) to draw them as texels, as a GPU without BC compression does.
+	sky_blocks: bool,
 }
 
 struct CachedCostMesh {
@@ -3586,6 +3614,14 @@ pub(crate) fn test_gpu() -> Arc<Gpu> {
 }
 
 impl Renderer {
+	/// This renderer drawing skybox images as texels whatever the GPU supports: the form a GPU without BC compression
+	/// draws them in (sky_image_tests).
+	#[cfg(test)]
+	pub(crate) fn without_sky_blocks(mut self) -> Self {
+		self.sky_blocks = false;
+		self
+	}
+
 	pub fn new(gpu: Arc<Gpu>, assets: r_object_assets::Assets) -> Result<Self> {
 		r_object_assets::set_stand_ins(own_art::file);
 		Self::new_with_prewarm(gpu, assets, None)
@@ -3872,6 +3908,7 @@ impl Renderer {
 			prewarm.textures.get_mut().clear();
 		}
 		Ok(Self {
+			sky_blocks: gpu.supports_bc(),
 			gpu,
 			assets,
 			stream: None,
@@ -4086,7 +4123,7 @@ impl Renderer {
 	/// A view of this renderer sharing the GPU device, pipelines and every GPU cache, using `assets`
 	/// for asset lookups (e.g. an offline handle on one shared render service).
 	pub fn with_assets(&self, assets: r_object_assets::Assets) -> Self {
-		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None }
+		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None, sky_blocks: self.sky_blocks }
 	}
 
 	/// A texture a view handed out ([`ViewRequest::texture`]) that its holder is done with: a later
@@ -5581,6 +5618,7 @@ impl Renderer {
 		let mut lights = Vec::new();
 		let mut sizes = Vec::new();
 		let mut blocks = Vec::new();
+		let mut below = Vec::new();
 		let mut stable = true;
 		for face in faces.into_iter().flatten() {
 			stable &= face.verified;
@@ -5588,11 +5626,13 @@ impl Renderer {
 			lights.push(face.light);
 			sizes.push((face.width, face.height));
 			blocks.push(face.blocks);
+			below.push(face.below);
 		}
 		let faces: [environment::SkyFace; 6] = cubes.try_into().map_err(|_| resources::LoadError::Cached(anyhow!("six sky faces")))?;
 		let lights: [environment::SkyFace; 6] = lights.try_into().map_err(|_| resources::LoadError::Cached(anyhow!("six sky faces")))?;
 		// the sky pass draws the images themselves: BC1 images of one square size (the default sky's
-		// DXT1 .tex files) as their blocks and mips, which the GPU decodes as it does Studio's; any
+		// DXT1 .tex files) as their blocks and mips, which the GPU decodes as it does Studio's (decoded
+		// here, the same mips, for a GPU without BC compression); any
 		// other images stretched over their faces whatever their size, as a Roblox client draws them
 		// (fixtures/sky-images.luau "faces": 256 x 128, 128 x 256, 2 x 7 and 7 x 2 images and six of
 		// six sizes, each bilinear on its stored values across its whole face, within 0.13-0.36 of 255
@@ -5600,17 +5640,19 @@ impl Renderer {
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(width, height)| *width == size && *height == size);
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(|first| first.len());
-		let images = if square && self.gpu.supports_bc() && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(|face| face.len()) == levels) {
+		let default_images = sky.skybox == crate::scene::environment::Sky::default().skybox;
+		let images = if square && self.sky_blocks && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(|face| face.len()) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
 			let (view, bytes) = self.upload_sky_blocks(&blocks, size);
-			Some((view, bytes, true))
+			Some((view, bytes, default_images))
 		} else {
 			let width = sizes.iter().map(|(width, _)| *width).max().unwrap_or(1);
 			let height = sizes.iter().map(|(_, height)| *height).max().unwrap_or(1);
 			let resampled: Vec<std::borrow::Cow<'_, [u8]>> = faces.iter().map(|face| stretched_texels(face, width, height)).collect();
 			let texels: Vec<&[u8]> = resampled.iter().map(|face| face.as_ref()).collect();
-			let (view, bytes) = self.upload_sky_images(&texels, width, height);
-			Some((view, bytes, false))
+			let (width, height, levels) = sky_texel_levels(&texels, below, &sizes, width, height);
+			let (view, bytes) = self.upload_sky_rgba_levels(&levels, width, height);
+			Some((view, bytes, default_images))
 		};
 		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
@@ -5626,14 +5668,8 @@ impl Renderer {
 		decode_sky_face(&self.assets, uri, snap)
 	}
 
-	/// The skybox's six images as stored (all `width` x `height`) in a 2D array with mips box-filtered
-	/// on the stored values, from the first level of at most SKY_IMAGE_TEXELS a side, for the sky pass;
-	/// returns the array and its size in bytes.
-	fn upload_sky_images(&self, images: &[&[u8]], width: u32, height: u32) -> (wgpu::TextureView, u64) {
-		let (width, height, levels) = build_sky_rgba_mips(images, width, height);
-		self.upload_sky_rgba_levels(&levels, width, height)
-	}
-
+	/// The skybox's six images as stored, [level][face] ([`sky_texel_levels`]: the first level `width` x `height`), in a 2D
+	/// array for the sky pass; returns the array and its size in bytes.
 	fn upload_sky_rgba_levels(&self, levels: &[Vec<Vec<u8>>], width: u32, height: u32) -> (wgpu::TextureView, u64) {
 		let device = &self.gpu.device;
 		let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -5731,8 +5767,8 @@ impl Renderer {
 		pre.decompress_in_place();
 		let images = pre.images.map(|img| {
 			let ((view, bytes), seamless) = match img {
-				prewarm::PrewarmedSkyImages::Blocks { blocks, size } => (self.upload_sky_blocks(&blocks, size), true),
-				prewarm::PrewarmedSkyImages::Rgba { levels, width, height } => (self.upload_sky_rgba_levels(&levels, width, height), false),
+				prewarm::PrewarmedSkyImages::Blocks { blocks, size, seamless } => (self.upload_sky_blocks(&blocks, size), seamless),
+				prewarm::PrewarmedSkyImages::Rgba { levels, width, height, seamless } => (self.upload_sky_rgba_levels(&levels, width, height), seamless),
 				prewarm::PrewarmedSkyImages::CompressedBlocks { .. } | prewarm::PrewarmedSkyImages::CompressedRgba { .. } => {
 					unreachable!("decompressed above")
 				}
