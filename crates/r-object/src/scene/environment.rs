@@ -74,11 +74,19 @@ const MIGRATED_LIGHTING: &str = "RBX_LightingTechnologyUnifiedMigration";
 /// Realistic and true, ShadowMap Soft and true, any other and none saved Soft and false. With it, as in the places Studio saves,
 /// the file's. Measured on 0.750 (Studio's edit view and a Roblox client, Technology 0 to 5 and none, both saved pairs alike; a
 /// 0.747 client the same, but Realistic and true where the file saves no Technology).
-pub(crate) fn migrate_lighting_style(lighting: &mut Instance) {
+///
+/// Returns the Technology it migrated (None for a Lighting with the marker), so the place's loader can add what Studio adds with
+/// it ([`compatibility_effects`]): a Lighting that saves none is migrated as Compatibility (Studio's edit view records
+/// RBX_OriginalTechnologyOnFileLoad 2 for it and adds the same effects, 0.751.0.7511587).
+pub(crate) fn migrate_lighting_style(lighting: &mut Instance) -> Option<u32> {
 	use rbx_dom_weak::types::{Enum, Variant};
 	if props::attribute_flag(lighting, MIGRATED_LIGHTING) {
-		return;
+		return None;
 	}
+	let technology = match lighting.properties.get(&rbx_dom_weak::ustr("Technology")) {
+		Some(Variant::Enum(technology)) => technology.to_u32(),
+		_ => TECHNOLOGY_COMPATIBILITY,
+	};
 	let (style, prioritize_quality) = match lighting.properties.get(&rbx_dom_weak::ustr("Technology")) {
 		// (Future)
 		Some(Variant::Enum(technology)) if technology.to_u32() == 4 => (0, true),
@@ -88,6 +96,66 @@ pub(crate) fn migrate_lighting_style(lighting: &mut Instance) {
 	};
 	lighting.properties.insert(rbx_dom_weak::ustr("LightingStyle"), Variant::Enum(Enum::from_u32(style)));
 	lighting.properties.insert(rbx_dom_weak::ustr("PrioritizeLightingQuality"), Variant::Bool(prioritize_quality));
+	Some(technology)
+}
+
+/// `Enum.Technology.Compatibility`'s value.
+pub(crate) const TECHNOLOGY_COMPATIBILITY: u32 = 2;
+
+/// What Studio does to a Compatibility place's Lighting (`lighting` in `dom`) as it opens it without [`MIGRATED_LIGHTING`],
+/// beside the style [`migrate_lighting_style`] gives: [`compatibility_effects`] where the file saves none of its own, and its
+/// Brightness. Studio's edit view (0.751.0.7511587, read before any script ran) adds the pair to a Compatibility place's Lighting that saves
+/// no children, or only a disabled BloomEffect (kept), and none where it saves an enabled BloomEffect and a ColorGradingEffect (both
+/// kept). Every other saved child (one ColorGradingEffect alone, an enabled BloomEffect alone, another effect, a Sky) is not read
+/// yet (tech-reads2): no pair there, as before. It also turns Brightness 1 at ExposureCompensation 0 into 1.98125 (an unsaved
+/// Brightness reads 1 in such a file); other values are not read yet (tech-reads2) and keep theirs.
+pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: rbx_dom_weak::types::Ref) {
+	use rbx_dom_weak::types::Variant;
+	let Some(instance) = dom.get_by_ref(lighting) else {
+		return;
+	};
+	let only_disabled_blooms = instance.children().iter().all(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "BloomEffect" && !props::bool(child, "Enabled", true)));
+	// (Where the file saves an enabled BloomEffect and a ColorGradingEffect, its ColorGradingEffect saved with TonemapperPreset 0
+	// reads Retro after the open. Whether the open makes it Retro or Studio reads 0 as Retro anywhere is not read yet, a Voxel
+	// place's control in tech-reads2: here only that case is made Retro.)
+	let children: Vec<&Instance> = instance.children().iter().filter_map(|&child| dom.get_by_ref(child)).collect();
+	let saved_pair = children.iter().all(|child| child.class == "BloomEffect" || child.class == "ColorGradingEffect")
+		&& children.iter().any(|child| child.class == "BloomEffect" && props::bool(child, "Enabled", true))
+		&& children.iter().any(|child| child.class == "ColorGradingEffect");
+	let gradings: Vec<rbx_dom_weak::types::Ref> = if saved_pair { children.iter().filter(|child| child.class == "ColorGradingEffect").map(|child| child.referent()).collect() } else { Vec::new() };
+	let brightness = props::f32(instance, "Brightness", 1.0);
+	let exposure = props::f32(instance, "ExposureCompensation", 0.0);
+	if brightness == 1.0 && exposure == 0.0 {
+		if let Some(instance) = dom.get_by_ref_mut(lighting) {
+			instance.properties.insert(rbx_dom_weak::ustr("Brightness"), Variant::Float32(1.98125));
+			instance.properties.insert(rbx_dom_weak::ustr("ExposureCompensation"), Variant::Float32(0.0));
+		}
+	}
+	for grading in gradings {
+		if let Some(grading) = dom.get_by_ref_mut(grading) {
+			grading.properties.insert(rbx_dom_weak::ustr("TonemapperPreset"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(1)));
+		}
+	}
+	if only_disabled_blooms {
+		for effect in compatibility_effects() {
+			dom.insert(lighting, effect);
+		}
+	}
+}
+
+/// The ColorGradingEffect "ColorGrading" with the Retro tonemapper and the BloomEffect "Bloom" of Intensity 0, Size 24 and
+/// Threshold 0.95, both enabled, that Studio adds to a Compatibility place's Lighting ([`migrate_compatibility`]).
+pub(crate) fn compatibility_effects() -> [rbx_dom_weak::InstanceBuilder; 2] {
+	use rbx_dom_weak::{InstanceBuilder, types::Enum};
+	[
+		InstanceBuilder::new("ColorGradingEffect").with_name("ColorGrading").with_property("Enabled", true).with_property("TonemapperPreset", Enum::from_u32(1)),
+		InstanceBuilder::new("BloomEffect")
+			.with_name("Bloom")
+			.with_property("Enabled", true)
+			.with_property("Intensity", 0.0f32)
+			.with_property("Size", 24.0f32)
+			.with_property("Threshold", 0.95f32),
+	]
 }
 
 /// `Enum.LightingStyle.Soft`'s value.

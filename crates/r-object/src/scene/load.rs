@@ -124,9 +124,11 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Document> {
 	let mut document = Document::new(dom);
 	document.notes = notes;
 	if document.is_place
-		&& let Some(lighting) = document.lighting.and_then(|lighting| document.dom.get_by_ref_mut(lighting))
+		&& let Some(referent) = document.lighting
+		&& let Some(lighting) = document.dom.get_by_ref_mut(referent)
+		&& super::environment::migrate_lighting_style(lighting) == Some(super::environment::TECHNOLOGY_COMPATIBILITY)
 	{
-		super::environment::migrate_lighting_style(lighting);
+		super::environment::migrate_compatibility(&mut document.dom, referent);
 	}
 	Ok(document)
 }
@@ -1069,6 +1071,76 @@ mod tests {
 				assert_eq!(read(false, technology, saved, None), saved, "Technology {technology:?}, a model file");
 			}
 		}
+	}
+
+	/// A Compatibility place opened without the migration marker gets what Studio adds under its Lighting: a ColorGradingEffect
+	/// "ColorGrading" (Retro) and a BloomEffect "Bloom" (Intensity 0, Size 24, Threshold 0.95), beside a disabled BloomEffect the
+	/// file saves (kept), and none beside a saved enabled BloomEffect and ColorGradingEffect. Its Brightness 1 at exposure 0
+	/// (unsaved too) becomes 1.98125. Not with the marker, not for another Technology, not in a model file.
+	#[test]
+	fn a_compatibility_place_gets_studios_color_grading_and_bloom() {
+		use crate::scene::environment::PostEffect;
+		use rbx_dom_weak::types::{Attributes, Enum, Variant};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+		let read_with = |place: bool, technology: Option<u32>, marker: bool, saved: &[InstanceBuilder]| {
+			let mut lighting = InstanceBuilder::new("Lighting").with_property("LightingStyle", Variant::Enum(Enum::from_u32(0))).with_property("PrioritizeLightingQuality", true);
+			if let Some(technology) = technology {
+				lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(technology)));
+			}
+			if marker {
+				lighting = lighting.with_property("Attributes", Attributes::new().with("RBX_LightingTechnologyUnifiedMigration", true));
+			}
+			for child in saved {
+				lighting = lighting.with_child(child.clone());
+			}
+			let mut root = InstanceBuilder::new("DataModel").with_child(lighting);
+			if place {
+				root = root.with_child(InstanceBuilder::new("Workspace"));
+			}
+			let dom = WeakDom::new(root);
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
+			let document = super::read_bytes(&bytes).unwrap();
+			let lighting = document.dom.get_by_ref(document.lighting.unwrap()).unwrap();
+			let mut children: Vec<String> = lighting.children().iter().map(|&child| document.dom.get_by_ref(child).unwrap().name.clone()).collect();
+			children.sort();
+			let environment = crate::scene::extract::environment(&document).unwrap();
+			(children, environment.effects, environment.brightness)
+		};
+		let disabled_bloom = InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Enabled", false).with_property("Intensity", 0.4f32);
+		let read = |place: bool, technology: Option<u32>, marker: bool, saved_bloom: bool| {
+			let (children, effects, _) = read_with(place, technology, marker, if saved_bloom { std::slice::from_ref(&disabled_bloom) } else { &[] });
+			(children, effects)
+		};
+		let added = vec![PostEffect::ColorGrading { tonemapper: 1 }, PostEffect::Bloom { intensity: 0.0, size: 24.0, threshold: 0.95 }];
+		let (children, effects) = read(true, Some(2), false, false);
+		assert_eq!(children, ["Bloom", "ColorGrading"]);
+		assert_eq!(effects, added);
+		// a Lighting that saves no Technology, migrated as Compatibility
+		assert_eq!(read(true, None, false, false), (vec!["Bloom".to_string(), "ColorGrading".to_string()], added.clone()));
+		// a saved BloomEffect kept, disabled (so not drawn), and the pair added beside it
+		let (children, effects) = read(true, Some(2), false, true);
+		assert_eq!(children, ["Bloom", "ColorGrading", "SavedBloom"]);
+		assert_eq!(effects, added);
+		assert_eq!(read(true, Some(2), true, false).0, Vec::<String>::new(), "with the marker");
+		assert_eq!(read(false, Some(2), false, false).0, Vec::<String>::new(), "a model file");
+		for technology in [0, 1, 3, 4, 5] {
+			assert_eq!(read(true, Some(technology), false, false).0, Vec::<String>::new(), "Technology {technology}");
+		}
+		// a saved enabled BloomEffect and ColorGradingEffect: both kept, no pair, the ColorGradingEffect's preset 0 read as Retro
+		let saved = [
+			InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Intensity", 0.25f32).with_property("Size", 12.0f32).with_property("Threshold", 1.5f32),
+			InstanceBuilder::new("ColorGradingEffect").with_name("SavedGrading").with_property("TonemapperPreset", Enum::from_u32(0)),
+		];
+		let (children, effects, _) = read_with(true, Some(2), false, &saved);
+		assert_eq!(children, ["SavedBloom", "SavedGrading"]);
+		assert_eq!(effects, vec![PostEffect::Bloom { intensity: 0.25, size: 12.0, threshold: 1.5 }, PostEffect::ColorGrading { tonemapper: 1 }]);
+		// Brightness: unsaved (1 in such a file) and 1 saved become 1.98125; another Technology's and the marker's keep theirs
+		assert_eq!(read_with(true, Some(2), false, &[]).2, 1.98125);
+		assert_eq!(read_with(true, None, false, &[]).2, 1.98125);
+		assert_eq!(read_with(true, Some(2), true, &[]).2, crate::scene::Environment::default().brightness);
+		assert_eq!(read_with(true, Some(1), false, &[]).2, crate::scene::Environment::default().brightness);
 	}
 
 	/// What an archive's reader could not give back is a note on the document and the first of its
