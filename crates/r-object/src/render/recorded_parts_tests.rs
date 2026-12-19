@@ -162,3 +162,169 @@ fn part_shapes_cornerwedgepart() {
 		([1141, 1007], [116.3125, 155.0625, 178.6875]),
 	]);
 }
+
+static SURFACE_TYPES: Shot = Shot::installed("audit-surface-types", [0.0, 13.375, 15.94], [0.0, 0.0, 0.0], 50.0);
+
+/// Decides "SurfaceType.Smooth on the top face". About Enum.SurfaceType.Smooth as BasePart.TopSurface. Points: top, the middle
+/// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
+/// install.
+#[test]
+fn surface_types_surfacetype_smooth_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([508, 556], [190.0, 201.0, 212.0]),
+		([384, 514], [190.0, 201.5625, 212.875]),
+		([367, 578], [190.0625, 201.75, 212.75]),
+		([594, 494], [189.0625, 201.0, 212.0]),
+		([361, 693], [115.6875, 151.9375, 175.4375]),
+		([527, 693], [117.0, 153.3125, 177.0]),
+	]);
+}
+
+/// Decides "SurfaceType.Glue on the top face". About Enum.SurfaceType.Glue as BasePart.TopSurface. Points: top, the middle of
+/// a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
+/// install.
+#[test]
+fn surface_types_surfacetype_glue_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([994, 556], [77.1875, 101.375, 119.0625]),
+		([853, 514], [84.3125, 108.75, 128.0625]),
+		([862, 578], [188.0625, 200.0, 211.1875]),
+		([1055, 494], [187.0625, 199.0, 211.0]),
+		([859, 693], [115.5, 151.5, 175.125]),
+		([1025, 693], [115.3125, 151.375, 175.0625]),
+	]);
+}
+
+/// Decides "SurfaceType.Weld on the top face". About Enum.SurfaceType.Weld as BasePart.TopSurface. Points: top, the middle of
+/// a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
+/// install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most front, left: 2.6 too bright"]
+fn surface_types_surfacetype_weld_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([1481, 556], [80.125, 103.3125, 121.375]),
+		([1323, 514], [80.25, 103.875, 122.6875]),
+		([1357, 578], [185.9375, 198.0, 210.0]),
+		([1517, 494], [185.0625, 197.5, 210.0]),
+		([1357, 693], [114.5625, 150.6875, 174.375]),
+		([1523, 693], [116.875, 152.8125, 176.5]),
+	]);
+}
+
+/// Decides "SurfaceType.Studs on the top face". About Enum.SurfaceType.Studs as BasePart.TopSurface. Points: top, the middle
+/// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
+/// install.
+#[test]
+fn surface_types_surfacetype_studs_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([1967, 556], [192.0, 204.0, 215.0625]),
+		([1792, 514], [192.25, 204.0625, 215.75]),
+		([1853, 578], [184.8125, 197.0, 209.3125]),
+		([1978, 494], [184.25, 197.0, 209.0625]),
+		([1855, 693], [116.375, 152.5, 175.875]),
+		([2021, 693], [115.8125, 151.8125, 175.4375]),
+	]);
+}
+
+/// Decides "SurfaceType.Inlet on the top face". About Enum.SurfaceType.Inlet as BasePart.TopSurface. Points: top, the middle
+/// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
+/// install.
+#[test]
+fn surface_types_surfacetype_inlet_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([2453, 556], [142.25, 158.125, 174.0]),
+		([2261, 514], [142.625, 158.375, 174.0]),
+		([2348, 578], [184.5, 197.0, 209.4375]),
+		([2440, 494], [184.6875, 197.0, 209.875]),
+		([2353, 693], [116.9375, 152.875, 176.4375]),
+		([2519, 693], [116.375, 152.1875, 175.5625]),
+	]);
+}
+
+/// Decides "SurfaceType.Universal on the top face". About Enum.SurfaceType.Universal as BasePart.TopSurface. Points: top, the
+/// middle of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left;
+/// front, right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky
+/// from an install.
+#[test]
+fn surface_types_surfacetype_universal_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([254, 884], [198.3125, 208.75, 218.75]),
+		([108, 817], [156.625, 169.5625, 182.8125]),
+		([68, 920], [191.6875, 202.75, 213.25]),
+		([378, 786], [191.0, 202.0625, 212.875]),
+		([58, 1070], [117.3125, 154.0625, 177.5]),
+		([270, 1070], [117.125, 154.0, 177.3125]),
+	]);
+}
+
+/// Decides "SurfaceType.Hinge on the top face". About Enum.SurfaceType.Hinge as BasePart.TopSurface. Points: top, the middle
+/// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right; the axle. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky
+/// from an install.
+#[test]
+fn surface_types_surfacetype_hinge_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([873, 884], [189.6875, 200.8125, 212.0]),
+		([700, 817], [189.9375, 201.1875, 212.1875]),
+		([701, 920], [190.5, 201.5625, 212.375]),
+		([957, 786], [188.75, 200.1875, 211.6875]),
+		([696, 1070], [117.0, 153.625, 177.0]),
+		([908, 1070], [117.0, 153.4375, 177.0]),
+		([828, 827], [12.0, 11.0, 0.0]),
+	]);
+}
+
+/// Decides "SurfaceType.Motor on the top face". About Enum.SurfaceType.Motor as BasePart.TopSurface. Points: top, the middle
+/// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
+/// right; the axle. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky
+/// from an install.
+#[test]
+fn surface_types_surfacetype_motor_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([1492, 884], [186.125, 198.0625, 210.0625]),
+		([1292, 817], [187.5, 199.0, 210.8125]),
+		([1334, 920], [187.0, 198.5625, 210.5]),
+		([1537, 786], [186.0625, 197.875, 210.0625]),
+		([1334, 1070], [117.0, 153.1875, 177.0]),
+		([1546, 1070], [117.0, 153.125, 177.0]),
+		([1440, 827], [12.0, 11.0, 0.0]),
+	]);
+}
+
+/// Decides "SurfaceType.SteppingMotor on the top face". About Enum.SurfaceType.SteppingMotor as BasePart.TopSurface. Points:
+/// top, the middle of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right;
+/// front, left; front, right; the axle. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs
+/// Roblox's default sky from an install.
+#[test]
+fn surface_types_surfacetype_steppingmotor_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([2110, 884], [183.6875, 196.0, 208.875]),
+		([1884, 817], [184.9375, 197.0, 209.375]),
+		([1968, 920], [184.375, 196.4375, 209.125]),
+		([2116, 786], [184.3125, 196.6875, 209.3125]),
+		([1972, 1070], [117.0625, 153.5625, 177.0]),
+		([2184, 1070], [117.25, 153.8125, 177.0]),
+		([2052, 827], [11.9375, 11.0, 0.0]),
+	]);
+}
+
+/// Decides "SurfaceType.SmoothNoOutlines on the top face". About Enum.SurfaceType.SmoothNoOutlines as BasePart.TopSurface.
+/// Points: top, the middle of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs,
+/// right; front, left; front, right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs
+/// Roblox's default sky from an install.
+#[test]
+fn surface_types_surfacetype_smoothnooutlines_on_the_top_face() {
+	SURFACE_TYPES.shows(&[
+		([2729, 884], [183.4375, 196.0, 208.6875]),
+		([2476, 817], [184.125, 196.375, 209.125]),
+		([2601, 920], [183.625, 196.0, 208.9375]),
+		([2695, 786], [183.75, 196.375, 209.0625]),
+		([2610, 1070], [117.875, 154.0, 177.125]),
+		([2822, 1070], [118.0625, 154.125, 177.5625]),
+	]);
+}
