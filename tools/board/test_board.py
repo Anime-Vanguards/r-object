@@ -244,20 +244,31 @@ class Classes(unittest.TestCase):
 		self.assertEqual(int(cls[59, 130]), classes.CLASSES.index("part edges"))
 
 	def test_the_oracle_names_the_class_that_keeps_a_scene_from_matching(self):
+		import numpy as np
+		from PIL import Image
 		import classes
 		base, r, noshadow, noao, ids, patches = self.frames()
 		cls = classes.classify(r, noshadow, noao, ids, {1})
-		status, past = classes.judge([base, base], r)
-		self.assertEqual(status, "differs")
-		alone, blocks = classes.oracle([base, base], r, cls, past)
-		self.assertFalse(any(alone.values()))
-		self.assertEqual({name for name, b in blocks.items() if b}, set(patches))
-		only_shadow = base.copy()
-		ys, xs, step = patches["sun shadow"]
-		only_shadow[ys, xs] += step
-		status, past = classes.judge([base, base], only_shadow)
-		alone, blocks = classes.oracle([base, base], only_shadow, cls, past)
-		self.assertEqual((alone["sun shadow"], blocks["sun shadow"], blocks["AO"]), (True, True, False))
+		case = {"group": "shapes", "name": "block", "key": "c" * 24, "size": [320, 180], "quality": 21}
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			refs = root / "refs" / "made-up" / case["key"]
+			refs.mkdir(parents=True)
+			for n in (1, 2):
+				Image.fromarray(base.astype(np.uint8)).save(refs / f"take-{n}.webp", lossless=True)
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+				self.assertEqual(classes.judge(case, r, root / "run"), "differs")
+				past = classes.past_mask([base, base], r)
+				alone, blocks = classes.oracle(case, [base, base], r, cls, past, root / "scratch")
+				self.assertFalse(any(alone.values()))
+				self.assertEqual({name for name, b in blocks.items() if b}, set(patches))
+				only_shadow = base.copy()
+				ys, xs, step = patches["sun shadow"]
+				only_shadow[ys, xs] += step
+				past = classes.past_mask([base, base], only_shadow)
+				alone, blocks = classes.oracle(case, [base, base], only_shadow, cls, past, root / "scratch")
+				self.assertEqual((alone["sun shadow"], blocks["sun shadow"], blocks["AO"]), (True, True, False))
 
 
 if __name__ == "__main__":
