@@ -11350,10 +11350,11 @@ impl Renderer {
 		if key.emissive.is_some() {
 			material.flags |= TEX_EMISSIVE;
 		}
+		// (a negated part's faces tint its pink so too: scene::extract NEGATE_TINT)
 		// (a MeshPart solid modelling made, drawn as a union: its face colours tint its Color, as below; the parts/solid-modeling
 		// page: "If the result is a MeshPart ... it will be mixed (multiplied) with the face colors")
-		let mesh_part_result = part.class == "MeshPart" && matches!(part.geometry, Geometry::Union { .. });
-		if matches!(part.geometry, Geometry::Union { use_part_color: false, .. } | Geometry::Collision { .. }) && !mesh_part_result {
+		let tinted_faces = matches!(part.geometry, Geometry::Union { use_part_color: false, .. }) && (part.class == "MeshPart" || part.class == "NegateOperation");
+		if matches!(part.geometry, Geometry::Union { use_part_color: false, .. } | Geometry::Collision { .. }) && !tinted_faces {
 			material.flags |= TEX_VERTEX_COLOR;
 		}
 		// FileMesh vertex colours on MeshParts tint the part colour; under a SurfaceAppearance only in
@@ -11365,7 +11366,7 @@ impl Renderer {
 			None => true,
 			Some(appearance) => appearance.alpha_mode == 0,
 		};
-		if (matches!(part.geometry, Geometry::MeshPart { .. }) || mesh_part_result) && tinted {
+		if (matches!(part.geometry, Geometry::MeshPart { .. }) || tinted_faces) && tinted {
 			material.flags |= TEX_VERTEX_TINT;
 		}
 		material.pack_proofs = pack_proofs;

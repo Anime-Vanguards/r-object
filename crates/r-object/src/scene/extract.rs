@@ -1058,6 +1058,16 @@ fn color_property(instance: &Instance) -> &'static str {
 	if !holds("Color") && holds("BrickColor") { "BrickColor" } else { "Color" }
 }
 
+/// What a negated part's own colours are multiplied by. The negation sets its Color to white and keeps the part's colour in its mesh's
+/// faces, as a union keeps its parts'. Unmodified Studio, Edit mode, 3d-surface/audit-negate-colours/2026-12-19-212840-dd028e: the
+/// tint is the opaque white slab's and [`NEGATE_TRANSPARENCY`] the black one's. Not fitted: its white, green and half-transparent
+/// slabs come within 1.5 of 255 once the wall behind them (r-object's is 3 to 4 dark) is allowed for, and the slab of
+/// 3d-surface/audit-negate-2/2026-12-19-193735-5d16c7, before a blue wall, within 2.0.
+const NEGATE_TINT: Vec3 = Vec3::new(1.0, 0.6, 0.634);
+/// How transparent a negated part is drawn at any Transparency between 0 and 1 (0.1, which the negation sets, and 0.5 draw alike in
+/// the recording); at 0 it is opaque. At 1, not recorded, it is left undrawn as any part is.
+const NEGATE_TRANSPARENCY: f32 = 0.4;
+
 /// Adds a part to the scene; returns it instead when it is an invisible Glass part (only a Highlight
 /// draws it) and the document does not keep invisible parts ([`Document::keep_invisible`]).
 fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
@@ -1091,7 +1101,8 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			// A MeshPart without a mesh draws as a block (as Studio does).
 			None => Geometry::Block,
 		},
-		"UnionOperation" | "IntersectOperation" | "PartOperation" => Geometry::Union {
+		// (a NegateOperation is drawn as its mesh too, tinted: NEGATE_TINT)
+		"UnionOperation" | "IntersectOperation" | "PartOperation" | "NegateOperation" => Geometry::Union {
 			// current Studio saves the union's asset as Content (a large place: 153 of 156 unions), older
 			// files as AssetId
 			asset: props::content(instance, &["Content", "AssetId"]),
@@ -1104,7 +1115,6 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			fidelity: props::enum_value(instance, "RenderFidelity", 0),
 			smoothing: props::f32(instance, "SmoothingAngle", 0.0),
 		},
-		"NegateOperation" => return None,
 		"WedgePart" => Geometry::Wedge,
 		"CornerWedgePart" => Geometry::CornerWedge,
 		// files keep Style as "style", its serialized name (a place Studio saves, r-engine's recordings)
@@ -1185,6 +1195,16 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		collision,
 		referent: Some(referent),
 	};
+	// a negated part "turns pink and translucent as an indicator of its state" (NegateOperation's page; parts/solid-modeling:
+	// "The part becomes translucent with a reddish tint to indicate its state"); one without a mesh draws nothing (as above, and
+	// 3d-surface/audit-unions/2026-12-18-180603-99eb75 in Studio's Edit mode)
+	if part.class == "NegateOperation" {
+		// (its faces' colours come on top in the material: render's `tinted_faces`)
+		part.color = if matches!(part.geometry, Geometry::Union { use_part_color: true, .. }) { part.color * NEGATE_TINT } else { NEGATE_TINT };
+		if part.transparency > 0.0 && part.transparency < 1.0 {
+			part.transparency = NEGATE_TRANSPARENCY;
+		}
+	}
 	// Studio deforms only MeshParts saved with HasSkinnedMesh (skin-pose "flag-off")
 	if matches!(part.geometry, Geometry::MeshPart { .. }) && props::bool(instance, "HasSkinnedMesh", false) {
 		part.skeleton = skeletons.for_part(document, referent);

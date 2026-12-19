@@ -126,12 +126,17 @@ fn union_data(levels: &[Vec<Face>]) -> BinaryString {
 
 /// A UnionOperation of this mesh data, `size` studs large, drawn in its faces' own colours.
 fn union(levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
+	operation("UnionOperation", levels, size)
+}
+
+/// A solid modelling part of `class` ([`union`]'s).
+fn operation(class: &'static str, levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
 	let mut model = ModelBuilder::new("Docs");
 	let root = model.model;
 	let size = Vector3::new(size.x, size.y, size.z);
 	model.child(
 		root,
-		Made::new("UnionOperation")
+		Made::new(class)
 			.with_property("CFrame", cframe(Affine3A::IDENTITY))
 			.with_property("Size", size)
 			.with_property("InitialSize", size)
@@ -780,6 +785,33 @@ fn a_mesh_results_faces_from_other_parts_show_pixel_0_0() {
 	// (the world's -X is at the right seen from the front)
 	assert_eq!(hue(shot.at(1.0, 0.0)), 0, "the other part's face, at (0, 0): red");
 	assert_eq!(hue(shot.at(-1.0, 0.0)), 2, "the main mesh's face, at its own UVs: blue");
+}
+
+/// G:parts/solid-modeling: "Click Negate. The part becomes translucent with a reddish tint to indicate its state." NegateOperation's page:
+/// "A negated part turns pink and translucent as an indicator of its state." How pink and how translucent is unmodified Studio's, in Edit
+/// mode: 3d-surface/audit-negate-colours/2026-12-19-212840-dd028e (scene::extract NEGATE_TINT). There a negated part is its own colour
+/// times (1, 0.6, 0.634), drawn at Transparency 0.4 whether its own reads 0.1 or 0.5, and opaque at 0. So before a blue wall each looks
+/// like the same mesh in that colour at that Transparency.
+#[test]
+fn a_negated_part_is_translucent_with_a_reddish_tint() {
+	let studio = Studio::without_an_install("negated");
+	let before_a_wall = |mut model: ModelBuilder, transparency: f32| {
+		let part = body(&model);
+		model.set(part, "Transparency", transparency);
+		model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(16.0, 16.0, 1.0), cframe: Affine3A::from_translation(Vec3::Z * 3.0), color: [0, 0, 255], ..Default::default() });
+		look(&studio, model, FRONT).at(0.0, 0.0)
+	};
+	let size = Vec3::new(4.0, 4.0, 0.2);
+	let negated = |color: [u8; 4], transparency: f32| before_a_wall(operation("NegateOperation", &[vec![square(color)]], size), transparency);
+	let plain = |color: Color3, transparency: f32| before_a_wall(with(with(union(&[vec![square(WHITE)]], size), "UsePartColor", true), "Color", color), transparency);
+	let alike = |what: &str, got: [i32; 3], want: [i32; 3]| assert!((0..3).all(|channel| (got[channel] - want[channel]).abs() <= 4), "{what}: {got:?}, not {want:?}");
+	let pink = Color3::new(1.0, 0.6, 0.634);
+	alike("as the negation leaves it", negated(WHITE, 0.1), plain(pink, 0.4));
+	alike("at Transparency 0.5", negated(WHITE, 0.5), plain(pink, 0.4));
+	alike("at Transparency 0", negated(WHITE, 0.0), plain(pink, 0.0));
+	alike("a green part", negated([0, 200, 0, 255], 0.1), plain(Color3::new(0.0, 0.47, 0.0), 0.4));
+	let (shown, white) = (negated(WHITE, 0.1), plain(Color3::new(1.0, 1.0, 1.0), 0.0));
+	assert!(shown[0] > shown[1] + 8 && shown[2] > shown[1] + 40 && shown[0] < white[0], "reddish, with the wall's blue through it: {shown:?}");
 }
 
 /// G:parts/meshes: "MaterialVariant — Represents a custom material that not only applies PBR textures to the mesh surface but also adds
