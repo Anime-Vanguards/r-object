@@ -1,7 +1,10 @@
 //! Rules of surfaces as a Roblox client draws them, on a scene each that needs no Roblox content: how far a
 //! texture's footprint on a tilted surface is read (notes/materials.md "Texture footprints"), what the ambient
 //! occlusion is on (notes/render.md "Ambient occlusion"), how large a classic head is ("Parts") and how opaque a
-//! ForceField is ("ForceField").
+//! ForceField is ("ForceField"). Held to recordings maintainers made with our own automation tool (studio-automation) of a
+//! Roblox Studio 0.751.0.7511587 client at identity 2 and graphics quality level 21, each scene as its test builds it, 320 x
+//! 180 under an Ambient of 0.5 alone; two takes in fresh sessions that agree within 1 of 255 at every pixel
+//! (automation/rules/surface, 2026-12-19-mxu8bkhj and 2026-12-19-mxu8d64b).
 
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -74,6 +77,9 @@ fn white_then_black() -> Vec<u8> {
 	bytes
 }
 
+/// The occlusion darkens a wall beside a block standing before it and leaves the block's own face alone: in the client the
+/// wall 3 pixels past the block's edge reads 106 of 255 against 131 far from it, and the block 131 at its edge as in its
+/// middle (view ao-step, red channel).
 #[test]
 fn the_occlusion_keeps_to_its_own_side_of_a_step() {
 	let rules = Rules::new("step");
@@ -93,6 +99,7 @@ fn the_occlusion_keeps_to_its_own_side_of_a_step() {
 }
 
 
+/// Not measured: its view under a black sky is not recorded yet (the first take showed Roblox's default sky round the head).
 #[test]
 fn a_classic_head_is_0_8_of_its_mesh() {
 	let rules = Rules::new("heads");
@@ -108,6 +115,7 @@ fn a_classic_head_is_0_8_of_its_mesh() {
 	assert!((tall - 1.2025 * stud(19.5)).abs() <= 2.5, "{tall} pixels tall, {} expected", 1.2025 * stud(19.5));
 }
 
+/// Not measured: no allowed source makes a texture whose mip levels we choose (an EditableImage has none of its own).
 #[test]
 fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {
 	let rules = Rules::new("footprints");
@@ -141,6 +149,8 @@ fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {
 }
 
 
+/// A Decal takes none of the occlusion of the face under it: in the client a white Decal on the wall reads 130 of 255 3
+/// pixels past the block's edge as far from it, where the bare wall reads 106 against 131 (views ao-step-decal, ao-step).
 #[test]
 fn decals_take_no_ambient_occlusion() {
 	let rules = Rules::new("decals");
@@ -167,7 +177,8 @@ fn decals_take_no_ambient_occlusion() {
 
 /// A MaterialVariant shades as its maps make it, not as its base material: a Roblox client 0.747 draws a cube of a
 /// variant on Metal exactly as one on Plastic, Wood, Brick, Concrete or Fabric, maps or none (the scene board's
-/// material-variants, under the sun and the sky). Before, r-object drew the Metal variant as metal.
+/// material-variants, under the sun and the sky). Before, r-object drew the Metal variant as metal. Not measured: its views
+/// in a place holding the variants are not recorded yet (a script at identity 2 can't make a MaterialVariant).
 #[test]
 fn a_material_variant_shades_alike_on_every_base_material() {
 	let rules = Rules::new("variant-base");
@@ -205,7 +216,8 @@ fn a_material_variant_shades_alike_on_every_base_material() {
 
 /// A MaterialVariant with a map a client never loads (a local `rbxasset://` file) draws without its maps at half its
 /// colour: a Roblox client 0.747 draws such a variant's cube in its colour times 0.50 (white, red, blue and grey parts,
-/// a local ColorMap or NormalMap alike). Before, r-object drew the local map over the part's whole colour.
+/// a local ColorMap or NormalMap alike). Before, r-object drew the local map over the part's whole colour. Not measured: its
+/// views in a place holding the variant are not recorded yet.
 #[test]
 fn a_material_variant_with_a_local_map_draws_at_half_its_colour() {
 	let rules = Rules::new("variant-local");
@@ -247,6 +259,8 @@ fn forcefield_gray(gray: f32, alphas: &[f32]) -> f32 {
 	gray * covered * (materials::FORCEFIELD_RADIANCE / (AMBIENT_SCALE * 0.25)).sqrt()
 }
 
+/// Not measured: the slabs far off are not recorded yet under a black sky (the first take showed Roblox's default sky behind
+/// them). The slabs before a black wall read 72, 11 and 3 of 255 at gaps 0.1, 0.2 and 0.28 in the client (views ff-contact-*).
 #[test]
 fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	let rules = Rules::new("forcefield");
@@ -310,6 +324,7 @@ fn a_forcefield_shows_its_texture_by_its_red_and_its_alpha() {
 	assert!(half > bare[0] + 15 && half < most(&red) - 15, "half clear it shows {half}, between {} and {}", bare[0], most(&red));
 }
 
+/// Not measured: no allowed source makes a texture whose mip levels we choose (an EditableImage has none of its own).
 #[test]
 fn a_part_s_own_texture_blends_its_levels() {
 	let rules = Rules::new("own");
