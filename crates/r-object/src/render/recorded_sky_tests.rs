@@ -467,7 +467,6 @@ fn recorded_atmosphere_glare_0() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-5/2026-12-18-154703-fd6cff (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
-#[ignore = "known failing: 1 of 9 differ: [2126,555] [116.9, 190.2, 214.2], Studio [114.125, 190.0, 214.0]"]
 #[test]
 fn recorded_atmosphere_glare_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_5.shows(&[
@@ -489,7 +488,7 @@ fn recorded_atmosphere_glare_5() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-10/2026-12-18-154655-a588ec (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
-#[ignore = "known failing: 1 of 9 differ: [2126,555] [135.8, 197.0, 218.0], Studio [130.9375, 196.0, 217.875]"]
+#[ignore = "known failing: 1 of 9 differ: [1366,839] [191.1, 199.4, 207.4], Studio [190.1875, 198.375, 205.125]"]
 #[test]
 fn recorded_atmosphere_glare_10() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_10.shows(&[
@@ -511,7 +510,6 @@ fn recorded_atmosphere_glare_10() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-color-red/2026-12-18-143213-5b9775 and
 /// 2026-12-18-160436-dd027b (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
-#[ignore = "known failing: 1 of 9 differ: [2159,911] [122.0, 53.5, 60.8], Studio [122.0, 56.5, 64.5]"]
 #[test]
 fn recorded_atmosphere_color_red() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_COLOR_RED.shows(&[

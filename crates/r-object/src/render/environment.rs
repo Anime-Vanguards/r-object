@@ -858,34 +858,43 @@ pub fn tint_at((above, below): (Vec3, Vec3), direction: Vec3) -> Vec3 {
 
 /// How much of the skybox Studio's Atmosphere haze hides by elevation e (atmosphere-haze: a white
 /// skybox through an orange Color, the blue channel keeps the skybox's share alone): the share
-/// left is floor · exp(-τ0 · sin(e)^-b) above the horizon, none below it. Fitted per Haze within
-/// 0.004 rms; (Haze, τ0, b, floor), interpolated linearly between. Up to Haze 2 only the exponent
-/// grows (b = 0.577 + 0.48 Haze, a 2-3 % veil at the zenith); from 2 to 3 the veil thickens (τ0 to
-/// 0.84) and above 3 the haze climbs up the sky, leaving a hole of 36 % skybox straight up.
-const HAZE_PROFILE: [(f32, f32, f32, f32); 22] = [
-	(0.05, 0.0224, 0.597, 0.992),
-	(0.1, 0.0221, 0.624, 0.992),
-	(0.25, 0.0214, 0.704, 0.991),
-	(0.5, 0.0213, 0.827, 0.991),
-	(0.75, 0.0214, 0.946, 0.991),
-	(1.0, 0.0216, 1.066, 0.992),
-	(1.5, 0.0218, 1.303, 0.992),
-	(2.0, 0.0221, 1.540, 0.992),
-	(2.05, 0.0719, 1.604, 0.992),
-	(2.1, 0.1204, 1.645, 0.989),
-	(2.15, 0.1653, 1.693, 0.983),
-	(2.2, 0.2113, 1.732, 0.978),
-	(2.4, 0.3997, 1.857, 0.968),
-	(2.6, 0.5643, 2.025, 0.932),
-	(2.8, 0.7414, 2.165, 0.913),
-	(3.0, 0.8705, 2.353, 0.865),
-	(3.5, 0.8551, 2.664, 0.851),
-	(4.0, 0.8443, 2.971, 0.842),
-	(5.0, 0.8384, 3.558, 0.836),
-	(6.0, 0.8377, 4.135, 0.836),
-	(8.0, 0.8360, 5.293, 0.834),
-	(10.0, 0.8380, 6.434, 0.836),
+/// left is exp(-τ0 · (sin(e) + [`HAZE_HORIZON`])^-b) above the horizon, none below it. Fitted per Haze
+/// within 0.0044 rms up to Haze 2 (a step of those captures there is 0.012) and 0.0002 from 3;
+/// (Haze, τ0, b), interpolated linearly between. Up to Haze 2 only the exponent grows, 2 % hidden at
+/// the zenith; from 2 to 3 the haze thickens (τ0 to 1.02) and above 3 it climbs up the sky, leaving a
+/// hole of 36 % skybox straight up.
+///
+/// Nothing but the haze hides the sky: with a floor of 0.992 up to Haze 2 and of 0.84 from 3 in the offset's place every
+/// Haze fitted worse (rms 0.0060 for 0.0036 at 0.05, 0.0018 for 0.0002 at 10), and the recorded Atmosphere case Color red (Haze 2; its green and blue show the skybox's share alone) had
+/// 0.934 of the skybox left 27 degrees up, 0.133 at 3 and 0.029 at 2 where that gave 0.921, 0.124 and 0.021; now 0.930, 0.132
+/// and 0.027. The glare, which follows the haze's square, says the same ([`AtmosphereSky::sky`]).
+const HAZE_PROFILE: [(f32, f32, f32); 22] = [
+	(0.05, 0.0233, 0.61),
+	(0.1, 0.0228, 0.642),
+	(0.25, 0.022, 0.729),
+	(0.5, 0.021, 0.869),
+	(0.75, 0.0206, 1.001),
+	(1.0, 0.0201, 1.132),
+	(1.5, 0.0207, 1.365),
+	(2.0, 0.0208, 1.602),
+	(2.05, 0.0737, 1.616),
+	(2.1, 0.1251, 1.644),
+	(2.15, 0.1764, 1.668),
+	(2.2, 0.2271, 1.693),
+	(2.4, 0.4286, 1.797),
+	(2.6, 0.6325, 1.891),
+	(2.8, 0.8327, 1.999),
+	(3.0, 1.0154, 2.098),
+	(3.5, 1.0168, 2.347),
+	(4.0, 1.0178, 2.597),
+	(5.0, 1.0202, 3.096),
+	(6.0, 1.0232, 3.591),
+	(8.0, 1.0283, 4.586),
+	(10.0, 1.0332, 5.582),
 ];
+
+/// What the haze profile adds to the sine of the elevation: the haze ends a little below the horizon.
+const HAZE_HORIZON: f32 = 0.005;
 
 /// The haze light: Studio lights the haze with the sky light's ambient cube of the skybox (a white
 /// skybox's haze is 1.024 x its radiance; one-image skies blend by n² like the sky light,
@@ -894,9 +903,8 @@ const HAZE_LIGHT_SCALE: f32 = 1.024;
 
 /// The glare: 0.975 · Brightness · Glare (atmosphere-glare: linear in both, the same at every sun
 /// height while the sun is up), about the sun in a lobe ((1 + cos θ) / 2)^n per channel whose
-/// exponent n follows that channel's Decay, n = 0.705 (e^(3.785 (1 - Decay)) - 1) (Decay 1 fills
-/// the sky evenly, Decay 0 narrows it to about 40 degrees; Color plays no part); dimmer by night
-/// ([`glare_light`]).
+/// exponent n follows that channel's Decay ([`glare_exponent`]: Decay 1 fills the sky evenly, Decay
+/// 0 narrows it to about 40 degrees; Color plays no part); dimmer by night ([`glare_light`]).
 const GLARE_SCALE: f32 = 0.975;
 /// The night's glare as a share of the day's (atmosphere-sky at 0, 18 and 19 o'clock, the haze's own
 /// light the skybox's untinted: the even red reads 0.221; atmosphere-night-glare: so from 17.75 to
@@ -966,8 +974,8 @@ pub struct AtmosphereParams {
 /// the haze, the sky diffuse does not).
 #[derive(Clone, Copy, Debug)]
 pub struct AtmosphereSky {
-	/// The haze profile (τ0, b, floor) for the Haze; None without haze
-	haze: Option<(f32, f32, f32)>,
+	/// The haze profile (τ0, b) for the Haze; None without haze
+	haze: Option<(f32, f32)>,
 	/// Color², the haze's tint of the sky light
 	color: Vec3,
 	/// The skybox's ambient cube times the haze light scale: +X, -X, +Y, -Y, +Z, -Z
@@ -1008,21 +1016,21 @@ impl AtmosphereSky {
 
 	/// The share of the skybox the haze hides looking along `direction`.
 	pub fn haze(&self, direction: Vec3) -> f32 {
-		let Some((tau, exponent, floor)) = self.haze else {
+		let Some((tau, exponent)) = self.haze else {
 			return 0.0;
 		};
 		if direction.y <= 0.0 {
 			return 1.0;
 		}
-		1.0 - floor * (-tau * direction.y.powf(-exponent)).exp()
+		1.0 - (-tau * (direction.y + HAZE_HORIZON).powf(-exponent)).exp()
 	}
 
 	/// These parameters for the sky pass, which draws the same [`Self::sky`] from the skybox's images
 	/// (shaders/sky.wgsl `through_atmosphere`).
 	pub fn shader_params(&self) -> AtmosphereParams {
-		let (tau, exponent, floor) = self.haze.unwrap_or((0.0, 0.0, 0.0));
+		let (tau, exponent) = self.haze.unwrap_or((0.0, 0.0));
 		AtmosphereParams {
-			haze: [tau, exponent, floor, if self.haze.is_some() { 1.0 } else { 0.0 }],
+			haze: [tau, exponent, HAZE_HORIZON, if self.haze.is_some() { 1.0 } else { 0.0 }],
 			color: self.color.extend(0.0).to_array(),
 			light: self.light.map(|light| light.extend(0.0).to_array()),
 			glare: self.glare.extend(0.0).to_array(),
@@ -1042,33 +1050,35 @@ impl AtmosphereSky {
 		let light = (axis(direction.x > 0.0, 0) * n2.x + axis(direction.y > 0.0, 2) * n2.y + axis(direction.z > 0.0, 4) * n2.z) / (n2.x + n2.y + n2.z).max(1e-8);
 		let lobe = (0.5 + 0.5 * direction.dot(self.sun)).max(0.0);
 		let glare = self.glare * Vec3::new(lobe.powf(self.decay.x), lobe.powf(self.decay.y), lobe.powf(self.decay.z));
-		// the haze takes over from the skybox, its glare grows with its square (atmosphere-sky glare
-		// runs above the horizon: the glare's share follows h², the haze colour h)
+		// the haze takes over from the skybox, its glare grows with its square (from 1 to 75 degrees up: the recorded cases
+		// Glare 5 and 10 and the atmosphere-sky captures)
 		skybox * (1.0 - haze) + self.color * light * haze + glare * (haze * haze)
 	}
 }
 
-/// (τ0, b, floor) of [`HAZE_PROFILE`] at a Haze.
-fn haze_profile(haze: f32) -> (f32, f32, f32) {
+/// (τ0, b) of [`HAZE_PROFILE`] at a Haze.
+fn haze_profile(haze: f32) -> (f32, f32) {
 	let first = HAZE_PROFILE[0];
 	if haze <= first.0 {
-		return (first.1, first.2, first.3);
+		return (first.1, first.2);
 	}
 	for pair in HAZE_PROFILE.windows(2) {
-		let ((h0, t0, b0, f0), (h1, t1, b1, f1)) = (pair[0], pair[1]);
+		let ((h0, t0, b0), (h1, t1, b1)) = (pair[0], pair[1]);
 		if haze <= h1 {
 			let t = (haze - h0) / (h1 - h0);
-			return (t0 + (t1 - t0) * t, b0 + (b1 - b0) * t, f0 + (f1 - f0) * t);
+			return (t0 + (t1 - t0) * t, b0 + (b1 - b0) * t);
 		}
 	}
 	let last = HAZE_PROFILE[HAZE_PROFILE.len() - 1];
-	(last.1, last.2, last.3)
+	(last.1, last.2)
 }
 
-/// The glare lobe's exponent for a channel's Decay (atmosphere-glare: fitted per channel over Decay
-/// 0-1 within ~5 %).
+/// The glare lobe's exponent for a channel's Decay D: 2^(5 (1 - D) / (1 + 0.225 D)) - 1. Measured where the haze hides the whole
+/// skybox (atmosphere-glare, Haze 10, below the horizon): 31.1, 20.2, 10.9, 3.75, 2.39, 1.09 and 0.33 at Decay 0, 0.1, 0.25, 0.5,
+/// 0.6, 0.75 and 0.9, which this gives within 2 %; the recorded Atmosphere cases' Decay of 0.42, 0.44 and 0.49 within 3 %.
 fn glare_exponent(decay: f32) -> f32 {
-	0.705 * ((3.785 * (1.0 - decay.clamp(0.0, 1.0))).exp() - 1.0)
+	let decay = decay.clamp(0.0, 1.0);
+	(5.0 * (1.0 - decay) / (1.0 + 0.225 * decay)).exp2() - 1.0
 }
 
 /// The skybox cube seen through the Atmosphere ([`AtmosphereSky::sky`] per texel).
@@ -1097,6 +1107,30 @@ mod tests {
 		assert_eq!(night_sky_faces(12.0), None);
 		let (up, side) = night_sky_faces(0.0).expect("midnight's faces");
 		assert!((up - Vec3::from(NIGHT_SKY_UP)).abs().max_element() < 1e-6 && (side - Vec3::from(NIGHT_SKY_SIDE)).abs().max_element() < 1e-6);
+	}
+
+	/// What the captures read (our own pictures of Studio, `out/calibrate/atmosphere-glare` and `atmosphere-sky` in the
+	/// maintainers' checkout, and the recorded Atmosphere case Color red): the glare lobe's exponent by Decay, and by elevation
+	/// at Haze 2 the glare's share and the skybox's.
+	#[test]
+	fn the_glare_and_the_haze_are_as_measured() {
+		for (decay, measured) in [(0.0f32, 31.1f32), (0.1, 20.2), (0.25, 10.9), (0.5, 3.75), (0.6, 2.39), (0.75, 1.09), (0.9, 0.328)] {
+			let exponent = glare_exponent(decay);
+			assert!((exponent / measured - 1.0).abs() < 0.025, "Decay {decay}: {exponent}, measured {measured}");
+		}
+		assert_eq!(glare_exponent(1.0), 0.0, "Decay 1 fills the sky evenly");
+		let atmosphere = crate::scene::environment::Atmosphere { density: 0.395, offset: 0.0, color: Vec3::ONE, decay: Vec3::ONE, glare: 1.0, haze: 2.0 };
+		let sky = AtmosphereSky::new(&atmosphere, [Vec3::ZERO; 6], (Vec3::Y, Vec3::ONE), 2.0, Vec3::ONE);
+		for (degrees, measured, within) in [(5.5f32, 0.316f32, 0.01f32), (8.0, 0.136, 0.005), (11.0, 0.0598, 0.003), (15.0, 0.0251, 0.002), (26.0, 0.0055, 0.0005), (75.0, 0.0005, 0.0002)] {
+			let up = degrees.to_radians();
+			let share = sky.haze(Vec3::new(up.cos(), up.sin(), 0.0)).powi(2);
+			assert!((share - measured).abs() < within, "the glare {degrees} degrees up: {share}, measured {measured}");
+		}
+		for (degrees, measured) in [(2.0f32, 0.0287f32), (3.0, 0.1326), (4.0, 0.2652), (6.0, 0.4897), (10.0, 0.7254), (17.0, 0.8697), (27.0, 0.9344)] {
+			let up = degrees.to_radians();
+			let left = 1.0 - sky.haze(Vec3::new(up.cos(), up.sin(), 0.0));
+			assert!((left - measured).abs() < 0.006, "the skybox {degrees} degrees up: {left}, measured {measured}");
+		}
 	}
 
 	#[test]

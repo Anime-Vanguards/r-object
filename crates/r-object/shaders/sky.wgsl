@@ -25,7 +25,7 @@ struct SkyParams {
 	// (render::environment::tint_at)
 	tint_above: vec4<f32>,
 	tint_below: vec4<f32>,
-	// the Atmosphere (render::environment::AtmosphereSky): haze (τ0, b, floor, 1 when on), its colour,
+	// the Atmosphere (render::environment::AtmosphereSky): haze (τ0, b, the offset at the horizon, 1 when on), its colour,
 	// its light along +X, -X, +Y, -Y, +Z, -Z, the glare, its exponents, towards the sun
 	haze: vec4<f32>,
 	haze_color: vec4<f32>,
@@ -227,7 +227,7 @@ fn star_haze(direction: vec3<f32>) -> f32 {
 	}
 	var haze = 1.0;
 	if (direction.y > 0.0) {
-		haze = 1.0 - sky.haze.z * exp(-sky.haze.x * pow(direction.y, -sky.haze.y));
+		haze = 1.0 - exp(-sky.haze.x * pow(direction.y + sky.haze.z, -sky.haze.y));
 	}
 	if (haze < 0.17) {
 		return 1.0;
@@ -396,7 +396,7 @@ fn tint_at(direction: vec3<f32>) -> vec3<f32> {
 fn through_atmosphere(direction: vec3<f32>, skybox: vec3<f32>) -> vec3<f32> {
 	var haze = 1.0;
 	if (direction.y > 0.0) {
-		haze = 1.0 - sky.haze.z * exp(-sky.haze.x * pow(direction.y, -sky.haze.y));
+		haze = 1.0 - exp(-sky.haze.x * pow(direction.y + sky.haze.z, -sky.haze.y));
 	}
 	if (haze <= 0.0) {
 		return skybox;
