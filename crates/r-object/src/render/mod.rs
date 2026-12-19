@@ -9086,8 +9086,18 @@ impl Renderer {
 		}
 		// the sky light: Studio lights with the sky 4.4 % brighter than it shows it (sky-kernel: an
 		// all-white sky gives 2.02 · albedo against the sky's 1.935)
+		// deep in the night it lights an upward face less green and blue and a side face redder than its picture gives
+		// (environment::night_sky_faces; the cube's faces +X, -X, +Y, -Y, +Z, -Z); a ViewportFrame keeps its own
+		let night_faces = if environment.viewport.is_none() { environment::night_sky_faces(environment.clock_time) } else { None };
 		for (index, light) in prepared.environment.cube.iter().enumerate() {
-			let light = *light * SKY_LIGHT_SCALE;
+			let mut light = *light * SKY_LIGHT_SCALE;
+			if let Some((up, side)) = night_faces {
+				light *= match index {
+					2 => up,
+					3 => Vec3::ONE,
+					_ => side,
+				};
+			}
 			frame.sky_cube[index] = [light.x, light.y, light.z, 0.0];
 		}
 		// a ViewportFrame's Sky reflects at its share of the light too (crate::scene::environment::VIEWPORT_SKY)
