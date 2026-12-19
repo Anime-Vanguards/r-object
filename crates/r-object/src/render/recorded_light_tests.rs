@@ -15,6 +15,7 @@ use rbx_dom_weak::types::{Color3, Enum, Variant};
 
 use super::docs_light_tests::{Views, lighting};
 use super::*;
+use super::recorded_scenes::Shot;
 use crate::scene::build::{ModelBuilder, PartSpec};
 
 /// What the board of recordings counts as a match (BOARD.md: pixels within 2 of 255).
@@ -365,3 +366,28 @@ fn recorded_floor_under_lights_of_range_8() {
 	];
 	assert_recorded(&PEAKS, &points);
 }
+
+/// Under LightingStyle Soft a shadowed PointLight (Range 12, Brightness 2.5, white) at night lights the floor below it as the client
+/// does, out from the lamp (mesh.wgsl VOXEL_LIGHT_SURFACES_SOFT): OBJ-TECH's soft-lamp recordings `corner-none-top` (the lamp on a
+/// voxel's corner, (0, 3, 0)) and `middle-none-top` (in a voxel's middle, (2, 2, 2)), automation/obj-board/side/soft-lamp/sim-53d9d2c,
+/// the place's Technology Voxel (Soft, false), seen straight down from 30 studs; means of 4x4 pixels of take 1, equal in take 2, 2, 5,
+/// 8 and 11 studs out along +X (fixtures/recorded/soft-lamp-*.rbxl, as the board builds the scenes). With VOXEL_LIGHT_SURFACES (0.981)
+/// for Soft too the pool was 2-3 of 255 darker at every distance. Needs Roblox's default sky from an install.
+#[test]
+fn soft_lamp_pool_as_recorded() {
+	SOFT_LAMP_CORNER.shows(&[
+		([1440, 904], [230.9375, 231.0, 231.0]),
+		([1440, 1044], [222.3125, 222.5, 222.625]),
+		([1440, 1184], [207.0, 207.375, 207.75]),
+		([1440, 1324], [180.5, 180.75, 181.5]),
+	]);
+	SOFT_LAMP_MIDDLE.shows(&[
+		([1346, 997], [229.0, 229.0, 229.0625]),
+		([1346, 1137], [222.625, 223.0, 223.0625]),
+		([1346, 1278], [206.6875, 207.0, 207.375]),
+		([1346, 1418], [179.9375, 180.625, 181.1875]),
+	]);
+}
+
+static SOFT_LAMP_CORNER: Shot = Shot::installed("soft-lamp-corner", [0.01, 30.0, 0.0], [0.0, 0.0, 0.0], 60.0);
+static SOFT_LAMP_MIDDLE: Shot = Shot::installed("soft-lamp-middle", [0.01, 30.0, 0.0], [0.0, 0.0, 0.0], 60.0);
