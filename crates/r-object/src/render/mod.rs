@@ -2496,6 +2496,13 @@ fn cache_budget(name: &str, default_mb: u64) -> u64 {
 	std::env::var(format!("R_OBJECT_{name}_CACHE_MB")).ok().and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(default_mb) << 20
 }
 
+/// Whether a part that casts no shadow of its own casts the sun's through its Decals and Textures (`fs_decal_shadow`):
+/// on unless `R_OBJECT_DECAL_SHADOWS=0`.
+fn decal_shadows_on() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var_os("R_OBJECT_DECAL_SHADOWS").is_none_or(|value| value != "0"))
+}
+
 /// How far back a see-through part sorts: one drawn over the world comes after everything in it, a higher order after a lower.
 fn part_depth(camera: &camera::Camera, draw: &DrawItem) -> f32 {
 	let depth = camera.depth(draw.center) + PART_SORT_BACK;
@@ -7252,6 +7259,24 @@ impl Renderer {
 					cluster_high: [0.0; 4],
 				});
 				let runs = self.decal_runs(&mesh, &local, box_size, decal.face.min(5), decal_flags);
+				// A part that casts no shadow of its own (Transparency past scene::SHADOW_CUT_TRANSPARENCY) still casts the sun's
+				// through its Decals and Textures, where their image's alpha times 1 - Transparency is over the cut
+				// (`fs_decal_shadow`). Two Studio Edit takes (tricks board, caster-t-1-with-*): a floating block at Transparency 1
+				// casts a full square under a Top Texture of an opaque image, faint shadows of a face Decal's strokes, nothing
+				// under a Decal at Transparency 1. Not measured, r-object's first model: the cut at the SurfaceAppearance's
+				// opacity, a part between the cut and 1, a decal on a face turned from the sun, CastShadow false (the gate stays
+				// on CastShadow), an image-less Decal (casts nothing here), local lights' shadows (none here), a decal on a
+				// posed skinned mesh (none here). A part that casts its own shadow covers its decals' with it.
+				// (kill switch: R_OBJECT_DECAL_SHADOWS=0)
+				let decal_casts = part.cast_shadow && !crate::scene::casts_shadow(part.transparency) && decal_key.color.is_some() && mesh.bind.is_none() && decal_shadows_on();
+				// (a casting decal's sphere is its part's: which sun cascades it reaches, as its part's draw would)
+				let bound = if decal_casts {
+					let (low, high) = mesh.bounds;
+					let scale = world.matrix3.x_axis.length().max(world.matrix3.y_axis.length()).max(world.matrix3.z_axis.length());
+					(world.transform_point3((low + high) * 0.5), (high - low).length() * 0.5 * scale)
+				} else {
+					(Vec3::from(part.cframe.translation), 0.0)
+				};
 				draws.push(DrawItem {
 					mesh: mesh.clone(),
 					indices: draw_lod(&mesh),
@@ -7262,12 +7287,12 @@ impl Renderer {
 					// after it (particle-decal-order)
 					transparent: part.transparency > 0.0,
 					double_sided: false,
-					casts_shadow: false,
+					casts_shadow: decal_casts,
 					casts_light_shadow: false,
-					shadow_cutout: false,
+					shadow_cutout: decal_casts,
 					// with a posed skinned part, where its Bones put it (as the part sorts, below)
 					center: if mesh.bind.is_some() { world.transform_point3((mesh.drawn.0 + mesh.drawn.1) * 0.5) } else { sort_point(part) },
-					bound: (Vec3::from(part.cframe.translation), 0.0),
+					bound,
 					drawn_bounds: culling::Bounds::new(mesh.drawn, world),
 					hollow: culling::hollow_in(mesh.hollow, world),
 					decal: true,
@@ -8166,7 +8191,24 @@ impl Renderer {
 	}
 
 	fn shadow_cutouts<'a>(&self, groups: &residency::ViewGroups, casters: impl Iterator<Item = &'a DrawItem>) -> Vec<(&'a DrawItem, wgpu::BindGroup)> {
-		casters.filter(|draw| draw.shadow_cutout).map(|draw| (draw, groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material)))).collect()
+		casters.filter(|draw| draw.shadow_cutout && !draw.decal).map(|draw| (draw, groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material)))).collect()
+	}
+
+	/// Draws the decals among a sun cascade's `casters` (`fs_decal_shadow`: a Decal or Texture on a part that casts no
+	/// shadow of its own, DrawItem::decal with casts_shadow) into its depth pass, on their face's runs.
+	fn draw_decal_shadows<'a>(&self, pass: &mut wgpu::RenderPass<'_>, groups: &residency::ViewGroups, casters: impl Iterator<Item = &'a DrawItem>) {
+		let mut decals = casters.filter(|draw| draw.decal && draw.casts_shadow).peekable();
+		if decals.peek().is_none() {
+			return;
+		}
+		pass.set_pipeline(self.pipelines.decal_shadow(&self.gpu.device));
+		for draw in decals {
+			let group = groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material));
+			pass.set_bind_group(1, &group, &[]);
+			pass.set_vertex_buffer(0, draw.mesh.vertex_buffer.slice(..));
+			pass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+			draw.draw_indexed(pass);
+		}
 	}
 
 	/// A view's sun cascades: per cascade, depth from the sun, then its warped moments blurred along
@@ -8197,7 +8239,8 @@ impl Renderer {
 			.iter()
 			.map(|cascade| {
 				let frustum = culling::Frustum::new(cascade.view_proj);
-				draws.iter().enumerate().filter(|(_, draw)| draw.casts_shadow && !draw.decal && cascade.reaches(draw, prepared.sun_direction) && draw.in_frustum(&frustum)).map(|(index, _)| index as u32).collect()
+				// (decals among them: those of a part that casts no shadow of its own, `draw_decal_shadows`)
+				draws.iter().enumerate().filter(|(_, draw)| draw.casts_shadow && cascade.reaches(draw, prepared.sun_direction) && draw.in_frustum(&frustum)).map(|(index, _)| index as u32).collect()
 			})
 			.collect();
 		let mut wanted = pipelines::Wanted { keys: vec![Key::SunMoments, Key::SunBlur] };
@@ -8351,6 +8394,7 @@ impl Renderer {
 						runs.finish(&mut pass);
 					}
 				}
+				self.draw_decal_shadows(&mut pass, groups, in_cascade());
 			}
 			let color_pass = |encoder: &mut wgpu::CommandEncoder, label: &str, view: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>| {
 				encoder
@@ -8702,6 +8746,7 @@ impl Renderer {
 							runs.finish(&mut pass);
 						}
 					}
+					self.draw_decal_shadows(&mut pass, groups, in_cascade.iter().copied());
 				}
 				drop(pass);
 				let load = if k == 0 { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
@@ -13690,6 +13735,62 @@ mod shadow_cutout_tests {
 		assert!(held.base > 0 && held.base <= texture.max_base(), "held from level {} of {}", held.base, texture.max_base());
 		assert!((0.35..0.65).contains(&dark) && (0.35..0.65).contains(&lit), "out of view: {dark} of the card's shadow dark, {lit} lit; half of it each expected");
 		drop(texture);
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A 4 x 4 stud plate `height` studs over a white floor at `transparency`, with a Top Decal of `image` at
+	/// `decal_transparency` or none; the sun as in `scene`, no other light.
+	fn plate_scene(transparency: f32, decal: Option<(&str, f32)>, height: f32) -> Scene {
+		let mut model = ModelBuilder::new("Plate");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(200.0, 1.0, 200.0), color: [255; 3], material: 272, ..Default::default() });
+		let plate = model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, height, 0.0)), size: Vec3::new(4.0, 0.2, 4.0), material: 272, transparency, ..Default::default() });
+		if let Some((image, decal_transparency)) = decal {
+			use rbx_dom_weak::types::{ContentId, Enum};
+			model.child(plate, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(image)).with_property("Face", Enum::from_u32(1)).with_property("Transparency", decal_transparency));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+		(environment.clock_time, environment.geographic_latitude) = (12.0, 30.0);
+		scene
+	}
+
+	/// A part at Transparency 1 casts the sun's shadow through its Decal where the image's alpha is over the cut
+	/// (`fs_decal_shadow`; Studio Edit takes of the tricks board's caster-t-1-with-texture and -decal: a floating
+	/// block at Transparency 1 casts a full square under a Top Texture of an opaque image, a face Decal's strokes),
+	/// and nothing through a Decal at Transparency 1 (caster-t-1-with-decal-t-1). r-object cast nothing from such a
+	/// part's decals.
+	#[test]
+	fn a_hidden_parts_decal_casts_the_suns_shadow_through_its_alpha() {
+		let state = std::env::temp_dir().join(format!("r-object-decal-shadow-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let uri = |path: &std::path::Path| format!("file:///{}", path.display().to_string().replace('\\', "/"));
+		let image = |left: u8, right: u8| {
+			let path = state.join(format!("decal-{left}-{right}.png"));
+			crate::output::write_png(&path, 64, 64, &halves(64, left, right), false).unwrap();
+			uri(&path)
+		};
+		let height = 6.0;
+		let draw = |transparency: f32, decal: Option<(&str, f32)>| {
+			let (images, stats) = renderer.render(&plate_scene(transparency, decal, height), &[view(Vec3::ZERO, height)]).unwrap();
+			assert!(stats.missing.iter().all(|reason| reason.contains("rbxasset://")), "missing {:?}", stats.missing);
+			levels(&images)
+		};
+		let none = draw(1.0, None);
+		let opaque = draw(0.0, None);
+		let (whole, half) = (image(255, 255), image(255, 0));
+		// (the footprint's rim differs: 0.937 of it dark in the first run, most likely the plate's side turned a little to the
+		// sun, which its own shadow takes and the decal's top face does not)
+		let (dark, lit) = split(&none, &opaque, &draw(1.0, Some((whole.as_str(), 0.0))));
+		assert!(dark > 0.9 && lit < 0.02, "an opaque image: {dark} of the plate's shadow dark, {lit} lit; all of it dark expected");
+		let (dark, lit) = split(&none, &opaque, &draw(1.0, Some((half.as_str(), 0.0))));
+		assert!((0.35..0.65).contains(&dark) && (0.35..0.65).contains(&lit), "alpha 255 | 0: {dark} of the plate's shadow dark, {lit} lit; half of it each expected");
+		let (_, lit) = split(&none, &opaque, &draw(1.0, Some((whole.as_str(), 1.0))));
+		assert!(lit > 0.95, "a Decal at Transparency 1: {lit} of the plate's shadow lit; all of it expected");
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
 	}

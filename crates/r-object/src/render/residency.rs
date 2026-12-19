@@ -294,7 +294,8 @@ impl Renderer {
 	/// read for those maps whether the view shows them or not, from the level those texels pick (a
 	/// part out of view still shadows what it does).
 	fn shadow_texels<'a>(&self, scene: &Scene, prepared: &'a Prepared, camera: &Camera, aspect: f32, quality: &crate::quality::Quality) -> Vec<(&'a DrawItem, f32)> {
-		let cutouts: Vec<&DrawItem> = prepared.casters().draws.iter().filter(|draw| draw.shadow_cutout && !draw.decal).collect();
+		// (decals among them: those that cast the sun's shadow on a part that casts none itself, DrawItem::decal)
+		let cutouts: Vec<&DrawItem> = prepared.casters().draws.iter().filter(|draw| draw.shadow_cutout).collect();
 		if cutouts.is_empty() {
 			return Vec::new();
 		}

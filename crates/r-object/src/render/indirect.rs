@@ -1170,7 +1170,10 @@ impl IndirectScene {
 			let (center, _) = draw.drawn_bounds.sphere();
 			let extent = draw.drawn_bounds.corners()[7] - center;
 			let bounded = u32::from(draw.bounded());
-			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3);
+			// bit 4, a decal casting the sun's shadow as a fallback caster (`build_side_lists`; cull_indirect.wgsl reads
+			// bits 0-3 alone): a change in it rebuilds the side lists as a change in the others does
+			let decal_caster = caster.decal && caster.casts_shadow;
+			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(decal_caster) << 4);
 			let meta = GpuDrawMeta {
 				drawn_center_bound_r: [center.x, center.y, center.z, draw.bound.1],
 				drawn_extent_pad: [extent.x, extent.y, extent.z, 0.0],
@@ -1224,7 +1227,8 @@ impl IndirectScene {
 				let mut side_dirty = false;
 
 				let caster_bounds_touched = |old: &GpuDrawMeta, caster: &DrawItem, cur: CasterBounds| -> bool {
-					if !caster.casts_shadow || caster.decal {
+					// (a decal casts on a part that casts no shadow of its own: render::Renderer::draw_decal_shadows)
+					if !caster.casts_shadow {
 						return false;
 					}
 					match cur {
@@ -1625,7 +1629,9 @@ impl IndirectScene {
 					side.fallback_depth_cutout.push(idx);
 				}
 			}
-			if caster.casts_shadow && !caster.decal {
+			// (a decal casting, on a part that casts no shadow of its own, never in the megabuffer: a fallback caster,
+			// render::Renderer::draw_decal_shadows)
+			if caster.casts_shadow {
 				side.all_sun_caster_draws.push(idx);
 				if caster.shadow_cutout {
 					side.has_sun_cutouts = true;

@@ -32,10 +32,11 @@ pub(super) struct KeptShadows {
 }
 
 /// Shadow-relevant signature of a [`PreparedPart`]: two parts with the same signature cast identical depth in every
-/// sun cascade and local-light face, even if colour, material, reflectance, decals, or non-cutout transparency changed.
+/// sun cascade and local-light face, even if colour, material, reflectance, decals that cast nothing, or non-cutout
+/// transparency changed.
 #[derive(Clone)]
 enum ShadowSig {
-	/// No non-decal draw of the part casts a sun or local-light shadow.
+	/// No draw of the part casts a sun or local-light shadow (a decal casts the sun's on a part that casts none itself).
 	None,
 	/// One non-cutout, non-skinned shadow draw whose depth depends solely on its mesh, index range, local draw slot,
 	/// casting/sidedness flags, and exact world matrix.
@@ -54,7 +55,8 @@ impl ShadowSig {
 	fn of(part: &PreparedPart) -> Self {
 		let mut found: Option<(u32, &DrawItem)> = None;
 		for (local, draw) in part.draws.iter().enumerate() {
-			if draw.decal || !(draw.casts_shadow || draw.casts_light_shadow) {
+			// (a casting decal is a cut-out caster on its face's runs: tracked by the part's id below)
+			if !(draw.casts_shadow || draw.casts_light_shadow) {
 				continue;
 			}
 			if found.is_some() {
@@ -534,7 +536,7 @@ impl Frame<'_> {
 				let gone = !self.positional || self.fresh_parts.iter().any(|&place| held.casters.get(place as usize / 64).is_some_and(|bits| bits & (1 << (place % 64)) != 0));
 				held.cascade != cascade_bits(cascade, sun, whole)
 					|| gone
-					|| self.fresh.iter().map(|&draw| &geometry.draws[draw]).any(|draw| draw.casts_shadow && !draw.decal && cascade.reaches(draw, sun) && draw.in_frustum(&frustum))
+					|| self.fresh.iter().map(|&draw| &geometry.draws[draw]).any(|draw| draw.casts_shadow && cascade.reaches(draw, sun) && draw.in_frustum(&frustum))
 					|| !cuts_hold(&held.cuts)
 			})
 			.collect();

@@ -1049,7 +1049,7 @@ impl LiveGpuCache {
 /// Applies an O(1) in-place transform, tiled-`Texture` offset, and/or in-bucket transparency patch
 /// directly on `part_arc` via `Arc::make_mut` (zero heap allocations when uniquely owned).
 /// Preserves `PreparedPart::id` when only decal tiling changed (so `KeptShadows` does not invalidate
-/// static shadow maps), and bumps `PreparedPart::id` whenever `cframe` changed.
+/// static shadow maps) unless one of those decals casts, and bumps `PreparedPart::id` whenever `cframe` changed.
 #[allow(clippy::too_many_arguments)]
 fn patch_part_transform_in_place(
 	part: &Part,
@@ -1065,7 +1065,9 @@ fn patch_part_transform_in_place(
 	dirty_inst_indices: &mut Vec<usize>,
 ) {
 	let prev = Arc::make_mut(part_arc);
-	if cframe_changed {
+	// (a decal that casts the sun's shadow, on a part that casts none itself, moves it with its tiling: kept cascades
+	// it reaches are drawn again, as for a part that moved)
+	if cframe_changed || (tiling_changed && prev.draws.iter().any(|draw| draw.decal && draw.casts_shadow)) {
 		prev.id = prepared::PreparedPart::next_id();
 	}
 	if prev.instances.is_empty() && prev.draws.is_empty() {
@@ -1098,7 +1100,8 @@ fn patch_part_transform_in_place(
 		for (local_d, draw) in prev.draws.iter_mut().enumerate() {
 			let drawn_bounds = Bounds::new(draw.mesh.drawn, world);
 			let hollow = hollow_in(draw.mesh.hollow, world);
-			let bound = if draw.decal { decal_bound } else { main_bound };
+			// (a decal that casts the sun's shadow takes its part's sphere, as prepared)
+			let bound = if draw.decal && !draw.casts_shadow { decal_bound } else { main_bound };
 			draw.center = sort_center;
 			draw.bound = bound;
 			draw.drawn_bounds = drawn_bounds;

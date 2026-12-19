@@ -2012,6 +2012,33 @@ fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 	}
 }
 
+// A Decal's or Texture's sun shadow, on a part that casts none of its own (render::DrawItem::decal with casts_shadow): the
+// part's face triangles drawn from the sun, kept where the decal draws (decal_left_out) and its colour map's alpha times
+// 1 - the decal's Transparency (instance.color.a) is over SHADOW_CUT_OPACITY, at the decal's own image coordinate
+// (material_coordinates). Two Studio Edit takes of a floating block at Transparency 1: a Top Texture of an opaque image
+// casts a full square, a face Decal faint shadows of its strokes, a Decal at Transparency 1 nothing. The cut at the
+// SurfaceAppearance's opacity is r-object's first model, not measured: a Texture's Transparency between 0 and 1 and a
+// part's Transparency under 1 are still to be taken.
+@vertex
+fn vs_decal_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
+	var output = vertex_output(input, instance_index);
+	output.clip = frame.shadow_view_proj * vec4<f32>(output.world_position, 1.0);
+	return output;
+}
+
+@fragment
+fn fs_decal_shadow(input: VertexOutput) {
+	let instance = instances[input.instance];
+	// (the coordinate's derivatives before the discard, as in shade_surface)
+	let coordinates = material_coordinates(input, instance, true);
+	let dx = coordinates.organic.dx * SHADOW_CUT_SHARPEN;
+	let dy = coordinates.organic.dy * SHADOW_CUT_SHARPEN;
+	let alpha = studio_mips(input.instance, MAT_COLOR, coordinates.uv, dx, dy).a;
+	if (decal_left_out(input, instance, coordinates) || alpha * instance.color.a <= SHADOW_CUT_OPACITY) {
+		discard;
+	}
+}
+
 // A point or spot light's shadow faces are drawn about the light (render::Pipelines::point_shadow:
 // frame.camera_position its origin, frame.shadow_view_proj its face's view-projection from there), and hold
 // the depth each fragment's own position gives: what the rasteriser interpolates over a floor's triangles
