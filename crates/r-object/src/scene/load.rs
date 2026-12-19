@@ -1109,6 +1109,14 @@ mod tests {
 			let environment = crate::scene::extract::environment(&document).unwrap();
 			(children, environment.effects, environment.brightness)
 		};
+		// a Compatibility place whose Lighting saves `lighting`'s properties beside Technology 2: its Brightness as drawn
+		let read_with_lighting = |lighting: InstanceBuilder| -> f32 {
+			let lighting = lighting.with_property("Technology", Variant::Enum(Enum::from_u32(2)));
+			let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(lighting).with_child(InstanceBuilder::new("Workspace")));
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
+			crate::scene::extract::environment(&super::read_bytes(&bytes).unwrap()).unwrap().brightness
+		};
 		let disabled_bloom = InstanceBuilder::new("BloomEffect").with_name("SavedBloom").with_property("Enabled", false).with_property("Intensity", 0.4f32);
 		let read = |place: bool, technology: Option<u32>, marker: bool, saved_bloom: bool| {
 			let (children, effects, _) = read_with(place, technology, marker, if saved_bloom { std::slice::from_ref(&disabled_bloom) } else { &[] });
@@ -1154,8 +1162,17 @@ mod tests {
 		let (got, _, _) = read_with(true, Some(2), false, &[correction]);
 		assert_eq!(got, ["Bloom", "ColorGrading", "SavedCorrection"], "a ColorCorrection counts for neither");
 		// Brightness: unsaved (1 in such a file) and 1 saved become 1.98125; another Technology's and the marker's keep theirs
-		assert_eq!(read_with(true, Some(2), false, &[]).2, 1.98125);
-		assert_eq!(read_with(true, None, false, &[]).2, 1.98125);
+		assert!((read_with(true, Some(2), false, &[]).2 - 1.98125).abs() < 1e-5);
+		assert!((read_with(true, None, false, &[]).2 - 1.98125).abs() < 1e-5);
+		// the published conversion at Studio's two read points, and a saved Brightness at another exposure kept
+		let at = |brightness: f32, exposure: f32| {
+			let lighting = InstanceBuilder::new("Lighting").with_property("Brightness", brightness).with_property("ExposureCompensation", exposure);
+			read_with_lighting(lighting)
+		};
+		assert!((crate::scene::environment::compatibility_brightness(1.0) - 1.98125).abs() < 1e-5);
+		assert!((crate::scene::environment::compatibility_brightness(2.5) - 3.135266).abs() < 1e-5);
+		assert!((at(2.5, 0.0) - 3.135266).abs() < 1e-5);
+		assert_eq!(at(2.5, 0.5), 2.5);
 		assert_eq!(read_with(true, Some(2), true, &[]).2, crate::scene::Environment::default().brightness);
 		assert_eq!(read_with(true, Some(1), false, &[]).2, crate::scene::Environment::default().brightness);
 	}

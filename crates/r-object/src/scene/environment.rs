@@ -113,8 +113,9 @@ pub(crate) const TECHNOLOGY_COMPATIBILITY: u32 = 2;
 ///   disabled one it keeps;
 /// - what is added comes after the saved children, the ColorGradingEffect first; other children (a ColorCorrectionEffect) do not
 ///   count and are kept (a Sky is not read);
-/// - Brightness 1 at ExposureCompensation 0 becomes 1.98125 (an unsaved Brightness reads 1 in such a file); other values are not
-///   read yet (tech-reads2's grid) and keep theirs.
+/// - at ExposureCompensation 0, Brightness becomes [`compatibility_brightness`] of it (an unsaved Brightness reads 1 in such a
+///   file): 1 reads 1.98125 and 2.5 reads 3.135266 in Studio, as the conversion gives them. At another ExposureCompensation, which
+///   the posts leave out, it keeps its own until Studio is read there (tech-reads2's grid).
 pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: rbx_dom_weak::types::Ref) {
 	use rbx_dom_weak::types::{Enum, Variant};
 	let Some(instance) = dom.get_by_ref(lighting) else {
@@ -125,10 +126,9 @@ pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: r
 	let enabled_bloom = children.iter().any(|child| child.class == "BloomEffect" && props::bool(child, "Enabled", true));
 	let brightness = props::f32(instance, "Brightness", 1.0);
 	let exposure = props::f32(instance, "ExposureCompensation", 0.0);
-	if brightness == 1.0 && exposure == 0.0 {
+	if exposure == 0.0 {
 		if let Some(instance) = dom.get_by_ref_mut(lighting) {
-			instance.properties.insert(rbx_dom_weak::ustr("Brightness"), Variant::Float32(1.98125));
-			instance.properties.insert(rbx_dom_weak::ustr("ExposureCompensation"), Variant::Float32(0.0));
+			instance.properties.insert(rbx_dom_weak::ustr("Brightness"), Variant::Float32(compatibility_brightness(brightness)));
 		}
 	}
 	let [added_grading, added_bloom] = compatibility_effects();
@@ -143,6 +143,21 @@ pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: r
 	}
 	if !enabled_bloom {
 		dom.insert(lighting, added_bloom);
+	}
+}
+
+/// The sun's Brightness under Voxel that gives a Compatibility place's `brightness` (Roblox's published conversion: docs
+/// https://devforum.roblox.com/t/compatibility-lighting-becomes-retro-tone-mapping-sunset-migration/3128560 and, for its
+/// float32 rounding, https://devforum.roblox.com/t/compatibility-lighting-brightness-is-not-migrated-correctly-when-opening-a-place-file-in-studio/4715913/2): clamped to 0-5, from 0.5 up 3.135266 + (0.5605744 - 3.135266) / (1 + (b / 92.74922)^3.400255)^3365850,
+/// below it b x 1.44611366946, in float32 throughout (`1 + ...` rounded before the outer power, which is what makes 1 come out
+/// 1.98125: in double it would be 1.84).
+pub(crate) fn compatibility_brightness(brightness: f32) -> f32 {
+	let b = brightness.clamp(0.0, 5.0);
+	if b >= 0.5 {
+		let inner: f32 = 1.0 + (b / 92.749_22_f32).powf(3.400_255);
+		3.135_266 + (0.560_574_4 - 3.135_266) / inner.powf(3_365_850.0)
+	} else {
+		b * 1.446_113_7
 	}
 }
 
