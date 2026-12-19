@@ -641,22 +641,21 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 // ForceField (notes/render.md "ForceField"): unlit, radiance `radiance` · c² (albedo is c²), blended
 // like other transparency in Roblox's gamma-2 space with an alpha of (1 - Transparency) times a glow,
 // capped at 1. The glow is the larger of a rim, rising below n·v 0.42 (forcefield-angles: single
-// quads turned 0-87°; the interior 0.052 also fits forcefield-blend's six backgrounds), and a
+// quads turned 0-87°; the interior, 0.05, with render::materials FORCEFIELD_RADIANCE), and a
 // contact glow of the same shape within 0.27 studs (view depth) of the opaque surface behind
 // (forcefield-depth, -contact; forcefield-neon: a ship model's green quads at Transparency -0.5 and
 // 0.5 parallel to black, gray and green Neon at gaps of 0.03-3 studs, each quad within 0.8 of 255 on
 // average, where 0.3 left them 3.0 off, 14 at 0.1 studs: over bright Neon the glow's colour darkens
 // what shows through). Its mesh's texture shows where `forcefield_band` has come to.
-const FORCEFIELD_ALPHA: f32 = 0.052;
+const FORCEFIELD_ALPHA: f32 = 0.05;
 const FORCEFIELD_RIM_EDGE: f32 = 0.42;
 const FORCEFIELD_CONTACT_REACH: f32 = 0.27;
 const FORCEFIELD_GLOW_POWER: f32 = 1.7;
 // The contact glow takes the depth behind this much of a pixel row up (Studio's edit view, blocks 0.005-0.1 studs over a
 // floor from 40 and 65 degrees up: 3d-surface/ff-floor-realistic-40 and -65). At the pixel itself the floor's slope is missed
 // and the glow read 2 to 9 of 255 high, the more the flatter the view; so read, ten faces are within 0.5 rms with the reach
-// and the power as they were, and a block standing on the floor seen from a third angle goes from 5.5 high to 0.9 low.
-// It is always the row above, not the farther side: before slabs leaning back and forward 50 degrees (ff-slab-slopes) the glow
-// read 4 to 5 high and 6 to 8 low without it, all within 0.7 with it.
+// and the power as they were. It is always the row above, not the farther side: before slabs leaning back and forward 50
+// degrees (ff-slab-slopes) the glow read 4 to 5 high and 6 to 8 low without it, all within 0.7 with it.
 const FORCEFIELD_DEPTH_ROW: f32 = 0.4;
 // How long the band takes through a texture's values and how far to either side of its middle it reaches. The docs give
 // neither: both are r-object's own choice until a Studio recording shows them.

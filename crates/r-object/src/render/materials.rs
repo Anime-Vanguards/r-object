@@ -21,16 +21,16 @@ pub const SHADING_ADORN: u32 = 6;
 pub const PLASTIC: u32 = 256;
 pub const NEON: u32 = 288;
 
-/// ForceField's radiance as a multiple of c² (c the part colour in 0..1). Fitted on the scene board's ForceField scenes,
-/// recorded with our own automation tool (Studio 0.751.0.7511587, two takes each): a block, ball and cylinder of (0.6, 0.8, 1)
-/// at Transparency 0-0.9 and tinted blocks in front of red and blue stripes. Swept on 11 of the 21 (Ball-t0, Ball-t0.6,
-/// Block-t0.3, Block-t0.9, Cylinder-t0, Cylinder-t0.6, layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): the pixels
-/// past the board's floor are 4.93 % at 1.93, 2.93 % at 1.85, 3.71 % at 1.8 and 4.85 % at 1.75; inside the block the share
-/// 2 or more of 255 off is 26.1 / 2.6 / 1.8 / 7.4 %. Checked on the other 10: past the floor 3.38 -> 2.71 %, inside the
-/// block 11.3 -> 1.9 % and its mean difference +0.33 -> +0.09. Over a bright background the lower value is worse
-/// (ForceField-over-neon 1.44 -> 2.07 %, ForceField-over-sky 0.19 -> 0.38 %): the blend over bright light is not yet
-/// Roblox's. (1.93 before, from captures that are no longer an allowed source.)
-pub const FORCEFIELD_RADIANCE: f32 = 1.85;
+/// ForceField's radiance as a multiple of c² (c the part colour in 0..1), with its opacity away from rim and contact
+/// (shaders/mesh.wgsl FORCEFIELD_ALPHA, 0.05). Fitted on the scene board's recordings, taken with our own automation tool
+/// (Studio 0.751.0.7511587, two takes each). Alone where a ForceField is opaque, its rim on a floor seen almost edge-on
+/// (materials/ForceField-floor-grazing): 1.85 reads it 2 to 3 of 255 dark, 1.95 is closest and 1.93 to 1.97 within 1. The
+/// opacity then on 11 glass scenes of thin blocks (Ball-t0, Ball-t0.6, Block-t0.3, Block-t0.9, Cylinder-t0, Cylinder-t0.6,
+/// layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): 0.049 to 0.05 is best for 1.93 and 1.95 alike. 1.935, what the sky,
+/// beams and particles give for white, lies in that range. Checked on the board's other 25 ForceField scenes: pixels past the
+/// board's floor, summed, 203 -> 146 % of a picture (crowds/forcefield-layers-8 34.6 -> 3.2 %), where 1.85 with 0.052 had
+/// been fitted on the thin blocks alone.
+pub const FORCEFIELD_RADIANCE: f32 = 1.935;
 
 /// [`FORCEFIELD_RADIANCE`], or `R_OBJECT_TUNE_FORCEFIELD=<radiance>` for fits.
 fn forcefield_radiance() -> f32 {
