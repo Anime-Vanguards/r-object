@@ -204,6 +204,31 @@
 			"name": "SurfaceGui.ToolPunchThroughDistance",
 			"kind": "input",
 			"reason": "how far from the SurfaceGui a Tool's clicks pass through it to the world; nothing in the picture changes with it. r-interface has no case for it yet"
+		},
+		{
+			"name": "BillboardGui.CurrentDistance",
+			"kind": "script value",
+			"reason": "a value scripts read: the distance from the camera, which r-object already sizes a billboard by its depth from; it could change the picture only through the distance limits, and an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI API \"BillboardGui.CurrentDistance\""
+		},
+		{
+			"name": "BillboardGui.CurrentDistance: The current distance in studs that the BillboardGui is from the player's camera.",
+			"kind": "script value",
+			"reason": "what a script reads from the property; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.CurrentDistance: The current distance in studs that the BillboardGui is from the player's camera\""
+		},
+		{
+			"name": "BillboardGui.DistanceStep",
+			"kind": "script value",
+			"reason": "it rounds CurrentDistance, a value scripts read; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI API \"BillboardGui.DistanceStep\""
+		},
+		{
+			"name": "BillboardGui.DistanceStep: Determines the size CurrentDistance increments and decrements in studs as the player's camera moves closer and further from the BillboardGui.",
+			"kind": "script value",
+			"reason": "how CurrentDistance, a value scripts read, is rounded; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.DistanceStep: Determines the size CurrentDistance increments and decrements in studs ...\""
+		},
+		{
+			"name": "BillboardGui.DistanceStep: The property defaults to 0.",
+			"kind": "script value",
+			"reason": "the default of a value that only rounds what scripts read; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.DistanceStep (default): The property defaults to 0\""
 		}
 	]
 }
