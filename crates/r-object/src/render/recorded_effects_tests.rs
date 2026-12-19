@@ -10,9 +10,11 @@ use super::recorded_scenes::Shot;
 static FIRE_SMOKE_SPARKLES: Shot = Shot::installed("audit-fire-smoke-sparkles", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
 
 /// Decides "ForceField.Visible true". Points: the part's top; the part's front; left of the part; right of the part; over the
-/// part. Recording: 3d-draw/audit-fire-smoke-sparkles/2026-12-18-144153-34d12e. Needs Roblox's default sky from an install.
+/// part. Recording: 3d-draw/audit-fire-smoke-sparkles/2026-12-18-144153-34d12e; an unmodified Studio's Edit take of the scene
+/// (studio-harness 3d-draw/audit-fire-smoke-sparkles/2026-12-18-212120-c6258d) reads the same points within 0.8. Needs Roblox's
+/// default sky from an install.
 #[test]
-#[ignore = "known failing: 3 of 5 differ: [1789, 1047]: [67.6, 65.8, 90.1], Studio [26.4375, 36.0, 55.5625]; [1885, 1047]: [74.1, 70.9, 95.4], Studio [25.0, 35.0, 54.5]; [1845, 1008]: [43.6, 55.2, 85.8], Studio [25.1875, 35.0, 54.1875]"]
+#[ignore = "known failing: 1 of 5 differ: [1789, 1047]: [24.0, 34.0, 54.5], Studio [26.4375, 36.0, 55.5625]"]
 fn fire_smoke_sparkles_forcefield_visible_true() {
 	FIRE_SMOKE_SPARKLES.shows(&[
 		([1839, 1036], [192.875, 204.0, 215.3125]),

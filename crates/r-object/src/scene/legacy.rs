@@ -463,13 +463,14 @@ fn explosion_systems() -> Vec<System> {
 /// redder: its centre's green and blue 0.24 and 0.07 of its red).
 const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.73, 0.92, 1.0), Vec3::new(1.0, 0.95, 0.92), Vec3::ONE, Vec3::new(1.0, 0.47, 0.24), Vec3::new(1.0, 0.92, 0.8)];
 
-/// Where a ForceField draws: in a part, about its Position; in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and
-/// else the Torso, 0.3 studs under its centre (legacy-forcefield-mean: the shield's centre 0.25 to 0.4 below); without one, at the
-/// world's origin. The part it stands on, or none.
+/// Where a ForceField draws: in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and else the Torso, 0.3 studs under
+/// its centre (legacy-forcefield-mean: the shield's centre 0.25 to 0.4 below); anywhere else, a part included, at the world's
+/// origin. The part it stands on, or none. The docs say one in a BasePart emits from the part's Position; Studio 0.751 draws its
+/// shield about the origin instead: a ForceField in a 1-stud part at (10, 0.5, 10) shows none about that part and a shield about
+/// the origin, in Edit and from a play test's client (studio-harness 3d-draw/audit-fire-smoke-sparkles/2026-12-18-212120-c6258d,
+/// 3d-draw-play/audit-fire-smoke-sparkles/2026-12-18-212357-c63faa), and the board's one in a Model of a part at (0, 3, 0) and no
+/// Humanoid stands on the floor about the origin too.
 fn forcefield_mount(document: &Document, parent: Ref) -> (Vec3, Ref) {
-	if let Some(part) = document.dom.get_by_ref(parent).filter(|part| props::is_a(part, "BasePart")) {
-		return (props::cframe(part, "CFrame").map_or(Vec3::ZERO, |cframe| cframe.translation.into()), parent);
-	}
 	let torso = document.dom.get_by_ref(parent).filter(|model| props::is_a(model, "Model")).and_then(|model| {
 		let children: Vec<&Instance> = model.children().iter().filter_map(|child| document.dom.get_by_ref(*child)).collect();
 		let r15 = children.iter().any(|child| child.class == "Humanoid" && child.name == "Humanoid" && props::enum_value(child, "RigType", 0) == 1);

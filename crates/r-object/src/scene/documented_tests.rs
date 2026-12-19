@@ -190,17 +190,19 @@ fn a_force_field_stands_on_the_torso_its_rig_names() {
 }
 
 /// ForceField: "When parented to a BasePart the effect will be emitted from the part's BasePart.Position."
+/// Docs conflict: the page says a ForceField in a BasePart emits from the part's Position; Studio 0.751 draws its shield about the
+/// world's origin instead, nothing about the part, in Edit and from a play test's client alike (studio-harness
+/// 3d-draw/audit-fire-smoke-sparkles/2026-12-18-212120-c6258d and 3d-draw-play/audit-fire-smoke-sparkles/2026-12-18-212357-c63faa:
+/// a 1-stud part at (10, 0.5, 10) with a visible one, its shield about the origin). r-object follows Studio.
 #[test]
-fn a_force_field_in_a_part_stands_on_the_part() {
-	let at = Vec3::new(3.0, 7.0, -2.0);
-	let document = held(at, |model, holder| {
+fn a_force_field_in_a_part_stands_at_the_worlds_origin_as_studio_draws_it() {
+	let document = held(Vec3::new(3.0, 7.0, -2.0), |model, holder| {
 		model.child(holder, InstanceBuilder::new("ForceField"));
 	});
-	let holder = document.roots.iter().copied().find(|&root| document.dom.get_by_ref(root).is_some_and(|root| root.class == "Model")).and_then(|root| document.dom.get_by_ref(root)).map(|root| root.children()[0]);
 	let scene = extract(&document);
 	let glow = scene.particles.iter().find(|emitter| emitter.path.ends_with("#glow")).expect("the glow");
-	assert_eq!(Vec3::from(glow.cframe.translation), at);
-	assert!(holder.is_none_or(|holder| glow.mount == Some(holder)));
+	assert_eq!(Vec3::from(glow.cframe.translation), Vec3::ZERO);
+	assert!(glow.mount.is_none_or(|mount| mount.is_none()), "riding on no part: {:?}", glow.mount);
 }
 
 /// Beam.Brightness and Trail.Brightness: "can set to any number within the range of 0 to 10000"; Trail.Lifetime: "Defaults to 2 seconds
