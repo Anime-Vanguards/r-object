@@ -180,7 +180,6 @@ static TEXTURE_OFFSETS: Shot = Shot::installed("audit-texture-offsets", [0.0, 12
 /// black half; red quarter; white quarter; front of the block. Recording:
 /// automation/3d-surface/audit-texture-offsets/2026-12-19-082025-9e1a35. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn texture_offsets_texture_without_an_offset_4_studs_a_tile() {
 	TEXTURE_OFFSETS.shows(&[
 		([720, 616], [45.0, 54.5625, 61.5]),
@@ -194,7 +193,6 @@ fn texture_offsets_texture_without_an_offset_4_studs_a_tile() {
 /// Recording: automation/3d-surface/audit-texture-offsets/2026-12-19-082025-9e1a35. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn texture_offsets_texture_offsetstudsu_1_of_a_4_stud_tile() {
 	TEXTURE_OFFSETS.shows(&[
 		([1440, 618], [26.8125, 36.5, 44.0]),
@@ -209,7 +207,6 @@ fn texture_offsets_texture_offsetstudsu_1_of_a_4_stud_tile() {
 /// of the block. Recording: automation/3d-surface/audit-texture-offsets/2026-12-19-082025-9e1a35. Needs Roblox's default sky
 /// from an install.
 #[test]
-#[ignore = "known failing: the sun glint on a decal or texture over Plastic is sharper than Studio's at r-object's decal roughness 0.45; at Plastic's own 0.6 (OBJ-RASTER's change, in the train) every point is within 2"]
 fn texture_offsets_texture_offsetstudsv_1_of_a_4_stud_tile() {
 	TEXTURE_OFFSETS.shows(&[
 		([2055, 595], [231.0, 30.0, 38.0]),
