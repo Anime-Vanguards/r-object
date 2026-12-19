@@ -40,7 +40,6 @@ fn empty_meshes_specialmesh_of_meshtype_filemesh_without_a_meshid() {
 /// ball, lower. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713. Needs Roblox's default sky from
 /// an install.
 #[test]
-#[ignore = "known failing: 1 of its 5 points differ, most the ball, middle: 2.4 too bright"]
 fn empty_meshes_partoperation_renderfidelity_set_to_performance() {
 	EMPTY_MESHES.shows(&[
 		([2012, 752], [220.1875, 34.75, 46.375]),
@@ -258,7 +257,6 @@ static UNIONS: Shot = Shot::installed("audit-unions", [0.0, 17.755, 21.159], [0.
 /// cube's front, upper left; the cube's front, lower left; the ball, towards the camera; the ball, left of that; the ball,
 /// right of that. Recording: 3d-surface/audit-unions/2026-12-18-180603-99eb75. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most the ball, left of that: 3.3 too dark"]
 fn unions_unionoperation_usepartcolor_false() {
 	UNIONS.shows(&[
 		([639, 418], [232.0, 56.0, 63.4375]),
@@ -274,7 +272,7 @@ fn unions_unionoperation_usepartcolor_false() {
 /// cube's front, upper left; the cube's front, lower left; the ball, towards the camera; the ball, left of that; the ball,
 /// right of that. Recording: 3d-surface/audit-unions/2026-12-18-180603-99eb75. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most the ball, towards the camera: 10.6 too dark"]
+#[ignore = "known failing: 1 of its 6 points differs, the ball, towards the camera: 2.5 too dark"]
 fn unions_unionoperation_usepartcolor_true() {
 	UNIONS.shows(&[
 		([1114, 418], [232.0, 44.0, 51.1875]),
@@ -290,7 +288,6 @@ fn unions_unionoperation_usepartcolor_true() {
 /// front, upper left; the cube's front, lower left; the hollow, deepest; the hollow, left; the hollow, lower. Recording:
 /// 3d-surface/audit-unions/2026-12-18-180603-99eb75. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most the hollow, left: 4.2 too dark"]
 fn unions_subtract_smoothingangle_0() {
 	UNIONS.shows(&[
 		([1588, 418], [231.5, 35.0, 43.5625]),
@@ -335,7 +332,6 @@ fn unions_intersectoperation_renderfidelity_precise() {
 /// origin, front right; the floor of its cell. Recording: 3d-surface/audit-unions/2026-12-18-180603-99eb75. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 5 points differ, most the floor of its cell: 2.4 too dark"]
 fn unions_negateoperation_in_edit_mode() {
 	UNIONS.shows(&[
 		([1377, 770], [45.0, 72.3125, 108.0]),
