@@ -225,10 +225,12 @@ test('r-object\'s parity data puts the documented behaviour first, then the scen
 	assert.equal(results.categories.scenes['Part shapes'].wedge.frames.length, 2);
 });
 
-test('a measured rule held to frames from a source that is not allowed is listed apart as not measured on this page, whatever its test says', () => {
+test('a measured rule held to frames from a source that is not allowed is a miss, not measured, whatever its test says: never left out of the total', () => {
 	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
 	const rules = data.categories.find((c) => c.id === 'rendering');
-	assert.ok(rules.groups.every((g) => g.match === 0 && g.total === 0 && g.failing.length === 0 && g.unscored.length === 1 && /^not measured on this page: /.test(g.unscored[0].reason)));
+	// (each module's one test passes in these logs: it matches where the module names an accepted recording, else it is a miss)
+	assert.ok(rules.groups.every((g) => g.unscored === undefined && g.total === 1 && g.match + g.failing.length === 1));
+	assert.ok(rules.groups.every((g) => g.failing.every((c) => /^not measured: /.test(c.note))));
 	assert.deepEqual(validate(data), []);
 });
 
@@ -239,7 +241,9 @@ test('a category that scores nothing because its source is not allowed reads "no
 	const svg = renderSummarySvg(data);
 	assert.match(svg, /Scenes 2 not measured on this page/);
 	assert.doesNotMatch(svg, /Scenes 0%/);
-	assert.match(svg, new RegExp(`Measured rules ${measuredModules().length} not measured on this page`));
+	// (a measured rule without an accepted recording is a miss: its row reads as a share, never as "not measured on this page")
+	assert.doesNotMatch(svg, /Measured rules \d+ not measured on this page/);
+	assert.match(svg, /Measured rules \d+(\.\d+)?%/);
 	const site = renderSite(data);
 	const index = (Array.isArray(site) ? site : site.pages ?? []).find((p) => p.dir === '')?.html ?? '';
 	assert.match(index, /2 not measured on this page/);

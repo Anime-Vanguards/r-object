@@ -169,7 +169,7 @@ export function union(listed, found, what) {
 export const docTests = (root = ROOT) => union(DOC_TESTS, registered(root).docs, 'DOC_TESTS');
 export const measuredModules = (root = ROOT) => union(MODULES, registered(root).measured, 'MODULES');
 
-const NOT_MEASURED = 'not measured on this page: its expected values were read from frames of a capture setup r-object no longer accepts as a source; its scene is being recorded again from a source CONTRIBUTING.md allows';
+const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; a miss until its scene is recorded again from a source CONTRIBUTING.md allows';
 
 // `ok`, `failed` or `ignored` per test name, from every log in `dir`
 // (libtest's --logfile puts an #[ignore] reason or a should_panic message between the result and the name:
@@ -534,35 +534,45 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	};
 }
 
+// A measured-rule module's group. Its tests count only when its header names a Studio recording through the public API
+// (studio-harness) or our own automation tool's (studio-automation); a module without one counts every test as a miss, not
+// measured, so a missing recording can never raise the row's share. In a recorded module a test ignored as known to differ is
+// a miss with its reason (it no longer drops out of the total), and so is one whose doc comment says "Not measured: <why>."
+// (Roblox behaviour no allowed source can show today, a texture of chosen mip levels say): it still runs as a regression
+// guard. Checks of r-object's own internals are no parity case and live in other modules (render/internal_tests.rs).
+export function measuredGroup(module, name, path, source, results) {
+	const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
+	if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness|studio-automation/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
+	const recorded = /studio-harness|studio-automation/.test(header);
+	const prefix = `render::${module}::`;
+	const parsed = sourceTests(source);
+	const ignored = new Map(parsed.filter((t) => t.ignore).map((t) => [t.fn, t.ignore]));
+	const unmeasured = new Map(parsed.map((t) => [t.fn, /\bNot measured: ([^.]+)/.exec(t.doc)?.[1]]).filter(([, why]) => why));
+	const fnOf = (test) => test.slice(prefix.length);
+	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && (result !== 'ignored' || ignored.has(fnOf(test))));
+	if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
+	const named = ([test]) => {
+		const fn = fnOf(test);
+		const line = source.split('\n').findIndex((text) => new RegExp(`\\bfn ${fn}\\(`).test(text));
+		return { name: fn.replaceAll('_', ' '), path, ...(line >= 0 ? { line: line + 1 } : {}) };
+	};
+	if (!recorded) return { automated: false, group: { name, total: tests.length, match: 0, failing: tests.map((t) => ({ ...named(t), note: NOT_MEASURED })), passing: [] } };
+	const note = ([test, result]) => (unmeasured.has(fnOf(test)) ? { note: `not measured: ${unmeasured.get(fnOf(test))}` } : result === 'ignored' ? { note: ignoredNote(ignored.get(fnOf(test))) } : {});
+	const counts = ([test, result]) => result === 'ok' && !unmeasured.has(fnOf(test));
+	const failing = tests.filter((t) => !counts(t)).map((t) => ({ ...named(t), ...note(t) }));
+	const passing = tests.filter(counts).map(named);
+	return { automated: /studio-automation/.test(header), group: { name, total: tests.length, match: passing.length, failing, passing } };
+}
+
 export function collect(results, { repo, commit, measured = new Date().toISOString(), board = null, scored = null, installed = null, root = ROOT, modules = measuredModules(root), tests = docTests(root) }) {
 	const version = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, 'Cargo.toml'), 'utf8'))?.[1] ?? null;
 	const groups = [];
 	const automated = [];
 	for (const [module, name] of modules) {
 		const path = `${SRC}/render/${module}.rs`;
-		const source = readFileSync(join(root, path), 'utf8');
-		const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
-		if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness|studio-automation/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
-		// (a module's frames count only when they are a Studio recording through the public API, or our own automation tool's)
-		const recorded = /studio-harness|studio-automation/.test(header);
-		if (/studio-automation/.test(header)) automated.push(name);
-		const prefix = `render::${module}::`;
-		const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && result !== 'ignored');
-		if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
-		const named = ([test]) => {
-			const fn = test.slice(prefix.length);
-			const line = source.split('\n').findIndex((text) => new RegExp(`\\bfn ${fn}\\(`).test(text));
-			return { name: fn.replaceAll('_', ' '), path, ...(line >= 0 ? { line: line + 1 } : {}) };
-		};
-		// (a module whose frames are not a recording from an allowed source scores nothing: its tests are listed apart as not
-		// measured on this page, counted neither as matches nor as misses, until its scenes are recorded again)
-		if (!recorded) {
-			groups.push({ name, total: 0, match: 0, failing: [], passing: [], unscored: tests.map((t) => ({ ...named(t), reason: NOT_MEASURED })) });
-			continue;
-		}
-		const failing = tests.filter(([, result]) => result !== 'ok').map(named);
-		const passing = tests.filter(([, result]) => result === 'ok').map(named);
-		groups.push({ name, total: tests.length, match: passing.length, failing, passing });
+		const group = measuredGroup(module, name, path, readFileSync(join(root, path), 'utf8'), results);
+		if (group.automated) automated.push(name);
+		groups.push(group.group);
 	}
 	const documented = JSON.parse(readFileSync(join(root, HERE, 'documented.json'), 'utf8'));
 	const probes = JSON.parse(readFileSync(join(root, HERE, 'probes.json'), 'utf8'));
@@ -582,7 +592,8 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 			how: [
 				'A test matches when its pixels are within tolerance of a Roblox Studio recording of the same scene, made through the public API unless said otherwise here.',
 				...(automated.length ? [`Maintainers recorded the scenes of ${automated.join(', ')} with ${AUTOMATION_TOOL}.`] : []),
-				'Tests listed as not measured on this page were written against frames of a Roblox client taken with a capture setup r-object no longer accepts as a source. Until their scenes are recorded again from a source CONTRIBUTING.md allows they are listed apart, as neither matches nor misses; the tests still guard r-object\'s pixels against regressions.',
+				'A test whose module has no recording from a source CONTRIBUTING.md allows (its expected values came from frames of a capture setup r-object no longer accepts) is a miss, marked not measured, until its scene is recorded again; it still guards r-object\'s pixels against regressions.',
+				'A test known to differ from its recording is a miss, with the recorded and r-object\'s values. A test of Roblox behaviour no allowed source can show today (a texture whose mip levels we choose, say) is a miss marked not measured, with the reason; it still runs. Checks of r-object\'s own internals are no parity case and are not counted here.',
 			],
 			groups,
 		}],

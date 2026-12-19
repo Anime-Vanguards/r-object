@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, ignoredNote, marker, measuredModules, ownArtNote, markShared, notRendered, quoted, readLogs, registered, union } from './collect.mjs';
+import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, ignoredNote, marker, measuredGroup, measuredModules, ownArtNote, markShared, notRendered, quoted, readLogs, registered, union } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -55,6 +55,36 @@ test('an ignored test is known to differ, or not measured while it waits for a S
 	assert.equal(ignoredNote('known failing: 10 pieces'), 'known to differ: known failing: 10 pieces');
 	assert.equal(ignoredNote('pending Studio recording x: y'), 'not measured: pending Studio recording x: y');
 	assert.equal(ignoredNote("undecided: Studio's own takes differ"), "not decided: Studio's own takes differ");
+});
+
+test('a measured rule ignored as known to differ, or one no allowed source can record, is a miss in its row with its reason, counted once', () => {
+	const source = [
+		'//! Rules against recordings maintainers made with our own automation tool (studio-automation).',
+		'#[test]',
+		'fn passes() {}',
+		'#[ignore = "known failing: recorded 4, r-object 9"]',
+		'#[test]',
+		'fn differs() {}',
+		'#[test]',
+		'#[ignore = "known failing: recorded 2, r-object 5"]',
+		'fn differs_too() {}',
+		'/// Draws its own levels. Not measured: no allowed source makes a texture of chosen mip levels.',
+		'#[test]',
+		'fn passes_unmeasured() {}',
+	].join('\n');
+	// (libtest's --logfile line for an #[ignore = "..."] test puts the reason before the name: read once, as one result)
+	const dir = mkdtempSync(join(tmpdir(), 'measured-'));
+	writeFileSync(join(dir, 'lib.log'), ['ok render::m_tests::passes', 'ignored: known failing: recorded 4, r-object 9 render::m_tests::differs', 'ignored: known failing: recorded 2, r-object 5 render::m_tests::differs_too', 'ok render::m_tests::passes_unmeasured', 'ignored render::other::x'].join('\n'));
+	const results = readLogs(dir);
+	rmSync(dir, { recursive: true, force: true });
+	const { automated, group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source, results);
+	assert.equal(automated, true);
+	assert.deepEqual([group.total, group.match, group.unscored], [4, 1, undefined]);
+	assert.deepEqual(group.failing.map((t) => [t.name, t.note]), [['differs', 'known to differ: known failing: recorded 4, r-object 9'], ['differs too', 'known to differ: known failing: recorded 2, r-object 5'], ['passes unmeasured', 'not measured: no allowed source makes a texture of chosen mip levels']]);
+	// (a module whose frames are not an accepted recording counts every test as a miss, not measured: never a higher share)
+	const old = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('maintainers made with our own automation tool (studio-automation)', 'a Roblox 0.747 client'), results);
+	assert.deepEqual([old.group.total, old.group.match, old.group.failing.length, old.group.unscored, old.automated], [4, 0, 4, undefined, false]);
+	assert.ok(old.group.failing.every((t) => t.note.startsWith('not measured: ')));
 });
 
 test('the page says how many blocks are judged by their faces, how many match and how many nothing can decide', () => {
