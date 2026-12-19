@@ -190,6 +190,12 @@ def adorn_cases():
 	for face in ("Top", "Front"):
 		out.append(case(f"surfacesel-{face}", world=[floor(), box((0, 1, 0), "T"), inst("SurfaceSelection", {"Adornee": ref("T"),
 			"TargetSurface": e(f"NormalId.{face}"), "Color3": blue})], cam=ADORN_VIEW))
+	out.append(case("surfacesel-t-1", world=[floor(), box((0, 1, 0), "T"), inst("SurfaceSelection", {"Adornee": ref("T"),
+		"TargetSurface": e("NormalId.Top"), "Color3": blue, "Transparency": 1})], cam=ADORN_VIEW))
+	for name, props in [("outline-t-0.5", {"Transparency": 0.5}), ("outline-t-0.5-fill-0.5", {"Transparency": 0.5,
+			"SurfaceColor3": cyan, "SurfaceTransparency": 0.5})]:
+		out.append(case(f"selsphere-{name}", world=[floor(), ball, inst("SelectionSphere", {"Adornee": ref("T"), **props})],
+			cam=ADORN_VIEW))
 	out.append(case("surfacesel-transparent", world=[floor(), box((0, 1, 0), "T"), inst("SurfaceSelection", {"Adornee": ref("T"),
 		"TargetSurface": e("NormalId.Top"), "Color3": blue, "Transparency": 0.5})], cam=ADORN_VIEW))
 	return out
