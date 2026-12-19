@@ -3,18 +3,18 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-camera": {
-			"commit": "20a68bcba1bce310230187a9387687803e11ad15",
+			"commit": "4fb1eec6da62604a627373ab3d514cda893a1e38",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-18",
+			"date": "2026-12-19",
 			"sources": {
-				"crates/r-object/src": "b92782bc75b2c42f4350abd21519e42cb985e2c22d3fc157ce8173a3ca6b58a2",
-				"crates/r-object/shaders": "bc1c17f598d734da76a152be347c6cf272853e9ce5b1776f488a49857bdb9a40",
+				"crates/r-object/src": "a0b0692812d083bb1e2ce1094267bcd620a213bca7b10da5751d170bcf836c40",
+				"crates/r-object/shaders": "6cf4cefc5dc31cb236369066bdfcb6c69bcabdbc09249771b1c0d540160eaf6a",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "6a7e7681ac9fb8fb7366112695938c407dde35273f1811d4557b3198c63d89fb",
-				"fixtures/recorded": "dfb5cb15a58a588f0f214a5f0eef7f295f5ef83041e7d8d36557fcd11159f6e3",
+				"fixtures/recorded": "bfcc06b0bf792ea21e956ba234ef2ff7f912be5bdb4cb00abf70e53d7d79b4c7",
 				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
 			},
 			"cases": {
@@ -63,18 +63,18 @@
 			}
 		},
 		"documented-materials": {
-			"commit": "20a68bcba1bce310230187a9387687803e11ad15",
+			"commit": "4fb1eec6da62604a627373ab3d514cda893a1e38",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-18",
+			"date": "2026-12-19",
 			"sources": {
-				"crates/r-object/src": "b92782bc75b2c42f4350abd21519e42cb985e2c22d3fc157ce8173a3ca6b58a2",
-				"crates/r-object/shaders": "bc1c17f598d734da76a152be347c6cf272853e9ce5b1776f488a49857bdb9a40",
+				"crates/r-object/src": "a0b0692812d083bb1e2ce1094267bcd620a213bca7b10da5751d170bcf836c40",
+				"crates/r-object/shaders": "6cf4cefc5dc31cb236369066bdfcb6c69bcabdbc09249771b1c0d540160eaf6a",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "6a7e7681ac9fb8fb7366112695938c407dde35273f1811d4557b3198c63d89fb",
-				"fixtures/recorded": "dfb5cb15a58a588f0f214a5f0eef7f295f5ef83041e7d8d36557fcd11159f6e3",
+				"fixtures/recorded": "bfcc06b0bf792ea21e956ba234ef2ff7f912be5bdb4cb00abf70e53d7d79b4c7",
 				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
 			},
 			"cases": {
@@ -292,6 +292,204 @@
 					"result": "pass",
 					"numbers": {
 						"largest_difference": 1.367
+					}
+				}
+			}
+		},
+		"documented-meshes": {
+			"commit": "4fb1eec6da62604a627373ab3d514cda893a1e38",
+			"pins": {},
+			"studio": "0.751.0.7511587",
+			"date": "2026-12-19",
+			"sources": {
+				"crates/r-object/src": "a0b0692812d083bb1e2ce1094267bcd620a213bca7b10da5751d170bcf836c40",
+				"crates/r-object/shaders": "6cf4cefc5dc31cb236369066bdfcb6c69bcabdbc09249771b1c0d540160eaf6a",
+				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
+				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
+				"crates/r-object-mesh/src": "6a7e7681ac9fb8fb7366112695938c407dde35273f1811d4557b3198c63d89fb",
+				"fixtures/recorded": "bfcc06b0bf792ea21e956ba234ef2ff7f912be5bdb4cb00abf70e53d7d79b4c7",
+				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
+			},
+			"cases": {
+				"special mesh meshtype head": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.062
+					}
+				},
+				"special mesh meshtype torso": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh meshtype wedge": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh meshtype sphere": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.875
+					}
+				},
+				"special mesh meshtype cylinder": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.938
+					}
+				},
+				"special mesh meshtype brick": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh meshtype prism": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh meshtype parallelramp": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"special mesh meshtype rightangleramp": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"special mesh meshtype cornerwedge": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh datamodelmesh scale 0 5 2 1": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.375
+					}
+				},
+				"special mesh datamodelmesh offset 0 1 0": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh blockmesh scale 1 0 5 1": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"special mesh cylindermesh": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
+					}
+				},
+				"unions subtract smoothingangle 45": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.25
+					}
+				},
+				"unions intersectoperation renderfidelity precise": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.812
+					}
+				}
+			}
+		},
+		"documented-parts": {
+			"commit": "4fb1eec6da62604a627373ab3d514cda893a1e38",
+			"pins": {},
+			"studio": "0.751.0.7511587",
+			"date": "2026-12-19",
+			"sources": {
+				"crates/r-object/src": "a0b0692812d083bb1e2ce1094267bcd620a213bca7b10da5751d170bcf836c40",
+				"crates/r-object/shaders": "6cf4cefc5dc31cb236369066bdfcb6c69bcabdbc09249771b1c0d540160eaf6a",
+				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object-assets/src": "6f0f3811f13a260dc3029fa4e9c4e004554ae9e872378e7583edcda01796ea67",
+				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
+				"crates/r-object-mesh/src": "6a7e7681ac9fb8fb7366112695938c407dde35273f1811d4557b3198c63d89fb",
+				"fixtures/recorded": "bfcc06b0bf792ea21e956ba234ef2ff7f912be5bdb4cb00abf70e53d7d79b4c7",
+				"tools/parity-page/probes.json": "cf560a04757e3faa6b9ca7669c60293d0eb67a7a6cdbab9008480cf24fc6622e"
+			},
+			"cases": {
+				"part shapes parttype block at 4x4x4": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.812
+					}
+				},
+				"part shapes parttype block at 2x6x3": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"part shapes parttype ball at 4x4x4": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.625
+					}
+				},
+				"part shapes parttype ball at 2x6x3": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.25
+					}
+				},
+				"part shapes parttype cylinder at 4x4x4": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"part shapes parttype cylinder at 2x6x3": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.375
+					}
+				},
+				"part shapes parttype wedge at 4x4x4": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.062
+					}
+				},
+				"part shapes parttype cornerwedge at 4x4x4": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"part shapes parttype cornerwedge at 2x6x3": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.812
+					}
+				},
+				"part shapes wedgepart": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				},
+				"part shapes cornerwedgepart": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.938
 					}
 				}
 			}
