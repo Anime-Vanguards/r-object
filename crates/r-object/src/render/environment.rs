@@ -676,10 +676,14 @@ pub fn glare_light(clock_time: f32, latitude_degrees: f32) -> (Vec3, Vec3) {
 /// tool's (studio-automation sim-53d9d2c, the scene board's sky/default-18.3 and sky/default-12 from one camera): between
 /// 18.25 and 18.5 Studio's red and green above the horizon fall faster than the line between them, the sky drawn 1.4 to 2.1
 /// of 255 too red at 18.3 with it; at this point the scene draws 83 % fewer pixels past the board's rule, and the three
-/// lights scenes at 18.3 from another camera 18 % fewer, their sky within 0.6 above (below the horizon as before).
-const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 29] = [
+/// lights scenes at 18.3 from another camera 18 % fewer, their sky within 0.6 above (below the horizon as before). The point
+/// at 3 o'clock likewise (sun/clock-3-sky against sun/clock-12-sky): the line from 2 to 4 drew the sky near the horizon too
+/// blue and above it too dark (R and G 10-15 % under Studio's, blue 10 % over); with it the four night scenes at 2.84 to
+/// 3.31 draw 376,000 -> 122,000 pixels past the rule (the point picked of three by all four).
+const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 30] = [
 	(0.0, [0.202, 0.202, 0.202], [0.093, 0.093, 0.093]),
 	(2.0, [0.147, 0.147, 0.147], [0.162, 0.162, 0.162]),
+	(3.0, [0.122, 0.126, 0.116], [0.199, 0.199, 0.202]),
 	(4.0, [0.086, 0.086, 0.084], [0.207, 0.207, 0.278]),
 	(4.5, [0.123, 0.124, 0.139], [0.271, 0.238, 0.284]),
 	(5.0, [0.159, 0.163, 0.192], [0.334, 0.267, 0.291]),
