@@ -11109,18 +11109,18 @@ impl Renderer {
 }
 
 /// The resolve's tone curve: 1 the default one, 2 ColorGradingEffect's Retro (TonemapperPreset 1;
-/// the last enabled effect's preset counts; tone-retro), and Retro under Lighting.Technology Compatibility
-/// ([`compatibility_retro`]).
+/// the last enabled effect's preset counts; tone-retro). Lighting.Technology Compatibility takes the default one: Studio
+/// draws a Compatibility place as the Voxel place it migrates to (the scene board's yard and technology Compatibility
+/// scenes against Studio's edit view 0.751.0.7511587, two takes each: 2.7 and 3.1 % of pixels more than 4/255 off without
+/// the Retro curve, 88.7 and 99.7 % with it; Studio's Compatibility and Voxel yards identical), where only our automation
+/// tool's client drew it through Retro.
 fn tone_curve(environment: &crate::scene::Environment) -> f32 {
 	let preset = environment.effects.iter().rev().find_map(|effect| match effect {
 		crate::scene::environment::PostEffect::ColorGrading { tonemapper } => Some(*tonemapper),
 		_ => None,
 	});
-	if preset == Some(1) || compatibility_retro(environment) { 2.0 } else { 1.0 }
+	if preset == Some(1) { 2.0 } else { 1.0 }
 }
-
-/// `Enum.Technology.Compatibility`'s value.
-const TECHNOLOGY_COMPATIBILITY: u32 = 2;
 
 /// The share of ColorShift_Bottom's light that is drawn under GlobalShadows, where the documentation calls it "very hard to
 /// identify". Measured: the recorded lighting cases with ColorShift_Bottom red and green (recorded_lighting_tests.rs; our own
@@ -11130,18 +11130,6 @@ const TECHNOLOGY_COMPATIBILITY: u32 = 2;
 /// CHOICE (as much light as the sun gives the faces towards it): the documentation gives none (docs/rendering.md, "Choices of
 /// our own").
 const COLOR_SHIFT_BOTTOM_SHADOWED: f32 = 0.005;
-
-/// Whether the scene's Technology is Compatibility, which a Roblox client draws as Future through
-/// ColorGradingEffect's Retro tone curve: the scene board's technology and lighting-style groups (client 0.747,
-/// quality 21) show Legacy, Voxel, ShadowMap and Future alike, and Compatibility a per-channel function of
-/// Future's picture that the Retro curve gives to within a level (green 28 / 60 / 100 / 132 / 164 / 212 / 228 under
-/// Future reads 52 / 74 / 103.5 / 128 / 159 / 234 / 255 under Compatibility, the Retro curve of the default one's
-/// input 49.5 / 75.0 / 103.0 / 128.2 / 159.5 / 230.8 / 255; the same by day, at dusk, at night, in fog and
-/// under LightingStyle Soft). `R_OBJECT_NO_COMPATIBILITY_RETRO` draws Compatibility through the default curve.
-fn compatibility_retro(environment: &crate::scene::Environment) -> bool {
-	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	environment.technology == TECHNOLOGY_COMPATIBILITY && *ENABLED.get_or_init(|| std::env::var_os("R_OBJECT_NO_COMPATIBILITY_RETRO").is_none())
-}
 
 /// Every ColorCorrectionEffect as one: Brightness, Contrast and Saturation added, TintColor (as it is,
 /// on the shown values) multiplied (post-color "two", "two-tints"; shaders/resolve.wgsl). Returns

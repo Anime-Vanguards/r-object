@@ -195,13 +195,15 @@ fn a_bloom_effect_at_threshold_0_spares_faint_areas() {
 	assert!((levels[1] - 12.8).abs() <= 1.0, "gray 32 at EV -2: {}, the client 12.8", levels[1]);
 }
 
-/// Lighting.Technology Compatibility draws through ColorGradingEffect's Retro curve (render::compatibility_retro): in the
-/// client the gray tiles 32, 64, 128 and 192 under flat light read 31, 65.8, 128 and 196 in a place saved with Technology
-/// Compatibility, as under a Retro ColorGradingEffect in a Future place (31, 65.8, 128, 196), where Future alone shows 13,
-/// 47, 131.6 and 192 (views grid-ev0-compat, grid-ev0-retro, grid-ev0-plain): a dark tile brighter than under Future (the
-/// Retro curve's toe).
+/// Lighting.Technology Compatibility takes the default tone curve of itself, not ColorGradingEffect's Retro: Studio's edit
+/// view (0.751.0.7511587) draws the scene board's Compatibility yard identical to its Voxel yard, and r-object's Compatibility
+/// scenes through the Retro curve were 88.7-99.7 % of pixels more than 4/255 off Studio's, 2.7-3.1 % without. Gray tiles
+/// under flat light read the same under Compatibility and Future, and unlike under a Retro ColorGradingEffect. A place saved
+/// with it gets that effect as it loads (scene::environment::migrate_compatibility): in the client its gray tiles 32, 64, 128
+/// and 192 read 31, 65.8, 128 and 196, as under a Retro ColorGradingEffect in a Future place (the same four), where Future
+/// alone shows 13, 47, 131.6 and 192 (views grid-ev0-compat, grid-ev0-retro, grid-ev0-plain).
 #[test]
-fn compatibility_draws_through_the_retro_curve() {
+fn compatibility_takes_the_default_tone_curve() {
 	let mut tone = Tone::new();
 	let (mut scene, points) = tiles(&[32, 64, 128, 192]);
 	let mut levels = |technology: u32, effects: Vec<PostEffect>| {
@@ -210,7 +212,11 @@ fn compatibility_draws_through_the_retro_curve() {
 	};
 	let future = levels(4, Vec::new());
 	let retro = levels(4, vec![PostEffect::ColorGrading { tonemapper: 1 }]);
-	let compatibility = levels(TECHNOLOGY_COMPATIBILITY, Vec::new());
-	assert_eq!(compatibility, retro, "Compatibility against a Retro ColorGradingEffect (Future: {future:?})");
-	assert!(compatibility[0] > future[0] + 5.0, "gray 32: {} under Compatibility, {} under Future", compatibility[0], future[0]);
+	// (Enum.Technology.Compatibility)
+	let compatibility = levels(2, Vec::new());
+	assert_eq!(compatibility, future, "Compatibility against Future (Retro: {retro:?})");
+	assert_ne!(compatibility, retro);
+	for (shown, recorded) in [(&future, [13.0, 47.0, 131.6, 192.0]), (&retro, [31.0, 65.8, 128.0, 196.0])] {
+		assert!(shown.iter().zip(recorded).all(|(level, client)| (level - client).abs() <= 1.5), "{shown:?}, the client {recorded:?}");
+	}
 }
