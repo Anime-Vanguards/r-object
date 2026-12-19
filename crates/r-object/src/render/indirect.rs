@@ -2333,6 +2333,61 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// Two invisible panels carry a front decal each, at x = -6 and +6, before a wall. On one frame the right
+	/// decal goes to Transparency 1 and the left one from 1 to 0.5: the parts, draws and instances add up as
+	/// before, but the left decal now sorts ahead of the wall and moves the wall's draw a slot along. The
+	/// wall's old record must not stay in the left decal's slot (a solid box in the decal's place).
+	#[test]
+	fn a_decal_appearing_as_another_disappears_keeps_its_own_draw() {
+		use crate::render::resources::TextureUse;
+		use crate::render::{CameraSpec, ClipKept, Renderer, ViewRequest, content_key, texture_files};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::ContentId;
+
+		let state = std::env::temp_dir().join(format!("r-object-decal-swap-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		// a white disc with see-through corners
+		let side = 16u32;
+		let rgba: Vec<u8> = (0..side * side)
+			.flat_map(|index| {
+				let (x, y) = ((index % side) as f32 - 7.5, (index / side) as f32 - 7.5);
+				[255, 255, 255, if x * x + y * y < 56.0 { 255 } else { 0 }]
+			})
+			.collect();
+		let mut image = r_object_image::Image::from_rgba8(side, side, rgba);
+		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
+		let path = state.join("disc.tex");
+		assert!(texture_files::write(&path, &image, TextureUse::Color));
+		let uri = "rbxassetid://550055";
+		let texture = renderer.textures.get_or_load(&(content_key(uri), TextureUse::Color), || texture_files::open(&path, uri).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
+		// the left and right decals' Transparency
+		let scene = |left: f32, right: f32| {
+			let mut model = ModelBuilder::new("Decals");
+			model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(30.0, 8.0, 1.0), cframe: Affine3A::from_translation(Vec3::Z * 2.0), ..Default::default() });
+			for (x, transparency) in [(-6.0, left), (6.0, right)] {
+				let panel = model.part(&PartSpec { name: "Panel".into(), size: Vec3::new(4.0, 4.0, 1.0), cframe: Affine3A::from_translation(Vec3::X * x), transparency: 1.0, ..Default::default() });
+				model.child(panel, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(uri)).with_property("Transparency", transparency));
+			}
+			crate::scene::extract::extract(&model.into_document())
+		};
+		let (before, swapped) = (scene(1.0, 0.5), scene(0.5, 1.0));
+		let views = [ViewRequest { width: 192, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -18.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() }];
+		let clip = ClipKept::new();
+		let kept = [&before, &swapped, &swapped, &swapped].map(|scene| renderer.render_kept(scene, &views, &clip).unwrap().0.pop().unwrap().rgba);
+		let alone = renderer.render(&swapped, &views).unwrap().0.pop().unwrap().rgba;
+		assert!(kept[0] != kept[1], "the decals must trade sides");
+		for (frame, image) in kept.iter().enumerate().skip(1) {
+			let differ = image.chunks(4).zip(alone.chunks(4)).filter(|(a, b)| a != b).count();
+			assert!(differ == 0, "frame {frame} differs from a standalone render in {differ} pixels");
+		}
+		drop(texture);
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	/// Validates naga compilation & Vulkan pipeline creation for all new WGSL modules:
 	/// `mesh_bindless.wgsl`, `cull_indirect.wgsl`, `effect_occlude.wgsl`.
 	#[test]
