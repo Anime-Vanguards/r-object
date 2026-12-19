@@ -17,9 +17,11 @@ off), without ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids 
 
 The oracle then puts the recorded take 1's own pixels into the frame for one class, or for every class but one, and judges
 the frame again: how many scenes a class alone would flip, and how many it alone keeps from matching once the rest is right.
-A scene whose takes vary too much to judge pixel by pixel ("varies") is left out of the oracle. Prints a table and the
-scenes with the most pixels of each class, and writes BOARD_RUNS/<run>.classes.json. A tool for seeing which cause a change
-moves, not a test.
+A scene whose takes vary too much to judge pixel by pixel ("varies") is left out of the oracle. A scene whose recorded takes
+differ from each other on STEADY_SHARE of their pixels or more (textures placed anew each session, glare, stars) is counted
+apart: its pixels cannot be closed one by one, so the table gives them their own rows and the scenes with the most of a class
+are ranked among the steady ones only. Prints the tables and writes BOARD_RUNS/<run>.classes.json. A tool for seeing which
+cause a change moves, not a test.
 """
 import argparse
 import json
@@ -33,6 +35,9 @@ import board  # noqa: E402
 
 CLASSES = ("sun shadow", "AO", "open floor", "sky", "part edges", "part faces")
 FLOOR_NAMES = ("Floor", "Baseplate")
+# A scene whose recorded takes differ by more than 1 level on this share of their pixels or more is not steady: its pixels past
+# the floor are counted apart from the fixable ones (the board's own rule and count are unchanged).
+STEADY_SHARE = 0.02
 VARIANTS = {
 	"noshadow": (["--set", "Lighting.GlobalShadows=false"], None),
 	"noao": ([], {"R_OBJECT_TUNE_AO": "strength=0"}),
@@ -156,24 +161,38 @@ def main():
 		r, noshadow, noao = (board.load_frame(c, png(v)) for v in ("", "noshadow", "noao"))
 		ids, floor_ids = load_ids(c, runs["ids"] / c["group"] / c["key"])
 		status, past = judge(frames, r)
+		apart = np.zeros(past.shape, dtype=bool)
+		for i in range(len(frames)):
+			for j in range(i + 1, len(frames)):
+				apart |= np.abs(frames[i] - frames[j]).max(axis=2) > 1
+		row["takes_apart"] = round(float(apart.mean()), 4)
 		cls = classify(r, noshadow, noao, ids, floor_ids)
 		row.update(status=status, past=int(past.sum()), classes={name: int((past & (cls == i)).sum()) for i, name in enumerate(CLASSES)})
 		if status == "differs":
 			row["alone"], row["blocks"] = oracle(frames, r, cls, past)
 
 	judged = [row for row in rows if "past" in row]
-	differ = [row for row in judged if row["status"] == "differs"]
-	total = sum(row["past"] for row in judged)
+	steady = [row for row in judged if row["takes_apart"] < STEADY_SHARE]
+	unsteady = [row for row in judged if row["takes_apart"] >= STEADY_SHARE]
 	print(f"{a.run}: {len(cases)} scenes ({len(missing)} of the sample not on the board), {len(judged)} judged: "
-		f"{sum(r['status'] == 'matches' for r in judged)} match, {len(differ)} differ, {sum(r['status'] == 'varies' for r in judged)} vary")
-	print(f"pixels past the floor: {total}")
-	print(f"{'class':12s} {'pixels':>9s} {'share':>6s}  {'flips alone':>11s}  {'blocks alone':>12s}")
+		f"{sum(r['status'] == 'matches' for r in judged)} match, {sum(r['status'] == 'differs' for r in judged)} differ, "
+		f"{sum(r['status'] == 'varies' for r in judged)} vary; {len(unsteady)} with takes {STEADY_SHARE:.0%} or more apart")
+
+	def table(part, title):
+		differ = [row for row in part if row["status"] == "differs"]
+		total = sum(row["past"] for row in part)
+		print(f"{title}: {len(part)} scenes, {len(differ)} differ, {total} px past the floor")
+		print(f"  {'class':12s} {'pixels':>9s} {'share':>6s}  {'flips alone':>11s}  {'blocks alone':>12s}")
+		for name in CLASSES:
+			n = sum(row["classes"][name] for row in part)
+			print(f"  {name:12s} {n:9d} {n / max(total, 1) * 100:5.1f}%  {sum(r['alone'][name] for r in differ):11d}  {sum(r['blocks'][name] for r in differ):12d}")
+
+	table(steady, f"fixable (takes under {STEADY_SHARE:.0%} apart)")
+	table(unsteady, f"apart (takes {STEADY_SHARE:.0%} or more apart: their pixels wait for the board's undecided handling)")
 	for name in CLASSES:
-		n = sum(row["classes"][name] for row in judged)
-		print(f"{name:12s} {n:9d} {n / max(total, 1) * 100:5.1f}%  {sum(r['alone'][name] for r in differ):11d}  {sum(r['blocks'][name] for r in differ):12d}")
-	for name in CLASSES:
-		top = sorted(judged, key=lambda row: -row["classes"][name])[:a.top]
-		print(f"most {name}: " + ", ".join(f"{row['scene']} {row['classes'][name]}" for row in top if row["classes"][name]))
+		top = sorted(steady, key=lambda row: -row["classes"][name])[:a.top]
+		print(f"most {name} (fixable): " + ", ".join(f"{row['scene']} {row['classes'][name]}" for row in top if row["classes"][name]))
+	print("takes apart: " + ", ".join(f"{row['scene']} {row['takes_apart']:.1%}" for row in sorted(unsteady, key=lambda r: -r["takes_apart"])))
 	for row in rows:
 		if row.get("status", "").startswith("not judged"):
 			print(f"{row['scene']}: {row['status']}")

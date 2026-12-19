@@ -145,6 +145,8 @@ every pixel past the floor in one class: sun shadow, AO, open floor, sky, part e
 are in its header). For each class it prints the pixels, how many scenes would match with that class alone put right (the
 recorded pixels put in), how many that class alone keeps from matching once everything else is right, and the scenes with
 the most of it. A change that cuts its class's pixels and the scenes it blocks is progress, whether or not a scene flips.
+Scenes whose recorded takes differ on 2 % of their pixels or more (`STEADY_SHARE`) are counted in rows of their own and left
+out of the rankings: their pixels cannot be closed one by one.
 
 ## Writing cases
 
