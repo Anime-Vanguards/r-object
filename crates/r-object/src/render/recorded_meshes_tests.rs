@@ -1,9 +1,56 @@
 //! Meshes and unions against recordings of an unmodified Studio through its public API (studio-harness, Studio
-//! 0.751.0.7511587), at graphics quality level 21: one test a recorded case, its levels the recording's own, unrounded
+//! 0.751.0.7511587) and of a client our own automation tool ran (studio-automation, Studio 0.751.0.7511587; its recordings are
+//! named automation/...), at graphics quality level 21: one test a recorded case, its levels the recording's own, unrounded
 //! (recorded_scenes.rs draws each scene and says how a point is read). Written by a script from the recordings: change
 //! r-object, not a level.
 
 use super::recorded_scenes::Shot;
+
+static EMPTY_MESHES: Shot = Shot::installed("audit-empty-meshes", [0.0, 12.856, 15.321], [0.0, 0.0, 0.0], 50.0);
+
+/// Decides "FileMesh without a MeshId". About FileMesh.MeshId. Points: top; front, upper; front, lower; right side; its
+/// shadow. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713. Needs Roblox's default sky from an
+/// install.
+#[test]
+#[ignore = "known failing: 1 of its 5 points differ, most its shadow: 2.2 too dark"]
+fn empty_meshes_filemesh_without_a_meshid() {
+	EMPTY_MESHES.shows(&[
+		([699, 510], [114.0, 133.25, 160.9375]),
+		([660, 690], [183.0, 17.4375, 25.4375]),
+		([690, 840], [127.0, 142.0, 166.0]),
+		([908, 660], [112.6875, 130.9375, 158.6875]),
+		([1005, 930], [118.1875, 134.0, 160.3125]),
+	]);
+}
+
+/// Decides "SpecialMesh of MeshType FileMesh without a MeshId". About Enum.MeshType.FileMesh as SpecialMesh.MeshType. Points:
+/// top; front, upper; front, lower; its shadow. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn empty_meshes_specialmesh_of_meshtype_filemesh_without_a_meshid() {
+	EMPTY_MESHES.shows(&[
+		([1440, 508], [103.0, 124.0, 154.0]),
+		([1410, 690], [183.0, 16.0625, 24.0]),
+		([1470, 840], [71.6875, 94.8125, 128.0625]),
+		([1770, 960], [101.75, 120.5, 151.0]),
+	]);
+}
+
+/// Decides "PartOperation.RenderFidelity set to Performance". About Enum.RenderFidelity.Performance as
+/// PartOperation.RenderFidelity. Points: left side of the block; front of the block; the ball, left; the ball, middle; the
+/// ball, lower. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713. Needs Roblox's default sky from
+/// an install.
+#[test]
+#[ignore = "known failing: 1 of its 5 points differ, most the ball, middle: 2.4 too bright"]
+fn empty_meshes_partoperation_renderfidelity_set_to_performance() {
+	EMPTY_MESHES.shows(&[
+		([2012, 752], [220.1875, 34.75, 46.375]),
+		([2100, 825], [183.0, 18.25, 25.1875]),
+		([2370, 786], [8.0, 17.3125, 227.125]),
+		([2518, 718], [9.0, 17.0, 228.6875]),
+		([2454, 847], [8.0, 17.6875, 226.0]),
+	]);
+}
 
 static SPECIAL_MESH: Shot = Shot::installed("audit-special-mesh", [0.0, 23.303, 27.771], [0.0, 0.0, 0.0], 50.0);
 
