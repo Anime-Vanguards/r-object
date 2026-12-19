@@ -1034,6 +1034,7 @@ fn decal_surface(decal: &Instance) -> super::DecalSurface {
 		emissive_tint: props::color(decal, "EmissiveTint", Vec3::ONE).clamp(Vec3::ZERO, Vec3::ONE),
 		rotation: props::f32(decal, "Rotation", 0.0),
 		pixelated: pixelated(decal),
+		texture_pack: props::content(decal, &["TexturePackContent", "TexturePack"]),
 	}
 }
 
@@ -1042,9 +1043,14 @@ fn pixelated(instance: &Instance) -> bool {
 	props::enum_value(instance, "ResampleMode", 0) == 1
 }
 
-/// Whether a Decal or Texture draws anything: it has an image or another map.
+/// Whether a Decal or Texture draws anything.
 pub(crate) fn decal_draws(decal: &Instance) -> bool {
-	decal_image(decal).is_some() || decal_surface(decal).has_maps()
+	shows(decal_image(decal).as_ref(), &decal_surface(decal))
+}
+
+/// Whether a Decal or Texture with this image and surface draws anything: it has an image, another map or a texture pack of them.
+fn shows(image: Option<&String>, surface: &super::DecalSurface) -> bool {
+	image.is_some() || surface.has_maps() || surface.texture_pack.is_some()
 }
 
 pub(super) fn current_seed(instance: &Instance) -> Option<u64> {
@@ -1266,7 +1272,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			}
 			"Decal" | "Texture" => {
 				let (image, surface) = (decal_image(child), decal_surface(child));
-				if image.is_none() && !surface.has_maps() {
+				if !shows(image.as_ref(), &surface) {
 					continue;
 				}
 				let tiling = (child.class.as_str() == "Texture").then(|| Tiling {

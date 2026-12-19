@@ -827,6 +827,19 @@ fn a_surface_appearances_texture_pack_content_holds_its_maps() {
 	assert_eq!(hue(look(&studio, card(&studio, appearance().with_property("TexturePackContent", content(&pack))), FRONT).at(0.5, 0.5)), 1);
 }
 
+/// Decal.TexturePackContent: "When the Decal is a physically based rendering (PBR) surface, the engine packs its color, normal,
+/// roughness, metalness, and emissive maps into a single texture-pack asset and references it here." A decal on a black block that holds
+/// no map of its own and only this pack draws the pack's colour map; without the pack it draws nothing.
+#[test]
+fn a_decals_texture_pack_content_holds_its_maps() {
+	let studio = Studio::without_an_install("decal-texture-pack");
+	let green = studio.flat("green.dds", GREEN);
+	let pack = format!("<roblox>\n  <texturepack_version>2</texturepack_version>\n  <alphamode>0</alphamode>\n  <tiling>1</tiling>\n  <color>{}</color>\n</roblox>\n", green.as_str());
+	let pack = studio.file("decal-pack.xml", pack.as_bytes());
+	assert_eq!(hue(look(&studio, plate(decal().with_property("TexturePackContent", content(&pack))), FRONT).at(0.5, 0.5)), 1);
+	assert!(!look(&studio, plate(decal()), FRONT).drawn(0.5, 0.5));
+}
+
 /// SurfaceAppearance.Color: "Applies a tint to your existing colormap." A yellow map under a cyan tint is green.
 #[test]
 fn a_surface_appearances_color_tints_its_map() {

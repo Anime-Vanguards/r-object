@@ -7099,16 +7099,34 @@ impl Renderer {
 				// on a ball's face, whose far edges r-object's repeating sampler drew red)
 				let surface = &decal.surface;
 				let key = |uri: String| if surface.pixelated { texels::raw_key(&uri) } else { uri };
-				let uri = key(decal.texture.to_string());
+				// a decal whose maps the engine packed, with no image or map of its own, draws the pack's (Decal.TexturePackContent:
+				// "the engine packs its color, normal, roughness, metalness, and emissive maps into a single texture-pack asset and
+				// references it here")
+				let packed = match &surface.texture_pack {
+					Some(pack) if decal.texture.is_empty() && !surface.has_maps() => match self.texture_pack(pack) {
+						Ok(pack) => Some(pack),
+						Err(error) => {
+							missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));
+							continue;
+						}
+					},
+					_ => None,
+				};
+				let image = packed.as_ref().map_or_else(|| decal.texture.to_string(), |pack| pack.color.clone().unwrap_or_default());
+				let uri = key(image.clone());
+				let (normal_map, metalness_map, roughness_map, emissive_mask) = match &packed {
+					Some(pack) => (pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()),
+					None => (surface.normal_map.clone(), surface.metalness_map.clone(), surface.roughness_map.clone(), surface.emissive_mask.clone()),
+				};
 				// Pin the ready texture through binding. A second cache lookup could start a new load.
-				let maps = [(&surface.normal_map, TextureUse::Normal), (&surface.metalness_map, TextureUse::Scalar), (&surface.roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (key(map.to_string()), usage)));
-				let emissive = surface.emissive_mask.as_deref().map(|mask| key(texels::mask_key(mask)));
+				let maps = [(&normal_map, TextureUse::Normal), (&metalness_map, TextureUse::Scalar), (&roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (key(map.to_string()), usage)));
+				let emissive = emissive_mask.as_deref().map(|mask| key(texels::mask_key(mask)));
 				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
 				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
 					out.streaming = true;
 					continue;
 				}
-				let texture = match if decal.texture.is_empty() { Ok(None) } else { self.decal_texture(&uri, context.stand_ins).map(Some) } {
+				let texture = match if image.is_empty() { Ok(None) } else { self.decal_texture(&uri, context.stand_ins).map(Some) } {
 					Ok(texture) => texture,
 					Err(error) if error.is::<streaming::Pending>() => {
 						out.streaming = true;

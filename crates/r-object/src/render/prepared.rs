@@ -683,8 +683,8 @@ impl Key {
 			self.floats(&[*transparency]);
 			self.floats(uv_offset);
 			self.floats(uv_scale);
-			let crate::scene::DecalSurface { normal_map, metalness_map, roughness_map, emissive_mask, emissive_strength, emissive_tint, rotation, pixelated } = surface;
-			for map in [normal_map, metalness_map, roughness_map, emissive_mask] {
+			let crate::scene::DecalSurface { normal_map, metalness_map, roughness_map, emissive_mask, emissive_strength, emissive_tint, rotation, pixelated, texture_pack } = surface;
+			for map in [normal_map, metalness_map, roughness_map, emissive_mask, texture_pack] {
 				self.texture(map);
 			}
 			self.vector(*emissive_tint);

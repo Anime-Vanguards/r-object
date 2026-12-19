@@ -642,11 +642,23 @@ pub struct DecalSurface {
 	pub rotation: f32,
 	/// ResampleMode Pixelated: the image's pixels keep their edges.
 	pub pixelated: bool,
+	/// `Decal.TexturePackContent`: its maps packed into one texture pack, drawn where it has no image or map of its own.
+	pub texture_pack: Option<String>,
 }
 
 impl Default for DecalSurface {
 	fn default() -> Self {
-		Self { normal_map: None, metalness_map: None, roughness_map: None, emissive_mask: None, emissive_strength: 1.0, emissive_tint: Vec3::ONE, rotation: 0.0, pixelated: false }
+		Self {
+			normal_map: None,
+			metalness_map: None,
+			roughness_map: None,
+			emissive_mask: None,
+			emissive_strength: 1.0,
+			emissive_tint: Vec3::ONE,
+			rotation: 0.0,
+			pixelated: false,
+			texture_pack: None,
+		}
 	}
 }
 
