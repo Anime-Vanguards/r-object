@@ -1095,12 +1095,22 @@ impl IndirectScene {
 			st.last_casters_ptr = 0;
 		}
 
-		// O(1) hit when `Prepared` is identical to last frame (e.g. `reused=true` still scene).
+		// A fresh layout sorts by X. Even with the same counts, a moving part can
+		// trade slots with a stationary one. Only patch the old ranges if every
+		// draw still belongs to the part that owned its slot last frame.
+		let same_layout = st.draw_meta.len() == draw_count
+			&& st.part_draw_ranges.len() == prepared.parts.len()
+			&& prepared.draw_parts.iter().enumerate().all(|(slot, &part)| {
+				let (start, end) = st.part_draw_ranges[part as usize];
+				(start..end).contains(&(slot as u32))
+			});
+
+		// Reuse an identical preparation (e.g. `reused=true` still scene).
 		if !maps_changed
 			&& st.coverage == coverage
 			&& st.last_prepared_ptr == draws_ptr
 			&& st.last_casters_ptr == casters_ptr
-			&& st.draw_meta.len() == draw_count
+			&& same_layout
 			&& st.part_ids.len() == prepared.parts.len()
 			&& st.draws_buf.is_some()
 			&& st.indirect_args_buf.is_some()
@@ -1182,8 +1192,7 @@ impl IndirectScene {
 
 		let fast_same_shape = st.coverage == coverage
 			&& st.part_ids.len() == prepared.parts.len()
-			&& st.part_draw_ranges.len() == prepared.parts.len()
-			&& st.draw_meta.len() == draw_count
+			&& same_layout
 			&& st.instance_materials.len() == inst_count
 			&& st.draws_buf.is_some()
 			&& st.instance_materials_buf.is_some()
@@ -1380,7 +1389,7 @@ impl IndirectScene {
 				st.dirty_ranges = dirty_draws;
 			}
 		} else {
-			// Part/draw count changed: reuse `st.draw_cache` in-place (zero HashMap reallocation!)
+			// Layout or counts changed: reuse `st.draw_cache` in-place (zero HashMap reallocation!)
 			// for the ~98% of parts whose ID didn't change, and rebuild `part_draw_ranges`.
 			st.coverage = coverage;
 			st.part_ids.clear();
@@ -2284,6 +2293,44 @@ mod tests {
 		let cpu_vis: Vec<u32> = probes.iter().map(|&b| u32::from(cpu_culler.visible(b))).collect();
 		assert_eq!(gpu_vis, cpu_vis, "gpu vs cpu effect visibility mismatch");
 		assert_eq!(gpu_vis, vec![1, 0, 0, 1, 0]);
+	}
+
+	/// On replay the cached first frame leaves the new clip without a layout to patch.
+	/// Sorting the second frame by X swaps the draws, even though only the ball moved.
+	#[test]
+	fn a_ball_crossing_a_block_keeps_its_mesh_on_replay() {
+		use crate::render::{CameraSpec, ClipKept, Renderer, ViewRequest};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let state = std::env::temp_dir().join(format!("r-object-crossing-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let scenes = [-3.0, 3.0].map(|x| {
+			let mut model = ModelBuilder::new("Crossing");
+			model.part(&PartSpec {
+				name: "Ball".into(),
+				shape: Some(0),
+				size: Vec3::splat(2.0),
+				cframe: Affine3A::from_translation(Vec3::X * x),
+				..Default::default()
+			});
+			model.part(&PartSpec { name: "Block".into(), size: Vec3::new(3.0, 1.0, 1.0), ..Default::default() });
+			crate::scene::extract::extract(&model.into_document())
+		});
+		let views = [ViewRequest { width: 192, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -9.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() }];
+		let play = || {
+			let clip = ClipKept::new();
+			scenes.each_ref().map(|scene| renderer.render_kept(scene, &views, &clip).unwrap().0.pop().unwrap().rgba)
+		};
+		let first = play();
+		let repeat = play();
+		assert!(first[0] != first[1], "the ball must move");
+		assert!(first[0] == repeat[0], "starting frame differs");
+		assert!(first[1] == repeat[1], "the ball changed shape on replay");
+		let alone = renderer.render(&scenes[1], &views).unwrap().0.pop().unwrap().rgba;
+		assert!(repeat[1] == alone, "crossing differs from a standalone frame");
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Validates naga compilation & Vulkan pipeline creation for all new WGSL modules:
