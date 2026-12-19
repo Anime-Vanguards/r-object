@@ -1,0 +1,14 @@
+<roblox version="4">
+	<Item class="Workspace" referent="RBX0">
+		<Properties><string name="Name">Workspace</string></Properties>
+		<Item class="Terrain" referent="RBX1">
+			<Properties><string name="Name">Terrain</string></Properties>
+			<Item class="Clouds" referent="RBX2">
+				<Properties><string name="Name">Clouds</string></Properties>
+			</Item>
+		</Item>
+	</Item>
+	<Item class="Lighting" referent="RBX3">
+		<Properties><string name="Name">Lighting</string></Properties>
+	</Item>
+</roblox>

@@ -333,7 +333,12 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		if cam["fov"] > 120.0:
 			return c, f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}"
 	vdir = d / c["key"]
-	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@1", "--quality", str(c["quality"])]
+	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@{recorded_scale(c):g}", "--quality", str(c["quality"])]
+	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
+	# draws on (its stage), so a case that builds one is drawn on a stage that has one (places/clouds-stage.rbxlx; its Lighting
+	# is empty, so every Lighting value stays the recording's)
+	if any(s.get("class") == "Clouds" for s in ctx.get("world") or []):
+		args += ["--lighting-from", str(PLACES / "clouds-stage.rbxlx")]
 	if c.get("time") is not None:
 		args += ["--time", repr(c["time"])]
 	args += lighting_sets(c)
@@ -392,6 +397,18 @@ def ref_dir(c):
 	if CLIENT is None:
 		raise SystemExit(f"board: no recorded Roblox frames: {CACHE / 'client.json'} is missing")
 	return CACHE / "refs" / REFS_FROM.get(c["key"], CLIENT)["id"] / c["key"]
+
+
+def recorded_scale(c):
+	"""The device scale a case's recorded frames were drawn at (their .json's `device_scale`: device pixels per GUI pixel), 1
+	without takes or without the field. r-object draws its GUI at the same scale (--size WxH@SCALE), so a GUI or a text sized
+	in offsets comes out as large on both sides. Takes drawn at different scales do not stand for one another."""
+	if CLIENT is None:
+		return 1.0
+	scales = {float(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("device_scale") or 1.0) for t in takes(c)}
+	if len(scales) > 1:
+		raise SystemExit(f"board: {c['group']}/{c['name']} has takes drawn at different device scales ({sorted(scales)})")
+	return next(iter(scales), 1.0)
 
 
 def recorded_view(c):
@@ -540,8 +557,14 @@ def load_frame(c, path):
 	if not c.get("gui"):
 		return img
 	img = img.copy()
+	# (the boxes are at device scale 1 from the view's top-left: scaled with the recorded device scale, then moved by the
+	# frame's offset in its view when the frame is the centre of a larger one)
+	scale = recorded_scale(c)
+	view = recorded_view(c) or tuple(c["size"])
+	ox, oy = (view[0] - c["size"][0]) // 2, (view[1] - c["size"][1]) // 2
 	for x, y, w, h in CLIENT_ICONS:
-		img[y:y + h, x:x + w] = CLIENT_ICON_FILL
+		x0, y0 = max(0, round(x * scale) - ox), max(0, round(y * scale) - oy)
+		img[y0:y0 + round(h * scale), x0:x0 + round(w * scale)] = CLIENT_ICON_FILL
 	return img
 
 
@@ -931,6 +954,7 @@ def cmd_score(a):
 	run = run_dir(a.run)
 	groups = load_groups(a.groups, a.per_group)
 	apart = json.loads(Path(a.unscored).read_text(encoding="utf-8")) if a.unscored else {}
+	notes = json.loads(Path(a.notes).read_text(encoding="utf-8")) if a.notes else {}
 	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
 	for entry in others:
 		for k in entry["keys"]:
@@ -940,6 +964,9 @@ def cmd_score(a):
 		title, c = item
 		res = score_case(c, run, a.client_take)
 		# (a scene listed apart for a reason of its own: --unscored, key -> reason, read from the files its rulings name)
+		# (a known cause of a scene's difference, shown as its miss's note: score --notes)
+		if c["key"] in notes and res.get("status") == "differs" and not res.get("reason"):
+			res["reason"] = notes[c["key"]]
 		if c["key"] in apart:
 			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
 			res.update(status="excluded", reason=apart[c["key"]])
@@ -1077,6 +1104,7 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
+			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
 			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source}, keys: [...]}: those scenes' frames from that recording")
 			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category; one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
