@@ -20,8 +20,9 @@ const RADIUS: f32 = 34.3;
 /// The AO runs at about this many pixels tall (an integer fraction of the render), whatever the
 /// render's size: every pixel of the capture's view; the disk keeps its size in the render's pixels.
 const WORKING_HEIGHT: f32 = 1116.0;
-/// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) (f^2 + TAIL ((1 - |P - C|^2 / TAIL_RANGE^2) (1 - f))^2))),
-/// f = 1 - |P - C|^2 / RANGE^2, each bracket at least 0, v = P - n t - C in studs, t the depth tolerance.
+/// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) (f^2 + TAIL (1 - |P - C|^4 / TAIL_RANGE^4) (1 - f)^2 (1 - r / RADIUS)))),
+/// f = 1 - |P - C|^2 / RANGE^2, r the sample's distance from the pixel in the disk, each bracket at least 0, v = P - n t - C
+/// in studs, t the depth tolerance.
 const STRENGTH: f32 = 1.75;
 const BIAS: f32 = 0.018;
 const RANGE: f32 = 5.95;
@@ -29,8 +30,15 @@ const RANGE: f32 = 5.95;
 /// darkens a wall 10 studs behind a ball by ~4 % beside the ball's edge, 40 studs behind by under 1 %, 160 studs not at all
 /// (the scene board's silhouette-ball-d1 to d64, the same picture at four sizes, gaps of 2.5 to 160 studs), and a wall 30
 /// studs behind a thin bar by 1-3 %, the bar's own edge pixels with it (the edges group's bars).
-const TAIL: f32 = 0.12;
-const TAIL_RANGE: f32 = 50.0;
+///
+/// The far term fades out across the disk, so the darkening falls off from the occluder's edge as the client's does (a
+/// 0.3-stud bar at 45 degrees 30 studs before a white wall, edges/bar-black-on-white-45deg: 2.2-2.4 % to 7 px, 1.8 % at
+/// 7-10, 1.2 % at 10-15, under 0.3 % past 15; without the fade ror held 2.0 % flat to 15 px). Its fall-off with distance is
+/// flat to about 30 studs and then drops (1 - (d / TAIL_RANGE)^4): the client darkens beside the ball at a 10-stud gap
+/// 4.3 %, about what the bars at 30 studs need, and at 40 studs under 1 % (silhouette-ball-d4, -d16), where the squared
+/// fall-off 50 studs long had made the 10-stud halo 6 %.
+const TAIL: f32 = 0.2;
+const TAIL_RANGE: f32 = 42.0;
 /// The depth tolerance: a sample counts as t = TOLERANCE 50^(2 - POWER) depth^POWER studs lower than it is over the
 /// pixel's plane (0.19 studs at 50 studs of view depth, 0.69 at 100), so that a crease's occlusion goes with distance and
 /// in narrow fields of view (ao-size, ao-depth, ao-dolly, ao-relief).
