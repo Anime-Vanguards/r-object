@@ -87,7 +87,8 @@ a module with no results in the test logs.
 
 A recorded scene lit by Roblox's default sky can only be compared on a machine with Roblox installed: r-object reads that sky from
 the user's own install and holds no copy of it. CI has none. There such a test draws its scene, so a crash still fails, and compares
-nothing; the page counts its case from the record of a run on a PC with Roblox Studio installed:
+nothing, and the case is "not run here": in neither the matches nor the misses, listed apart with its reason. The page counts it from
+the maintainers' run instead, a run on a PC with Roblox Studio installed, while that run's record is current:
 
 ```
 node tools/parity-page/check-installed.mjs --studio <version>
@@ -96,16 +97,17 @@ node tools/parity-page/check-installed.mjs --studio <version>
 runs the groups that have no current record (`--all`: every group; `--group <id>`: one) and writes `data/parity/installed.json`, which is
 committed: per group Studio's version, the date and the commit, per case the verdict and the largest difference from Studio, and the
 digests of the group's sources. Results only, nothing from the install. `--list` shows what is current. `installed.mjs` has the
-format; it is the same file in r-interface.
+format; it is the same file in r-interface. r-object's merge train runs it after each batch it lands whenever a group is out of date,
+on that batch's own build and logs, and lands the record with the batch, so a change that puts a record out of date brings a new one.
 
 - A test says what its scene needs twice, and the two must agree or `collect.mjs` stops: its scene is made with `Shot::installed`
   (not `Shot::new`), and its comment says "Needs Roblox's default sky from an install." A scene with a sky of its own is compared
   in CI like any other test.
 - A case counts from the record only where CI did not compare it. A test that fails in CI keeps its failure.
-- A record is out of date, and its cases unmeasured again, once anything a case runs through has changed: the renderer's source and
+- A record is out of date, and its cases not run here again, once anything a case runs through has changed: the renderer's source and
   shaders, the crates that fetch and decode what it draws, the recorded scenes (`installed-sources.mjs`). So the command has to run
   again after such a change; `collect.mjs` says which groups are out of date.
-- The page marks each such case, gives their number apart and names Studio's version and the date of the run.
+- The page marks each such case "maintainers' run", gives their number apart and names the run's commit and date.
 
 ## parity.json (schema 1)
 
@@ -142,10 +144,11 @@ A category's bar is the sum of its groups. `failing` may list fewer cases than `
 older data does not have) fewer than `match`; the page says how many it leaves out. A failing case may give `match`
 and `total` instead of a `note`: how many of its results (or frames: `unit`) match Roblox, of how many. The page then
 draws it as a small bar with its share. `path` and `line` link a case's results page to its source at `commit`.
-A group may also list `unscored`: cases it does not score, each `{ "name": "...", "reason": "..." }` (a scene whose
-Roblox frames cannot decide it, say). They are in no bar, nor in `total`; the pages count them apart, and the group's
-page lists them below the scored cases with their reasons. A group that scores nothing has `total` 0 and reads "N not
-scored" in place of a bar.
+A case with `"installed": { "studio": "...", "date": "...", "commit": "..." }`, matching or not, was checked in the maintainers' run
+named (above). A group may also list `notRun`: cases the run behind the page could not check, each `{ "name": "...", "reason": "..." }`
+with what it lacked ("not run here"), and `unscored`: cases it does not score, in the same form (a scene whose Roblox frames cannot
+decide it, say). Neither is in a bar nor in `total`; the pages count them apart, and the group's page lists them below the scored
+cases with their reasons. A group that scores nothing has `total` 0 and reads "N not run here" or "N not scored" in place of a bar.
 `build.mjs` refuses data that does not validate (`validate()` in `render.mjs`).
 
 ## Results (results.json)

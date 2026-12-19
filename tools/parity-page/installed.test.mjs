@@ -124,7 +124,8 @@ test('a recorded run counts its cases, each with its numbers, where CI could not
 		const page = withInstalled(ci, id, installed);
 		assert.deepEqual([page.total, page.match, page.passing.map((c) => c.name), page.failing.map((c) => c.name)], [3, 2, ['lamplit c', 'sunlit a'], ['sunlit b']]);
 		assert.deepEqual(page.passing[1].installed, { studio: '0.751.630.7511057', date: '2026-12-18', commit: 'b'.repeat(40) });
-		assert.match(page.failing[0].note, /^on a PC with Studio installed: fails/);
+		assert.match(page.failing[0].note, /^in the maintainers' run: fails/);
+		assert.deepEqual(page.failing[0].installed, page.passing[1].installed);
 		// a test that failed in CI keeps its failure, whatever the record says
 		const crashed = withInstalled({ ...ci, failing: [{ ...installCase(named(SUNLIT_A), SUNLIT_A, 'failed', null) }] }, id, installed);
 		assert.deepEqual([crashed.match, crashed.failing[0].note], [1, 'fails']);
@@ -139,9 +140,11 @@ test('a change to the code a case runs through, or to a recorded scene, puts the
 			const { groups, stale } = load(root);
 			assert.deepEqual([Object.keys(groups), stale.map((s) => s.group), stale[0].cases], [[], [id], ['sunlit a', 'sunlit b']], path);
 			assert.match(stale[0].why, new RegExp(`^${SOURCES.find((s) => path.startsWith(s.path)).path} changed$`), path);
-			// (and its cases are unmeasured again)
+			// (and its cases are not run here again, a match nor a miss, saying why)
 			const ci = { name: 'Materials', total: 1, match: 0, passing: [], failing: [{ name: 'sunlit a', needs: NEEDS, not_run: true, note: 'not run here' }] };
-			assert.equal(withInstalled(ci, id, { groups, stale }).match, 0);
+			const page = withInstalled(ci, id, { groups, stale });
+			assert.deepEqual([page.match, page.total, page.failing], [0, 0, []]);
+			assert.deepEqual(page.notRun.map((c) => [c.name, c.reason]), [['sunlit a', `not run here; the maintainers' run is out of date (${stale[0].why})`]]);
 		});
 	}
 	// what no case runs through changes nothing

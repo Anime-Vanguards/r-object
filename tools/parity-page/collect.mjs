@@ -490,14 +490,13 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			if (names.has(c.name)) throw new Error(`collect: two cases named "${c.name}" in ${area.name}`);
 			names.add(c.name);
 		}
-		const id = groupId(area.id);
-		// (a run's record that is out of date answers nothing: its cases say why they are unmeasured again)
-		const why = installed?.stale.find((s) => s.group === id)?.why;
-		const listed = why ? failing.map((c) => (c.not_run ? { ...c, note: `not measured: its result from a PC with Roblox installed is out of date (${why})` } : c)) : failing;
-		return withInstalled({ name: area.name, total: failing.length + passing.length, match: passing.length, failing: listed, passing, ...(unscored.length ? { unscored } : {}) }, id, installed);
+		// (a case CI could not run counts as the maintainers' run found it; with no current record of that run it is not run here, with
+		// the reason: listed apart from the misses, and not matching in the share)
+		return withInstalled({ name: area.name, total: failing.length + passing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}) }, groupId(area.id), installed);
 	});
 	for (const t of all) if (t.needs) t.ok = groups.some((g) => g.passing.some((c) => c.name === t.name && c.needs === NEEDS));
-	const onPc = groups.flatMap((g) => [...g.failing, ...g.passing]).filter((c) => c.needs === NEEDS);
+	const away = groups.flatMap((g) => g.notRun ?? []);
+	const onPc = [...groups.flatMap((g) => [...g.failing, ...g.passing]).filter((c) => c.needs === NEEDS), ...away.map((c) => ({ ...c, not_run: true }))];
 	const src = documented.source;
 	const faces = facesNote(all);
 	const ownArt = ownArtNote([...areas.values()].map((area) => ({ name: area.name, own: area.own ?? 0 })));
@@ -509,6 +508,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		how: [
 			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in Studio (each listed with "(Studio)").`,
 			`A test that quotes the docs, or reads a Studio recording made through the public API or by maintainers with ${AUTOMATION_TOOL}, is a case of its own and matches when it passes; it stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
+			...(away.length ? [`A default-sky case with no current result from the maintainers' run (${away.length} now) is "not run here": listed apart from the misses with its reason, and counted as not matching in every share.`] : []),
 			...(faces ? [faces] : []),
 			...(ownArt ? [ownArt] : []),
 			...(onPc.length ? [`${onPc.length} cases are of scenes lit by Roblox's default sky, which r-object reads from an installed Roblox and holds no copy of. CI has no install: it draws those scenes, so that a crash still fails, and compares nothing. They are scored on a PC with Roblox Studio installed, and that run's results are committed (data/parity/installed.json: per case the verdict and the largest difference from Studio, with Studio's version and the date). Each such case is marked and counts in the totals as that run found it; ${onPc.filter((c) => c.not_run).length} have no current result and count as misses. A result is out of date, and its cases unmeasured again, as soon as the renderer's code or a recorded scene changes.`] : []),
