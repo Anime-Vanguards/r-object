@@ -142,8 +142,15 @@ pub(crate) fn migrate_compatibility(dom: &mut rbx_dom_weak::WeakDom, lighting: r
 	let children: Vec<&Instance> = instance.children().iter().filter_map(|&child| dom.get_by_ref(child)).collect();
 	let grading = children.iter().find(|child| child.class == "ColorGradingEffect").map(|child| child.referent());
 	let enabled_bloom = children.iter().any(|child| child.class == "BloomEffect" && props::bool(child, "Enabled", true));
-	let brightness = props::f32(instance, "Brightness", 1.0);
-	let exposure = props::f32(instance, "ExposureCompensation", 0.0);
+	// (what the file saves, else 1 and 0: Studio backs up an unsaved Brightness as 1, where the class default the reflection
+	// database gives, read from a migrated Studio, is already the converted 1.98125)
+	let saved = |name: &str, unsaved: f32| match instance.properties.get(&rbx_dom_weak::ustr(name)) {
+		Some(Variant::Float32(value)) => *value,
+		Some(Variant::Float64(value)) => *value as f32,
+		_ => unsaved,
+	};
+	let brightness = saved("Brightness", 1.0);
+	let exposure = saved("ExposureCompensation", 0.0);
 	if let Some(instance) = dom.get_by_ref_mut(lighting) {
 		instance.properties.insert(rbx_dom_weak::ustr("Brightness"), Variant::Float32(compatibility_brightness(brightness)));
 		instance.properties.insert(rbx_dom_weak::ustr("ExposureCompensation"), Variant::Float32(0.0));
