@@ -52,6 +52,15 @@ const LIGHT_GRID_SPECULAR_CLOSED: vec3<f32> = LIGHT_GRID_SKY_CLOSED * 1.4;
 // 0.74 in red / green / blue under the default sky, green's taken)
 const SOFT_OCCLUSION: f32 = 0.874;
 const SOFT_SKY_OCCLUSION: f32 = 0.80;
+// how much of that Soft darkening Neon takes (a share of SOFT_OCCLUSION, so a refit of it carries Neon along), which under
+// Realistic takes none: Studio darkens a Neon block's front toward the floor under LightingStyle Soft alone
+// (3d-surface/audit-materials-soft-2022 against -realistic-2022, Studio's takes 2-6: 1, 3.5 and 5 of 255 at 1.6, 1.2 and
+// 0.8 studs up; none under Realistic). A PARTIAL fit, the block's and not the contact's whole rule: fitted on that block
+// (its front's mean 1.9 too bright -> 0.2), and checked on the board's `shiny`, a 1.8-stud Neon ball on a floor under Soft
+// against the sim, where it is better at every height and never past Studio but closes only ~30 % of the gap at the foot:
+// 6.4 too bright -> 4.4 under Voxel, Legacy and ShadowMap, 10.1 -> 7.0 under Compatibility. The ball wants a deeper,
+// narrower dip than the AO's shape gives, not a larger share.
+const SOFT_NEON_OCCLUSION: f32 = 0.35;
 
 // @group(1) material bindings and `mat_*` helpers are prepended by `render::pipelines`
 // (`mesh_bound.wgsl` for per-draw materials, `mesh_bindless.wgsl` for bindless GPU-driven draws).
@@ -1123,7 +1132,14 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (shading == SHADING_NEON) {
 		// 25 · c⁴ per channel (albedo is c²; neon-colors), capped with every surface in `shade`; in a ViewportFrame's
 		// world a share of it and the little light every surface there shows (frame.ambient.w; render::environment::viewport_floor)
-		return vec4<f32>(surface.albedo * surface.albedo * instance.params.w + frame.ambient.w, alpha);
+		// under LightingStyle Soft (frame.counts.w bit 2) its glow takes SOFT_NEON_OCCLUSION of Soft's darkening, scaled by
+		// AmbientOcclusionIntensity as the ambient's is
+		var neon_occlusion = 1.0;
+		if (occluded && !adorn && (frame.counts.w & 2u) != 0u) {
+			let ao = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+			neon_occlusion = mix(1.0, 1.0 - SOFT_NEON_OCCLUSION * SOFT_OCCLUSION * (1.0 - ao), frame.outdoor_ambient.w);
+		}
+		return vec4<f32>(surface.albedo * surface.albedo * instance.params.w * neon_occlusion + frame.ambient.w, alpha);
 	}
 	if (shading == SHADING_UNLIT) {
 		// an adornment's piece: its colour² at its emission, no light (render::materials::SHADING_UNLIT)
