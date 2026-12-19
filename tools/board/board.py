@@ -1088,6 +1088,9 @@ def _score_case(c, run, held=None):
 				f"vary ({d['r_object']} against the takes' {min(d['takes'])}-{max(d['takes'])}) than the window fit allows")
 	if errs.exists():
 		out["rObjectErrors"] = json.loads(errs.read_text())[:3]
+		# (12-19, OBJ-PARTS: nine CSG scenes were drawn half-built after their script stopped, and read as plain picture misses)
+		if out["status"] == "differs" and not out.get("reason"):
+			out["reason"] = f"r-object's script stopped before the scene was finished: {out['rObjectErrors'][0]}"
 	return out
 
 

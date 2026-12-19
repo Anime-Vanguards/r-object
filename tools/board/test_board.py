@@ -168,7 +168,7 @@ class Places(unittest.TestCase):
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 
-	def score(self, change=None, takes=2, settled=True, other=None, material=None, flat=None, unverified=None, scene=None):
+	def score(self, change=None, takes=2, settled=True, other=None, material=None, flat=None, unverified=None, scene=None, errors=None):
 		import numpy as np
 		from PIL import Image
 		case = {"group": "shapes", "name": "block", "key": "k" * 24, "size": [320, 180], "quality": 21}
@@ -190,6 +190,8 @@ class Score(unittest.TestCase):
 			(root / "run" / "shapes").mkdir(parents=True)
 			mine = base.copy()
 			Image.fromarray(change(mine) if change else mine).save(root / "run" / "shapes" / f"{case['key']}.png")
+			if errors:
+				(root / "run" / "shapes" / f"{case['key']}.errors.json").write_text(json.dumps(errors))
 			if flat is not None:
 				Image.fromarray(flat(base.copy(), plain.copy())).save(root / "run" / "shapes" / f"{case['key']}-flat.png")
 			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
@@ -251,6 +253,12 @@ class Score(unittest.TestCase):
 		self.assertEqual((flat_miss["status"], flat_miss["referenceTextureLoad"]), ("differs", "unverified"))
 		self.assertIn("too little", self.score(material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
 		self.assertIn("cannot be checked", self.score(material="Concrete")["reason"], "no floor drawn: a match may not stand")
+
+	def test_a_miss_drawn_after_its_script_stopped_says_so(self):
+		stopped = self.score(lambda frame: frame + 3, errors=["The current thread cannot write 'SmoothingAngle'"])
+		self.assertEqual(stopped["status"], "differs")
+		self.assertIn("script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle'", stopped["reason"])
+		self.assertNotIn("reason", self.score(lambda frame: frame + 3), "a plain picture miss has no such reason")
 
 	def test_a_scene_drawing_an_unchecked_material_variant_may_not_match(self):
 		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):

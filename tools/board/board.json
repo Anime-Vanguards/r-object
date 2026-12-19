@@ -1,7 +1,7 @@
 {
 "schema":1,
 "r_object":"a3b0a1d7",
-"measured":"2026-12-19T22:52:25Z",
+"measured":"2026-12-19T23:17:41Z",
 "client":{
 "build":"0.751.0.7511587",
 "studio":"Roblox Studio 0.751.0.7511587, a rendered client driven by our own automation tool (a 644 x 404 view at device scale 1.5, graphics quality 21, two takes of each scene in separate sessions)",
@@ -38178,25 +38178,125 @@
 "group":"decals",
 "name":"decal-shine-mirror",
 "key":"eaa3ae1ef3fe6577d4734d1c",
-"takes":0,
+"takes":2,
 "size":[
 640,
 360
 ],
 "quality":21,
-"status":"uncaptured"
+"view":[
+644,
+404
+],
+"takesDetail":[
+5.05,
+5.06
+],
+"flatDetail":14.74,
+"texturedDetail":[
+17.49,
+17.52
+],
+"texturedPixels":9139,
+"clientShare":0.015781,
+"clientMax":35,
+"pastShare":0.126319,
+"pastPixels":29104,
+"within2":0.874518,
+"within8":0.898073,
+"maxDiff":137,
+"maxPast":136,
+"maxAt":[
+361,
+152
+],
+"tiles":{
+"size":64,
+"count":60,
+"crowded":19,
+"far":20,
+"mostPast":[
+2468,
+16.0
+],
+"furthest":[
+68.27,
+3.23
+]
+},
+"region":[
+0,
+128,
+640,
+256
+],
+"status":"differs",
+"near":false,
+"referenceTextureLoad":"unverified",
+"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (17.49, 17.52) than the scene drawn without textures (14.74): both may have been taken before their textures loaded",
+"client":"studio-edit-0.751.0.7511587"
 },
 {
 "group":"decals",
 "name":"decal-shine-off",
 "key":"8a9ff43b461210a4e94798d6",
-"takes":0,
+"takes":2,
 "size":[
 640,
 360
 ],
 "quality":21,
-"status":"uncaptured"
+"view":[
+644,
+404
+],
+"takesDetail":[
+4.29,
+4.28
+],
+"flatDetail":13.11,
+"texturedDetail":[
+14.9,
+14.85
+],
+"texturedPixels":5457,
+"clientShare":0.012413,
+"clientMax":28,
+"pastShare":0.109744,
+"pastPixels":25285,
+"within2":0.886202,
+"within8":0.947773,
+"maxDiff":23,
+"maxPast":21,
+"maxAt":[
+121,
+179
+],
+"tiles":{
+"size":64,
+"count":60,
+"crowded":20,
+"far":11,
+"mostPast":[
+2251,
+119.3
+],
+"furthest":[
+9.8,
+3.38
+]
+},
+"region":[
+0,
+128,
+640,
+256
+],
+"status":"differs",
+"near":false,
+"referenceTextureLoad":"unverified",
+"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (14.90, 14.85) than the scene drawn without textures (13.11): both may have been taken before their textures loaded",
+"client":"studio-edit-0.751.0.7511587"
 },
 {
 "group":"meshes",
@@ -49651,6 +49751,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -49704,6 +49805,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -49757,6 +49859,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -49908,6 +50011,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -49961,6 +50065,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -50014,6 +50119,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -50165,6 +50271,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -50218,6 +50325,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -50271,6 +50379,7 @@
 "rObjectErrors":[
 "The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)"
 ],
+"reason":"r-object's script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle' (lacking capability PluginOrOpenCloud)",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -165469,7 +165578,7 @@
 "build":"0.751.0.7511587",
 "studio":"Roblox Studio 0.751.0.7511587 in Edit mode, unmodified, recorded through its public API (two takes in separate sessions)",
 "source":"studio-public-api",
-"cases":288
+"cases":290
 }
 ],
 "columns":[

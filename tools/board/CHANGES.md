@@ -2,6 +2,16 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-20: decals' shine by material, and scenes whose script stopped say so
+
+Scenes: 252 of 2,770 → 252 of 2,772 (9.1 %; listed apart: 995 → 993).
+
+- **Decal shine scored.** The two decal-shine scenes (issue #51: one black decal on plates of six materials, seen from the sun's mirror
+  angle and from its side) have two Studio Edit takes each, and both differ: 13 % and 11 % of pixels past the floor. In Studio a
+  decal shines by the material under it; r-object gives all six nearly the same shine.
+- **A stopped script is named.** The nine mesh-parts CSG scenes with a SmoothingAngle are drawn half-built: r-object runs their script as a
+  play session, which refuses that write, and the script stops. Their misses now say so instead of reading as a plain picture difference.
+
 ## 2026-12-19: scored on r-object a3b0a1d7, every scene drawn again
 
 Scenes: 215 of 2,771 → 252 of 2,770 (7.8 % → 9.1 %; listed apart: 994 → 995).
