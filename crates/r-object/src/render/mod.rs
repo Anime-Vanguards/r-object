@@ -7142,7 +7142,7 @@ impl Renderer {
 					model: Mat4::from(world).to_cols_array_2d(),
 					normal_matrix: Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose()).to_cols_array_2d(),
 					color: [color.x, color.y, color.z, 1.0 - decal.transparency.min(1.0)],
-					params: [materials::DECAL_ROUGHNESS, 0.0, 0.0, 0.0],
+					params: [materials::decal_roughness(part.material), 0.0, 0.0, 0.0],
 					size: [box_size.x, box_size.y, box_size.z, 4.0],
 					flags: [materials::SHADING_STANDARD, decal_flags, decal.face.min(5), 0],
 					tiling,

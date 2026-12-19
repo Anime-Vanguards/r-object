@@ -76,8 +76,22 @@ pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 /// What a colour texture's white reflects, of a white part's (shaders/common.wgsl TEXTURE_ALBEDO_SCALE).
 pub const TEXTURE_ALBEDO: f32 = 0.971;
 
-/// The roughness a Decal or Texture shines with, whatever its part's: a plain middle value of our own.
+/// The roughness a Decal or Texture shines with where it has no roughness map, by its part's `Enum.Material`:
+/// [`DECAL_ROUGHNESS_SMOOTH`] over SmoothPlastic, [`DECAL_ROUGHNESS`] over anything else.
+pub const fn decal_roughness(part_material: u32) -> f32 {
+	if part_material == 272 { DECAL_ROUGHNESS_SMOOTH } else { DECAL_ROUGHNESS }
+}
+
+/// A Decal's or Texture's roughness over most materials: a plain middle value of our own. The scene board's
+/// studio-automation takes (sim-53d9d2c) keep it over Plastic and Wood (decals/fuzz-25, -27, texture-on-Wedge: 0.25 or
+/// 0.3 there makes them worse) and are indifferent over Metal.
 pub const DECAL_ROUGHNESS: f32 = 0.45;
+
+/// A Decal's or Texture's roughness over SmoothPlastic, fitted on the scene board's studio-automation takes (sim-53d9d2c):
+/// a Texture over a SmoothPlastic floor seen low read darker toward the horizon at 0.45 while the bare floor matched; at
+/// 0.25 the grazing group's textured floors fall from 6.79 to 0.71 summed shares of pixels past the floor (fuzz-06 0.49
+/// -> 0.06), and the decals group's scenes over SmoothPlastic from 2.92 to 2.58; 0.2 and 0.3 do less.
+pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.25;
 
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;

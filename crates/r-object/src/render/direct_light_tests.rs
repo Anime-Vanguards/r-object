@@ -70,7 +70,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
-		None if plate.decal => (0.0, 0.0, materials::DECAL_ROUGHNESS),
+		None if plate.decal => (0.0, 0.0, materials::decal_roughness(plate.material)),
 		// (a part with no textures: the sun's lobe widened as a local light's at EnvironmentSpecularScale 0, none at 1, mesh.wgsl)
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::LOCAL_LIGHT_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
 	};
