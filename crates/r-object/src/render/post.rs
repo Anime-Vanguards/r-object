@@ -100,6 +100,26 @@ const SUN_RAYS_FADE_BELOW: f32 = 5.75;
 const SUN_RAYS_TOWARD: f32 = 0.221;
 const SUN_RAYS_OFF_VIEW: f32 = 0.285;
 
+/// What covers the path from a pixel to the sun shades its rays by a weight along the path (f 0 at the pixel, 1 at the sun)
+/// that rises from 0 to 1 across SUN_RAYS_COVER_SOFT either side of SUN_RAYS_COVER_FROM (a smoothstep), both by Spread
+/// (straight between, held past either end): the rays are the weighted share of the path left open. Recorded with our own
+/// automation tool (studio-automation): a ceiling with a hole round the sun at 9 o'clock (the recorded audit-sunrayseffect-*
+/// cases: Spread 1 at Intensity 0.05, 0.25 and 0.5, Spread 0.1 at 0.25) reads the rays over it 1.14 to 1.23 times r-object's
+/// earlier ones at Spread 1 (weights (f / 0.33)^1.72 below 0.33, 1 beyond) and 1.27 to 1.34 at Spread 0.1, at every distance
+/// from the hole: the part of the path near the pixel counts for little. A 3 x 3 plate over the sun (lane-sunrays-slab-spread-
+/// 1, -0-1) shows the rays coming back smoothly from its edge, which a hard cut there drew 7 (Spread 1) and 33 (Spread 0.1) of
+/// 255 dark 40 to 80 pixels out and the old weights 2.5 and 8 bright. With these widths the cases' points within
+/// 2 of 255: 0 -> 22 of 24 (two at Spread 0.1 2.3 and 3.1 bright); the plate within 2.5 at every distance from it; a ceiling at Spread 0.5, held out
+/// (lane-sunrays-ceiling-spread-0-5), 4 of its 6 points within 2 and the others 2.0 and 2.5 off.
+const SUN_RAYS_COVER_FROM: [(f32, f32); 2] = [(0.1, 0.385), (1.0, 0.32)];
+const SUN_RAYS_COVER_SOFT: [(f32, f32); 2] = [(0.1, 0.4), (1.0, 0.3)];
+
+/// [`SUN_RAYS_COVER_FROM`] and [`SUN_RAYS_COVER_SOFT`] at a Spread.
+fn sun_rays_cover(spread: f32) -> [f32; 2] {
+	let at = |[(s0, v0), (s1, v1)]: [(f32, f32); 2]| v0 + (v1 - v0) * ((spread - s0) / (s1 - s0)).clamp(0.0, 1.0);
+	[at(SUN_RAYS_COVER_FROM), at(SUN_RAYS_COVER_SOFT)]
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct PostUniform {
@@ -110,7 +130,7 @@ struct PostUniform {
 }
 
 /// shaders/sun_rays.wgsl's uniform: `sun.w` the sun's angle from the view's axis (radians), `color.w`
-/// the view's aspect, `screen.z` the rays' fade, `screen.w` SUN_RAYS_TOWARD.
+/// the view's aspect, `screen.z` the rays' fade, `screen.w` SUN_RAYS_TOWARD, `path.xy` SUN_RAYS_COVER_FROM and SUN_RAYS_COVER_SOFT at its Spread.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct SunRaysUniform {
@@ -120,6 +140,7 @@ pub struct SunRaysUniform {
 	color: [f32; 4],
 	angles: [[f32; 4]; 6],
 	profile: [[f32; 4]; 6],
+	path: [f32; 4],
 }
 
 /// The post effects' passes ([`PostPipelines::pipeline`]).
@@ -307,6 +328,7 @@ pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_p
 		color: color.extend(aspect).to_array(),
 		angles: rows(&SUN_RAYS_ANGLES),
 		profile: rows(&profile),
+		path: { let [from, soft] = sun_rays_cover(spread); [from, soft, 0.0, 0.0] },
 	})
 }
 

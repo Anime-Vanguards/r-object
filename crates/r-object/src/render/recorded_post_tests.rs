@@ -693,7 +693,6 @@ fn recorded_depthoffieldeffect_nearintensity_1() {
 /// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-05/2026-12-18-160909-049da2
 /// (studio-automation, take 1 read).
-#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [63.0, 69.2, 93.2], Studio [69.2, 75.9, 102.0]; [12.944, 60, -1.377]: [43.0, 47.0, 64.0], Studio [47.0, 51.9, 70.9]; [7.984, 60, -9.432]: [58.1, 64.1, 86.4], Studio [65.4, 71.6"]
 #[test]
 fn recorded_sunrayseffect_intensity_0_05() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
@@ -712,7 +711,6 @@ fn recorded_sunrayseffect_intensity_0_05() {
 /// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-5/2026-12-18-160917-188aff
 /// (studio-automation, take 1 read).
-#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [212.8, 219.6, 236.6], Studio [219.7, 225.2, 240.2]; [12.944, 60, -1.377]: [179.0, 188.0, 214.0], Studio [188.5, 197.1, 221.2]; [7.984, 60, -9.432]: [206.8, 214.1, 233.1], Stud"]
 #[test]
 fn recorded_sunrayseffect_intensity_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
@@ -731,7 +729,7 @@ fn recorded_sunrayseffect_intensity_0_5() {
 /// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-0-1/2026-12-18-160925-b94b03 (studio-automation,
 /// take 1 read).
-#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [220.8, 226.6, 240.9], Studio [229.9, 234.7, 245.8]; [12.944, 60, -1.377]: [126.5, 136.5, 168.0], Studio [143.0, 152.7, 184.2]; [7.984, 60, -9.432]: [214.9, 221.5, 237.7], Stud"]
+#[ignore = "known failing: 2 of 6 points differ: [12.944, 60, -1.377]: [145.0, 155.0, 185.6], Studio [143.0, 152.7, 184.2]; [7.056, 60, -10.938]: [138.7, 148.4, 179.7], Studio [135.6, 145.9, 178.2]"]
 #[test]
 fn recorded_sunrayseffect_spread_0_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
@@ -750,7 +748,6 @@ fn recorded_sunrayseffect_spread_0_1() {
 /// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-1/2026-12-18-160934-18cedb (studio-automation,
 /// take 1 read).
-#[ignore = "known failing: 6 of 6 points differ: [12.016, 60, -2.883]: [168.0, 177.6, 205.4], Studio [177.6, 186.2, 212.9]; [12.944, 60, -1.377]: [128.0, 138.0, 169.2], Studio [137.9, 147.9, 180.0]; [7.984, 60, -9.432]: [159.7, 169.4, 198.5], Stud"]
 #[test]
 fn recorded_sunrayseffect_spread_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];

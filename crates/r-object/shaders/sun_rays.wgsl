@@ -2,8 +2,9 @@
 // radiance, drawn at a quarter of the resolution and read back bilinearly by the resolve. In open
 // sky the rays follow the angle from the sun alone (post-sunrays-time: the same at 25, 50 and 90
 // degree views), their profile set by Spread; what covers the path from the pixel towards the sun
-// shades them, the half of the path nearer the sun weighing most (post-sunrays: the shadow behind a
-// slab over the sun; post-sunrays-sky: the wall below it).
+// shades them by a weight along the path that rises from near nothing at the pixel to 1 from a third of the
+// way on (render::post::SUN_RAYS_COVER_FROM, SUN_RAYS_COVER_SOFT: rays through a hole in a ceiling, round a plate
+// over the sun).
 
 struct SunRays {
 	// the camera's rays: its rotation and projection inverted, the eye at the origin
@@ -19,15 +20,16 @@ struct SunRays {
 	// the open-sky profile: its angles (degrees) and values, 22 of each
 	angles: array<vec4<f32>, 6>,
 	profile: array<vec4<f32>, 6>,
+	// x the middle of the rise of what covers the path's weight, from the pixel (0) to the sun (1), y its half width
+	// (render::post::SUN_RAYS_COVER_FROM, SUN_RAYS_COVER_SOFT, by Spread)
+	path: vec4<f32>,
 }
 @group(0) @binding(1) var<uniform> rays: SunRays;
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
 
-const SUN_RAYS_SAMPLES: i32 = 32;
-// a sample's weight along the path, f from the pixel (0) to the sun (1): (f / 0.33)^1.72 below 0.33,
-// 1 beyond (fitted to both shadows within 0.06 of the open sky's rays)
-const SUN_RAYS_RAMP: f32 = 0.33;
-const SUN_RAYS_RAMP_POWER: f32 = 1.72;
+// samples along the part of the path that counts: at 32 the share they leave open stepped in bands of
+// 1/32 across a ceiling, where Studio's is smooth
+const SUN_RAYS_SAMPLES: i32 = 128;
 
 fn profile_angle(index: u32) -> f32 {
 	return rays.angles[index / 4u][index % 4u];
@@ -69,16 +71,18 @@ fn fs_sun_rays(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// stands in (post-sunrays-sky beside: a wall running off the view towards the sun stays dark)
 	let uv = vec2<f32>(input.ndc.x * 0.5 + 0.5, 0.5 - input.ndc.y * 0.5);
 	let size = vec2<i32>(textureDimensions(scene_depth));
-	var total = 0.0;
+	let middle = rays.path.x;
+	let soft = rays.path.y;
+	let start = max(middle - soft, 0.0);
 	var open = 0.0;
+	var total = 0.0;
 	for (var i = 0; i < SUN_RAYS_SAMPLES; i++) {
-		let f = (f32(i) + 0.5) / f32(SUN_RAYS_SAMPLES);
-		let weight = select(1.0, pow(f / SUN_RAYS_RAMP, SUN_RAYS_RAMP_POWER), f < SUN_RAYS_RAMP);
+		let f = start + (1.0 - start) * (f32(i) + 0.5) / f32(SUN_RAYS_SAMPLES);
+		let weight = smoothstep(middle - soft, middle + soft, f);
 		let along = clamp(vec2<i32>(mix(uv, rays.screen.xy, f) * vec2<f32>(size)), vec2<i32>(0), size - 1);
 		// reversed Z: nothing drawn reads 0
-		let sky = select(0.0, 1.0, textureLoad(scene_depth, along, 0) <= 0.0);
+		open += weight * select(0.0, 1.0, textureLoad(scene_depth, along, 0) <= 0.0);
 		total += weight;
-		open += weight * sky;
 	}
 	let shade = open / max(total, 1e-6);
 	return vec4<f32>(rays.color.rgb * open_sky(angle) * shade * rays.screen.z, 1.0);
