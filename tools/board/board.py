@@ -1181,6 +1181,7 @@ def cmd_score(a):
 	UNVERIFIED.clear()
 	UNVERIFIED.update(unverified)
 	pending = json.loads(Path(a.texture_pending).read_text(encoding="utf-8")) if a.texture_pending else {}
+	studio_only = json.loads(Path(a.studio_only).read_text(encoding="utf-8")) if a.studio_only else {}
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
 	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
@@ -1197,6 +1198,11 @@ def cmd_score(a):
 			res["textureLoad"] = "unverified"
 			if res["status"] == "differs" and not res.get("reason") and c["key"] not in notes:
 				res["reason"] = "texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
+		# (a scene drawing a material whose texture pack the recorder cannot load yet is scored against Studio takes only, never the
+		# recorder's: its own check cannot confirm that material, coordinator 12-19, score --studio-only)
+		if c["key"] in studio_only and res.get("status") in ("matches", "differs") and not REFS_FROM.get(c["key"], CLIENT)["id"].startswith("studio-"):
+			res.update(status="excluded", studioOnly=studio_only[c["key"]], reason=f"drawn in {', '.join(studio_only[c['key']])}, whose texture "
+				"packs the recorder cannot load yet: scored against Studio takes only, and it has none yet")
 		# (a miss in a material whose texture files the recorder's map does not hold yet: texture pending, not a renderer miss;
 		# still counted, score --texture-pending)
 		if c["key"] in pending and res.get("status") == "differs":
@@ -1351,6 +1357,7 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
+			s.add_argument("--studio-only", help="a JSON {scene key: [materials]} whose texture packs the recorder cannot load: scored against Studio takes only")
 			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: their misses are marked texture pending")
 			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")

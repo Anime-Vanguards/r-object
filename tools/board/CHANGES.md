@@ -2,6 +2,18 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-19: scenes in materials the recorder cannot load are scored against Studio only
+
+Scenes: 223 of 3,122 → 215 of 2,771 (7.1 % → 7.8 %; listed apart: 643 → 994).
+
+- **Studio takes only.** The recorder's online pack check found nine materials whose texture packs do not load in its sessions
+  (Basalt, Brick, Cardboard, CeramicTiles, ClayRoofTiles, Cobblestone, Concrete, Glass, Plastic; CorrodedMetal too), so its takes
+  cannot show them as Roblox does. A scene drawing one is now scored against Studio takes only: 352 scored against the recorder are
+  listed apart until they have them (8 had matched, 344 differed; 166 draw Plastic, 162 Glass). The 293 already scored against Studio
+  Edit keep their verdicts.
+- **New takes.** 2 scenes got their second take: one differs, marked reference texture load unverified; one is listed apart as its
+  takes disagree.
+
 ## 2026-12-19: CSG scenes drawn once GeometryService has built them
 
 Scenes: 223 of 3,122, unchanged (listed apart: 643; a MaterialVariant scene got its second take and is listed apart).

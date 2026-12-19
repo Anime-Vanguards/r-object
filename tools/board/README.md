@@ -80,7 +80,9 @@ MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scen
 A scene that draws a MaterialVariant (`score --variants-unverified`, or a take's `material_variants_unverified`) may not
 match at all until the recorder checks a variant's own images: a match is listed apart, a miss stays a miss, marked. A miss
 in a material whose texture files the recorder's map does not hold yet (`score --texture-pending`) is marked "texture pending":
-it stays in the count, and the page says how many may be the reference's misses rather than r-object's. That
+it stays in the count, and the page says how many may be the reference's misses rather than r-object's. A scene drawing a material whose texture pack the recorder cannot load at all
+yet (`score --studio-only`: Glass, Plastic, Concrete and others, 12-19) is scored against Studio takes only, never the recorder's: until
+it has them it is listed apart. That
 holds the takes to flatness, not to r-object's own textures. A scene below it, or whose floor was not drawn, may not match:
 a match is listed apart as "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
 since the floor cannot tell loaded takes from flat ones well enough to move a miss out of the count (on 88 scenes whose takes
