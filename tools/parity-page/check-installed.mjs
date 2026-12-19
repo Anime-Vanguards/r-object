@@ -26,7 +26,7 @@ const HERE = 'tools/parity-page';
 
 // The test modules with a scene that needs an install: their files make one with Shot::installed
 export function modules(root = ROOT, tests = docTests(root)) {
-	return tests.filter(([, file]) => /\bShot::installed(?:_through_its_camera)?\(/.test(readFileSync(join(root, SRC, file), 'utf8'))).map(([module]) => module);
+	return tests.filter(([, file]) => /\bShot::installed(?:_through_its_camera|_at)?\(/.test(readFileSync(join(root, SRC, file), 'utf8'))).map(([module]) => module);
 }
 
 // A run's record by group: each group's cases that need an install, as `results` (the tests' outcomes) and `scored` (the comparisons

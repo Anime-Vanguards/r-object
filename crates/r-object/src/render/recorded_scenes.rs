@@ -45,6 +45,10 @@ pub(super) struct Shot {
 	camera: View,
 	/// Whether Roblox's default sky lights it, which an install alone holds.
 	installed: bool,
+	/// The view drawn, in pixels: the recording's ([`VIEW`]), or another a recording was taken at ([`Shot::installed_at`]).
+	size: (u32, u32),
+	/// The graphics quality level it is drawn at: the recordings' 21 where None.
+	quality: Option<u32>,
 	picture: OnceLock<Picture>,
 }
 
@@ -146,17 +150,24 @@ impl Shot {
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	pub(super) const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, picture: OnceLock::new() }
 	}
 
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.
 	pub(super) const fn installed_through_its_camera(scene: &'static str) -> Self {
-		Self { scene, camera: View::ItsOwn, installed: true, picture: OnceLock::new() }
+		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, picture: OnceLock::new() }
+	}
+
+	/// A scene lit by Roblox's default sky, recorded at another view size (`size`, pixels) and graphics quality level: what a
+	/// view draws (the parts' size cull) follows both, so it is drawn at the recording's.
+	pub(super) const fn installed_at(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, size: (u32, u32), quality: u32) -> Self {
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), picture: OnceLock::new() }
 	}
 
 	fn picture(&self) -> &Picture {
 		self.picture.get_or_init(|| {
 			let (scene, request) = read(self.scene, &self.camera);
+			let request = ViewRequest { width: self.size.0, height: self.size.1, quality: self.quality, ..request };
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
 			let (mut images, stats) = renderer.render(&scene, &[request]).expect("a render");
 			let missing = stats.missing.into_iter().filter(|what| what.contains("rbxassetid://") || what.contains("rbxasset://")).collect();
@@ -192,6 +203,7 @@ impl Shot {
 	/// Every point shows the level Studio recorded there: the mean of the same 4x4 pixels, unrounded.
 	#[track_caller]
 	pub(super) fn shows(&self, points: &[([usize; 2], [f32; 3])]) {
+		assert_eq!(self.size, VIEW, "{}: a scene drawn at another view is judged by its own test", self.scene);
 		assert!(points.len() >= 4);
 		// (a mean of 16 pixels is a whole number of sixteenths)
 		assert!(points.iter().flat_map(|&(_, studio)| studio).all(|level| (level * 16.0).fract() == 0.0), "rounded off the recording, so it can pass where its own levels would not");

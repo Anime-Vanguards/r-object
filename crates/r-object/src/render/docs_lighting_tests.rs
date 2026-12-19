@@ -7,6 +7,7 @@ use rbx_dom_weak::types::{Color3, Enum, Variant};
 
 use super::docs_light_tests::{UP, Views, grey, lighting, scene, skybox, slab, view};
 use super::*;
+use super::recorded_scenes::Shot;
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 
 type Properties<'a> = &'a [(&'static str, Variant)];
@@ -471,7 +472,7 @@ fn quality_first_keeps_the_shadow_maps_at_lower_levels() {
 /// Lighting.PrioritizeLightingQuality: "As the rendering quality level reduces, a setting of `true` prioritizes features such as
 /// advanced shadows and high-quality shaders at closer distances, while a setting of `false` prioritizes view distance."
 /// Where the docs and the client differ, the client decides (the recording automation/obj-board/side/view-distance/sim-53d9d2c,
-/// two takes a scene, alike at every point read here):
+/// two takes a scene, alike at every point read here; needs Roblox's default sky from an install, as the recording's scene had it):
 /// a row of white pillars every 50 studs out to 2,000 seen along the row, at graphics quality levels 5, 9, 13 and 21, its place's
 /// Technology ShadowMap (Soft, true) or Voxel (Soft, false), so that the two differ in PrioritizeLightingQuality alone. The client
 /// draws the same pillars with either: out to 1,000 studs at 5 and 9, all 40 (2,000) at 13 and 21. What differs is the shading:
@@ -479,20 +480,18 @@ fn quality_first_keeps_the_shadow_maps_at_lower_levels() {
 /// they are alike. Points: the floor at three places and two pillars' faces, means of 4x4 pixels of the recorded take 1 (equal in
 /// take 2); the farthest drawn pillar of those on the row's right side (x = 3), as found in the recording. (Shadows don't show in
 /// this scene: the floor ends before the first pillar. The shadows' half is quality_first_keeps_the_shadow_maps_at_lower_levels.)
+/// Needs Roblox's default sky from an install.
 #[test]
 fn prioritize_lighting_quality_draws_as_recorded_at_lower_levels() {
-	// (level, Technology, farthest right-side pillar drawn, [floor x3, pillar faces x2])
-	let misses = pillars_as_recorded(&[
-		(5, 3, 20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(5, 1, 20, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(9, 3, 20, [[188.0, 203.0, 212.0], [188.0, 202.875, 212.0], [188.0, 202.375, 212.0], [203.0, 221.0, 230.3125], [203.0, 221.0, 230.5625]]),
-		(9, 1, 20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(13, 3, 40, [[188.75, 203.9375, 213.0], [188.5, 203.0, 213.0], [188.75, 203.0625, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-		(13, 1, 40, [[188.0, 202.8125, 212.0], [188.0, 202.25, 212.0], [188.0, 202.0, 212.0], [203.0, 221.0, 230.375], [203.0, 221.0, 230.75]]),
-		(21, 3, 40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-		(21, 1, 40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-	]);
-	assert!(misses.is_empty(), "{}", misses.join("\n"));
+	// (the farthest right-side pillar drawn, then the floor at three points and two pillar faces)
+	VD_SHADOWMAP_5.judged(pillars_as_recorded(20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
+	VD_VOXEL_5.judged(pillars_as_recorded(20, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
+	VD_SHADOWMAP_9.judged(pillars_as_recorded(20, [[188.0, 203.0, 212.0], [188.0, 202.875, 212.0], [188.0, 202.375, 212.0], [203.0, 221.0, 230.3125], [203.0, 221.0, 230.5625]]));
+	VD_VOXEL_9.judged(pillars_as_recorded(20, [[186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [186.0, 198.0, 208.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
+	VD_SHADOWMAP_13.judged(pillars_as_recorded(40, [[188.75, 203.9375, 213.0], [188.5, 203.0, 213.0], [188.75, 203.0625, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]));
+	VD_VOXEL_13.judged(pillars_as_recorded(40, [[188.0, 202.8125, 212.0], [188.0, 202.25, 212.0], [188.0, 202.0, 212.0], [203.0, 221.0, 230.375], [203.0, 221.0, 230.75]]));
+	VD_SHADOWMAP_21.judged(pillars_as_recorded(40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]));
+	VD_VOXEL_21.judged(pillars_as_recorded(40, [[189.0, 204.0, 213.0625], [188.875, 203.9375, 213.0], [189.0, 204.0, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]));
 }
 
 /// Lighting.PrioritizeLightingQuality: "As the rendering quality level reduces, a setting of `true` prioritizes features such as
@@ -500,105 +499,77 @@ fn prioritize_lighting_quality_draws_as_recorded_at_lower_levels() {
 /// The same recording (automation/obj-board/side/view-distance/sim-53d9d2c) at the levels r-object does not yet draw as the client
 /// does, 1 and 17, held to the same points and farthest pillar as [`prioritize_lighting_quality_draws_as_recorded_at_lower_levels`]
 /// (take 1, equal in take 2): at 1 the client draws the floor and the right-side pillars out to #10 (500 studs), at 17 all of
-/// them, with either setting.
+/// them, with either setting. Needs Roblox's default sky from an install.
 #[test]
 #[ignore = "known failing: at graphics quality level 1 r-object culls the floor and the near pillars the client draws (its view distance measured from a Camera.Focus out at the far target; OBJ-WORLD-2 is on culling from Camera.Focus); at 17 the board's frames still differ at the pillars' edge pixels (open)"]
 fn prioritize_lighting_quality_draws_as_recorded_at_levels_1_and_17() {
-	let misses = pillars_as_recorded(&[
-		(1, 3, 10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(1, 1, 10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]),
-		(17, 3, 40, [[188.9375, 204.0, 213.0], [188.75, 203.6875, 213.0], [189.0, 203.9375, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-		(17, 1, 40, [[188.9375, 204.0, 213.0], [188.6875, 203.375, 213.0], [189.0, 203.5, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]),
-	]);
-	assert!(misses.is_empty(), "{}", misses.join("\n"));
+	VD_SHADOWMAP_1.judged(pillars_as_recorded(10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
+	VD_VOXEL_1.judged(pillars_as_recorded(10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
+	VD_SHADOWMAP_17.judged(pillars_as_recorded(40, [[188.9375, 204.0, 213.0], [188.75, 203.6875, 213.0], [189.0, 203.9375, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]));
+	VD_VOXEL_17.judged(pillars_as_recorded(40, [[188.9375, 204.0, 213.0], [188.6875, 203.375, 213.0], [189.0, 203.5, 213.0], [203.0, 221.0, 230.0], [203.0, 221.0, 230.0]]));
 }
 
-/// The view-distance recording's scene drawn at each `(level, Technology, farthest right-side pillar, levels)`: what differs from the
-/// recording, the floor at three points and two pillars' faces (means of 4x4 pixels, within 2/255) and the farthest right-side pillar
-/// drawn. The scene: tools/board/scenes/_board.luau board.LIGHTING, ClockTime 14 and the style the place's Technology migrates to,
-/// a 64-stud floor and 3 x 24 x 3 white pillars every 50 studs along -Z, alternately at x = -3 and 3, seen from (6, 6, 20) along the row.
-fn pillars_as_recorded(recorded: &[(u32, u32, u32, [[f32; 3]; 5])]) -> Vec<String> {
-	const VIEW: (u32, u32) = (640, 360);
-	let (eye, target, fov) = (Vec3::new(6.0, 6.0, 20.0), Vec3::new(0.0, 6.0, -1000.0), 40.0f32);
-	let grey = |level: f32| Variant::from(Color3::new(level, level, level));
-	// tools/board/scenes/_board.luau board.LIGHTING, the case's ClockTime 14, and the style the place's Technology migrates to
-	let scene = |technology: u32| -> Scene {
-		let mut model = ModelBuilder::new("ViewDistance");
-		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(64.0, 1.0, 64.0), color: [163; 3], material: 272, ..Default::default() });
-		for k in 1..=40 {
-			let x = if k % 2 == 1 { -3.0 } else { 3.0 };
-			model.part(&PartSpec { name: "Pillar".into(), cframe: Affine3A::from_translation(Vec3::new(x, 12.0, -50.0 * k as f32)), size: Vec3::new(3.0, 24.0, 3.0), color: [242; 3], material: 272, ..Default::default() });
-		}
-		let quality = technology != 1;
-		let properties: Vec<(&'static str, Variant)> = vec![
-			("Ambient", grey(0.25)),
-			("OutdoorAmbient", grey(0.5)),
-			("Brightness", 2.0f32.into()),
-			("ClockTime", 14.0f32.into()),
-			("GeographicLatitude", 38.0f32.into()),
-			("EnvironmentDiffuseScale", 1.0f32.into()),
-			("EnvironmentSpecularScale", 1.0f32.into()),
-			("GlobalShadows", true.into()),
-			("ShadowSoftness", 0.2f32.into()),
-			("ExposureCompensation", 0.0f32.into()),
-			("FogStart", 0.0f32.into()),
-			("FogEnd", 100_000.0f32.into()),
-			("FogColor", grey(0.75)),
-			("ColorShift_Top", grey(0.0)),
-			("ColorShift_Bottom", grey(0.0)),
-			("Technology", Enum::from_u32(technology).into()),
-			("LightingStyle", Enum::from_u32(1).into()),
-			("PrioritizeLightingQuality", quality.into()),
-		];
-		let root = model.dom.root_ref();
-		model.child(root, lighting(&properties, vec![]));
-		crate::scene::extract::extract(&model.into_document())
-	};
-	let project = |point: Vec3| -> (f32, f32) {
-		let ahead = (target - eye).normalize();
-		let right = ahead.cross(Vec3::Y).normalize();
-		let offset = point - eye;
-		let scale = VIEW.1 as f32 / 2.0 / (fov.to_radians() / 2.0).tan() / offset.dot(ahead);
-		(VIEW.0 as f32 / 2.0 + scale * offset.dot(right), VIEW.1 as f32 / 2.0 - scale * offset.dot(right.cross(ahead)))
-	};
-	let views = Views::new();
-	let points = [Vec3::new(-10.0, 0.0, -28.0), Vec3::new(2.0, 0.0, -24.0), Vec3::new(14.0, 0.0, -30.0), Vec3::new(-3.0, 12.0, -48.5), Vec3::new(3.0, 10.0, -98.5)];
-	let mut misses = Vec::new();
-	for &(level, technology, farthest, levels) in recorded {
-		let request = ViewRequest {
-			width: VIEW.0,
-			height: VIEW.1,
-			camera: CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov },
-			background: Background::Sky,
-			quality: Some(level),
-			..Default::default()
+// The view-distance recording's scenes (fixtures/recorded/view-distance-*.rbxl: tools/board/scenes/_board.luau board.LIGHTING,
+// ClockTime 14, the place's Technology ShadowMap or Voxel, a 64-stud floor and 3 x 24 x 3 white pillars every 50 studs along -Z,
+// alternately at x = -3 and 3) drawn as the board draws them: a 644 x 404 view from (6, 6, 20) along the row whose middle
+// 640 x 360 is the recording's 40-degree view, at each graphics quality level.
+static VD_SHADOWMAP_1: Shot = Shot::installed_at("view-distance-shadowmap", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 1);
+static VD_SHADOWMAP_5: Shot = Shot::installed_at("view-distance-shadowmap", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 5);
+static VD_SHADOWMAP_9: Shot = Shot::installed_at("view-distance-shadowmap", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 9);
+static VD_SHADOWMAP_13: Shot = Shot::installed_at("view-distance-shadowmap", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 13);
+static VD_SHADOWMAP_17: Shot = Shot::installed_at("view-distance-shadowmap", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 17);
+static VD_SHADOWMAP_21: Shot = Shot::installed_at("view-distance-shadowmap", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 21);
+static VD_VOXEL_1: Shot = Shot::installed_at("view-distance-voxel", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 1);
+static VD_VOXEL_5: Shot = Shot::installed_at("view-distance-voxel", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 5);
+static VD_VOXEL_9: Shot = Shot::installed_at("view-distance-voxel", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 9);
+static VD_VOXEL_13: Shot = Shot::installed_at("view-distance-voxel", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 13);
+static VD_VOXEL_17: Shot = Shot::installed_at("view-distance-voxel", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 17);
+static VD_VOXEL_21: Shot = Shot::installed_at("view-distance-voxel", VD_EYE, VD_TARGET, VD_FOV, VD_VIEW, 21);
+const VD_EYE: [f32; 3] = [6.0, 6.0, 20.0];
+const VD_TARGET: [f32; 3] = [0.0, 6.0, -1000.0];
+/// The recording's 40 degrees widened to its 644 x 404 view (tools/board/board.py render_case)
+const VD_FOV: f32 = 44.435_658;
+const VD_VIEW: (u32, u32) = (644, 404);
+
+/// What differs in a view-distance picture from the recording: the floor at three points and two pillars' faces (means of 4x4
+/// pixels, within 2/255), and the farthest right-side pillar drawn (`farthest`), found as in the recording: drawn where its middle
+/// differs by more than 6 of 255 from the sky 4 pixels further right.
+fn pillars_as_recorded(farthest: u32, levels: [[f32; 3]; 5]) -> impl FnOnce(&super::recorded_scenes::Picture) -> super::recorded_scenes::Verdict {
+	move |picture| {
+		// where a point shows in the recording's 640 x 360 frame, the middle of the 644 x 404 view
+		let (eye, target, fov) = (Vec3::from(VD_EYE), Vec3::from(VD_TARGET), 40.0f32);
+		let project = |point: Vec3| -> (usize, usize) {
+			let ahead = (target - eye).normalize();
+			let right = ahead.cross(Vec3::Y).normalize();
+			let offset = point - eye;
+			let scale = 360.0 / 2.0 / (fov.to_radians() / 2.0).tan() / offset.dot(ahead);
+			((320.0 + scale * offset.dot(right)).round() as usize + 2, (180.0 - scale * offset.dot(right.cross(ahead))).round() as usize + 22)
 		};
-		let (images, _) = views.renderer.render(&scene(technology), &[request]).expect("a render");
-		let picture = &images[0].rgba;
-		let pixel = |x: usize, y: usize, channel: usize| picture[(y * VIEW.0 as usize + x) * 4 + channel] as f32;
+		let pixel = |x: usize, y: usize, channel: usize| picture.rgba[(y * VD_VIEW.0 as usize + x) * 4 + channel] as f32;
+		let points = [Vec3::new(-10.0, 0.0, -28.0), Vec3::new(2.0, 0.0, -24.0), Vec3::new(14.0, 0.0, -30.0), Vec3::new(-3.0, 12.0, -48.5), Vec3::new(3.0, 10.0, -98.5)];
+		let (mut misses, mut worst) = (Vec::new(), 0.0f32);
 		for (point, studio) in points.iter().zip(levels) {
 			let (x, y) = project(*point);
-			let (x, y) = (x.round() as usize - 2, y.round() as usize - 2);
-			let level_at: [f32; 3] = [0, 1, 2].map(|channel| (0..16).map(|index| pixel(x + index % 4, y + index / 4, channel)).sum::<f32>() / 16.0);
-			if level_at.iter().zip(studio).any(|(got, studio)| (got - studio).abs() > 2.0) {
-				misses.push(format!("level {level}, Technology {technology}, {point}: {level_at:.2?}, recorded {studio:?}"));
+			let level: [f32; 3] = [0, 1, 2].map(|channel| (0..16).map(|index| pixel(x - 2 + index % 4, y - 2 + index / 4, channel)).sum::<f32>() / 16.0);
+			let off = level.iter().zip(studio).map(|(got, studio)| (got - studio).abs()).fold(0.0, f32::max);
+			worst = worst.max(off);
+			if off > 2.0 {
+				misses.push(format!("{point}: {level:.2?}, recorded {studio:?}"));
 			}
 		}
-		// a right-side pillar is drawn where its middle differs by more than 6 of 255 from the sky 4 pixels further right
 		let drawn = (1..=20u32)
 			.map(|half| half * 2)
 			.filter(|&k| {
 				let (x, y) = project(Vec3::new(3.0, 18.0, -50.0 * k as f32));
-				let (x, y) = (x.round() as usize, y.round() as usize);
 				(0..3).any(|channel| (pixel(x, y, channel) - pixel(x + 4, y, channel)).abs() > 6.0)
 			})
 			.max()
 			.unwrap_or(0);
 		if drawn != farthest {
-			misses.push(format!("level {level}, Technology {technology}: pillars drawn to #{drawn}, recorded #{farthest}"));
+			misses.push(format!("pillars drawn to #{drawn}, recorded #{farthest}"));
 		}
+		super::recorded_scenes::Verdict { worst, misses, of: points.len() + 1 }
 	}
-	misses
 }
 
 /// Lighting.ShadowSoftness: "Controls how blurry the shadows are."; environment/lighting: "The ShadowSoftness property adjusts how
