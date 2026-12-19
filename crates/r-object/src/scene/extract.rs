@@ -1077,6 +1077,17 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				initial_size: props::vec3(instance, "InitialSize", size),
 				fidelity: props::enum_value(instance, "RenderFidelity", 0),
 			},
+			// a MeshPart r-engine's GeometryService made (a MeshPart among its parts: "If the input contained any MeshParts, then
+			// the results will always be MeshParts") holds its mesh in REngineMesh, as a union does, in the part's frame at its
+			// InitialSize; its UVs the main part's mesh's (rengine.rs, version 2)
+			None if props::binary(instance, "REngineMesh").is_some() => Geometry::Union {
+				asset: None,
+				mesh_data: props::binary(instance, "REngineMesh").map(Arc::new),
+				initial_size: props::vec3(instance, "InitialSize", size),
+				use_part_color: false,
+				fidelity: props::enum_value(instance, "RenderFidelity", 0),
+				smoothing: 0.0,
+			},
 			// A MeshPart without a mesh draws as a block (as Studio does).
 			None => Geometry::Block,
 		},

@@ -3,7 +3,10 @@
 //! Roblox's mesh encoding). Little-endian, no padding: `RENGMESH`, version 1 (u32), the vertex count V and triangle count T
 //! (u32 each), V positions and V normals (3 f32 each), V colours (RGBA u8: the source part's Color), V source faces (u8:
 //! `Enum.NormalId` value + 1, 0 where the face has none), T triangles (3 u32 each, counter-clockwise seen from outside).
-//! Positions are in the part's frame at its `InitialSize`, as a union's are.
+//! Positions are in the part's frame at its `InitialSize`, as a union's are. Version 2 (a MeshPart's result from a main part with
+//! a mesh) is version 1 followed by V UVs (2 f32 each, as a mesh file stores them: (0, 0) the texture's top-left pixel); the
+//! parts/solid-modeling page: "The UVs of the main part's mesh are used ... the UVs of faces originating from the other parts
+//! are given UVs of (0, 0)".
 
 use crate::{Mesh, MeshError, MeshFormat};
 
@@ -19,18 +22,20 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
 		return Err(MeshError::UnknownHeader(crate::header_text(bytes, 12)));
 	}
 	let version = word(8)?;
-	if version != 1 {
+	if !(1..=2).contains(&version) {
 		return Err(MeshError::UnsupportedVersion(format!("REngineMesh {version}")));
 	}
 	let (vertices, triangles) = (word(12)? as usize, word(16)? as usize);
-	// 20 header bytes, 29 a vertex (position, normal, colour, face), 12 a triangle
-	let end = vertices.checked_mul(29).and_then(|size| size.checked_add(20)).and_then(|size| triangles.checked_mul(12).and_then(|more| size.checked_add(more)));
+	// 20 header bytes, 29 a vertex (position, normal, colour, face), 12 a triangle; version 2 then 8 a vertex (its UV)
+	let per_vertex = if version == 2 { 37 } else { 29 };
+	let end = vertices.checked_mul(per_vertex).and_then(|size| size.checked_add(20)).and_then(|size| triangles.checked_mul(12).and_then(|more| size.checked_add(more)));
 	let end = end.ok_or(MeshError::Invalid("REngineMesh counts".into()))?;
 	let positions: usize = 20;
 	let normals = positions + vertices * 12;
 	let colors = normals + vertices * 12;
 	let faces = colors + vertices * 4;
 	let indices = faces + vertices;
+	let uvs = indices + triangles * 12;
 	if bytes.len() < end {
 		return Err(MeshError::Truncated("REngineMesh data"));
 	}
@@ -43,6 +48,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
 		colors: (0..vertices).map(|v| [bytes[colors + v * 4], bytes[colors + v * 4 + 1], bytes[colors + v * 4 + 2], bytes[colors + v * 4 + 3]]).collect(),
 		normal_ids: bytes[faces..faces + vertices].to_vec(),
 		indices: (0..triangles * 3).map(|k| u32::from_le_bytes([bytes[indices + k * 4], bytes[indices + k * 4 + 1], bytes[indices + k * 4 + 2], bytes[indices + k * 4 + 3]])).collect(),
+		uvs: if version == 2 { (0..vertices).map(|v| [float(uvs + v * 8), float(uvs + v * 8 + 4)]).collect() } else { Vec::new() },
 		..Mesh::default()
 	};
 	if let Some(&bad) = mesh.indices.iter().find(|&&index| index as usize >= vertices) {
@@ -58,9 +64,14 @@ mod tests {
 
 	/// What r-engine's `mesh_bytes` writes for triangles, each with its own three vertices
 	fn written(triangles: &[([[f32; 3]; 3], [u8; 3], u8)]) -> Vec<u8> {
+		written_with(triangles, None)
+	}
+
+	/// [`written`], version 2 with each triangle's corners' UVs
+	fn written_with(triangles: &[([[f32; 3]; 3], [u8; 3], u8)], uvs: Option<&[[[f32; 2]; 3]]>) -> Vec<u8> {
 		let count = triangles.len() as u32;
 		let mut out = MAGIC.to_vec();
-		for word in [1, count * 3, count] {
+		for word in [if uvs.is_some() { 2 } else { 1 }, count * 3, count] {
 			out.extend_from_slice(&word.to_le_bytes());
 		}
 		for (corners, _, _) in triangles {
@@ -93,6 +104,13 @@ mod tests {
 		for index in 0..count * 3 {
 			out.extend_from_slice(&index.to_le_bytes());
 		}
+		for corners in uvs.unwrap_or_default() {
+			for corner in corners {
+				for value in corner {
+					out.extend_from_slice(&value.to_le_bytes());
+				}
+			}
+		}
 		out
 	}
 
@@ -116,11 +134,26 @@ mod tests {
 		let bytes = written(&[([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [255, 0, 0], 3)]);
 		assert!(matches!(decode(&bytes[..bytes.len() - 1]), Err(MeshError::Truncated(_))));
 		let mut later = bytes.clone();
-		later[8] = 2;
+		later[8] = 3;
 		assert!(matches!(decode(&later), Err(MeshError::UnsupportedVersion(_))));
+		// (version 2 without its UVs)
+		let mut short = bytes.clone();
+		short[8] = 2;
+		assert!(matches!(decode(&short), Err(MeshError::Truncated(_))));
 		let mut past = bytes.clone();
 		let at = past.len() - 4;
 		past[at..].copy_from_slice(&9u32.to_le_bytes());
 		assert!(matches!(decode(&past), Err(MeshError::Invalid(_))));
+	}
+
+	/// A MeshPart's result keeps its main mesh's UVs at each corner (version 2); version 1 has none
+	#[test]
+	fn a_mesh_parts_result_reads_back_with_its_uvs() {
+		let triangle = ([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [255, 255, 255], 0);
+		let mesh = crate::decode_union(&written_with(&[triangle], Some(&[[[0.25, 0.75], [0.75, 0.75], [0.0, 0.0]]]))).unwrap();
+		assert_eq!(mesh.format, MeshFormat::REngine { version: 2 });
+		assert_eq!(mesh.uvs, [[0.25, 0.75], [0.75, 0.75], [0.0, 0.0]]);
+		assert!(!mesh.uv_v_flipped());
+		assert!(crate::decode_union(&written(&[triangle])).unwrap().uvs.is_empty());
 	}
 }

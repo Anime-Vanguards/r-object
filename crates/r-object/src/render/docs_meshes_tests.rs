@@ -143,6 +143,23 @@ fn union(levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
 	model
 }
 
+/// r-engine's REngineMesh, version 2 (r_object_mesh's rengine.rs), of these faces, each corner with the UV given: what r-engine's
+/// GeometryService writes for a MeshPart's result
+fn rengine_data(faces: &[(Face, [[f32; 2]; 4])]) -> BinaryString {
+	let triangles: Vec<([Vec3; 3], [u8; 4], Vec3, [[f32; 2]; 3])> =
+		faces.iter().flat_map(|(face, uv)| [[0, 1, 2], [0, 2, 3]].map(|k| (k.map(|i| face.corners[i]), face.color, face.normal, k.map(|i| uv[i])))).collect();
+	let count = triangles.len() as u32;
+	let mut bytes = b"RENGMESH".to_vec();
+	put_u32(&mut bytes, &[2, count * 3, count]);
+	triangles.iter().for_each(|(corners, ..)| corners.iter().for_each(|corner| put(&mut bytes, &corner.to_array())));
+	triangles.iter().for_each(|(_, _, normal, _)| (0..3).for_each(|_| put(&mut bytes, &normal.to_array())));
+	triangles.iter().for_each(|(_, color, ..)| (0..3).for_each(|_| bytes.extend_from_slice(color)));
+	triangles.iter().for_each(|_| bytes.extend_from_slice(&[0; 3]));
+	put_u32(&mut bytes, &(0..count * 3).collect::<Vec<_>>());
+	triangles.iter().for_each(|(.., uv)| uv.iter().for_each(|corner| put(&mut bytes, corner)));
+	BinaryString::from(bytes)
+}
+
 /// A white 4-stud MeshPart of `mesh`.
 pub(super) fn mesh_part(mesh: &ContentId) -> ModelBuilder {
 	let mut model = one(|part| (part.class, part.size) = ("MeshPart", Vec3::new(4.0, 4.0, 0.2)));
@@ -739,6 +756,30 @@ fn a_unions_turned_face_stretches_its_texture() {
 	let lit: Vec<bool> = (0..60).map(|step| shot.at(0.5, 1.9 - step as f32 / 16.0)[0] > 60).collect();
 	let edges: Vec<usize> = (1..60).filter(|&step| lit[step] != lit[step - 1]).collect();
 	assert!(edges.len() >= 3 && edges.windows(2).all(|pair| (15..=17).contains(&(pair[1] - pair[0]))), "a stripe every 16 pixels seen from the front: {edges:?}");
+}
+
+/// G:parts/solid-modeling: "MeshParts are not boxmapped. The UVs of the main part's mesh are used. Since Roblox does not currently have
+/// multi-material support, the UVs of faces originating from the other parts are given UVs of (0, 0). For best results, ensure pixel
+/// (0, 0) of your texture has a reasonable color." A MeshPart that solid modelling made (r-engine's mesh of it): its +X half kept the
+/// main mesh's UVs, the middle of a 4 x 4 texture, blue; its -X half came from another part, at (0, 0). The texture's four corner
+/// pixels are red, so the corner shows red whichever way it wraps; the rest is blue.
+#[test]
+fn a_mesh_results_faces_from_other_parts_show_pixel_0_0() {
+	let studio = Studio::without_an_install("mesh-result-uvs");
+	let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+	let pixels: Vec<[u8; 4]> = (0..16).map(|i| if [0, 3, 12, 15].contains(&i) { red } else { blue }).collect();
+	let texture = studio.image("corners.dds", 4, &pixels);
+	let face = |left: f32| Face { corners: [Vec3::new(left, -2.0, 0.0), Vec3::new(left, 2.0, 0.0), Vec3::new(left + 2.0, 2.0, 0.0), Vec3::new(left + 2.0, -2.0, 0.0)], normal: Vec3::NEG_Z, color: WHITE };
+	let kept = [[0.25, 0.75], [0.25, 0.25], [0.75, 0.25], [0.75, 0.75]];
+	let mut model = one(|part| (part.class, part.size) = ("MeshPart", Vec3::new(4.0, 4.0, 0.2)));
+	let part = body(&model);
+	model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.2));
+	model.set(part, "REngineMesh", rengine_data(&[(face(0.0), kept), (face(-2.0), [[0.0; 2]; 4])]));
+	model.set(part, "TextureID", texture);
+	let shot = look(&studio, model, FRONT);
+	// (the world's -X is at the right seen from the front)
+	assert_eq!(hue(shot.at(1.0, 0.0)), 0, "the other part's face, at (0, 0): red");
+	assert_eq!(hue(shot.at(-1.0, 0.0)), 2, "the main mesh's face, at its own UVs: blue");
 }
 
 /// G:parts/meshes: "MaterialVariant — Represents a custom material that not only applies PBR textures to the mesh surface but also adds
