@@ -1,5 +1,9 @@
-//! BlurEffect and SunRaysEffect against a Roblox 0.747 client's frames (fixtures/post-effects.luau;
-//! notes/render.md "Post effects"), on a scene under a flat Ambient alone.
+//! BlurEffect and SunRaysEffect (notes/render.md "Post effects") against recordings maintainers made with our own automation
+//! tool (studio-automation) of Roblox Studio 0.751 at graphics quality level 21, 1644 x 1116. The blur, on a line and a square
+//! under a flat Ambient alone (automation/rules/post: 2026-12-18-mxtk53nq, 2026-12-19-mxu3w2tm, 2026-12-19-mxu3yymh): a 4 px
+//! line keeps 0.605 of its shown light at Size 24, and 3 px past a white square's edge Size 4 shows 10.8 of 255. The rays of a
+//! sun 40 degrees up over a black sky, from views on and off its axis (automation/rules/rays: 2026-12-19-mxu3w2tm,
+//! 2026-12-19-mxu3yymh) and past the view's edge (automation/obj-light/rays-off: take-1, take-2).
 
 use super::*;
 use crate::scene::Environment;
@@ -88,9 +92,15 @@ fn the_blur_keeps_the_light_of_thin_lines_and_haloes_small_sizes_as_the_client_d
 	assert!((4.0..20.0).contains(&halo), "3 px past a white square's edge at Size 4: {halo}, the client 10.8");
 }
 
-/// A sun 30 degrees off the view's axis gives rays of cos 30 degrees beside it, whatever the field of view
-/// (the client: 0.866-0.869 through 50 and 90 degree views; r-object's exp(-0.09 r²) of the sun's distance in
-/// half heights gave 0.871 and 0.970); past the view's edge they fade further.
+/// A sun off the view's axis gives rays of its angle's cosine beside it, whatever the field of view, and a sun past the
+/// view's edge fades further by the angle from it to the nearest point of the view's border. Recorded with our own
+/// automation tool (studio-automation) of Roblox Studio 0.751 at graphics quality level 21, 1644 x 1116: SunRaysEffect at
+/// Spread 1 over a black sky, the sun 40 degrees up, read as the Intensity at which a sun on the view's axis shows the same
+/// level the same angle away. Beside a sun 30 degrees off the axis 0.866-0.872 through 50 and 90 degree views alike
+/// (automation/rules/rays, OBJ-RULES; r-object's earlier exp(-0.09 r²) of the sun's distance in half heights gave 0.871
+/// and 0.970). At the view's edge nearest a sun 40 to 52 degrees off a 50 degree view's axis and 62 to 75 off a 90 degree
+/// one (automation/obj-light/rays-off, two takes that agree to the pixel): the values below; 40 degrees off a 50 degree
+/// view, 0.11 half heights past its edge, is the cosine itself (0.765, also OBJ-RULES's off40-fov50).
 #[test]
 fn sun_rays_fade_by_the_sun_s_angle_from_the_view_s_axis() {
 	// a sun 40 degrees up (its rays' daytime colour) and a view turned from it by `degrees` sideways
@@ -105,12 +115,13 @@ fn sun_rays_fade_by_the_sun_s_angle_from_the_view_s_axis() {
 		let floats: &[f32] = bytemuck::cast_slice(bytemuck::bytes_of(&uniform));
 		floats[22]
 	};
-	let cos30 = 30f32.to_radians().cos();
 	for fov in [50.0f32, 90.0] {
 		let faded = fade(30.0, fov);
-		assert!((faded - cos30).abs() < 0.005, "the sun 30 degrees off a {fov} degree view's axis: fade {faded}, the client 0.866-0.869");
+		assert!((faded - 0.869).abs() < 0.005, "the sun 30 degrees off a {fov} degree view's axis: fade {faded}, Studio 0.866-0.872");
 	}
-	// 40 degrees off a 50 degree view's axis lies past its edge (34.5 degrees across): under cos 40
-	let past = fade(40.0, 50.0);
-	assert!(past < 40f32.to_radians().cos() - 0.02 && past > 0.65, "a sun past the view's edge: fade {past}, the client 0.73-0.75");
+	// (degrees off the axis, field of view, Studio's fade at the view's edge nearest the sun)
+	for (degrees, fov, studio) in [(40.0f32, 50.0f32, 0.765f32), (42.0, 50.0, 0.741), (45.0, 50.0, 0.696), (48.0, 50.0, 0.637), (52.0, 50.0, 0.558), (62.0, 90.0, 0.468), (66.0, 90.0, 0.398), (70.0, 90.0, 0.322), (75.0, 90.0, 0.225)] {
+		let faded = fade(degrees, fov);
+		assert!((faded - studio).abs() < 0.01, "the sun {degrees} degrees off a {fov} degree view's axis, past its edge: fade {faded}, Studio {studio}");
+	}
 }

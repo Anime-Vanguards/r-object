@@ -92,13 +92,24 @@ const SUN_RAYS_FADE_BELOW: f32 = 5.75;
 /// reads a smaller angle and away from it a larger one, θ (1 - SUN_RAYS_TOWARD α θ cos φ) with α the
 /// sun's angle from the axis, θ the pixel's from the sun (radians) and φ the angle on the view between
 /// the way to the pixel and the way to the centre from the sun (sun_rays.wgsl): 30 degrees off the axis a
-/// Spread 1 wash is 1.12 times as strong 55 degrees towards the centre as beside the sun. A sun past the
-/// view's edge loses SUN_RAYS_OFF_VIEW of its rays a half height it lies outside. Mean |log| error of the
-/// rays against the client's over the in-view suns: Spread 1 0.004-0.112 → 0.004-0.009, Spread 0.25
+/// Spread 1 wash is 1.12 times as strong 55 degrees towards the centre as beside the sun. Mean |log| error of
+/// the rays against the client's over the in-view suns: Spread 1 0.004-0.112 → 0.004-0.009, Spread 0.25
 /// 0.013-0.212 → 0.013-0.052, Spread 0.1 0.025-0.260 → 0.025-0.098 (r-object faded by exp(-0.09 r²) with r
 /// the sun's distance from the centre in half heights, right at 50 degrees beside the sun alone).
 const SUN_RAYS_TOWARD: f32 = 0.221;
-const SUN_RAYS_OFF_VIEW: f32 = 0.285;
+
+/// A sun past the view's edge fades further by the angle from it to the nearest point of the view's border, θ in degrees:
+/// 1 - SUN_RAYS_OFF_VIEW (θ - SUN_RAYS_OFF_VIEW_FROM)^1.5 past SUN_RAYS_OFF_VIEW_FROM, nothing nearer. Recorded with our own
+/// automation tool (studio-automation, Roblox Studio 0.751, automation/obj-light/rays-off, two takes that agree to the
+/// pixel): SunRaysEffect at Spread 1 over a black sky, the sun 40 degrees up and 40 to 52 degrees off a 50 degree view's axis
+/// and 62 to 75 off a 90 degree one, read at the edge nearest it as the Intensity of an on-axis sun that shows the same the
+/// same angle away: over the sun's cosine 0.999, 0.997, 0.984, 0.951, 0.905 at θ 2.1, 3.8, 6.0, 8.7, 12.6 (50 degrees) and
+/// 0.997, 0.978, 0.941, 0.871 at 2.7, 6.3, 10.3, 15.2 (90 degrees), one curve for both (rms 0.002); by half heights past the
+/// edge the two views part (0.905 and 0.941 one half height out). r-object took off 0.285 a half height from the edge
+/// (fitted on a 0.747 client's suns further out): 0.742 for Studio's 0.765 just past a 50 degree view, and 0.44 of the cosine
+/// for Studio's 0.87 two half heights past a 90 degree one.
+const SUN_RAYS_OFF_VIEW: f32 = 0.00287;
+const SUN_RAYS_OFF_VIEW_FROM: f32 = 2.5;
 
 /// What covers the path from a pixel to the sun shades its rays by a weight along the path (f 0 at the pixel, 1 at the sun)
 /// that rises from 0 to 1 across SUN_RAYS_COVER_SOFT either side of SUN_RAYS_COVER_FROM (a smoothstep), both by Spread
@@ -312,9 +323,10 @@ pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_p
 	let ndc = glam::Vec2::new(clip.x, clip.y) / clip.w;
 	// clip.w is the sun's share along the view's axis: the cosine of its angle from it
 	let cos_alpha = clip.w.min(1.0);
-	// how far the sun lies past the view's edges, in half heights
-	let outside = glam::Vec2::new((ndc.x.abs() - 1.0).max(0.0) * aspect, (ndc.y.abs() - 1.0).max(0.0)).length();
-	let fade = cos_alpha * (1.0 - SUN_RAYS_OFF_VIEW * outside).max(0.0);
+	// how far the sun lies past the view's edges: the angle from it to the nearest point of the view's border (0 on the view)
+	let border = rays * glam::Vec4::new(ndc.x.clamp(-1.0, 1.0), ndc.y.clamp(-1.0, 1.0), 0.5, 1.0);
+	let past = (border.truncate() / border.w).normalize_or_zero().dot(sun.normalize_or_zero()).clamp(-1.0, 1.0).acos().to_degrees();
+	let fade = cos_alpha * (1.0 - SUN_RAYS_OFF_VIEW * (past - SUN_RAYS_OFF_VIEW_FROM).max(0.0).powf(1.5)).max(0.0);
 	if fade <= 0.0 {
 		return None;
 	}
