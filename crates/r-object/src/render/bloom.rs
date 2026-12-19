@@ -172,19 +172,25 @@ impl Bloom {
 
 /// The levels a bloom of BloomEffect.Size `size` keeps in a picture of `extent` = √(width x height) pixels, and their
 /// weights: log2(radius) - 0.9 of them, the last one partly, for a radius of size x extent / [`BLOOM_SIZE_SCALE`]
-/// pixels held to 6-56 (the documentation: Size "determines the radius of the bloom effect in pixels"; that it grows
+/// pixels, at most 56 (the documentation: Size "determines the radius of the bloom effect in pixels"; that it grows
 /// with the picture's size is measured, BLOOM_SIZE_SCALE). Each level's texels are twice the one before's, in the
 /// picture's pixels, so one more level doubles how far the glow reaches. Chain fits per run at 1644 x 1116 (bloom-effect,
 /// bloom-effect-size) keep 2.1 levels at Size 8, 2.67 at 12, 3.05 at 16, 3.69 at 24, 4.1 at 32, 4.46 at 40 and 4.9 at
-/// 56 (this gives within 0.07 of each); Size 2 and 4 draw alike there (~1.7) and 80 as 56. Whether those two ends
-/// hold the radius, as here, or the Size before the picture's size comes in is not measured: no recording has a small
-/// Size in a small picture or a large one in a large picture.
+/// 56 (this gives within 0.07 of each); 80 draws as 56. However small the
+/// radius, one whole level stays: beside a cyan Neon cube under a BloomEffect of Size 8 and Threshold 0.8 in a 644 x 404
+/// view (a 3 px radius: the scene board's `neon/bloom-1-8-0.8`, recorded with our own automation tool) the light is 1.74
+/// at 0-1 px out, 0.73 at 1-2, 0.31 at 2-3 and the floor's own 0.20 from 3 px on, as one level gives (1.88 / 0.80 / 0.33 /
+/// 0.20); 0.71 of one gives 1.46 / 0.64 / 0.29, and the radius held at 6 px, as before, reached 12 px. Checked on the four
+/// board fuzz scenes of Size 4 to 9, pixels past the board's floor with 6 px, 0.7 of a level or less, and one level:
+/// fuzz-20 91.16 / 90.90 / 9.55 %, -11 4.18 / 1.57 / 1.54, -21 14.45 / 14.02 / 13.93, -28 8.23 / 7.64 / 7.05.
+/// Whether the 56 px end holds the radius, as here, or the Size before the picture's size comes in
+/// is not measured.
 fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; 5] {
 	if size <= 0.0 {
 		return [0.0; 5];
 	}
 	let radius = size * extent / tuned_bloom("scale").unwrap_or(BLOOM_SIZE_SCALE);
-	let count = radius.clamp(6.0, 56.0).log2() - 0.9;
+	let count = (radius.min(56.0).log2() - 0.9).max(1.0);
 	std::array::from_fn(|index| BLOOM_LEVEL_WEIGHTS[index] * (count - index as f32).clamp(0.0, 1.0) * amplitude)
 }
 
@@ -295,9 +301,10 @@ mod tests {
 		assert_ne!(at(24.0, 1288, 404).levels, at(24.0, 644, 404).levels, "a wider view glows wider");
 		assert_eq!(at(24.0, 1288, 404).levels, at(24.0, 644, 808).levels);
 		assert_eq!(at(48.0, 640, 360).levels, at(24.0, 1280, 720).levels);
-		// the radius is held to 6-56 px: a small Size in a small picture keeps the levels of 6 px, a large one in a
-		// large picture those of 56
-		assert_eq!(at(8.0, 644, 404).levels, at(2.0, 1920, 1080).levels);
+		// a small radius keeps one whole level, whatever the Size; the radius is held to 56 px
+		for (size, width, height) in [(8.0, 644, 404), (4.0, 644, 404), (1.0, 644, 404), (24.0, 96, 96)] {
+			assert_eq!(at(size, width, height).levels, [BLOOM_LEVEL_WEIGHTS[0], 0.0, 0.0, 0.0, 0.0], "Size {size} at {width} x {height}");
+		}
 		assert_eq!(at(56.0, 3840, 2160).levels, at(56.0, 1920, 1080).levels);
 	}
 
