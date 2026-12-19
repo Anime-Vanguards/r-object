@@ -38,23 +38,65 @@ pub(super) fn turned_clockwise(emitter: &ParticleEmitter) -> f32 {
 	top.x.atan2(top.y).to_degrees()
 }
 
-/// ParticleEmitter.Rotation: "determines the range of rotations in degrees for newly emitted particles, measured in degrees. Positive
-/// values are in the clockwise direction."
-#[test]
-fn a_new_particle_is_turned_clockwise_by_its_rotation() {
-	for (rotation, speed) in [(30.0f32, 0.0f32), (30.0, 45.0), (-60.0, 0.0)] {
-		let emitter = one_particle(Affine3A::IDENTITY, 0.0, InstanceBuilder::new("ParticleEmitter").with_property("Rotation", NumberRange::new(rotation, rotation)).with_property("RotSpeed", NumberRange::new(speed, speed)));
-		assert!((turned_clockwise(&emitter) - rotation).abs() < 0.1, "Rotation {rotation}, RotSpeed {speed}: {}", turned_clockwise(&emitter));
-	}
+/// The one particle, just born, of an emitter on an attachment of a part standing at `frame`: its turn on the screen (degrees
+/// anticlockwise, of the picture's top edge) and whether the picture is mirrored, seen from +Z.
+fn born(frame: Affine3A, builder: InstanceBuilder) -> (f32, bool) {
+	let mut model = ModelBuilder::new("Docs");
+	let holder = model.part(&PartSpec { name: "Holder".into(), cframe: frame, ..Default::default() });
+	let attachment = model.child(holder, InstanceBuilder::new("Attachment"));
+	model.child(attachment, builder.with_property("Rate", 0.0f32));
+	let mut emitter = extract(&model.into_document()).particles.remove(0);
+	emitter.bursts = vec![(0.0, 1)];
+	let mut vertices: Vec<ParticleVertex> = Vec::new();
+	quads(&emitter, &simulate(&emitter), &front(), 1.0, None, &mut vertices);
+	let corner = |u: f32, v: f32| vertices.iter().find(|vertex| (vertex.uv[0] - u).abs() < 1e-5 && (vertex.uv[1] - v).abs() < 1e-5).map(|vertex| Vec3::from(vertex.position)).expect("a corner");
+	let top = (corner(0.0, 0.0) + corner(1.0, 0.0)) * 0.5 - (corner(0.0, 1.0) + corner(1.0, 1.0)) * 0.5;
+	// the image's right (u) and down (v) on the screen: a picture as drawn has v clockwise of u, a mirrored one anticlockwise
+	let (u, v) = (corner(1.0, 0.0) - corner(0.0, 0.0), corner(0.0, 1.0) - corner(0.0, 0.0));
+	(-top.x.atan2(top.y).to_degrees(), u.x * v.y - u.y * v.x > 0.0)
 }
 
-/// ParticleEmitter.RotSpeed: "angular speeds for newly emitted particles, measured in degrees per second"; the guide: "Negative values
-/// cause particles to rotate counter-clockwise."
+/// Decides "ParticleEmitter.Rotation" and "ParticleEmitter.RotSpeed": a newborn particle's turn on the screen. Studio turns the
+/// picture anticlockwise by Rotation, and by RotSpeed times the life the particle has left, so it is born at Rotation + RotSpeed ·
+/// Lifetime and a positive RotSpeed turns it clockwise to its Rotation (the documentation calls Rotation clockwise; Studio turns it
+/// the other way). A VelocityPerpendicular card moving away from the camera is drawn as a camera-facing one; one moving towards it
+/// shows the picture mirrored, turned the other way by the same amount. Scene: fixtures/particle-angles.luau, each case's turn
+/// against its Rotation 0 twin's in a client's picture (two takes, alike to 0.05°). Recording:
+/// automation/inbox-r-object-52/particle-angles/20261219-123844.
 #[test]
-fn a_particle_turns_on_from_its_rotation() {
-	for (speed, after) in [(40.0f32, 70.0f32), (-40.0, -10.0)] {
-		let emitter = one_particle(Affine3A::IDENTITY, 1.0, InstanceBuilder::new("ParticleEmitter").with_property("Rotation", NumberRange::new(30.0, 30.0)).with_property("RotSpeed", NumberRange::new(speed, speed)));
-		assert!((turned_clockwise(&emitter) - after).abs() < 0.1, "RotSpeed {speed}: {}", turned_clockwise(&emitter));
+fn a_new_particle_is_turned_as_recorded() {
+	let up = Affine3A::IDENTITY;
+	let towards = Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2);
+	let away = Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+	// (where the attachment points, Rotation, RotSpeed, Lifetime, the recorded turn, mirrored)
+	let recorded: [(Affine3A, f32, f32, f32, f32, bool); 15] = [
+		(up, 30.0, 0.0, 1.0, 30.5, false),
+		(up, -60.0, 0.0, 1.0, -60.5, false),
+		(up, 0.0, 90.0, 1.0, 91.5, false),
+		(up, 0.0, 90.0, 0.5, 45.8, false),
+		(up, 30.0, 90.0, 1.0, 121.4, false),
+		(up, 0.0, -90.0, 1.0, -90.6, false),
+		(up, 0.0, 45.0, 2.0, 91.55, false),
+		(towards, 0.0, 0.0, 1.0, -1.5, true),
+		(towards, 30.0, 0.0, 1.0, -31.4, true),
+		(towards, 0.0, 90.0, 1.0, -90.95, true),
+		(towards, 30.0, 90.0, 1.0, -120.35, true),
+		(away, 0.0, 0.0, 1.0, 0.0, false),
+		(away, 30.0, 0.0, 1.0, 30.6, false),
+		(away, 0.0, 90.0, 1.0, 91.55, false),
+		(away, 30.0, 90.0, 1.0, 121.45, false),
+	];
+	for (frame, rotation, rot_speed, lifetime, turn, mirrored) in recorded {
+		let moving = frame != up;
+		let builder = InstanceBuilder::new("ParticleEmitter")
+			.with_property("Rotation", NumberRange::new(rotation, rotation))
+			.with_property("RotSpeed", NumberRange::new(rot_speed, rot_speed))
+			.with_property("Lifetime", NumberRange::new(lifetime, lifetime))
+			.with_property("Speed", NumberRange::new(if moving { 0.001 } else { 0.0 }, if moving { 0.001 } else { 0.0 }))
+			.with_property("Orientation", Enum::from_u32(if moving { 3 } else { 0 }));
+		let (drawn, flipped) = born(frame, builder);
+		let gap = (drawn - turn + 180.0).rem_euclid(360.0) - 180.0;
+		assert!(gap.abs() < 2.0 && flipped == mirrored, "Rotation {rotation}, RotSpeed {rot_speed}, Lifetime {lifetime}, VelocityPerpendicular {moving} (towards {}): turned {drawn}, mirrored {flipped}; recorded {turn}, {mirrored}", frame == towards);
 	}
 }
 
@@ -569,7 +611,8 @@ fn particles_keep_what_they_were_emitted_with() {
 	assert_eq!(particles.len(), 2, "the older one outlives the shorter Lifetime");
 	let (older, newer) = (&particles[0], &particles[1]);
 	assert!((older.velocity.length() - 2.0).abs() < 1e-3 && (newer.velocity.length() - 9.0).abs() < 1e-3, "{} and {}", older.velocity, newer.velocity);
-	assert!((older.rotation.abs() - 15.0).abs() < 0.2 && (newer.rotation.abs() - 82.5).abs() < 0.6, "turned {} and {}", older.rotation, newer.rotation);
+	// turned by the life each has left (a_new_particle_is_turned_as_recorded): 10 + 5 · 3 and 70 + 50 · 0.25
+	assert!((older.rotation - 25.0).abs() < 0.2 && (newer.rotation - 82.5).abs() < 0.6, "turned {} and {}", older.rotation, newer.rotation);
 }
 
 /// Union mesh data (CSGMDL version 2, XOR-obfuscated as the mesh crate reads it) of one quad of these corners facing `normal`.

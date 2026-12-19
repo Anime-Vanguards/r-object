@@ -975,12 +975,12 @@ impl EmitterSimKey {
 	}
 }
 
-/// Birth-time invariant draws and transforms for one living particle (`Birth`), eliminating
-/// per-frame `Rng`, `spawn`, `spread`, `flipbook` birth draws, and `birth.cframe.inverse()`.
-/// How far a particle is turned, in degrees anticlockwise: a ParticleEmitter's Rotation and RotSpeed go clockwise, from its birth on.
-fn turned(emitter: &ParticleEmitter, rotation: f32, rot_speed: f32, age: f32) -> f32 {
-	let angle = rotation + rot_speed * age;
-	if emitter.mount.is_none() { -angle } else { angle }
+/// How far a particle is turned, in degrees anticlockwise on screen. A ParticleEmitter's particle is turned anticlockwise by its
+/// Rotation and by its RotSpeed times the life it has left, so a positive RotSpeed turns it clockwise from Rotation + RotSpeed ·
+/// Lifetime at birth to its Rotation when it dies (fixtures/particle-angles.luau: see `turned_as_recorded`). A legacy effect's
+/// system turns by its age: its Rotation is drawn over the whole turn and its spin both ways alike.
+fn turned(emitter: &ParticleEmitter, rotation: f32, rot_speed: f32, lifetime: f32, age: f32) -> f32 {
+	if emitter.mount.is_none() { rotation + rot_speed * (lifetime - age) } else { rotation + rot_speed * age }
 }
 
 /// The velocity a particle takes over from the part it left; one that moves with the part takes none.
@@ -988,6 +988,8 @@ fn inherited(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -
 	if emitter.locked_to_part || emitter.velocity_inheritance == 0.0 { Vec3::ZERO } else { birth.velocity * emitter.velocity_inheritance }
 }
 
+/// Birth-time invariant draws and transforms for one living particle (`Birth`), eliminating
+/// per-frame `Rng`, `spawn`, `spread`, `flipbook` birth draws, and `birth.cframe.inverse()`.
 struct CachedBirth {
 	stream: u64,
 	index: u64,
@@ -1109,7 +1111,7 @@ impl CachedBirth {
 			return None;
 		}
 		let (position, velocity) = sim.motion_with_terminal(self.start, self.init_vel, self.acceleration, self.terminal, emitter.wind, age);
-				let spin = turned(emitter, self.rot_base, self.rot_speed, age);
+		let spin = turned(emitter, self.rot_base, self.rot_speed, lifetime, age);
 		let life = (age / lifetime).clamp(0.0, 1.0);
 		let frames = eval_flipbook_cached(emitter, age, lifetime, self.index, self.fb_count, self.fb_framerate, self.fb_start, self.fb_phase);
 		let position_seq = life * (SEQUENCE_SAMPLES - 1) as f32;
@@ -1443,8 +1445,8 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 	let velocity = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited;
 	let acceleration = emitter.acceleration;
 	let (position, velocity) = sim.motion(start, velocity, acceleration, emitter.wind, age, emitter.locked_to_part);
-		let (rotation, rot_speed) = (rng.range(with.rotation), rng.range(with.rot_speed));
-	let spin = turned(emitter, rotation, rot_speed, age);
+	let (rotation, rot_speed) = (rng.range(with.rotation), rng.range(with.rot_speed));
+	let spin = turned(emitter, rotation, rot_speed, lifetime, age);
 	let size_share = rng.unit();
 	let transparency_share = rng.unit();
 	let squash_share = rng.unit();

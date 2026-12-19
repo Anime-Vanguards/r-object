@@ -612,7 +612,7 @@ fn only_a_velocity_orientation_follows_the_velocity() {
 	assert!(!turns(None) && turns(Some(2)) && turns(Some(3)));
 }
 
-/// A particle `age` seconds old turned from `rotation` at `speed` degrees a second, clockwise on the screen.
+/// How far a particle `age` seconds into a life of 10 is turned clockwise on the screen, by a Rotation `rotation` and a RotSpeed `speed`.
 fn turned(rotation: f32, speed: f32, age: f32) -> f32 {
 	let mut emitter = emitter(None, jet().with_property("Rate", 0.0f32).with_property("Speed", both(0.0)).with_property("Lifetime", both(10.0)).with_property("Rotation", both(rotation)).with_property("RotSpeed", both(speed)));
 	emitter.bursts = vec![(age, 1)];
@@ -625,11 +625,12 @@ fn between(a: f32, b: f32) -> f32 {
 	gap.min(360.0 - gap)
 }
 
-/// "This property, along with Rotation, affects the angle of the rendered particle image.", RotSpeed's page.
+/// "This property, along with Rotation, affects the angle of the rendered particle image.", RotSpeed's page. How they add up is
+/// Studio's (documented_tests.rs, a_new_particle_is_turned_as_recorded): anticlockwise, RotSpeed by the life left.
 #[test]
 fn rotation_and_rot_speed_add_up() {
 	for (rotation, speed, age) in [(20.0f32, 30.0f32, 2.0f32), (-45.0, 90.0, 1.5), (0.0, -50.0, 1.0), (170.0, 40.0, 3.0)] {
-		assert!(between(turned(rotation, speed, age), rotation + speed * age) < 0.1, "{rotation} at {speed} for {age} s: {}", turned(rotation, speed, age));
+		assert!(between(turned(rotation, speed, age), -(rotation + speed * (10.0 - age))) < 0.1, "{rotation} at {speed} for {age} s: {}", turned(rotation, speed, age));
 	}
 }
 
@@ -650,7 +651,8 @@ fn a_whole_turn_a_frame_does_not_show() {
 	for frame in 2..12 {
 		assert!(between(turned(25.0, 360.0 * 60.0, frame as f32 / 60.0), first) < 0.2, "frame {frame}");
 	}
-	assert!(between(first, 25.0) < 0.2);
+	// a Rotation of 25 turns it anticlockwise
+	assert!(between(first, -25.0) < 0.2, "{first}");
 }
 
 // How particles move
