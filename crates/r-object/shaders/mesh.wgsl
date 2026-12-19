@@ -613,7 +613,7 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 	if (lights_from_voxels() && far <= 0.0) {
 		let field = voxel_field_light(read_at);
 		if (field.w > 0.0) {
-			sum.light = surface_voxel_weight(surface) * surface.albedo * field.rgb * VOXEL_LIGHT_SURFACES;
+			sum.light = surface_voxel_weight(surface) * surface.albedo * field.rgb * select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style());
 			return sum;
 		}
 	}
@@ -633,7 +633,7 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 			local_light(i, surface, world_position, n, v, geometric_normal, far, distant, read_at, bare, &sum, &voxels);
 		}
 	}
-	sum.light = sum.light * (1.0 - far) + surface_voxel_weight(surface) * surface.albedo * voxels * (VOXEL_LIGHT_SURFACES * select(far, 1.0, lights_from_voxels()));
+	sum.light = sum.light * (1.0 - far) + surface_voxel_weight(surface) * surface.albedo * voxels * (select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style()) * select(far, 1.0, lights_from_voxels()));
 	sum.glint = sum.glint * (1.0 - far);
 	return sum;
 }

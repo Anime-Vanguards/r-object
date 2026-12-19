@@ -108,7 +108,7 @@ fn gui_local_lights(world_position: vec3<f32>, n: vec3<f32>, pixel: vec2<f32>) -
 	if (lights_from_voxels() && far <= 0.0) {
 		let field = voxel_field_light(read_at);
 		if (field.w > 0.0) {
-			return field.rgb * VOXEL_LIGHT_SURFACES;
+			return field.rgb * select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style());
 		}
 	}
 	var sum = vec3<f32>(0.0);
@@ -128,7 +128,7 @@ fn gui_local_lights(world_position: vec3<f32>, n: vec3<f32>, pixel: vec2<f32>) -
 			sum += share.radiance / PI * max(min(dot(n, share.l) + share.wrap, 1.0), 0.0);
 		}
 	}
-	return sum * (1.0 - far) + voxels * (VOXEL_LIGHT_SURFACES * select(far, 1.0, lights_from_voxels()));
+	return sum * (1.0 - far) + voxels * (select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style()) * select(far, 1.0, lights_from_voxels()));
 }
 
 // The sky's light on a GUI: the same whichever way it faces, the mean of the ambient cube's six colours (common.wgsl
