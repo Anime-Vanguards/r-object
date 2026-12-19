@@ -30,7 +30,8 @@ const EMISSION_STEP: f32 = 1.0 / 60.0;
 
 /// How close a tween's steps must come to its delay or its iteration's length to reach it: the f32
 /// times of frames a minute or more into a playback are several microseconds off their 1/60 s grid,
-/// and an exact multiple of a frame (a delay of 0.25 s, 15 frames) must end on its frame.
+/// and an exact multiple of a frame (a delay of 0.25 s, 15 frames) must end on its frame. Also how far
+/// after a moment drawn a frame may come and still be drawn ([`drawn_through`]).
 const FRAME_SLACK: f32 = 1e-4;
 
 /// How far a Rate emitter's count must pass a whole particle before it emits one. A Roblox client
@@ -837,6 +838,18 @@ fn quantize(frames: &[f32], time: f32) -> f32 {
 	}
 	let index = frames.partition_point(|&frame| frame < target);
 	frames.get(index).copied().unwrap_or(time)
+}
+
+/// What a moment at `time` draws of `grid` (sorted in ascending time order): how many of its frames, every one up to
+/// [`FRAME_SLACK`] after `time`, and the moment drawn. With `recorded` frames that is the last of them where that one
+/// comes after `time`: a recording writes its frames' times rounded (k/60 s at 5 decimals, up for k = 1, 4, 7...), so a
+/// clip's moment k/60 s falls microseconds before the time of the frame it is, and shows that frame's emits and sets as
+/// it does the trails and Rate steps drawn through it. The 1/60 s grid of a playback without them is exact: a moment
+/// before one of its frames is before it.
+fn drawn_through(grid: &[f32], recorded: bool, time: f32) -> (usize, f32) {
+	let end = grid.partition_point(|&frame| frame <= time + FRAME_SLACK);
+	let moment = grid[..end].last().filter(|_| recorded).map_or(time, |&last| last.max(time));
+	(end, moment)
 }
 
 /// When a TimeScale set at `time` starts to count: the frame before the one it is set in, whose
@@ -3418,7 +3431,7 @@ impl Playback {
 		for (index, track) in tracks.iter().enumerate() {
 			track_by_ref.entry(track.referent).or_insert(index);
 		}
-		let end = grid.partition_point(|&frame| frame <= time + 1e-4);
+		let (end, time) = drawn_through(&grid, self.frames.is_some(), time);
 		let frames = grid[..end].to_vec();
 		Ok(Resolved {
 			playback: Settings::of(self),
@@ -3557,8 +3570,15 @@ impl Resolved<'_> {
 		self.time
 	}
 
+	/// The moment drawn for `time` in this playback: `time`, or the recorded frame just after it that it draws
+	/// ([`drawn_through`]).
+	pub fn moment(&self, time: f32) -> f32 {
+		drawn_through(&self.grid, self.playback.frames.is_some(), time).1
+	}
+
 	/// The frame the moment shows: the last of the playback's frames at or before it, as its events wait for them (a
-	/// moment a few microseconds before a frame, its time rounded, still shows the frame before).
+	/// moment a few microseconds before a frame, its time rounded, still shows the frame before, unless the frame's own
+	/// time is the rounded one, a recorded frame's: [`drawn_through`]).
 	pub fn frame_time(&self) -> f32 {
 		match self.grid.partition_point(|&frame| frame <= self.time + 1e-6) {
 			0 => self.time,
@@ -3598,8 +3618,8 @@ impl Resolved<'_> {
 				self.beams.get_mut().clear();
 			}
 		}
-		self.time = time;
-		let end = self.grid.partition_point(|&frame| frame <= time + 1e-4);
+		let (end, moment) = drawn_through(&self.grid, self.playback.frames.is_some(), time);
+		self.time = moment;
 		self.frames.clear();
 		self.frames.extend_from_slice(&self.grid[..end]);
 		// what moves each instance follows the parents of the moment drawn
@@ -6441,6 +6461,81 @@ mod tests {
 		let burst_births = burst.births.as_ref().unwrap();
 		assert_eq!(burst_births.len(), 3, "Burst within 1e-6 tolerance was dropped: {burst_births:?}");
 		assert!(burst_births.iter().all(|birth| burst.age(birth) == 0.0));
+	}
+
+	/// A recording's frames list keeps each frame's time at 5 decimals: frame k of 60 a second at k/60 rounded, 3.3 us
+	/// after k/60 where that rounds up (k = 1, 4, 7...). A clip draws its moments at the start and every 1/60 s on
+	/// (`r-object video`), so its moment k/60 stands for recorded frame k: an emit and a property set in that frame
+	/// show there, as without the frames list, not a frame late beside the next frame's. From the start and from a
+	/// start mid-recording, resolved at each moment and moved there from the moment before (a clip's kept resolution).
+	#[test]
+	fn events_on_recorded_frames_show_on_their_own_clip_frame() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let names = ["A", "B", "C", "D"];
+		let mut model = ModelBuilder::new("Fx");
+		for name in names {
+			let part = model.part(&PartSpec { name: name.into(), ..PartSpec::default() });
+			model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Enabled", false).with_property("Rate", 0.0f32).with_property("Lifetime", NumberRange::new(5.0, 5.0)));
+		}
+		let mut document = model.into_document();
+		// a frame's time as a recording writes it
+		let recorded = |frame: u32| ((f64::from(frame) / 60.0 * 1e5).round() / 1e5) as f32;
+		// whether each part's burst has emitted and its Transparency is set at the moment `resolved` stands at
+		let shown = |resolved: &Resolved<'_>, document: &mut Document| -> Vec<(bool, bool)> {
+			let undo = resolved.apply_state(document).unwrap();
+			let mut scene = crate::scene::extract::extract(document);
+			resolved.apply_history(document, &mut scene);
+			let out = names
+				.iter()
+				.map(|name| {
+					let burst = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!(".{name}.Burst"))).unwrap();
+					(burst.births.as_ref().is_some_and(|births| !births.is_empty()), number(document, &format!("Fx.{name}"), "Transparency") == 0.5)
+				})
+				.collect();
+			undo.restore(document);
+			out
+		};
+		let (speed, fps) = (1.0f32, 60.0f32);
+		// (the clip's start, and the frame of each part's events: rounded up, down, exact; two of them in frames one after
+		// the other)
+		for (start, frames) in [(0.0f32, [31u32, 32, 30, 34]), (7.2, [460, 463, 466, 461])] {
+			let first = (start * 60.0).round() as u32;
+			let mut actions = Vec::new();
+			for (name, &frame) in names.iter().zip(&frames) {
+				actions.push(Action { at: recorded(frame), target: format!("Fx.{name}.Burst"), emit: Some(Emit::Count(1)), ..Default::default() });
+				actions.push(Action { at: recorded(frame), target: format!("Fx.{name}"), set: [("Transparency".into(), serde_json::json!(0.5))].into(), ..Default::default() });
+			}
+			let with = Playback { frames: Some((0..=first + 60).map(recorded).collect()), actions, ..Default::default() };
+			let without = Playback { frames: None, ..with.clone() };
+			let mut wrong = Vec::new();
+			for (label, playback) in [("frames", &with), ("no frames", &without)] {
+				let mut kept: Option<Resolved<'_>> = None;
+				for index in 0..40u32 {
+					// a clip's moment, as `r-object video` works it out
+					let time = start + index as f32 * speed / fps;
+					let want: Vec<(bool, bool)> = frames.iter().map(|&frame| (first + index >= frame, first + index >= frame)).collect();
+					let fresh = shown(&playback.resolve_at(&document, time).unwrap(), &mut document);
+					if fresh != want {
+						wrong.push(format!("{label}, moment {time} (frame {}): {fresh:?}, not {want:?}", first + index));
+					}
+					match kept.as_mut() {
+						Some(resolved) => assert!(resolved.at(time), "{label}: moves to {time}"),
+						None => kept = Some(playback.resolve_at(&document, time).unwrap()),
+					}
+					if playback.frames.is_some() {
+						// (what the world's GUI is read at)
+						assert_eq!(kept.as_ref().unwrap().frame_time(), recorded(first + index), "the frame of moment {time}");
+					}
+					let moved = shown(kept.as_ref().unwrap(), &mut document);
+					if moved != want {
+						wrong.push(format!("{label}, moved to moment {time} (frame {}): {moved:?}, not {want:?}", first + index));
+					}
+				}
+			}
+			assert!(wrong.is_empty(), "from {start} s, (emitted, set) of parts {names:?} with events in frames {frames:?}:\n{}", wrong.join("\n"));
+		}
 	}
 
 	/// Rate emitters switched on in a frame of a 60-frames-a-second grid and frozen (TimeScale 0) 24

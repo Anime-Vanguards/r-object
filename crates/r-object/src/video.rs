@@ -1508,8 +1508,9 @@ struct Kept<'s> {
 	roots: Option<scene::extract::RootReuse>,
 }
 
-/// Picks the kept document/resolved entry closest behind `time` (largest `resolved.time() <= time`)
-/// so incremental emitter/trail/beam scans continue forward rather than rewinding to `t = 0`.
+/// Picks the kept document/resolved entry closest behind `time` (largest `resolved.time()` at or before the moment
+/// `time` stands at: [`scene::playback::Resolved::moment`]) so incremental emitter/trail/beam scans continue forward
+/// rather than rewinding to `t = 0`.
 fn take_kept<'s>(kept: &Mutex<Vec<Kept<'s>>>, time: f32) -> Option<Kept<'s>> {
 	let mut list = kept.lock();
 	if list.is_empty() {
@@ -1518,7 +1519,7 @@ fn take_kept<'s>(kept: &Mutex<Vec<Kept<'s>>>, time: f32) -> Option<Kept<'s>> {
 	let best = list
 		.iter()
 		.enumerate()
-		.filter(|(_, entry)| entry.resolved.time() <= time + 1e-6)
+		.filter(|(_, entry)| entry.resolved.time() <= entry.resolved.moment(time) + 1e-6)
 		.max_by(|(_, a), (_, b)| a.resolved.time().total_cmp(&b.resolved.time()))
 		.or_else(|| list.iter().enumerate().min_by(|(_, a), (_, b)| a.resolved.time().total_cmp(&b.resolved.time())))
 		.map(|(index, _)| index)?;
