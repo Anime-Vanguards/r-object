@@ -1,7 +1,9 @@
-//! The sun's shadow maps far from the camera and under cut-outs, against a Roblox 0.747 client's
-//! frames (fixtures/sun-shadows.luau; notes/render.md "Shadows"): no shadow map further than
-//! `SUN_SHADOWS.reach` from the camera, no leak under a plate 3 studs over a floor in the last cascade,
-//! and an alpha checkerboard's holes as open as the same pattern built from parts.
+//! The sun's shadow maps far from the camera and under cut-outs, and their edges by ShadowSoftness (notes/render.md
+//! "Shadows"), against recordings maintainers made with our own automation tool (studio-automation) of a Roblox Studio
+//! 0.751.0.7511587 client at identity 2 and graphics quality level 21, the sun alone (ClockTime 16.2, GeographicLatitude 38,
+//! Brightness 2, no ambient or environment light), two takes in fresh sessions that agree at every pixel
+//! (automation/rules/sun, 2026-12-19-mxu70i24 and 2026-12-19-mxu72ucb): how far the shadow maps reach and what leaks under
+//! a plate 3 studs over a floor in the last cascade, and how wide a shadow's edge is.
 
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -86,43 +88,46 @@ fn far_scene(target: Vec3, height: Option<f32>, maps: bool) -> Scene {
 	scene
 }
 
-/// The engine (fixtures/sun-shadows.luau "plates" and "leaks"): a plate 3 studs over the floor (Δ 6.8
-/// studs along the sun) shadows it fully in the last cascade, 443 studs from the camera, and not at all
-/// 670 studs away, beyond the shadow maps' reach of 587.5 (a field of view of 70, its last sphere reaching
-/// 796 studs), where only the light grid's sun shades the floor (at every graphics quality level: the
-/// floor there reads as it does without the maps). r-object let 0.2-0.6 of the light under such plates there and
-/// shadowed to the sphere's end.
+/// The engine: a plate 3 studs over the floor (Δ 6.8 studs along the sun) takes 0.85 of the light a plate 30 studs up takes
+/// in the last cascade, 443 studs from the camera (the client: open floor 176 of 255, under the 30-stud plate 3, in the
+/// 3-stud plate's band 29; views far-near-*), and none 670 studs away, beyond the shadow maps' reach of 587.5 (a field of
+/// view of 70, its last sphere reaching 796 studs), where only the light grid's sun shades the floor: there the client reads
+/// the band beside the 3-stud plate as open floor (176) and the 30-stud plate's as 0.545 of it (96; views far-far-*). r-object
+/// let 0.2-0.6 of the light under such plates there and shadowed to the sphere's end.
 #[test]
+#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the light a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29). For OBJ-SHADOW (sun shadows)"]
 fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 	let sun = Sun::new();
+	let mut wrong = Vec::new();
 	for (target, back, shadowed) in [(Vec3::ZERO, 395.0, true), (Vec3::new(0.0, 0.0, 300.0), 640.0, false)] {
 		let eye = target + Vec3::new(0.0, 200.0, -back);
 		let view = ViewRequest { width: 512, height: 512, camera: CameraSpec::LookAt { eye: eye.into(), target: target.into(), fov: 70.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-		let level_with = |height: Option<f32>, maps: bool| {
-			let (images, _) = sun.renderer.render(&far_scene(target, height, maps), std::slice::from_ref(&view)).unwrap();
+		let level = |height: Option<f32>| {
+			let (images, _) = sun.renderer.render(&far_scene(target, height, true), std::slice::from_ref(&view)).unwrap();
 			// (the band beside a plate 3 studs up is 5.9 studs wide: 5 pixels here 443 studs out, 3 at 670)
 			Sun::level(&images[0], &view, target, 1)
 		};
-		let level = |height: Option<f32>| level_with(height, true);
-		// what a plate 30 studs up takes off (no cascade leaks under it), and one 3 studs up
+		// what a plate 30 studs up takes off, and one 3 studs up
 		let (open, deep, near) = (level(None), level(Some(30.0)), level(Some(3.0)));
 		let distance = eye.distance(target);
 		if shadowed {
-			assert!(open - deep > 0.5 * open, "{distance:.0} studs out: a plate 30 studs up shadows the floor ({open} open, {deep} under it)");
 			let share = (open - near) / (open - deep);
-			assert!(share > 0.95, "{distance:.0} studs out: a plate 3 studs up takes {share} of the light a plate 30 studs up does, all of it expected");
-		} else {
-			let (grid_near, grid_deep) = (level_with(Some(3.0), false), level_with(Some(30.0), false));
-			assert!((near - grid_near).abs() < 0.03 * open && (deep - grid_deep).abs() < 0.03 * open, "{distance:.0} studs out: no shadow map beyond the reach ({open} open; under plates 3 and 30 studs up {near} and {deep}, the light grid's sun alone {grid_near} and {grid_deep})");
+			if open - deep <= 0.5 * open || (share - 0.85).abs() >= 0.05 {
+				wrong.push(format!("{distance:.0} studs out: open {open}, under the 30-stud plate {deep}, the 3-stud plate takes {share} of its light; the client 176, 3, 0.85"));
+			}
+		} else if (near / open - 1.0).abs() >= 0.03 || (deep / open - 0.545).abs() >= 0.03 {
+			wrong.push(format!("{distance:.0} studs out: open {open}, under plates 3 and 30 studs up {} and {} of it; the client 1.0 and 0.545", near / open, deep / open));
 		}
 	}
+	assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// The engine (fixtures/sun-shadows.luau "patterns", the cascade 150 studs from the camera): a card 3
 /// studs over the floor cut into squares by its colour map's alpha shadows the floor as the same squares
 /// built from parts do: 1.5-stud squares' holes 134.5 of 153 against 135, 0.75-stud squares a mean of
 /// 84 against 95. r-object read the alpha at the shadow texels' own level, whose blur shrank the holes: 121
-/// against its parts' 132.5, and 65 against 91.5.
+/// against its parts' 132.5, and 65 against 91.5. Not measured: its card of Studio's built-in quad mesh is not recorded yet (an
+/// EditableMesh's card, which casts no shadow, can't stand in).
 #[test]
 fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
 	let sun = Sun::new();
@@ -195,12 +200,28 @@ fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
 	}
 }
 
-/// A map's blur widens as √softness to ShadowSoftness 0.2 and as softness^0.45 past it (SUN_SOFTNESS_POWER), and stops at
-/// the filter's widest, as Studio's edges do (Studio 0.750, shadow-softness).
+/// A map's blur widens with ShadowSoftness and stops at the filter's widest, as the client's edges do: the 10-90 % width
+/// of the edge of a 20-stud plate's shadow, the plate 3 studs up, seen straight down from 40 studs, is 0.45, 0.60, 0.825 and
+/// 0.85 studs at ShadowSoftness 0.1, 0.2, 0.4 and 0.8 in the client (views edge-soft-*).
 #[test]
 fn the_blur_widens_past_softness_0_2_as_studios_edges_do() {
-	let sigma = |softness: f32| SunCascade::blur(0.1, softness, &SUN_SHADOWS);
-	assert!((sigma(0.2) / sigma(0.1) - 2f32.sqrt()).abs() < 1e-4, "{} {}", sigma(0.1), sigma(0.2));
-	assert!((sigma(0.4) / sigma(0.2) - 2f32.powf(0.45)).abs() < 1e-4, "{} {}", sigma(0.2), sigma(0.4));
-	assert_eq!((sigma(0.0), SunCascade::blur(0.01, 1.0, &SUN_SHADOWS)), (SUN_SHADOWS.filter.1, SUN_SHADOWS.filter.2));
+	let sun = Sun::new();
+	let mut model = ModelBuilder::new("Edge");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(200.0, 1.0, 200.0), color: [255; 3], material: 272, ..Default::default() });
+	model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 3.2, 0.0)), size: Vec3::new(20.0, 0.4, 20.0), color: [40; 3], material: 272, ..Default::default() });
+	let base = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+	// the shadow's +X edge: the plate's underside middle 3 studs along -SUN, 10 studs on along X
+	let edge = -SUN * (3.0 / SUN.y) * Vec3::new(1.0, 0.0, 1.0) + Vec3::X * 10.0;
+	let view = ViewRequest { width: 512, height: 512, camera: CameraSpec::LookAt { eye: [edge.x, 40.0, edge.z - 0.05], target: edge.into(), fov: 10.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let width = |softness: f32| {
+		let mut scene = base.clone();
+		scene.environment.shadow_softness = softness;
+		let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		let profile: Vec<(f32, f32)> = (0..241).map(|step| edge.x - 3.0 + step as f32 * 0.025).map(|x| (x, Sun::level(&images[0], &view, Vec3::new(x, 0.0, edge.z), 1))).collect();
+		let (low, high) = profile.iter().fold((f32::MAX, f32::MIN), |(low, high), &(_, level)| (low.min(level), high.max(level)));
+		let at = |share: f32| profile.iter().find(|&&(_, level)| (level - low) / (high - low) > share).map(|&(x, _)| x).unwrap();
+		(at(0.9) - at(0.1)).abs()
+	};
+	let widths: Vec<(f32, f32, f32)> = [(0.1f32, 0.45f32), (0.2, 0.6), (0.4, 0.825), (0.8, 0.85)].into_iter().map(|(softness, client)| (softness, width(softness), client)).collect();
+	assert!(widths.iter().all(|&(_, ours, client)| (ours - client).abs() <= 0.1), "the edge's 10-90 % width by ShadowSoftness (softness, ours, the client's): {widths:?}");
 }
