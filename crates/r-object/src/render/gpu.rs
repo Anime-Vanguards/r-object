@@ -8,7 +8,11 @@
 //! executable, and the render service runs a copy of r-object named by its build, so the first service
 //! after every build compiled them all again (3.7-5.1 s; 0.12-0.19 s from the driver's cache). A
 //! pipeline cache of r-object's own (`<state dir>/pipelines/<adapter and driver>`, Vulkan's) keeps them
-//! across builds.
+//! across builds. A run with `R_OBJECT_SHADER_DIR` keeps a file of its own for what that folder holds
+//! ([`CacheFile::locate`]), never the one the other runs read. Without it, every process of a shader variant's
+//! board run compiled its pipelines again where the driver's cache had not kept the last process's yet
+//! (2026-12-19, a variant run of 100 board scenes drawn four ways: 32 to 400 of its 400 processes spent over a
+//! second each compiling; 6 to 8 with this cache).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -478,6 +482,118 @@ fn pipeline_cache_file(state: &std::path::Path, name: &str) -> PathBuf {
 /// A pipeline cache file past this is started again (it keeps every shader version it has seen).
 const MAX_PIPELINE_CACHE: usize = 64 << 20;
 
+/// What the cache files of every shader folder ([`CacheFile::locate`]) may take together in a state dir: past it the
+/// least recently used go ([`prune_shader_dir_caches`]), so a lane trying hundreds of variants keeps the last few dozen.
+const MAX_SHADER_DIR_CACHES: u64 = MAX_PIPELINE_CACHE as u64;
+
+/// Whether r-object keeps its pipelines on disk at all (`R_OBJECT_PIPELINE_CACHE=0` turns it off).
+fn pipeline_cache_on() -> bool {
+	!std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "0")
+}
+
+/// The folder `R_OBJECT_SHADER_DIR` names, whose shaders stand in for the built-in ones (render::pipelines `shader_source`).
+fn shader_dir() -> Option<PathBuf> {
+	std::env::var_os("R_OBJECT_SHADER_DIR").filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// Names what the shaders in `dir` are: a hash of every `.wgsl` file's name and bytes there, so the folder edited,
+/// or another folder, gets another name, and a copy of it elsewhere the same.
+fn shader_dir_tag(dir: &std::path::Path) -> String {
+	let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+	for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+		if let Ok(name) = entry.file_name().into_string()
+			&& name.ends_with(".wgsl")
+			&& let Ok(bytes) = std::fs::read(entry.path())
+		{
+			files.push((name, bytes));
+		}
+	}
+	files.sort();
+	let mut hash = blake3::Hasher::new();
+	for (name, bytes) in &files {
+		hash.update(&(name.len() as u64).to_le_bytes());
+		hash.update(name.as_bytes());
+		hash.update(&(bytes.len() as u64).to_le_bytes());
+		hash.update(bytes);
+	}
+	hash.finalize().to_hex().as_str()[..16].to_owned()
+}
+
+/// Whether `name` is a shader folder's cache file ([`CacheFile::locate`]): `<key>-shaders-<16 hex digits>`, with no
+/// extension (a write's temporary has one).
+fn is_shader_dir_cache(name: &str) -> bool {
+	name.rsplit_once("-shaders-").is_some_and(|(key, tag)| !key.is_empty() && tag.len() == 16 && tag.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// The file a device's pipeline cache is kept in.
+struct CacheFile {
+	file: PathBuf,
+	/// `pipelines/<key>`, the file every run without `R_OBJECT_SHADER_DIR` shares, read from the state dir or the content
+	/// store; `None` for a shader folder's own file, read from `file` alone
+	shared: Option<String>,
+}
+
+impl CacheFile {
+	/// The file in `state` for an adapter and driver whose cache key is `key` (wgpu::util::pipeline_cache_key):
+	/// `pipelines/<key>`, or with `shaders` (`R_OBJECT_SHADER_DIR`) `pipelines/<key>-shaders-<tag>` in the state dir
+	/// alone ([`shader_dir_tag`]). A shader variant's pipelines then never go into the file the other runs read (nor the
+	/// content store), and other shaders, or the same folder edited, keep a file of their own.
+	fn locate(state: &std::path::Path, key: &str, shaders: Option<&std::path::Path>) -> Self {
+		match shaders {
+			None => {
+				let name = format!("pipelines/{key}");
+				Self { file: pipeline_cache_file(state, &name), shared: Some(name) }
+			}
+			Some(dir) => Self { file: state.join("pipelines").join(format!("{key}-shaders-{}", shader_dir_tag(dir))), shared: None },
+		}
+	}
+
+	/// Whether the file is past [`MAX_PIPELINE_CACHE`].
+	fn oversized(&self) -> bool {
+		std::fs::metadata(&self.file).is_ok_and(|meta| meta.len() > MAX_PIPELINE_CACHE as u64)
+	}
+
+	/// What the file holds, unless it is past [`MAX_PIPELINE_CACHE`].
+	fn read(&self, state: &std::path::Path) -> Option<Vec<u8>> {
+		match &self.shared {
+			Some(name) => crate::output::read_state_file(state, name),
+			None => std::fs::read(&self.file).ok(),
+		}
+		.filter(|data| data.len() <= MAX_PIPELINE_CACHE)
+	}
+}
+
+/// Marks the shader folder's cache file `used` as just used, and deletes the least recently used of the others beside
+/// it while all of them together take more than `budget` bytes. Only shader folders' files go ([`is_shader_dir_cache`]):
+/// never the shared file, nor a write's temporary.
+fn prune_shader_dir_caches(used: &std::path::Path, budget: u64) {
+	if let Ok(file) = std::fs::File::options().write(true).open(used) {
+		let _ = file.set_modified(std::time::SystemTime::now());
+	}
+	let Some(dir) = used.parent() else {
+		return;
+	};
+	let mut caches: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+	for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+		if entry.file_name().to_str().is_some_and(is_shader_dir_cache)
+			&& let Ok(meta) = entry.metadata()
+			&& meta.is_file()
+		{
+			caches.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), entry.path()));
+		}
+	}
+	let mut total: u64 = caches.iter().map(|(_, len, _)| len).sum();
+	caches.sort();
+	for (_, len, path) in caches {
+		if total <= budget {
+			break;
+		}
+		if path != used && std::fs::remove_file(&path).is_ok() {
+			total -= len;
+		}
+	}
+}
+
 /// Whether this process turned Vulkan's implicit layers off itself ([`headless_layers`]): the
 /// processes it starts (r-interface) get the environment they had.
 static LAYERS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -714,24 +830,19 @@ impl Gpu {
 	}
 
 	/// Reads the persisted driver pipeline cache bytes for `found` from disk without creating a GPU
-	/// device (zero VRAM allocations). Returns `None` when the cache is disabled, unsupported,
-	/// missing, or oversized (`> MAX_PIPELINE_CACHE`).
+	/// device (zero VRAM allocations): the file [`CacheFile::locate`] names. Returns `None` when the cache is disabled,
+	/// unsupported, missing, or oversized (`> MAX_PIPELINE_CACHE`).
 	pub fn read_pipeline_cache(found: &GpuAdapter) -> Option<Vec<u8>> {
-		if std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "0") || std::env::var_os("R_OBJECT_SHADER_DIR").is_some_and(|value| !value.is_empty()) {
+		if !pipeline_cache_on() || !found.adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
 			return None;
 		}
-		if !found.adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
-			return None;
-		}
-		let adapter_info = found.adapter.get_info();
-		let key = wgpu::util::pipeline_cache_key(&adapter_info)?;
-		let name = format!("pipelines/{key}");
+		let key = wgpu::util::pipeline_cache_key(&found.adapter.get_info())?;
 		let state = crate::output::state_dir();
-		let file = pipeline_cache_file(&state, &name);
-		if std::fs::metadata(&file).is_ok_and(|meta| meta.len() > MAX_PIPELINE_CACHE as u64) {
+		let located = CacheFile::locate(&state, &key, shader_dir().as_deref());
+		if located.oversized() {
 			return None;
 		}
-		crate::output::read_state_file(&state, &name).filter(|data| data.len() <= MAX_PIPELINE_CACHE)
+		located.read(&state)
 	}
 
 	/// A device on `found` as [`Gpu::new`] makes it.
@@ -764,7 +875,7 @@ impl Gpu {
 		if std::env::var("R_OBJECT_GPU_PROFILE").is_ok_and(|value| value == "1") {
 			wanted |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
 		}
-		if std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "0") || std::env::var_os("R_OBJECT_SHADER_DIR").is_some_and(|value| !value.is_empty()) {
+		if !pipeline_cache_on() {
 			wanted.remove(wgpu::Features::PIPELINE_CACHE);
 		}
 		let features = adapter.features() & wanted;
@@ -804,9 +915,9 @@ impl Gpu {
 		let (pipeline_cache, cache_file) = if features.contains(wgpu::Features::PIPELINE_CACHE)
 			&& let Some(key) = wgpu::util::pipeline_cache_key(&adapter_info)
 		{
-			let name = format!("pipelines/{key}");
 			let state = crate::output::state_dir();
-			let file = pipeline_cache_file(&state, &name);
+			let located = CacheFile::locate(&state, &key, shader_dir().as_deref());
+			let file = located.file.clone();
 			let preloaded = preloaded_cache.filter(|data| data.len() <= MAX_PIPELINE_CACHE);
 			let owned_data;
 			let data: Option<&[u8]> = if let Some(bytes) = preloaded {
@@ -814,15 +925,17 @@ impl Gpu {
 			} else {
 				// Avoid reading an overgrown (> MAX_PIPELINE_CACHE) file into RAM only to discard it;
 				// remove it so the next save starts a fresh compact cache.
-				let oversized = std::fs::metadata(&file).is_ok_and(|meta| meta.len() > MAX_PIPELINE_CACHE as u64);
-				owned_data = if oversized {
+				owned_data = if located.oversized() {
 					remove_cache_file(&file);
 					None
 				} else {
-					crate::output::read_state_file(&state, &name).filter(|data| data.len() <= MAX_PIPELINE_CACHE)
+					located.read(&state)
 				};
 				owned_data.as_deref()
 			};
+			if located.shared.is_none() {
+				prune_shader_dir_caches(&file, MAX_SHADER_DIR_CACHES);
+			}
 			read_len = data.map_or(0, <[u8]>::len);
 			// SAFETY: the data is what `get_data` wrote for an adapter with the same key (the file name);
 			// `fallback` makes a corrupt or foreign file an empty cache
@@ -1596,6 +1709,81 @@ mod cache_tests {
 		assert!(written == first || written == second, "one writer's whole cache");
 		assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no temporary left");
 		let _ = std::fs::remove_dir_all(&folder);
+	}
+
+	/// A run with `R_OBJECT_SHADER_DIR` keeps its pipelines in a file of its own, named by what the folder holds: the
+	/// shared `pipelines/<key>` keeps its bytes and its time through a variant's read, save, reset and pruning; a copy of
+	/// the folder uses the same file, other contents (the folder edited included) another.
+	#[test]
+	fn a_shader_dir_run_never_touches_the_shared_cache_file() {
+		let root = std::env::temp_dir().join(format!("r-object-shader-dir-cache-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let state = root.join("state");
+		let key = "wgpu_pipeline_cache_vulkan_4318_9989";
+		let shared = CacheFile::locate(&state, key, None);
+		assert_eq!(shared.file, state.join("pipelines").join(key));
+		assert!(write_cache_file(&shared.file, &[1u8; 4096]));
+		let shared_time = std::fs::metadata(&shared.file).unwrap().modified().unwrap();
+		let folder = |name: &str, mesh: &str| {
+			let dir = root.join(name);
+			std::fs::create_dir_all(&dir).unwrap();
+			std::fs::write(dir.join("common.wgsl"), "const A: f32 = 1.0;").unwrap();
+			std::fs::write(dir.join("mesh.wgsl"), mesh).unwrap();
+			dir
+		};
+		let stock = folder("stock", "const SOFT_OCCLUSION: f32 = 0.874;");
+		let copy = folder("copy", "const SOFT_OCCLUSION: f32 = 0.874;");
+		std::fs::write(copy.join("notes.txt"), "not a shader").unwrap();
+		let variant = folder("variant", "const SOFT_OCCLUSION: f32 = 0.870;");
+		let (a, b, c) = (CacheFile::locate(&state, key, Some(&stock)), CacheFile::locate(&state, key, Some(&copy)), CacheFile::locate(&state, key, Some(&variant)));
+		assert_eq!(a.file, b.file, "a copy of a folder uses its file");
+		assert_ne!(a.file, c.file, "other shaders keep another file");
+		for located in [&a, &c] {
+			assert!(located.shared.is_none());
+			assert_ne!(located.file, shared.file);
+			assert!(located.file.starts_with(&state), "in the state dir, never the content store");
+			assert!(is_shader_dir_cache(located.file.file_name().unwrap().to_str().unwrap()));
+		}
+		std::fs::write(stock.join("mesh.wgsl"), "const SOFT_OCCLUSION: f32 = 0.875;").unwrap();
+		assert_ne!(CacheFile::locate(&state, key, Some(&stock)).file, a.file, "an edited folder keeps another file");
+		// a variant's whole life: nothing to read, saved, read back, an overgrown one reset, the rest pruned
+		assert_eq!(a.read(&state), None);
+		assert!(write_cache_file(&a.file, &[2u8; 8192]));
+		assert_eq!(a.read(&state).as_deref(), Some(&[2u8; 8192][..]));
+		assert!(write_cache_file(&c.file, &[3u8; 8192]));
+		assert!(remove_cache_file(&c.file));
+		assert!(!c.file.exists());
+		assert!(write_cache_file(&c.file, &[3u8; 8192]));
+		prune_shader_dir_caches(&a.file, 0);
+		assert!(a.file.is_file() && !c.file.exists(), "the file in use is kept, the other pruned");
+		assert_eq!(std::fs::read(&shared.file).unwrap(), vec![1u8; 4096], "the shared file keeps its bytes");
+		assert_eq!(std::fs::metadata(&shared.file).unwrap().modified().unwrap(), shared_time, "and is never written");
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// Shader folders' cache files past their budget lose the least recently used first; the one in use counts as just
+	/// used and stays, and the shared file and a write's temporary are never counted or deleted.
+	#[test]
+	fn shader_dir_caches_past_their_budget_lose_the_least_recently_used() {
+		let dir = std::env::temp_dir().join(format!("r-object-shader-dir-prune-{}", std::process::id())).join("pipelines");
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let key = "wgpu_pipeline_cache_vulkan_1_2";
+		let cache = |tag: &str| dir.join(format!("{key}-shaders-{tag}"));
+		let (shared, temporary) = (dir.join(key), dir.join(format!("{key}-shaders-000000000000000f.tmp7-0")));
+		let (used, old, recent) = (cache("000000000000000a"), cache("000000000000000b"), cache("000000000000000c"));
+		for (path, age) in [(&shared, 400), (&temporary, 300), (&used, 200), (&old, 100), (&recent, 50)] {
+			std::fs::write(path, [0u8; 1000]).unwrap();
+			let file = std::fs::File::options().write(true).open(path).unwrap();
+			file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+		}
+		prune_shader_dir_caches(&used, 2000);
+		assert!(used.is_file() && recent.is_file() && !old.exists(), "the least recently used other file went, down to the budget");
+		prune_shader_dir_caches(&used, 0);
+		assert!(used.is_file() && !recent.exists());
+		assert!(shared.is_file() && temporary.is_file(), "never the shared file or a temporary");
+		assert!(!is_shader_dir_cache(key) && !is_shader_dir_cache("-shaders-000000000000000a") && !is_shader_dir_cache(&format!("{key}-shaders-00000000000000zz")));
+		let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 	}
 }
 
