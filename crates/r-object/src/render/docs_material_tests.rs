@@ -648,6 +648,32 @@ fn a_base_material_override_set_during_play_shows_from_then_on() {
 	alike("after", after, red, 10);
 }
 
+/// MaterialService:GetBaseMaterialOverride(): "Get the override MaterialVariant name of specified Material type." The name is MaterialService's
+/// (Material)Name property, which "can read and write using MaterialService:GetBaseMaterialOverride() and
+/// MaterialService:SetBaseMaterialOverride()" (MaterialService's page): BrickName's variant is what a Brick part draws, a variant of that name
+/// on another material is no override of Brick, and another material keeps its own.
+#[test]
+fn the_base_material_override_names_the_variant_a_material_draws() {
+	its_name_overrides_the_built_in("Brick");
+}
+
+/// MaterialService:GetMaterialVariant(): "Get the effective MaterialVariant reference given a MaterialVariant name and BaseMaterial. This
+/// MaterialVariant must be a descendant of MaterialService." A variant in a Folder in MaterialService is a part's; the same variant in the
+/// Workspace is not, and the part draws its built-in material.
+#[test]
+fn the_effective_variant_is_a_descendant_of_material_service() {
+	let shown = |in_service: bool| {
+		let mut place = Place::new();
+		let parent = if in_service { place.dom.insert(place.service, InstanceBuilder::new("Folder").with_name("Variants")) } else { place.workspace };
+		let place = place.variant_in(parent, "Worn", "Brick", |builder| map(builder, "ColorMap", RED)).plate("Brick", "Worn");
+		bench().glance(&place.scene(flat_light))
+	};
+	let red = painted(RED_PAINT);
+	alike("in a Folder in MaterialService", shown(true), red, 10);
+	let outside = shown(false);
+	assert!(outside[1] > red[1] + 40, "in the Workspace: the built-in Brick, {outside:?}");
+}
+
 /// MaterialVariant.AlphaMode: "This property determines how the alpha channel of the MaterialVariant.ColorMap is used.", each mode as
 /// the AlphaMode enum says: Overlay "overlays the ColorMap on top of the underlying part color based on the map's alpha channel",
 /// Transparency "uses the ColorMap alpha channel to control the transparency of the surface", TintMask "to control the amount of
