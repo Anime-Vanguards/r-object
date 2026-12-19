@@ -17,7 +17,7 @@ struct SkyParams {
 	// x the sun's weight, y the moon's: what a texel of value 1 adds to the √ radiance (0: not drawn)
 	bodies: vec4<f32>,
 	// the skybox's own images: x 1 when drawn from them (else the cube), z the radiance of a texel
-	// of 1
+	// of 1, w 1 when they are the default sky's square blocks, blended where two meet (render::SkyImages::seamless)
 	images: vec4<f32>,
 	// SkyboxOrientation's rotation by columns: a direction looks along rotation · direction in them
 	rotation: array<vec4<f32>, 3>,
@@ -421,7 +421,9 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	// the recordings and none further, as our own automation tool recorded them)
 	let size = f32(textureDimensions(sky_images).x);
 	let edge = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)) * size;
-	if (edge < 0.5) {
+	// (images stretched over their faces are each sampled on their own, edges clamped: fixtures/sky-images.luau "faces", a
+	// 2 x 7 image bilinear across its whole face; blended, its outer columns took a quarter of the face from the next image)
+	if (edge < 0.5 && sky.images.w > 0.5) {
 		// the direction pushed two texels across the nearest edge: the major axis shrunk, so the next one leads
 		let major = abs(turned);
 		let shrink = 1.0 - 2.0 / size;
