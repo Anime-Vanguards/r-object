@@ -2,6 +2,20 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-21: drawn again on r-object 9c5adc32
+
+Scenes: 246 match, 2,301 differ, 798 wait → 248 match, 2,299 differ, 798 wait. The share rises from 7.35 % to 7.41 % (248 of 3,345).
+
+- **A newer r-object.** Every scene is drawn with r-object 9c5adc32. materials/Granite-floor-grazing, Metal-floor-grazing and fuzz-03
+  start matching; mesh-parts/mesh-sphere-Metal stops. Over the 2,547 scenes scored both times, the pixels past the floor fall from
+  7.9 % to 7.8 % on average: 61 scenes are better by a point or more, 10 are worse.
+- **What got better.** Rooms lit through a roof edge under Future (lighting-style/room-Future-*: 66 % → 29 %), the CSG intersections
+  with a SmoothingAngle (30.1 % → 6.9 %), low suns on smooth floors and Metal seen low (34.8 % → 8.6 %).
+- **What got worse.** Some grazing floors, by up to 7.5 points (materials/WoodPlanks-floor-grazing 34.3 % → 41.8 %).
+- **CSG in Edit mode.** The nine mesh-parts/csg-*-smoothing scenes write SmoothingAngle, which only Studio's Edit mode allows, where
+  their takes were recorded. r-object draws them with `--mode edit` now; before, the write stopped their scripts.
+- **Two more Studio takes with their textures shown loaded.** materials/fuzz-05 still matches, now without a mark;
+  lighting-style/shiny-Compatibility-Realistic-speed still differs.
 ## 2026-12-20: Studio takes that record their textures loaded need no flatness check
 
 Scenes: 239 match, 2,231 differ, 869 wait → 246 match, 2,301 differ, 798 wait. The share rises from 7.2 % to 7.4 % (246 of 3,345).

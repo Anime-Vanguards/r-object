@@ -366,6 +366,10 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	if time is not None:
 		args += ["--time", repr(time)]
 	args += lighting_sets(c)
+	# (a case that writes SmoothingAngle: Studio's Edit mode, where its takes were recorded, allows the write; a play run refuses it and
+	# the script stops. r-object before 0ee386387 refuses the option.)
+	if any(name == "SmoothingAngle" for op in ctx.get("csg") or [] for name, _ in op.get("props") or []):
+		args += ["--mode", "edit"]
 	args += list(extra)
 	# r-object's side of a case is not all in its key (the script's chrome, the playback sets), so a frame is drawn again
 	# when what r-object would be given now differs from what it was given then
