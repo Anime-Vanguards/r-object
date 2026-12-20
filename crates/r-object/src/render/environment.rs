@@ -214,13 +214,6 @@ impl CubeImage {
 		cube_from(self.size, |face, index, direction| self.faces[face][index] * tint_at(tint, direction))
 	}
 
-	/// The sky as surfaces reflect it from the sky drawn under a time of day's tint (this cube): tinted
-	/// once more along each direction ([`tint_at`] raised to [`REFLECTED_TINT_POWER`]).
-	pub fn reflected_under(&self, tint: (Vec3, Vec3)) -> CubeImage {
-		let power = reflected_tint_power();
-		cube_from(self.size, |face, index, direction| self.faces[face][index] * tint_at(tint, direction).powf(power))
-	}
-
 	/// Every texel times the time of day's tint as the sky's light takes it: the colour above the
 	/// horizon for every direction above it and the one below for every direction under it, not
 	/// blended as the drawn sky ([`tint_at`]; light-night-sky's sky runs, the default skybox lighting a
@@ -809,36 +802,6 @@ pub fn star_light(clock_time: f32, latitude: f32, diffuse_scale: f32) -> (f32, b
 	(STAR_DIFFUSE + (1.0 - STAR_DIFFUSE) * diffuse_scale.clamp(0.0, 1.0), sun_direction(clock_time, latitude).y >= STAR_NIGHT)
 }
 
-/// Outside the moon's hours the sky a surface reflects takes the time of day's tint twice: once as the
-/// sky is drawn and once more on top ([`reflected_tint`]; the board's sun and shadows groups against our
-/// own automation tool's Studio frames (studio-automation sim-53d9d2c): a SmoothPlastic floor at ClockTime
-/// 6.25, 17.7 and 17.8 brightens towards grazing angles by about a third of what r-object's did, where the
-/// drawn sky above it matched within 1 of 255; the share of r-object's reflection that flattens it per
-/// channel, (0.64, 0.49, 0.44) at 17.7, (0.46, 0.36, 0.27) at 17.8 and (0.41, 0.36, 0.37) at 6.25, is the
-/// hour's own tint, (0.64, 0.52, 0.43), (0.49, 0.34, 0.24) and (0.42, 0.39, 0.30); from 6.5 to 17.5,
-/// untinted, the floors matched within 0.5 already). `R_OBJECT_TUNE_REFLECTED_TINT=power` overrides the
-/// power for fits (0: the drawn sky's tint alone).
-pub const REFLECTED_TINT_POWER: f32 = 1.0;
-
-/// The second tint of what surfaces reflect ([`CubeImage::reflected_under`]) at a ClockTime: the sky's
-/// own tint ([`sky_tint`]) outside the moon's hours, none in them. The floors of the same board groups
-/// at 5.5-6.25 and 18-19 o'clock flatten with it (past pixels a third to a quarter of before), while at
-/// 19.5, 21, 0 and 3 o'clock they go from R and G one level dark with blue matching to all three one level
-/// dark at every angle: there the night's own light, not its reflection, is what differs.
-pub fn reflected_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
-	let hours = clock_time.rem_euclid(24.0);
-	let since = if hours < 12.0 { hours + 24.0 } else { hours };
-	if MOON_HOURS.contains(&since) {
-		return None;
-	}
-	sky_tint(clock_time, diffuse_scale)
-}
-
-fn reflected_tint_power() -> f32 {
-	static TUNE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-	*TUNE.get_or_init(|| std::env::var("R_OBJECT_TUNE_REFLECTED_TINT").ok().and_then(|text| text.trim().parse().ok()).unwrap_or(REFLECTED_TINT_POWER))
-}
-
 /// The radiance tint along `direction`: the display tints above and below the horizon blend linearly
 /// on the sky's cube, by saturate(0.75 (1 - y / max(|x|, |z|))): all "above" from the side faces' top
 /// edge, all "below" a third of the way down them (sky-elements dim: the share in √ space follows
@@ -1145,30 +1108,6 @@ mod tests {
 		// a LightDirection of zero length: straight down
 		let down = viewport_light(&crate::scene::environment::ViewportLighting { light_direction: Vec3::ZERO, ..lighting });
 		assert_eq!(down.direction, Vec3::Y);
-	}
-
-	#[test]
-	fn reflections_take_the_tint_twice_outside_the_moons_hours() {
-		// by day nothing is tinted; in the moon's hours the reflection keeps the drawn sky's tint alone
-		for clock in [12.0, 19.5, 21.0, 0.0, 3.0, 4.5] {
-			assert_eq!(reflected_tint(clock, 1.0), None, "{clock}");
-		}
-		// at dawn and dusk the reflected sky is the drawn sky tinted once more, by the same tint
-		for clock in [5.0, 5.5, 6.25, 17.7, 18.25, 19.0] {
-			assert!(reflected_tint(clock, 1.0).is_some(), "{clock}");
-			assert_eq!(reflected_tint(clock, 1.0), sky_tint(clock, 1.0), "{clock}");
-		}
-		// on a sky drawn under 17.7's tint a texel reflects at the tint's square in all
-		let tint = sky_tint(17.7, 1.0).expect("17.7 is tinted");
-		let white = cube_from(4, |_, _, _| Vec3::ONE);
-		let drawn = white.tinted(tint);
-		let reflected = drawn.reflected_under(tint);
-		for (face, texels) in reflected.faces.iter().enumerate() {
-			for (index, texel) in texels.iter().enumerate() {
-				let once = drawn.faces[face][index];
-				assert!((*texel - once * once).abs().max_element() < 1e-6, "face {face} texel {index}: {texel:?} against {:?}", once * once);
-			}
-		}
 	}
 
 	#[test]
