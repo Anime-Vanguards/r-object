@@ -125,7 +125,8 @@ test('a scene without checked textures counts as not matching, as a case not run
 	]);
 	assert.ok(category.groups.every((g) => !g.unscored), 'not listed apart, where it would leave the share');
 	assert.deepEqual(Object.keys(results['Part shapes']), ['block', 'wedge']);
-	assert.match(category.how.at(-1), /^1 scenes match, 1 differ and 2 wait for checked textures: .* counts as not matching\.$/);
+	assert.match(category.how.at(-1), /^The share fell when this rule began, .* r-object draws them as it did before\.$/);
+	assert.match(category.how.at(-2), /^1 scenes match, 1 differ and 2 wait for checked textures: .* counts as not matching\.$/);
 	assert.deepEqual(extra[0].groups.map((g) => [g.match, g.total, g.notRun.length, g.unscored]), [[1, 1, 1, undefined]]);
 	// (the page's own share: matches over the scored scenes and the waiting ones together)
 	const page = (cat) => { const all = cat.groups.reduce((n, g) => n + g.total + notRun(g), 0); return cat.groups.reduce((n, g) => n + g.match, 0) / all; };

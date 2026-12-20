@@ -45,7 +45,7 @@ CLIENT = json.loads((CACHE / "client.json").read_text(encoding="utf-8")) if (CAC
 # Scenes whose frames come from another recording than CLIENT's (score --refs-from): key -> that recording's client entry
 # ({id, build, studio, source}); its takes are in BOARD_CACHE/refs/<its id>/<key>. The board's client cannot record them.
 REFS_FROM = {}
-# Scenes that draw a texture pack, each with the recorder's takes whose own log shows every pack it draws loaded
+# Scenes that draw a downloaded texture, each with the recorder's takes whose own log shows every texture it draws loaded
 # (score --checked-takes): no other take of the recorder's may score them
 CHECKED_TAKES = {}
 SCHEMA = 1
@@ -460,7 +460,7 @@ def recorded_view(c):
 
 
 def checked_only(c):
-	"""Whether a scene may be scored from checked takes only: it draws a texture pack, and its frames are the recorder's. The
+	"""Whether a scene may be scored from checked takes only: it draws a downloaded texture, and its frames are the recorder's. The
 	takes of an ordinary Studio (REFS_FROM) count as they are."""
 	return c["key"] in CHECKED_TAKES and not REFS_FROM.get(c["key"], CLIENT)["id"].startswith("studio-")
 
@@ -1205,6 +1205,7 @@ def cmd_score(a):
 	UNVERIFIED.clear()
 	UNVERIFIED.update(unverified)
 	pending = json.loads(Path(a.texture_pending).read_text(encoding="utf-8")) if a.texture_pending else {}
+	was = json.loads(Path(a.unchecked_notes).read_text(encoding="utf-8")) if a.unchecked_notes else {}
 	CHECKED_TAKES.clear()
 	CHECKED_TAKES.update(json.loads(Path(a.checked_takes).read_text(encoding="utf-8")) if a.checked_takes else {})
 	VARIANTS_UNVERIFIED.clear()
@@ -1232,6 +1233,10 @@ def cmd_score(a):
 		# (a known cause of a scene's difference, shown as its miss's note: score --notes)
 		if c["key"] in notes and res.get("status") == "differs" and not res.get("reason"):
 			res["reason"] = notes[c["key"]]
+		# (a waiting scene's result on its older takes, kept beside it and in no count: score --unchecked-notes)
+		if res["status"] == "unchecked" and c["key"] in was:
+			res["older"] = {k: was[c["key"]][k] for k in ("status", "passedOlderTest")}
+			res["reason"] = f"{UNCHECKED}; {was[c['key']]['note']}"
 		if c["key"] in apart:
 			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
 			res.update(status="excluded", reason=apart[c["key"]])
@@ -1306,8 +1311,8 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"more than {round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail, or it has one take. It may match only when the lower "
 	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise a match "
 	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified. A scene that draws a MaterialVariant may not match "
-	"either, until the recorder checks a variant's own images. A scene that draws a 2022 texture pack is scored from the "
-	"recorder's takes only when each take's own log shows that pack loaded; with fewer than two such takes it is listed as "
+	"either, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, "
+	"2022 or older) is scored from the recorder's takes only when each take's own log shows it loaded; with fewer than two such takes it is listed as "
 	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are.")
 
 
@@ -1380,7 +1385,8 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
-			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a texture pack, with the recorder's takes whose own log shows the pack loaded: no other take of the recorder's scores it")
+			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
+			s.add_argument("--unchecked-notes", help="a JSON {scene key: {status, passedOlderTest, note}}: what a scene that now waits for checked textures scored on its older takes")
 			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: their misses are marked texture pending")
 			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")

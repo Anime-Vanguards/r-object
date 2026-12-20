@@ -65,19 +65,19 @@ textures (no frame clock).
 
 ### Checked textures
 
-A scene that draws a 2022 texture pack is scored from the recorder's takes only when each take's own log shows every pack the
-scene draws loaded, its MaterialVariants' images and its terrain included (`score --checked-takes`: each such scene with the
+A scene that draws a downloaded texture is scored from the recorder's takes only when each take's own log shows every texture the
+scene draws loaded: a material's, 2022 or older, its MaterialVariants' images and its terrain's (`score --checked-takes`: each such scene with the
 takes that qualify, `CHECKED_TAKES`). Its other takes never score it, whichever materials the recorder can load by then, and
 two kinds of take are never put together to make a pair. With fewer than two checked takes the scene is `unchecked`: the page
 lists it as "not recorded with checked textures" and counts it as not matching, like any case not run, so it can't raise the
-share. This is decided per scene. Takes from an ordinary Studio count as they are. A scene whose takes are checked skips the
+share. This is decided per scene. The files of the pre-2022 materials are not listed yet, so no take's log can show them loaded
+and every scene that draws one waits. Where a waiting scene was scored before, its row says what its older takes gave
+(`score --unchecked-notes`, `older` in board.json), in no count. Takes from an ordinary Studio count as they are. A scene whose takes are checked skips the
 untextured floor below, which only guesses at what their logs show.
 
 ### Takes recorded before their textures loaded
 
-This is the older rule. It still holds for Studio's takes and for the pre-2022 materials. Those load late too (2026-12-20: in two
-whole sessions Grass, Slate and Cobblestone never showed their textures), but their files are not listed yet, so no take's log can
-show them loaded.
+This is the older rule. It still holds for Studio's takes.
 
 The recorder's asset wait covered only some material packs (2026-12-19), so a take of a textured scene can be recorded
 mid-load: the same scene sharp in one take and blurred or flat in the other (Concrete 7.04 against 3.18 at close range). Such

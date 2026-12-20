@@ -58,7 +58,7 @@ const UNSCORED = {
 	uncaptured: ['fewer than two client takes of it yet', 'with fewer than two client takes yet'],
 	excluded: ['set apart for the reason on its row', 'set apart, each with its reason'],
 };
-// A scene that draws a texture pack and has no two takes whose own log shows the pack loaded: a case not run, so it counts
+// A scene that draws a downloaded texture and has no two takes whose own log shows it loaded: a case not run, so it counts
 // as not matching in every share and can never raise one (README.md "Checked textures")
 const UNCHECKED = 'unchecked';
 const UNCHECKED_REASON = 'not recorded with checked textures';
@@ -127,7 +127,8 @@ export function boardCategory(board) {
 	const waiting = board.cases.filter((c) => c.status === UNCHECKED).length;
 	const stale = board.cases.filter((c) => c.status === STALE).length;
 	const waitingLine = waiting
-		? [`${matched} scenes match, ${differs.length + stale} differ and ${waiting} wait for checked textures: each draws a texture pack and has no two recordings whose own log shows the pack loaded, so it is listed as "${UNCHECKED_REASON}" and counts as not matching.`]
+		? [`${matched} scenes match, ${differs.length + stale} differ and ${waiting} wait for checked textures: each draws a downloaded texture and has no two recordings whose own log shows it loaded, so it is listed as "${UNCHECKED_REASON}" and counts as not matching.`,
+			'The share fell when this rule began, on 2026-12-20, because those scenes now wait for a texture check. r-object draws them as it did before.']
 		: [];
 	const quality = new Set(board.cases.map((c) => c.quality ?? 21));
 	const apart = Object.keys(UNSCORED).map((status) => [status, board.cases.filter((c) => c.status === status).length]).filter(([, n]) => n);

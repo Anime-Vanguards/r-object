@@ -2,6 +2,17 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-20: pre-2022 materials wait for checked textures too
+
+Scenes: 240 match, 2,335 differ, 740 wait → 221 match, 2,312 differ, 806 wait. The share falls from 7.2 % to 6.6 % (221 of 3,339)
+because more scenes wait for a texture check; r-object draws them as it did before.
+
+- **The rule covers every downloaded texture.** Pre-2022 textures load late as well: in two whole sessions Grass, Slate and Cobblestone
+  never showed theirs. Their files are not listed yet, so no take's log can show them loaded.
+- **What moved.** 66 scenes wait: 19 matches, 24 misses, and 23 that were listed apart or not recorded twice. Each of the 43 that were
+  scored keeps its old result on its row, and 29 of those rows say that the older takes passed the older two-take texture test.
+- **One new score.** edges/zoo-333x187 has its second take, and differs.
+
 ## 2026-12-20: scenes with texture packs count only from checked takes
 
 Scenes: 252 match, 2,520 differ → 240 match, 2,335 differ, 740 wait for checked textures. The waiting scenes count as not matching, so
