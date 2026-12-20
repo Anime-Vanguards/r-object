@@ -1985,9 +1985,9 @@ struct SkyFaceImages {
 	verified: bool,
 }
 
-type EnvCacheKey = (String, String, Option<(Vec3, Vec3)>, Option<crate::scene::environment::Atmosphere>, (Vec3, Vec3), Vec3);
+type EnvCacheKey = (String, String, Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>, Option<crate::scene::environment::Atmosphere>, (Vec3, Vec3), Vec3);
 
-/// Computes `(sky_key, env_key, tint, atmosphere, glare_light, glare_tint)` identically for both
+/// Computes `(sky_key, env_key, tint, surface_tint, atmosphere, glare_light, glare_tint)` identically for both
 /// live [`Renderer::environment`] lookups and zero-VRAM [`prewarm::CpuPrewarm`].
 fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6]) -> EnvCacheKey {
 	let sky = scene.environment.sky.clone().unwrap_or_default();
@@ -2000,14 +2000,15 @@ fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::PathBuf,
 		format!("{:.4}|{:.4?}|{:.4?}|{:.4}|{glare:?}", atmosphere.haze, atmosphere.color, atmosphere.decay, atmosphere.glare)
 	});
 	let tint = environment::sky_tint(lighting.clock_time, lighting.environment_diffuse_scale);
-	let tint_key = tint.map(|tint| format!("{tint:.4?}"));
+	let surface_tint = environment::surface_tint(lighting.clock_time, lighting.environment_diffuse_scale);
+	let tint_key = tint.zip(surface_tint).map(|tints| format!("{tints:.4?}"));
 	let skybox: [String; 6] = std::array::from_fn(|index| match &sky_snaps[index] {
 		Some((_, snap)) => snap.stamp.stamp_uri(&sky.skybox[index]),
 		None => content_key(&sky.skybox[index]),
 	});
 	let sky_key = format!("{skybox:?}|{:?}", sky.skybox_orientation);
 	let key = format!("{sky_key}|{atmosphere_key:?}|{tint_key:?}");
-	(sky_key, key, tint, atmosphere, glare_light, glare_tint)
+	(sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint)
 }
 
 /// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
@@ -5617,7 +5618,7 @@ impl Renderer {
 			}
 		}
 		*untrusted += untrusted_sky.len();
-		let (sky_key, key, tint, atmosphere, glare_light, glare_tint) = environment_cache_key(scene, &sky_snaps);
+		let (sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint) = environment_cache_key(scene, &sky_snaps);
 		if let Some(maps) = self.environments.get(&key) {
 			return maps;
 		}
@@ -5654,7 +5655,7 @@ impl Renderer {
 							}
 						};
 						let stable = base.stable;
-						let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, atmosphere, glare_light, glare_tint, lighting.brightness));
+						let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, surface_tint, atmosphere, glare_light, glare_tint, lighting.brightness));
 						Ok(resources::LoadOutcome { value: maps, keep: stable, offline_fallback: false })
 					})
 				})
@@ -5702,7 +5703,7 @@ impl Renderer {
 
 	/// A Lighting's sky maps from its skybox's base ([`Renderer::environment`]).
 	#[allow(clippy::too_many_arguments)]
-	fn environment_maps(&self, sky: &crate::scene::environment::Sky, base: &SkyBase, tint: Option<(Vec3, Vec3)>, atmosphere: Option<crate::scene::environment::Atmosphere>, glare_light: (Vec3, Vec3), glare_tint: Vec3, brightness: f32) -> EnvironmentMaps {
+	fn environment_maps(&self, sky: &crate::scene::environment::Sky, base: &SkyBase, tint: Option<(Vec3, Vec3)>, surface_tint: Option<(Vec3, Vec3)>, atmosphere: Option<crate::scene::environment::Atmosphere>, glare_light: (Vec3, Vec3), glare_tint: Vec3, brightness: f32) -> EnvironmentMaps {
 		// SkyboxOrientation turns the skybox drawn and reflected, a ViewportFrame's as Lighting's: one rule.
 		// environment/skybox: "Only the skybox surfaces rotate", and a ViewportFrame's Sky "will reflect the
 		// global SkyboxOrientation values"; the one reflection it leaves unturned is an indoor one ("that
@@ -5720,10 +5721,12 @@ impl Renderer {
 			Some(tint) => light.tinted_by_halves(tint).ambient_cube(),
 			None => light.ambient_cube(),
 		};
-		let ambient = ambient_cube(tint);
-		let cube = tinted(&base.cube, tint);
+		let ambient = ambient_cube(surface_tint);
+		// the sky drawn has a tint of its own (environment::SURFACE_TINT)
+		let drawn_sky = tinted(&base.cube, tint);
+		let cube = tinted(&base.cube, surface_tint);
 		let cube = cube.as_ref();
-		let upright = base.upright.as_ref().map(|(upright, _)| tinted(upright, tint));
+		let upright = base.upright.as_ref().map(|(upright, _)| tinted(upright, surface_tint));
 		// the sky light stays the skybox's own (atmosphere-light: the sky diffuse is the same with
 		// and without haze); what is drawn and reflected is the sky through the haze
 		let hazed = atmosphere.map(|atmosphere| environment::AtmosphereSky::new(&atmosphere, ambient, glare_light, brightness, glare_tint));
@@ -5739,7 +5742,7 @@ impl Renderer {
 			(Some(_), Some(atmosphere)) => Some(environment::AtmosphereSky::new(&atmosphere, ambient_cube(None), glare_light, brightness, glare_tint)),
 			_ => None,
 		};
-		let drawn_cube = drawn.as_ref().map(|drawn| environment::atmosphere_cube(cube, drawn));
+		let drawn_cube = drawn.as_ref().map(|drawn| environment::atmosphere_cube(&drawn_sky, drawn));
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(hazed, drawn)| (hazed.light_over(drawn), *hazed));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
@@ -5750,7 +5753,7 @@ impl Renderer {
 			None => upright.as_ref().clone(),
 		});
 		let skybox = upright.as_deref().unwrap_or(cube);
-		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { cube } else { reflected });
+		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
 		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, skybox, SkyLight { cube: ambient, haze })
 	}
 

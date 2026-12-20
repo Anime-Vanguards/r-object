@@ -912,7 +912,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		return None;
 	}
 	let snaps: [Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6] = Default::default();
-	let (_sky_key, key, tint, atmosphere, glare_light, glare_tint) = super::environment_cache_key(scene, &snaps);
+	let (_sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint) = super::environment_cache_key(scene, &snaps);
 	let lighting = &scene.environment;
 	let built = super::inner_pool().install(|| -> Option<PrewarmedEnvironment> {
 		let faces_res: Vec<anyhow::Result<super::SkyFaceImages>> = sky.skybox.par_iter().map(|uri| super::decode_sky_face(assets, uri, None)).collect();
@@ -979,17 +979,19 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			Some(tint) => light_ref.tinted_by_halves(tint).ambient_cube(),
 			None => light_ref.ambient_cube(),
 		};
-		let ambient = ambient_cube(tint);
-		let cube_tinted = tinted(&cube, tint);
+		let ambient = ambient_cube(surface_tint);
+		// the sky drawn has a tint of its own (environment::SURFACE_TINT)
+		let drawn_sky = tinted(&cube, tint);
+		let cube_tinted = tinted(&cube, surface_tint);
 		let cube_ref = cube_tinted.as_ref();
-		let upright_tinted = upright.as_ref().map(|(u, _)| tinted(u, tint));
+		let upright_tinted = upright.as_ref().map(|(u, _)| tinted(u, surface_tint));
 		let hazed = atmosphere.map(|atm| environment::AtmosphereSky::new(&atm, ambient, glare_light, lighting.brightness, glare_tint));
 		let shown = hazed.as_ref().map(|h| environment::atmosphere_cube(cube_ref, h));
 		let drawn = match (tint, atmosphere) {
 			(Some(_), Some(atm)) => Some(environment::AtmosphereSky::new(&atm, ambient_cube(None), glare_light, lighting.brightness, glare_tint)),
 			_ => None,
 		};
-		let drawn_cube = drawn.as_ref().map(|d| environment::atmosphere_cube(cube_ref, d));
+		let drawn_cube = drawn.as_ref().map(|d| environment::atmosphere_cube(&drawn_sky, d));
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(h, d)| (h.light_over(d), *h));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(environment::AtmosphereSky::shader_params);
 		let reflected = shown.as_ref().unwrap_or(cube_ref);
@@ -998,7 +1000,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			None => u.as_ref().clone(),
 		});
 		let skybox = upright_tinted.as_deref().unwrap_or(cube_ref);
-		let drawn_final = drawn_cube.as_ref().unwrap_or(if tint.is_some() { cube_ref } else { reflected });
+		let drawn_final = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
 
 		let sky_halves = PrewarmedHalves::from_raw(super::cube_to_halves(drawn_final, None), compress);
 		let haze_sky = haze.as_ref().map(|(_, h)| h);
