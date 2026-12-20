@@ -2,6 +2,22 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-20: drawn again on r-object 6a9d6486, with new recordings of GUI scenes and figures
+
+Scenes: 221 match, 2,107 differ, 1,012 wait → 239 match, 2,231 differ, 869 wait. The share rises from 6.6 % to 7.2 % (239 of 3,339).
+
+- **A newer r-object.** Every scene is drawn with r-object 6a9d6486, r-engine 09eafd92 and r-interface 48d89578. 15 scenes start matching
+  and 2 stop (materials/Granite-floor-grazing, banding/point-wall-r40-b2). Over the 2,044 scenes scored both times against the same
+  client, the pixels past the floor fall from 9.4 % to 8.1 % on average: 371 scenes are better by a point or more, 30 are worse.
+- **What got worse.** Mostly midnight walls lit by the sky alone, with the exposure raised (banding/dark-exposure3: 41 % → 91 %): they
+  are now 1-3 levels too red. Of the 232 midnight scenes, 165 are better and 18 worse. Some grazing material floors are darker than before.
+- **Avatars and characters.** 138 scenes leave the waiting list: they have two takes from an ordinary Studio, with every texture
+  confirmed loaded. 3 match. Studio's Edit mode draws no names or health bars, so scenes showing those still wait.
+- **First scenes with checked textures.** 5 scenes have two takes whose own logs show their textures loaded: 2 match, 3 differ.
+- **GUI scenes.** 283 are scored against new takes with Roblox's own top bar in the picture, and its player list and chat off, as r-object
+  draws them. None matches yet.
+- **Set apart.** mesh-parts/mesh-sphere-Metal would match now, but its takes' texture cannot be confirmed.
+
 ## 2026-12-20: materials set in a scene's own script count for the texture check
 
 Scenes: 221 match, 2,312 differ, 806 wait → 221 match, 2,107 differ, 1,012 wait. The share stays at 6.6 % (221 of 3,340).
