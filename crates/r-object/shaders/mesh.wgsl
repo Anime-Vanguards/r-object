@@ -901,6 +901,9 @@ fn shading_term(bit: u32) -> bool {
 // A normal map's bytes go from -1 at 0 through exactly 0 at 127
 const NORMAL_RANGE: f32 = 255.0 / 127.0;
 
+// The channels a local light blacks out at the fragment (LightShare.blackout): `shade_surface` leaves them for `shade`
+var<private> blacked_out: vec3<f32> = vec3<f32>(0.0);
+
 fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool) -> vec4<f32> {
 	let instance = instances[input.instance];
 	// the level's shading here: how much of the high-quality shading, and whether the lowest
@@ -1445,8 +1448,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 		color += instance.material.rgb * colour_map * emissive_texel;
 	}
-	// a local light's Color channel it cannot light with leaves that channel black, whatever else lights the point
-	color = select(color, vec3<f32>(0.0), local.blackout > vec3<f32>(0.5));
+	blacked_out = local.blackout;
 	return vec4<f32>(color, alpha);
 }
 
@@ -1498,7 +1500,10 @@ fn shade(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool
 	} else if (frame.fog.z > 0.5) {
 		shaded = vec4<f32>(linear_fog(frame, input.world_position, shaded.rgb, 0.0), shaded.a);
 	}
-	return vec4<f32>(min(shaded.rgb, vec3<f32>(EXPOSED_CAP / frame.environment.z)), shaded.a);
+	// a local light's Color channel it cannot light with leaves that channel black, whatever else lights the point and
+	// however much haze lies before it
+	let shown = select(shaded.rgb, vec3<f32>(0.0), blacked_out > vec3<f32>(0.5));
+	return vec4<f32>(min(shown, vec3<f32>(EXPOSED_CAP / frame.environment.z)), shaded.a);
 }
 
 // The scene target holds √x (Roblox blends in its gamma-2 space: a transparent surface over a

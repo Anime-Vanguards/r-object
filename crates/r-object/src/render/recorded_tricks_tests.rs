@@ -17,7 +17,7 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 /// The board's `lamp` scene (tricks.py `light_cases`): the board's floor and a 1 x 3 x 1 block, a grey panel 6 studs up with
 /// a SpotLight of Range 14, Brightness 5, Angle 60 facing down in `color`, under the board's daylight (scenes/_board.luau
 /// `board.LIGHTING`).
-fn spot_lamp(color: [f32; 3]) -> Scene {
+fn spot_lamp(color: [f32; 3], effects: Vec<InstanceBuilder>) -> Scene {
 	let mut model = ModelBuilder::new("Recorded");
 	let mut part = |size: [f32; 3], at: [f32; 3], color: [u8; 3]| model.part(&PartSpec { name: "Part".into(), cframe: Affine3A::from_translation(at.into()), size: size.into(), color, material: 272, ..Default::default() });
 	part([64.0, 1.0, 64.0], [0.0, -0.5, 0.0], [163, 163, 163]);
@@ -29,16 +29,16 @@ fn spot_lamp(color: [f32; 3]) -> Scene {
 	model.child(panel, light);
 	let root = model.dom.root_ref();
 	let properties = [("ClockTime", Variant::from(14.5f32)), ("GeographicLatitude", 38.0f32.into()), ("Brightness", 2.0f32.into()), ("Ambient", Color3::new(0.25, 0.25, 0.25).into()), ("OutdoorAmbient", Color3::new(0.5, 0.5, 0.5).into()), ("GlobalShadows", true.into()), ("ShadowSoftness", 0.2f32.into())];
-	model.child(root, lighting(&properties, vec![]));
+	model.child(root, lighting(&properties, effects));
 	crate::scene::extract::extract(&model.into_document())
 }
 
 fn negative() -> Scene {
-	spot_lamp([-1.0, -1.0, -1.0])
+	spot_lamp([-1.0, -1.0, -1.0], vec![])
 }
 
 fn huge() -> Scene {
-	spot_lamp([1e30, 1e30, 1e30])
+	spot_lamp([1e30, 1e30, 1e30], vec![])
 }
 
 /// tricks.py LIGHT_VIEW
@@ -64,4 +64,16 @@ fn recorded_spot_light_color_below_zero() {
 #[test]
 fn recorded_spot_light_color_past_what_decodes() {
 	assert_recorded_at(&HUGE, &FOOTPRINT.map(|point| (point, [0.0; 3])));
+}
+
+fn negative_in_haze() -> Scene {
+	spot_lamp([-1.0, -1.0, -1.0], vec![InstanceBuilder::new("Atmosphere").with_properties([("Density", 0.5f32), ("Haze", 2.0)])])
+}
+
+static NEGATIVE_IN_HAZE: Recorded = Recorded::new(Vec3::new(7.0, 6.0, 9.0), Vec3::new(0.0, 1.0, 0.0), 55.0, negative_in_haze);
+
+/// An Atmosphere's haze doesn't lift what a light blacks out. Waits for its own recording (scene tricks/spot-color-negative-haze).
+#[test]
+fn a_blackout_shows_through_haze() {
+	assert_recorded_at(&NEGATIVE_IN_HAZE, &FOOTPRINT.map(|point| (point, [0.0; 3])));
 }
