@@ -11,7 +11,7 @@ static DECALS_TEXTURES: Shot = Shot::installed("audit-decals-textures", [0.0, 18
 /// Decides "NormalId.Top (FaceInstance.Face)". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 6 points differ, most square 3: 6.4 too bright"]
+#[ignore = "known failing: 1 of its 6 points differs, square 3: 2.4 too bright"]
 fn decals_textures_normalid_top_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
 		([335, 418], [232.0, 238.0, 242.0]),
@@ -93,7 +93,7 @@ fn decals_textures_normalid_right_faceinstance_face() {
 /// Decides "Decal.Color3 red". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 6 of its 6 points differ, most square 6: 25.5 too bright"]
+#[ignore = "known failing: 6 of its 6 points differ, most square 2: 4.0 too bright"]
 fn decals_textures_decal_color3_red() {
 	DECALS_TEXTURES.shows(&[
 		([114, 676], [232.0, 66.125, 72.4375]),
@@ -137,7 +137,7 @@ fn decals_textures_decal_zindex_over_a_second_decal() {
 /// square 3; square 4. Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: 2 of its 4 points differ, most square 2: 8.8 too dark"]
+#[ignore = "known failing: 2 of its 4 points differ, most square 3: 2.3 too dark"]
 fn decals_textures_texture_studspertileu_v_1() {
 	DECALS_TEXTURES.shows(&[
 		([1583, 689], [231.0, 237.0, 242.0]),

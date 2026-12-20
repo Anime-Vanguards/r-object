@@ -21,8 +21,9 @@ fn part_shapes_trusspart_style_alternatingsupports() {
 	]);
 }
 
-/// Decides "TrussPart.Style BridgeStyleSupports". Points: top crossbar; second crossbar; third crossbar; front left post.
-/// Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Decides "TrussPart.Style BridgeStyleSupports". About Enum.Style.BridgeStyleSupports as TrussPart.Style. Points: top crossbar;
+/// second crossbar; third crossbar; front left post. Recording:
+/// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
 #[test]
 fn part_shapes_trusspart_style_bridgestylesupports() {
 	PART_SHAPES.shows(&[
