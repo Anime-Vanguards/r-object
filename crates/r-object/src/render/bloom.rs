@@ -180,9 +180,13 @@ impl Bloom {
 /// radius, one whole level stays: beside a cyan Neon cube under a BloomEffect of Size 8 and Threshold 0.8 in a 644 x 404
 /// view (a 3 px radius: the scene board's `neon/bloom-1-8-0.8`, recorded with our own automation tool) the light is 1.74
 /// at 0-1 px out, 0.73 at 1-2, 0.31 at 2-3 and the floor's own 0.20 from 3 px on, as one level gives (1.88 / 0.80 / 0.33 /
-/// 0.20); 0.71 of one gives 1.46 / 0.64 / 0.29, and the radius held at 6 px, as before, reached 12 px. Checked on the four
-/// board fuzz scenes of Size 4 to 9, pixels past the board's floor with 6 px, 0.7 of a level or less, and one level:
-/// fuzz-20 91.16 / 90.90 / 9.55 %, -11 4.18 / 1.57 / 1.54, -21 14.45 / 14.02 / 13.93, -28 8.23 / 7.64 / 7.05.
+/// 0.20); 0.71 of one gives 1.46 / 0.64 / 0.29, and the radius held at 6 px, as before, reached 12 px. The same recording tool's
+/// takes of a 2-stud Neon block in a 196 x 236 picture (the board's side set `neon-tiny`, a 3.9 px radius) read 181, 16, 12, 9 of
+/// 255 in blue at 1-4 px past its edge, one level 181, 22, 17, 12, the 6 px radius 219, 159, 135, 108. On main 6a9d6486 the board's
+/// 15 scenes under 6 px, pixels past its floor with 6 px and with one level: neon/fuzz-20 91.20 -> 6.90 %, bloom-1-8-0.8 18.46 ->
+/// 1.49, post/fuzz-12 4.86 -> 1.97, neon/fuzz-11 4.05 -> 1.26, fuzz-28 2.10 -> 1.00, post/bloom-2-8-1.5 4.00 -> 3.32, neon/fuzz-12
+/// 2.12 -> 1.54, post/fuzz-26 1.25 -> 0.79, neon/fuzz-21 4.70 -> 4.25, fuzz-10 0.84 -> 0.49, the other five unchanged; the 187
+/// scenes matching there all still match.
 /// Whether the 56 px end holds the radius, as here, or the Size before the picture's size comes in
 /// is not measured.
 fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; 5] {
