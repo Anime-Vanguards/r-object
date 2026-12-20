@@ -244,6 +244,8 @@ mod recorded_scenes;
 #[cfg(test)]
 mod recorded_adornments_tests;
 #[cfg(test)]
+mod recorded_beams_tests;
+#[cfg(test)]
 mod recorded_effects_tests;
 #[cfg(test)]
 mod recorded_far_tile_tests;
