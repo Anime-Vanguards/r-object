@@ -1757,8 +1757,14 @@ fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool
 // nearer than the far half where its samples pushed down land). Transparent parts, particles, beams
 // and other Glass behind it do not show (glass-compose: each hidden on the half behind the pane, an
 // opaque Neon block seen whole), so it replaces what is behind it.
-const GLASS_REFRACTION: f32 = 0.9;
-const GLASS_REFRACTION_POWER: f32 = 0.72;
+// Up to Transparency 1 the push is now k = 0.81 (1 - T²) (z / 10)^0.35, z the view depth of the Glass in studs, in place of the
+// 0.9 (1 - T)^0.72 above, and GLASS_OFF_AXIS 0.97 in place of 0.82. What is seen through flat panes 12 to 14 studs off sat up to 1.5 px
+// too near the middle and the push was too strong at 5 to 8. Fitted on 11 scene board cases (glass/Glass-Block-* and -Ball-*, cross/neon-behind-
+// glass-t*, composite/shop-day and room-outside-day, color/Glass-transparency-0.5; studio-automation sim-53d9d2c): 0.855 of the mean error,
+// none over 1.011 times. With a power of 1 - T in place of 1 - T² no setting kept all of them within 5 %. Checked on 123 other cases: 38
+// closer, 8 further.
+const GLASS_REFRACTION: f32 = 0.81;
+const GLASS_REFRACTION_DEPTH: f32 = 0.35;
 const GLASS_REFRACTION_FALLOFF: f32 = 0.25;
 const GLASS_PAST: f32 = 2.36;
 const GLASS_PAST_LOW_GROWTH: f32 = 0.32;
@@ -1770,7 +1776,7 @@ const GLASS_PAST_FALLOFF: f32 = 0.15;
 const GLASS_PAST_FALLOFF_MAX: f32 = 3.5;
 const GLASS_REACH: f32 = 0.18;
 const GLASS_REACH_CENTRE: f32 = 0.25;
-const GLASS_OFF_AXIS: f32 = 0.82;
+const GLASS_OFF_AXIS: f32 = 0.97;
 
 // From T = 0.5 up Glass multiplies the radiance behind by mix(c, 1, 2T - 1) per channel, c its
 // colour (0..1 as stored), and adds no surface (material-glass: 5-stud panes over coloured stripes,
@@ -1823,7 +1829,9 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	let forward = normalize(vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w));
 	let across = glass_normal - forward * dot(glass_normal, forward);
 	let past = max(t - 1.0, 0.0);
-	var strength = GLASS_REFRACTION * pow(max(1.0 - t, 0.0), GLASS_REFRACTION_POWER);
+	// (frame.fog.w: how far behind its place an orthographic camera is drawn from)
+	let depth = max(abs(dot(input.world_position - frame.camera_position.xyz, forward)) - frame.fog.w, 0.1);
+	var strength = GLASS_REFRACTION * max(1.0 - t * t, 0.0) * pow(depth / 10.0, GLASS_REFRACTION_DEPTH);
 	var falloff = GLASS_REFRACTION_FALLOFF;
 	if (t > 1.0) {
 		// glass-highlight's law up to T 4, where the bubbles' meets it

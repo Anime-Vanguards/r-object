@@ -201,6 +201,29 @@ fn glass_fades_into_the_fog() {
 	}
 }
 
+/// The farther a Glass pane, the more it pushes what is behind it: a pane turned 30 degrees before a black and white wall, drawn equally large
+/// from 8 and from 30 studs, moves the wall's edge (30 / 8)^0.35 = 1.59 times as far from 30. Before, as far from either.
+#[test]
+fn glass_pushes_what_is_behind_it_farther_from_afar() {
+	let bench = Bench::new("push-depth");
+	let size = 512u32;
+	let mut model = ModelBuilder::new("Pane");
+	for (side, color) in [(-1.0f32, [0u8; 3]), (1.0, [255; 3])] {
+		model.part(&PartSpec { name: "Half".into(), cframe: Affine3A::from_translation(Vec3::new(side * 20.0, 0.0, 6.0)), size: Vec3::new(40.0, 40.0, 0.5), color, material: SMOOTH_PLASTIC, cast_shadow: false, ..Default::default() });
+	}
+	model.part(&PartSpec { name: "Pane".into(), cframe: Affine3A::from_rotation_y(30f32.to_radians()), size: Vec3::new(6.0, 6.0, 0.2), color: [255, 255, 255], material: GLASS, transparency: 0.5, cast_shadow: false, ..Default::default() });
+	let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
+	// the picture is 8 studs across at the pane, 64 px a stud; how far the edge is from the middle, where the wall has it
+	let pushed = |distance: f32| {
+		let image = bench.image(&scene, [0.0, 0.0, -distance], [0.0; 3], 2.0 * (4.0 / distance).atan().to_degrees(), size, size, None);
+		let white = (size / 2 - 96..size / 2 + 96).filter(|x| pixel(&image, size, *x, size / 2)[0] > 90.0).count();
+		(white as f32 - 96.0).abs()
+	};
+	let (near, far) = (pushed(8.0), pushed(30.0));
+	assert!(near > 8.0, "the pane moves the edge from 8 studs: {near} px");
+	assert!((1.4..1.8).contains(&(far / near)), "from 30 studs {far} px against {near} from 8");
+}
+
 /// What Glass shows behind it moves off the view's axis (a pane facing the camera 10 studs aside moves the
 /// stripes behind it, where before nothing moved), and nothing moves below graphics quality level 16 (a Ball
 /// over stripes shows them as they are beside it). The client under a black sky (views pane-aside-10, ball-stripes-l21,
