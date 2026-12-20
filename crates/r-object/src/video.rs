@@ -4114,6 +4114,79 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
+	/// A camera track key's `fov` is the vertical field of view, Roblox's Camera.FieldOfView, which r-engine's camera.json records
+	/// and its WorldToViewportPoint projects with: a 1-stud cube 4 studs above the view's axis and 20 ahead is drawn centred
+	/// within a pixel of `(0.5 - 0.2 / (2 tan(fov / 2)))` of the way down, 0.2586 of the frame at 45 degrees and 0.3572 at 70, the rows r-engine's
+	/// camera gives the cube's centre (0.2586 and 0.3572 of a 1920 x 1080 view). Read as a horizontal angle over a 16:9 frame,
+	/// 45 degrees would put it at 0.0709 and 70 at 0.2462. A fixed camera with the same `fov` draws it on the same rows.
+	#[test]
+	fn a_camera_tracks_field_of_view_is_vertical() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use glam::Affine3A;
+		let state = std::env::temp_dir().join(format!("r-object-track-fov-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let mut model = ModelBuilder::new("Scene");
+		model.part(&PartSpec { name: "Marker".into(), size: Vec3::ONE, cframe: Affine3A::from_translation(Vec3::new(0.0, 4.0, -20.0)), color: [255, 0, 0], material: 288, cast_shadow: false, ..Default::default() });
+		let input = state.join("scene.rbxm");
+		std::fs::write(&input, model.to_rbxm().unwrap()).unwrap();
+		let level = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+		let (width, height) = (320u32, 180u32);
+		let job = |out: &str, camera: CameraSpec, track: Option<Vec<CameraKey>>, times: Vec<f32>| VideoJob {
+			input: input.display().to_string(),
+			select: None,
+			out: Some(state.join(out)),
+			view: ViewRequest { width, height, camera, background: crate::render::Background::Color([0.0; 3]), bloom: false, ..Default::default() },
+			name: default_name(),
+			playback: None,
+			playback_file: None,
+			playback_overlay: None,
+			start: 0.0,
+			duration: 0.0,
+			fps: 60.0,
+			speed: 1.0,
+			times: Some(times),
+			orbit: 0.0,
+			format: VideoFormat::Png,
+			sheet: 0,
+			materials_from: None,
+			lighting_from: None,
+			map: None,
+			frame: None,
+			focus: None,
+			ffmpeg: None,
+			camera_track: track,
+			keep_default_camera: false,
+			sheet_first: false,
+			copies: Vec::new(),
+			relative_to: None,
+			nvenc: None,
+		};
+		let scenes = SceneCache::default();
+		let centre = |dir: &str, frame: usize| {
+			let (w, _, rgba) = output::decode_png(&state.join(dir).join(format!("frames/{frame:04}.png"))).unwrap();
+			let red: Vec<(f32, f32)> = rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[0] > 128 && p[1] < 64 && p[2] < 64).map(|(i, _)| ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5)).collect();
+			assert!(!red.is_empty(), "{dir} frame {frame}: the marker is drawn");
+			let n = red.len() as f32;
+			(red.iter().map(|p| p.0).sum::<f32>() / n / width as f32, red.iter().map(|p| p.1).sum::<f32>() / n / height as f32)
+		};
+		let expected = |fov: f32| 0.5 - 0.2 / (2.0 * (fov.to_radians() * 0.5).tan());
+		let track = vec![CameraKey { at: 0.0, cframe: level, fov: 45.0 }, CameraKey { at: 1.0, cframe: level, fov: 70.0 }];
+		run(&renderer, &scenes, &job("track", CameraSpec::default(), Some(track), vec![0.5, 1.5]), None).unwrap();
+		for (frame, fov) in [(0, 45.0f32), (1, 70.0)] {
+			let (x, y) = centre("track", frame);
+			assert!((x - 0.5).abs() < 1.0 / width as f32, "track at {fov} degrees: across {x}");
+			assert!((y - expected(fov)).abs() < 1.0 / height as f32, "track at {fov} degrees: down {y:.4}, the vertical angle puts it at {:.4}", expected(fov));
+			run(&renderer, &scenes, &job(&format!("fixed{fov}"), CameraSpec::CFrame { components: level, fov, near: None }, None, vec![0.0]), None).unwrap();
+			let fixed = centre(&format!("fixed{fov}"), 0);
+			assert!((fixed.1 - y).abs() < 0.25 / height as f32, "a fixed camera at {fov} degrees: down {:.4}, the track {y:.4}", fixed.1);
+		}
+		drop(renderer);
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
 	#[test]
 	fn camera_track_skips_leading_engine_default_unless_kept_or_authored() {
 		let default_cf = default_camera_cframe();
