@@ -1417,10 +1417,15 @@ fn read_material_service(document: &Document, service: &Instance) -> Materials {
 	materials
 }
 
+/// The materials that take no variant: Neon, Glass and ForceField. A client loads a MaterialVariant saved with one of them as its
+/// BaseMaterial as a variant of Plastic (read back in a running client, 3d-surface/audit-variant-bases/2026-12-20-130311-0c7f0c), so a
+/// part of that material finds no variant of the name and draws the material itself.
+const NO_VARIANTS: [u32; 3] = [288, 1568, 1584];
+
 fn read_material_variant(instance: &Instance) -> MaterialVariant {
 	MaterialVariant {
 		name: instance.name.clone(),
-		base_material: props::enum_value(instance, "BaseMaterial", 256),
+		base_material: Some(props::enum_value(instance, "BaseMaterial", 256)).filter(|base| !NO_VARIANTS.contains(base)).unwrap_or(256),
 		color_map: props::content(instance, &["ColorMapContent", "ColorMap"]),
 		normal_map: props::content(instance, &["NormalMapContent", "NormalMap"]),
 		metalness_map: props::content(instance, &["MetalnessMapContent", "MetalnessMap"]),
@@ -1522,6 +1527,24 @@ mod tests {
 		dom.insert(root, InstanceBuilder::new("Part"));
 		let model = super::super::load::Document::new(dom);
 		assert!(!model.is_place && super::extract(&model).materials.use_2022 && super::materials(&model).use_2022, "a model keeps the 2022 materials");
+	}
+
+	/// A variant saved with Neon, Glass or ForceField as its BaseMaterial is one of Plastic, as a client loads it
+	/// (studio-automation 3d-surface/audit-variant-bases/2026-12-20-130311-0c7f0c: its BaseMaterial reads Plastic), so only a
+	/// Plastic part finds it; a variant of Wood stays Wood's.
+	#[test]
+	fn neon_glass_and_forcefield_take_no_variant() {
+		let (plastic, wood) = (256, 512);
+		for (saved, loaded) in [(288, plastic), (1568, plastic), (1584, plastic), (wood, wood)] {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let service = dom.insert(root, InstanceBuilder::new("MaterialService"));
+			dom.insert(service, InstanceBuilder::new("MaterialVariant").with_name("Own").with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(saved)));
+			let materials = super::materials(&super::super::load::Document::new(dom));
+			for part in [288, 1568, 1584, plastic, wood] {
+				assert_eq!(materials.variant(part, "Own").is_some(), part == loaded, "a variant saved for {saved}, on a part of {part}");
+			}
+		}
 	}
 
 	use crate::scene::Geometry;
