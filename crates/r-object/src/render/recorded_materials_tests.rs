@@ -29,7 +29,6 @@ fn materials_realistic_2022_material_plastic_lightingstyle_realistic_2022_materi
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.5 too bright"]
 fn materials_realistic_2022_material_smoothplastic_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([894, 526], [186.25, 199.0, 211.0]),
@@ -60,7 +59,6 @@ fn materials_realistic_2022_material_neon_lightingstyle_realistic_2022_materials
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, left: 2.4 too dark"]
 fn materials_realistic_2022_material_woodplanks_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([1411, 526], [148.875, 163.5, 176.5]),
@@ -302,7 +300,6 @@ static MATERIALS_REALISTIC_PRE_2022: Shot = Shot::installed("audit-materials-rea
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.2 too bright"]
 fn materials_realistic_pre_2022_material_plastic_lightingstyle_realistic_pre_2022_materials() {
 	MATERIALS_REALISTIC_PRE_2022.shows(&[
 		([722, 526], [188.9375, 200.125, 212.0]),
@@ -318,7 +315,6 @@ fn materials_realistic_pre_2022_material_plastic_lightingstyle_realistic_pre_202
 /// top, front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.5 too bright"]
 fn materials_realistic_pre_2022_material_smoothplastic_lightingstyle_realistic_pre_2022_materials() {
 	MATERIALS_REALISTIC_PRE_2022.shows(&[
 		([894, 526], [186.25, 199.0, 211.0]),
