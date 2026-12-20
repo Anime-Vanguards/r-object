@@ -340,3 +340,40 @@ fn unions_negateoperation_in_edit_mode() {
 		([1157, 992], [114.0, 130.5, 158.0]),
 	]);
 }
+
+static MESH_CSG_UVS: Shot = Shot::installed("audit-mesh-csg-uvs", [0.0, 12.0, 22.0], [0.0, 2.5, 0.0], 50.0);
+
+/// Decides "A mesh cube minus a block". About a MeshPart that GeometryService made from a textured mesh and a part, whose page
+/// (parts/solid-modeling) says "The UVs of the main part's mesh are used. Since Roblox does not currently have multi-material
+/// support, the UVs of faces originating from the other parts are given UVs of (0, 0). For best results, ensure pixel (0, 0)
+/// of your texture has a reasonable color." Points: the step's lower top (the block's face), left; the step's lower top (the
+/// block's face), right; the cube's own top, blue; the cube's own top, yellow; the cube's own front, blue; the cube's own
+/// front, yellow. Recording: automation/3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256. Needs Roblox's default sky
+/// from an install.
+#[test]
+fn mesh_csg_uvs_a_mesh_cube_minus_a_block() {
+	MESH_CSG_UVS.shows(&[
+		([1378, 814], [195.0, 166.0, 133.0]),
+		([1502, 814], [195.0, 165.75, 133.0]),
+		([1340, 683], [43.1875, 105.3125, 234.0]),
+		([1540, 683], [222.0, 219.0, 93.0625]),
+		([1332, 942], [17.0, 56.5625, 211.0]),
+		([1548, 942], [166.5625, 181.5625, 42.1875]),
+	]);
+}
+
+/// Decides "A mesh cube joined with a block". About a MeshPart that GeometryService made from a textured mesh and a part,
+/// whose page (parts/solid-modeling) says "The UVs of the main part's mesh are used. Since Roblox does not currently have
+/// multi-material support, the UVs of faces originating from the other parts are given UVs of (0, 0). For best results, ensure
+/// pixel (0, 0) of your texture has a reasonable color." Points: the block's top, at (0, 0); the block's front, at (0, 0); the
+/// cube's own front, blue; the cube's own front, yellow. Recording:
+/// automation/3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256. Needs Roblox's default sky from an install.
+#[test]
+fn mesh_csg_uvs_a_mesh_cube_joined_with_a_block() {
+	MESH_CSG_UVS.shows(&[
+		([2130, 578], [196.0, 173.9375, 150.625]),
+		([2148, 668], [131.0, 119.6875, 91.0]),
+		([2026, 942], [20.0, 58.0625, 211.0]),
+		([2242, 942], [167.0, 182.0, 43.75]),
+	]);
+}

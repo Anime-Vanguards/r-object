@@ -938,6 +938,14 @@
 				"SpotLight.Color below 0",
 				"SpotLight.Color past what decodes"
 			]
+		},
+		{
+			"probe": "3d-surface/audit-mesh-csg-uvs",
+			"page": "meshes",
+			"cases": [
+				"A mesh cube minus a block",
+				"A mesh cube joined with a block"
+			]
 		}
 	]
 }
