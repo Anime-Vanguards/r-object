@@ -7581,7 +7581,7 @@ impl Renderer {
 				model: model.to_cols_array_2d(),
 				normal_matrix: normal_matrix.to_cols_array_2d(),
 				color: [base.x, base.y, base.z, opacity],
-				params: [params.roughness, params.metalness, reflectance, emissive],
+				params: [if part_texture { materials::own_texture_roughness(part.material, params.roughness) } else { params.roughness }, params.metalness, reflectance, emissive],
 				size: [drawn_size.x, drawn_size.y, drawn_size.z, studs_per_tile],
 				flags: [
 					if unlit && adorned.facing {

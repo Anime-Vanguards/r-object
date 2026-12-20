@@ -135,6 +135,18 @@ pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.62;
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 
+/// The roughness of a MeshPart or SpecialMesh that its own texture draws (TextureID, TextureId), by its `Enum.Material`, `own` being
+/// the material's: over SmoothPlastic the image shines sharper than the part's 0.4, as a Decal's over it does, at the same value
+/// ([`DECAL_ROUGHNESS_SMOOTH`], fitted apart from this). On the textured mesh cubes of studio-automation
+/// `3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256` the sky's reflection was too weak the more a face turns from the camera: their
+/// tops 11 of 255 low in blue at 0.4, at 0.25 every recorded point within 1.2 (3.7 at 0.3, 5.4 at 0.15), and their steep sides, not in the
+/// fit, 22 low -> 1. The scene board's five textured SpecialMeshes on SmoothPlastic (sim-53d9d2c, not in the fit either) all come closer,
+/// 12.95 -> 12.39 % of their pixels past its rule summed (12.46 at 0.2, 12.46 at 0.3). Over the other materials it isn't recorded, and
+/// keeps the part's own.
+pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
+	if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own }
+}
+
 /// How much wider a PointLight's or SpotLight's highlight is than the material's own lobe, as an addition to the
 /// lobe's width α = roughness² (shaders/mesh.wgsl `local_light`, which mirrors it): SmoothPlastic shines as if at
 /// √(0.4² + 0.055) = 0.46 under them. The sun's highlight on a part with no textures is nearly as wide at
@@ -780,6 +792,17 @@ fn foil_lobe() -> (f32, f32) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A mesh's own texture shines over SmoothPlastic as a Decal's image does, and over any other material as the material
+	#[test]
+	fn a_meshs_own_texture_shines_over_smooth_plastic_as_a_decal_does() {
+		for material in [256, 272, 512, 1088, 1312] {
+			let own = params(material).roughness;
+			let want = if material == 272 { decal_shine(272, true).0 } else { own };
+			assert_eq!(own_texture_roughness(material, own), want, "material {material}");
+		}
+		assert!(own_texture_roughness(272, params(272).roughness) < params(272).roughness);
+	}
 
 	#[test]
 	fn every_textured_material_has_its_documented_maps() {
