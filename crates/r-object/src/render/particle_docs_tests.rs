@@ -365,7 +365,7 @@ fn spread_half_way(property: &str, value: f32, envelope: f32, read: impl Fn(&Par
 fn a_particles_size_takes_one_draw_for_all_its_envelopes_as_studio_does() {
 	let [mean, deviation, least, most] = spread_half_way("Size", 0.5, 0.4, |particle| particle.size);
 	assert!((mean - 0.5).abs() < 0.02 && (deviation - 0.231).abs() < 0.01, "mean {mean}, deviation {deviation}");
-	assert!(least >= 0.1 - 1e-4 && least < 0.11 && most <= 0.9 + 1e-4 && most > 0.89, "from {least} to {most}");
+	assert!((0.1 - 1e-4..0.11).contains(&least) && most <= 0.9 + 1e-4 && most > 0.89, "from {least} to {most}");
 }
 
 /// ParticleEmitter.Transparency: "For any NumberSequenceKeypoint with a non-zero envelope value, a random value in the envelope range is
