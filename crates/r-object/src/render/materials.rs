@@ -357,8 +357,10 @@ pub struct BuiltInTextures {
 	pub normal_falloff: (f32, f32),
 	/// A lobe widening with the view depth where the pack has no roughness map: (roughness at depth 0, the GGX
 	/// width α = roughness²'s growth per stud of depth); growth 0: the material's roughness at every depth (2022
-	/// Foil: FOIL_LOBE). Where the pack has a roughness map: (its pull toward the material's own roughness, 0), the
-	/// shader's roughness mix(map, the material's, pull); 0 the map alone ([`ROUGHNESS_MAP_PULL`]).
+	/// Foil: FOIL_LOBE).
+	/// (A pack's roughness map is read as it is. Pulling it 0.3 toward the material's own roughness made sunlit tops nearer Studio's
+	/// and floors seen low, which reflect the sky, further off; for the sun's and lamps' highlights alone it was worse still:
+	/// the scene board's materials scenes, pixels past the limit summed, 1,542 as it is, 1,577 and 1,586.)
 	pub lobe: (f32, f32),
 }
 
@@ -679,12 +681,6 @@ pub fn untextured_level(material: u32, use_2022: bool) -> f32 {
 /// The textures a built-in material shows in a place with or without the 2022 materials. One without maps of its own before
 /// them shows the same in both ([`MAPS_PRE2022`]).
 pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTextures> {
-	// every pack with a roughness map pulls it toward the material's roughness (ROUGHNESS_MAP_PULL; 2022 Foil has none and keeps
-	// its depth lobe)
-	built_in_textures_unpulled(material, use_2022).map(|textures| if textures.maps[3].is_some() { BuiltInTextures { lobe: (ROUGHNESS_MAP_PULL, 0.0), ..textures } } else { textures })
-}
-
-fn built_in_textures_unpulled(material: u32, use_2022: bool) -> Option<BuiltInTextures> {
 	if use_2022 || !MAPS_PRE2022.iter().any(|(value, _)| *value == material) {
 		MAPS_2022.iter().any(|(value, _)| *value == material).then(|| {
 			let textures = current(material);
@@ -711,17 +707,6 @@ fn built_in_textures_unpulled(material: u32, use_2022: bool) -> Option<BuiltInTe
 		})
 	}
 }
-
-/// How far every built-in pack's roughness map is pulled toward its material's own roughness (Metal 0.35, DiamondPlate 0.4,
-/// CorrodedMetal 0.7, the rest 0.75 unless listed in [`params`]): r-object read the maps too far apart, so sunlit faces took
-/// too little or too much of the sun's highlight wherever the map strays from the material's roughness.
-/// Fitted on Studio Edit's 2022 Metal block (3d-surface/audit-materials-realistic-2022, takes 2-6), whose top read 6.4 / 4.8 /
-/// 3.1 of 255 too dark (-0.1 / 0.0 / 0.3 so). Checked, unfitted, on: the same scene's DiamondPlate top 12.6 too dark -> 6.8 and
-/// CorrodedMetal 5.8 too bright -> 3.9; Studio Edit's 16-stud DiamondPlate block 12.4 -> 9.2; the non-metal packs at the same
-/// pull on Studio Edit's group 1 (with Rubber's own F0, RUBBER_F0): CeramicTiles now matches under Realistic with and without
-/// the 2022 materials and under Soft without them, and no case stops matching (34 -> 38 with Metal); the board's materials
-/// groups (28 match before and after) and 150 scenes that match on main, none lost.
-pub const ROUGHNESS_MAP_PULL: f32 = 0.3;
 
 /// `R_OBJECT_TUNE_FOIL_NORMAL=<strength>,<depth>,<power>`: Foil's normal strength law in either generation, for fits.
 fn tune_foil_normal() -> Option<(f32, (f32, f32))> {
@@ -884,24 +869,6 @@ mod tests {
 		assert_eq!(lobe(1072, false).1, 0.0);
 		for material in [1056, 1088, 800] {
 			assert_eq!(lobe(material, true).1, 0.0);
-		}
-	}
-
-	/// Every built-in pack with a roughness map pulls it toward its material's roughness (ROUGHNESS_MAP_PULL), in both
-	/// generations; 2022 Foil, which has none, keeps its depth lobe.
-	#[test]
-	fn packs_pull_their_roughness_maps() {
-		for generation in [true, false] {
-			for material in [256, 512, 784, 800, 1040, 1056, 1072, 1088, 1312, 1568, 2306, 2311] {
-				let Some(textures) = built_in_textures(material, generation) else { continue };
-				if textures.maps[3].is_some() {
-					assert_eq!(textures.lobe, (ROUGHNESS_MAP_PULL, 0.0), "material {material}, 2022 set {generation}");
-				} else if material == 1072 && generation {
-					assert!(textures.lobe.1 > 0.0, "2022 Foil keeps its depth lobe");
-				} else {
-					assert_eq!(textures.lobe, (0.0, 0.0), "material {material}, 2022 set {generation}");
-				}
-			}
 		}
 	}
 
