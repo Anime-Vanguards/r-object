@@ -319,3 +319,62 @@ fn glass_moves_what_is_behind_it_off_axis_and_only_from_quality_16() {
 	assert!(still < 30.0, "below level 16 the Ball shows the stripes as they are: the largest change {still}, the client 3");
 	assert!(bent > 60.0, "from level 16 it bends them: the largest change {bent}, the client 182");
 }
+
+/// A 4 x 4 stud quad facing the camera, a MeshPart of one vertex alpha at `z`, with an empty SurfaceAppearance or none.
+fn sheet(bench: &Bench, model: &mut ModelBuilder, name: &str, z: f32, material: u32, color: [u8; 3], transparency: f32, alpha: u8, appearance: bool) {
+	let mesh = bench.file(&format!("sheet-{alpha}.mesh"), &super::vertex_colour_tests::quad_mesh([255, 255, 255, alpha]));
+	let part = model.part(&PartSpec { class: "MeshPart", name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, z)), size: Vec3::new(4.0, 4.0, 0.05), color, material, transparency, cast_shadow: false, ..Default::default() });
+	model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
+	model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
+	if appearance {
+		model.child(part, InstanceBuilder::new("SurfaceAppearance"));
+	}
+}
+
+/// The middle of what `build` makes before a red wall, seen head-on under flat Ambient.
+fn before_a_wall(bench: &Bench, build: impl FnOnce(&mut ModelBuilder)) -> [f32; 3] {
+	let mut model = ModelBuilder::new("Sheets");
+	build(&mut model);
+	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 6.0)), size: Vec3::new(30.0, 30.0, 1.0), color: [200, 60, 40], material: SMOOTH_PLASTIC, cast_shadow: false, ..Default::default() });
+	let scene = bench.scene(model, true, |env| env.ambient = Vec3::splat(0.7));
+	pixel(&bench.image(&scene, [0.0, 0.0, -20.0], [0.0; 3], 15.0, 64, 64, None), 64, 32, 32)
+}
+
+/// Under a SurfaceAppearance, an empty one too, Glass fades as SmoothPlastic does, by its Transparency and its mesh's vertex
+/// alpha. Before, it kept Glass's look: at Transparency 0.3 a dark tint of the wall, and the sky where the vertex alpha was low.
+#[test]
+fn glass_under_a_surface_appearance_fades_as_plastic_does() {
+	let bench = Bench::new("appearance");
+	for transparency in [0.05, 0.3, 0.7] {
+		for alpha in [255, 128] {
+			let drawn = |material: u32, appearance: bool| before_a_wall(&bench, |model| sheet(&bench, model, "Sheet", 0.0, material, [170, 220, 150], transparency, alpha, appearance));
+			let (glass, plastic) = (drawn(GLASS, true), drawn(SMOOTH_PLASTIC, true));
+			assert!((0..3).all(|c| (glass[c] - plastic[c]).abs() <= 1.0), "Transparency {transparency}, vertex alpha {alpha}: Glass {glass:?}, SmoothPlastic {plastic:?}");
+			let bare = drawn(GLASS, false);
+			assert!((0..3).any(|c| (bare[c] - plastic[c]).abs() > 10.0), "Glass without an appearance keeps its own look: {bare:?} against {plastic:?}");
+		}
+	}
+}
+
+/// See-through Glass under a SurfaceAppearance draws before the other see-through parts and hides none of them: a half-transparent
+/// sheet behind it shows over it exactly as one in front does. SmoothPlastic under the same appearance draws in its turn.
+#[test]
+fn glass_under_a_surface_appearance_draws_before_what_else_is_see_through() {
+	let bench = Bench::new("appearance-order");
+	let pair = |material: u32, other_material: u32, other: f32, appearance: bool| {
+		before_a_wall(&bench, |model| {
+			sheet(&bench, model, "Sheet", 0.0, material, [170, 220, 150], 0.3, 255, true);
+			sheet(&bench, model, "Other", other, other_material, [60, 90, 230], 0.5, 255, appearance);
+		})
+	};
+	let drawn = |material: u32, other_material: u32, other: f32| pair(material, other_material, other, false);
+	// among themselves the nearer draws first: the blue sheet shows over the green one from behind, under it from in front
+	let (behind, before) = (pair(GLASS, GLASS, 2.0, true), pair(GLASS, GLASS, -2.0, true));
+	assert!(behind[0] + 10.0 < before[0] && behind[1] + 10.0 < before[1], "a blue one behind {behind:?}, in front {before:?}");
+	for other in [SMOOTH_PLASTIC, GLASS] {
+		let (behind, before) = (drawn(GLASS, other, 2.0), drawn(GLASS, other, -2.0));
+		assert!((0..3).all(|c| (behind[c] - before[c]).abs() <= 1.0), "a sheet of material {other} behind {behind:?}, in front {before:?}");
+	}
+	let (behind, before) = (drawn(SMOOTH_PLASTIC, SMOOTH_PLASTIC, 2.0), drawn(SMOOTH_PLASTIC, SMOOTH_PLASTIC, -2.0));
+	assert!((0..3).any(|c| (behind[c] - before[c]).abs() > 10.0), "SmoothPlastic sorts with the sheet: behind {behind:?}, in front {before:?}");
+}

@@ -22,6 +22,7 @@ pub const SHADING_FACING: u32 = 7;
 /// `Enum.Material` values.
 pub const PLASTIC: u32 = 256;
 pub const NEON: u32 = 288;
+pub const GLASS: u32 = 1568;
 
 /// ForceField's radiance as a multiple of c² (c the part colour in 0..1), with its opacity away from rim and contact
 /// (shaders/mesh.wgsl FORCEFIELD_ALPHA, 0.05). Fitted on the scene board's recordings, taken with our own automation tool

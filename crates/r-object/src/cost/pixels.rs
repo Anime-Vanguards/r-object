@@ -62,7 +62,7 @@ impl ViewPixels {
 pub fn shading_weight(part: &Part) -> f64 {
 	match part.material {
 		NEON => weight::NEON,
-		GLASS => weight::GLASS,
+		GLASS if part.surface_appearance.is_none() => weight::GLASS,
 		_ if part.surface_appearance.is_some() || part.texture.is_some() => weight::TEXTURED,
 		PLASTIC | SMOOTH_PLASTIC => weight::PLAIN,
 		_ => weight::TEXTURED,

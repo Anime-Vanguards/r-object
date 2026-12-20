@@ -68,6 +68,8 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 
 - **Refraction:** Samples only the opaque scene buffer, offset by `P - k * cos^p(θ) * n⊥` (where `n⊥` is the view-plane component of the shading normal and `θ` is the angle to the view axis; `k` decreases as `Transparency` rises). Transparent parts, particles, and beams behind Glass do not refract through it.
 - **Surface:** Composites tint, Fresnel sky reflection, and sun specular glint over the refracted background.
+- **Under a `SurfaceAppearance`:** `Glass` stops being glass, even under an empty appearance. It is lit as `Plastic` and fades by `(1 - Transparency)` times the mesh's vertex alpha (and the map's alpha in `AlphaMode` Transparency), with no tint and no refraction. Above `Transparency` 0 it draws before everything else that is see-through, `Glass` without an appearance included, and hides none of it: a see-through part behind it shows over it as one in front does.
+  - *Verification:* Measured in Studio 0.751 (Edit mode) on flat `EditableMesh` quads seen head-on, in `Overlay`, `Transparency` and `TintMask`, with no map and with a half-clear `ColorMap`, at `Transparency` 0, 0.05, 0.3 and 0.7, before an opaque wall and a half-transparent `Neon` one. `r-object` is within 2.2/255 on average in each view (an earlier `r-object` was 31-112 off), and within 1.2/255 in six further views with other colors, `Transparency` 0.02 to 0.85, vertex alpha 0.25 and 0.75 and the quads turned 35 degrees. `ViewportFrame`s, characters, other maps and particles were not measured.
 - **Transparency > 1:** Draws nothing unless inside a `Highlight` (even a disabled one), where Studio still renders faint glass rim rings.
 
 ## ForceField

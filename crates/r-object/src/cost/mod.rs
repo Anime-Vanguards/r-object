@@ -724,7 +724,7 @@ impl Analysis {
 				_ => cluster,
 			};
 			if drawn {
-				let twice = forcefield || (part.material == GLASS && transparent && glass_draws_twice(technology, quality));
+				let twice = forcefield || (part.material == GLASS && part.surface_appearance.is_none() && transparent && glass_draws_twice(technology, quality));
 				let suffix = if transparent { " · transparent" } else { "" };
 				let (pass, label, sorted) = match cluster {
 					// a character's transparent parts draw one by one with the transparent geometry

@@ -2681,6 +2681,9 @@ struct DrawItem {
 	write_depth: bool,
 	/// Glass with Transparency: tints what is behind it (`fs_glass_multiply`, then `fs_glass_add`)
 	glass: bool,
+	/// See-through Glass under a SurfaceAppearance: blends as Plastic does, but before the Glass and
+	/// everything else that blends, and writes no depth, so what is behind it draws over it too
+	with_glass: bool,
 	/// (part index, ZIndex, decal index): decals of one part in ZIndex order
 	decal_order: (u32, i32, u32),
 	/// An invisible part a Highlight covers, drawn only into the Highlights' mask, or a shadow-only
@@ -2711,6 +2714,7 @@ impl DrawItem {
 			&& self.instance == other.instance
 			&& (self.transparent, self.double_sided, self.casts_shadow, self.casts_light_shadow, self.shadow_cutout, self.decal, self.forcefield, self.write_depth, self.glass, self.highlight_only, self.occludes, self.simple_opaque)
 				== (other.transparent, other.double_sided, other.casts_shadow, other.casts_light_shadow, other.shadow_cutout, other.decal, other.forcefield, other.write_depth, other.glass, other.highlight_only, other.occludes, other.simple_opaque)
+			&& self.with_glass == other.with_glass
 			&& self.on_top == other.on_top
 			&& self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
 			&& self.bound.0.to_array().map(f32::to_bits) == other.bound.0.to_array().map(f32::to_bits)
@@ -7502,6 +7506,7 @@ impl Renderer {
 					forcefield: false,
 					write_depth: false,
 					glass: false,
+					with_glass: false,
 					decal_order: (part_index, decal.z_index, decal_index as u32),
 					highlight_only: false,
 					on_top: part.adorned.and_then(|adorned| adorned.on_top),
@@ -7512,7 +7517,8 @@ impl Renderer {
 			// an invisible part draws nothing, but a Highlight on it still draws (an invisible Glass part:
 			// scene::extract keeps those only for their Highlights), and draws it as Glass (`fs_glass`)
 			let highlight_only = part.transparency >= 1.0 && !part.shadow_only;
-			let kept_glass = highlight_only && place & 2 != 0;
+			// (under a SurfaceAppearance it is no Glass, so past Transparency 1 there is nothing of it)
+			let kept_glass = highlight_only && place & 2 != 0 && params.shading == materials::SHADING_GLASS;
 			if highlight_only && !kept_glass && place & 1 == 0 {
 				out.transform_only_ok = part.skeleton.is_none() && mesh.bind.is_none();
 				return (out, stable);
@@ -7751,6 +7757,7 @@ impl Renderer {
 				// (particle-model on a character; particle-occlusion still to be captured)
 				write_depth: !forcefield && opacity >= 1.0 && flags & TEX_ALPHA_TRANSPARENCY != 0 && !part.shadow_only,
 				glass: params.shading == materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only,
+				with_glass: part.material == materials::GLASS && params.shading != materials::SHADING_GLASS && opacity < 1.0 && !part.shadow_only && on_top.is_none(),
 				decal_order: (0, 0, 0),
 				highlight_only: highlight_only || part.shadow_only,
 				on_top,
@@ -7837,6 +7844,7 @@ impl Renderer {
 					forcefield: false,
 					write_depth: false,
 					glass: false,
+					with_glass: false,
 					decal_order: (0, 0, 0),
 					highlight_only: false,
 					on_top: None,
@@ -10529,18 +10537,22 @@ impl Renderer {
 		// far half it draws, shown; an effect's black hole draws its particles over its eight spheres).
 		// `glass` / `rest` say which of the two it draws (the depth of field's layers take the rest),
 		// `step` the far blur step of the rest it draws (its layer), every one when None.
+		// Before the Glass goes the see-through Glass under a SurfaceAppearance (DrawItem::with_glass), front to back among
+		// itself (of two such sheets the farther shows over the nearer), writing no depth: whatever else is see-through draws
+		// over it from behind as from in front, and Glass shows none of it (glass-order in Studio 0.751: SmoothPlastic, Neon,
+		// Glass and Decal sheets 2 studs behind it and 2 before it read alike).
 		// what blends, `indices` of it in blend order: Glass first where `glass`, the rest where `rest`
 		let draw_transparent = |pass: &mut wgpu::RenderPass, glass: bool, rest: bool, indices: &mut dyn Iterator<Item = usize>| {
-			for (_, item) in transparent.iter().take(if glass { transparent.len() } else { 0 }) {
-				if let Blended::Part(draw) = item
-					&& draw.glass
-				{
-					pass.set_pipeline(self.pipelines.glass(samples, draw.double_sided));
-					pass.set_bind_group(1, groups.of(&draw.material), &[]);
-					pass.set_vertex_buffer(0, draw.mesh.vertex_buffer.slice(..));
-					pass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-					pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
-				}
+			let parts = transparent.iter().filter(|_| glass).filter_map(|(_, item)| match item {
+				Blended::Part(draw) => Some(*draw),
+				_ => None,
+			});
+			for draw in parts.clone().rev().filter(|draw| draw.with_glass).chain(parts.filter(|draw| draw.glass)) {
+				pass.set_pipeline(if draw.glass { self.pipelines.glass(samples, draw.double_sided) } else { self.pipelines.transparent(samples, draw.double_sided) });
+				pass.set_bind_group(1, groups.of(&draw.material), &[]);
+				pass.set_vertex_buffer(0, draw.mesh.vertex_buffer.slice(..));
+				pass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+				pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
 			}
 			// a Roblox client's scene target stops what blends at its cap each time (particle.wgsl
 			// `fs_target_cap`): where particles, beams or trails that add light drew, the target goes down to
@@ -10620,7 +10632,7 @@ impl Renderer {
 					}
 				}
 				match item {
-					Blended::Part(draw) if draw.glass => {}
+					Blended::Part(draw) if draw.glass || draw.with_glass => {}
 					Blended::Part(draw) => {
 						trans_state = TransState::None;
 						cur_bg1 = 0;
@@ -11466,7 +11478,9 @@ impl Renderer {
 		// maps (particle-sa-blend: an effect's dark gray Neon cones in an orange appearance read exactly as
 		// their Plastic copy, at Transparency 0 and 0.1, in AlphaMode Transparency and Overlay, white Neon
 		// as a lit gray; r-object drew them at 4-5 times that light)
-		let shading_material = if part.material == materials::NEON && part.surface_appearance.is_some() { materials::PLASTIC } else { part.material };
+		// and so is Glass: it neither bends nor tints what is behind it, its Transparency and its mesh's vertex alpha
+		// fade it as Plastic's do (DrawItem::with_glass: the one thing of Glass it keeps is its place in the order)
+		let shading_material = if matches!(part.material, materials::NEON | materials::GLASS) && part.surface_appearance.is_some() { materials::PLASTIC } else { part.material };
 		let params = materials::params(shading_material);
 		let mut material = PartMaterial {
 			streaming: false,
