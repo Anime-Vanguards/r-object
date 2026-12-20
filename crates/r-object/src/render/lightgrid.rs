@@ -1351,16 +1351,18 @@ fn deep(inside: f32) -> f32 {
 const LOCAL_COVER: f32 = 0.5;
 
 /// What below [`LOCAL_COVER`] a voxel's parts take of the light they would take from it up: (cover / LOCAL_COVER)^this.
-const LOCAL_COVER_POWER: f32 = 2.0;
+const LOCAL_COVER_POWER: f32 = 2.5;
 
 /// What a voxel whose parts cover `cover` of its cross-section and let `through` of a local light's voxel light through
 /// keeps of it ([`LocalFillers`]): `through` from [`LOCAL_COVER`] up, below it 1 - (1 - through) * (cover / LOCAL_COVER)^
-/// [`LOCAL_COVER_POWER`], so a part covering less than half a voxel dims it by less, where it let all of it through before.
-/// Fitted on the scene board's lighting-style dusk, room and night under Voxel, ShadowMap and Compatibility (9 scenes):
-/// pixels more than 4/255 off the client 48.11 % -> 45.52 %, mean |difference| 5.597 -> 5.577; checked on OBJ-TECH's soft-lamp
-/// recordings (a shadowed PointLight at night beside an aligned and a turned 2 x 4 x 2 block, a ball, a plate; 22 scenes, two takes,
-/// not fitted on): 1.21 % -> 0.50 %, 0.935 -> 0.876, no kind of scene worse, and the floor behind the aligned block darkened by 4.9
-/// and the turned one 4.7-5.0 where the client darkens it 4.2-4.5 and 5.1-5.2 (2.8 and none before).
+/// [`LOCAL_COVER_POWER`], so a part covering less than half a voxel dims it by less.
+/// The power is fitted on the scene board's lighting-style dusk, room and night under Voxel, ShadowMap and Compatibility (9 scenes,
+/// pixels more than 4/255 off the client and mean |difference|): 25.92 % and 2.328 at 2, 25.82 % and 2.311 at 2.25, 25.78 % and
+/// 2.301 at 2.5, 25.80 % and 2.293 at 3. It is close between them: dusk gains (17.3 % -> 16.0 %), night stays, and room has more
+/// pixels past 4/255 (49.1 % -> 50.0 %) at a smaller mean (3.567 -> 3.530). What tells them apart is OBJ-TECH's soft-lamp recordings,
+/// not fitted on (a shadowed PointLight at night beside an aligned and a turned 2 x 4 x 2 block, a ball, a plate; 22 scenes): the
+/// client darkens the floor beside the aligned block by 4.2 and 4.5 levels and beside the turned one by 5.2 and 5.1, 2.5 by 4.2 and
+/// 4.2, 5.2 and 5.4, where 2 took 4.9 and 4.9, 5.9 and 6.2, and 3 takes 3.8 and 3.8, 4.6 and 4.9.
 /// `R_OBJECT_LOCAL_COVER_OPEN` goes back to letting all of it through below LOCAL_COVER; `R_OBJECT_TUNE_LOCAL_COVER` =
 /// `<threshold>,<power>` replaces both, for fits.
 fn covered_through(cover: f32, through: f32) -> f32 {
