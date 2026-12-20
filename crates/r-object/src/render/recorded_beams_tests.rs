@@ -12,7 +12,6 @@ static BEAMS: Shot = Shot::new("audit-beams", [0.0, 33.29, 39.673], [0.0, 0.0, 0
 /// Decides "Beam.Segments 1, CurveSize0 4". Points: the beam, -3 studs along; the beam, -1 studs along; the beam, 1 studs
 /// along; the beam, 3 studs along; the floor before it. Recording: 3d-draw/audit-beams/2026-12-18-144153-83c199.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [1136, 673]: [33.0, 33.0, 40.6], Studio [30.9375, 30.9375, 38.9375]"]
 fn beams_beam_segments_1_curvesize0_4() {
 	BEAMS.shows(&[
 		([1052, 572], [157.0, 101.0, 40.0]),
@@ -52,7 +51,6 @@ fn beams_beam_width0_0_width1_3() {
 /// Decides "Beam.Brightness 1, LightEmission 1". Points: the beam, -3 studs along; the beam, -1 studs along; the beam, 1 studs
 /// along; the beam, 3 studs along; the floor before it. Recording: 3d-draw/audit-beams/2026-12-18-144153-83c199.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [993, 757]: [188.0, 145.0, 90.0], Studio [186.625, 142.625, 87.625]"]
 fn beams_beam_brightness_1_lightemission_1() {
 	BEAMS.shows(&[
 		([993, 757], [186.625, 142.625, 87.625]),
