@@ -17,7 +17,7 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 /// The board's `lamp` scene (tricks.py `light_cases`): the board's floor and a 1 x 3 x 1 block, a grey panel 6 studs up with
 /// a SpotLight of Range 14, Brightness 5, Angle 60 facing down in `color`, under the board's daylight (scenes/_board.luau
 /// `board.LIGHTING`).
-fn spot_lamp(color: [f32; 3], effects: Vec<InstanceBuilder>) -> Scene {
+fn spot_lamp(color: [f32; 3], fog: bool, effects: Vec<InstanceBuilder>) -> Scene {
 	let mut model = ModelBuilder::new("Recorded");
 	let mut part = |size: [f32; 3], at: [f32; 3], color: [u8; 3]| model.part(&PartSpec { name: "Part".into(), cframe: Affine3A::from_translation(at.into()), size: size.into(), color, material: 272, ..Default::default() });
 	part([64.0, 1.0, 64.0], [0.0, -0.5, 0.0], [163, 163, 163]);
@@ -28,17 +28,20 @@ fn spot_lamp(color: [f32; 3], effects: Vec<InstanceBuilder>) -> Scene {
 	let light = InstanceBuilder::new("SpotLight").with_properties([("Range", Variant::from(14.0f32)), ("Brightness", 5.0f32.into()), ("Angle", 60.0f32.into()), ("Face", Enum::from_u32(4).into()), ("Color", Color3::new(r, g, b).into())]);
 	model.child(panel, light);
 	let root = model.dom.root_ref();
-	let properties = [("ClockTime", Variant::from(14.5f32)), ("GeographicLatitude", 38.0f32.into()), ("Brightness", 2.0f32.into()), ("Ambient", Color3::new(0.25, 0.25, 0.25).into()), ("OutdoorAmbient", Color3::new(0.5, 0.5, 0.5).into()), ("GlobalShadows", true.into()), ("ShadowSoftness", 0.2f32.into())];
+	let mut properties = vec![("ClockTime", Variant::from(14.5f32)), ("GeographicLatitude", 38.0f32.into()), ("Brightness", 2.0f32.into()), ("Ambient", Color3::new(0.25, 0.25, 0.25).into()), ("OutdoorAmbient", Color3::new(0.5, 0.5, 0.5).into()), ("GlobalShadows", true.into()), ("ShadowSoftness", 0.2f32.into())];
+	if fog {
+		properties.extend([("FogStart", 0.0f32.into()), ("FogEnd", 40.0f32.into()), ("FogColor", Color3::new(0.7, 0.75, 0.8).into())]);
+	}
 	model.child(root, lighting(&properties, effects));
 	crate::scene::extract::extract(&model.into_document())
 }
 
 fn negative() -> Scene {
-	spot_lamp([-1.0, -1.0, -1.0], vec![])
+	spot_lamp([-1.0, -1.0, -1.0], false, vec![])
 }
 
 fn huge() -> Scene {
-	spot_lamp([1e30, 1e30, 1e30], vec![])
+	spot_lamp([1e30, 1e30, 1e30], false, vec![])
 }
 
 /// tricks.py LIGHT_VIEW
@@ -67,13 +70,26 @@ fn recorded_spot_light_color_past_what_decodes() {
 }
 
 fn negative_in_haze() -> Scene {
-	spot_lamp([-1.0, -1.0, -1.0], vec![InstanceBuilder::new("Atmosphere").with_properties([("Density", 0.5f32), ("Haze", 2.0)])])
+	spot_lamp([-1.0, -1.0, -1.0], false, vec![InstanceBuilder::new("Atmosphere").with_properties([("Density", 0.5f32), ("Haze", 2.0)])])
 }
 
 static NEGATIVE_IN_HAZE: Recorded = Recorded::new(Vec3::new(7.0, 6.0, 9.0), Vec3::new(0.0, 1.0, 0.0), 55.0, negative_in_haze);
 
-/// An Atmosphere's haze doesn't lift what a light blacks out. Waits for its own recording (scene tricks/spot-color-negative-haze).
+/// An Atmosphere's haze doesn't lift what a light blacks out: 0 in every channel in both takes of tricks/spot-color-negative-haze.
 #[test]
 fn a_blackout_shows_through_haze() {
 	assert_recorded_at(&NEGATIVE_IN_HAZE, &FOOTPRINT.map(|point| (point, [0.0; 3])));
+}
+
+fn negative_in_fog() -> Scene {
+	spot_lamp([-1.0, -1.0, -1.0], true, vec![])
+}
+
+static NEGATIVE_IN_FOG: Recorded = Recorded::new(Vec3::new(7.0, 6.0, 9.0), Vec3::new(0.0, 1.0, 0.0), 55.0, negative_in_fog);
+
+/// Nor does fog, whose FogEnd of 40 studs lies close enough to show on the floor round it: 0 in every channel in both takes of
+/// tricks/spot-color-negative-fog, where r-object showed 100 to 130.
+#[test]
+fn a_blackout_shows_through_fog() {
+	assert_recorded_at(&NEGATIVE_IN_FOG, &FOOTPRINT.map(|point| (point, [0.0; 3])));
 }
