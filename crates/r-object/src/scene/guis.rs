@@ -936,16 +936,17 @@ pub enum ScreenArea {
 }
 
 /// The top bar's height in GUI pixels a ScreenGui below it leaves free: GuiService:GetGuiInset() in a
-/// running game (58 in a client running Roblox's core scripts, whatever CoreGui a script turns off or
-/// TopbarEnabled; 0.748, fixtures/screen-guis.luau "screen"), 0 in Studio's edit viewport
+/// running game (58 in a Studio 0.751 play test, chat on or off, and a ScreenGui of CoreUISafeInsets 1,022 of 1,080 tall
+/// from 0, one of None or DeviceSafeInsets all of it from -58: automation/parity/topbar_inset 2026-12-18-210718,
+/// play_gui_inset_button 2026-12-18-061516), 0 in Studio's edit viewport
 /// (screen-gui-inset: GetGuiInset 0, 0 and a frame at (0, 0) drawn at the top edge).
 pub fn top_bar_inset(play: bool) -> f32 {
 	if play { 58.0 } else { 0.0 }
 }
 
 /// Where the top bar's free band starts across, in GUI pixels: GuiService.TopbarInset's left edge, the
-/// right edge of Roblox's menu button and Unibar. A Roblox client running its core scripts (0.748, at
-/// any view size and device scale) reads TopbarInset (164, 0) to (the view's width, 58): the menu button
+/// right edge of Roblox's menu button and Unibar. A Studio 0.751 play test (automation/parity/topbar_inset
+/// 2026-12-18-210718, two sessions) reads TopbarInset (164, 0) to (the view's width, 58): the menu button
 /// 44 wide at 16, the Unibar 96 wide at 68 holding the menu and chat buttons. With chat turned off
 /// (SetCoreGuiEnabled Chat or All false) the Unibar holds one button and the band starts at 120; a
 /// recording does not say so, and the default is taken. 0 in Studio's edit viewport, which has no top bar.
