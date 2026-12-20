@@ -393,8 +393,8 @@ const LONG_NAP: Duration = Duration::from_micros(250);
 /// Queued writes past this are submitted ([`Gpu::uploaded`]).
 const UPLOAD_FLUSH_BYTES: u64 = 64 << 20;
 
-/// The shared memory point_shadow_moments.wgsl's pass takes: a ring of 1,024 and a row buffer of 232 moment texels of 16 bytes
-const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (1024 + 232);
+/// The shared memory point_shadow_moments.wgsl's pass takes: a ring of 1,280 and a row buffer of 256 moment texels of 16 bytes
+const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (1280 + 256);
 
 /// Maximum queued upload bytes allowed in flight across non-blocking submissions before waiting on
 /// the oldest batch (`R_OBJECT_ASYNC_UPLOAD=1`).

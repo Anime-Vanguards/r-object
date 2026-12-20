@@ -37,6 +37,30 @@ impl Views {
 		let image = &images[0];
 		image.rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / (image.rgba.len() / 4) as f32
 	}
+
+	/// The mean level (0-255) of 3 x 3 pixels round each of `points`, read between pixels (from far off one is a third of a stud, over which a
+	/// light's rim falls by 12 levels), in a picture `fov` degrees high looking at `target`: how large a light is on it counts (render::point_shadow_spread)
+	fn levels_in_view(&self, scene: &Scene, eye: Vec3, target: Vec3, fov: f32, points: &[Vec3]) -> Vec<f32> {
+		const SIZE: [u32; 2] = [960, 540];
+		let camera = CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov };
+		let view = ViewRequest { width: SIZE[0], height: SIZE[1], camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let (images, _) = self.renderer.render(scene, &[view]).unwrap();
+		let ahead = (target - eye).normalize();
+		let right = ahead.cross(Vec3::Y).normalize();
+		let up = right.cross(ahead);
+		let (middle, half) = (SIZE[0] as f32 / 2.0, SIZE[1] as f32 / 2.0);
+		let read = |point: &Vec3| {
+			let offset = *point - eye;
+			let scale = half / (fov.to_radians() / 2.0).tan() / offset.dot(ahead);
+			// (a pixel's level stands at its centre)
+			let (x, y) = (middle + scale * offset.dot(right) - 0.5, half - scale * offset.dot(up) - 0.5);
+			let mean = |x: usize, y: usize| (0..9).map(|index| images[0].rgba[((y + index / 3 - 1) * SIZE[0] as usize + x + index % 3 - 1) * 4] as f32).sum::<f32>() / 9.0;
+			let (column, row) = (x as usize, y as usize);
+			let across = |row: usize| mean(column, row) + (mean(column + 1, row) - mean(column, row)) * x.fract();
+			across(row) + (across(row + 1) - across(row)) * y.fract()
+		};
+		points.iter().map(read).collect()
+	}
 }
 
 impl Drop for Views {
@@ -64,21 +88,39 @@ fn variants(views: &Views) -> Scene {
 	scene
 }
 
-/// A shadowed PointLight darkens the floor it grazes (lights.wgsl POINT_SHADOW_WARP): in the recording the floor 11, 12
-/// and 13 studs from the shadowed light reads 183, 164 and 129 of 255, where the unshadowed light's floor reads 188, 171
-/// and 135 at those distances, 6 of 255 darker on average (r-object drew 2 darker with a warp of 11.5).
+/// A shadowed PointLight darkens the floor it grazes (lights.wgsl POINT_SHADOW_WARP, render::point_shadow_spread): in the recording, a
+/// view 55 degrees high from 160 studs up, the floor 11, 12 and 13 studs from the shadowed light reads 183, 164 and 129 of 255, where the
+/// unshadowed light's floor reads 188, 171 and 135 at those distances, 6 of 255 darker on average. Read in that view, as the light's size on the
+/// picture sets how soft its shadow is. A known miss: 13 studs out r-object's floor is 9.0 darker, Studio's 6 (11 and 12 studs out within 0.6);
+/// why is not known.
 #[test]
 fn a_shadowed_point_light_darkens_the_floor_it_grazes_as_studio_does() {
 	let views = Views::new();
 	let scene = variants(&views);
 	let eye = Vec3::new(0.0, 160.0, 40.0);
+	let points = |x: f32, z: f32| [11.0f32, 12.0, 13.0].map(|distance| Vec3::new(x - distance, 0.0, z));
+	let shadowed = views.levels_in_view(&scene, eye, Vec3::ZERO, 55.0, &points(0.0, 18.0));
+	let open = views.levels_in_view(&scene, eye, Vec3::ZERO, 55.0, &points(-36.0, -18.0));
 	let studio_shadowed = [183.0, 164.0, 129.0];
-	let mut darker = 0.0;
-	for (index, distance) in [11.0f32, 12.0, 13.0].into_iter().enumerate() {
-		let open = views.level(&scene, eye, Vec3::new(-36.0 - distance, 0.0, -18.0));
-		let shadowed = views.level(&scene, eye, Vec3::new(-distance, 0.0, 18.0));
-		assert!((shadowed - studio_shadowed[index]).abs() <= 4.0, "the shadowed light's floor {distance} studs out: {shadowed}, Studio {}", studio_shadowed[index]);
-		darker += (open - shadowed) / 3.0;
+	for (index, studio) in studio_shadowed.into_iter().enumerate() {
+		assert!((shadowed[index] - studio).abs() <= 4.0, "the shadowed light's floor {} studs out: {}, Studio {studio}", 11 + index, shadowed[index]);
 	}
-	assert!(darker >= 3.5, "the shadowed light's floor 11-13 studs out is {darker} of 255 darker than the unshadowed light's, Studio's 6");
+	let darker = (0..3).map(|index| open[index] - shadowed[index]).sum::<f32>() / 3.0;
+	assert!(darker >= 3.5, "the shadowed light's floor 11-13 studs out is {darker} of 255 darker than the unshadowed light's, Studio's 6 ({shadowed:?}, {open:?})");
+}
+
+/// How soft a shadowed PointLight's shadow is goes in steps by the light's size on the picture, whether its distance, the field of view or its
+/// Range makes the size (the recordings 3d-light/lane-lamp-size-*: render::point_shadow_spread).
+#[test]
+fn a_point_light_s_shadow_softens_in_steps_as_it_is_seen_smaller() {
+	let spread = |size: f32, fov: f32, range: f32| point_shadow_spread(range, range / (size * (fov.to_radians() * 0.5).tan()), fov);
+	let steps: [(&[f32], f32); 4] = [(&[0.1, 0.12, 0.15, 0.18, 0.2, 0.22], 2.0), (&[0.27, 0.3, 0.35, 0.4, 0.45], 1.4), (&[0.501, 0.6, 0.7, 0.9, 1.1], 1.13), (&[2.0, 2.9, 5.5], 1.0)];
+	for (sizes, expected) in steps {
+		for &size in sizes {
+			for (fov, range) in [(55.0, 10.0), (29.2, 10.0), (55.0, 4.7), (55.0, 15.6)] {
+				assert_eq!(spread(size, fov, range), expected, "a light of size {size} and Range {range} at a field of view of {fov}");
+			}
+		}
+	}
+	assert_eq!(point_shadow_spread(16.0, 0.0, 55.0), 1.0, "a light at the camera");
 }

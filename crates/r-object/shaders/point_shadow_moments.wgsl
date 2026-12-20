@@ -1,21 +1,21 @@
 // Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`), fused into one streaming
 // compute pass over all faces in parallel using workgroup shared memory: each workgroup walks down a
 // 32x64 moment tile four moment rows at a time, averaging each moment texel's depth texels' warped
-// moments once into a small row buffer, blurring the row with the face's Gaussian into a 32-row ring
+// moments once into a small row buffer, blurring the row with the face's Gaussian into a 40-row ring
 // buffer, and blurring finished columns of the ring straight into the output array layer. Matches
 // shadow_blur.wgsl's `fs_point_shadow_rows` + `fs_point_shadow_cols` without intermediate row-target VRAM
 // traffic or per-face render-pass barriers.
 
-const POINT_SHADOW_WARP: f32 = 15.0;
+const POINT_SHADOW_WARP: f32 = 10.6;
 const TILE_W: u32 = 32u;
 const TILE_H: u32 = 64u;
 const STEP_Y: u32 = 4u;
 // the Gaussian's reach each way in moment texels this pass takes (render::point_light_moments draws a face
 // whose reach is longer with the fragment passes), the row buffer's width TILE_W + 2 POINT_SHADOW_MAX_REACH
 // and the ring's rows, at least 2 POINT_SHADOW_MAX_REACH + 1 + STEP_Y
-const POINT_SHADOW_MAX_REACH: i32 = 13;
-const MAX_SRC_W: u32 = 58u;
-const RING_H: u32 = 32u;
+const POINT_SHADOW_MAX_REACH: i32 = 16;
+const MAX_SRC_W: u32 = 64u;
+const RING_H: u32 = 40u;
 
 struct PointShadowFace {
 	// near, far, range, the Gaussian's sigma in moment texels
@@ -32,8 +32,8 @@ struct PointShadowFace {
 @group(0) @binding(1) var light_depth_array: texture_depth_2d_array;
 @group(0) @binding(2) var point_moments: texture_storage_2d_array<rgba32float, write>;
 
-var<workgroup> row_w: array<vec4<f32>, 232>;  // STEP_Y * MAX_SRC_W (3.6 KB)
-var<workgroup> ring: array<vec4<f32>, 1024>;  // RING_H * TILE_W (16 KB; both: gpu.rs POINT_MOMENTS_WORKGROUP_BYTES)
+var<workgroup> row_w: array<vec4<f32>, 256>;  // STEP_Y * MAX_SRC_W (4 KB)
+var<workgroup> ring: array<vec4<f32>, 1280>;  // RING_H * TILE_W (20 KB; both: gpu.rs POINT_MOMENTS_WORKGROUP_BYTES)
 
 // The Gaussian's reach each way and its weight `offset` moment texels from the middle (shadow_blur.wgsl's alike)
 fn point_shadow_reach(sigma: f32) -> i32 {
@@ -112,7 +112,7 @@ fn cs_point_shadow_moments(
 			for (var d = -reach; d <= reach; d++) {
 				sum += point_shadow_gauss(d, sigma) * row_w[row_off + u32(i32(lid.x) + reach + d)];
 			}
-			ring[(sy & (RING_H - 1u)) * TILE_W + lid.x] = sum / norm;
+			ring[(sy % RING_H) * TILE_W + lid.x] = sum / norm;
 		}
 		workgroupBarrier();
 
@@ -122,7 +122,7 @@ fn cs_point_shadow_moments(
 			var sum = vec4<f32>(0.0);
 			for (var d = -reach; d <= reach; d++) {
 				let s = u32(my + d - y_base);
-				sum += point_shadow_gauss(d, sigma) * ring[(s & (RING_H - 1u)) * TILE_W + lid.x];
+				sum += point_shadow_gauss(d, sigma) * ring[(s % RING_H) * TILE_W + lid.x];
 			}
 			textureStore(point_moments, vec2<i32>(mx, my), out_layer, sum / norm);
 		}

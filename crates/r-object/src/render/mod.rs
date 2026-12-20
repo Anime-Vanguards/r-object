@@ -3490,7 +3490,7 @@ const LIGHT_FACE_AXES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, 
 
 /// The longest reach each way, in moment texels, of a light's Gaussian the fused compute pass takes
 /// (point_shadow_moments.wgsl `POINT_SHADOW_MAX_REACH`)
-const POINT_SHADOW_MAX_REACH: u32 = 13;
+const POINT_SHADOW_MAX_REACH: u32 = 16;
 
 /// A light shadow face sees the directions within 59.3 degrees of its axis (the corners of its 100-degree square): that
 /// angle's cosine and sine ([`light_face_holds`]).
@@ -3662,6 +3662,30 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 		face: light.shadow[2],
 		range: if point { light.extra[1].max(light.color[3]) } else { 0.0 },
 		blur: if point { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) } else { 0.0 },
+	}
+}
+
+/// How many times wider than up close ([`point_shadow_blur`]) a shadowed PointLight's shadow is blurred, by the light's size on the
+/// picture: its Range over the half height the view spans at its distance, so that a Range reaching from the middle of the picture
+/// to its top is 1. It goes in steps, at a quarter, at a half and past 1.1.
+///
+/// Measured with our own automation tool (studio-automation, Studio 0.751, 3d-light/lane-lamp-size-*): white walls facing the camera,
+/// a lamp 3/16 of its Range before each, with and without Shadows; the width each wall's grazed rim asks for under the warp of 10.6,
+/// 25 lamps within 0.4 of 255 of what it gives (rms). Sizes 0.10, 0.12, 0.15, 0.18, 0.20 and 0.22: 1.94 to 2.06 times; 0.27, 0.30,
+/// 0.35, 0.40 and 0.45: 1.38 to 1.43; 0.5, 0.6, 0.7, 0.9 and 1.1: 1.11 to 1.14. The same picture from twice as far through half the field of
+/// view, or with walls all 60 studs off and the Range making the size, or of one lamp alone, gives the same: neither the distance, the
+/// Range nor the other lamps count. Not measured: where between 1.1 and 2 the last step lies (the scene board's lamps of 2 and more
+/// agree with no widening; 1.5 stands in). SpotLights keep one width: theirs steps too, by a rule not known at every Angle yet.
+fn point_shadow_spread(range: f32, distance: f32, fov: f32) -> f32 {
+	let size = range / (distance * (fov.to_radians() * 0.5).tan()).max(1e-3);
+	if size >= 1.5 {
+		1.0
+	} else if size >= 0.5 {
+		1.13
+	} else if size >= 0.25 {
+		1.4
+	} else {
+		2.0
 	}
 }
 
@@ -8194,7 +8218,7 @@ impl Renderer {
 			let texels = light.blur * moment_size as f32 / span;
 			(texels * texels - 0.25).max(0.09).sqrt()
 		};
-		// (2.4 sigmas: the widest, a SpotLight's of Angle 120 on faces of 1024, reaches 13)
+		// (2.4 sigmas: the widest, a PointLight's seen small on faces of 1024, reaches 16, a SpotLight's of Angle 120 13)
 		let reach = |light: &ShadowLight| (2.4 * sigma(light)).ceil() as u32;
 		let use_compute = self.gpu.supports_point_moments_storage() && size.is_multiple_of(moment_size) && lights.iter().filter(|light| light.face <= 0.0).all(|light| reach(light) <= POINT_SHADOW_MAX_REACH);
 		let desc = |label, width, height, layers, usage| wgpu::TextureDescriptor {
@@ -9237,7 +9261,10 @@ impl Renderer {
 			light.shadow[0] = (shadow_lights.len() * 6) as f32;
 			light.shadow[3] = shadow_size as f32;
 			// from behind a SurfaceLight's face (light_data)
-			let sl = shadow_light(light);
+			let mut sl = shadow_light(light);
+			if light.position[3] < 0.5 {
+				sl.blur *= point_shadow_spread(light.color[3], camera.distance(sl.origin), camera.fov);
+			}
 			if sl.face > 0.0 {
 				light.extra[3] = surface_moment_layer as f32;
 				surface_moment_layer += if sl.aim.w > 0.0 { 1 } else { 6 };
@@ -13618,7 +13645,7 @@ mod point_light_shadow_tests {
 		assert!(open > 1e-4 && open < 1.0, "the open floor's radiance read unclipped ({open})");
 		let lit = radiances(&renderer, &scene, &looks, 0.7 / open);
 		let (axis, diagonal) = (lit[2] / lit[0], lit[3] / lit[1]);
-		// 0.86 with the warp re-fitted to Studio 0.751's recordings of Range 16 and 20 lights (lights.wgsl
+		// 0.93 with the warp and the blur by size fitted to Studio 0.751's recordings of lights of Range 5 to 20 (lights.wgsl
 		// POINT_SHADOW_WARP); a 0.748 client capture, which is no source now, read 0.918 and 0.917 here, and no Studio
 		// recording of a Range 120 light exists yet, so this holds the darkening's presence and its squares, not its depth
 		assert!((0.8..0.95).contains(&axis) && (axis - diagonal).abs() < 0.02, "a floor 50 studs out keeps {axis} along an axis, {diagonal} diagonally");
