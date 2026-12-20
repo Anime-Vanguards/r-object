@@ -365,11 +365,10 @@ const PRETTY_VIEWS: usize = 64;
 /// of 1,568 to 2,044 half the view, not a quarter; blocks at every size tried).
 pub const OCCLUDER_POSITIONS_PER_PIXEL: f32 = 0.67;
 /// Occluders smaller than this many pixels of a 256-pixel-wide view on their longer side are not
-/// rasterized (b2: 1,000 cubes 1.3 pixels wide cost what transparent ones do, 2.5 pixels wide five
-/// times more).
+/// rasterized.
 pub(crate) const OCCLUDER_MIN_PIXELS: f32 = 2.0;
-/// Occluders a view rasterizes at most, those covering most of it first: every one it can (b2: 4,000
-/// occluder cubes cost four times 1,000; 472 views of ten maps matched Studio's draws best with no
+/// Occluders a view rasterizes at most, those covering most of it first: every one it can
+/// (472 views of ten maps matched Studio's draws best with no
 /// limit once the occluder rules were right: -0.3 %, the 64 largest +3.9 %; notes/occlusion.md).
 /// `R_OBJECT_COST_OCCLUDERS` lowers it.
 const OCCLUDER_BUDGET: usize = usize::MAX;

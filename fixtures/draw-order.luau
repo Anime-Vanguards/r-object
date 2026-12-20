@@ -1,4 +1,4 @@
--- Draw order and effect culling in a Roblox client (notes/render.md "Blend order", "Beams", "Trails", "Legacy
+-- Draw order and effect culling in a Roblox client (notes/render.md "Beams", "Trails", "Legacy
 -- effects"). Each group stands 1,000 studs from the next along X. Effects are unlit (LightInfluence 0) white or
 -- coloured squares (SquareParticle), solid beams and trails; parts are lit by a flat Ambient. Emitters have Rate 0:
 -- a view emits the counts it names (`Emit`, paths under the group), lets them age (`Age`) and freezes them

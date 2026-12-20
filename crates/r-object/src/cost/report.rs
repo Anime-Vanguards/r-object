@@ -703,8 +703,7 @@ fn occlusion_lines(report: &CostReport) -> Vec<String> {
 			lines.push(format!("    {:>7}  {:>6} triangles  {path} ({kind}; {} uses in {} views)", used.hidden, thousands(used.hidden_triangles), used.uses, used.views.len()));
 		}
 	}
-	// mesh occluders by what rasterizing them costs (b8: 20-30 ns a triangle on a desktop core, every
-	// frame they are in view), against what they hide
+	// mesh occluders by what rasterizing them costs, every frame they are in view, against what they hide
 	let mut costly: Vec<(&str, &Use)> = uses.iter().filter(|(_, used)| used.mesh).map(|(path, used)| (path.as_str(), used)).collect();
 	costly.sort_by(|a, b| (b.1.triangles as usize * b.1.uses).cmp(&(a.1.triangles as usize * a.1.uses)).then(a.0.cmp(b.0)));
 	if !costly.is_empty() {
