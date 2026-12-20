@@ -624,7 +624,9 @@ impl GuiPipelines {
 				stencil: Default::default(),
 				bias: wgpu::DepthBiasState { constant: 0, slope_scale: 1.0, clamp: 0.0 },
 			};
-			self.pipeline("gui", "fs_gui", SAMPLE_COUNTS[index], HDR_FORMAT, Some(depth))
+			// (gui.wgsl reads a pixel at the places of 4x MSAA's samples: with those samples, each covers its own)
+			let entry = if SAMPLE_COUNTS[index] == 4 { "fs_gui_covered" } else { "fs_gui" };
+			self.pipeline("gui", entry, SAMPLE_COUNTS[index], HDR_FORMAT, Some(depth))
 		})
 	}
 
