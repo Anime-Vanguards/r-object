@@ -107,7 +107,7 @@ fn light_shadow(light: Light, world_position: vec3<f32>, geometric_normal: vec3<
 // same c for both). The warp is fitted to those floors under that Gaussian and bleeding (light-graze-more,
 // Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
 // Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 10.6, and
-// a PointLight's blur by its size on the picture (render::point_shadow_spread) are fitted together to our own automation tool's
+// a PointLight's blur by its size on the picture (render::light_shadow_spread) are fitted together to our own automation tool's
 // recordings (studio-automation, Studio 0.751): floors the scene board's lamps graze and 3d-light/lane-lamp-size-*. It was 15 while
 // every lamp had the blur of one seen large: lamps far from the camera, as point-light-variants and local-lights see theirs, seemed to
 // ask for a steeper warp than those near it.

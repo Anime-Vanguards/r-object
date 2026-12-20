@@ -3665,28 +3665,32 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 	}
 }
 
-/// How many times wider than up close ([`point_shadow_blur`]) a shadowed PointLight's shadow is blurred, by the light's size on the
-/// picture: its Range over the half height the view spans at its distance, so that a Range reaching from the middle of the picture
-/// to its top is 1. It goes in steps, at a quarter, at a half and past 1.1.
+/// How many times wider than up close ([`point_shadow_blur`]) the shadow of a PointLight or SpotLight is blurred, by the light's size on the
+/// picture. It goes in steps, at a quarter, at a half and past 1.1.
 ///
-/// Measured with our own automation tool (studio-automation, Studio 0.751, 3d-light/lane-lamp-size-*): white walls facing the camera,
-/// a lamp 3/16 of its Range before each, with and without Shadows; the width each wall's grazed rim asks for under the warp of 10.6,
-/// 25 lamps within 0.4 of 255 of what it gives (rms). Sizes 0.10, 0.12, 0.15, 0.18, 0.20 and 0.22: 1.94 to 2.06 times; 0.27, 0.30,
-/// 0.35, 0.40 and 0.45: 1.38 to 1.43; 0.5, 0.6, 0.7, 0.9 and 1.1: 1.11 to 1.14. The same picture from twice as far through half the field of
-/// view, or with walls all 60 studs off and the Range making the size, or of one lamp alone, gives the same: neither the distance, the
-/// Range nor the other lamps count. Not measured: where between 1.1 and 2 the last step lies (the scene board's lamps of 2 and more
-/// agree with no widening; 1.5 stands in). SpotLights keep one width: theirs steps too, by a rule not known at every Angle yet.
-fn point_shadow_spread(range: f32, distance: f32, fov: f32) -> f32 {
-	let size = range / (distance * (fov.to_radians() * 0.5).tan()).max(1e-3);
-	if size >= 1.5 {
-		1.0
-	} else if size >= 0.5 {
-		1.13
-	} else if size >= 0.25 {
-		1.4
-	} else {
-		2.0
-	}
+/// The size is half the diagonal of the box round the lit volume over √3, so a PointLight's is its Range, against the half height the view
+/// spans at the light's distance: 1 for a PointLight whose Range reaches from the middle of the picture to its top. A SpotLight's box is its
+/// Range long and 2 sin(Angle / 2) Ranges wide both ways. `cos_half`: a SpotLight's cos(Angle / 2).
+///
+/// Measured with our own automation tool (studio-automation, Studio 0.751): white walls facing the camera, a light before each or along it,
+/// with and without Shadows; the width each wall's grazed rim asks for under the warp of 10.6. PointLights (3d-light/lane-lamp-size-*), sizes 0.10
+/// to 0.22: 1.94 to 2.06 times as wide as up close; 0.27 to 0.45: 1.38 to 1.43; 0.5 to 1.1: 1.11 to 1.14. The same picture from twice as far through half
+/// the field of view, or with walls all 60 studs off and the Range making the size, or of one lamp alone, gives the same: neither the distance, the
+/// Range nor the other lamps count. SpotLights (lane-spot-size-*, lane-spot-angle-*, lane-spot-large-*, Angles 30, 60, 90 and 120, 26 lights along
+/// their walls) step at the same two sizes, which no other measure of them gives: by the Range alone Angle 30 has no step yet at 0.5 and by the
+/// sphere round the cone Angle 120 steps too late. Their widths are a PointLight's at Angles 90 and 120 (2.01, 1.42, 1.18 and 1.91, 1.31, 1.07); a
+/// narrower one's are wider, 2.67, 1.70 and 1.26 at 60 and 3.28 at 30, by `NARROW` for each 30 degrees under 90 (Angle 30 was seen small alone, and
+/// nothing narrower was measured). Where between 1.1 and 2 the last step lies is not known: single PointLights of 1.3 to 1.9 ask for 1.17, 1.07, 0.96
+/// and 0.87, each give or take 0.15; 1.5 stands in.
+fn light_shadow_spread(spot: bool, range: f32, cos_half: f32, distance: f32, fov: f32) -> f32 {
+	const WIDER: [f32; 4] = [2.0, 1.4, 1.13, 1.0];
+	const NARROW: [f32; 4] = [0.33, 0.21, 0.11, 0.0];
+	let cos_half = cos_half.clamp(0.0, 1.0);
+	let reach = if spot { range * ((2.0 * (1.0 - cos_half * cos_half) + 0.25) / 3.0).sqrt() } else { range };
+	let size = reach / (distance * (fov.to_radians() * 0.5).tan()).max(1e-3);
+	let step = [0.25, 0.5, 1.5].iter().filter(|&&from| size >= from).count();
+	let narrower = if spot { ((90.0 - 2.0 * cos_half.acos().to_degrees()) / 30.0).clamp(0.0, 2.0) } else { 0.0 };
+	WIDER[step] * (1.0 + NARROW[step] * narrower)
 }
 
 /// A point or spot light's shadow edge in Studio (0.750, quality 21; the light-knife-edge experiment: a board's edge
@@ -8218,7 +8222,7 @@ impl Renderer {
 			let texels = light.blur * moment_size as f32 / span;
 			(texels * texels - 0.25).max(0.09).sqrt()
 		};
-		// (2.4 sigmas: the widest, a PointLight's seen small on faces of 1024, reaches 16, a SpotLight's of Angle 120 13)
+		// (2.4 sigmas on faces of 1024: a PointLight's seen small reaches 16, a SpotLight's of Angle 90 seen small 20 and one of 120 30: those take the passes)
 		let reach = |light: &ShadowLight| (2.4 * sigma(light)).ceil() as u32;
 		let use_compute = self.gpu.supports_point_moments_storage() && size.is_multiple_of(moment_size) && lights.iter().filter(|light| light.face <= 0.0).all(|light| reach(light) <= POINT_SHADOW_MAX_REACH);
 		let desc = |label, width, height, layers, usage| wgpu::TextureDescriptor {
@@ -9262,8 +9266,8 @@ impl Renderer {
 			light.shadow[3] = shadow_size as f32;
 			// from behind a SurfaceLight's face (light_data)
 			let mut sl = shadow_light(light);
-			if light.position[3] < 0.5 {
-				sl.blur *= point_shadow_spread(light.color[3], camera.distance(sl.origin), camera.fov);
+			if light.position[3] < 1.5 {
+				sl.blur *= light_shadow_spread(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(sl.origin), camera.fov);
 			}
 			if sl.face > 0.0 {
 				light.extra[3] = surface_moment_layer as f32;
