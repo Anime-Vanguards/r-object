@@ -179,12 +179,16 @@ fn a_highlights_fill_transparency_shows_the_objects_colour() {
 }
 
 /// Highlight.FillTransparency: "Sets the visibility of the highlight's interior to ... the default value of 0 (opaque) ..."
+/// Docs conflict: the page gives 0 as the default; in Studio 0.751 a Highlight whose script sets no FillTransparency shows its object
+/// half through (studio-automation 3d-draw/audit-highlight/2026-12-18-144153-295adc, the blue one: 87 / 87 / 215 on the top of a part
+/// that reads 174 / 173 / 176). r-object follows Studio: 0.5, and opaque only when told 0.
 #[test]
-#[ignore = "known failing: a Highlight without a FillTransparency takes the class's own default, 0.5, not the 0 the page states"]
-fn a_highlights_fill_is_opaque_by_default() {
+fn a_highlights_fill_is_half_seen_through_by_default_as_studio_draws_it() {
 	let studio = Studio::without_an_install("world-fill-default");
 	let shown = |highlight: InstanceBuilder| view(&studio, &lit(highlighted(highlight.with_property("FillColor", colour([0, 0, 255]))), daylight), FRONT).middle();
-	assert_eq!(shown(InstanceBuilder::new("Highlight")), shown(InstanceBuilder::new("Highlight").with_property("FillTransparency", 0.0f32)));
+	let default = shown(InstanceBuilder::new("Highlight"));
+	assert_eq!(default, shown(InstanceBuilder::new("Highlight").with_property("FillTransparency", 0.5f32)));
+	assert_ne!(default, shown(InstanceBuilder::new("Highlight").with_property("FillTransparency", 0.0f32)));
 }
 
 /// Highlight.OutlineColor: "Sets the Color3 value of the highlight's outline.", and the guide's three colours.
@@ -445,6 +449,21 @@ fn a_selection_box_without_thickness_has_no_outline() {
 	assert!(shown(0.1) > 0 && shown(0.3) > shown(0.1), "a thicker one covers more");
 }
 
+/// SelectionBox.LineThickness: "Determines the thickness of the box's outlines, in studs.", and its summary: "Determines the thickness
+/// of the boxes outlines, in studs."; "LineThickness determines the thickness of the box's outlines, measured in studs." The outline
+/// stands that many studs out of the box and as many in over its faces, as in Studio (studio-public-api
+/// 3d-draw/audit-adornments/2026-12-18-212044-2ad372, LineThickness 0.3 about a 3-stud part).
+#[test]
+fn a_selection_boxs_line_thickness_is_in_studs() {
+	let studio = Studio::without_an_install("world-line-studs");
+	for (side, line) in [(3.0f32, 0.3f32), (3.0, 0.6), (5.0, 0.3)] {
+		let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(side), selection("SelectionBox", None, line))), FRONT);
+		let edge = side * 0.5;
+		assert!(shot.reach(bright).iter().zip([-1.0f32, 1.0, -1.0, 1.0]).all(|(&got, way)| near(got, way * (edge + line))), "{line} about {side}: {:?}", shot.reach(bright));
+		assert!(bright(shot.studs(edge - line + 0.1, 0.0)) && !bright(shot.studs(edge - line - 0.1, 0.0)), "{line} about {side}: as far in over the face");
+	}
+}
+
 /// A selection of a 3-stud part, over black or white.
 fn selected(studio: &Studio, class: &str, surface_transparency: Option<f32>, background: f32) -> Shot {
 	view_over(studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(3.0), selection(class, surface_transparency, 0.1))), FRONT, background)
@@ -545,6 +564,28 @@ fn an_adornment_never_culled_shows_at_any_distance() {
 		let fov = 2.0 * (4.0f32 / away).atan().to_degrees();
 		let shot = looking(&studio, &in_the_dark(adorned(handle)), CameraSpec::LookAt { eye: [0.0, 0.0, -away], target: [0.0; 3], fov }, 0.0);
 		assert!(bright(shot.middle()), "from {away} studs");
+	}
+}
+
+/// HandleAdornment.AdornCullingMode, and its default, AdornCullingMode.Automatic. The page does not say what Automatic culls: in Studio
+/// 0.751 it draws whatever Never draws, boxes from 10 to 2000 studs away, as large in the picture at every distance or a stud wide and
+/// down to a pixel (studio-automation 3d-draw/world-adorn-culling/2026-12-18-144153-944b23, three takes alike).
+#[test]
+fn an_adornment_culled_automatically_shows_wherever_one_never_culled_does() {
+	let studio = Studio::without_an_install("world-automatic-culling");
+	for away in [10.0f32, 200.0, 2_000.0] {
+		for across in [1.0, away / 20.0] {
+			let shot = |mode: Option<u32>| {
+				let mut handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(across, across, across)).with_property("Color3", WHITE);
+				if let Some(mode) = mode {
+					handle = handle.with_property("AdornCullingMode", Enum::from_u32(mode));
+				}
+				looking(&studio, &in_the_dark(adorned(handle)), CameraSpec::LookAt { eye: [0.0, 0.0, -away], target: [0.0; 3], fov: 5.0 }, 0.0)
+			};
+			let (default, automatic, never) = (shot(None), shot(Some(0)), shot(Some(1)));
+			assert!(never.count(|pixel| pixel[0] > 12) > 0, "{across} studs from {away}");
+			assert!(automatic.0 == never.0 && default.0 == never.0, "{across} studs from {away}");
+		}
 	}
 }
 
