@@ -1768,7 +1768,10 @@ const GLASS_REFRACTION_DEPTH: f32 = 0.35;
 // What is close behind the Glass moves less: the push grows with the gap between the Glass and what it samples there, whole from this many
 // studs on (coplanar/decal-under-flush-Glass, a block 0.2 studs behind a pane's face, shows about a quarter of it, and a Neon block 1 stud inside a
 // Glass ball most of it). The gap at the pixel's own place is the wrong one: the floor a pane stands on would hold back the push above it.
-const GLASS_REFRACTION_GAP: f32 = 0.8;
+// The share of the push recordings show: 0.24 at a gap of 0.2 studs (the flush pane), 0.54 at 0.6 (a Neon ball at the middle of a Glass one, unmodified
+// Studio in Edit mode), 0.85 and 0.94 at 0.85 (cross/neon-behind-glass-t0.3, -t0.7), all of it from 1.2. Of ramps to 0.8, 1.0, 1.1 and 1.2 studs the one to
+// 1.0 is the closest on six scene board cases (studio-automation sim-53d9d2c): 17.5, 15.2, 15.4 and 16.1 % of their pixels past the recordings' spread, summed.
+const GLASS_REFRACTION_GAP: f32 = 1.0;
 const GLASS_REFRACTION_FALLOFF: f32 = 0.25;
 const GLASS_PAST: f32 = 2.36;
 const GLASS_PAST_LOW_GROWTH: f32 = 0.32;
