@@ -11345,10 +11345,8 @@ impl Renderer {
 			}
 			let maps = if variant.is_some_and(variant_unloadable) && variant_local_maps() {
 				// a map that is a local file a client never loads, and then makes no pack of the variant's maps: it draws the
-				// part without any of them, in its colour at half (a Roblox client 0.747, the scene board's material-variants
-				// and their probe: a local ColorMap, or a local NormalMap beside a public ColorMap or alone, draw the cube
-				// alike, and on white, red, blue and grey parts in its colour times 0.50, within 0.4 of 255 rms; r-object drew the
-				// local map at the part's whole colour, a white cube 186 / 213 / 226 where the client's is 89 / 122 / 142)
+				// part without any of them, in its colour at half (materials::VARIANT_UNLOADED_ALBEDO names the
+				// recordings: a local ColorMap, and a NormalMap that never loads with no ColorMap, draw alike)
 				material.albedo = materials::VARIANT_UNLOADED_ALBEDO;
 				[None, None, None, None, None]
 			} else if let Some(variant) = variant {

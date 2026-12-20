@@ -300,7 +300,10 @@ pub fn params(material: u32) -> MaterialParams {
 pub const VARIANT_ORGANIC_NOISE: f32 = 0.03;
 
 /// The albedo (times the part colour, decoded) of a MaterialVariant a client cannot make a pack of, one with a map that
-/// is a local `rbxasset://` file: its colour at half, squared (render::Renderer::part_material).
+/// is a local `rbxasset://` file: its colour at half, squared (render::Renderer::part_material). Recorded in Studio
+/// 0.751.0.7511587 Edit (variant-audit/variant-audit) and with our own automation tool (variant/take-1 and take-2),
+/// 2026-12-20: white, grey 128 and red 200/40/40 parts show as plain ones of 127, 63 and 98/20/20, on Slate, Metal and
+/// SmoothPlastic alike; a variant with no maps shows their whole colour.
 pub const VARIANT_UNLOADED_ALBEDO: f32 = 0.25;
 
 /// A MaterialVariant's emission per unit of part colour (decoded), colour map, mask (as stored, not
