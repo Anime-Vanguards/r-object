@@ -705,6 +705,25 @@ mod tests {
 	use super::*;
 	use rbx_dom_weak::{WeakDom, ustr};
 
+	/// A live scene draws the materials its recording's MaterialService states: the generation, which normalizing the instance
+	/// moves to the property's own name (it read as off then, whatever the place saved), the overrides, and each variant once.
+	#[test]
+	fn a_live_scene_draws_the_materials_its_recording_states() {
+		for (stated, use_2022) in [(Some(true), true), (Some(false), false), (None, false)] {
+			let variant = InstanceBuilder::new("MaterialVariant").with_name("Meadow").with_property("StudsPerTile", 3.0f32);
+			let mut service = InstanceBuilder::new("MaterialService").with_name("MaterialService").with_property("GrassName", "Meadow").with_child(variant);
+			if let Some(on) = stated {
+				service = service.with_property("Use2022MaterialsXml", on);
+			}
+			let mut live = crate::scene::live::Live::new();
+			live.push_typed(TypedDeltaFrame { file_roots: vec![service], frames: vec![0.0], ..Default::default() }).unwrap();
+			let materials = live.scene().unwrap().materials;
+			assert_eq!(materials.use_2022, use_2022, "{stated:?}");
+			assert_eq!(materials.variants.iter().map(|variant| variant.name.as_str()).collect::<Vec<_>>(), ["Meadow"], "{stated:?}");
+			assert_eq!(materials.overrides.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["Meadow"], "{stated:?}");
+		}
+	}
+
 	#[test]
 	fn record_table_grafts_instances_and_converts_actions_without_rbxm_or_json() {
 		let mut doc = Document::new(WeakDom::new(InstanceBuilder::new("DataModel")));

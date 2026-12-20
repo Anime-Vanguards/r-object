@@ -835,8 +835,8 @@ fn walk_one(
 			scene.particles.extend(emitters);
 		}
 		// a place's variants work in its MaterialService alone; those exported along with a model, shown by itself or set in a place,
-		// apply after the place's own
-		if class == "MaterialVariant" && (!document.is_place || document.setting.is_some()) {
+		// apply after the place's own (a MaterialService's are read with it, in a recording's scene too, which is no place)
+		if class == "MaterialVariant" && (!document.is_place || document.setting.is_some()) && !in_material_service(document, instance) {
 			scene.materials.variants.push(read_material_variant(instance));
 		}
 	}
@@ -1390,9 +1390,32 @@ fn without_material_service(document: &Document) -> Materials {
 	Materials { use_2022: !document.is_place, ..Materials::default() }
 }
 
+/// Whether `instance` is under the document's MaterialService
+fn in_material_service(document: &Document, instance: &Instance) -> bool {
+	let Some(service) = document.material_service else {
+		return false;
+	};
+	let mut parent = instance.parent();
+	while let Some(holder) = document.dom.get_by_ref(parent) {
+		if parent == service {
+			return true;
+		}
+		parent = holder.parent();
+	}
+	false
+}
+
+/// `MaterialService.Use2022Materials` as its document holds it: under the name a file does (`Use2022MaterialsXml`) or the
+/// property's own, which a live scene's instances have ([`super::load::normalize_typed_instance`]). Off, its default, where
+/// the service has neither.
+fn uses_2022(service: &Instance) -> bool {
+	let held = ["Use2022MaterialsXml", "Use2022Materials"].iter().find_map(|name| service.properties.get(&rbx_dom_weak::ustr(name)));
+	matches!(held, Some(rbx_dom_weak::types::Variant::Bool(true)))
+}
+
 /// `MaterialService`: the generation, its MaterialVariants and the base material overrides.
 fn read_material_service(document: &Document, service: &Instance) -> Materials {
-	let mut materials = Materials { use_2022: props::bool(service, "Use2022MaterialsXml", true), ..Materials::default() };
+	let mut materials = Materials { use_2022: uses_2022(service), ..Materials::default() };
 	// depth first in file order (the first variant of a name wins)
 	let mut stack: Vec<Ref> = service.children().iter().rev().copied().collect();
 	while let Some(referent) = stack.pop() {
