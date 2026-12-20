@@ -9,7 +9,7 @@
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{Content, ContentId, Enum, Vector3};
+use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, Vector3};
 
 struct Rules {
 	renderer: Renderer,
@@ -303,6 +303,31 @@ fn a_forcefield_of_infinite_transparency_shows_nothing() {
 	assert_eq!(shown(f32::NEG_INFINITY), 0);
 	assert_eq!(shown(f32::INFINITY), 0);
 	assert!(shown(-100.0) > 100, "{}", shown(-100.0));
+}
+
+/// A SurfaceSelection's bars are lit from the camera alone: their colour as shown times 0.5 + 0.5 n·v, whatever the scene's light (the
+/// scene board's tricks/surfacesel-*). An unlit BoxHandleAdornment of the same Color gives the colour as it would be square on.
+#[test]
+fn a_surface_selections_bars_darken_as_they_turn_from_the_camera() {
+	let rules = Rules::new("selection-facing");
+	let shown = |class: &str, grey: f32, turn: f32| {
+		let mut model = ModelBuilder::new("Selected");
+		let frame = Affine3A::from_rotation_y(turn.to_radians());
+		let part = model.part(&PartSpec { name: "Part".into(), cframe: frame, size: Vec3::new(8.0, 8.0, 1.0), color: [0; 3], material: 272, cast_shadow: false, ..Default::default() });
+		let root = model.model;
+		let mut selection = InstanceBuilder::new(class).with_property("Color3", Color3::new(grey, grey, grey));
+		selection = if class == "SurfaceSelection" { selection.with_property("TargetSurface", Enum::from_u32(5)) } else { selection.with_property("Size", Vector3::new(8.4, 8.4, 1.4)) };
+		let selection = model.child(root, selection);
+		model.set(selection, "Adornee", part);
+		// the middle of the upper bar's face, on the turned part's axis
+		let eye = Vec3::new(0.0, 4.0, -40.0);
+		at(&rules.flat(model, eye.to_array(), [0.0, 4.0, 0.0], 10.0), 160, 90)
+	};
+	for turn in [0.0f32, 40.0, 70.0] {
+		let share = 0.5 + 0.5 * turn.to_radians().cos();
+		let (bar, expected) = (shown("SurfaceSelection", 0.6, turn), shown("BoxHandleAdornment", 0.6 * share, 0.0));
+		assert!((bar - expected).abs() <= 2, "turned {turn} degrees a bar shows {bar}, {expected} expected");
+	}
 }
 
 /// "The ‘r’ channel of texture is used to calculate visibility of force field parts over time [...]. The alpha channel controls

@@ -309,6 +309,7 @@ const SHADING_FORCEFIELD: u32 = 3u;
 const SHADING_UNLIT: u32 = 4u;
 const SHADING_JOINT: u32 = 5u;
 const SHADING_ADORN: u32 = 6u;
+const SHADING_FACING: u32 = 7u;
 
 const TEX_COLOR: u32 = 1u;
 const TEX_NORMAL: u32 = 2u;

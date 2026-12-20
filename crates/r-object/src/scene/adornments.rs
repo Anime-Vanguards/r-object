@@ -125,6 +125,8 @@ pub struct Adorned {
 	pub pixels: f32,
 	/// A ball's outline: a ring drawn where the camera sees the ball's edge.
 	pub outline: bool,
+	/// Darker the more a face turns from the camera (render::materials::SHADING_FACING).
+	pub facing: bool,
 }
 
 /// The order of what XRay and XRayShaded draw: over the world, below every AlwaysOnTop.
@@ -414,6 +416,7 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 			// its Transparency does nothing, whatever GuiBase3d.Transparency's docs say: the bars read the same at 0 and 0.5 (the
 			// scene board's tricks/surfacesel-Top and -transparent, two Studio Edit takes) and show whole at 1 (tricks/surfacesel-t-1)
 			let transparency = 0.0;
+			pieces.adorned.facing = true;
 			for along in [(axis + 1) % 3, (axis + 2) % 3] {
 				let side = 3 - axis - along;
 				for sign in [-1.0f32, 1.0] {

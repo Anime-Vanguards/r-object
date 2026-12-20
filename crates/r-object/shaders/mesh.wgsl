@@ -1209,6 +1209,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// an adornment's piece: its colour² at its emission, no light (render::materials::SHADING_UNLIT)
 		return vec4<f32>(surface.albedo * instance.params.w, alpha);
 	}
+	if (shading == SHADING_FACING) {
+		// a SurfaceSelection's bar: its colour as shown times 0.5 + 0.5 n·v, under any light (the scene board's
+		// tricks/surfacesel-*, by day, under another sun and at night, in two Studio Edit sessions and a client: each face within
+		// 2 of 255)
+		let facing = 0.5 + 0.5 * abs(dot(normalize(input.world_normal), normalize(frame.camera_position.xyz - input.world_position)));
+		return vec4<f32>(surface.albedo * instance.params.w * facing * facing, alpha);
+	}
 	if (shading == SHADING_FORCEFIELD) {
 		// both faces draw; the interpolated normal against the view ray (instance.color.a holds 1 -
 		// Transparency unclamped)

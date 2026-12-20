@@ -16,6 +16,8 @@ pub const SHADING_JOINT: u32 = 5;
 /// A constraint's pieces (`scene::constraints::is_piece`): a part's light without its specular, and none of the
 /// ambient occlusion (shaders/mesh.wgsl).
 pub const SHADING_ADORN: u32 = 6;
+/// A SurfaceSelection's bars: `SHADING_UNLIT`, darker the more they turn from the camera (shaders/mesh.wgsl).
+pub const SHADING_FACING: u32 = 7;
 
 /// `Enum.Material` values.
 pub const PLASTIC: u32 = 256;

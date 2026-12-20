@@ -334,6 +334,42 @@ fn a_characters_parts_take_their_texture_alpha_past_0_and_show_the_stored_colour
 	assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// The Head of an R6 character shows its SpecialMesh's texture over its Color by the texture's alpha at Transparency 0, where the same
+/// SpecialMesh on a part alone shows the stored colour (the scene board's tricks/head-mesh-texture-gradient and
+/// -gradient-no-humanoid, two Studio Edit takes).
+#[test]
+fn an_r6_heads_special_mesh_shows_its_texture_over_the_heads_colour() {
+	let kit = Kit::new("r6-special-head");
+	let size = 32u32;
+	let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let draw = |in_character: bool, texture: Option<&str>| -> [f32; 3] {
+		let mut model = ModelBuilder::new("Model");
+		kit.card(&mut model, Kind::SpecialMesh, texture, 0.0, Affine3A::IDENTITY, false);
+		if in_character {
+			let card = *model.dom.get_by_ref(model.model).unwrap().children().last().unwrap();
+			let character = model.child(model.model, InstanceBuilder::new("Model").with_name("Avatar"));
+			model.child(character, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(0)));
+			model.dom.transfer_within(card, character);
+			model.dom.get_by_ref_mut(card).unwrap().name = "Head".into();
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::splat(0.7), Vec3::ZERO);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows) = (0.0, 0.0, false);
+		let pixels = kit.render(&scene, &request);
+		let index = ((size / 2 * size + size / 2) * 3) as usize;
+		[pixels[index], pixels[index + 1], pixels[index + 2]]
+	};
+	let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+	let (zero, half, opaque) = (kit.map(0, 0), kit.map(128, 128), kit.map(255, 255));
+	let (red, tan) = (draw(true, None), draw(false, Some(&opaque)));
+	assert!(apart(red, tan) > 30.0, "red {red:?}, tan {tan:?}");
+	assert!(apart(draw(true, Some(&zero)), red) <= 2.0 && apart(draw(true, Some(&opaque)), tan) <= 2.0, "clear it shows the Color, opaque the texture");
+	let mixed = draw(true, Some(&half));
+	assert!(mixed[1] > red[1] + 10.0 && mixed[1] < tan[1] - 10.0, "half clear a mix: {mixed:?} between {red:?} and {tan:?}");
+	assert!(apart(draw(false, Some(&zero)), tan) <= 2.0, "alone the stored colour");
+}
+
 /// A part of a Humanoid's model at Transparency 0.00001 is cut out of its shadow where its texture is clear, and an R15
 /// Head at 0 as well, where an Accessory's Handle at 0 and a part alone at 0.00001 cast the whole shadow (views sun-r15-*,
 /// sun-handle-*, sun-mp-zero-t0.00001: under an image at alpha 0, of the opaque card's shadow the R15 Head leaves all of it
