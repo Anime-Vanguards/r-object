@@ -66,7 +66,7 @@ textures (no frame clock).
 ### Checked textures
 
 A scene that draws a downloaded texture is scored from the recorder's takes only when each take's own log shows every texture the
-scene draws loaded: a material's, 2022 or older, its MaterialVariants' images and its terrain's (`score --checked-takes`: each such scene with the
+scene draws loaded: a material's, 2022 or older and whether the case's settings or its scene script set it, its MaterialVariants' images and its terrain's (`score --checked-takes`: each such scene with the
 takes that qualify, `CHECKED_TAKES`). Its other takes never score it, whichever materials the recorder can load by then, and
 two kinds of take are never put together to make a pair. With fewer than two checked takes the scene is `unchecked`: the page
 lists it as "not recorded with checked textures" and counts it as not matching, like any case not run, so it can't raise the

@@ -2,6 +2,15 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-20: materials set in a scene's own script count for the texture check
+
+Scenes: 221 match, 2,312 differ, 806 wait → 221 match, 2,107 differ, 1,012 wait. The share stays at 6.6 % (221 of 3,340).
+
+- **The rule missed them.** It read a case's settings, but not its scene script. Avatars, characters and name tags build their figures
+  from Plastic parts there, and Plastic's texture has never been confirmed loaded in a recorder's take.
+- **What moved.** 205 misses and one scene without two takes now wait. No match was affected, and each miss keeps its old result on its
+  row. They need takes from an ordinary Studio, as the recorder cannot load Plastic.
+
 ## 2026-12-20: pre-2022 materials wait for checked textures too
 
 Scenes: 240 match, 2,335 differ, 740 wait → 221 match, 2,312 differ, 806 wait. The share falls from 7.2 % to 6.6 % (221 of 3,339)
