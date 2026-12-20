@@ -7361,7 +7361,9 @@ impl Renderer {
 			// a mesh texture turns Part.Reflectance's mirror off (reflectance-meshes: a SpecialMesh or
 			// MeshPart with a TextureId at Reflectance 0.5 reads 0.98-1.03 of itself at 0, untextured
 			// ones 0.63-0.94; the Linked Sword's 0.4 shows its texture, no sky)
-			let reflectance = if part.texture.is_some() { 0.0 } else { part.reflectance };
+			// most built-in materials show none either (materials::shows_reflectance); one drawn through a MaterialVariant keeps it, not
+			// measured
+			let reflectance = if part.texture.is_some() || (!varied && !materials::shows_reflectance(part.material)) { 0.0 } else { part.reflectance };
 			let index = instances.len() as u32;
 			let specular = specular_params(&params);
 			instances.push(InstanceData {
@@ -12595,6 +12597,20 @@ mod reflectance_tests {
 		let glass_black = render_center(&glass_scene([0, 0, 0]), [0.0, 0.0, -10.0]);
 		assert!(glass_black[0] > 40.0, "reflective Glass under sky diffuse should be lit, got {glass_black:?}");
 		assert!((0..3).all(|c| glass_white[c] >= glass_black[c]), "white Glass at R=1 T=0.3 reflects at least what black Glass does: white {glass_white:?}, black {glass_black:?}");
+
+		// 4. Brick shows no Reflectance, SmoothPlastic does (materials::NO_REFLECTANCE).
+		let material_scene = |material: u32, reflectance: f32| {
+			let mut model = ModelBuilder::new("MaterialRefl");
+			model.part(&PartSpec { name: "Plate".into(), size: Vec3::new(10.0, 1.0, 10.0), color: [60, 60, 60], material, reflectance, cast_shadow: false, ..Default::default() });
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			set_sky(&mut scene, &white_sky);
+			let env = &mut scene.environment;
+			(env.ambient, env.outdoor_ambient, env.brightness, env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (Vec3::ZERO, Vec3::ZERO, 0.0, 1.0, 0.0, false);
+			scene
+		};
+		let shown = |material: u32, reflectance: f32| render_center(&material_scene(material, reflectance), top_eye);
+		assert_eq!(shown(848, 0.5), shown(848, 0.0), "Brick at Reflectance 0.5 is Brick at 0");
+		assert!((shown(272, 0.5)[0] - shown(272, 0.0)[0]).abs() > 10.0, "SmoothPlastic still shows its Reflectance");
 
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);

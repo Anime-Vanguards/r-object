@@ -174,6 +174,21 @@ const fn standard(roughness: f32, metalness: f32) -> MaterialParams {
 }
 
 /// Parameters of an `Enum.Material` value; unknown values shade as SmoothPlastic.
+/// The materials on which Studio shows no Part.Reflectance: a block at 0.5 is the block at 0. Read off Studio Edit's
+/// 3d-surface/reflectance-materials-2022 and -pre-2022 (42 materials side by side, each top's mean): these show -0.04 to 0.10 of the
+/// mirror r-object drew, with either material set. Plastic, SmoothPlastic, Glass, Foil and CeramicTiles do mirror; Ice, Metal,
+/// DiamondPlate, Rock, CorrodedMetal and Neon are not settled by it and keep the mirror they had.
+const NO_REFLECTANCE: [u32; 31] = [
+	512, 528, 784, 788, 800, 804, 816, 820, 832, 836, // Wood, WoodPlanks, Marble, Basalt, Slate, CrackedLava, Concrete, Limestone, Granite, Pavement
+	848, 864, 880, 912, 1280, 1284, 1296, 1312, 1328, 1344, // Brick, Pebble, Cobblestone, Sandstone, Grass, LeafyGrass, Sand, Fabric, Snow, Mud
+	1360, 1376, 1392, 1552, 2304, 2305, 2307, 2308, 2309, 2310, 2311, // Ground, Asphalt, Salt, Glacier, Cardboard, Carpet, ClayRoofTiles, RoofShingles, Leather, Plaster, Rubber
+];
+
+/// Whether a part of this built-in material shows its Reflectance ([`NO_REFLECTANCE`]).
+pub fn shows_reflectance(material: u32) -> bool {
+	!NO_REFLECTANCE.contains(&material)
+}
+
 pub fn params(material: u32) -> MaterialParams {
 	match material {
 		// Plastic and SmoothPlastic (specular-spheres)
