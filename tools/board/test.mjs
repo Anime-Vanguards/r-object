@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { collect, docTests, measuredModules, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
-import { renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
+import { notRun, renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
 import { ALLOWED_SOURCES, boardCategory, caseResults, percent } from './page.mjs';
 
 const frame = (group, name, side) => ({ src: `${group}/${name}.${side}.webp`, caption: side, width: 640, height: 360 });
@@ -111,6 +111,27 @@ test('misses whose reference texture load is unverified stay in the count, with 
 	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are scored against takes whose textures may not have loaded .* without them, 1 of 2 scenes match \(50 %\)\.$/);
 	const pending = boardCategory(board([scene('shapes', 'wedge', { status: 'differs', pastShare: 0.3, tiles: both, near: false, texturePending: ['Wood'] })])).category;
 	assert.match(pending.how.at(-1), /^1 of the 1 scenes that differ draw a material whose texture files the recorder does not map yet \(texture pending\)/);
+});
+
+test('a scene without checked textures counts as not matching, as a case not run, so it never raises the share', () => {
+	const scored = [scene('shapes', 'block'), scene('shapes', 'wedge', { status: 'differs', pastShare: 0.2, tiles: far })];
+	const wood = { status: 'unchecked', reason: 'not recorded with checked textures', tiles: undefined, pastShare: undefined };
+	const waiting = { ...board([...scored, scene('shapes', 'wood', wood), scene('mesh-parts', 'slate', wood)]) };
+	waiting.columns = [{ id: 'night', name: 'Night', match: 'M.', how: ['H.'], cases: [{ group: 'shapes', name: 'block', status: 'matches' }, { group: 'shapes', name: 'wood', status: 'unchecked' }] }];
+	const { category, results, extra } = boardCategory(waiting);
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total, g.notRun.map((c) => [c.name, c.reason])]), [
+		['Part shapes', 1, 2, [['wood', 'not recorded with checked textures']]],
+		['Mesh parts', 0, 0, [['slate', 'not recorded with checked textures']]],
+	]);
+	assert.ok(category.groups.every((g) => !g.unscored), 'not listed apart, where it would leave the share');
+	assert.deepEqual(Object.keys(results['Part shapes']), ['block', 'wedge']);
+	assert.match(category.how.at(-1), /^1 scenes match, 1 differ and 2 wait for checked textures: .* counts as not matching\.$/);
+	assert.deepEqual(extra[0].groups.map((g) => [g.match, g.total, g.notRun.length, g.unscored]), [[1, 1, 1, undefined]]);
+	// (the page's own share: matches over the scored scenes and the waiting ones together)
+	const page = (cat) => { const all = cat.groups.reduce((n, g) => n + g.total + notRun(g), 0); return cat.groups.reduce((n, g) => n + g.match, 0) / all; };
+	assert.equal(page(category), 1 / 4);
+	assert.ok(page(category) < page(boardCategory(board(scored)).category));
+	assert.doesNotMatch(boardCategory(board(scored)).category.how.join(' '), /checked textures/);
 });
 
 test('the rule\'s check on the client itself is stated beside it, on the scenes held out of its calibration', () => {

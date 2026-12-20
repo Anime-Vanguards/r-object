@@ -2,6 +2,18 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-20: scenes with texture packs count only from checked takes
+
+Scenes: 252 match, 2,520 differ → 240 match, 2,335 differ, 740 wait for checked textures. The waiting scenes count as not matching, so
+the share falls from 9.1 % to 7.2 % (240 of 3,315). Listed apart: 993 → 450.
+
+- **The rule.** A scene that draws a 2022 texture pack is scored from the recorder's takes only when each take's own log shows the pack
+  loaded. Otherwise it is "not recorded with checked textures". Takes from an ordinary Studio count as before. So do the
+  pre-2022 materials for now: their textures load late too, but their files are not listed yet, so no log can show them loaded.
+- **What moved.** The 740 were 12 matches, 185 misses and 543 scenes listed apart. No take in the board has a checked pack yet; the
+  recordings that do are queued, and each scene is scored again as its two checked takes arrive. No other verdict changed.
+- **Night skies.** The same rule holds in that column: 45 of its scenes wait.
+
 ## 2026-12-20: decals' shine by material, and scenes whose script stopped say so
 
 Scenes: 252 of 2,770 → 252 of 2,772 (9.1 %; listed apart: 995 → 993).

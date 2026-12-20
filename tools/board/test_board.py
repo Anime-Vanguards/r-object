@@ -267,6 +267,46 @@ class Score(unittest.TestCase):
 			self.assertEqual((miss["status"], miss["variantTextureLoad"], miss["referenceTextureLoad"]), ("differs", "unverified", "unverified"))
 		self.assertEqual(self.score()["status"], "matches")
 
+	def test_a_texture_pack_scene_is_scored_from_its_checked_takes_only(self):
+		import numpy as np
+		from PIL import Image
+		case = {"group": "shapes", "name": "block", "key": "k" * 24, "size": [320, 180], "quality": 21,
+			"context": {"world": [{"props": [["Material", {"$e": "Enum.Material.Wood"}]]}]}}
+		flat = np.full((180, 320, 3), 120, dtype=np.uint8)
+		textured = np.random.default_rng(3).integers(60, 200, (180, 320, 3), dtype=np.uint8)
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			other = np.random.default_rng(4).integers(60, 200, (180, 320, 3), dtype=np.uint8)
+			old, checked, studio = (root / "refs" / name / case["key"] for name in ("made-up", "checked", "studio-edit"))
+			for where, n, frame in ((old, 1, flat), (checked, 1, textured), (checked, 2, textured), (studio, 1, other), (studio, 2, other)):
+				where.mkdir(parents=True, exist_ok=True)
+				Image.fromarray(frame).save(where / f"take-{n}.webp", lossless=True)
+				(where / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+			(root / "run" / "shapes").mkdir(parents=True)
+
+			def score(drawn, listed, refs=None):
+				Image.fromarray(drawn).save(root / "run" / "shapes" / f"{case['key']}.png")
+				with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}), \
+						mock.patch.object(board, "CHECKED_TAKES", {case["key"]: [str(t) for t in listed]}), mock.patch.object(board, "REFS_FROM", refs or {}):
+					return board.score_case(case, root / "run")
+
+			one = [checked / "take-1.webp"]
+			two = [*one, checked / "take-2.webp"]
+			# (one old unverified take and one checked take: no second take is borrowed from the old one, whatever r-object drew)
+			for drawn in (flat, textured):
+				waits = score(drawn, one)
+				self.assertEqual((waits["status"], waits["reason"], waits["takes"]), ("unchecked", "not recorded with checked textures", 1))
+				self.assertEqual(score(drawn, [])["status"], "unchecked")
+			# (two checked takes score it, and the old flat take plays no part; their logs stand in for the untextured floor)
+			self.assertEqual(score(textured, two)["status"], "matches")
+			miss = score(flat, two)
+			self.assertEqual((miss["status"], miss["takes"]), ("differs", 2))
+			self.assertNotIn("referenceTextureLoad", miss)
+			# (an ordinary Studio's takes count as they did: never unchecked, and not the recorder's checked ones)
+			studio_refs = {case["key"]: {"id": "studio-edit"}}
+			self.assertEqual(score(textured, [], studio_refs)["status"], "differs")
+			self.assertEqual(score(textured, two, studio_refs)["status"], "differs")
+
 	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
 		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")
 		self.assertEqual(self.score()["status"], "matches")

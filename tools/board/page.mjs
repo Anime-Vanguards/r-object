@@ -58,6 +58,10 @@ const UNSCORED = {
 	uncaptured: ['fewer than two client takes of it yet', 'with fewer than two client takes yet'],
 	excluded: ['set apart for the reason on its row', 'set apart, each with its reason'],
 };
+// A scene that draws a texture pack and has no two takes whose own log shows the pack loaded: a case not run, so it counts
+// as not matching in every share and can never raise one (README.md "Checked textures")
+const UNCHECKED = 'unchecked';
+const UNCHECKED_REASON = 'not recorded with checked textures';
 const SCORED = new Set(['matches', 'differs']);
 // A scene that was changed after it was recorded: a miss with its reason, and no pictures (README.md)
 const STALE = 'stale';
@@ -75,7 +79,7 @@ const NOT_MEASURED = 'not measured on this page: the Roblox frames it was compar
 // scores nothing: every scene is a miss, not measured, and there are no results.
 export function boardCategory(board) {
 	if (!ALLOWED_SOURCES.includes(board.client?.source)) return unmeasuredBoard(board);
-	const odd = board.cases.filter((c) => !SCORED.has(c.status) && !UNSCORED[c.status] && c.status !== STALE);
+	const odd = board.cases.filter((c) => !SCORED.has(c.status) && !UNSCORED[c.status] && c.status !== STALE && c.status !== UNCHECKED);
 	if (odd.length) throw new Error(`board: ${odd[0].group}/${odd[0].name} has status ${odd[0].status}: run the board again`);
 	const groups = [];
 	const results = {};
@@ -86,10 +90,15 @@ export function boardCategory(board) {
 		const failing = [];
 		const passing = [];
 		const unscored = [];
+		const notRun = [];
 		results[title] = {};
 		for (const c of cases) {
 			if (c.status === STALE) {
 				failing.push({ name: c.name, path, note: c.reason });
+				continue;
+			}
+			if (c.status === UNCHECKED) {
+				notRun.push({ name: c.name, path, reason: c.reason ?? UNCHECKED_REASON });
 				continue;
 			}
 			if (!SCORED.has(c.status)) {
@@ -101,7 +110,7 @@ export function boardCategory(board) {
 			if (r.differ.length) failing.push({ name: c.name, path, match: r.lines.length - r.differ.length, total: r.lines.length });
 			else passing.push({ name: c.name, path });
 		}
-		groups.push({ name: title, total: failing.length + passing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}) });
+		groups.push({ name: title, total: failing.length + passing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}), ...(notRun.length ? { notRun } : {}) });
 	}
 	const differs = board.cases.filter((c) => c.status === 'differs');
 	const near = differs.filter((c) => c.near).length;
@@ -114,6 +123,11 @@ export function boardCategory(board) {
 		: [];
 	const unsureLine = unsure
 		? [`${unsure} of the ${differs.length} scenes that differ are scored against takes whose textures may not have loaded (reference texture load unverified), so they may not be real misses: without them, ${matched} of ${matched + differs.length - unsure} scenes match (${percent(matched / (matched + differs.length - unsure))}).`]
+		: [];
+	const waiting = board.cases.filter((c) => c.status === UNCHECKED).length;
+	const stale = board.cases.filter((c) => c.status === STALE).length;
+	const waitingLine = waiting
+		? [`${matched} scenes match, ${differs.length + stale} differ and ${waiting} wait for checked textures: each draws a texture pack and has no two recordings whose own log shows the pack loaded, so it is listed as "${UNCHECKED_REASON}" and counts as not matching.`]
 		: [];
 	const quality = new Set(board.cases.map((c) => c.quality ?? 21));
 	const apart = Object.keys(UNSCORED).map((status) => [status, board.cases.filter((c) => c.status === status).length]).filter(([, n]) => n);
@@ -145,6 +159,7 @@ export function boardCategory(board) {
 				`${near} of the ${differs.length} scenes that differ are near the floor: under 0.1 % of their pixels past it, or none more than 3/255 past it.`,
 				...unsureLine,
 				...pendingLine,
+				...waitingLine,
 				...notScored,
 			],
 			groups,
@@ -165,8 +180,9 @@ function columnCategories(board) {
 			const path = `tools/board/groups/${id.replaceAll('-', '_')}.py`;
 			const passing = cases.filter((c) => c.status === 'matches').map((c) => ({ name: c.name, path }));
 			const failing = cases.filter((c) => c.status === 'differs').map((c) => ({ name: c.name, path, ...(c.reason ? { note: c.reason } : {}) }));
-			const unscored = cases.filter((c) => !SCORED.has(c.status)).map((c) => ({ name: c.name, path, reason: c.reason ?? UNSCORED[c.status]?.[0] ?? c.status }));
-			groups.push({ name: title, total: passing.length + failing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}) });
+			const notRun = cases.filter((c) => c.status === UNCHECKED).map((c) => ({ name: c.name, path, reason: c.reason ?? UNCHECKED_REASON }));
+			const unscored = cases.filter((c) => !SCORED.has(c.status) && c.status !== UNCHECKED).map((c) => ({ name: c.name, path, reason: c.reason ?? UNSCORED[c.status]?.[0] ?? c.status }));
+			groups.push({ name: title, total: passing.length + failing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}), ...(notRun.length ? { notRun } : {}) });
 		}
 		return { id: col.id, name: col.name, match: col.match, how: [...col.how, `Measured on r-object ${board.r_object.slice(0, 7)} against ${board.client.studio}.`], groups };
 	});

@@ -63,7 +63,21 @@ flat whatever its Graphics Quality slider, with Use2022Materials on and the came
 grain), so the surfaces and materials groups; parts made with EditableMesh or SmoothingAngle (not at identity 2); and moving
 textures (no frame clock).
 
+### Checked textures
+
+A scene that draws a 2022 texture pack is scored from the recorder's takes only when each take's own log shows every pack the
+scene draws loaded, its MaterialVariants' images and its terrain included (`score --checked-takes`: each such scene with the
+takes that qualify, `CHECKED_TAKES`). Its other takes never score it, whichever materials the recorder can load by then, and
+two kinds of take are never put together to make a pair. With fewer than two checked takes the scene is `unchecked`: the page
+lists it as "not recorded with checked textures" and counts it as not matching, like any case not run, so it can't raise the
+share. This is decided per scene. Takes from an ordinary Studio count as they are. A scene whose takes are checked skips the
+untextured floor below, which only guesses at what their logs show.
+
 ### Takes recorded before their textures loaded
+
+This is the older rule. It still holds for Studio's takes and for the pre-2022 materials. Those load late too (2026-12-20: in two
+whole sessions Grass, Slate and Cobblestone never showed their textures), but their files are not listed yet, so no take's log can
+show them loaded.
 
 The recorder's asset wait covered only some material packs (2026-12-19), so a take of a textured scene can be recorded
 mid-load: the same scene sharp in one take and blurred or flat in the other (Concrete 7.04 against 3.18 at close range). Such
@@ -80,9 +94,7 @@ MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scen
 A scene that draws a MaterialVariant (`score --variants-unverified`, or a take's `material_variants_unverified`) may not
 match at all until the recorder checks a variant's own images: a match is listed apart, a miss stays a miss, marked. A miss
 in a material whose texture files the recorder's map does not hold yet (`score --texture-pending`) is marked "texture pending":
-it stays in the count, and the page says how many may be the reference's misses rather than r-object's. A scene drawing a material whose texture pack the recorder cannot load at all
-yet (`score --studio-only`: Glass, Plastic, Concrete and others, 12-19) is scored against Studio takes only, never the recorder's: until
-it has them it is listed apart. That
+it stays in the count, and the page says how many may be the reference's misses rather than r-object's. The floor
 holds the takes to flatness, not to r-object's own textures. A scene below it, or whose floor was not drawn, may not match:
 a match is listed apart as "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
 since the floor cannot tell loaded takes from flat ones well enough to move a miss out of the count (on 88 scenes whose takes
