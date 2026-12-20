@@ -1975,9 +1975,10 @@ fn vs_shadow_cutout(input: VertexInput, @builtin(instance_index) instance_index:
 
 // A part shadows where its opacity is over 1 - scene::SHADOW_CUT_TRANSPARENCY: under a SurfaceAppearance
 // in AlphaMode Transparency, its colour map's alpha times 1 - Transparency (instance.texture.z), texel by
-// texel, from the sun and from local lights (fixtures/leaf-shadows.luau in a Roblox 0.747 client: alpha
-// 65 of 255 casts the full shadow and 64 none, 81 and 80 at Transparency 0.2, 92 and 91 at 0.3, 129 and
-// 128 at 0.5, 215 and 214 at 0.7: one cut at 0.252 of opacity, where Transparency alone cuts at 0.748);
+// texel, from the sun and from local lights. Recorded on a MeshPart's own texture, 256 blocks of alpha
+// (Studio 0.751.0.7511587 Edit, cut-audit/cut-audit-t30 and -t60, and our own automation tool, small/take-1
+// and take-2, 2026-12-20): opacity 64.0/255 casts no shadow and 64.4/255 a whole one, at Transparency 0.02,
+// 0.3 and 0.6, from the sun, a PointLight and a SpotLight, with nothing in between: one cut, 0.2510 to 0.2525;
 // a MeshPart's or SpecialMesh's own texture the same past scene::OPAQUE_TRANSPARENCY, and there a MeshPart's
 // vertex alpha multiplies in (TEX_VERTEX_ALPHA), its material pack's alpha never (fixtures/texture-alpha.luau).
 // Under a SurfaceAppearance in AlphaMode Transparency the vertex alpha multiplies in at any Transparency, 0
