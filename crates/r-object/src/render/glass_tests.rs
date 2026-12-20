@@ -252,6 +252,25 @@ fn glass_pushes_what_is_close_behind_it_less() {
 	assert!(close < middle && middle < far, "and more the farther it stands: {close}, {middle}, {far} px");
 }
 
+/// What is close behind Glass shows once: a white ball at the middle of a Glass one, under a black sky, leaves no light past its own edge. Before,
+/// a thin ring of it stood outside the edge, where the push sampled the ball's smoothed outline.
+#[test]
+fn what_is_close_behind_glass_leaves_no_ring() {
+	let bench = Bench::new("ring");
+	let size = 256u32;
+	let mut model = ModelBuilder::new("Balls");
+	model.part(&PartSpec { name: "White".into(), size: Vec3::splat(0.8), color: [255; 3], material: SMOOTH_PLASTIC, shape: Some(0), cast_shadow: false, ..Default::default() });
+	model.part(&PartSpec { name: "Glass".into(), size: Vec3::splat(2.0), color: [255; 3], material: GLASS, shape: Some(0), transparency: 0.6, cast_shadow: false, ..Default::default() });
+	let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
+	let image = bench.image(&scene, [0.0, 0.0, -8.0], [0.0; 3], 18.0, size, size, None);
+	let light = |x: u32, y: u32| pixel(&image, size, x, y)[0];
+	let edge = (size / 2..size).find(|x| light(*x, size / 2) < 20.0).expect("the ball has an edge") - size / 2;
+	assert!((40..75).contains(&edge), "the white ball shows through the Glass, {edge} px to its edge");
+	let middle = size as f32 / 2.0 - 0.5;
+	let past = (0..size * size).filter(|at| light(at % size, at / size) > 20.0 && Vec2::new((at % size) as f32 - middle, (at / size) as f32 - middle).length() > edge as f32 + 3.0).count();
+	assert!(past < 60, "{past} lit pixels past the ball's edge at {edge} px");
+}
+
 /// What Glass shows behind it moves off the view's axis (a pane facing the camera 10 studs aside moves the
 /// stripes behind it, where before nothing moved), and nothing moves below graphics quality level 16 (a Ball
 /// over stripes shows them as they are beside it). The client under a black sky (views pane-aside-10, ball-stripes-l21,

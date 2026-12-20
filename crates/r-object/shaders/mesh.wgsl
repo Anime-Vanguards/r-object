@@ -1881,7 +1881,15 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	}
 	if (t < 1.0) {
 		// (depth is near / z, reversed: the sky's is 0)
-		let scene_z = textureLoad(scene_depth, vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0)), 0);
+		// The nearest of the sampled point and its four neighbours: at the smoothed outline of what is close the colour is partly its own where the
+		// depth is already the far wall's, and the whole push there drew its edge a second time as a thin ring outside it
+		let sampled = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
+		let last = vec2<i32>(size) - 1;
+		var scene_z = textureLoad(scene_depth, sampled, 0);
+		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled + vec2<i32>(1, 0), vec2<i32>(0), last), 0));
+		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled - vec2<i32>(1, 0), vec2<i32>(0), last), 0));
+		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled + vec2<i32>(0, 1), vec2<i32>(0), last), 0));
+		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled - vec2<i32>(0, 1), vec2<i32>(0), last), 0));
 		let gap = max(depth * (input.clip.z / max(scene_z, 1e-7) - 1.0), 0.0);
 		uv = mix(own, uv, saturate(gap / GLASS_REFRACTION_GAP));
 	}
