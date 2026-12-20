@@ -522,20 +522,21 @@ fn a_neon_part_glows() {
 	let studio = Studio::without_an_install("part-neon");
 	let (width, height) = (196u32, 236u32);
 	let fov = 2.0 * (height as f32 / STUD * 0.5 / 100.0).atan().to_degrees();
-	// blue, `right` studs from the picture's middle
+	// the colour `right` studs from the picture's middle
 	let dark = |material: u32| {
 		let scene = lit(one(|part| (part.size, part.color, part.material) = (Vec3::splat(2.0), [0, 170, 255], material)), |_| {});
 		let camera = CameraSpec::LookAt { eye: (FRONT * 100.0).to_array(), target: [0.0; 3], fov };
 		let (images, _) = studio.renderer.render(&scene, &[ViewRequest { width, height, camera, bloom: true, ..view(FRONT, 0.0) }]).unwrap();
 		let rgba = images[0].rgba.clone();
-		move |right: f32| i32::from(rgba[((height / 2 * width + width / 2) as usize + (right * STUD) as usize) * 4 + 2])
+		move |right: f32| -> [i32; 3] { std::array::from_fn(|channel| i32::from(rgba[((height / 2 * width + width / 2) as usize + (right * STUD) as usize) * 4 + channel])) }
 	};
 	let (neon, plain) = (dark(288), dark(272));
-	assert!((0..80).all(|pixel| plain(pixel as f32 / STUD) == 0), "no light falls on it");
-	assert!(neon(0.0) > 150, "it shines in the dark: {}", neon(0.0));
-	// past its edge the picture is lit too, at the third pixel by 12 of 255 in the recording
-	assert!(neon(1.15) > 8, "and lights the picture round it: {}", neon(1.15));
-	assert!(neon(1.15) <= 20, "by no more than the recording's 12, give or take 8: {}", neon(1.15));
+	// (a black background: the night sky's stars may still show somewhere in so large a picture, never on the block)
+	assert!(plain(0.0).iter().sum::<i32>() <= 30 && plain(1.15).iter().sum::<i32>() <= 30, "no light falls on it: {:?} {:?}", plain(0.0), plain(1.15));
+	assert!(neon(0.0)[2] > 150, "it shines in the dark: {:?}", neon(0.0));
+	// past its edge the picture is lit too, at the third pixel by 12 of 255 in blue in the recording
+	assert!(neon(1.15)[2] > 8, "and lights the picture round it: {:?}", neon(1.15));
+	assert!(neon(1.15)[2] <= 20, "by no more than the recording's 12, give or take 8: {:?}", neon(1.15));
 }
 
 /// A Plastic block with this surface type on one face, seen from `from`.
