@@ -1765,6 +1765,10 @@ fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool
 // closer, 8 further.
 const GLASS_REFRACTION: f32 = 0.81;
 const GLASS_REFRACTION_DEPTH: f32 = 0.35;
+// What is close behind the Glass moves less: the push grows with the gap between the Glass and what it samples there, whole from this many
+// studs on (coplanar/decal-under-flush-Glass, a block 0.2 studs behind a pane's face, shows about a quarter of it, and a Neon block 1 stud inside a
+// Glass ball most of it). The gap at the pixel's own place is the wrong one: the floor a pane stands on would hold back the push above it.
+const GLASS_REFRACTION_GAP: f32 = 0.8;
 const GLASS_REFRACTION_FALLOFF: f32 = 0.25;
 const GLASS_PAST: f32 = 2.36;
 const GLASS_PAST_LOW_GROWTH: f32 = 0.32;
@@ -1871,6 +1875,12 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	}
 	if (moved.w <= 0.0 || textureLoad(scene_depth, vec2<i32>(min(uv * size, size - 1.0)), 0) > input.clip.z) {
 		uv = own;
+	}
+	if (t < 1.0) {
+		// (depth is near / z, reversed: the sky's is 0)
+		let scene_z = textureLoad(scene_depth, vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0)), 0);
+		let gap = max(depth * (input.clip.z / max(scene_z, 1e-7) - 1.0), 0.0);
+		uv = mix(own, uv, saturate(gap / GLASS_REFRACTION_GAP));
 	}
 	let behind = textureSampleLevel(scene_color, linear_sampler, uv, 0.0);
 	let d = behind.rgb * behind.rgb;

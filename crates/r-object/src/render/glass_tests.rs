@@ -224,6 +224,34 @@ fn glass_pushes_what_is_behind_it_farther_from_afar() {
 	assert!((1.4..1.8).contains(&(far / near)), "from 30 studs {far} px against {near} from 8");
 }
 
+/// What is close behind Glass moves less: a pane turned 30 degrees moves the edge of a black and white wall less the closer the wall, a wall
+/// 2 studs behind it by the whole push. Before, as far at any distance.
+#[test]
+fn glass_pushes_what_is_close_behind_it_less() {
+	let bench = Bench::new("push-gap");
+	let size = 512u32;
+	// the pane's middle stands at the origin; the wall, turned with it, `gap` studs behind its face; 64 px a stud
+	let pushed = |gap: f32| {
+		let turn = Affine3A::from_rotation_y(30f32.to_radians());
+		let mut model = ModelBuilder::new("Pane");
+		for (side, color) in [(-1.0f32, [0u8; 3]), (1.0, [255; 3])] {
+			model.part(&PartSpec { name: "Half".into(), cframe: turn * Affine3A::from_translation(Vec3::new(side * 5.0, 0.0, gap + 0.15)), size: Vec3::new(10.0, 10.0, 0.1), color, material: SMOOTH_PLASTIC, cast_shadow: false, ..Default::default() });
+		}
+		model.part(&PartSpec { name: "Pane".into(), cframe: turn, size: Vec3::new(6.0, 6.0, 0.2), color: [255, 255, 255], material: GLASS, transparency: 0.5, cast_shadow: false, ..Default::default() });
+		let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
+		let white = |quality: u32| {
+			let image = bench.image(&scene, [0.0, 0.0, -20.0], [0.0; 3], 2.0 * (4.0f32 / 20.0).atan().to_degrees(), size, size, Some(quality));
+			(size / 2 - 128..size / 2 + 128).filter(|x| pixel(&image, size, *x, size / 2)[0] > 90.0).count() as f32
+		};
+		// (below quality level 16 nothing moves: where the edge is without the push)
+		(white(21) - white(15)).abs()
+	};
+	let (close, middle, far) = (pushed(0.1), pushed(0.5), pushed(2.0));
+	assert!(far > 12.0, "a wall 2 studs behind is pushed: {far} px");
+	assert!(close < 0.5 * far, "one 0.3 studs behind the pane's face less than half as far: {close} px against {far}");
+	assert!(close < middle && middle < far, "and more the farther it stands: {close}, {middle}, {far} px");
+}
+
 /// What Glass shows behind it moves off the view's axis (a pane facing the camera 10 studs aside moves the
 /// stripes behind it, where before nothing moved), and nothing moves below graphics quality level 16 (a Ball
 /// over stripes shows them as they are beside it). The client under a black sky (views pane-aside-10, ball-stripes-l21,
