@@ -12,7 +12,7 @@ pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float
 /// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad
 pub const SUN_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Point and spot lights' shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`): E[w], E[w²]
-pub const POINT_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+pub const POINT_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub(super) const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -415,7 +415,7 @@ pub struct Pipelines {
 	/// unavailable (`fs_point_shadow_rows`, `fs_point_shadow_cols`, `fs_point_shadow_empty`)
 	point_shadow_blur: OnceLock<[wgpu::RenderPipeline; 3]>,
 	/// Fused compute passes for point and spot lights' shadow moments (`cs_point_shadow_moments`,
-	/// `cs_point_shadow_empty`), made the first time one casts on an adapter supporting `Rg32Float` storage
+	/// `cs_point_shadow_empty`), made the first time one casts on an adapter supporting `Rgba32Float` storage
 	point_shadow_moments: OnceLock<PointMomentsPipelines>,
 	/// A live view's kept local-light faces: their depth put back from the static casters' and cleared
 	/// under a scissor (render::kept_shadows)

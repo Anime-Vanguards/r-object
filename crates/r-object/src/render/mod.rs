@@ -7911,9 +7911,9 @@ impl Renderer {
 	}
 
 	/// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): six layers each, for a power
-	/// of two of lights, at half their faces' texels (12.6 MB a light while there are 4 lights at most), each
+	/// of two of lights, at half their faces' texels (25 MB a light while there are 4 lights at most), each
 	/// light's blurred with its Gaussian ([`point_shadow_blur`]). Runs in one fused shared-memory compute pass
-	/// over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports `Rg32Float` storage
+	/// over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports `Rgba32Float` storage
 	/// textures and every Gaussian reaches at most POINT_SHADOW_MAX_REACH moment texels each way, falling back
 	/// to two Gaussian fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
 	/// `fs_point_shadow_empty`).
@@ -13314,6 +13314,40 @@ mod point_light_shadow_tests {
 		assert!(narrow[0] < 0.08 && narrow[1] > 0.8, "a SpotLight of Angle 30 keeps {narrow:?}");
 		let wide = keeps(2, &[3.9, 4.2]);
 		assert!((0.07..0.25).contains(&wide[0]) && (0.7..0.9).contains(&wide[1]), "a SpotLight of Angle 120 keeps {wide:?}");
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// The floor behind a wall stays dark beside the shadow of a pillar between the light and the wall too (lights.wgsl
+	/// `point_light_shadow`'s second warp; the scene board's lights/point-shadows-True, Studio 0.751): 20-21 degrees round the
+	/// light the floor sees the wall alone, the pillar's edge at 22.
+	#[test]
+	fn no_light_leaks_behind_two_casters() {
+		let state = std::env::temp_dir().join(format!("r-object-two-casters-test-{}", std::process::id()));
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let mut model = ModelBuilder::new("TwoCasters");
+		let origin = |shadows: bool| Vec3::new(if shadows { 0.0 } else { 200.0 }, 0.0, 0.0);
+		for shadows in [true, false] {
+			let at = origin(shadows);
+			for (name, centre, size) in [("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(64.0, 1.0, 64.0)), ("Pillar", Vec3::new(1.5, 1.5, -1.0), Vec3::new(1.0, 3.0, 1.0)), ("Wall", Vec3::new(0.0, 2.0, -4.0), Vec3::new(8.0, 4.0, 0.5))] {
+				model.part(&PartSpec { name: format!("{name}{shadows}"), cframe: Affine3A::from_translation(at + centre), size, color: [255; 3], material: 272, ..Default::default() });
+			}
+			let carrier = model.part(&PartSpec { name: format!("Lamp{shadows}"), cframe: Affine3A::from_translation(at + Vec3::new(0.0, 1.5, 1.0)), size: Vec3::splat(0.3), transparency: 1.0, cast_shadow: false, ..Default::default() });
+			model.child(carrier, rbx_dom_weak::InstanceBuilder::new("PointLight").with_property("Shadows", shadows).with_property("Range", 12.0f32).with_property("Brightness", 2.0f32));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+		// on the floor: behind the wall by the pillar's shadow, and in the open before the light
+		let spots = [(3.25, -7.77), (3.4, -8.23), (3.56, -8.35), (0.0, 3.0)];
+		let looks: Vec<([f32; 3], [f32; 3])> =
+			[true, false].iter().flat_map(|&shadows| spots.iter().map(move |&(x, z)| ((origin(shadows) + Vec3::new(x, 0.5, z + 0.001)).to_array(), (origin(shadows) + Vec3::new(x, 0.0, z)).to_array()))).collect();
+		let open = radiances(&renderer, &scene, &looks[7..], 1.0)[0];
+		let read = radiances(&renderer, &scene, &looks, 0.7 / open);
+		let keeps: Vec<f32> = (0..4).map(|index| read[index] / read[4 + index]).collect();
+		assert!(keeps[..3].iter().all(|&share| share < 0.01), "behind the wall the floor keeps {keeps:?} of the light");
+		assert!(keeps[3] > 0.95, "the open floor keeps {keeps:?}");
 		let _ = std::fs::remove_dir_all(&state);
 	}
 }

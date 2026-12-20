@@ -393,6 +393,9 @@ const LONG_NAP: Duration = Duration::from_micros(250);
 /// Queued writes past this are submitted ([`Gpu::uploaded`]).
 const UPLOAD_FLUSH_BYTES: u64 = 64 << 20;
 
+/// The shared memory point_shadow_moments.wgsl's pass takes: a ring of 1,024 and a row buffer of 232 moment texels of 16 bytes
+const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (1024 + 232);
+
 /// Maximum queued upload bytes allowed in flight across non-blocking submissions before waiting on
 /// the oldest batch (`R_OBJECT_ASYNC_UPLOAD=1`).
 const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
@@ -884,6 +887,8 @@ impl Gpu {
 		// local lights' shadow arrays take six layers a light, up to MAX_SHADOW_LIGHTS (wgpu's default
 		// 256 held 42: a map's gameplay views reach more and the render panicked)
 		limits.max_texture_array_layers = supported.max_texture_array_layers.min(2048);
+		// (the point shadow moments' shared memory is over wgpu's default 16 KB)
+		limits.max_compute_workgroup_storage_size = limits.max_compute_workgroup_storage_size.max(supported.max_compute_workgroup_storage_size.min(POINT_MOMENTS_WORKGROUP_BYTES));
 		let bindless_texture_capacity = if features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY) {
 			supported
 				.max_sampled_textures_per_shader_stage
@@ -1244,12 +1249,13 @@ impl Gpu {
 		self.features.contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
 	}
 
-	/// Whether `POINT_MOMENTS_FORMAT` (`Rg32Float`) can be bound as a write-only storage texture for
+	/// Whether `POINT_MOMENTS_FORMAT` (`Rgba32Float`) can be bound as a write-only storage texture for
 	/// the fused point-shadow moments compute pass. Software adapters (such as Windows WARP) JIT-compile
 	/// and run the barriered shared-memory compute kernel far slower than the render-pass blur, so they
 	/// keep the render-pass fallback.
 	pub(super) fn supports_point_moments_storage(&self) -> bool {
 		self.adapter_info.device_type != wgpu::DeviceType::Cpu
+			&& self.device.limits().max_compute_workgroup_storage_size >= POINT_MOMENTS_WORKGROUP_BYTES
 			&& self.features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
 			&& self.adapter.get_texture_format_features(super::pipelines::POINT_MOMENTS_FORMAT).allowed_usages.contains(wgpu::TextureUsages::STORAGE_BINDING)
 	}

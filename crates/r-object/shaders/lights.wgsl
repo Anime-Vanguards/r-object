@@ -11,7 +11,7 @@
 @group(0) @binding(20) var<storage, read> light_clusters: array<u32>;
 // pre-filtered box moments (E[d - near], E[(d - near)^2], min(d), max(d)) for SurfaceLight shadow faces
 @group(0) @binding(21) var light_shadow_moments: texture_2d_array<f32>;
-// point and spot lights' warped moments (E[w], E[w²]) at half their faces' texels (point_light_shadow)
+// point and spot lights' warped moments (E[w], E[w²], E[v], E[v²]) at half their faces' texels (point_light_shadow)
 @group(0) @binding(22) var light_point_moments: texture_2d_array<f32>;
 
 // Local lights (notes/render.md "Local lights"). No inverse square: full strength out to 0.71 ·
@@ -98,7 +98,13 @@ fn light_shadow(light: Light, world_position: vec3<f32>, geometric_normal: vec3<
 // the more the more grazing and the shorter the Range, in squares round the light (by the face's planar depth,
 // alike along the diagonals), and only where the floor goes on in the map: near where it ends (a floor 80 across
 // under a Range 120 light, a strip 10 studs wide) or after a gap the blur spans, it keeps its light, and what lies
-// beyond adds nothing. The warp is fitted to those floors under that Gaussian and bleeding (light-graze-more,
+// beyond adds nothing. Where the blur holds two casters one behind the other (a pillar before a wall), w alone gives the
+// floor behind both light: the near one's w is so far from the rest that the variance covers the point. The same bound
+// over v = e^(c (z - 1)), which the far caster rules, does not, and the point takes the lesser of the two, as exponential
+// variance shadow maps do (Lauritzen and McCool, "Layered Variance Shadow Maps", 2008; the sun's do here: shadow_blur.wgsl).
+// Behind one caster both give the lit share alike, so no edge moves (the scene board's lights and leaks groups, Studio
+// 0.751: over the pixels it changes, 5.6 levels off without v, 4.2, 3.3, 3.2 and 3.4 with a v of c 5, 15, 22 and 30: the
+// same c for both). The warp is fitted to those floors under that Gaussian and bleeding (light-graze-more,
 // Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
 // Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 15, is
 // re-fitted to Studio 0.751's recordings through the public API (studio-harness point-light-variants, local-lights,
@@ -122,18 +128,24 @@ fn point_light_shadow(light: Light, world_position: vec3<f32>, planar: f32, face
 	let part = at - first;
 	let last = size - 1.0;
 	let layer = i32(light.extra.w) + i32(face);
-	let m00 = textureLoad(light_point_moments, vec2<i32>(clamp(first, vec2<f32>(0.0), last)), layer, 0).xy;
-	let m10 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(1.0, 0.0), vec2<f32>(0.0), last)), layer, 0).xy;
-	let m01 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(0.0, 1.0), vec2<f32>(0.0), last)), layer, 0).xy;
-	let m11 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(1.0, 1.0), vec2<f32>(0.0), last)), layer, 0).xy;
+	let m00 = textureLoad(light_point_moments, vec2<i32>(clamp(first, vec2<f32>(0.0), last)), layer, 0);
+	let m10 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(1.0, 0.0), vec2<f32>(0.0), last)), layer, 0);
+	let m01 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(0.0, 1.0), vec2<f32>(0.0), last)), layer, 0);
+	let m11 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(1.0, 1.0), vec2<f32>(0.0), last)), layer, 0);
 	let moments = mix(mix(m00, m10, part.x), mix(m01, m11, part.x), part.y);
+	let v = exp(POINT_SHADOW_WARP * (z - 1.0));
+	let p = min(point_shadow_bound(t, moments.xy, POINT_SHADOW_WARP * -t * POINT_SHADOW_FLOOR), point_shadow_bound(v, moments.zw, POINT_SHADOW_WARP * v * POINT_SHADOW_FLOOR));
+	return saturate((p - POINT_SHADOW_BLEED) / (1.0 - POINT_SHADOW_BLEED));
+}
+
+// The share of the light a point at warped depth `t` keeps under moments (mean, mean of squares): all at or before the mean,
+// past it Chebyshev's bound, the deviation no smaller than `least`
+fn point_shadow_bound(t: f32, moments: vec2<f32>, least: f32) -> f32 {
 	if (t <= moments.x) {
 		return 1.0;
 	}
-	let floor_w = POINT_SHADOW_WARP * -t * POINT_SHADOW_FLOOR;
-	let variance = max(moments.y - moments.x * moments.x, floor_w * floor_w);
-	let p = variance / (variance + (t - moments.x) * (t - moments.x));
-	return saturate((p - POINT_SHADOW_BLEED) / (1.0 - POINT_SHADOW_BLEED));
+	let variance = max(moments.y - moments.x * moments.x, least * least);
+	return variance / (variance + (t - moments.x) * (t - moments.x));
 }
 
 // A SurfaceLight's shadow is a variance shadow map's (a Roblox client, 0.748, quality 21): the mean μ
