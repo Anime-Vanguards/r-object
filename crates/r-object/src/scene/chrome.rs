@@ -40,7 +40,9 @@ const TURN_SETTLED: u32 = 24;
 const FLASH_SETTLED: i64 = 38;
 
 /// The frames a flash comes up in; those from the one it counts from to the one its fade starts in, and so for a hit that
-/// holds one at its fullest; the frames it fades over.
+/// holds one at its fullest; the frames it fades over. A 0.751 client recorded again (automation/chrome-readings
+/// 2026-12-20T211300, two takes alike, over a grey screen): every frame of a session's first hit, of later ones, of a hit 3
+/// frames into coming up, one at its fullest and one 20 frames into the fade lies within 1.1 of 255 of what these give.
 const FLASH_RISE: i64 = 6;
 const FLASH_FADE: i64 = 8;
 const FLASH_HELD: i64 = 1;
@@ -212,7 +214,8 @@ pub struct Humanoid {
 	pub flashes: Vec<Flash>,
 }
 
-/// The least drop of Health, a share of MaxHealth, that flashes ([`super::chrome`]: r-interface's, measured in clients).
+/// The least drop of Health, a share of MaxHealth, that flashes ([`super::chrome`]; a 0.751 client, automation/chrome-readings
+/// 2026-12-20T211300: drops of 5, 5.1, 6, 8 and 10 % flash, of 1, 2, 3, 4, 4.5 and 4.9 % none).
 const HURT_DROP: f64 = 0.05;
 
 /// Whether a drop of Health from `before` flashes.
@@ -348,7 +351,9 @@ pub struct Timing {
 	pub adds: bool,
 }
 
-/// The Unibar's right edge with chat, and what chat's button widens it by, GUI pixels.
+/// The Unibar's right edge with chat, and what chat's button widens it by, GUI pixels. A 0.751 client's GuiService.TopbarInset
+/// (automation/chrome-readings 2026-12-20T211300, two takes alike) rests at 164 and 120, and moves through every other one of
+/// the steps below a frame after them: chat off or on alone, and turned back 4, 8 and 16 frames later from where it was.
 const UNIBAR_EDGE: f64 = 164.0;
 const CHAT_WIDTH: f64 = 44.0;
 /// What its edge still has to go, the frames after a call turning chat off or on (the call's own first;
