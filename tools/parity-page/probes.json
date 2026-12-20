@@ -895,6 +895,14 @@
 				"A shadow cast upon a part with CastShadow true",
 				"A shadow cast upon a part with CastShadow false"
 			]
+		},
+		{
+			"probe": "3d-surface/audit-transparent-overlap",
+			"page": "parts",
+			"cases": [
+				"Two crossing slabs at Transparency 0.5",
+				"A slab through a block at Transparency 0.5"
+			]
 		}
 	]
 }

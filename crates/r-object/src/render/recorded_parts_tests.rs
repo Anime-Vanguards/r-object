@@ -466,3 +466,38 @@ fn surface_types_surfacetype_smoothnooutlines_on_the_top_face() {
 		([2822, 1070], [118.0625, 154.125, 177.5625]),
 	]);
 }
+
+static TRANSPARENT_OVERLAP: Shot = Shot::installed("audit-transparent-overlap", [0.0, 14.0, 26.0], [0.0, 2.0, 0.0], 50.0);
+
+/// Decides "Two crossing slabs at Transparency 0.5". About BasePart.Transparency, whose page says "When transparent parts
+/// overlap, render order may act unpredictably, so you should avoid semi-transparent parts from overlapping." Points: red
+/// alone, left; blue alone, lower right; both, left of the crossing (red nearer); both, right of the crossing (blue nearer);
+/// both, upper left. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-20-123728-376df6. Needs Roblox's
+/// default sky from an install.
+#[test]
+fn transparent_overlap_two_crossing_slabs_at_transparency_0_5() {
+	TRANSPARENT_OVERLAP.shows(&[
+		([784, 860], [138.0625, 82.5625, 105.4375]),
+		([1170, 940], [31.3125, 64.0, 174.25]),
+		([900, 800], [76.5, 67.875, 172.0]),
+		([1120, 830], [75.1875, 65.375, 171.1875]),
+		([960, 740], [76.0, 67.125, 172.0]),
+	]);
+}
+
+/// Decides "A slab through a block at Transparency 0.5". About BasePart.Transparency, whose page says "When transparent parts
+/// overlap, render order may act unpredictably, so you should avoid semi-transparent parts from overlapping." Points: the
+/// slab alone, left; the slab alone, right; the slab inside the block, left; the slab inside the block, right; the block above
+/// the slab; the block below the slab. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-20-123728-376df6.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn transparent_overlap_a_slab_through_a_block_at_transparency_0_5() {
+	TRANSPARENT_OVERLAP.shows(&[
+		([1660, 840], [134.1875, 78.0, 102.0625]),
+		([2090, 840], [134.375, 78.4375, 102.875]),
+		([1820, 830], [114.0, 98.0, 77.5625]),
+		([1960, 830], [114.0, 98.25, 77.625]),
+		([1840, 700], [71.9375, 186.0625, 131.6875]),
+		([1880, 940], [32.0, 138.0, 88.5625]),
+	]);
+}
