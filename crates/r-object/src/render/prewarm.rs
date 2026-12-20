@@ -986,7 +986,9 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		let cube_ref = cube_tinted.as_ref();
 		let upright_tinted = upright.as_ref().map(|(u, _)| tinted(u, surface_tint));
 		let hazed = atmosphere.map(|atm| environment::AtmosphereSky::new(&atm, ambient, glare_light, lighting.brightness, glare_tint));
-		let shown = hazed.as_ref().map(|h| environment::atmosphere_cube(cube_ref, h));
+		let mirrored = tint.map(|tint| cube.mirrored(tint));
+		let mirrored = mirrored.as_ref().unwrap_or(cube_ref);
+		let shown = hazed.as_ref().map(|h| environment::atmosphere_cube(mirrored, h));
 		let drawn = match (tint, atmosphere) {
 			(Some(_), Some(atm)) => Some(environment::AtmosphereSky::new(&atm, ambient_cube(None), glare_light, lighting.brightness, glare_tint)),
 			_ => None,
@@ -994,10 +996,10 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 		let drawn_cube = drawn.as_ref().map(|d| environment::atmosphere_cube(&drawn_sky, d));
 		let haze = hazed.as_ref().zip(drawn.as_ref()).map(|(h, d)| (h.light_over(d), *h));
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(environment::AtmosphereSky::shader_params);
-		let reflected = shown.as_ref().unwrap_or(cube_ref);
-		let faded_cube = upright_tinted.as_ref().map(|u| match &hazed {
-			Some(h) => environment::atmosphere_cube(u, h),
-			None => u.as_ref().clone(),
+		let reflected = shown.as_ref().unwrap_or(mirrored);
+		let faded_cube = upright_tinted.as_deref().or(tint.map(|_| cube_ref)).map(|drawn| match &hazed {
+			Some(h) => environment::atmosphere_cube(drawn, h),
+			None => drawn.clone(),
 		});
 		let skybox = upright_tinted.as_deref().unwrap_or(cube_ref);
 		let drawn_final = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
@@ -1117,6 +1119,42 @@ mod tests {
 		let (warm_f3, _) = warm.render_kept(&moved2, views, &kept_warm).expect("warm render f3");
 		assert_eq!(cold_f3[0].rgba, warm_f3[0].rgba, "frame 3: incremental update after lazy Detail rebuild must match cold render pixel-for-pixel");
 
+		drop((cold, warm));
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A dusk sky's maps prewarmed draw what they draw made cold: the sky mirrored, which is dimmer than the one drawn
+	/// ([`environment::CubeImage::mirrored`]), and the one distant surfaces fade into through an Atmosphere.
+	#[test]
+	fn a_prewarmed_dusk_sky_is_mirrored_as_a_cold_one() {
+		let state = std::env::temp_dir().join(format!("r-object-cpu-prewarm-dusk-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&state);
+		let content = state.join("content");
+		std::fs::create_dir_all(content.join("textures")).unwrap();
+		let texels: Vec<u8> = (0..64u32).flat_map(|texel| [90 + texel as u8, 140, 230 - texel as u8, 255]).collect();
+		crate::output::write_png(&content.join("textures/dusk.png"), 8, 8, &texels, true).unwrap();
+		let mut model = crate::scene::build::ModelBuilder::new("DuskScene");
+		// (SmoothPlastic, which needs no texture; the near one black, so that what it shows is the sky it mirrors)
+		for (name, at, color) in [("Near", Vec3::new(-3.0, 2.0, 0.0), [0; 3]), ("Far", Vec3::new(60.0, 10.0, 400.0), [255; 3])] {
+			model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(at.z / 20.0 + 4.0), color, material: 272, ..Default::default() });
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment.clock_time = 18.0;
+		scene.environment.environment_specular_scale = 1.0;
+		scene.environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| "rbxasset://textures/dusk.png".into()), celestial_bodies_shown: false, star_count: 0, ..Default::default() });
+		scene.environment.atmosphere = Some(crate::scene::environment::Atmosphere { density: 0.4, offset: 0.0, color: Vec3::new(0.8, 0.7, 0.6), decay: Vec3::splat(0.4), glare: 0.0, haze: 1.0 });
+		let request = ViewRequest { width: 256, height: 144, camera: CameraSpec::LookAt { eye: [0.0, 4.0, -14.0], target: [0.0, 3.0, 1.0], fov: 70.0 }, ..Default::default() };
+		let views = std::slice::from_ref(&request);
+		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content.clone()), ..r_object_assets::AssetConfig::new(&state) });
+		let gpu = crate::render::test_gpu();
+		let cold = Renderer::new(gpu.clone(), make_assets()).expect("cold renderer");
+		let (cold_images, stats) = cold.render_kept(&scene, views, &ClipKept::live()).expect("cold render");
+		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
+		let prewarm = CpuPrewarm::build(&scene, views, &make_assets(), gpu.supports_bc());
+		assert!(prewarm.stats().has_environment, "the dusk sky is prewarmed");
+		let warm = Renderer::new_with_prewarm(gpu.clone(), make_assets(), Some(prewarm)).expect("warm renderer");
+		let (warm_images, _) = warm.render_kept(&scene, views, &ClipKept::live()).expect("warm render");
+		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "a prewarmed dusk sky must draw as a cold one, pixel for pixel");
 		drop((cold, warm));
 		let _ = std::fs::remove_dir_all(&state);
 	}

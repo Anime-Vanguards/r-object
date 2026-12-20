@@ -214,6 +214,19 @@ impl CubeImage {
 		cube_from(self.size, |face, index, direction| self.faces[face][index] * tint_at(tint, direction))
 	}
 
+	/// The sky a surface mirrors under the time of day's tint: where the sky is drawn at T of its daytime light, the one
+	/// mirrored has T squared of it, per channel and at the height mirrored (the faint light on top of it is shaders/mesh.wgsl's
+	/// MIRROR_GLOW, with what is still unsure). Measured on a white Metal and a black SmoothPlastic ball under
+	/// the default sky alone, at 16 pairs of an hour from 17:45 to 6:15 and a latitude, recorded with our own automation tool
+	/// (studio-automation, 3d-light/lane-sky-balls-*), against the sky drawn in the same picture: the metal a mean 1.7 of 255 off
+	/// on the 11 the rule was chosen on and 2.1 on the five others, where a mirror of the sky as drawn is 77 and 96 off.
+	pub fn mirrored(&self, tint: (Vec3, Vec3)) -> CubeImage {
+		cube_from(self.size, |face, index, direction| {
+			let drawn = tint_at(tint, direction);
+			self.faces[face][index] * drawn * drawn
+		})
+	}
+
 	/// Every texel times the time of day's tint as the sky's light takes it: the colour above the
 	/// horizon for every direction above it and the one below for every direction under it, not
 	/// blended as the drawn sky ([`tint_at`]; light-night-sky's sky runs, the default skybox lighting a
@@ -616,7 +629,7 @@ const MOON_HOURS: std::ops::Range<f32> = 19.375..28.625;
 
 /// How deep in the night a ClockTime is, 0 to 1: the moon's strength ([`MOON_STRENGTH`]) from 21 o'clock's up to
 /// midnight's, 0 at 21 and 3 o'clock and outside the moon's hours. The night light and the sky light's faces change by it
-/// ([`NIGHT_LIGHT_MORE`], [`NIGHT_SKY_UP`]).
+/// ([`NIGHT_LIGHT_MORE`], [`NIGHT_SKY_SIDE`]).
 pub fn night_depth(clock_time: f32) -> f32 {
 	let hours = clock_time.rem_euclid(24.0);
 	let since = if hours < 12.0 { hours + 24.0 } else { hours };
@@ -627,9 +640,10 @@ pub fn night_depth(clock_time: f32) -> f32 {
 	((table(&MOON_STRENGTH, since) - from) / (peak - from)).clamp(0.0, 1.0)
 }
 
-/// Deep in the night the night's light is this much stronger, times [`night_depth`], and the sky lights a face turned up
-/// [`NIGHT_SKY_UP`] times and a face turned sideways [`NIGHT_SKY_SIDE`] times what its picture gives (toward 1 by the depth;
-/// a face turned down as it is). Recorded with our own automation tool (studio-automation), one scene a session: a white
+/// Deep in the night the night's light is this much stronger, times [`night_depth`], and the sky lights a face turned sideways
+/// [`NIGHT_SKY_SIDE`] times what its picture gives (toward 1 by the depth; a face turned up or down as it is). A face turned up
+/// had a factor of its own, (0.93, 0.88, 0.92), until surfaces mirrored the sky dimmer than it is drawn
+/// ([`CubeImage::mirrored`]), which takes the same light; the figures below were measured with it. Recorded with our own automation tool (studio-automation), one scene a session: a white
 /// SmoothPlastic wall and floor with no Ambient, at midnight at Brightness 0 to 4 (the wall facing the moon, away from it and
 /// side-on), where an upward face read G and B 1-2 of 255 bright and a side face R 1 dark, and the moonlit ones 1-2 dark;
 /// the same at 19.5, 21, 22.5, 1.5, 3 and 4.5 o'clock, where the changes help from 22.5 to 1.5 and leave 21 and 3 o'clock
@@ -637,14 +651,13 @@ pub fn night_depth(clock_time: f32) -> f32 {
 /// scenes in the moon's hours: pixels past its rule 4.76 -> 1.77 million (-62.8 %), 126 closer and 9 further; the 125 at
 /// midnight -73.7 %; the 32 at other hours -11.2 %.
 const NIGHT_LIGHT_MORE: f32 = 0.025;
-pub const NIGHT_SKY_UP: [f32; 3] = [0.93, 0.88, 0.92];
 pub const NIGHT_SKY_SIDE: [f32; 3] = [1.2, 1.05, 1.0];
 
-/// The sky light's factors at a ClockTime for a face turned up and one turned sideways ([`NIGHT_SKY_UP`]), None when
+/// The sky light's factor at a ClockTime for a face turned sideways ([`NIGHT_SKY_SIDE`]), None when
 /// [`night_depth`] is 0.
-pub fn night_sky_faces(clock_time: f32) -> Option<(Vec3, Vec3)> {
+pub fn night_sky_side(clock_time: f32) -> Option<Vec3> {
 	let depth = night_depth(clock_time);
-	(depth > 0.0).then(|| (Vec3::ONE + (Vec3::from(NIGHT_SKY_UP) - Vec3::ONE) * depth, Vec3::ONE + (Vec3::from(NIGHT_SKY_SIDE) - Vec3::ONE) * depth))
+	(depth > 0.0).then(|| Vec3::ONE + (Vec3::from(NIGHT_SKY_SIDE) - Vec3::ONE) * depth)
 }
 
 /// A ViewportFrame's light in Lighting's units (notes/render.md "ViewportFrames"): a white surface
@@ -827,7 +840,8 @@ pub fn sky_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
 	tint_in(&SKY_TINT, clock_time, diffuse_scale)
 }
 
-/// [`sky_tint`] for the sky's light on surfaces and their reflections ([`SURFACE_TINT`]).
+/// [`sky_tint`] for the sky's light on surfaces and what distant ones fade into ([`SURFACE_TINT`]); what they mirror follows
+/// the sky drawn ([`CubeImage::mirrored`]).
 pub fn surface_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
 	tint_in(&SURFACE_TINT, clock_time, diffuse_scale)
 }
@@ -1145,10 +1159,26 @@ mod tests {
 		let light = |clock: f32| direct_light(clock, 0.0, 1.0).strength.x;
 		assert!((light(0.0) - NIGHT_SKY_LIGHT * (1.0 + NIGHT_LIGHT_MORE)).abs() < 1e-6);
 		assert!((light(21.0) - NIGHT_SKY_LIGHT).abs() < 1e-6);
-		assert_eq!(night_sky_faces(21.0), None);
-		assert_eq!(night_sky_faces(12.0), None);
-		let (up, side) = night_sky_faces(0.0).expect("midnight's faces");
-		assert!((up - Vec3::from(NIGHT_SKY_UP)).abs().max_element() < 1e-6 && (side - Vec3::from(NIGHT_SKY_SIDE)).abs().max_element() < 1e-6);
+		assert_eq!(night_sky_side(21.0), None);
+		assert_eq!(night_sky_side(12.0), None);
+		let side = night_sky_side(0.0).expect("midnight's side faces");
+		assert!((side - Vec3::from(NIGHT_SKY_SIDE)).abs().max_element() < 1e-6);
+	}
+
+	/// Where the sky is drawn at T of its daytime light a surface mirrors T squared of it, per channel and at the height it
+	/// mirrors ([`CubeImage::mirrored`]).
+	#[test]
+	fn a_surface_mirrors_the_dimmed_sky_dimmed_again() {
+		let day = Vec3::new(0.5, 1.0, 1.25);
+		let sky = CubeImage { size: 8, faces: std::array::from_fn(|_| vec![day; 64]) };
+		let tint = sky_tint(18.0, 1.0).expect("dusk dims the sky");
+		let (drawn, mirrored) = (sky.tinted(tint), sky.mirrored(tint));
+		for direction in [Vec3::Y, Vec3::NEG_Y, Vec3::X, Vec3::new(1.0, 0.2, 0.3), Vec3::new(-0.4, -0.2, 1.0)] {
+			let share = drawn.sample(direction) / day;
+			assert!((mirrored.sample(direction) - day * share * share).abs().max_element() < 1e-5, "{direction}");
+		}
+		let up = |sky: &CubeImage| sky.sample(Vec3::Y);
+		assert!(up(&mirrored).x > up(&mirrored).z && up(&mirrored).x < 0.3 * up(&drawn).x, "{} of {}", up(&mirrored), up(&drawn));
 	}
 
 	/// What the captures read (our own pictures of Studio, `out/calibrate/atmosphere-glare` and `atmosphere-sky` in the

@@ -234,6 +234,8 @@ mod recorded_light_sources_tests;
 #[cfg(test)]
 mod recorded_lighting_tests;
 #[cfg(test)]
+mod recorded_mirror_tests;
+#[cfg(test)]
 mod recorded_mixed_lights_tests;
 #[cfg(test)]
 mod recorded_post_tests;
@@ -650,7 +652,7 @@ struct FrameUniform {
 	atmosphere: [f32; 4],
 	/// The metalness and the sky specular fading with the view depth ([`materials::SPECULAR_FADE`])
 	specular_fade: [f32; 4],
-	/// The sky specular's colour ([`materials::SKY_SPECULAR_COLOUR`])
+	/// The sky specular's colour ([`materials::SKY_SPECULAR_COLOUR`]), and w 1 where the sky mirrored is dimmer than the one drawn
 	sky_specular_colour: [f32; 4],
 	/// What the haze surfaces fade into adds to the sky chain's ([`EnvironmentMaps`]'s `haze`): per
 	/// cube face (rgb), and w of `haze_shape` 1 when there is any
@@ -1935,7 +1937,8 @@ pub struct EnvironmentMaps {
 	images: Option<SkyImages>,
 	specular: wgpu::TextureView,
 	/// The chain distant surfaces fade into through the Atmosphere: `specular` unless SkyboxOrientation
-	/// turns the skybox, which the fade does not take
+	/// turns the skybox, which the fade does not take, or the time of day dims the sky, which a mirror
+	/// shows dimmer than the sky they fade into ([`CubeImage::mirrored`])
 	faded: wgpu::TextureView,
 	specular_levels: u32,
 	sh: [Vec3; 9],
@@ -5750,7 +5753,10 @@ impl Renderer {
 		// the sky light stays the skybox's own (atmosphere-light: the sky diffuse is the same with
 		// and without haze); what is drawn and reflected is the sky through the haze
 		let hazed = atmosphere.map(|atmosphere| environment::AtmosphereSky::new(&atmosphere, ambient, glare_light, brightness, glare_tint));
-		let shown = hazed.as_ref().map(|hazed| environment::atmosphere_cube(cube, hazed));
+		// surfaces mirror the sky dimmed further than it is drawn (CubeImage::mirrored), through the same haze
+		let mirrored = tint.map(|tint| base.cube.mirrored(tint));
+		let mirrored = mirrored.as_ref().unwrap_or(cube);
+		let shown = hazed.as_ref().map(|hazed| environment::atmosphere_cube(mirrored, hazed));
 		// by the time of day's tint the haze drawn, and what distant surfaces fade into, is lit by the
 		// skybox's untinted light, the haze reflected by the tinted (light-night-lobby, -haze: a
 		// place's Atmosphere at midnight drawn nearly as bright as at 14.5 below the horizon and
@@ -5767,10 +5773,11 @@ impl Renderer {
 		let drawn_params = drawn.as_ref().or(hazed.as_ref()).map(|drawn| drawn.shader_params());
 		// the images are the sky base's, counted with it
 		let images = base.images.clone().map(|(view, _, seamless)| SkyImages { view, bytes: 0, rotation: environment::sky_rotation(sky.skybox_orientation), tint, atmosphere: drawn_params, seamless });
-		let reflected = shown.as_ref().unwrap_or(cube);
-		let faded = upright.as_ref().map(|upright| match &hazed {
-			Some(hazed) => environment::atmosphere_cube(upright, hazed),
-			None => upright.as_ref().clone(),
+		let reflected = shown.as_ref().unwrap_or(mirrored);
+		// what distant surfaces fade into is the sky that lights them: a chain of its own where the one mirrored differs from it
+		let faded = upright.as_deref().or(tint.map(|_| cube)).map(|drawn| match &hazed {
+			Some(hazed) => environment::atmosphere_cube(drawn, hazed),
+			None => drawn.clone(),
 		});
 		let skybox = upright.as_deref().unwrap_or(cube);
 		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
@@ -5910,7 +5917,7 @@ impl Renderer {
 	/// gives the irradiance particles, beams and GUIs read, `light` is the sky light: its ambient cube and
 	/// its `haze`, what the shown haze adds to the reflected one's ([`environment::AtmosphereSky::light_over`])
 	/// with the reflected Atmosphere, whose haze share the chain's alpha holds, blurred as its colour;
-	/// `faded`, when it differs from `reflected` (the skybox unturned), gets a chain of its own that
+	/// `faded`, when it differs from `reflected` (the skybox unturned, or not dimmed as a mirror's), gets a chain of its own that
 	/// distant surfaces fade into.
 	fn upload_environment(&self, cube: &CubeImage, reflected: &CubeImage, faded: Option<&CubeImage>, images: Option<SkyImages>, skybox: &CubeImage, light: SkyLight) -> EnvironmentMaps {
 		let sky_halves = cube_to_halves(cube, None);
@@ -9352,19 +9359,19 @@ impl Renderer {
 		}
 		// the sky light: Studio lights with the sky 4.4 % brighter than it shows it (sky-kernel: an
 		// all-white sky gives 2.02 · albedo against the sky's 1.935)
-		// deep in the night it lights an upward face less green and blue and a side face redder than its picture gives
-		// (environment::night_sky_faces; the cube's faces +X, -X, +Y, -Y, +Z, -Z); a ViewportFrame keeps its own
-		let night_faces = if environment.viewport.is_none() { environment::night_sky_faces(environment.clock_time) } else { None };
+		// deep in the night it lights a side face redder than its picture gives (environment::night_sky_side; the cube's faces
+		// +X, -X, +Y, -Y, +Z, -Z); a ViewportFrame keeps its own
+		let night_side = if environment.viewport.is_none() { environment::night_sky_side(environment.clock_time) } else { None };
 		for (index, light) in prepared.environment.cube.iter().enumerate() {
 			let mut light = *light * SKY_LIGHT_SCALE;
-			if let Some((up, side)) = night_faces {
-				light *= match index {
-					2 => up,
-					3 => Vec3::ONE,
-					_ => side,
-				};
+			if let (Some(side), false) = (night_side, matches!(index, 2 | 3)) {
+				light *= side;
 			}
 			frame.sky_cube[index] = [light.x, light.y, light.z, 0.0];
+		}
+		// the time of day dims the sky: a mirror shows it dimmer than it is drawn (environment::CubeImage::mirrored)
+		if environment::sky_tint(environment.clock_time, environment.environment_diffuse_scale).is_some() {
+			frame.sky_specular_colour[3] = 1.0;
 		}
 		// a ViewportFrame's Sky reflects at its share of the light too (crate::scene::environment::VIEWPORT_SKY)
 		if environment.viewport.as_ref().is_some_and(|viewport| viewport.sky.is_some()) {

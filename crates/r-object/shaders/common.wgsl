@@ -58,7 +58,8 @@ struct Frame {
 	// 1 / the depths where each is gone, z the sky specular's level and w the metalness's scale at
 	// depth 0
 	specular_fade: vec4<f32>,
-	// the sky specular's colour (mesh.wgsl `shade_surface`, render::materials SKY_SPECULAR_COLOUR): rgb
+	// the sky specular's colour (mesh.wgsl `shade_surface`, render::materials SKY_SPECULAR_COLOUR): rgb, and w 1 at the hours
+	// whose sky a surface mirrors dimmer than it is drawn (render::environment::CubeImage::mirrored)
 	sky_specular_colour: vec4<f32>,
 	// what the haze surfaces fade into adds to the sky chain's (`atmosphere_fog`): per cube face +X,
 	// -X, +Y, -Y, +Z, -Z (rgb), and w of haze_shape 1 when there is any (the chain's alpha then holds

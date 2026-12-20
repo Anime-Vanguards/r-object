@@ -250,6 +250,21 @@ const SPECULAR_LOD_SCALE: f32 = 4.5;
 // the sky specular's Fresnel table is read 0.125 levels past the prefiltered level, at roughness
 // (lod + 0.125) / 5 = 0.1 + 0.9 roughness
 const SKY_FRESNEL_LOD_OFFSET: f32 = 0.125;
+// The faint light a surface mirrors besides its sky, at every hour: F (sky + MIRROR_GLOW), F the share of the sky it mirrors
+// (`sky_fresnel`) and the sky as render::environment::CubeImage::mirrored dims it. Measured on a white Metal and a black
+// SmoothPlastic ball under a black skybox, recorded with our own automation tool (studio-automation,
+// 3d-light/lane-sky-black-balls-*): the same at 0:00 and 12:00, and at ExposureCompensation 3 and 5. Face-on the metal shows 3 of
+// 255 at 3 and 12.1 at 5, the plastic 1 and 3.8; with the glow r-object draws 3 and 11.9, 1 and 3, without it 1 and 3 on both. The
+// recordings also have a part that is the same whatever F (1 of 255 at 3): r-object's surfaces show that much already, so none is
+// added here.
+// Still unsure:
+// - On metal the glow changes with the angle more than F does: at 5 it is 3.8 of 255 too dark at the ball's edge and 2.4 too bright
+//   half-way in.
+// - The even part was seen with EnvironmentDiffuseScale at 1 only: whether it goes away at 0 wasn't tested.
+// - The dimming's power: 2.012 fits the held-out metal 0.2 of 255 better than 2, too close to call.
+// - The dimming was checked from 22 degrees under the horizon to 16 over it, under the default skybox only, and between 6:00 and 6:30
+//   and 17:30 and 18:00 on one hour each (6:15 and 17:45).
+const MIRROR_GLOW: f32 = 0.0009;
 
 // The smoothest a surface shades in the direct light: what the open literature clamps a roughness to for the precision
 // of the lobe's width squared (Filament's documentation)
@@ -1426,7 +1441,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// dielectric head-on at 0.034) in the sky's colour (frame.sky_specular_colour, for fits); the
 	// closed grid leaves 0.12 of it (lg-terms)
 	let prefiltered = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb;
-	var specular = prefiltered * frame.sky_specular_colour.rgb * sky_fresnel * sky_specular * sky_reach;
+	var specular = (prefiltered * frame.sky_specular_colour.rgb + MIRROR_GLOW) * sky_fresnel * sky_specular * sky_reach;
 	// where the grid is closed the sky the surface reflects is the closed grid's grey, as its diffuse light is (the
 	// light-grid fixture's "sky" in the engine, 0.747: under a roof a white floor reflects (1.01, 1, 0.92) times
 	// 1.4 LIGHT_GRID_SKY_CLOSED in green, the same in two sessions; r-object kept 0.12 of the blue sky): linear in v from the
@@ -1699,7 +1714,12 @@ fn glass_vertex_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
 	if ((instances[input.instance].flags.y & TEX_GLASS_VERTEX_SKY) == 0u || input.color.a >= 1.0) {
 		return color;
 	}
-	let sky = textureSampleLevel(environment_map, linear_sampler, normalize(input.world_position - frame.camera_position.xyz), 0.0).rgb;
+	let view = normalize(input.world_position - frame.camera_position.xyz);
+	var sky = textureSampleLevel(environment_map, linear_sampler, view, 0.0).rgb;
+	// (the sky that lights surfaces, not the dimmer one they mirror: the chain distant ones fade into holds it at these hours)
+	if (frame.sky_specular_colour.w > 0.5) {
+		sky = textureSampleLevel(faded_map, linear_sampler, view, 0.0).rgb;
+	}
 	return mix(sky, color, input.color.a);
 }
 
