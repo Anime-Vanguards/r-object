@@ -55,6 +55,29 @@ const BLUR_MAX_SIGMA: f32 = 33.0;
 /// checkers stop growing at 6.1-6.6 px).
 const DOF_SIGMA: f32 = 6.6;
 const DOF_MID_SIGMA: f32 = 3.0;
+/// The near image's blur at NearIntensity 0.5 and over (the boards 8 and 16 studs off before a band from 35: 8.3 to 9.2 px
+/// in a view 1620 px tall).
+const DOF_NEAR_SIGMA: f32 = 6.3;
+/// The share of a pixel's view depth past the sharp band at which the far blur is as wide as the middle layer, and the one
+/// at which it is as wide as it gets (post.wgsl `dof_blurs`, which mirrors them). From the edge between the white and the dark
+/// half of six boards 8 to 110 studs away in four recorded scenes (studio-harness 3d-light/
+/// audit-depthoffieldeffect-depthoffieldeffect-{focusdistance-10, focusdistance-40, infocusradius-30, nearintensity-1},
+/// 2026-12-17, a view 1620 px tall), on linear light. Behind the band, at FarIntensity 0.75, the edge is a mix of the sharp
+/// one and a blur: at shares 0.06, 0.25, 0.36, 0.46, 0.59 and 0.63 of the depth 0, 0.16, 0.35, 0.46, 0.86 and 0.88 of it
+/// blurred, (1.54 share)^2 (a free power fits 2.09), by 4.2 px, the middle layer's width; then all of it, by 6.3 and 8.2 px at
+/// 0.75 and 0.86. Before the band 0.15 to 0.19 of it is blurred at a share of 0.25 and all of it from 1.19, its edge where the
+/// board's is. The four scenes' points off by more than 2 of 255 went from 18 of 96 to 3.
+const DOF_BEND: f32 = 0.648;
+const DOF_WIDEST: f32 = 0.92;
+
+/// How much a DepthOfFieldEffect's widths, given in px of a view REFERENCE_HEIGHT tall, grow with the view: slower than its
+/// height, as its power 0.784. Two heights say so: 1620 px (the recorded scenes of [`DOF_BEND`]) and 404 px, where the scene
+/// board's fifteen scenes with the effect draw closest at 1.35 times the width the height alone would give (1.2 to 1.6
+/// tried). Between and beyond them it is a guess.
+fn dof_scale(height: u32) -> f32 {
+	let height = height as f32;
+	height / REFERENCE_HEIGHT * (1620.0 / height).powf(0.216)
+}
 
 /// SunRaysEffect in open sky: what it adds per unit Intensity by the angle from the sun
 /// ([`SUN_RAYS_ANGLES`] degrees), relative to Spread 1 at 6 degrees, per Spread (post-sunrays-sky,
@@ -373,12 +396,14 @@ pub fn blur(effects: &[PostEffect], height: u32) -> Option<Blur> {
 /// The steps what blends takes its far blur in (render::mod: one layer each that a frame uses).
 pub const FAR_STEPS: u32 = 6;
 
-/// The far blur at a view depth as a share of the largest, as post.wgsl's dof_sigmas has it for the
+/// The far blur's width at a view depth as a share of the largest, as post.wgsl's dof_blurs has it for the
 /// opaque scene (focus: FocusDistance, InFocusRadius, FarIntensity, NearIntensity).
 pub fn far_blur_share(focus: [f32; 4], depth: f32) -> f32 {
-	let c = ((depth - (focus[0] + focus[1])) / depth.max(1e-3)).clamp(0.0, 1.0);
-	let t = ((c - 0.08) / 0.92).clamp(0.0, 1.0);
-	t * t * (3.0 - 2.0 * t) * focus[2].sqrt()
+	let behind = ((depth - (focus[0] + focus[1])) / depth.max(1e-3)).clamp(0.0, 1.0);
+	let middle = DOF_MID_SIGMA / DOF_SIGMA;
+	let width = if behind < DOF_BEND { middle * behind / DOF_BEND } else { middle + (1.0 - middle) * (behind - DOF_BEND) / (DOF_WIDEST - DOF_BEND) };
+	let intensity = (2.0 * focus[2]).min(1.0);
+	(width * intensity).min(1.0)
 }
 
 /// The scene's DepthOfFieldEffect (the first one).
@@ -491,12 +516,12 @@ impl<'a> PostPasses<'a> {
 	/// `depth`, into a new target of the same kind; returns its index.
 	#[allow(clippy::too_many_arguments)]
 	fn field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], near_plane: f32, filler: &wgpu::TextureView) -> usize {
-		let scale = size.1 as f32 / REFERENCE_HEIGHT;
-		let factor = (scale.floor() as u32).clamp(1, 8);
+		let scale = dof_scale(size.1);
+		let factor = (size.1 / REFERENCE_HEIGHT as u32).clamp(1, 8);
 		let working = (size.0.div_ceil(factor), size.1.div_ceil(factor));
 		let lens = [near_plane, DOF_SIGMA * scale, DOF_MID_SIGMA * scale, DOF_SIGMA * scale];
 		// the layers: each pixel's membership of the middle, widest and near layer with its radiance (the
-		// middle one's plain, the others' times the membership)
+		// middle and near ones' plain, the widest's times the membership)
 		let layer = |which: f32| PostUniform { blur: [0.0, 0.0, 0.0, which], focus, lens, texels: [0.0, 0.0, factor as f32, 0.0] };
 		let mut layers = Vec::new();
 		for (which, label) in [(0.0, "dof middle"), (1.0, "dof widest"), (2.0, "dof near")] {
@@ -506,8 +531,8 @@ impl<'a> PostPasses<'a> {
 		}
 		let (mid, mid_texels) = self.gaussian(lease, &layers[0], working, DOF_MID_SIGMA * scale / factor as f32, filler, depth, "dof level");
 		let (wide, wide_texels) = self.gaussian(lease, &layers[1], working, DOF_SIGMA * scale / factor as f32, filler, depth, "dof level");
-		// the near layer's own width, by NearIntensity as dof_sigmas has it (its membership only fades it in)
-		let near_sigma = DOF_SIGMA * (2.0 * focus[3]).min(1.0);
+		// the near layer's own width, by NearIntensity (its membership only fades it in)
+		let near_sigma = DOF_NEAR_SIGMA * (2.0 * focus[3]).min(1.0);
 		let (near, near_texels) = self.gaussian(lease, &layers[2], working, near_sigma * scale / factor as f32, filler, depth, "dof level");
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
 		let uniform = PostUniform { focus, lens, texels: [mid_texels * factor as f32, wide_texels * factor as f32, 0.0, near_texels * factor as f32], ..Default::default() };
@@ -526,7 +551,7 @@ impl<'a> PostPasses<'a> {
 		if late.is_empty() {
 			return self.field(lease, color, depth, size, focus, near_plane, filler);
 		}
-		let scale = size.1 as f32 / REFERENCE_HEIGHT;
+		let scale = dof_scale(size.1);
 		let mut current = self.field(lease, color, depth, size, [focus[0], focus[1], focus[2], 0.0], near_plane, filler);
 		for (share, layer) in late {
 			let (level, texels) = if *share > 0.0 {
@@ -607,9 +632,14 @@ mod tests {
 	fn far_blur_share_follows_the_field() {
 		let cutscene = [85.0, 30.0, 0.79, 0.0];
 		assert_eq!(super::far_blur_share(cutscene, 100.0), 0.0, "in focus");
-		assert!(super::far_blur_share(cutscene, 160.0) < 0.15, "just past the field's far edge");
+		assert!(super::far_blur_share(cutscene, 160.0) < 0.25, "just past the field's far edge");
 		let default = [0.05, 10.0, 0.75, 0.75];
-		assert!((super::far_blur_share(default, 1e6) - 0.75f32.sqrt()).abs() < 1e-3, "the largest, times √FarIntensity");
+		assert_eq!(super::far_blur_share(default, 1e6), 1.0, "the largest");
+		// post.wgsl has the same figures
+		let source = include_str!("../../shaders/post.wgsl");
+		for (name, value) in [("DOF_BEND", super::DOF_BEND), ("DOF_WIDEST", super::DOF_WIDEST)] {
+			assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "post.wgsl's {name} differs");
+		}
 		assert!(super::far_blur_share(default, 50.0) > super::far_blur_share(default, 20.0));
 	}
 

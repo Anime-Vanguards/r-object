@@ -82,24 +82,27 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(pow(max(straight, vec3<f32>(0.0)), vec3<f32>(1.0 / BLUR_POWER)) * mixed.a, mixed.a);
 }
 
-// Depth of field (post-depth: checkers 5-160 studs away under ten settings; the blur is of the
-// radiance, before the tone curve: a Gaussian of the radiance fits Studio within 2-5 of 255 where
-// one of the shown values misses by 10-21). Past FocusDistance + InFocusRadius (or nearer than
-// FocusDistance - InFocusRadius) the blur grows with that share of the view depth, c = (depth - far
-// edge) / depth: sigma = 6.6 px (at 1116 px) · smoothstep(0.08, 1, c) · √FarIntensity (c 0.25 / 0.5 /
-// 0.75 / 0.94 give 0.9 / 2.4 / 5.4 / 6.6 px at intensity 0.75, the fit 0.6 / 2.9 / 5.4 / 6.5; 0.25 half
-// that; post-depth-halo: the halo an in-focus tile leaves grows from FarIntensity 1 to 0.5 to 0.25 as
-// the middle layer takes more of the background, as √ has it). In front, c = (near edge - depth) /
-// depth, faster: smoothstep(0, 0.8, c) · min(1, 2 · NearIntensity) (c 0.5 / 0.75 / 1+ give 3.8 / 5.9 /
-// 6.2). Returns (far, near) sigmas as shares of the largest.
-fn dof_sigmas(pixel: vec2<i32>) -> vec2<f32> {
+// Depth of field, read off Studio's pictures of boards 8 to 110 studs away (studio-harness 3d-light/audit-depthoffieldeffect-*
+// of 2026-12-17; render::post DOF_BEND names what was measured). c is the share of a pixel's view depth that lies past the
+// sharp band (FocusDistance +- InFocusRadius). Behind the band the blur widens in two straight lines, to the middle layer's
+// width at c = DOF_BEND and on to the widest at DOF_WIDEST, whole from FarIntensity 0.5 and in proportion under it. Before it, the
+// picture itself blurred lies over the sharp one, by (1.6 c)^2 up to all of it. x: the far blur's width as a share of the
+// widest; y: the near image's share.
+const DOF_BEND: f32 = 0.648;
+const DOF_WIDEST: f32 = 0.92;
+const DOF_NEAR_SLOPE: f32 = 1.6;
+
+fn dof_blurs(pixel: vec2<i32>) -> vec2<f32> {
 	let depth_value = textureLoad(scene_depth, pixel, 0);
 	let depth = select(1e9, post.lens.x / depth_value, depth_value > 0.0);
 	let far_edge = post.focus.x + post.focus.y;
 	let near_edge = post.focus.x - post.focus.y;
-	let far = saturate((depth - far_edge) / max(depth, 1e-3));
-	let near = select(0.0, saturate((near_edge - depth) / max(depth, 1e-3)), near_edge > 0.0);
-	return vec2<f32>(smoothstep(0.08, 1.0, far) * sqrt(post.focus.z), smoothstep(0.0, 0.8, near) * min(1.0, 2.0 * post.focus.w));
+	let behind = saturate((depth - far_edge) / max(depth, 1e-3));
+	let before = select(0.0, saturate((near_edge - depth) / max(depth, 1e-3)), near_edge > 0.0);
+	let middle = post.lens.z / post.lens.y;
+	let width = select(mix(middle, 1.0, (behind - DOF_BEND) / (DOF_WIDEST - DOF_BEND)), middle * behind / DOF_BEND, behind < DOF_BEND);
+	let near = min(DOF_NEAR_SLOPE * before, 1.0);
+	return vec2<f32>(min(width * min(2.0 * post.focus.z, 1.0), 1.0), select(0.0, near * near, post.focus.w > 0.0));
 }
 
 fn premultiplied_radiance(texel: vec4<f32>) -> vec3<f32> {
@@ -108,26 +111,27 @@ fn premultiplied_radiance(texel: vec4<f32>) -> vec3<f32> {
 	return straight * straight * texel.a;
 }
 
-// The blur is layered by how much each pixel blurs, each layer spreading by its own sigma (as a
-// lens spreads every point by its own circle; a gather with the background's wider blur pulls the
-// sharper foreground into a wide halo): pixels behind focus belong to the sharp image, the middle
-// and the widest layer by their sigma (between two layers in proportion), those in front of it to the
-// near layer. The widest and near layers hold radiance times membership and the membership; the
-// middle one the plain radiance of every pixel, sharp ones too, and the membership: where it lies over
-// the background beside an in-focus outline it carries the outline's light out by its 3 px blur
-// (post-depth-grid, -halo, a place: Studio's halo outside in-focus tiles, the same width whatever the
-// background's blur, as strong as the middle layer's share of it; a black tile darkens a light
-// background alike). They are laid back to front: the widest, the middle, the pixel's own sharp share,
-// the near layer.
-fn far_memberships(sigma: f32) -> vec3<f32> {
+// The far blur is layered by how much each pixel blurs, each layer spreading by its own width (as a lens spreads every
+// point by its own circle; a gather with the background's wider blur pulls the sharper foreground into a wide halo). A pixel
+// behind the band shows the sharp picture, the middle and the widest layer: up to the middle layer's width the blurred
+// picture's share grows as the width's square, past it the widest layer takes over in proportion. The widest layer holds
+// radiance times membership and the membership; the middle one the plain radiance of every pixel, sharp ones too, and the
+// membership: where it lies over the background beside an in-focus outline it carries the outline's light out by its blur
+// (post-depth-grid, -halo, a place: Studio's halo outside in-focus tiles; a black tile darkens a light background alike).
+// The near layer is the plain picture's blur as well, what lies behind it included, under a mask that reaches past the
+// outline by as much: a near board's edge then fades to both sides of where it is. Over it all it comes last.
+fn far_memberships(width: f32) -> vec3<f32> {
 	// (sharp, middle, widest)
-	if (sigma <= post.lens.z) {
-		let t = sigma / post.lens.z;
-		return vec3<f32>(1.0 - t, t, 0.0);
-	}
-	let t = saturate((sigma - post.lens.z) / max(post.lens.w - post.lens.z, 1e-3));
-	return vec3<f32>(0.0, 1.0 - t, t);
+	let middle = post.lens.z / post.lens.y;
+	let root = min(width / middle, 1.0);
+	let wide = saturate((width - middle) / (1.0 - middle));
+	return vec3<f32>(1.0 - root * root, root * root * (1.0 - wide), root * root * wide);
 }
+
+// The near image lies this far off in Studio, in shares of the widest blur (0.9 px right and 0.7 up in a view 1620 px tall),
+// and is this much brighter than the sharp one
+const DOF_NEAR_OFF: vec2<f32> = vec2<f32>(0.094, -0.073);
+const DOF_NEAR_GAIN: f32 = 1.025;
 
 fn level_colour(level: vec4<f32>, fallback: vec3<f32>) -> vec3<f32> {
 	return select(fallback, level.rgb / level.a, level.a > 1e-4);
@@ -137,15 +141,15 @@ fn level_colour(level: vec4<f32>, fallback: vec3<f32>) -> vec3<f32> {
 fn fs_post_dof(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
 	let sharp = premultiplied_radiance(textureLoad(source, pixel, 0));
-	let sigmas = dof_sigmas(pixel) * post.lens.y;
+	let blurs = dof_blurs(pixel);
 	let position = input.clip.xy;
 	let mid = textureSampleLevel(level_mid, post_sampler, position / (vec2<f32>(textureDimensions(level_mid)) * post.texels.x), 0.0);
 	let wide = textureSampleLevel(level_wide, post_sampler, position / (vec2<f32>(textureDimensions(level_wide)) * post.texels.y), 0.0);
-	let near = textureSampleLevel(level_near, post_sampler, position / (vec2<f32>(textureDimensions(level_near)) * post.texels.w), 0.0);
-	var color = level_colour(wide, sharp);
-	color = mix(color, mid.rgb, saturate(mid.a));
-	color = mix(color, sharp, far_memberships(sigmas.x).x);
-	color = mix(color, level_colour(near, color), saturate(near.a * 2.0));
+	let near = textureSampleLevel(level_near, post_sampler, (position - DOF_NEAR_OFF * post.lens.y) / (vec2<f32>(textureDimensions(level_near)) * post.texels.w), 0.0);
+	let held = mid.a + wide.a;
+	let blurred = select(sharp, mix(level_colour(wide, mid.rgb), mid.rgb, mid.a / max(held, 1e-4)), held > 1e-4);
+	var color = mix(blurred, sharp, far_memberships(blurs.x).x);
+	color = mix(color, near.rgb * DOF_NEAR_GAIN, saturate(near.a * 2.0));
 	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))), 1.0);
 }
 
@@ -162,7 +166,7 @@ fn fs_post_over(input: FullscreenOutput) -> @location(0) vec4<f32> {
 
 // The scene's radiance boxed down by an integer factor (texels.z render pixels a side) with each pixel's
 // membership of the layer post.blur.w names (0 middle, 1 widest, 2 near): rgb the radiance (the widest
-// and near layers' weighted by it), a the membership
+// layer's weighted by it), a the membership
 @fragment
 fn fs_post_radiance(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let factor = i32(post.texels.z);
@@ -172,15 +176,15 @@ fn fs_post_radiance(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	for (var y = 0; y < factor; y++) {
 		for (var x = 0; x < factor; x++) {
 			let pixel = min(origin + vec2<i32>(x, y), size - 1);
-			let sigmas = dof_sigmas(pixel) * post.lens.y;
-			let far = far_memberships(sigmas.x);
+			let blurs = dof_blurs(pixel);
+			let far = far_memberships(blurs.x);
 			var weight = select(far.y, far.z, post.blur.w > 0.5);
 			if (post.blur.w > 1.5) {
-				// of the near layer's own width, which NearIntensity sets
-				weight = saturate(sigmas.y / max(post.lens.y * min(1.0, 2.0 * post.focus.w), 1e-3) * 8.0);
+				// (fs_post_dof doubles it, so that a whole one reaches past its outline: this comes back as the share)
+				weight = blurs.y * (0.5 + 0.5 * blurs.y);
 			}
 			let radiance = premultiplied_radiance(textureLoad(source, pixel, 0));
-			sum += vec4<f32>(select(radiance * weight, radiance, post.blur.w < 0.5), weight);
+			sum += vec4<f32>(select(radiance, radiance * weight, post.blur.w > 0.5 && post.blur.w < 1.5), weight);
 		}
 	}
 	return sum / f32(factor * factor);

@@ -562,7 +562,6 @@ fn recorded_depthoffieldeffect_focusdistance_10() {
 /// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
 /// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
 /// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-focusdistance-40/2026-12-17-233351-0f80d3 (repeat 1).
-#[ignore = "known failing: 7 of 24 points differ: [-2.848, 0, -8]: [217.0, 217.0, 217.0], Studio [220.2, 220.2, 220.2]; [-2.752, 0, -8]: [111.5, 111.5, 111.5], Studio [116.8, 116.8, 116.8]; [-3.456, 0, -16]: [216.8, 216.8, 216.8], Studio [219.5, 2"]
 #[test]
 fn recorded_depthoffieldeffect_focusdistance_40() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
@@ -609,7 +608,6 @@ fn recorded_depthoffieldeffect_focusdistance_40() {
 /// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
 /// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
 /// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-infocusradius-30/2026-12-17-233431-6bd7a3 (repeat 1).
-#[ignore = "known failing: 2 of 24 points differ: [-2.848, 0, -8]: [217.0, 217.0, 217.0], Studio [224.0, 224.0, 224.0]; [-2.752, 0, -8]: [111.5, 111.5, 111.5], Studio [59.0, 59.0, 59.0]"]
 #[test]
 fn recorded_depthoffieldeffect_infocusradius_30() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
@@ -656,7 +654,6 @@ fn recorded_depthoffieldeffect_infocusradius_30() {
 /// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
 /// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
 /// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-nearintensity-1/2026-12-17-233514-bc0931 (repeat 1).
-#[ignore = "known failing: 6 of 24 points differ: [-2.848, 0, -8]: [217.0, 217.0, 217.0], Studio [220.2, 220.2, 220.2]; [-2.752, 0, -8]: [111.5, 111.5, 111.5], Studio [116.8, 116.8, 116.8]; [-3.456, 0, -16]: [216.8, 216.8, 216.8], Studio [219.5, 2"]
 #[test]
 fn recorded_depthoffieldeffect_nearintensity_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
