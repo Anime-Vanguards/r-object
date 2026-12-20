@@ -10,6 +10,22 @@ use rbx_dom_weak::types::{ContentId, Enum, Vector3};
 /// How far the camera stands from the plates, in studs.
 const DISTANCE: f32 = 20.0;
 
+/// The roughness map the Glass of these tests and of glass_tests has, of 255: Roblox's own is not there offline, and a missing map reads as 1.
+const GLASS_ROUGHNESS: u8 = 13;
+/// The brightest a surface is drawn, once exposed (common.wgsl's EXPOSED_CAP).
+const EXPOSED_CAP: f32 = 7.84;
+
+/// Puts an even roughness map of GLASS_ROUGHNESS in the place of Glass's own, in the asset cache under `state` (r_object_assets' layout: FNV-1a
+/// 128 of the URI), before the Assets that read it are made.
+pub(super) fn serve_glass_roughness(state: &std::path::Path) {
+	let id = materials::built_in_textures(1568, true).and_then(|glass| glass.maps[3]).expect("Glass has a roughness map");
+	let hash = format!("rbxassetid://{id}").bytes().fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| (hash ^ byte as u128).wrapping_mul(0x0000000001000000000000000000013b));
+	let hex = format!("{hash:032x}");
+	let folder = state.join("assets").join(&hex[..2]);
+	std::fs::create_dir_all(&folder).unwrap();
+	crate::output::write_png(&folder.join(format!("{hex}.bin")), 8, 8, &[GLASS_ROUGHNESS, GLASS_ROUGHNESS, GLASS_ROUGHNESS, 255].repeat(64), false).unwrap();
+}
+
 struct Kit {
 	renderer: Renderer,
 	state: std::path::PathBuf,
@@ -73,7 +89,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
 		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
-		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.05f32 * 0.05 + materials::GLASS_SUN_WIDEN).sqrt()),
+		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, ((GLASS_ROUGHNESS as f32 / 255.0).powi(2) + materials::GLASS_SUN_WIDEN).sqrt()),
 		// (a part with no textures: the sun's lobe widened at EnvironmentSpecularScale 0, not at 1, mesh.wgsl)
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::SUN_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
 	};
@@ -123,6 +139,7 @@ impl Kit {
 	fn new(name: &str) -> Self {
 		let state = std::env::temp_dir().join(format!("r-object-direct-light-{name}-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
+		serve_glass_roughness(&state);
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
 		let mut kit = Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state, quad: String::new(), black: String::new() };
@@ -277,14 +294,19 @@ fn parts_and_decals_shine_at_their_roughness() {
 }
 
 /// The sun's highlight on Glass is wider than Glass's roughness makes it (materials::GLASS_SUN_WIDEN): at its middle, on its
-/// shoulder and in its tail a black plate reflects what the law gives at √(0.05² + 0.02), at either EnvironmentSpecularScale.
-/// Before, it was drawn at 0.089, the least roughness a highlight takes: 8 times as bright in the middle and an eighth 14 degrees off.
+/// shoulder and in its tail a black plate reflects what the law gives at √(r² + 0.02), at either EnvironmentSpecularScale, up to the
+/// brightest a surface is drawn (its middle is past that). Before, it was drawn at 0.089, the least roughness a highlight takes: a
+/// third as bright 1.5 degrees off its middle and an eighth 14 degrees off.
 #[test]
 fn the_sun_s_highlight_on_glass_is_wider_than_its_roughness() {
+	assert!(include_str!("../../shaders/common.wgsl").contains(&format!("const EXPOSED_CAP: f32 = {EXPOSED_CAP:?};")), "common.wgsl's EXPOSED_CAP differs from the test's");
 	let kit = Kit::new("glass");
 	for turn in [0.0, 1.5, 3.0, 6.0, 14.0] {
 		for scale in [0.0, 1.0] {
-			kit.check("black Glass", part(1568, 0), Place { view: 50.0, turn, about: 40.0 }, scale, 0.05);
+			let place = Place { view: 50.0, turn, about: 40.0 };
+			let expected = law(part(1568, 0), place, scale).min(EXPOSED_CAP);
+			let drawn = kit.radiance(part(1568, 0), place, scale, expected);
+			assert!((drawn - expected).abs() < expected * 0.05 + 5e-5, "black Glass at {place:?}, EnvironmentSpecularScale {scale}: {drawn}, {expected} expected");
 		}
 	}
 }

@@ -27,6 +27,7 @@ impl Bench {
 	fn new(name: &str) -> Self {
 		let state = std::env::temp_dir().join(format!("r-object-glass-test-{name}-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
+		direct_light_tests::serve_glass_roughness(&state);
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
