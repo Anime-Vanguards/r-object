@@ -7480,7 +7480,9 @@ impl Renderer {
 			// OPAQUE_TRANSPARENCY it draws like any part, a SpecialMesh's triangles depth-tested among themselves
 			// (the classic red cap's raised logo before the patch behind it, drawn later in its mesh)
 			let texture_alpha = flags & TEX_ALPHA_TRANSPARENCY != 0;
-			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some();
+			// A SelectionSphere's outline draws with what blends, opaque or not, and writes no depth: its surface, a smaller ball
+			// behind it, shows over it when see-through (scene::adornments)
+			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || (unlit && adorned.outline);
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
 			let casts = part.cast_shadow && (part.shadow_only || (crate::scene::casts_shadow(part.transparency) && !highlight_only));

@@ -167,9 +167,10 @@ impl Shape {
 		Self { mesh: Triangles::default(), key }
 	}
 
-	/// A flat polygon with at least three corners, facing `outwards`.
+	/// A flat polygon with at least three corners, facing `outwards`. Corners may coincide (a ring's innermost faces where its hole
+	/// closes to a point): the first corner's triangle with any area gives the normal.
 	fn face(&mut self, corners: &[Vec3], outwards: Vec3) {
-		let Some(normal) = (2..corners.len()).map(|index| (corners[1] - corners[0]).cross(corners[index] - corners[0])).find(|normal| normal.length_squared() > 1e-12).map(Vec3::normalize) else {
+		let Some(normal) = (2..corners.len()).map(|index| (corners[index - 1] - corners[0]).cross(corners[index] - corners[0])).find(|normal| normal.length_squared() > 1e-12).map(Vec3::normalize) else {
 			return;
 		};
 		let turned = normal.dot(outwards) < 0.0;
@@ -394,15 +395,13 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		"SelectionSphere" => {
 			let radius = SPHERE_PER_SIDE * size.min_element() + SPHERE_ADDS;
 			let at = Affine3A::from_translation(frame.translation.into());
-			// the surface, unlit: a see-through one blends over the outline, an opaque one lies under it. About a 1.5-stud ball in
-			// an unmodified Studio's two Edit takes (the scene board's tricks/selsphere-*, alike), cyan surfaces (0, 0.8, 1) at
-			// SurfaceTransparency 0.5 over the default outline read 2 / 201 / 236, between the surface's own 0 / 199 / 223 and the
-			// outline's 9 / 202 / 243, and at 0 under a cyan outline 0 / 255 / 255, the outline alone. (The hundredth of the radius
-			// either way keeps the two balls' triangles apart: a client's, both see-through, speckle where they cross,
-			// tricks/selsphere-outline-t-0.5-fill-0.5.)
-			let surface = props::f32(instance, "SurfaceTransparency", 1.0);
-			let apart = if surface > super::OPAQUE_TRANSPARENCY { 1.01 } else { 0.99 };
-			pieces.piece(at, Vec3::splat(2.0 * radius * apart), Geometry::Ball, props::color(instance, "SurfaceColor3", color), surface, 1.0);
+			// the surface, unlit: a ball of half the adornee's smallest side, without what the outline adds. The outline writes no
+			// depth (render's `transparent`), so a see-through surface, drawn after it, shows over it though it lies behind, and an
+			// opaque one, drawn before, under it. About a 1.5-stud ball (the scene board's tricks/selsphere-*; an unmodified
+			// Studio's two Edit takes and our own automation tool's take, the same within 1 level), a cyan surface (0, 0.8, 1) at
+			// SurfaceTransparency 0.5 tints the outline's disc from its middle out to the part's own radius, 9 / 202 / 243 to
+			// 2 / 201 / 236, speckled where it meets the part; at 0 under a cyan outline the disc is the outline's alone.
+			pieces.piece(at, Vec3::splat(2.0 * SPHERE_PER_SIDE * size.min_element()), Geometry::Ball, props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
 			pieces.adorned.outline = true;
 			let hole = ((radius - OUTLINE_WIDTH).max(0.0) / radius).asin();
 			pieces.piece(at, Vec3::splat(2.0 * radius), ring(hole), color, transparency, BRIGHT);
@@ -659,18 +658,21 @@ mod tests {
 		let nearest = mesh.positions.iter().filter(|at| at[0].hypot(at[1]) > 1e-6).map(|at| at[2]).fold(f32::MIN, f32::max);
 		assert!((nearest - 0.5 * (0.2f32 / 1.2).asin().cos()).abs() < 1e-4, "the outline's hole: {nearest}");
 
-		// a see-through surface lies over the outline, an opaque one under it
-		for (transparency, over) in [(0.5f32, true), (0.0, false)] {
-			let mut model = ModelBuilder::new("Adorned");
-			let root = model.model;
-			let target = model.part(&PartSpec { name: "T".into(), size: Vec3::splat(2.0), ..Default::default() });
-			let sphere = model.child(root, InstanceBuilder::new("SelectionSphere").with_name("Sphere").with_property("SurfaceTransparency", transparency));
-			model.set(sphere, "Adornee", target);
-			let scene = crate::scene::extract::extract(&model.into_document());
-			let (surface, outline): (Vec<_>, Vec<_>) = scene.parts.iter().filter(|part| super::is_piece(part)).partition(|part| matches!(part.geometry, Geometry::Ball));
-			assert_eq!((surface.len(), outline.len()), (1, 1));
-			assert_eq!(surface[0].size.x > outline[0].size.x, over, "SurfaceTransparency {transparency}");
-		}
+		// its surface is a ball of the adornee's half side, and the outline of a ball up to 1 stud in radius has no hole
+		let mut model = ModelBuilder::new("Adorned");
+		let root = model.model;
+		let target = model.part(&PartSpec { name: "T".into(), size: Vec3::new(1.5, 4.0, 2.0), ..Default::default() });
+		let sphere = model.child(root, InstanceBuilder::new("SelectionSphere").with_property("SurfaceTransparency", 0.5f32));
+		model.set(sphere, "Adornee", target);
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let (surface, outline): (Vec<_>, Vec<_>) = scene.parts.iter().filter(|part| super::is_piece(part)).partition(|part| matches!(part.geometry, Geometry::Ball));
+		assert!(surface.len() == 1 && outline.len() == 1 && (surface[0].size - Vec3::splat(1.5)).abs().max_element() < 1e-5 && (outline[0].size - Vec3::splat(1.9)).abs().max_element() < 1e-5);
+		let Geometry::Collision { mesh, .. } = &outline[0].geometry else { panic!("{:?}", outline[0].geometry) };
+		let seen: f32 = mesh.indices.chunks_exact(3).map(|corners| {
+			let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(mesh.positions[corners[corner] as usize]));
+			(b - a).cross(c - a).z * 0.5
+		}).sum();
+		assert!((seen - std::f32::consts::PI * 0.25).abs() < 0.005, "the disc is whole: {seen}");
 
 		// a SurfaceSelection's Transparency does nothing
 		for transparency in [0.0f32, 0.5, 1.0] {
