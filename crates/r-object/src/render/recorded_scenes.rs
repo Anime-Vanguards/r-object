@@ -145,7 +145,7 @@ fn note(at: &Location, verdict: &Verdict) {
 impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	pub(super) const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, picture: OnceLock::new() }
 	}
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
