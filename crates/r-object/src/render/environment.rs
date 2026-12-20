@@ -782,74 +782,31 @@ pub fn sky_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
 /// sessions, 4,000 drew 936 and 983).
 pub const STARS_MAX: i32 = 5000;
 
-/// How bright the stars are by ClockTime at EnvironmentDiffuseScale 1, as a share of midnight's (the
-/// client 0.747, a dark skybox seen straight up, two sessions of two frames each). By night, from 18.835
-/// to 5.165, the stars shine at 0.91-1 of midnight's (each star's light summed over its pixels against
-/// the same star at midnight, within 0.01 between sessions); in the day's hours, which draw every star
-/// anew, the upper quartile and decile of their light: a quarter, a third at 6.25, 0.46 from 6.5 and
-/// none from 7.25 to 16.75 (the switches each fall within 0.01 hours: 5.16 0.99, 5.17 0.23; 18.83
-/// 0.22, 18.84 0.98; 7.2 0.45, 7.3 none; 16.7 none, 16.8 0.46; the Sun- and MoonAngularSize change
-/// nothing; sky-elements stars-dusk, Studio's at 18.5, 0.19). Hours past midnight count on from 24.
-///
-/// The dusk's and dawn's shares from 18.0 to 18.835 and 5.165 to 6.0 are fitted to the scene board's night scenes recorded
-/// with our own automation tool (studio-automation, Studio 0.751.0.7511587, two sessions each): at each ClockTime, the factor on this
-/// table's share at which r-object's star count matches the takes' (its stars drawn at 0.5, 1, 2 and 3.5 times the share, two
-/// strewings each). Each share takes the scene-weighted factor of the ClockTimes within 0.15 hours of it, or its twilight's
-/// (dawn 1.54 from 9 scenes at 5.5-6.0; dusk 1.38 from 33 scenes at 17.9-18.66). Midnight's 1.0 stays the reference; the night's
-/// shares stay: 0.92-1.04 of the takes' count at 1, 2, 3, 21 and 23.9 o'clock (2-10 scenes each), 0.87 at 19 (3 scenes).
-///
-/// The sky pass adds a star to the square root of the sky's light, so it takes a share's square root. Read that way off the same
-/// takes alone, a star's strength against midnight's is 0.99 at 2, 3, 19, 21 and 23.9 o'clock (2 to 4 scenes each), 0.87 and
-/// 0.89 on the scenes at 1 and 19.5 (14 and 13), 0.58 to 0.60 at 5.5 to 6 and 18.3 to 18.5 and 0.68 on the 19 at 18.2.
-const STAR_TIME: [(f32, f32); 32] = [
-	(5.165, 0.359),
-	(5.25, 0.375),
-	(5.5, 0.4),
-	(6.0, 0.358),
-	(6.25, 0.342),
-	(6.5, 0.461),
-	(7.25, 0.452),
-	(7.251, 0.0),
-	(16.749, 0.0),
-	(16.75, 0.455),
-	(17.5, 0.463),
-	(17.75, 0.37),
-	(18.0, 0.368),
-	(18.25, 0.311),
-	(18.5, 0.358),
-	(18.835, 0.302),
-	(18.836, 0.925),
-	(19.0, 0.925),
-	(19.5, 0.93),
-	(20.0, 0.945),
-	(21.0, 0.95),
-	(22.0, 0.965),
-	(23.0, 0.98),
-	(24.0, 1.0),
-	(24.5, 0.985),
-	(25.0, 0.973),
-	(26.0, 0.95),
-	(27.0, 0.936),
-	(28.0, 0.914),
-	(28.5, 0.95),
-	(29.0, 0.98),
-	(29.164, 0.99),
-];
+/// The hours between which a Sky draws no stars, at any latitude. In the scene board's scenes (a 0.751 client, two takes each)
+/// there are stars until 6.30 and from 17.66 o'clock and none at 6.50, 7 and 17.50; none at 8 o'clock at latitude -90 with the
+/// sun 11.5 degrees under the horizon, nor at 6.71 at -40.1; but some at 19.73 at -86.9 with the sun 8.8 degrees up. The middle
+/// of what those leave open.
+const STAR_DAY: (f32, f32) = (6.42, 17.58);
+/// The sun's height (the sine of its angle over the horizon) from which the stars there are then are twilight's, fewer and
+/// dimmer (shaders/sky.wgsl STAR_TWILIGHT), and not the night's. It goes by the sun and not by the clock: every such scene with
+/// the sun from 7.1 degrees under the horizon up has twilight's, at 5.5 to 6 and 18 to 18.5 o'clock at the default latitude and
+/// at 19.68 at -55.9, and every one with it 12.8 degrees under or lower the night's, as strong at any hour. Between the two it
+/// is the sun's height at 18.835 o'clock at the default latitude, not recorded again yet.
+const STAR_NIGHT: f32 = -0.206;
 
 /// What the stars keep at EnvironmentDiffuseScale 0, linear up to all of them at 1 (the upper quartile
 /// and decile of their light against the same at 1: midnight 0.875, 0.917, 0.942, 0.985 at 0, 0.25,
 /// 0.5, 0.75; 20 and 3 o'clock 0.91 and 0.90 at 0; 18.5 0.87).
 const STAR_DIFFUSE: f32 = 0.89;
 
-/// The stars' light at a ClockTime and EnvironmentDiffuseScale, as a share of midnight's at 1
-/// ([`STAR_TIME`], [`STAR_DIFFUSE`]): what the sky pass scales each star's light by (shaders/sky.wgsl
-/// `stars`). Brightness, ColorShift_Top, Ambient, OutdoorAmbient, EnvironmentSpecularScale,
-/// GeographicLatitude and SkyboxOrientation leave the stars as they are (each compared star by star
-/// in one session: the same to the pixel); ExposureCompensation scales them as it does the sky.
-pub fn star_light(clock_time: f32, diffuse_scale: f32) -> f32 {
-	let hours = clock_time.rem_euclid(24.0);
-	let since = if hours < STAR_TIME[0].0 { hours + 24.0 } else { hours };
-	table(&STAR_TIME, since) * (STAR_DIFFUSE + (1.0 - STAR_DIFFUSE) * diffuse_scale.clamp(0.0, 1.0))
+/// The stars at a ClockTime, GeographicLatitude and EnvironmentDiffuseScale: their light as a share of what it is at
+/// EnvironmentDiffuseScale 1 ([`STAR_DIFFUSE`]; 0: none are drawn), which the sky pass scales each star by (shaders/sky.wgsl
+/// `stars`, [`STAR_DAY`]), and whether they are twilight's ([`STAR_NIGHT`]). ExposureCompensation scales them as it does the sky.
+pub fn star_light(clock_time: f32, latitude: f32, diffuse_scale: f32) -> (f32, bool) {
+	if (STAR_DAY.0..STAR_DAY.1).contains(&clock_time.rem_euclid(24.0)) {
+		return (0.0, false);
+	}
+	(STAR_DIFFUSE + (1.0 - STAR_DIFFUSE) * diffuse_scale.clamp(0.0, 1.0), sun_direction(clock_time, latitude).y >= STAR_NIGHT)
 }
 
 /// Outside the moon's hours the sky a surface reflects takes the time of day's tint twice: once as the

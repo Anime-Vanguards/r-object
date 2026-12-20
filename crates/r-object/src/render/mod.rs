@@ -759,7 +759,7 @@ struct SkyUniform {
 /// The stars for the sky pass (shaders/sky.wgsl `stars`): x how many (StarCount up to
 /// [`environment::STARS_MAX`], 0 without), y their light as a share of midnight's
 /// ([`environment::star_light`]), z the side of a star in the target's pixels (the supersampling
-/// factor: Studio draws each star one pixel across, whatever the field of view), w unused. A Sky
+/// factor: Studio draws each star one pixel across, whatever the field of view), w 1 for twilight's stars. A Sky
 /// draws them only with CelestialBodiesShown, and the default sky without a Sky draws 3,000 (sim
 /// client: the same count as a Sky at StarCount 3,000); a ViewportFrame's sky draws none (not measured).
 fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -> [f32; 4] {
@@ -767,11 +767,11 @@ fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -> [f
 	if !sky.celestial_bodies_shown || environment.viewport.is_some() || sky.star_count <= 0 {
 		return [0.0; 4];
 	}
-	let light = environment::star_light(environment.clock_time, environment.environment_diffuse_scale);
+	let (light, twilight) = environment::star_light(environment.clock_time, environment.geographic_latitude, environment.environment_diffuse_scale);
 	if light <= 0.0 {
 		return [0.0; 4];
 	}
-	[sky.star_count.min(environment::STARS_MAX) as f32, light, supersample as f32, 0.0]
+	[sky.star_count.min(environment::STARS_MAX) as f32, light, supersample as f32, if twilight { 1.0 } else { 0.0 }]
 }
 
 /// The sun's and the moon's discs (sky-sun, sky-elements): their texture, a square of
@@ -14650,7 +14650,7 @@ mod star_tests {
 		let most = lit(0.0, true, 5000);
 		assert_eq!(lit(0.0, true, 10000), most, "StarCount past 5,000 draws 5,000's");
 		assert!(count(&most) as f32 > 1.4 * shown as f32, "5,000 stars over 3,000: {} against {shown}", count(&most));
-		// at dawn 0.4 of midnight's light: fewer pixels over 2 of 255
+		// at dawn twilight's, fewer and dimmer: fewer pixels over 2 of 255
 		let dawn = count(&lit(5.5, true, 3000));
 		assert!(dawn > 0 && dawn < shown, "{dawn} star pixels at 5.5 against {shown}");
 		drop(renderer);
@@ -14658,19 +14658,29 @@ mod star_tests {
 	}
 
 	#[test]
-	fn star_light_follows_the_clock_and_the_diffuse_scale() {
+	fn star_light_follows_the_clock_the_suns_height_and_the_diffuse_scale() {
 		use environment::star_light;
-		assert_eq!(star_light(0.0, 1.0), 1.0);
-		assert_eq!(star_light(12.0, 1.0), 0.0);
-		assert_eq!(star_light(7.3, 1.0), 0.0);
-		assert_eq!(star_light(16.7, 1.0), 0.0);
-		assert!((star_light(7.2, 1.0) - 0.453).abs() < 0.01 && (star_light(16.8, 1.0) - 0.456).abs() < 0.01);
-		// the night's stars against the twilight's either side of 5.165 and 18.835 (the twilight's shares fitted to the board's
-		// sim recordings, environment::STAR_TIME)
-		assert!(star_light(5.16, 1.0) > 0.98 && (star_light(5.17, 1.0) - 0.36).abs() < 0.01);
-		assert!((star_light(18.83, 1.0) - 0.303).abs() < 0.01 && star_light(18.84, 1.0) > 0.92);
-		assert!((star_light(-0.5, 1.0) - star_light(23.5, 1.0)).abs() < 1e-6);
-		assert!((star_light(0.0, 0.0) - 0.89).abs() < 1e-6 && (star_light(0.0, 0.5) - 0.945).abs() < 1e-6);
+		// (the scene board's scenes: latitude, then ClockTimes with the night's stars, with twilight's and without any)
+		let recorded: [(f32, [&[f32]; 3]); 6] = [
+			(41.733, [&[0.0, 1.0, 3.0, 5.04, 5.1, 18.98, 19.0, 19.5, 23.9, -0.5], &[5.5, 5.8, 6.0, 6.3, 17.66, 17.9, 18.2, 18.5], &[6.5, 7.0, 12.0, 17.5]]),
+			(-55.9, [&[], &[19.68], &[]]),
+			(-86.9, [&[], &[19.73], &[]]),
+			(-24.3, [&[19.44], &[], &[]]),
+			(-40.1, [&[], &[], &[6.71]]),
+			(-90.0, [&[], &[], &[8.0]]),
+		];
+		for (latitude, [night, twilight, none]) in recorded {
+			for &clock in night {
+				assert_eq!(star_light(clock, latitude, 1.0), (1.0, false), "night at {clock}, latitude {latitude}");
+			}
+			for &clock in twilight {
+				assert_eq!(star_light(clock, latitude, 1.0), (1.0, true), "twilight at {clock}, latitude {latitude}");
+			}
+			for &clock in none {
+				assert_eq!(star_light(clock, latitude, 1.0).0, 0.0, "none at {clock}, latitude {latitude}");
+			}
+		}
+		assert!((star_light(0.0, 41.733, 0.0).0 - 0.89).abs() < 1e-6 && (star_light(0.0, 41.733, 0.5).0 - 0.945).abs() < 1e-6);
 	}
 }
 

@@ -50,7 +50,7 @@ struct SkyParams {
 	// z and w what an Atmosphere leaves of the clouds: exp(-z sin(e)^-w)
 	cloud_spare: vec4<f32>,
 	// the stars (render::star_uniform): x how many, y their light as a share of midnight's, z a star's
-	// side in the target's pixels
+	// side in the target's pixels, w 1 for twilight's stars
 	stars: vec4<f32>,
 }
 @group(0) @binding(3) var<uniform> sky: SkyParams;
@@ -136,6 +136,12 @@ const STAR_LEAST: f32 = 0.23;
 const STAR_STEPS = vec4<f32>(0.0, 0.156, 0.301, 0.602);
 // (the shares of stars up to each ceiling but the last, by height)
 const STAR_CEILING_SHARES = array<vec3<f32>, 5>(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.7, 1.0, 1.0), vec3<f32>(0.31, 1.0, 1.0), vec3<f32>(0.147, 0.356, 0.955), vec3<f32>(0.138, 0.337, 0.497));
+// Twilight's stars (render::environment::STAR_NIGHT): so many of the night's, under ceilings of their own, fitted alike on nine
+// recorded scenes with the sun from 7.1 degrees under the horizon to 1.4 over it and checked on seven others
+const STAR_TWILIGHT: f32 = 0.79;
+const STAR_TWILIGHT_CEILINGS = vec4<f32>(0.116, 0.215, 0.381, 0.612);
+const STAR_TWILIGHT_LEAST: f32 = 0.59;
+const STAR_TWILIGHT_SHARES = array<vec3<f32>, 5>(vec3<f32>(0.97, 0.98, 0.99), vec3<f32>(0.17, 0.17, 0.94), vec3<f32>(0.47, 0.59, 0.97), vec3<f32>(0.29, 0.57, 0.85), vec3<f32>(0.27, 0.47, 0.85));
 // Their colours in those square roots, as a share of the strength, four kinds: white, blue, purple and orange, and the shares of
 // stars up to each (0.40, 0.25, 0.20, 0.15, the same on both halves of the views)
 const STAR_COLOURS = array<vec3<f32>, 4>(vec3<f32>(1.0, 0.944, 0.9), vec3<f32>(0.702, 0.753, 0.93), vec3<f32>(0.753, 0.423, 0.93), vec3<f32>(1.0, 0.727, 0.582));
@@ -244,6 +250,7 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		return vec3<f32>(0.0);
 	}
 	let side = sky.stars.z;
+	let twilight = sky.stars.w > 0.5;
 	var seen = array<u32, 4>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
 	var added = vec3<f32>(0.0);
 	let cells = f32(STAR_CELLS);
@@ -273,7 +280,7 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		let star = normalize(star_direction(face, s, t));
 		// the cell's chance: its solid angle at the star times the stars a steradian there
 		let solid = cell_angle / pow(1.0 + s * s + t * t, 1.5);
-		let density = count * STAR_DENSITY * select(1.0 - STAR_ABOVE, STAR_ABOVE, star.y > 0.0) / 6.2831853;
+		let density = count * STAR_DENSITY * select(1.0, STAR_TWILIGHT, twilight) * select(1.0 - STAR_ABOVE, STAR_ABOVE, star.y > 0.0) / 6.2831853;
 		if (star_unit(r0) >= density * solid) {
 			continue;
 		}
@@ -298,14 +305,16 @@ fn stars(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, ndc: vec2<f32>) -
 		let quantile = star_unit(r3);
 		// the ceiling by the quantile, then how far up to it by what is left of the quantile
 		let band = u32(dot(step(STAR_STEPS, vec4<f32>(star.y)), vec4<f32>(1.0)));
-		let shares = vec4<f32>(STAR_CEILING_SHARES[band], 1.0);
+		let shares = vec4<f32>(select(STAR_CEILING_SHARES[band], STAR_TWILIGHT_SHARES[band], twilight), 1.0);
 		let index = u32(dot(step(shares.xyz, vec3<f32>(quantile)), vec3<f32>(1.0)));
 		var under = 0.0;
 		if (index > 0u) {
 			under = shares[index - 1u];
 		}
 		let up = (quantile - under) / max(shares[index] - under, 1e-6);
-		let own = STAR_CEILINGS[index] * (STAR_LEAST + (1.0 - STAR_LEAST) * up);
+		let ceiling = select(STAR_CEILINGS, STAR_TWILIGHT_CEILINGS, twilight)[index];
+		let least = select(STAR_LEAST, STAR_TWILIGHT_LEAST, twilight);
+		let own = ceiling * (least + (1.0 - least) * up);
 		let kind = star_unit(r4);
 		var colour = STAR_COLOURS[3];
 		if (kind < STAR_SHARES[0]) {
