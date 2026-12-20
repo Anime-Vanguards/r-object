@@ -1412,7 +1412,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			image = mirror * glass_tint;
 		} else {
 			let sun_light = frame.sun_color.rgb * shadow * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
-			image = mirror * 0.5 * (flat_ambient + sky_irradiance * frame.environment.x + sun_light);
+			// (the ambient and the sky's light as the ambient occlusion leaves them: a ball and a block of Reflectance 0.5 in Studio keep, beside a floor, the same share of
+			// the mirrored sky as of the ambient light, 0.48-1.00 within 0.01)
+			image = mirror * 0.5 * (flat_ambient * occlusion + sky_irradiance * (frame.environment.x * sky_occlusion) + sun_light);
 		}
 		color = mix(color - direct_spec, image, mirrored) + direct_spec;
 		if (shading == SHADING_GLASS) {

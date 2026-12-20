@@ -38,10 +38,15 @@ impl Rules {
 
 	/// [`Rules::flat`], `seconds` into play.
 	fn flat_at(&self, seconds: f32, model: ModelBuilder, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
+		self.flat_under(0.5, seconds, model, eye, target, fov)
+	}
+
+	/// [`Rules::flat_at`] under another Ambient than 0.5.
+	fn flat_under(&self, ambient: f32, seconds: f32, model: ModelBuilder, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		scene.time = seconds;
 		let environment = &mut scene.environment;
-		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::splat(0.5), Vec3::ZERO, 0.0);
+		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::splat(ambient), Vec3::ZERO, 0.0);
 		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
 		environment.global_shadows = false;
 		let request = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
@@ -173,6 +178,33 @@ fn decals_take_no_ambient_occlusion() {
 	let (near, far) = (edge + 3, 300);
 	assert!(at(&bare, near, 90) < at(&bare, far, 90) - 10, "the wall darkens beside the block: {} against {}", at(&bare, near, 90), at(&bare, far, 90));
 	assert!((at(&covered, near, 90) - at(&covered, far, 90)).abs() <= 1, "the Decal on it does not: {} against {}", at(&covered, near, 90), at(&covered, far, 90));
+}
+
+/// The mirror image a Reflectance shows takes the ambient occlusion as the ambient light does: in Studio a ball and a block of
+/// Reflectance 0.5 on a floor, under Ambient alone, keep the same share of both at every distance from the floor, 0.48 to 1.00
+/// within 0.01 (studio-public-api 3d-surface/ao-ball-mirror-ball-realistic and -mirror-block-realistic beside their
+/// partners without Reflectance, 2026-12-20). Here a wall beside a block: the Ambient under which the open wall would be as
+/// dark is the same for a wall that only mirrors and for a plain one.
+#[test]
+fn a_mirror_image_takes_the_ambient_occlusion() {
+	let rules = Rules::new("mirror");
+	let wall = |reflectance: f32, block: bool, ambient: f32| {
+		let mut model = ModelBuilder::new("Wall");
+		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 4.5)), size: Vec3::new(40.0, 40.0, 1.0), color: [200; 3], reflectance, ..Default::default() });
+		if block {
+			model.part(&PartSpec { name: "Block".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 2.0)), size: Vec3::new(3.0, 3.0, 1.0), color: [0; 3], ..Default::default() });
+		}
+		rules.flat_under(ambient, 0.0, model, [0.0, 0.0, -12.0], [0.0; 3], 50.0)
+	};
+	// 3 pixels past the block's edge (decals_take_no_ambient_occlusion)
+	let near = 160 + (1.5 * 180.0 / (2.0 * 25f32.to_radians().tan()) / 13.5f32).ceil() as usize + 3;
+	let as_dark_as = |reflectance: f32| {
+		let (open, beside) = (at(&wall(reflectance, false, 0.5), near, 90), at(&wall(reflectance, true, 0.5), near, 90));
+		assert!(open > 60 && beside < open - 5, "Reflectance {reflectance}: the wall shows {open}, beside the block {beside}");
+		(20..=50).map(|percent| percent as f32 / 100.0).min_by_key(|&ambient| (at(&wall(reflectance, false, ambient), near, 90) - beside).abs()).unwrap()
+	};
+	let (plain, mirror) = (as_dark_as(0.0), as_dark_as(1.0));
+	assert!((plain - mirror).abs() <= 0.02, "beside the block the plain wall is as dark as under Ambient {plain}, the mirror as under {mirror}");
 }
 
 /// A MaterialVariant shades as its maps make it, not as its base material: a Roblox client 0.747 draws a cube of a
