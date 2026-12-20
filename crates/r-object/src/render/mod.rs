@@ -959,8 +959,7 @@ pub(crate) struct SunShadowQuality {
 /// fourth's 400 studs is assumed: moving it changed little against the engine). Texels: 39 edges of
 /// shadow-cascades, -cascade-map, -cascade-down and -softness over 3 cascades and fields of view 30-70
 /// (rms 4 %). Filter: shadow-softness (0.5, 0.75 and 1 alike in the finest cascade, 0 and 0.05 alike in
-/// a coarse one), with the depth map's four samples a texel (pipelines::SUN_DEPTH_SAMPLES) and bilinear
-/// sampling's 1/6 on top;
+/// a coarse one), with SUN_MSAA_VARIANCE and bilinear sampling's 1/6 on top (the first cascade's: SUN_FIRST_SQUARE);
 /// the edge profiles alone fit 8 % narrower under a darkening of 0.17, the images (shadow-gap, -contact,
 /// -softness, -cascades, -edge, -steps, R15's sun alone) prefer this with SUN_DARKEN. Reach: the Roblox
 /// client (0.747, quality 21, fixtures/sun-shadows.luau "plates") shadows the floor under 6-stud plates
@@ -973,6 +972,7 @@ pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
 	filter: (1.605, 0.832, 4.560),
 	reach: 587.5,
 };
+const SUN_MSAA_VARIANCE: f32 = 0.091;
 /// The moments' warp over a cascade's depth (-1..1 across its sphere) and their least variance (of
 /// the warped depth squared): an occluder Δ studs in front of a receiver lets 1 / (1 + (Δ / L)²)
 /// through, L = √variance · radius / warp, 0.45 studs in the cascade round the camera (shadow-gap:
@@ -993,6 +993,19 @@ const SUN_LEAST_VARIANCE: f32 = 0.000534;
 /// last cascade and let 0.2-0.6 of the light through (the near cascades' patterns still prefer the
 /// growth below the cap).
 const SUN_LEAK_MOST: f32 = 3.6;
+/// The first cascade's square against its sphere, and its blur's width in studs against SUN_SHADOWS' filter. The
+/// client's texels there are 5/48 of a stud at fields of view up to 50 and grow with the sphere past it: 1.360544 of 1/512
+/// of the sphere's diameter (a ten-thousandth less moves a whole edge of a recorded plate by a texel), one depth sample
+/// each, the map's axis by SUN_AXIS_TURN and its texels' lines through the world's origin. Read from the shadows of
+/// plates 2 and 6 studs over a floor under sunlight alone (studio-automation obj-board/side/shadow-grid and shadow-probe,
+/// Studio 0.751, quality 21) by drawing the map at every turn, size, offset and sample count; the same search gives
+/// r-object's own map back from its pictures. Not measured: the other cascades' texels, which keep their spheres'
+/// squares.
+const SUN_FIRST_SQUARE: (f32, f32) = (1.360544, 1.045);
+/// The sun's maps lie along the world's Z with the sun's direction higher than this (its Y), along the world's Y with it
+/// lower. The scene board's recordings (Studio 0.751) at 172 suns other than the default, each drawn both ways: at all
+/// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.
+const SUN_AXIS_TURN: f32 = 0.7;
 /// Lit shares up to this go black, the rest rescaled (Studio's leak reduction: shadow-cascades' edge
 /// profiles are a Gaussian's CDF rescaled from 0.16-0.18 up; see SUN_SHADOWS' filter). The scene board's
 /// recordings (Studio 0.751, quality 21, a 644 x 404 view; studio-automation, 2026-12-18) fix the cut: on 317,000
@@ -1059,12 +1072,14 @@ struct SunCascade {
 	reach: f32,
 	/// The blur's Gaussian sigma in texels
 	sigma: f32,
+	/// Half the side of the square its map covers (studs)
+	half: f32,
 }
 
 impl SunCascade {
 	/// Its texel's side in studs.
 	fn texel(&self) -> f32 {
-		2.0 * self.radius / self.texels as f32
+		2.0 * self.half / self.texels as f32
 	}
 
 	/// The blur's Gaussian sigma in texels of `texel` studs at ShadowSoftness `softness`.
@@ -1093,7 +1108,7 @@ impl SunCascade {
 		let (center, radius) = (draw.bound.0, draw.bound.1 * 2.0);
 		let offset = center - self.center;
 		let along = offset.dot(sun);
-		along >= -(self.radius + radius) && (offset - sun * along).length() <= self.radius * std::f32::consts::SQRT_2 + radius
+		along >= -(self.radius + radius) && (offset - sun * along).length() <= self.half * std::f32::consts::SQRT_2 + radius
 	}
 }
 
@@ -1329,7 +1344,7 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 	let corners: Vec<Vec3> = (0..8)
 		.map(|index| Vec3::new(if index & 1 == 0 { min.x } else { max.x }, if index & 2 == 0 { min.y } else { max.y }, if index & 4 == 0 { min.z } else { max.z }))
 		.collect();
-	let up = if sun.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+	let up = if sun.y.abs() > SUN_AXIS_TURN { Vec3::Z } else { Vec3::Y };
 	let mut near = 0.0;
 	let mut cascades: Vec<SunCascade> = Vec::new();
 	for (index, &far) in quality.splits.iter().enumerate() {
@@ -1344,7 +1359,9 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 			break;
 		}
 		let texels = quality.texels[index];
-		let texel = 2.0 * radius / texels as f32;
+		let (square, wider) = if index == 0 { SUN_FIRST_SQUARE } else { (1.0, 1.0) };
+		let half = radius * square;
+		let texel = 2.0 * half / texels as f32;
 		// the depth pass's square moves over the scene a whole texel at a time (centred on the sphere's
 		// centre snapped across the sun's view), so a caster lands in the same texels from frame to
 		// frame: sliding with the camera by fractions of one, a thin caster's shadow drew a little
@@ -1353,12 +1370,13 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 		let axes = Mat4::look_at_rh(Vec3::ZERO, -sun, up);
 		let across = axes.transform_vector3(center);
 		let snapped = axes.inverse().transform_vector3(Vec3::new((across.x / texel).round() * texel, (across.y / texel).round() * texel, across.z));
-		let filter = SunCascade::blur(texel, softness, quality);
+		// (the filter's law holds for texels of the sphere's diameter)
+		let filter = SunCascade::blur(texel / square, softness, quality);
 		// the depth pass starts beyond every caster towards the sun
 		let reach = corners.iter().map(|point| (*point - center).dot(sun)).fold(radius, f32::max) + 1.0;
 		let far_plane = reach + radius + 1.0;
 		let view = Mat4::look_at_rh(snapped + sun * reach, snapped, up);
-		let projection = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.0, far_plane);
+		let projection = Mat4::orthographic_rh(-half, half, -half, half, 0.0, far_plane);
 		cascades.push(SunCascade {
 			index,
 			center,
@@ -1367,7 +1385,8 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 			view_proj: projection * view,
 			far: far_plane,
 			reach,
-			sigma: filter,
+			sigma: if index == 0 { filter * wider / square } else { (filter * filter + SUN_MSAA_VARIANCE).sqrt() },
+			half,
 		});
 	}
 	cascades
@@ -4154,6 +4173,7 @@ impl Renderer {
 			Key::SunDepth,
 			Key::SunDepthFront,
 			Key::SunMoments,
+			Key::SunMomentsArray,
 			Key::SunBlur,
 			Key::SurfaceShadowRows,
 			Key::SurfaceShadowCols,
@@ -8416,12 +8436,12 @@ impl Renderer {
 		}
 		self.pipelines.ensure(&wanted);
 		let device = &self.gpu.device;
-		let target = |lease: &reuse::Lease, label: &str, (width, height): (u32, u32), format: wgpu::TextureFormat, samples: u32| {
+		let target = |lease: &reuse::Lease, label: &str, (width, height): (u32, u32), format: wgpu::TextureFormat| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
 				label: Some(label),
 				size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
 				mip_level_count: 1,
-				sample_count: samples,
+				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
 				format,
 				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -8471,8 +8491,8 @@ impl Renderer {
 			None => lease.scratch(&atlas_desc),
 		};
 		let atlas = atlas_texture.create_view(&Default::default());
-		let depth = target(lease, "sun depth", (side, side), SHADOW_FORMAT, pipelines::SUN_DEPTH_SAMPLES);
-		let rows = target(lease, "sun moment rows", rows_size, SUN_MOMENTS_FORMAT, 1);
+		let depth = target(lease, "sun depth", (side, side), SHADOW_FORMAT);
+		let rows = target(lease, "sun moment rows", rows_size, SUN_MOMENTS_FORMAT);
 		for (index, (cascade, place)) in cascades.iter().zip(&places).enumerate() {
 			if let Some(using) = using.as_mut() {
 				if !using.dirty[index] {
@@ -8707,9 +8727,9 @@ impl Renderer {
 		let stride_bytes = synced.bucket_stride as u64 * indirect::INDIRECT_INDEXED_STRIDE;
 		let caster_draws = &prepared.casters().draws;
 
-		// Each dirty cascade's depth goes into one multisampled map at origin (0, 0) (bit-exact depth
-		// rasterization vs standalone targets; a multisampled texture has no layers) and on into its horizontal
-		// moment rows (`SunMoments`) before the next is drawn; the vertical blur of them all is 1 pass (`SunBlur`).
+		// Render dirty cascades into layers of a shared D32Float Texture2DArray at origin (0, 0)
+		// (bit-exact depth rasterization vs standalone 2D targets), then batch all cascades'
+		// horizontal moment rows into 1 pass (`SunMomentsArray`) and vertical blur into 1 pass (`SunBlur`).
 		struct DirtyCascade {
 			index: usize,
 			rx: u32,
@@ -8755,7 +8775,7 @@ impl Renderer {
 		}
 
 		if !dirty_list.is_empty() {
-			let mut wanted = pipelines::Wanted { keys: vec![Key::SunMoments, Key::SunBlur] };
+			let mut wanted = pipelines::Wanted { keys: vec![Key::SunMomentsArray, Key::SunBlur] };
 			if synced.side.has_sun_depth[0] {
 				wanted.keys.push(Key::SunDepthFront);
 			}
@@ -8767,15 +8787,20 @@ impl Renderer {
 				self.pipelines.ensure(&wanted);
 			}
 
-			let depth = lease.scratch_view(&wgpu::TextureDescriptor {
-				label: Some("sun depth"),
-				size: wgpu::Extent3d { width: max_side.max(1), height: max_side.max(1), depth_or_array_layers: 1 },
+			let depth_array = lease.scratch(&wgpu::TextureDescriptor {
+				label: Some("sun depth array"),
+				size: wgpu::Extent3d { width: max_side.max(1), height: max_side.max(1), depth_or_array_layers: dirty_list.len() as u32 },
 				mip_level_count: 1,
-				sample_count: pipelines::SUN_DEPTH_SAMPLES,
+				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
 				format: SHADOW_FORMAT,
 				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 				view_formats: &[],
+			});
+			let depth_array_view = depth_array.create_view(&wgpu::TextureViewDescriptor {
+				label: Some("sun depth array view"),
+				dimension: Some(wgpu::TextureViewDimension::D2Array),
+				..Default::default()
 			});
 			let rows = lease.scratch_view(&wgpu::TextureDescriptor {
 				label: Some("sun moment rows atlas"),
@@ -8792,7 +8817,7 @@ impl Renderer {
 			let mut frame_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dirty_list.len());
 			let mut moments_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dirty_list.len());
 			let mut blur_groups: Vec<wgpu::BindGroup> = Vec::with_capacity(dirty_list.len());
-			for dc in &dirty_list {
+			for (k, dc) in dirty_list.iter().enumerate() {
 				let cascade = &cascades[dc.index];
 				let mut frame = self.frame_uniform(None, 1, 1, 1);
 				frame.shadow_view_proj = cascade.view_proj.to_cols_array_2d();
@@ -8802,15 +8827,15 @@ impl Renderer {
 					params: [cascade.sigma, taps(cascade), SUN_WARP, 0.0],
 					depth: [cascade.far, cascade.reach, cascade.radius, 0.0],
 					region: [cascade.texels as f32, 0.0, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
-					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, 0.0, 0.0],
+					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, 0.0],
 				};
 				let blur_buffer = indirect_scene.write_sun_blur_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&blur));
 				moments_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-					label: Some("sun moments"),
-					layout: &self.pipelines.sun_moments_layout,
+					label: Some("sun moments array"),
+					layout: &self.pipelines.surface_shadow_rows_layout,
 					entries: &[
 						wgpu::BindGroupEntry { binding: 0, resource: blur_buffer.as_entire_binding() },
-						wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth) },
+						wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_array_view) },
 					],
 				}));
 				blur_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8823,16 +8848,23 @@ impl Renderer {
 				}));
 			}
 
-			// A depth pass per dirty cascade at origin (0, 0) for bit-exact snapping, then its moment rows.
+			// Depth passes: 1 per dirty cascade into its own layer at origin (0, 0) for bit-exact snapping.
 			let has_cutout = synced.side.has_sun_cutout_sided[0] || synced.side.has_sun_cutout_sided[1];
 			for (k, dc) in dirty_list.iter().enumerate() {
 				let cascade = &cascades[dc.index];
 				let side = cascade.texels as f32;
+				let layer_view = depth_array.create_view(&wgpu::TextureViewDescriptor {
+					label: Some("sun depth layer"),
+					dimension: Some(wgpu::TextureViewDimension::D2),
+					base_array_layer: k as u32,
+					array_layer_count: Some(1),
+					..Default::default()
+				});
 				let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 					label: Some("sun depth"),
 					color_attachments: &[],
 					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-						view: &depth,
+						view: &layer_view,
 						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
 						stencil_ops: None,
 					}),
@@ -8912,24 +8944,28 @@ impl Renderer {
 					}
 					self.draw_decal_shadows(&mut pass, groups, in_cascade.iter().copied(), pipelines::DecalShadowPass::Sun);
 				}
-				drop(pass);
-				let load = if k == 0 { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+			}
+
+			// Batched horizontal moment rows across all dirty cascades in 1 RenderPass.
+			{
 				let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 					label: Some("sun moment rows"),
 					color_attachments: &[Some(wgpu::RenderPassColorAttachment {
 						view: &rows,
 						resolve_target: None,
 						depth_slice: None,
-						ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+						ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
 					})],
 					depth_stencil_attachment: None,
 					timestamp_writes: profile.pass("sun moment rows"),
 					occlusion_query_set: None,
 				});
-				pass.set_pipeline(self.pipelines.get(Key::SunMoments));
-				pass.set_scissor_rect(dc.rx, 0, dc.place_width, dc.row_height);
-				pass.set_bind_group(0, &moments_groups[k], &[]);
-				pass.draw(0..3, 0..1);
+				pass.set_pipeline(self.pipelines.get(Key::SunMomentsArray));
+				for (k, dc) in dirty_list.iter().enumerate() {
+					pass.set_scissor_rect(dc.rx, 0, dc.place_width, dc.row_height);
+					pass.set_bind_group(0, &moments_groups[k], &[]);
+					pass.draw(0..3, 0..1);
+				}
 			}
 
 			// Batched vertical moment blur into atlas across all dirty cascades in 1 RenderPass.

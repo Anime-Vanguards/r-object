@@ -2191,12 +2191,10 @@ fn fs_shadow_clip(input: ShadowClipOutput) {
 // texture coordinate too
 struct ShadowCutoutOutput {
 	@builtin(position) clip: vec4<f32>,
-	// at each of the sun's depth samples (pipelines::SUN_DEPTH_SAMPLES), so each cuts by the texel over it;
-	// the local lights' maps hold one sample a texel, its centre
-	@location(0) @interpolate(perspective, sample) uv: vec2<f32>,
+	@location(0) uv: vec2<f32>,
 	@location(1) @interpolate(flat) instance: u32,
 	@location(2) world: vec3<f32>,
-	@location(3) @interpolate(perspective, sample) vertex_alpha: f32,
+	@location(3) vertex_alpha: f32,
 }
 
 @vertex

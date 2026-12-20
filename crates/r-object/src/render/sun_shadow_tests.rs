@@ -225,3 +225,75 @@ fn the_blur_widens_past_softness_0_2_as_studios_edges_do() {
 	let widths: Vec<(f32, f32, f32)> = [(0.1f32, 0.45f32), (0.2, 0.6), (0.4, 0.825), (0.8, 0.85)].into_iter().map(|(softness, client)| (softness, width(softness), client)).collect();
 	assert!(widths.iter().all(|&(_, ours, client)| (ours - client).abs() <= 0.1), "the edge's 10-90 % width by ShadowSoftness (softness, ours, the client's): {widths:?}");
 }
+
+/// The client draws the sun's first map one sample a texel along the world's Z here (SUN_FIRST_SQUARE), so a shadow's edge steps
+/// over the floor as that grid's texels fall: 6 x 0.2 x 6 plates 6 studs over a floor, turned 0, 30 and 45 degrees, ClockTime
+/// 14.5, Brightness 2, the sun alone. (turn, x, z, the client's level) at 1/4, 1/2 and 3/4 along each edge of the shadow, 0.1
+/// studs inside and outside where the geometry puts it, the mean of 3 x 3 pixels; the points were set by that rule alone.
+/// Recording: studio-automation obj-board/side/shadow-probe, plate-h6-yaw0, -yaw30 and -yaw45. With four samples a texel along
+/// another axis r-object was 4.2 levels off on average and 19 at most, with the client's grid 0.7 and 6.2.
+#[test]
+fn a_plates_shadow_edges_lie_where_the_clients_first_map_puts_them() {
+	const EDGES: [(f32, f32, f32, f32); 72] = [
+		(0.0, 1.704, -0.456, 47.7), (0.0, 1.504, -0.456, 127.3), (0.0, 1.704, -1.956, 54.3), (0.0, 1.504, -1.956, 128.3),
+		(0.0, 1.704, -3.456, 48.3), (0.0, 1.504, -3.456, 131.0), (0.0, 3.257, -4.921, 58.9), (0.0, 3.257, -5.121, 144.1),
+		(0.0, 4.757, -4.921, 70.1), (0.0, 4.757, -5.121, 144.2), (0.0, 6.257, -4.921, 55.7), (0.0, 6.257, -5.121, 138.1),
+		(0.0, 7.657, -3.521, 70.3), (0.0, 7.857, -3.521, 143.7), (0.0, 7.657, -2.021, 70.1), (0.0, 7.857, -2.021, 140.4),
+		(0.0, 7.657, -0.521, 82.7), (0.0, 7.857, -0.521, 140.6), (0.0, 6.104, 0.944, 52.0), (0.0, 6.104, 1.144, 141.9),
+		(0.0, 4.604, 0.944, 38.0), (0.0, 4.604, 1.144, 133.4), (0.0, 3.104, 0.944, 54.3), (0.0, 3.104, 1.144, 136.6),
+		(30.0, 6.519, -4.77, 76.6), (30.0, 6.692, -4.87, 142.1), (30.0, 7.269, -3.471, 75.8), (30.0, 7.442, -3.571, 136.6),
+		(30.0, 8.019, -2.172, 75.6), (30.0, 8.192, -2.272, 138.9), (30.0, 7.506, -0.26, 75.3), (30.0, 7.606, -0.086, 150.1),
+		(30.0, 6.207, 0.49, 55.2), (30.0, 6.307, 0.664, 139.9), (30.0, 4.908, 1.24, 59.0), (30.0, 5.008, 1.414, 143.8),
+		(30.0, 2.842, 0.793, 62.8), (30.0, 2.669, 0.893, 133.4), (30.0, 2.092, -0.506, 64.1), (30.0, 1.919, -0.406, 131.7),
+		(30.0, 1.342, -1.805, 63.8), (30.0, 1.169, -1.705, 140.4), (30.0, 1.855, -3.717, 35.1), (30.0, 1.755, -3.891, 136.4),
+		(30.0, 3.154, -4.467, 51.0), (30.0, 3.054, -4.641, 142.4), (30.0, 4.453, -5.217, 65.0), (30.0, 4.353, -5.391, 147.2),
+		(45.0, 5.747, -5.132, 63.9), (45.0, 5.889, -5.274, 139.0), (45.0, 6.808, -4.072, 75.8), (45.0, 6.949, -4.213, 137.0),
+		(45.0, 7.869, -3.011, 68.7), (45.0, 8.01, -3.152, 139.3), (45.0, 7.869, -1.031, 45.4), (45.0, 8.01, -0.89, 133.4),
+		(45.0, 6.808, 0.03, 64.0), (45.0, 6.949, 0.171, 147.4), (45.0, 5.747, 1.09, 66.6), (45.0, 5.889, 1.232, 149.2),
+		(45.0, 3.614, 1.155, 65.8), (45.0, 3.473, 1.297, 132.2), (45.0, 2.553, 0.095, 63.6), (45.0, 2.412, 0.236, 128.6),
+		(45.0, 1.493, -0.966, 50.6), (45.0, 1.351, -0.825, 134.4), (45.0, 1.493, -2.946, 31.3), (45.0, 1.351, -3.087, 139.7),
+		(45.0, 2.553, -4.006, 39.2), (45.0, 2.412, -4.148, 141.8), (45.0, 3.614, -5.067, 62.0), (45.0, 3.473, -5.209, 146.9),
+	];
+	let sun = Sun::new();
+	let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: [-0.088_096_43, 13.0, -13.000_545], target: [4.603_962, 0.0, -1.955_882], fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let mut off = Vec::new();
+	for turn in [0.0f32, 30.0, 45.0] {
+		let mut model = ModelBuilder::new("Plate");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(300.0, 1.0, 300.0), color: [204; 3], material: 272, ..Default::default() });
+		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 6.1, 0.0)) * Affine3A::from_rotation_y(turn.to_radians()), size: Vec3::new(6.0, 0.2, 6.0), color: [128; 3], material: 272, ..Default::default() });
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		scene.environment.clock_time = 14.5;
+		let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		off.extend(EDGES.iter().filter(|edge| edge.0 == turn).map(|&(_, x, z, client)| (turn, x, z, Sun::level(&images[0], &view, Vec3::new(x, 0.0, z), 3) - client)));
+	}
+	let mean = off.iter().map(|edge| edge.3.abs()).sum::<f32>() / off.len() as f32;
+	let worst: Vec<_> = off.iter().filter(|edge| edge.3.abs() > 8.0).collect();
+	assert!(off.len() == 72 && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 8 (turn, x, z, levels): {worst:?}");
+}
+
+/// With the sun low the client's map turns to the world's Y (SUN_AXIS_TURN): the plate of the test above 2 studs over the floor at
+/// ClockTime 16.5, (x, z, the client's level) by the same rule, from the recording plate-h2-yaw0-clock16.5. The client's
+/// sunlit floor is a few levels darker than r-object's at that hour, so the points' common difference is taken out.
+#[test]
+fn a_low_suns_shadow_edges_lie_where_the_clients_turned_map_puts_them() {
+	const EDGES: [(f32, f32, f32); 24] = [
+		(1.928, 0.148, 79.3), (1.728, 0.148, 140.6), (1.928, -1.352, 90.4), (1.728, -1.352, 142.1),
+		(1.928, -2.852, 52.1), (1.728, -2.852, 86.7), (3.811, -4.387, 42.6), (3.811, -4.587, 98.0),
+		(5.311, -4.387, 48.7), (5.311, -4.587, 100.2), (6.811, -4.387, 48.3), (6.811, -4.587, 99.4),
+		(8.211, -2.987, 77.6), (8.411, -2.987, 101.9), (8.211, -1.487, 70.8), (8.411, -1.487, 95.7),
+		(8.211, 0.013, 67.7), (8.411, 0.013, 91.1), (6.328, 1.548, 27.1), (6.328, 1.748, 90.4),
+		(4.828, 1.548, 33.3), (4.828, 1.748, 94.9), (3.328, 1.548, 33.6), (3.328, 1.748, 101.8),
+	];
+	let sun = Sun::new();
+	let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: [13.495_271, 5.0, -3.777_672_5], target: [4.828_427_3, 0.0, -1.351_600_6], fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let mut model = ModelBuilder::new("Plate");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(300.0, 1.0, 300.0), color: [204; 3], material: 272, ..Default::default() });
+	model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 2.1, 0.0)), size: Vec3::new(6.0, 0.2, 6.0), color: [128; 3], material: 272, ..Default::default() });
+	let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+	scene.environment.clock_time = 16.5;
+	let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+	let off: Vec<f32> = EDGES.iter().map(|&(x, z, client)| Sun::level(&images[0], &view, Vec3::new(x, 0.0, z), 3) - client).collect();
+	let common = off.iter().sum::<f32>() / off.len() as f32;
+	let spread = off.iter().map(|level| (level - common).abs()).sum::<f32>() / off.len() as f32;
+	assert!(common.abs() <= 8.0 && spread <= 4.3, "{spread:.2} levels off the client's on average beside the {common:.2} they share: {off:.1?}");
+}
