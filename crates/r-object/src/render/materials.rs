@@ -118,11 +118,12 @@ pub const DECAL_ROUGHNESS: f32 = 0.45;
 /// -> 0.06), and the decals group's scenes over SmoothPlastic from 2.92 to 2.58; 0.2 and 0.3 do less.
 pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.25;
 
-/// A Decal's or Texture's roughness over Plastic: Plastic's own (see [`params`]). On the scene board's studio-automation
-/// takes (sim-53d9d2c) the decals group's 8 scenes over Plastic fall from 0.60 to 0.42 summed shares of pixels past the
-/// floor (fuzz-23 0.19 -> 0.08, fuzz-25 0.06 -> 0.04); 0.7 does as well save fuzz-23 alone, and 0.25-0.3 do worse.
-/// avatars, characters and crowds, whose heads carry their faces' Decals over Plastic, stay within 0.3 %.
-pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.6;
+/// A Decal's or Texture's roughness over Plastic, a little over Plastic's own 0.6 (see [`params`]): fitted on Studio recordings
+/// through the public API of a black decal on a Plastic plate (the four `3d-surface/decal-shine-*` takes named at [`decal_shine`],
+/// the same with the pre-2022 and the 2022 materials). At the sun's mirror angle the decal goes from 6.3 levels of 255 off at 0.6
+/// to 1.1, from the other side from 1.7 to 0.8; at a later sun no value was fitted on, from 17 to 7.7 at the mirror angle
+/// and 0.5 from the other side with either.
+pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.62;
 
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
