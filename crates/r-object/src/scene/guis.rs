@@ -2400,10 +2400,8 @@ fn billboard_anchor(document: &Document, instance: &Instance) -> Option<(Affine3
 /// not a `SurfaceGui`/`BillboardGui` (caller falls back to full [`read`]).
 /// A BillboardGui following `frame`, a box of half size `half` (zero for an attachment).
 fn billboard(instance: &Instance, frame: Affine3A, half: Vec3) -> BillboardGui {
-	// StudsOffsetWorldSpace and ExtentsOffsetWorldSpace are "relative to the global axes", the latter "in units half the
-	// dimensions of the model's axis-aligned bounding box"
-	let world_half = Vec3::from(frame.matrix3.abs() * glam::Vec3A::from(half));
-	let world_offset = props::vec3(instance, "StudsOffsetWorldSpace", Vec3::ZERO) + props::vec3(instance, "ExtentsOffsetWorldSpace", Vec3::ZERO) * world_half;
+	// both turn with the adornee, though their page says "relative to the global axes" (recorded: [`billboard_anchor`])
+	let offset = props::vec3(instance, "StudsOffsetWorldSpace", Vec3::ZERO) + props::vec3(instance, "ExtentsOffsetWorldSpace", Vec3::ZERO) * half;
 	BillboardGui {
 		anchor: Vec3::from(frame.translation),
 		half_axes: [Vec3::from(frame.matrix3.x_axis) * half.x, Vec3::from(frame.matrix3.y_axis) * half.y, Vec3::from(frame.matrix3.z_axis) * half.z],
@@ -2411,7 +2409,7 @@ fn billboard(instance: &Instance, frame: Affine3A, half: Vec3) -> BillboardGui {
 		size_offset: props::vec2(instance, "SizeOffset", [0.0; 2]),
 		camera_offset: props::vec3(instance, "StudsOffset", Vec3::ZERO),
 		extents_offset: props::vec3(instance, "ExtentsOffset", Vec3::ZERO),
-		world_offset,
+		world_offset: frame.transform_vector3(offset),
 	}
 }
 
@@ -2696,7 +2694,7 @@ mod tests {
 			panic!("not a BillboardGui");
 		};
 		// StudsOffset y 2 plus ExtentsOffset y times the part's reach along the camera's up: 2 seen level, 1 with
-		// its x axis up; ExtentsOffsetWorldSpace in its world box (x 1)
+		// its x axis up; ExtentsOffsetWorldSpace in halves of its own size (x 1)
 		assert_eq!(on_part.offset(Vec3::X, Vec3::Y, Vec3::Z), Vec3::new(0.0, 4.0, 0.0));
 		assert_eq!(on_part.offset(Vec3::Y, -Vec3::X, Vec3::Z), Vec3::new(0.0, 3.0, 0.0));
 		assert_eq!(on_part.world_offset, Vec3::new(1.0, 0.0, 0.0));
@@ -2763,10 +2761,8 @@ mod tests {
 		let turned = billboard("Turned.Bar");
 		let axes = [Vec3::from(r.matrix3.x_axis) * 5.0, Vec3::from(r.matrix3.y_axis) * 3.0, Vec3::from(r.matrix3.z_axis)];
 		assert!(turned.half_axes.iter().zip(axes).all(|(got, want)| got.distance(want) < 1e-4), "{:?}", turned.half_axes);
-		// The world-space offsets follow the global axes and the axis-aligned box (BillboardGui page)
-		let world_half = Vec3::from(r.matrix3.abs() * glam::Vec3A::new(5.0, 3.0, 1.0));
-		assert!(turned.world_offset.distance(Vec3::new(world_half.x, 3.0, 0.0)) < 1e-4, "{}", turned.world_offset);
-		assert!(billboard("Part.Bar").world_offset.distance(Vec3::new(0.0, 3.0, 0.0)) < 1e-4);
+		assert!(turned.world_offset.distance(r.transform_vector3(Vec3::new(5.0, 3.0, 0.0))) < 1e-4, "{}", turned.world_offset);
+		assert!(billboard("Part.Bar").world_offset.distance(r.transform_vector3(Vec3::new(0.0, 3.0, 0.0))) < 1e-4);
 	}
 
 	#[test]

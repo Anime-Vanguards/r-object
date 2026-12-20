@@ -19,7 +19,7 @@ fn billboard(size: UDim2) -> InstanceBuilder {
 	)
 }
 
-/// The world point a billboard follows: its adornee's position plus its world-space offsets.
+/// The world point a billboard follows: its adornee's position plus its world-space offsets, turned with the adornee.
 fn billboard_point(scene: &Scene) -> Vec3 {
 	let billboard = scene
 		.guis
@@ -32,32 +32,43 @@ fn billboard_point(scene: &Scene) -> Vec3 {
 	billboard.anchor + billboard.world_offset
 }
 
-fn turned_part(model: &mut ModelBuilder) -> Ref {
-	let turn = Affine3A::from_rotation_translation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::ZERO);
-	model.part(&PartSpec { name: "Turned".into(), cframe: turn, size: Vec3::new(4.0, 1.0, 2.0), ..Default::default() })
+/// Where a client draws a billboard's 18 px square (its top left pixel) on a 4 x 2 x 1 part at `x` turned by `turn`, with one
+/// world-space offset: the recording's camera stands at (0, 0, 30) facing -Z, 70 degrees high, 2880 x 1620 px.
+fn square_at(x: f32, turn: Quat, property: &str, offset: Vector3) -> [f32; 2] {
+	let mut model = ModelBuilder::new("Recorded");
+	let part = model.part(&PartSpec { name: "Probe".into(), cframe: Affine3A::from_rotation_translation(turn, Vec3::new(x, 0.0, 0.0)), size: Vec3::new(4.0, 2.0, 1.0), ..Default::default() });
+	model.child(part, billboard(UDim2::new(UDim::new(0.0, 12), UDim::new(0.0, 12))).with_property(property, offset));
+	let point = billboard_point(&extract(&model.into_document()));
+	let scale = 810.0 / 35f32.to_radians().tan() / (30.0 - point.z);
+	[1440.0 + point.x * scale - 9.0, 810.0 - point.y * scale - 9.0]
 }
 
-/// BillboardGui.StudsOffsetWorldSpace: "offset from its Adornee in studs, relative to the global axes".
-/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BillboardGui
+/// The squares of three identical takes, on an unturned part, one turned 90 degrees about Y and one turned 90 degrees about Z.
+fn assert_squares(property: &str, offset: Vector3, recorded: [[f32; 2]; 3]) {
+	let quarter = std::f32::consts::FRAC_PI_2;
+	for ((x, turn), client) in [(-14.0, Quat::IDENTITY), (0.0, Quat::from_rotation_y(quarter)), (14.0, Quat::from_rotation_z(quarter))].into_iter().zip(recorded) {
+		let ours = square_at(x, turn, property, offset);
+		assert!((ours[0] - client[0]).abs() <= 0.5 && (ours[1] - client[1]).abs() <= 0.5, "{property} on the part at x = {x}: {ours:?} against the client's {client:?}");
+	}
+}
+
+/// BillboardGui.StudsOffsetWorldSpace: "offset from its Adornee in studs, relative to the global axes". A client differs from
+/// the page: the offset turns with the part (recording ui-world/billboard-offset-axes/2026-12-20-105716-91748e). Along the
+/// world's axes the squares of the turned parts would be 117 and 318 px off.
+/// Source: studio-automation ui-world/billboard-offset-axes/2026-12-20-105716-91748e
 #[test]
-fn a_billboards_studs_offset_world_space_follows_the_global_axes() {
-	let mut model = ModelBuilder::new("Docs");
-	let part = turned_part(&mut model);
-	model.child(part, billboard(UDim2::new(UDim::new(2.0, 0), UDim::new(1.0, 0))).with_property("StudsOffsetWorldSpace", Vector3::new(3.0, 0.0, 0.0)));
-	let point = billboard_point(&extract(&model.into_document()));
-	assert!(point.distance(Vec3::new(3.0, 0.0, 0.0)) < 1e-4, "three studs along the world's X, whatever the part's turn: {point}");
+fn a_billboards_studs_offset_world_space_turns_with_its_part_as_recorded() {
+	assert_squares("StudsOffsetWorldSpace", Vector3::new(3.0, 5.0, 0.0), [[1007.0, 608.0], [1431.0, 626.0], [1778.0, 685.0]]);
 }
 
 /// BillboardGui.ExtentsOffsetWorldSpace: "relative to the global axes, in units half the dimensions of the model's
-/// axis-aligned bounding box". A 4 x 1 x 2 part turned a quarter about Y spans 2 x 1 x 4 studs along the world's axes.
-/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BillboardGui
+/// axis-aligned bounding box". A client differs from the page: the offset is in the part's own axes, in halves of its Size
+/// (recording ui-world/billboard-offset-axes/2026-12-20-105716-91748e). Along the world's axes and in halves of the world
+/// box the squares of the turned parts would be 20 and 234 px off.
+/// Source: studio-automation ui-world/billboard-offset-axes/2026-12-20-105716-91748e
 #[test]
-fn a_billboards_extents_offset_world_space_uses_the_axis_aligned_box() {
-	let mut model = ModelBuilder::new("Docs");
-	let part = turned_part(&mut model);
-	model.child(part, billboard(UDim2::new(UDim::new(2.0, 0), UDim::new(1.0, 0))).with_property("ExtentsOffsetWorldSpace", Vector3::new(1.0, 1.0, 0.0)));
-	let point = billboard_point(&extract(&model.into_document()));
-	assert!(point.distance(Vec3::new(1.0, 0.5, 0.0)) < 1e-4, "half the world box along X and Y: {point}");
+fn a_billboards_extents_offset_world_space_is_in_halves_of_its_parts_own_size_as_recorded() {
+	assert_squares("ExtentsOffsetWorldSpace", Vector3::new(1.0, -2.0, 0.0), [[968.0, 878.0], [1431.0, 873.0], [2048.0, 724.0]]);
 }
 
 /// The billboard's width in screen pixels, seen from `distance` studs straight in front of it.
