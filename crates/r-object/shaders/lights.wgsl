@@ -36,6 +36,12 @@ fn light_cone(cos_angle: f32, cos_half: f32) -> f32 {
 	return t * t;
 }
 
+// A SurfaceLight's cone is never narrower than this cosine (0.81 degrees to a side), so at Angle 0 the light its face throws straight
+// ahead ends just past the face's edge: 0.01 to 0.04 studs, 6.5 studs out (Studio, 3d-light/lane-light-sources-mixed
+// 2026-12-17-231730-cc3054, the lamp of Angle 0; round its rectangle the rms falls from 20 of 255 to 0.5, 2.2 at 0.75 degrees and 1.2 at
+// 0.85). A SpotLight of Angle 0 lights nothing (notes/render.md "Local lights").
+const SURFACE_LIGHT_NARROWEST: f32 = 0.9999;
+
 // The share of a shadowed light reaching `world_position`: its shadow face by the major axis from
 // the light (a SurfaceLight's: from light.shadow.z behind its face, render::light_data). A point or spot
 // light's shadow is a warped variance shadow map's (point_light_shadow). A SurfaceLight's is a variance
@@ -379,7 +385,8 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	var strength = light_fade(distance, range);
 	if (kind != 0u) {
 		// straight ahead of a SurfaceLight's face the cone is whole at any Angle, 0 included (light-angle-small)
-		strength *= select(light_cone(dot(-l, light.direction.xyz), light.direction.w), 1.0, straight);
+		let cos_half = select(light.direction.w, min(light.direction.w, SURFACE_LIGHT_NARROWEST), kind == 2u);
+		strength *= select(light_cone(dot(-l, light.direction.xyz), cos_half), 1.0, straight);
 	}
 	if (light.shadow.x >= 0.0 && strength > 0.0) {
 		strength *= light_shadow(light, world_position, geometric_normal);

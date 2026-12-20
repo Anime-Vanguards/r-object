@@ -99,7 +99,6 @@ fn recorded_mixed_spot_light_range_30_brightness_5_angle_140() {
 /// SurfaceLight, Range 14, Brightness 1.5, Angle 0. Points: right under the light, 0.7 studs to its left, 1.4 studs to its
 /// left, 3.5 studs to its left, past the cone, 1 studs before it.
 /// Recording: 3d-light/lane-light-sources-mixed/2026-12-17-231730-cc3054 (repeat 3).
-#[ignore = "known failing: 1 of 5 points differ: [-36, 0, 1]: [100.0, 99.5, 100.5], Studio [117.4, 116.8, 118.2]"]
 #[test]
 fn recorded_mixed_surface_light_range_14_brightness_1_and_a_half_angle_0() {
 	assert_recorded_at(&MIXED_LIGHTS, &[([-36.0, 0.0, 0.0], [200.0, 199.0, 201.0]), ([-36.7, 0.0, 0.0], [200.0, 199.0, 201.0]), ([-37.4, 0.0, 0.0], [200.0, 199.0, 201.0]), ([-39.5, 0.0, 0.0], [1.0, 1.0, 1.0]), ([-36.0, 0.0, 1.0], [117.4375, 116.75, 118.1875])]);
