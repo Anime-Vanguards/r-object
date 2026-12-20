@@ -1388,9 +1388,8 @@ const COMPOSITED_ALBEDO: f32 = materials::TEXTURE_ALBEDO;
 /// Whether a client draws a Humanoid's body part through its composited texture, darker by [`COMPOSITED_ALBEDO`] and
 /// without Plastic's grain: an R6 rig's limbs, an R15 rig's MeshParts, and a head wearing a mesh (a SpecialMesh or a
 /// MeshPart's). A Part-built R15 rig's limbs and a plain block head draw as any Plastic block (notes/render.md
-/// "Characters": a 0.747 client under flat Ambient 0.7, white, orange and blue 2 x 2 x 1 parts beside Plastic blocks:
-/// R6 Torso and Left Arm 181.00 against the block's 182.26, with BodyColors too; an R15 UpperTorso, LowerTorso and
-/// LeftUpperArm Part 182.25-182.26 with or without a Humanoid or BodyColors, and a Part Head in either rig 182.25).
+/// "Characters"; the scene board's composited-* scenes in a 0.751 client: white composited parts at 180.8 to 181.0 of 255
+/// beside others at 182.2 to 182.3, which r-object draws at 180 and 182 in the same places).
 fn drawn_composited(part: &Part) -> bool {
 	let Some(rig) = part.body_part else {
 		return false;
@@ -1651,8 +1650,8 @@ const SURFACE_MOTOR: u32 = 7;
 const SURFACE_STEPPING_MOTOR: u32 = 8;
 /// A joint's pieces: (length along the face normal, diameter, linear colour). The client's pin reads
 /// 127, 127, 0 and its disc 44 where a white face reads 182 under flat Ambient 0.7: (0.7, 0.7, 0) and
-/// 0.35 gray as shown (geo1 top, side and oblique views, within 1 of 255; the disc's 0.35 from brighter
-/// light, joint-surfaces' Ambient 1 and Brightness 4), lit as no part is (mesh.wgsl SHADING_JOINT).
+/// 0.35 gray as shown, lit as no part is (mesh.wgsl SHADING_JOINT). The scene board's Hinge, Motor and SteppingMotor
+/// scenes in a 0.751 client: their edges within 0.02 pixels of r-object's, close up 99.6 % of pixels within 2 of 255.
 const JOINT_PIN: (f32, f32, Vec3) = (1.0, 0.4, Vec3::new(0.49, 0.49, 0.0));
 const JOINT_DISC: (f32, f32, Vec3) = (0.25, 0.8, Vec3::splat(0.1225));
 
@@ -2998,7 +2997,8 @@ fn light_grid_enabled() -> bool {
 	*ENABLED.get_or_init(|| std::env::var("R_OBJECT_NO_LIGHT_GRID").is_err())
 }
 
-/// The thinnest a SpecialMesh draws along an axis, in studs: a Scale of 0 on an axis draws this thin.
+/// The thinnest a SpecialMesh draws along an axis, in studs: a Scale of 0 on an axis draws this thin (the scene board's six
+/// *-zero-scale scenes in a 0.751 client: nothing of the mesh to see, no pixel more than 15 of 255 off; any tiny value does).
 const THINNEST_MESH: f32 = 1e-6;
 
 /// A SpecialMesh's drawn scale, each axis at least [`THINNEST_MESH`] thick (a negative one keeps its sign). A Scale of 0

@@ -581,9 +581,9 @@ fn circle_ring(per_side: u32) -> Vec<Vec2> {
 	ring
 }
 
-/// How far in from a TrussPart's faces its beams reach, and how wide its diagonals are, in studs (a Roblox client, 0.747:
-/// a black 2 x 8 x 2 truss against a white wall from 400 studs on each axis, 72-104 pixels a stud: posts and rings
-/// 18 / 27 pixels, 0.25 studs, each 2-stud segment's own; a diagonal 25 pixels across a row at 45 degrees)
+/// How far in from a TrussPart's faces its beams reach, and how wide its diagonals are, in studs, each 2-stud segment's own
+/// (the scene board's trusses in a 0.751 client: their edges a mean 0.02 to 0.04 pixels from r-object's over 3,600 to 13,500
+/// edge pixels a scene, a block's 0.01)
 const TRUSS_BEAM: f32 = 0.25;
 /// Where a truss's diagonal lies in depth, from the middle of the truss (the face at 1): half a beam deep, in the middle
 /// of the beams' depth (a client, 0.747: a 2 x 8 x 2 truss from two angles and the board's `shapes` trusses against

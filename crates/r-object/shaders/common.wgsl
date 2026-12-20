@@ -403,8 +403,8 @@ const SURFACE_FACE = array<u32, 9>(0u, 1u, 2u, 3u, 4u, 5u, 5u, 2u, 3u);
 const SURFACE_ATLAS_TILES: f32 = 16.0;
 
 // per Enum.NormalId: face normal, decal +u (right) and +v (down) in the part's space: render::geometry::FACE_BASIS
-// on the sides, turned half round on Top and Bottom, the image's top towards +Z on both (fixtures/decal-faces.luau in a
-// Roblox 0.747 client: Decals and Textures alike)
+// on the sides, turned half round on Top and Bottom, the image's top towards +Z on both (the scene board's decal-* and
+// texture-* scenes of the six faces in a 0.751 client: no pixel of a Decal's more than 22 of 255 off, of a contrast of 207 to 249)
 const FACE_NORMAL = array<vec3<f32>, 6>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0));
 const FACE_RIGHT = array<vec3<f32>, 6>(vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0));
 const FACE_DOWN = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, -1.0, 0.0));

@@ -305,6 +305,8 @@ fn surface_light_own_face() -> bool {
 
 // How near its face's plane, in studs, a point inside the face takes a SurfaceLight as its own face does
 // (`local_light_share`): the face's own pixels, whose positions come back within a few millionths of a stud of it
+// (that a face takes its own light so: the scene board's surface-face-* scenes in a 0.751 client, the six faces within 30 of
+// 255 everywhere but at the night sky's stars)
 const SURFACE_LIGHT_ON_FACE: f32 = 1e-3;
 
 // What one light brings to a surface point before the surface's own shading: `voxels`, what its voxels give the
