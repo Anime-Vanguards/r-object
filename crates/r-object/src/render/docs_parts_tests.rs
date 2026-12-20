@@ -223,6 +223,25 @@ fn reflectance_is_how_much_of_the_sky_a_part_reflects() {
 	assert!(shares.windows(2).all(|pair| pair[1] > pair[0] + 5), "more the higher it is: {shares:?}");
 }
 
+/// BasePart.Reflectance: "Reflectance may or may not be ignored depending on the Material of the part." Which materials ignore it is
+/// Studio's own, in Edit mode (studio-public-api 3d-surface/reflectance-materials-2022/2026-12-20-072508-9c57aa and
+/// 3d-surface/reflectance-materials-pre-2022/2026-12-20-072757-8b5637, blocks at 0 and 0.5: materials::NO_REFLECTANCE). Under a red sky a
+/// SmoothPlastic part at 0.5 turns red, and a Brick one looks as it does at 0.
+#[test]
+fn a_parts_material_decides_whether_its_reflectance_shows() {
+	let studio = Studio::without_an_install("part-material-reflectance");
+	let shown = |material: u32, reflectance: f32| {
+		let mut scene = lit(one(|part| (part.color, part.material, part.reflectance) = ([0, 0, 255], material, reflectance)), daylight);
+		under_sky(&studio, &mut scene, [220, 0, 0]);
+		scene.environment.environment_specular_scale = 0.0;
+		shoot(&studio, &scene, &view(FRONT, 0.0)).at(0.0, 0.0)
+	};
+	let (smooth_plastic, brick) = (272, 848);
+	let (bare, mirror) = (shown(smooth_plastic, 0.0), shown(smooth_plastic, 0.5));
+	assert!(mirror[0] > bare[0] + 10, "SmoothPlastic shows its Reflectance: {bare:?} at 0, {mirror:?} at 0.5");
+	assert_eq!(shown(brick, 0.5), shown(brick, 0.0), "Brick ignores it");
+}
+
 /// BasePart.Reflectance, its summary: "Determines how much a part reflects the skybox." At 1 a part shows the skybox's own colour.
 #[test]
 fn a_full_mirror_shows_the_skybox() {
