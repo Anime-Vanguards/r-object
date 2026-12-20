@@ -129,9 +129,8 @@ pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 
 /// How much wider a PointLight's or SpotLight's highlight is than the material's own lobe, as an addition to the
 /// lobe's width α = roughness² (shaders/mesh.wgsl `local_light`, which mirrors it): SmoothPlastic shines as if at
-/// √(0.4² + 0.055) = 0.46 under them. The sun's highlight on a part with no textures takes the same widening at
-/// EnvironmentSpecularScale 0, fading to none at 1 (shaders/mesh.wgsl, where the sun's light is drawn, names the recordings);
-/// on a textured surface it keeps 0.4. Studio recordings through the public API (0.751.630,
+/// √(0.4² + 0.055) = 0.46 under them. The sun's highlight on a part with no textures is nearly as wide at
+/// EnvironmentSpecularScale 0 ([`SUN_WIDEN`]), fading to its own lobe at 1; on a textured surface it keeps 0.4. Studio recordings through the public API (0.751.630,
 /// studio-harness `3d-light/point-light-specular/2026-12-16-180601-fb9e67` and `3d-light/local-lights/2026-12-16-175822-88b69e`):
 /// seen low over the floor, Studio's reflection of a PointLight is a broad, flat rise (SmoothPlastic 241 to 245 of 255
 /// where the unwidened lobe peaks at 254-255, a blue light's 156 to 159 where it reached 203), while the sun-lit scenes
@@ -179,6 +178,22 @@ pub const SUN_PEAK_TAIL: f32 = 0.25;
 /// rise: with the bend in it too whole floors came out a level brighter and a scene stopped matching. A constant 0.6 of the rise
 /// lost two.
 pub const SUN_RISE_BEND: f32 = 2.8;
+
+/// At EnvironmentSpecularScale 0 the sun's highlight on a part with no textures has a width and a Fresnel rise of its own
+/// (shaders/mesh.wgsl `sun_rise`, where the sun's light is drawn), fading to the part's own lobe and SUN_RISE_BEND's rise at scale
+/// 1: SmoothPlastic shines at √(0.4² + SUN_WIDEN) = 0.451 and the rise is SUN_RISE_SHARE (1 - v·h)^SUN_RISE_POWER. Fitted together
+/// on five floors of bare SmoothPlastic, r-object's diffuse light as it is: the sunlit strip of the recorded Atmosphere case
+/// Density 0 (the sun 20.6 degrees up, seen towards it), audit-beams' dark floor (52; studio 3d-draw/audit-beams
+/// 2026-12-20-074520-92bd06, two takes), and the recorded lighting cases at 12 o'clock (66.5) and at latitudes 45 and 90 (53.7, 20.2). A
+/// local light's width (0.055) with SUN_RISE_BEND's rise, what it had, fits the first as well and the others worse: audit-beams' floor
+/// has 63 % of its pixels within 2 of 255 of Studio's with it and 96 % with these, the noon case 2.9 % more than 2 off against 2.4.
+/// The strip pays for it: 2.4 % of the Atmosphere case more than 2 off for 1.9. Not fitted: the other 45 recorded lighting scenes
+/// (one closer, none further). A masking term of its own for the sun fitted audit-beams as well but noon worse.
+pub const SUN_WIDEN: f32 = 0.0434;
+/// See [`SUN_WIDEN`].
+pub const SUN_RISE_SHARE: f32 = 0.67;
+/// See [`SUN_WIDEN`].
+pub const SUN_RISE_POWER: f32 = 5.54;
 
 /// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes (shaders/mesh.wgsl
 /// `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an

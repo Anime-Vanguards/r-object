@@ -73,8 +73,8 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
 		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
-		// (a part with no textures: the sun's lobe widened as a local light's at EnvironmentSpecularScale 0, none at 1, mesh.wgsl)
-		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::LOCAL_LIGHT_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
+		// (a part with no textures: the sun's lobe widened at EnvironmentSpecularScale 0, not at 1, mesh.wgsl)
+		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::SUN_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = match (plate.maps, plate.normal) {
@@ -88,13 +88,16 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let m = metalness * scale * fade;
 	let dielectric = if plate.decal { materials::decal_shine(plate.material, plate.use_2022).1 } else { 0.04 };
 	let f0 = dielectric * (1.0 - m) + albedo * m;
-	// (a part with no textures: the highlight's Fresnel term levels off at a grazing angle, what the diffuse light loses does not)
-	let bend = match plate.maps {
-		None if !plate.decal => materials::SUN_RISE_BEND,
-		_ => 0.0,
+	// (a part with no textures: the highlight's Fresnel term has a rise of its own, what the diffuse light loses does not)
+	let whole = (1.0 - vh).powi(5);
+	let rise = match plate.maps {
+		None if !plate.decal => {
+			let (low, full) = (materials::SUN_RISE_SHARE * (1.0 - vh).powf(materials::SUN_RISE_POWER), whole / (1.0 + materials::SUN_RISE_BEND * whole));
+			low + (full - low) * scale.clamp(0.0, 1.0)
+		}
+		_ => whole,
 	};
-	let rise = (1.0 - vh).powi(5);
-	let (f, taken) = (f0 + (1.0 - f0) * rise / (1.0 + bend * rise), f0 + (1.0 - f0) * rise);
+	let (f, taken) = (f0 + (1.0 - f0) * rise, f0 + (1.0 - f0) * whole);
 	// per π of the sun's radiance, as the diffuse term is
 	let lobe_at = |roughness: f32| {
 		let r = roughness.max(0.089);
@@ -252,8 +255,8 @@ fn the_sun_s_light_is_the_microfacet_model() {
 	}
 }
 
-/// Parts without textures shine at their material's roughness, widened as a local light's highlight is
-/// (materials::LOCAL_LIGHT_WIDEN) at EnvironmentSpecularScale 0; a Decal at its own roughness whatever its part's.
+/// Parts without textures shine at their material's roughness, widened (materials::SUN_WIDEN) at
+/// EnvironmentSpecularScale 0; a Decal at its own roughness whatever its part's.
 #[test]
 fn parts_and_decals_shine_at_their_roughness() {
 	let kit = Kit::new("parts");
@@ -396,6 +399,9 @@ fn the_shader_widens_local_lights_by_the_documented_amount() {
 	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_FRESNEL: f32 = {:?};", materials::LOCAL_LIGHT_FRESNEL)), "mesh.wgsl's LOCAL_LIGHT_FRESNEL differs from materials::LOCAL_LIGHT_FRESNEL");
 	assert!(source.contains(&format!("const SUN_RISE_BEND: f32 = {:?};", materials::SUN_RISE_BEND)), "mesh.wgsl's SUN_RISE_BEND differs from materials::SUN_RISE_BEND");
+	for (name, value) in [("SUN_WIDEN", materials::SUN_WIDEN), ("SUN_RISE_SHARE", materials::SUN_RISE_SHARE), ("SUN_RISE_POWER", materials::SUN_RISE_POWER)] {
+		assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "mesh.wgsl's {name} differs from materials::{name}");
+	}
 	assert!(source.contains(&format!("const SUN_PEAK_WIDEN: f32 = {:?};", materials::SUN_PEAK_WIDEN)), "mesh.wgsl's SUN_PEAK_WIDEN differs from materials::SUN_PEAK_WIDEN");
 	assert!(source.contains(&format!("const SUN_PEAK_TAIL: f32 = {:?};", materials::SUN_PEAK_TAIL)), "mesh.wgsl's SUN_PEAK_TAIL differs from materials::SUN_PEAK_TAIL");
 }
