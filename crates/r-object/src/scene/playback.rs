@@ -922,6 +922,13 @@ fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Vari
 				Some(bytes) => Variant::BinaryString(bytes.into()),
 				None => bail!("{} is not base64", shown(value)),
 			},
+			// (as it records the colours SetMaterialColor sets)
+			Some(existing @ Variant::MaterialColors(_)) => {
+				match crate::scene::terrain::unbase64(text.as_bytes()).and_then(|bytes| rbx_dom_weak::types::MaterialColors::decode(&bytes).ok()) {
+					Some(colors) => Variant::MaterialColors(colors),
+					None => bail!("{} is not {}", shown(value), takes(existing)),
+				}
+			}
 			_ => Variant::String(text.clone()),
 		},
 		// sequences: [[time, value, envelope], ...] or [[time, r, g, b], ...]
@@ -1021,6 +1028,7 @@ fn takes(existing: &Variant) -> String {
 		Variant::Float32(_) | Variant::Float64(_) | Variant::Int32(_) | Variant::Int64(_) => "a number".into(),
 		Variant::Enum(_) | Variant::EnumItem(_) => "an enum (its item's number)".into(),
 		Variant::String(_) => "text".into(),
+		Variant::MaterialColors(_) => "a MaterialColors (its bytes as base64)".into(),
 		Variant::Content(_) | Variant::ContentId(_) => "content (a URI, \"\" for none)".into(),
 		Variant::Font(_) => "a Font ({\"family\": URI, \"weight\": 100 to 900, \"style\": 0 or 1})".into(),
 		other => format!("a {:?}", other.ty()),

@@ -117,6 +117,37 @@ fn a_playback_action_changes_the_terrain() {
 	assert!(!water.is_empty() && water.iter().all(|part| part.transparency == 0.9), "{:?}", scene.warnings);
 }
 
+/// A material's colour a script sets while a recording runs (r-engine writes the Terrain's MaterialColors as base64) tints the
+/// material from then on; text that holds no colours is refused, and the message says what is taken.
+#[test]
+fn a_playback_action_changes_a_material_color() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::ZERO, IVec3::splat(1), full(ROCK));
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	dom.insert(
+		root,
+		InstanceBuilder::new("Terrain")
+			.with_name("Terrain")
+			.with_property(VOXELS, Variant::BinaryString(voxels.encode().into()))
+			.with_property("MaterialColors", Variant::MaterialColors(MaterialColors::new())),
+	);
+	let mut document = Document::new(dom);
+	let playback = |colors: &str| -> crate::scene::playback::Playback {
+		serde_json::from_value(serde_json::json!({"time": 1.0, "actions": [{"at": 0.5, "target": "Terrain", "set": {"MaterialColors": colors}}]})).expect("a playback")
+	};
+	let mut colors = MaterialColors::new();
+	colors.set_color(TerrainMaterials::Rock, Color3uint8::new(200, 20, 20));
+	let tinted = playback(&base64(&colors.encode()));
+	let resolved = tinted.resolve(&document).expect("resolved");
+	let undo = resolved.apply_state(&mut document).expect("its state");
+	let points = solid(&extract(&document));
+	undo.restore(&mut document);
+	assert!(!points.is_empty() && points.iter().all(|(_, color)| near(*color, [200, 20, 20])), "{:?}", &points[..points.len().min(3)]);
+	let refused = playback("AAAA").resolve(&document).and_then(|resolved| resolved.apply_state(&mut document).map(|_| ())).expect_err("no colours");
+	assert!(format!("{refused:#}").contains("\"AAAA\" is not a MaterialColors (its bytes as base64)"), "{refused:#}");
+}
+
 /// A default slot shows its own material (the renderer's built-in maps, those the Materials guide lists) in its MaterialColors
 /// tint, each chunk's centre a whole number of tiles from the world's so the tiles meet; a slot SetMaterialSlot set without a
 /// MaterialVariant stays its tint on SmoothPlastic, and so does a cleared one.
