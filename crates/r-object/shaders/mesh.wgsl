@@ -946,7 +946,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let view_depth = (frame.view_proj * vec4<f32>(input.world_position, 1.0)).w;
 	if (far > 0.0 && (flags & TEX_COLOR) != 0u) {
 		let far_texel = studio_mips(input.instance, MAT_COLOR, uv * far, organic.dx * far, organic.dy * far);
-		raw_texel = vec4<f32>(mix(raw_texel.rgb, far_texel.rgb, saturate(view_depth * instance.texture.y)), raw_texel.a);
+		// the alpha too, which masks where the part's colour tints the map: the near tile's kept under the far one's colours drew
+		// pre-2022 CorrodedMetal twice as contrasty as Studio from 108 studs on, and 2022 Cobblestone up to 1.38 times (Studio
+		// 0.751.0.7511587, far-tiles/far-corrodedmetal-off-wide*, far-cobblestone-on-wide*; 1.00-1.04 and 1.02-1.11 so)
+		raw_texel = mix(raw_texel, far_texel, saturate(view_depth * instance.texture.y));
 	}
 	// colour textures are stored raw; Roblox decodes them with a square (gamma 2.0), material colour
 	// maps with the sRGB curve (material-swatches: flat-lit swatches against their packs)

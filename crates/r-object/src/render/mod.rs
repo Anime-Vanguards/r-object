@@ -244,6 +244,8 @@ mod recorded_adornments_tests;
 #[cfg(test)]
 mod recorded_effects_tests;
 #[cfg(test)]
+mod recorded_far_tile_tests;
+#[cfg(test)]
 mod recorded_faces;
 #[cfg(test)]
 mod recorded_name_tag_tests;
