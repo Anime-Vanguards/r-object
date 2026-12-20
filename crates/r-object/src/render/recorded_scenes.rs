@@ -2,9 +2,11 @@
 //! Studio was recorded running, drawn once from the recording's camera at the recording's size. A test reads the mean of the 4x4
 //! pixels round each of its points, chosen on r-object's own picture before the recording was made.
 //!
-//! The materials show the maps Roblox's documentation lists, fetched from Roblox as any render fetches them. A test whose maps
-//! can't be fetched fails where its result is kept (R_OBJECT_TEST_LOG_DIR, CI's test logs) and is left out elsewhere, so it never
-//! counts as a match it did not show.
+//! The materials show the maps Roblox's documentation lists, taken from this machine's asset store or fetched from Roblox as any
+//! render fetches them. Every test says on stderr how much it compared, past libtest's capture, so a passing one's line is in the log
+//! too: "compared 21 of 21", or "compared 0 of 21:" and why. A test that compares nothing passes for one reason alone, a map that is
+//! not on this machine and can't be downloaded now ([`left_out`]); with the map in the store, or any other file missing, it fails. Where
+//! its result is kept (R_OBJECT_TEST_LOG_DIR, CI's test logs) it fails either way, so it never counts as a match it did not show.
 //!
 //! A scene is drawn from the recording's camera (eye, target and field of view), or, where a case is about the camera itself
 //! (`Camera.FieldOfView`, `FieldOfViewMode`), through the Camera its script left, which its place file holds: drawn from a camera
@@ -78,6 +80,7 @@ pub(super) struct Verdict {
 /// A renderer for the scenes of one kind, which share their maps, and whether it has Roblox's default sky to read.
 struct Bench {
 	renderer: Mutex<Renderer>,
+	assets: r_object_assets::Assets,
 	sky: bool,
 }
 
@@ -91,9 +94,9 @@ fn bench(installed: bool) -> &'static Bench {
 		if let Some(content) = &studio_content {
 			std::fs::create_dir_all(content).unwrap();
 		}
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { studio_content, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { studio_content, store: r_object_assets::store::default_dir(), ..r_object_assets::AssetConfig::new(&state) });
 		let sky = assets.studio_file(DEFAULT_SKY).is_some();
-		Bench { renderer: Mutex::new(Renderer::new(super::test_gpu(), assets).expect("a renderer")), sky }
+		Bench { renderer: Mutex::new(Renderer::new(super::test_gpu(), assets.clone()).expect("a renderer")), assets, sky }
 	})
 }
 
@@ -142,6 +145,38 @@ fn note(at: &Location, verdict: &Verdict) {
 	writeln!(file, "{}\t{}\t{result}\t{:.3}", at.file().replace('\\', "/"), at.line(), verdict.worst).expect("the record");
 }
 
+/// Says a line past libtest's capture, which keeps what a passing test prints to itself.
+fn say(line: &str) {
+	let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+/// The Roblox file a missing map's message names.
+fn roblox_file(message: &str) -> Option<&str> {
+	let start = message.find("rbxassetid://").or_else(|| message.find("rbxasset://"))?;
+	let rest = &message[start..];
+	let scheme = rest.find("://")? + 3;
+	let end = rest[scheme..].find([':', ' ', ',', '"', '\\', ')']).map_or(rest.len(), |end| scheme + end);
+	Some(&rest[..end])
+}
+
+/// Why a scene that lacks these Roblox files may be left out: each is a download that is not on this machine (`here`) and did not come
+/// now. `Err` says what else is wrong: a test can't be let off for that, or it would compare nothing every time and pass.
+fn left_out(missing: &[String], here: impl Fn(&str) -> bool) -> Result<String, String> {
+	let wrong: Vec<String> = missing
+		.iter()
+		.filter_map(|message| match roblox_file(message) {
+			Some(file) if !file.starts_with("rbxassetid://") => Some(format!("{message} (a file of a Roblox install, not a download)")),
+			Some(file) => here(file).then(|| format!("{file} is in this machine's asset store, yet was not drawn: {message}")),
+			None => Some(message.clone()),
+		})
+		.collect();
+	if !wrong.is_empty() {
+		return Err(format!("{} of {} missing maps have no excuse: {}", wrong.len(), missing.len(), wrong[..wrong.len().min(3)].join("; ")));
+	}
+	let more = missing.len().saturating_sub(3);
+	Ok(format!("could not be downloaded: {}{}", missing[..missing.len().min(3)].join("; "), if more > 0 { format!(" and {more} more") } else { String::new() }))
+}
+
 impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	pub(super) const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
@@ -170,7 +205,10 @@ impl Shot {
 			let request = ViewRequest { width: self.size.0, height: self.size.1, quality: self.quality, ..request };
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
 			let (mut images, stats) = renderer.render(&scene, &[request]).expect("a render");
-			let missing = stats.missing.into_iter().filter(|what| what.contains("rbxassetid://") || what.contains("rbxasset://")).collect();
+			let (missing, other): (Vec<_>, Vec<_>) = stats.missing.into_iter().partition(|what| roblox_file(what).is_some());
+			if !other.is_empty() {
+				say(&format!("{}: drawn without {} of its own images: {}", self.scene, other.len(), other[0]));
+			}
 			Picture { rgba: images.remove(0).rgba, missing }
 		})
 	}
@@ -183,17 +221,21 @@ impl Shot {
 		if self.installed && !bench(true).sky {
 			assert!(std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "{} needs Roblox's default sky, and no install here has it", self.scene);
 			// (drawn all the same: a crash fails here too)
-			let _ = self.picture();
-			eprintln!("not compared: {} needs Roblox's default sky from an install, and this machine has none", self.scene);
+			let of = judge(self.picture()).of;
+			say(&format!("{}:{} {}: compared 0 of {of}: it needs Roblox's default sky from an install, and this machine has none", at.file(), at.line(), self.scene));
 			return;
 		}
 		let picture = self.picture();
 		if !picture.missing.is_empty() {
-			assert!(std::env::var_os("R_OBJECT_TEST_LOG_DIR").is_none(), "{} maps could not be fetched: {:?}", picture.missing.len(), &picture.missing[..picture.missing.len().min(3)]);
-			eprintln!("left out: {} of the maps Roblox's documentation lists could not be fetched", picture.missing.len());
+			let offline = bench(self.installed).assets.with_offline(true);
+			let why = left_out(&picture.missing, |file| offline.fetch(file).is_ok()).unwrap_or_else(|wrong| panic!("{} compared nothing: {wrong}", self.scene));
+			assert!(std::env::var_os("R_OBJECT_TEST_LOG_DIR").is_none(), "{} maps {why}", picture.missing.len());
+			say(&format!("{}:{} {}: compared 0 of {}: {} maps {why}", at.file(), at.line(), self.scene, judge(picture).of, picture.missing.len()));
 			return;
 		}
 		let verdict = judge(picture);
+		assert!(verdict.of > 0, "{}: nothing to compare", self.scene);
+		say(&format!("{}:{} {}: compared {} of {}", at.file(), at.line(), self.scene, verdict.of, verdict.of));
 		if self.installed {
 			note(at, &verdict);
 		}
@@ -233,4 +275,21 @@ fn a_scene_drawn_through_its_own_camera_is_seen_as_the_recording_saw_it() {
 	let (through, given) = (&THROUGH.picture().rgba, &GIVEN.picture().rgba);
 	let differ = through.iter().zip(given).filter(|(a, b)| a != b).count();
 	assert_eq!(differ, 0, "{differ} of {} channels differ", through.len());
+}
+
+/// A map missing for any reason but a download that isn't here and didn't come now is a failure: the sun's test on ClayRoofTiles once
+/// passed with no word of whether it had compared its 21 fronts.
+#[test]
+fn a_test_that_compares_nothing_passes_only_for_a_download_that_did_not_come() {
+	let refused = |id: u64| format!("rbxassetid://{id}: HTTP 429");
+	let none_here = |_: &str| false;
+	assert_eq!(roblox_file("Part.Decal: decal: rbxassetid://12: offline and not cached"), Some("rbxassetid://12"));
+	assert_eq!(roblox_file("rbxasset://textures/sky/sky512_up.tex not found"), Some("rbxasset://textures/sky/sky512_up.tex"));
+	assert_eq!(roblox_file("file:///images/a.png not found"), None);
+	let why = left_out(&[refused(1), refused(2), refused(3), refused(4)], none_here).expect("four refused downloads");
+	assert!(why.contains("rbxassetid://1: HTTP 429") && why.ends_with("and 1 more"), "{why}");
+	let stored = left_out(&[refused(1), refused(2)], |file| file == "rbxassetid://2").expect_err("one of them is on this machine");
+	assert!(stored.contains("1 of 2") && stored.contains("rbxassetid://2 is in this machine's asset store"), "{stored}");
+	assert!(left_out(&["rbxasset://textures/a.png not found".into()], none_here).is_err(), "an install's file is not a download");
+	assert!(left_out(&["a map nobody names".into()], none_here).is_err());
 }
