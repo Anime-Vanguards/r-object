@@ -64,6 +64,23 @@ pub fn surface_glyph_scale(view_gui_scale: f32) -> f32 {
 	((view_gui_scale * 4.0).round() / 4.0).max(1.0)
 }
 
+/// The share of a view `height` pixels tall that its whole GUI pixels fill at `gui_scale`: 1 where the scale divides the
+/// height, or none is given (the view is then [`REFERENCE_HEIGHT`] GUI pixels tall). A Roblox client sizes a billboard and
+/// puts its corner on a whole pixel on a grid of that many rows, counted from the view's centre, and shows the grid as
+/// tall as the view: at 404 pixels and scale 1.5 (269 GUI pixels, 403.5 rows) a panel 330 pixels wide covers a quarter of
+/// the pixel beyond it on either side, one 189.68 wide is drawn 189 wide, and one whose corner is at 72.42 starts at 73
+/// (the scene board's billboard panels in a 0.751 client, sim/refs-gui sim-53d9d2c: 76 of 78 edges of 23 scenes so, 49 on
+/// the view's own pixels).
+fn whole_gui_rows(height: u32, gui_scale: Option<f32>) -> f32 {
+	let Some(scale) = gui_scale.filter(|scale| *scale > 0.0) else {
+		return 1.0;
+	};
+	let rows = height as f32 / scale;
+	// (a height the scale divides comes out whole but for the division's own rounding)
+	let whole = (rows + 1e-3).floor();
+	if whole >= 1.0 && rows - whole > 1e-3 { whole / rows } else { 1.0 }
+}
+
 /// Device pixels per canvas pixel a SurfaceGui's image is drawn at, from its canvas's corners projected into the view's
 /// pixels (top-left, top-right, bottom-left, bottom-right; `None` behind the camera), by the most a canvas pixel covers
 /// on screen: its glyph scale (the view's device scale, [`surface_glyph_scale`]: 1 or more) at that many device pixels
@@ -1177,8 +1194,8 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				let overlay = gui.always_on_top;
 				let grid = if overlay { 1 } else { supersample };
 				let (grid_width, grid_height) = ((width * grid) as f32, (height * grid) as f32);
-				// pixels per stud at one stud of depth
-				let focal = grid_height * 0.5 / tan;
+				// pixels per stud at one stud of depth, on the grid it is sized and placed on ([`whole_gui_rows`])
+				let focal = grid_height * 0.5 / tan * whole_gui_rows(height, request.gui_scale);
 				// (in the key's 1/1024 steps, so the canvas at this scale is the whole pixels drawn)
 				let gui_scale = (request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT) * grid as f32 * 1024.0).floor().max(1.0) / 1024.0;
 				// StudsOffset and ExtentsOffset in the camera's axes, z towards it (gui-billboard-basics:
@@ -4375,6 +4392,57 @@ mod tests {
 		// one that clips has no margins whatever it is told
 		let clips = GuiKey::new(7, [120.0, 40.0], 1.5, true);
 		assert_eq!(clips.fit_reaching([500.0; 4]), clips.fit());
+	}
+
+	/// The scene board's billboards as a 0.751 client draws them, 404 pixels tall at GUI scale 1.5: the first and last column and
+	/// row of pixels each panel covers, with how many of the pixel's four samples (3 takes alike).
+	/// Source: studio-automation sim/refs-gui/sim-53d9d2c world-text/billboard-px-at-5, gui/billboard-frame, world-text/billboard-offset-world
+	#[test]
+	fn a_billboard_lies_on_a_grid_of_whole_gui_pixels_as_recorded() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2, Vector3};
+
+		assert_eq!((whole_gui_rows(1116, Some(1.5)), whole_gui_rows(1620, Some(3.0)), whole_gui_rows(404, None)), (1.0, 1.0, 1.0));
+		assert!((whole_gui_rows(404, Some(1.5)) - 403.5 / 404.0).abs() < 1e-6);
+		assert_eq!(whole_gui_rows(1, Some(3.0)), 1.0, "a view under a GUI pixel tall");
+		let size = |x: (f32, i32), y: (f32, i32)| UDim2::new(UDim::new(x.0, x.1), UDim::new(y.0, y.1));
+		type Panel = ([f32; 3], [f32; 3], UDim2, (&'static str, Vector3), [(i32, u32); 4]);
+		let panels: [Panel; 3] = [
+			([0.0, 3.5, -5.0], [0.0, 3.5, 0.0], size((0.0, 220), (0.0, 50)), ("StudsOffset", Vector3::new(0.0, 3.0, 0.0)), [(156, 1), (487, 1), (164, 4), (238, 4)]),
+			([0.0, 3.0, 8.0], [0.0, 2.5, 0.0], size((4.0, 0), (2.0, 0)), ("StudsOffset", Vector3::new(0.0, 3.0, 0.0)), [(228, 4), (416, 4), (107, 4), (201, 4)]),
+			([5.0, 3.0, -7.0], [0.0, 2.5, 0.0], size((0.0, 220), (0.0, 50)), ("StudsOffsetWorldSpace", Vector3::new(2.0, 2.5, 0.0)), [(72, 1), (402, 4), (142, 4), (216, 4)]),
+		];
+		for (eye, target, size, (offset, studs), client) in panels {
+			let mut model = ModelBuilder::new("Board");
+			let holder = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(0.0, 0.5, 0.0)), size: Vec3::ONE, ..Default::default() });
+			model.child(
+				holder,
+				InstanceBuilder::new("BillboardGui").with_property("Size", size).with_property(offset, studs).with_property("ClipsDescendants", true).with_child(
+					InstanceBuilder::new("Frame").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0))),
+				),
+			);
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let request = ViewRequest { width: 644, height: 404, gui_scale: Some(1.5), camera: CameraSpec::LookAt { eye, target, fov: 55.246_2 }, ..Default::default() };
+			let camera = request.camera.place(None, request.width, request.height);
+			let draws = plan(&scene, &camera, &request);
+			assert_eq!(draws.len(), 1);
+			let to_view = camera.world.inverse();
+			let focal = 202.0 / (55.246_2f32.to_radians() * 0.5).tan();
+			let pixel = |corner: Vec3| {
+				let seen = to_view.transform_point3(corner);
+				[322.0 + seen.x / -seen.z * focal, 202.0 - seen.y / -seen.z * focal]
+			};
+			let ([left, top], [right, bottom]) = (pixel(draws[0].corners[0]), pixel(draws[0].corners[3]));
+			let samples = |low: f32, high: f32, at: i32| [0.125, 0.375, 0.625, 0.875].iter().filter(|&&sample| (low..high).contains(&(at as f32 + sample))).count() as u32;
+			let ends = |low: f32, high: f32| {
+				let covered: Vec<(i32, u32)> = (low.floor() as i32 - 1..=high.ceil() as i32).map(|at| (at, samples(low, high, at))).filter(|&(_, count)| count > 0).collect();
+				[covered[0], covered[covered.len() - 1]]
+			};
+			let ([a, b], [c, d]) = (ends(left, right), ends(top, bottom));
+			assert_eq!([a, b, c, d], client, "{offset} from {eye:?}: {left} to {right}, {top} to {bottom}");
+		}
 	}
 
 	#[test]
