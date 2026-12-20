@@ -89,20 +89,25 @@ pub const TEXTURE_ALBEDO: f32 = 0.971;
 /// at 0.45, green of 255: Glass 126 / 126 / 148; pre-2022 Sand 108 / 106 / 175, Fabric 41 / 41 / 175, Metal 115 / 116 / 165; 2022
 /// Sand 58 / 58 / 175, Fabric 44 / 42 / 175. Over the whole decal, both views, at most 4 levels off. How the glint falls across
 /// the decal sets Metal's and Glass's roughness (Studio's Glass goes from 153 to 102 from side to side, which only 0.15-0.21
-/// gives). 2022 Metal keeps [`DECAL_ROUGHNESS`]: what fitted it there (0.26, 0.0075) drew a second sun angle further off than
-/// before (notes/render.md). So do materials not recorded.
+/// gives). 2022 Metal's is fitted on two sun heights at once, those two recordings and
+/// `3d-surface/decal-shine-late-2022-mirror/2026-12-19-213901-1c9e13` and
+/// `3d-surface/decal-shine-late-2022-off/2026-12-19-220738-559145` (ClockTime 16), as one sun height alone had given a value (0.26,
+/// 0.0075) that was further off at the other: over the decal 17.5 -> 3.8 levels rms, and at two sun heights no value was fitted
+/// on, ClockTime 15.25 and 16.75, 21.3 -> 6.7 and 51.9 -> 4.8 at the mirror angle, 11.1 -> 0.1 and 15.0 -> 1.2 from the other
+/// side (notes/render.md). Materials not recorded keep [`DECAL_ROUGHNESS`].
 pub const fn decal_shine(part_material: u32, use_2022: bool) -> (f32, f32) {
 	match (part_material, use_2022) {
 		(272, _) => (DECAL_ROUGHNESS_SMOOTH, F0),
 		(256, _) => (DECAL_ROUGHNESS_PLASTIC, F0),
 		// Glass
 		(1568, _) => (0.18, 0.045),
-		// Sand, Fabric and Metal of the pre-2022 set, then Sand and Fabric of the 2022 set
+		// Sand, Fabric and Metal of the pre-2022 set, then of the 2022 set
 		(1296, false) => (0.57, F0),
 		(1312, false) => (0.91, 0.055),
 		(1088, false) => (0.45, 0.02),
 		(1296, true) => (0.74, 0.045),
 		(1312, true) => (0.88, 0.0525),
+		(1088, true) => (0.21, 0.0076),
 		_ => (DECAL_ROUGHNESS, F0),
 	}
 }
