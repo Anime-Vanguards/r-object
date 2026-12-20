@@ -221,8 +221,10 @@ pub const SUN_RISE_POWER: f32 = 5.54;
 /// see widens a highlight. Fitted on six recordings by our own automation tool (studio-automation session mxvbntk9-c33b) of a
 /// 2-stud Glass ball at Transparency 0.3, 0.6 and 0.9, the highlight's mean level by distance from its middle out to 16
 /// pixels: 10.0 to 13.9 of 255 off (RMS) without it, 0.4 to 3.3 at 0.016, 0.5 to 2.0 at 0.02, 0.8 to 2.9 at 0.024. Checked on
-/// the 227 scene board cases with Glass in them (studio-automation sim-53d9d2c): 18 closer and 5 further by more than 0.05 %
-/// of their pixels, none starting or ceasing to match. The sky's reflection keeps the texture's roughness.
+/// the 168 scene board cases with Glass in them whose two recordings agree to 0.5 of 255 on average (studio-automation
+/// sim-53d9d2c): 16 % less error in all on the pixels it moves, 7 cases closer and 3 further by more than 0.05 % of their
+/// pixels, none starting or ceasing to match. The sky's reflection keeps the texture's roughness: widened too, it darkens the
+/// sides of a Glass block by 4.5 (pairs/single-material-glass), which are within 1 without it.
 pub const GLASS_SUN_WIDEN: f32 = 0.02;
 
 /// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes (shaders/mesh.wgsl
