@@ -164,14 +164,20 @@ pub const SUN_PEAK_WIDEN: f32 = 0.04;
 /// in the sun's shadows.
 pub const SUN_PEAK_TAIL: f32 = 0.25;
 
-/// How the sun's Fresnel term levels off at a grazing angle on a part with no textures at EnvironmentSpecularScale 0: of
-/// Schlick's rise s it takes s / (1 + 2.8 s), 0.95 of a small one and half of the largest, the bend fading to none at scale 1
-/// (shaders/mesh.wgsl `direct_light`, where the sun's light is drawn). The recorded Atmosphere cases (studio-automation
+/// How the sun's Fresnel term levels off at a grazing angle on a part with no textures: of Schlick's rise s its highlight
+/// takes s / (1 + 2.8 s), 0.95 of a small one and half of the largest (shaders/mesh.wgsl `direct_light`, where the sun's light
+/// is drawn). The recorded Atmosphere cases (studio-automation
 /// 3d-light/audit-atmosphere-atmosphere-density-0 and the rest, 2026-12-18; scale 0, the sun 20.6 degrees up, a SmoothPlastic
 /// floor seen towards it) show the sun's strip as bright 2 degrees below the horizon as 14, 236 to 237 of 255; the whole rise
 /// drew it 243 to 250, this draws it 235 to 236. Fitted on the strip's 7,763 fully lit pixels of one of them: error 0.029 of the
 /// light (rms), 0.056 with a local light's constant share, and the roughness fitted along with it stays what LOCAL_LIGHT_WIDEN
 /// gives. Pixels more than 2 of 255 off in the case without haze: 8.3 -> 1.9 %.
+///
+/// At EnvironmentSpecularScale 1, which that fit did not see, the scene board's recordings want it too: 295 scenes draw 3.0 %
+/// fewer pixels past its rule (24 closer, mesh-parts/csg-union-usepartcolor-True further by 0.0002 of the picture, every match
+/// kept), 26 with a low sun ahead 8.3 % fewer. The diffuse light there is what the Fresnel term leaves, and keeps the whole
+/// rise: with the bend in it too whole floors came out a level brighter and a scene stopped matching. A constant 0.6 of the rise
+/// lost two.
 pub const SUN_RISE_BEND: f32 = 2.8;
 
 /// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes (shaders/mesh.wgsl

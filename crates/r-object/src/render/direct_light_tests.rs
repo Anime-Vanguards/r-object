@@ -88,13 +88,13 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let m = metalness * scale * fade;
 	let dielectric = if plate.decal { materials::decal_shine(plate.material, plate.use_2022).1 } else { 0.04 };
 	let f0 = dielectric * (1.0 - m) + albedo * m;
-	// (a part with no textures: the Fresnel term levels off at a grazing angle at scale 0, not at 1)
+	// (a part with no textures: the highlight's Fresnel term levels off at a grazing angle, what the diffuse light loses does not)
 	let bend = match plate.maps {
-		None if !plate.decal => materials::SUN_RISE_BEND * (1.0 - scale.clamp(0.0, 1.0)),
+		None if !plate.decal => materials::SUN_RISE_BEND,
 		_ => 0.0,
 	};
 	let rise = (1.0 - vh).powi(5);
-	let f = f0 + (1.0 - f0) * rise / (1.0 + bend * rise);
+	let (f, taken) = (f0 + (1.0 - f0) * rise / (1.0 + bend * rise), f0 + (1.0 - f0) * rise);
 	// per π of the sun's radiance, as the diffuse term is
 	let lobe_at = |roughness: f32| {
 		let r = roughness.max(0.089);
@@ -111,7 +111,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		}
 		_ => lobe_at(roughness),
 	};
-	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + lobe * f)
+	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * taken) + lobe * f)
 }
 
 impl Kit {
@@ -260,6 +260,7 @@ fn parts_and_decals_shine_at_their_roughness() {
 	for place in PLACES {
 		kit.check("black SmoothPlastic", part(272, 0), place, 0.0, 0.02);
 		kit.check("white SmoothPlastic", part(272, 255), place, 0.0, 0.01);
+		kit.check("white SmoothPlastic at EnvironmentSpecularScale 1", part(272, 255), place, 1.0, 0.03);
 		if place.turn < 40.0 {
 			kit.check("a black Decal", Plate { decal: true, ..part(272, 255) }, place, 0.0, 0.03);
 			// (its part's material and the place's material set give it another roughness and reflectance)

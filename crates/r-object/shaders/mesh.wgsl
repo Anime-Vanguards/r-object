@@ -497,8 +497,8 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // shade_surface).
 // `rise_share` is how much of Schlick's rise from F0 toward white the light's Fresnel term takes: 1 for the sun,
 // LOCAL_LIGHT_FRESNEL for a PointLight or SpotLight (F90 = F0 + 0.6 (1 - F0)). `rise_bend` levels the rise off toward a grazing
-// angle, s / (1 + rise_bend s) of Schlick's s: 0 for none, SUN_RISE_BEND for the sun on a part with no textures at
-// EnvironmentSpecularScale 0.
+// angle, s / (1 + rise_bend s) of Schlick's s: 0 for none, SUN_RISE_BEND for the sun on a part with no textures. The highlight
+// alone levels off: the diffuse light, which loses what the Fresnel term takes, loses the rise without the bend.
 // `peak_widen` lowers the highlight's peak: the lobe is the smaller of the surface's own and the one at
 // r' = √(r² + peak_widen), plus SUN_PEAK_TAIL of what the wider one has beyond it (0: the surface's own; the sun's,
 // SUN_PEAK_WIDEN).
@@ -522,7 +522,8 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 	let whole_rise = schlick_rise(v_dot_h);
 	let rise = whole_rise * rise_share / (1.0 + rise_bend * whole_rise);
 	let f = surface.specular_f0 + (vec3<f32>(1.0) - surface.specular_f0) * rise;
-	let diffuse = (1.0 - surface.metalness) * (vec3<f32>(1.0) - surface.sky_share * f) * surface.albedo / PI * diffuse_cos;
+	let taken = surface.specular_f0 + (vec3<f32>(1.0) - surface.specular_f0) * whole_rise * rise_share;
+	let diffuse = (1.0 - surface.metalness) * (vec3<f32>(1.0) - surface.sky_share * taken) * surface.albedo / PI * diffuse_cos;
 	let n_dot_l = diffuse_cos;
 	if (n_dot_l <= 0.0) {
 		lit.light = diffuse * radiance;
@@ -550,7 +551,7 @@ const LOCAL_LIGHT_WIDEN: f32 = 0.055;
 const SUN_PEAK_WIDEN: f32 = 0.04;
 // and of what that wider lobe has beyond the surface's own, this much is added (render::materials SUN_PEAK_TAIL)
 const SUN_PEAK_TAIL: f32 = 0.25;
-// and at EnvironmentSpecularScale 0 its Fresnel term levels off at a grazing angle (render::materials SUN_RISE_BEND)
+// and its Fresnel term levels off at a grazing angle (render::materials SUN_RISE_BEND)
 const SUN_RISE_BEND: f32 = 2.8;
 // A local light's Fresnel term rises less toward white at a low angle: Schlick's rise times this
 // (render::materials LOCAL_LIGHT_FRESNEL)
@@ -1232,13 +1233,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// its 97 scenes below 0.5 drew 0.9 % fewer with it faded so, 18 closer and 4 further. A surface drawn from textures keeps
 	// its lobe: the recorded Rubber cases (recorded_materials_tests.rs) read 2 of 255 high with it widened.
 	// Its peak is lower still by SUN_PEAK_WIDEN times the scale, its tails the lobe's own (render::materials SUN_PEAK_WIDEN).
-	// Its Fresnel term levels off at a grazing angle at scale 0, the bend fading to none at 1 (render::materials SUN_RISE_BEND).
+	// Its Fresnel term levels off at a grazing angle (render::materials SUN_RISE_BEND).
 	var sun_peak = 0.0;
 	var sun_bend = 0.0;
 	if ((flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_DECAL)) == 0u) {
 		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + LOCAL_LIGHT_WIDEN * (1.0 - saturate(frame.environment.y)), 1.0));
 		sun_peak = SUN_PEAK_WIDEN * saturate(frame.environment.y);
-		sun_bend = SUN_RISE_BEND * (1.0 - saturate(frame.environment.y));
+		sun_bend = SUN_RISE_BEND;
 	}
 	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0, sun_bend, sun_peak);
 	var color = sun.light;
