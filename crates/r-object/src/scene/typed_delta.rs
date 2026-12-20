@@ -724,6 +724,63 @@ mod tests {
 		}
 	}
 
+	/// A live scene's materials follow its recording's records: an override set and cleared, a MaterialVariant that leaves the
+	/// MaterialService and comes back, one added later, one in a Folder, and a value written to one, each from the frame it is in. A
+	/// variant out of the service draws nothing ("must be a descendant of MaterialService": MaterialService:GetMaterialVariant's
+	/// reference page).
+	#[test]
+	fn a_live_scenes_materials_follow_its_records() {
+		let instance = |record_id: u32, parent_record: Option<u32>, class: &str, name: &str, path: &str, properties: Vec<(Ustr, Variant)>| TypedDeltaInstance {
+			record_id,
+			parent_record,
+			parent_folder: None,
+			create_folder: None,
+			class_name: class.into(),
+			name: name.into(),
+			path: path.into(),
+			properties,
+			inline_refs: Vec::new(),
+		};
+		let brick = || vec![(ustr("BaseMaterial"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(848)))];
+		let set = |at: f64, record: u32, property: &str, value: TypedDeltaValue| TypedDeltaAction::Set { at, target: TypedDeltaTarget::Record(record), property: ustr(property), value };
+		let parent = |at: f64, record_id: u32, parent: Option<(u32, &str)>| TypedDeltaAction::Parent {
+			at,
+			record_id,
+			parent_record: parent.map(|(record, _)| record),
+			parent_path: parent.map(|(_, path)| path.to_string()).unwrap_or_default(),
+		};
+		let name = |text: &str| TypedDeltaValue::String(text.into());
+		let mut live = crate::scene::live::Live::new();
+		let mut frame = 0u32;
+		let mut shown = |instances: Vec<TypedDeltaInstance>, actions: &dyn Fn(f64) -> Vec<TypedDeltaAction>| -> String {
+			let time = f64::from(frame) / 60.0;
+			live.push_typed(TypedDeltaFrame { frame, time, instances, actions: actions(time), frames: vec![time], ..Default::default() }).unwrap();
+			frame += 1;
+			let materials = live.scene().unwrap().materials;
+			let drawn = |named: &str| materials.variant(848, named).map(|variant| format!("{}@{}", variant.name, variant.studs_per_tile)).unwrap_or_else(|| "built-in".into());
+			// (what a Brick part that names none draws, and one that names each)
+			format!("{} {} {}", drawn(""), drawn("Worn"), drawn("Late"))
+		};
+		let start = vec![
+			instance(0, None, "MaterialService", "MaterialService", "MaterialService", vec![(ustr("Use2022MaterialsXml"), Variant::Bool(true))]),
+			instance(1, Some(0), "MaterialVariant", "Worn", "MaterialService.Worn", brick()),
+			instance(2, None, "Part", "Wall", "Wall", vec![(ustr("Material"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(848)))]),
+		];
+		assert_eq!(shown(start, &|_| Vec::new()), "built-in Worn@10 built-in");
+		assert_eq!(shown(Vec::new(), &|at| vec![set(at, 0, "BrickName", name("Worn"))]), "Worn@10 Worn@10 Worn@10", "an override set");
+		assert_eq!(shown(Vec::new(), &|_| Vec::new()), "Worn@10 Worn@10 Worn@10", "a still frame");
+		assert_eq!(shown(Vec::new(), &|at| vec![set(at, 1, "StudsPerTile", TypedDeltaValue::Float(6.0))]), "Worn@6 Worn@6 Worn@6", "a variant's value");
+		assert_eq!(shown(Vec::new(), &|at| vec![parent(at, 1, None)]), "built-in built-in built-in", "the variant taken out");
+		// (a rename: the old name's record leaves as the new one's comes, hidden in the file until then)
+		let late = vec![instance(3, Some(0), "Folder", "~Variant", "MaterialService.~Variant", Vec::new()), instance(4, Some(3), "MaterialVariant", "Late", "MaterialService.~Variant.Late", brick())];
+		let comes = |at: f64| vec![parent(0.0, 4, None), parent(at, 4, Some((3, "MaterialService.~Variant")))];
+		assert_eq!(shown(late, &comes), "built-in built-in Late@10", "a variant added, in a Folder");
+		assert_eq!(shown(Vec::new(), &|at| vec![set(at, 0, "BrickName", name("Late"))]), "Late@10 Late@10 Late@10", "the override names it");
+		assert_eq!(shown(Vec::new(), &|at| vec![parent(at, 1, Some((0, "MaterialService")))]), "Late@10 Worn@6 Late@10", "the first one put back");
+		assert_eq!(shown(Vec::new(), &|at| vec![set(at, 0, "BrickName", name("Brick"))]), "built-in Worn@6 Late@10", "cleared by the material's own name");
+		assert_eq!(shown(Vec::new(), &|at| vec![set(at, 0, "BrickName", name(""))]), "built-in Worn@6 Late@10", "cleared by no name");
+	}
+
 	#[test]
 	fn record_table_grafts_instances_and_converts_actions_without_rbxm_or_json() {
 		let mut doc = Document::new(WeakDom::new(InstanceBuilder::new("DataModel")));
