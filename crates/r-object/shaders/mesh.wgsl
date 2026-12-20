@@ -1802,7 +1802,10 @@ const GLASS_FRESNEL: f32 = 0.97;
 // mix(GLASS_TINT_FLOOR, 1, albedo); what it passes still loses GLASS_FRESNEL (1 - T²) (1 - n·v)²
 // (glass-fresnel). Nothing past 1.
 const GLASS_REFLECTION: f32 = 1.6;
-const GLASS_TINT_FLOOR: f32 = 0.5;
+// Black Glass reflects 0.48 of what white does (glass-client "fresnel" reads the same). 0.5, 0.48, 0.46 and 0.44 were tried on the scene
+// board's color/Glass-reflectance-0.1, -0.5, -0.9 and -1 (studio-automation sim-53d9d2c): 71.7, 57.3, 61.2 and 76.3 % of their pixels past the
+// recordings' spread, summed; on 184 other cases with Glass whose two recordings agree 0.48 is closer in 22 and further in 7
+const GLASS_TINT_FLOOR: f32 = 0.48;
 const GLASS_DIRECT_FRESNEL: f32 = 0.8;
 const GLASS_MIRROR_FADE: f32 = 0.8;
 fn glass_reflection(t: f32) -> f32 {
