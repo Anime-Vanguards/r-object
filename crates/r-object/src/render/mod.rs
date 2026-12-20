@@ -3399,6 +3399,14 @@ fn light_shadow_matrices_at(light: &ShadowLight) -> [Mat4; 6] {
 /// 14,214 and 14,522), so the cap lies between 3000 and 1e4 or a little past it, where the picture no longer tells.
 const LIGHT_BRIGHTNESS_CAP: f32 = 1e4;
 
+/// The opacity of a part whose Transparency counts below 0 and past 1 (a ForceField, Glass a Highlight keeps): 1 less it, and none
+/// where that is no finite number. A ForceField of Transparency -infinity shows nothing in Studio's Edit and casts its whole
+/// shadow (an unmodified Studio 0.751, two passes), where infinity times the ForceField's share drew it solid.
+fn unclamped_opacity(transparency: f32) -> f32 {
+	let opacity = 1.0 - transparency;
+	if opacity.is_finite() { opacity } else { 0.0 }
+}
+
 /// Which channels of a local light's Color a client cannot light with: one below 0, or too large to decode (its
 /// Color^2.2 times the Brightness past a float), or NaN, while the light is on (Brightness above 0). Each such channel reads
 /// 0 wherever the light reaches a surface facing it, a hard-edged black: a SpotLight of Color (-1, -1, -1) or (1e30, 1e30,
@@ -7399,7 +7407,7 @@ impl Renderer {
 			if is_mesh && matches!(part.geometry, Geometry::MeshPart { .. }) && !context.viewport && params.shading == materials::SHADING_GLASS {
 				flags |= TEX_GLASS_VERTEX_SKY;
 			}
-			let opacity = if forcefield || kept_glass { 1.0 - part.transparency } else { 1.0 - transparency.clamp(0.0, 1.0) };
+			let opacity = if forcefield || kept_glass { unclamped_opacity(part.transparency) } else { 1.0 - transparency.clamp(0.0, 1.0) };
 			let emissive = if unlit {
 				SKY_RADIANCE
 			} else if params.shading == materials::SHADING_NEON {

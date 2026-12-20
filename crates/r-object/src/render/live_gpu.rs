@@ -1139,7 +1139,7 @@ fn patch_part_transform_in_place(
 	}
 
 	if transparency_changed {
-		let opacity = 1.0 - part.transparency;
+		let opacity = super::unclamped_opacity(part.transparency);
 		let inst = &mut prev.instances[0];
 		inst.color[3] = opacity;
 		inst.texture[2] = opacity;

@@ -290,6 +290,21 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	}
 }
 
+/// A ForceField of no finite Transparency shows nothing, however near the wall behind it, where one far below 0 is solid.
+#[test]
+fn a_forcefield_of_infinite_transparency_shows_nothing() {
+	let rules = Rules::new("forcefield-infinite");
+	let shown = |transparency: f32| {
+		let mut model = ModelBuilder::new("Heart");
+		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 20.5)), size: Vec3::new(40.0, 40.0, 1.0), color: [0; 3], material: 288, cast_shadow: false, ..Default::default() });
+		model.part(&PartSpec { name: "Slab".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 19.9)), size: Vec3::new(8.0, 8.0, 0.05), color: [128; 3], material: 1584, transparency, cast_shadow: false, ..Default::default() });
+		at(&rules.flat(model, [0.0; 3], [0.0, 0.0, 20.0], 50.0), 160, 90)
+	};
+	assert_eq!(shown(f32::NEG_INFINITY), 0);
+	assert_eq!(shown(f32::INFINITY), 0);
+	assert!(shown(-100.0) > 100, "{}", shown(-100.0));
+}
+
 /// "The ‘r’ channel of texture is used to calculate visibility of force field parts over time [...]. The alpha channel controls
 /// how visible the texture pattern is." (https://devforum.roblox.com/t/297785)
 #[test]
