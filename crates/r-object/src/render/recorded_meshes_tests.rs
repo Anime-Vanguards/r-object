@@ -272,7 +272,6 @@ fn unions_unionoperation_usepartcolor_false() {
 /// cube's front, upper left; the cube's front, lower left; the ball, towards the camera; the ball, left of that; the ball,
 /// right of that. Recording: 3d-surface/audit-unions/2026-12-18-180603-99eb75. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differs, the ball, towards the camera: 2.5 too dark"]
 fn unions_unionoperation_usepartcolor_true() {
 	UNIONS.shows(&[
 		([1114, 418], [232.0, 44.0, 51.1875]),
