@@ -277,11 +277,10 @@ fn the_shading_tiers_follow_the_camera_not_the_focus() {
 /// The light grid's voxel sun where a level draws no shadow maps (level 4, the sun 26 degrees up), read 6 studs along the
 /// normal: a 4-stud block on a floor leaves the floor beside it in the sun where a 16-stud block shades it (views voxel-*:
 /// 2 studs past the 4-stud block 138 of 255, 4 studs past the 16-stud block 14.25). The client shades it so with Camera.Focus
-/// on that floor or 1,000 studs further along the view alike (14.25 both; 138 both beside the low block), where the light
-/// grid was taken to hold only round the focus (fixtures/quality-levels.luau `sunfield`, `sunregion` on 0.747).
+/// on that floor or 1,000 studs further along the view alike (14.25 both; 138 both beside the low block): the grid's
+/// sun is kept round the camera as well as round the focus.
 #[test]
-#[ignore = "known failing: with Camera.Focus 1,000 studs further along the view r-object lights the floor 4 studs past the 16-stud block (138 of 255) where the client still shades it (14.25, as with the focus on the floor; r-object 13.3 there). For OBJ-LIGHT (light grid)"]
-fn the_voxel_sun_reads_six_studs_out_within_the_focus_chunks() {
+fn the_voxel_sun_reads_six_studs_out_wherever_the_focus_is() {
 	let views = Views::new();
 	let mut model = ModelBuilder::new("VoxelSun");
 	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(240.0, 1.0, 240.0), color: [200; 3], material: 272, ..Default::default() });
@@ -362,7 +361,7 @@ fn ambient_and_outdoor_ambient_mix_by_the_grid() {
 /// The same in the picture: the floor 2 studs past a 4-stud block on the side away from the sun (26 degrees up) lies in
 /// the block's sharp shadow where the sun's shadow maps are drawn; under Soft with PrioritizeLightingQuality false a view
 /// without a level draws none, and the voxel sun leaves that floor as lit as open floor
-/// (`the_voxel_sun_reads_six_studs_out_within_the_focus_chunks`). Under Realistic with it false a shadowed PointLight
+/// (`the_voxel_sun_reads_six_studs_out_wherever_the_focus_is`). Under Realistic with it false a shadowed PointLight
 /// 400 studs from the camera lights the floor from its voxels, where with it true its shadow map darkens the floor under a
 /// plate (`a_quality_level_lights_per_pixel_only_to_its_reach`). In the client under Realistic with it true (views plq-*):
 /// open floor 139.3 of 255, the block's shadow 0; the floor under the plate 400 studs below the camera 42.3 against 181.9 on
