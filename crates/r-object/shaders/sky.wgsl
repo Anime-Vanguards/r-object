@@ -39,9 +39,9 @@ struct SkyParams {
 	// Terrain Clouds (render::clouds::uniform): x 1 when drawn, y the shape's threshold (Cover), z
 	// Density, w the march's steps; Color (linear, w the detail's amplitude); the detail's scale, the
 	// march's start within the layer, the coverage under which a pixel shows the sky alone, w 1 for
-	// plain alpha blending; their light (render::clouds::Light): the sun's, the sky's and the flat
-	// ambient's weights, the sun's optical depth's scale; the sky light's gray floor and its weight
-	// by the sun's height, the multiple scattering's weight
+	// plain alpha blending; their light (render::clouds::Tuning): the sun's weight, how much a high sun
+	// takes off the sky's light, the sun's even share at every depth, the sun's optical depth's scale;
+	// w the extinction
 	clouds: vec4<f32>,
 	cloud_color: vec4<f32>,
 	cloud_shape_params: vec4<f32>,

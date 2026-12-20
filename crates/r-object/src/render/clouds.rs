@@ -4,12 +4,12 @@
 //! the sun, the sky and the flat ambient, and laid over the sky; they also dim the sun on what is near the
 //! camera ([`sun_cover`]). Without an install r-object's own volumes ([`own`]) stand in for the two files
 //! ([`stand_in`], through `own_art::file`).
-//! The model is a generic one (clouds.wgsl, [`generic`]; docs/rendering.md "Clouds"), not calibrated against Studio.
+//! The model is a plain one (clouds.wgsl, [`generic`]; docs/rendering.md "Clouds"), its figures fitted to Studio's pictures.
 
 use crate::scene::environment::{Atmosphere, Clouds};
 
 /// The Covers whose thresholds were measured ([`Tuning::thresholds`]), with 0 and 1 at the ends.
-const COVERS: [f32; 5] = [0.3, 0.45, 0.6, 0.75, 0.9];
+const COVERS: [f32; 6] = [0.3, 0.5, 0.6, 0.7, 0.8, 0.9];
 
 /// The shape field's threshold by Cover, in between linearly.
 pub fn threshold(cover: f32) -> f32 {
@@ -40,25 +40,17 @@ pub struct Tuning {
 	/// How far the clouds' own √ radiance is weighed by the square of their cover as the sky's is
 	/// (1, plain alpha blending) rather than added as it is (0)
 	pub blend: f32,
-	/// The sun's light's weight
+	/// The sun's light's weight where it reaches into the cloud (through the phase function and the shadow)
 	pub sun: f32,
-	/// The sky light's weight
+	/// How much a high sun takes off the sky's light: that light over (1 + `sky` · the sun's height)², the height
+	/// as the sine of it
 	pub sky: f32,
-	/// The flat ambient's weight
-	pub ambient: f32,
+	/// The share of the sun's light at every point, however deep in the cloud
+	pub spread: f32,
 	/// The optical depth towards the sun's scale
 	pub shadow: f32,
-	/// The sky light's gray at the layer's bottom (rising 0.3 through it) while the sun is up
-	pub sky_floor: f32,
-	/// The sky light's gray once the sun is down
-	pub sky_low: f32,
-	/// The sun light scattered on however deep the point
-	pub multiple: f32,
-	/// Color's exponent
-	pub power: f32,
-	/// The threshold at Cover 0.3, 0.45, 0.6, 0.75 and 0.9 (clouds and clouds-horizon: each Cover's
-	/// clouded share of the views against Studio's; where Studio's views come from: [`generic::TUNING`])
-	pub thresholds: [f32; 5],
+	/// The threshold at Cover 0.3, 0.5, 0.6, 0.7, 0.8 and 0.9 (where they come from: [`generic::TUNING`])
+	pub thresholds: [f32; 6],
 	/// The extinction's scale (Density's own scale)
 	pub extinction: f32,
 	/// Density's exponent
@@ -90,17 +82,14 @@ fn tuned() -> Tuning {
 				"blend" => &mut tuning.blend,
 				"sun" => &mut tuning.sun,
 				"sky" => &mut tuning.sky,
-				"ambient" => &mut tuning.ambient,
+				"spread" => &mut tuning.spread,
 				"shadow" => &mut tuning.shadow,
-				"sky_floor" => &mut tuning.sky_floor,
-				"sky_low" => &mut tuning.sky_low,
-				"multiple" => &mut tuning.multiple,
-				"power" => &mut tuning.power,
 				"t30" => &mut tuning.thresholds[0],
-				"t45" => &mut tuning.thresholds[1],
+				"t50" => &mut tuning.thresholds[1],
 				"t60" => &mut tuning.thresholds[2],
-				"t75" => &mut tuning.thresholds[3],
-				"t90" => &mut tuning.thresholds[4],
+				"t70" => &mut tuning.thresholds[3],
+				"t80" => &mut tuning.thresholds[4],
+				"t90" => &mut tuning.thresholds[5],
 				"extinction" => &mut tuning.extinction,
 				"density_power" => &mut tuning.density_power,
 				_ => continue,
@@ -112,24 +101,23 @@ fn tuned() -> Tuning {
 }
 
 /// The sky pass's six rows of cloud parameters (sky.wgsl `SkyParams`): `clouds` (x 1 when drawn, y the threshold, z
-/// Density, w the steps), `cloud_color` (Color to [`Tuning::power`], w the detail's amplitude), `cloud_shape_params` (the
-/// detail's scale, the march's start, the cutoff, the blend), `cloud_light` (sun, sky, ambient, shadow), `cloud_sky` (the
-/// sky light's floor and low gray, the multiple scattering, the extinction) and `cloud_spare` (z and w what an Atmosphere
-/// leaves of them: [`atmosphere_fade`]).
+/// Density, w the steps), `cloud_color` (Color, w the detail's amplitude), `cloud_shape_params` (the detail's scale, the
+/// march's start, the cutoff, the blend), `cloud_light` (sun, sky, spread, shadow), `cloud_sky` (w the extinction) and
+/// `cloud_spare` (z and w what an Atmosphere leaves of them: [`atmosphere_fade`]).
 pub(crate) fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmosphere>) -> [[f32; 4]; 6] {
 	let Some(clouds) = clouds else {
 		return [[0.0; 4]; 6];
 	};
 	let tuning = tuned();
 	let density = clouds.density.clamp(0.0, 1.0).powf(tuning.density_power);
-	let color = clouds.color.max(glam::Vec3::ZERO).powf(tuning.power);
+	let color = clouds.color.max(glam::Vec3::ZERO);
 	let [fade, fade_power] = atmosphere_fade(atmosphere);
 	[
 		[1.0, threshold(clouds.cover), density, tuning.steps.round().max(1.0)],
 		[color.x, color.y, color.z, tuning.detail],
 		[tuning.detail_scale, tuning.jitter, tuning.cutoff, tuning.blend],
-		[tuning.sun, tuning.sky, tuning.ambient, tuning.shadow],
-		[tuning.sky_floor, tuning.sky_low, tuning.multiple, tuning.extinction],
+		[tuning.sun, tuning.sky, tuning.spread, tuning.shadow],
+		[0.0, 0.0, 0.0, tuning.extinction],
 		[0.0, 0.0, fade, fade_power],
 	]
 }
@@ -333,7 +321,7 @@ mod tests {
 		assert_eq!(threshold(0.0), 0.0);
 		assert!((threshold(0.6) - TUNING.thresholds[2]).abs() < 1e-6);
 		assert_eq!(threshold(2.0), 1.0);
-		assert!(threshold(0.3) <= threshold(0.45), "the threshold rises with Cover");
+		assert!((1..=20).all(|step| threshold(step as f32 / 20.0) > threshold((step - 1) as f32 / 20.0)), "the threshold rises with Cover");
 	}
 
 	/// Without an install the volumes are r-object's own, read back as the install's files would be.

@@ -605,7 +605,6 @@ fn recorded_clouds_cover_0_3() {
 /// degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees right,
 /// +18 up of the view's middle. Recording: automation/3d-light/audit-clouds-clouds-cover-1/2026-12-18-161055-e9811c and
 /// 2026-12-18-165152-7a168d (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-#[ignore = "known failing: 6 of 6 differ: [1440,810] [184.0, 184.0, 184.0], Studio [156.0, 171.0, 194.0]; [901,606] [184.0, 184.0, 184.0], Studio [156.0, 171.0, 193.0]"]
 #[test]
 fn recorded_clouds_cover_1() {
 	CLOUDS_COVER_1.shows(&[

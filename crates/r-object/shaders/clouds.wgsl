@@ -1,27 +1,28 @@
-// Terrain Clouds as this build draws them (render::clouds, docs/rendering.md "Clouds"): a generic
-// single-scattering ray march, not calibrated against Studio. The layer is a shell round a planet the
+// Terrain Clouds (render::clouds, docs/rendering.md "Clouds"): a single-scattering ray march whose layer,
+// cover and light are fitted to Studio's pictures. The layer is a shell round a planet the
 // camera stands on, so it bends down to the horizon; its shape is the cloud volume of the user's Studio
 // install (`content/sky/clouds.dds`, tiled across the layer, its slices up through it; without an install
 // r-object's own, render::clouds::own) with the detail volume (`cloudDetail3D.dds`) eating into its edges,
 // cloud where the field falls under Cover's
-// threshold. Light: Beer-Lambert extinction; the sun through a two-lobe Henyey-Greenstein phase
-// function, dimmed by a short march towards it and kept from going black by a share standing in for
-// multiple scattering; the sky's light from above and the flat ambient. The sky pass (sky.wgsl) calls
-// `clouds` and `over_clouds`.
+// threshold. Light, times Color: the sun's that reaches a point, through a two-lobe Henyey-Greenstein phase
+// function and dimmed by a short march towards it (Beer-Lambert); an even share of the sun's light however
+// deep the point is; and the sky's light or the flat ambient, whichever is more. The last two are Studio's
+// own, read off overcast skies (render::clouds::Tuning). The sky pass (sky.wgsl) calls `clouds` and
+// `over_clouds`.
 
 // The layer, in units of CLOUD_STUDS studs: a planet of radius CLOUD_PLANET under the camera and the
-// shell from CLOUD_BOTTOM to CLOUD_TOP round its centre (6,000 to 14,000 studs up; our own choice,
-// render/clouds/generic.rs)
+// shell from CLOUD_BOTTOM to CLOUD_TOP round its centre. Pictures from the ground show the layer's
+// proportions and not its size: its bottom 6,000 studs up is our own choice (render/clouds/generic.rs)
 const CLOUD_STUDS: f32 = 4000.0;
-const CLOUD_PLANET: f32 = 1000.0;
-const CLOUD_BOTTOM: f32 = 1001.5;
-const CLOUD_TOP: f32 = 1003.5;
+const CLOUD_PLANET: f32 = 510.0;
+const CLOUD_BOTTOM: f32 = 511.5;
+const CLOUD_TOP: f32 = 511.882;
 // The shape volume tiles this many units across
-const CLOUD_TILE: f32 = 25.0;
+const CLOUD_TILE: f32 = 13.16;
 // The longest stretch of a ray marched through the layer, in layer thicknesses: towards the horizon
 // the path through the shell grows long, and what lies past this is too far to tell apart
 const CLOUD_REACH: f32 = 6.0;
-const CLOUD_LIGHT_STEPS: i32 = 3;
+const CLOUD_LIGHT_STEPS: i32 = 4;
 const CLOUD_PI: f32 = 3.14159265;
 
 // Henyey-Greenstein's phase function: the share of light scattered at an angle whose cosine is
@@ -31,16 +32,17 @@ fn cloud_hg(cosine: f32, g: f32) -> f32 {
 	return (1.0 - g2) / (4.0 * CLOUD_PI * pow(max(1.0 + g2 - 2.0 * g * cosine, 1e-4), 1.5));
 }
 
-// by the cosine from the view to the sun: a strong forward lobe (bright edges looking towards the
-// sun) and a weak backward one
+// by the cosine from the view to the sun: a forward lobe and a backward one, close to even together (about
+// twice as bright looking towards the sun as across its light)
 fn cloud_phase(towards: f32) -> f32 {
-	return 0.8 * cloud_hg(towards, 0.6) + 0.2 * cloud_hg(towards, -0.3);
+	return 0.54 * cloud_hg(towards, 0.29) + 0.46 * cloud_hg(towards, -0.3);
 }
 
 // The shape field at `p` (x and z across in units, y the height through the layer, 0 to 1) with the
-// detail volume eating into it, at a mip level: cloud where it falls under the threshold
+// detail volume eating into it, at a mip level: cloud where it falls under the threshold. The detail is as
+// coarse up through the layer as across it
 fn cloud_field(p: vec3<f32>, level: f32) -> f32 {
-	let detail = textureSampleLevel(cloud_detail, cloud_sampler, p * sky.cloud_shape_params.x, level).r;
+	let detail = textureSampleLevel(cloud_detail, cloud_sampler, vec3<f32>(p.x, p.y * (CLOUD_TOP - CLOUD_BOTTOM), p.z) * sky.cloud_shape_params.x, level).r;
 	let shape = textureSampleLevel(cloud_shape, cloud_sampler, vec3<f32>(p.x / CLOUD_TILE, p.z / CLOUD_TILE, p.y), level).r;
 	return shape + sky.cloud_color.w * (detail * 2.0 - 1.0);
 }
@@ -79,9 +81,11 @@ fn clouds(direction: vec3<f32>) -> vec4<f32> {
 	// the sun's light: through the phase function (4π of it: an even scattering lights the cloud as a
 	// white surface facing the sun), as strong as Lighting makes it
 	let sun_light = frame.sun_color.rgb * sky.cloud_light.x * cloud_phase(towards) * 4.0 * CLOUD_PI;
-	// the sky's light from above, darker towards the layer's bottom, never under the flat ambient
-	let sky_above = frame.sky_cube[2].rgb * sky.cloud_light.y;
-	let flat_ambient = max(frame.ambient.rgb, frame.outdoor_ambient.rgb) * sky.cloud_light.z;
+	// what every point of the cloud gets: an even share of the sun, and over it the sky's light on a surface
+	// facing along the ray, less of it the higher the sun, never under the flat ambient
+	let taken = 1.0 + sky.cloud_light.y * saturate(sun.y);
+	let flat_ambient = max(frame.ambient.rgb, frame.outdoor_ambient.rgb);
+	let even_light = frame.sun_color.rgb * sky.cloud_light.z + max(sky_light(frame, direction) / (taken * taken), flat_ambient);
 	// towards the sun from a point: up through the rest of the layer, kept at least 0.3 off level
 	var sun_up = sun;
 	sun_up.y = max(sun.y, 0.3);
@@ -104,9 +108,7 @@ fn clouds(direction: vec3<f32>) -> vec4<f32> {
 				depth += max(threshold - cloud_field(q, level + 1.0), 0.0);
 			}
 			let shadow = exp(-density * extinction * 40.0 * depth * reach * sky.cloud_light.w);
-			let sunlit = sun_light * mix(shadow, 1.0, sky.cloud_sky.z);
-			let skylit = max(sky_above * mix(sky.cloud_sky.x, 1.0, saturate(p.y)), flat_ambient);
-			let lit = (sunlit + skylit) * sky.cloud_color.rgb;
+			let lit = (sun_light * shadow + even_light) * sky.cloud_color.rgb;
 			let absorbed = 1.0 - exp(-sigma * step);
 			light += through * absorbed * lit;
 			through *= 1.0 - absorbed;
@@ -119,12 +121,12 @@ fn clouds(direction: vec3<f32>) -> vec4<f32> {
 	return vec4<f32>(light, 1.0 - through);
 }
 
-// The clouds over the sky's √ radiance `shown`: their own radiance exposed, clamped to 1 and taken to
-// √, laid over it by their cover; nothing where they cover too little
+// The clouds over the sky's √ radiance `shown`: their own radiance exposed and taken to √, laid over it by
+// their cover; nothing where they cover too little
 fn over_clouds(shown: vec3<f32>, cloud: vec4<f32>) -> vec3<f32> {
 	if (cloud.a <= sky.cloud_shape_params.z) {
 		return shown;
 	}
-	let own = sqrt(clamp(cloud.rgb / cloud.a * sky.params.x, vec3<f32>(0.0), vec3<f32>(1.0)));
+	let own = sqrt(max(cloud.rgb / cloud.a * sky.params.x, vec3<f32>(0.0)));
 	return mix(shown, own, cloud.a);
 }

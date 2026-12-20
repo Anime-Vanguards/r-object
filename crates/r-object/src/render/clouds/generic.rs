@@ -1,49 +1,47 @@
-//! Terrain Clouds' generic model (clouds.wgsl): its figures and the sun's dimming near the camera. A
-//! plain single-scattering march, not calibrated against Studio (docs/rendering.md "Clouds").
+//! Terrain Clouds' figures (clouds.wgsl) and the sun's dimming near the camera: a plain single-scattering march
+//! fitted to Studio's pictures (docs/rendering.md "Clouds").
 
 use super::{CpuVolume, Tuning, cpu_volumes, threshold, tuned};
 use crate::scene::environment::Clouds;
 
-/// The generic model's figures (clouds.wgsl), chosen by eye; Cover's thresholds and Color's exponent
-/// as measured against Studio (`clouds`, `clouds-horizon`: each Cover's clouded share of the views) on an
-/// install's volumes. r-object's own volumes ([`super::own`]) are ranked so that the same thresholds cut
-/// off a known share of them, so one set serves both.
-///
-/// Studio's views were taken by `r-object studio calibrate clouds` (2026-10-17) and `clouds-horizon` (2026-11-30):
-/// the scenes built by Luau through Studio's own MCP server in an unmodified Studio, and the viewport's pixels read
-/// with PrintWindow. The pictures are kept in the maintainers' `out/calibrate/clouds/` and `out/calibrate/clouds-horizon/`
-/// (86 and 82 files), not in the repository.
+/// The march's figures (clouds.wgsl), fitted together to the scene board's Studio recordings of Cover 0.6, 0.7 and 0.9 at
+/// noon (`sky/clouds-*`, two takes each) on an install's volumes, and checked on the recordings of Cover 0.6 and 0.9 at
+/// 17.8, which the fit never saw. Studio moves the detail along x from run to run and keeps the shape in place, so each
+/// take had its own place for the detail; here it stays at 0. `sky` and `spread` come from overcast skies instead, where
+/// a cloud shows its own light alone. The thresholds at Cover 0.3, 0.5 and 0.8 come from recordings of those Covers with
+/// the rest held. r-object's own volumes ([`super::own`]) are ranked evenly, so the same thresholds cut a share of them that
+/// rises with Cover too.
 pub const TUNING: Tuning = Tuning {
 	steps: 24.0,
-	detail: 0.13,
-	detail_scale: 1.0,
+	detail: 0.202,
+	detail_scale: 0.307,
 	jitter: 0.5,
 	cutoff: 0.02,
 	blend: 1.0,
-	sun: 1.0,
-	sky: 1.0,
-	ambient: 0.9,
-	shadow: 1.0,
-	sky_floor: 0.5,
-	sky_low: 1.0,
-	multiple: 0.35,
-	power: 1.2,
-	thresholds: [0.15, 0.33, 0.39, 0.59, 0.8],
-	extinction: 1.0,
+	sun: 0.083,
+	sky: 0.326,
+	spread: 0.0305,
+	shadow: 0.205,
+	thresholds: [0.05, 0.28, 0.351, 0.474, 0.7, 0.773],
+	extinction: 4.78,
 	density_power: 1.0,
 };
 
 /// The layer as clouds.wgsl has it: studs a unit, the planet's radius and the shell round its centre
-/// (in units), the shape volume's tile. Our own choice: a layer 6,000 to 14,000 studs up on a planet wide enough to
-/// bend it down to the horizon slowly, its pattern repeating every 100,000 studs.
+/// (in units), the shape volume's tile. Its proportions are measured ([`TUNING`]): against the height of its bottom,
+/// the layer is a quarter as thick, the pattern repeats every 8.8 and the planet's radius is 340. Its size is our own
+/// choice, the bottom 6,000 studs up.
 const STUDS: f32 = 4000.0;
-const PLANET: f32 = 1000.0;
-const BOTTOM: f32 = 1001.5;
-const TOP: f32 = 1003.5;
-const TILE: f32 = 25.0;
+const PLANET: f32 = 510.0;
+const BOTTOM: f32 = 511.5;
+const TOP: f32 = 511.882;
+const TILE: f32 = 13.16;
 /// The share of the sun's light the clouds leave however thick they are (`cloud-sun-cover`: 0.50-0.52
 /// of the light under any cloud thick enough, in Studio)
 const FLOOR: f32 = 0.5;
+/// The share of the cloud's depth that counts against the light on its way to the camera's place (the floor of
+/// `sky/clouds-0.9-0.3-clock-12` loses 0.88 of what it loses under a full cover)
+const CAST: f32 = 0.33;
 /// Steps through the layer along the light
 const STEPS: usize = 16;
 
@@ -51,7 +49,7 @@ const STEPS: usize = 16;
 /// clouds.wgsl's `cloud_field` reads it at its finest level
 fn field(volumes: &(CpuVolume, CpuVolume), p: glam::Vec3, tuning: &Tuning) -> f32 {
 	let (shape, detail) = volumes;
-	shape.sample(glam::Vec3::new(p.x / TILE, p.z / TILE, p.y)) + tuning.detail * (detail.sample(p * tuning.detail_scale) * 2.0 - 1.0)
+	shape.sample(glam::Vec3::new(p.x / TILE, p.z / TILE, p.y)) + tuning.detail * (detail.sample(glam::Vec3::new(p.x, p.y * (TOP - BOTTOM), p.z) * tuning.detail_scale) * 2.0 - 1.0)
 }
 
 /// The share of the sun's (or moon's) light Terrain Clouds take off for a camera at `camera` (studs)
@@ -90,6 +88,6 @@ pub fn sun_cover(assets: &r_object_assets::Assets, camera: glam::Vec3, towards: 
 		let p = glam::Vec3::new(point.x, (point.length() - BOTTOM) / (TOP - BOTTOM), point.z);
 		depth += (threshold - field(volumes, p, &tuning)).max(0.0) * step;
 	}
-	let through = (-density * 40.0 * depth * tuning.shadow).exp();
+	let through = (-density * 40.0 * depth * CAST).exp();
 	(1.0 - FLOOR) * (1.0 - through)
 }

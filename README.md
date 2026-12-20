@@ -103,7 +103,7 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 Current limitations:
 - **No smooth terrain or water:** `Workspace.Terrain` geometry, water, and grass are skipped. Only Terrain `Clouds` are rendered.
 - **No layered clothing fitting:** `WrapLayer` and `WrapTarget` meshes render as their raw authored geometry rather than fitted to the character rig, and the render's warnings say so.
-- **Clouds:** Terrain `Clouds` use a generic volumetric model not calibrated to Studio ([docs/rendering.md](docs/rendering.md#clouds)).
+- **Clouds:** Terrain `Clouds` are fitted to Studio's pictures, but the fine detail along their edges stays in one place where Studio moves it ([docs/rendering.md](docs/rendering.md#clouds)).
 - **Parts not in this repository:** this repository is published from the maintainers' internal one (see [CONTRIBUTING.md](CONTRIBUTING.md#how-pull-requests-are-merged)), which keeps a few parts back:
   - `--collision` requires a collision-data decoder that is not included here, so builds of this repository reject collision views.
   - Calibration experiments that depend on private/unpublished assets are omitted ([docs/parity.md](docs/parity.md)).

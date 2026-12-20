@@ -756,13 +756,23 @@ fn cover_goes_from_a_sparse_sky_to_a_full_one() {
 }
 
 /// Clouds.Density: "This property controls the particulate density of clouds"; the guide: "lower values produce light,
-/// semi-translucent clouds, and higher values produce heavy, dark clouds".
+/// semi-translucent clouds, and higher values produce heavy, dark clouds". How much the clouds change the sky doesn't tell:
+/// denser clouds are darker, so they change a blue sky less (the scene board's Studio takes: Cover 1, Density 1 at noon is
+/// 155, 165, 189 over the sky, where Cover 0.9, Density 0.3 is 168, 178, 198).
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Clouds
 #[test]
-fn denser_clouds_hide_more_of_the_sky() {
+fn denser_clouds_are_heavier_and_darker() {
 	let views = studio();
-	let hidden = [0.0f32, 0.05, 0.3, 1.0].map(|density| cloud_share(&views, &[("Cover", 0.8f32.into()), ("Density", density.into())])[1]);
-	assert!(hidden[0] < 1.0 && hidden.windows(2).all(|pair| pair[1] > pair[0] + 0.5), "{hidden:?}");
+	let mean = |pixels: &[[f32; 3]]| [0, 1, 2].map(|channel| pixels.iter().map(|pixel| pixel[channel]).sum::<f32>() / pixels.len() as f32);
+	let [none, thin, some, dense] = [0.0f32, 0.05, 0.3, 1.0].map(|density| mean(&cloud_picture(&views, &cloudy(&views, "Terrain", Some(&[("Cover", 0.8f32.into()), ("Density", density.into())]), vec![]))));
+	let clear = mean(&cloud_picture(&views, &cloudy(&views, "Terrain", None, vec![])));
+	assert!((0..3).all(|channel| (none[channel] - clear[channel]).abs() < 1.0), "Density 0 {none:?}, no clouds {clear:?}");
+	// semi-translucent when thin: the blue sky shows through, which it doesn't through heavy clouds
+	let blue = |[r, _, b]: [f32; 3]| b - r;
+	assert!(blue(thin) > blue(dense) + 10.0, "Density 0.05 {thin:?}, 1 {dense:?}");
+	// dark when heavy
+	let level = |pixel: [f32; 3]| pixel.iter().sum::<f32>() / 3.0;
+	assert!(level(dense) < level(some) - 1.0, "Density 0.3 {some:?}, 1 {dense:?}");
 }
 
 /// environment/clouds: "While you can place this object anywhere for organization or replication purposes, clouds only render if you
