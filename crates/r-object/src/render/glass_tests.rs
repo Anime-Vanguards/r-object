@@ -1,6 +1,6 @@
 //! Glass (notes/materials.md "Glass"): the sky it reflects by its own Fresnel whatever EnvironmentSpecularScale and tinted
-//! by its colour, the light opaque Glass gives up at grazing angles, its Reflectance's mirror image whatever the light, the
-//! sky in place of a Glass MeshPart's vertex alpha, the push off the view's axis, and no refraction below graphics quality
+//! by its colour, the light opaque Glass gives up at grazing angles, its Reflectance's mirror image whatever the light, a
+//! Glass MeshPart's vertex alpha and colours, the push off the view's axis, and no refraction below graphics quality
 //! level 16. Each scene has a uniform white or black Sky of its own (8 x 8 file faces), so nothing waits on Roblox's
 //! built-in textures. The refraction is held to recordings maintainers made with our own automation tool
 //! (studio-automation) of a Roblox Studio 0.751.0.7511587 client at identity 2, 512 x 348, under a black sky (a built-in
@@ -322,7 +322,12 @@ fn glass_moves_what_is_behind_it_off_axis_and_only_from_quality_16() {
 
 /// A 4 x 4 stud quad facing the camera, a MeshPart of one vertex alpha at `z`, with an empty SurfaceAppearance or none.
 fn sheet(bench: &Bench, model: &mut ModelBuilder, name: &str, z: f32, material: u32, color: [u8; 3], transparency: f32, alpha: u8, appearance: bool) {
-	let mesh = bench.file(&format!("sheet-{alpha}.mesh"), &super::vertex_colour_tests::quad_mesh([255, 255, 255, alpha]));
+	tinted_sheet(bench, model, name, z, material, color, transparency, [255, 255, 255, alpha], appearance);
+}
+
+/// The same of one vertex colour.
+fn tinted_sheet(bench: &Bench, model: &mut ModelBuilder, name: &str, z: f32, material: u32, color: [u8; 3], transparency: f32, vertex: [u8; 4], appearance: bool) {
+	let mesh = bench.file(&format!("sheet-{vertex:?}.mesh").replace([' ', ',', '[', ']'], "-"), &super::vertex_colour_tests::quad_mesh(vertex));
 	let part = model.part(&PartSpec { class: "MeshPart", name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, z)), size: Vec3::new(4.0, 4.0, 0.05), color, material, transparency, cast_shadow: false, ..Default::default() });
 	model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
 	model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
@@ -377,4 +382,35 @@ fn glass_under_a_surface_appearance_draws_before_what_else_is_see_through() {
 	}
 	let (behind, before) = (drawn(SMOOTH_PLASTIC, SMOOTH_PLASTIC, 2.0), drawn(SMOOTH_PLASTIC, SMOOTH_PLASTIC, -2.0));
 	assert!((0..3).any(|c| (behind[c] - before[c]).abs() > 10.0), "SmoothPlastic sorts with the sheet: behind {behind:?}, in front {before:?}");
+}
+
+/// A Glass MeshPart's vertex alpha a scales its opacity: at Transparency T it draws as at 1 - (1 - T) a, at alpha 0 not at all.
+/// Before, the sky showed in 1 - a of its place, over whatever was behind it.
+#[test]
+fn glass_fades_by_its_vertex_alpha() {
+	let bench = Bench::new("vertex-alpha");
+	let drawn = |transparency: f32, alpha: u8| before_a_wall(&bench, |model| sheet(&bench, model, "Sheet", 0.0, GLASS, [170, 220, 150], transparency, alpha, false));
+	let wall = before_a_wall(&bench, |_| {});
+	for transparency in [0.05, 0.3, 0.7] {
+		let clear = drawn(transparency, 0);
+		assert!((0..3).all(|c| (clear[c] - wall[c]).abs() <= 1.0), "Transparency {transparency}, alpha 0: {clear:?} against the wall's {wall:?}");
+		for alpha in [64u8, 128, 230] {
+			let (faded, as_clear) = (drawn(transparency, alpha), drawn(1.0 - (1.0 - transparency) * alpha as f32 / 255.0, 255));
+			assert!((0..3).all(|c| (faded[c] - as_clear[c]).abs() <= 1.0), "Transparency {transparency}, alpha {alpha}: {faded:?} against {as_clear:?}");
+		}
+	}
+	// at Transparency 0 it has only its own last picture behind it, and a coloured one goes dark
+	let settled = drawn(0.0, 100);
+	assert!(settled.iter().all(|level| *level < 60.0), "Transparency 0, alpha 100: {settled:?}");
+}
+
+/// A Glass MeshPart's vertex colours tint what shows through it, as stored. Before, they tinted its own light alone.
+#[test]
+fn glass_tints_by_its_vertex_colours() {
+	let bench = Bench::new("vertex-tint");
+	let drawn = |vertex: [u8; 4]| before_a_wall(&bench, |model| tinted_sheet(&bench, model, "Sheet", 0.0, GLASS, [255, 255, 255], 0.5, vertex, false));
+	let (white, red) = (drawn([255; 4]), drawn([255, 128, 0, 255]));
+	assert!((red[0] - white[0]).abs() <= 1.0, "the full channel passes: {red:?} against {white:?}");
+	assert!(red[1] < 0.9 * white[1] && red[1] > 5.0, "the half one dims: {red:?} against {white:?}");
+	assert!(red[2] < 0.5 * white[2], "the empty one stops: {red:?} against {white:?}");
 }

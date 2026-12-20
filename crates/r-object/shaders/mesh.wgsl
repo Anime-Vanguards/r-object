@@ -1479,7 +1479,11 @@ fn surface_alpha(input: VertexOutput) -> f32 {
 // atmosphere-explore's Neon tiles fade like any part), at most EXPOSED_CAP once exposed, before it
 // blends or the MSAA resolve averages it (transparent Neon at 7.84: neon-transparency)
 fn shade(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool) -> vec4<f32> {
-	var shaded = shade_surface(input, front_facing, occluded, is_decal);
+	return fade(input, shade_surface(input, front_facing, occluded, is_decal));
+}
+
+fn fade(input: VertexOutput, surface: vec4<f32>) -> vec4<f32> {
+	var shaded = surface;
 	if (frame.atmosphere.w > 0.0) {
 		shaded = vec4<f32>(atmosphere_fog(frame, faded_map, linear_sampler, input.world_position, shaded.rgb, 0.0), shaded.a);
 	} else if (frame.fog.z > 0.5) {
@@ -1499,9 +1503,10 @@ fn shade(input: VertexOutput, front_facing: bool, occluded: bool, is_decal: bool
 // drawn over it).
 @fragment
 fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	let shaded = shade(input, front_facing, true, false);
+	let surface = shade_surface(input, front_facing, true, false);
+	let shaded = fade(input, vec4<f32>(settled_glass(input, surface.rgb), surface.a));
 	let alpha = select(1.0, input.color.a, (instances[input.instance].flags.y & TEX_VERTEX_ALPHA) != 0u);
-	let color = glass_vertex_sky(input, shaded.rgb);
+	let color = glass_left_sky(input, shaded.rgb);
 	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))) * alpha, alpha);
 }
 
@@ -1650,10 +1655,23 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))), 1.0);
 }
 
-// A Glass MeshPart in the world shows the sky along the view in 1 - a of its place, a its FileMesh's vertex
-// alpha, whatever lies behind it (render::TEX_GLASS_VERTEX_SKY)
-fn glass_vertex_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
-	if ((instances[input.instance].flags.y & TEX_GLASS_VERTEX_SKY) == 0u || input.color.a >= 1.0) {
+// A Glass MeshPart in the world at Transparency 0 under a FileMesh vertex alpha a is Glass of Transparency 1 - a drawn with
+// the opaque parts, behind it nothing but its own last picture: it settles where that picture, tinted, and its own light make
+// it again (glass-order in Studio 0.751: green Glass at a 0.1 and 0.35 reads 5 / 12 / 5 and 2 / 5 / 2 before a wall and before
+// the sky alike, the light it adds the same in all three channels; white Glass, which passes all of it, keeps a grey that
+// depends on how long it has been drawn, so no more than GLASS_SETTLED is passed here)
+const GLASS_SETTLED: f32 = 0.97;
+fn settled_glass(input: VertexOutput, surface: vec3<f32>) -> vec3<f32> {
+	if ((instances[input.instance].flags.y & TEX_GLASS_VERTEX) == 0u || input.color.a >= 1.0) {
+		return surface;
+	}
+	let light = glass_light(1.0 - input.color.a, surface, glass_colour(input));
+	return light.own / (vec3<f32>(1.0) - min(light.passed, vec3<f32>(GLASS_SETTLED)));
+}
+
+// At a 0 it adds no light and passes all: it keeps whatever its place showed before, which a still cannot know; r-object shows the sky
+fn glass_left_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
+	if ((instances[input.instance].flags.y & TEX_GLASS_VERTEX) == 0u || input.color.a > 0.0) {
 		return color;
 	}
 	let view = normalize(input.world_position - frame.camera_position.xyz);
@@ -1662,7 +1680,7 @@ fn glass_vertex_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
 	if (frame.sky_specular_colour.w > 0.5) {
 		sky = textureSampleLevel(faded_map, linear_sampler, view, 0.0).rgb;
 	}
-	return mix(sky, color, input.color.a);
+	return sky;
 }
 
 // a decal's opacity, 1 - Transparency times its texel's alpha, stops at 1 (vfx-decal-negative)
@@ -1796,10 +1814,53 @@ fn glass_reflection(t: f32) -> f32 {
 	return GLASS_REFLECTION * min(0.5, max(1.0 - t, 0.0));
 }
 
+// Glass's own light at Transparency `t` (its lit `surface`, as shading it just left it, its reflection and highlight), and
+// the share of what is behind it that it passes, `c` its tint
+struct GlassLight {
+	own: vec3<f32>,
+	passed: vec3<f32>,
+}
+
+fn glass_light(t: f32, surface: vec3<f32>, c: vec3<f32>) -> GlassLight {
+	let grazing = (1.0 - glass_facing) * (1.0 - glass_facing);
+	// what it passes loses F = GLASS_FRESNEL (1 - T²) (1 - n·v)²; the sky it reflects is glass_reflection(T) (1 - n·v)²
+	let fresnel = GLASS_FRESNEL * grazing * max(1.0 - t * t, 0.0);
+	let reflected = glass_reflection(t) * grazing;
+	var light: GlassLight;
+	if (t >= 0.5) {
+		let tint = mix(c, vec3<f32>(1.0), saturate(2.0 * t - 1.0));
+		light.own = reflected * glass_sky + glass_glint;
+		light.passed = (1.0 - fresnel) * tint;
+	} else {
+		// the surface's light by (1 - 2T)², the sky's diffuse light on it by a further 1 - 2T, its sky
+		// specular by 1 - 2T, its Reflectance's mirror image by (1 - 2T)^GLASS_MIRROR_FADE (glass-client
+		// "fresnel": the sky specular a black Ball's middle shows at EnvironmentSpecularScale 1 falls as
+		// 1 - 2T, a white one's light under flat Ambient as (1 - 2T)²; "reflectance": lavender cubes at
+		// Transparency 0.1 and 0.3 keep 0.89 and 0.43 of the mirror image at 0)
+		let cover = (1.0 - 2.0 * t) * (1.0 - 2.0 * t);
+		let body = surface - glass_glint - glass_specular - glass_mirror - glass_reflected;
+		let shown = cover * max(body - 2.0 * t * glass_sky_diffuse, vec3<f32>(0.0));
+		light.own = shown + (1.0 - 2.0 * t) * glass_specular + pow(1.0 - 2.0 * t, GLASS_MIRROR_FADE) * glass_mirror + reflected * glass_sky + glass_glint;
+		light.passed = 2.0 * t * (1.0 - fresnel) * c;
+	}
+	return light;
+}
+
+// What Glass tints the scene behind it by: its colour, and on a MeshPart its FileMesh's vertex colour as stored
+// (glass-order in Studio 0.751: 28 panels before a wall miss by 1.8 of 255 on average so, by 4.0 with it squared)
+fn glass_colour(input: VertexOutput) -> vec3<f32> {
+	let instance = instances[input.instance];
+	return sqrt(instance.color.rgb) * select(vec3<f32>(1.0), input.color.rgb, (instance.flags.y & TEX_VERTEX_TINT) != 0u);
+}
+
 @fragment
 fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let instance = instances[input.instance];
-	let t = 1.0 - instance.color.a;
+	var t = 1.0 - instance.color.a;
+	if (t < 1.0 && (instance.flags.y & TEX_GLASS_VERTEX) != 0u) {
+		// a MeshPart's FileMesh vertex alpha scales its opacity (glass-order in Studio 0.751: at alpha 0 the wall behind it as it is)
+		t = 1.0 - instance.color.a * input.color.a;
+	}
 	// shading the surface leaves its normal, reflection and glint (glass_normal and the rest)
 	// (unfogged: the finished colour takes the fog below)
 	let surface = shade_surface(input, front_facing, false, false);
@@ -1866,7 +1927,7 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	}
 	let behind = textureSampleLevel(scene_color, linear_sampler, uv, 0.0);
 	let d = behind.rgb * behind.rgb;
-	let c = sqrt(instance.color.rgb);
+	let c = glass_colour(input);
 	if ((frame.counts.w & 8u) != 0u) {
 		// a ViewportFrame's world (frame.counts.w bit 4), whose Glass Roblox draws at its lowest quality: nothing
 		// moves (bit 3), and in display values its lit surface at 1 - 2T, premultiplied before the square root
@@ -1880,25 +1941,8 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		let tint = mix(c, vec3<f32>(1.0), saturate(2.0 * byte - 1.0));
 		return vec4<f32>(sqrt(cover * max(surface.rgb, vec3<f32>(0.0)) + frame.ambient.w) + (1.0 - cover) * tint * behind.rgb, max(behind.a, cover));
 	}
-	let grazing = (1.0 - glass_facing) * (1.0 - glass_facing);
-	// what it passes loses F = GLASS_FRESNEL (1 - T²) (1 - n·v)²; the sky it reflects is glass_reflection(T) (1 - n·v)²
-	let fresnel = GLASS_FRESNEL * grazing * max(1.0 - t * t, 0.0);
-	let reflected = glass_reflection(t) * grazing;
-	var color: vec3<f32>;
-	if (t >= 0.5) {
-		let tint = mix(c, vec3<f32>(1.0), saturate(2.0 * t - 1.0));
-		color = (1.0 - fresnel) * tint * d + reflected * glass_sky + glass_glint;
-	} else {
-		// the surface's light by (1 - 2T)², the sky's diffuse light on it by a further 1 - 2T, its sky
-		// specular by 1 - 2T, its Reflectance's mirror image by (1 - 2T)^GLASS_MIRROR_FADE (glass-client
-		// "fresnel": the sky specular a black Ball's middle shows at EnvironmentSpecularScale 1 falls as
-		// 1 - 2T, a white one's light under flat Ambient as (1 - 2T)²; "reflectance": lavender cubes at
-		// Transparency 0.1 and 0.3 keep 0.89 and 0.43 of the mirror image at 0)
-		let cover = (1.0 - 2.0 * t) * (1.0 - 2.0 * t);
-		let body = surface.rgb - glass_glint - glass_specular - glass_mirror - glass_reflected;
-		let shown = cover * max(body - 2.0 * t * glass_sky_diffuse, vec3<f32>(0.0));
-		color = shown + (1.0 - 2.0 * t) * glass_specular + pow(1.0 - 2.0 * t, GLASS_MIRROR_FADE) * glass_mirror + 2.0 * t * (1.0 - fresnel) * c * d + reflected * glass_sky + glass_glint;
-	}
+	let light = glass_light(t, surface.rgb, c);
+	var color = light.own + light.passed * d;
 	// Glass fades into the Atmosphere or the fog as any part does, with its tint, reflection and highlight (a Glass Ball at T 0.8 in
 	// a fog from 0.8 to 18 studs all but vanishes: pairs/row31, studio-automation sim-53d9d2c)
 	if (frame.atmosphere.w > 0.0) {
@@ -1906,7 +1950,6 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	} else if (frame.fog.z > 0.5) {
 		color = linear_fog(frame, input.world_position, color, 0.0);
 	}
-	color = glass_vertex_sky(input, color);
 	// at most EXPOSED_CAP once exposed, as every surface (`shade`)
 	color = clamp(color, vec3<f32>(0.0), vec3<f32>(EXPOSED_CAP / frame.environment.z));
 	return vec4<f32>(sqrt(color), max(behind.a, saturate(1.0 - 2.0 * t)));
