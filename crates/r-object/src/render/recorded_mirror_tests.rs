@@ -45,7 +45,7 @@ fn surfaces_mirror_the_sky_of_the_last_light_before_dusk() {
 /// seen at a cosine of 0.6; black ball, left of its middle, seen at a cosine of 0.35; black ball, right of its middle, seen
 /// at a cosine of 0.35. Recording: automation/3d-light/lane-sky-balls-clock-18-latitude-0/2026-12-20-142802-bae514
 /// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-#[ignore = "known failing: 3 of 8 differ: [1914,821] [49.6, 26.4, 8.0], Studio [48.1, 28.4, 9.9]; [1918,899] [34.9, 26.1, 9.4], Studio [31.8, 25.4, 9.0]"]
+#[ignore = "known failing: 3 of 8 differ: [1918,899] [35.0, 26.3, 10.0], Studio [31.8, 25.4, 9.0]; [1612,776] [41.2, 25.8, 8.0], Studio [39.1, 25.0, 7.0]"]
 #[test]
 fn surfaces_mirror_the_sky_of_dusk() {
 	DUSK.shows(&[
@@ -67,7 +67,7 @@ fn surfaces_mirror_the_sky_of_dusk() {
 /// middle, seen at a cosine of 0.35. Recording:
 /// automation/3d-light/lane-sky-balls-clock-19-latitude-0/2026-12-20-142951-b34a01 (studio-automation, take 1 read). Needs
 /// Roblox's default sky from an install.
-#[ignore = "known failing: 5 of 8 differ: [1905,787] [6.0, 5.0, 12.6], Studio [8.4, 6.8, 15.7]; [1914,821] [9.0, 6.0, 17.2], Studio [12.9, 8.4, 23.0]"]
+#[ignore = "known failing: 5 of 8 differ: [1905,787] [6.1, 5.0, 12.7], Studio [8.4, 6.8, 15.7]; [1914,821] [9.0, 6.0, 17.2], Studio [12.9, 8.4, 23.0]"]
 #[test]
 fn surfaces_mirror_the_sky_of_the_evening() {
 	THE_EVENING.shows(&[
@@ -108,7 +108,7 @@ fn surfaces_mirror_the_sky_of_midnight() {
 /// seen at a cosine of 0.6; black ball, left of its middle, seen at a cosine of 0.35; black ball, right of its middle, seen
 /// at a cosine of 0.35. Recording: automation/3d-light/lane-sky-balls-clock-5-5-latitude-0/2026-12-20-142208-8bc257
 /// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-#[ignore = "known failing: 5 of 8 differ: [1905,787] [21.9, 19.3, 12.9], Studio [23.7, 21.1, 15.8]; [1914,821] [30.9, 22.6, 17.2], Studio [35.7, 25.3, 22.2]"]
+#[ignore = "known failing: 5 of 8 differ: [1905,787] [21.9, 19.3, 12.9], Studio [23.7, 21.1, 15.8]; [1914,821] [31.1, 22.6, 17.2], Studio [35.7, 25.3, 22.2]"]
 #[test]
 fn surfaces_mirror_the_sky_of_dawn() {
 	DAWN.shows(&[

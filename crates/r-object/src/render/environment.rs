@@ -779,33 +779,27 @@ const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 14] = [
 	(24.0, [0.2, 0.203, 0.202], [0.102, 0.101, 0.102]),
 ];
 
-/// The tint of the sky as surfaces take it, its light on them and what they reflect, by ClockTime: [`SKY_TINT`]'s rows
-/// before the drawn sky's were measured again. What surfaces show at night and dusk was fitted over these rows, so they
-/// stay until that is measured again too.
-/// The colour above the horizon at 18.3 is our own automation
-/// tool's (studio-automation sim-53d9d2c, the scene board's sky/default-18.3 and sky/default-12 from one camera): between
-/// 18.25 and 18.5 Studio's red and green above the horizon fall faster than the line between them, the sky drawn 1.4 to 2.1
-/// of 255 too red at 18.3 with it; at this point the scene draws 83 % fewer pixels past the board's rule, and the three
-/// lights scenes at 18.3 from another camera 18 % fewer, their sky within 0.6 above (below the horizon as before). The point
-/// at 3 o'clock likewise (sun/clock-3-sky against sun/clock-12-sky): the line from 2 to 4 drew the sky near the horizon too
-/// blue and above it too dark (R and G 10-15 % under Studio's, blue 10 % over); with it the four night scenes at 2.84 to
-/// 3.31 draw 376,000 -> 122,000 pixels past the rule (the point picked of three by all four). The night's points too (the
-/// board's 144 scenes at 19.4 to 2.5 o'clock, the sky's colours scaled in the sky pass alone): the colour above the horizon
-/// 6 % up at 19.5 to 21 and at 2 (21 o'clock's 5 scenes 252,000 -> 55,000 pixels past the rule, 2 matching; 19.5's 4
-/// 342,000 -> 259,000; 2's 5 88,000 -> 68,000) but not at midnight, where it drew the sky seen upwards 6 times the pixels;
-/// the colour below it 3 % up at 23 and midnight (midnight's 124 scenes 4.0 -> 3.2 million, 11 matching where none did).
-const SURFACE_TINT: [(f32, [f32; 3], [f32; 3]); 30] = [
+/// The tint of the sky as surfaces take it, its light on them and what distant surfaces fade into, by ClockTime. Fitted to
+/// our own automation tool's recordings (studio-automation sim-53d9d2c, the scene board's scenes from 17:30 to 6:30): for
+/// 106 of them, how much sky light an upward face needs for the recording's mean over the tiles it lights, and how much a
+/// side face needs; a side face takes both halves of the sky alike, 0.94, 0.91 and 0.93 (red, green, blue) of the light
+/// above the horizon per unit of the light below it. 52 more were held out, picked by a seeded draw before any was looked
+/// at. The rows at 17:30 to 17:52, 6:15 to 6:30 and midnight are kept as they were; the others were added one at a time,
+/// each only where leaving a clock's scenes out of the fit showed it lowers their miss by 3 % or more, which gave the six at
+/// 18:00, 18:18, 23:00, 4:30, 5:30 and 6:00. Against the 30 rows before, with what surfaces mirror following the drawn
+/// sky: the board's 407 scenes from 17:30 to 6:30 draw 12 % less past the rule (54 matching, 37 before, none lost); the
+/// held-out ones 7 % less (6 matching, 3 before).
+/// Unsure: blue is too flat from 4:30 to 5:30, too dark around 5:00 (by 2.5 of 255 in atmosphere/fuzz-00 at 5:04, held
+/// out, and 1.9 in particles/fuzz-12 at 5:06): only one fitting scene is near, so no row was added there. The 18:00 row is
+/// pulled up by the scenes at 17:54, as no fitting scene shows lit ground at 18:00 (the technology scenes were left out:
+/// most of their pixels miss for another reason), and sun/clock-18-sky, held out, is 1.7 of 255 too red with it. These
+/// three draw more past the rule than before, and the board's atmosphere scenes 0.8 % more. Below the horizon only side
+/// faces measure the light, as upward faces don't take it.
+const SURFACE_TINT: [(f32, [f32; 3], [f32; 3]); 15] = [
 	(0.0, [0.202, 0.202, 0.202], [0.096, 0.096, 0.096]),
-	(2.0, [0.156, 0.156, 0.156], [0.162, 0.162, 0.162]),
-	(3.0, [0.122, 0.126, 0.116], [0.199, 0.199, 0.202]),
-	(4.0, [0.086, 0.086, 0.084], [0.207, 0.207, 0.278]),
-	(4.5, [0.123, 0.124, 0.139], [0.271, 0.238, 0.284]),
-	(5.0, [0.159, 0.163, 0.192], [0.334, 0.267, 0.291]),
-	(5.25, [0.227, 0.202, 0.143], [0.365, 0.283, 0.295]),
-	(5.5, [0.294, 0.246, 0.099], [0.397, 0.297, 0.296]),
-	(5.75, [0.295, 0.248, 0.097], [0.348, 0.248, 0.297]),
-	(6.0, [0.296, 0.249, 0.099], [0.296, 0.197, 0.296]),
-	(6.125, [0.473, 0.436, 0.322], [0.473, 0.398, 0.472]),
+	(4.5, [0.193, 0.155, 0.139], [0.267, 0.261, 0.272]),
+	(5.5, [0.327, 0.258, 0.143], [0.414, 0.313, 0.294]),
+	(6.0, [0.334, 0.273, 0.137], [0.336, 0.221, 0.302]),
 	(6.25, [0.649, 0.624, 0.549], [0.649, 0.598, 0.647]),
 	(6.375, [0.830, 0.816, 0.774], [0.830, 0.802, 0.829]),
 	(6.5, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
@@ -813,17 +807,9 @@ const SURFACE_TINT: [(f32, [f32; 3], [f32; 3]); 30] = [
 	(17.625, [0.879, 0.830, 0.786], [0.851, 0.830, 0.802]),
 	(17.75, [0.751, 0.649, 0.571], [0.700, 0.649, 0.598]),
 	(17.875, [0.627, 0.473, 0.358], [0.547, 0.473, 0.398]),
-	(18.0, [0.500, 0.296, 0.143], [0.398, 0.296, 0.197]),
-	(18.25, [0.193, 0.143, 0.102], [0.322, 0.222, 0.272]),
-	(18.3, [0.112, 0.109, 0.110], [0.317, 0.217, 0.277]),
-	(18.5, [0.092, 0.093, 0.092], [0.296, 0.196, 0.296]),
-	(18.75, [0.094, 0.095, 0.094], [0.297, 0.197, 0.297]),
-	(19.0, [0.101, 0.102, 0.101], [0.297, 0.196, 0.297]),
-	(19.5, [0.114, 0.117, 0.114], [0.297, 0.197, 0.297]),
-	(20.0, [0.127, 0.129, 0.127], [0.296, 0.196, 0.296]),
-	(21.0, [0.145, 0.145, 0.145], [0.197, 0.197, 0.197]),
-	(22.0, [0.162, 0.162, 0.162], [0.162, 0.162, 0.162]),
-	(23.0, [0.184, 0.184, 0.184], [0.130, 0.130, 0.130]),
+	(18.0, [0.590, 0.328, 0.190], [0.393, 0.354, 0.212]),
+	(18.3, [0.161, 0.143, 0.125], [0.325, 0.213, 0.304]),
+	(23.0, [0.241, 0.212, 0.205], [0.152, 0.171, 0.200]),
 	(24.0, [0.202, 0.202, 0.202], [0.096, 0.096, 0.096]),
 ];
 
