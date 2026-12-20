@@ -10,7 +10,8 @@
 //! upright sheet by the share of the voxel's side it covers (`Filler::sheet_share`), a leaning one by the larger of that and
 //! the share of the cross-section it covers seen from above, by area ([`Slant`]); a SpecialMesh as
 //! the shape it draws in its mesh's box. Parts side by side add up (their union, kept per stud of the
-//! cross-section). MeshParts, FileMesh SpecialMeshes, unions and parts without CastShadow do not count.
+//! cross-section); beside a sheet the voxel fills by the larger of that union and the sheets' side share
+//! ([`Cover`]). MeshParts, FileMesh SpecialMeshes, unions and parts without CastShadow do not count.
 //! Surfaces read it trilinearly between voxel centres 6 studs along their normal (shaders/mesh.wgsl).
 //! A second channel carries the sun's light through the voxels from their neighbours towards the sun
 //! ([`propagate_sun`]; upright sheets fill it as a whole share where their top edge stands): what shades the sun where
@@ -803,6 +804,21 @@ impl Filler {
 	/// The share of each stud cell of the voxel at `corner` (its minimum) the part fills, cell
 	/// (i, k) at i + CELLS k; an upright sheet fills `top` of its share in the voxel its top edge stands in.
 	fn cells(&self, corner: Vec3A, top: f32) -> [f32; CELLS * CELLS] {
+		let cells = self.footprint(corner);
+		// an upright sheet's share where it is more than its coverage, over the whole cross-section
+		let side = self.side(&cells, corner, top);
+		if side > 0.0 { [side; CELLS * CELLS] } else { cells }
+	}
+
+	/// What an upright sheet covers of the voxel's side ([`Filler::sheet_share`]) where it is more than its `footprint`
+	/// seen from above, else 0.
+	fn side(&self, footprint: &[f32; CELLS * CELLS], corner: Vec3A, top: f32) -> f32 {
+		let sheet = self.sheet_share(corner, top);
+		if sheet > footprint.iter().sum::<f32>() / (CELLS * CELLS) as f32 { sheet } else { 0.0 }
+	}
+
+	/// The share of each stud of the voxel's cross-section the part covers, seen from above.
+	fn footprint(&self, corner: Vec3A) -> [f32; CELLS * CELLS] {
 		let mut cells = [0.0f32; CELLS * CELLS];
 		let cell = VOXEL / CELLS as f32;
 		match self.fill {
@@ -884,11 +900,6 @@ impl Filler {
 				Some(false) => {}
 				None => cells = self.sampled(shape, factor, corner),
 			},
-		}
-		// an upright sheet's share where it is more than its coverage, over the whole cross-section
-		let sheet = self.sheet_share(corner, top);
-		if sheet > cells.iter().sum::<f32>() / (CELLS * CELLS) as f32 {
-			cells = [sheet; CELLS * CELLS];
 		}
 		cells
 	}
@@ -2295,7 +2306,8 @@ impl Blocks {
 /// never recompute [`Slant::cells`] or [`Filler::sheet_share`].
 #[derive(Clone, Copy)]
 enum CachedCells {
-	Uniform(f32),
+	/// The footprint, and the side share, which is the larger
+	Side([f32; CELLS * CELLS], f32),
 	Cells([f32; CELLS * CELLS]),
 }
 
@@ -2428,7 +2440,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 						if sky_share > 0.0 {
 							sky.push((voxel, sky_share));
 							if sky_share < 1.0 - 1e-6 {
-								sky_cache.push(if sky_uniform { CachedCells::Uniform(sky_sheet) } else { CachedCells::Cells(slant_hit.unwrap().0) });
+								sky_cache.push(if sky_uniform { CachedCells::Side(slant_hit.map_or([0.0; CELLS * CELLS], |(cells, _)| cells), sky_sheet) } else { CachedCells::Cells(slant_hit.unwrap().0) });
 							}
 							if want_sun {
 								record_sun(&mut sun, &mut sun_changed, &mut sun_share_changed, voxel, geom_share, sky_share, sky_sheet, sun_sheet, sky_uniform);
@@ -2542,7 +2554,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 						if sky_share > 0.0 {
 							sky.push((voxel, sky_share));
 							if sky_share < 1.0 - 1e-6 {
-								sky_cache.push(if sky_uniform { CachedCells::Uniform(sky_sheet) } else { CachedCells::Cells(box_cells.unwrap()) });
+								sky_cache.push(if sky_uniform { CachedCells::Side(box_cells.unwrap_or([0.0; CELLS * CELLS]), sky_sheet) } else { CachedCells::Cells(box_cells.unwrap()) });
 							}
 							if want_sun {
 								record_sun(&mut sun, &mut sun_changed, &mut sun_share_changed, voxel, geom_share, sky_share, sky_sheet, sun_sheet, sky_uniform);
@@ -2579,74 +2591,73 @@ fn voxels(filler: &Filler, min: Vec3, dims: [usize; 3], top: f32) -> Vec<(u32, f
 
 /// Several parts covering a voxel in part, combined per cell: its transmission's factor.
 fn partial_cover(voxel: usize, group: impl Iterator<Item = usize>, fillers: &[Filler], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
-	let mut cells = [1.0f32; CELLS * CELLS];
+	let mut cover = Cover::OPEN;
 	for number in group {
-		let filler = &fillers[number];
-		for (cell, share) in cells.iter_mut().zip(filler.cells(corner(voxel, min, dims), top)) {
-			*cell *= 1.0 - (share * filler.opacity).min(1.0);
-		}
+		cover.part(&fillers[number], corner(voxel, min, dims), top);
 	}
-	cells.iter().sum::<f32>() / (CELLS * CELLS) as f32
+	cover.through()
+}
+
+/// What the parts sharing a voxel let through so far: of each stud of its cross-section seen from above (their union), and past
+/// the upright sheets seen from the side, the share each covers of the voxel's side where that is the more. The voxel passes
+/// the less of the two, as a sheet alone does. The scene board's two rooms say so (studio-automation sim-53d9d2c,
+/// composite/room-* and lighting-style/room-Future-*: walls half a stud thick up to a roof in the same voxel): counted one on
+/// top of the other, a wall's 0.35 over the half the roof leaves open, the lower half of the rooms had 0.8 of the daylight
+/// Studio has there.
+#[derive(Clone, Copy)]
+struct Cover {
+	cells: [f32; CELLS * CELLS],
+	side: f32,
+}
+
+impl Cover {
+	const OPEN: Cover = Cover { cells: [1.0; CELLS * CELLS], side: 1.0 };
+
+	#[inline]
+	fn add(&mut self, footprint: &[f32; CELLS * CELLS], side: f32, opacity: f32) {
+		for (cell, share) in self.cells.iter_mut().zip(footprint) {
+			*cell *= 1.0 - (share * opacity).min(1.0);
+		}
+		self.side *= 1.0 - (side * opacity).min(1.0);
+	}
+
+	fn part(&mut self, filler: &Filler, corner: Vec3A, top: f32) {
+		let footprint = filler.footprint(corner);
+		self.add(&footprint, filler.side(&footprint, corner, top), filler.opacity);
+	}
+
+	#[inline]
+	fn through(&self) -> f32 {
+		(self.cells.iter().sum::<f32>() / (CELLS * CELLS) as f32).min(self.side)
+	}
 }
 
 /// Combines a shared partial voxel's fillers using cached cell arrays where available (avoiding
 /// recomputing [`Slant::cells`] or [`Filler::sheet_share`]).
 #[inline]
-fn apply_cached(cells: &mut [f32; CELLS * CELLS], opacity: f32, cached: CachedCells) {
+fn apply_cached(cover: &mut Cover, opacity: f32, cached: &CachedCells) {
 	match cached {
-		CachedCells::Uniform(share) => {
-			let factor = 1.0 - (share * opacity).min(1.0);
-			for cell in cells.iter_mut() {
-				*cell *= factor;
-			}
-		}
-		CachedCells::Cells(shares) => {
-			for (cell, share) in cells.iter_mut().zip(shares) {
-				*cell *= 1.0 - (share * opacity).min(1.0);
-			}
-		}
+		CachedCells::Side(footprint, side) => cover.add(footprint, *side, opacity),
+		CachedCells::Cells(footprint) => cover.add(footprint, 0.0, opacity),
 	}
 }
 
 fn partial_cover_cached(voxel: usize, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
-	let mut cells = [1.0f32; CELLS * CELLS];
-	let mut at = None;
+	let mut cover = Cover::OPEN;
 	for &(_, number, _, cache_idx) in group {
-		let filler = &fillers[number as usize];
-		if cache_idx != u32::MAX {
-			apply_cached(&mut cells, filler.opacity, builds[number as usize].sky_cache[cache_idx as usize]);
-		} else {
-			let c = *at.get_or_insert_with(|| corner(voxel, min, dims));
-			for (cell, share) in cells.iter_mut().zip(filler.cells(c, top)) {
-				*cell *= 1.0 - (share * filler.opacity).min(1.0);
-			}
-		}
+		apply_partial_entry(&mut cover, voxel, number as usize, cache_idx, fillers, builds, min, dims, top);
 	}
-	cells.iter().sum::<f32>() / (CELLS * CELLS) as f32
+	cover.through()
 }
 
 fn partial_cover_sun(voxel: usize, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], sun_top: f32) -> f32 {
-	let mut cells = [1.0f32; CELLS * CELLS];
-	let mut at = None;
-	let v = voxel as u32;
+	let mut cover = Cover::OPEN;
 	for &(_, number, share, cache_idx) in group {
-		if share >= 1.0 - 1e-6 {
-			continue;
-		}
-		let filler = &fillers[number as usize];
-		let build = &builds[number as usize];
-		if let Ok(pos) = build.sun_changed.binary_search_by_key(&v, |&(vox, _, _)| vox) {
-			apply_cached(&mut cells, filler.opacity, CachedCells::Uniform(build.sun_changed[pos].1));
-		} else if cache_idx != u32::MAX {
-			apply_cached(&mut cells, filler.opacity, build.sky_cache[cache_idx as usize]);
-		} else {
-			let c = *at.get_or_insert_with(|| corner(voxel, min, dims));
-			for (cell, share) in cells.iter_mut().zip(filler.cells(c, sun_top)) {
-				*cell *= 1.0 - (share * filler.opacity).min(1.0);
-			}
+		if share < 1.0 - 1e-6 {
+			apply_partial_sun_entry(&mut cover, voxel, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
 		}
 	}
-	cells.iter().sum::<f32>() / (CELLS * CELLS) as f32
+	cover.through()
 }
 
 /// A kept grid's propagated values and what made them, for a grid of its size built anew ([`full`]).
@@ -2723,30 +2734,31 @@ fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn apply_partial_entry(cells: &mut [f32; CELLS * CELLS], voxel: usize, number: usize, cache_idx: u32, fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], top: f32) {
+fn apply_partial_entry(cover: &mut Cover, voxel: usize, number: usize, cache_idx: u32, fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], top: f32) {
 	let filler = &fillers[number];
 	if cache_idx != u32::MAX {
-		apply_cached(cells, filler.opacity, builds[number].sky_cache[cache_idx as usize]);
+		apply_cached(cover, filler.opacity, &builds[number].sky_cache[cache_idx as usize]);
 	} else {
-		for (cell, share) in cells.iter_mut().zip(filler.cells(corner(voxel, min, dims), top)) {
-			*cell *= 1.0 - (share * filler.opacity).min(1.0);
-		}
+		cover.part(filler, corner(voxel, min, dims), top);
 	}
 }
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn apply_partial_sun_entry(cells: &mut [f32; CELLS * CELLS], voxel: usize, number: usize, cache_idx: u32, fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], sun_top: f32) {
+fn apply_partial_sun_entry(cover: &mut Cover, voxel: usize, number: usize, cache_idx: u32, fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], sun_top: f32) {
 	let filler = &fillers[number];
 	let build = &builds[number];
 	if let Ok(pos) = build.sun_changed.binary_search_by_key(&(voxel as u32), |&(vox, _, _)| vox) {
-		apply_cached(cells, filler.opacity, CachedCells::Uniform(build.sun_changed[pos].1));
+		// (its side share for the sun, over the footprint it has for the sky)
+		let footprint = match build.sky_cache.get(cache_idx as usize) {
+			Some(CachedCells::Side(footprint, _) | CachedCells::Cells(footprint)) => *footprint,
+			None => filler.footprint(corner(voxel, min, dims)),
+		};
+		cover.add(&footprint, build.sun_changed[pos].1, filler.opacity);
 	} else if cache_idx != u32::MAX {
-		apply_cached(cells, filler.opacity, build.sky_cache[cache_idx as usize]);
+		apply_cached(cover, filler.opacity, &build.sky_cache[cache_idx as usize]);
 	} else {
-		for (cell, share) in cells.iter_mut().zip(filler.cells(corner(voxel, min, dims), sun_top)) {
-			*cell *= 1.0 - (share * filler.opacity).min(1.0);
-		}
+		cover.part(filler, corner(voxel, min, dims), sun_top);
 	}
 }
 
@@ -2776,7 +2788,7 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 		const MULTI_BIT: u32 = 0x8000_0000;
 		let mut slot = vec![u32::MAX; count];
 		let mut singles: Vec<(u32, u32, f32, u32)> = Vec::new();
-		let mut multis: Vec<(u32, [f32; CELLS * CELLS])> = Vec::new();
+		let mut multis: Vec<(u32, Cover)> = Vec::new();
 		let mut sun_dirty_entries: Vec<(u32, u32, f32, u32)> = Vec::new();
 		for (number, build) in builds.iter().enumerate() {
 			let opacity = fillers[number].opacity;
@@ -2804,11 +2816,11 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 					} else if s < MULTI_BIT {
 						let (_, n0, _, c0) = singles[s as usize];
 						singles[s as usize].0 = u32::MAX;
-						let mut cells = [1.0f32; CELLS * CELLS];
-						apply_partial_entry(&mut cells, v, n0 as usize, c0, fillers, builds, min, dims, sky_top);
-						apply_partial_entry(&mut cells, v, number, cache_idx, fillers, builds, min, dims, sky_top);
+						let mut cover = Cover::OPEN;
+						apply_partial_entry(&mut cover, v, n0 as usize, c0, fillers, builds, min, dims, sky_top);
+						apply_partial_entry(&mut cover, v, number, cache_idx, fillers, builds, min, dims, sky_top);
 						slot[v] = MULTI_BIT | (multis.len() as u32);
-						multis.push((voxel, cells));
+						multis.push((voxel, cover));
 					} else {
 						apply_partial_entry(&mut multis[(s & !MULTI_BIT) as usize].1, v, number, cache_idx, fillers, builds, min, dims, sky_top);
 					}
@@ -2828,8 +2840,8 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 				transmission[voxel as usize] *= 1.0 - (share * fillers[number as usize].opacity).min(1.0);
 			}
 		}
-		for &(voxel, ref cells) in &multis {
-			transmission[voxel as usize] *= cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
+		for (voxel, cover) in &multis {
+			transmission[*voxel as usize] *= cover.through();
 		}
 		let sun_tx = if let Some(sun_top) = sun_top.filter(|_| any_sun_change) {
 			let mut sun_tx = transmission.clone();
@@ -2852,11 +2864,11 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 					} else if s < MULTI_BIT {
 						let (_, n0, _, c0) = singles[s as usize];
 						singles[s as usize].0 = u32::MAX;
-						let mut cells = [1.0f32; CELLS * CELLS];
-						apply_partial_sun_entry(&mut cells, v, n0 as usize, c0, fillers, builds, min, dims, sun_top);
-						apply_partial_sun_entry(&mut cells, v, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
+						let mut cover = Cover::OPEN;
+						apply_partial_sun_entry(&mut cover, v, n0 as usize, c0, fillers, builds, min, dims, sun_top);
+						apply_partial_sun_entry(&mut cover, v, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
 						slot[v] = MULTI_BIT | (multis.len() as u32);
-						multis.push((voxel, cells));
+						multis.push((voxel, cover));
 					} else {
 						apply_partial_sun_entry(&mut multis[(s & !MULTI_BIT) as usize].1, v, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
 					}
@@ -2867,8 +2879,8 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 					sun_tx[voxel as usize] *= 1.0 - (share * fillers[number as usize].opacity).min(1.0);
 				}
 			}
-			for &(voxel, ref cells) in &multis {
-				sun_tx[voxel as usize] *= cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
+			for (voxel, cover) in &multis {
+				sun_tx[*voxel as usize] *= cover.through();
 			}
 			Some(sun_tx)
 		} else {
@@ -4280,6 +4292,25 @@ pub(super) mod tests {
 		assert!((over(11.0) - 0.924).abs() < 0.01, "sheets 3 studs tall: {} below, 0.924 in the client", over(11.0));
 	}
 
+	/// Where a wall ends under a roof in one voxel, the larger of what they cover seen from above and the wall's side share fills it
+	/// ([`Cover`]): strips of roof over half of every voxel of a layer, beside walls half a stud thick that stand 2 studs into it, leave
+	/// 1 - (0.5 + 0.125 x 0.5) of the light, not the half the strips leave times the 0.65 the walls alone do.
+	#[test]
+	fn a_wall_under_a_roof_does_not_count_on_top_of_it() {
+		let mut parts = Vec::new();
+		for i in -3..3 {
+			let x = 4.0 * i as f32;
+			parts.push(Arc::new(block(Vec3::new(x, 10.0, -12.0), Vec3::new(x + 2.0, 10.5, 12.0))));
+			parts.push(Arc::new(block(Vec3::new(x + 2.0, 0.0, -12.0), Vec3::new(x + 2.5, 10.0, 12.0))));
+		}
+		let below = |parts: Vec<Arc<Part>>| at(&build(&Scene { parts, ..Default::default() }).unwrap(), Vec3::new(2.0, 6.0, 2.0));
+		let seen = |through: f32| 1.0 - (1.0 - through).powi(4);
+		let walls: Vec<Arc<Part>> = parts.iter().skip(1).step_by(2).cloned().collect();
+		assert!((below(walls.clone()) - seen(1.0 - SHEET / 2.0)).abs() < 0.01, "the walls alone: {}", below(walls));
+		let both = below(parts);
+		assert!((both - seen(1.0 - 0.5625)).abs() < 0.01, "under roof and walls: {both}, {} expected, {} one on top of the other", seen(1.0 - 0.5625), seen(0.5 * (1.0 - SHEET / 2.0)));
+	}
+
 	/// The light-grid fixture's "slant" in a Roblox client (0.747, 2026-12-02): rows of sheets 4 x 24, one in the middle of
 	/// each column of voxels, through the layer from 8 to 12 and leaning off upright, leave the floor under them as voxels
 	/// filled by the larger of the share of the voxel's side they cover (their height in it, thickness and all, 0.70 of it
@@ -5514,14 +5545,23 @@ pub(super) mod tests {
 					tx[voxel] *= 1.0 - (share * fillers[*number as usize].opacity).min(1.0);
 					continue;
 				}
-				let mut cells = [1.0f32; CELLS * CELLS];
+				// what the parts leave open seen from above, and what the sheets leave of the voxel's side: the less of the two
+				let mut above = [1.0f32; CELLS * CELLS];
+				let mut beside = 1.0f32;
 				for &(_, number, _) in group {
 					let filler = &fillers[number as usize];
-					for (cell, share) in cells.iter_mut().zip(ref_filler_cells(filler, corner(voxel, min, dims), top)) {
+					let at = corner(voxel, min, dims);
+					let covered = filler.slant.map_or_else(|| filler.footprint(at), |slant| ref_slant_cells(&slant, at));
+					for (cell, share) in above.iter_mut().zip(covered) {
 						*cell *= 1.0 - (share * filler.opacity).min(1.0);
 					}
+					let sheet = filler.sheet_share(at, top);
+					if sheet > covered.iter().sum::<f32>() / (CELLS * CELLS) as f32 {
+						beside *= 1.0 - (sheet * filler.opacity).min(1.0);
+					}
 				}
-				tx[voxel] *= cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
+				let open = above.iter().sum::<f32>() / (CELLS * CELLS) as f32;
+				tx[voxel] *= if beside < open { beside } else { open };
 			}
 			tx
 		}
