@@ -65,6 +65,21 @@ test('a scene seen through the Camera its place file holds needs an install like
 	}
 });
 
+test('a scene drawn at a GUI scale of its own needs an install like any scene lit by the default sky', () => {
+	const file = `static SCALED: Shot = Shot::installed_at_gui_scale("tags", [0.0, 50.0, 0.0], [0.0, 50.0, -40.0], 70.0, 3.0);\n\n/// Decides "e". ${NEEDS_SKY}\n#[test]\nfn tags_e() {\n\tSCALED.shows(&[]);\n}\n`;
+	const [tags] = sourceTests(file);
+	assert.equal(needsInstall(tags, file), true);
+	assert.throws(() => needsInstall({ ...tags, doc: 'Decides "e".' }, file), /does not say/);
+	const root = mkdtempSync(join(tmpdir(), 'installed-scaled-'));
+	try {
+		mkdirSync(join(root, 'crates/r-object/src/render'), { recursive: true });
+		writeFileSync(join(root, 'crates/r-object/src/render/tags_tests.rs'), file);
+		assert.deepEqual(modules(root, [['render::tags_tests', 'render/tags_tests.rs', 'world-gui']]), ['render::tags_tests']);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('without a comparison a passing test is not run, never a match; with one it is what the comparison found', () => {
 	const at = (t, pass, worst) => ({ path: `C:/checkout/${PATH}`, line: t.line + 1, pass, worst });
 	const blind = installCase(named(SUNLIT_A), SUNLIT_A, 'ok', null);

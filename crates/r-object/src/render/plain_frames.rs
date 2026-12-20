@@ -1,4 +1,5 @@
-//! A stand-in for r-interface in tests: it fills Frames with their BackgroundColor3 and draws nothing else, so that what r-object
+//! A stand-in for r-interface in tests: it fills Frames with their BackgroundColor3 at their BackgroundTransparency, each over what
+//! is under it, and draws nothing else, so that what r-object
 //! itself does with a SurfaceGui or BillboardGui (where it is, how large, how lit, over or under what) shows in a picture on a
 //! machine without r-interface. It ignores ClipsDescendants, so a GUI cut at its canvas is r-object's doing. What GUI objects look
 //! like, and what r-interface draws inside the surface, is r-interface's to test.
@@ -34,8 +35,8 @@ struct Sheet {
 }
 
 impl Sheet {
-	/// Fills the pixels whose middles are in `rect`.
-	fn fill(&mut self, rect: Rect, color: Color3) {
+	/// Fills the pixels whose middles are in `rect` with `color` at `alpha`, over what they hold (straight alpha, as the rows are).
+	fn fill(&mut self, rect: Rect, color: Color3, alpha: f32) {
 		let height = self.rows.len() / 4 / self.width;
 		let first = |low: f64, size: usize| ((low - 0.5).ceil().max(0.0) as usize).min(size);
 		let [left, top] = [first(rect[0], self.width), first(rect[1], height)];
@@ -43,7 +44,13 @@ impl Sheet {
 		for y in top..bottom {
 			for x in left..right {
 				let at = (y * self.width + x) * 4;
-				self.rows[at..at + 4].copy_from_slice(&[color.r, color.g, color.b, 1.0].map(|channel| (channel * 255.0).round() as u8));
+				let under = self.rows[at + 3] as f32 / 255.0;
+				let out = alpha + under * (1.0 - alpha);
+				let mut pixel = [color.r, color.g, color.b].map(|channel| channel * alpha);
+				for (channel, below) in pixel.iter_mut().zip(&self.rows[at..at + 3]) {
+					*channel = if out > 0.0 { (*channel + *below as f32 / 255.0 * under * (1.0 - alpha)) / out } else { 0.0 };
+				}
+				self.rows[at..at + 4].copy_from_slice(&[pixel[0], pixel[1], pixel[2], out].map(|channel| (channel * 255.0).round() as u8));
 			}
 		}
 	}
@@ -68,14 +75,17 @@ impl Sheet {
 			{
 				self.viewports.push([*number, rect[0] / self.scale, rect[1] / self.scale, (rect[2] - rect[0]) / self.scale, (rect[3] - rect[1]) / self.scale, 1.0]);
 			}
-			let seen = !matches!(frame.properties.get(&"BackgroundTransparency".into()), Some(Variant::Float32(transparency)) if *transparency >= 1.0);
-			if seen {
+			let alpha = match frame.properties.get(&"BackgroundTransparency".into()) {
+				Some(Variant::Float32(transparency)) => (1.0 - transparency).clamp(0.0, 1.0),
+				_ => 1.0,
+			};
+			if alpha > 0.0 {
 				let color = match frame.properties.get(&"BackgroundColor3".into()) {
 					Some(Variant::Color3(color)) => *color,
 					Some(Variant::Color3uint8(color)) => Color3::from(*color),
 					_ => Color3::new(1.0, 1.0, 1.0),
 				};
-				self.fill(rect, color);
+				self.fill(rect, color, alpha);
 				let past = [canvas[0] - rect[0], canvas[1] - rect[1], rect[2] - canvas[2], rect[3] - canvas[3]];
 				for (reach, past) in self.reach.iter_mut().zip(past) {
 					*reach = reach.max(past / self.scale);

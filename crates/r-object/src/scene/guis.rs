@@ -328,8 +328,8 @@ pub struct NameTag {
 	pub model: Ref,
 	/// Its canvas at each text size ([`NAME_SIZES`]), GUI pixels; the point over the head is its centre.
 	pub canvases: [[f32; 2]; 3],
-	/// What r-interface draws at each text size, without the bar then with it (when `health` is some): each
-	/// content and its FNV-1a.
+	/// What r-interface draws at each text size: the name, and (when `health` is some) the other [`TagPart`]s in their order.
+	/// Each content and its FNV-1a.
 	pub contents: Vec<(Arc<Vec<u8>>, u64)>,
 	/// Its text and the colour it is drawn in: white, or a player's TeamColor while on a team ([`tag_team`]).
 	pub text: String,
@@ -498,6 +498,19 @@ pub enum TagPart {
 	NameAndBar,
 	/// The bar alone (a client shows it within HealthDisplayDistance when the name is past its own).
 	Bar,
+	/// The bar without the strip its health fills, and that strip: what a fading bar is drawn in, one over the other. A client
+	/// fades each piece of the bar on its own, so the inside shows through the strip (automation/name-tags/world-name-tags/
+	/// 20261220T082631Z, a bar 46 % there over a black wall: (128, 121, 13) where a yellow (250, 235, 0) strip faded with its bar
+	/// reads 1 in blue).
+	BarFrame,
+	BarStrip,
+}
+
+impl TagPart {
+	/// What a tag with a bar, or without, is made of, in the order its contents are kept ([`NameTag::contents`]).
+	fn of(bar: bool) -> &'static [TagPart] {
+		if bar { &[TagPart::Name, TagPart::NameAndBar, TagPart::Bar, TagPart::BarFrame, TagPart::BarStrip] } else { &[TagPart::Name] }
+	}
 }
 
 /// A part a ray can hit, as a box (a ball as a sphere), and the character model it belongs to.
@@ -534,7 +547,10 @@ impl NameTag {
 	/// Its opacity at `distance` from a [`Viewer`]'s Head, or from the camera when the viewer has no character or no local
 	/// player is known, within `limit`: whole, then (limit - distance) / (0.1 · limit) (the board's name-tags, the local
 	/// player without a character: at a limit of 100 the name's fill at 0.95, 0.8, 0.6, 0.4, 0.2 and 0.05 from 90.5 to 99.5
-	/// studs from the camera, whole at 75, gone at 101).
+	/// studs from the camera, whole at 75, gone at 101). From a Viewer's Head the distance runs to the name's point [`NAME_RISE`]
+	/// over the other head, not to the head: six rigs whose heads are 57 studs from the viewer's, ahead, beside, above and below
+	/// it, show their bars at 0.40 to 0.60 of 60 studs' fade, each within 0.004 of it, where the distance to the head gives 0.5
+	/// for all six (automation/name-tags/name-tag-fade/20261220T105722Z).
 	pub fn fade(distance: f32, limit: f32) -> f32 {
 		if limit <= 0.0 {
 			return 0.0;
@@ -546,20 +562,15 @@ impl NameTag {
 	/// TextLabel's is whose TextTransparency and TextStrokeTransparency both fade (the board's name-tags: the edge at 0.92,
 	/// 0.68, 0.40, 0.18 and 0.04 of itself where the fill is at 0.95, 0.8, 0.6, 0.4 and 0.2).
 	pub fn fading(&self, size: usize, opacity: f32) -> Option<(Arc<Vec<u8>>, u64)> {
-		let bytes = name_content(&self.text, NAME_SIZES[size], None, true, self.color, opacity).ok()?;
+		let bytes = name_content(&self.text, NAME_SIZES[size], TagPart::Name, 0.0, self.color, opacity).ok()?;
 		let hash = fnv1a(&bytes);
 		Some((Arc::new(bytes), hash))
 	}
 
-	/// What r-interface draws at text size `size`: the name, the name with its bar, or the bar alone.
+	/// What r-interface draws of `part` at text size `size`; none of a bar it does not have.
 	pub fn content(&self, size: usize, part: TagPart) -> Option<&(Arc<Vec<u8>>, u64)> {
-		match (part, self.health.is_some()) {
-			(TagPart::Name, false) => self.contents.get(size),
-			(TagPart::Name, true) => self.contents.get(size * 3),
-			(TagPart::NameAndBar, true) => self.contents.get(size * 3 + 1),
-			(TagPart::Bar, true) => self.contents.get(size * 3 + 2),
-			_ => None,
-		}
+		let parts = TagPart::of(self.health.is_some());
+		parts.iter().position(|&made| made == part).and_then(|at| self.contents.get(size * parts.len() + at))
 	}
 
 	/// Whether a part a ray can hit (not its own model's) stands between `eye` and the head
@@ -664,8 +675,9 @@ const NAME_LINE_GAP: i32 = 2;
 /// health-coloured rim with rounded ends, inside it grey 100 half see-through with opaque ends, the health's share of it
 /// filled two pixels tall; the board's name-tags, the same at every size but its width, 4 x size + 6: the middle half of
 /// the picture under it plus 50 by day, at night, in fog and under a ColorCorrectionEffect);
-/// without `text`, the bar alone on the same canvas. The name is drawn at `opacity` ([`NameTag::fading`]).
-fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [f32; 3], opacity: f32) -> Result<Vec<u8>, rbx_binary::EncodeError> {
+/// `part` says which of these, each on the same canvas; `share` is the health's share. The name is drawn at `opacity`
+/// ([`NameTag::fading`]).
+fn name_content(name: &str, size: f32, part: TagPart, share: f32, color: [f32; 3], opacity: f32) -> Result<Vec<u8>, rbx_binary::EncodeError> {
 	use rbx_dom_weak::types::{Color3, Enum, Font, FontStyle, FontWeight, UDim, UDim2, Vector2};
 	let canvas = name_canvas(name, size);
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
@@ -673,6 +685,9 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 	let edge = name_edge(color);
 	let gui = dom.insert(root, InstanceBuilder::new("BillboardGui").with_name("NameTag").with_property("Size", UDim2::new(UDim::new(0.0, canvas[0] as i32), UDim::new(0.0, canvas[1] as i32))));
 	let middle = (canvas[1] / 2.0) as i32;
+	let text = matches!(part, TagPart::Name | TagPart::NameAndBar);
+	let frame = matches!(part, TagPart::NameAndBar | TagPart::Bar | TagPart::BarFrame);
+	let strip = matches!(part, TagPart::NameAndBar | TagPart::Bar | TagPart::BarStrip);
 	if text {
 		dom.insert(
 			gui,
@@ -693,7 +708,7 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 				.with_property("TextYAlignment", Enum::from_u32(2)),
 		);
 	}
-	if let Some(share) = health {
+	if frame || strip {
 		let width = (4.0 * size + 6.0) as i32;
 		let left = canvas[0] as i32 / 2 - width / 2;
 		let top = middle - 1;
@@ -701,10 +716,14 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 		let rim = Color3::new(colour[0], colour[1], colour[2]);
 		let grey = Color3::new(100.0 / 255.0, 100.0 / 255.0, 100.0 / 255.0);
 		// (x, y, width, height, colour) in the bar's pixels, drawn in this order
-		let mut pieces = vec![(3, 0, width - 6, 1, rim), (3, 7, width - 6, 1, rim)];
-		for (x, inner) in [(0, 1), (width - 1, width - 3)] {
-			pieces.extend([(x, 1, 1, 6, rim), (inner, 1, 2, 1, rim), (inner, 6, 2, 1, rim), (inner, 2, 2, 4, grey)]);
+		let mut pieces = Vec::new();
+		if frame {
+			pieces.extend([(3, 0, width - 6, 1, rim), (3, 7, width - 6, 1, rim)]);
+			for (x, inner) in [(0, 1), (width - 1, width - 3)] {
+				pieces.extend([(x, 1, 1, 6, rim), (inner, 1, 2, 1, rim), (inner, 6, 2, 1, rim), (inner, 2, 2, 4, grey)]);
+			}
 		}
+		// (the strip alone keeps the inside's place, clear)
 		let inside = dom.insert(
 			gui,
 			InstanceBuilder::new("Frame")
@@ -712,13 +731,13 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 				.with_property("Position", UDim2::new(UDim::new(0.0, left + 3), UDim::new(0.0, top + 1)))
 				.with_property("Size", UDim2::new(UDim::new(0.0, width - 6), UDim::new(0.0, 6)))
 				.with_property("BackgroundColor3", grey)
-				.with_property("BackgroundTransparency", 0.5f32)
+				.with_property("BackgroundTransparency", if frame { 0.5f32 } else { 1.0 })
 				.with_property("BorderSizePixel", 0i32)
 				.with_property("ZIndex", 1i32),
 		);
 		// the share of the inside, not of whole GUI pixels (at 1.5 the client fills 130, 115, 43 and 14 pixels of 144 at 0.9,
 		// 0.8, 0.3 and 0.1)
-		if share > 0.0 {
+		if strip && share > 0.0 {
 			dom.insert(
 				inside,
 				InstanceBuilder::new("Frame")
@@ -752,10 +771,8 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 fn tag_contents(name: &str, share: Option<f32>, color: [f32; 3]) -> Result<Vec<(Arc<Vec<u8>>, u64)>, rbx_binary::EncodeError> {
 	let mut contents = Vec::new();
 	for size in NAME_SIZES {
-		// the name, then with the bar, then the bar alone ([`NameTag::content`])
-		let parts: &[(Option<f32>, bool)] = if share.is_some() { &[(None, true), (share, true), (share, false)] } else { &[(None, true)] };
-		for &(bar, text) in parts {
-			let bytes = name_content(name, size, bar, text, color, 1.0)?;
+		for &part in TagPart::of(share.is_some()) {
+			let bytes = name_content(name, size, part, share.unwrap_or(0.0), color, 1.0)?;
 			let hash = fnv1a(&bytes);
 			contents.push((Arc::new(bytes), hash));
 		}
@@ -2852,7 +2869,7 @@ mod tests {
 		use rbx_dom_weak::types::Variant;
 		for (color, wall, one, two) in [([1.0f32; 3], 255.0f32, 152.0f32, 100.0f32), ([13.0 / 255.0, 105.0 / 255.0, 172.0 / 255.0], 0.0, 114.0, 171.0)] {
 			for size in super::NAME_SIZES {
-				let bytes = super::name_content("Alpha", size, None, true, color, 1.0).unwrap();
+				let bytes = super::name_content("Alpha", size, super::TagPart::Name, 0.0, color, 1.0).unwrap();
 				let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
 				let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("the name");
 				let transparency = match label.properties.get(&rbx_dom_weak::ustr("TextStrokeTransparency")) {
@@ -2907,7 +2924,7 @@ mod tests {
 		assert!((tag("Plain").head - Vec3::new(0.0, 4.5, 0.0)).length() < 1e-4 && tag("Plain").name_distance == 100.0 && tag("Plain").health.is_none() && tag("Plain").contents.len() == 3);
 		assert_eq!(tag("Own").name_distance, 20.0);
 		assert!(tag("Own").canvases[0][0] > tag("Plain").canvases[0][0], "a longer name, a wider canvas");
-		assert_eq!((tag("Hurt").health, tag("Hurt").contents.len()), (Some(0.5), 9));
+		assert_eq!((tag("Hurt").health, tag("Hurt").contents.len()), (Some(0.5), 15));
 		assert!(tag("Quiet").health.is_none());
 		// text sizes and the fade (24 nearer than 20 studs, 18 nearer than 50, then 12; whole to the last tenth)
 		assert_eq!([19.9, 20.0, 49.9, 50.0].map(super::NameTag::size), [0, 1, 1, 2]);

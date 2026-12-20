@@ -1332,14 +1332,14 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 						(name, bar, matches!(tag.occlusion, crate::scene::guis::Occlusion::All | crate::scene::guis::Occlusion::Subject))
 					}
 					// the client's local character: its own name never shows; the others' distances from its Head
-					// (from the camera without one), a Viewer's limits its Humanoid's, the bar fading by its own
+					// (from the camera without one) to the name's point over theirs, a Viewer's limits its Humanoid's, the bar fading by its own
 					// limit and shown past the name's (fixtures/name-tags.luau "viewer")
 					Some(viewer) => {
 						if tag.model == viewer.model {
 							skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "the local character's own".into() });
 							continue;
 						}
-						let from = viewer.head.unwrap_or(camera.eye).distance(tag.head);
+						let from = viewer.head.unwrap_or(camera.eye).distance(anchor);
 						let (name_limit, health_limit) = if tag.subject { (tag.name_distance, tag.health_distance) } else { (viewer.name_distance, viewer.health_distance) };
 						let bar = if tag.health.is_some() { NameTag::fade(from, health_limit) } else { 0.0 };
 						(NameTag::fade(from, name_limit), bar, viewer.occludes_for(tag.model, tag.occlusion))
@@ -1355,11 +1355,13 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				}
 				// (by the camera's distance from the point, whatever the local character's)
 				let size = NameTag::size(relative.length());
-				// one image while both show whole; the name and the bar alone apart otherwise
-				let parts: Vec<(TagPart, f32)> = if bar >= 1.0 && name >= 1.0 {
+				// one image while both show whole; else the name and the bar apart, a fading bar in its two layers
+				let parts: Vec<(TagPart, f32)> = if name >= 1.0 && bar >= 1.0 {
 					vec![(TagPart::NameAndBar, 1.0)]
+				} else if bar >= 1.0 {
+					[(TagPart::Name, name), (TagPart::Bar, 1.0)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
 				} else {
-					[(TagPart::Name, name), (TagPart::Bar, bar)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
+					[(TagPart::Name, name), (TagPart::BarFrame, bar), (TagPart::BarStrip, bar)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
 				};
 				let gui_scale = (request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT) * 1024.0).floor().max(1.0) / 1024.0;
 				let (image_width, image_height) = (width as f32, height as f32);
@@ -1371,7 +1373,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				let corner = |px: f32, py: f32| camera.eye - back * depth + right * ((px - image_width * 0.5) * depth / focal) + up * ((image_height * 0.5 - py) * depth / focal);
 				for (part, opacity) in parts {
 					// (a fading name's text and edge fade apart, in its own content, in steps of 1/64 so that a moving
-					// camera makes few of them; a fading bar as a whole, not recorded)
+					// camera makes few of them; a fading bar's two layers each at the fade's opacity)
 					let step = ((opacity * 64.0).round() / 64.0).max(1.0 / 64.0);
 					let fading = if part == TagPart::Name && step < 1.0 { tag.fading(size, step).map(|content| (step, content)) } else { None };
 					let Some(base_hash) = fading.as_ref().map(|(_, (_, hash))| *hash).or_else(|| tag.content(size, part).map(|(_, hash)| *hash)) else {
@@ -4125,6 +4127,7 @@ mod tests {
 	fn a_humanoids_name_is_planned_as_a_client_draws_it() {
 		use crate::render::camera::CameraSpec;
 		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::guis::TagPart;
 		use rbx_dom_weak::InstanceBuilder;
 
 		// a rig whose head's centre is at the origin, its own torso under it, and a board `blocked` between
@@ -4148,7 +4151,7 @@ mod tests {
 		let GuiKind::NameTag(tag) = &gui.kind else {
 			panic!("a name tag");
 		};
-		assert_eq!((tag.health, tag.contents.len()), (Some(0.5), 9), "half health: at each of three sizes the name, with its bar, the bar alone");
+		assert_eq!((tag.health, tag.contents.len()), (Some(0.5), 15), "half health: at each of three sizes the name, with its bar, the bar alone, its frame, its strip");
 		let plan_at = |scene: &Scene, distance: f32| {
 			let request = ViewRequest { width: 400, height: 300, camera: CameraSpec::LookAt { eye: [0.0, 0.0, distance], target: [0.0; 3], fov: 70.0 }, gui_scale: Some(1.0), ..Default::default() };
 			let camera = request.camera.place(None, request.width, request.height);
@@ -4159,18 +4162,24 @@ mod tests {
 			let [draw] = draws.as_slice() else {
 				panic!("at {distance}: {skipped:?}");
 			};
-			assert!(draw.overlay && draw.screen.is_none() && draw.tag == Some((size, crate::scene::guis::TagPart::NameAndBar)), "at {distance}: {:?}", draw.tag);
+			assert!(draw.overlay && draw.screen.is_none() && draw.tag == Some((size, TagPart::NameAndBar)), "at {distance}: {:?}", draw.tag);
 			assert!((1.0 - draw.params[2] - opacity).abs() < 0.01, "at {distance}: opacity {}", 1.0 - draw.params[2]);
 			// the canvas's centre on the point 1.5 studs over the head, on a whole pixel
 			assert_eq!(draw.key.canvas(), tag.canvases[size]);
 		}
-		// fading: the name in a content of its own, its text at 0.6 (in 64ths) and its edge at 0.6 twice over, the bar as a whole
+		// fading: the name in a content of its own, its text at 0.6 (in 64ths) and its edge at 0.6 twice over, the bar in two layers
 		let (draws, skipped) = plan_at(&open, 94.0);
-		let [name, bar] = draws.as_slice() else {
+		let parts: Vec<_> = draws.iter().map(|draw| draw.tag.expect("a tag")).collect();
+		assert_eq!(parts, [TagPart::Name, TagPart::BarFrame, TagPart::BarStrip].map(|part| (2, part)), "{skipped:?}");
+		let [name, frame, strip] = draws.as_slice() else {
 			panic!("at 94: {skipped:?}");
 		};
 		let (opacity, content) = name.fading.as_ref().expect("a fading name");
-		assert!((opacity - 0.6).abs() < 0.01 && name.params[2] == 0.0 && bar.fading.is_none() && (bar.params[2] - 0.4).abs() < 0.01, "{opacity}, {:?}", bar.params);
+		assert!((opacity - 0.6).abs() < 0.01 && name.params[2] == 0.0, "{opacity}");
+		// (the bar in its two layers, each at the fade's opacity, on the name's canvas)
+		for layer in [frame, strip] {
+			assert!(layer.fading.is_none() && (layer.params[2] - 0.4).abs() < 0.01 && layer.key.canvas() == tag.canvases[2], "{:?}", layer.params);
+		}
 		let dom = rbx_binary::from_reader(content.as_slice()).unwrap();
 		let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("its TextLabel");
 		let transparency = |name: &str| match label.properties.get(&name.into()) {
@@ -4270,7 +4279,7 @@ mod tests {
 		}
 		// the bar fades by HealthDisplayDistance on its own, and shows past the name's distance
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 47.0), humanoid().with_property("HealthDisplayDistance", 50.0f32), hurt(), false, Some(true)), 15.0);
-		assert!(matches!(parts.as_slice(), [(TagPart::Name, name), (TagPart::Bar, bar)] if near(*name, 1.0) && near(*bar, 0.6)), "{parts:?}");
+		assert!(matches!(parts.as_slice(), [(TagPart::Name, name), (TagPart::BarFrame, frame), (TagPart::BarStrip, strip)] if near(*name, 1.0) && near(*frame, 0.6) && near(*strip, 0.6)), "{parts:?}");
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 40.0), humanoid().with_property("NameDisplayDistance", 30.0f32), hurt(), false, Some(true)), 15.0);
 		assert!(matches!(parts.as_slice(), [(TagPart::Bar, bar)] if near(*bar, 1.0)), "{parts:?}");
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 40.0), humanoid(), hurt(), false, Some(true)), 15.0);
