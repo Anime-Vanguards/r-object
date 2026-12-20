@@ -3469,7 +3469,8 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 	// a negative Brightness lights nothing, here as in the voxels particles read (light-negative; OBJ-TRICKS Edit takes,
 	// board tricks/spot-brightness--1/-5/-100 with Shadows and without, point- and surface-brightness--5: as no light), and
 	// a Brightness of NaN nothing either (tricks/spot-brightness-nan); past LIGHT_BRIGHTNESS_CAP it lights as at the cap
-	let brightness = light.brightness.max(0.0).min(LIGHT_BRIGHTNESS_CAP);
+	// (clamp alone would keep the NaN)
+	let brightness = if light.brightness.is_nan() { 0.0 } else { light.brightness.clamp(0.0, LIGHT_BRIGHTNESS_CAP) };
 	let void = light_void(light.color, brightness);
 	let finite = |v: Vec3| Vec3::select(v.is_finite_mask(), v, Vec3::ZERO);
 	let color = finite(light.color.max(Vec3::ZERO).powf(2.2) * (brightness * LIGHT_SCALE * std::f32::consts::PI));
@@ -12812,6 +12813,11 @@ mod shadow_caster_tests {
 		let capped = light_data(&spot(f32::INFINITY));
 		let cap = light_data(&spot(LIGHT_BRIGHTNESS_CAP));
 		assert_eq!(capped.color, cap.color);
+		// a Brightness below 0 or of NaN lights nothing, whatever the colour, and blacks nothing out
+		for brightness in [-5.0, f32::NEG_INFINITY, f32::NAN] {
+			let off = light_data(&crate::scene::Light { color: Vec3::new(1.0, -1.0, 1e30), ..spot(brightness) });
+			assert_eq!((&off.color[..3], &off.voxel_color[..3], off.blackout), (&[0.0; 3][..], &[0.0; 3][..], [0.0; 4]), "Brightness {brightness}");
+		}
 		assert!(capped.color.iter().all(|c| c.is_finite()));
 	}
 
