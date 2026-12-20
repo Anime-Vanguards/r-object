@@ -59,7 +59,7 @@ fn materials_realistic_2022_material_neon_lightingstyle_realistic_2022_materials
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-realistic-2022/2026-12-17-221624-d71e95. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, left: 2.3 too dark"]
+#[ignore = "known failing: 1 of its 6 points differ, most front, left: 2.4 too dark"]
 fn materials_realistic_2022_material_woodplanks_lightingstyle_realistic_2022_materials() {
 	MATERIALS_REALISTIC_2022.shows(&[
 		([1411, 526], [148.875, 163.5, 176.5]),
