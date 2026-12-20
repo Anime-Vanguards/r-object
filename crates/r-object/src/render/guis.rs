@@ -813,6 +813,8 @@ pub(super) struct GuiDraw {
 	/// A name tag's content this view draws (scene::guis::NameTag::content: its text size, what of it);
 	/// `None`: the GUI's own.
 	tag: Option<(usize, crate::scene::guis::TagPart)>,
+	/// A fading name's opacity and what r-interface draws of it then (scene::guis::NameTag::fading)
+	fading: Option<(f32, Arc<Vec<u8>>)>,
 	/// The number each of the GUI's viewports has in its image (scene::guis::VIEWPORT_ATTRIBUTE), by the viewport's index;
 	/// `None`: its index, the image drawn for this reading of the GUI. An older picture kept in view numbers the frames of
 	/// the GUI it was drawn for ([`Moment::put_on`]), a frame it does not know none.
@@ -1164,6 +1166,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: None,
 					framed,
 					tag: None,
+					fading: None,
 					numbers: None,
 				});
 			}
@@ -1246,6 +1249,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: None,
 					framed,
 					tag: None,
+					fading: None,
 					numbers: None,
 				});
 			}
@@ -1300,6 +1304,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: Some(screen.display_order),
 					framed,
 					tag: None,
+					fading: None,
 					numbers: None,
 				});
 			}
@@ -1315,8 +1320,6 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "behind near plane".into() });
 					continue;
 				}
-				// its text size by the camera's distance (fixtures/name-tags.luau "viewer": 24 px at 10 studs from
-				// the camera with the local character 59 off, 12 px at 60 with it 11 off)
 				let distance = camera.eye.distance(tag.head);
 				// (opacity of the name, of the bar alone; whether a part on the camera's line hides the tag)
 				let (name, bar, occludes) = match tag.viewer.as_deref() {
@@ -1337,8 +1340,8 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 						}
 						let from = viewer.head.unwrap_or(camera.eye).distance(tag.head);
 						let (name_limit, health_limit) = if tag.subject { (tag.name_distance, tag.health_distance) } else { (viewer.name_distance, viewer.health_distance) };
-						let bar = if tag.health.is_some() { NameTag::viewer_fade(from, health_limit) } else { 0.0 };
-						(NameTag::viewer_fade(from, name_limit), bar, viewer.occludes_for(tag.model, tag.occlusion))
+						let bar = if tag.health.is_some() { NameTag::fade(from, health_limit) } else { 0.0 };
+						(NameTag::fade(from, name_limit), bar, viewer.occludes_for(tag.model, tag.occlusion))
 					}
 				};
 				if name <= 0.0 && bar <= 0.0 {
@@ -1349,10 +1352,11 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "hidden behind a part".into() });
 					continue;
 				}
-				let size = NameTag::size(distance);
-				// one image while the bar shows as the name does; the name and the bar alone apart otherwise
-				let parts: Vec<(TagPart, f32)> = if bar > 0.0 && (name - bar).abs() < 1e-6 {
-					vec![(TagPart::NameAndBar, name)]
+				// (by the camera's distance from the point, whatever the local character's)
+				let size = NameTag::size(relative.length());
+				// one image while both show whole; the name and the bar alone apart otherwise
+				let parts: Vec<(TagPart, f32)> = if bar >= 1.0 && name >= 1.0 {
+					vec![(TagPart::NameAndBar, 1.0)]
 				} else {
 					[(TagPart::Name, name), (TagPart::Bar, bar)].into_iter().filter(|&(_, opacity)| opacity > 0.0).collect()
 				};
@@ -1365,10 +1369,14 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				let y = (-relative.dot(up) / depth * focal + image_height * 0.5).round();
 				let corner = |px: f32, py: f32| camera.eye - back * depth + right * ((px - image_width * 0.5) * depth / focal) + up * ((image_height * 0.5 - py) * depth / focal);
 				for (part, opacity) in parts {
-					let Some((_, base_hash)) = tag.content(size, part) else {
+					// (a fading name's text and edge fade apart, in its own content, in steps of 1/64 so that a moving
+					// camera makes few of them; a fading bar as a whole, not recorded)
+					let step = ((opacity * 64.0).round() / 64.0).max(1.0 / 64.0);
+					let fading = if part == TagPart::Name && step < 1.0 { tag.fading(size, step).map(|content| (step, content)) } else { None };
+					let Some(base_hash) = fading.as_ref().map(|(_, (_, hash))| *hash).or_else(|| tag.content(size, part).map(|(_, hash)| *hash)) else {
 						continue;
 					};
-					let key = GuiKey::new(*base_hash, tag.canvases[size], gui_scale, true);
+					let key = GuiKey::new(base_hash, tag.canvases[size], gui_scale, true);
 					let [canvas_width, canvas_height] = key.canvas().map(|side| side * key.scale());
 					let (left, top) = ((x - canvas_width * 0.5).round(), (y - canvas_height * 0.5).round());
 					draws.push(GuiDraw {
@@ -1377,14 +1385,15 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 						local_snaps: Arc::from([]),
 						corners: [corner(left, top), corner(left + canvas_width, top), corner(left, top + canvas_height), corner(left + canvas_width, top + canvas_height)],
 						normal: back,
-						// (z: its transparency, the fade)
-						params: [0.0, 1.0, 1.0 - opacity, 0.0],
+						// (z: its transparency, a bar's fade)
+						params: [0.0, 1.0, if part == TagPart::Name { 0.0 } else { 1.0 - opacity }, 0.0],
 						center: anchor,
 						sort_offset: 0.0,
 						overlay: true,
 						screen: None,
 						framed: Vec::new(),
 						tag: Some((size, part)),
+						fading: fading.map(|(opacity, (content, _))| (opacity, content)),
 						numbers: None,
 					});
 				}
@@ -1413,6 +1422,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					screen: Some(i32::MAX),
 					framed: Vec::new(),
 					tag: None,
+					fading: None,
 					numbers: None,
 				});
 			}
@@ -1431,7 +1441,7 @@ pub(super) fn plan(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec
 /// their stand-in for r-interface (plain_frames.rs) does not draw.
 #[cfg(test)]
 pub(super) fn name_tags(scene: &Scene, camera: &Camera, request: &ViewRequest) -> Vec<(String, crate::scene::guis::TagPart, f32)> {
-	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, 1.0 - draw.params[2]))).collect()
+	plan(scene, camera, request).iter().filter_map(|draw| draw.tag.map(|(_, part)| (scene.guis[draw.gui].path.clone(), part, draw.fading.as_ref().map_or(1.0 - draw.params[2], |(opacity, _)| *opacity)))).collect()
 }
 
 /// The GUI draws of a view, uploaded: each one's texture and vertex range.
@@ -1498,6 +1508,7 @@ fn wanted<'a>(scene: &'a Scene, draws: &[&'a GuiDraw]) -> Members<'a> {
 			continue;
 		};
 		let content = match (&gui.kind, draw.tag) {
+			(GuiKind::NameTag(_), Some(_)) if draw.fading.is_some() => draw.fading.as_ref().map_or(&gui.content, |(_, content)| content),
 			(GuiKind::NameTag(tag), Some((size, part))) => tag.content(size, part).map_or(&gui.content, |(content, _)| content),
 			_ => &gui.content,
 		};
@@ -4108,7 +4119,7 @@ mod tests {
 
 	/// A Humanoid's name over its head is drawn over the finished image at the text size its distance gives, fading
 	/// out over the last tenth of NameDisplayDistance, and not while a part stands between the camera and the head
-	/// (fixtures/name-tags.luau in a Roblox client). Before, no name was drawn.
+	/// (the scene board's name-tags in a 0.751 client).
 	#[test]
 	fn a_humanoids_name_is_planned_as_a_client_draws_it() {
 		use crate::render::camera::CameraSpec;
@@ -4142,7 +4153,7 @@ mod tests {
 			let camera = request.camera.place(None, request.width, request.height);
 			plan_with_skips(scene, &camera, &request)
 		};
-		for (distance, size, opacity) in [(10.0, 0, 1.0), (30.0, 1, 1.0), (60.0, 2, 1.0), (94.0, 2, 0.52)] {
+		for (distance, size, opacity) in [(10.0, 0, 1.0), (30.0, 1, 1.0), (60.0, 2, 1.0)] {
 			let (draws, skipped) = plan_at(&open, distance);
 			let [draw] = draws.as_slice() else {
 				panic!("at {distance}: {skipped:?}");
@@ -4152,7 +4163,25 @@ mod tests {
 			// the canvas's centre on the point 1.5 studs over the head, on a whole pixel
 			assert_eq!(draw.key.canvas(), tag.canvases[size]);
 		}
-		let (draws, skipped) = plan_at(&open, 99.5);
+		// fading: the name in a content of its own, its text at 0.6 (in 64ths) and its edge at 0.6 twice over, the bar as a whole
+		let (draws, skipped) = plan_at(&open, 94.0);
+		let [name, bar] = draws.as_slice() else {
+			panic!("at 94: {skipped:?}");
+		};
+		let (opacity, content) = name.fading.as_ref().expect("a fading name");
+		assert!((opacity - 0.6).abs() < 0.01 && name.params[2] == 0.0 && bar.fading.is_none() && (bar.params[2] - 0.4).abs() < 0.01, "{opacity}, {:?}", bar.params);
+		let dom = rbx_binary::from_reader(content.as_slice()).unwrap();
+		let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("its TextLabel");
+		let transparency = |name: &str| match label.properties.get(&name.into()) {
+			Some(rbx_dom_weak::types::Variant::Float32(value)) => *value,
+			other => panic!("{name}: {other:?}"),
+		};
+		assert!((transparency("TextTransparency") - (1.0 - opacity)).abs() < 1e-5 && (transparency("TextStrokeTransparency") - (1.0 - 0.5 * opacity)).abs() < 1e-5);
+		// the size goes by the point over the head: from above, 20.6 studs from the head and 19.1 from the point, the larger
+		let above = ViewRequest { width: 400, height: 300, camera: CameraSpec::LookAt { eye: [0.01, 20.5, -2.0], target: [0.0; 3], fov: 45.0 }, gui_scale: Some(1.0), ..Default::default() };
+		let (draws, _) = plan_with_skips(&open, &above.camera.place(None, 400, 300), &above);
+		assert_eq!(draws.first().and_then(|draw| draw.tag).map(|(size, _)| size), Some(0), "seen from above");
+		let (draws, skipped) = plan_at(&open, 101.0);
 		assert!(draws.is_empty() && skipped.iter().any(|entry| entry.reason == "beyond NameDisplayDistance"), "{skipped:?}");
 		let (draws, skipped) = plan_at(&scene(true), 10.0);
 		assert!(draws.is_empty() && skipped.iter().any(|entry| entry.reason == "hidden behind a part"), "{skipped:?}");
@@ -4210,7 +4239,7 @@ mod tests {
 			let camera = request.camera.place(None, request.width, request.height);
 			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
 			let seen = scene.guis.iter().position(|gui| gui.path.ends_with("Seen.Humanoid")).expect("Seen's tag");
-			let parts = draws.iter().filter(|draw| draw.gui == seen).map(|draw| (draw.tag.expect("a tag").1, 1.0 - draw.params[2])).collect();
+			let parts = draws.iter().filter(|draw| draw.gui == seen).map(|draw| (draw.tag.expect("a tag").1, draw.fading.as_ref().map_or(1.0 - draw.params[2], |(opacity, _)| *opacity))).collect();
 			(parts, skipped.into_iter().filter(|skip| skip.path.ends_with("Seen.Humanoid")).collect())
 		};
 		let near = |a: f32, b: f32| (a - b).abs() < 0.01;
@@ -4245,11 +4274,11 @@ mod tests {
 		assert!(matches!(parts.as_slice(), [(TagPart::Bar, bar)] if near(*bar, 1.0)), "{parts:?}");
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 40.0), humanoid(), hurt(), false, Some(true)), 15.0);
 		assert!(matches!(parts.as_slice(), [(TagPart::NameAndBar, opacity)] if near(*opacity, 1.0)), "{parts:?}");
-		// no character: from the camera, (100 - 95) / 10; no local player at all: as before, (100 - 0.8 - 95) / 10
+		// no character, and no local player at all: from the camera, (100 - 95) / 10
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 300.0), humanoid(), humanoid(), false, Some(false)), 95.0);
 		assert!(matches!(parts.as_slice(), [(TagPart::Name, opacity)] if near(*opacity, 0.5)), "{parts:?}");
 		let (parts, _) = plan_seen(&scene(glam::Vec3::new(0.0, 0.0, 300.0), humanoid(), humanoid(), false, None), 95.0);
-		assert!(matches!(parts.as_slice(), [(TagPart::Name, opacity)] if near(*opacity, 0.42)), "{parts:?}");
+		assert!(matches!(parts.as_slice(), [(TagPart::Name, opacity)] if near(*opacity, 0.5)), "{parts:?}");
 		// a playback's Character sets: Seen is the local character from 0.3 s (its own tag gone), Me again from 0.6
 		let mut document = scene(glam::Vec3::new(0.0, 0.0, 95.0), humanoid(), humanoid(), false, Some(true));
 		let playback: crate::scene::playback::Playback = serde_json::from_value(serde_json::json!({
@@ -4305,6 +4334,7 @@ mod tests {
 				screen: None,
 				framed: Vec::new(),
 				tag: None,
+				fading: None,
 				numbers: None,
 			};
 			assert_eq!(draw.corners_for(&key.fit_reaching([0.0; 4])), draw.corners, "a GUI that fits: the quad as planned");

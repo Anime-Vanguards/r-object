@@ -509,15 +509,18 @@ pub struct Occluder {
 	pub owner: Ref,
 }
 
-/// A name's text sizes (GUI pixels) nearer than 20 studs, than 50, and farther (fixtures/name-tags.luau:
-/// SourceSans's widths at 24, 18 and 12; the bar 4 times the size plus 6 wide).
+/// A name's text sizes (GUI pixels) nearer than 20 studs, than 50, and farther (the scene board's name-tags, a 0.751 client
+/// at 1.5 pixels a GUI pixel: the larger size at 12 and 19 studs, the next at 21, 35 and 48, the smallest at 52 and 75; the
+/// bar 153, 117 and 81 pixels wide, 4 times the size plus 6).
 pub const NAME_SIZES: [f32; 3] = [24.0, 18.0, 12.0];
 
-/// How far over the head's centre the name's point lies (studs).
+/// How far over the head's centre the name's point lies (studs; the board's name-tags: the bar on the client's own rows in
+/// each scene with one, from 8 to 52 studs, level, from above and from the side, at scale 3 and on an R15 rig).
 pub const NAME_RISE: f32 = 1.5;
 
 impl NameTag {
-	/// Its text size ([`NAME_SIZES`]) at a camera `distance` from the head.
+	/// Its text size ([`NAME_SIZES`]) at a camera `distance` from its point over the head ([`NAME_RISE`]; the board's
+	/// name-tags, seen from above: 24 with the head 20.6 studs off and the point 19.1).
 	pub fn size(distance: f32) -> usize {
 		if distance < 20.0 {
 			0
@@ -528,28 +531,24 @@ impl NameTag {
 		}
 	}
 
-	/// Its opacity at `distance` from the camera within `limit`, with no local player known: whole, then
-	/// fading out over the last tenth (fixtures/name-tags.luau, the client's local character two studs
-	/// behind the camera: at a limit of 100 the text's white reads 212 / 135 / 54 of 255 at 91 / 94 / 97
-	/// studs, at 50 163 at 46: (limit - 0.8 - distance) / (0.1 · limit)).
+	/// Its opacity at `distance` from a [`Viewer`]'s Head, or from the camera when the viewer has no character or no local
+	/// player is known, within `limit`: whole, then (limit - distance) / (0.1 · limit) (the board's name-tags, the local
+	/// player without a character: at a limit of 100 the name's fill at 0.95, 0.8, 0.6, 0.4, 0.2 and 0.05 from 90.5 to 99.5
+	/// studs from the camera, whole at 75, gone at 101).
 	pub fn fade(distance: f32, limit: f32) -> f32 {
 		if limit <= 0.0 {
 			return 0.0;
 		}
-		((limit - 0.8 - distance) / (0.1 * limit)).clamp(0.0, 1.0)
+		((limit - distance) / (0.1 * limit)).clamp(0.0, 1.0)
 	}
 
-	/// Its opacity at `distance` from a [`Viewer`]'s Head (or from the camera when the viewer has no
-	/// character) within `limit`: (limit - distance) / (0.1 · limit) (fixtures/name-tags.luau "viewer":
-	/// the local character 88-102 studs from a rig 15 studs before the camera, upright, laid with its head
-	/// towards the rig and away from it: from its Head the three poses agree within 0.02, from its root
-	/// they lie 2.4 studs apart; limits 100 and 50, Subject and HealthDisplayDistance alike; without a
-	/// character the same from the camera at 80-100 studs).
-	pub fn viewer_fade(distance: f32, limit: f32) -> f32 {
-		if limit <= 0.0 {
-			return 0.0;
-		}
-		((limit - distance) / (0.1 * limit)).clamp(0.0, 1.0)
+	/// The name alone at text size `size` while it fades: its text at `opacity` and its edge at `opacity` twice over, as a
+	/// TextLabel's is whose TextTransparency and TextStrokeTransparency both fade (the board's name-tags: the edge at 0.92,
+	/// 0.68, 0.40, 0.18 and 0.04 of itself where the fill is at 0.95, 0.8, 0.6, 0.4 and 0.2).
+	pub fn fading(&self, size: usize, opacity: f32) -> Option<(Arc<Vec<u8>>, u64)> {
+		let bytes = name_content(&self.text, NAME_SIZES[size], None, true, self.color, opacity).ok()?;
+		let hash = fnv1a(&bytes);
+		Some((Arc::new(bytes), hash))
 	}
 
 	/// What r-interface draws at text size `size`: the name, the name with its bar, or the bar alone.
@@ -630,10 +629,12 @@ pub fn health_colour(share: f32) -> [f32; 3] {
 	sum.map(|value| value / weights)
 }
 
-/// A name tag's canvas at a text size: wide enough for the name, the point over the head at its centre.
+/// A name tag's canvas at a text size: wide enough for the name, the point over the head at its centre, and a multiple of
+/// 16 wide so that its middle stays on a whole pixel at scales in eighths (the board's name-tags: at 1.5 a client centres
+/// the name on the point's own column).
 fn name_canvas(name: &str, size: f32) -> [f32; 2] {
 	let width = (size * (0.6 * name.chars().count() as f32 + 2.0)).max(4.0 * size + 16.0);
-	[(width / 2.0).ceil() * 2.0, 2.0 * (2.0 * size + 10.0)]
+	[(width / 16.0).ceil() * 16.0, 2.0 * (2.0 * size + 10.0)]
 }
 
 /// The name's edge: a text stroke at half transparency (fixtures/name-tags.luau). In a 0.747 client one stroke copy
@@ -660,10 +661,11 @@ const NAME_LINE_GAP: i32 = 2;
 
 /// What r-interface draws of a name tag at a text size: the name in SourceSans, white with a dark edge, its line
 /// ending two pixels above the point over the head, and the health bar from there down (8 pixels: a
-/// health-coloured rim with rounded ends, a dark inside with grey ends, the health's share of it filled
-/// two pixels tall; fixtures/name-tags.luau, the same pixels at every size but its width, 4 x size + 6);
-/// without `text`, the bar alone on the same canvas.
-fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [f32; 3]) -> Result<Vec<u8>, rbx_binary::EncodeError> {
+/// health-coloured rim with rounded ends, inside it grey 100 half see-through with opaque ends, the health's share of it
+/// filled two pixels tall; the board's name-tags, the same at every size but its width, 4 x size + 6: the middle half of
+/// the picture under it plus 50 by day, at night, in fog and under a ColorCorrectionEffect);
+/// without `text`, the bar alone on the same canvas. The name is drawn at `opacity` ([`NameTag::fading`]).
+fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [f32; 3], opacity: f32) -> Result<Vec<u8>, rbx_binary::EncodeError> {
 	use rbx_dom_weak::types::{Color3, Enum, Font, FontStyle, FontWeight, UDim, UDim2, Vector2};
 	let canvas = name_canvas(name, size);
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
@@ -685,7 +687,8 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 				.with_property("TextSize", size)
 				.with_property("TextColor3", Color3::new(color[0], color[1], color[2]))
 				.with_property("TextStrokeColor3", Color3::new(edge, edge, edge))
-				.with_property("TextStrokeTransparency", NAME_STROKE_TRANSPARENCY)
+				.with_property("TextTransparency", 1.0 - opacity)
+				.with_property("TextStrokeTransparency", 1.0 - (1.0 - NAME_STROKE_TRANSPARENCY) * opacity)
 				// Enum.TextYAlignment.Bottom
 				.with_property("TextYAlignment", Enum::from_u32(2)),
 		);
@@ -696,19 +699,38 @@ fn name_content(name: &str, size: f32, health: Option<f32>, text: bool, color: [
 		let top = middle - 1;
 		let colour = health_colour(share).map(|value| value / 255.0);
 		let rim = Color3::new(colour[0], colour[1], colour[2]);
-		let filled = (share.clamp(0.0, 1.0) * (width - 6) as f32).round() as i32;
-		let dark = Color3::new(51.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0);
 		let grey = Color3::new(100.0 / 255.0, 100.0 / 255.0, 100.0 / 255.0);
 		// (x, y, width, height, colour) in the bar's pixels, drawn in this order
-		let mut pieces = vec![(3, 1, width - 6, 6, dark), (3, 0, width - 6, 1, rim), (3, 7, width - 6, 1, rim)];
+		let mut pieces = vec![(3, 0, width - 6, 1, rim), (3, 7, width - 6, 1, rim)];
 		for (x, inner) in [(0, 1), (width - 1, width - 3)] {
 			pieces.extend([(x, 1, 1, 6, rim), (inner, 1, 2, 1, rim), (inner, 6, 2, 1, rim), (inner, 2, 2, 4, grey)]);
 		}
-		pieces.push((3, 3, filled, 2, rim));
+		let inside = dom.insert(
+			gui,
+			InstanceBuilder::new("Frame")
+				.with_name("Inside")
+				.with_property("Position", UDim2::new(UDim::new(0.0, left + 3), UDim::new(0.0, top + 1)))
+				.with_property("Size", UDim2::new(UDim::new(0.0, width - 6), UDim::new(0.0, 6)))
+				.with_property("BackgroundColor3", grey)
+				.with_property("BackgroundTransparency", 0.5f32)
+				.with_property("BorderSizePixel", 0i32)
+				.with_property("ZIndex", 1i32),
+		);
+		// the share of the inside, not of whole GUI pixels (at 1.5 the client fills 130, 115, 43 and 14 pixels of 144 at 0.9,
+		// 0.8, 0.3 and 0.1)
+		if share > 0.0 {
+			dom.insert(
+				inside,
+				InstanceBuilder::new("Frame")
+					.with_name("Filled")
+					.with_property("Position", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 2)))
+					.with_property("Size", UDim2::new(UDim::new(share.min(1.0), 0), UDim::new(0.0, 2)))
+					.with_property("BackgroundColor3", rim)
+					.with_property("BorderSizePixel", 0i32)
+					.with_property("ZIndex", 2i32),
+			);
+		}
 		for (index, (x, y, w, h, colour)) in pieces.into_iter().enumerate() {
-			if w <= 0 || h <= 0 {
-				continue;
-			}
 			dom.insert(
 				gui,
 				InstanceBuilder::new("Frame")
@@ -733,7 +755,7 @@ fn tag_contents(name: &str, share: Option<f32>, color: [f32; 3]) -> Result<Vec<(
 		// the name, then with the bar, then the bar alone ([`NameTag::content`])
 		let parts: &[(Option<f32>, bool)] = if share.is_some() { &[(None, true), (share, true), (share, false)] } else { &[(None, true)] };
 		for &(bar, text) in parts {
-			let bytes = name_content(name, size, bar, text, color)?;
+			let bytes = name_content(name, size, bar, text, color, 1.0)?;
 			let hash = fnv1a(&bytes);
 			contents.push((Arc::new(bytes), hash));
 		}
@@ -2843,15 +2865,15 @@ mod tests {
 		assert!(side(false, 37).enemies(side(false, 9)) && !side(false, 37).enemies(side(false, 37)));
 	}
 
-	/// The name's edge as r-interface gets it, composited one and two copies deep over a wall in display values, reads what a
-	/// 0.747 client draws within a level: the dark edge over white 152 and 100, the light one over black 114 and 171
-	/// (24, 18 and 12 pixels alike; notes/render.md "Names over heads").
+	/// The name's edge as r-interface gets it, composited one and two copies deep over a wall in display values, within a level:
+	/// the dark edge over white 152 and 100 (grey 49 at half opacity, as the scene board's name-tags show it by day and by night in a
+	/// 0.751 client: 48.2 to 49.4 under two copies), the light one over black 114 and 171 (not recorded again yet).
 	#[test]
 	fn a_names_edge_is_as_strong_as_a_clients() {
 		use rbx_dom_weak::types::Variant;
 		for (color, wall, one, two) in [([1.0f32; 3], 255.0f32, 152.0f32, 100.0f32), ([13.0 / 255.0, 105.0 / 255.0, 172.0 / 255.0], 0.0, 114.0, 171.0)] {
 			for size in super::NAME_SIZES {
-				let bytes = super::name_content("Alpha", size, None, true, color).unwrap();
+				let bytes = super::name_content("Alpha", size, None, true, color, 1.0).unwrap();
 				let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
 				let label = dom.descendants().find(|instance| instance.class == "TextLabel").expect("the name");
 				let transparency = match label.properties.get(&rbx_dom_weak::ustr("TextStrokeTransparency")) {
@@ -2910,7 +2932,7 @@ mod tests {
 		assert!(tag("Quiet").health.is_none());
 		// text sizes and the fade (24 nearer than 20 studs, 18 nearer than 50, then 12; whole to the last tenth)
 		assert_eq!([19.9, 20.0, 49.9, 50.0].map(super::NameTag::size), [0, 1, 1, 2]);
-		for (distance, limit, opacity) in [(80.0, 100.0, 1.0), (91.0, 100.0, 0.82), (97.0, 100.0, 0.22), (46.0, 50.0, 0.64), (99.5, 100.0, 0.0)] {
+		for (distance, limit, opacity) in [(75.0, 100.0, 1.0), (90.5, 100.0, 0.95), (94.0, 100.0, 0.6), (98.0, 100.0, 0.2), (101.0, 100.0, 0.0)] {
 			assert!((super::NameTag::fade(distance, limit) - opacity).abs() < 0.005, "{distance} of {limit}");
 		}
 		// the bar's colours (the client's, within a level)
