@@ -585,15 +585,23 @@ fn table3(points: &[(f32, [f32; 3])], at: f32) -> Vec3 {
 	Vec3::from(v0).lerp(Vec3::from(v1), ((at - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0))
 }
 
+/// By day the moon lights in the sun's place, as strong as the sun at that hour, once the sun stands lower than this (the y of
+/// its direction): only south of latitude -82, where the noon sun is under the horizon. The open floor's light in the scene
+/// board's sun group: at sun y -0.399 and -0.359 what the moon's height gives within 5 %, at -0.199 the sky's alone. Where
+/// between -0.199 and -0.343 Studio changes over isn't measured yet: this is the middle.
+const SUN_LIGHTS_DOWN_TO: f32 = -0.271;
+
 /// Lighting's directional light at a ClockTime and latitude with EnvironmentDiffuseScale
-/// `diffuse_scale`: the sun from 5.25 to 18.75 (below the horizon at either end), the moon from
-/// 19.375 to 4.625, nothing between (light-night-twilight: neither lights a white ball or wall from
+/// `diffuse_scale`: the sun from 5.25 to 18.75 (below the horizon at either end; the moon for it under
+/// [`SUN_LIGHTS_DOWN_TO`]), the moon from 19.375 to 4.625, nothing between (light-night-twilight: neither lights a white ball or wall from
 /// 4.75 to 5.2 and 18.8 to 19.25, the moon at 4.5 and 19.5, the sun below the horizon at 5.3 and 18.7).
 pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) -> DirectLight {
 	let hours = clock_time.rem_euclid(24.0);
 	let night_sky = Vec3::splat(NIGHT_SKY_LIGHT * diffuse_scale.clamp(0.0, 1.0).powi(2));
 	if (5.25..18.75).contains(&hours) {
-		return DirectLight { direction: sun_direction(clock_time, latitude_degrees), strength: table3(&SUN_STRENGTH, hours).max(night_sky) };
+		let sun = sun_direction(clock_time, latitude_degrees);
+		let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_direction(clock_time, latitude_degrees) } else { sun };
+		return DirectLight { direction, strength: table3(&SUN_STRENGTH, hours).max(night_sky) };
 	}
 	let since = if hours < 12.0 { hours + 24.0 } else { hours };
 	if MOON_HOURS.contains(&since) {
@@ -1247,6 +1255,27 @@ mod tests {
 			assert!((a + b - 1.0).abs() < 0.01 && (b - rise).abs() < 0.01, "smooth, n·v {n_dot_v}: {a} {b}");
 			let [rough_a, rough_b] = split_sum_brdf(1.0, n_dot_v, 4096);
 			assert!(rough_a > 0.0 && rough_b >= 0.0 && rough_a + rough_b < a + b, "rough, n·v {n_dot_v}: {rough_a} {rough_b}");
+		}
+	}
+
+	/// By day near latitude -90 the moon lights the scene board's sun scenes at noon's strength while the sun is far under the
+	/// horizon; nearer it, and wherever the sun is up, the sun does. The hours round sunrise and sunset never get there.
+	#[test]
+	fn the_moon_lights_by_day_where_the_sun_is_far_under() {
+		let light = |clock: f32, latitude: f32| direct_light(clock, latitude, 1.0);
+		for (clock, latitude) in [(12.0, -90.0), (10.0, -90.0)] {
+			let light = light(clock, latitude);
+			assert_eq!(light.direction, moon_direction(clock, latitude), "{clock} o'clock, {latitude}");
+			assert!(light.direction.y > 0.3 && light.strength == Vec3::ONE, "{clock} o'clock, {latitude}: {light:?}");
+		}
+		for (clock, latitude) in [(8.0, -90.0), (17.0, -90.0), (12.0, -60.0), (12.0, 90.0), (12.0, 0.0)] {
+			assert_eq!(light(clock, latitude).direction, sun_direction(clock, latitude), "{clock} o'clock, {latitude}");
+		}
+		for step in 0..=1800 {
+			let latitude = step as f32 * 0.1 - 90.0;
+			for clock in [5.25, 5.5, 6.0, 6.25, 6.5, 17.5, 18.0, 18.5, 18.74] {
+				assert_eq!(light(clock, latitude).direction, sun_direction(clock, latitude), "{clock} o'clock, {latitude}");
+			}
 		}
 	}
 
