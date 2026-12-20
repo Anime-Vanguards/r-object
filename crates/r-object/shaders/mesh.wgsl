@@ -1332,8 +1332,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>((lod + SKY_FRESNEL_LOD_OFFSET) / frame.environment.w, n_dot_v), 0.0).rg;
 	let sky_fresnel = (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
 	// sky light: the sky's ambient cube (common.wgsl `sky_light`), giving up what the sky specular
-	// reflects (sky-light; ibl-scale, per n·v); towards the closed grid's grey linearly in the grid's
-	// visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
+	// reflects (sky-light; ibl-scale, per n·v); towards the closed grid's grey (shadow.wgsl `light_grid_sky_light`)
 	var sky_seen = sky_light(frame, n);
 	if (lowest && shading_term(16u)) {
 		// the same from every side: the mean of the six directions
@@ -1343,7 +1342,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 		sky_seen /= 6.0;
 	}
-	let sky_irradiance = mix(LIGHT_GRID_SKY_CLOSED, sky_seen, sky_open);
+	let sky_irradiance = light_grid_sky_light(n, sky_seen, sky_open);
 	// the share of the sky specular this shading draws: none below the high-quality shading
 	let sky_drawn = select(1.0, high, shading_term(1u));
 	var sky_loss = select(sky_drawn, 1.0, shading_term(4u));

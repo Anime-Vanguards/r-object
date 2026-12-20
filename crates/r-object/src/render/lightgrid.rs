@@ -2,8 +2,8 @@
 //! (notes/render.md "Light grid"; experiments lightgrid, lg-*).
 //!
 //! Each voxel holds how much sky light enters it from above: the mean over its eight horizontal
-//! neighbours one layer up (not the one straight above) of the light entering them times their
-//! transmission, 1 above everything and outside the grid; it stores 1 - (1 - L)^4. A part fills a
+//! neighbours one layer up (not the one straight above) of the light entering them less what fills
+//! them ([`pass`]), 1 above everything and outside the grid; it stores 1 - (1 - L)^4. A part fills a
 //! voxel by the share of the voxel's horizontal cross-section it covers inside the voxel's layer
 //! for blocks (times the share of the block's height inside the layer, a voxel's height of it counting in full:
 //! [`Filler::deep`]), by volume for balls, cylinders and wedges, times 1 - Transparency; an
@@ -41,10 +41,16 @@ const CELLS: usize = 4;
 /// The volume shares of balls, cylinders and wedges sample each cell this many times finer along
 /// each axis.
 const SPLIT: usize = 2;
-/// What an upright sheet across a whole voxel's side fills of the voxel its top edge stands in ([`Filler::sheet_share`]).
+/// What an upright sheet across a whole voxel's side fills of every voxel it stands in, for the sky's light
+/// ([`Filler::sheet_share`]).
 const SHEET: f32 = 0.70;
-/// Over how many studs of the sheet's top above a voxel that share rises to the whole ([`Filler::sheet_share`]).
-const SHEET_RISE: f32 = 2.0;
+
+/// How far past its outermost parts the grid goes on sideways (studs). The sky's light past its sides counts as open, while a
+/// wall also takes light from the air voxels before it: with two voxels of them a wall at the edge of a place stood 0.02 to
+/// 0.05 more open at its foot than the same wall further in, and a Roblox client (0.751) draws both alike
+/// (studio-automation, 2026-12-20: walls 36 x 40 x 1 by z = 0, -4 and -64 under OutdoorAmbient alone, 0.098 closed at the
+/// foot in each). Four voxels read as any more do, within a step of the grid's 8 bits.
+const AROUND: f32 = 16.0;
 
 pub struct LightGrid {
 	/// World position of the grid's minimum corner (a multiple of 4).
@@ -230,27 +236,16 @@ impl Sheet {
 		Self { bottom, top, from, to, len, lean, middle }
 	}
 
-	/// Precomputes the sheet's state in the layer `[corner_y, corner_y + VOXEL]`, for sky `sky_top` and
-	/// optionally sun `sun_top`; `None` when the sheet does not overlap the layer.
+	/// Precomputes the sheet's state in the layer `[corner_y, corner_y + VOXEL]`, for the sky's share `sky_top` and
+	/// optionally the sun's `sun_top`; `None` when the sheet does not overlap the layer.
 	fn layer(self, corner_y: f32, sky_top: f32, sun_top: Option<f32>) -> Option<SheetLayer> {
 		let (low, high) = (self.bottom.max(corner_y), self.top.min(corner_y + VOXEL));
 		let height = (high - low).clamp(0.0, VOXEL) / VOXEL;
 		if height <= 0.0 {
 			return None;
 		}
-		let over = self.top - (corner_y + VOXEL);
-		let fill_for = |top: f32| {
-			let rise = if top > 0.0 { SHEET_RISE } else { 0.0 };
-			if over <= 1e-3 {
-				top
-			} else if over >= rise {
-				1.0
-			} else {
-				top + (1.0 - top) * over / rise
-			}
-		};
-		let fill_sky = fill_for(sky_top);
-		let fill_sun = sun_top.map_or(fill_sky, fill_for);
+		let fill_sky = sky_top;
+		let fill_sun = sun_top.unwrap_or(sky_top);
 		let delta = [self.to[0] - self.from[0], self.to[1] - self.from[1]];
 		let leaning = self.lean != [0.0; 2];
 		let slice = (high - low) / LEAN_SLICES as f32;
@@ -357,7 +352,7 @@ impl SheetLayer {
 	}
 
 	/// Returns `(sky_share, sun_share)` for the voxel at `(corner_x, corner_z)` in this layer,
-	/// bit-identical to calling [`Filler::sheet_share_with_len`] for `sky_top` and `sun_top`.
+	/// bit-identical to [`Filler::sheet_share`] for `sky_top` and `sun_top`.
 	#[inline]
 	fn shares(&self, corner_x: f32, corner_z: f32) -> (f32, f32) {
 		if corner_x + VOXEL < self.bounds[0] || corner_x > self.bounds[1] || corner_z + VOXEL < self.bounds[2] || corner_z > self.bounds[3] {
@@ -802,7 +797,7 @@ impl Filler {
 	}
 
 	/// The share of each stud cell of the voxel at `corner` (its minimum) the part fills, cell
-	/// (i, k) at i + CELLS k; an upright sheet fills `top` of its share in the voxel its top edge stands in.
+	/// (i, k) at i + CELLS k; an upright sheet fills `top` of its share.
 	fn cells(&self, corner: Vec3A, top: f32) -> [f32; CELLS * CELLS] {
 		let cells = self.footprint(corner);
 		// an upright sheet's share where it is more than its coverage, over the whole cross-section
@@ -1011,36 +1006,39 @@ impl Filler {
 		cells
 	}
 
-	/// What an upright sheet fills of the voxel at `corner` across the whole cross-section: the share of the voxel's side
-	/// its middle line and height cover, `top` of it in the voxel its top edge stands in (SHEET for the sky's light, the
-	/// whole share for the sun's: [`SUN_SHEET`]), rising to the whole share as the top edge stands up to SHEET_RISE studs
-	/// over the voxel. The light-grid fixture's
-	/// "shapes" in the engine (0.747): sheets 0.5 thick and 4 tall through one layer, one in each column of voxels,
-	/// darken the floor under them as voxels 0.7 full would, alike turned 30 or 45 degrees and from a voxel's length
-	/// up; 3 studs long about 0.45 (2 long or 2 tall 0.3: the floor all but open); sheets as tall across two layers as
-	/// the one-layer ones (horizontal coverage alone, 0.125, left the floor open; filling the voxels across the sheet's
-	/// thickness closed it). Its "lean" (2026-12-01): rows of such sheets from 8 studs up to 9, 10, 11, 12, 13 and 14 leave
-	/// the floor under them at 181, 180, 175.3, 160.6, 114.8 and 0 of 255 (open 181): the layer from 8 to 12 passes 0.66,
-	/// 0.48 and 0.30 of the light as the sheet fills 1/2, 3/4 and all of its height, 0.15 with the top a stud over it
-	/// (beside the next layer's 0.83), none with it 2 over (the share the top's voxel takes, 0.70, then 0.85, then 1; the
-	/// whole share from the first stud over it closed the floor at 13). Its "walls" and lg-specular: down the face of an
-	/// 80 x 40 x 0.5-stud wall (0.5 to 2 thick, 20 or 40 tall) OutdoorAmbient falls as in front of a wall whose voxels
-	/// are full. A sheet leaning off upright takes the same share of the voxel's side, its middle line taken at heights
-	/// through the layer and its height counting its thickness: the fixture's "slant" in a Roblox client (0.747, 2026-12-02),
-	/// rows of sheets 4 x 24 through the layer from 8 to 12 leaning 10, 20 and 30 degrees, leave the floor at 162, 165.1 and
-	/// 170.3 of 255 when 0.05 thick and 160, 162 and 166.4 when 0.5 thick (upright 160.8): 0.70 of (4 cos + t sin) / 4, the
-	/// numbers within 1 of 255; past about 40 degrees the share seen from above is larger ([`Slant`]).
+	/// What an upright sheet takes of the voxel at `corner`: the share of the voxel's side its middle line and height cover,
+	/// `top` of it (SHEET for the sky's light, the whole share for the sun's: [`SUN_SHEET`]). Of the sky's light that is a fixed
+	/// amount of the open sky's, as of any part ([`pass`]): a sheet lets 0.30 of the open sky by, and nothing where
+	/// 0.70 of it or less comes in.
+	///
+	/// Roblox Studio (studio-automation, 2026-12-20, OutdoorAmbient alone, walls of two rooms and lone walls read as openness
+	/// against r-object's own pictures): the back wall of a room whose walls, 0.5 and 1 thick, end flush under its roof, 1 / 2.5 / 4 /
+	/// 5.5 studs up 0.55 / 0.61 / 0.62 / 0.64 and 0.48 / 0.54 / 0.54 / 0.55 (the fixed amount 0.57 / 0.62 / 0.63 / 0.65 and 0.50 / 0.54 /
+	/// 0.55 / 0.56; a share of what enters, whole from 2 studs under the sheet's top, 0.68 / 0.72 / 0.69 / 0.66 and 0.62 / 0.65 / 0.61 /
+	/// 0.58). Three rooms and twelve walls in all: 0.020 rms off, where that share was 0.050.
+	///
+	/// It gives the light-grid fixture's rows of sheets too. Its "shapes" in the engine (0.747): sheets 0.5 thick and 4 tall
+	/// through one layer, one in each column of voxels, darken the floor under them as voxels 0.7 full would, alike turned 30 or
+	/// 45 degrees and from a voxel's length up; 3 studs long about 0.45 (2 long or 2 tall 0.3: the floor all but open)
+	/// (horizontal coverage alone, 0.125, left the floor open; filling the voxels across the sheet's thickness closed it). Its
+	/// "lean" (2026-12-01): rows of such sheets from 8 studs up to 9, 10, 11, 12, 13 and 14 leave the floor under them at 181,
+	/// 180, 175.3, 160.6, 114.8 and 0 of 255 (open 181): the layer from 8 to 12 takes 0.35, 0.52 and 0.70 as the sheet stands in
+	/// 1/2, 3/4 and all of its height, and with the top 1 or 2 studs over it takes its 0.70 off the 0.83 or 0.65 the next layer
+	/// leaves. Its "walls" and lg-specular: down the face of an 80 x 40 x 0.5-stud wall (0.5 to 2 thick, 20 or 40 tall)
+	/// OutdoorAmbient falls as in front of a wall whose voxels are full. A sheet leaning off upright takes the same share of the
+	/// voxel's side, its middle line taken at heights through the layer and its height counting its thickness: the fixture's
+	/// "slant" in a Roblox client (0.747, 2026-12-02), rows of sheets 4 x 24 through the layer from 8 to 12 leaning 10, 20 and 30
+	/// degrees, leave the floor at 162, 165.1 and 170.3 of 255 when 0.05 thick and 160, 162 and 166.4 when 0.5 thick (upright
+	/// 160.8): 0.70 of (4 cos + t sin) / 4, the numbers within 1 of 255; past about 40 degrees the share seen from above is
+	/// larger ([`Slant`]).
 	fn sheet_share(&self, corner: Vec3A, top: f32) -> f32 {
-		let Some(sheet) = self.sheet else {
-			return 0.0;
-		};
-		// (a shadowed light's voxels, `top` 0, take the whole share from the first stud over: [`LocalFillers`])
-		Self::sheet_share_with_len(sheet, corner, top, if top > 0.0 { SHEET_RISE } else { 0.0 }, sheet.len)
+		// (a shadowed light's voxels, `top` 0, take the whole share under the top one: [`LocalFillers`])
+		self.sheet.map_or(0.0, |sheet| Self::sheet_share_with_len(sheet, corner, top, if top > 0.0 { top } else { 1.0 }, sheet.len))
 	}
 
-	/// [`Filler::sheet_share`] with the sheet's length known; `rise` 0 takes the whole share in every voxel the sheet rises
-	/// through over its top edge's.
-	fn sheet_share_with_len(sheet: Sheet, corner: Vec3A, top: f32, rise: f32, sheet_len: f32) -> f32 {
+	/// [`Filler::sheet_share`] with the sheet's length known: `top` of the share in the voxel its top edge stands in, `below` of
+	/// it in those under that (a shadowed light's voxels take none and the whole: [`LocalFillers`]).
+	fn sheet_share_with_len(sheet: Sheet, corner: Vec3A, top: f32, below: f32, sheet_len: f32) -> f32 {
 		let (low, high) = (sheet.bottom.max(corner.y), sheet.top.min(corner.y + VOXEL));
 		let height = (high - low).clamp(0.0, VOXEL) / VOXEL;
 		if height <= 0.0 {
@@ -1065,15 +1063,7 @@ impl Filler {
 			}
 			if t1 <= t0 { 0.0 } else { ((t1 - t0) * sheet_len / VOXEL).min(1.0) }
 		};
-		// the voxel its top edge stands in `top` full, rising to whole as the top edge stands `rise` studs over it
-		let over = sheet.top - (corner.y + VOXEL);
-		let fill = if over <= 1e-3 {
-			top
-		} else if over >= rise {
-			1.0
-		} else {
-			top + (1.0 - top) * over / rise
-		};
+		let fill = if sheet.top - (corner.y + VOXEL) <= 1e-3 { top } else { below };
 		if sheet.lean == [0.0; 2] {
 			return fill * along(0.0) * height;
 		}
@@ -1660,7 +1650,7 @@ impl LocalFillers {
 								}
 							}
 							let at = Vec3A::new(at_x, at_y, at_z);
-							let s = Filler::sheet_share_with_len(sheet, at, 0.0, 0.0, lf.sheet_length);
+							let s = Filler::sheet_share_with_len(sheet, at, 0.0, 1.0, lf.sheet_length);
 							let deep_sum: f32 = box_deep.iter().sum();
 							let deep_cells = if s > deep_sum / (CELLS * CELLS) as f32 { [s; CELLS * CELLS] } else { box_deep };
 							let any_sum: f32 = box_any.iter().sum();
@@ -1725,7 +1715,7 @@ impl LocalFillers {
 							let box_deep = filler.turned_box_cells(at, lf.up);
 							let (deep_cells, cover) = if let Some(sheet) = filler.sheet {
 								let box_any = box_deep.map(|share| if share > 0.0 { 1.0 } else { 0.0 });
-								let s = Filler::sheet_share_with_len(sheet, at, 0.0, 0.0, lf.sheet_length);
+								let s = Filler::sheet_share_with_len(sheet, at, 0.0, 1.0, lf.sheet_length);
 								let dc = if s > box_deep.iter().sum::<f32>() / (CELLS * CELLS) as f32 { [s; CELLS * CELLS] } else { box_deep };
 								let cov = if s > box_any.iter().sum::<f32>() / (CELLS * CELLS) as f32 { [s; CELLS * CELLS] } else { box_any };
 								(dc, cov)
@@ -2182,9 +2172,9 @@ fn place(fillers: impl Iterator<Item = (Vec3A, Vec3A)> + Clone, light_box: Optio
 	let around = |low: Vec3, high: Vec3| {
 		let corners = fillers.clone().map(|(center, extent)| (Vec3::from(center - extent), Vec3::from(center + extent)));
 		let (lo, hi) = corners.filter(|(lo, hi)| lo.cmplt(high).all() && hi.cmpgt(low).all()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-		// two open voxels around, one above (the light entering it is the open sky's)
-		let min = ((lo - Vec3::new(8.0, 8.0, 8.0)) / VOXEL).floor() * VOXEL;
-		let max = ((hi + Vec3::new(8.0, 4.0, 8.0)) / VOXEL).ceil() * VOXEL;
+		// open voxels around ([`AROUND`]), two below and one above (the light entering it is the open sky's)
+		let min = ((lo - Vec3::new(AROUND, 8.0, AROUND)) / VOXEL).floor() * VOXEL;
+		let max = ((hi + Vec3::new(AROUND, 4.0, AROUND)) / VOXEL).ceil() * VOXEL;
 		Some((min.max(low), max.min(high)))
 	};
 	if let Some(light_box) = light_box {
@@ -3085,16 +3075,9 @@ fn sun_voxels(filler: &Filler, sky: &[(u32, f32)], min: Vec3, dims: [usize; 3]) 
 	if top < sky_top {
 		return voxels(filler, min, dims, top);
 	}
-	let rise_same = sky_top > 0.0 && top > 0.0;
-	let sheet_top = filler.sheet.map_or(f32::NEG_INFINITY, |s| s.top);
 	sky.iter()
 		.map(|&(voxel, share)| {
-			let c = corner(voxel as usize, min, dims);
-			// Below the top-rise band, fill == 1.0 for both sky and sun so the side share is identical.
-			if rise_same && sheet_top - (c.y + VOXEL) >= SHEET_RISE {
-				return (voxel, share);
-			}
-			let side = filler.sheet_share(c, top);
+			let side = filler.sheet_share(corner(voxel as usize, min, dims), top);
 			(voxel, if side > share { uniform_share(side) } else { share })
 		})
 		.collect()
@@ -3552,17 +3535,32 @@ fn floor_entering_at(above: &[f32], layer: &[f32], x: usize, z: usize, nx: usize
 				zz = z as isize;
 			}
 			let at = xx as usize + nx * zz as usize;
-			sum += above[at] * layer[at];
+			sum += pass(above[at], layer[at]);
 		}
 	}
 	sum / 8.0
+}
+
+/// What leaves a voxel of the sky's light `entering` it: what the parts in it cover (1 less its transmission, `through`) comes
+/// off as a fixed amount of the open sky's light, whatever enters. So two roofs that let half of the light by each, one under
+/// the other, let none by.
+///
+/// Roblox Studio (studio-automation, 2026-12-20, OutdoorAmbient alone): the floor under roofs 64 x 64 in two layers, under the
+/// middle and 8, 4, 2 and 0 studs in from the edge, as the stored visibility: two of Transparency 0.5 0.016, 0.137, 0.531,
+/// 0.792 and 0.896 (a fixed amount 0, 0.127, 0.539, 0.824 and 0.904; a share of what enters 0.682, 0.710, 0.833, 0.929 and
+/// 0.961); two of slats over half of every voxel 0.047, 0.164, 0.547, 0.801 and 0.901; one across a grid line, 0.8 and 0.2 of
+/// two layers, 0, 0.059, 0.460, 0.797 and 0.903. (Studio keeps the covers in bytes, rounded down: 127 and 127 of 255 leave the
+/// 0.016, two slats of 63 a voxel the 0.047.) The walls of rooms say the same ([`Filler::sheet_share`]).
+#[inline(always)]
+fn pass(entering: f32, through: f32) -> f32 {
+	(entering - (1.0 - through)).max(0.0)
 }
 
 /// The light entering voxel column (x, z) of a layer from the one above it (its entering light and
 /// transmission), as [`propagate`] sums it: each row of three, then the three rows, less the
 /// centre, over 8; outside the grid 1 (the rows beyond it 3).
 fn entering_at(above: &[f32], layer: &[f32], x: usize, z: usize, nx: usize, nz: usize) -> f32 {
-	let passed = |x: isize, z: usize| if x < 0 || x >= nx as isize { 1.0 } else { above[x as usize + nx * z] * layer[x as usize + nx * z] };
+	let passed = |x: isize, z: usize| if x < 0 || x >= nx as isize { 1.0 } else { pass(above[x as usize + nx * z], layer[x as usize + nx * z]) };
 	let row = |z: isize| {
 		if z < 0 || z >= nz as isize {
 			3.0
@@ -3585,7 +3583,7 @@ fn visibility(entering: f32) -> u8 {
 
 /// Visibility per voxel (0..255, X fastest, then Y, then Z) from transmissions (X fastest, then Z,
 /// then Y): the light entering each voxel from above, layer by layer from the top, is the 3 x 3 sum
-/// over the layer above (light times transmission, 1 outside: a border of open voxels) less its
+/// over the layer above (the light that leaves each voxel, [`pass`], 1 outside: a border of open voxels) less its
 /// centre, over 8; under a chunk floor its neighbours across a chunk side read at its own column (`floors`,
 /// [`ChunkFloors`]). `kept` (X fastest, then Z, then Y) takes each layer's entering light.
 fn propagate(transmission: &[f32], dims: [usize; 3], floors: &ChunkFloors, mut kept: Option<&mut [f32]>) -> Vec<u8> {
@@ -3627,10 +3625,10 @@ fn propagate(transmission: &[f32], dims: [usize; 3], floors: &ChunkFloors, mut k
 			let ent_row = &entering[z * nx..(z + 1) * nx];
 			let lay_row = &layer[z * nx..(z + 1) * nx];
 			let mut prev = 1.0f32;
-			let mut cur = ent_row[0] * lay_row[0];
+			let mut cur = pass(ent_row[0], lay_row[0]);
 			pass_row[0] = cur;
 			for x in 0..nx - 1 {
-				let next = ent_row[x + 1] * lay_row[x + 1];
+				let next = pass(ent_row[x + 1], lay_row[x + 1]);
 				pass_row[x + 1] = next;
 				sum_row[x] = prev + cur + next;
 				prev = cur;
@@ -3700,8 +3698,8 @@ fn propagate(transmission: &[f32], dims: [usize; 3], floors: &ChunkFloors, mut k
 /// How a voxel shares out where its sun light comes from among its three neighbours towards the sun: by each of the sun's
 /// components' magnitude to this power ([`propagate_sun`]'s fit).
 const SUN_SHARE_POWER: f32 = 1.5;
-/// What an upright sheet fills of the voxel its top edge stands in, for the sun's light: the whole share of the voxel's
-/// side it covers (the sky's light passes a third of it there: [`SHEET`]).
+/// What an upright sheet fills of a voxel for the sun's light: the whole share of the voxel's side it covers (the open sky's
+/// light passes a third of it there: [`SHEET`]).
 const SUN_SHEET: f32 = 1.0;
 
 /// The sun's light per voxel (0..255 linear, X fastest, then Y, then Z): the light entering each voxel from its three
@@ -4158,10 +4156,10 @@ pub(super) mod tests {
 		};
 		let open = |share: f32| 1.0 - share.powi(4);
 		for turn in [0.0, 0.02] {
-			// a 1-stud slab with its top 0.2 over 8: the layer 8-12 lets 0.8 through, 4-8 then 0.2 of that
+			// a 1-stud slab with its top 0.2 over 8: the layer 8-12 takes 0.2 of the light, 4-8 then the other 0.8
 			let grid = build(&roof(7.2, 8.2, turn)).unwrap();
 			assert!((at(&grid, Vec3::new(2.0, 6.0, 2.0)) - open(0.2)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 6.0, 2.0)));
-			assert!((at(&grid, Vec3::new(2.0, 2.0, 2.0)) - open(1.0 - 0.8 * 0.2)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 2.0, 2.0)));
+			assert!((at(&grid, Vec3::new(2.0, 2.0, 2.0)) - open(1.0)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 2.0, 2.0)));
 			// its top 0.8 over 8
 			let grid = build(&roof(7.8, 8.8, turn)).unwrap();
 			assert!((at(&grid, Vec3::new(2.0, 6.0, 2.0)) - open(0.8)).abs() < 0.01, "turn {turn}: {}", at(&grid, Vec3::new(2.0, 6.0, 2.0)));
@@ -4260,8 +4258,8 @@ pub(super) mod tests {
 		let short = below(sheets(2.0, 0.0));
 		let half = 1.0 - (SHEET / 2.0).powi(4);
 		assert!((short - half).abs() < 0.01, "sheets 2 studs long: {short} below, {half} for voxels {} full", SHEET / 2.0);
-		// a sheet fills the voxels it rises through above whole ("walls": down a tall wall's face as in front of full
-		// voxels): sheets from 4 to 12 close the layer under their top one
+		// each layer of a sheet takes its amount again ("walls": down a tall wall's face as in front of full voxels): sheets
+		// from 4 to 12 close the layer under their top one
 		let tall: Vec<Arc<Part>> = sheets(24.0, 0.0)
 			.into_iter()
 			.map(|sheet| {
@@ -4273,7 +4271,7 @@ pub(super) mod tests {
 			.collect();
 		assert_eq!(at(&build(&Scene { parts: tall, ..Default::default() }).unwrap(), Vec3::new(2.0, 2.0, 2.0)), 0.0, "under sheets rising through two layers");
 		// "lean": sheets from 8 up to 13, a stud over the layer from 8 to 12, leave the floor 0.417 of the sky in the client
-		// (that layer passing 0.15, the next 0.83), up to 14 none of it: the share rises over the 2 studs over the layer
+		// (0.70 off the 0.825 the next layer leaves), up to 14 none of it (off 0.65)
 		let over = |top: f32| -> f32 {
 			let parts = sheets(24.0, 0.0)
 				.into_iter()
@@ -4311,10 +4309,81 @@ pub(super) mod tests {
 		assert!((both - seen(1.0 - 0.5625)).abs() < 0.01, "under roof and walls: {both}, {} expected, {} one on top of the other", seen(1.0 - 0.5625), seen(0.5 * (1.0 - SHEET / 2.0)));
 	}
 
+	/// Roofs that let some light by, one under the other, each take a fixed amount off ([`pass`]): the floor under them in Roblox
+	/// Studio (studio-automation, 2026-12-20; OutdoorAmbient alone), from under the middle out past the edge at x = 32.
+	#[test]
+	fn roofs_in_two_layers_close_the_sky_as_studios_do() {
+		let roof = |low: f32, high: f32, through: f32| {
+			let mut part = block(Vec3::new(-32.0, low, -32.0), Vec3::new(32.0, high, 32.0));
+			part.transparency = through;
+			vec![Arc::new(part)]
+		};
+		let slats = |low: f32| -> Vec<Arc<Part>> { (0..32).map(|k| Arc::new(block(Vec3::new(-32.0 + 2.0 * k as f32, low, -32.0), Vec3::new(-31.0 + 2.0 * k as f32, low + 1.0, 32.0)))).collect() };
+		let floor = || Arc::new(block(Vec3::new(-128.0, -1.0, -128.0), Vec3::new(128.0, 0.0, 128.0)));
+		for (name, roofs, studio) in [
+			("two of Transparency 0.5", [roof(8.0, 9.0, 0.5), roof(12.0, 13.0, 0.5)].concat(), [0.016, 0.137, 0.531, 0.896, 0.979]),
+			("two of slats", [slats(8.0), slats(12.0)].concat(), [0.047, 0.164, 0.547, 0.901, 0.979]),
+			("one layer of slats", slats(8.0), [0.936, 0.936, 0.956, 0.985, 1.0]),
+			("one across a grid line", roof(11.2, 12.2, 0.0), [0.0, 0.059, 0.460, 0.903, 0.978]),
+		] {
+			let grid = build(&Scene { parts: roofs.into_iter().chain([floor()]).collect(), ..Default::default() }).unwrap();
+			for (x, studio) in [0.0f32, 24.0, 28.0, 32.0, 36.0].into_iter().zip(studio) {
+				// (as the floor reads it: 6 studs up, between the middles of the voxels beside x; alike along Z)
+				let ours = (at(&grid, Vec3::new(x - 2.0, 6.0, 2.0)) + at(&grid, Vec3::new(x + 2.0, 6.0, 2.0))) / 2.0;
+				assert!((ours - studio).abs() < 0.05, "under {name} at x {x}: {ours} open, {studio} in Studio");
+			}
+		}
+	}
+
+	/// Two rooms side by side in Roblox Studio (studio-automation, 2026-12-20; OutdoorAmbient alone), open at the front, their walls
+	/// 0.5 and 1 stud thick flush under roofs a stud thick: how open the middle of each back wall is 1, 2.5, 4 and 5.5 studs up. A
+	/// sheet takes a fixed amount of the light in every layer it stands in: as a share of what enters, whole only 2 studs under its
+	/// top, the walls were 0.68 / 0.72 / 0.69 / 0.66 and 0.62 / 0.65 / 0.61 / 0.58 open.
+	#[test]
+	fn the_walls_of_a_room_let_in_as_little_of_the_sky_as_studios() {
+		let about = |centre: [f32; 3], size: [f32; 3]| {
+			let (centre, half) = (Vec3::from(centre), Vec3::from(size) / 2.0);
+			Arc::new(block(centre - half, centre + half))
+		};
+		let scene = Scene {
+			parts: vec![
+				about([0.0, -0.5, 0.0], [400.0, 1.0, 400.0]),
+				about([-17.25, 4.0, -4.0], [0.5, 8.0, 16.0]),
+				about([-6.75, 4.0, -4.0], [0.5, 8.0, 16.0]),
+				about([-12.0, 4.0, -12.25], [11.0, 8.0, 0.5]),
+				about([-12.0, 8.5, -4.25], [11.0, 1.0, 16.5]),
+				about([6.5, 4.0, -4.0], [1.0, 8.0, 16.0]),
+				about([17.5, 4.0, -4.0], [1.0, 8.0, 16.0]),
+				about([12.0, 4.0, -12.5], [12.0, 8.0, 1.0]),
+				about([12.0, 8.5, -4.5], [12.0, 1.0, 17.0]),
+			],
+			..Default::default()
+		};
+		let grid = build(&scene).unwrap();
+		// (as a wall reads it: 6 studs out, between the voxels' middles)
+		let read = |point: Vec3| -> f32 {
+			let from = (point - grid.origin) / VOXEL - Vec3::splat(0.5);
+			let (low, part) = (from.floor(), from - from.floor());
+			(0..8)
+				.map(|corner| {
+					let step = Vec3::new((corner & 1) as f32, (corner >> 1 & 1) as f32, (corner >> 2 & 1) as f32);
+					let share = (Vec3::ONE - step) * (Vec3::ONE - part) + step * part;
+					share.element_product() * at(&grid, grid.origin + (low + step + Vec3::splat(0.5)) * VOXEL)
+				})
+				.sum()
+		};
+		for (x, studio) in [(-12.0, [0.545, 0.612, 0.624, 0.635]), (12.0, [0.483, 0.535, 0.544, 0.552])] {
+			for (height, studio) in [1.0, 2.5, 4.0, 5.5].into_iter().zip(studio) {
+				let ours = read(Vec3::new(x, height, -6.0));
+				assert!((ours - studio).abs() < 0.025, "the back wall at x {x}, {height} studs up: {ours} open, {studio} in Studio");
+			}
+		}
+	}
+
 	/// The light-grid fixture's "slant" in a Roblox client (0.747, 2026-12-02): rows of sheets 4 x 24, one in the middle of
 	/// each column of voxels, through the layer from 8 to 12 and leaning off upright, leave the floor under them as voxels
 	/// filled by the larger of the share of the voxel's side they cover (their height in it, thickness and all, 0.70 of it
-	/// in the voxel their top stands in, as upright) and the share of its cross-section they cover seen from above:
+	/// as upright) and the share of its cross-section they cover seen from above:
 	/// 0.05 thick leaning 30 / 45 / 60 degrees 170 / 159 / 117 of 255 (open 181, upright 161), 0.5 thick 166 / 142 / 81;
 	/// both sides alike (-45 as 45). r-object took a turned box by its stud cells' middles alone: 176 at 30 degrees, closed at 60.
 	#[test]
@@ -4512,7 +4581,7 @@ pub(super) mod tests {
 		let mut entering = vec![1.0f32; nx * nz];
 		for y in (0..ny).rev() {
 			if y + 1 < ny {
-				let passed: Vec<f32> = (0..nx * nz).map(|i| entering[i] * transmission[i + nx * nz * (y + 1)]).collect();
+				let passed: Vec<f32> = (0..nx * nz).map(|i| pass(entering[i], transmission[i + nx * nz * (y + 1)])).collect();
 				for z in 0..nz {
 					for x in 0..nx {
 						let mut sum = 0.0;
@@ -5180,7 +5249,7 @@ pub(super) mod tests {
 				let mut entering = vec![1.0f32; nx * nz];
 				for y in (0..ny).rev() {
 					if y + 1 < ny {
-						let passed: Vec<f32> = (0..nx * nz).map(|i| entering[i] * transmission[i + nx * nz * (y + 1)]).collect();
+						let passed: Vec<f32> = (0..nx * nz).map(|i| pass(entering[i], transmission[i + nx * nz * (y + 1)])).collect();
 						let rows: Vec<f32> = (0..nx * nz)
 							.map(|i| {
 								let (x, z) = ((i % nx) as i32, (i / nx) as i32);

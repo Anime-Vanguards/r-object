@@ -109,6 +109,30 @@ fn sun_back_share(n_dot_l: f32) -> f32 {
 // (lg-sky: on a white floor under a 48-stud roof the same for skies dark, white, default, white in
 // the Up or the Dn image only and at midnight, half at EnvironmentDiffuseScale 0.5)
 const LIGHT_GRID_SKY_CLOSED: vec3<f32> = vec3<f32>(0.104, 0.100, 0.092);
+// the same by where a surface faces, +X, -X, +Y, -Y, +Z and -Z, blended by its normal's squares: white walls, floor, ceiling
+// and a ball in a closed box read these at noon and at midnight alike, the ball within 0.6 % (rms; studio-automation
+// recordings of Studio 0.751, 3d-light/lane-night-faces-closed-*). A joint and what a surface reflects indoors keep the one
+// grey above (not measured by face)
+const LIGHT_GRID_SKY_CLOSED_XPOS: vec3<f32> = vec3<f32>(0.0851, 0.0769, 0.0729);
+const LIGHT_GRID_SKY_CLOSED_XNEG: vec3<f32> = vec3<f32>(0.0757, 0.0700, 0.0643);
+const LIGHT_GRID_SKY_CLOSED_YPOS: vec3<f32> = vec3<f32>(0.1069, 0.1034, 0.0948);
+const LIGHT_GRID_SKY_CLOSED_YNEG: vec3<f32> = vec3<f32>(0.0569, 0.0492, 0.0444);
+const LIGHT_GRID_SKY_CLOSED_ZPOS: vec3<f32> = vec3<f32>(0.0845, 0.0759, 0.0720);
+const LIGHT_GRID_SKY_CLOSED_ZNEG: vec3<f32> = vec3<f32>(0.1114, 0.1068, 0.0973);
+
+fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
+	let n2 = n * n;
+	let x = select(LIGHT_GRID_SKY_CLOSED_XNEG, LIGHT_GRID_SKY_CLOSED_XPOS, n.x > 0.0);
+	let y = select(LIGHT_GRID_SKY_CLOSED_YNEG, LIGHT_GRID_SKY_CLOSED_YPOS, n.y > 0.0);
+	let z = select(LIGHT_GRID_SKY_CLOSED_ZNEG, LIGHT_GRID_SKY_CLOSED_ZPOS, n.z > 0.0);
+	return (n2.x * x + n2.y * y + n2.z * z) / max(n2.x + n2.y + n2.z, 1e-8);
+}
+
+// The sky's light on a surface facing `n` where the grid sees `open` of it, `seen` in the open: towards the closed grid's grey
+// linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
+fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, open: f32) -> vec3<f32> {
+	return mix(light_grid_sky_closed(n), seen, open);
+}
 // how far along the normal a surface reads the grid (lg-height, lg-walls: 6 studs)
 const LIGHT_GRID_OFFSET: f32 = 6.0;
 

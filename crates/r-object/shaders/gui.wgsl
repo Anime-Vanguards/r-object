@@ -164,9 +164,8 @@ fn gui_light(input: GuiOutput) -> vec3<f32> {
 	// "light": frames under a roof keep 0.61 of OutdoorAmbient and 0.70 / 0.65 / 0.64 of the sky's light where the part
 	// beside them keeps 0.61 and 0.68 / 0.64 / 0.63)
 	let light_grid_sky_sample = light_grid_sky(input.world_position, n);
-	let sky_open = light_grid_sky_sample.x;
 	let flat_ambient = flat_ambient_light(light_grid_sky_sample);
-	let sky = mix(LIGHT_GRID_SKY_CLOSED, gui_sky_light(), sky_open) * frame.environment.x;
+	let sky = light_grid_sky_light(n, gui_sky_light(), light_grid_sky_sample.x) * frame.environment.x;
 	return (sun + flat_ambient + sky + gui_local_lights(input.world_position, n, input.clip.xy)) * GUI_LIT_SCALE;
 }
 
