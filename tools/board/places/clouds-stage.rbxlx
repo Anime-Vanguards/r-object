@@ -9,6 +9,11 @@
 		</Item>
 	</Item>
 	<Item class="Lighting" referent="RBX3">
-		<Properties><string name="Name">Lighting</string></Properties>
+		<Properties>
+			<string name="Name">Lighting</string>
+			<token name="LightingStyle">0</token>
+			<bool name="PrioritizeLightingQuality">true</bool>
+			<token name="Technology">4</token>
+		</Properties>
 	</Item>
 </roblox>

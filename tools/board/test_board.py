@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board  # noqa: E402
@@ -163,6 +164,27 @@ class Places(unittest.TestCase):
 			other.write_bytes((board.PLACES / case["place_file"]).read_bytes() + b" ")
 			with mock.patch.object(board, "PLACES", Path(folder)):
 				self.assertNotEqual(board.case_key(case), key, "the key covers the place file's bytes")
+
+
+class Stages(unittest.TestCase):
+	"""The places r-object draws the board's cases on (tools/board/places)."""
+
+	def test_a_places_lighting_saves_its_technology(self):
+		# a Lighting that saves none loads as a Compatibility place's: Soft, with Studio's Retro ColorGrading and its Brightness
+		places = sorted(board.PLACES.glob("*.rbxlx"))
+		self.assertTrue(places)
+		for place in places:
+			for item in ElementTree.parse(place).getroot().iter("Item"):
+				if item.get("class") == "Lighting":
+					saved = {value.get("name") for value in item.find("Properties")}
+					self.assertIn("Technology", saved, place.name)
+
+	def test_the_clouds_stage_is_lit_as_the_takes_were(self):
+		# every take of sky/clouds-* logged LightingStyle.Realistic and PrioritizeLightingQuality true, what Future (4) loads as
+		root = ElementTree.parse(board.PLACES / "clouds-stage.rbxlx").getroot()
+		lighting = next(item for item in root.iter("Item") if item.get("class") == "Lighting")
+		saved = {value.get("name"): value.text for value in lighting.find("Properties")}
+		self.assertEqual(saved, {"Name": "Lighting", "LightingStyle": "0", "PrioritizeLightingQuality": "true", "Technology": "4"})
 
 
 class Score(unittest.TestCase):

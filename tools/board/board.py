@@ -352,7 +352,8 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@{recorded_scale(c):g}", "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
 	# draws on (its stage), so a case that builds one is drawn on a stage that has one (places/clouds-stage.rbxlx; its Lighting
-	# is empty, so every Lighting value stays the recording's)
+	# saves only what the takes logged, Realistic and PrioritizeLightingQuality true, as the Technology that loads as them, Future:
+	# one that saves none loads as a Compatibility place. Every other Lighting value stays the recording's)
 	if any(s.get("class") == "Clouds" for s in ctx.get("world") or []):
 		args += ["--lighting-from", str(PLACES / "clouds-stage.rbxlx")]
 	# A case's own time, or else, for a case that builds an emitter or a GeometryService union, intersection or subtraction, the
