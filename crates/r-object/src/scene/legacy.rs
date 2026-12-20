@@ -268,7 +268,11 @@ fn sparkles_systems() -> Vec<System> {
 		size: vec![(0.0, 0.6), (0.3, 1.0), (1.0, 0.8)],
 		transparency: vec![(0.0, 0.29), (0.2, 0.0), (0.8, 0.16), (1.0, 1.0)],
 		brightness: 0.43,
-		light_emission: 1.0,
+		// in part: black stars darken the plate behind them (studio-automation
+		// 3d-draw/sparkles-partial-light-emission/2026-12-18-144153-25d990, black, gray and white Sparkles before black, gray and
+		// white plates, three takes). What each darkens and brightens its plate by is 1.2 times the takes' own spread off at 0.75,
+		// 1.4 to 1.5 at 0.8 and 0.7, 5.1 at 1, where nothing darkens
+		light_emission: 0.75,
 		rot_speed: (-90.0, 90.0),
 		linear: false,
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")

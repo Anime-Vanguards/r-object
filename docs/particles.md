@@ -16,7 +16,7 @@ Without a playback timeline, a model renders as authored:
 - A `Beam` or `Trail` whose texture is missing or still loading draws in its plain colour.
 - `Beam`s render at rest.
 - `Trail`s draw nothing, since trails require attachment movement.
-- Legacy effects (`Fire`, `Smoke`, `Sparkles`, `ForceField` shields, and `Explosion`) render as particle bursts using Roblox Studio's built-in particle textures. As in a Roblox client, each `Sparkles` star carries a small white core that does not take `SparkleColor` (black `Sparkles` show faint white stars). A `Fire` sends a flame of `Color` and a spark of `SecondaryColor` every frame; its flames cover what is behind them in part and fade at random ages, so a far `Fire` dims as its flames pile up on a few pixels. Each `Smoke` puff leaves at about `RiseVelocity` studs a second, in a direction spread about the emitter's up axis, so a fast plume widens.
+- Legacy effects (`Fire`, `Smoke`, `Sparkles`, `ForceField` shields, and `Explosion`) render as particle bursts using Roblox Studio's built-in particle textures. As in a Roblox client, each `Sparkles` star emits only part of its light (`LightEmission` 0.75: dark ones darken what is behind them) and carries a small white core that does not take `SparkleColor` (black `Sparkles` show faint white stars). A `Fire` sends a flame of `Color` and a spark of `SecondaryColor` every frame; its flames cover what is behind them in part and fade at random ages, so a far `Fire` dims as its flames pile up on a few pixels. Each `Smoke` puff leaves at about `RiseVelocity` studs a second, in a direction spread about the emitter's up axis, so a fast plume widens.
 
 ## Timed renders (with playback)
 

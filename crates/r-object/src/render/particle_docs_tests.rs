@@ -329,17 +329,55 @@ fn a_particles_local_transparency_modifier_of_1_hides_it() {
 }
 
 /// ParticleEmitter.Size: "The Size property determines the world size of all active particles", "the dimensions of the square Texture for each
-/// particle": a particle of Size 1 or 2 is as many studs wide on the screen.
+/// particle".
+/// Docs conflict: the page gives Size as the square's own dimensions; Studio 0.751 draws the square twice as wide, particles of Size 1, 2
+/// and 4 being 1.98, 3.96 and 7.93 studs across, measured off the camera, beside plates 1, 2 and 4 studs wide (studio-automation
+/// 3d-draw/particle-size-in-studs/2026-12-18-144153-6890ff, three takes alike). r-object follows Studio.
 #[test]
-#[ignore = "pending Studio recording particle-size-in-studs: the docs give Size as the square's own dimensions, and the engine draws twice that, from a source no longer accepted"]
-fn a_particle_is_its_size_in_studs() {
+fn a_particle_is_twice_its_size_in_studs_as_studio_draws_it() {
 	let studio = Studio::new("particle-size-studs");
 	let stud = SIDE as f32 / (2.0 * 10.0 * 15f32.to_radians().tan());
-	for size in [1.0f32, 2.0] {
+	for size in [0.5f32, 1.0, 2.0] {
 		let picture = picture_half_way(&studio, jet().with_property("Size", constant(size)), 0.0);
 		let wide = (0..SIDE).filter(|&x| rgb(&picture, x, 48)[0] > 20).count() as f32 / stud;
-		assert!((wide - size).abs() < 0.12, "Size {size}: {wide} studs");
+		assert!((wide - 2.0 * size).abs() < 0.12, "Size {size}: {wide} studs");
 	}
+}
+
+/// How 4000 particles half way between two keypoints of the same value and envelope spread: their mean, deviation, least and most.
+fn spread_half_way(property: &str, value: f32, envelope: f32, read: impl Fn(&Particle) -> f32) -> [f32; 4] {
+	use rbx_dom_weak::types::{NumberSequence, NumberSequenceKeypoint};
+	let keys = NumberSequence { keypoints: [0.0, 1.0].map(|time| NumberSequenceKeypoint::new(time, value, envelope)).to_vec() };
+	let values: Vec<f32> = burst(emitter(None, InstanceBuilder::new("ParticleEmitter").with_property("Lifetime", both(4.0)).with_property(property, keys)), 2.0, 4000).iter().map(read).collect();
+	let count = values.len() as f32;
+	let mean = values.iter().sum::<f32>() / count;
+	let deviation = (values.iter().map(|value| (value - mean).powi(2)).sum::<f32>() / count).sqrt();
+	[mean, deviation, values.iter().copied().fold(f32::MAX, f32::min), values.iter().copied().fold(f32::MIN, f32::max)]
+}
+
+/// ParticleEmitter.Size: "For any NumberSequenceKeypoint with a non-zero envelope value, a random value in the envelope range is chosen for
+/// each keypoint for each particle when it emits."
+/// Docs conflict: the page has a value drawn for each keypoint; Studio 0.751 draws one for each particle, which moves all its keypoints
+/// alike. Half way between two keypoints of Size 0.5 and envelope 0.4, 576 particles spread evenly over 0.1 to 0.9, their deviation
+/// 0.23 to 0.24, where a draw for each keypoint leaves 0.16 (studio-automation
+/// 3d-draw/particle-envelope-draws/2026-12-18-144153-52cf90, three takes). r-object follows Studio.
+#[test]
+fn a_particles_size_takes_one_draw_for_all_its_envelopes_as_studio_does() {
+	let [mean, deviation, least, most] = spread_half_way("Size", 0.5, 0.4, |particle| particle.size);
+	assert!((mean - 0.5).abs() < 0.02 && (deviation - 0.231).abs() < 0.01, "mean {mean}, deviation {deviation}");
+	assert!(least >= 0.1 - 1e-4 && least < 0.11 && most <= 0.9 + 1e-4 && most > 0.89, "from {least} to {most}");
+}
+
+/// ParticleEmitter.Transparency: "For any NumberSequenceKeypoint with a non-zero envelope value, a random value in the envelope range is
+/// chosen for each keypoint for each particle when it emits."
+/// Docs conflict: as for its Size, Studio 0.751 draws one value for each particle, not for each keypoint: half way between two keypoints of
+/// Transparency 0.5 and envelope 0.5 its particles run from unseen to opaque, as many near either end as near the middle (the same
+/// recording's right half). r-object follows Studio.
+#[test]
+fn a_particles_transparency_takes_one_draw_for_all_its_envelopes_as_studio_does() {
+	let [mean, deviation, least, most] = spread_half_way("Transparency", 0.5, 0.5, |particle| particle.opacity);
+	assert!((mean - 0.5).abs() < 0.02 && (deviation - 0.289).abs() < 0.012, "mean {mean}, deviation {deviation}");
+	assert!((0.0..0.01).contains(&least) && most > 0.99 && most <= 1.0, "from {least} to {most}");
 }
 
 /// ParticleEmitter.Size: "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the size will be whatever is 50% of the way through the
@@ -1693,6 +1731,20 @@ fn a_smokes_opacity_is_no_transparency() {
 	assert!(puff_opacity(0.0) == 0.0 && puff_opacity(1.0) > 0.99, "{} and {}", puff_opacity(0.0), puff_opacity(1.0));
 }
 
+/// Smoke.Opacity: "The texture that Roblox uses for Smoke particles is partially transparent, so setting this property to 1 still yields
+/// transparency in rendered smoke.": one black puff at Opacity 1 darkens a white background and lets some of it through everywhere.
+#[test]
+#[ignore = "pending Studio recording smoke-first-puff: one puff lets light through by the docs alone; the recorded clouds overlap to black"]
+fn smoke_at_an_opacity_of_1_still_lets_light_through() {
+	let studio = Studio::new("smoke-opaque");
+	let mut scene = lit(held(Affine3A::IDENTITY, None, InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32).with_property("RiseVelocity", 0.0f32).with_property("Color", Color3::new(0.0, 0.0, 0.0))), dark);
+	(scene.particles[0].bursts, scene.particles[0].enabled) = (vec![(2.0, 1)], false);
+	assert!(simulate(&scene.particles[0])[0].opacity > 0.99, "the puff itself is opaque");
+	let reds: Vec<u8> = studio.picture(&scene, 1.0).iter().step_by(4).copied().collect();
+	let (least, most) = (reds.iter().min().expect("pixels"), reds.iter().max().expect("pixels"));
+	assert!(*least > 5 && *least < 160 && *most > 200, "from {least} to {most}");
+}
+
 /// Smoke.RiseVelocity: "determines how fast the smoke particles move during their lifetime. [...] Negative values will cause particles to emit in the
 /// bottom (-Y) direction of the parent BasePart."
 #[test]
@@ -1702,7 +1754,8 @@ fn rise_velocity_is_how_fast_smoke_rises() {
 	assert!(seen[2].abs() < 1e-3 && seen[3] > 1.0 && seen[4] > 4.0 * seen[3] && (seen[1] + seen[3]).abs() < 0.05 && seen[0] < 4.0 * seen[1], "{seen:?}");
 }
 
-/// How wide a smoke's puffs get at a Size, in studs.
+/// How wide a smoke's puffs get at a Size, in studs: a particle's square is twice its Size wide (studio-automation
+/// 3d-draw/particle-size-in-studs/2026-12-18-144153-6890ff).
 fn puff(size: f32) -> f32 {
 	widest(&effect(InstanceBuilder::new("Smoke").with_property("Size", size))[0])
 }
@@ -1710,7 +1763,6 @@ fn puff(size: f32) -> f32 {
 /// Smoke.Size: "Also note also that the size of the particles is not 1-to-1 with studs; in fact, the size of the smoke particle is more than twice
 /// as large."
 #[test]
-#[ignore = "pending Studio recording particle-size-in-studs: its width in studs passes only because a particle's square is drawn at twice its Size, from a source no longer accepted"]
 fn smoke_is_more_than_twice_its_size() {
 	for size in [1.0f32, 5.0, 25.0, 60.0] {
 		assert!(puff(size) > 2.0 * size, "Size {size}: {}", puff(size));
@@ -1719,7 +1771,6 @@ fn smoke_is_more_than_twice_its_size() {
 
 /// Smoke.Size: "At the largest size, smoke particles can render larger than 200 studs wide!"
 #[test]
-#[ignore = "pending Studio recording particle-size-in-studs: its width in studs passes only because a particle's square is drawn at twice its Size, from a source no longer accepted"]
 fn the_largest_smoke_is_over_200_studs_wide() {
 	assert!(puff(100.0) > 200.0 && puff(400.0) == puff(100.0), "{}", puff(100.0));
 }
@@ -1770,6 +1821,28 @@ fn switched_off_sparkles_fly_on() {
 fn switched_off_sparkles_are_gone_after_their_lives() {
 	let longest = longest("Sparkles");
 	assert!(!left("Sparkles", longest * 0.6).is_empty() && left("Sparkles", longest + 0.05).is_empty());
+}
+
+/// Sparkles.SparkleColor: "It should be noted that sparkles have a partial ParticleEmitter.LightEmission effect, so dark colors tend to
+/// render more transparent and white colors look very bright": black ones darken what is behind them, by less than they would without
+/// LightEmission, and white ones only brighten it, as in Studio (studio-automation 3d-draw/sparkles-partial-light-emission/2026-12-18-144153-25d990).
+#[test]
+fn sparkles_emit_part_of_their_light() {
+	let studio = Studio::new("sparkles-emission");
+	// the sum of what a picture's red darkens and of what it brightens a gray background by
+	let over_gray = |level: f32, emission: Option<f32>| {
+		let sparkles = InstanceBuilder::new("Sparkles").with_property("SparkleColor", Color3::new(level, level, level));
+		let mut scene = lit(held(Affine3A::IDENTITY, None, sparkles), dark);
+		if let Some(emission) = emission {
+			scene.particles.iter_mut().for_each(|emitter| emitter.light_emission = emission);
+		}
+		let picture = studio.picture(&scene, 0.5);
+		let gray = studio.picture(&lit(held(Affine3A::IDENTITY, None, InstanceBuilder::new("Attachment")), dark), 0.5);
+		picture.iter().zip(&gray).step_by(4).map(|(&shown, &gray)| shown as i32 - gray as i32).fold((0, 0), |(darker, brighter), off| (darker - off.min(0), brighter + off.max(0)))
+	};
+	let (black, opaque, adding, white) = (over_gray(0.0, None), over_gray(0.0, Some(0.0)), over_gray(0.0, Some(1.0)), over_gray(1.0, None));
+	assert!(black.0 > 500 && black.0 * 2 < opaque.0 && adding.0 == 0, "darker by {} (without LightEmission {}, with all of it {})", black.0, opaque.0, adding.0);
+	assert!(white.1 > 4 * black.1 && white.0 * 20 < white.1, "white: brighter by {}, darker by {}", white.1, white.0);
 }
 
 /// Sparkles.SparkleColor: "Determines the color of the sparkle particles."
