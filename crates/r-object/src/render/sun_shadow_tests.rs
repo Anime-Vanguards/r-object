@@ -93,33 +93,46 @@ fn far_scene(target: Vec3, height: Option<f32>, maps: bool) -> Scene {
 /// 3-stud plate's band 29; views far-near-*), and none 670 studs away, beyond the shadow maps' reach of 587.5 (a field of
 /// view of 70, its last sphere reaching 796 studs), where only the light grid's sun shades the floor: there the client reads
 /// the band beside the 3-stud plate as open floor (176) and the 30-stud plate's as 0.545 of it (96; views far-far-*). r-object
-/// let 0.2-0.6 of the light under such plates there and shadowed to the sphere's end.
+/// let 0.2-0.6 of the light under such plates there and shadowed to the sphere's end. What the 30-stud plate leaves out there
+/// is the light grid's sun alone: [`the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients`].
 #[test]
-#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the display level a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29). For OBJ-SHADOW (sun shadows)"]
+#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the display level a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29): the last sun shadow map ends at the assumed 400 studs, short of the plate. For OBJ-SHADOW (sun shadows)"]
 fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 	let sun = Sun::new();
 	let mut wrong = Vec::new();
-	for (target, back, shadowed) in [(Vec3::ZERO, 395.0, true), (Vec3::new(0.0, 0.0, 300.0), 640.0, false)] {
-		let eye = target + Vec3::new(0.0, 200.0, -back);
-		let view = ViewRequest { width: 512, height: 512, camera: CameraSpec::LookAt { eye: eye.into(), target: target.into(), fov: 70.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-		let level = |height: Option<f32>| {
-			let (images, _) = sun.renderer.render(&far_scene(target, height, true), std::slice::from_ref(&view)).unwrap();
-			// (the band beside a plate 3 studs up is 5.9 studs wide: 5 pixels here 443 studs out, 3 at 670)
-			Sun::level(&images[0], &view, target, 1)
-		};
-		// what a plate 30 studs up takes off, and one 3 studs up
-		let (open, deep, near) = (level(None), level(Some(30.0)), level(Some(3.0)));
-		let distance = eye.distance(target);
-		if shadowed {
-			let share = (open - near) / (open - deep);
-			if open - deep <= 0.5 * open || (share - 0.85).abs() >= 0.05 {
-				wrong.push(format!("{distance:.0} studs out: open {open}, under the 30-stud plate {deep}, the 3-stud plate takes {share} of its level; the client 176, 3, 0.85"));
-			}
-		} else if (near / open - 1.0).abs() >= 0.03 || (deep / open - 0.545).abs() >= 0.03 {
-			wrong.push(format!("{distance:.0} studs out: open {open}, under plates 3 and 30 studs up {} and {} of it; the client 1.0 and 0.545", near / open, deep / open));
-		}
+	// what a plate 30 studs up takes off, and one 3 studs up
+	let ((open, distance), (deep, _), (near, _)) = (far_level(&sun, Vec3::ZERO, 395.0, None), far_level(&sun, Vec3::ZERO, 395.0, Some(30.0)), far_level(&sun, Vec3::ZERO, 395.0, Some(3.0)));
+	let share = (open - near) / (open - deep);
+	if open - deep <= 0.5 * open || (share - 0.85).abs() >= 0.05 {
+		wrong.push(format!("{distance:.0} studs out: open {open}, under the 30-stud plate {deep}, the 3-stud plate takes {share} of its level; the client 176, 3, 0.85"));
+	}
+	let far = Vec3::new(0.0, 0.0, 300.0);
+	let ((open, distance), (near, _)) = (far_level(&sun, far, 640.0, None), far_level(&sun, far, 640.0, Some(3.0)));
+	if (near / open - 1.0).abs() >= 0.03 {
+		wrong.push(format!("{distance:.0} studs out: open {open}, under the plate 3 studs up {} of it; the client 1.0", near / open));
 	}
 	assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The engine (views far-far-*, as above): 670 studs out, beyond the sun shadow maps' reach, the light grid's sun alone
+/// leaves the band beside a plate 30 studs up 0.545 of the open floor's level (96 of 176).
+#[test]
+#[ignore = "known failing: 671 studs out, beyond the sun shadow maps' reach, the light grid's sun leaves the band beside a plate 30 studs up 0.457 of the open floor's level (80 of 175), where the client leaves 0.545 (96 of 176). For OBJ-RULES (the voxel sun)"]
+fn the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients() {
+	let sun = Sun::new();
+	let far = Vec3::new(0.0, 0.0, 300.0);
+	let ((open, distance), (deep, _)) = (far_level(&sun, far, 640.0, None), far_level(&sun, far, 640.0, Some(30.0)));
+	assert!((deep / open - 0.545).abs() < 0.03, "{distance:.0} studs out: open {open}, beside the plate 30 studs up {} of it; the client 0.545", deep / open);
+}
+
+/// The floor's level at `target` from a camera `back` studs behind it and 200 up (a field of view of 70) with a plate
+/// `height` studs up beside it ([`far_scene`]; none: open floor), and the camera's distance.
+fn far_level(sun: &Sun, target: Vec3, back: f32, height: Option<f32>) -> (f32, f32) {
+	let eye = target + Vec3::new(0.0, 200.0, -back);
+	let view = ViewRequest { width: 512, height: 512, camera: CameraSpec::LookAt { eye: eye.into(), target: target.into(), fov: 70.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let (images, _) = sun.renderer.render(&far_scene(target, height, true), std::slice::from_ref(&view)).unwrap();
+	// (the band beside a plate 3 studs up is 5.9 studs wide: 5 pixels here 443 studs out, 3 at 670)
+	(Sun::level(&images[0], &view, target, 1), eye.distance(target))
 }
 
 /// The engine (fixtures/sun-shadows.luau "patterns", the cascade 150 studs from the camera): a card 3
@@ -296,4 +309,60 @@ fn a_low_suns_shadow_edges_lie_where_the_clients_turned_map_puts_them() {
 	let common = off.iter().sum::<f32>() / off.len() as f32;
 	let spread = off.iter().map(|level| (level - common).abs()).sum::<f32>() / off.len() as f32;
 	assert!(common.abs() <= 8.0 && spread <= 4.3, "{spread:.2} levels off the client's on average beside the {common:.2} they share: {off:.1?}");
+}
+
+/// How much sunlight the client's far shadow maps let through behind a caster (SUN_LEAK), in the second, third and fourth: twelve
+/// black plates at Transparency 0.5, which cast a full shadow, float 0.2 to 5 times `reach` studs in front of a white floor
+/// along the sunlight, and the camera looks along it, so the middle of each shadow shows through its own plate. (the
+/// camera's distance, the plates' side, `reach`, the client's level at each plate by its distance, the mean of 3 x 3
+/// pixels), ClockTime 14.5, the sun alone. Recording: studio-automation obj-board/side/shadow-leak, leak-c1, -c2 and -c3. With the
+/// leak growing with the cascade's radius alone up to 3.6 studs r-object was 22.7 levels off on average and 71.8 at most.
+const LEAK_VIEWS: [(f32, f32, f32, [f32; 12]); 3] = [
+	(62.0, 4.0, 1.0, [107.4, 89.3, 69.7, 48.6, 30.3, 10.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+	(160.0, 9.0, 2.5, [107.8, 86.1, 63.4, 41.2, 22.4, 2.2, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]),
+	(420.0, 18.0, 4.0, [121.7, 116.8, 109.6, 100.9, 90.9, 77.4, 63.8, 47.2, 29.7, 6.7, 3.4, 3.6]),
+];
+
+/// LEAK_VIEWS' second and third maps (leak-c1 and -c2); the last map's: [`the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients`].
+#[test]
+fn the_far_maps_let_through_as_much_light_behind_a_plate_as_the_clients() {
+	leak_plates_match(&LEAK_VIEWS[..2]);
+}
+
+/// LEAK_VIEWS' last map (leak-c3, the camera 420 studs from the plates).
+#[test]
+#[ignore = "known failing: the last sun shadow map ends at the assumed 400 studs, so these plates 420 studs out lie past it and only the light grid's sun shades them, 8 of the 12 by 6.8 to 29.2 levels darker than the client's (Studio's last map reaches them). For OBJ-SHADOW (sun shadows)"]
+fn the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients() {
+	leak_plates_match(&LEAK_VIEWS[2..]);
+}
+
+/// Draws `views`' plates (LEAK_VIEWS) and holds them to the client's levels: at most 1.5 off on average, none over 5.
+fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
+	const STEPS: [f32; 12] = [0.2, 0.35, 0.5, 0.65, 0.8, 1.0, 1.2, 1.45, 1.75, 2.2, 3.0, 5.0];
+	// near and far plates side by side
+	const ORDER: [usize; 12] = [0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11];
+	let renderer = Sun::new();
+	let (hour, tilt) = (2.5f32 / 24.0 * std::f32::consts::TAU, (38.0f32 - 23.5).to_radians());
+	let sun = Vec3::new(-hour.sin() * tilt.cos(), hour.cos() * tilt.cos(), tilt.sin());
+	let flat = Vec3::new(sun.x, 0.0, sun.z).normalize();
+	let across = Vec3::new(flat.z, 0.0, -flat.x);
+	let mut off = Vec::new();
+	for &(distance, side, reach, client) in views {
+		let mut model = ModelBuilder::new("Leak");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(2000.0, 1.0, 2000.0), color: [255; 3], material: 272, ..Default::default() });
+		let spots: Vec<Vec3> = (0..12).map(|spot| across * ((spot % 4) as f32 - 1.5) * 1.5 * side + flat * ((spot / 4) as f32 - 1.0) * 1.5 * side / sun.y).collect();
+		for (&spot, step) in spots.iter().zip(ORDER) {
+			let middle = spot + sun * STEPS[step] * reach + Vec3::Y * 0.01;
+			let cframe = Affine3A::from_translation(middle) * Affine3A::from_rotation_y(sun.x.atan2(sun.z));
+			model.part(&PartSpec { name: "Plate".into(), cframe, size: Vec3::new(side, 0.02, side), color: [0; 3], material: 272, transparency: 0.5, ..Default::default() });
+		}
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		scene.environment.clock_time = 14.5;
+		let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: (sun * distance).into(), target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let (images, _) = renderer.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		off.extend(spots.iter().zip(ORDER).map(|(&spot, step)| (distance, STEPS[step] * reach, Sun::level(&images[0], &view, spot, 3) - client[step])));
+	}
+	let mean = off.iter().map(|plate| plate.2.abs()).sum::<f32>() / off.len() as f32;
+	let worst: Vec<_> = off.iter().filter(|plate| plate.2.abs() > 5.0).collect();
+	assert!(off.len() == 12 * views.len() && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 5 (camera's distance, plate's distance, levels): {worst:?}");
 }

@@ -986,13 +986,16 @@ const SUN_MSAA_VARIANCE: f32 = 0.091;
 /// over all 715 of them, 1.5 times draws 2.8 % fewer, 1 time 1.7 %.
 const SUN_WARP: f32 = 1.0;
 const SUN_LEAST_VARIANCE: f32 = 0.000534;
-/// L grows with the cascade's radius up to this many studs (SunCascade::least_variance): the Roblox
-/// client (0.747, quality 21, fixtures/sun-shadows.luau "leaks" and "plates") lets nothing under plates
-/// 3 to 8 studs over a floor (Δ 6.8-18.2) in any cascade, out to its shadows' reach, at fields of view
-/// 40-70, 1600 x 900 and 900 x 1600, so L is at most 3.6 there; growing on, it was 5.6 to 11 in the
-/// last cascade and let 0.2-0.6 of the light through (the near cascades' patterns still prefer the
-/// growth below the cap).
-const SUN_LEAK_MOST: f32 = 3.6;
+/// L in the cascades past the first, in studs: this much, and this much more per stud of the cascade's radius
+/// (SunCascade::least_variance). The recordings of twelve see-through plates 0.09 to 20 studs in front of a floor, seen
+/// along the sunlight (studio-automation obj-board/side/shadow-leak, Studio 0.751, quality 21, ClockTime 14.5), give L 0.56
+/// studs at a radius of 45, 1.29 at 130, and 3.8 and 4.8 in the last cascade at fields of view 20 and 50; the line is at
+/// most 1.8 % off them with the last cascade ending at 548 studs. Here it ends at the assumed 400 (SUN_SHADOWS), so the
+/// plates 420 studs out lie past it and the line is held to the second and third cascades' plates only. SUN_LEAST_VARIANCE's growth with the radius
+/// alone, drawn there before and capped at 3.6 studs, was up to 2.3 times as long. The first cascade keeps SUN_LEAST_VARIANCE:
+/// at ClockTime 14.5 its plates give 0.37 studs, but a block's foot at ClockTime 10 and the scene board's scenes with the
+/// sun high take SUN_LEAST_VARIANCE's 0.45, and what moves it is not measured.
+const SUN_LEAK: (f32, f32) = (0.228, 0.00823);
 /// The first cascade's square against its sphere, and its blur's width in studs against SUN_SHADOWS' filter. The
 /// client's texels there are 5/48 of a stud at fields of view up to 50 and grow with the sphere past it: 1.360544 of 1/512
 /// of the sphere's diameter (a ten-thousandth less moves a whole edge of a recorded plate by a texel), one depth sample
@@ -1094,12 +1097,14 @@ impl SunCascade {
 		sigma.clamp(least, most)
 	}
 
-	/// The moments' least variance in it (of the warped depth squared): the leak length L =
-	/// √variance · radius / warp grows with the radius from the finest cascade's 0.37 studs at 19.6, up
-	/// to SUN_LEAK_MOST studs.
+	/// The moments' least variance in it (of the warped depth squared): SUN_LEAST_VARIANCE in the first cascade, past it
+	/// what makes the leak length √variance · radius / warp SUN_LEAK's.
 	fn least_variance(&self) -> f32 {
-		let leak = SUN_LEAST_VARIANCE.sqrt() * self.radius / SUN_WARP;
-		if leak > SUN_LEAK_MOST { SUN_LEAST_VARIANCE * (SUN_LEAK_MOST / leak).powi(2) } else { SUN_LEAST_VARIANCE }
+		if self.index == 0 {
+			return SUN_LEAST_VARIANCE;
+		}
+		let leak = SUN_LEAK.0 + SUN_LEAK.1 * self.radius;
+		(SUN_WARP * leak / self.radius).powi(2)
 	}
 
 	/// Whether a caster's sphere reaches its square, from beyond the sun side of its sphere (twice the
