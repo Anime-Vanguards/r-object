@@ -177,6 +177,30 @@ fn glass_mirrors_the_sky_blurred_by_its_roughness() {
 	assert!(between >= 6, "{between} pixels between the white face and the black ones: {column:?}");
 }
 
+/// Glass fades into Lighting's fog as any part does: past FogEnd a black Glass Ball reads as the fogged wall beside it, at its middle and
+/// near its rim, above and below Transparency 0.5. Before, its tint and reflection stayed clear over the fogged wall behind it.
+#[test]
+fn glass_fades_into_the_fog() {
+	let bench = Bench::new("fog");
+	let size = 64u32;
+	for transparency in [0.8, 0.3] {
+		let mut model = ModelBuilder::new("Ball");
+		ball(&mut model, "Ball", [0, 0, 0], transparency);
+		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 6.0)), size: Vec3::new(30.0, 30.0, 1.0), color: [255, 255, 255], material: SMOOTH_PLASTIC, cast_shadow: false, ..Default::default() });
+		let scene = bench.scene(model, true, |env| {
+			env.ambient = Vec3::splat(0.7);
+			(env.fog_start, env.fog_end, env.fog_color) = (0.0, 20.0, Vec3::new(0.6, 0.65, 0.7));
+		});
+		let image = bench.image(&scene, [0.0, 0.0, -30.0], [0.0; 3], 15.0, size, size, None);
+		let wall = pixel(&image, size, size / 2 + 29, size / 2);
+		assert!(wall[0] > 40.0, "the fog shows on the wall: {wall:?}");
+		for x in [size / 2, size / 2 + 20] {
+			let glass = pixel(&image, size, x, size / 2);
+			assert!((0..3).all(|c| (glass[c] - wall[c]).abs() <= 2.0), "Transparency {transparency}, {x} px across: {glass:?} against the fogged wall's {wall:?}");
+		}
+	}
+}
+
 /// What Glass shows behind it moves off the view's axis (a pane facing the camera 10 studs aside moves the
 /// stripes behind it, where before nothing moved), and nothing moves below graphics quality level 16 (a Ball
 /// over stripes shows them as they are beside it). The client under a black sky (views pane-aside-10, ball-stripes-l21,

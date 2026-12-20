@@ -1817,7 +1817,8 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	let instance = instances[input.instance];
 	let t = 1.0 - instance.color.a;
 	// shading the surface leaves its normal, reflection and glint (glass_normal and the rest)
-	let surface = shade(input, front_facing, false, false);
+	// (unfogged: the finished colour takes the fog below)
+	let surface = shade_surface(input, front_facing, false, false);
 	// the view's axis: the w row of the view-projection
 	let forward = normalize(vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w));
 	let across = glass_normal - forward * dot(glass_normal, forward);
@@ -1897,6 +1898,13 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		let body = surface.rgb - glass_glint - glass_specular - glass_mirror - glass_reflected;
 		let shown = cover * max(body - 2.0 * t * glass_sky_diffuse, vec3<f32>(0.0));
 		color = shown + (1.0 - 2.0 * t) * glass_specular + pow(1.0 - 2.0 * t, GLASS_MIRROR_FADE) * glass_mirror + 2.0 * t * (1.0 - fresnel) * c * d + reflected * glass_sky + glass_glint;
+	}
+	// Glass fades into the Atmosphere or the fog as any part does, with its tint, reflection and highlight (a Glass Ball at T 0.8 in
+	// a fog from 0.8 to 18 studs all but vanishes: pairs/row31, studio-automation sim-53d9d2c)
+	if (frame.atmosphere.w > 0.0) {
+		color = atmosphere_fog(frame, faded_map, linear_sampler, input.world_position, color, 0.0);
+	} else if (frame.fog.z > 0.5) {
+		color = linear_fog(frame, input.world_position, color, 0.0);
 	}
 	color = glass_vertex_sky(input, color);
 	// at most EXPOSED_CAP once exposed, as every surface (`shade`)
