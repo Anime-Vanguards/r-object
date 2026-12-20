@@ -923,24 +923,30 @@ fn adorned_parts(document: &Document, referent: Ref) -> Vec<Ref> {
 	found
 }
 
+/// Whether a part takes the Highlight over it (`read_highlight`, and what extract::kept keeps for one). Alone, one that draws
+/// opaque or is Glass: a part of Transparency over [`super::OPAQUE_TRANSPARENCY`] takes none (vfx-highlight-transparent:
+/// gray cubes at 0.015 to 0.99, AlwaysOnTop and Occluded, show neither fill nor outline, Glass ones at any Transparency
+/// both; a Model's cube at 0.5 is left out of its outline; vfx-parity's half-transparent parts showed none), and one of
+/// the ForceField material none at any Transparency (the scene board's cross/forcefield-highlight and
+/// forcefield-highlight-outline: a ForceField block at 0 shows neither its fill nor its outline, nor pairs/row03's
+/// cylinder; 2026-12-20, Studio 0.751 through our own automation tool). A part of a Humanoid's model
+/// ([`Part::in_character`]) takes it at any Transparency under 1, of any Material, and none at 1, Glass too
+/// (fixtures/character-transparency.luau "hl" in a 0.747 client: Parts, MeshParts, Heads, Handles, R6 and R15, the
+/// HumanoidRootPart itself, under a Model's Highlight, their own and an AlwaysOnTop one, filled and outlined from 0.015
+/// to 0.999, under a texture of alpha 0 too).
+pub(crate) fn takes_highlight(part: &Part) -> bool {
+	!part.shadow_only
+		&& if part.in_character { part.transparency < 1.0 } else { part.material != FORCEFIELD && (part.transparency <= super::OPAQUE_TRANSPARENCY || part.material == GLASS) }
+}
+
 /// A Highlight over its Adornee, or its parent without one: that instance's parts and every part
-/// under it, those that draw opaque or are Glass: a part of Transparency over
-/// [`super::OPAQUE_TRANSPARENCY`] takes none (vfx-highlight-transparent: gray cubes at 0.015 to 0.99,
-/// AlwaysOnTop and Occluded, show neither fill nor outline, Glass ones at any Transparency both; a
-/// Model's cube at 0.5 is left out of its outline; vfx-parity's half-transparent parts showed none).
-/// A part of a Humanoid's model ([`Part::in_character`]) takes it at any Transparency under 1, of any
-/// Material, and none at 1, Glass too (fixtures/character-transparency.luau "hl" in a 0.747 client: Parts,
-/// MeshParts, Heads, Handles, R6 and R15, the HumanoidRootPart itself, under a Model's Highlight, their own
-/// and an AlwaysOnTop one, filled and outlined from 0.015 to 0.999, under a texture of alpha 0 too).
+/// under it that [`takes_highlight`].
 fn read_highlight(document: &Document, referent: Ref, part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Option<Highlight> {
 	let instance = document.dom.get_by_ref(referent)?;
 	let mut parts: Vec<usize> = adorned_parts(document, referent)
 		.into_iter()
 		.filter_map(|adorned| part_indices.get(&adorned).copied())
-		.filter(|&index| {
-			let part = &scene_parts[index];
-			!part.shadow_only && if part.in_character { part.transparency < 1.0 } else { part.transparency <= super::OPAQUE_TRANSPARENCY || part.material == GLASS }
-		})
+		.filter(|&index| takes_highlight(&scene_parts[index]))
 		.collect();
 	if parts.is_empty() {
 		return None;
@@ -1733,15 +1739,15 @@ mod tests {
 		assert_eq!(scene.highlights[1].fill_transparency, 0.5);
 	}
 
-	/// Only parts that draw opaque, and Glass at any Transparency, take a Highlight
-	/// (vfx-highlight-transparent)
+	/// Only parts that draw opaque, and Glass at any Transparency, take a Highlight (vfx-highlight-transparent), and
+	/// none of the ForceField material (the scene board's cross/forcefield-highlight)
 	#[test]
 	fn highlights_skip_see_through_parts() {
 		use crate::scene::build::PartSpec;
 
 		let mut model = ModelBuilder::new("Lit");
 		let root = model.model;
-		for (name, transparency, material) in [("Opaque", 0.0, 256), ("Faint", 0.01, 256), ("Half", 0.5, 256), ("Below", -0.5, 256), ("Glass", 0.5, 1568)] {
+		for (name, transparency, material) in [("Opaque", 0.0, 256), ("Faint", 0.01, 256), ("Half", 0.5, 256), ("Below", -0.5, 256), ("Glass", 0.5, 1568), ("ForceField", 0.0, super::FORCEFIELD)] {
 			model.part(&PartSpec { name: name.into(), transparency, material, ..Default::default() });
 		}
 		model.child(root, InstanceBuilder::new("Highlight"));

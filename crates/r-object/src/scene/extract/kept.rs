@@ -2604,12 +2604,7 @@ fn subtree(document: &Document, referent: Ref) -> Vec<Ref> {
 /// Whether a drawn `Part` qualifies for a `Highlight` (matching `extract::read_highlight`).
 #[inline]
 fn part_highlight_eligible(part: &Part) -> bool {
-	!part.shadow_only
-		&& if part.in_character {
-			part.transparency < 1.0
-		} else {
-			part.transparency <= super::super::OPAQUE_TRANSPARENCY || part.material == 1568
-		}
+	super::takes_highlight(part)
 }
 
 /// Whether `walk_one`, `step_occluders`, or `note_reads` can ever emit anything for `instance`
