@@ -1344,7 +1344,7 @@ impl Pipelines {
 					stencil: Default::default(),
 					bias: Default::default(),
 				}),
-				multisample: Default::default(),
+				multisample: wgpu::MultisampleState { count: SUN_DEPTH_SAMPLES, ..Default::default() },
 				fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_decal_shadow"), targets: &[], compilation_options: Default::default() }),
 				multiview: None,
 				cache: self.cache.as_ref(),
