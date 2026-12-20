@@ -12,44 +12,26 @@ use crate::scene::environment::PostEffect;
 
 /// The most texels a blur's sigma spans on its level: 2 · ceil(3.5 · 4) + 1 = 29 taps a pass.
 const MAX_SIGMA: f32 = 4.0;
+/// The most texels a blur that ends at a reach spans to either side on its level: 33 taps a pass.
+const MAX_REACH: f32 = 15.5;
 
 /// Studio's capture viewport height, where the effects' sizes were measured.
 const REFERENCE_HEIGHT: f32 = 1116.0;
 
-/// BlurEffect (a Roblox client, fixtures/post-effects.luau "blur": white lines 1-8 px wide, squares
-/// 1-32 px and 6-stud squares of grays 50-255, Sizes 0-64 at 558, 1116 and 1674 px tall) blurs the
-/// scene's radiance before the bloom and the tone curve, as x^0.525 (BLUR_POWER in post.wgsl: gray
-/// squares' edges fall to 0.32 of a gray 50 square's shown value and 0.55 of a white one's halfway,
-/// where a blur of shown values gives 0.5 for both; a power of the shown value misses by 1.3-3.8 of
-/// 255, of x^0.525 by 0.3-0.7): thin lines and dots keep 0.4-0.6 of their shown light at Size 56,
-/// bright squares gain 8 %. Per Size: (Size, sigma px at 1116 px, the blurred image's share, its
-/// gain). Under Size 12 the client lays a blur of about 4.5 px over the sharp image by a share that
-/// grows with Size (a sharp core in a halo; one Gaussian misses by 0.4-0.9 of 255 more); from 12 one
-/// Gaussian; past 48 a little of its light is lost; Size 64 draws as 56. The sigmas scale with the
-/// view's height (Size 24: 11.3 / 12.3 / 11.3 px a 1116 px height at 1116 / 558 / 1674 px), but
-/// stop near BLUR_MAX_SIGMA px (Size 48 and 56 at 1674 px: 30.4 and 32.6).
-const BLUR: [(f32, f32, f32, f32); 19] = [
-	(0.0, 4.5, 0.0, 1.0),
-	(1.0, 4.5, 0.074, 1.0),
-	(2.0, 4.57, 0.145, 1.0),
-	(3.0, 4.55, 0.218, 1.0),
-	(4.0, 4.53, 0.298, 1.0),
-	(5.0, 4.41, 0.387, 1.0),
-	(6.0, 4.42, 0.482, 1.0),
-	(7.0, 4.29, 0.604, 1.0),
-	(8.0, 4.31, 0.686, 1.0),
-	(10.0, 5.24, 0.861, 1.0),
-	(12.0, 6.16, 1.0, 1.0),
-	(14.0, 7.01, 1.0, 1.0),
-	(16.0, 7.93, 1.0, 1.0),
-	(20.0, 9.72, 1.0, 1.0),
-	(24.0, 11.28, 1.0, 1.0),
-	(32.0, 15.29, 1.0, 0.997),
-	(40.0, 18.53, 1.0, 0.994),
-	(48.0, 22.73, 1.0, 0.979),
-	(56.0, 25.6, 1.0, 0.970),
-];
-const BLUR_MAX_SIGMA: f32 = 33.0;
+/// BlurEffect, as recorded in Studio on flat white and red shapes at Size 1 to 48 (0.751.0.7511587; blur-sizes/*,
+/// 2026-12-20) and at Size 2 and 12 (0.751.630.7511057; 3d-light/audit-blureffect-*): the light, before the tone curve,
+/// is blurred as the sRGB curve encodes it by a Gaussian of 0.75 pixels a Size that gives nothing past 60 pixels, in a
+/// view 1620 pixels tall. One such rule draws each Size from 12 to 48 within 0.6 of 255 on average with that Size left
+/// out of the fit, and Size 56, kept out of all of it, within 0.7. Under Size 12 the width stands still and the blurred
+/// picture is mixed with the sharp one, as light, by a share of Size / 12. What a view of
+/// another height draws is not measured yet.
+const BLUR_HEIGHT: f32 = 1620.0;
+const BLUR_SIGMA_A_SIZE: f32 = 0.75;
+const BLUR_REACH: f32 = 60.0;
+const BLUR_SMALLEST_SIGMA: f32 = 6.4;
+const BLUR_WHOLE_SIZE: f32 = 12.0;
+/// The largest Size recorded. What a larger one draws is not measured yet.
+const BLUR_LARGEST_SIZE: f32 = 56.0;
 
 /// DepthOfFieldEffect's largest blur and its middle level (sigma px at 1116 px; post-depth: the far
 /// checkers stop growing at 6.1-6.6 px).
@@ -186,8 +168,7 @@ enum Pass {
 	Dof,
 	/// A premultiplied layer (the level binding) over the source
 	Over,
-	/// BlurEffect: the scene into the blur's space, and back with the blurred level laid over it
-	BlurIn,
+	/// BlurEffect: the blurred level mixed with the scene
 	BlurOut,
 	SunRays,
 }
@@ -247,7 +228,7 @@ impl PostPipelines {
 
 	/// Pre-compiles the blur pipelines commonly needed on the first live frame.
 	pub(super) fn prewarm_live(&self) {
-		for pass in [Pass::BlurIn, Pass::Blur, Pass::BlurOut] {
+		for pass in [Pass::Blur, Pass::BlurOut] {
 			let _ = self.pipeline(pass);
 		}
 	}
@@ -270,7 +251,6 @@ impl PostPipelines {
 				Pass::Radiance => "fs_post_radiance",
 				Pass::Dof => "fs_post_dof",
 				Pass::Over => "fs_post_over",
-				Pass::BlurIn => "fs_post_blur_in",
 				Pass::BlurOut => "fs_post_blur_out",
 				Pass::SunRays => "fs_sun_rays",
 			};
@@ -367,30 +347,25 @@ pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_p
 	})
 }
 
-/// What a BlurEffect does to a view ([`BLUR`]): a Gaussian of `sigma` view pixels, laid over the sharp
-/// image by `share` and scaled by `gain`, in the blur's space.
+/// What a BlurEffect does to a view ([`BLUR_HEIGHT`]): a Gaussian of `sigma` view pixels that ends at `reach`, mixed
+/// with the sharp image by `share`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blur {
 	pub sigma: f32,
+	pub reach: f32,
 	pub share: f32,
-	pub gain: f32,
 }
 
-/// The scene's BlurEffect for a view `height` pixels tall (the largest Size of the scene's
-/// BlurEffects: two of Size 8 blur as one, post-blur "two"), None without one.
+/// The scene's BlurEffect for a view `height` pixels tall, None without one. Of several the one with the greatest Size
+/// takes priority (docs, classes/BlurEffect).
 pub fn blur(effects: &[PostEffect], height: u32) -> Option<Blur> {
 	let size = effects.iter().filter_map(|effect| if let PostEffect::Blur { size } = effect { Some(*size) } else { None }).reduce(f32::max)?;
-	let size = size.clamp(0.0, BLUR[BLUR.len() - 1].0);
-	let (_, mut sigma, mut share, mut gain) = BLUR[BLUR.len() - 1];
-	for pair in BLUR.windows(2) {
-		let ((s0, sigma0, share0, gain0), (s1, sigma1, share1, gain1)) = (pair[0], pair[1]);
-		if size <= s1 {
-			let t = (size - s0) / (s1 - s0);
-			(sigma, share, gain) = (sigma0 + (sigma1 - sigma0) * t, share0 + (share1 - share0) * t, gain0 + (gain1 - gain0) * t);
-			break;
-		}
-	}
-	(share > 0.0).then(|| Blur { sigma: (sigma * height as f32 / REFERENCE_HEIGHT).min(BLUR_MAX_SIGMA), share, gain })
+	let size = size.clamp(0.0, BLUR_LARGEST_SIZE);
+	(size > 0.0).then(|| Blur {
+		sigma: (BLUR_SIGMA_A_SIZE * size).max(BLUR_SMALLEST_SIGMA) * height as f32 / BLUR_HEIGHT,
+		reach: BLUR_REACH,
+		share: (size / BLUR_WHOLE_SIZE).min(1.0),
+	})
 }
 
 /// The steps what blends takes its far blur in (render::mod: one layer each that a frame uses).
@@ -473,13 +448,15 @@ impl<'a> PostPasses<'a> {
 	}
 
 	/// A Gaussian of `sigma` texels of `source` (`size` texels), boxed down while sigma exceeds
-	/// MAX_SIGMA; returns the blurred level and its texel size in source texels.
+	/// MAX_SIGMA, or with a `reach` (texels of `source` past which it gives nothing) while what it
+	/// spans exceeds MAX_REACH; returns the blurred level and its texel size in source texels.
 	#[allow(clippy::too_many_arguments)]
-	fn gaussian(&mut self, lease: &Lease, source: &wgpu::TextureView, size: (u32, u32), sigma: f32, filler: &wgpu::TextureView, depth: &wgpu::TextureView, label: &str) -> (usize, f32) {
+	fn gaussian(&mut self, lease: &Lease, source: &wgpu::TextureView, size: (u32, u32), sigma: f32, reach: Option<f32>, filler: &wgpu::TextureView, depth: &wgpu::TextureView, label: &str) -> (usize, f32) {
 		let mut level = source.clone();
 		let mut level_size = size;
 		let mut texels = 1.0f32;
-		while sigma / texels > MAX_SIGMA && level_size.0.min(level_size.1) > 8 {
+		let coarse = |texels: f32| reach.map_or(sigma / texels > MAX_SIGMA, |reach| (3.5 * sigma).min(reach) / texels > MAX_REACH);
+		while coarse(texels) && level_size.0.min(level_size.1) > 8 {
 			let next = (level_size.0.div_ceil(2), level_size.1.div_ceil(2));
 			let target = self.target(lease, label, next, HDR_FORMAT);
 			self.pass(lease, self.pipelines.pipeline(Pass::Down), &level, PostUniform::default(), filler, filler, depth, target);
@@ -490,7 +467,10 @@ impl<'a> PostPasses<'a> {
 		// the boxes and the bilinear read back of a coarser level blur already: their variance comes off
 		let upsampling = if texels > 1.0 { texels * texels / 6.0 } else { 0.0 };
 		let remaining = ((sigma * sigma - (texels * texels - 1.0) / 12.0 - upsampling).max(0.0)).sqrt() / texels;
-		let uniform = |direction: f32| PostUniform { blur: [remaining.max(0.3), direction, (remaining * 3.5).ceil(), 0.0], ..Default::default() };
+		// (z is where the kernel ends: half a texel past its last whole tap, or the reach, which may end within one)
+		let whole = (remaining * 3.5).ceil() + 0.5;
+		let end = reach.map_or(whole, |reach| whole.min(reach / texels));
+		let uniform = |direction: f32| PostUniform { blur: [remaining.max(0.3), direction, end, 0.0], ..Default::default() };
 		let horizontal = self.target(lease, label, level_size, HDR_FORMAT);
 		self.pass(lease, self.pipelines.pipeline(Pass::Blur), &level, uniform(0.0), filler, filler, depth, horizontal);
 		let vertical = self.target(lease, label, level_size, HDR_FORMAT);
@@ -499,16 +479,13 @@ impl<'a> PostPasses<'a> {
 		(vertical, texels)
 	}
 
-	/// BlurEffect on `color` (the scene's premultiplied √x, `size` render pixels; `blur` with its sigma in
+	/// BlurEffect on `color` (the scene's premultiplied √x, `size` render pixels; `blur` with its sigma and reach in
 	/// render pixels), into a new target of the same kind; returns its index.
 	pub fn blur(&mut self, lease: &Lease, color: &wgpu::TextureView, size: (u32, u32), blur: Blur, filler: &wgpu::TextureView, depth: &wgpu::TextureView) -> usize {
-		let space = self.target(lease, "blur space", size, HDR_FORMAT);
-		self.pass(lease, self.pipelines.pipeline(Pass::BlurIn), color, PostUniform::default(), filler, filler, depth, space);
-		let input = self.views[space].clone();
-		let (blurred, texels) = self.gaussian(lease, &input, size, blur.sigma, filler, depth, "blur level");
+		let (blurred, texels) = self.gaussian(lease, color, size, blur.sigma, Some(blur.reach), filler, depth, "blur level");
 		let level = self.views[blurred].clone();
 		let output = self.target(lease, "blurred", size, HDR_FORMAT);
-		self.pass(lease, self.pipelines.pipeline(Pass::BlurOut), color, PostUniform { blur: [blur.share, blur.gain, 0.0, 0.0], texels: [texels, 0.0, 0.0, 0.0], ..Default::default() }, &level, filler, depth, output);
+		self.pass(lease, self.pipelines.pipeline(Pass::BlurOut), color, PostUniform { blur: [blur.share, 0.0, 0.0, 0.0], texels: [texels, 0.0, 0.0, 0.0], ..Default::default() }, &level, filler, depth, output);
 		output
 	}
 
@@ -529,11 +506,11 @@ impl<'a> PostPasses<'a> {
 			self.pass(lease, self.pipelines.pipeline(Pass::Radiance), color, layer(which), filler, filler, depth, target);
 			layers.push(self.views[target].clone());
 		}
-		let (mid, mid_texels) = self.gaussian(lease, &layers[0], working, DOF_MID_SIGMA * scale / factor as f32, filler, depth, "dof level");
-		let (wide, wide_texels) = self.gaussian(lease, &layers[1], working, DOF_SIGMA * scale / factor as f32, filler, depth, "dof level");
+		let (mid, mid_texels) = self.gaussian(lease, &layers[0], working, DOF_MID_SIGMA * scale / factor as f32, None, filler, depth, "dof level");
+		let (wide, wide_texels) = self.gaussian(lease, &layers[1], working, DOF_SIGMA * scale / factor as f32, None, filler, depth, "dof level");
 		// the near layer's own width, by NearIntensity (its membership only fades it in)
 		let near_sigma = DOF_NEAR_SIGMA * (2.0 * focus[3]).min(1.0);
-		let (near, near_texels) = self.gaussian(lease, &layers[2], working, near_sigma * scale / factor as f32, filler, depth, "dof level");
+		let (near, near_texels) = self.gaussian(lease, &layers[2], working, near_sigma * scale / factor as f32, None, filler, depth, "dof level");
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
 		let uniform = PostUniform { focus, lens, texels: [mid_texels * factor as f32, wide_texels * factor as f32, 0.0, near_texels * factor as f32], ..Default::default() };
 		let (mid, wide, near) = (self.views[mid].clone(), self.views[wide].clone(), self.views[near].clone());
@@ -555,7 +532,7 @@ impl<'a> PostPasses<'a> {
 		let mut current = self.field(lease, color, depth, size, [focus[0], focus[1], focus[2], 0.0], near_plane, filler);
 		for (share, layer) in late {
 			let (level, texels) = if *share > 0.0 {
-				let (index, texels) = self.gaussian(lease, layer, size, share * DOF_SIGMA * scale, filler, depth, "late level");
+				let (index, texels) = self.gaussian(lease, layer, size, share * DOF_SIGMA * scale, None, filler, depth, "late level");
 				(self.views[index].clone(), texels)
 			} else {
 				((*layer).clone(), 1.0)

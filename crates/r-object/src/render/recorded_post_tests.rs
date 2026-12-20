@@ -323,7 +323,6 @@ fn recorded_blureffect_size_12() {
 /// where the white square hides it; wall 0.5 studs left of where the white square hides it; wall 1 studs left of where the
 /// white square hides it; middle of the thin bar; middle of the red square.
 /// Recording: 3d-light/audit-blureffect-blureffect-size-56/2026-12-17-232535-481223 (repeat 1).
-#[ignore = "known failing: 6 of 8 points differ: [-9.5, 0, 0.5]: [201.5, 201.5, 201.5], Studio [204.2, 204.2, 204.2]; [-6, 0, 0.5]: [221.0, 221.0, 221.0], Studio [224.0, 224.0, 224.0]; [-10.54, 0, -0.5]: [103.5, 103.5, 103.5], Studio [106.0, 106.0"]
 #[test]
 fn recorded_blureffect_size_56() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];

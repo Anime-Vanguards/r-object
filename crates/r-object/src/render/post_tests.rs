@@ -59,11 +59,27 @@ fn sum(image: &[f32], rows: std::ops::Range<usize>, columns: std::ops::Range<usi
 	rows.flat_map(|y| columns.clone().map(move |x| (y, x))).map(|(y, x)| image[y * WIDTH + x]).sum()
 }
 
-/// The client's BlurEffect blurs the radiance as x^0.525, not the shown values: at Size 24 a white line 4
-/// px wide keeps 0.605 of its shown light (view blur-24; r-object 0.69 when this was written; its blur of the shown
-/// values kept all of it); and under Size 12 it lays a blur of about 4.5 px over the sharp image: at Size 4, 3 px past
-/// a white square's edge pixel the client shows 10.8 of 255 (view blur-4: 44, 27.4, 16.9, 10.8, 6 and 2 at 0-5 px past
-/// it), r-object 8 when this was written (the Gaussian of 0.64 px it drew there showed 0).
+/// BlurEffect's width, reach and share by Size in the view they were recorded in (post::BLUR_HEIGHT); the largest of two
+/// Sizes counts, and Size 0 is no blur.
+#[test]
+fn a_blur_is_as_wide_as_its_size_says() {
+	let blur = |sizes: &[f32]| super::post::blur(&sizes.iter().map(|&size| PostEffect::Blur { size }).collect::<Vec<_>>(), 1620);
+	let near = |size: f32, sigma: f32, share: f32| {
+		let drawn = blur(&[size]).expect("a blur");
+		assert!((drawn.sigma - sigma).abs() < 0.01 && (drawn.share - share).abs() < 1e-3 && drawn.reach == 60.0, "Size {size}: {drawn:?}");
+	};
+	near(1.0, 6.4, 1.0 / 12.0);
+	near(4.0, 6.4, 1.0 / 3.0);
+	near(8.0, 6.4, 2.0 / 3.0);
+	near(12.0, 9.0, 1.0);
+	near(24.0, 18.0, 1.0);
+	near(56.0, 42.0, 1.0);
+	assert_eq!(blur(&[8.0, 24.0]), blur(&[24.0]));
+	assert_eq!(blur(&[0.0]), None);
+}
+
+/// In those recordings a white line 4 px wide keeps 0.605 of its shown light at Size 24 (view blur-24), and 3 px past a
+/// white square's edge pixel Size 4 shows 10.8 of 255 (view blur-4: 44, 27.4, 16.9, 10.8, 6 and 2 at 0-5 px past it).
 #[test]
 fn the_blur_keeps_the_light_of_thin_lines_and_haloes_small_sizes_as_the_client_does() {
 	let post = Post::new();
