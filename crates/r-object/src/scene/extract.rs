@@ -1,11 +1,12 @@
 //! Walks a loaded document into a [`Scene`].
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use glam::{Affine3A, Vec3};
 use rayon::prelude::*;
 use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Ref, SharedString, SharedStringHash, Variant};
 
 use super::bones::Skeletons;
 use super::character::{Character, Characters};
@@ -1074,6 +1075,31 @@ const NEGATE_TINT: Vec3 = Vec3::new(1.0, 0.6, 0.634);
 /// the recording); at 0 it is opaque. At 1, not recorded, it is left undrawn as any part is.
 const NEGATE_TRANSPARENCY: f32 = 0.4;
 
+/// A solid's mesh data from property `name`. Solids whose file or recording holds one shared string hold one copy of its bytes between
+/// them, as MeshParts of one mesh share its id: a place with thousands of copies of a solid kept its mesh thousands of times.
+fn solid_mesh_data(instance: &Instance, name: &str) -> Option<Arc<Vec<u8>>> {
+	static HELD: LazyLock<Mutex<HashMap<SharedStringHash, Weak<Vec<u8>>>>> = LazyLock::new(Default::default);
+	let shared: &SharedString = match instance.properties.get(&rbx_dom_weak::ustr(name))? {
+		Variant::SharedString(shared) => shared,
+		Variant::NetAssetRef(shared) => shared.as_ref(),
+		_ => return props::binary(instance, name).map(Arc::new),
+	};
+	if shared.data().is_empty() {
+		return None;
+	}
+	let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+	if let Some(bytes) = held.get(&shared.hash()).and_then(Weak::upgrade) {
+		return Some(bytes);
+	}
+	// (the meshes no scene holds any more go each time the map has doubled, so it stays about as large as what is drawn)
+	if held.len().is_power_of_two() {
+		held.retain(|_, bytes| bytes.strong_count() > 0);
+	}
+	let bytes = Arc::new(shared.data().to_vec());
+	held.insert(shared.hash(), Arc::downgrade(&bytes));
+	Some(bytes)
+}
+
 /// Adds a part to the scene; returns it instead when it is an invisible Glass part (only a Highlight
 /// draws it) and the document does not keep invisible parts ([`Document::keep_invisible`]).
 fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
@@ -1115,7 +1141,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			// newer files keep the mesh in MeshData2 (a shared string), unpublished unions in
 			// SolidMeshHolder (union-sources "holed", "joined"); a result r-engine's GeometryService made in REngineMesh (its own
 			// encoding, r_object_mesh::decode_union reads it), in the part's frame at its InitialSize
-			mesh_data: ["MeshData", "MeshData2", "SolidMeshHolder", "REngineMesh"].iter().find_map(|name| props::binary(instance, name)).map(Arc::new),
+			mesh_data: ["MeshData", "MeshData2", "SolidMeshHolder", "REngineMesh"].iter().find_map(|name| solid_mesh_data(instance, name)),
 			initial_size: props::vec3(instance, "InitialSize", size),
 			use_part_color: props::bool(instance, "UsePartColor", false),
 			fidelity: props::enum_value(instance, "RenderFidelity", 0),
@@ -1925,6 +1951,23 @@ mod tests {
 				other => panic!("{other:?}"),
 			}
 		}
+	}
+
+	/// Solids of one shared string hold its bytes once, whichever property has them; another mesh's are its own.
+	#[test]
+	fn copies_of_a_solid_share_their_mesh_data() {
+		use std::sync::Arc;
+
+		let data = |name: &'static str, value: Variant| match union(vec![(name, value)]) {
+			Some(Geometry::Union { mesh_data: Some(data), .. }) => data,
+			other => panic!("{other:?}"),
+		};
+		let shared = |bytes: &[u8]| Variant::SharedString(SharedString::new(bytes.to_vec()));
+		let first = data("MeshData2", shared(b"copies_of_a_solid"));
+		assert!(Arc::ptr_eq(&first, &data("MeshData2", shared(b"copies_of_a_solid"))));
+		assert!(Arc::ptr_eq(&first, &data("SolidMeshHolder", Variant::NetAssetRef(NetAssetRef::new(b"copies_of_a_solid".to_vec())))));
+		assert_eq!(**data("MeshData2", shared(b"another")), *b"another");
+		assert!(union(vec![("MeshData2", shared(b""))]).is_none());
 	}
 
 	/// A part's composite as a test sees it: its layout, the templates it draws in the shirt's and the
