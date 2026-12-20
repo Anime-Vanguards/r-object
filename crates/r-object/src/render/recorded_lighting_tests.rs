@@ -32,7 +32,6 @@ const LAYOUT_1: [Block; 9] = [
 /// areas. Points: room, floor; room, back wall; room, right wall; middle of the slab's shadow at 14 o'clock; block, front;
 /// open floor, left.
 /// Recording: 3d-light/audit-lighting-ambient-lighting-ambient-0-0-0/2026-12-17-233556-a55282 (repeat 3).
-#[ignore = "known failing: 1 of 6 points differ: [14, 3, -1]: [67.0, 67.0, 69.0], Studio [65.9, 65.1, 66.9]"]
 #[test]
 fn recorded_lighting_ambient_0_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into())];
@@ -50,7 +49,6 @@ fn recorded_lighting_ambient_0_0_0() {
 /// areas. Points: room, floor; room, back wall; room, right wall; middle of the slab's shadow at 14 o'clock; block, front;
 /// open floor, left.
 /// Recording: 3d-light/audit-lighting-ambient-lighting-ambient-255-0-0/2026-12-17-233645-9b5914 (repeat 2).
-#[ignore = "known failing: 1 of 6 points differ: [14, 3, -1]: [169.0, 67.0, 69.0], Studio [169.0, 65.1, 66.9]"]
 #[test]
 fn recorded_lighting_ambient_255_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("Ambient", Color3::new(1.0, 0.0, 0.0).into())];
@@ -141,7 +139,7 @@ fn recorded_lighting_outdoorambient_255_255_255() {
 /// Recording:
 /// 3d-light/audit-lighting-ambientocclusionintensity-lighting-ambientocclusionintensity-0/2026-12-17-233825-693c79 (repeat
 /// 1).
-#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [84.9, 84.1, 86.4], Studio [92.5, 91.8, 94.1]"]
+#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [95.2, 94.3, 96.7], Studio [92.5, 91.8, 94.1]"]
 #[test]
 fn recorded_lighting_ambientocclusionintensity_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into())];
@@ -164,7 +162,7 @@ fn recorded_lighting_ambientocclusionintensity_0() {
 /// Recording:
 /// 3d-light/audit-lighting-ambientocclusionintensity-lighting-ambientocclusionintensity-0-5/2026-12-17-233912-f43c0f
 /// (repeat 3).
-#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [84.9, 84.1, 86.4], Studio [92.5, 91.8, 94.1]"]
+#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [95.2, 94.3, 96.7], Studio [92.5, 91.8, 94.1]"]
 #[test]
 fn recorded_lighting_ambientocclusionintensity_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.5f32.into())];
@@ -187,7 +185,7 @@ fn recorded_lighting_ambientocclusionintensity_0_5() {
 /// Recording:
 /// 3d-light/audit-lighting-ambientocclusionintensity-lighting-ambientocclusionintensity-1/2026-12-17-233953-0b92eb (repeat
 /// 1).
-#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [84.9, 84.1, 86.4], Studio [92.5, 91.8, 94.1]"]
+#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [95.2, 94.3, 96.7], Studio [92.5, 91.8, 94.1]"]
 #[test]
 fn recorded_lighting_ambientocclusionintensity_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
