@@ -460,6 +460,36 @@ pub fn moon_direction(clock_time: f32, latitude_degrees: f32) -> Vec3 {
 	Vec3::new(-sun.x, -sun.y, sun.z)
 }
 
+/// How much of the sun's disc shows by its height (the sine of it), as a share of its weight over the sky's √ radiance: all of it
+/// above the horizon, none from 5.7 degrees under it, whatever the hour (our own automation tool's Studio recordings of the discs
+/// over a black sky, studio-automation studio-greys 3d-light/lane-discs-south: within 0.24 levels of 255 on the scenes fitted,
+/// 0.18 on those held out).
+pub fn sun_disc(height: f32) -> f32 {
+	(1.0 + 10.0 * height).clamp(0.0, 1.0)
+}
+
+/// How much of the moon's disc shows by ClockTime, as a share of its weight over the sky's √ radiance, whatever its height: it is
+/// drawn under the horizon too (the same recordings: within 0.05 levels of 255 on the hours held out, and studio-sky-second for
+/// the times between; the scene board's atmosphere/atmosphere-toward-sun-6.2 shows 0.62 where this gives 0.61).
+/// The path from 5:11 to 5:30 rests on one reading at 5:15, that from 6:00 to 6:30 on one at 6:15.
+const MOON_DISC: [(f32, f32); 10] = [
+	(0.0, 1.0),
+	(5.183, 1.0),
+	(5.5, 0.95),
+	(6.0, 0.95),
+	(6.25, 0.52),
+	(6.5, 0.1),
+	(17.517, 0.1),
+	(18.0, 0.9),
+	(18.167, 1.0),
+	(24.0, 1.0),
+];
+
+/// The moon's disc at a ClockTime ([`MOON_DISC`]).
+pub fn moon_disc(clock_time: f32) -> f32 {
+	table(&MOON_DISC, clock_time.rem_euclid(24.0))
+}
+
 /// The one directional light Lighting gives: where it comes from and its strength per channel as a
 /// share of Brightness (a white surface facing it reaches this · Brightness, tinted by
 /// ColorShift_Top).

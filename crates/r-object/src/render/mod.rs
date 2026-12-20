@@ -852,11 +852,13 @@ fn star_uniform(environment: &crate::scene::Environment, supersample: u32) -> [f
 /// The sun's and the moon's discs (sky-sun, sky-elements): their texture, a square of
 /// Sun / MoonAngularSize facing the viewer, adds its value times a weight to the scene's √ radiance;
 /// the sun 1.11 (its centre (√sky + 1.11)² over skyboxes of gray 0 to 255, at -3 to 0 EV, whatever the
-/// Brightness), the moon 1.30. With an Atmosphere the sun is far brighter and follows Brightness:
+/// Brightness), the moon 1.335 (Studio recordings over a black sky, studio-automation studio-greys 3d-light/
+/// lane-discs-south-43: 1.334 to 1.339 at six hours from 19:00 to 4:00; the scene board's moons come out at 1.26 to
+/// 1.37, the same all over one disc). With an Atmosphere the sun is far brighter and follows Brightness:
 /// 2.82 per unit (Brightness 1 and 2: centres 7.96 and 34 over black), 0.61 of that behind full haze
 /// (Haze 5).
 const SUN_WEIGHT: f32 = 1.109;
-const MOON_WEIGHT: f32 = 1.30;
+const MOON_WEIGHT: f32 = 1.335;
 const SUN_ATMOSPHERE_WEIGHT: f32 = 2.82;
 const SUN_HAZE_LOSS: f32 = 0.39;
 /// The widest SunAngularSize and MoonAngularSize, in degrees.
@@ -11218,7 +11220,7 @@ struct CelestialBodies {
 }
 
 impl Renderer {
-	/// The sun by day and the moon by night, when the Sky shows them (CelestialBodiesShown; without a
+	/// The sun down to just under the horizon and the moon at every hour, faint by day, when the Sky shows them (CelestialBodiesShown; without a
 	/// Sky, Studio's default sky shows both). None in a ViewportFrame's world: its Sky is "a cubemap for
 	/// reflections, in which case only the Sky object's six Skybox[…] properties are used" (the ViewportFrame
 	/// class page), so the sun and moon and their images are neither drawn nor loaded there.
@@ -11244,8 +11246,9 @@ impl Renderer {
 			}
 		};
 		let sun = environment::sun_direction(lighting.clock_time, lighting.geographic_latitude);
-		if sun.y > 0.0 && sky.sun_angular_size > 0.0 {
-			bodies.weights[0] = match lighting.drawn_atmosphere() {
+		let sun_shown = environment::sun_disc(sun.y);
+		if sun_shown > 0.0 && sky.sun_angular_size > 0.0 {
+			bodies.weights[0] = sun_shown * match lighting.drawn_atmosphere() {
 				Some(atmosphere) => {
 					let haze = environment::AtmosphereSky::new(&atmosphere, [Vec3::ZERO; 6], (sun, Vec3::ONE), lighting.brightness, Vec3::ONE).haze(sun);
 					SUN_ATMOSPHERE_WEIGHT * lighting.brightness.max(0.0) * (1.0 - SUN_HAZE_LOSS * haze)
@@ -11259,8 +11262,8 @@ impl Renderer {
 		// without a Sky the moon is a little smaller (sky-elements moon-default: its edges 6-7 px inside
 		// those of a Sky's default MoonAngularSize 11, 350 px across)
 		let moon_size = if lighting.sky.is_some() { sky.moon_angular_size } else { sky.moon_angular_size * 0.963 };
-		if moon.y > 0.0 && moon_size > 0.0 {
-			bodies.weights[1] = MOON_WEIGHT;
+		if moon_size > 0.0 {
+			bodies.weights[1] = MOON_WEIGHT * environment::moon_disc(lighting.clock_time);
 			bodies.moon = [moon.x, moon.y, moon.z, (moon_size.min(BODY_WIDEST) * 0.5).to_radians().tan()];
 			bodies.moon_texture = load(&sky.moon_texture);
 		}
