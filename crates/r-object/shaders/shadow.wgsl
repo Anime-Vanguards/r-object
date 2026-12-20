@@ -40,14 +40,15 @@ fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 	return variance / (variance + d * d);
 }
 
+// A surface turned away from the sun by its true normal still takes it where its normal map faces the sun: this much less per unit of
+// |n·l|, none from n·l -0.5. Fitted on Studio Edit's 3d-surface/sun-turned-faces (ClayRoofTiles fronts turned 2 to 25 degrees, 0.2 and 4
+// studs thick: summed difference of the fronts' means 117.1 with no sun there, 19.4 with all of it, 8.5 so); fronts not fitted: 55.2,
+// 11.7, 4.1 (1 stud thick) and 73.4, 27.9, 16.3 (Brick)
+const SUN_TURNED_FALLOFF: f32 = 2.0;
+
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	if (frame.sun_direction.w < 0.5) {
 		return 1.0;
-	}
-	// a surface turned away from the sun is in its own shadow (R15's torso front under the default
-	// sky, where its normal map faces the sun)
-	if (dot(normal, frame.sun_direction.xyz) <= 0.0) {
-		return 0.0;
 	}
 	// the first cascade whose sphere holds the point; no shadow beyond the last
 	var cascade = -1;
@@ -74,9 +75,10 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	let z = clamp(-dot(world_position - sphere.xyz, frame.sun_direction.xyz) / sphere.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;
 	let lit = min(chebyshev(moments.xy, exp(exponent * z), region.w), chebyshev(moments.zw, -exp(-exponent * z), region.w));
+	let turned = clamp(1.0 + SUN_TURNED_FALLOFF * dot(normal, frame.sun_direction.xyz), 0.0, 1.0);
 	// Studio darkens what the bound lets through (its leak reduction): lit shares up to frame.shadow.w
 	// go black, the rest rescaled
-	return clamp((lit - frame.shadow.w) / (1.0 - frame.shadow.w), 0.0, 1.0);
+	return clamp((lit - frame.shadow.w) / (1.0 - frame.shadow.w), 0.0, 1.0) * turned;
 }
 
 // The share of the sun's light Terrain Clouds leave at `world_position`: their dimming holds within
