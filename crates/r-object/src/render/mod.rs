@@ -9502,7 +9502,7 @@ impl Renderer {
 		let sun_rays = post::sun_rays(&environment.effects).filter(|_| request.background == Background::Sky && quality.sun_rays_depth_of_field).and_then(|rays| {
 			let view_proj = camera.view_projection(width as f32 / height as f32);
 			let sun = environment::sun_direction(environment.clock_time, environment.geographic_latitude);
-			post::sun_rays_uniform(rays, sun, view_proj, camera.ray_unprojection(width as f32 / height as f32), width as f32 / height as f32)
+			post::sun_rays_uniform(rays, sun, view_proj, camera.ray_unprojection(width as f32 / height as f32), height)
 		});
 		// ForceField's contact glow, soft particles, Glass's refraction, the depth of field and the sun
 		// rays read the opaque parts' depth, drawn first (single-sampled): not for particles all off

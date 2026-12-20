@@ -61,98 +61,54 @@ fn dof_scale(height: u32) -> f32 {
 	height / REFERENCE_HEIGHT * (1620.0 / height).powf(0.216)
 }
 
-/// SunRaysEffect in open sky: what it adds per unit Intensity by the angle from the sun
-/// ([`SUN_RAYS_ANGLES`] degrees), relative to Spread 1 at 6 degrees, per Spread (post-sunrays-sky,
-/// post-sunrays-time: the sun hidden or shown, over black, white and the default skies, at 25, 50
-/// and 90 degree views alike; tools/analysis/post_fit.py). Past 40 degrees (61 at Spread 1) a power
-/// law of the last measured ten. Several effects: their Intensities add, the strongest one's Spread.
-const SUN_RAYS_ANGLES: [f32; 22] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 120.0, 180.0];
-const SUN_RAYS_PROFILE: [(f32, [f32; 22]); 8] = [
-	(0.0, [2.045, 2.045, 2.072, 2.085, 1.666, 1.162, 0.735, 0.4643, 0.31, 0.217, 0.1579, 0.07991, 0.04542, 0.02832, 0.02118, 0.01108, 0.006528, 0.004173, 0.002832, 0.002012, 0.0008728, 0.000269]),
-	(0.05, [5.608, 5.608, 5.882, 6.017, 4.731, 3.287, 2.082, 1.339, 0.9054, 0.6424, 0.4687, 0.2474, 0.1416, 0.1059, 0.07039, 0.03786, 0.02281, 0.01486, 0.01026, 0.007393, 0.003324, 0.001077]),
-	(0.1, [10.22, 10.22, 10.15, 9.476, 7.263, 4.892, 3.094, 2.038, 1.4, 0.9976, 0.7297, 0.3712, 0.208, 0.1272, 0.08382, 0.041, 0.02286, 0.01395, 0.009093, 0.006235, 0.00248, 0.0006764]),
-	(0.15, [13.69, 13.69, 13.82, 12.25, 8.574, 5.556, 3.673, 2.534, 1.797, 1.319, 0.9868, 0.5267, 0.3059, 0.1946, 0.1416, 0.07441, 0.04399, 0.02821, 0.01919, 0.01367, 0.005963, 0.001853]),
-	(0.25, [12.91, 12.91, 12.72, 9.647, 7.31, 5.324, 3.927, 2.915, 2.193, 1.672, 1.297, 0.7292, 0.4335, 0.2749, 0.1886, 0.09724, 0.05661, 0.03583, 0.0241, 0.01699, 0.007236, 0.002172]),
-	(0.5, [4.291, 4.291, 4.119, 3.838, 3.429, 3.003, 2.596, 2.234, 1.904, 1.62, 1.376, 0.9256, 0.6297, 0.4371, 0.3171, 0.1835, 0.1174, 0.08046, 0.058, 0.04346, 0.02147, 0.007949]),
-	(0.75, [1.84, 1.84, 1.863, 1.824, 1.717, 1.615, 1.5, 1.388, 1.274, 1.163, 1.056, 0.8184, 0.6275, 0.4792, 0.3724, 0.246, 0.1753, 0.1317, 0.1027, 0.08253, 0.04836, 0.02276]),
-	(1.0, [1.029, 1.024, 1.013, 1.012, 0.9848, 0.9555, 0.9183, 0.8777, 0.8362, 0.7923, 0.7466, 0.6371, 0.5339, 0.4414, 0.3639, 0.2359, 0.1529, 0.1067, 0.07738, 0.0583, 0.02919, 0.01101]),
-];
+/// SunRaysEffect, per unit Intensity: [`SUN_RAYS_DAY`] times the cosine of the sun's angle from the view's axis times the mean of
+///
+/// (1 - g²) / min(1 + g² - 2 g cos θ, 1)^1.5, g from SUN_RAYS_G at Spread 0 to SUN_RAYS_G_WIDE at Spread 1 in a straight line,
+///
+/// over [`sun_rays_steps`] equal steps from the pixel along the straight way on the view towards the sun: half of that way in all, the last
+/// step at its middle. θ is the angle between a step's direction and the sun (the Henyey-Greenstein phase function, its denominator at most 1).
+/// The way to a sun past the view's edge ends where it leaves the view; θ still goes by the sun itself. Each step counts by the open share of
+/// the rest of its way ([`SUN_RAYS_COVER_STEPS`]). Several effects: their Intensities add, the strongest one's Spread.
+///
+/// Recorded with our own automation tool (studio-automation, Roblox Studio 0.751): SunRaysEffect over a black sky at ten Spreads with the sun in
+/// the view's middle and 30 to 55 degrees off it (lane-rays-profile-*, automation/obj-light/rays-off), and 2 to 60 degrees past the edges and
+/// corners of 30, 50, 60 and 90 degree views (lane-rays-low-*). Fitted to the views with the sun inside: g 0.990 and 0.600, the share of the way 0.500
+/// at 12 steps, the denominator's cap 1 at each of Spreads 0.25, 0.5 and 1. All 38 views come out 0.19 of 255 off (root mean square: 8-bit
+/// rounding), those past the edge with nothing fitted to them.
+const SUN_RAYS_G: f32 = 0.99;
+const SUN_RAYS_G_WIDE: f32 = 0.6;
 
-/// SunRaysEffect's colour (radiance per unit Intensity at the profile's 1) follows the sun's elevation
+/// The steps of [`SUN_RAYS_G`]'s mean in a view `height` pixels tall: 12, and 6 in a small one. Recorded: 12 in views 1116 and 1620 tall
+/// (post_tests, lane-rays-*), 6 in the scene board's 404 (its 24 SunRays scenes past the board's rule, from 9.01: 0.87 with 6, 8.85 with 12, both before
+/// the cover's mask was fitted). Where between 404 and 1116 the number changes is not yet measured: 720 stands in for it until recordings of views in between
+/// are in, and no scene or recorded case here lies between.
+const SUN_RAYS_FEW_STEPS_BELOW: u32 = 720;
+
+fn sun_rays_steps(height: u32) -> u32 {
+	if height < SUN_RAYS_FEW_STEPS_BELOW { 6 } else { 12 }
+}
+
+/// What covers the way to the sun: each step counts by the share of sky among SUN_RAYS_COVER_STEPS points spread evenly over the rest of its way,
+/// up to the sun (or to where the way leaves the view). Sky is a half-size mask, open where any of its 2 x 2 pixels is, read linearly and at a
+/// pixel's first sample (Direct3D's standard pattern: an eighth of a pixel left of the centre, three eighths up). Studio jitters the points from
+/// pixel to pixel (two takes of one scene differ by 0.6 to 1.9 of 255, their means by 0.03); r-object draws what they average to.
+///
+/// Recorded with our own automation tool (studio-automation): a ceiling with a hole round the sun (audit-sunrayseffect-*, lane-sunrays-ceiling-spread-0-5)
+/// and a 3 x 3 plate over it (lane-sunrays-slab-*). Blocks of 20 x 20 pixels are 0.80 of 255 off beside the hole and 0.28 beside the plate (root mean
+/// square). Read at the pixels' centres 0.82 and 0.29, at the other three samples 0.84 to 0.95 and 0.30 to 0.35; not linearly 0.89 and 0.32; with no
+/// blocks 1.02 and 0.37; with blocks of 4 about half as much again. 24 points in place of 48 draw bands a level wide.
+const SUN_RAYS_COVER_STEPS: f32 = 48.0;
+
+/// SunRaysEffect's colour (radiance per unit Intensity where [`SUN_RAYS_G`]'s mean is 1) follows the sun's elevation
 /// alone (post-sunrays-clock: the same at 16:00 40 degrees south as at 17:00 on the equator; nothing
 /// from Brightness, ColorShift_Top, the Atmosphere, the sky or the sun's texture and size): blue-grey
 /// above 23.5 degrees, orange below 14.3, between the two linear in √ space; from 5.75 degrees down to
 /// the horizon it fades linearly to nothing; no rays from the moon.
-const SUN_RAYS_DAY: [f32; 3] = [6.17, 7.05, 10.78];
-const SUN_RAYS_LOW: [f32; 3] = [11.01, 4.25, 0.0];
+const SUN_RAYS_DAY: [f32; 3] = [0.647, 0.736, 1.136];
+const SUN_RAYS_LOW: [f32; 3] = [1.155, 0.444, 0.0];
 const SUN_RAYS_LOW_BELOW: f32 = 14.3;
 const SUN_RAYS_DAY_ABOVE: f32 = 23.5;
 const SUN_RAYS_FADE_BELOW: f32 = 5.75;
-
-/// A sun away from the view's axis gives weaker rays and bends their profile (a Roblox client,
-/// fixtures/post-effects.luau "rays": the sun at 15 to 55 degrees off the axis, on the view and past its
-/// edges, at Spreads 0, 0.1, 0.25 and 1, through 50 and 90 degree fields of view). Beside the sun the rays
-/// are the open-sky profile times the cosine of the sun's angle from the axis, whatever the field of view
-/// (0.966 / 0.927 / 0.866 / 0.742 at 15 / 22 / 30 / 42 degrees); towards the view's centre the profile
-/// reads a smaller angle and away from it a larger one, θ (1 - SUN_RAYS_TOWARD α θ cos φ) with α the
-/// sun's angle from the axis, θ the pixel's from the sun (radians) and φ the angle on the view between
-/// the way to the pixel and the way to the centre from the sun (sun_rays.wgsl): 30 degrees off the axis a
-/// Spread 1 wash is 1.12 times as strong 55 degrees towards the centre as beside the sun. Mean |log| error of
-/// the rays against the client's over the in-view suns: Spread 1 0.004-0.112 → 0.004-0.009, Spread 0.25
-/// 0.013-0.212 → 0.013-0.052, Spread 0.1 0.025-0.260 → 0.025-0.098 (r-object faded by exp(-0.09 r²) with r
-/// the sun's distance from the centre in half heights, right at 50 degrees beside the sun alone).
-const SUN_RAYS_TOWARD: f32 = 0.221;
-
-/// A sun past the view's edge fades further, pixel by pixel: by θ, the pixel's angle from the sun, and `past`, the sun's angle
-/// from the point of the view's border that stands in for it (both in degrees; nothing more while the sun is on the view):
-///
-/// far + (near - far) exp(-(θ - past) / SUN_RAYS_EDGE_REACH), near = 1 / (1 + (past / a)^b) with a and b SUN_RAYS_EDGE_NEAR
-/// at the Spread, far = 1 / (1 + (past / a)^b) with SUN_RAYS_EDGE_FAR's.
-///
-/// The border point lies on the way from the pixel to the sun, moved SUN_RAYS_EDGE_MIDDLE of the way to where the line from
-/// the view's middle to the sun leaves the view. Recorded with our own automation tool (studio-automation, Roblox Studio
-/// 0.751): SunRaysEffect at Intensity 0.1 over a black sky, the sun 40 degrees up and 10, 21, 29 and 38 degrees past the
-/// upper, lower and side edges and a corner of 30 and 60 degree views, at Spreads 0.1 to 1 (lane-rays-low-*). Over the sun's
-/// cosine and the on-axis rays at the same angle the light depends on θ, `past` and Spread alone: at the border 0.94, 0.757,
-/// 0.621 and 0.500 at 10, 21, 29 and 38 degrees past it at Spread 1, 0.418 and 0.246 at 21 and 38 at Spread 0.4, and far
-/// from it 0.79, 0.58, 0.46 and 0.37 at either. The smaller the Spread the faster it fades right past the edge: 0.49, 0.33 and 0.22
-/// at 10, 21 and 38 degrees at Spread 0.25 and 0.38, 0.28 and 0.21 at 0.1. Root mean square error over the whole of the 23 views
-/// 1.6 of 255, the most beside the sun at Spread 0.25 and 10 degrees (4.1, where the rays fall steepest); with the sun past a
-/// corner the far corners come out up to 5 bright. The nine views of automation/obj-light/rays-off with the sun 2 to 15
-/// degrees past the edge stay within 0.01. Straight between the Spreads measured, and under 0.1 as at 0.1
-/// (unmeasured). The fade by the nearest border point alone, fitted to those nine, reached nothing 52 degrees past.
-const SUN_RAYS_EDGE_NEAR: [(f32, [f32; 2]); 5] = [(0.1, [4.4, 0.62]), (0.25, [9.6, 0.91]), (0.4, [15.3, 1.25]), (0.7, [26.1, 1.27]), (1.0, [37.7, 2.02])];
-const SUN_RAYS_EDGE_FAR: [f32; 2] = [24.6, 1.45];
-const SUN_RAYS_EDGE_REACH: f32 = 33.0;
-const SUN_RAYS_EDGE_MIDDLE: f32 = 0.25;
-
-/// [`SUN_RAYS_EDGE_NEAR`] at a Spread, straight between its rows.
-fn sun_rays_edge_near(spread: f32) -> [f32; 2] {
-	let after = SUN_RAYS_EDGE_NEAR.iter().position(|&(at, _)| at > spread).unwrap_or(SUN_RAYS_EDGE_NEAR.len() - 1).max(1);
-	let ((s0, v0), (s1, v1)) = (SUN_RAYS_EDGE_NEAR[after - 1], SUN_RAYS_EDGE_NEAR[after]);
-	let t = ((spread - s0) / (s1 - s0)).clamp(0.0, 1.0);
-	std::array::from_fn(|index| v0[index] + (v1[index] - v0[index]) * t)
-}
-
-/// What covers the path from a pixel to the sun shades its rays by a weight along the path (f 0 at the pixel, 1 at the sun)
-/// that rises from 0 to 1 across SUN_RAYS_COVER_SOFT either side of SUN_RAYS_COVER_FROM (a smoothstep), both by Spread
-/// (straight between, held past either end): the rays are the weighted share of the path left open. Recorded with our own
-/// automation tool (studio-automation): a ceiling with a hole round the sun at 9 o'clock (the recorded audit-sunrayseffect-*
-/// cases: Spread 1 at Intensity 0.05, 0.25 and 0.5, Spread 0.1 at 0.25) reads the rays over it 1.14 to 1.23 times r-object's
-/// earlier ones at Spread 1 (weights (f / 0.33)^1.72 below 0.33, 1 beyond) and 1.27 to 1.34 at Spread 0.1, at every distance
-/// from the hole: the part of the path near the pixel counts for little. A 3 x 3 plate over the sun (lane-sunrays-slab-spread-
-/// 1, -0-1) shows the rays coming back smoothly from its edge, which a hard cut there drew 7 (Spread 1) and 33 (Spread 0.1) of
-/// 255 dark 40 to 80 pixels out and the old weights 2.5 and 8 bright. With these widths the cases' points within
-/// 2 of 255: 0 -> 22 of 24 (two at Spread 0.1 2.3 and 3.1 bright); the plate within 2.5 at every distance from it; a ceiling at Spread 0.5, held out
-/// (lane-sunrays-ceiling-spread-0-5), 4 of its 6 points within 2 and the others 2.0 and 2.5 off.
-const SUN_RAYS_COVER_FROM: [(f32, f32); 2] = [(0.1, 0.385), (1.0, 0.32)];
-const SUN_RAYS_COVER_SOFT: [(f32, f32); 2] = [(0.1, 0.4), (1.0, 0.3)];
-
-/// [`SUN_RAYS_COVER_FROM`] and [`SUN_RAYS_COVER_SOFT`] at a Spread.
-fn sun_rays_cover(spread: f32) -> [f32; 2] {
-	let at = |[(s0, v0), (s1, v1)]: [(f32, f32); 2]| v0 + (v1 - v0) * ((spread - s0) / (s1 - s0)).clamp(0.0, 1.0);
-	[at(SUN_RAYS_COVER_FROM), at(SUN_RAYS_COVER_SOFT)]
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -163,20 +119,16 @@ struct PostUniform {
 	texels: [f32; 4],
 }
 
-/// shaders/sun_rays.wgsl's uniform: `sun.w` the sun's angle from the view's axis (radians), `color.w`
-/// the view's aspect, `screen.z` the cosine of `sun.w`, `screen.w` SUN_RAYS_TOWARD, `path.xy` SUN_RAYS_COVER_FROM and SUN_RAYS_COVER_SOFT at its
-/// Spread, `path.zw` SUN_RAYS_EDGE_REACH and SUN_RAYS_EDGE_MIDDLE, `edge` SUN_RAYS_EDGE_NEAR at its Spread and SUN_RAYS_EDGE_FAR.
+/// shaders/sun_rays.wgsl's uniform: `sun.w` g at its Spread ([`SUN_RAYS_G`]), `place.xy` the sun's place on the view (clip space, past ±1
+/// outside it), `place.z` [`sun_rays_steps`], `place.w` SUN_RAYS_COVER_STEPS, `color` times the Intensity and the cosine of the sun's angle from
+/// the view's axis.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct SunRaysUniform {
 	rays: [[f32; 4]; 4],
 	sun: [f32; 4],
-	screen: [f32; 4],
+	place: [f32; 4],
 	color: [f32; 4],
-	angles: [[f32; 4]; 6],
-	profile: [[f32; 4]; 6],
-	path: [f32; 4],
-	edge: [f32; 4],
 }
 
 /// The post effects' passes ([`PostPipelines::pipeline`]).
@@ -190,6 +142,9 @@ enum Pass {
 	Over,
 	/// BlurEffect: the blurred level mixed with the scene
 	BlurOut,
+	/// SunRaysEffect: where the sky shows, how much of each pixel's way to the sun is open sky, then the rays
+	SunRaysSky,
+	SunRaysOpen,
 	SunRays,
 }
 
@@ -203,7 +158,7 @@ pub struct PostPipelines {
 	/// pass of its is made
 	modules: [std::sync::OnceLock<wgpu::ShaderModule>; 2],
 	/// Each [`Pass`]'s pipeline, made the first time an effect draws with it
-	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 8],
+	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 10],
 	sampler: wgpu::Sampler,
 }
 
@@ -256,7 +211,7 @@ impl PostPipelines {
 	fn pipeline(&self, pass: Pass) -> &wgpu::RenderPipeline {
 		self.maker.once(&self.pipelines[pass as usize], &pass, || {
 			let device = &self.maker.device;
-			let rays = matches!(pass, Pass::SunRays);
+			let rays = matches!(pass, Pass::SunRaysSky | Pass::SunRaysOpen | Pass::SunRays);
 			let module = self.modules[rays as usize].get_or_init(|| {
 				let (label, source) = if rays {
 					("sun rays", format!("{}\n{}", super::pipelines::shader_source("fullscreen.wgsl", self.fullscreen), super::pipelines::shader_source("sun_rays.wgsl", include_str!("../../shaders/sun_rays.wgsl"))))
@@ -272,6 +227,8 @@ impl PostPipelines {
 				Pass::Dof => "fs_post_dof",
 				Pass::Over => "fs_post_over",
 				Pass::BlurOut => "fs_post_blur_out",
+				Pass::SunRaysSky => "fs_sun_rays_sky",
+				Pass::SunRaysOpen => "fs_sun_rays_open",
 				Pass::SunRays => "fs_sun_rays",
 			};
 			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -309,20 +266,6 @@ pub fn sun_rays(effects: &[PostEffect]) -> Option<(f32, f32)> {
 	(intensity > 0.0).then_some((intensity, strongest.1.clamp(0.0, 1.0)))
 }
 
-/// The open-sky profile at `spread`, between the measured Spreads.
-fn sun_rays_profile(spread: f32) -> [f32; 22] {
-	let mut profile = SUN_RAYS_PROFILE[SUN_RAYS_PROFILE.len() - 1].1;
-	for pair in SUN_RAYS_PROFILE.windows(2) {
-		let ((s0, p0), (s1, p1)) = (pair[0], pair[1]);
-		if spread <= s1 {
-			let t = ((spread - s0) / (s1 - s0)).clamp(0.0, 1.0);
-			profile = std::array::from_fn(|index| p0[index] + (p1[index] - p0[index]) * t);
-			break;
-		}
-	}
-	profile
-}
-
 /// The rays' colour per unit Intensity with the sun `elevation` degrees up.
 fn sun_rays_color(elevation: f32) -> glam::Vec3 {
 	if elevation <= 0.0 {
@@ -334,32 +277,20 @@ fn sun_rays_color(elevation: f32) -> glam::Vec3 {
 	shown * shown * (elevation / SUN_RAYS_FADE_BELOW).min(1.0)
 }
 
-/// SunRaysEffect's uniform for a view, None when it adds nothing (the sun down or behind the camera).
-/// `view_proj` is the camera's, `rays` its [`crate::render::camera::Camera::ray_unprojection`],
-/// `aspect` width / height.
-pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_proj: glam::Mat4, rays: glam::Mat4, aspect: f32) -> Option<SunRaysUniform> {
+/// SunRaysEffect's uniform for a view `height` pixels tall, None when it adds nothing (the sun down or behind the camera).
+/// `view_proj` is the camera's, `rays` its [`crate::render::camera::Camera::ray_unprojection`].
+pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_proj: glam::Mat4, rays: glam::Mat4, height: u32) -> Option<SunRaysUniform> {
 	let color = sun_rays_color(sun.y.clamp(-1.0, 1.0).asin().to_degrees()) * intensity;
 	let clip = view_proj * sun.extend(0.0);
 	if color.max_element() <= 0.0 || clip.w <= 1e-6 {
 		return None;
 	}
-	let ndc = glam::Vec2::new(clip.x, clip.y) / clip.w;
-	// clip.w is the sun's share along the view's axis: the cosine of its angle from it
-	let cos_alpha = clip.w.min(1.0);
-	let profile = sun_rays_profile(spread);
-	let [cover_from, cover_soft] = sun_rays_cover(spread);
-	let ([near, near_power], [far, far_power]) = (sun_rays_edge_near(spread), SUN_RAYS_EDGE_FAR);
-	// 22 values in 6 vec4s, the last two repeating the last
-	let rows = |values: &[f32; 22]| std::array::from_fn(|row| std::array::from_fn(|column| values[(row * 4 + column).min(21)]));
 	Some(SunRaysUniform {
 		rays: rays.to_cols_array_2d(),
-		sun: sun.extend(cos_alpha.acos()).to_array(),
-		screen: [ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, cos_alpha, SUN_RAYS_TOWARD],
-		color: color.extend(aspect).to_array(),
-		angles: rows(&SUN_RAYS_ANGLES),
-		profile: rows(&profile),
-		path: [cover_from, cover_soft, SUN_RAYS_EDGE_REACH, SUN_RAYS_EDGE_MIDDLE],
-		edge: [near, near_power, far, far_power],
+		sun: sun.extend(SUN_RAYS_G + (SUN_RAYS_G_WIDE - SUN_RAYS_G) * spread).to_array(),
+		place: [clip.x / clip.w, clip.y / clip.w, sun_rays_steps(height) as f32, SUN_RAYS_COVER_STEPS],
+		// clip.w is the sun's share along the view's axis: the cosine of its angle from it
+		color: (color * clip.w.min(1.0)).extend(0.0).to_array(),
 	})
 }
 
@@ -568,23 +499,29 @@ impl<'a> PostPasses<'a> {
 	/// SunRaysEffect: what the rays add to the scene's radiance, at a quarter of the view's `size`
 	/// (`depth`: the opaque parts', single-sampled); returns its index.
 	pub fn sun_rays(&mut self, lease: &Lease, uniform: &SunRaysUniform, depth: &wgpu::TextureView, size: (u32, u32), filler: &wgpu::TextureView) -> usize {
-		let target = self.target(lease, "sun rays", (size.0.div_ceil(4), size.1.div_ceil(4)), HDR_FORMAT);
+		let quarter = (size.0.div_ceil(4), size.1.div_ceil(4));
+		let sky = self.target(lease, "sun rays' sky", (size.0.div_ceil(2), size.1.div_ceil(2)), HDR_FORMAT);
+		let open = self.target(lease, "sun rays' open way", quarter, HDR_FORMAT);
+		let rays = self.target(lease, "sun rays", quarter, HDR_FORMAT);
 		let buffer = lease.buffer("sun rays params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(uniform));
-		let group = lease.device().create_bind_group(&wgpu::BindGroupDescriptor {
-			label: Some("sun rays"),
-			layout: &self.pipelines.layout,
-			entries: &[
-				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(filler) },
-				wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler) },
-				wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(filler) },
-				wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(filler) },
-				wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(depth) },
-				wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(filler) },
-			],
-		});
-		self.passes.push((group, self.pipelines.pipeline(Pass::SunRays), target));
-		target
+		let (skies, ways) = (self.views[sky].clone(), self.views[open].clone());
+		for (pass, source, target) in [(Pass::SunRaysSky, filler, sky), (Pass::SunRaysOpen, &skies, open), (Pass::SunRays, &ways, rays)] {
+			let group = lease.device().create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("sun rays"),
+				layout: &self.pipelines.layout,
+				entries: &[
+					wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(source) },
+					wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
+					wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler) },
+					wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(filler) },
+					wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(filler) },
+					wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(depth) },
+					wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(filler) },
+				],
+			});
+			self.passes.push((group, self.pipelines.pipeline(pass), target));
+		}
+		rays
 	}
 
 	/// Encodes every pass in order.
@@ -620,6 +557,12 @@ mod tests {
 	use super::super::{Renderer, ViewRequest};
 	use crate::scene::build::{ModelBuilder, PartSpec};
 	use crate::scene::environment::PostEffect;
+
+	/// Six steps in the scene board's views, twelve in the recorded ones 1116 and 1620 tall (where in between: not yet measured)
+	#[test]
+	fn sun_rays_take_fewer_steps_in_a_small_view() {
+		assert_eq!([360, 404, 606, 1116, 1620].map(super::sun_rays_steps), [6, 6, 6, 12, 12]);
+	}
 
 	#[test]
 	fn far_blur_share_follows_the_field() {

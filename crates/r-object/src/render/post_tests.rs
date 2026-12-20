@@ -123,17 +123,20 @@ fn sun_rays_fade_by_the_sun_s_angle_from_the_view_s_axis() {
 		let target = glam::Quat::from_axis_angle(across, 30f32.to_radians()) * sun * 10.0;
 		let placed = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: target.into(), fov }.place(None, 1644, 1116);
 		let aspect = 1644.0 / 1116.0;
-		let uniform = super::post::sun_rays_uniform((0.05, 1.0), sun, placed.view_projection(aspect), placed.ray_unprojection(aspect), aspect).expect("rays");
-		// screen.z, after the 16 floats of the rays and the 4 of the sun
-		let floats: &[f32] = bytemuck::cast_slice(bytemuck::bytes_of(&uniform));
-		assert!((floats[22] - 0.869).abs() < 0.005, "the sun 30 degrees off a {fov} degree view's axis: fade {}, Studio 0.866-0.872", floats[22]);
+		let ahead = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: (sun * 10.0).into(), fov }.place(None, 1644, 1116);
+		// the colour's green, after the 16 floats of the rays, the 4 of the sun and the 4 of its place
+		let green = |placed: &crate::render::camera::Camera| {
+			let uniform = super::post::sun_rays_uniform((0.05, 1.0), sun, placed.view_projection(aspect), placed.ray_unprojection(aspect), 1116).expect("rays");
+			bytemuck::cast_slice::<u8, f32>(bytemuck::bytes_of(&uniform))[25]
+		};
+		let fade = green(&placed) / green(&ahead);
+		assert!((fade - 0.869).abs() < 0.005, "the sun 30 degrees off a {fov} degree view's axis: fade {fade}, Studio 0.866-0.872");
 	}
 }
 
 /// The rays of a sun past the view's edge, as Studio shows them. Recorded with our own automation tool (studio-automation) of
 /// Roblox Studio 0.751 (3d-light/lane-rays-low-*, two takes each): SunRaysEffect at Intensity 0.1 over a black sky, the sun 40
-/// degrees up, 2880 x 1620, the green level of 13 x 13 pixels. At Spread 1 every point lies within 2 of Studio's and at Spreads
-/// 0.1 to 0.4 within 3.5; with the sun past a corner the far corners are 3 bright (not asserted). r-object had drawn
+/// degrees up, 2880 x 1620, the green level of 13 x 13 pixels. Every point lies within 1 of Studio's. r-object had drawn
 /// nothing from 52 degrees past the edge and half of Studio's rays at 38.
 #[test]
 fn the_rays_of_a_sun_past_the_view_s_edge_are_as_strong_as_studio_s() {
@@ -145,31 +148,31 @@ fn the_rays_of_a_sun_past_the_view_s_edge_are_as_strong_as_studio_s() {
 	// the sun 40 degrees up at noon
 	let black = Environment { clock_time: 12.0, geographic_latitude: -26.5, sky: Some(sky), ..flat(0.0) };
 	let mut scene = crate::scene::extract::extract(&ModelBuilder::new("Rays").into_document());
-	// (target, field of view, Spread, how far off a level may be, Studio's level across and down the view)
-	type View = ([f32; 3], f32, f32, f32, [(f32, f32, f32); 5]);
+	// (target, field of view, Spread, Studio's level across and down the view)
+	type View = ([f32; 3], f32, f32, [(f32, f32, f32); 5]);
 	let views: [View; 7] = [
 		// spread-1-top-10
-		([0.0, 0.0, -100.0], 60.0, 1.0, 2.0, [(0.5, 0.05, 124.6), (0.5, 0.3, 93.5), (0.5, 0.95, 31.2), (0.1, 0.1, 54.0), (0.9, 0.5, 41.0)]),
+		([0.0, 0.0, -100.0], 60.0, 1.0, [(0.5, 0.05, 124.6), (0.5, 0.3, 93.5), (0.5, 0.95, 31.2), (0.1, 0.1, 54.0), (0.9, 0.5, 41.0)]),
 		// spread-1-top-29
-		([0.0, -32.5568, -94.5519], 60.0, 1.0, 2.0, [(0.5, 0.05, 48.0), (0.5, 0.3, 32.0), (0.5, 0.95, 12.0), (0.1, 0.1, 25.0), (0.9, 0.5, 16.0)]),
+		([0.0, -32.5568, -94.5519], 60.0, 1.0, [(0.5, 0.05, 48.0), (0.5, 0.3, 32.0), (0.5, 0.95, 12.0), (0.1, 0.1, 25.0), (0.9, 0.5, 16.0)]),
 		// spread-1-foot-10
-		([0.0, 98.4808, -17.3648], 60.0, 1.0, 2.0, [(0.5, 0.05, 31.3), (0.5, 0.3, 47.8), (0.5, 0.95, 124.7), (0.1, 0.1, 26.0), (0.9, 0.5, 41.0)]),
+		([0.0, 98.4808, -17.3648], 60.0, 1.0, [(0.5, 0.05, 31.3), (0.5, 0.3, 47.8), (0.5, 0.95, 124.7), (0.1, 0.1, 26.0), (0.9, 0.5, 41.0)]),
 		// spread-1-side-21-fov-30
-		([33.9857, 93.3305, -11.5926], 30.0, 1.0, 2.0, [(0.5, 0.05, 42.0), (0.5, 0.3, 44.0), (0.5, 0.95, 42.0), (0.1, 0.1, 73.2), (0.9, 0.5, 25.0)]),
+		([33.9857, 93.3305, -11.5926], 30.0, 1.0, [(0.5, 0.05, 42.0), (0.5, 0.3, 44.0), (0.5, 0.95, 42.0), (0.1, 0.1, 73.2), (0.9, 0.5, 25.0)]),
 		// spread-0-4-top-38
-		([0.0, -46.9472, -88.2948], 60.0, 0.4, 3.5, [(0.5, 0.05, 13.0), (0.5, 0.3, 7.0), (0.5, 0.95, 4.0), (0.1, 0.1, 6.0), (0.9, 0.5, 4.0)]),
+		([0.0, -46.9472, -88.2948], 60.0, 0.4, [(0.5, 0.05, 13.0), (0.5, 0.3, 7.0), (0.5, 0.95, 4.0), (0.1, 0.1, 6.0), (0.9, 0.5, 4.0)]),
 		// spread-0-25-top-21 and spread-0-1-top-21
-		([0.0, -19.0809, -98.1627], 60.0, 0.25, 3.5, [(0.5, 0.05, 58.0), (0.5, 0.3, 24.0), (0.5, 0.95, 5.0), (0.1, 0.1, 12.0), (0.9, 0.5, 7.0)]),
-		([0.0, -19.0809, -98.1627], 60.0, 0.1, 3.5, [(0.5, 0.05, 30.0), (0.5, 0.3, 11.0), (0.5, 0.95, 2.0), (0.1, 0.1, 5.4), (0.9, 0.5, 3.0)]),
+		([0.0, -19.0809, -98.1627], 60.0, 0.25, [(0.5, 0.05, 58.0), (0.5, 0.3, 24.0), (0.5, 0.95, 5.0), (0.1, 0.1, 12.0), (0.9, 0.5, 7.0)]),
+		([0.0, -19.0809, -98.1627], 60.0, 0.1, [(0.5, 0.05, 30.0), (0.5, 0.3, 11.0), (0.5, 0.95, 2.0), (0.1, 0.1, 5.4), (0.9, 0.5, 3.0)]),
 	];
 	let mut off = Vec::new();
-	for (target, fov, spread, within, points) in views {
+	for (target, fov, spread, points) in views {
 		scene.environment = Environment { effects: vec![PostEffect::SunRays { intensity: 0.1, spread }], ..black.clone() };
 		let view = ViewRequest { width: 1440, height: 810, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov }, background: Background::Sky, bloom: false, ..Default::default() };
 		let image = post.renderer.render(&scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba;
 		for (x, y, studio) in points {
 			let level = image[((y * 810.0) as usize * 1440 + (x * 1440.0) as usize) * 4 + 1] as f32;
-			if (level - studio).abs() > within {
+			if (level - studio).abs() > 1.0 {
 				off.push(format!("Spread {spread}, {fov} degree view towards {target:?}, at ({x}, {y}): {level}, Studio {studio}"));
 			}
 		}

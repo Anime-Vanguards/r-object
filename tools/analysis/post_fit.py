@@ -101,7 +101,7 @@ def ring_profile(experiment, label, intensity):
 
 def sunrays():
 	steps = np.arange(0.0, 90.0, 1.0)
-	print("profile (render::post::SUN_RAYS_PROFILE): per Spread, at", ANGLES)
+	print("profile (the law render::post::SUN_RAYS_G replaced a table of these): per Spread, at", ANGLES)
 	for spread, sources in SPREADS.items():
 		measured = [ring_profile(*source) for source in sources]
 		merged = np.full(len(steps), np.nan)
