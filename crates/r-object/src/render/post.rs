@@ -103,18 +103,36 @@ const SUN_RAYS_FADE_BELOW: f32 = 5.75;
 /// the sun's distance from the centre in half heights, right at 50 degrees beside the sun alone).
 const SUN_RAYS_TOWARD: f32 = 0.221;
 
-/// A sun past the view's edge fades further by the angle from it to the nearest point of the view's border, θ in degrees:
-/// 1 - SUN_RAYS_OFF_VIEW (θ - SUN_RAYS_OFF_VIEW_FROM)^1.5 past SUN_RAYS_OFF_VIEW_FROM, nothing nearer. Recorded with our own
-/// automation tool (studio-automation, Roblox Studio 0.751, automation/obj-light/rays-off, two takes that agree to the
-/// pixel): SunRaysEffect at Spread 1 over a black sky, the sun 40 degrees up and 40 to 52 degrees off a 50 degree view's axis
-/// and 62 to 75 off a 90 degree one, read at the edge nearest it as the Intensity of an on-axis sun that shows the same the
-/// same angle away: over the sun's cosine 0.999, 0.997, 0.984, 0.951, 0.905 at θ 2.1, 3.8, 6.0, 8.7, 12.6 (50 degrees) and
-/// 0.997, 0.978, 0.941, 0.871 at 2.7, 6.3, 10.3, 15.2 (90 degrees), one curve for both (rms 0.002); by half heights past the
-/// edge the two views part (0.905 and 0.941 one half height out). r-object took off 0.285 a half height from the edge
-/// (fitted on a 0.747 client's suns further out): 0.742 for Studio's 0.765 just past a 50 degree view, and 0.44 of the cosine
-/// for Studio's 0.87 two half heights past a 90 degree one.
-const SUN_RAYS_OFF_VIEW: f32 = 0.00287;
-const SUN_RAYS_OFF_VIEW_FROM: f32 = 2.5;
+/// A sun past the view's edge fades further, pixel by pixel: by θ, the pixel's angle from the sun, and `past`, the sun's angle
+/// from the point of the view's border that stands in for it (both in degrees; nothing more while the sun is on the view):
+///
+/// far + (near - far) exp(-(θ - past) / SUN_RAYS_EDGE_REACH), near = 1 / (1 + (past / a)^b) with a and b SUN_RAYS_EDGE_NEAR
+/// at the Spread, far = 1 / (1 + (past / a)^b) with SUN_RAYS_EDGE_FAR's.
+///
+/// The border point lies on the way from the pixel to the sun, moved SUN_RAYS_EDGE_MIDDLE of the way to where the line from
+/// the view's middle to the sun leaves the view. Recorded with our own automation tool (studio-automation, Roblox Studio
+/// 0.751): SunRaysEffect at Intensity 0.1 over a black sky, the sun 40 degrees up and 10, 21, 29 and 38 degrees past the
+/// upper, lower and side edges and a corner of 30 and 60 degree views, at Spreads 0.1 to 1 (lane-rays-low-*). Over the sun's
+/// cosine and the on-axis rays at the same angle the light depends on θ, `past` and Spread alone: at the border 0.94, 0.757,
+/// 0.621 and 0.500 at 10, 21, 29 and 38 degrees past it at Spread 1, 0.418 and 0.246 at 21 and 38 at Spread 0.4, and far
+/// from it 0.79, 0.58, 0.46 and 0.37 at either. The smaller the Spread the faster it fades right past the edge: 0.49, 0.33 and 0.22
+/// at 10, 21 and 38 degrees at Spread 0.25 and 0.38, 0.28 and 0.21 at 0.1. Root mean square error over the whole of the 23 views
+/// 1.6 of 255, the most beside the sun at Spread 0.25 and 10 degrees (4.1, where the rays fall steepest); with the sun past a
+/// corner the far corners come out up to 5 bright. The nine views of automation/obj-light/rays-off with the sun 2 to 15
+/// degrees past the edge stay within 0.01. Straight between the Spreads measured, and under 0.1 as at 0.1
+/// (unmeasured). The fade by the nearest border point alone, fitted to those nine, reached nothing 52 degrees past.
+const SUN_RAYS_EDGE_NEAR: [(f32, [f32; 2]); 5] = [(0.1, [4.4, 0.62]), (0.25, [9.6, 0.91]), (0.4, [15.3, 1.25]), (0.7, [26.1, 1.27]), (1.0, [37.7, 2.02])];
+const SUN_RAYS_EDGE_FAR: [f32; 2] = [24.6, 1.45];
+const SUN_RAYS_EDGE_REACH: f32 = 33.0;
+const SUN_RAYS_EDGE_MIDDLE: f32 = 0.25;
+
+/// [`SUN_RAYS_EDGE_NEAR`] at a Spread, straight between its rows.
+fn sun_rays_edge_near(spread: f32) -> [f32; 2] {
+	let after = SUN_RAYS_EDGE_NEAR.iter().position(|&(at, _)| at > spread).unwrap_or(SUN_RAYS_EDGE_NEAR.len() - 1).max(1);
+	let ((s0, v0), (s1, v1)) = (SUN_RAYS_EDGE_NEAR[after - 1], SUN_RAYS_EDGE_NEAR[after]);
+	let t = ((spread - s0) / (s1 - s0)).clamp(0.0, 1.0);
+	std::array::from_fn(|index| v0[index] + (v1[index] - v0[index]) * t)
+}
 
 /// What covers the path from a pixel to the sun shades its rays by a weight along the path (f 0 at the pixel, 1 at the sun)
 /// that rises from 0 to 1 across SUN_RAYS_COVER_SOFT either side of SUN_RAYS_COVER_FROM (a smoothstep), both by Spread
@@ -146,7 +164,8 @@ struct PostUniform {
 }
 
 /// shaders/sun_rays.wgsl's uniform: `sun.w` the sun's angle from the view's axis (radians), `color.w`
-/// the view's aspect, `screen.z` the rays' fade, `screen.w` SUN_RAYS_TOWARD, `path.xy` SUN_RAYS_COVER_FROM and SUN_RAYS_COVER_SOFT at its Spread.
+/// the view's aspect, `screen.z` the cosine of `sun.w`, `screen.w` SUN_RAYS_TOWARD, `path.xy` SUN_RAYS_COVER_FROM and SUN_RAYS_COVER_SOFT at its
+/// Spread, `path.zw` SUN_RAYS_EDGE_REACH and SUN_RAYS_EDGE_MIDDLE, `edge` SUN_RAYS_EDGE_NEAR at its Spread and SUN_RAYS_EDGE_FAR.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct SunRaysUniform {
@@ -157,6 +176,7 @@ pub struct SunRaysUniform {
 	angles: [[f32; 4]; 6],
 	profile: [[f32; 4]; 6],
 	path: [f32; 4],
+	edge: [f32; 4],
 }
 
 /// The post effects' passes ([`PostPipelines::pipeline`]).
@@ -326,24 +346,20 @@ pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_p
 	let ndc = glam::Vec2::new(clip.x, clip.y) / clip.w;
 	// clip.w is the sun's share along the view's axis: the cosine of its angle from it
 	let cos_alpha = clip.w.min(1.0);
-	// how far the sun lies past the view's edges: the angle from it to the nearest point of the view's border (0 on the view)
-	let border = rays * glam::Vec4::new(ndc.x.clamp(-1.0, 1.0), ndc.y.clamp(-1.0, 1.0), 0.5, 1.0);
-	let past = (border.truncate() / border.w).normalize_or_zero().dot(sun.normalize_or_zero()).clamp(-1.0, 1.0).acos().to_degrees();
-	let fade = cos_alpha * (1.0 - SUN_RAYS_OFF_VIEW * (past - SUN_RAYS_OFF_VIEW_FROM).max(0.0).powf(1.5)).max(0.0);
-	if fade <= 0.0 {
-		return None;
-	}
 	let profile = sun_rays_profile(spread);
+	let [cover_from, cover_soft] = sun_rays_cover(spread);
+	let ([near, near_power], [far, far_power]) = (sun_rays_edge_near(spread), SUN_RAYS_EDGE_FAR);
 	// 22 values in 6 vec4s, the last two repeating the last
 	let rows = |values: &[f32; 22]| std::array::from_fn(|row| std::array::from_fn(|column| values[(row * 4 + column).min(21)]));
 	Some(SunRaysUniform {
 		rays: rays.to_cols_array_2d(),
 		sun: sun.extend(cos_alpha.acos()).to_array(),
-		screen: [ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, fade, SUN_RAYS_TOWARD],
+		screen: [ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, cos_alpha, SUN_RAYS_TOWARD],
 		color: color.extend(aspect).to_array(),
 		angles: rows(&SUN_RAYS_ANGLES),
 		profile: rows(&profile),
-		path: { let [from, soft] = sun_rays_cover(spread); [from, soft, 0.0, 0.0] },
+		path: [cover_from, cover_soft, SUN_RAYS_EDGE_REACH, SUN_RAYS_EDGE_MIDDLE],
+		edge: [near, near_power, far, far_power],
 	})
 }
 

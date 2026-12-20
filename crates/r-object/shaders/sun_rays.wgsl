@@ -12,7 +12,7 @@ struct SunRays {
 	rays: mat4x4<f32>,
 	// xyz towards the sun, w its angle from the view's axis (radians)
 	sun: vec4<f32>,
-	// xy the sun's place on the view (uv, may lie outside 0..1), z the fade for a sun off the view's
+	// xy the sun's place on the view (uv, may lie outside 0..1), z the cosine of its angle from the view's
 	// axis, w how much the profile bends towards the view's centre (render::post::SUN_RAYS_TOWARD)
 	screen: vec4<f32>,
 	// rgb Intensity times the rays' colour, w the view's aspect (width / height)
@@ -21,8 +21,11 @@ struct SunRays {
 	angles: array<vec4<f32>, 6>,
 	profile: array<vec4<f32>, 6>,
 	// x the middle of the rise of what covers the path's weight, from the pixel (0) to the sun (1), y its half width
-	// (render::post::SUN_RAYS_COVER_FROM, SUN_RAYS_COVER_SOFT, by Spread)
+	// (render::post::SUN_RAYS_COVER_FROM, SUN_RAYS_COVER_SOFT, by Spread); z and w SUN_RAYS_EDGE_REACH and
+	// SUN_RAYS_EDGE_MIDDLE, for a sun past the view's edge
 	path: vec4<f32>,
+	// the fade of a sun past the view's edge: xy render::post::SUN_RAYS_EDGE_NEAR (by Spread), zw SUN_RAYS_EDGE_FAR
+	edge: vec4<f32>,
 }
 @group(0) @binding(1) var<uniform> rays: SunRays;
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
@@ -50,6 +53,24 @@ fn open_sky(angle: f32) -> f32 {
 		}
 	}
 	return profile_value(21u);
+}
+
+// the fade of a sun past the view's edge (render::post::SUN_RAYS_EDGE_NEAR), `theta` the pixel's angle from it in degrees
+fn past_the_edge(theta: f32, ndc: vec2<f32>) -> f32 {
+	let sun = vec2<f32>(rays.screen.x * 2.0 - 1.0, 1.0 - rays.screen.y * 2.0);
+	let outside = max(abs(sun.x), abs(sun.y));
+	if (outside <= 1.0) {
+		return 1.0;
+	}
+	// where the way from the pixel to the sun leaves the view, and the line from the view's middle to it
+	let way = sun - ndc;
+	let reach = (select(vec2<f32>(-1.0), vec2<f32>(1.0), way > vec2<f32>(0.0)) - ndc) / select(way, vec2<f32>(1e-6), abs(way) < vec2<f32>(1e-6));
+	let leaves = ndc + way * clamp(min(abs(reach.x), abs(reach.y)), 0.0, 1.0);
+	let border = rays.rays * vec4<f32>(mix(leaves, sun / outside, rays.path.w), 0.5, 1.0);
+	let past = degrees(acos(clamp(dot(normalize(border.xyz / border.w), rays.sun.xyz), -1.0, 1.0)));
+	let near = 1.0 / (1.0 + pow(past / rays.edge.x, rays.edge.y));
+	let far = 1.0 / (1.0 + pow(past / rays.edge.z, rays.edge.w));
+	return mix(far, near, exp(-max(theta - past, 0.0) / rays.path.z));
 }
 
 @fragment
@@ -85,5 +106,5 @@ fn fs_sun_rays(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		total += weight;
 	}
 	let shade = open / max(total, 1e-6);
-	return vec4<f32>(rays.color.rgb * open_sky(angle) * shade * rays.screen.z, 1.0);
+	return vec4<f32>(rays.color.rgb * open_sky(angle) * shade * rays.screen.z * past_the_edge(degrees(theta), input.ndc), 1.0);
 }
