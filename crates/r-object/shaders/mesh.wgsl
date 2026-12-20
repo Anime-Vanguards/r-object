@@ -46,21 +46,18 @@ var<private> glass_mirror: vec3<f32>;
 // (the light-grid fixture's "sky": the engine's is the closed grid's grey, LIGHT_GRID_SKY_CLOSED's colour)
 const LIGHT_GRID_SPECULAR_FLOOR: f32 = 0.12;
 const LIGHT_GRID_SPECULAR_CLOSED: vec3<f32> = LIGHT_GRID_SKY_CLOSED * 1.4;
-// how much of Realistic's ambient occlusion LightingStyle Soft keeps (the light-grid fixture's "contacts" in the
-// engine, 0.747, a ball, a cube, a plate and a wall's foot on a floor under each style: the darkening's ratio in
-// radiance 0.874 under Ambient alone and OutdoorAmbient alone at every depth of it; the sky's light alone 0.88 / 0.80 /
-// 0.74 in red / green / blue under the default sky, green's taken)
-const SOFT_OCCLUSION: f32 = 0.874;
-const SOFT_SKY_OCCLUSION: f32 = 0.80;
-// how much of that Soft darkening Neon takes (a share of SOFT_OCCLUSION, so a refit of it carries Neon along), which under
-// Realistic takes none: Studio darkens a Neon block's front toward the floor under LightingStyle Soft alone
-// (3d-surface/audit-materials-soft-2022 against -realistic-2022, Studio's takes 2-6: 1, 3.5 and 5 of 255 at 1.6, 1.2 and
-// 0.8 studs up; none under Realistic). A PARTIAL fit, the block's and not the contact's whole rule: fitted on that block
-// (its front's mean 1.9 too bright -> 0.2), and checked on the board's `shiny`, a 1.8-stud Neon ball on a floor under Soft
-// against the sim, where it is better at every height and never past Studio but closes only ~30 % of the gap at the foot:
-// 6.4 too bright -> 4.4 under Voxel, Legacy and ShadowMap, 10.1 -> 7.0 under Compatibility. The ball wants a deeper,
-// narrower dip than the AO's shape gives, not a larger share.
-const SOFT_NEON_OCCLUSION: f32 = 0.35;
+// LightingStyle Soft's ambient occlusion acts on all the light a surface shows, the sun's, the sky's reflection and Neon's glow with the ambient and
+// sky light, where Realistic's takes the last two alone; and the more light there is, the less of it goes, channel by channel: of a light L
+// where Realistic leaves the plain light `seen`, Soft leaves L seen^(1 - SOFT_OCCLUSION_LIGHT L^SOFT_OCCLUSION_POWER). Nearly all of the
+// darkening on a dark surface, two thirds on a white one under an Ambient of 0.8. The two constants are fitted on four greys behind black bars that
+// Studio drew under both styles, lit by a flat Ambient; that the sun and the reflection go with it was found on a block on a floor in fourteen
+// lights, nothing fitted there (notes/render.md)
+const SOFT_OCCLUSION_LIGHT: f32 = 0.298;
+const SOFT_OCCLUSION_POWER: f32 = 0.609;
+fn soft_occlusion(seen: f32, light: vec3<f32>) -> vec3<f32> {
+	let share = vec3<f32>(1.0) - SOFT_OCCLUSION_LIGHT * pow(max(light, vec3<f32>(0.0)), vec3<f32>(SOFT_OCCLUSION_POWER));
+	return pow(vec3<f32>(max(seen, 1e-4)), max(share, vec3<f32>(0.0)));
+}
 
 // @group(1) material bindings and `mat_*` helpers are prepended by `render::pipelines`
 // (`mesh_bound.wgsl` for per-draw materials, `mesh_bindless.wgsl` for bindless GPU-driven draws).
@@ -1199,14 +1196,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (shading == SHADING_NEON) {
 		// 25 · c⁴ per channel (albedo is c²; neon-colors), capped with every surface in `shade`; in a ViewportFrame's
 		// world a share of it and the little light every surface there shows (frame.ambient.w; render::environment::viewport_floor)
-		// under LightingStyle Soft (frame.counts.w bit 2) its glow takes SOFT_NEON_OCCLUSION of Soft's darkening, scaled by
-		// AmbientOcclusionIntensity as the ambient's is
-		var neon_occlusion = 1.0;
+		// under LightingStyle Soft (frame.counts.w bit 2) the occlusion takes its glow as any light (soft_occlusion)
+		var glow = surface.albedo * surface.albedo * instance.params.w;
 		if (occluded && !adorn && (frame.counts.w & 2u) != 0u) {
-			let ao = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
-			neon_occlusion = mix(1.0, 1.0 - SOFT_NEON_OCCLUSION * SOFT_OCCLUSION * (1.0 - ao), frame.outdoor_ambient.w);
+			let seen = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+			glow *= mix(vec3<f32>(1.0), soft_occlusion(seen, glow), frame.outdoor_ambient.w);
 		}
-		return vec4<f32>(surface.albedo * surface.albedo * instance.params.w * neon_occlusion + frame.ambient.w, alpha);
+		return vec4<f32>(glow + frame.ambient.w, alpha);
 	}
 	if (shading == SHADING_UNLIT) {
 		// an adornment's piece: its colour² at its emission, no light (render::materials::SHADING_UNLIT)
@@ -1322,14 +1318,18 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// it at 1.01 of its unoccluded light where r-object's halo dimmed it to 0.76)
 	var occlusion = 1.0;
 	var sky_occlusion = 1.0;
-	if (occluded && shading != SHADING_GLASS && !adorn) {
+	// what LightingStyle Soft's occlusion sees here, for all the light at the end
+	var soft_seen = 1.0;
+	// (under LightingStyle Soft, frame.counts.w bit 2, on Glass and on Decals and Textures as on any surface: the same block's foot in Studio with each on its front)
+	let soft = (frame.counts.w & 2u) != 0u;
+	if ((occluded || (is_decal && soft)) && (soft || shading != SHADING_GLASS) && !adorn) {
 		occlusion = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
 		sky_occlusion = occlusion;
-		// LightingStyle Soft (frame.counts.w bit 2) darkens by less: SOFT_OCCLUSION of Realistic's darkening of the flat
-		// ambient, SOFT_SKY_OCCLUSION of the sky's light
+		// (frame.counts.w bit 2: LightingStyle Soft, soft_occlusion)
 		if ((frame.counts.w & 2u) != 0u) {
-			sky_occlusion = 1.0 - SOFT_SKY_OCCLUSION * (1.0 - occlusion);
-			occlusion = 1.0 - SOFT_OCCLUSION * (1.0 - occlusion);
+			soft_seen = occlusion;
+			occlusion = 1.0;
+			sky_occlusion = 1.0;
 		}
 		// (outdoor_ambient.w: AmbientOcclusionIntensity)
 		occlusion = mix(1.0, occlusion, frame.outdoor_ambient.w);
@@ -1463,6 +1463,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		}
 		color += instance.material.rgb * colour_map * emissive_texel;
 	}
+	if (soft_seen < 1.0) {
+		color *= mix(vec3<f32>(1.0), soft_occlusion(soft_seen, color), frame.outdoor_ambient.w);
+	}
 	blacked_out = local.blackout;
 	return vec4<f32>(color, alpha);
 }
@@ -1553,13 +1556,13 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		base = input.color.rgb * input.color.rgb;
 	}
 	if (shading == SHADING_NEON) {
-		// (under LightingStyle Soft its glow takes SOFT_NEON_OCCLUSION of Soft's darkening, as shade_surface's)
-		var neon_occlusion = 1.0;
+		// (under LightingStyle Soft the occlusion takes its glow as any light, as shade_surface's: soft_occlusion)
+		var glow = base * base * instance.params.w;
 		if ((frame.counts.w & 2u) != 0u) {
-			let ao = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
-			neon_occlusion = mix(1.0, 1.0 - SOFT_NEON_OCCLUSION * SOFT_OCCLUSION * (1.0 - ao), frame.outdoor_ambient.w);
+			let seen = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+			glow *= mix(vec3<f32>(1.0), soft_occlusion(seen, glow), frame.outdoor_ambient.w);
 		}
-		var c = base * base * instance.params.w * neon_occlusion + frame.ambient.w;
+		var c = glow + frame.ambient.w;
 		if (frame.fog.z > 0.5) {
 			c = linear_fog(frame, input.world_position, c, 0.0);
 		}
@@ -1655,13 +1658,14 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let n_dot_v = max(dot(n, v), 1e-4);
 	let flat_amb = flat_ambient_light(lg);
 	var occ = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
-	var sky_occ = occ;
-	if ((frame.counts.w & 2u) != 0u) {
-		sky_occ = 1.0 - SOFT_SKY_OCCLUSION * (1.0 - occ);
-		occ = 1.0 - SOFT_OCCLUSION * (1.0 - occ);
+	// under LightingStyle Soft the occlusion acts on all the light at the end instead (soft_occlusion, as shade_surface's)
+	let soft_seen = occ;
+	let soft = (frame.counts.w & 2u) != 0u;
+	if (soft) {
+		occ = 1.0;
 	}
 	occ = mix(1.0, occ, frame.outdoor_ambient.w);
-	sky_occ = mix(1.0, sky_occ, frame.outdoor_ambient.w);
+	let sky_occ = occ;
 	color += max(base * flat_amb * occ, vec3<f32>(frame.ambient.w));
 
 	let sky_reach = LIGHT_GRID_SPECULAR_FLOOR + (1.0 - LIGHT_GRID_SPECULAR_FLOOR) * sky_open * frame.light_grid_scale.w;
@@ -1677,6 +1681,9 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	var spec = pref * frame.sky_specular_colour.rgb * sky_fresnel * sky_spec * sky_reach;
 	spec += (LIGHT_GRID_SPECULAR_CLOSED - LIGHT_GRID_SPECULAR_FLOOR * pref * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_spec * (1.0 - sky_open));
 	color += spec + base * instance.params.w;
+	if (soft && soft_seen < 1.0) {
+		color *= mix(vec3<f32>(1.0), soft_occlusion(soft_seen, color), frame.outdoor_ambient.w);
+	}
 	if (frame.fog.z > 0.5) {
 		color = linear_fog(frame, input.world_position, color, 0.0);
 	}
@@ -1697,7 +1704,7 @@ fn glass_vertex_sky(input: VertexOutput, color: vec3<f32>) -> vec3<f32> {
 // a decal's opacity, 1 - Transparency times its texel's alpha, stops at 1 (vfx-decal-negative)
 @fragment
 fn fs_decal(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	// drawn with the transparent surfaces: the occlusion of the part under it is not on it (a client's Decals stay
+	// drawn with the transparent surfaces: under LightingStyle Realistic the occlusion of the part under it is not on it (a client's Decals stay
 	// flat through contacts where their parts darken, fixtures/oblique-textures.luau)
 	let shaded = shade(input, front_facing, false, true);
 	let alpha = saturate(shaded.a);

@@ -568,7 +568,6 @@ fn materials_soft_2022_material_plastic_lightingstyle_soft_2022_materials() {
 /// left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-2022/2026-12-17-221822-f95843. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.8 too bright"]
 fn materials_soft_2022_material_smoothplastic_lightingstyle_soft_2022_materials() {
 	MATERIALS_SOFT_2022.shows(&[
 		([894, 526], [186.25, 199.0, 211.0]),
@@ -1051,7 +1050,6 @@ fn materials_soft_pre_2022_material_plastic_lightingstyle_soft_pre_2022_material
 /// front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.8 too bright"]
 fn materials_soft_pre_2022_material_smoothplastic_lightingstyle_soft_pre_2022_materials() {
 	MATERIALS_SOFT_PRE_2022.shows(&[
 		([894, 526], [186.25, 199.0, 211.0]),

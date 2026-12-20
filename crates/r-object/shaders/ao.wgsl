@@ -20,7 +20,7 @@ struct AoParams {
 	// counts as none (a share of the depth), z the fade's view depth and w its width (studs)
 	extra: vec4<f32>,
 	// x what a sample past the range still counts, y the square of its reach (studs²), z what one within the range loses a stud, w 1 over
-	// the share of the disk's radius where the samples past the range end (0: LightingStyle Soft's law, soft_sample)
+	// the share of the disk's radius where the samples past the range end
 	tail: vec4<f32>,
 }
 
@@ -86,15 +86,6 @@ fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
 	return (ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0)) * view_depth(depth);
 }
 
-// What a sample counts under LightingStyle Soft, which still has the law from before fs_ao's (render::ao SOFT): w the sample's point less the pixel's, v
-// the same from the lowered sample, radius its distance in the disk
-fn soft_sample(w: vec3<f32>, v: vec3<f32>, n: vec3<f32>, radius: f32, range2: f32) -> f32 {
-	let falloff = max(0.0, 1.0 - dot(w, w) / range2);
-	let reach = dot(w, w) / ao.tail.y;
-	let far = sqrt(max(0.0, 1.0 - reach * reach)) * (1.0 - falloff);
-	return max(0.0, dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12)) - ao.params.w) * (falloff * falloff + ao.tail.x * far * far * (1.0 - radius / ao.right.w));
-}
-
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n, d = |P - C|:
 // A = max(0, 1 - strength mean(max(0, c - bias) near (1 - slope d) + tail u (1 - u / disk) (1 - (d / reach)^4) max(0, c - TAIL_BIAS) (1 - near))),
@@ -118,14 +109,13 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let centre = point(pixel, extent, surface);
 	let lower = n * (ao.params.x * pow(depth, ao.params.y));
 	let range2 = ao.params.z * ao.params.z;
-	let soft = ao.tail.w == 0.0;
-	// a golden-angle spiral, even along the radius (over the area under LightingStyle Soft), turned per pixel
-	// (interleaved gradient noise, Jimenez 2014); the blur averages the turns
+	// a golden-angle spiral, even along the radius, turned per pixel (interleaved gradient noise, Jimenez 2014); the blur
+	// averages the turns
 	let turn = fract(52.9829189 * fract(0.06711056 * f32(pixel.x) + 0.00583715 * f32(pixel.y))) * 6.2831853;
 	var sum = 0.0;
 	for (var i = 0; i < SAMPLES; i++) {
 		let share = (f32(i) + 0.5) / f32(SAMPLES);
-		let radius = select(share, sqrt(share), soft) * ao.right.w;
+		let radius = share * ao.right.w;
 		let angle = f32(i) * 2.3999632 + turn;
 		let q = pixel + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
 		if (any(q < vec2<i32>(0)) || any(q >= size)) {
@@ -137,10 +127,6 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		}
 		let w = point(q, extent, d) - centre;
 		let v = w - lower;
-		if (soft) {
-			sum += soft_sample(w, v, n, radius, range2);
-			continue;
-		}
 		let c = dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12));
 		if (c <= 0.0) {
 			continue;

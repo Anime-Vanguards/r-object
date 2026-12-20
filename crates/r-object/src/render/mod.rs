@@ -9664,7 +9664,8 @@ impl Renderer {
 		let scene_depth_on = has_forcefield_or_glass || !particle_view.draws.is_empty() || depth_of_field.is_some() || sun_rays.is_some();
 		// the ambient occlusion, when the flat ambient or the sky's diffuse light shows (not in a
 		// ViewportFrame; from graphics quality level 20)
-		let ambient_lit = (environment.ambient.max_element() > 0.0 || environment.outdoor_ambient.max_element() > 0.0 || environment.environment_diffuse_scale > 0.0) && environment.ambient_occlusion_share() > 0.0 && ambient_occlusion_enabled() && quality.ambient_occlusion && environment.viewport.is_none();
+		// (LightingStyle Soft's occlusion acts on every light, so it is drawn whatever lights the scene)
+		let ambient_lit = (environment.soft_lighting() || environment.ambient.max_element() > 0.0 || environment.outdoor_ambient.max_element() > 0.0 || environment.environment_diffuse_scale > 0.0) && environment.ambient_occlusion_share() > 0.0 && ambient_occlusion_enabled() && quality.ambient_occlusion && environment.viewport.is_none();
 		let ao_on = ambient_lit && has_ao_surface;
 		let scene_depth = scene_depth_on.then(|| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
@@ -9678,7 +9679,7 @@ impl Renderer {
 				view_formats: &[],
 			})
 		});
-		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), environment.soft_lighting(), self.mobile_fast));
+		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), self.mobile_fast));
 		// the opaque parts' depth taken from the occlusion's prepass where it draws them 4 samples a pixel at
 		// the view's size: each pixel's first sample, a part of a pixel off the middle the depth pass draws, so an edge can
 		// read a pixel apart (ao::AoTargets::encode). The depth pass is left to draw the parts the prepass does not (a
@@ -13399,11 +13400,7 @@ mod lighting_style_tests {
 
 	/// A white cube on a white floor under Ambient alone, seen straight down. The light-grid
 	/// fixture's "contacts" in the engine (0.747): LightingStyle Soft darkens it by 0.874 of Realistic's darkening.
-	///
-	/// known failing: Realistic follows Studio's new falloff while Soft keeps the old law (`ao::SOFT`), which makes Soft 1.13 times as deep
-	/// here. The range below is right and stays; the Soft change has to remove the `should_panic`, which fails as soon as this passes.
 	#[test]
-	#[should_panic(expected = "Soft darkens it 1.")]
 	fn soft_lighting_style_darkens_contacts_less() {
 		let state = std::env::temp_dir().join(format!("r-object-soft-occlusion-test-{}", std::process::id()));
 		let gpu = crate::render::test_gpu();
