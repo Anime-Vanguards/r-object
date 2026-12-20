@@ -82,6 +82,13 @@ fn frame(place: Place) -> (Vec3, [Vec3; 3]) {
 	(view, [x, normal.cross(x), normal])
 }
 
+/// The lobe every light's highlight has on SmoothPlastic (materials::HIGHLIGHT_WIDEN), the sun's where the part has no textures.
+fn highlight(nh: f32, nl: f32, nv: f32) -> f32 {
+	let alpha = 0.4f32 * 0.4 + materials::HIGHLIGHT_WIDEN;
+	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
+	materials::HIGHLIGHT_STRENGTH * d * 0.25 / (materials::HIGHLIGHT_MASK + (1.0 - materials::HIGHLIGHT_MASK) * (nl + nv) / 2.0)
+}
+
 /// The model: what a plate reflects of the sun at Brightness 1, EnvironmentSpecularScale `scale`.
 fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (view, [x, y, normal]) = frame(place);
@@ -90,8 +97,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
 		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
 		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, ((GLASS_ROUGHNESS as f32 / 255.0).powi(2) + materials::GLASS_SUN_WIDEN).sqrt()),
-		// (a part with no textures: the sun's lobe widened at EnvironmentSpecularScale 0, not at 1, mesh.wgsl)
-		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::SUN_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
+		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),
 	};
 	// (the maps are black or white alone: their decode does not matter)
 	let slope = match (plate.maps, plate.normal) {
@@ -105,17 +111,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let m = metalness * scale * fade;
 	let dielectric = if plate.decal { materials::decal_shine(plate.material, plate.use_2022).1 } else { 0.04 };
 	let f0 = dielectric * (1.0 - m) + albedo * m;
-	// (a part with no textures: the highlight's Fresnel term has a rise of its own, what the diffuse light loses does not)
-	let whole = (1.0 - vh).powi(5);
-	let rise = match plate.maps {
-		// (Glass draws from textures: the whole rise)
-		None if !plate.decal && plate.material != 1568 => {
-			let (low, full) = (materials::SUN_RISE_SHARE * (1.0 - vh).powf(materials::SUN_RISE_POWER), whole / (1.0 + materials::SUN_RISE_BEND * whole));
-			low + (full - low) * scale.clamp(0.0, 1.0)
-		}
-		_ => whole,
-	};
-	let (f, taken) = (f0 + (1.0 - f0) * rise, f0 + (1.0 - f0) * whole);
+	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
 	// per π of the sun's radiance, as the diffuse term is
 	let lobe_at = |roughness: f32| {
 		let r = roughness.max(0.089);
@@ -123,16 +119,9 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 		let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
 		d * 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k))
 	};
-	// (a part with no textures: its peak as low as the lobe's at √(r² + SUN_PEAK_WIDEN · scale), its tails its own plus
-	// SUN_PEAK_TAIL of what the wider lobe has beyond them)
-	let lobe = match plate.maps {
-		None if !plate.decal && plate.material != 1568 => {
-			let (own, wide) = (lobe_at(roughness), lobe_at((roughness * roughness + materials::SUN_PEAK_WIDEN * scale.clamp(0.0, 1.0)).min(1.0).sqrt()));
-			own.min(wide) + materials::SUN_PEAK_TAIL * (wide - own).max(0.0)
-		}
-		_ => lobe_at(roughness),
-	};
-	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * taken) + lobe * f)
+	// (a part with no textures shines as under a local light; Glass keeps its own lobe, at GLASS_SUN_WIDEN)
+	let lobe = if plate.maps.is_none() && !plate.decal && plate.material != 1568 { highlight(nh, nl, nv) } else { lobe_at(roughness) };
+	nl * (albedo * (1.0 - m) * (1.0 - scale * fade * f) + lobe * f)
 }
 
 impl Kit {
@@ -274,8 +263,8 @@ fn the_sun_s_light_is_the_microfacet_model() {
 	}
 }
 
-/// Parts without textures shine at their material's roughness, widened (materials::SUN_WIDEN) at
-/// EnvironmentSpecularScale 0; a Decal at its own roughness whatever its part's.
+/// Parts without textures shine by the law of every light's highlight (materials::HIGHLIGHT_WIDEN), whatever EnvironmentSpecularScale is;
+/// a Decal at its own roughness whatever its part's.
 #[test]
 fn parts_and_decals_shine_at_their_roughness() {
 	let kit = Kit::new("parts");
@@ -325,18 +314,15 @@ fn normal_maps_lean_as_documented() {
 	}
 }
 
-/// What a SmoothPlastic plate reflects of a light in the sun's direction (`sun()`), per unit of the diffuse light a white
-/// plate takes there: the lobe times the Fresnel term of the law (`law`), at a roughness of √(0.4² + `widen`), the
-/// Fresnel term taking `rise` of Schlick's rise toward white.
-fn lamp_law(place: Place, widen: f32, rise: f32) -> f32 {
+/// What a SmoothPlastic plate reflects of a local light in the sun's direction (`sun()`), per unit of the diffuse light a
+/// white plate takes there (materials::HIGHLIGHT_WIDEN): the lobe times the Fresnel term, by the
+/// angles alone, whatever a SurfaceLight's size adds to the light.
+fn lamp_law(place: Place) -> f32 {
 	let (view, [_, _, n]) = frame(place);
 	let half = (view + sun()).normalize();
 	let (nl, nv, nh, vh) = (n.dot(sun()).max(0.0), n.dot(view), n.dot(half), view.dot(half));
-	let f = 0.04 + 0.96 * rise * (1.0 - vh).powi(5);
-	let r = (0.4f32 * 0.4 + widen).sqrt();
-	let (alpha, k) = (r * r, (r + 1.0).powi(2) / 8.0);
-	let d = alpha * alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0).powi(2);
-	d * 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k)) * f
+	let f = 0.04 + 0.96 * (1.0 - vh).powi(5);
+	highlight(nh, nl, nv) * f
 }
 
 impl Kit {
@@ -399,76 +385,30 @@ impl Kit {
 	}
 }
 
-/// A PointLight's highlight is wider than the material's own lobe (materials::LOCAL_LIGHT_WIDEN): a black
-/// SmoothPlastic plate in its mirror direction reflects what the law gives at √(0.4² + 0.055), per unit of the light a
-/// white plate takes, and not the sharper peak of 0.4 itself.
+/// Local lights of every kind shine by one law (materials::HIGHLIGHT_WIDEN): a black SmoothPlastic plate reflects what it gives, per
+/// unit of the light a white plate takes, at the highlight's peak, off it, and where the half vector leans so far from the view that
+/// Schlick's rise is most of the Fresnel term.
 #[test]
-fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
+fn every_local_light_s_highlight_follows_one_law() {
 	let kit = Kit::new("lamp");
-	for place in [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 14.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }] {
-		let black = kit.lamp_radiance("PointLight", 0, place);
-		let white = kit.lamp_radiance("PointLight", 255, place);
-		let drawn = black / (white - black);
-		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
-		let sun_s = lamp_law(place, 0.0, 1.0);
-		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the unwidened lobe: {sun_s})");
-	}
-	let place = Place { view: 50.0, turn: 0.0, about: 0.0 };
-	assert!(lamp_law(place, 0.0, 1.0) > 1.5 * lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL));
-}
-
-/// A PointLight's Fresnel term rises less toward white at a low angle than the sun's (materials::LOCAL_LIGHT_FRESNEL):
-/// with the camera far from the light's mirror direction, where v·h is low and the rise is most of the term, a black
-/// SmoothPlastic plate reflects what the law gives at 0.8 of the rise, a fifth less than at all of it.
-#[test]
-fn a_point_light_s_fresnel_term_rises_less_than_the_sun_s() {
-	let kit = Kit::new("lamp-fresnel");
-	for place in [Place { view: 140.0, turn: 0.0, about: 0.0 }, Place { view: 150.0, turn: 4.0, about: 90.0 }] {
-		let black = kit.lamp_radiance("PointLight", 0, place);
-		let white = kit.lamp_radiance("PointLight", 255, place);
-		let drawn = black / (white - black);
-		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
-		let full_rise = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, 1.0);
-		assert!(full_rise > expected * 1.12, "at {place:?} the rise is too small a share to tell: {full_rise} against {expected}");
-		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the full rise: {full_rise})");
+	let places = [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 14.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }, Place { view: 140.0, turn: 0.0, about: 0.0 }, Place { view: 150.0, turn: 4.0, about: 90.0 }];
+	for class in ["PointLight", "SurfaceLight"] {
+		for place in places {
+			let black = kit.lamp_radiance(class, 0, place);
+			let white = kit.lamp_radiance(class, 255, place);
+			let drawn = black / (white - black);
+			let expected = lamp_law(place);
+			assert!((drawn - expected).abs() < expected * 0.04, "{class} at {place:?}: {drawn}, {expected} expected");
+		}
 	}
 }
 
-/// A SurfaceLight's highlight peaks as a wider lobe's and falls as the material's own (materials::SURFACE_LIGHT_WIDEN), and its
-/// face's size, which raises the light the plate takes, is not in the masking: a black SmoothPlastic plate reflects what the
-/// law gives at the angles alone, per unit of the light a white plate takes, at the highlight's peak and off it.
+/// mesh.wgsl's constants of the highlight are materials'.
 #[test]
-fn a_surface_light_s_highlight_peaks_lower_and_its_size_is_not_in_the_masking() {
-	let kit = Kit::new("surface-lamp");
-	for place in [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 20.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }] {
-		let black = kit.lamp_radiance("SurfaceLight", 0, place);
-		let white = kit.lamp_radiance("SurfaceLight", 255, place);
-		let drawn = black / (white - black);
-		let wide = lamp_law(place, materials::SURFACE_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
-		// (the wider lobe's masking, the lower of the two distributions)
-		let (view, [_, _, normal]) = frame(place);
-		let nh = normal.dot((view + sun()).normalize());
-		let distribution = |widen: f32| {
-			let alpha = 0.4f32 * 0.4 + widen;
-			(alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0)).powi(2)
-		};
-		let expected = wide * (distribution(0.0) / distribution(materials::SURFACE_LIGHT_WIDEN)).min(1.0);
-		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the wider lobe throughout: {wide})");
-	}
-}
-
-/// mesh.wgsl's LOCAL_LIGHT_WIDEN and LOCAL_LIGHT_FRESNEL are materials'.
-#[test]
-fn the_shader_widens_local_lights_by_the_documented_amount() {
+fn the_shader_s_highlight_is_the_documented_one() {
 	let source = include_str!("../../shaders/mesh.wgsl");
-	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
-	assert!(source.contains(&format!("const SURFACE_LIGHT_WIDEN: f32 = {:?};", materials::SURFACE_LIGHT_WIDEN)), "mesh.wgsl's SURFACE_LIGHT_WIDEN differs from materials::SURFACE_LIGHT_WIDEN");
-	assert!(source.contains(&format!("const LOCAL_LIGHT_FRESNEL: f32 = {:?};", materials::LOCAL_LIGHT_FRESNEL)), "mesh.wgsl's LOCAL_LIGHT_FRESNEL differs from materials::LOCAL_LIGHT_FRESNEL");
-	assert!(source.contains(&format!("const SUN_RISE_BEND: f32 = {:?};", materials::SUN_RISE_BEND)), "mesh.wgsl's SUN_RISE_BEND differs from materials::SUN_RISE_BEND");
-	for (name, value) in [("SUN_WIDEN", materials::SUN_WIDEN), ("SUN_RISE_SHARE", materials::SUN_RISE_SHARE), ("SUN_RISE_POWER", materials::SUN_RISE_POWER)] {
+	for (name, value) in [("HIGHLIGHT_WIDEN", materials::HIGHLIGHT_WIDEN), ("HIGHLIGHT_MASK", materials::HIGHLIGHT_MASK), ("HIGHLIGHT_STRENGTH", materials::HIGHLIGHT_STRENGTH), ("LOCAL_LIGHT_FRESNEL", materials::LOCAL_LIGHT_FRESNEL)] {
 		assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "mesh.wgsl's {name} differs from materials::{name}");
 	}
-	assert!(source.contains(&format!("const SUN_PEAK_WIDEN: f32 = {:?};", materials::SUN_PEAK_WIDEN)), "mesh.wgsl's SUN_PEAK_WIDEN differs from materials::SUN_PEAK_WIDEN");
-	assert!(source.contains(&format!("const SUN_PEAK_TAIL: f32 = {:?};", materials::SUN_PEAK_TAIL)), "mesh.wgsl's SUN_PEAK_TAIL differs from materials::SUN_PEAK_TAIL");
 	assert!(source.contains(&format!("const GLASS_SUN_WIDEN: f32 = {:?};", materials::GLASS_SUN_WIDEN)), "mesh.wgsl's GLASS_SUN_WIDEN differs from materials::GLASS_SUN_WIDEN");
 }

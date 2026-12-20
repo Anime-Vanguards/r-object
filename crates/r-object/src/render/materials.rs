@@ -147,85 +147,30 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 	if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own }
 }
 
-/// How much wider a PointLight's or SpotLight's highlight is than the material's own lobe, as an addition to the
-/// lobe's width α = roughness² (shaders/mesh.wgsl `local_light`, which mirrors it): SmoothPlastic shines as if at
-/// √(0.4² + 0.055) = 0.46 under them. The sun's highlight on a part with no textures is nearly as wide at
-/// EnvironmentSpecularScale 0 ([`SUN_WIDEN`]), fading to its own lobe at 1; on a textured surface it keeps 0.4. Studio recordings through the public API (0.751.630,
-/// studio-harness `3d-light/point-light-specular/2026-12-16-180601-fb9e67` and `3d-light/local-lights/2026-12-16-175822-88b69e`):
-/// seen low over the floor, Studio's reflection of a PointLight is a broad, flat rise (SmoothPlastic 241 to 245 of 255
-/// where the unwidened lobe peaks at 254-255, a blue light's 156 to 159 where it reached 203), while the sun-lit scenes
-/// (`atmosphere-sky`, `fog`, `materials`) hold SmoothPlastic at 0.4 for the sun: the sun's highlight alone at 0.5 drops
-/// atmosphere-sky from 99.3 to 93.6 % of pixels within 2 of 255 and fog from 99.8 to 93.5 % (0.46 was not tried there; their
-/// tests in docs_light_tests.rs pass with it). Widening only the distribution and not the masking term, a widening falling with the light's
-/// distance (Karis 2013's sphere-light terms) and a cap on the highlight all fit the recordings worse. A SurfaceLight's
-/// has a shape of its own ([`SURFACE_LIGHT_WIDEN`]). Those fits gave 0.06; 0.055 comes from fitting it, the next constant and
-/// the built-in glow together (bloom.rs BUILT_IN_GLOW names the recordings and what it gained).
-pub const LOCAL_LIGHT_WIDEN: f32 = 0.055;
-
-/// How much lower a SurfaceLight's highlight peaks than the material's own lobe, as [`SUN_PEAK_WIDEN`] lowers the sun's (shaders/mesh.wgsl
-/// `face_lobe`, which mirrors it): as high as the lobe at √(r² + it) at the peak, the material's own away from it. Its masking is the wider
-/// lobe's, by the angle's n·l alone: the face's size raises the n·l the light is multiplied by (shaders/lights.wgsl `LightShare::wrap`) and
-/// not that one. It rises toward white as a lamp's ([`LOCAL_LIGHT_FRESNEL`]). Studio recordings 3d-light/audit-light-sources/
-/// 2026-12-17-231648-fb64ce (14 SurfaceLights) and 3d-light/lane-light-sources-mixed/2026-12-17-231730-cc3054 (4, of other ranges, angles
-/// and sizes): with the material's own lobe and the whole rise r-object drew the floor on the camera's side of a lamp up to 14 of 255 too
-/// bright. Pixels more than 2 off fall from 1.06 to 0.80 % of the first and from 0.66 to 0.28 % of the second. The form was chosen on both
-/// and on the scene board's scenes with such a light: a lobe wider throughout (by 0.03 to 0.055) and the sun's quarter of the wider one's
-/// shoulders do as well on the recordings, and brighten floors seen from their own height by half a level; with the face's size in the
-/// masking too the second recording stays at 0.49 % or more.
-pub const SURFACE_LIGHT_WIDEN: f32 = 0.04;
-
-/// How much lower the sun's highlight peaks on a part with no textures at EnvironmentSpecularScale 1 (scaled with it): as
-/// high as the lobe at √(r² + it) peaks, while away from the peak it falls as the part's own lobe (shaders/mesh.wgsl
-/// `direct_light`, the smaller of the two). The scene board's frames from our own automation tool (studio-automation
-/// sim-53d9d2c): looking down at the sun's glint on a SmoothPlastic floor (camera/straight-down) r-object peaked 9 to 11 of
-/// 255 over Studio, where Studio's glint stands 24 over the floor around it against r-object's 37; on a Reflectance 0.5
-/// ball 15 over. Over 120 board scenes (the 28 with the most floor glint and OBJ-SHADOW's 100 shadow scenes), widening the
-/// whole lobe by 0.02 drew 10 % fewer pixels past the board's rule but brightened the floors of 25 scenes that matched
-/// (its tails, +0.3 to +0.8 of 255). Lowering the peak alone drew 2.2, 4.0, 7.7, 7.0 and 1.8 % fewer by 0.02, 0.03, 0.04,
-/// 0.05 and 0.06 (at 0.04 28 scenes closer and 4 further; past 0.05 the top views' glints fall below Studio's while the
-/// balls' come closer), and on 120 other daytime board scenes picked at random 0.3 % fewer at 0.04, 17 closer and 3
-/// further. Scaling the sun's specular instead (0.65) drew 72 % more, and the sun's Fresnel rise at 0.6 of Schlick's,
-/// which flattens a floor's glint with a low sun ahead, 1.6 % fewer but 49 scenes further.
-pub const SUN_PEAK_WIDEN: f32 = 0.04;
-
-/// Of what the lobe at √(r² + SUN_PEAK_WIDEN) has beyond the part's own (its wider shoulders), this share is added back
-/// (shaders/mesh.wgsl `direct_light`): the scene board's open floors want more light round the glint than the part's own
-/// tails give. OBJ-SHADOW's class sample (91 scenes whose takes agree), pixels past the board's rule against SUN_PEAK_WIDEN
-/// 0: SUN_PEAK_WIDEN alone 1,193,646 -> 1,164,105, with 0.25 of the shoulders 1,113,490, with 0.5 1,103,836 but 20,000 more
-/// in the sun's shadows.
-pub const SUN_PEAK_TAIL: f32 = 0.25;
-
-/// How the sun's Fresnel term levels off at a grazing angle on a part with no textures: of Schlick's rise s its highlight
-/// takes s / (1 + 2.8 s), 0.95 of a small one and half of the largest (shaders/mesh.wgsl `direct_light`, where the sun's light
-/// is drawn). The recorded Atmosphere cases (studio-automation
-/// 3d-light/audit-atmosphere-atmosphere-density-0 and the rest, 2026-12-18; scale 0, the sun 20.6 degrees up, a SmoothPlastic
-/// floor seen towards it) show the sun's strip as bright 2 degrees below the horizon as 14, 236 to 237 of 255; the whole rise
-/// drew it 243 to 250, this draws it 235 to 236. Fitted on the strip's 7,763 fully lit pixels of one of them: error 0.029 of the
-/// light (rms), 0.056 with a local light's constant share, and the roughness fitted along with it stays what LOCAL_LIGHT_WIDEN
-/// gives. Pixels more than 2 of 255 off in the case without haze: 8.3 -> 1.9 %.
+/// One law for the highlight of every light: of a PointLight, SpotLight and SurfaceLight, and of the sun on a part with no textures
+/// (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next two). D V F: GGX at √(r² + HIGHLIGHT_WIDEN), so that
+/// SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1, (n·l + n·v) / 2); Schlick's Fresnel term
+/// with its whole rise; [`HIGHLIGHT_STRENGTH`] times that. n·l is the angle's, not the one a SurfaceLight's size raises
+/// (shaders/lights.wgsl `LightShare::wrap`).
 ///
-/// At EnvironmentSpecularScale 1, which that fit did not see, the scene board's recordings want it too: 295 scenes draw 3.0 %
-/// fewer pixels past its rule (24 closer, mesh-parts/csg-union-usepartcolor-True further by 0.0002 of the picture, every match
-/// kept), 26 with a low sun ahead 8.3 % fewer. The diffuse light there is what the Fresnel term leaves, and keeps the whole
-/// rise: with the bend in it too whole floors came out a level brighter and a scene stopped matching. A constant 0.6 of the rise
-/// lost two.
-pub const SUN_RISE_BEND: f32 = 2.8;
-
-/// At EnvironmentSpecularScale 0 the sun's highlight on a part with no textures has a width and a Fresnel rise of its own
-/// (shaders/mesh.wgsl `sun_rise`, where the sun's light is drawn), fading to the part's own lobe and SUN_RISE_BEND's rise at scale
-/// 1: SmoothPlastic shines at √(0.4² + SUN_WIDEN) = 0.451 and the rise is SUN_RISE_SHARE (1 - v·h)^SUN_RISE_POWER. Fitted together
-/// on five floors of bare SmoothPlastic, r-object's diffuse light as it is: the sunlit strip of the recorded Atmosphere case
-/// Density 0 (the sun 20.6 degrees up, seen towards it), audit-beams' dark floor (52; studio 3d-draw/audit-beams
-/// 2026-12-20-074520-92bd06, two takes), and the recorded lighting cases at 12 o'clock (66.5) and at latitudes 45 and 90 (53.7, 20.2). A
-/// local light's width (0.055) with SUN_RISE_BEND's rise, what it had, fits the first as well and the others worse: audit-beams' floor
-/// has 63 % of its pixels within 2 of 255 of Studio's with it and 96 % with these, the noon case 2.9 % more than 2 off against 2.4.
-/// The strip pays for it: 2.4 % of the Atmosphere case more than 2 off for 1.9. Not fitted: the other 45 recorded lighting scenes
-/// (one closer, none further). A masking term of its own for the sun fitted audit-beams as well but noon worse.
-pub const SUN_WIDEN: f32 = 0.0434;
-/// See [`SUN_WIDEN`].
-pub const SUN_RISE_SHARE: f32 = 0.67;
-/// See [`SUN_WIDEN`].
-pub const SUN_RISE_POWER: f32 = 5.54;
+/// Fitted on the scene board's frames from our own automation tool (studio-automation sim-53d9d2c), in linear light, from what each
+/// pixel shows over r-object's own picture drawn with no highlight, at its own angles and down to a quarter of a level: 143 sunlit
+/// surfaces of SmoothPlastic in 83 scenes (ClockTime 7 to 17.6, EnvironmentSpecularScale 1) and 148 lit by one PointLight in 56. The
+/// sun's are 0.93 of 255 off (rms) and the lamps' 0.67, for 1.53 and 0.68 with the laws before: the sun's own lobe with a lowered peak,
+/// a quarter of a wider one's shoulders and a levelled-off rise, and the lamps' at √(r² + 0.0457) with Schlick's masking at k = 0.5.
+/// Fitted apart the two kinds of light give the same width, masking and strength, and F0 comes out as 0.0403. The masking goes by the
+/// sum of n·l and n·v: a product term gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and
+/// Torrance's and one over v·h fit worse. A roughness other than SmoothPlastic's was not fitted, nor a surface drawn from textures,
+/// which keeps its own lobe in the sun (`direct_lobe`).
+///
+/// At other EnvironmentSpecularScales it was not fitted, and holds: over the 63 recorded Lighting and Atmosphere scenes, most of them
+/// at scale 0, 3.68 -> 3.56 % of the pixels are more than 2 of 255 off, 16 scenes closer and 2 further (Brightness 10, 1.68 -> 1.95 %,
+/// and Glare 10, 42.59 -> 42.72); the sunlit floor of the case Density 0, which the sun's law before was fitted on, 2.29 -> 1.76 %.
+pub const HIGHLIGHT_WIDEN: f32 = 0.0453;
+/// See [`HIGHLIGHT_WIDEN`].
+pub const HIGHLIGHT_MASK: f32 = 0.145;
+/// See [`HIGHLIGHT_WIDEN`].
+pub const HIGHLIGHT_STRENGTH: f32 = 1.167;
 
 /// How much wider the sun's highlight on Glass is than Glass's own roughness (its texture's, about 0.11) makes it, as an
 /// addition to the lobe's width α = roughness² (shaders/mesh.wgsl, where the sun's light is drawn): it shines as if at
@@ -236,19 +181,13 @@ pub const SUN_RISE_POWER: f32 = 5.54;
 /// the 168 scene board cases with Glass in them whose two recordings agree to 0.5 of 255 on average (studio-automation
 /// sim-53d9d2c): 16 % less error in all on the pixels it moves, 7 cases closer and 3 further by more than 0.05 % of their
 /// pixels, none starting or ceasing to match. The sky's reflection keeps the texture's roughness: widened too, it darkens the
-/// sides of a Glass block by 4.5 (pairs/single-material-glass), which are within 1 without it.
+/// sides of a Glass block by 4.5 (pairs/single-material-glass), which are within 1 without it. The one law of the other highlights
+/// ([`HIGHLIGHT_WIDEN`]) leaves it: the sun on Glass shines with Glass's own lobe at this width, as on a surface drawn from textures.
 pub const GLASS_SUN_WIDEN: f32 = 0.02;
 
-/// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes (shaders/mesh.wgsl
-/// `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an
-/// F90 below 1 (Filament's documentation, "Specular BRDF", F_Schlick(VoH, f0, f90)). Studio recordings through the
-/// public API (0.751.630, studio-harness `3d-light/local-lights/2026-12-16-175822-88b69e` and
-/// `3d-light/point-light-specular/2026-12-16-180601-fb9e67`): on the floor between the camera and a light, where the
-/// half vector leans far from the view, the full rise reads 2 to 3 of 255 brighter than Studio. 0.8 brings local-lights
-/// from 95.1 to 96.6 % of pixels within 2 and point-light-specular from 98.9 to 99.1. 0.5 and 0.9 do worse (95.8, 96.3),
-/// a steeper (1 - v·h)⁶ (95.5) and n·v in place of v·h (91.6) do too. Taking the same factor for the sun drops materials (textured),
-/// and SurfaceLights take it too ([`SURFACE_LIGHT_WIDEN`]). Fitted together with the width and the built-in glow
-/// (bloom.rs BUILT_IN_GLOW) it is 0.6: the glow then gives part of what the rise had to.
+/// How much of Schlick's rise from F0 toward white a local light's diffuse light loses (shaders/mesh.wgsl `direct_light`, which mirrors
+/// it), scaled as the sun's loss is by EnvironmentSpecularScale. Its highlight takes the whole rise ([`HIGHLIGHT_WIDEN`]). On the scene
+/// board's 90 scenes of local lights, losing the whole rise draws 2 % more pixels past the rule than this (41 scenes further, 4 closer).
 pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).

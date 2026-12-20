@@ -289,7 +289,6 @@ fn recorded_lighting_brightness_5() {
 /// Decides "Lighting.Brightness 10". Lighting.Brightness: the intensity of illumination in the place. Points: open floor,
 /// left; open floor, front; open floor, behind; block, top; dark tile; red tile; middle of the slab's shadow at 14 o'clock.
 /// Recording: 3d-light/audit-lighting-brightness-lighting-brightness-10/2026-12-17-234306-6d1791 (repeat 2).
-#[ignore = "known failing: 1 of 7 points differ: [9, 0.2, 8]: [255.0, 158.1, 157.8], Studio [255.0, 156.6, 155.6]"]
 #[test]
 fn recorded_lighting_brightness_10() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("Brightness", 10.0f32.into())];
@@ -376,7 +375,6 @@ fn recorded_lighting_clocktime_7() {
 /// Decides "Lighting.ClockTime 12". Lighting.ClockTime: the time of day in hours; the sun and moon stand by it. Points:
 /// open floor, left; open floor, front; open floor, behind; block, top; block, front; dark tile; red tile.
 /// Recording: 3d-light/audit-lighting-clocktime-lighting-clocktime-12/2026-12-17-234508-ee9589 (repeat 3).
-#[ignore = "known failing: 1 of 7 points differ: [5, 0.2, 8]: [102.0, 102.0, 102.0], Studio [104.4, 104.4, 104.4]"]
 #[test]
 fn recorded_lighting_clocktime_12() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ClockTime", 12.0f32.into())];
