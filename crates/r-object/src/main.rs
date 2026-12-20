@@ -105,7 +105,7 @@ struct CostArgs {
 	/// Orbit camera pitch in degrees (with --yaw)
 	#[arg(long, default_value_t = 20.0)]
 	pitch: f32,
-	/// Vertical field of view in degrees (Roblox's default camera: 70)
+	/// Vertical field of view in degrees (Roblox's default camera: 70); a --camera with its own "fov" keeps it
 	#[arg(long)]
 	fov: Option<f32>,
 	/// Camera JSON (see CameraSpec), e.g. '{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0]}'
@@ -342,7 +342,7 @@ struct CompareArgs {
 	/// Views (presets as for render)
 	#[arg(long, default_value = "default")]
 	views: String,
-	/// Vertical field of view in degrees
+	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
 	fov: Option<f32>,
 	/// Camera JSON (see CameraSpec) instead of the views, e.g. '{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0]}'
@@ -502,7 +502,7 @@ struct RenderArgs {
 	/// Orbit camera pitch in degrees (with --yaw)
 	#[arg(long, default_value_t = 20.0)]
 	pitch: f32,
-	/// Vertical field of view in degrees
+	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
 	fov: Option<f32>,
 	/// Camera JSON (see CameraSpec), e.g. '{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0]}'; a JSON
@@ -723,7 +723,7 @@ struct VideoArgs {
 	/// Orbit camera pitch in degrees (with --yaw)
 	#[arg(long, default_value_t = 20.0)]
 	pitch: f32,
-	/// Vertical field of view in degrees
+	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
 	fov: Option<f32>,
 	/// Camera JSON (see CameraSpec), e.g. '{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0]}'
@@ -1051,6 +1051,39 @@ fn parse_background(value: &str) -> Result<Background> {
 	}
 }
 
+/// A `--camera` JSON object as its camera. One without its own `fov` takes `--fov` (70 without it).
+fn parse_camera(text: &str, fov: Option<f32>) -> Result<CameraSpec> {
+	let mut camera: CameraSpec = serde_json::from_str(text).context("--camera JSON")?;
+	if let Some(fov) = fov {
+		let value: serde_json::Value = serde_json::from_str(text).context("--camera JSON")?;
+		set_plain_fov(&mut camera, fov, value.get("fov").is_none());
+	}
+	Ok(camera)
+}
+
+/// A `--camera` JSON array as its cameras, each as [`parse_camera`] reads one.
+fn parse_cameras(text: &str, fov: Option<f32>) -> Result<Vec<CameraSpec>> {
+	let mut cameras: Vec<CameraSpec> = serde_json::from_str(text).context("--camera JSON")?;
+	if let Some(fov) = fov {
+		let values: Vec<serde_json::Value> = serde_json::from_str(text).context("--camera JSON")?;
+		for (camera, value) in cameras.iter_mut().zip(&values) {
+			set_plain_fov(camera, fov, value.get("fov").is_none());
+		}
+	}
+	Ok(cameras)
+}
+
+/// Gives a camera `fov` when its JSON had no `fov` key (`missing`) and its mode has one of its own (`orbit`, `lookAt`,
+/// `cFrame`). `current` and `instance` have none (an instance's field of view is its Camera's) and keep theirs.
+fn set_plain_fov(camera: &mut CameraSpec, fov: f32, missing: bool) {
+	if !missing {
+		return;
+	}
+	if let CameraSpec::Orbit { fov: own, .. } | CameraSpec::LookAt { fov: own, .. } | CameraSpec::CFrame { fov: own, .. } = camera {
+		*own = fov;
+	}
+}
+
 fn assets(offline: bool) -> Result<r_object_assets::Assets> {
 	Ok(r_object_assets::Assets::new(output::asset_config(output::state_dir(), offline)))
 }
@@ -1105,10 +1138,10 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		// a list of cameras: a view each, camera1 on
 		let named = |name: String, camera: CameraSpec| job::NamedView { name, view: r_object::render::ViewRequest { width, height, camera, background, ..Default::default() } };
 		if camera.trim_start().starts_with('[') {
-			let cameras: Vec<CameraSpec> = serde_json::from_str(camera).context("--camera JSON")?;
+			let cameras = parse_cameras(camera, args.fov)?;
 			cameras.into_iter().enumerate().map(|(index, camera)| named(format!("camera{}", index + 1), camera)).collect()
 		} else {
-			vec![named("render".into(), serde_json::from_str(camera).context("--camera JSON")?)]
+			vec![named("render".into(), parse_camera(camera, args.fov)?)]
 		}
 	} else if let Some(yaw) = args.yaw {
 		let camera = CameraSpec::Orbit { yaw, pitch: args.pitch, distance: None, padding: 0.08, target: None, fov: args.fov.unwrap_or(70.0) };
@@ -1324,7 +1357,7 @@ fn video(mut args: VideoArgs) -> Result<()> {
 	// one view: a camera given, an orbit at a yaw, or a preset (named as `render --views` takes it, so
 	// `render --camera-from <out> --views <name>` draws a still from the video's camera)
 	let (name, mut camera) = if let Some(camera) = &args.camera {
-		("default".to_string(), serde_json::from_str::<CameraSpec>(camera).context("--camera JSON")?)
+		("default".to_string(), parse_camera(camera, args.fov)?)
 	} else if let Some(yaw) = args.yaw {
 		("default".to_string(), CameraSpec::Orbit { yaw, pitch: args.pitch, distance: None, padding: 0.08, target: None, fov: args.fov.unwrap_or(70.0) })
 	} else {
@@ -1605,7 +1638,7 @@ fn compare(args: CompareArgs) -> Result<()> {
 		};
 		let mut views = match (&args.camera, &args.camera_from) {
 			(Some(camera), _) => {
-				let camera: CameraSpec = serde_json::from_str(camera).context("--camera JSON")?;
+				let camera = parse_camera(camera, args.fov)?;
 				vec![job::NamedView { name: "camera".into(), view: r_object::render::ViewRequest { camera, ..Default::default() } }]
 			}
 			(None, Some(dir)) => {
@@ -1952,7 +1985,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		}
 		views
 	} else if let Some(camera) = &args.camera {
-		vec![named("render".into(), serde_json::from_str(camera).context("--camera JSON")?)]
+		vec![named("render".into(), parse_camera(camera, args.fov)?)]
 	} else if let Some(yaw) = args.yaw {
 		vec![named("render".into(), CameraSpec::Orbit { yaw, pitch: args.pitch, distance: None, padding: 0.08, target: None, fov })]
 	} else if args.camera_track.is_some() {
@@ -2730,5 +2763,48 @@ mod tests {
 		}
 		assert!(!sends(&["render", "model.rbxm"], true) && !sends(&["video", "model.rbxm"], true), "R_OBJECT_NO_SERVICE: the work is done here");
 		assert!(sends(&["service", "status"], true));
+	}
+
+	/// `--fov` is the field of view of a `--camera` whose JSON has no `fov` of its own; one with its own keeps it.
+	#[test]
+	fn a_camera_without_its_own_fov_takes_the_fov_flag() {
+		let look_at = r#"{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0]}"#;
+		assert_eq!(parse_camera(look_at, Some(40.0)).unwrap().fov(), 40.0);
+		assert_eq!(parse_camera(look_at, None).unwrap().fov(), 70.0);
+		let frame = r#"{"mode":"cFrame","components":[0,5,10,1,0,0,0,1,0,0,0,1]}"#;
+		assert_eq!(parse_camera(frame, Some(40.0)).unwrap().fov(), 40.0);
+		let orbit = r#"{"mode":"orbit","yaw":25,"pitch":10}"#;
+		assert_eq!(parse_camera(orbit, Some(40.0)).unwrap().fov(), 40.0);
+		assert_eq!(parse_camera(orbit, None).unwrap().fov(), 70.0);
+		let own = r#"{"mode":"orbit","yaw":25,"pitch":10,"fov":35}"#;
+		assert_eq!(parse_camera(own, Some(40.0)).unwrap().fov(), 35.0);
+	}
+
+	#[test]
+	fn a_camera_list_takes_the_fov_flag_camera_by_camera() {
+		let text = r#"[{"mode":"orbit","yaw":25},{"mode":"lookAt","eye":[0,5,-10],"target":[0,2,0],"fov":55}]"#;
+		let fovs: Vec<f32> = parse_cameras(text, Some(40.0)).unwrap().iter().map(CameraSpec::fov).collect();
+		assert_eq!(fovs, [40.0, 55.0]);
+		let fovs: Vec<f32> = parse_cameras(text, None).unwrap().iter().map(CameraSpec::fov).collect();
+		assert_eq!(fovs, [70.0, 55.0]);
+	}
+
+	/// `current` and `instance` have no plain `fov` of their own (an instance's field of view is its Camera's): `--fov`
+	/// leaves them as they are.
+	#[test]
+	fn a_current_or_instance_camera_ignores_the_fov_flag() {
+		assert!(matches!(parse_camera(r#"{"mode":"current"}"#, Some(40.0)).unwrap(), CameraSpec::Current));
+		let instance = r#"{"mode":"instance","components":[0,5,10,1,0,0,0,1,0,0,0,1]}"#;
+		assert_eq!(parse_camera(instance, Some(40.0)).unwrap().fov(), 70.0);
+		assert!(matches!(parse_cameras(r#"[{"mode":"current"}]"#, Some(40.0)).unwrap()[0], CameraSpec::Current));
+	}
+
+	#[test]
+	fn a_bad_camera_json_still_errors_as_camera_json() {
+		for text in ["{", r#"{"mode":"nope"}"#, "[1]"] {
+			let error = parse_camera(text, Some(40.0)).unwrap_err();
+			assert!(format!("{error:#}").contains("--camera JSON"), "{text}: {error:#}");
+		}
+		assert!(parse_cameras("{", Some(40.0)).is_err());
 	}
 }
