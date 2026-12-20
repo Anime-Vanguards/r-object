@@ -185,8 +185,10 @@ impl Bloom {
 /// 255 in blue at 1-4 px past its edge, one level 181, 22, 17, 12, the 6 px radius 219, 159, 135, 108. On main 6a9d6486 the board's
 /// 15 scenes under 6 px, pixels past its floor with 6 px and with one level: neon/fuzz-20 91.20 -> 6.90 %, bloom-1-8-0.8 18.46 ->
 /// 1.49, post/fuzz-12 4.86 -> 1.97, neon/fuzz-11 4.05 -> 1.26, fuzz-28 2.10 -> 1.00, post/bloom-2-8-1.5 4.00 -> 3.32, neon/fuzz-12
-/// 2.12 -> 1.54, post/fuzz-26 1.25 -> 0.79, neon/fuzz-21 4.70 -> 4.25, fuzz-10 0.84 -> 0.49, the other five unchanged; the 187
-/// scenes matching there all still match.
+/// 2.12 -> 1.54, post/fuzz-26 1.25 -> 0.79, neon/fuzz-21 4.70 -> 4.25, fuzz-10 0.84 -> 0.49, the other five unchanged; the 236
+/// scenes matching there, scored with the board's own inputs, all still match. Unmodified Studio in Edit mode, two takes each of
+/// three of those scenes in the same view, agrees with that tool's takes, and against them the share past the floor is, with
+/// 6 px and with one level: neon/bloom-1-8-0.8 18.43 -> 1.28 %, post/bloom-2-8-1.5 4.00 -> 3.32, neon/fuzz-20 91.20 -> 6.87.
 /// Whether the 56 px end holds the radius, as here, or the Size before the picture's size comes in
 /// is not measured.
 fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; 5] {
