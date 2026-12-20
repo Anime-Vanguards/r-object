@@ -116,7 +116,6 @@ fn recorded_mixed_surface_light_range_22_brightness_4_angle_45_shadows() {
 /// its left, 15 studs to its left, past the cone, 6.7 studs before it, middle of the board behind it, the board behind it,
 /// near its foot.
 /// Recording: 3d-light/lane-light-sources-mixed/2026-12-17-231730-cc3054 (repeat 3).
-#[ignore = "known failing: 1 of 7 points differ: [12, 0, 6.7]: [218.8, 103.6, 152.0], Studio [216.6, 100.4, 149.1]"]
 #[test]
 fn recorded_mixed_surface_light_range_18_brightness_2_and_a_half_angle_120() {
 	assert_recorded_at(&MIXED_LIGHTS, &[([12.0, 0.0, 0.0], [227.0, 115.0, 166.0]), ([7.3, 0.0, 0.0], [193.375, 74.3125, 119.0]), ([2.6, 0.0, 0.0], [47.8125, 10.75, 19.8125]), ([-3.0, 0.0, 0.0], [1.0, 1.0, 1.0]), ([12.0, 0.0, 6.7], [216.5625, 100.4375, 149.125]), ([12.0, 2.5, -6.75], [126.3125, 35.1875, 61.9375]), ([10.5, 0.8, -6.75], [148.6875, 45.0625, 77.6875])]);

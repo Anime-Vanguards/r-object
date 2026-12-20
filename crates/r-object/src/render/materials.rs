@@ -137,10 +137,22 @@ pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 /// (`atmosphere-sky`, `fog`, `materials`) hold SmoothPlastic at 0.4 for the sun: the sun's highlight alone at 0.5 drops
 /// atmosphere-sky from 99.3 to 93.6 % of pixels within 2 of 255 and fog from 99.8 to 93.5 % (0.46 was not tried there; their
 /// tests in docs_light_tests.rs pass with it). Widening only the distribution and not the masking term, a widening falling with the light's
-/// distance (Karis 2013's sphere-light terms) and a cap on the highlight all fit the recordings worse. SurfaceLights keep
-/// the material's lobe: no recording shows theirs. Those fits gave 0.06; 0.055 comes from fitting it, the next constant and
+/// distance (Karis 2013's sphere-light terms) and a cap on the highlight all fit the recordings worse. A SurfaceLight's
+/// has a shape of its own ([`SURFACE_LIGHT_WIDEN`]). Those fits gave 0.06; 0.055 comes from fitting it, the next constant and
 /// the built-in glow together (bloom.rs BUILT_IN_GLOW names the recordings and what it gained).
 pub const LOCAL_LIGHT_WIDEN: f32 = 0.055;
+
+/// How much lower a SurfaceLight's highlight peaks than the material's own lobe, as [`SUN_PEAK_WIDEN`] lowers the sun's (shaders/mesh.wgsl
+/// `face_lobe`, which mirrors it): as high as the lobe at √(r² + it) at the peak, the material's own away from it. Its masking is the wider
+/// lobe's, by the angle's n·l alone: the face's size raises the n·l the light is multiplied by (shaders/lights.wgsl `LightShare::wrap`) and
+/// not that one. It rises toward white as a lamp's ([`LOCAL_LIGHT_FRESNEL`]). Studio recordings 3d-light/audit-light-sources/
+/// 2026-12-17-231648-fb64ce (14 SurfaceLights) and 3d-light/lane-light-sources-mixed/2026-12-17-231730-cc3054 (4, of other ranges, angles
+/// and sizes): with the material's own lobe and the whole rise r-object drew the floor on the camera's side of a lamp up to 14 of 255 too
+/// bright. Pixels more than 2 off fall from 1.06 to 0.80 % of the first and from 0.66 to 0.28 % of the second. The form was chosen on both
+/// and on the scene board's scenes with such a light: a lobe wider throughout (by 0.03 to 0.055) and the sun's quarter of the wider one's
+/// shoulders do as well on the recordings, and brighten floors seen from their own height by half a level; with the face's size in the
+/// masking too the second recording stays at 0.49 % or more.
+pub const SURFACE_LIGHT_WIDEN: f32 = 0.04;
 
 /// How much lower the sun's highlight peaks on a part with no textures at EnvironmentSpecularScale 1 (scaled with it): as
 /// high as the lobe at √(r² + it) peaks, while away from the peak it falls as the part's own lobe (shaders/mesh.wgsl
@@ -203,7 +215,7 @@ pub const SUN_RISE_POWER: f32 = 5.54;
 /// half vector leans far from the view, the full rise reads 2 to 3 of 255 brighter than Studio. 0.8 brings local-lights
 /// from 95.1 to 96.6 % of pixels within 2 and point-light-specular from 98.9 to 99.1. 0.5 and 0.9 do worse (95.8, 96.3),
 /// a steeper (1 - v·h)⁶ (95.5) and n·v in place of v·h (91.6) do too. Taking the same factor for the sun drops materials (textured),
-/// and SurfaceLights keep the full rise, as no recording shows theirs. Fitted together with the width and the built-in glow
+/// and SurfaceLights take it too ([`SURFACE_LIGHT_WIDEN`]). Fitted together with the width and the built-in glow
 /// (bloom.rs BUILT_IN_GLOW) it is 0.6: the glow then gives part of what the rise had to.
 pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 

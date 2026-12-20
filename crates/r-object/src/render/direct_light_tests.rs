@@ -303,17 +303,22 @@ fn lamp_law(place: Place, widen: f32, rise: f32) -> f32 {
 }
 
 impl Kit {
-	/// The middle of a SmoothPlastic plate of `color` lit by a PointLight 6 studs out in the sun's direction alone (no
-	/// sun, sky or ambient): the picture's mean of √(radiance · `linear_scale`) squared, and whether any of it clipped.
-	fn lamp_reading(&self, color: u8, place: Place, linear_scale: f32) -> (f32, bool) {
+	/// The middle of a SmoothPlastic plate of `color` lit by a `class` light 6 studs out in the sun's direction alone (a
+	/// SurfaceLight from a face 3 studs across turned to it; no sun, sky or ambient): the picture's mean of √(radiance ·
+	/// `linear_scale`) squared, and whether any of it clipped.
+	fn lamp_reading(&self, class: &str, color: u8, place: Place, linear_scale: f32) -> (f32, bool) {
 		let (view, [x, y, normal]) = frame(place);
 		let centre = Vec3::new(0.0, 600.0, 0.0);
 		let mut model = ModelBuilder::new("Plate");
 		// its back face, NormalId Back, is the plate
 		let at = Affine3A::from_mat3_translation(glam::Mat3::from_cols(x, y, normal), centre - normal * 0.05);
 		model.part(&PartSpec { name: "Plate".into(), cframe: at, size: Vec3::new(4.0, 4.0, 0.1), color: [color; 3], material: 272, cast_shadow: false, ..Default::default() });
-		let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(centre + sun() * 6.0), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
-		model.child(lamp, InstanceBuilder::new("PointLight").with_property("Range", 60.0f32).with_property("Brightness", 1.0f32));
+		// (its Front, where a SurfaceLight shines from unless its Face says otherwise, looks at the plate)
+		let aside = sun().any_orthonormal_vector();
+		let facing = glam::Mat3::from_cols(aside, sun().cross(aside), sun());
+		let size = if class == "SurfaceLight" { Vec3::new(3.0, 3.0, 0.2) } else { Vec3::splat(0.2) };
+		let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_mat3_translation(facing, centre + sun() * 6.0), size, transparency: 1.0, cast_shadow: false, ..Default::default() });
+		model.child(lamp, InstanceBuilder::new(class).with_property("Range", 60.0f32).with_property("Brightness", 1.0f32));
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		let environment = &mut scene.environment;
 		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0);
@@ -344,10 +349,10 @@ impl Kit {
 	}
 
 	/// `lamp_reading`'s radiance at an exposure that puts the picture's middle between 0.05 and 0.96 of white.
-	fn lamp_radiance(&self, color: u8, place: Place) -> f32 {
+	fn lamp_radiance(&self, class: &str, color: u8, place: Place) -> f32 {
 		let mut linear_scale = 1.0;
 		for _ in 0..16 {
-			match self.lamp_reading(color, place, linear_scale) {
+			match self.lamp_reading(class, color, place, linear_scale) {
 				(_, true) => linear_scale *= 0.25,
 				(mean, false) if mean < 0.05 => linear_scale *= 4.0,
 				(mean, false) => return mean / linear_scale,
@@ -364,8 +369,8 @@ impl Kit {
 fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
 	let kit = Kit::new("lamp");
 	for place in [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 14.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }] {
-		let black = kit.lamp_radiance(0, place);
-		let white = kit.lamp_radiance(255, place);
+		let black = kit.lamp_radiance("PointLight", 0, place);
+		let white = kit.lamp_radiance("PointLight", 255, place);
 		let drawn = black / (white - black);
 		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
 		let sun_s = lamp_law(place, 0.0, 1.0);
@@ -382,8 +387,8 @@ fn a_point_light_s_highlight_is_wider_than_the_sun_s() {
 fn a_point_light_s_fresnel_term_rises_less_than_the_sun_s() {
 	let kit = Kit::new("lamp-fresnel");
 	for place in [Place { view: 140.0, turn: 0.0, about: 0.0 }, Place { view: 150.0, turn: 4.0, about: 90.0 }] {
-		let black = kit.lamp_radiance(0, place);
-		let white = kit.lamp_radiance(255, place);
+		let black = kit.lamp_radiance("PointLight", 0, place);
+		let white = kit.lamp_radiance("PointLight", 255, place);
 		let drawn = black / (white - black);
 		let expected = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
 		let full_rise = lamp_law(place, materials::LOCAL_LIGHT_WIDEN, 1.0);
@@ -392,11 +397,35 @@ fn a_point_light_s_fresnel_term_rises_less_than_the_sun_s() {
 	}
 }
 
+/// A SurfaceLight's highlight peaks as a wider lobe's and falls as the material's own (materials::SURFACE_LIGHT_WIDEN), and its
+/// face's size, which raises the light the plate takes, is not in the masking: a black SmoothPlastic plate reflects what the
+/// law gives at the angles alone, per unit of the light a white plate takes, at the highlight's peak and off it.
+#[test]
+fn a_surface_light_s_highlight_peaks_lower_and_its_size_is_not_in_the_masking() {
+	let kit = Kit::new("surface-lamp");
+	for place in [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 20.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }] {
+		let black = kit.lamp_radiance("SurfaceLight", 0, place);
+		let white = kit.lamp_radiance("SurfaceLight", 255, place);
+		let drawn = black / (white - black);
+		let wide = lamp_law(place, materials::SURFACE_LIGHT_WIDEN, materials::LOCAL_LIGHT_FRESNEL);
+		// (the wider lobe's masking, the lower of the two distributions)
+		let (view, [_, _, normal]) = frame(place);
+		let nh = normal.dot((view + sun()).normalize());
+		let distribution = |widen: f32| {
+			let alpha = 0.4f32 * 0.4 + widen;
+			(alpha / (nh * nh * (alpha * alpha - 1.0) + 1.0)).powi(2)
+		};
+		let expected = wide * (distribution(0.0) / distribution(materials::SURFACE_LIGHT_WIDEN)).min(1.0);
+		assert!((drawn - expected).abs() < expected * 0.04, "at {place:?}: {drawn}, {expected} expected (the wider lobe throughout: {wide})");
+	}
+}
+
 /// mesh.wgsl's LOCAL_LIGHT_WIDEN and LOCAL_LIGHT_FRESNEL are materials'.
 #[test]
 fn the_shader_widens_local_lights_by_the_documented_amount() {
 	let source = include_str!("../../shaders/mesh.wgsl");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
+	assert!(source.contains(&format!("const SURFACE_LIGHT_WIDEN: f32 = {:?};", materials::SURFACE_LIGHT_WIDEN)), "mesh.wgsl's SURFACE_LIGHT_WIDEN differs from materials::SURFACE_LIGHT_WIDEN");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_FRESNEL: f32 = {:?};", materials::LOCAL_LIGHT_FRESNEL)), "mesh.wgsl's LOCAL_LIGHT_FRESNEL differs from materials::LOCAL_LIGHT_FRESNEL");
 	assert!(source.contains(&format!("const SUN_RISE_BEND: f32 = {:?};", materials::SUN_RISE_BEND)), "mesh.wgsl's SUN_RISE_BEND differs from materials::SUN_RISE_BEND");
 	for (name, value) in [("SUN_WIDEN", materials::SUN_WIDEN), ("SUN_RISE_SHARE", materials::SUN_RISE_SHARE), ("SUN_RISE_POWER", materials::SUN_RISE_POWER)] {

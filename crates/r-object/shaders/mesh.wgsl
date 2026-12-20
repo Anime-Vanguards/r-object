@@ -101,6 +101,16 @@ fn direct_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 
 	return distribution_ggx(n_dot_h, r * r) * 0.25 / ((n_dot_l * (1.0 - k) + k) * (n_dot_v * (1.0 - k) + k));
 }
 
+// A SurfaceLight's lobe: at its peak as high as one wider would be, r' = √(r² + it), and away from it the surface's own, masked as the wider
+// one by the plain n·l, which the face's size does not raise (render::materials SURFACE_LIGHT_WIDEN, where the recordings are named)
+const SURFACE_LIGHT_WIDEN: f32 = 0.04;
+fn face_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f32 {
+	let own = max(roughness, ROUGHNESS_FLOOR);
+	let wide = sqrt(min(own * own + SURFACE_LIGHT_WIDEN, 1.0));
+	let share = distribution_ggx(n_dot_h, own * own) / max(distribution_ggx(n_dot_h, wide * wide), 1e-9);
+	return direct_lobe(n_dot_h, n_dot_l, n_dot_v, wide) * min(share, 1.0);
+}
+
 // Schlick's rise, (1 - v·h)⁵
 fn schlick_rise(v_dot_h: f32) -> f32 {
 	let m = 1.0 - v_dot_h;
@@ -491,12 +501,12 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // specular D V F (`direct_lobe`) with Schlick's F = F0 + (1 - F0)(1 - v·h)⁵, F0 = mix(0.04, albedo, m): one lobe for
 // dielectrics and metals, m the metalness and s EnvironmentSpecularScale, both times the fade with the view depth.
 // `wrap` raises the n·l both terms take (at most 1; a SurfaceLight's face, `local_lights`: its specular takes the
-// size term as its diffuse does, notes/render.md "Local lights").
+// size term as its diffuse does, notes/render.md "Local lights"), but not the one its masking goes by (`face_lobe`, with `face`).
 // With `bare` the same light on the surface with a black albedo comes beside it (`glint`: no diffuse, a
 // metal's share rising from black; what Part.Reflectance and Glass keep on top of their mirror image,
 // shade_surface).
 // `rise_share` is how much of Schlick's rise from F0 toward white the light's Fresnel term takes: 1 for the sun,
-// LOCAL_LIGHT_FRESNEL for a PointLight or SpotLight (F90 = F0 + 0.6 (1 - F0)). `sun_scale` is EnvironmentSpecularScale for the
+// LOCAL_LIGHT_FRESNEL for a local light (F90 = F0 + 0.6 (1 - F0)). `sun_scale` is EnvironmentSpecularScale for the
 // sun on a part with no textures, whose highlight has a rise of its own (`sun_rise`), -1 for every other light and surface. The
 // highlight alone: the diffuse light, which loses what the Fresnel term takes, loses Schlick's rise.
 // `peak_widen` lowers the highlight's peak: the lobe is the smaller of the surface's own and the one at
@@ -512,7 +522,7 @@ fn sun_rise(v_dot_h: f32, whole_rise: f32, scale: f32) -> f32 {
 	return mix(SUN_RISE_SHARE * pow(1.0 - v_dot_h, SUN_RISE_POWER), whole_rise / (1.0 + SUN_RISE_BEND * whole_rise), scale);
 }
 
-fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, rise_share: f32, sun_scale: f32, peak_widen: f32) -> Lit {
+fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, rise_share: f32, sun_scale: f32, peak_widen: f32, face: bool) -> Lit {
 	var lit: Lit;
 	lit.light = vec3<f32>(0.0);
 	lit.glint = vec3<f32>(0.0);
@@ -537,7 +547,12 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 		lit.light = diffuse * radiance;
 		return lit;
 	}
-	var lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
+	var lobe = 0.0;
+	if (face) {
+		lobe = face_lobe(max(dot(n, h), 0.0), max(dot(n, l), 0.0), max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
+	} else {
+		lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
+	}
 	if (peak_widen > 0.0) {
 		let wide = sqrt(min(surface.roughness * surface.roughness + peak_widen, 1.0));
 		let wide_lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), wide) * n_dot_l;
@@ -577,12 +592,11 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 	let share = local_light_share(index, world_position, geometric_normal, far, distant, read_at);
 	*voxels += share.voxels;
 	var lobe_surface = surface;
-	var rise_share = 1.0;
-	if (u32(lights[index].position.w) != 2u) {
+	let face = u32(lights[index].position.w) == 2u;
+	if (!face) {
 		lobe_surface.roughness = sqrt(min(surface.roughness * surface.roughness + LOCAL_LIGHT_WIDEN, 1.0));
-		rise_share = LOCAL_LIGHT_FRESNEL;
 	}
-	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare, rise_share, -1.0, 0.0);
+	let lit = direct_light(lobe_surface, n, v, share.l, share.radiance, share.wrap, bare, LOCAL_LIGHT_FRESNEL, -1.0, 0.0, face);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
 }
@@ -1254,7 +1268,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		sun_peak = SUN_PEAK_WIDEN * saturate(frame.environment.y);
 		sun_scale = saturate(frame.environment.y);
 	}
-	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0, sun_scale, sun_peak);
+	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, 1.0, sun_scale, sun_peak, false);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here

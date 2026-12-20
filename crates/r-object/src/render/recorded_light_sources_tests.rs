@@ -349,7 +349,6 @@ fn recorded_surface_light_color_red() {
 /// Decides "SurfaceLight Shadows true". Points: right under the light, 2 studs to its left, in the shadow of the post
 /// beside it, 3 studs before it.
 /// Recording: 3d-light/audit-light-sources/2026-12-17-231648-fb64ce (repeat 1).
-#[ignore = "known failing: 1 of 4 points differ: [-63, 0, 21]: [138.8, 137.8, 140.8], Studio [141.3, 140.2, 142.8]"]
 #[test]
 fn recorded_surface_light_shadows_true() {
 	assert_recorded_at(&LIGHT_SOURCES, &[([-63.0, 0.0, 18.0], [173.0, 172.0, 174.25]), ([-65.0, 0.0, 18.0], [158.5625, 157.5625, 160.25]), ([-59.0, 0.0, 18.0], [1.0, 1.0, 1.0]), ([-63.0, 0.0, 21.0], [141.3125, 140.1875, 142.75])]);
