@@ -513,19 +513,29 @@ fn a_fully_transparent_truss_is_invisible() {
 	assert_eq!(shown(1.0), 0.0);
 }
 
-/// G:parts/index: "For example, parts will appear to glow if they are set to the Neon material."
+/// G:parts/index: "For example, parts will appear to glow if they are set to the Neon material." How far past its edge follows the picture's size:
+/// in a picture 196 x 236 pixels large our own automation tool's recording (studio-automation sim-53d9d2c, the board's side set `neon-tiny`,
+/// neon-dark-192) reads blue 181, 16, 12, 9, 6, 4, 3 and 2 of 255 at the first to the eighth pixel past this block's edge. Before, the glow of so small a
+/// picture was drawn as wide as a larger one's: 219, 159, 135, 108, 81, 55, 34 and 18.
 #[test]
 fn a_neon_part_glows() {
 	let studio = Studio::without_an_install("part-neon");
+	let (width, height) = (196u32, 236u32);
+	let fov = 2.0 * (height as f32 / STUD * 0.5 / 100.0).atan().to_degrees();
+	// blue, `right` studs from the picture's middle
 	let dark = |material: u32| {
 		let scene = lit(one(|part| (part.size, part.color, part.material) = (Vec3::splat(2.0), [0, 170, 255], material)), |_| {});
-		shoot(&studio, &scene, &ViewRequest { bloom: true, ..view(FRONT, 0.0) })
+		let camera = CameraSpec::LookAt { eye: (FRONT * 100.0).to_array(), target: [0.0; 3], fov };
+		let (images, _) = studio.renderer.render(&scene, &[ViewRequest { width, height, camera, bloom: true, ..view(FRONT, 0.0) }]).unwrap();
+		let rgba = images[0].rgba.clone();
+		move |right: f32| i32::from(rgba[((height / 2 * width + width / 2) as usize + (right * STUD) as usize) * 4 + 2])
 	};
 	let (neon, plain) = (dark(288), dark(272));
-	assert!(plain.area() == 0.0, "no light falls on it");
-	assert!(neon.at(0.0, 0.0)[2] > 150, "it shines in the dark: {:?}", neon.at(0.0, 0.0));
-	// past its edge the picture is lit too
-	assert!(neon.at(1.15, 0.0)[2] > 8, "and lights the picture round it: {:?}", neon.at(1.15, 0.0));
+	assert!((0..80).all(|pixel| plain(pixel as f32 / STUD) == 0), "no light falls on it");
+	assert!(neon(0.0) > 150, "it shines in the dark: {}", neon(0.0));
+	// past its edge the picture is lit too, at the third pixel by 12 of 255 in the recording
+	assert!(neon(1.15) > 8, "and lights the picture round it: {}", neon(1.15));
+	assert!(neon(1.15) <= 20, "by no more than the recording's 12, give or take 8: {}", neon(1.15));
 }
 
 /// A Plastic block with this surface type on one face, seen from `from`.
