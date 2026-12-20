@@ -88,14 +88,14 @@ fn far_scene(target: Vec3, height: Option<f32>, maps: bool) -> Scene {
 	scene
 }
 
-/// The engine: a plate 3 studs over the floor (Δ 6.8 studs along the sun) takes 0.85 of the light a plate 30 studs up takes
+/// The engine: a plate 3 studs over the floor (Δ 6.8 studs along the sun) takes 0.85 of the level a plate 30 studs up takes
 /// in the last cascade, 443 studs from the camera (the client: open floor 176 of 255, under the 30-stud plate 3, in the
 /// 3-stud plate's band 29; views far-near-*), and none 670 studs away, beyond the shadow maps' reach of 587.5 (a field of
 /// view of 70, its last sphere reaching 796 studs), where only the light grid's sun shades the floor: there the client reads
 /// the band beside the 3-stud plate as open floor (176) and the 30-stud plate's as 0.545 of it (96; views far-far-*). r-object
 /// let 0.2-0.6 of the light under such plates there and shadowed to the sphere's end.
 #[test]
-#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the light a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29). For OBJ-SHADOW (sun shadows)"]
+#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the display level a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29). For OBJ-SHADOW (sun shadows)"]
 fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 	let sun = Sun::new();
 	let mut wrong = Vec::new();
@@ -113,7 +113,7 @@ fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 		if shadowed {
 			let share = (open - near) / (open - deep);
 			if open - deep <= 0.5 * open || (share - 0.85).abs() >= 0.05 {
-				wrong.push(format!("{distance:.0} studs out: open {open}, under the 30-stud plate {deep}, the 3-stud plate takes {share} of its light; the client 176, 3, 0.85"));
+				wrong.push(format!("{distance:.0} studs out: open {open}, under the 30-stud plate {deep}, the 3-stud plate takes {share} of its level; the client 176, 3, 0.85"));
 			}
 		} else if (near / open - 1.0).abs() >= 0.03 || (deep / open - 0.545).abs() >= 0.03 {
 			wrong.push(format!("{distance:.0} studs out: open {open}, under plates 3 and 30 studs up {} and {} of it; the client 1.0 and 0.545", near / open, deep / open));
