@@ -384,7 +384,7 @@ impl Frame<'_> {
 		let kinds: Vec<u8> = lights.iter().map(|light| if light.face <= 0.0 { 0 } else if light.aim.w > 0.0 { 1 } else { 2 }).collect();
 		let mut state = self.kept.state.lock();
 		let kept = state.lights.take().filter(|kept| kept.shape == shape && kept.kinds == kinds);
-		let reaches = |light: &ShadowLight, draw: &DrawItem| draw.casts_light_shadow && !draw.decal && draw.bound.0.distance(light.origin) <= light.reach + draw.bound.1 * 2.0;
+		let reaches = |light: &ShadowLight, draw: &DrawItem| draw.casts_light_shadow && draw.bound.0.distance(light.origin) <= light.reach + draw.bound.1 * 2.0;
 		let dirty: Vec<bool> = lights
 			.iter()
 			.enumerate()
@@ -1054,7 +1054,7 @@ impl super::Renderer {
 			let farthest_sq = (farthest as f64) * (farthest as f64);
 			// a caster of the light's faces as render_light_shadow_maps takes them, with the texels it can cover in each
 			let face_of = |draw_idx: usize, draw: &DrawItem| -> Option<[Option<Rect>; 6]> {
-				if !(draw.casts_light_shadow && !draw.decal && draw.bound.0.distance(origin) <= reach + draw.bound.1 * 2.0) {
+				if !(draw.casts_light_shadow && draw.bound.0.distance(origin) <= reach + draw.bound.1 * 2.0) {
 					return None;
 				}
 				// one whose triangles all lie past the farthest any face keeps (a shell round the light) draws nothing
@@ -1282,15 +1282,18 @@ impl super::Renderer {
 	fn draw_split_casters(&self, pass: &mut wgpu::RenderPass<'_>, geometry: &PreparedGeometry, draws: impl Iterator<Item = u32>, passes: CasterPasses, groups: &super::residency::ViewGroups, group: &wgpu::BindGroup) -> usize {
 		let mut sides: [Vec<&DrawItem>; 2] = [Vec::new(), Vec::new()];
 		let mut cut: [Vec<(&DrawItem, wgpu::BindGroup)>; 2] = [Vec::new(), Vec::new()];
+		let mut decals: Vec<&DrawItem> = Vec::new();
 		for index in draws {
 			let draw = &geometry.draws[index as usize];
-			if draw.shadow_cutout {
+			if draw.decal {
+				decals.push(draw);
+			} else if draw.shadow_cutout {
 				cut[draw.double_sided as usize].push((draw, groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material))));
 			} else {
 				sides[draw.double_sided as usize].push(draw);
 			}
 		}
-		let count = sides.iter().map(Vec::len).sum::<usize>() + cut.iter().map(Vec::len).sum::<usize>();
+		let count = sides.iter().map(Vec::len).sum::<usize>() + cut.iter().map(Vec::len).sum::<usize>() + decals.len();
 		if count == 0 {
 			return 0;
 		}
@@ -1325,6 +1328,10 @@ impl super::Renderer {
 				runs.draw(pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(material));
 			}
 			runs.finish(pass);
+		}
+		if !decals.is_empty() {
+			pass.set_bind_group(0, group, &[]);
+			self.draw_decal_shadows(pass, groups, decals.into_iter(), super::pipelines::DecalShadowPass::local(passes.point));
 		}
 		count
 	}

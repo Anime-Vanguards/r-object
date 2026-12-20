@@ -63,6 +63,23 @@ pub const AO_SAMPLES: u32 = 4;
 /// The sun's depth passes' samples per texel, whose warped moments the rows pass averages (render::SUN_SHADOWS)
 pub const SUN_DEPTH_SAMPLES: u32 = 4;
 
+/// Whose shadow pass casting decals are drawn into ([`Pipelines::decal_shadow`]): the sun's has
+/// [`SUN_DEPTH_SAMPLES`] a texel, a SurfaceLight's face and a point or spot light's (drawn about it,
+/// [`Pipelines::point_shadow`]) one.
+#[derive(Clone, Copy)]
+pub enum DecalShadowPass {
+	Sun,
+	SurfaceLight,
+	Point,
+}
+
+impl DecalShadowPass {
+	/// A local light's: `point` for a point or spot light's faces
+	pub fn local(point: bool) -> Self {
+		if point { Self::Point } else { Self::SurfaceLight }
+	}
+}
+
 /// The fragment entry of [`Key::OnTop`].
 const ON_TOP: &str = "fs_on_top";
 
@@ -423,9 +440,9 @@ pub struct Pipelines {
 	/// The same four for parts whose colour map's alpha cuts their shadow (`fs_shadow_cutout`), made the
 	/// first time one casts: the sun's single- and double-sided, local lights' single- and double-sided
 	shadow_cutout: OnceLock<[wgpu::RenderPipeline; 4]>,
-	/// The sun's shadow pass for a Decal or Texture on a part that casts none of its own (`vs_decal_shadow`,
-	/// `fs_decal_shadow`), made the first time one casts
-	decal_shadow: OnceLock<wgpu::RenderPipeline>,
+	/// The shadow passes for a Decal or Texture on a part that casts none of its own, by [`DecalShadowPass`],
+	/// each made the first time one casts in it
+	decal_shadow: [OnceLock<wgpu::RenderPipeline>; 3],
 	/// Terrain Clouds' march into their reduced buffer and its blur (sky.wgsl `fs_clouds`,
 	/// `fs_cloud_blur`), made the first time a view draws them
 	clouds: OnceLock<[wgpu::RenderPipeline; 2]>,
@@ -748,7 +765,7 @@ impl Pipelines {
 			point_shadow_moments: OnceLock::new(),
 			kept_light_depth: OnceLock::new(),
 			shadow_cutout: OnceLock::new(),
-			decal_shadow: OnceLock::new(),
+			decal_shadow: Default::default(),
 			clouds: OnceLock::new(),
 			residency: Default::default(),
 		}
@@ -1326,16 +1343,21 @@ impl Pipelines {
 		})
 	}
 
-	/// The sun's shadow pass for decals (`vs_decal_shadow`, `fs_decal_shadow`; render::DrawItem::decal with casts_shadow):
-	/// single-sided as `sun_depth_front` draws the rest, only the faces turned towards the sun casting, as a
-	/// client's: a Decal or Texture on a hidden part's Bottom casts nothing (the scene board's tricks/caster-hidden-*-bottom).
-	pub fn decal_shadow(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
-		self.decal_shadow.get_or_init(|| {
-			let _making = making(&self.made, &"decal shadow");
+	/// A shadow pass for decals (render::DrawItem::decal with casts_shadow): single-sided as `sun_depth_front` draws
+	/// the rest, only the faces turned towards the light casting, as a client's: a Decal or Texture on a hidden part's
+	/// Bottom casts nothing (the scene board's tricks/caster-hidden-*-bottom).
+	pub fn decal_shadow(&self, device: &wgpu::Device, of: DecalShadowPass) -> &wgpu::RenderPipeline {
+		let (label, vertex, fragment, samples) = match of {
+			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow", SUN_DEPTH_SAMPLES),
+			DecalShadowPass::SurfaceLight => ("surface light decal shadow", "vs_decal_shadow", "fs_decal_shadow", 1),
+			DecalShadowPass::Point => ("point light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow", 1),
+		};
+		self.decal_shadow[of as usize].get_or_init(|| {
+			let _making = making(&self.made, &label);
 			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-				label: Some("decal shadow"),
+				label: Some(label),
 				layout: Some(&self.mesh_pipeline_layout),
-				vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_decal_shadow"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+				vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some(vertex), buffers: &[Vertex::layout()], compilation_options: Default::default() },
 				primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: SHADOW_FORMAT,
@@ -1344,8 +1366,8 @@ impl Pipelines {
 					stencil: Default::default(),
 					bias: Default::default(),
 				}),
-				multisample: wgpu::MultisampleState { count: SUN_DEPTH_SAMPLES, ..Default::default() },
-				fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_decal_shadow"), targets: &[], compilation_options: Default::default() }),
+				multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+				fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some(fragment), targets: &[], compilation_options: Default::default() }),
 				multiview: None,
 				cache: self.cache.as_ref(),
 			})

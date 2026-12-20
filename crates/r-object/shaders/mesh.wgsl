@@ -2013,7 +2013,7 @@ fn fs_shadow_cutout(input: ShadowCutoutOutput) {
 	}
 }
 
-// A Decal's or Texture's sun shadow, on a part that casts none of its own (render::DrawItem::decal with casts_shadow): the
+// A Decal's or Texture's shadow from the sun or a SurfaceLight, on a part that casts none of its own (render::DrawItem::decal with casts_shadow): the
 // part's face triangles drawn from the sun, kept where the decal draws (decal_left_out) and its colour map's alpha times
 // 1 - the decal's Transparency (instance.color.a) is over SHADOW_CUT_OPACITY, at the decal's own image coordinate
 // (material_coordinates). Two Studio Edit takes of a floating block at Transparency 1: a Top Texture of an opaque image
@@ -2028,15 +2028,22 @@ fn vs_decal_shadow(input: VertexInput, @builtin(instance_index) instance_index: 
 	return output;
 }
 
-@fragment
-fn fs_decal_shadow(input: VertexOutput) {
+// Whether a casting decal's fragment casts nothing
+fn decal_shadow_cut(input: VertexOutput) -> bool {
 	let instance = instances[input.instance];
 	// (the coordinate's derivatives before the discard, as in shade_surface)
 	let coordinates = material_coordinates(input, instance, true);
 	let dx = coordinates.organic.dx * SHADOW_CUT_SHARPEN;
 	let dy = coordinates.organic.dy * SHADOW_CUT_SHARPEN;
 	let alpha = studio_mips(input.instance, MAT_COLOR, coordinates.uv, dx, dy).a;
-	if (decal_left_out(input, instance, coordinates) || alpha * instance.color.a <= SHADOW_CUT_OPACITY) {
+	return decal_left_out(input, instance, coordinates) || alpha * instance.color.a <= SHADOW_CUT_OPACITY;
+}
+
+@fragment
+fn fs_decal_shadow(input: VertexOutput) {
+	// nothing behind a SurfaceLight's face casts (as fs_shadow_cutout)
+	let cut = decal_shadow_cut(input);
+	if (dot(input.world_position, frame.camera_position.xyz) + frame.camera_position.w < 0.0 || cut) {
 		discard;
 	}
 }
@@ -2071,6 +2078,23 @@ fn vs_point_shadow_cutout(input: VertexInput, @builtin(instance_index) instance_
 	output.world = relative;
 	output.vertex_alpha = input.color.a;
 	return output;
+}
+
+// The same for a casting decal (vs_decal_shadow). Two takes each of the scene board's pairs/row09 and row25, see-through parts
+// at Transparency 0.8 under a PointLight and a SurfaceLight: the face Decal's eyes and mouth alone shade the floor
+@vertex
+fn vs_point_decal_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
+	var output = vertex_output(input, instance_index);
+	output.clip = frame.shadow_view_proj * vec4<f32>(output.world_position - frame.camera_position.xyz, 1.0);
+	return output;
+}
+
+@fragment
+fn fs_point_decal_shadow(input: VertexOutput) -> @builtin(frag_depth) f32 {
+	if (decal_shadow_cut(input)) {
+		discard;
+	}
+	return point_shadow_depth(input.world_position - frame.camera_position.xyz);
 }
 
 @fragment
