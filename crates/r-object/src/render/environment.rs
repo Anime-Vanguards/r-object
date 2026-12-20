@@ -797,6 +797,10 @@ pub const STARS_MAX: i32 = 5000;
 /// strewings each). Each share takes the scene-weighted factor of the ClockTimes within 0.15 hours of it, or its twilight's
 /// (dawn 1.54 from 9 scenes at 5.5-6.0; dusk 1.38 from 33 scenes at 17.9-18.66). Midnight's 1.0 stays the reference; the night's
 /// shares stay: 0.92-1.04 of the takes' count at 1, 2, 3, 21 and 23.9 o'clock (2-10 scenes each), 0.87 at 19 (3 scenes).
+///
+/// The sky pass adds a star to the square root of the sky's light, so it takes a share's square root. Read that way off the same
+/// takes alone, a star's strength against midnight's is 0.99 at 2, 3, 19, 21 and 23.9 o'clock (2 to 4 scenes each), 0.87 and
+/// 0.89 on the scenes at 1 and 19.5 (14 and 13), 0.58 to 0.60 at 5.5 to 6 and 18.3 to 18.5 and 0.68 on the 19 at 18.2.
 const STAR_TIME: [(f32, f32); 32] = [
 	(5.165, 0.359),
 	(5.25, 0.375),
