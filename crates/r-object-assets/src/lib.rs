@@ -30,7 +30,8 @@
 //! the cookie's env files) needs no such setting and is tried before the account: only as
 //! `x-api-key`, only to `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]`,
 //! only after the public route refused, at the pace of its rate limit (the `ratelimit` module), and
-//! kept out of every log, error, cache and child process like the cookie ([`hide_api_key`]).
+//! kept out of every log, error, cache and child process like the cookie ([`hide_api_key`]). A program that
+//! embeds these assets can give them the key itself ([`Assets::with_api_key`]).
 
 mod apikey;
 mod broker;
@@ -57,6 +58,7 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+pub use apikey::ApiKey;
 pub use fetcher::Fetcher;
 pub use ratelimit::{PROBE_AFTER, RateLimit, Waiting};
 pub use sniff::sniff_kind;
@@ -98,7 +100,7 @@ pub struct AssetConfig {
 	///
 	/// An Open Cloud API key is looked for apart from both, and tried before them: env
 	/// `ROBLOX_ASSET_DELIVERY_API_KEY`, then a line `ROBLOX_ASSET_DELIVERY_API_KEY=...` in the same env
-	/// files as the cookie's.
+	/// files as the cookie's; nowhere when the program gave one ([`Assets::with_api_key`]).
 	pub repo_dir: Option<PathBuf>,
 	/// Byte budget of the in-memory cache.
 	pub memory_budget: usize,
@@ -345,6 +347,11 @@ impl Key {
 			None => Key { credential: None, source: None },
 		}
 	}
+
+	/// The key the program that embeds these assets gave.
+	fn given(key: ApiKey) -> Key {
+		Key::find(Some((key.0, apikey::KeySource::Given)))
+	}
 }
 
 /// Where a download asks for an asset's location, in order while it is refused.
@@ -450,6 +457,14 @@ pub enum LocalMiss {
 impl Assets {
 	pub fn new(config: AssetConfig) -> Self {
 		Self::with_endpoints(config, Endpoints::production(), None, None)
+	}
+
+	/// [`Assets::new`] with the Open Cloud API key that the program embedding them holds, used as one from the environment
+	/// is (docs/assets.md "Open Cloud API key"). The environment and the env files are then not looked in for a key;
+	/// with `None` they are, as by [`Assets::new`]. For a program that took the key out of its environment so that no
+	/// child process inherits it: the key stays in memory, in these assets and their views alone.
+	pub fn with_api_key(config: AssetConfig, key: Option<ApiKey>) -> Self {
+		Self::with_endpoints(config, Endpoints::production(), None, key.map(Key::given))
 	}
 
 	fn with_endpoints(config: AssetConfig, endpoints: Endpoints, account: Option<Account>, key: Option<Key>) -> Self {
@@ -665,8 +680,8 @@ impl Assets {
 		self.api_key().is_some()
 	}
 
-	/// Where the Open Cloud API key comes from (`env ROBLOX_ASSET_DELIVERY_API_KEY`, `file <path>`),
-	/// never a value itself.
+	/// Where the Open Cloud API key comes from (`env ROBLOX_ASSET_DELIVERY_API_KEY`, `file <path>`,
+	/// `given by the program`), never a value itself.
 	pub fn api_key_source(&self) -> Option<String> {
 		self.key().source.clone()
 	}
@@ -677,7 +692,8 @@ impl Assets {
 	/// Never contains a value.
 	pub fn cookie_diagnostics(&self) -> Vec<String> {
 		let repo_dir = self.inner.config.repo_dir.as_deref();
-		let mut lines = apikey::diagnose(std::env::var_os(apikey::KEY), &cookie::env_files(repo_dir));
+		let given = self.inner.key.get().is_some_and(|key| key.source == Some(apikey::KeySource::Given.label()));
+		let mut lines = apikey::diagnose(given, std::env::var_os(apikey::KEY), &cookie::env_files(repo_dir));
 		lines.push(cookie::diagnose_switch(std::env::var_os(cookie::USE_COOKIE).as_deref()));
 		lines.extend(broker::diagnose(&|name| std::env::var_os(name)));
 		lines.extend(cookie::diagnose(repo_dir));

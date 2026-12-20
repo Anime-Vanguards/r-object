@@ -57,6 +57,8 @@ With an [Open Cloud API key](https://create.roblox.com/docs/cloud/auth/api-keys)
 1. The `ROBLOX_ASSET_DELIVERY_API_KEY` environment variable.
 2. A `ROBLOX_ASSET_DELIVERY_API_KEY=<key>` line in the env files the cookie is read from: the file named by `R_OBJECT_COOKIE_ENV`, then a source checkout's `.env`.
 
+A Rust program that embeds `r-object-assets` can hand over a key it holds instead: `Assets::with_api_key(config, ApiKey::new(value))`. The key then need not be in the environment, where every child process would inherit it, and neither source above is looked in.
+
 A value that is not a usable header value (whitespace, `;`, `,`, `"`) is skipped. `r-object` reports where the key came from or why a source was skipped, never the key itself.
 
 How the key is used:

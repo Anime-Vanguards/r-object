@@ -29,7 +29,7 @@ Security fixes apply only to the latest commit on `main`. There are no long-term
 
 ### Open Cloud API key
 
-An Open Cloud API key (scope `legacy-asset:manage`) is the recommended way to give `r-object` access to your assets. It is tried before any account ([docs/assets.md](docs/assets.md#open-cloud-api-key)). It reads the key at runtime only from the `ROBLOX_ASSET_DELIVERY_API_KEY` environment variable, or a `ROBLOX_ASSET_DELIVERY_API_KEY=` line in the same env files as the cookie.
+An Open Cloud API key (scope `legacy-asset:manage`) is the recommended way to give `r-object` access to your assets. It is tried before any account ([docs/assets.md](docs/assets.md#open-cloud-api-key)). It reads the key at runtime only from the `ROBLOX_ASSET_DELIVERY_API_KEY` environment variable, or a `ROBLOX_ASSET_DELIVERY_API_KEY=` line in the same env files as the cookie. A program that embeds the `r-object-assets` crate can give it a key in memory instead (`Assets::with_api_key`); the same rules hold for that key.
 
 Handling rules:
 - Sent **only** as the `x-api-key` header, over HTTPS to `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]`, after a request without credentials was refused. Never to another host or path, and never across redirects.

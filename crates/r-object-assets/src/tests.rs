@@ -1311,6 +1311,65 @@ fn an_api_key_goes_only_to_open_clouds_route() {
 	assert!(!format!("{:?}", a.api_key()).contains(TEST_KEY));
 }
 
+/// A key the embedding program gives is used as one from the environment is: after the public route's refusal, on Open
+/// Cloud's route alone, by a fetch and by a prefetch, and in no error, debug output or cached file.
+#[test]
+fn a_given_api_key_is_used_like_one_from_the_environment() {
+	let cdn = MockServer::start(|_| Reply::bytes(MESH));
+	let cdn_url = cdn.url("/obj");
+	let ad = MockServer::start(|r| {
+		if r.method != "POST" {
+			return Reply::json(NEEDS_ACCOUNT);
+		}
+		let requests: Vec<serde_json::Value> = serde_json::from_slice(&r.body).unwrap_or_default();
+		let refused: Vec<serde_json::Value> = requests.iter().map(|request| serde_json::json!({ "requestId": request["requestId"], "errors": [{ "code": 403, "message": "no" }] })).collect();
+		Reply::json(&serde_json::to_string(&refused).unwrap())
+	});
+	let oc = MockServer::start(move |r| {
+		if r.header("x-api-key") != Some(TEST_KEY) {
+			Reply::status(401)
+		} else if r.path == key_path("3") {
+			Reply::json(&format!(r#"{{"errors":[{{"code":403,"customErrorCode":77,"message":"no access for {TEST_KEY}"}}]}}"#))
+		} else {
+			Reply::json(&format!("{{\"location\":\"{cdn_url}\"}}"))
+		}
+	});
+	let state = temp_state("key-given");
+	let given = Key::given(crate::ApiKey::new(TEST_KEY).unwrap());
+	let a = Assets::with_endpoints(AssetConfig::new(&state), with_open_cloud(endpoints(&ad, &cdn), &oc), Some(Account::find(false, None, || None)), Some(given));
+	assert_eq!(a.fetch("rbxassetid://1").unwrap().bytes, MESH);
+	assert_eq!(a.warm(&[crate::Download::Asset("rbxassetid://2".into())]).downloaded, 1);
+	assert_eq!(a.fetch("rbxassetid://2").unwrap().bytes, MESH);
+	let error = a.fetch("rbxassetid://3").unwrap_err();
+	let advice = a.account_advice(&[format!("mesh: {error}")]).unwrap();
+	assert!(advice.contains("the Open Cloud API key (given by the program) could not get it"), "{advice}");
+	let shown = format!("{error} {error:?} {advice} {:?} {:?}", a.config(), a.api_key());
+	assert!(!shown.contains(&TEST_KEY[..12]), "{shown}");
+
+	assert_eq!(oc.requests().iter().map(|r| r.path.clone()).collect::<Vec<_>>(), ["1", "2", "3"].map(key_path));
+	assert_eq!(ad.requests().len(), 3, "the public route was asked first each time");
+	no_key_anywhere(&[&ad, &cdn]);
+	no_cookie_anywhere(&[&ad, &cdn]);
+	assert!(oc.requests().iter().all(|r| r.header("Cookie").is_none() && r.header("Authorization").is_none()));
+	key_nowhere_in(&state);
+}
+
+/// A given key is the one used: a key in an env file is not even looked for. The views have it too.
+#[test]
+fn a_given_api_key_comes_before_every_other_source() {
+	let repo = temp_state("key-given-repo");
+	std::fs::create_dir_all(&repo).unwrap();
+	std::fs::write(repo.join(".env"), "ROBLOX_ASSET_DELIVERY_API_KEY=ANOTHER-KEY-0123456789\n").unwrap();
+	let config = AssetConfig { offline: true, repo_dir: Some(repo.clone()), ..AssetConfig::new(repo.join("state")) };
+	let a = Assets::with_api_key(config, crate::ApiKey::new(TEST_KEY));
+	for view in [&a, &a.clone(), &a.with_offline(true), &a.local_only(), &a.without_fetches()] {
+		assert_eq!(view.api_key_source().as_deref(), Some("given by the program"));
+		assert_eq!(view.api_key().and_then(|credential| credential.api_key()).map(Secret::expose), Some(TEST_KEY));
+	}
+	// the download ahead asks the public route alone, given key or not
+	assert!(a.ahead().api_key().is_none());
+}
+
 #[test]
 fn an_api_key_never_crosses_redirects() {
 	let real = MockServer::start(|_| Reply::bytes(MESH));

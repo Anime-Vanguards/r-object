@@ -7,6 +7,9 @@
 //! same line format. A value that is not a usable header value is skipped, as a cookie's is, and
 //! diagnosed as `invalid value`, never shown.
 //!
+//! A program that embeds r-object can give the key itself ([`ApiKey`], [`crate::Assets::with_api_key`]), so that it need
+//! not be in the environment, which every child process inherits: no source above is then looked in.
+//!
 //! The key is sent only in the `x-api-key` header, only on the first hop of a GET to
 //! `https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}[/version/{n}]` ([`route_allowed`]), and only after the public route refused the asset. No redirect
 //! carries it. It is tried before the account (a broker's token, else the cookie), which is tried
@@ -17,6 +20,7 @@
 //! service, which downloads for it.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::cookie::{self, Secret};
@@ -35,6 +39,8 @@ pub(crate) const PREFIX: &str = "/asset-delivery-api";
 pub(crate) enum KeySource {
 	Env,
 	File(PathBuf),
+	/// By the program that embeds r-object ([`ApiKey`])
+	Given,
 }
 
 impl KeySource {
@@ -42,7 +48,27 @@ impl KeySource {
 		match self {
 			KeySource::Env => format!("env {KEY}"),
 			KeySource::File(path) => format!("file {}", path.display()),
+			KeySource::Given => "given by the program".into(),
 		}
+	}
+}
+
+/// An Open Cloud API key that a program which embeds r-object gives to its [`crate::Assets`]
+/// ([`crate::Assets::with_api_key`]). It can be given and nothing else: there is no way to read the value back, its
+/// `Debug` hides it, and it is zeroed on drop.
+pub struct ApiKey(pub(crate) Secret);
+
+impl ApiKey {
+	/// `value` as a key; `None` when it is no usable header value (empty, or with white space, `;`, `,`, `"`, a control
+	/// character or one outside ASCII), as for a key from the environment.
+	pub fn new(value: &str) -> Option<ApiKey> {
+		Secret::plain(value).map(ApiKey)
+	}
+}
+
+impl fmt::Debug for ApiKey {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str("ApiKey(<redacted>)")
 	}
 }
 
@@ -60,8 +86,11 @@ pub(crate) fn discover(env: Option<OsString>, files: &[PathBuf]) -> Option<(Secr
 }
 
 /// One line per source with its status (`not set`, `missing`, `unreadable`, `no key line`,
-/// `invalid value`, `ok`). Never contains a value.
-pub(crate) fn diagnose(env: Option<OsString>, files: &[PathBuf]) -> Vec<String> {
+/// `invalid value`, `ok`). Never contains a value. A key that was `given` is the only one: no source is looked in.
+pub(crate) fn diagnose(given: bool, env: Option<OsString>, files: &[PathBuf]) -> Vec<String> {
+	if given {
+		return vec![format!("API key, {}: ok", KeySource::Given.label())];
+	}
 	let status = match &env {
 		None => "not set",
 		Some(value) if value.to_str().and_then(cookie::unquote).and_then(Secret::plain).is_some() => "ok",
@@ -176,17 +205,28 @@ mod tests {
 		std::fs::write(&good, format!("{KEY}={TEST_KEY}\n")).unwrap();
 		let files = [bad.clone(), other.clone(), good.clone(), missing.clone()];
 		assert!(discover(None, &files[..2]).is_none());
-		let lines = diagnose(Some(OsString::from(format!("{marker};"))), &files);
+		let lines = diagnose(false, Some(OsString::from(format!("{marker};"))), &files);
 		let statuses: Vec<&str> = lines.iter().map(|line| line.rsplit(": ").next().unwrap()).collect();
 		assert_eq!(statuses, ["invalid value", "invalid value", "no key line", "ok", "missing"], "{lines:?}");
 		assert!(lines[1].contains("bad.env"));
 		let shown = format!("{lines:?}");
 		assert!(!shown.contains(marker) && !shown.contains(TEST_KEY), "{shown}");
-		assert_eq!(diagnose(None, &[])[0], format!("API key, env {KEY}: not set"));
+		assert_eq!(diagnose(false, None, &[])[0], format!("API key, env {KEY}: not set"));
+		// a given key is used whatever the sources hold, so none of them is reported
+		assert_eq!(diagnose(true, Some(OsString::from(marker)), &files), ["API key, given by the program: ok"]);
 		// the value is redacted in debug output
 		let (secret, _) = discover(None, &files).unwrap();
 		assert!(!format!("{secret:?}").contains(TEST_KEY));
 		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn a_given_key_is_checked_and_never_shown() {
+		assert_eq!(ApiKey::new(&format!(" {TEST_KEY}\n")).unwrap().0.expose(), TEST_KEY);
+		for unusable in ["", "  ", "two words", "a;b", "a,b", "a\"b", "a\u{7f}", "k\u{e9}y", "a\r\nCookie: b"] {
+			assert!(ApiKey::new(unusable).is_none(), "{unusable:?}");
+		}
+		assert_eq!(format!("{:?}", ApiKey::new(TEST_KEY).unwrap()), "ApiKey(<redacted>)");
 	}
 
 	#[test]
