@@ -31,7 +31,7 @@ Scenes: 221 match, 2,107 differ, 1,012 wait → 239 match, 2,231 differ, 869 wai
 - **What got worse.** Mostly midnight walls lit by the sky alone, with the exposure raised (banding/dark-exposure3: 41 % → 91 %): they
   are now 1-3 levels too red. Of the 232 midnight scenes, 165 are better and 18 worse. Some grazing material floors are darker than before.
 - **Avatars and characters.** 138 scenes leave the waiting list: they have two takes from an ordinary Studio, with every texture
-  confirmed loaded. 3 match. Studio's Edit mode draws no names or health bars, so scenes showing those still wait.
+  confirmed loaded. 3 match. Studio's Edit mode draws no names or Humanoid health displays, so scenes showing those still wait.
 - **First scenes with checked textures.** 5 scenes have two takes whose own logs show their textures loaded: 2 match, 3 differ.
 - **GUI scenes.** 283 are scored against new takes with Roblox's own top bar in the picture, and its player list and chat off, as r-object
   draws them. None matches yet.
