@@ -60,6 +60,8 @@ pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub const AO_HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The ambient occlusion's multisampled prepass (render::ao, `samples` in R_OBJECT_TUNE_AO)
 pub const AO_SAMPLES: u32 = 4;
+/// The sun's depth passes' samples per texel, whose warped moments the rows pass averages (render::SUN_SHADOWS)
+pub const SUN_DEPTH_SAMPLES: u32 = 4;
 
 /// The fragment entry of [`Key::OnTop`].
 const ON_TOP: &str = "fs_on_top";
@@ -80,7 +82,6 @@ pub enum Key {
 	SunDepth,
 	SunDepthFront,
 	SunMoments,
-	SunMomentsArray,
 	SunBlur,
 	/// Pre-filtered separable box moments for SurfaceLight shadow faces (`fs_surface_shadow_rows`, `fs_surface_shadow_cols`)
 	SurfaceShadowRows,
@@ -144,7 +145,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 85;
+	const COUNT: usize = 84;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -212,8 +213,10 @@ impl Key {
 			Key::BloomBlur => 59,
 			Key::BloomBlurAdd => 60,
 			Key::AoFirstSample => 75,
-			Key::SunMomentsArray => 61,
-			Key::DecalOnTop(samples) => 82 + sample(samples),
+			Key::DecalOnTop(samples) => match sample(samples) {
+				2 => 61,
+				index => 82 + index,
+			},
 		}
 	}
 
@@ -226,7 +229,6 @@ impl Key {
 			Key::SunDepth,
 			Key::SunDepthFront,
 			Key::SunMoments,
-			Key::SunMomentsArray,
 			Key::SunBlur,
 			Key::SurfaceShadowRows,
 			Key::SurfaceShadowCols,
@@ -591,7 +593,7 @@ impl Pipelines {
 
 		let sun_moments_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("sun moments"),
-			entries: &[buffer_entry(0, wgpu::BufferBindingType::Uniform), texture_entry(1, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Depth)],
+			entries: &[buffer_entry(0, wgpu::BufferBindingType::Uniform), multisampled(1, wgpu::TextureSampleType::Depth)],
 		});
 		let sun_blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("sun blur"),
@@ -863,7 +865,6 @@ impl Pipelines {
 			Key::SunDepth => self.sun_depth_pipeline(None),
 			Key::SunDepthFront => self.sun_depth_pipeline(back),
 			Key::SunMoments => self.sun_pass("sun moments", &self.sun_moments_layout, "fs_sun_moments"),
-			Key::SunMomentsArray => self.sun_pass("sun moments array", &self.surface_shadow_rows_layout, "fs_sun_moments_array"),
 			Key::SunBlur => self.sun_pass("sun blur", &self.sun_blur_layout, "fs_sun_blur"),
 			Key::SurfaceShadowRows => self.sun_pass("surface shadow rows", &self.surface_shadow_rows_layout, "fs_surface_shadow_rows"),
 			Key::SurfaceShadowCols => self.sun_pass("surface shadow cols", &self.sun_blur_layout, "fs_surface_shadow_cols"),
@@ -939,7 +940,7 @@ impl Pipelines {
 				stencil: Default::default(),
 				bias: Default::default(),
 			}),
-			multisample: Default::default(),
+			multisample: wgpu::MultisampleState { count: SUN_DEPTH_SAMPLES, ..Default::default() },
 			fragment: None,
 			multiview: None,
 			cache: self.cache.as_ref(),
@@ -1292,7 +1293,7 @@ impl Pipelines {
 	pub fn shadow_cutout(&self, device: &wgpu::Device) -> &[wgpu::RenderPipeline; 4] {
 		self.shadow_cutout.get_or_init(|| {
 			let _making = making(&self.made, &"shadow cutout");
-			let pipeline = |cull: Option<wgpu::Face>, bias: wgpu::DepthBiasState| {
+			let pipeline = |cull: Option<wgpu::Face>, bias: wgpu::DepthBiasState, samples: u32| {
 				device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 					label: Some("shadow cutout"),
 					layout: Some(&self.mesh_pipeline_layout),
@@ -1305,7 +1306,7 @@ impl Pipelines {
 						stencil: Default::default(),
 						bias,
 					}),
-					multisample: Default::default(),
+					multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
 					fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_shadow_cutout"), targets: &[], compilation_options: Default::default() }),
 					multiview: None,
 					cache: self.cache.as_ref(),
@@ -1313,10 +1314,10 @@ impl Pipelines {
 			};
 			let light_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
 			[
-				pipeline(Some(wgpu::Face::Back), Default::default()),
-				pipeline(None, Default::default()),
-				pipeline(Some(wgpu::Face::Back), light_bias),
-				pipeline(None, light_bias),
+				pipeline(Some(wgpu::Face::Back), Default::default(), SUN_DEPTH_SAMPLES),
+				pipeline(None, Default::default(), SUN_DEPTH_SAMPLES),
+				pipeline(Some(wgpu::Face::Back), light_bias, 1),
+				pipeline(None, light_bias, 1),
 			]
 		})
 	}
@@ -1634,7 +1635,7 @@ impl Pipelines {
 					stencil: Default::default(),
 					bias: Default::default(),
 				}),
-				multisample: Default::default(),
+				multisample: wgpu::MultisampleState { count: SUN_DEPTH_SAMPLES, ..Default::default() },
 				fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_shadow_cutout"), targets: &[], compilation_options: Default::default() }),
 				multiview: None,
 				cache: self.cache.as_ref(),

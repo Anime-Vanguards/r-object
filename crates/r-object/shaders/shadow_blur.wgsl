@@ -1,7 +1,7 @@
 // The sun's shadow cascades as Studio builds them (notes/render.md "Shadows"): a cascade's depth
 // from the sun turned into exponentially warped moments (EVSM: e^(c z), e^(2 c z), -e^(-c z),
-// e^(-2 c z)) and blurred by a separable Gaussian, horizontally from the depth map, then vertically
-// into the cascade's place in the moment atlas. Both passes draw only the texels the cascade's casters
+// e^(-2 c z)), averaged over the depth map's samples of each texel and blurred by a separable Gaussian,
+// horizontally from the depth map, then vertically into the cascade's place in the moment atlas. Both passes draw only the texels the cascade's casters
 // can reach through the blur (render::SunPlace), from targets that hold no more.
 
 struct SunBlur {
@@ -18,7 +18,7 @@ struct SunBlur {
 }
 
 @group(0) @binding(0) var<uniform> blur: SunBlur;
-@group(0) @binding(1) var sun_depth: texture_depth_2d;
+@group(0) @binding(1) var sun_depth: texture_depth_multisampled_2d;
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
@@ -42,32 +42,18 @@ fn fs_sun_moments(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = vec2<i32>(floor(input.clip.xy)) + vec2<i32>(blur.region.zw);
 	let last = i32(blur.region.x) - 1;
 	let taps = i32(blur.params.y);
+	let samples = i32(textureNumSamples(sun_depth));
 	var sum = vec4<f32>(0.0);
 	var weights = 0.0;
 	for (var offset = -taps; offset <= taps; offset++) {
 		let weight = gaussian(offset);
-		let depth = textureLoad(sun_depth, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), 0);
-		sum += weight * warped_moments(depth);
+		let at = vec2<i32>(clamp(texel.x + offset, 0, last), texel.y);
+		for (var sample_index = 0; sample_index < samples; sample_index++) {
+			sum += weight * warped_moments(textureLoad(sun_depth, at, sample_index));
+		}
 		weights += weight;
 	}
-	return sum / weights;
-}
-
-@fragment
-fn fs_sun_moments_array(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let texel = vec2<i32>(floor(input.clip.xy)) + vec2<i32>(blur.region.zw);
-	let layer = i32(blur.place.z);
-	let last = i32(blur.region.x) - 1;
-	let taps = i32(blur.params.y);
-	var sum = vec4<f32>(0.0);
-	var weights = 0.0;
-	for (var offset = -taps; offset <= taps; offset++) {
-		let weight = gaussian(offset);
-		let depth = textureLoad(light_depth_array, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), layer, 0);
-		sum += weight * warped_moments(depth);
-		weights += weight;
-	}
-	return sum / weights;
+	return sum / (weights * f32(samples));
 }
 
 @fragment
