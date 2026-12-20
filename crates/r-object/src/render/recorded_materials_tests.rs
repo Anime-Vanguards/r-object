@@ -1,8 +1,9 @@
 //! Materials against recordings of an unmodified Studio through its public API (studio-harness, Studio 0.751.630.7511057;
-//! audit-material-variants 0.751.0.7511587), at graphics quality level 21: one test a recorded case, its levels the
-//! recording's own, unrounded (recorded_scenes.rs draws each scene and says how a point is read; recorded_faces.rs how a block
-//! is judged whose texture Studio places differently each time). Written by a script from the recordings: change r-object, not
-//! a level.
+//! audit-material-variants 0.751.0.7511587) and of a client our own automation tool ran (studio-automation, Studio
+//! 0.751.0.7511587; its recordings are named automation/...), at graphics quality level 21: one test a recorded case, its
+//! levels the recording's own, unrounded (recorded_scenes.rs draws each scene and says how a point is read; recorded_faces.rs
+//! how a block is judged whose texture Studio places differently each time). Written by a script from the recordings: change
+//! r-object, not a level.
 
 use super::recorded_faces::shows_faces;
 use super::recorded_scenes::Shot;
@@ -2183,5 +2184,247 @@ fn material_variants_materialservice_setbasematerialoverride_plastic() {
 		([1012, 1072], [142.0625, 146.375, 152.875]),
 		([903, 1148], [79.9375, 103.6875, 118.125]),
 		([1011, 1148], [99.6875, 120.0625, 134.4375]),
+	]);
+}
+
+static NEWER_MATERIALS_2022: Shot = Shot::installed("newer-materials-2022", [0.0, 16.0, 20.0], [0.0, 1.0, 0.0], 50.0);
+
+/// Decides "Cardboard (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-085017-71a6f1. Needs Roblox's default
+/// sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.1 too bright"]
+fn newer_materials_2022_cardboard() {
+	NEWER_MATERIALS_2022.shows(&[
+		([737, 578], [127.625, 141.5, 156.5]),
+		([859, 578], [126.375, 141.125, 155.9375]),
+		([695, 641], [128.1875, 142.3125, 157.125]),
+		([824, 641], [128.0625, 142.375, 157.0625]),
+		([678, 750], [62.125, 91.1875, 113.3125]),
+		([810, 750], [59.25, 86.5625, 108.4375]),
+	]);
+}
+
+/// Decides "Carpet (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front, left;
+/// front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-125451-29c800. Needs Roblox's default sky
+/// from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.2 too bright"]
+fn newer_materials_2022_carpet() {
+	NEWER_MATERIALS_2022.shows(&[
+		([1165, 578], [165.6875, 179.875, 192.8125]),
+		([1287, 578], [165.625, 180.5625, 193.125]),
+		([1148, 641], [163.9375, 177.625, 191.3125]),
+		([1278, 641], [160.875, 176.0625, 189.4375]),
+		([1142, 750], [97.5, 132.6875, 156.125]),
+		([1274, 750], [100.0625, 136.1875, 158.8125]),
+	]);
+}
+
+/// Decides "CeramicTiles (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-085017-71a6f1. Needs Roblox's default
+/// sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 2.6 too bright"]
+fn newer_materials_2022_ceramictiles() {
+	NEWER_MATERIALS_2022.shows(&[
+		([1593, 578], [177.625, 191.5, 203.75]),
+		([1715, 578], [179.5625, 192.625, 205.375]),
+		([1602, 641], [178.75, 192.5625, 204.6875]),
+		([1732, 641], [178.1875, 191.375, 203.875]),
+		([1606, 750], [115.8125, 152.3125, 175.0]),
+		([1738, 750], [114.5625, 150.875, 173.625]),
+	]);
+}
+
+/// Decides "ClayRoofTiles (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right;
+/// front, left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-085017-71a6f1. Needs Roblox's
+/// default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, back right: 2.1 too bright"]
+fn newer_materials_2022_clayrooftiles() {
+	NEWER_MATERIALS_2022.shows(&[
+		([2021, 578], [132.25, 140.5, 158.125]),
+		([2143, 578], [131.25, 142.3125, 160.9375]),
+		([2056, 641], [132.125, 151.625, 174.3125]),
+		([2185, 641], [129.875, 133.5625, 149.3125]),
+		([2070, 750], [78.25, 105.6875, 128.1875]),
+		([2202, 750], [72.9375, 111.5, 141.625]),
+	]);
+}
+
+/// Decides "Leather (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-032258-683b25. Needs Roblox's default
+/// sky from an install.
+#[test]
+#[ignore = "known failing: 3 of its 6 points differ, most top, front left: 5.7 too bright"]
+fn newer_materials_2022_leather() {
+	NEWER_MATERIALS_2022.shows(&[
+		([532, 889], [170.375, 183.125, 195.8125]),
+		([690, 889], [166.125, 179.4375, 192.125]),
+		([461, 997], [171.3125, 182.625, 194.75]),
+		([631, 997], [174.5, 186.0, 197.375]),
+		([431, 1152], [91.8125, 126.6875, 151.5]),
+		([607, 1152], [96.6875, 131.75, 156.5625]),
+	]);
+}
+
+/// Decides "Plaster (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-032258-683b25. Needs Roblox's default
+/// sky from an install.
+#[test]
+fn newer_materials_2022_plaster() {
+	NEWER_MATERIALS_2022.shows(&[
+		([1085, 889], [163.9375, 177.6875, 191.125]),
+		([1243, 889], [163.75, 177.5625, 190.9375]),
+		([1057, 997], [164.75, 178.5, 191.75]),
+		([1227, 997], [158.125, 172.4375, 186.25]),
+		([1045, 1152], [91.5, 126.0, 149.75]),
+		([1221, 1152], [93.625, 128.5625, 152.375]),
+	]);
+}
+
+/// Decides "RoofShingles (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-032258-683b25. Needs Roblox's default
+/// sky from an install.
+#[test]
+fn newer_materials_2022_roofshingles() {
+	NEWER_MATERIALS_2022.shows(&[
+		([1637, 889], [152.625, 167.3125, 180.625]),
+		([1795, 889], [142.1875, 157.4375, 170.25]),
+		([1653, 997], [157.625, 171.75, 184.8125]),
+		([1823, 997], [163.75, 177.8125, 190.25]),
+		([1659, 1152], [100.4375, 134.5625, 157.375]),
+		([1835, 1152], [80.5625, 113.625, 135.1875]),
+	]);
+}
+
+/// Decides "Rubber (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front, left;
+/// front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-032258-683b25. Needs Roblox's default sky
+/// from an install. Nine settings of its reflectance at normal incidence (0.032, 0.028, 0.024) and of its roughness map pulled
+/// toward 0.75 (by 0.3, 0.15, 0) were tried: none matches, the best is 2.25 too bright.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.9 too bright"]
+fn newer_materials_2022_rubber() {
+	NEWER_MATERIALS_2022.shows(&[
+		([2190, 889], [140.6875, 157.0, 172.5625]),
+		([2348, 889], [139.375, 156.25, 171.5]),
+		([2249, 997], [142.4375, 158.625, 173.8125]),
+		([2419, 997], [142.3125, 158.125, 173.875]),
+		([2273, 1152], [83.125, 115.6875, 138.9375]),
+		([2449, 1152], [85.9375, 118.4375, 141.75]),
+	]);
+}
+
+static NEWER_MATERIALS_PRE_2022: Shot = Shot::installed("newer-materials-pre-2022", [0.0, 16.0, 20.0], [0.0, 1.0, 0.0], 50.0);
+
+/// Decides "Cardboard (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right;
+/// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-121447-89315c. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.1 too bright"]
+fn newer_materials_pre_2022_cardboard() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([737, 578], [127.625, 141.5, 156.5]),
+		([859, 578], [126.375, 141.125, 155.9375]),
+		([695, 641], [128.1875, 142.3125, 157.125]),
+		([824, 641], [128.0625, 142.375, 157.0625]),
+		([678, 750], [62.125, 91.1875, 113.3125]),
+		([810, 750], [59.25, 86.5625, 108.4375]),
+	]);
+}
+
+/// Decides "CeramicTiles (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right;
+/// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-121447-89315c. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 2 of its 6 points differ, most top, back left: 2.6 too bright"]
+fn newer_materials_pre_2022_ceramictiles() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([1593, 578], [177.625, 191.5, 203.75]),
+		([1715, 578], [179.5625, 192.625, 205.375]),
+		([1602, 641], [178.75, 192.5625, 204.75]),
+		([1732, 641], [178.25, 191.375, 203.875]),
+		([1606, 750], [115.8125, 152.3125, 175.0]),
+		([1738, 750], [114.5625, 150.875, 173.625]),
+	]);
+}
+
+/// Decides "ClayRoofTiles (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right;
+/// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-121447-89315c. Needs
+/// Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, back right: 2.1 too bright"]
+fn newer_materials_pre_2022_clayrooftiles() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([2021, 578], [132.25, 140.5, 158.125]),
+		([2143, 578], [131.25, 142.3125, 160.9375]),
+		([2056, 641], [132.125, 151.625, 174.3125]),
+		([2185, 641], [129.875, 133.5625, 149.3125]),
+		([2070, 750], [78.25, 105.6875, 128.125]),
+		([2202, 750], [72.9375, 111.5, 141.625]),
+	]);
+}
+
+/// Decides "Leather (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-043724-53bdd7. Needs Roblox's
+/// default sky from an install.
+#[test]
+#[ignore = "known failing: 3 of its 6 points differ, most top, front left: 5.8 too bright"]
+fn newer_materials_pre_2022_leather() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([532, 889], [170.375, 183.1875, 195.8125]),
+		([690, 889], [166.125, 179.4375, 192.125]),
+		([461, 997], [171.25, 182.5625, 194.75]),
+		([631, 997], [174.4375, 186.0, 197.375]),
+		([431, 1152], [91.8125, 126.6875, 151.5]),
+		([607, 1152], [96.625, 131.6875, 156.5625]),
+	]);
+}
+
+/// Decides "Plaster (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-043724-53bdd7. Needs Roblox's
+/// default sky from an install.
+#[test]
+fn newer_materials_pre_2022_plaster() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([1085, 889], [163.9375, 177.6875, 191.125]),
+		([1243, 889], [163.8125, 177.5625, 190.9375]),
+		([1057, 997], [164.75, 178.5, 191.75]),
+		([1227, 997], [158.0625, 172.4375, 186.25]),
+		([1045, 1152], [91.5, 126.0, 149.75]),
+		([1221, 1152], [93.625, 128.5, 152.375]),
+	]);
+}
+
+/// Decides "RoofShingles (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right;
+/// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-043724-53bdd7. Needs
+/// Roblox's default sky from an install.
+#[test]
+fn newer_materials_pre_2022_roofshingles() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([1637, 889], [152.625, 167.3125, 180.625]),
+		([1795, 889], [142.125, 157.375, 170.25]),
+		([1653, 997], [157.5625, 171.75, 184.8125]),
+		([1823, 997], [163.75, 177.875, 190.25]),
+		([1659, 1152], [100.4375, 134.625, 157.375]),
+		([1835, 1152], [80.5625, 113.5625, 135.1875]),
+	]);
+}
+
+/// Decides "Rubber (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
+/// left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-043724-53bdd7. Needs Roblox's
+/// default sky from an install. Nine settings of its reflectance at normal incidence (0.032, 0.028, 0.024) and of its
+/// roughness map pulled toward 0.75 (by 0.3, 0.15, 0) were tried: none matches, the best is 2.25 too bright.
+#[test]
+#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.9 too bright"]
+fn newer_materials_pre_2022_rubber() {
+	NEWER_MATERIALS_PRE_2022.shows(&[
+		([2190, 889], [140.6875, 157.0, 172.5625]),
+		([2348, 889], [139.375, 156.1875, 171.4375]),
+		([2249, 997], [142.4375, 158.5625, 173.8125]),
+		([2419, 997], [142.375, 158.125, 173.875]),
+		([2273, 1152], [83.1875, 115.6875, 138.875]),
+		([2449, 1152], [86.0, 118.5, 141.875]),
 	]);
 }

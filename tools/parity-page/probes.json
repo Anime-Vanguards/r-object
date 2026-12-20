@@ -273,6 +273,33 @@
 			]
 		},
 		{
+			"probe": "3d-surface/newer-materials-2022",
+			"page": "materials",
+			"cases": [
+				"Cardboard (2022 materials)",
+				"Carpet (2022 materials)",
+				"CeramicTiles (2022 materials)",
+				"ClayRoofTiles (2022 materials)",
+				"Leather (2022 materials)",
+				"Plaster (2022 materials)",
+				"RoofShingles (2022 materials)",
+				"Rubber (2022 materials)"
+			]
+		},
+		{
+			"probe": "3d-surface/newer-materials-pre-2022",
+			"page": "materials",
+			"cases": [
+				"Cardboard (pre-2022 materials)",
+				"CeramicTiles (pre-2022 materials)",
+				"ClayRoofTiles (pre-2022 materials)",
+				"Leather (pre-2022 materials)",
+				"Plaster (pre-2022 materials)",
+				"RoofShingles (pre-2022 materials)",
+				"Rubber (pre-2022 materials)"
+			]
+		},
+		{
 			"probe": "3d-surface/audit-part-shapes",
 			"page": "parts",
 			"cases": [
