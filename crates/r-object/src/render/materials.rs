@@ -313,11 +313,12 @@ pub struct FarTiling {
 	pub depth: f32,
 }
 
-/// The view depth where 2022 Granite's far tiling has taken over, and Fabric's, Salt's and Cobblestone's, pre-2022
-/// Granite's, CorrodedMetal's and Salt's: in the engine (0.747; material-statistics "tiles", the near and far layers
-/// fitted alike on its frames and on r-object's, the camera's focus on the slab) every one of them blends linearly from
-/// the camera to 120-122 studs. The capture Studio (0.741) had pre-2022 Granite and CorrodedMetal at 115.
-const FAR_DEPTH: f32 = 122.0;
+/// The view depth where the far tiling has taken over: 2022 Granite's, Fabric's, Salt's and Cobblestone's, pre-2022
+/// Granite's, CorrodedMetal's and Salt's. The far share grows in a straight line from the camera. Recorded in Studio
+/// (0.751.0.7511587, Edit, Level21; far-tiles/far-<material>-<on|off>-*, 2026-12-20) on flat-lit slabs that face the
+/// camera, 12 to 1,920 studs deep: one depth for all seven fits best at 120.4, and at 120 studs the near tiles' share
+/// is 0.001 to 0.007, where a depth of 122 would leave 0.016.
+const FAR_DEPTH: f32 = 120.0;
 
 /// A material's maps as asset ids: colour, normal, metalness, roughness.
 pub type Maps = [Option<&'static str>; 4];
@@ -596,11 +597,8 @@ const fn pre_far(material: u32, studs_per_tile: f32, scale: f32, depth: f32) -> 
 	BuiltInTextures { far: Some(FarTiling { scale, depth }), ..pre(material, studs_per_tile) }
 }
 
-/// The view depth where pre-2022 Concrete's far tiling has taken over: 75 studs in the engine (0.747; flat-lit 600-stud
-/// slabs straight down from 20 to 80 studs, fixtures/materials-generation.luau "detail": the near and far layers fitted
-/// alike on its frames and r-object's read 0.61 / 0.76 / 0.88 at 40 / 50 / 60 studs against 0.74 / 0.86 / 0.96 at 64, and
-/// every band of the high-pass 0.98-1.02 of the client's from 20 to 80 studs at 75, 0.85-1.04 at 64, 1.00-1.12 at 80).
-/// The capture Studio (0.741) had 64.
+/// The view depth where pre-2022 Concrete's far tiling has taken over, recorded as [`FAR_DEPTH`] was
+/// (far-tiles/far-concrete-off-*).
 const CONCRETE_PRE2022_FAR_DEPTH: f32 = 75.0;
 
 /// The tiling of the materials with maps of their own without `MaterialService.Use2022Materials` ([`MAPS_PRE2022`]): 4-15
@@ -880,16 +878,16 @@ mod tests {
 	}
 
 	/// 2022 Fabric, Salt and Cobblestone blend into 0.6 x tiles over Granite's depth, pre-2022 Salt as 2022 Salt, pre-2022
-	/// Granite and CorrodedMetal over Granite's depth too (material-statistics "tiles" in the engine).
+	/// Granite and CorrodedMetal over Granite's depth too ([`FAR_DEPTH`] names the recordings).
 	#[test]
 	fn far_tilings_follow_the_engine() {
 		let far = |material, generation| built_in_textures(material, generation).unwrap().far;
 		for material in [880, 1312, 1392] {
-			assert_eq!(far(material, true), Some(FarTiling { scale: 0.6, depth: 122.0 }));
+			assert_eq!(far(material, true), Some(FarTiling { scale: 0.6, depth: 120.0 }));
 		}
-		assert_eq!(far(832, true), Some(FarTiling { scale: 0.25, depth: 122.0 }));
-		assert_eq!(far(1392, false), Some(FarTiling { scale: 0.6, depth: 122.0 }));
-		assert_eq!((far(832, false).map(|far| far.depth), far(1040, false).map(|far| far.depth)), (Some(122.0), Some(122.0)));
+		assert_eq!(far(832, true), Some(FarTiling { scale: 0.25, depth: 120.0 }));
+		assert_eq!(far(1392, false), Some(FarTiling { scale: 0.6, depth: 120.0 }));
+		assert_eq!((far(832, false).map(|far| far.depth), far(1040, false).map(|far| far.depth)), (Some(120.0), Some(120.0)));
 		assert_eq!((far(800, false).map(|far| far.depth), far(816, false).map(|far| far.depth)), (Some(72.0), Some(75.0)));
 		// pre-2022 Fabric and Cobblestone repeat as one tiling in the engine
 		assert_eq!((far(1312, false), far(880, false)), (None, None));
