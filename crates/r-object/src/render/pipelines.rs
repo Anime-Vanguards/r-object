@@ -642,7 +642,7 @@ impl Pipelines {
 
 		let sun_moments_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("sun moments"),
-			entries: &[buffer_entry(0, wgpu::BufferBindingType::Uniform), multisampled(1, wgpu::TextureSampleType::Depth)],
+			entries: &[buffer_entry(0, wgpu::BufferBindingType::Uniform), multisampled(1, unfiltered)],
 		});
 		let sun_blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("sun blur"),

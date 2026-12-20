@@ -170,6 +170,16 @@ mod tests {
 		assert_eq!(listed, files);
 	}
 
+	/// A shader reads a multisampled depth as `texture_multisampled_2d<f32>`: a Mali-G71's driver fails to make a pipeline
+	/// that declares `texture_depth_multisampled_2d`.
+	#[test]
+	fn no_shader_declares_a_multisampled_depth_texture() {
+		for (name, source) in SHADERS {
+			let declared = source.lines().any(|line| line.split("//").next().unwrap().contains("texture_depth_multisampled_2d"));
+			assert!(!declared, "{name} declares texture_depth_multisampled_2d: read it as texture_multisampled_2d<f32>");
+		}
+	}
+
 	/// A folder made for the build passes and names its edits; one made from other shaders (a shader changed or new since),
 	/// one with no base.txt, and one holding a file the build doesn't read are refused, each naming the folder, what
 	/// differs and how to make it again.

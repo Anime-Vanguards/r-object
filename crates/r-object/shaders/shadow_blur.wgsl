@@ -18,7 +18,8 @@ struct SunBlur {
 }
 
 @group(0) @binding(0) var<uniform> blur: SunBlur;
-@group(0) @binding(1) var sun_depth: texture_depth_multisampled_2d;
+// read as a float texture, as ao.wgsl's depth_samples
+@group(0) @binding(1) var sun_depth: texture_multisampled_2d<f32>;
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
@@ -49,7 +50,7 @@ fn fs_sun_moments(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let weight = gaussian(offset);
 		let at = vec2<i32>(clamp(texel.x + offset, 0, last), texel.y);
 		for (var sample_index = 0; sample_index < samples; sample_index++) {
-			sum += weight * warped_moments(textureLoad(sun_depth, at, sample_index));
+			sum += weight * warped_moments(textureLoad(sun_depth, at, sample_index).x);
 		}
 		weights += weight;
 	}
