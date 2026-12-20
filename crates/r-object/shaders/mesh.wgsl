@@ -583,6 +583,9 @@ const SUN_RISE_BEND: f32 = 2.8;
 const SUN_WIDEN: f32 = 0.0434;
 const SUN_RISE_SHARE: f32 = 0.67;
 const SUN_RISE_POWER: f32 = 5.54;
+// The sun's highlight on Glass is wider than Glass's roughness makes it, r' = √(r² + it) (render::materials GLASS_SUN_WIDEN,
+// where the recordings behind it are named)
+const GLASS_SUN_WIDEN: f32 = 0.02;
 // A local light's Fresnel term rises less toward white at a low angle: Schlick's rise times this
 // (render::materials LOCAL_LIGHT_FRESNEL)
 const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
@@ -1276,9 +1279,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// its lobe: the recorded Rubber cases (recorded_materials_tests.rs) read 2 of 255 high with it widened.
 	// Its peak is lower still by SUN_PEAK_WIDEN times the scale, its tails the lobe's own (render::materials SUN_PEAK_WIDEN).
 	// Its Fresnel term has a rise of its own (`sun_rise`).
+	// Glass's is wider than its own roughness, textures or not: r' = √(r² + GLASS_SUN_WIDEN) (render::materials GLASS_SUN_WIDEN).
 	var sun_peak = 0.0;
 	var sun_scale = -1.0;
-	if ((flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_DECAL)) == 0u) {
+	if (shading == SHADING_GLASS) {
+		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + GLASS_SUN_WIDEN, 1.0));
+	} else if ((flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_DECAL)) == 0u) {
 		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + SUN_WIDEN * (1.0 - saturate(frame.environment.y)), 1.0));
 		sun_peak = SUN_PEAK_WIDEN * saturate(frame.environment.y);
 		sun_scale = saturate(frame.environment.y);

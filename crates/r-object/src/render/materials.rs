@@ -215,6 +215,16 @@ pub const SUN_RISE_SHARE: f32 = 0.67;
 /// See [`SUN_WIDEN`].
 pub const SUN_RISE_POWER: f32 = 5.54;
 
+/// How much wider the sun's highlight on Glass is than Glass's own roughness (its texture's, about 0.11) makes it, as an
+/// addition to the lobe's width α = roughness² (shaders/mesh.wgsl, where the sun's light is drawn): it shines as if at
+/// √(0.11² + 0.02) = 0.18. Glass draws its normal map at GLASS_NORMAL_STRENGTH, next to none of it, and relief too fine to
+/// see widens a highlight. Fitted on six recordings by our own automation tool (studio-automation session mxvbntk9-c33b) of a
+/// 2-stud Glass ball at Transparency 0.3, 0.6 and 0.9, the highlight's mean level by distance from its middle out to 16
+/// pixels: 10.0 to 13.9 of 255 off (RMS) without it, 0.4 to 3.3 at 0.016, 0.5 to 2.0 at 0.02, 0.8 to 2.9 at 0.024. Checked on
+/// the 227 scene board cases with Glass in them (studio-automation sim-53d9d2c): 18 closer and 5 further by more than 0.05 %
+/// of their pixels, none starting or ceasing to match. The sky's reflection keeps the texture's roughness.
+pub const GLASS_SUN_WIDEN: f32 = 0.02;
+
 /// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes (shaders/mesh.wgsl
 /// `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an
 /// F90 below 1 (Filament's documentation, "Specular BRDF", F_Schlick(VoH, f0, f90)). Studio recordings through the

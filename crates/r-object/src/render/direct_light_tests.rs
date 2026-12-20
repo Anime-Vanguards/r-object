@@ -73,6 +73,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (albedo, metalness, roughness) = match plate.maps {
 		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
 		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
+		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.05f32 * 0.05 + materials::GLASS_SUN_WIDEN).sqrt()),
 		// (a part with no textures: the sun's lobe widened at EnvironmentSpecularScale 0, not at 1, mesh.wgsl)
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, (0.4f32 * 0.4 + materials::SUN_WIDEN * (1.0 - scale.clamp(0.0, 1.0))).sqrt()),
 	};
@@ -91,7 +92,8 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	// (a part with no textures: the highlight's Fresnel term has a rise of its own, what the diffuse light loses does not)
 	let whole = (1.0 - vh).powi(5);
 	let rise = match plate.maps {
-		None if !plate.decal => {
+		// (Glass draws from textures: the whole rise)
+		None if !plate.decal && plate.material != 1568 => {
 			let (low, full) = (materials::SUN_RISE_SHARE * (1.0 - vh).powf(materials::SUN_RISE_POWER), whole / (1.0 + materials::SUN_RISE_BEND * whole));
 			low + (full - low) * scale.clamp(0.0, 1.0)
 		}
@@ -108,7 +110,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	// (a part with no textures: its peak as low as the lobe's at √(r² + SUN_PEAK_WIDEN · scale), its tails its own plus
 	// SUN_PEAK_TAIL of what the wider lobe has beyond them)
 	let lobe = match plate.maps {
-		None if !plate.decal => {
+		None if !plate.decal && plate.material != 1568 => {
 			let (own, wide) = (lobe_at(roughness), lobe_at((roughness * roughness + materials::SUN_PEAK_WIDEN * scale.clamp(0.0, 1.0)).min(1.0).sqrt()));
 			own.min(wide) + materials::SUN_PEAK_TAIL * (wide - own).max(0.0)
 		}
@@ -274,6 +276,19 @@ fn parts_and_decals_shine_at_their_roughness() {
 	}
 }
 
+/// The sun's highlight on Glass is wider than Glass's roughness makes it (materials::GLASS_SUN_WIDEN): at its middle, on its
+/// shoulder and in its tail a black plate reflects what the law gives at √(0.05² + 0.02), at either EnvironmentSpecularScale.
+/// Before, it was drawn at 0.089, the least roughness a highlight takes: 8 times as bright in the middle and an eighth 14 degrees off.
+#[test]
+fn the_sun_s_highlight_on_glass_is_wider_than_its_roughness() {
+	let kit = Kit::new("glass");
+	for turn in [0.0, 1.5, 3.0, 6.0, 14.0] {
+		for scale in [0.0, 1.0] {
+			kit.check("black Glass", part(1568, 0), Place { view: 50.0, turn, about: 40.0 }, scale, 0.05);
+		}
+	}
+}
+
 /// A normal map leans a surface by its texel, 127 of 255 being none of it, and a SurfaceAppearance without one leaves it
 /// as it is.
 #[test]
@@ -433,4 +448,5 @@ fn the_shader_widens_local_lights_by_the_documented_amount() {
 	}
 	assert!(source.contains(&format!("const SUN_PEAK_WIDEN: f32 = {:?};", materials::SUN_PEAK_WIDEN)), "mesh.wgsl's SUN_PEAK_WIDEN differs from materials::SUN_PEAK_WIDEN");
 	assert!(source.contains(&format!("const SUN_PEAK_TAIL: f32 = {:?};", materials::SUN_PEAK_TAIL)), "mesh.wgsl's SUN_PEAK_TAIL differs from materials::SUN_PEAK_TAIL");
+	assert!(source.contains(&format!("const GLASS_SUN_WIDEN: f32 = {:?};", materials::GLASS_SUN_WIDEN)), "mesh.wgsl's GLASS_SUN_WIDEN differs from materials::GLASS_SUN_WIDEN");
 }
