@@ -164,14 +164,24 @@ pub const SUN_PEAK_WIDEN: f32 = 0.04;
 /// in the sun's shadows.
 pub const SUN_PEAK_TAIL: f32 = 0.25;
 
-/// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes, where the sun's
-/// takes all of it (shaders/mesh.wgsl `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an
+/// How the sun's Fresnel term levels off at a grazing angle on a part with no textures at EnvironmentSpecularScale 0: of
+/// Schlick's rise s it takes s / (1 + 2.8 s), 0.95 of a small one and half of the largest, the bend fading to none at scale 1
+/// (shaders/mesh.wgsl `direct_light`, where the sun's light is drawn). The recorded Atmosphere cases (studio-automation
+/// 3d-light/audit-atmosphere-atmosphere-density-0 and the rest, 2026-12-18; scale 0, the sun 20.6 degrees up, a SmoothPlastic
+/// floor seen towards it) show the sun's strip as bright 2 degrees below the horizon as 14, 236 to 237 of 255; the whole rise
+/// drew it 243 to 250, this draws it 235 to 236. Fitted on the strip's 7,763 fully lit pixels of one of them: error 0.029 of the
+/// light (rms), 0.056 with a local light's constant share, and the roughness fitted along with it stays what LOCAL_LIGHT_WIDEN
+/// gives. Pixels more than 2 of 255 off in the case without haze: 8.3 -> 1.9 %.
+pub const SUN_RISE_BEND: f32 = 2.8;
+
+/// How much of Schlick's rise from F0 toward white a PointLight's or SpotLight's Fresnel term takes (shaders/mesh.wgsl
+/// `local_light`, which mirrors it): F90 = F0 + 0.6 (1 - F0), the Schlick form with an
 /// F90 below 1 (Filament's documentation, "Specular BRDF", F_Schlick(VoH, f0, f90)). Studio recordings through the
 /// public API (0.751.630, studio-harness `3d-light/local-lights/2026-12-16-175822-88b69e` and
 /// `3d-light/point-light-specular/2026-12-16-180601-fb9e67`): on the floor between the camera and a light, where the
 /// half vector leans far from the view, the full rise reads 2 to 3 of 255 brighter than Studio. 0.8 brings local-lights
 /// from 95.1 to 96.6 % of pixels within 2 and point-light-specular from 98.9 to 99.1. 0.5 and 0.9 do worse (95.8, 96.3),
-/// a steeper (1 - v·h)⁶ (95.5) and n·v in place of v·h (91.6) do too. Taking the same factor for the sun drops materials,
+/// a steeper (1 - v·h)⁶ (95.5) and n·v in place of v·h (91.6) do too. Taking the same factor for the sun drops materials (textured),
 /// and SurfaceLights keep the full rise, as no recording shows theirs. Fitted together with the width and the built-in glow
 /// (bloom.rs BUILT_IN_GLOW) it is 0.6: the glow then gives part of what the rise had to.
 pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;

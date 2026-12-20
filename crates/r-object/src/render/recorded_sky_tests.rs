@@ -233,6 +233,20 @@ fn recorded_atmosphere_density_0() {
 	]);
 }
 
+/// The sun's light on a bare SmoothPlastic floor under a low sun, seen towards it: ClockTime 16.5 (the sun 20.6 degrees up),
+/// EnvironmentSpecularScale 0, no haze. Points: the floor straight towards the sun, 3, 6, 9 and 12 degrees below the horizon.
+/// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0/2026-12-18-143213-327f64 and
+/// 2026-12-18-160419-0c8be1 (studio-automation, both takes alike). Needs Roblox's default sky from an install.
+#[test]
+fn recorded_low_sun_on_a_floor() {
+	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0.shows(&[
+		([1440, 1046], [237.0, 237.0, 237.0]),
+		([1440, 1109], [237.0, 237.0, 237.0]),
+		([1441, 1175], [237.0, 237.0, 237.0]),
+		([1441, 1243], [236.125, 236.0, 237.0]),
+	]);
+}
+
 /// Decides "Atmosphere.Density 0.3". Atmosphere.Density: the amount of particles in the air, which hides far objects and
 /// the sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
 /// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.

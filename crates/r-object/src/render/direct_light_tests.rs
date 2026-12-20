@@ -88,7 +88,13 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let m = metalness * scale * fade;
 	let dielectric = if plate.decal { materials::decal_shine(plate.material, plate.use_2022).1 } else { 0.04 };
 	let f0 = dielectric * (1.0 - m) + albedo * m;
-	let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
+	// (a part with no textures: the Fresnel term levels off at a grazing angle at scale 0, not at 1)
+	let bend = match plate.maps {
+		None if !plate.decal => materials::SUN_RISE_BEND * (1.0 - scale.clamp(0.0, 1.0)),
+		_ => 0.0,
+	};
+	let rise = (1.0 - vh).powi(5);
+	let f = f0 + (1.0 - f0) * rise / (1.0 + bend * rise);
 	// per π of the sun's radiance, as the diffuse term is
 	let lobe_at = |roughness: f32| {
 		let r = roughness.max(0.089);
@@ -388,6 +394,7 @@ fn the_shader_widens_local_lights_by_the_documented_amount() {
 	let source = include_str!("../../shaders/mesh.wgsl");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_WIDEN: f32 = {:?};", materials::LOCAL_LIGHT_WIDEN)), "mesh.wgsl's LOCAL_LIGHT_WIDEN differs from materials::LOCAL_LIGHT_WIDEN");
 	assert!(source.contains(&format!("const LOCAL_LIGHT_FRESNEL: f32 = {:?};", materials::LOCAL_LIGHT_FRESNEL)), "mesh.wgsl's LOCAL_LIGHT_FRESNEL differs from materials::LOCAL_LIGHT_FRESNEL");
+	assert!(source.contains(&format!("const SUN_RISE_BEND: f32 = {:?};", materials::SUN_RISE_BEND)), "mesh.wgsl's SUN_RISE_BEND differs from materials::SUN_RISE_BEND");
 	assert!(source.contains(&format!("const SUN_PEAK_WIDEN: f32 = {:?};", materials::SUN_PEAK_WIDEN)), "mesh.wgsl's SUN_PEAK_WIDEN differs from materials::SUN_PEAK_WIDEN");
 	assert!(source.contains(&format!("const SUN_PEAK_TAIL: f32 = {:?};", materials::SUN_PEAK_TAIL)), "mesh.wgsl's SUN_PEAK_TAIL differs from materials::SUN_PEAK_TAIL");
 }
