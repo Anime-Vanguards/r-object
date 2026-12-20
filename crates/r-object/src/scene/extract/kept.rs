@@ -251,6 +251,10 @@ pub(crate) struct KeptWalk {
 	walk_id: u64,
 	generation: u64,
 	part_uids: Vec<u64>,
+	/// The terrain's parts at the end of `scene.parts` ([`KeptWalk::set_terrain`])
+	terrain_parts: usize,
+	/// The wind the emitters were walked with
+	wind: glam::Vec3,
 	frame_edits: Vec<(usize, LivePartEdit)>,
 	frame_edit_index: FastMap<usize, usize>,
 	frame_resized: bool,
@@ -316,6 +320,8 @@ impl KeptWalk {
 			walk_id: next_walk_id(),
 			generation: 0,
 			part_uids: Vec::new(),
+			terrain_parts: 0,
+			wind: super::super::particles::global_wind(document),
 			frame_edits: Vec::new(),
 			frame_edit_index: FastMap::default(),
 			frame_resized: false,
@@ -449,6 +455,46 @@ impl KeptWalk {
 
 	pub(crate) fn scene_mut(&mut self) -> &mut Scene {
 		&mut self.scene
+	}
+
+	/// Puts the terrain's parts ([`super::super::terrain::LiveTerrain::parts`]) at the end of the scene's, in place of the ones of the
+	/// frame before, and tells the frame's edits which of them are others. Called once a frame, after its update.
+	pub(crate) fn set_terrain(&mut self, parts: &[Arc<Part>]) {
+		let start = self.scene.parts.len() - self.terrain_parts;
+		let old = &self.scene.parts[start..];
+		let Some(edits) = self.scene.live_edits.0.as_mut() else { return };
+		if old.len() == parts.len() {
+			for (index, part) in parts.iter().enumerate() {
+				let index = start + index;
+				let old = std::mem::replace(&mut self.scene.parts[index], part.clone());
+				if Arc::ptr_eq(&old, part) {
+					continue;
+				}
+				let uid = next_part_uid();
+				self.part_uids[index] = uid;
+				let filler = crate::render::lightgrid::is_filler(&old) || crate::render::lightgrid::is_filler(part);
+				let local_filler = crate::render::lightgrid::is_local_filler(&old) || crate::render::lightgrid::is_local_filler(part);
+				edits.removed_filler |= filler;
+				edits.removed_local_filler |= local_filler;
+				edits.parts.push((index, LivePartEdit { full: true, old_transparency: Some(old.transparency), lightgrid_dirty: filler, local_filler_dirty: local_filler, new_uid: uid, ..Default::default() }));
+			}
+		} else {
+			// (a part both frames draw keeps its uid: it stays on the GPU)
+			let mut uids: FastMap<*const Part, u64> = old.iter().map(Arc::as_ptr).zip(self.part_uids[start..].iter().copied()).collect();
+			self.part_uids.truncate(start);
+			self.part_uids.extend(parts.iter().map(|part| uids.remove(&Arc::as_ptr(part)).unwrap_or_else(next_part_uid)));
+			for gone in old.iter().filter(|part| uids.contains_key(&Arc::as_ptr(part))) {
+				edits.removed_filler |= crate::render::lightgrid::is_filler(gone);
+				edits.removed_local_filler |= crate::render::lightgrid::is_local_filler(gone);
+			}
+			self.scene.parts.truncate(start);
+			self.scene.parts.extend_from_slice(parts);
+			self.terrain_parts = parts.len();
+			edits.resized = true;
+		}
+		if edits.resized {
+			edits.part_uids.clone_from(&self.part_uids);
+		}
 	}
 
 	/// Brings the scene to `document`'s state after `changes` (made to it since the last update), up to the history
@@ -603,6 +649,12 @@ impl KeptWalk {
 		}
 		if environment {
 			self.read_environment(document);
+			// (a change on the Workspace or the Terrain is one of the environment: [`in_environment`])
+			let wind = super::super::particles::global_wind(document);
+			if wind != self.wind {
+				self.wind = wind;
+				marks.marked.extend(self.slots.iter().filter(|slot| slot.counts[PARTICLES] > 0).map(|slot| slot.referent));
+			}
 		}
 		if document.notes.len() as u32 != self.bases[WARNINGS] || self.scene.warnings[..self.bases[WARNINGS] as usize] != document.notes[..] {
 			let notes = self.bases[WARNINGS] as usize;
@@ -2392,13 +2444,17 @@ impl KeptWalk {
 	fn finish(&mut self, document: &Document) {
 		self.settle(self.slots.len());
 		let base_parts = (self.bases[PARTS] + self.totals[PARTS]) as usize;
-		let rebuild_highlights = self.highlights_dirty || self.scene.parts.len() != base_parts + self.scene.kept_glass.len();
+		let rebuild_highlights = self.highlights_dirty || self.scene.parts.len() != base_parts + self.scene.kept_glass.len() + self.terrain_parts;
 		let scene = &mut self.scene;
 		scene.warnings.truncate((self.bases[WARNINGS] + self.totals[WARNINGS]) as usize);
 		scene.guis.truncate((self.bases[GUIS] + self.totals[GUIS]) as usize);
 		scene.skipped_guis.truncate((self.bases[SKIPPED] + self.totals[SKIPPED]) as usize);
 		if rebuild_highlights {
 			self.highlights_dirty = false;
+			// (the terrain's parts stay at the end, as they are)
+			let terrain_at = scene.parts.len() - self.terrain_parts;
+			let terrain = scene.parts.split_off(terrain_at);
+			let terrain_uids = self.part_uids.split_off(terrain_at);
 			let prev_len = scene.parts.len();
 			if prev_len > base_parts {
 				for old_part in &scene.parts[base_parts..] {
@@ -2443,6 +2499,8 @@ impl KeptWalk {
 					}
 				}
 			}
+			scene.parts.extend(terrain);
+			self.part_uids.extend(terrain_uids);
 			scene.highlights = highlights.iter().take(MAX_HIGHLIGHTS).filter(|(_, enabled)| *enabled).filter_map(|&(referent, _)| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
 			if highlights.len() > MAX_HIGHLIGHTS {
 				self.highlight_overflow_warning = Some(super::highlight_overflow(highlights.len()));
@@ -2450,7 +2508,7 @@ impl KeptWalk {
 				self.highlight_overflow_warning = None;
 			}
 		}
-		if document.is_place && document.material_service.is_none() && !scene.parts.is_empty() {
+		if document.is_place && document.material_service.is_none() && scene.parts.len() > self.terrain_parts {
 			scene.warnings.push("the place has no MaterialService: its parts draw with the pre-2022 materials, as Roblox loads such a file (a MaterialService with Use2022Materials on draws the 2022 ones)".into());
 		}
 		if let Some(warning) = &self.highlight_overflow_warning {

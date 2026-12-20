@@ -27,12 +27,16 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use glam::{Affine3A, IVec3, Vec3};
+use rayon::prelude::*;
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{MaterialColors, Ref, TerrainMaterials, Variant};
 
 use super::collision::Triangles;
 use super::load::Document;
 use super::{Geometry, Part, Scene, props};
+
+mod live;
+pub(crate) use live::LiveTerrain;
 
 /// The Terrain property r-engine's recorder writes the voxels to (BinaryString, [`Voxels::encode`])
 pub const VOXELS: &str = "RVoxels";
@@ -377,6 +381,13 @@ impl Look {
 		}
 		look
 	}
+
+	/// What the solid surfaces and their blades are made with ([`mesh_chunk`]): the water's colour is its part's alone ([`water_part`])
+	fn ground(&self) -> ([[u8; 3]; SLOTS], [bool; SLOTS], bool) {
+		let mut colors = self.colors;
+		colors[usize::from(WATER_SLOT)] = [0; 3];
+		(colors, self.grass, self.decoration)
+	}
 }
 
 /// What a scene keeps of its terrain to draw the moving parts (water waves, grass) at any time
@@ -385,8 +396,7 @@ pub struct Drawn {
 	path: String,
 	referent: Ref,
 	look: Look,
-	water: Vec<(IVec3, Arc<Triangles>)>,
-	grass: Vec<(IVec3, Arc<Vec<Blade>>)>,
+	meshed: Arc<Vec<ChunkMesh>>,
 }
 
 impl PartialEq for Drawn {
@@ -427,30 +437,19 @@ pub fn find(document: &Document) -> Option<Ref> {
 	}
 }
 
-fn wind(document: &Document, terrain: &Instance) -> Vec3 {
-	let dom = &document.dom;
-	let workspace = dom.root().children().iter().filter_map(|&child| dom.get_by_ref(child)).find(|instance| instance.class == "Workspace");
-	match workspace {
-		// (a recording's Terrain sits at the root, under no Workspace, whatever Workspace a playback added)
-		Some(workspace) if terrain.parent() != dom.root_ref() => props::vec3(workspace, "GlobalWind", Vec3::ZERO),
-		// A recording has no Workspace: its recorder writes the wind onto the Terrain
-		_ => match terrain.properties.get(&rbx_dom_weak::ustr("GlobalWind")) {
-			Some(Variant::Vector3(wind)) => Vec3::new(wind.x, wind.y, wind.z),
-			_ => Vec3::ZERO,
-		},
-	}
-}
-
-#[allow(clippy::type_complexity)]
-struct Meshed {
-	/// Each chunk's, with its vertices' slots and its triangles' (the cell each lies on: [`surface`])
-	solid: Vec<(IVec3, Arc<Triangles>, Arc<Vec<u8>>, Arc<Vec<u8>>)>,
-	water: Vec<(IVec3, Arc<Triangles>)>,
-	grass: Vec<(IVec3, Arc<Vec<Blade>>)>,
+/// What one chunk draws, its positions in world studs (empty: nothing of the kind)
+struct ChunkMesh {
+	/// What it was made from: its cells, those around them and the look. The same chunk is the same part in two scenes.
+	key: u64,
+	solid: Triangles,
+	/// The slots of `solid`'s triangles (the cell each lies on: [`surface`])
+	faces: Vec<u8>,
+	water: Triangles,
+	grass: Vec<Blade>,
 }
 
 /// The last few terrains meshed: playback extracts a scene again and again with the same voxels
-static MESHED: Mutex<Vec<(u64, Arc<Meshed>)>> = Mutex::new(Vec::new());
+static MESHED: Mutex<Vec<(u64, Arc<Vec<ChunkMesh>>)>> = Mutex::new(Vec::new());
 const MESHED_KEPT: usize = 4;
 
 fn hash_of(value: impl Hash) -> u64 {
@@ -480,7 +479,7 @@ pub(crate) fn add(document: &Document, scene: &mut Scene) {
 			return;
 		}
 	};
-	let look = Look::read(instance, &voxels, wind(document, instance));
+	let look = Look::read(instance, &voxels, super::particles::global_wind(document));
 	let key = hash_of((&bytes, format!("{:?}", look.colors), look.grass, look.water.color, look.decoration, look.grass_length.to_bits()));
 	let meshed = {
 		let kept = MESHED.lock().unwrap().iter().find(|(kept, _)| *kept == key).map(|(_, meshed)| meshed.clone());
@@ -497,25 +496,8 @@ pub(crate) fn add(document: &Document, scene: &mut Scene) {
 		}
 	};
 	let dresses = dresses(&voxels, &look, &scene.materials);
-	for (chunk, triangles, _, faces) in &meshed.solid {
-		let key = hash_of((key, "solid", chunk.to_array()));
-		if dresses.iter().all(Option::is_none) {
-			scene.parts.extend(part(&path, referent, triangles, key, None, 0.0, 0.0, true, false).map(Arc::new));
-			continue;
-		}
-		let (plain, dressed) = undress(triangles, faces, &dresses);
-		scene.parts.extend(part(&path, referent, &plain, key, None, 0.0, 0.0, true, false).map(Arc::new));
-		for ((slot, variant), triangles) in &dressed {
-			let Some(dress) = &dresses[usize::from(*slot)] else { continue };
-			let (name, tile) = &dress.faces[*variant];
-			let key = hash_of((key, slot, variant, tile.to_bits()));
-			scene.parts.extend(part(&path, referent, triangles, key, Some(*tile), 0.0, 0.0, true, false).map(|part| {
-				// (one seed for the whole terrain: its chunks' tiles line up)
-				Arc::new(Part { material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
-			}));
-		}
-	}
-	scene.terrain = Some(Arc::new(Drawn { key, path, referent, look, water: meshed.water.clone(), grass: meshed.grass.clone() }));
+	scene.parts.extend(meshed.iter().flat_map(|mesh| solid_parts(&path, referent, mesh, &dresses)));
+	scene.terrain = Some(Arc::new(Drawn { key, path, referent, look, meshed }));
 	advance(scene, scene.time);
 }
 
@@ -523,24 +505,55 @@ pub(crate) fn add(document: &Document, scene: &mut Scene) {
 pub fn advance(scene: &mut Scene, time: f32) {
 	let Some(drawn) = scene.terrain.clone() else { return };
 	scene.parts.retain(|part| !(part.class == "Terrain" && (part.path.ends_with(WATER_SUFFIX) || part.path.ends_with(GRASS_SUFFIX))));
-	let water = &drawn.look.water;
-	let wave_phase = phase(time, water.wave_speed / 60.0, WAVE_STEPS);
-	for (chunk, triangles) in &drawn.water {
-		let moved = waves(triangles, water.wave_size, wave_phase);
-		let key = hash_of((drawn.key, "water", chunk.to_array(), water.wave_size.to_bits(), wave_phase.to_bits()));
-		let path = format!("{}{WATER_SUFFIX}", drawn.path);
-		scene.parts.extend(part(&path, drawn.referent, &moved, key, None, water.transparency, water.reflectance, false, false).map(Arc::new));
+	let (wave_phase, sway_phase) = phases(&drawn.look, time);
+	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| water_part(&drawn.path, drawn.referent, mesh, &drawn.look, wave_phase)).map(Arc::new));
+	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| grass_part(&drawn.path, drawn.referent, mesh, &drawn.look, sway_phase)).map(Arc::new));
+}
+
+/// Where the water's waves and the grass's sway are in their cycles at `time`
+fn phases(look: &Look, time: f32) -> (f32, f32) {
+	let waves_hz = if look.water.wave_size > 0.0 { look.water.wave_speed / 60.0 } else { 0.0 };
+	(phase(time, waves_hz, WAVE_STEPS), phase(time, sway(look.wind).0, SWAY_STEPS))
+}
+
+/// A chunk's solid surface: its slots without a dress in their colours, then each dressed slot's faces in their material
+fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Option<Dress>]) -> Vec<Arc<Part>> {
+	let key = hash_of((mesh.key, "solid"));
+	let (plain, dressed) = undress(&mesh.solid, &mesh.faces, dresses);
+	// (which of the chunk's triangles the undressed part holds: a slot may take a dress while the cells stay)
+	let plain_key = if dressed.is_empty() { key } else { hash_of((key, dressed.keys().collect::<Vec<_>>())) };
+	let mut parts: Vec<Arc<Part>> = part(path, referent, &plain, plain_key, None, 0.0, 0.0, true, false).map(Arc::new).into_iter().collect();
+	for ((slot, variant), triangles) in &dressed {
+		let Some(dress) = &dresses[usize::from(*slot)] else { continue };
+		let (name, tile) = &dress.faces[*variant];
+		let alike = dress.faces.each_ref().map(|face| face == &dress.faces[*variant]);
+		let key = hash_of((key, slot, variant, alike, dress.tint, tile.to_bits()));
+		parts.extend(part(path, referent, triangles, key, Some(*tile), 0.0, 0.0, true, false).map(|part| {
+			// (one seed for the whole terrain: its chunks' tiles line up)
+			Arc::new(Part { material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
+		}));
 	}
-	if drawn.look.decoration {
-		let (sway_hz, lean) = sway(drawn.look.wind);
-		let sway_phase = phase(time, sway_hz, SWAY_STEPS);
-		for (chunk, blades) in &drawn.grass {
-			let triangles = blade_mesh(blades, drawn.look.grass_length, lean, sway_phase);
-			let key = hash_of((drawn.key, "grass", chunk.to_array(), drawn.look.wind.to_array().map(f32::to_bits), sway_phase.to_bits()));
-			let path = format!("{}{GRASS_SUFFIX}", drawn.path);
-			scene.parts.extend(part(&path, drawn.referent, &triangles, key, None, 0.0, 0.0, false, true).map(Arc::new));
-		}
+	parts
+}
+
+fn water_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, phase: f32) -> Option<Part> {
+	if mesh.water.indices.is_empty() {
+		return None;
 	}
+	let Water { color, transparency, reflectance, wave_size, .. } = look.water;
+	let mut moved = waves(&mesh.water, wave_size, phase);
+	moved.colors.fill([color[0], color[1], color[2], 255]);
+	let key = hash_of((mesh.key, "water", color, wave_size.to_bits(), phase.to_bits()));
+	part(&format!("{path}{WATER_SUFFIX}"), referent, &moved, key, None, transparency, reflectance, false, false)
+}
+
+fn grass_part(path: &str, referent: Ref, mesh: &ChunkMesh, look: &Look, phase: f32) -> Option<Part> {
+	if mesh.grass.is_empty() {
+		return None;
+	}
+	let triangles = blade_mesh(&mesh.grass, look.grass_length, sway(look.wind).1, phase);
+	let key = hash_of((mesh.key, "grass", look.grass_length.to_bits(), look.wind.to_array().map(f32::to_bits), phase.to_bits()));
+	part(&format!("{path}{GRASS_SUFFIX}"), referent, &triangles, key, None, 0.0, 0.0, false, true)
 }
 
 /// Where in its cycle (0 to 1) a motion of `hz` cycles a second is at `time`, rounded to one of `steps`
@@ -870,8 +883,8 @@ fn cube_slot(field: &Field, cube: IVec3) -> u8 {
 	best.1
 }
 
-fn mesh(voxels: &Voxels, look: &Look) -> Meshed {
-	let mut meshed = Meshed { solid: Vec::new(), water: Vec::new(), grass: Vec::new() };
+/// Every chunk's surfaces, in the chunks' order
+fn mesh(voxels: &Voxels, look: &Look) -> Vec<ChunkMesh> {
 	// An edge belongs to the chunk of its lower sample, so a chunk's surface may be drawn by the chunk below or behind it
 	let mut chunks = std::collections::BTreeSet::new();
 	for &(x, y, z) in voxels.chunks.keys() {
@@ -883,33 +896,32 @@ fn mesh(voxels: &Voxels, look: &Look) -> Meshed {
 			}
 		}
 	}
-	for (x, y, z) in chunks {
-		let chunk = IVec3::new(x, y, z);
-		let field = Field::of(voxels, chunk);
-		let (solid, slots, faces) = surface(
-			&field,
-			&field.solid,
-			|inside, outside| field.solid[inside] > ISO && field.solid[outside] <= ISO,
-			|cube, position| {
-				let slot = cube_slot(&field, cube);
-				(scaled(look.colors[usize::from(slot)], variation(position)), slot)
-			},
-		);
-		let water_inside = |index: usize| field.liquid[index] > ISO && field.solid[index] <= ISO;
-		let open = |index: usize| field.liquid[index] <= ISO && field.solid[index] <= ISO;
-		let (water, _, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), |_, _| (look.water.color, WATER_SLOT));
-		let blades = grass(&solid, &slots, look);
-		if !solid.indices.is_empty() {
-			meshed.solid.push((chunk, Arc::new(solid), Arc::new(slots), Arc::new(faces)));
-		}
-		if !water.indices.is_empty() {
-			meshed.water.push((chunk, Arc::new(water)));
-		}
-		if !blades.is_empty() {
-			meshed.grass.push((chunk, Arc::new(blades)));
-		}
+	let chunks: Vec<(i32, i32, i32)> = chunks.into_iter().collect();
+	chunks.into_par_iter().filter_map(|chunk| mesh_chunk(voxels, look, IVec3::from(chunk))).collect()
+}
+
+/// One chunk's surfaces; none where it draws nothing
+fn mesh_chunk(voxels: &Voxels, look: &Look, chunk: IVec3) -> Option<ChunkMesh> {
+	let field = Field::of(voxels, chunk);
+	let (solid, slots, faces) = surface(
+		&field,
+		&field.solid,
+		|inside, outside| field.solid[inside] > ISO && field.solid[outside] <= ISO,
+		|cube, position| {
+			let slot = cube_slot(&field, cube);
+			(scaled(look.colors[usize::from(slot)], variation(position)), slot)
+		},
+	);
+	let water_inside = |index: usize| field.liquid[index] > ISO && field.solid[index] <= ISO;
+	let open = |index: usize| field.liquid[index] <= ISO && field.solid[index] <= ISO;
+	let (water, _, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), |_, _| (look.water.color, WATER_SLOT));
+	if solid.indices.is_empty() && water.indices.is_empty() {
+		return None;
 	}
-	meshed
+	let grass = if look.decoration { grass(&solid, &slots, look) } else { Vec::new() };
+	let bits = |samples: &[f32]| samples.iter().map(|sample| sample.to_bits()).collect::<Vec<u32>>();
+	let key = hash_of((chunk.to_array(), bits(&field.solid), bits(&field.liquid), &field.slot, look.ground()));
+	Some(ChunkMesh { key, solid, faces, water, grass })
 }
 
 /// Grass blades on the chunk's surface facing up whose three corners are a Grass slot

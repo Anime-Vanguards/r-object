@@ -586,10 +586,31 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 	})
 }
 
-/// Workspace.GlobalWind of a place (a model file has no Workspace: no wind).
+/// The wind a recorder wrote onto a recording's Terrain (a Terrain has no such property in a place)
+pub(super) fn recorded_wind(terrain: &Instance) -> Option<Vec3> {
+	match terrain.properties.get(&rbx_dom_weak::ustr("GlobalWind")) {
+		Some(Variant::Vector3(wind)) => Some(Vec3::new(wind.x, wind.y, wind.z)),
+		_ => None,
+	}
+}
+
+/// The wind of a document: Workspace.GlobalWind of a place, or the one a recorder wrote onto the Terrain at the top of a recording,
+/// whatever Workspace a playback gave that to hold its clouds ([`Document::give_lighting`]). A model file has neither: no wind.
 pub(super) fn global_wind(document: &Document) -> Vec3 {
 	let dom = &document.dom;
-	dom.root().children().iter().filter_map(|&child| dom.get_by_ref(child)).find(|instance| instance.class == "Workspace").map_or(Vec3::ZERO, |workspace| props::vec3(workspace, "GlobalWind", Vec3::ZERO))
+	let mut wind = Vec3::ZERO;
+	for instance in dom.root().children().iter().filter_map(|&child| dom.get_by_ref(child)) {
+		match instance.class.as_str() {
+			"Terrain" => {
+				if let Some(recorded) = recorded_wind(instance) {
+					return recorded;
+				}
+			}
+			"Workspace" => wind = props::vec3(instance, "GlobalWind", Vec3::ZERO),
+			_ => {}
+		}
+	}
+	wind
 }
 
 #[cfg(test)]

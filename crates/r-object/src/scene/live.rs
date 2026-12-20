@@ -153,6 +153,8 @@ pub struct Live {
 	history_fast: bool,
 	/// Where [`Live::forget_before`] goes on from
 	forgetting: Forgetting,
+	/// The voxels typed takes brought ([`super::typed_delta::TypedDeltaFrame::terrain`]) and what draws them
+	terrain: super::terrain::LiveTerrain,
 }
 
 /// Where [`Live::forget_before`] goes on from: the next motion and channel it looks at, and its calls.
@@ -241,6 +243,7 @@ impl Live {
 			emitters_kept: 0,
 			history_fast: super::playback::history_fast(),
 			forgetting: Forgetting::default(),
+			terrain: Default::default(),
 		}
 	}
 
@@ -401,6 +404,10 @@ impl Live {
 	/// vector capacities across frames with zero per-frame allocations.
 	pub fn push_typed_reuse(&mut self, frame: &mut super::typed_delta::TypedDeltaFrame) -> Result<()> {
 		let screen = self.screen;
+		if let Some(terrain) = frame.terrain.take() {
+			self.terrain.merge(&terrain).map_err(|error| anyhow::anyhow!("{error}"))?;
+			self.dirty_since_draw = true;
+		}
 		if !frame.instances.is_empty() || !frame.file_roots.is_empty() || !frame.refs.is_empty() {
 			self.ensure_file();
 			let (tops, refs) = self.records.apply_instances(&mut self.document, frame, screen)?;
@@ -510,6 +517,9 @@ impl Live {
 			return false;
 		}
 		if camera_bits(&self.camera()) != self.last_drawn_camera {
+			return false;
+		}
+		if self.terrain.moves(time) {
 			return false;
 		}
 		let scene = walk.scene();
@@ -730,6 +740,7 @@ impl Live {
 			KeptDoc::Dual(applied) => &*applied,
 			KeptDoc::Single(_) => &self.document,
 		};
+		walk.set_terrain(self.terrain.parts(applied, &walk.scene().materials, time));
 		let history = state.resolved().apply_history_timed(applied, walk.scene_mut());
 		let history_at = started.elapsed();
 		self.emitters_drawn += walk.scene().particles.len() as u64;
@@ -775,7 +786,7 @@ impl Live {
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
 		let started = std::time::Instant::now();
-		let Self { document, playback, scans, reuse, grafts, documents_differed, history_fast, .. } = self;
+		let Self { document, playback, scans, reuse, grafts, documents_differed, history_fast, terrain, .. } = self;
 		let mut resolved = playback.resolve_at(document, time)?;
 		resolved.for_live(*history_fast);
 		let resolved_at = started.elapsed();
@@ -799,6 +810,8 @@ impl Live {
 		}
 		// (checked, the whole walk: a RootReuse walks a stretch where the file has it, not where a parent action puts it)
 		let mut scene = if compare.is_some() { super::extract::extract(document) } else { super::extract::extract_reusing(document, &mut reuse.as_mut().expect("made above").2, &undo) };
+		let drawn = terrain.parts(document, &scene.materials, time);
+		scene.parts.extend_from_slice(drawn);
 		let extracted_at = started.elapsed();
 		resolved.apply_history(document, &mut scene);
 		let history_at = started.elapsed();
@@ -1108,6 +1121,10 @@ fn differs(a: &Document, b: &Document) -> Option<String> {
 	}
 	None
 }
+
+#[cfg(test)]
+#[path = "live_terrain_tests.rs"]
+mod terrain_tests;
 
 #[cfg(test)]
 mod tests {

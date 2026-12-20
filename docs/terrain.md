@@ -12,6 +12,10 @@ where the documentation leaves a detail open, the choice below is our own and is
   `scene.rbxm` with the Terrain's look (Decoration, GrassLength, MaterialColors, WaterColor, WaterReflectance, WaterTransparency,
   WaterWaveSize, WaterWaveSpeed), the Workspace's `GlobalWind`, and the voxels in `RVoxels`. Later changes are playback actions
   on the target `Terrain`, binary values as base64 text.
+- A scene drawn while it is recorded (`r-interface play`) gets the same Terrain without `RVoxels`. Its takes bring the voxels
+  instead, in the RVoxels form below with only the chunks whose cells changed (one that emptied as all Air) and every slot entry.
+  Only the chunks around a changed cell are meshed again.
+- The recorded `GlobalWind` also drives the recording's particles (ParticleEmitter.WindAffectsDrag), with or without voxels.
 
 ## RVoxels
 

@@ -267,6 +267,8 @@ pub enum TypedDeltaTarget {
 	Record(u32),
 	Lighting,
 	Clouds,
+	/// The Terrain at the top of the recording
+	Terrain,
 	StarterGui,
 }
 
@@ -386,6 +388,9 @@ pub struct TypedDeltaFrame {
 	pub motion_keys: Vec<TypedDeltaMotionKey>,
 	pub camera: Vec<TypedDeltaCameraKey>,
 	pub frames: Vec<f64>,
+	/// The terrain's chunks whose cells changed, one that emptied as Air, and every slot's entry ([`super::terrain::Voxels::encode`]'s
+	/// form)
+	pub terrain: Option<Vec<u8>>,
 }
 
 /// O(1) mapping from stable recorder `record_id`s to live `WeakDom` referents, scene paths, and motion track indices.
@@ -562,6 +567,7 @@ impl RecordTable {
 						}
 						TypedDeltaTarget::Lighting => "Lighting".to_string(),
 						TypedDeltaTarget::Clouds => "Workspace.Terrain.Clouds".to_string(),
+						TypedDeltaTarget::Terrain => "Terrain".to_string(),
 						TypedDeltaTarget::StarterGui => "~StarterGui".to_string(),
 					};
 					if !screen && in_player_gui(&target_path) {
