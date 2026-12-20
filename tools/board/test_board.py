@@ -168,7 +168,7 @@ class Places(unittest.TestCase):
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 
-	def score(self, change=None, takes=2, settled=True, other=None, material=None, flat=None, unverified=None, scene=None, errors=None):
+	def score(self, change=None, takes=2, settled=True, other=None, material=None, flat=None, unverified=None, scene=None, errors=None, proof=None):
 		import numpy as np
 		from PIL import Image
 		case = {"group": "shapes", "name": "block", "key": "k" * 24, "size": [320, 180], "quality": 21}
@@ -186,7 +186,8 @@ class Score(unittest.TestCase):
 			for n in range(1, takes + 1):
 				frame = base if n == 1 or other is None else other(base.copy())
 				Image.fromarray(frame).save(refs / f"take-{n}.webp", lossless=True)
-				(refs / f"take-{n}.json").write_text(json.dumps({"settled": settled, **({"materials_unverified": unverified} if unverified else {})}))
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": settled, **({"materials_unverified": unverified} if unverified else {}),
+					**({"materials_unverified": proof[n - 1]} if proof and proof[n - 1] is not None else {})}))
 			(root / "run" / "shapes").mkdir(parents=True)
 			mine = base.copy()
 			Image.fromarray(change(mine) if change else mine).save(root / "run" / "shapes" / f"{case['key']}.png")
@@ -306,6 +307,17 @@ class Score(unittest.TestCase):
 			studio_refs = {case["key"]: {"id": "studio-edit"}}
 			self.assertEqual(score(textured, [], studio_refs)["status"], "differs")
 			self.assertEqual(score(textured, two, studio_refs)["status"], "differs")
+
+	def test_takes_whose_own_record_shows_their_textures_loaded_need_no_floor(self):
+		# (an empty list is proof; a missing one, or one take without it, is not: no floor is drawn here, so those may not match)
+		self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "matches")
+		miss = self.score(lambda frame: frame + 30, material="Wood", proof=[[], []])
+		self.assertEqual((miss["status"], miss["texturesProven"]), ("differs", True))
+		self.assertNotIn("referenceTextureLoad", miss)
+		for proof in ([[], None], [None, None], [[], ["Wood"]]):
+			self.assertEqual(self.score(material="Wood", proof=proof)["status"], "excluded", proof)
+		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):
+			self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "excluded", "a variant's images are not covered")
 
 	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
 		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")

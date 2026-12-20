@@ -2,6 +2,25 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-20: Studio takes that record their textures loaded need no flatness check
+
+Scenes: 239 match, 2,231 differ, 869 wait → 246 match, 2,301 differ, 798 wait. The share rises from 7.2 % to 7.4 % (246 of 3,345).
+r-object is the same commit as before (6a9d6486); only the recordings and one rule changed.
+
+- **New Studio takes.** 201 of the 206 scenes scored against Studio Edit's older takes were recorded again. Each new take's `.json`
+  says every texture its scene draws had loaded (`materials_unverified` empty). None of the older takes turns out flatter than its new
+  one, and scenes whose textures the client places anew in every session vary between the new takes as much as between the old ones.
+  The other 5 keep their older takes until Foil loads for them.
+- **Such takes need no flatness check.** The check compares a scene's takes with r-object's untextured render, because older takes
+  could not show that their textures had loaded. When both takes' own records show it, the scene is scored as it stands and carries no
+  "texture load unverified" mark. A scene with a MaterialVariant still waits, as its own images are not covered.
+- **What moved.** 6 scenes listed apart now match (materials/fuzz-09, fuzz-30, mesh-parts/mesh-tetra-Wood, mesh-quad-Metal,
+  mesh-sphere-Glass, mesh-sphere-Metal). On the new takes materials/Pavement-floor-grazing and mesh-parts/mesh-quad-Glass start matching,
+  and materials/Slate-floor-grazing and Ice-floor-grazing stop. Of the 49 Studio matches, 46 were marked unverified; now 56 match and 2 are still marked (materials/fuzz-05 and fuzz-11, among the 5).
+- **More avatars and characters.** 62 of them got their second Studio take after the last drawing: characters/fuzz-31 matches, 61 differ.
+- **Clouds.** 9 sky/clouds scenes waited for checked textures because they name Terrain, which only holds their Clouds. They draw no
+  texture pack, so they are scored now: all 9 differ.
+- **Grazing floors.** Studio and the recorder agree on the 28 grazing material floors (25 byte for byte); the recorder's takes stay.
 ## 2026-12-20: drawn again on r-object 6a9d6486, with new recordings of GUI scenes and figures
 
 Scenes: 221 match, 2,107 differ, 1,012 wait → 239 match, 2,231 differ, 869 wait. The share rises from 6.6 % to 7.2 % (239 of 3,339).

@@ -770,6 +770,12 @@ VARIANTS_UNVERIFIED = set()
 FLAT_FREE = {"SmoothPlastic", "Neon", "Glass"}
 
 
+def takes_proven(tk):
+	"""Whether each take's own .json says every texture its scene draws was loaded at the picture: `materials_unverified` is there and
+	empty (the Studio recorder writes it so; a take without the field says nothing)."""
+	return bool(tk) and all(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("materials_unverified") == [] for t in tk)
+
+
 def needs_loaded_check(c, tk):
 	"""Whether a scene's takes must pass the loaded check (TAKES_DETAIL_AGREE, TAKES_ABOVE_FLAT) before it can be scored: it places
 	textures, it is marked texture load unverified (UNVERIFIED), or a take's .json lists materials with no verified 2022 pack
@@ -938,6 +944,10 @@ def score_case(c, run, held=None):
 	floor = out.pop("_floor", None)
 	if checked_only(c):
 		return out  # (its takes' own logs show the textures loaded, which is what the floor can only guess at)
+	proven = held is None and takes_proven(takes(c))
+	if proven:
+		out["texturesProven"] = True
+		floor = None  # (the same, from an ordinary Studio's takes; a MaterialVariant's images are still not covered)
 	if held is None and out["status"] in ("matches", "differs") and variants_unverified(c):
 		out["variantTextureLoad"] = "unverified"
 		floor = floor or "it draws a MaterialVariant, whose own images no check of the recorder covers yet"
@@ -1220,13 +1230,13 @@ def cmd_score(a):
 		res = score_case(c, run, a.client_take)
 		# (a scene listed apart for a reason of its own: --unscored, key -> reason, read from the files its rulings name)
 		# (a scene whose textures may have been captured before they loaded: its verdict stands but is marked, score --unverified)
-		if c["key"] in unverified and not checked_only(c) and res.get("status") in ("matches", "differs"):
+		if c["key"] in unverified and not checked_only(c) and not res.get("texturesProven") and res.get("status") in ("matches", "differs"):
 			res["textureLoad"] = "unverified"
 			if res["status"] == "differs" and not res.get("reason") and c["key"] not in notes:
 				res["reason"] = "texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
 		# (a miss in a material whose texture files the recorder's map does not hold yet: texture pending, not a renderer miss;
 		# still counted, score --texture-pending)
-		if c["key"] in pending and not checked_only(c) and res.get("status") == "differs":
+		if c["key"] in pending and not checked_only(c) and not res.get("texturesProven") and res.get("status") == "differs":
 			res["texturePending"] = pending[c["key"]]
 			if not res.get("reason") and c["key"] not in notes:
 				res["reason"] = f"texture pending: the recorder's texture files for {', '.join(pending[c['key']])} are not mapped yet, so this miss may be the reference's, not r-object's"

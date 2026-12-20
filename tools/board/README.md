@@ -77,7 +77,8 @@ untextured floor below, which only guesses at what their logs show.
 
 ### Takes recorded before their textures loaded
 
-This is the older rule. It still holds for Studio's takes.
+This is the older rule. It holds for a Studio take only when its own `.json` does not say that its textures were loaded
+(`materials_unverified` missing): with an empty list in both takes the scene needs no floor and carries no mark.
 
 The recorder's asset wait covered only some material packs (2026-12-19), so a take of a textured scene can be recorded
 mid-load: the same scene sharp in one take and blurred or flat in the other (Concrete 7.04 against 3.18 at close range). Such
