@@ -151,7 +151,7 @@ fn operation(class: &'static str, levels: &[Vec<Face>], size: Vec3) -> ModelBuil
 /// r-engine's REngineMesh, version 2 (r_object_mesh's rengine.rs), of these faces, each corner with the UV given: what r-engine's
 /// GeometryService writes for a MeshPart's result
 fn rengine_data(faces: &[(Face, [[f32; 2]; 4])]) -> BinaryString {
-	let triangles: Vec<([Vec3; 3], [u8; 4], Vec3, [[f32; 2]; 3])> =
+	let triangles: Vec<_> =
 		faces.iter().flat_map(|(face, uv)| [[0, 1, 2], [0, 2, 3]].map(|k| (k.map(|i| face.corners[i]), face.color, face.normal, k.map(|i| uv[i])))).collect();
 	let count = triangles.len() as u32;
 	let mut bytes = b"RENGMESH".to_vec();
