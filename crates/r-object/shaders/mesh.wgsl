@@ -1400,7 +1400,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		color = (1.0 - glass_share) * (color - lit) + (1.0 - GLASS_DIRECT_FRESNEL * grazing) * max(lit - direct_spec, vec3<f32>(0.0)) + direct_spec + glass_share * glass_env;
 	}
 	if (reflectance > 0.0) {
-		let mirror = textureSampleLevel(environment_map, linear_sampler, r, 0.0).rgb;
+		// Glass's mirror is as blurred as its roughness makes its other reflections (the scene board's Glass balls at Reflectance
+		// 0.1 to 1 show the sky's clouds blurred: color/Glass-reflectance-*, studio-automation sim-53d9d2c)
+		let mirror = textureSampleLevel(environment_map, linear_sampler, r, select(0.0, lod, shading == SHADING_GLASS)).rgb;
 		var image = mirror;
 		if (shading == SHADING_GLASS) {
 			// Glass's mirror is the sky itself tinted as its Fresnel's is, whatever the light on it

@@ -159,6 +159,24 @@ fn glass_reflects_tints_and_gives_up_light_as_a_client_draws_it() {
 	assert!(hole[0] > 150.0, "at vertex alpha 0 the sky shows in its place, before the wall: {hole:?}");
 }
 
+/// Glass at Reflectance 1 mirrors the sky blurred by its roughness: on a Ball under a sky white above and black all round, the
+/// white face's edge spreads over several pixels. Before, the mirror was sharp and the edge one pixel wide.
+#[test]
+fn glass_mirrors_the_sky_blurred_by_its_roughness() {
+	let bench = Bench::new("mirror-blur");
+	let mut model = ModelBuilder::new("Ball");
+	model.part(&PartSpec { name: "Ball".into(), size: Vec3::splat(6.0), color: [255, 255, 255], material: GLASS, shape: Some(0), reflectance: 1.0, cast_shadow: false, ..Default::default() });
+	let mut scene = bench.scene(model, false, |_| {});
+	// (Sky's faces as Roblox lists them: Bk, Dn, Ft, Lf, Rt, Up)
+	scene.environment.sky.as_mut().unwrap().skybox[5] = bench.white.clone();
+	let size = 256u32;
+	let image = bench.image(&scene, [0.0, 0.0, -30.0], [0.0; 3], 15.0, size, size, None);
+	let column: Vec<f32> = (0..size / 2).map(|y| pixel(&image, size, size / 2, y)[0]).collect();
+	assert!(column.iter().any(|level| *level > 200.0), "the white face shows: {column:?}");
+	let between = column.iter().filter(|level| (20.0..200.0).contains(*level)).count();
+	assert!(between >= 6, "{between} pixels between the white face and the black ones: {column:?}");
+}
+
 /// What Glass shows behind it moves off the view's axis (a pane facing the camera 10 studs aside moves the
 /// stripes behind it, where before nothing moved), and nothing moves below graphics quality level 16 (a Ball
 /// over stripes shows them as they are beside it). The client under a black sky (views pane-aside-10, ball-stripes-l21,
