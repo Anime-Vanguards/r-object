@@ -289,11 +289,9 @@ fn a_parts_own_texture_cuts_its_shadow_past_opaque_transparency_and_editable_mes
 /// the stored colour up to 0.01; at Transparency 0 an R15 Head, an R6 Head and an Accessory's Handle show the stored colour,
 /// as a MeshPart alone does (views r15-*, r6-*, handle-*, mp-*: a red quad under a tan image at alpha 0, 128 or 255 reads the
 /// image's 147 / 103.8 / 56 at 0 on all of them, the green wall's 10 / 103 / 10 at 0.00001 under alpha 0 on the character's
-/// parts, and the image at 0.00001 on the MeshPart alone; the red quad untextured 158.9 / 10 / 10). The 0.747 frames had an
-/// R15 Head show its texture over its Color by the alpha at 0.
+/// parts, and the image at 0.00001 on the MeshPart alone; the red quad untextured 158.9 / 10 / 10).
 #[test]
-#[ignore = "known failing: at Transparency 0 an R15 Head under the tan image at alpha 0 shows its red Color in r-object (160 / 10 / 10) and at alpha 128 a blend (153 / 51 / 30), where the client shows the image's stored 147 / 103.8 / 56 under both, as on every other holder. For OBJ-SURF-2 (textures)"]
-fn a_characters_parts_take_their_texture_alpha_past_0_and_an_r15_head_shows_it_over_its_colour() {
+fn a_characters_parts_take_their_texture_alpha_past_0_and_show_the_stored_colour_at_0() {
 	let kit = Kit::new("characters");
 	let size = 32u32;
 	let request = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 20.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
@@ -340,9 +338,8 @@ fn a_characters_parts_take_their_texture_alpha_past_0_and_an_r15_head_shows_it_o
 /// Head at 0 as well, where an Accessory's Handle at 0 and a part alone at 0.00001 cast the whole shadow (views sun-r15-*,
 /// sun-handle-*, sun-mp-zero-t0.00001: under an image at alpha 0, of the opaque card's shadow the R15 Head leaves all of it
 /// lit at 0 and at 0.00001, the Handle all of it dark at 0 and lit at 0.00001, the MeshPart alone all of it dark at
-/// 0.00001). The 0.747 frames had the R15 Head cast the whole shadow at 0.
+/// 0.00001).
 #[test]
-#[ignore = "known failing: at Transparency 0 an R15 Head under an image at alpha 0 casts the whole shadow in r-object where the client casts none of it; the Handle at 0, the character's parts at 0.00001 and a MeshPart alone at 0.00001 as the client. For OBJ-SURF-2 (textures)"]
 fn a_characters_parts_cut_their_shadow_by_their_texture_past_0() {
 	let kit = Kit::new("character-shadows");
 	let zero = kit.map(0, 0);

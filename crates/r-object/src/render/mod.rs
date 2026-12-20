@@ -7306,21 +7306,17 @@ impl Renderer {
 			// a SurfaceAppearance's map, a material's pack or a body part's composite
 			// (a ForceField's is neither its colour nor its coverage)
 			let part_texture = !forcefield && part.surface_appearance.is_none() && flags & TEX_COLOR != 0 && flags & (TEX_MATERIAL | TEX_ALPHA_OVERLAY | TEX_ALPHA_TRANSPARENCY | TEX_ALPHA_TINTMASK) == 0;
-			// an R15 character's Head at Transparency 0 shows it over its Color by its alpha, as a SurfaceAppearance in
-			// AlphaMode Overlay does (TEX_ALPHA_OVERLAY), a MeshPart's and a SpecialMesh's alike; past 0 as any part's
-			// (fixtures/texture-alpha-avatars.luau in a 0.747 client: a red Head under white, black or tan at alpha 0
-			// reads the red, 159 / 11 / 11, under tan at alpha 128 153 / 52 / 30, as under the Overlay image; a full
-			// rig's Head the same; an R6 Head, an Accessory's Handle and the model's other parts show the stored
-			// colour; an edge in the image stays as sharp as on a part alone)
-			let head_overlay = part_texture && transparency == 0.0 && part.body_part == Some(1) && part.path.rsplit('.').next() == Some("Head");
+			// an R15 character's Head shows the stored colour at Transparency 0 as any part does, but its shadow is cut
+			// by the alpha there as past it (automation/rules/texture-alpha, a 0.751 client: a red Head's MeshPart under
+			// a tan image at alpha 0, 128 or 255 reads the image's 147 / 103.8 / 56, and at alpha 0 casts no shadow,
+			// where an Accessory's Handle casts the whole one)
+			let head_cutout = transparency == 0.0 && part.body_part == Some(1) && part.path.rsplit('.').next() == Some("Head");
 			// its alpha is coverage past the part's opaque Transparency alone, there times 1 - Transparency (the
 			// shadows' cut too: shadow_cutout); up to it a Roblox client draws the stored colour under any alpha,
 			// alpha 0 included, and Color nowhere (fixtures/texture-alpha.luau in a 0.747 client: (204, 153, 102)
 			// at alpha 0, 64, 128 and 192 in image files, EditableImages and an uploaded face, MeshParts and
 			// SpecialMeshes alike, the texel at Transparency 0 and 0.01, faded by the alpha from 0.02)
-			if head_overlay {
-				flags |= TEX_ALPHA_OVERLAY;
-			} else if part_texture && transparency == 0.0 {
+			if part_texture && transparency == 0.0 {
 				flags |= TEX_ALPHA_IGNORED;
 			}
 			// and it is read without anisotropy, as Decals, Textures, SurfaceAppearances and materials are not
@@ -7356,9 +7352,8 @@ impl Renderer {
 				_ if unlit => linear(part.color),
 				(Some(appearance), _) if appearance.alpha_mode != 0 => linear(appearance.color),
 				// a SpecialMesh texture replaces the part colour, tinted by VertexColor decoded like a
-				// colour (squared; specialmesh-placement "vc-*"); without a texture VertexColor does nothing; an
-				// R15 Head's shows over the part colour, VertexColor tinting the texture (head_overlay)
-				(None, Geometry::Special { .. }) if part.texture.is_some() && !head_overlay => linear(part.vertex_color),
+				// colour (squared; specialmesh-placement "vc-*"); without a texture VertexColor does nothing
+				(None, Geometry::Special { .. }) if part.texture.is_some() => linear(part.vertex_color),
 				// Plastic body parts, R6 and R15, heads too, draw their colour as a colour texture would,
 				// 2.9 % darker (character-light: r-object / Studio 0.996-1.002 with it, 1.023-1.032 without,
 				// under flat Ambient, OutdoorAmbient and the sun alone; humanoid-parts: "Torso" flat-lit
@@ -7367,14 +7362,13 @@ impl Renderer {
 				_ => linear(part.color) * albedo,
 			} * box_albedo;
 			// a MeshPart's own texture replaces its colour, its box's too (its vertex colours tint the texture:
-			// mesh.wgsl); an R15 Head's shows over it (head_overlay)
-			let base = if part_texture && part.class == "MeshPart" && !head_overlay { Vec3::ONE } else { colour };
+			// mesh.wgsl)
+			let base = if part_texture && part.class == "MeshPart" { Vec3::ONE } else { colour };
 			// SurfaceAppearance.Color tints the colour map in AlphaMode Overlay too, squared like any
 			// colour (a ship model's SA parts: Studio / r-object radiance 0.66-0.68 at Color 0.82 (0.672), 0.49-0.53
-			// at 0.71 (0.504)); a SpecialMesh's VertexColor an R15 Head's texture
+			// at 0.71 (0.504))
 			let tint = match (&part.surface_appearance, &part.geometry) {
 				(Some(appearance), _) if appearance.alpha_mode == 0 => linear(appearance.color),
-				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
 				_ => Vec3::ONE,
 			};
 			// a mesh texture turns Part.Reflectance's mirror off (reflectance-meshes: a SpecialMesh or
@@ -7442,8 +7436,8 @@ impl Renderer {
 			// SpecialMeshes under the tan image at alpha 0 to 255 cast the full shadow at Transparency 0, at 0.3
 			// alpha 0 and 64 none and 128 and 255 the full one, at 0.5 alpha 128 none and 192 the full one; a
 			// checkerboard at 0.5 in squares from the sun and a shadowed PointLight, whole at 0)
-			// (a shadow-only part's whole, as at Transparency 0)
-			let texture_cutout = part_texture && transparency > 0.0 && !part.shadow_only && material.maps[0].as_ref().is_some_and(|texture| texture.has_alpha);
+			// (a shadow-only part's whole, as at Transparency 0; an R15 Head's by it at 0 too, head_cutout)
+			let texture_cutout = part_texture && (transparency > 0.0 || head_cutout) && !part.shadow_only && material.maps[0].as_ref().is_some_and(|texture| texture.has_alpha);
 			// and a MeshPart's vertex alpha past it, times the texture's (TEX_VERTEX_ALPHA; the vertex alpha quad of
 			// fixtures/texture-alpha.luau, cells at alpha 255, 128, 64 and 0: all four cast at Transparency 0, the
 			// first two alone at 0.3)
