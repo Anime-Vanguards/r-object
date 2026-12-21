@@ -169,6 +169,10 @@ cargo build --profile dist                 # whole-program build (thin LTO, stri
 cargo test --profile iter -p r-object <filter>  # iteration: r-object's crates at opt-level 1 without ThinLTO
 ```
 
+For changes to `render/materials.rs`, `cargo test --profile iter --locked --manifest-path tests/materials/Cargo.toml --lib`
+runs the material rules and their unit tests from that source file. This separate package needs only the Rust
+standard library. Run the normal renderer tests for shaders, GPU drawing and interactions with the scene.
+
 `--profile iter` keeps the release profile's semantics (no debug assertions or overflow checks, the
 same panic strategy) and builds only this workspace's crates cheaply: opt-level 1, no ThinLTO, while
 dependencies stay at opt-level 3. Use it to iterate on tests; renders, goldens, benchmarks and the

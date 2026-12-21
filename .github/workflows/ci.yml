@@ -58,6 +58,8 @@ jobs:
         run: cargo build --release --locked --workspace --all-targets
       - name: Test the decoding and asset crates
         run: cargo test --release --locked -p r-object-image -p r-object-mesh -p r-object-assets
+      - name: Test material rules without the renderer
+        run: cargo test --release --locked --manifest-path tests/materials/Cargo.toml --lib
       - name: Clippy
         run: cargo clippy --release --locked --workspace --all-targets
       # The board's Python tests need numpy and Pillow wheels (tools/board/requirements.txt), which exist for a known Python

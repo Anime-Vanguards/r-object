@@ -1,0 +1,23 @@
+[package]
+name = "r-object-test-materials"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+path = "materials.rs"
+doctest = false
+
+# Independent so testing a material rule needs neither a graphics adapter nor renderer dependencies.
+[workspace]
+resolver = "3"
+
+[profile.iter]
+inherits = "release"
+lto = "off"
+incremental = true
+codegen-units = 256
+opt-level = 1
+debug = "line-tables-only"
