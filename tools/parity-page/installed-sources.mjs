@@ -21,6 +21,7 @@ export const SOURCES = [
 	{ path: 'crates/r-object-image/src' },
 	{ path: 'crates/r-object-mesh/src' },
 	{ path: 'fixtures/recorded' },
+	{ path: 'tools/board/places' },
 	{ path: 'tools/parity-page/probes.json' },
 ];
 

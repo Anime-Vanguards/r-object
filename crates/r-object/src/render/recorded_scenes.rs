@@ -1,4 +1,4 @@
-//! The scenes the recorded_*_tests modules hold r-object to: each is a place file under fixtures/recorded, built by the script
+//! The scenes the recorded_*_tests modules hold r-object to: each is a place under fixtures/recorded or tools/board/places, built by the script
 //! Studio was recorded running, drawn once from the recording's camera at the recording's size. A test reads the mean of the 4x4
 //! pixels round each of its points, chosen on r-object's own picture before the recording was made.
 //!
@@ -42,7 +42,7 @@ const DEFAULT_SKY: &str = "textures/sky/sky512_up.tex";
 
 /// A recorded scene, its picture kept for all the tests that read it.
 pub(super) struct Shot {
-	/// fixtures/recorded/<scene>.rbxl
+	/// fixtures/recorded/<scene>.rbxl or board/<file> under tools/board/places.
 	scene: &'static str,
 	camera: View,
 	/// Whether Roblox's default sky lights it, which an install alone holds.
@@ -107,12 +107,16 @@ fn fixtures() -> PathBuf {
 	Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/recorded")
 }
 
-/// The scene fixtures/recorded/<name>.rbxl holds, and the view of it `from` at the recordings' size.
+/// A recorded fixture or the board's own place file, and the view of it `from` at the recordings' size.
 fn read(name: &str, from: &View) -> (crate::scene::Scene, ViewRequest) {
-	let path = fixtures().join(format!("{name}.rbxl"));
+	let (folder, file) = match name.strip_prefix("board/") {
+		Some(file) => (Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/board/places"), file.to_owned()),
+		None => (fixtures(), format!("{name}.rbxl")),
+	};
+	let path = folder.join(file);
 	let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 	let mut document = read_bytes(&bytes).expect("a place");
-	document.read_relative_to(&fixtures());
+	document.read_relative_to(&folder);
 	let scene = crate::scene::extract::extract(&document);
 	let camera = match *from {
 		View::LookAt { eye, target, fov } => CameraSpec::LookAt { eye, target, fov },
@@ -130,8 +134,9 @@ pub(super) fn name_tags(name: &str, eye: [f32; 3], target: [f32; 3], fov: f32) -
 }
 
 /// The mean of the 4x4 pixels round a point, per channel.
-fn level(rgba: &[u8], [x, y]: [usize; 2]) -> [f32; 3] {
-	[0, 1, 2].map(|channel| (0..16).map(|index| rgba[((y - 2 + index / 4) * VIEW.0 as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0)
+fn level(rgba: &[u8], (width, height): (u32, u32), [x, y]: [usize; 2]) -> [f32; 3] {
+	assert!(x >= 2 && y >= 2 && x + 2 <= width as usize && y + 2 <= height as usize);
+	[0, 1, 2].map(|channel| (0..16).map(|index| rgba[((y - 2 + index / 4) * width as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0)
 }
 
 /// Notes a comparison that was made, for the run's record: where the test asked for it, whether it held and how far off it was.
@@ -254,16 +259,16 @@ impl Shot {
 	/// Every point shows the level Studio recorded there: the mean of the same 4x4 pixels, unrounded.
 	#[track_caller]
 	pub(super) fn shows(&self, points: &[([usize; 2], [f32; 3])]) {
-		assert_eq!(self.size, VIEW, "{}: a scene drawn at another view is judged by its own test", self.scene);
 		assert!(points.len() >= 4);
 		// (a mean of 16 pixels is a whole number of sixteenths)
 		assert!(points.iter().flat_map(|&(_, studio)| studio).all(|level| (level * 16.0).fract() == 0.0), "rounded off the recording, so it can pass where its own levels would not");
 		self.judged(|picture| {
+			assert_eq!(picture.rgba.len(), self.size.0 as usize * self.size.1 as usize * 4);
 			let mut worst = 0.0f32;
 			let misses = points
 				.iter()
 				.filter_map(|&(at, studio)| {
-					let level = level(&picture.rgba, at);
+					let level = level(&picture.rgba, self.size, at);
 					let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
 					worst = worst.max(off);
 					(off > MATCH).then(|| format!("{at:?}: {level:.1?}, Studio {studio:?}"))
