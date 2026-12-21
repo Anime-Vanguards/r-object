@@ -1383,6 +1383,9 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 }
 
 /// A MaterialVariant among the place's, after what its TerrainDetails look like on the terrain's faces of it (one a face: the first).
+/// It takes the place of one before it of its name and base material: of several, Studio uses the one made last, and a place's
+/// are made in its file's order (measured, Studio 0.752, a server and its client: r-engine's
+/// tools/parity/probes/loopback/material_variant_twins_place.luau).
 fn add_material_variant(document: &Document, instance: &Instance, materials: &mut Materials) {
 	let variant = read_material_variant(instance);
 	for detail in instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "TerrainDetail") {
@@ -1391,7 +1394,10 @@ fn add_material_variant(document: &Document, instance: &Instance, materials: &mu
 			materials.variants.push(MaterialVariant { name, base_material: variant.base_material, ..read_material_variant(detail) });
 		}
 	}
-	materials.variants.push(variant);
+	match materials.variants.iter().position(|other| other.name == variant.name && other.base_material == variant.base_material) {
+		Some(earlier) => materials.variants[earlier] = variant,
+		None => materials.variants.push(variant),
+	}
 }
 
 /// A document's MaterialService (or, without one, the MaterialVariants anywhere in it).
@@ -1462,7 +1468,7 @@ fn uses_2022(service: &Instance) -> bool {
 /// `MaterialService`: the generation, its MaterialVariants and the base material overrides.
 fn read_material_service(document: &Document, service: &Instance) -> Materials {
 	let mut materials = Materials { use_2022: uses_2022(service), ..Materials::default() };
-	// depth first in file order (the first variant of a name wins)
+	// depth first in file order (the last variant of a name and base material counts: add_material_variant)
 	let mut stack: Vec<Ref> = service.children().iter().rev().copied().collect();
 	while let Some(referent) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {

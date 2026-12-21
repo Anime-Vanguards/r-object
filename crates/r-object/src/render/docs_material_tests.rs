@@ -682,6 +682,23 @@ fn the_base_material_override_names_the_variant_a_material_draws() {
 	its_name_overrides_the_built_in("Brick");
 }
 
+/// Of two MaterialVariants of one name and base material in a place, a part draws the one made last, which is the later one in the
+/// file (Studio 0.752, a server and its client: r-engine's tools/parity/probes/loopback/material_variant_twins_place.luau), in a
+/// Folder or beside it; a variant of that name for another material changes nothing.
+#[test]
+fn of_two_variants_of_one_name_the_later_one_draws() {
+	let shown = |first: &str, second: &str, in_folder: bool| {
+		let mut place = Place::new().variant("Twin", "Plastic", |builder| map(builder, "ColorMap", first)).variant("Twin", "Wood", |builder| map(builder, "ColorMap", first));
+		let parent = if in_folder { place.dom.insert(place.service, InstanceBuilder::new("Folder").with_name("Later")) } else { place.service };
+		let place = place.variant_in(parent, "Twin", "Plastic", |builder| map(builder, "ColorMap", second)).plate("Plastic", "Twin");
+		bench().glance(&place.scene(flat_light))
+	};
+	for in_folder in [false, true] {
+		alike(&format!("red, then blue (in a Folder: {in_folder})"), shown(RED, BLUE, in_folder), painted(BLUE_PAINT), 10);
+		alike(&format!("blue, then red (in a Folder: {in_folder})"), shown(BLUE, RED, in_folder), painted(RED_PAINT), 10);
+	}
+}
+
 /// MaterialService:GetMaterialVariant(): "Get the effective MaterialVariant reference given a MaterialVariant name and BaseMaterial. This
 /// MaterialVariant must be a descendant of MaterialService." A variant in a Folder in MaterialService is a part's; the same variant in the
 /// Workspace is not, and the part draws its built-in material.
