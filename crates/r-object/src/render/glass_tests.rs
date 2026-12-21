@@ -320,15 +320,15 @@ fn glass_moves_what_is_behind_it_off_axis_and_only_from_quality_16() {
 	assert!(bent > 60.0, "from level 16 it bends them: the largest change {bent}, the client 182");
 }
 
-/// A 4 x 4 stud quad facing the camera, a MeshPart of one vertex alpha at `z`, with an empty SurfaceAppearance or none.
-fn sheet(bench: &Bench, model: &mut ModelBuilder, name: &str, z: f32, material: u32, color: [u8; 3], transparency: f32, alpha: u8, appearance: bool) {
-	tinted_sheet(bench, model, name, z, material, color, transparency, [255, 255, 255, alpha], appearance);
+/// A 4 x 4 stud MeshPart facing the camera at `z`.
+fn sheet(name: &str, z: f32, material: u32, color: [u8; 3], transparency: f32) -> PartSpec {
+	PartSpec { class: "MeshPart", name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, z)), size: Vec3::new(4.0, 4.0, 0.05), color, material, transparency, cast_shadow: false, ..Default::default() }
 }
 
-/// The same of one vertex colour.
-fn tinted_sheet(bench: &Bench, model: &mut ModelBuilder, name: &str, z: f32, material: u32, color: [u8; 3], transparency: f32, vertex: [u8; 4], appearance: bool) {
+/// Give the quad one vertex colour and optionally an empty SurfaceAppearance.
+fn add_sheet(bench: &Bench, model: &mut ModelBuilder, spec: &PartSpec, vertex: [u8; 4], appearance: bool) {
 	let mesh = bench.file(&format!("sheet-{vertex:?}.mesh").replace([' ', ',', '[', ']'], "-"), &super::vertex_colour_tests::quad_mesh(vertex));
-	let part = model.part(&PartSpec { class: "MeshPart", name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, z)), size: Vec3::new(4.0, 4.0, 0.05), color, material, transparency, cast_shadow: false, ..Default::default() });
+	let part = model.part(spec);
 	model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
 	model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
 	if appearance {
@@ -352,7 +352,9 @@ fn glass_under_a_surface_appearance_fades_as_plastic_does() {
 	let bench = Bench::new("appearance");
 	for transparency in [0.05, 0.3, 0.7] {
 		for alpha in [255, 128] {
-			let drawn = |material: u32, appearance: bool| before_a_wall(&bench, |model| sheet(&bench, model, "Sheet", 0.0, material, [170, 220, 150], transparency, alpha, appearance));
+			let drawn = |material: u32, appearance: bool| {
+				before_a_wall(&bench, |model| add_sheet(&bench, model, &sheet("Sheet", 0.0, material, [170, 220, 150], transparency), [255, 255, 255, alpha], appearance))
+			};
 			let (glass, plastic) = (drawn(GLASS, true), drawn(SMOOTH_PLASTIC, true));
 			assert!((0..3).all(|c| (glass[c] - plastic[c]).abs() <= 1.0), "Transparency {transparency}, vertex alpha {alpha}: Glass {glass:?}, SmoothPlastic {plastic:?}");
 			let bare = drawn(GLASS, false);
@@ -368,8 +370,8 @@ fn glass_under_a_surface_appearance_draws_before_what_else_is_see_through() {
 	let bench = Bench::new("appearance-order");
 	let pair = |material: u32, other_material: u32, other: f32, appearance: bool| {
 		before_a_wall(&bench, |model| {
-			sheet(&bench, model, "Sheet", 0.0, material, [170, 220, 150], 0.3, 255, true);
-			sheet(&bench, model, "Other", other, other_material, [60, 90, 230], 0.5, 255, appearance);
+			add_sheet(&bench, model, &sheet("Sheet", 0.0, material, [170, 220, 150], 0.3), [255; 4], true);
+			add_sheet(&bench, model, &sheet("Other", other, other_material, [60, 90, 230], 0.5), [255; 4], appearance);
 		})
 	};
 	let drawn = |material: u32, other_material: u32, other: f32| pair(material, other_material, other, false);
@@ -389,7 +391,9 @@ fn glass_under_a_surface_appearance_draws_before_what_else_is_see_through() {
 #[test]
 fn glass_fades_by_its_vertex_alpha() {
 	let bench = Bench::new("vertex-alpha");
-	let drawn = |transparency: f32, alpha: u8| before_a_wall(&bench, |model| sheet(&bench, model, "Sheet", 0.0, GLASS, [170, 220, 150], transparency, alpha, false));
+	let drawn = |transparency: f32, alpha: u8| {
+		before_a_wall(&bench, |model| add_sheet(&bench, model, &sheet("Sheet", 0.0, GLASS, [170, 220, 150], transparency), [255, 255, 255, alpha], false))
+	};
 	let wall = before_a_wall(&bench, |_| {});
 	for transparency in [0.05, 0.3, 0.7] {
 		let clear = drawn(transparency, 0);
@@ -408,7 +412,9 @@ fn glass_fades_by_its_vertex_alpha() {
 #[test]
 fn glass_tints_by_its_vertex_colours() {
 	let bench = Bench::new("vertex-tint");
-	let drawn = |vertex: [u8; 4]| before_a_wall(&bench, |model| tinted_sheet(&bench, model, "Sheet", 0.0, GLASS, [255, 255, 255], 0.5, vertex, false));
+	let drawn = |vertex: [u8; 4]| {
+		before_a_wall(&bench, |model| add_sheet(&bench, model, &sheet("Sheet", 0.0, GLASS, [255, 255, 255], 0.5), vertex, false))
+	};
 	let (white, red) = (drawn([255; 4]), drawn([255, 128, 0, 255]));
 	assert!((red[0] - white[0]).abs() <= 1.0, "the full channel passes: {red:?} against {white:?}");
 	assert!(red[1] < 0.9 * white[1] && red[1] > 5.0, "the half one dims: {red:?} against {white:?}");
