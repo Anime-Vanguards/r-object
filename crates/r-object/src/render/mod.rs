@@ -2538,6 +2538,22 @@ fn variant_unloadable(variant: &crate::scene::MaterialVariant) -> bool {
 	[&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten().any(|uri| local(uri))
 }
 
+/// Whether a MaterialVariant with a map whose asset id Roblox will not give draws as a client draws it, without its maps at
+/// half its colour (unless `R_OBJECT_VARIANT_REFUSED_MAPS=0`: in its whole colour, as before).
+/// [`Renderer::variant_refused`]
+fn variant_refused_maps() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var("R_OBJECT_VARIANT_REFUSED_MAPS").map_or(true, |value| value != "0"))
+}
+
+/// Whether the asset store's answer for an asset id is Roblox's own that it will not give it: not found, or refused (401,
+/// 403, 409). Asked through [`r_object_assets::Assets::local_only`], which never downloads, it gives those only for a
+/// refusal the store remembers, which it does once the refusal is final; offline, not downloaded yet, timed out or rate
+/// limited (429) is no such answer.
+fn refused_for_good(error: &r_object_assets::AssetError) -> bool {
+	matches!(error, r_object_assets::AssetError::NotFound(_) | r_object_assets::AssetError::Http { status: 401 | 403 | 404 | 409, .. })
+}
+
 /// Whether `error` is the GPU's refusal of a load it has no room for ([`GPU_FULL`]).
 fn gpu_full(error: &anyhow::Error) -> bool {
 	format!("{error:#}").contains(GPU_FULL)
@@ -11340,6 +11356,23 @@ impl Renderer {
 		(plain, format!("{}: {error} (its SurfaceAppearance cannot be generated: drawn in flat grey under its tint, as a running game does)", part.path))
 	}
 
+	/// Why one of `variant`'s maps, an asset id, will not load, when the asset store has Roblox's answer for good
+	/// ([`refused_for_good`]): the map's failure as [`Renderer::bind_material`] reports it. `None` for a map that loads,
+	/// and one that failed offline, before it was downloaded, timed out or was rate limited: a client draws the variant in
+	/// its whole colour until it has the answer. Its maps load through the texture cache the part's material binds them
+	/// from, once.
+	fn variant_refused(&self, variant: &crate::scene::MaterialVariant, stand_ins: Option<&ClipStandIns>) -> Option<String> {
+		let maps = [(&variant.color_map, TextureUse::Color), (&variant.normal_map, TextureUse::Normal), (&variant.metalness_map, TextureUse::Scalar), (&variant.roughness_map, TextureUse::Scalar), (&variant.emissive_mask, TextureUse::Color)];
+		maps.into_iter().find_map(|(uri, usage)| {
+			let uri = uri.as_deref()?;
+			if !matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. })) {
+				return None;
+			}
+			let error = self.load_texture_in(uri, usage, stand_ins).err()?;
+			refused_for_good(&self.assets.local_only().fetch(uri).err()?).then(|| format!("{error:#}"))
+		})
+	}
+
 	fn part_material(&self, part: &Part, materials: &Materials, missing: &mut Vec<String>, stand_ins: Option<&ClipStandIns>, streaming: Option<streaming::FrameMaps<'_>>) -> PartMaterial {
 		// a SurfaceAppearance turns Neon's glow off: the part is lit as Plastic is, in its appearance's
 		// maps (particle-sa-blend: an effect's dark gray Neon cones in an orange appearance read exactly as
@@ -11494,10 +11527,19 @@ impl Renderer {
 				material.params.roughness = materials::SA_DEFAULT_ROUGHNESS;
 				material.params.metalness = 0.0;
 			}
-			let maps = if variant.is_some_and(variant_unloadable) && variant_local_maps() {
-				// a map that is a local file a client never loads, and then makes no pack of the variant's maps: it draws the
-				// part without any of them, in its colour at half (materials::VARIANT_UNLOADED_ALBEDO names the
-				// recordings: a local ColorMap, and a NormalMap that never loads with no ColorMap, draw alike)
+			let local = variant.is_some_and(variant_unloadable) && variant_local_maps();
+			// (a live frame never waits for the store's answer: its maps stream in, the variant drawn whole meanwhile)
+			let refused = if local || streaming.is_some() || !self.assets.allows_fetches() || !variant_refused_maps() {
+				None
+			} else {
+				variant.and_then(|variant| self.variant_refused(variant, stand_ins))
+			};
+			let maps = if local || refused.is_some() {
+				// a map that is a local file a client never loads, or an asset id Roblox will not give, and then makes no
+				// pack of the variant's maps: it draws the part without any of them, in its colour at half
+				// (materials::VARIANT_UNLOADED_ALBEDO names the recordings: a local ColorMap, an id that does not exist,
+				// and a NormalMap that never loads with no ColorMap, draw alike)
+				missing.extend(refused);
 				material.albedo = materials::VARIANT_UNLOADED_ALBEDO;
 				[None, None, None, None, None]
 			} else if let Some(variant) = variant {
@@ -15364,5 +15406,139 @@ mod composited_body_part_tests {
 		assert!(!drawn_composited(&part("Head", "Part", Some(0), Geometry::Block)));
 		assert!(!drawn_composited(&part("Head", "Part", Some(1), Geometry::Block)));
 		assert!(!drawn_composited(&part("Torso", "Part", None, Geometry::Block)));
+	}
+}
+
+#[cfg(test)]
+mod variant_refusal_tests {
+	use super::*;
+
+	const ID: &str = "rbxassetid://999999999999999";
+
+	/// Remembers the refusal the asset store keeps for `uri` after Roblox answered that it does not exist (r-object-assets'
+	/// file: `<state>/assets/<2 hex>/<FNV-1a 128 hex>.refused`), and checks that the store answers with it.
+	fn remember_not_found(state: &std::path::Path, uri: &str) {
+		let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+		for byte in uri.as_bytes() {
+			hash ^= *byte as u128;
+			hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+		}
+		let hash = format!("{hash:032x}");
+		let dir = state.join("assets").join(&hash[..2]);
+		std::fs::create_dir_all(&dir).unwrap();
+		std::fs::write(dir.join(format!("{hash}.refused")), br#"{"status":404,"until":4102444800}"#).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig::new(state));
+		assert!(matches!(assets.local_only().fetch(uri), Err(r_object_assets::AssetError::NotFound(_))), "the store answers with the remembered refusal");
+	}
+
+	/// A white Plastic block whose MaterialVariant's ColorMap is `ID`, drawn by `renderer`: its material, what it reported
+	/// missing.
+	fn variant_block(renderer: &Renderer) -> (PartMaterial, Vec<String>) {
+		let part = crate::scene::Part {
+			path: "Block".into(),
+			class: "Part".into(),
+			cframe: Affine3A::IDENTITY,
+			size: Vec3::splat(4.0),
+			geometry: Geometry::Block,
+			color: Vec3::ONE,
+			material: 256,
+			material_variant: "Bad".into(),
+			transparency: 0.0,
+			reflectance: 0.0,
+			cast_shadow: true,
+			shadow_only: false,
+			double_sided: false,
+			texture: None,
+			vertex_color: Vec3::ONE,
+			surface_appearance: None,
+			decals: Vec::new(),
+			surfaces: [0; 6],
+			skeleton: None,
+			body_part: None,
+			in_character: false,
+			composite: None,
+			seed: 0,
+			collision: None,
+			adorned: None,
+			referent: None,
+		};
+		let variant = crate::scene::MaterialVariant {
+			name: "Bad".into(),
+			base_material: 256,
+			color_map: Some(ID.into()),
+			normal_map: None,
+			metalness_map: None,
+			roughness_map: None,
+			emissive_mask: None,
+			texture_pack: None,
+			studs_per_tile: 4.0,
+			pattern: 0,
+			alpha_mode: 3,
+			emissive_strength: 0.0,
+			emissive_tint: Vec3::ONE,
+		};
+		let materials = Materials { variants: vec![variant], ..Materials::default() };
+		let mut missing = Vec::new();
+		let material = renderer.part_material(&part, &materials, &mut missing, None, None);
+		(material, missing)
+	}
+
+	fn renderer(state: &std::path::Path, offline: bool) -> Renderer {
+		Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig { offline, ..r_object_assets::AssetConfig::new(state) })).expect("a renderer")
+	}
+
+	/// A variant whose map id Roblox said does not exist draws without its maps at half its colour, as one with a local map
+	/// does (materials::VARIANT_UNLOADED_ALBEDO), and is reported missing.
+	#[test]
+	fn a_variant_whose_map_id_does_not_exist_draws_at_half() {
+		let state = std::env::temp_dir().join(format!("r-object-variant-refused-test-{}", std::process::id()));
+		remember_not_found(&state, ID);
+		let (material, missing) = variant_block(&renderer(&state, false));
+		assert_eq!(material.albedo, materials::VARIANT_UNLOADED_ALBEDO);
+		assert!(material.key == MaterialKey::default(), "no maps");
+		assert!(missing.iter().any(|line| line.contains("999999999999999")), "reported missing: {missing:?}");
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// One whose map the store has not downloaded yet, asked by a load that may not wait for it (as a live window's), keeps
+	/// its whole colour and its map.
+	#[test]
+	fn a_variant_whose_map_is_not_fetched_yet_keeps_its_colour() {
+		let state = std::env::temp_dir().join(format!("r-object-variant-unfetched-test-{}", std::process::id()));
+		std::fs::create_dir_all(&state).unwrap();
+		let online = renderer(&state, false);
+		let (material, _) = variant_block(&online.with_assets(online.assets.local_only()));
+		assert_eq!(material.albedo, 1.0);
+		assert_eq!(material.key.color.as_deref(), Some(ID));
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Offline, it keeps its whole colour and its map, even where the store remembers that Roblox said the id does not
+	/// exist: an offline render halves no variant.
+	#[test]
+	fn a_variant_drawn_offline_keeps_its_colour() {
+		let state = std::env::temp_dir().join(format!("r-object-variant-offline-test-{}", std::process::id()));
+		remember_not_found(&state, ID);
+		let (material, _) = variant_block(&renderer(&state, true));
+		assert_eq!(material.albedo, 1.0);
+		assert_eq!(material.key.color.as_deref(), Some(ID));
+		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// Not found and refusals are Roblox's answer for good; offline, a timeout, a rate limit (429) or a server error are
+	/// not.
+	#[test]
+	fn only_not_found_and_refusals_are_for_good() {
+		use r_object_assets::AssetError;
+		let http = |status| AssetError::Http { uri: ID.into(), status, reason: None };
+		assert!(refused_for_good(&AssetError::NotFound(ID.into())));
+		for status in [401, 403, 409] {
+			assert!(refused_for_good(&http(status)), "{status}");
+		}
+		for status in [429, 500, 503] {
+			assert!(!refused_for_good(&http(status)), "{status}");
+		}
+		assert!(!refused_for_good(&AssetError::Offline { uri: ID.into() }));
+		assert!(!refused_for_good(&AssetError::Network { uri: ID.into(), detail: "timed out".into() }));
 	}
 }
