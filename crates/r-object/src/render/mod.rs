@@ -9847,7 +9847,7 @@ impl Renderer {
 		if volume.is_some() {
 			// an Atmosphere fades them by its Density whatever its Haze, over a skybox drawn from its images
 			let atmosphere = environment.drawn_atmosphere().filter(|_| prepared.environment.images.is_some());
-			sky_uniform.clouds = clouds::sky_uniform(environment.clouds.as_ref(), atmosphere.as_ref());
+			sky_uniform.clouds = clouds::sky_uniform(environment.clouds.as_ref(), atmosphere.as_ref(), [width, height]);
 		}
 		let drawn_clouds = volume.is_some();
 		let (volume, detail) = volume.map(|volumes| (&volumes.shape, &volumes.detail)).unwrap_or((&self.defaults.no_clouds, &self.defaults.no_clouds));

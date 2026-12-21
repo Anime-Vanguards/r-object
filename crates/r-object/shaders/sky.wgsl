@@ -47,7 +47,7 @@ struct SkyParams {
 	cloud_shape_params: vec4<f32>,
 	cloud_light: vec4<f32>,
 	cloud_sky: vec4<f32>,
-	// z and w what an Atmosphere leaves of the clouds: exp(-z sin(e)^-w)
+	// x blur from 0 at one ray per pixel to 1 at one per four pixels, z and w what an Atmosphere leaves: exp(-z sin(e)^-w)
 	cloud_spare: vec4<f32>,
 	// the stars (render::star_uniform): x how many, y their light as a share of midnight's, z a star's
 	// side in the target's pixels, w 1 for twilight's stars
@@ -72,15 +72,17 @@ fn fs_clouds(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return clouds(normalize(point.xyz / point.w));
 }
 
-// The march's buffer through a 3 x 3 tent
+// The march's buffer through a 3 x 3 tent. As the rays get closer, move the weight back to the centre.
 @fragment
 fn fs_cloud_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let last = vec2<i32>(textureDimensions(cloud_buffer)) - 1;
 	let at = vec2<i32>(input.clip.xy);
+	let edge = sky.cloud_spare.x;
+	let weights = vec3<f32>(edge, 4.0 - 2.0 * edge, edge);
 	var sum = vec4<f32>(0.0);
 	for (var dy = -1; dy <= 1; dy++) {
 		for (var dx = -1; dx <= 1; dx++) {
-			let weight = f32((2 - abs(dx)) * (2 - abs(dy)));
+			let weight = weights[dx + 1] * weights[dy + 1];
 			sum += weight * textureLoad(cloud_buffer, clamp(at + vec2<i32>(dx, dy), vec2<i32>(0), last), 0);
 		}
 	}
@@ -88,9 +90,9 @@ fn fs_cloud_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // The blurred buffer at a pixel of the view through a second 3 x 3 tent of its texels: four bilinear
-// taps half a texel off each way
+// taps up to half a texel off each way
 fn buffered_clouds(ndc: vec2<f32>) -> vec4<f32> {
-	let half = 0.5 / vec2<f32>(textureDimensions(cloud_buffer));
+	let half = 0.5 * sky.cloud_spare.x / vec2<f32>(textureDimensions(cloud_buffer));
 	let uv = ndc * vec2<f32>(0.5, -0.5) + 0.5;
 	return 0.25 * (textureSampleLevel(cloud_buffer, sky_sampler, uv - half, 0.0) + textureSampleLevel(cloud_buffer, sky_sampler, uv + half, 0.0)
 		+ textureSampleLevel(cloud_buffer, sky_sampler, uv + vec2<f32>(half.x, -half.y), 0.0) + textureSampleLevel(cloud_buffer, sky_sampler, uv + vec2<f32>(-half.x, half.y), 0.0));
