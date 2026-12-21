@@ -87,8 +87,10 @@ fn negative_in_fog() -> Scene {
 
 static NEGATIVE_IN_FOG: Recorded = Recorded::new(Vec3::new(7.0, 6.0, 9.0), Vec3::new(0.0, 1.0, 0.0), 55.0, negative_in_fog);
 
-/// Nor does fog, whose FogEnd of 40 studs lies close enough to show on the floor round it: 0 in every channel in both takes of
-/// tricks/spot-color-negative-fog, where r-object showed 100 to 130.
+/// Decides "SpotLight.Color below 0 through fog". Nor does fog lift it, whose FogEnd of 40 studs lies close enough to show on the
+/// floor round it: 0 in every channel, where r-object showed 100 to 130. Points: FOOTPRINT. Recording:
+/// obj-tricks/studio-edit-tricks/2026-12-20-191438-fe476d, scene tricks/spot-color-negative-fog, key dcf99e5c5dd1c5217ae56532
+/// (take 1; take 2, session 2026-12-20-191825-b6b4f6, alike).
 #[test]
 fn a_blackout_shows_through_fog() {
 	assert_recorded_at(&NEGATIVE_IN_FOG, &FOOTPRINT.map(|point| (point, [0.0; 3])));

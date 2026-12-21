@@ -936,7 +936,16 @@
 			"page": "lights",
 			"cases": [
 				"SpotLight.Color below 0",
-				"SpotLight.Color past what decodes"
+				"SpotLight.Color past what decodes",
+				"SpotLight.Color below 0 through fog"
+			]
+		},
+		{
+			"probe": "obj-tricks/studio-edit-tricks",
+			"page": "surfaces",
+			"cases": [
+				"An R6 Head whose FileMesh is tagged NoFace",
+				"NoFace on an R6 Head hides a Decal of any name and a Texture"
 			]
 		},
 		{
