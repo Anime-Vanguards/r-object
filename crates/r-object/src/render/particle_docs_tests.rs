@@ -663,6 +663,71 @@ fn between(a: f32, b: f32) -> f32 {
 	gap.min(360.0 - gap)
 }
 
+// Read the turn of each card of the same stationary burst, clockwise on screen.
+fn burst_turns(emitter: &ParticleEmitter, age: f32) -> Vec<f32> {
+	let cards = drawn(emitter, &burst(emitter.clone(), age, 256), &seen_from(Vec3::Z * 20.0, Vec3::ZERO));
+	assert_eq!(cards.len(), 256);
+	cards.iter().map(|card| {
+		let up = edges(card).1;
+		up.x.atan2(up.y).to_degrees()
+	}).collect()
+}
+
+/// ParticleEmitter.Rotation: "Determines the range of rotations in degrees for newly emitted particles."
+/// A fixed range gives the whole burst the same turn. For the sign see a_new_particle_is_turned_as_recorded.
+/// https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Rotation
+#[test]
+fn a_fixed_rotation_turns_every_new_particle_by_that_many_degrees() {
+	for rotation in [-60.0, 0.0, 30.0] {
+		let jet = emitter(None, jet().with_property("Rotation", both(rotation)).with_property("RotSpeed", both(0.0)));
+		assert!(burst_turns(&jet, 0.0).iter().all(|&angle| between(angle, -rotation) < 0.1), "{rotation}");
+	}
+}
+
+/// ParticleEmitter.Rotation: "The Rotation property determines the range of rotations in degrees for newly emitted particles,
+/// measured in degrees." https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#Rotation
+#[test]
+fn new_particles_turn_across_the_rotation_range() {
+	let jet = emitter(None, jet().with_property("Rotation", NumberRange::new(-30.0, 90.0)).with_property("RotSpeed", both(0.0)));
+	let turns = burst_turns(&jet, 0.0);
+	assert!(turns.iter().all(|angle| (-90.01..=30.01).contains(angle)));
+	for centre in [-75.0, -45.0, -15.0, 15.0] {
+		assert!(turns.iter().any(|&angle| (angle - centre).abs() < 15.0), "no turn near {centre}");
+	}
+}
+
+/// ParticleEmitter.RotSpeed: "Determines the range of angular speeds of emitted particles, measured in degrees per second."
+/// https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#RotSpeed
+#[test]
+fn a_fixed_rot_speed_turns_a_particle_by_degrees_per_second() {
+	for speed in [-90.0, 0.0, 45.0] {
+		let start = turned(30.0, speed, 0.0);
+		for age in [0.25, 1.0, 2.5] {
+			assert!(between(turned(30.0, speed, age), start + speed * age) < 0.1, "{speed} degrees per second for {age} s");
+		}
+	}
+}
+
+/// ParticleEmitter.RotSpeed: "The RotSpeed property determines a random range of angular speeds for newly emitted particles,
+/// measured in degrees per second." https://create.roblox.com/docs/reference/engine/classes/ParticleEmitter#RotSpeed
+#[test]
+fn each_particle_turns_at_its_own_speed_in_the_range() {
+	let jet = emitter(None, jet().with_property("Lifetime", both(2.0)).with_property("Speed", both(0.0)).with_property("Rotation", both(0.0)).with_property("RotSpeed", NumberRange::new(-60.0, 30.0)));
+	let start = burst_turns(&jet, 0.0);
+	let half = burst_turns(&jet, 0.5);
+	let end = burst_turns(&jet, 1.0);
+	let mut speeds = Vec::new();
+	for ((a, b), c) in start.into_iter().zip(half).zip(end) {
+		let speed = c - a;
+		assert!((-60.01..=30.01).contains(&speed), "{speed}");
+		assert!((b - a - speed * 0.5).abs() < 0.1, "turns of {a}, {b}, {c}");
+		speeds.push(speed);
+	}
+	for centre in [-45.0, -15.0, 15.0] {
+		assert!(speeds.iter().any(|&speed| (speed - centre).abs() < 15.0), "no speed near {centre}");
+	}
+}
+
 /// "This property, along with Rotation, affects the angle of the rendered particle image.", RotSpeed's page. How they add up is
 /// Studio's (documented_tests.rs, a_new_particle_is_turned_as_recorded): anticlockwise, RotSpeed by the life left.
 #[test]
