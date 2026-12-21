@@ -689,6 +689,7 @@ fn recorded_depthoffieldeffect_nearintensity_1() {
 /// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-05/2026-12-18-160909-049da2
 /// (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sunrayseffect_intensity_0_05() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
@@ -707,6 +708,7 @@ fn recorded_sunrayseffect_intensity_0_05() {
 /// the sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-intensity-0-5/2026-12-18-160917-188aff
 /// (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sunrayseffect_intensity_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];
@@ -725,6 +727,7 @@ fn recorded_sunrayseffect_intensity_0_5() {
 /// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-0-1/2026-12-18-160925-b94b03 (studio-automation,
 /// take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 2 of 6 points differ: [7.056, 60, -10.938]: [137.8, 147.3, 179.2], Studio [135.6, 145.9, 178.2]; [20.644, 60, -12.711]: [126.2, 135.8, 168.2], Studio [128.4, 137.2, 169.8] (2.2 off where 2 is allowed, 3.1 before the one law; two Studio takes of the recorded ceilings differ by up to 2.5 over 5 x 5 pixels)"]
 #[test]
 fn recorded_sunrayseffect_spread_0_1() {
@@ -744,6 +747,7 @@ fn recorded_sunrayseffect_spread_0_1() {
 /// sun; ceiling 20 degrees left of the sun; ceiling 12 degrees below the sun; ceiling 18 degrees below the sun.
 /// Recording: automation/3d-light/audit-sunrayseffect-sunrayseffect-spread-1/2026-12-18-160934-18cedb (studio-automation,
 /// take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sunrayseffect_spread_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("ClockTime", 9.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.15686275, 0.15686275, 0.15686275).into()), ("OutdoorAmbient", Color3::new(0.15686275, 0.15686275, 0.15686275).into())];

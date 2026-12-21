@@ -34,7 +34,7 @@ export function modules(root = ROOT, tests = docTests(root)) {
 export function records(results, scored) {
 	const read = (file) => JSON.parse(readFileSync(join(ROOT, HERE, file), 'utf8'));
 	const documented = read('documented.json');
-	const category = documentedCategory(results, documented, read('probes.json'), read('not-rendered.json'), { scored, partial: true });
+	const category = documentedCategory(results, documented, read('probes.json'), read('not-rendered.json'), { scored, installRun: true });
 	// (a case that did not run is in the group's `notRun` (installed.mjs withInstalled), no longer among its misses: it needs an install
 	// like the ones that ran)
 	const unrun = (g) => (g.notRun ?? []).map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reason }));

@@ -207,6 +207,40 @@ function page(root, listed = { docs: [], rules: [] }) {
 	return `${JSON.stringify(data, null, '\t')}\n`;
 }
 
+test('an unmeasured recording still covers its documented case exactly once, even with a passing install record', () => {
+	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	try {
+		const path = 'crates/r-object/src/render/lamp_docs_tests.rs';
+		const source = readFileSync(join(root, path), 'utf8');
+		const reason = 'the recording lacks frame times';
+		const recording = `Recording: 3d-light/audit-light-sources/${RECORDING}. Not measured: ${reason}.`;
+		writeFileSync(join(root, 'tools/parity-page/probes.json'), JSON.stringify({ probes: [probes[0]] }));
+		writeFileSync(join(root, path), source + [
+			'static LAMP: Shot = Shot::installed("audit-light-sources");',
+			`/// Decides "PointLight.Range 4". Lamp.Range. ${recording}`,
+			"/// Needs Roblox's default sky from an install.",
+			'#[test]',
+			'fn short_range() { LAMP.shows(&[]); }',
+			`/// Decides "PointLight.Range 8". Lamp.Range. ${recording}`,
+			'#[ignore = "known failing: differs by 4"]',
+			'#[test]',
+			'fn long_range() {}',
+			`/// Not measured: ${reason}.`,
+			'#[test]',
+			'fn side_view() {}',
+		].join('\n'));
+		const results = new Map([...lampLogs, ['render::lamp_docs_tests::short_range', 'ok'], ['render::lamp_docs_tests::long_range', 'ignored'], ['render::lamp_docs_tests::side_view', 'ok']]);
+		const installed = { groups: { 'documented-lights': { cases: { 'short range': { result: 'pass' } } } } };
+		const { data } = collect(results, { root, installed, tests: [DOC_ROW], modules: [RULE_ROW] });
+		const lights = data.categories.find((c) => c.id === 'documented').groups[0];
+		assert.deepEqual([lights.match, lights.total], [1, 4]);
+		assert.deepEqual(lights.passing.map((c) => c.name), ['lamp face side']);
+		assert.deepEqual(lights.failing.map((c) => [c.name, c.note]), ['short range', 'long range', 'side view'].map((name) => [name, `not measured: ${reason}`]));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('a test module named only by the marker at the top of its file counts on the page', () => {
 	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
 	try {

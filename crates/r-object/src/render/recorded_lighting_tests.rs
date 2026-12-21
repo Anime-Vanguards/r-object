@@ -83,6 +83,7 @@ fn recorded_lighting_ambient_255_255_255() {
 /// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front.
 /// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-0/2026-12-18-143213-70ec12 and
 /// 2026-12-18-160533-306296 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_outdoorambient_0_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into())];
@@ -100,6 +101,7 @@ fn recorded_lighting_outdoorambient_0_0_0() {
 /// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front.
 /// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-255/2026-12-18-143213-143b13
 /// and 2026-12-18-160524-9c2def (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_outdoorambient_0_0_255() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 1.0).into())];
@@ -119,6 +121,7 @@ fn recorded_lighting_outdoorambient_0_0_255() {
 /// Recording:
 /// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-255-255-255/2026-12-18-143213-3c1732 and
 /// 2026-12-18-160516-b58b99 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_outdoorambient_255_255_255() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
@@ -445,6 +448,7 @@ fn recorded_lighting_clocktime_21() {
 /// at 14 o'clock; dark tile; red tile.
 /// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-0/2026-12-18-131034-4decfe
 /// and 2026-12-18-142718-934470 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_geographiclatitude_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 0.0f32.into())];
@@ -466,6 +470,7 @@ fn recorded_lighting_geographiclatitude_0() {
 /// Recording:
 /// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-23-5/2026-12-18-131034-67c033 and
 /// 2026-12-18-142718-24ff73 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 8 points differ: [-4.5, 0, 3]: [128.1, 127.2, 129.9], Studio [120.2, 119.5, 122.4]"]
 #[test]
 fn recorded_lighting_geographiclatitude_23_5() {
@@ -487,6 +492,7 @@ fn recorded_lighting_geographiclatitude_23_5() {
 /// at 14 o'clock; dark tile; red tile.
 /// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-45/2026-12-18-131034-4f6c44
 /// and 2026-12-18-142718-846d6e (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_geographiclatitude_45() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 45.0f32.into())];
@@ -508,6 +514,7 @@ fn recorded_lighting_geographiclatitude_45() {
 /// Recording:
 /// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-66-5/2026-12-18-131034-9af27d and
 /// 2026-12-18-142718-9e9e70 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_geographiclatitude_66_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 66.5f32.into())];
@@ -528,6 +535,7 @@ fn recorded_lighting_geographiclatitude_66_5() {
 /// at 14 o'clock; dark tile; red tile.
 /// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-90/2026-12-18-143213-036be1
 /// and 2026-12-18-160605-fab2b4 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_geographiclatitude_90() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 90.0f32.into())];
@@ -548,6 +556,7 @@ fn recorded_lighting_geographiclatitude_90() {
 /// middle of the slab's shadow at 14 o'clock.
 /// Recording: automation/3d-light/audit-lighting-colorshift-top-lighting-colorshift-top-255-0-0/2026-12-18-131034-c1d64b
 /// and 2026-12-18-142718-eacdbb (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_colorshift_top_255_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ColorShift_Top", Color3::new(1.0, 0.0, 0.0).into())];
@@ -620,6 +629,7 @@ fn recorded_lighting_colorshift_bottom_0_255_0() {
 /// Recording:
 /// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-minus3/2026-12-18-131034-d99624
 /// and 2026-12-18-142718-914246 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_exposurecompensation_minus_3() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", (-3.0f32).into())];
@@ -641,6 +651,7 @@ fn recorded_lighting_exposurecompensation_minus_3() {
 /// Recording:
 /// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-minus1/2026-12-18-131034-9f0d20
 /// and 2026-12-18-142718-f49260 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_exposurecompensation_minus_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", (-1.0f32).into())];
@@ -662,6 +673,7 @@ fn recorded_lighting_exposurecompensation_minus_1() {
 /// Recording:
 /// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-1/2026-12-18-131034-dee00a and
 /// 2026-12-18-142718-a9f2c4 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_exposurecompensation_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", 1.0f32.into())];
@@ -683,6 +695,7 @@ fn recorded_lighting_exposurecompensation_1() {
 /// Recording:
 /// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-3/2026-12-18-131034-1a3041 and
 /// 2026-12-18-142718-579079 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_exposurecompensation_3() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", 3.0f32.into())];
@@ -705,6 +718,7 @@ fn recorded_lighting_exposurecompensation_3() {
 /// front edge; middle of the slab's shadow at 14 o'clock.
 /// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0/2026-12-18-143213-3c19e7 and
 /// 2026-12-18-160500-4f2cd1 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 7 points differ: [-4.5, 0, 6.1]: [107.9, 107.1, 109.5], Studio [96.8, 96.2, 98.6]"]
 #[test]
 fn recorded_lighting_shadowsoftness_0() {
@@ -727,6 +741,7 @@ fn recorded_lighting_shadowsoftness_0() {
 /// front edge; middle of the slab's shadow at 14 o'clock.
 /// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0-5/2026-12-18-143213-bf2ca0 and
 /// 2026-12-18-160452-0391a7 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 7 points differ: [-4.5, 0, 6.1]: [124.6, 123.7, 126.1], Studio [126.5, 125.8, 128.2]"]
 #[test]
 fn recorded_lighting_shadowsoftness_0_5() {
@@ -749,6 +764,7 @@ fn recorded_lighting_shadowsoftness_0_5() {
 /// front edge; middle of the slab's shadow at 14 o'clock.
 /// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-1/2026-12-18-143213-164fc6 and
 /// 2026-12-18-160444-41ff7c (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_shadowsoftness_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ShadowSoftness", 1.0f32.into())];
@@ -767,6 +783,7 @@ fn recorded_lighting_shadowsoftness_1() {
 /// middle of the slab's shadow at 14 o'clock; room, floor; floor 1 studs before the block; open floor, left; block, front.
 /// Recording: automation/3d-light/audit-lighting-globalshadows-lighting-globalshadows-false/2026-12-18-143213-d7120f and
 /// 2026-12-18-160557-0e6c5f (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_globalshadows_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GlobalShadows", false.into())];
@@ -785,6 +802,7 @@ fn recorded_lighting_globalshadows_false() {
 /// Recording:
 /// automation/3d-light/audit-lighting-prioritizelightingquality-lighting-prioritizelightingquality-false/2026-12-18-143213-0192cf
 /// and 2026-12-18-160508-3ae821 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_prioritizelightingquality_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", false.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -805,6 +823,7 @@ fn recorded_lighting_prioritizelightingquality_false() {
 /// tile.
 /// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-18-143213-5e3930 and
 /// 2026-12-18-160541-576c7a (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_lightingstyle_soft() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(1).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -825,6 +844,7 @@ fn recorded_lighting_lightingstyle_soft() {
 /// red tile.
 /// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-realistic/2026-12-18-143213-8356db
 /// and 2026-12-18-160549-abb40e (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_lightingstyle_realistic() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -846,6 +866,7 @@ fn recorded_lighting_lightingstyle_realistic() {
 /// Recording:
 /// automation/3d-light/audit-lighting-environmentdiffusescale-lighting-environmentdiffusescale-0/2026-12-18-131034-4e9eae
 /// and 2026-12-18-142718-eacbc7 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_environmentdiffusescale_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -868,6 +889,7 @@ fn recorded_lighting_environmentdiffusescale_0() {
 /// Recording:
 /// automation/3d-light/audit-lighting-environmentspecularscale-lighting-environmentspecularscale-0/2026-12-18-131034-4bb089
 /// and 2026-12-18-142718-18d0c7 (studio-automation, take 1 read).
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_environmentspecularscale_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -889,6 +911,7 @@ fn recorded_lighting_environmentspecularscale_0() {
 /// front; block 80 studs away, front; block 110 studs away, front. Recording:
 /// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-20/2026-12-18-131034-9e1398 and 2026-12-18-142718-f8b758
 /// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_fogstart_20() {
 	LIGHTING_FOGSTART_20.shows(&[
@@ -906,6 +929,7 @@ fn recorded_lighting_fogstart_20() {
 /// front; block 80 studs away, front; block 110 studs away, front. Recording:
 /// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-60/2026-12-18-131034-f7e4d5 and 2026-12-18-142718-882af8
 /// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_fogstart_60() {
 	LIGHTING_FOGSTART_60.shows(&[
@@ -924,6 +948,7 @@ fn recorded_lighting_fogstart_60() {
 /// light, aside; floor 80 studs from under the light, beyond. Recording:
 /// automation/3d-light/audit-lighting-extendlightrangeto120-lighting-extendlightrangeto120-true/2026-12-18-131034-c05e72
 /// and 2026-12-18-142718-1e3d2a (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_lighting_extendlightrangeto120_true() {
 	LIGHTING_EXTENDLIGHTRANGETO120_TRUE.shows(&[

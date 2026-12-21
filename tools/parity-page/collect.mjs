@@ -415,6 +415,9 @@ export function installCase(named, test, result, scored) {
 // one whose recordings can't tell ("undecided: ...": Studio draws it differently each time)
 export const ignoredNote = (reason) => (reason.startsWith('pending Studio') ? `not measured: ${reason}` : reason.startsWith('undecided: ') ? `not decided: ${reason.slice('undecided: '.length)}` : `known to differ: ${reason}`);
 
+// A regression test may keep its original assertions while it waits for an independent recording.
+const unmeasuredReason = (doc) => /\bNot measured: ([^.]+)/.exec(doc)?.[1];
+
 // What the page says of the blocks whose texture Studio places differently each time a part is built (render/recorded_faces.rs):
 // `tests`, the documented tests with their comments. Null without any.
 export function facesNote(tests) {
@@ -457,7 +460,9 @@ export function notRendered(list, areas) {
 	return byName;
 }
 
-export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, partial = false, root = ROOT, tests = docTests(root) } = {}) {
+// check-installed runs only the modules that need an install and records their raw regression results.
+// The page decides which of those results count towards parity.
+export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, installRun = false, partial = installRun, root = ROOT, tests = docTests(root) } = {}) {
 	const shownByNone = notRendered(apart, documented.areas);
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
 	const { known, covers, isCovered } = coverage(documented.areas);
@@ -486,9 +491,13 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			const result = results.get(`${prefix}${t.fn}`);
 			const named = { name: t.fn.replaceAll('_', ' '), path, line: t.line };
 			const needs = needsInstall(t, source);
-			if (!t.ignore && !needs && result === 'ok' && drawsOwnArt(keys)) area.own = (area.own ?? 0) + 1;
-			all.push({ doc: t.doc, ignore: t.ignore, ok: !t.ignore && result === 'ok' && !needs, needs: needs && !t.ignore, name: named.name });
-			if (t.ignore) area.tests.push({ ...named, ok: false, note: ignoredNote(t.ignore) });
+			const why = installRun && needs ? null : unmeasuredReason(t.doc);
+			const eligible = !why && !t.ignore;
+			const ok = eligible && !needs && result === 'ok';
+			if (ok && drawsOwnArt(keys)) area.own = (area.own ?? 0) + 1;
+			all.push({ doc: t.doc, ignore: t.ignore, ok, needs: needs && eligible, name: named.name });
+			if (why) area.tests.push({ ...named, ok: false, note: `not measured: ${why}` });
+			else if (t.ignore) area.tests.push({ ...named, ok: false, note: ignoredNote(t.ignore) });
 			else if (needs) area.tests.push(installCase(named, t, result, scored));
 			else if (result === 'ok') area.tests.push({ ...named, ok: true });
 			else area.tests.push({ ...named, ok: false, note: result === 'failed' ? 'fails' : 'no result in the test logs' });
@@ -544,7 +553,7 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		roblox: `Roblox's API reference (${src.repo} ${src.commit.slice(0, 8)}, Studio ${src.studio})`,
 		how: [
 			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in Studio (each listed with "(Studio)").`,
-			`A test that quotes the docs, or reads a Studio recording made through the public API or by maintainers with ${AUTOMATION_TOOL}, is a case of its own and matches when it passes; it stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
+			`A test that quotes the docs, or reads a Studio recording made through the public API or by maintainers with ${AUTOMATION_TOOL}, is a case of its own. It stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A passing test counts as a match unless marked "not measured" while it awaits a new recording. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
 			...(away.length ? [`A default-sky case with no current result from the maintainers' run (${away.length} now) is "not run here": listed apart from the misses with its reason, and counted as not matching in every share.`] : []),
 			...(faces ? [faces] : []),
 			...(ownArt ? [ownArt] : []),
@@ -569,7 +578,7 @@ export function measuredGroup(module, name, path, source, results) {
 	const prefix = `render::${module}::`;
 	const parsed = sourceTests(source);
 	const ignored = new Map(parsed.filter((t) => t.ignore).map((t) => [t.fn, t.ignore]));
-	const unmeasured = new Map(parsed.map((t) => [t.fn, /\bNot measured: ([^.]+)/.exec(t.doc)?.[1]]).filter(([, why]) => why));
+	const unmeasured = new Map(parsed.map((t) => [t.fn, unmeasuredReason(t.doc)]).filter(([, why]) => why));
 	const fnOf = (test) => test.slice(prefix.length);
 	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && (result !== 'ignored' || ignored.has(fnOf(test))));
 	if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);

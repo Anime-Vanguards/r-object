@@ -44,6 +44,7 @@ static CLOUDS_COVER_1: Shot = Shot::installed("audit-clouds-clouds-cover-1", [0.
 /// degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0, +6.5).
 /// Recording: automation/3d-light/audit-sky-sky-sunangularsize-5/2026-12-18-160853-cf6971 (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_sunangularsize_5() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_5.shows(&[
@@ -63,6 +64,7 @@ fn recorded_sky_sunangularsize_5() {
 /// Recording: automation/3d-light/audit-sky-sky-sunangularsize-21/2026-12-18-154913-be828d (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_sunangularsize_21() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_21.shows(&[
@@ -79,6 +81,7 @@ fn recorded_sky_sunangularsize_21() {
 /// Recording: automation/3d-light/audit-sky-sky-sunangularsize-60/2026-12-18-160901-694fd9 (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_sunangularsize_60() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_60.shows(&[
@@ -95,6 +98,7 @@ fn recorded_sky_sunangularsize_60() {
 /// Recording: automation/3d-light/audit-sky-sky-moonangularsize-5/2026-12-18-154824-d5666d (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 3 of 7 differ: [1440,810] [171.0, 171.0, 171.0], Studio [181.25, 181.25, 181.25]; [1470,810] [109.4, 109.4, 109.4], Studio [119.8125, 119.8125, 119.8125]"]
 #[test]
 fn recorded_sky_moonangularsize_5() {
@@ -116,6 +120,7 @@ fn recorded_sky_moonangularsize_5() {
 /// Recording: automation/3d-light/audit-sky-sky-moonangularsize-11/2026-12-18-154808-063df7 (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 3 of 7 differ: [1440,810] [173.2, 173.2, 173.2], Studio [182.9375, 182.9375, 182.9375]; [1507,810] [110.5, 110.5, 110.5], Studio [120.4375, 120.4375, 120.4375]"]
 #[test]
 fn recorded_sky_moonangularsize_11() {
@@ -136,6 +141,7 @@ fn recorded_sky_moonangularsize_11() {
 /// Recording: automation/3d-light/audit-sky-sky-moonangularsize-40/2026-12-18-154816-b0888f (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 3 of 4 differ: [1440,810] [175.2, 175.2, 175.2], Studio [184.9375, 184.9375, 184.9375]; [1686,810] [107.0, 107.0, 107.0], Studio [117.0, 117.0, 117.0]"]
 #[test]
 fn recorded_sky_moonangularsize_40() {
@@ -152,6 +158,7 @@ fn recorded_sky_moonangularsize_40() {
 /// middle (-20, -12).
 /// Recording: automation/3d-light/audit-sky-sky-starcount-0/2026-12-18-154849-ceffcd (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_starcount_0() {
 	AUDIT_SKY_SKY_STARCOUNT_0.shows(&[
@@ -168,6 +175,7 @@ fn recorded_sky_starcount_0() {
 /// middle (-20, -12).
 /// Recording: automation/3d-light/audit-sky-sky-starcount-3000/2026-12-18-154857-801a07 (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_starcount_3000() {
 	AUDIT_SKY_SKY_STARCOUNT_3000.shows(&[
@@ -184,6 +192,7 @@ fn recorded_sky_starcount_3000() {
 /// middle (-20, -12).
 /// Recording: automation/3d-light/audit-sky-sky-starcount-5000/2026-12-18-154905-e0521b (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_starcount_5000() {
 	AUDIT_SKY_SKY_STARCOUNT_5000.shows(&[
@@ -201,6 +210,7 @@ fn recorded_sky_starcount_5000() {
 /// Recording: automation/3d-light/audit-sky-sky-celestialbodiesshown-false/2026-12-18-154800-bfe355 (studio-automation,
 /// take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_celestialbodiesshown_false() {
 	AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE.shows(&[
@@ -218,6 +228,7 @@ fn recorded_sky_celestialbodiesshown_false() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0/2026-12-18-143213-327f64 and
 /// 2026-12-18-160419-0c8be1 (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_density_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0.shows(&[
@@ -253,6 +264,7 @@ fn recorded_low_sun_on_a_floor() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0-3/2026-12-18-143213-b48075 and
 /// 2026-12-18-160411-e22d5e (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_density_0_3() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_3.shows(&[
@@ -274,6 +286,7 @@ fn recorded_atmosphere_density_0_3() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0-6/2026-12-18-143213-eb3517 and
 /// 2026-12-18-160403-fae8ef (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 9 differ: [1557,839] [119.4, 188.0, 204.0], Studio [122.0, 187.9375, 203.0]"]
 #[test]
 fn recorded_atmosphere_density_0_6() {
@@ -296,6 +309,7 @@ fn recorded_atmosphere_density_0_6() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-1/2026-12-18-143213-ad1b5e and
 /// 2026-12-18-160355-9f8ed9 (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 3 of 9 differ: [1175,839] [130.9, 191.0, 206.0], Studio [124.5, 191.0, 206.0]; [1366,839] [121.1, 192.0, 207.9], Studio [117.0, 192.0, 207.0]"]
 #[test]
 fn recorded_atmosphere_density_1() {
@@ -318,6 +332,7 @@ fn recorded_atmosphere_density_1() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-0/2026-12-18-154735-8c8fb3 (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_offset_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_0.shows(&[
@@ -339,6 +354,7 @@ fn recorded_atmosphere_offset_0() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-0-5/2026-12-18-154744-84cce4 (studio-automation, take
 /// 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_offset_0_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_0_5.shows(&[
@@ -360,6 +376,7 @@ fn recorded_atmosphere_offset_0_5() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-1/2026-12-18-154752-5c2324 (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_offset_1() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_1.shows(&[
@@ -381,6 +398,7 @@ fn recorded_atmosphere_offset_1() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-haze-0/2026-12-18-154711-6db006 (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_haze_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_HAZE_0.shows(&[
@@ -402,6 +420,7 @@ fn recorded_atmosphere_haze_0() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-haze-2-5/2026-12-18-154727-f9a8e8 (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 9 differ: [1557,839] [111.0, 135.4, 152.0], Studio [109.0625, 134.0, 149.0]"]
 #[test]
 fn recorded_atmosphere_haze_2_5() {
@@ -424,6 +443,7 @@ fn recorded_atmosphere_haze_2_5() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-haze-10/2026-12-18-154719-a87fab (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_haze_10() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_HAZE_10.shows(&[
@@ -445,6 +465,7 @@ fn recorded_atmosphere_haze_10() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-0/2026-12-18-143213-f02d19 and 2026-12-18-160347-cbf95b
 /// (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 9 differ: [1557,839] [113.0, 142.0, 159.0], Studio [111.875, 141.0, 156.875]"]
 #[test]
 fn recorded_atmosphere_glare_0() {
@@ -467,6 +488,7 @@ fn recorded_atmosphere_glare_0() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-5/2026-12-18-154703-fd6cff (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_glare_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_5.shows(&[
@@ -488,6 +510,7 @@ fn recorded_atmosphere_glare_5() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-10/2026-12-18-154655-a588ec (studio-automation, take 1
 /// read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 9 differ: [1366,839] [191.1, 199.4, 207.4], Studio [190.1875, 198.375, 205.125]"]
 #[test]
 fn recorded_atmosphere_glare_10() {
@@ -510,6 +533,7 @@ fn recorded_atmosphere_glare_10() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-color-red/2026-12-18-143213-5b9775 and
 /// 2026-12-18-160436-dd027b (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_atmosphere_color_red() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_COLOR_RED.shows(&[
@@ -531,6 +555,7 @@ fn recorded_atmosphere_color_red() {
 /// Recording: automation/3d-light/audit-atmosphere-atmosphere-decay-blue/2026-12-18-143213-32e4d7 and
 /// 2026-12-18-160427-078d9a (studio-automation, take 1 read).
 /// Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 3 of 9 differ: [1748,839] [169.0, 193.0, 243.4], Studio [166.125, 191.0, 243.0]; [1938,839] [184.8, 210.5, 247.4], Studio [176.8125, 205.4375, 246.25]"]
 #[test]
 fn recorded_atmosphere_decay_blue() {
@@ -553,6 +578,7 @@ fn recorded_atmosphere_decay_blue() {
 /// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
 /// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-0-90-0/2026-12-18-154832-87675d and
 /// 2026-12-18-162523-ab89d2 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_skyboxorientation_0_90_0() {
 	SKY_SKYBOXORIENTATION_0_90_0.shows(&[
@@ -569,6 +595,7 @@ fn recorded_sky_skyboxorientation_0_90_0() {
 /// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
 /// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-45-0-0/2026-12-18-154840-b0bbc8 and
 /// 2026-12-18-162515-5e3031 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_sky_skyboxorientation_45_0_0() {
 	SKY_SKYBOXORIENTATION_45_0_0.shows(&[
@@ -586,6 +613,7 @@ fn recorded_sky_skyboxorientation_45_0_0() {
 /// right, +18 up of the view's middle. Recording:
 /// automation/3d-light/audit-clouds-clouds-cover-0-3/2026-12-18-161039-3905f0 and 2026-12-18-165208-be3e2f
 /// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[ignore = "known failing: 1 of 6 differ: [901,606] [85.0, 168.0, 203.0], Studio [121.625, 183.625, 209.6875]"]
 #[test]
 fn recorded_clouds_cover_0_3() {
@@ -605,6 +633,7 @@ fn recorded_clouds_cover_0_3() {
 /// degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees right,
 /// +18 up of the view's middle. Recording: automation/3d-light/audit-clouds-clouds-cover-1/2026-12-18-161055-e9811c and
 /// 2026-12-18-165152-7a168d (studio-automation, take 1 read). Needs Roblox's default sky from an install.
+/// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
 fn recorded_clouds_cover_1() {
 	CLOUDS_COVER_1.shows(&[

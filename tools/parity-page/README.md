@@ -46,6 +46,8 @@ without scripts; `page.js` only shows a tapped result square's line on a touch s
   constants were fitted on (`FITTED_ON`) decides nothing. A test known to differ goes in as `#[ignore = "known failing: <reason>"]`:
   the suite stays green and the page lists it as a miss with that reason. One that passes only through a value no accepted
   source backs goes in as `#[ignore = "pending Studio recording <probe>: <reason>"]`, a miss listed as not measured.
+  To keep a recorded regression test running while it awaits a new recording, add `Not measured: <reason>.` to
+  its doc comment and keep its `Decides` line. The case stays in the total once, even if it passes on a PC with an install.
   `not-rendered.json` names the sentences no renderer can show, each with its kind (networking, physics, performance
   advice, page text, localization or Studio editor behaviour, which is what Studio's tools do when inserting: `collect.mjs` refuses any
   other) and reason: the page lists them as not scored, outside the totals. A sentence a picture could show, however hard
