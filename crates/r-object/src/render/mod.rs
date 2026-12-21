@@ -980,6 +980,10 @@ pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
 	filter: (1.605, 0.832, 4.560),
 	reach: 587.5,
 };
+/// How far beyond a cascade's sphere towards the sun a part can cast into it, in studs. Studio 0.751 at level 21
+/// (studio-automation far-parts/20261221-214051): the last cubes to shadow the floor were 1,997 and 1,999 studs
+/// beyond the first two spheres, rounded here to 2,000. In a separate view of the third, the last was at 1,992.
+const SUN_CASTER_REACH: f32 = 2_000.0;
 const SUN_MSAA_VARIANCE: f32 = 0.091;
 /// The moments' warp over a cascade's depth (-1..1 across its sphere) and their least variance (of
 /// the warped depth squared): an occluder Δ studs in front of a receiver lets 1 / (1 + (Δ / L)²)
@@ -1076,7 +1080,7 @@ struct SunCascade {
 	center: Vec3,
 	radius: f32,
 	texels: u32,
-	/// World → the depth pass's clip space (the sphere's square, from beyond every caster)
+	/// World → the depth pass's clip space (the sphere's square, extended towards the sun)
 	view_proj: Mat4,
 	/// The depth pass's far plane and its eye's distance from the centre, towards the sun
 	far: f32,
@@ -1210,10 +1214,13 @@ static SUN_ATLAS_WHOLE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// edges within the reach read as 21's) less those whose sphere lies wholly past the level's reach, which no
 /// point takes.
 fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality) -> Vec<SunCascade> {
-	let (Some(reach), true, Some(bounds)) = (sun_reach(quality, environment), prepared.sun_shadows, prepared.bounds) else {
+	let (Some(reach), true) = (sun_reach(quality, environment), prepared.sun_shadows) else {
 		return Vec::new();
 	};
-	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, bounds, environment.shadow_softness, &tuned_sun_shadows().0);
+	// Camera framing can discard the floor as an outlier when most parts are parked far away. Every drawn
+	// surface can receive a shadow, including those that do not cast one.
+	let receivers = prepared.casters().draws.iter().map(|draw| draw.drawn_bounds);
+	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &tuned_sun_shadows().0);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
 }
@@ -1346,17 +1353,13 @@ pub(crate) fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 	}
 }
 
-/// The sun's cascades at `quality` for a camera whose spheres reach the scene's bounds.
-fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), softness: f32, quality: &SunShadowQuality) -> Vec<SunCascade> {
+/// The sun's cascades at `quality` whose spheres reach a receiver.
+fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterator<Item = culling::Bounds> + Clone, softness: f32, quality: &SunShadowQuality) -> Vec<SunCascade> {
 	let forward = -Vec3::from(camera.world.matrix3.z_axis).normalize();
 	// the frustum's corner: tan of the half field of view (vertical) times the diagonal
 	let corner = (camera.fov.to_radians() * 0.5).tan() * (1.0 + aspect * aspect).sqrt();
 	// (an orthographic view is as wide at every depth)
 	let across = |far: f32| (if camera.pull > 0.0 { camera.pull } else { far }) * corner;
-	let (min, max) = bounds;
-	let corners: Vec<Vec3> = (0..8)
-		.map(|index| Vec3::new(if index & 1 == 0 { min.x } else { max.x }, if index & 2 == 0 { min.y } else { max.y }, if index & 4 == 0 { min.z } else { max.z }))
-		.collect();
 	let up = if sun.y.abs() > SUN_AXIS_TURN { Vec3::Z } else { Vec3::Y };
 	let mut near = 0.0;
 	let mut cascades: Vec<SunCascade> = Vec::new();
@@ -1364,12 +1367,15 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 		let radius = across(far).max(Vec2::new(far - near, across(near)).length());
 		let center = camera.stand() + forward * far;
 		near = far;
-		// a sphere that misses the scene holds nothing, and none is picked after one holding it all
-		if center.clamp(min, max).distance(center) > radius {
+		// The shader picks the first sphere containing the point. Skip this map if every receiver misses
+		// the sphere (nearest point on its box) or fits in an earlier sphere (farthest corner).
+		let needed = receivers.clone().any(|bounds| {
+			let (at, extent) = bounds.center_extent();
+			let nearest = ((at - center).abs() - extent).max(Vec3::ZERO);
+			nearest.length_squared() <= radius * radius && !cascades.iter().any(|earlier| ((at - earlier.center).abs() + extent).length_squared() < earlier.radius * earlier.radius)
+		});
+		if !needed {
 			continue;
-		}
-		if cascades.iter().any(|earlier| corners.iter().all(|point| point.distance(earlier.center) < earlier.radius)) {
-			break;
 		}
 		let texels = quality.texels[index];
 		let (square, wider) = if index == 0 { SUN_FIRST_SQUARE } else { (1.0, 1.0) };
@@ -1385,8 +1391,9 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, bounds: (Vec3, Vec3), s
 		let snapped = axes.inverse().transform_vector3(Vec3::new((across.x / texel).round() * texel, (across.y / texel).round() * texel, across.z));
 		// (the filter's law holds for texels of the sphere's diameter)
 		let filter = SunCascade::blur(texel / square, softness, quality);
-		// the depth pass starts beyond every caster towards the sun
-		let reach = corners.iter().map(|point| (*point - center).dot(sun)).fold(radius, f32::max) + 1.0;
+		// A corner of the scene a billion studs away used to put the eye there too. At that depth f32 loses the
+		// separation between the floor and a block on it, even when the distant part casts no shadow.
+		let reach = radius + SUN_CASTER_REACH;
 		let far_plane = reach + radius + 1.0;
 		let view = Mat4::look_at_rh(snapped + sun * reach, snapped, up);
 		let projection = Mat4::orthographic_rh(-half, half, -half, half, 0.0, far_plane);

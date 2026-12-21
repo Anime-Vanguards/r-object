@@ -391,3 +391,38 @@ fn soft_lamp_pool_as_recorded() {
 
 static SOFT_LAMP_CORNER: Shot = Shot::installed("soft-lamp-corner", [0.01, 30.0, 0.0], [0.0, 0.0, 0.0], 60.0);
 static SOFT_LAMP_MIDDLE: Shot = Shot::installed("soft-lamp-middle", [0.01, 30.0, 0.0], [0.0, 0.0, 0.0], 60.0);
+
+/// A part parked a billion studs above the floor or along the sun leaves only the block's shadow. The 4x4 means
+/// at the shadow, block, open floor and the distant cube's projected centre agree in both views. Studio 0.751.0.7511587,
+/// ClockTime 14, GeographicLatitude 0, quality 21, studio-automation far-parts/20261221-213644 (far-1e9) and
+/// far-parts/20261221-213909 (distant), take 1 of two independent takes. Needs Roblox's default sky from an install.
+#[test]
+fn far_parts_shadow_the_floor_as_recorded() {
+	static ABOVE: Shot = Shot::installed_at("far-parts-far-1e9", [0.0, 14.0, -30.0], [0.0; 3], 50.0, (960, 540), 21);
+	static ALONG: Shot = Shot::installed_at("far-parts-distant", [0.0, 14.0, -30.0], [0.0; 3], 50.0, (960, 540), 21);
+	let points = [
+		([429, 263], [68.125, 67.6875, 69.625]),
+		([480, 252], [168.0, 30.0, 30.0]),
+		([652, 221], [173.125, 172.125, 175.0]),
+		([308, 221], [173.125, 172.0, 175.0]),
+		([480, 372], [173.375, 172.3125, 175.0]),
+		([600, 232], [173.1875, 172.125, 175.0]),
+	];
+	ABOVE.shows(&points);
+	ALONG.shows(&points);
+}
+
+/// The third cascade, held out from the first two that set SUN_CASTER_REACH. A grid of 5-stud cubes at different
+/// distances up the sun from their spots on the floor. The spots 12 and 24 studs either side of the projected
+/// limit, in order from near to far. Studio 0.751.0.7511587, quality 21, studio-automation far-parts/20261221-214051
+/// (plane3), two takes identical. Needs Roblox's default sky from an install.
+#[test]
+fn the_third_map_stops_casting_from_distant_cubes_as_recorded() {
+	static GRID: Shot = Shot::installed_at("far-parts-plane3", [0.0, 155.0, -0.01], [0.0; 3], 50.0, (960, 540), 21);
+	GRID.shows(&[
+		([346, 203], [71.125, 70.125, 72.1875]),
+		([547, 304], [71.125, 70.0625, 72.125]),
+		([346, 337], [175.0, 174.0, 177.0]),
+		([547, 203], [176.625, 175.5625, 178.0]),
+	]);
+}

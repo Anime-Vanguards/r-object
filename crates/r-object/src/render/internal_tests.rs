@@ -188,3 +188,69 @@ fn parts_share_the_box_of_their_cell() {
 	assert!(cluster(3).0.abs_diff_eq(Vec3::new(138.0, 30.0, 30.0), 1e-3));
 	assert!(cluster(4).1.abs_diff_eq(Vec3::new(34.0, 72.0, 34.0), 1e-3));
 }
+
+mod sun_shadow_tests {
+	use super::*;
+
+	/// A 256-stud floor with a 4-stud block on it, `posts` 1-stud posts in a ring 40 studs round it, and `far` 1-stud parts
+	/// parked (count, height, CastShadow) 2 studs apart along x, as a game parks pooled parts out of sight
+	/// (the recorded far-parts places, under the sun alone).
+	fn parked_scene(posts: u32, far: Option<(u32, f32, bool)>, block_casts: bool) -> Scene {
+		let mut model = ModelBuilder::new("FarParts");
+		let block = |name: &str, size: Vec3, at: Vec3, cast_shadow: bool| PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [163, 162, 165], material: 272, cast_shadow, ..Default::default() };
+		model.part(&block("Floor", Vec3::new(256.0, 2.0, 256.0), Vec3::new(0.0, -1.0, 0.0), true));
+		model.part(&block("Block", Vec3::splat(4.0), Vec3::new(0.0, 2.0, 0.0), block_casts));
+		for index in 1..=posts {
+			let angle = index as f32 / posts as f32 * std::f32::consts::TAU;
+			model.part(&block("Post", Vec3::ONE, Vec3::new(angle.cos() * 40.0, 0.5, angle.sin() * 40.0), true));
+		}
+		if let Some((count, height, cast_shadow)) = far {
+			for index in 1..=count {
+				model.part(&block("Far", Vec3::ONE, Vec3::new(index as f32 * 2.0, height, 0.0), cast_shadow));
+			}
+		}
+		Sun::lit(crate::scene::extract::extract(&model.into_document()))
+	}
+
+	/// A single parked part can stay in a small scene's bounds. So can three parked among twenty posts.
+	/// Neither should darken the block or cast bands across the floor, with or without CastShadow.
+	#[test]
+	fn parked_parts_leave_the_suns_shadows_unchanged() {
+		let sun = Sun::new();
+		let view = ViewRequest { width: 480, height: 270, camera: CameraSpec::LookAt { eye: [0.0, 14.0, -30.0], target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let draw = |scene: &Scene| sun.renderer.render(scene, std::slice::from_ref(&view)).unwrap().0.remove(0);
+		for posts in [0, 20] {
+			let plain = draw(&parked_scene(posts, None, true));
+			let unshadowed = draw(&parked_scene(posts, None, false));
+			assert!(plain.rgba != unshadowed.rgba, "the block must cast a visible shadow");
+			for far in [(1, 1e9, true), (1, 1e9, false), (3, 1e9, true), (3, 1e9, false), (1, 1e8, true), (1, 1e7, true), (1, 1e6, true)] {
+				let parked = draw(&parked_scene(posts, Some(far), true));
+				let apart = plain.rgba.as_chunks::<4>().0.iter().zip(parked.rgba.as_chunks::<4>().0).filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 1)).count();
+				assert_eq!(apart, 0, "{posts} posts and {far:?} parked (count, height, CastShadow): {apart} pixels differ from the scene without them by more than 1");
+			}
+		}
+	}
+
+	/// Even a part in the sun's column cannot stretch its depth range past where a shadow reaches the floor.
+	/// Check the matrices themselves so a scene that happens to round to the same colours still exercises the fit.
+	#[test]
+	fn distant_parts_cannot_move_the_suns_depth_passes() {
+		let camera = CameraSpec::LookAt { eye: [0.0, 14.0, -30.0], target: [0.0; 3], fov: 50.0 }.place(None, 480, 270);
+		let (low, high) = (Vec3::new(-128.0, -2.0, -128.0), Vec3::new(128.0, 4.0, 128.0));
+		let floor = culling::Bounds::new((low, high), Affine3A::IDENTITY);
+		let sun = environment::sun_direction(16.2, 38.0);
+		let fit = |boxes: &[culling::Bounds]| sun_cascades(&camera, 480.0 / 270.0, sun, boxes.iter().copied(), 0.2, &SUN_SHADOWS);
+		let plain = fit(&[floor]);
+		assert!(!plain.is_empty());
+		for point in [Vec3::Y * 1e9, sun * 1e9] {
+			let far = culling::Bounds::new((Vec3::splat(-0.5), Vec3::splat(0.5)), Affine3A::from_translation(point));
+			let parked = fit(&[far, floor]);
+			assert_eq!(parked.len(), plain.len());
+			for cascade in &plain {
+				let other = parked.iter().find(|other| other.index == cascade.index).unwrap();
+				assert_eq!(cascade.view_proj, other.view_proj);
+				assert_eq!((cascade.reach, cascade.far), (other.reach, other.far));
+			}
+		}
+	}
+}
