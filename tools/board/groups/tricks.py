@@ -239,5 +239,169 @@ def material_cases():
 	return out
 
 
+def backdrop():
+	"""A wall with a pattern on the side the camera sees, so what shows through a hidden thing can be told from the thing."""
+	return part(Size=v3(14, 9, 0.4), CFrame=cf(0, 4.5, -3), Color=c3(0.9, 0.9, 0.9), children=[inst("Texture", {"Face": e("NormalId.Back"),
+		"Texture": "rbxasset://textures/grid4.png", "StudsPerTileU": 2, "StudsPerTileV": 2})])
+
+
+def ball(d, at, **props):
+	return part(Shape=e("PartType.Ball"), Size=v3(d, d, d), CFrame=cf(*at), **props)
+
+
+def place_cases():
+	"""Set-ups places use: ForceField parts with no finite Transparency, hidden Glass round an object, Highlights kept on hidden Glass,
+	a Reflectance far past 1, and faint or one-sided selections."""
+	out = []
+	field = {"Material": e("Material.ForceField")}
+	for name, value in (("neg-inf", "-inf"), ("inf", "inf"), ("nan", "nan")):
+		out.append(case(f"caster-forcefield-t-{name}", scene="tricks", world=[floor(), caster(id_="C", **field), slab(id_="S", **field)],
+			cam=SHADOW_VIEW, special=[["C", "Transparency", value], ["S", "Transparency", value]]))
+	for t in (-10, -1000, -1e10, -1e38):
+		out.append(case(f"caster-forcefield-t-{t:g}", world=[floor(), caster(Transparency=t, **field), slab(Transparency=t, **field)],
+			cam=SHADOW_VIEW))
+	glass = {"Material": e("Material.Glass")}
+	inside = ball(2, (0, 1, 0), Transparency=0.1, Color=c3(0.9, 0.5, 0.2))
+	solid = ball(2, (0, 1, 0), Color=c3(0.9, 0.5, 0.2))
+	cloak = lambda t: part(Size=v3(2, 5.5, 2), CFrame=cf(0, 3, 0), Transparency=t, **glass)
+	for name, world in (("cloak", [inside, cloak(1)]), ("cloak-solid-ball", [solid, cloak(1)]), ("cloak-glass-t-0.5", [inside, cloak(0.5)]),
+			("cloak-no-glass", [inside])):
+		out.append(case(name, world=[floor(), backdrop()] + world, cam=BALL_VIEW))
+	# the largest Transparency below 1 a part can hold: the Glass is as good as clear, and still drawn
+	under = 0.9999999403953552
+	for name, world in (("cloak-just-under-1", [inside, cloak(under)]), ("cloak-just-under-1-solid-ball", [solid, cloak(under)])):
+		out.append(case(name, world=[floor(), backdrop()] + world, cam=BALL_VIEW))
+	for t in (1, 2, 10):
+		out.append(case(f"highlit-glass-t-{t}", world=[floor(), backdrop(), ball(2.4, (0, 2, 0), Transparency=t, Color=c3(1, 1, 1), id_="T", **glass),
+			inst("Highlight", {"Adornee": ref("T"), "FillColor": c3(1, 1, 1), "FillTransparency": 6666, "OutlineTransparency": 1})], cam=BALL_VIEW))
+	out.append(case("highlit-glass-t-2-fill-1", world=[floor(), backdrop(), ball(2.4, (0, 2, 0), Transparency=2, Color=c3(1, 1, 1), id_="T", **glass),
+		inst("Highlight", {"Adornee": ref("T"), "FillTransparency": 1, "OutlineTransparency": 1})], cam=BALL_VIEW))
+	out.append(case("highlit-part-fill-6666", world=[floor(), backdrop(), ball(2.4, (0, 2, 0), Color=c3(0.4, 0.6, 0.4), id_="T"),
+		inst("Highlight", {"Adornee": ref("T"), "FillColor": c3(1, 1, 1), "FillTransparency": 6666, "OutlineTransparency": 1})], cam=BALL_VIEW))
+	green = c3(0.43, 1, 0.27)
+	for r in (1, 2, 10, 666):
+		out.append(case(f"mirror-{r}", world=[floor(), backdrop(), ball(2.4, (0, 2, 0), Reflectance=r, Color=green)], cam=BALL_VIEW))
+	out.append(case("mirror-666-white", world=[floor(), backdrop(), ball(2.4, (0, 2, 0), Reflectance=666, Color=c3(1, 1, 1))], cam=BALL_VIEW))
+	out.append(case("mirror-666-block", world=[floor(), backdrop(), part(Size=v3(2.4, 2.4, 2.4), CFrame=cf(0, 2, 0, 20, 30, 0), Reflectance=666,
+		Color=green)], cam=BALL_VIEW))
+	out.append(case("mirror-666-glass", world=[floor(), backdrop(), ball(2.4, (0, 2, 0), Reflectance=666, Color=green, **glass)], cam=BALL_VIEW))
+	target = box((0, 1, 0), "T")
+	out.append(case("selbox-faint-black", world=[floor(), target, inst("SelectionBox", {"Adornee": ref("T"), "Color3": c3(0, 0, 0),
+		"LineThickness": 0.01, "Transparency": 0.8, "SurfaceTransparency": 1})], cam=ADORN_VIEW))
+	one = ball(1, (0, 1.5, 0), Color=c3(0.64, 0.64, 0.64), id_="T")
+	for name, props in (("surface-only", {"SurfaceTransparency": 0, "Transparency": 1}), ("outline-only", {"SurfaceTransparency": 1, "Transparency": 0})):
+		out.append(case(f"selsphere-{name}", world=[floor(), one, inst("SelectionSphere", {"Adornee": ref("T"), **props})], cam=ADORN_VIEW))
+	return out
+
+
+BODY = {"Torso": ((2, 2, 1), (0, 3, 0)), "Left Arm": ((1, 2, 1), (-1.5, 3, 0)), "Right Arm": ((1, 2, 1), (1.5, 3, 0)),
+	"Left Leg": ((1, 2, 1), (-0.5, 1, 0)), "Right Leg": ((1, 2, 1), (0.5, 1, 0))}
+
+
+def wearer(texture=None, face=FACE, humanoid=True, body_colors=False, neck=False, description=False, built_in=False):
+	"""An R6 character whose head is a SpecialMesh of a head file, with a texture and a face Decal where given."""
+	skin, kids = c3(0.85, 0.35, 0.3), []
+	mesh = {"MeshType": e("MeshType.Head")} if built_in else {"MeshType": e("MeshType.FileMesh"), "MeshId": "rbxasset://avatar/heads/headA.mesh"}
+	if texture:
+		mesh["TextureId"] = texture
+	kids.append(inst("SpecialMesh", mesh))
+	if face:
+		kids.append(inst("Decal", {"Name": "face", "Face": e("NormalId.Front"), "Texture": face}))
+	plastic = {"Color": skin, "Material": e("Material.Plastic")}
+	parts = [part(Name="Head", Size=v3(2, 1, 1), CFrame=cf(0, 4.5, 0), children=kids, **plastic)]
+	parts += [part(Name=name, Size=v3(*size), CFrame=cf(*at), **plastic) for name, (size, at) in BODY.items()]
+	if humanoid:
+		parts.append(part(Name="HumanoidRootPart", Size=v3(2, 2, 1), CFrame=cf(0, 3, 0), Transparency=1, CanCollide=False))
+		parts.append(inst("Humanoid", {"RigType": e("HumanoidRigType.R6"), "DisplayDistanceType": e("HumanoidDisplayDistanceType.None")},
+			[inst("HumanoidDescription", {})] if description else None))
+	if body_colors:
+		parts.append(inst("BodyColors", dict((k, c3(0.97, 0.97, 0.97)) for k, _ in WHITE)))
+	if neck:
+		parts[1]["children"] = (parts[1].get("children") or []) + [inst("Motor6D", {"Name": "Neck", "Part0": ref("WT"), "Part1": ref("WH"),
+			"C0": cf(0, 1, 0), "C1": cf(0, -0.5, 0)})]
+		parts[0]["id"], parts[1]["id"] = "WH", "WT"
+	return inst("Model", {"Name": "Wearer"}, parts)
+
+
+def head_cases():
+	"""A head's own texture with alpha under a face Decal: whose colour shows where the texture is see-through, and whether the face does."""
+	out = []
+	for name, spec in (("gradient", {"texture": "rbxasset://textures/gradient.png"}), ("sparkle", {"texture": "rbxasset://textures/sparkle.png"}),
+			("circle", {"texture": CIRCLE}), ("grid", {"texture": "rbxasset://textures/grid4.png"}), ("none", {}),
+			("gradient-no-face", {"texture": "rbxasset://textures/gradient.png", "face": None}),
+			("gradient-no-humanoid", {"texture": "rbxasset://textures/gradient.png", "humanoid": False}),
+			("body-colors", {"body_colors": True}), ("body-colors-gradient", {"texture": "rbxasset://textures/gradient.png", "body_colors": True}),
+			("neck", {"neck": True}), ("body-colors-no-humanoid", {"body_colors": True, "humanoid": False}),
+			("description", {"description": True}), ("description-body-colors", {"description": True, "body_colors": True, "neck": True}),
+			("description-built-in", {"description": True, "built_in": True})):
+		out.append(case(f"head-mesh-texture-{name}", world=[floor(), wearer(**spec)], cam=camera((1.2, 4.9, -3.2), (0, 4.5, 0), 40)))
+	# a SpecialMesh tagged NoFace (CollectionService) on a Humanoid's Head, untagged beside it, and tagged without a Humanoid, as a
+	# place file of my own (the board writes no tags): places/no-face-tag.rbxlx, written by a script, no scripts in it
+	out.append(case("head-mesh-no-face-tag", place_file="no-face-tag.rbxlx", cam=camera((0, 3.6, -13), (0, 3.2, 0), 45)))
+	# and the tagged mesh under a Decal named logo, under a Texture, and as a built-in Head (no-face-tag-2.rbxlx)
+	out.append(case("head-mesh-no-face-tag-2", place_file="no-face-tag-2.rbxlx", cam=camera((0, 3.6, -13), (0, 3.2, 0), 45)))
+	return out
+
+
+def bar_cases():
+	"""What lights a SurfaceSelection's bars: the same selection inside its part or beside it, under other suns."""
+	out = []
+	low = lighting(ClockTime=14.5, GeographicLatitude=0, Ambient=c3(0.2745, 0.2745, 0.2745), OutdoorAmbient=c3(0.2745, 0.2745, 0.2745), Brightness=3)
+	for name, inside, light, props in (("in-part", True, None, {}), ("in-part-sun", True, low, {}), ("sun", False, low, {}), ("night", False, NIGHT, {}),
+			("in-part-night", True, NIGHT, {}), ("default-color", True, low, {"Color3": None})):
+		p = {"Adornee": ref("T"), "TargetSurface": e("NormalId.Top"), "Color3": c3(0.05, 0.4, 0.75), **props}
+		selection = inst("SurfaceSelection", {k: v for k, v in p.items() if v is not None})
+		target = part(Size=v3(3, 1, 1.5), CFrame=cf(0, 1, 0), Color=c3(0.85, 0.85, 0.85), id_="T", children=[selection] if inside else None)
+		out.append(case(f"surfacesel-{name}", world=[floor(), target] + ([] if inside else [selection]), light=light, cam=ADORN_VIEW))
+	return out
+
+
+def mixed_cases():
+	"""A SurfaceSelection beside a SelectionSphere (the place's bars are one shade a face while its spheres are there): seen from
+	three sides, turned, and with the sphere hidden, see-through or far away."""
+	out = []
+	blue, cyan = c3(0.05, 0.4, 0.75), c3(0, 0.8, 1)
+	def world(face="Front", turn=0, sphere=None, ball_at=(-3, 1.5, 0)):
+		target = part(Size=v3(3, 1, 1.5), CFrame=cf(0, 1, 0, 0, turn, 0), Color=c3(0.85, 0.85, 0.85), id_="T")
+		ball = part(Shape=e("PartType.Ball"), Size=v3(1.5, 1.5, 1.5), CFrame=cf(*ball_at), Color=c3(0.85, 0.85, 0.85), id_="B")
+		out = [floor(), target, ball, inst("SurfaceSelection", {"Adornee": ref("T"), "TargetSurface": e(f"NormalId.{face}"), "Color3": blue})]
+		if sphere is not False:
+			out.append(inst("SelectionSphere", {"Adornee": ref("B"), "SurfaceColor3": cyan, "SurfaceTransparency": 0, "Color3": cyan, **(sphere or {})}))
+		return out
+	views = {"": ADORN_VIEW, "-left": camera((-6, 3, 6), (0, 1, 0), 50), "-high": camera((2, 8, 5), (0, 1, 0), 50)}
+	for face in ("Front", "Top"):
+		for view, cam in views.items():
+			out.append(case(f"surfacesel-sphere-{face}{view}", world=world(face), cam=cam))
+		out.append(case(f"surfacesel-no-sphere-{face}", world=world(face, sphere=False), cam=ADORN_VIEW))
+	out.append(case("surfacesel-sphere-turned", world=world("Front", turn=40), cam=ADORN_VIEW))
+	out.append(case("surfacesel-sphere-hidden", world=world("Front", sphere={"Visible": False}), cam=ADORN_VIEW))
+	out.append(case("surfacesel-sphere-see-through", world=world("Front", sphere={"Transparency": 1, "SurfaceTransparency": 1}), cam=ADORN_VIEW))
+	out.append(case("surfacesel-sphere-far", world=world("Front", ball_at=(0, 1.5, 300)), cam=ADORN_VIEW))
+	# the sphere made before the selection, as the place's are stored
+	for face in ("Front", "Top"):
+		w = world(face)
+		out.append(case(f"surfacesel-after-sphere-{face}", world=w[:3] + [w[4], w[3]], cam=ADORN_VIEW))
+	return out
+
+
+def haze_cases():
+	"""What a light blacks out, seen through an Atmosphere's haze and through fog."""
+	black = inst("SpotLight", {"Range": 14, "Brightness": 5, "Angle": 60, "Face": e("NormalId.Bottom"), "Color": c3(-1, -1, -1)})
+	world = [floor(), part(Size=v3(1, 3, 1), CFrame=cf(1.5, 1.5, -1)), lamp(black)]
+	haze = inst("Atmosphere", {"Density": 0.5, "Haze": 2}, parent="Lighting")
+	return [case("spot-color-negative-haze", world=world + [haze], cam=LIGHT_VIEW),
+		case("spot-color-negative-fog", world=world, light=lighting(FogStart=0, FogEnd=40, FogColor=c3(0.7, 0.75, 0.8)), cam=LIGHT_VIEW)]
+
+
+def side_cases():
+	"""Glass a Highlight keeps past Transparency 1, away from the picture's middle: which way it moves the wall behind it."""
+	out = []
+	for t, (x, y) in ((1.5, (-3, 3.2)), (2, (-3, 3.2)), (2, (3, 1.2)), (3, (3, 3.2))):
+		out.append(case(f"highlit-glass-t-{t}-{'left' if x < 0 else 'right'}", world=[floor(), backdrop(), ball(2.4, (x, y, 0), Transparency=t, Color=c3(1, 1, 1),
+			id_="T", Material=e("Material.Glass")), inst("Highlight", {"Adornee": ref("T"), "FillTransparency": 1, "OutlineTransparency": 1})], cam=BALL_VIEW))
+	return out
+
+
 def cases():
-	return shadow_cases() + light_cases() + face_cases() + adorn_cases() + material_cases()
+	return (shadow_cases() + light_cases() + face_cases() + adorn_cases() + material_cases() + place_cases() + head_cases() +
+		bar_cases() + mixed_cases() + haze_cases() + side_cases())
