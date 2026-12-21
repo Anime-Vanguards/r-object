@@ -88,9 +88,7 @@ fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
 // A = max(0, 1 - strength mean(max(0, v^.n - bias) (f^2 + tail (1 - |P - C|^4 / reach^4) (1 - f)^2 (1 - r / R)))), f = 1 - |P - C|^2 / range^2,
 // r the sample's distance from the pixel and R the disk's radius,
 // each bracket at least 0, faded out with the view depth.
-@fragment
-fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let pixel = vec2<i32>(input.clip.xy);
+fn ao_disk(pixel: vec2<i32>, samples: i32) -> vec4<f32> {
 	let size = vec2<i32>(textureDimensions(half_depths));
 	let surface = textureLoad(half_depths, pixel, 0).x;
 	if (surface <= 0.0) {
@@ -110,8 +108,8 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// averages the turns
 	let turn = fract(52.9829189 * fract(0.06711056 * f32(pixel.x) + 0.00583715 * f32(pixel.y))) * 6.2831853;
 	var sum = 0.0;
-	for (var i = 0; i < SAMPLES; i++) {
-		let radius = sqrt((f32(i) + 0.5) / f32(SAMPLES)) * ao.right.w;
+	for (var i = 0; i < samples; i++) {
+		let radius = sqrt((f32(i) + 0.5) / f32(samples)) * ao.right.w;
 		let angle = f32(i) * 2.3999632 + turn;
 		let q = pixel + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
 		if (any(q < vec2<i32>(0)) || any(q >= size)) {
@@ -130,14 +128,21 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		// (fading out across the disk: a far occluder darkens most beside its edge)
 		sum += max(0.0, dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12)) - ao.params.w) * (falloff * falloff + ao.tail.x * far * far * (1.0 - radius / ao.right.w));
 	}
-	let a = max(0.0, 1.0 - ao.up.w * sum / f32(SAMPLES));
+	let a = max(0.0, 1.0 - ao.up.w * sum / f32(samples));
 	return vec4<f32>(1.0 - fade * (1.0 - a), 0.0, 0.0, 1.0);
 }
 
-// The half-resolution results blurred: the mean of the 5 x 5 round each, of those near its view depth
 @fragment
-fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let pixel = vec2<i32>(input.clip.xy);
+fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	return ao_disk(vec2<i32>(input.clip.xy), SAMPLES);
+}
+
+@fragment
+fn fs_ao_mobile(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	return ao_disk(vec2<i32>(input.clip.xy), 8);
+}
+
+fn ao_blur_radius(pixel: vec2<i32>, reach: i32) -> vec4<f32> {
 	let surface = textureLoad(half_depths, pixel, 0).x;
 	if (surface <= 0.0) {
 		return vec4<f32>(1.0);
@@ -147,8 +152,8 @@ fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
 	var sum = 0.0;
 	var weights = 0.0;
-	for (var dy = -2; dy <= 2; dy++) {
-		for (var dx = -2; dx <= 2; dx++) {
+	for (var dy = -reach; dy <= reach; dy++) {
+		for (var dx = -reach; dx <= reach; dx++) {
 			let offset = vec2<i32>(dx, dy);
 			let q = clamp(pixel + offset, vec2<i32>(0), last);
 			let d = textureLoad(half_depths, q, 0).x;
@@ -160,6 +165,18 @@ fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		}
 	}
 	return vec4<f32>(sum / weights, 0.0, 0.0, 1.0);
+}
+
+// The half-resolution results blurred: the mean of the 5 x 5 round each, of those near its view depth
+@fragment
+fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	return ao_blur_radius(vec2<i32>(input.clip.xy), 2);
+}
+
+// 3 x 3 bilateral blur for the mobile path (9 taps instead of 25).
+@fragment
+fn fs_ao_blur_mobile(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	return ao_blur_radius(vec2<i32>(input.clip.xy), 1);
 }
 
 // A pixel's occlusion: of the four half-resolution results round it, bilinearly, each over the difference between its

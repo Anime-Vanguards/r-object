@@ -713,21 +713,24 @@ pub(crate) fn mobile_fast_from_env() -> bool {
 /// The texture flags `fs_opaque_simple` draws as `fs_opaque` does: maps, a material's tiling, vertex colours, how its
 /// normal maps and colours are stored, and a texture's alpha where it is ignored. A draw with any other flag (one
 /// added later too) draws with the full shader.
-const SIMPLE_OPAQUE_FLAGS: u32 = TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_VERTEX_COLOR | TEX_VERTEX_TINT | TEX_NORMAL_DXT5NM | TEX_NORMAL_RG | TEX_SRGB | TEX_ALPHA_IGNORED;
+const SIMPLE_OPAQUE_FLAGS: u32 = TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL | TEX_VERTEX_COLOR | TEX_VERTEX_TINT | TEX_NORMAL_DXT5NM | TEX_NORMAL_RG | TEX_SRGB | TEX_ALPHA_IGNORED | TEX_ALPHA_TINTMASK;
 
 /// Whether `fs_opaque_simple` draws an opaque instance as `fs_opaque` would (within the render test's bounds,
 /// `mobile_tests`): standard shading, or Neon without maps (its full branch applies them first); only
-/// [`SIMPLE_OPAQUE_FLAGS`]; no surface types (studs and the rest, a SpecialMesh's too: the lean shader reads no
-/// surface atlas); no Reflectance, far tiling, Foil lobe or detail normals.
+/// [`SIMPLE_OPAQUE_FLAGS`]; no Reflectance, far tiling, Foil lobe or detail normals.
 fn is_simple_opaque(instance: &InstanceData) -> bool {
-	let [shading, textures, surfaces, _] = instance.flags;
+	let [shading, textures, _, _] = instance.flags;
 	let maps = textures & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS) != 0;
 	let shaded = match shading {
 		materials::SHADING_STANDARD => true,
 		materials::SHADING_NEON => !maps,
 		_ => false,
 	};
-	shaded && textures & !SIMPLE_OPAQUE_FLAGS == 0 && surfaces == 0 && instance.params[2] == 0.0 && instance.texture[0] == 0.0 && instance.lobe[0] == 0.0 && instance.lobe[2] == 0.0
+	shaded && textures & !SIMPLE_OPAQUE_FLAGS == 0 && instance.params[2] == 0.0 && instance.texture[0] == 0.0 && instance.lobe[0] == 0.0 && instance.lobe[2] == 0.0
+}
+
+fn is_plain_opaque(instance: &InstanceData) -> bool {
+	is_simple_opaque(instance) && instance.flags[2] == 0 && (instance.flags[1] & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL)) == 0
 }
 
 /// Whether a view's opaque parts can draw with `fs_opaque_simple` (those [`is_simple_opaque`], their bounding spheres
@@ -1159,12 +1162,36 @@ static SUN_ATLAS_WHOLE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// (or `RObjectNoSunShadowMaps` says so), else 21's (splits, texels and filter below 21 not measured: the client's
 /// edges within the reach read as 21's) less those whose sphere lies wholly past the level's reach, which no
 /// point takes.
-fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality) -> Vec<SunCascade> {
+fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality, mobile_fast: bool) -> Vec<SunCascade> {
 	let (Some(reach), true, Some(bounds)) = (sun_reach(quality, environment), prepared.sun_shadows, prepared.bounds) else {
 		return Vec::new();
 	};
 	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, bounds, environment.shadow_softness, &tuned_sun_shadows().0);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
+	// On the mobile path, when one cascade covers the entire scene, anchor it on the scene's center
+	// (keeping the same radius, texel size and blur sigma) so orbit/camera clips reuse the shadow atlas.
+	if mobile_fast && cascades.len() == 1 {
+		let (min, max) = bounds;
+		let bounds_center = (min + max) * 0.5;
+		let bounds_radius = (max - min).length() * 0.5;
+		let cascade = &mut cascades[0];
+		if bounds_radius + 0.5 < cascade.radius {
+			let sun = prepared.sun_direction;
+			let up = if sun.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+			let texel = cascade.texel();
+			let axes = Mat4::look_at_rh(Vec3::ZERO, -sun, up);
+			let across = axes.transform_vector3(bounds_center);
+			let snapped = axes.inverse().transform_vector3(Vec3::new((across.x / texel).round() * texel, (across.y / texel).round() * texel, across.z));
+			let reach_dist = cascade.radius + 1.0;
+			let far_plane = reach_dist + cascade.radius + 1.0;
+			let view = Mat4::look_at_rh(snapped + sun * reach_dist, snapped, up);
+			let projection = Mat4::orthographic_rh(-cascade.radius, cascade.radius, -cascade.radius, cascade.radius, 0.0, far_plane);
+			cascade.center = bounds_center;
+			cascade.view_proj = projection * view;
+			cascade.reach = reach_dist;
+			cascade.far = far_plane;
+		}
+	}
 	cascades
 }
 
@@ -2585,6 +2612,8 @@ struct DrawItem {
 	occludes: bool,
 	/// Eligible for the lean mobile opaque pipeline (`fs_opaque_simple`).
 	simple_opaque: bool,
+	/// Eligible for the untextured lean mobile opaque pipeline (`fs_opaque_plain`).
+	plain_opaque: bool,
 }
 
 impl DrawItem {
@@ -2649,8 +2678,9 @@ impl DrawItem {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct DrawFamilies {
 	opaque: [bool; 2],
-	/// of the opaque parts, those `fs_opaque_simple` can draw ([`is_simple_opaque`]), and the rest
+	/// of the opaque parts, those `fs_opaque_simple` / `fs_opaque_plain` can draw, and the rest
 	simple_opaque: [bool; 2],
+	plain_opaque: [bool; 2],
 	full_opaque: [bool; 2],
 	occluding: [bool; 2],
 	covered: [bool; 2],
@@ -2673,7 +2703,8 @@ impl DrawFamilies {
 				families.decals[draw.mesh.bind.is_some() as usize] |= !draw.transparent;
 			} else if !draw.transparent {
 				families.opaque[side] = true;
-				families.simple_opaque[side] |= draw.simple_opaque;
+				families.plain_opaque[side] |= draw.plain_opaque;
+				families.simple_opaque[side] |= draw.simple_opaque && !draw.plain_opaque;
 				families.full_opaque[side] |= !draw.simple_opaque;
 				families.occluding[side] |= draw.occludes;
 			} else if (!draw.highlight_only || draw.glass) && !(coverage && draw.write_depth) {
@@ -2691,10 +2722,11 @@ impl DrawFamilies {
 		// (`flag`: the double-sided parts', or the decals' on posed skinned meshes)
 		for (index, flag) in [false, true].into_iter().enumerate() {
 			let depth_cutout = if samples > 1 { Key::SceneDepthCoverage(flag) } else { Key::SceneDepthCutout(flag) };
-			let (simple, full) = if lean_opaque { (self.simple_opaque[index], self.full_opaque[index]) } else { (false, self.opaque[index]) };
+			let (plain, simple, full) = if lean_opaque { (self.plain_opaque[index], self.simple_opaque[index], self.full_opaque[index]) } else { (false, false, self.opaque[index]) };
 			let of_side = [
 				(full, Key::Opaque(samples, flag)),
 				(simple, Key::OpaqueSimple(samples, flag)),
+				(plain, Key::OpaquePlain(samples, flag)),
 				(self.covered[index], Key::Coverage(samples, flag)),
 				(self.glass[index], Key::Glass(samples, flag)),
 				(self.blended[index], Key::Transparent(samples, flag)),
@@ -3680,6 +3712,11 @@ impl Renderer {
 		let white = GpuTexture::solid(&gpu, "white", [255, 255, 255, 255], TextureUse::Color);
 		let normal = GpuTexture::solid(&gpu, "flat normal", [128, 128, 255, 255], TextureUse::Data);
 		let black = GpuTexture::solid(&gpu, "black", [0, 0, 0, 255], TextureUse::Data);
+		// On mobile (Mali-G71), 16x anisotropic filtering and trilinear cubemap filtering multiply
+		// texture fetch cycles; disabling anisotropy and using nearest mip selection preserves visual
+		// parity on 720p turntables while cutting fragment texture stalls.
+		let aniso = if cfg!(target_os = "android") { 1 } else { ANISOTROPY };
+		let linear_mip = if cfg!(target_os = "android") { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
 		let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
 			label: Some("material"),
 			address_mode_u: wgpu::AddressMode::Repeat,
@@ -3687,7 +3724,7 @@ impl Renderer {
 			mag_filter: wgpu::FilterMode::Linear,
 			min_filter: wgpu::FilterMode::Linear,
 			mipmap_filter: wgpu::FilterMode::Linear,
-			anisotropy_clamp: ANISOTROPY,
+			anisotropy_clamp: aniso,
 			..Default::default()
 		});
 		let clamped_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -3697,7 +3734,7 @@ impl Renderer {
 			mag_filter: wgpu::FilterMode::Linear,
 			min_filter: wgpu::FilterMode::Linear,
 			mipmap_filter: wgpu::FilterMode::Linear,
-			anisotropy_clamp: ANISOTROPY,
+			anisotropy_clamp: aniso,
 			..Default::default()
 		});
 		let own_samplers = [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge].map(|mode| {
@@ -3715,7 +3752,7 @@ impl Renderer {
 			label: Some("linear"),
 			mag_filter: wgpu::FilterMode::Linear,
 			min_filter: wgpu::FilterMode::Linear,
-			mipmap_filter: wgpu::FilterMode::Linear,
+			mipmap_filter: linear_mip,
 			..Default::default()
 		});
 		let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -5846,6 +5883,29 @@ impl Renderer {
 	fn upload_environment_halves(&self, data: EnvironmentUpload<'_>) -> EnvironmentMaps {
 		let EnvironmentUpload { sky_size, sky_halves, chain_size, specular_levels, faded_chain, images, sh, cube_light, haze } = data;
 		let device = &self.gpu.device;
+		// Pack RGBA16F cubemaps into Rg11b10Ufloat on mobile_fast (4 bytes/texel vs 8 bytes/texel,
+		// halving cubemap texture bandwidth and doubling L1 texture cache capacity on Mali-G71).
+		let pack_r11g11b10 = |halves: &[u16]| -> Vec<u32> {
+			let f11 = |h: u16| -> u32 {
+				if (h & 0x8000) != 0 { 0 } else if (h & 0x7C00) == 0x7C00 { 0x7BF } else { ((h as u32 + 8) >> 4).min(0x7BF) }
+			};
+			let f10 = |h: u16| -> u32 {
+				if (h & 0x8000) != 0 { 0 } else if (h & 0x7C00) == 0x7C00 { 0x3DF } else { ((h as u32 + 16) >> 5).min(0x3DF) }
+			};
+			halves.chunks_exact(4).map(|c| f11(c[0]) | (f11(c[1]) << 11) | (f10(c[2]) << 22)).collect()
+		};
+		let (cube_format, texel_bytes): (wgpu::TextureFormat, u32) = if self.mobile_fast {
+			(pipelines::MOBILE_HDR_FORMAT, 4)
+		} else {
+			(wgpu::TextureFormat::Rgba16Float, 8)
+		};
+		let sky_packed;
+		let sky_bytes: &[u8] = if self.mobile_fast {
+			sky_packed = pack_r11g11b10(sky_halves);
+			bytemuck::cast_slice(&sky_packed)
+		} else {
+			bytemuck::cast_slice(sky_halves)
+		};
 		let sky_texture = self.gpu.create_texture_with_data(
 			&wgpu::TextureDescriptor {
 				label: Some("sky"),
@@ -5853,12 +5913,12 @@ impl Renderer {
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
-				format: wgpu::TextureFormat::Rgba16Float,
+				format: cube_format,
 				usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
 				view_formats: &[],
 			},
 			wgpu::util::TextureDataOrder::LayerMajor,
-			bytemuck::cast_slice(sky_halves),
+			sky_bytes,
 		);
 		let upload_chain = |base_size: u32, chain: &[(u32, Vec<u16>)]| -> wgpu::Texture {
 			let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -5867,15 +5927,22 @@ impl Renderer {
 				mip_level_count: chain.len() as u32,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
-				format: wgpu::TextureFormat::Rgba16Float,
+				format: cube_format,
 				usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
 				view_formats: &[],
 			});
 			for (level, (size, halves)) in chain.iter().enumerate() {
+				let packed;
+				let bytes: &[u8] = if self.mobile_fast {
+					packed = pack_r11g11b10(halves);
+					bytemuck::cast_slice(&packed)
+				} else {
+					bytemuck::cast_slice(halves)
+				};
 				self.gpu.write_texture(
 					wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-					bytemuck::cast_slice(halves),
-					wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*size * 8), rows_per_image: Some(*size) },
+					bytes,
+					wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*size * texel_bytes), rows_per_image: Some(*size) },
 					wgpu::Extent3d { width: *size, height: *size, depth_or_array_layers: 6 },
 				);
 			}
@@ -5885,7 +5952,7 @@ impl Renderer {
 		let faded_texture = faded_chain.map(|(size, chain)| upload_chain(size, chain));
 		let cube_view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
 		let image_bytes = images.as_ref().map_or(0, |images| images.bytes);
-		let chain_bytes = (chain_size * chain_size * 6 * 8 * 4 / 3) as u64 * if faded_texture.is_some() { 2 } else { 1 };
+		let chain_bytes = (chain_size * chain_size * 6 * texel_bytes * 4 / 3) as u64 * if faded_texture.is_some() { 2 } else { 1 };
 		let specular = cube_view(&specular_texture);
 		EnvironmentMaps {
 			sky: cube_view(&sky_texture),
@@ -5896,7 +5963,7 @@ impl Renderer {
 			sh,
 			cube: cube_light,
 			haze,
-			bytes: (sky_size * sky_size * 6 * 8) as u64 + chain_bytes + image_bytes,
+			bytes: (sky_size * sky_size * 6 * texel_bytes) as u64 + chain_bytes + image_bytes,
 		}
 	}
 
@@ -7282,6 +7349,7 @@ impl Renderer {
 					on_top: part.adorned.and_then(|adorned| adorned.on_top),
 					occludes: true,
 					simple_opaque: false,
+					plain_opaque: false,
 				});
 			}
 			// an invisible part draws nothing, but a Highlight on it still draws (an invisible Glass part:
@@ -7522,6 +7590,7 @@ impl Renderer {
 				on_top,
 				occludes: !adornment && !piece,
 				simple_opaque: !transparent && instances.get(index as usize).is_some_and(is_simple_opaque),
+				plain_opaque: !transparent && instances.get(index as usize).is_some_and(is_plain_opaque),
 			});
 			let draws_before_joints = draws.len();
 			if !highlight_only && !part.shadow_only {
@@ -7610,6 +7679,7 @@ impl Renderer {
 					// rest of it, and the pin as its top (geo1 top and side views: 182 and 127 to the edge)
 					occludes: false,
 					simple_opaque: false,
+					plain_opaque: false,
 				});
 			}
 		}
@@ -9076,7 +9146,7 @@ impl Renderer {
 		let sun = prepared.sun_direction;
 		// the sun's cascades for this camera at the view's graphics quality (notes/render.md "Shadows",
 		// "Graphics quality levels")
-		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality);
+		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality, self.mobile_fast);
 		let shadow_start = Instant::now();
 		let sun_atlas = if let Some((synced, mega_vb, mega_ib, _, _, cutout_bindless_bg)) = &gpu_driven {
 			let (cached_sun, sun_plan) = if !sun_cascades.is_empty() && sun_cascades.len() <= 4 {
@@ -9480,18 +9550,19 @@ impl Renderer {
 		// ViewportFrame; from graphics quality level 20)
 		let ambient_lit = (environment.ambient.max_element() > 0.0 || environment.outdoor_ambient.max_element() > 0.0 || environment.environment_diffuse_scale > 0.0) && environment.ambient_occlusion_share() > 0.0 && ambient_occlusion_enabled() && quality.ambient_occlusion && environment.viewport.is_none();
 		let ao_on = ambient_lit && has_ao_surface;
-		let scene_depth = scene_depth_on.then(|| {
-			lease.scratch_view(&wgpu::TextureDescriptor {
+		let scene_depth_tex = scene_depth_on.then(|| {
+			lease.scratch(&wgpu::TextureDescriptor {
 				label: Some("scene depth"),
 				size: wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 },
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
 				format: DEPTH_FORMAT,
-				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
 				view_formats: &[],
 			})
 		});
+		let scene_depth = scene_depth_tex.as_ref().map(|tex| tex.create_view(&Default::default()));
 		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), self.mobile_fast));
 		// the opaque parts' depth taken from the occlusion's prepass where it draws them 4 samples a pixel at
 		// the view's size: each pixel's first sample, a part of a pixel off the middle the depth pass draws, so an edge can
@@ -9501,6 +9572,28 @@ impl Renderer {
 			samples == pipelines::AO_SAMPLES && !self.scene_depth_pass.load(std::sync::atomic::Ordering::Relaxed) && ao_targets.as_ref().is_some_and(|targets| targets.samples_at((render_width, render_height)))
 		});
 		let occlusion = ao_targets.as_ref().map(|targets| &targets.occlusion).unwrap_or(&self.defaults.white.view);
+		// On the mobile path for opaque scenes using only lean pipelines (+ optional 1x Glass),
+		// Rg11b10Ufloat halves HDR tile memory (128 bits/px at 4x MSAA) and bandwidth on Mali-G71.
+		let mobile_hdr_r11 = self.mobile_fast
+			&& gpu_driven.is_none()
+			&& samples > 1
+			&& request.background != Background::Transparent
+			&& !matches!(request.background, Background::Frame { .. })
+			&& depth_of_field.is_none()
+			&& blur.is_none()
+			&& sun_rays.is_none()
+			&& !(request.opaque_share && request.texture && supersample == 1)
+			&& particle_view.draws.is_empty()
+			&& beam_view.draws.is_empty()
+			&& trail_view.draws.is_empty()
+			&& view_guis.draws.is_empty()
+			&& environment.atmosphere.is_none()
+			&& environment.clouds.is_none()
+			&& star_uniform(environment, supersample)[0] < 0.5
+			&& visible_draws.iter().all(|d| !d.decal && !(coverage && d.write_depth) && ((!d.transparent && d.simple_opaque) || (d.transparent && d.glass)))
+			&& visible_draws.iter().filter(|d| d.transparent && d.glass).count() <= 1
+			&& lean_opaque_view(&frame, visible_draws.iter().filter(|draw| draw.simple_opaque && !draw.transparent && !draw.decal).map(|draw| draw.bound));
+		let hdr_format = if mobile_hdr_r11 { pipelines::MOBILE_HDR_FORMAT } else { HDR_FORMAT };
 		// Glass shows the opaque scene through it, bent (mesh.wgsl `fs_glass`): a copy of it, taken before
 		// the transparent parts
 		let glass_copy = has_glass.then(|| {
@@ -9510,8 +9603,8 @@ impl Renderer {
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
-				format: HDR_FORMAT,
-				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+				format: hdr_format,
+				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
 				view_formats: &[],
 			})
 		});
@@ -9654,7 +9747,8 @@ impl Renderer {
 		// as big as the main pass's, 95 MB beside them)
 		spans.mark("sky");
 		let bloom = bloom::bloom_parameters(environment, &quality, width, height);
-		let bloom_count = bloom.level_count();
+		let quarter_bloom = self.mobile_fast && supersample == 1 && width >= 640 && height >= 360;
+		let bloom_count = if quarter_bloom { bloom.level_count().min(2) } else if self.mobile_fast { bloom.level_count().min(3) } else { bloom.level_count() };
 		let bloom_on = request.bloom && request.linear_scale.is_none() && bloom_count > 0 && environment.viewport.is_none();
 		let (mut correction, tint) = color_correction(environment);
 		// calibration: the exposed radiance as it is, scaled, without the tone curve
@@ -9697,9 +9791,17 @@ impl Renderer {
 				families.keys(samples, scene_depth.is_some(), lean.opaque, &mut wanted.keys);
 				wanted.keys.extend([if lean.sky { Key::SkySimple(samples) } else { Key::Sky(samples) }, if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }]);
 				if bloom_on {
-					wanted.keys.extend([if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }, if lean.bloom_down { Key::BloomDownFast } else { Key::BloomDown }]);
+					if lean.bloom_extract && lean.bloom_down {
+						wanted.keys.extend([Key::BloomDownExtractFast, Key::BloomDownFast]);
+					} else {
+						wanted.keys.extend([if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }, if lean.bloom_down { Key::BloomDownFast } else { Key::BloomDown }]);
+					}
 					if bloom_count > 1 {
-						wanted.keys.extend([Key::BloomUp, Key::BloomBlur, Key::BloomBlurAdd]);
+						if lean.bloom_down {
+							wanted.keys.extend([Key::BloomUpBlurFast, Key::BloomBlurAddFast]);
+						} else {
+							wanted.keys.extend([Key::BloomUp, Key::BloomBlur, Key::BloomBlurAdd]);
+						}
 					}
 				}
 				if let Some(targets) = &ao_targets {
@@ -9749,8 +9851,8 @@ impl Renderer {
 			})
 		};
 		// sampled usage too, as the occlusion's targets of these kinds have
-		let color_msaa = (samples > 1).then(|| target("color msaa", HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
-		let color = target("color", HDR_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+		let color_msaa = (samples > 1).then(|| target("color msaa", hdr_format, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
+		let color = target("color", hdr_format, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
 		// a window's world reads its opaque share from the depth after the opaque parts
 		let opaque_share = request.opaque_share && request.texture && supersample == 1;
 		let depth = target("depth", DEPTH_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
@@ -9986,6 +10088,7 @@ impl Renderer {
 			lease.hand_out(&output);
 		}
 		let mut output_view = output.create_view(&Default::default());
+		let bloom_format = if lean.bloom_down { pipelines::MOBILE_HDR_FORMAT } else { HDR_FORMAT };
 		let bloom_target = |label: &str, (width, height): (u32, u32)| {
 			lease.scratch_view(&wgpu::TextureDescriptor {
 				label: Some(label),
@@ -9993,7 +10096,7 @@ impl Renderer {
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
-				format: HDR_FORMAT,
+				format: bloom_format,
 				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 				view_formats: &[],
 			})
@@ -10023,9 +10126,9 @@ impl Renderer {
 		let mut bloom_weight = 1.0f32;
 		if bloom_on {
 			// (a supersampled render's pixels are averaged onto the picture's: the glow is the picture's, not the render's)
-			let footprint = supersample as f32;
-			let working = (width, height);
-			bloom_texel = 2.0 * footprint;
+			let footprint = if quarter_bloom { 4.0 } else { supersample as f32 };
+			let working = if quarter_bloom { (width.div_ceil(2), height.div_ceil(2)) } else { (width, height) };
+			bloom_texel = if quarter_bloom { 4.0 } else { 2.0 * supersample as f32 };
 			// (source.w past 1: how much of the threshold's peak reads the luminance; footprint.z how much of the
 			// weighting does)
 			let uniform = |threshold: bool, blur: [f32; 4]| BloomUniform {
@@ -10038,7 +10141,10 @@ impl Renderer {
 			// (that blur along the columns plus the level's own texels) goes back into the first of the
 			// two, which nothing reads once it is blurred (a third texture per level held the sum before:
 			// 5.8 MB more at 1080p with the built-in bloom's four levels: 4.4 MB at the first, a quarter of that at each below)
-			bloom_views.push(bloom_target("bloom source", working));
+			let fuse_extract = lean.bloom_extract && lean.bloom_down;
+			if !fuse_extract {
+				bloom_views.push(bloom_target("bloom source", working));
+			}
 			let mut size = working;
 			let mut levels = Vec::new();
 			for _ in 0..bloom_count {
@@ -10053,22 +10159,26 @@ impl Renderer {
 				}
 				sums.push(bloom_views.len() - 2);
 			}
-			bloom_steps.push((step(&bloom_source, None, uniform(false, [0.0; 4])), self.pipelines.get(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }), 0, "bloom extract"));
+			if !fuse_extract {
+				bloom_steps.push((step(&bloom_source, None, uniform(false, [0.0; 4])), self.pipelines.get(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }), 0, "bloom extract"));
+			}
 			let mut previous = 0;
 			for (index, &(level, _)) in levels.iter().enumerate() {
 				let down = uniform(index == 0, [0.0, 0.0, 0.0, bloom.taps[index]]);
 				if lean.bloom_down {
+					let src_view = if index == 0 && fuse_extract { &bloom_source } else { &bloom_views[previous] };
 					let buffer = lease.buffer("bloom", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&down));
 					let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 						label: Some("bloom fast"),
 						layout: &self.pipelines.bloom_fast_layout,
 						entries: &[
-							wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bloom_views[previous]) },
+							wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src_view) },
 							wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
 							wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
 						],
 					});
-					bloom_steps.push((group, self.pipelines.get(Key::BloomDownFast), level, "bloom down"));
+					let key = if index == 0 && fuse_extract { Key::BloomDownExtractFast } else { Key::BloomDownFast };
+					bloom_steps.push((group, self.pipelines.get(key), level, "bloom down"));
 				} else {
 					bloom_steps.push((step(&bloom_views[previous], None, down), self.pipelines.get(Key::BloomDown), level, "bloom down"));
 				}
@@ -10079,10 +10189,46 @@ impl Renderer {
 			for index in (0..levels.len() - 1).rev() {
 				let up = sums[index];
 				let tent = bloom.tents[index];
-				bloom_steps.push((step(&bloom_views[upper], None, uniform(false, [0.0, 0.0, weight, 0.0])), self.pipelines.get(Key::BloomUp), up, "bloom up"));
-				bloom_steps.push((step(&bloom_views[up], None, uniform(false, [tent, 0.0, 0.0, 0.0])), self.pipelines.get(Key::BloomBlur), up + 1, "bloom blur"));
+				if lean.bloom_down {
+					let dst_w = levels[index].1.0 as f32;
+					let up_blur = BloomUniform {
+						source: [frame.environment[2], bloom.threshold, bloom.cap, 0.0],
+						footprint: [dst_w, levels[index].1.1 as f32, bloom.luminance[0], bloom.weighting[1]],
+						blur: [tent, 0.0, weight, 0.0],
+					};
+					let buffer = lease.buffer("bloom", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&up_blur));
+					let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+						label: Some("bloom up blur"),
+						layout: &self.pipelines.bloom_fast_layout,
+						entries: &[
+							wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bloom_views[upper]) },
+							wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
+							wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
+						],
+					});
+					bloom_steps.push((group, self.pipelines.get(Key::BloomUpBlurFast), up + 1, "bloom blur"));
+				} else {
+					bloom_steps.push((step(&bloom_views[upper], None, uniform(false, [0.0, 0.0, weight, 0.0])), self.pipelines.get(Key::BloomUp), up, "bloom up"));
+					bloom_steps.push((step(&bloom_views[up], None, uniform(false, [tent, 0.0, 0.0, 0.0])), self.pipelines.get(Key::BloomBlur), up + 1, "bloom blur"));
+				}
 				let addend = Some(&bloom_views[levels[index].0]);
-				bloom_steps.push((step(&bloom_views[up + 1], addend, uniform(false, [tent, 1.0, bloom.levels[index], 0.0])), self.pipelines.get(Key::BloomBlurAdd), up, "bloom add"));
+				if lean.bloom_down {
+					let add_u = uniform(false, [tent, 1.0, bloom.levels[index], 0.0]);
+					let buffer = lease.buffer("bloom add", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&add_u));
+					let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+						label: Some("bloom fast pair"),
+						layout: &self.pipelines.bloom_fast_pair_layout,
+						entries: &[
+							wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bloom_views[up + 1]) },
+							wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
+							wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&bloom_views[levels[index].0]) },
+							wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
+						],
+					});
+					bloom_steps.push((group, self.pipelines.get(Key::BloomBlurAddFast), up, "bloom add"));
+				} else {
+					bloom_steps.push((step(&bloom_views[up + 1], addend, uniform(false, [tent, 1.0, bloom.levels[index], 0.0])), self.pipelines.get(Key::BloomBlurAdd), up, "bloom add"));
+				}
 				(upper, weight) = (up, 1.0);
 			}
 			(bloom_output, bloom_weight) = (upper, weight);
@@ -10456,14 +10602,23 @@ impl Renderer {
 				flush_gpu_caps(pass, &mut pending_gpu_caps, &mut trans_state, &mut cur_bg1);
 			}
 		};
+		let mobile_glass_1x = self.mobile_fast
+			&& color_msaa_view.is_some()
+			&& glass_copy_view.is_some()
+			&& late_layers.is_empty()
+			&& legacy_targets.is_none()
+			&& !opaque_share
+			&& scene_depth_tex.is_some()
+			&& transparent.iter().all(|(_, item)| matches!(item, Blended::Part(d) if d.glass));
 		{
 			let (view, resolve_target) = match &color_msaa_view {
 				Some(msaa) => (msaa, Some(&color_view)),
 				None => (&color_view, None),
 			};
 			let split = glass_copy_view.is_some() || !late_layers.is_empty();
+			let color_store = if self.mobile_fast && color_msaa_view.is_some() && (!split || mobile_glass_1x) { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
 			let opaque_resolve = match (&color_msaa_view, &glass_copy_view) {
-				(Some(_), Some(copy)) => Some(copy),
+				(Some(_), Some(copy)) if !mobile_glass_1x => Some(copy),
 				_ => resolve_target,
 			};
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -10472,13 +10627,13 @@ impl Renderer {
 					view,
 					depth_slice: None,
 					resolve_target: opaque_resolve,
-					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: color_store },
 				})],
 				depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 					view: &depth_view,
 					// kept for the transparent pass after Glass's copy, for the legacy effects' layer and for
 					// a window's opaque share
-					depth_ops: Some(wgpu::Operations { load: if depth_drawn { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) }, store: if split || legacy_targets.is_some() || opaque_share { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+					depth_ops: Some(wgpu::Operations { load: if depth_drawn { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) }, store: if (!mobile_glass_1x && split) || legacy_targets.is_some() || opaque_share { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
 					stencil_ops: None,
 				}),
 				timestamp_writes: profile.pass("main"),
@@ -10555,16 +10710,34 @@ impl Renderer {
 					}
 				}
 			} else {
+				let plain_view = (frame.fog[2] < 0.5 || frame.fog[1] >= 10_000.0)
+					&& frame.cloud_sun[0] <= 0.0
+					&& frame.shadow_spheres[1][3] <= 0.0;
 				for double_sided in [false, true] {
 					// (a pipeline no part in view draws with is not made: Pipelines::get)
 					if lean.opaque {
+						if plain_view {
+							let mut plain = visible_draws
+								.iter()
+								.copied()
+								.filter(|draw| !draw.transparent && !draw.decal && draw.double_sided == double_sided && draw.plain_opaque)
+								.peekable();
+							if plain.peek().is_some() {
+								pass.set_pipeline(if mobile_hdr_r11 { self.pipelines.get(Key::OpaquePlainR11(samples, double_sided)) } else { self.pipelines.opaque_plain(samples, double_sided) });
+								let mut runs = runs::Runs::new(1);
+								for draw in plain {
+									runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
+								}
+								runs.finish(&mut pass);
+							}
+						}
 						let mut simple = visible_draws
 							.iter()
 							.copied()
-							.filter(|draw| !draw.transparent && !draw.decal && draw.double_sided == double_sided && draw.simple_opaque)
+							.filter(|draw| !draw.transparent && !draw.decal && draw.double_sided == double_sided && draw.simple_opaque && !(plain_view && draw.plain_opaque))
 							.peekable();
 						if simple.peek().is_some() {
-							pass.set_pipeline(self.pipelines.opaque_simple(samples, double_sided));
+							pass.set_pipeline(if mobile_hdr_r11 { self.pipelines.get(Key::OpaqueSimpleR11(samples, double_sided)) } else { self.pipelines.opaque_simple(samples, double_sided) });
 							let mut runs = runs::Runs::new(1);
 							for draw in simple {
 								runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, Some(groups.of(&draw.material)));
@@ -10619,7 +10792,7 @@ impl Renderer {
 			}
 			profile.end(&mut pass, mesh_time);
 			let sky_time = profile.start(&mut pass, "main sky");
-			pass.set_pipeline(if lean.sky { self.pipelines.sky_simple(samples) } else { self.pipelines.sky(samples) });
+			pass.set_pipeline(if lean.sky { if mobile_hdr_r11 { self.pipelines.get(Key::SkySimpleR11(samples)) } else { self.pipelines.sky_simple(samples) } } else { self.pipelines.sky(samples) });
 			pass.set_bind_group(0, &sky_group, &[]);
 			pass.draw(0..3, 0..1);
 			pass.set_bind_group(0, opaque_group.as_ref().unwrap_or(&frame_group), &[]);
@@ -10685,31 +10858,129 @@ impl Renderer {
 			texture
 		});
 		if let Some(copy) = &glass_copy {
-			if color_msaa_view.is_none() {
-				encoder.copy_texture_to_texture(color.as_image_copy(), copy.as_image_copy(), wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 });
+			if mobile_glass_1x {
+				let extent = wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 };
+				// Copy only the padded screen-space bounding box of Glass draws from color -> glass_copy
+				// instead of copying the entire 1280x720 HDR target (cuts copy bandwidth 3-8x on Mali-G71).
+				let mut min_x = render_width as f32;
+				let mut min_y = render_height as f32;
+				let mut max_x = 0.0f32;
+				let mut max_y = 0.0f32;
+				let mut full_copy = false;
+				let vp = camera.view_projection(render_width as f32 / render_height as f32);
+				for (_, item) in &transparent {
+					if let Blended::Part(draw) = item
+						&& draw.glass
+					{
+						let (c, r) = draw.bound;
+						for sx in [-1.0f32, 1.0] {
+							for sy in [-1.0f32, 1.0] {
+								for sz in [-1.0f32, 1.0] {
+									let p = vp * (c + Vec3::new(sx * r, sy * r, sz * r)).extend(1.0);
+									if p.w <= 1e-3 {
+										full_copy = true;
+									} else {
+										let px = (p.x / p.w * 0.5 + 0.5) * render_width as f32;
+										let py = (0.5 - p.y / p.w * 0.5) * render_height as f32;
+										min_x = min_x.min(px);
+										max_x = max_x.max(px);
+										min_y = min_y.min(py);
+										max_y = max_y.max(py);
+									}
+								}
+							}
+						}
+					}
+				}
+				if full_copy || min_x >= max_x || min_y >= max_y {
+					encoder.copy_texture_to_texture(color.as_image_copy(), copy.as_image_copy(), extent);
+				} else {
+					let pad = 160.0f32;
+					let x0 = (min_x - pad).floor().clamp(0.0, render_width as f32) as u32;
+					let y0 = (min_y - pad).floor().clamp(0.0, render_height as f32) as u32;
+					let x1 = (max_x + pad).ceil().clamp(0.0, render_width as f32) as u32;
+					let y1 = (max_y + pad).ceil().clamp(0.0, render_height as f32) as u32;
+					if x1 > x0 && y1 > y0 {
+						let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+						let mut src = color.as_image_copy();
+						src.origin = origin;
+						let mut dst = copy.as_image_copy();
+						dst.origin = origin;
+						encoder.copy_texture_to_texture(src, dst, wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 });
+					}
+				}
+				// For a single Glass draw, bind scene_depth directly as read-only depth attachment
+				// (eliminating the 3.7 MB scene_depth -> depth_1x copy on Mali-G71).
+				let single_glass = mobile_hdr_r11 && transparent.len() == 1;
+				let depth_1x_view = (!single_glass).then(|| {
+					let depth_1x = lease.scratch(&wgpu::TextureDescriptor {
+						label: Some("glass depth 1x"),
+						size: extent,
+						mip_level_count: 1,
+						sample_count: 1,
+						dimension: wgpu::TextureDimension::D2,
+						format: DEPTH_FORMAT,
+						usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+						view_formats: &[],
+					});
+					encoder.copy_texture_to_texture(scene_depth_tex.as_ref().unwrap().as_image_copy(), depth_1x.as_image_copy(), extent);
+					depth_1x.create_view(&Default::default())
+				});
+				let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+					label: Some("transparent"),
+					color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+						view: &color_view,
+						depth_slice: None,
+						resolve_target: None,
+						ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+					})],
+					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+						view: if single_glass { scene_depth.as_ref().unwrap() } else { depth_1x_view.as_ref().unwrap() },
+						depth_ops: (!single_glass).then_some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+						stencil_ops: None,
+					}),
+					timestamp_writes: profile.pass("transparent"),
+					occlusion_query_set: None,
+				});
+				pass.set_bind_group(0, &frame_group, &[]);
+				for (_, item) in &transparent {
+					if let Blended::Part(draw) = item
+						&& draw.glass
+					{
+						pass.set_pipeline(if single_glass { self.pipelines.get(Key::GlassR11(draw.double_sided)) } else { self.pipelines.glass(1, draw.double_sided) });
+						pass.set_bind_group(1, groups.of(&draw.material), &[]);
+						pass.set_vertex_buffer(0, draw.mesh.vertex_buffer.slice(..));
+						pass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+						pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
+					}
+				}
+			} else {
+				if color_msaa_view.is_none() {
+					encoder.copy_texture_to_texture(color.as_image_copy(), copy.as_image_copy(), wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 });
+				}
+				let (view, resolve_target) = match &color_msaa_view {
+					Some(msaa) => (msaa, Some(&color_view)),
+					None => (&color_view, None),
+				};
+				let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+					label: Some("transparent"),
+					color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+						view,
+						depth_slice: None,
+						resolve_target,
+						ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: if self.mobile_fast && color_msaa_view.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+					})],
+					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+						view: &depth_view,
+						depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if legacy_targets.is_some() || !late_layers.is_empty() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
+						stencil_ops: None,
+					}),
+					timestamp_writes: profile.pass("transparent"),
+					occlusion_query_set: None,
+				});
+				pass.set_bind_group(0, &frame_group, &[]);
+				draw_transparent(&mut pass, true, late_layers.is_empty(), &mut first_run.clone());
 			}
-			let (view, resolve_target) = match &color_msaa_view {
-				Some(msaa) => (msaa, Some(&color_view)),
-				None => (&color_view, None),
-			};
-			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-				label: Some("transparent"),
-				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-					view,
-					depth_slice: None,
-					resolve_target,
-					ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-				})],
-				depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-					view: &depth_view,
-					depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if legacy_targets.is_some() || !late_layers.is_empty() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
-					stencil_ops: None,
-				}),
-				timestamp_writes: profile.pass("transparent"),
-				occlusion_query_set: None,
-			});
-			pass.set_bind_group(0, &frame_group, &[]);
-			draw_transparent(&mut pass, true, late_layers.is_empty(), &mut first_run.clone());
 		}
 		spans.mark("glass");
 		// what blends, into its layers for the depth of field, the farthest-blurred first, depth-tested
@@ -10728,7 +10999,7 @@ impl Renderer {
 					view,
 					depth_slice: None,
 					resolve_target,
-					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: if self.mobile_fast && msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
 				})],
 				depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
 					view: &depth_view,
@@ -10760,7 +11031,7 @@ impl Renderer {
 							depth_slice: None,
 							resolve_target,
 							// legacy effects: no light, everything behind seen; what blends: transparent black
-							ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: if legacy { 1.0 } else { 0.0 } }), store: wgpu::StoreOp::Store },
+							ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: if legacy { 1.0 } else { 0.0 } }), store: if self.mobile_fast && msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
 						})],
 						// what blends may write its cut-outs' depth for what comes after it
 						depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
@@ -10811,7 +11082,7 @@ impl Renderer {
 						depth_slice: None,
 						resolve_target,
 						// no light, everything behind seen
-						ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), store: wgpu::StoreOp::Store },
+						ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), store: if self.mobile_fast && msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
 					})],
 					depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
 					timestamp_writes: profile.pass("legacy effects"),
@@ -10865,7 +11136,18 @@ impl Renderer {
 			pass.set_bind_group(0, group, &[]);
 			pass.draw(0..3, 0..1);
 		}
-		{
+		let keep = request.texture;
+		let compact_size = (width as u64 * height as u64 * 3 / 2).next_multiple_of(4);
+		let has_gui_overlays = view_guis.draws.iter().any(|draw| draw.overlay);
+		let fused_resolve_nv12 = self.mobile_fast
+			&& lean.resolve
+			&& !keep
+			&& prepared.highlights.is_none()
+			&& !has_gui_overlays
+			&& video.is_some()
+			&& width % 256 == 0
+			&& height % 2 == 0;
+		if !fused_resolve_nv12 {
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("resolve"),
 				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -10884,7 +11166,6 @@ impl Renderer {
 		}
 		spans.mark("post");
 		// ViewRequest::texture: the image stays on the GPU, without what is composited after a readback
-		let keep = request.texture;
 		let highlight_mask = if keep { None } else { prepared.highlights.as_ref().map(|prepared_highlights| highlights::encode_mask(device, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, width, height, &profile)) };
 		// Without CPU Highlights between the scene and AlwaysOnTop GUIs, composite the overlay layer
 		// directly on the GPU so video frames keep the compact GPU NV12 readback path.
@@ -10938,13 +11219,38 @@ impl Renderer {
 		let bytes_per_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 		let readback_size = bytes_per_row as u64 * height as u64;
 		// Highlights and AlwaysOnTop GUIs finish on the CPU; convert their fully composited RGBA there.
-		let compact_size = (width as u64 * height as u64 * 3 / 2).next_multiple_of(4);
 		let compact = video.filter(|_| !keep && highlight_mask.is_none() && gui_layer.is_none() && compact_size <= device.limits().max_storage_buffer_binding_size as u64);
-		let nv12 = compact.map(|video| self.nv12.get_or_init(|| {
-			let _making = pipelines::making(&self.gpu.pipelines_made, &"video NV12");
-			nv12::Conversion::new(device, self.gpu.pipeline_cache.as_ref())
-		}).encode(&mut encoder, lease, &output_view, (width, height), video.flatten, &profile));
-		let readback = (!keep && compact.is_none_or(|video| video.rgba)).then(|| {
+		let nv12 = compact.map(|video| {
+			let conversion = self.nv12.get_or_init(|| {
+				let _making = pipelines::making(&self.gpu.pipelines_made, &"video NV12");
+				nv12::Conversion::new(device, self.gpu.pipeline_cache.as_ref())
+			});
+			if fused_resolve_nv12 {
+				let bloom_view = bloom_views.get(bloom_output).unwrap_or(&self.defaults.no_bloom);
+				let bloom_size = if bloom_on {
+					if quarter_bloom { (width.div_ceil(2).div_ceil(2), height.div_ceil(2).div_ceil(2)) } else { (width.div_ceil(2), height.div_ceil(2)) }
+				} else {
+					(1, 1)
+				};
+				conversion.encode_resolved(
+					&mut encoder,
+					lease,
+					&scene_view,
+					bloom_view,
+					&self.defaults.linear_sampler,
+					(width, height),
+					resolve_uniform.params[0],
+					bloom_on,
+					bloom_weight,
+					bloom_size,
+					bloom_texel,
+					&profile,
+				)
+			} else {
+				conversion.encode(&mut encoder, lease, &output_view, (width, height), video.flatten, &profile)
+			}
+		});
+		let readback = (!keep && !fused_resolve_nv12 && compact.is_none_or(|video| video.rgba)).then(|| {
 			let readback = lease.empty_buffer("readback", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, readback_size);
 			encoder.copy_texture_to_buffer(
 				wgpu::TexelCopyTextureInfo { texture: &output, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },

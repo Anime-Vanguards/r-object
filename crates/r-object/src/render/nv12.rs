@@ -34,9 +34,26 @@ pub(crate) fn read_gpu_stats(mapped: &[u8], width: u32, height: u32) -> Option<N
 	})
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ResolveNv12Settings {
+	width: u32,
+	height: u32,
+	measure: u32,
+	bloom_on: u32,
+	exposure: f32,
+	bloom_weight: f32,
+	bloom_inv_w: f32,
+	bloom_inv_h: f32,
+}
+
 pub(super) struct Conversion {
 	layout: wgpu::BindGroupLayout,
 	pipeline: wgpu::ComputePipeline,
+	pipeline_4x2: wgpu::ComputePipeline,
+	resolve_layout: wgpu::BindGroupLayout,
+	resolve_y_pipeline: wgpu::RenderPipeline,
+	resolve_uv_pipeline: wgpu::RenderPipeline,
 }
 
 impl Conversion {
@@ -50,10 +67,47 @@ impl Conversion {
 				wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }, count: None },
 			],
 		});
-		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("video NV12"), source: wgpu::ShaderSource::Wgsl(super::pipelines::shader_source("nv12.wgsl", include_str!("../../shaders/nv12.wgsl"))) });
+		let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+			label: Some("resolve NV12"),
+			entries: &[
+				wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+				wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+				wgpu::BindGroupLayoutEntry { binding: 5, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+				wgpu::BindGroupLayoutEntry { binding: 6, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+			],
+		});
+		let f16_header = if device.features().contains(wgpu::Features::SHADER_F16) {
+			"enable f16;\nalias hf = f16;\nalias v2h = vec2<f16>;\nalias v3h = vec3<f16>;\nalias v4h = vec4<f16>;\n"
+		} else {
+			"alias hf = f32;\nalias v2h = vec2<f32>;\nalias v3h = vec3<f32>;\nalias v4h = vec4<f32>;\n"
+		};
+		let source = format!("{f16_header}{}", super::pipelines::shader_source("nv12.wgsl", include_str!("../../shaders/nv12.wgsl")));
+		let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("video NV12"), source: wgpu::ShaderSource::Wgsl(source.into()) });
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("video NV12"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+		let resolve_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("resolve NV12"), bind_group_layouts: &[&resolve_layout], push_constant_ranges: &[] });
 		let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("video NV12"), layout: Some(&pipeline_layout), module: &module, entry_point: Some("convert"), compilation_options: Default::default(), cache });
-		Self { layout, pipeline }
+		let pipeline_4x2 = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("video NV12 4x2"), layout: Some(&pipeline_layout), module: &module, entry_point: Some("convert_4x2"), compilation_options: Default::default(), cache });
+		let make_frag = |label: &str, entry: &str, format: wgpu::TextureFormat| {
+			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+				label: Some(label),
+				layout: Some(&resolve_pipeline_layout),
+				vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_nv12"), compilation_options: Default::default(), buffers: &[] },
+				fragment: Some(wgpu::FragmentState {
+					module: &module,
+					entry_point: Some(entry),
+					compilation_options: Default::default(),
+					targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+				}),
+				primitive: wgpu::PrimitiveState::default(),
+				depth_stencil: None,
+				multisample: wgpu::MultisampleState::default(),
+				multiview: None,
+				cache,
+			})
+		};
+		let resolve_y_pipeline = make_frag("resolve NV12 Y", "fs_resolve_y", wgpu::TextureFormat::R8Unorm);
+		let resolve_uv_pipeline = make_frag("resolve NV12 UV", "fs_resolve_uv", wgpu::TextureFormat::Rg8Unorm);
+		Self { layout, pipeline, pipeline_4x2, resolve_layout, resolve_y_pipeline, resolve_uv_pipeline }
 	}
 
 	pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, lease: &Lease, image: &wgpu::TextureView, (width, height): (u32, u32), flatten: bool, profile: &Profile) -> ids::Readback {
@@ -79,16 +133,137 @@ impl Conversion {
 		});
 		{
 			let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("video NV12"), timestamp_writes: profile.compute_pass("video NV12") });
-			pass.set_pipeline(&self.pipeline);
-			pass.set_bind_group(0, &group, &[]);
-			let groups = (size / 4).div_ceil(64) as u32;
-			pass.dispatch_workgroups(groups.min(256), groups.div_ceil(256), 1);
+			if width % 4 == 0 && height % 2 == 0 {
+				pass.set_pipeline(&self.pipeline_4x2);
+				pass.set_bind_group(0, &group, &[]);
+				pass.dispatch_workgroups((width / 4).div_ceil(8), (height / 2).div_ceil(8), 1);
+			} else {
+				pass.set_pipeline(&self.pipeline);
+				pass.set_bind_group(0, &group, &[]);
+				let groups = (size / 4).div_ceil(64) as u32;
+				pass.dispatch_workgroups(groups.min(256), groups.div_ceil(256), 1);
+			}
 		}
 		encoder.copy_buffer_to_buffer(&packed, 0, &readback, 0, size);
 		if measure {
 			encoder.copy_buffer_to_buffer(&stats, 0, &readback, size, GPU_STATS_BYTES);
 		}
 		ids::Readback { buffer: readback, bytes_per_row: total_size as u32 }
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	pub fn encode_resolved(
+		&self,
+		encoder: &mut wgpu::CommandEncoder,
+		lease: &Lease,
+		hdr: &wgpu::TextureView,
+		bloom: &wgpu::TextureView,
+		bloom_sampler: &wgpu::Sampler,
+		(width, height): (u32, u32),
+		exposure: f32,
+		bloom_on: bool,
+		bloom_weight: f32,
+		bloom_size: (u32, u32),
+		bloom_texel: f32,
+		profile: &Profile,
+	) -> ids::Readback {
+		let pixels = width as u64 * height as u64;
+		let size = (pixels * 3 / 2).next_multiple_of(4);
+		let readback = lease.empty_buffer("video NV12 readback", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, size);
+		let y_tex = lease.scratch(&wgpu::TextureDescriptor {
+			label: Some("nv12 Y"),
+			size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::R8Unorm,
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+			view_formats: &[],
+		});
+		let uv_tex = lease.scratch(&wgpu::TextureDescriptor {
+			label: Some("nv12 UV"),
+			size: wgpu::Extent3d { width: width / 2, height: height / 2, depth_or_array_layers: 1 },
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::Rg8Unorm,
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+			view_formats: &[],
+		});
+		let y_view = y_tex.create_view(&Default::default());
+		let uv_view = uv_tex.create_view(&Default::default());
+		let settings = ResolveNv12Settings {
+			width,
+			height,
+			measure: 0,
+			bloom_on: u32::from(bloom_on),
+			exposure,
+			bloom_weight,
+			bloom_inv_w: 1.0 / (bloom_size.0.max(1) as f32 * bloom_texel),
+			bloom_inv_h: 1.0 / (bloom_size.1.max(1) as f32 * bloom_texel),
+		};
+		let settings_buf = lease.buffer("resolve NV12 settings", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&settings));
+		let group = lease.device().create_bind_group(&wgpu::BindGroupDescriptor {
+			label: Some("resolve NV12"),
+			layout: &self.resolve_layout,
+			entries: &[
+				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(hdr) },
+				wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(bloom) },
+				wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(bloom_sampler) },
+				wgpu::BindGroupEntry { binding: 6, resource: settings_buf.as_entire_binding() },
+			],
+		});
+		{
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("resolve NV12 Y"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: &y_view,
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: profile.pass("resolve NV12 Y"),
+				occlusion_query_set: None,
+			});
+			pass.set_pipeline(&self.resolve_y_pipeline);
+			pass.set_bind_group(0, &group, &[]);
+			pass.draw(0..3, 0..1);
+		}
+		{
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("resolve NV12 UV"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: &uv_view,
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: profile.pass("resolve NV12 UV"),
+				occlusion_query_set: None,
+			});
+			pass.set_pipeline(&self.resolve_uv_pipeline);
+			pass.set_bind_group(0, &group, &[]);
+			pass.draw(0..3, 0..1);
+		}
+		encoder.copy_texture_to_buffer(
+			y_tex.as_image_copy(),
+			wgpu::TexelCopyBufferInfo {
+				buffer: &readback,
+				layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height) },
+			},
+			wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+		);
+		encoder.copy_texture_to_buffer(
+			uv_tex.as_image_copy(),
+			wgpu::TexelCopyBufferInfo {
+				buffer: &readback,
+				layout: wgpu::TexelCopyBufferLayout { offset: pixels, bytes_per_row: Some(width), rows_per_image: Some(height / 2) },
+			},
+			wgpu::Extent3d { width: width / 2, height: height / 2, depth_or_array_layers: 1 },
+		);
+		ids::Readback { buffer: readback, bytes_per_row: size as u32 }
 	}
 }
 

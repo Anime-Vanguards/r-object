@@ -897,6 +897,10 @@ impl Gpu {
 			| wgpu::Features::TEXTURE_BINDING_ARRAY
 			| wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
 			| wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY;
+		#[cfg(target_os = "android")]
+		{
+			wanted |= wgpu::Features::SHADER_F16;
+		}
 		if std::env::var("R_OBJECT_GPU_PROFILE").is_ok_and(|value| value == "1") {
 			wanted |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
 		}

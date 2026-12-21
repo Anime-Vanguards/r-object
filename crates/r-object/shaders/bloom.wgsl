@@ -189,3 +189,115 @@ fn fs_down_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	}
 	return stored(color);
 }
+
+// Fused extract + level-0 downsample for mobile when supersample == 1: skips the full-res extract pass.
+// Supports 2x (stride 2) or 4x (stride 4, 4 bilinear taps covering a 4x4 footprint) via bloom.footprint.x.
+@fragment
+fn fs_down_extract_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let size = vec2<f32>(textureDimensions(input));
+	let inv_size = 1.0 / size;
+	let j = floor(input_position.clip.xy);
+	let stride = bloom.footprint.x;
+	let outer = bloom.blur.w;
+	let lo = select((j * 2.0 + (0.5 - 2.0 * outer)) * inv_size, (j * 4.0 + 1.0) * inv_size, stride > 2.5);
+	let hi = select((j * 2.0 + (1.5 + 2.0 * outer)) * inv_size, (j * 4.0 + 3.0) * inv_size, stride > 2.5);
+	let exp_mul = hf(bloom.source.x);
+	let cap = v3h(hf(bloom.source.z));
+	let s00 = v3h(textureSampleLevel(input, bloom_sampler, vec2<f32>(lo.x, lo.y), 0.0).rgb);
+	let s11 = v3h(textureSampleLevel(input, bloom_sampler, vec2<f32>(hi.x, hi.y), 0.0).rgb);
+	let c00 = min(s00 * s00 * exp_mul, cap);
+	let c11 = min(s11 * s11 * exp_mul, cap);
+	var color: v3h;
+	if (stride > 2.5) {
+		if (bloom.source.w > 0.5) {
+			let m = max(c00, c11);
+			if (max(m.r, max(m.g, m.b)) <= hf(bloom.source.y)) {
+				return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+			}
+		}
+		let fw = hf(bloom.footprint.w);
+		let fz = bloom.footprint.z;
+		let w00 = hf(1.0) / (hf(1.0) + fw * hf(brightness(vec3<f32>(c00), fz)));
+		let w11 = hf(1.0) / (hf(1.0) + fw * hf(brightness(vec3<f32>(c11), fz)));
+		color = (c00 * w00 + c11 * w11) / (w00 + w11);
+	} else {
+		let s10 = v3h(textureSampleLevel(input, bloom_sampler, vec2<f32>(hi.x, lo.y), 0.0).rgb);
+		let s01 = v3h(textureSampleLevel(input, bloom_sampler, vec2<f32>(lo.x, hi.y), 0.0).rgb);
+		let c10 = min(s10 * s10 * exp_mul, cap);
+		let c01 = min(s01 * s01 * exp_mul, cap);
+		if (bloom.source.w > 0.5) {
+			let m = max(max(c00, c10), max(c01, c11));
+			if (max(m.r, max(m.g, m.b)) <= hf(bloom.source.y)) {
+				return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+			}
+		}
+		let fw = hf(bloom.footprint.w);
+		let fz = bloom.footprint.z;
+		let w00 = hf(1.0) / (hf(1.0) + fw * hf(brightness(vec3<f32>(c00), fz)));
+		let w10 = hf(1.0) / (hf(1.0) + fw * hf(brightness(vec3<f32>(c10), fz)));
+		let w01 = hf(1.0) / (hf(1.0) + fw * hf(brightness(vec3<f32>(c01), fz)));
+		let w11 = hf(1.0) / (hf(1.0) + fw * hf(brightness(vec3<f32>(c11), fz)));
+		color = (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / (w00 + w10 + w01 + w11);
+	}
+	if (bloom.source.w > 0.5) {
+		let peak = hf(brightness(vec3<f32>(color), bloom.source.w - 1.0));
+		let excess = max(peak - hf(bloom.source.y), hf(0.0));
+		color = select(v3h(hf(0.0)), color * (excess / peak), peak > hf(1e-4));
+	}
+	return vec4<f32>(vec3<f32>(max(color, v3h(hf(0.0)))), 1.0);
+}
+
+// Fused bilinear upsample + horizontal tent blur for the mobile path (unrolled 5-tap bilinear tent, Rg11b10Ufloat target).
+@fragment
+fn fs_up_blur_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let inv_src = 1.0 / vec2<f32>(textureDimensions(input));
+	let dst_w = bloom.footprint.x;
+	let radius = bloom.blur.x;
+	let cx = floor(input_position.clip.x);
+	let v = input_position.clip.y * 0.5 * inv_src.y;
+	let w1 = max(1.0 - 1.0 / radius, 0.0);
+	let w2 = max(1.0 - 2.0 / radius, 0.0);
+	let w3 = max(1.0 - 3.0 / radius, 0.0);
+	let w4 = max(1.0 - 4.0 / radius, 0.0);
+	let wp12 = w1 + w2;
+	let off12 = (w1 + 2.0 * w2) / max(wp12, 1e-5);
+	let wp34 = w3 + w4;
+	let off34 = (3.0 * w3 + 4.0 * w4) / max(wp34, 1e-5);
+	var sum = textureSampleLevel(input, bloom_sampler, vec2<f32>((cx + 0.5) * 0.5 * inv_src.x, v), 0.0).rgb;
+	sum += (textureSampleLevel(input, bloom_sampler, vec2<f32>((clamp(cx + off12, 0.0, dst_w - 1.0) + 0.5) * 0.5 * inv_src.x, v), 0.0).rgb
+		+ textureSampleLevel(input, bloom_sampler, vec2<f32>((clamp(cx - off12, 0.0, dst_w - 1.0) + 0.5) * 0.5 * inv_src.x, v), 0.0).rgb) * wp12;
+	if (wp34 > 0.0) {
+		sum += (textureSampleLevel(input, bloom_sampler, vec2<f32>((clamp(cx + off34, 0.0, dst_w - 1.0) + 0.5) * 0.5 * inv_src.x, v), 0.0).rgb
+			+ textureSampleLevel(input, bloom_sampler, vec2<f32>((clamp(cx - off34, 0.0, dst_w - 1.0) + 0.5) * 0.5 * inv_src.x, v), 0.0).rgb) * wp34;
+	}
+	let total = 1.0 + 2.0 * (wp12 + wp34);
+	return vec4<f32>(max((sum / total) * bloom.blur.z, vec3<f32>(0.0)), 1.0);
+}
+
+// Vertical tent blur + add for the mobile path (unrolled 5-tap bilinear tent, Rg11b10Ufloat target).
+@fragment
+fn fs_blur_add_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let size = vec2<f32>(textureDimensions(input));
+	let inv_size = 1.0 / size;
+	let radius = bloom.blur.x;
+	let center = vec2<i32>(input_position.clip.xy);
+	let u = input_position.clip.x * inv_size.x;
+	let cy = floor(input_position.clip.y);
+	let w1 = max(1.0 - 1.0 / radius, 0.0);
+	let w2 = max(1.0 - 2.0 / radius, 0.0);
+	let w3 = max(1.0 - 3.0 / radius, 0.0);
+	let w4 = max(1.0 - 4.0 / radius, 0.0);
+	let wp12 = w1 + w2;
+	let off12 = (w1 + 2.0 * w2) / max(wp12, 1e-5);
+	let wp34 = w3 + w4;
+	let off34 = (3.0 * w3 + 4.0 * w4) / max(wp34, 1e-5);
+	var sum = textureSampleLevel(input, bloom_sampler, vec2<f32>(u, (cy + 0.5) * inv_size.y), 0.0).rgb;
+	sum += (textureSampleLevel(input, bloom_sampler, vec2<f32>(u, (clamp(cy + off12, 0.0, size.y - 1.0) + 0.5) * inv_size.y), 0.0).rgb
+		+ textureSampleLevel(input, bloom_sampler, vec2<f32>(u, (clamp(cy - off12, 0.0, size.y - 1.0) + 0.5) * inv_size.y), 0.0).rgb) * wp12;
+	if (wp34 > 0.0) {
+		sum += (textureSampleLevel(input, bloom_sampler, vec2<f32>(u, (clamp(cy + off34, 0.0, size.y - 1.0) + 0.5) * inv_size.y), 0.0).rgb
+			+ textureSampleLevel(input, bloom_sampler, vec2<f32>(u, (clamp(cy - off34, 0.0, size.y - 1.0) + 0.5) * inv_size.y), 0.0).rgb) * wp34;
+	}
+	let total = 1.0 + 2.0 * (wp12 + wp34);
+	return vec4<f32>(max(sum / total + textureLoad(addend, center, 0).rgb * bloom.blur.z, vec3<f32>(0.0)), 1.0);
+}

@@ -299,7 +299,7 @@ impl Renderer {
 			return Vec::new();
 		}
 		let sun = prepared.sun_direction;
-		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality);
+		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality, false);
 		let lights: Vec<super::ShadowLight> = prepared.lights.iter().filter(|light| light.shadow[1] > 0.0).map(super::shadow_light).collect();
 		let size = super::light_shadow_size(lights.len().min(super::MAX_SHADOW_LIGHTS)) as f32;
 		let mut texels = Vec::new();

@@ -493,33 +493,40 @@ fn fs_sky(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(over_clouds(shown, cloud), 1.0);
 }
 
-// fs_sky for the mobile path when stars, clouds and an Atmosphere's haze are off. It reads the sky images' top
-// level where fs_sky picks a level for the pixel's footprint: an approximation, bounded by render::mobile_tests.
+struct SkySimpleOutput {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) ray: vec3<f32>,
+}
+
+@vertex
+fn vs_sky_simple(@builtin(vertex_index) index: u32) -> SkySimpleOutput {
+	let x = f32(i32(index & 1u) * 4 - 1);
+	let y = f32(i32(index & 2u) * 2 - 1);
+	let point = sky.rays * vec4<f32>(x, y, 0.5, 1.0);
+	var output: SkySimpleOutput;
+	output.clip = vec4<f32>(x, y, 0.0, 1.0);
+	output.ray = point.xyz / point.w;
+	return output;
+}
+
+// fs_sky for the mobile path when stars, clouds and an Atmosphere's haze are off: reads the pre-rotated,
+// pre-tinted hardware sky_cube directly with vertex-interpolated rays, cutting per-fragment sky math.
 @fragment
-fn fs_sky_simple(input: FullscreenOutput) -> @location(0) vec4<f32> {
+fn fs_sky_simple(input: SkySimpleOutput) -> @location(0) vec4<f32> {
 	if (sky.params.z > 0.5) {
 		return vec4<f32>(sqrt(sky.background.rgb), sky.background.a);
 	}
 	if (sky.params.y < 0.5) {
 		return vec4<f32>(sqrt(sky.background.rgb) * sky.background.a, sky.background.a);
 	}
-	let point = sky.rays * vec4<f32>(input.ndc, 0.5, 1.0);
-	let direction = normalize(point.xyz / point.w);
-	var color: vec3<f32>;
-	if (sky.images.x > 0.5) {
-		let rotation = mat3x3<f32>(sky.rotation[0].xyz, sky.rotation[1].xyz, sky.rotation[2].xyz);
-		let turned = rotation * direction;
-		let at = roblox_sky(turned);
-		let texel = textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), 0.0).rgb;
-		color = texel * texel * sky.images.z;
-		if (sky.tint_above.w > 0.5) {
-			color *= tint_at(direction);
-		}
-	} else {
-		color = textureSampleLevel(sky_cube, sky_sampler, direction, 0.0).rgb;
+	let direction = normalize(input.ray);
+	let color = v3h(textureSampleLevel(sky_cube, sky_sampler, direction, 0.0).rgb);
+	var shown = sqrt(max(color * hf(sky.params.x), v3h(hf(0.0))));
+	if (sky.bodies.x > 0.0) {
+		shown += v3h(body(sun_texture, sky.sun, direction) * sky.bodies.x);
 	}
-	var shown = sqrt(max(color * sky.params.x, vec3<f32>(0.0)));
-	shown += body(sun_texture, sky.sun, direction) * sky.bodies.x;
-	shown += body(moon_texture, sky.moon, direction) * sky.bodies.y;
-	return vec4<f32>(shown, 1.0);
+	if (sky.bodies.y > 0.0) {
+		shown += v3h(body(moon_texture, sky.moon, direction) * sky.bodies.y);
+	}
+	return vec4<f32>(vec3<f32>(shown), 1.0);
 }

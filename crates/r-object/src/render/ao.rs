@@ -22,7 +22,7 @@ const RADIUS: f32 = 34.3;
 const WORKING_HEIGHT: f32 = 1116.0;
 /// The same on the mobile path (render::mobile_fast_from_env): a quarter of the pixels of a 720p view, its contact
 /// shading still soft (a Galaxy A30's 1280 x 720 turntable, SSIM 0.999 against the full path's)
-pub const MOBILE_HEIGHT: f32 = 360.0;
+pub const MOBILE_HEIGHT: f32 = 240.0;
 /// A = max(0, 1 - STRENGTH mean(max(0, v^.n - BIAS) (f^2 + TAIL (1 - |P - C|^4 / TAIL_RANGE^4) (1 - f)^2 (1 - r / RADIUS)))),
 /// f = 1 - |P - C|^2 / RANGE^2, r the sample's distance from the pixel in the disk, each bracket at least 0, v = P - n t - C
 /// in studs, t the depth tolerance.
@@ -353,22 +353,30 @@ impl<'a> AoTargets<'a> {
 		let ((width, height), prepass_samples) = Self::size(render_width, render_height, mobile);
 		let tune = tune();
 		let mut textures = Vec::new();
-		let samples = (prepass_samples > 1).then(|| (target(lease, &mut textures, "ao normal samples", width, height, AO_NORMAL_FORMAT, AO_SAMPLES), target(lease, &mut textures, "ao depth samples", width, height, DEPTH_FORMAT, AO_SAMPLES)));
-		let samples_depth = samples.as_ref().and_then(|_| textures.last().cloned());
-		let surfaces = target(lease, &mut textures, "ao surface depths", width, height, AO_SURFACE_FORMAT, 1);
-		let normals = target(lease, &mut textures, "ao normals", width, height, AO_NORMAL_FORMAT, 1);
-		let depth = samples.is_none().then(|| target(lease, &mut textures, "ao depth", width, height, DEPTH_FORMAT, 1));
+		let history = if mobile { None } else { history.filter(|_| keeps && AoHistory::enabled()) };
+		let skip_up = mobile && history.is_none();
+		let skip_half = skip_up && prepass_samples == 1;
 		let (half_width, half_height) = half((width, height));
-		let half_depths = target(lease, &mut textures, "ao half depths", half_width, half_height, AO_HALF_FORMAT, 1);
-		let half_normals = target(lease, &mut textures, "ao half normals", half_width, half_height, AO_NORMAL_FORMAT, 1);
+		let (pre_width, pre_height) = if skip_half { (half_width, half_height) } else { (width, height) };
+		let samples = (prepass_samples > 1).then(|| (target(lease, &mut textures, "ao normal samples", pre_width, pre_height, AO_NORMAL_FORMAT, AO_SAMPLES), target(lease, &mut textures, "ao depth samples", pre_width, pre_height, DEPTH_FORMAT, AO_SAMPLES)));
+		let samples_depth = samples.as_ref().and_then(|_| textures.last().cloned());
+		let surfaces = target(lease, &mut textures, "ao surface depths", pre_width, pre_height, AO_SURFACE_FORMAT, 1);
+		let normals = target(lease, &mut textures, "ao normals", pre_width, pre_height, AO_NORMAL_FORMAT, 1);
+		let depth = samples.is_none().then(|| target(lease, &mut textures, "ao depth", pre_width, pre_height, DEPTH_FORMAT, 1));
+		let half_depths = if skip_half { surfaces.clone() } else { target(lease, &mut textures, "ao half depths", half_width, half_height, AO_HALF_FORMAT, 1) };
+		let half_normals = if skip_half { normals.clone() } else { target(lease, &mut textures, "ao half normals", half_width, half_height, AO_NORMAL_FORMAT, 1) };
 		let settled = target(lease, &mut textures, "ao settled", half_width, half_height, AO_HALF_FORMAT, 1);
-		let blurred = target(lease, &mut textures, "ao blurred", half_width, half_height, AO_HALF_FORMAT, 1);
 		let radius = tune.radius * 0.5 / factor;
 		// read by the main pass: not released; a clip's kept one when it keeps its occlusion
-		let history = history.filter(|_| keeps && AoHistory::enabled());
-		let occlusion = match history {
-			Some(HistoryUse { history, .. }) => history.occlusion(lease.device(), (width, height), radius),
-			None => target(lease, &mut Vec::new(), "ao", width, height, AO_FORMAT, 1),
+		let mut keep_blurred = Vec::new();
+		let blurred = target(lease, if skip_up { &mut keep_blurred } else { &mut textures }, "ao blurred", half_width, half_height, AO_HALF_FORMAT, 1);
+		let occlusion = if skip_up {
+			blurred.clone()
+		} else {
+			match history {
+				Some(HistoryUse { history, .. }) => history.occlusion(lease.device(), (width, height), radius),
+				None => target(lease, &mut Vec::new(), "ao", width, height, AO_FORMAT, 1),
+			}
 		};
 		Self { surfaces, normals, depth, half_depths, half_normals, settled, blurred, occlusion, samples, samples_depth, textures, radius, aspect: render_width as f32 / render_height as f32, history, mobile }
 	}
@@ -710,7 +718,11 @@ impl<'a> AoTargets<'a> {
 			wanted.keys.push(Key::AoResolve);
 		}
 		if self.history.is_none() {
-			wanted.keys.extend([Key::AoHalf, Key::Ao, Key::AoBlur, Key::AoUp]);
+			if self.mobile && self.samples.is_none() {
+				wanted.keys.extend([Key::AoMobile, Key::AoBlurMobile]);
+			} else {
+				wanted.keys.extend([Key::AoHalf, Key::Ao, Key::AoBlur, Key::AoUp]);
+			}
 		}
 	}
 
@@ -738,12 +750,19 @@ impl<'a> AoTargets<'a> {
 
 	/// The occlusion of every pixel.
 	fn encode_whole(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, buffer: &wgpu::Buffer, profile: &super::profile::Profile) {
-		self.encode_half(device, encoder, pipelines, buffer, profile);
+		let direct_half = self.mobile && self.history.is_none() && self.samples.is_none();
+		if !direct_half {
+			self.encode_half(device, encoder, pipelines, buffer, profile);
+		}
 		let group = |normals: &wgpu::TextureView, results: &wgpu::TextureView| self.group(device, &pipelines.ao_layout, buffer, normals, results, &self.half_depths, None);
 		// the disk reads no results (it writes them): the occlusion stands in for binding 3
-		fullscreen(encoder, profile, "ao disk", pipelines.get(Key::Ao), &group(&self.half_normals, &self.occlusion), &[white(&self.settled)]);
-		fullscreen(encoder, profile, "ao blur", pipelines.get(Key::AoBlur), &group(&self.half_normals, &self.settled), &[white(&self.blurred)]);
-		fullscreen(encoder, profile, "ao up", pipelines.get(Key::AoUp), &group(&self.half_normals, &self.blurred), &[white(&self.occlusion)]);
+		let disk_key = if self.mobile { Key::AoMobile } else { Key::Ao };
+		let blur_key = if self.mobile { Key::AoBlurMobile } else { Key::AoBlur };
+		fullscreen(encoder, profile, "ao disk", pipelines.get(disk_key), &group(&self.half_normals, &self.occlusion), &[white(&self.settled)]);
+		fullscreen(encoder, profile, "ao blur", pipelines.get(blur_key), &group(&self.half_normals, &self.settled), &[white(&self.blurred)]);
+		if !(self.mobile && self.history.is_none()) {
+			fullscreen(encoder, profile, "ao up", pipelines.get(Key::AoUp), &group(&self.half_normals, &self.blurred), &[white(&self.occlusion)]);
+		}
 	}
 
 	/// The kept occlusion made again where this frame's inputs changed ([`AoHistory`]); this frame's

@@ -51,11 +51,18 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	}
 	// the first cascade whose sphere holds the point; no shadow beyond the last
 	var cascade = -1;
-	for (var index = 0; index < 4; index++) {
-		let candidate = frame.shadow_spheres[index];
-		if (candidate.w > 0.0 && distance(world_position, candidate.xyz) < candidate.w) {
-			cascade = index;
-			break;
+	if (frame.shadow_spheres[1].w <= 0.0) {
+		let c0 = frame.shadow_spheres[0];
+		if (c0.w > 0.0 && distance(world_position, c0.xyz) < c0.w) {
+			cascade = 0;
+		}
+	} else {
+		for (var index = 0; index < 4; index++) {
+			let candidate = frame.shadow_spheres[index];
+			if (candidate.w > 0.0 && distance(world_position, candidate.xyz) < candidate.w) {
+				cascade = index;
+				break;
+			}
 		}
 	}
 	if (cascade < 0) {
@@ -73,7 +80,8 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	// the receiver's depth as the moments warp it: -1 at the sphere's sunward side, +1 at the far one
 	let z = clamp(-dot(world_position - sphere.xyz, frame.sun_direction.xyz) / sphere.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;
-	let lit = min(chebyshev(moments.xy, exp(exponent * z), region.w), chebyshev(moments.zw, -exp(-exponent * z), region.w));
+	let exp_pos = exp(exponent * z);
+	let lit = min(chebyshev(moments.xy, exp_pos, region.w), chebyshev(moments.zw, -1.0 / exp_pos, region.w));
 	// Studio darkens what the bound lets through (its leak reduction): lit shares up to frame.shadow.w
 	// go black, the rest rescaled
 	return clamp((lit - frame.shadow.w) / (1.0 - frame.shadow.w), 0.0, 1.0);
