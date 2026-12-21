@@ -9,6 +9,7 @@ use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, NumberRange, Vector2
 use super::camera::{Camera, CameraSpec};
 use super::documented_tests::{SIDE, Studio, daylight, lit, turned_clockwise};
 use super::particles::{Particle, ParticleVertex, quads, simulate};
+use super::recorded_scenes::Shot;
 use super::vfx_docs_tests::{at, colors, constant, numbers, play, tint};
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 use crate::scene::extract::extract;
@@ -989,6 +990,44 @@ fn clear_removes_every_particle() {
 	assert!(ages(still(), vec![burst(), clear()], 1.4).is_empty());
 	assert_eq!(ages(still(), vec![clear(), burst()], 1.4).len(), 9);
 	assert_eq!(ages(still(), vec![burst(), clear(), burst()], 1.4).len(), 9);
+}
+
+// The place holds the emitters frozen at TimeScale 0. Replay all eighteen bursts at birth,
+// including the eight shape cells and the smaller Squash burst, then clear only the last cell.
+fn particle_audit(clear: bool) -> Playback {
+	let mut actions = Vec::new();
+	for cell in 1..=18 {
+		let part = if cell == 1 { "Part".to_owned() } else { format!("Part~{cell}") };
+		let count = match cell {
+			5..=12 => 200,
+			13 => 10,
+			_ => 20,
+		};
+		let target = format!("Workspace.StudioHarnessScene.{part}.ParticleEmitter");
+		actions.push(Action { target, emit: Some(Emit::Count(count)), ..Default::default() });
+	}
+	if clear {
+		let target = actions.last().unwrap().target.clone();
+		actions.push(Action { target, clear: true, ..Default::default() });
+	}
+	Playback { actions, ..Default::default() }
+}
+
+/// Decides "ParticleEmitter:Clear() after Emit". Points at the last burst's centre, left, right and above it.
+/// Studio 0.751.0.7511587, studio-automation 3d-draw/audit-particles/2026-12-18-144153-0c6a17, three takes alike.
+/// Needs Roblox's default sky from an install.
+#[test]
+#[ignore = "known failing: after Clear the floor at [1440, 1022] reads [32.0, 41.9, 61.0], Studio [35.0, 44.0, 63.5]"]
+fn clear_removes_the_burst_in_the_recorded_picture() {
+	static CLEARED: Shot = Shot::installed("audit-particles", [0.0, 44.386, 52.898], [0.0; 3], 50.0).with_playback(|| particle_audit(true));
+	let points = [
+		([1440, 1039], [35.625, 44.25, 63.75]),
+		([1415, 1039], [36.1875, 45.0, 64.0]),
+		([1465, 1039], [34.9375, 43.8125, 62.625]),
+		([1440, 1022], [35.0, 44.0, 63.5]),
+	];
+	Shot::installed("audit-particles", [0.0, 44.386, 52.898], [0.0; 3], 50.0).with_playback(|| particle_audit(false)).check_control(&points);
+	CLEARED.shows(&points);
 }
 
 /// ParticleEmitter:Emit(): "This method will cause the ParticleEmitter to instantly emit the given number of particles."

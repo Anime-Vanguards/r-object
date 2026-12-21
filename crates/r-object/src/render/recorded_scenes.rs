@@ -30,6 +30,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::*;
 use crate::scene::load::read_bytes;
+use crate::scene::playback::Playback;
 
 /// What the recordings count as a match: each channel within 2 of 255.
 const MATCH: f32 = 2.0;
@@ -54,6 +55,7 @@ pub(super) struct Shot {
 	/// Device pixels per GUI pixel where the recording's client drew at a display scale of its own (`--dpi-scale`); else the
 	/// view's default (ViewRequest::gui_scale).
 	gui_scale: Option<f32>,
+	playback: Option<fn() -> Playback>,
 	picture: OnceLock<Picture>,
 }
 
@@ -108,7 +110,7 @@ fn fixtures() -> PathBuf {
 }
 
 /// A recorded fixture or the board's own place file, and the view of it `from` at the recordings' size.
-fn read(name: &str, from: &View) -> (crate::scene::Scene, ViewRequest) {
+fn read(name: &str, from: &View, playback: Option<fn() -> Playback>) -> (crate::scene::Scene, ViewRequest) {
 	let (folder, file) = match name.strip_prefix("board/") {
 		Some(file) => (Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/board/places"), file.to_owned()),
 		None => (fixtures(), format!("{name}.rbxl")),
@@ -117,7 +119,10 @@ fn read(name: &str, from: &View) -> (crate::scene::Scene, ViewRequest) {
 	let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 	let mut document = read_bytes(&bytes).expect("a place");
 	document.read_relative_to(&folder);
-	let scene = crate::scene::extract::extract(&document);
+	let scene = match playback {
+		Some(actions) => super::vfx_docs_tests::play(&mut document, actions()),
+		None => crate::scene::extract::extract(&document),
+	};
 	let camera = match *from {
 		View::LookAt { eye, target, fov } => CameraSpec::LookAt { eye, target, fov },
 		// (never the default view a scene without a Camera gets: that would compare another picture)
@@ -129,7 +134,7 @@ fn read(name: &str, from: &View) -> (crate::scene::Scene, ViewRequest) {
 
 /// The name tags ([`guis::name_tags`]) a view of a recorded scene draws. No picture is drawn, so it needs no install.
 pub(super) fn name_tags(name: &str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<(String, crate::scene::guis::TagPart, f32)> {
-	let (scene, request) = read(name, &View::LookAt { eye, target, fov });
+	let (scene, request) = read(name, &View::LookAt { eye, target, fov }, None);
 	guis::name_tags(&scene, &request.camera.place(None, request.width, request.height), &request)
 }
 
@@ -188,34 +193,40 @@ fn left_out(missing: &[String], here: impl Fn(&str) -> bool) -> Result<String, S
 impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	pub(super) const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, playback: None, picture: OnceLock::new() }
 	}
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	pub(super) const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: OnceLock::new() }
 	}
 
 	/// A scene lit by Roblox's default sky whose client drew its GUIs at `gui_scale` device pixels a GUI pixel (a recording
 	/// taken at `--dpi-scale`: its BillboardGuis and name tags that many times their size).
 	pub(super) const fn installed_at_gui_scale(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, gui_scale: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: Some(gui_scale), picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: Some(gui_scale), playback: None, picture: OnceLock::new() }
 	}
 
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.
 	pub(super) const fn installed_through_its_camera(scene: &'static str) -> Self {
-		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, picture: OnceLock::new() }
+		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: OnceLock::new() }
 	}
 
 	/// A scene lit by Roblox's default sky, recorded at another view size (`size`, pixels) and graphics quality level: what a
 	/// view draws (the parts' size cull) follows both, so it is drawn at the recording's.
 	pub(super) const fn installed_at(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, size: (u32, u32), quality: u32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, picture: OnceLock::new() }
+	}
+
+	/// Replay calls the place cannot store, such as a burst followed by Clear.
+	pub(super) const fn with_playback(mut self, playback: fn() -> Playback) -> Self {
+		self.playback = Some(playback);
+		self
 	}
 
 	fn picture(&self) -> &Picture {
 		self.picture.get_or_init(|| {
-			let (scene, request) = read(self.scene, &self.camera);
+			let (scene, request) = read(self.scene, &self.camera, self.playback);
 			let request = ViewRequest { width: self.size.0, height: self.size.1, quality: self.quality, gui_scale: self.gui_scale, ..request };
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
 			let (mut images, stats) = renderer.render(&scene, &[request]).expect("a render");
@@ -225,6 +236,16 @@ impl Shot {
 			}
 			Picture { rgba: images.remove(0).rgba, missing }
 		})
+	}
+
+	/// A negative control must fail the same comparison at one or more of the recorded points.
+	pub(super) fn check_control(&self, points: &[([usize; 2], [f32; 3])]) {
+		if self.installed && !bench(true).sky {
+			return;
+		}
+		let picture = self.picture();
+		assert!(picture.missing.is_empty(), "control missing: {:?}", picture.missing);
+		assert!(!self.compare(picture, points).misses.is_empty(), "{} also matches its negative control", self.scene);
 	}
 
 	/// Holds the scene's picture to what `judge` finds in it. Nothing is compared, and nothing can pass, where the scene needs an
@@ -262,20 +283,22 @@ impl Shot {
 		assert!(points.len() >= 4);
 		// (a mean of 16 pixels is a whole number of sixteenths)
 		assert!(points.iter().flat_map(|&(_, studio)| studio).all(|level| (level * 16.0).fract() == 0.0), "rounded off the recording, so it can pass where its own levels would not");
-		self.judged(|picture| {
-			assert_eq!(picture.rgba.len(), self.size.0 as usize * self.size.1 as usize * 4);
-			let mut worst = 0.0f32;
-			let misses = points
-				.iter()
-				.filter_map(|&(at, studio)| {
-					let level = level(&picture.rgba, self.size, at);
-					let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
-					worst = worst.max(off);
-					(off > MATCH).then(|| format!("{at:?}: {level:.1?}, Studio {studio:?}"))
-				})
-				.collect();
-			Verdict { worst, misses, of: points.len() }
-		});
+		self.judged(|picture| self.compare(picture, points));
+	}
+
+	fn compare(&self, picture: &Picture, points: &[([usize; 2], [f32; 3])]) -> Verdict {
+		assert_eq!(picture.rgba.len(), self.size.0 as usize * self.size.1 as usize * 4);
+		let mut worst = 0.0f32;
+		let misses = points
+			.iter()
+			.filter_map(|&(at, studio)| {
+				let level = level(&picture.rgba, self.size, at);
+				let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
+				worst = worst.max(off);
+				(off > MATCH).then(|| format!("{at:?}: {level:.1?}, Studio {studio:?}"))
+			})
+			.collect();
+		Verdict { worst, misses, of: points.len() }
 	}
 }
 
