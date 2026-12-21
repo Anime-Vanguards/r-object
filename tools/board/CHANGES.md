@@ -2,6 +2,26 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-21: drawn again on r-object 20ef0dab and r-engine 279a20ae4c, with the rendering-tricks group
+
+Scenes: 248 match, 2,299 differ, 798 wait → 252 match, 2,413 differ, 800 wait. The share falls from 7.41 % to 7.27 % (252 of 3,465): the
+118 rendering-tricks scenes scored for the first time all differ. Without them it rises to 7.50 % (252 of 3,347).
+
+- **A newer r-object and r-engine.** Every scene is drawn with r-object 20ef0dab and r-engine 279a20ae4c (was 09eafd92). sky/skybox-with-atmosphere,
+  post/fuzz-16, effects/fire-size1-heat9, effects/fuzz-01, banding/point-wall-r40-b2 and banding/sky-horizon-atmosphere-clock17 start
+  matching; mesh-parts/mesh-quad-Glass and edges/bar-grey-on-grey-84deg stop. Over the 2,542 scenes scored both times, the pixels past the
+  floor rise from 7.8 % to 8.3 % on average: 186 scenes are better by a point or more, 146 are worse.
+- **What got better.** BlurEffect drawn by its recorded rule (post/fuzz-13 and post/blur-56 fall by over 90 points), banding under fog
+  and haze, and the CSG unions and subtractions with r-engine's facets for balls and cylinders (mesh-parts/csg-subtract-smoothing-* 17.5 % →
+  16.1 %, csg-union-smoothing-* 15.5 % → 14.6 %).
+- **What got worse.** Floors under a low sun, by up to 89 points (shadows/*-low-sun, pairs/row08 and row42, pairs/single-light-dusk,
+  materials/*-low-sun, sun/clock-6.25). r-object 2c8d84f06 took out a dawn and dusk reflection rule until it is measured anew, and its
+  own message gives this cost. Drawing the shadows group with the older r-engine gives the same floors, so the change is r-object's.
+- **The rendering-tricks group (tricks).** 122 new scenes, recorded with the board's own recorder and settings in the OBJ-TRICKS lane's
+  sessions. 118 differ, most of them narrowly: 42 by under 1 % of their pixels, the median by 1.8 %, the furthest by 18.3 %. Many differ by
+  1 or 2 levels where the client's two takes are identical (tricks/caster-t-*). 2 wait for takes with their textures shown loaded, and 2
+  are set apart.
+
 ## 2026-12-21: drawn again on r-object 9c5adc32
 
 Scenes: 246 match, 2,301 differ, 798 wait → 248 match, 2,299 differ, 798 wait. The share rises from 7.35 % to 7.41 % (248 of 3,345).
