@@ -449,19 +449,32 @@ fn a_selection_box_without_thickness_has_no_outline() {
 	assert!(shown(0.1) > 0 && shown(0.3) > shown(0.1), "a thicker one covers more");
 }
 
-/// SelectionBox.LineThickness: "Determines the thickness of the box's outlines, in studs.", and its summary: "Determines the thickness
-/// of the boxes outlines, in studs."; "LineThickness determines the thickness of the box's outlines, measured in studs." The outline
-/// stands that many studs out of the box and as many in over its faces, as in Studio (studio-public-api
-/// 3d-draw/audit-adornments/2026-12-18-212044-2ad372, LineThickness 0.3 about a 3-stud part).
-#[test]
-fn a_selection_boxs_line_thickness_is_in_studs() {
-	let studio = Studio::without_an_install("world-line-studs");
+// Studio's outline extends the same distance outwards and inwards (studio-public-api
+// 3d-draw/audit-adornments/2026-12-18-212044-2ad372, LineThickness 0.3 about a 3-stud part).
+fn check_outlines(name: &str, check: impl Fn(Shot, f32, f32)) {
+	let studio = Studio::without_an_install(name);
 	for (side, line) in [(3.0f32, 0.3f32), (3.0, 0.6), (5.0, 0.3)] {
 		let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(side), selection("SelectionBox", None, line))), FRONT);
-		let edge = side * 0.5;
-		assert!(shot.reach(bright).iter().zip([-1.0f32, 1.0, -1.0, 1.0]).all(|(&got, way)| near(got, way * (edge + line))), "{line} about {side}: {:?}", shot.reach(bright));
-		assert!(bright(shot.studs(edge - line + 0.1, 0.0)) && !bright(shot.studs(edge - line - 0.1, 0.0)), "{line} about {side}: as far in over the face");
+		check(shot, side * 0.5, line);
 	}
+}
+
+/// SelectionBox.LineThickness: "Determines the thickness of the boxes outlines, in studs."
+/// https://create.roblox.com/docs/reference/engine/classes/SelectionBox#LineThickness
+#[test]
+fn a_selection_boxs_line_thickness_is_in_studs() {
+	check_outlines("world-line-studs", |shot, edge, line| {
+		assert!(shot.reach(bright).iter().zip([-1.0f32, 1.0, -1.0, 1.0]).all(|(&got, way)| near(got, way * (edge + line))), "{line} beyond {edge}: {:?}", shot.reach(bright));
+	});
+}
+
+/// SelectionBox.LineThickness: "LineThickness determines the thickness of the box's outlines, measured in studs."
+/// https://create.roblox.com/docs/reference/engine/classes/SelectionBox#LineThickness
+#[test]
+fn a_selection_boxs_outline_reaches_its_thickness_in_over_the_face() {
+	check_outlines("world-line-inside", |shot, edge, line| {
+		assert!(bright(shot.studs(edge - line + 0.1, 0.0)) && !bright(shot.studs(edge - line - 0.1, 0.0)), "{line} inside {edge}");
+	});
 }
 
 /// A selection of a 3-stud part, over black or white.
@@ -567,26 +580,37 @@ fn an_adornment_never_culled_shows_at_any_distance() {
 	}
 }
 
-/// HandleAdornment.AdornCullingMode, and its default, AdornCullingMode.Automatic. The page does not say what Automatic culls: in Studio
-/// 0.751 it draws whatever Never draws, boxes from 10 to 2000 studs away, as large in the picture at every distance or a stud wide and
-/// down to a pixel (studio-automation 3d-draw/world-adorn-culling/2026-12-18-144153-944b23, three takes alike).
+fn check_culling(name: &str, width: impl Fn(f32) -> f32) {
+	let studio = Studio::without_an_install(name);
+	for away in [10.0f32, 200.0, 2_000.0] {
+		let across = width(away);
+		let shot = |mode: Option<u32>| {
+			let mut handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(across, across, across)).with_property("Color3", WHITE);
+			if let Some(mode) = mode {
+				handle = handle.with_property("AdornCullingMode", Enum::from_u32(mode));
+			}
+			looking(&studio, &in_the_dark(adorned(handle)), CameraSpec::LookAt { eye: [0.0, 0.0, -away], target: [0.0; 3], fov: 5.0 }, 0.0)
+		};
+		let (default, automatic, never) = (shot(None), shot(Some(0)), shot(Some(1)));
+		assert!(never.count(|pixel| pixel[0] > 12) > 0, "{across} studs from {away}");
+		assert!(automatic.0 == never.0 && default.0 == never.0, "{across} studs from {away}");
+	}
+}
+
+/// HandleAdornment.AdornCullingMode: at a fixed apparent size, changing the distance alone leaves the same boxes visible
+/// with Automatic and Never, from 10 to 2000 studs in Studio 0.751
+/// (studio-automation 3d-draw/world-adorn-culling/2026-12-18-144153-944b23).
+#[test]
+fn an_adornments_distance_alone_does_not_cull_it() {
+	check_culling("world-distance-culling", |away| away / 20.0);
+}
+
+/// AdornCullingMode.Automatic (HandleAdornment.AdornCullingMode) draws the same one-stud boxes as Never in Studio 0.751,
+/// from 10 to 2000 studs away and down to a pixel
+/// (studio-automation 3d-draw/world-adorn-culling/2026-12-18-144153-944b23, three takes alike).
 #[test]
 fn an_adornment_culled_automatically_shows_wherever_one_never_culled_does() {
-	let studio = Studio::without_an_install("world-automatic-culling");
-	for away in [10.0f32, 200.0, 2_000.0] {
-		for across in [1.0, away / 20.0] {
-			let shot = |mode: Option<u32>| {
-				let mut handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(across, across, across)).with_property("Color3", WHITE);
-				if let Some(mode) = mode {
-					handle = handle.with_property("AdornCullingMode", Enum::from_u32(mode));
-				}
-				looking(&studio, &in_the_dark(adorned(handle)), CameraSpec::LookAt { eye: [0.0, 0.0, -away], target: [0.0; 3], fov: 5.0 }, 0.0)
-			};
-			let (default, automatic, never) = (shot(None), shot(Some(0)), shot(Some(1)));
-			assert!(never.count(|pixel| pixel[0] > 12) > 0, "{across} studs from {away}");
-			assert!(automatic.0 == never.0 && default.0 == never.0, "{across} studs from {away}");
-		}
-	}
+	check_culling("world-automatic-culling", |_| 1.0);
 }
 
 /// HandleAdornment.CFrame: "CFrame position and rotation relative to its PVAdornment.Adornee, applied after any translations due to
