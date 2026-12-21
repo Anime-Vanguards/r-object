@@ -10,6 +10,7 @@ static PART_SHAPES: Shot = Shot::installed("audit-part-shapes", [0.0, 26.632, 31
 /// Decides "TrussPart.Style AlternatingSupports". Points: left post; right post; second crossbar; third crossbar; top
 /// crossbar. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_trusspart_style_alternatingsupports() {
 	PART_SHAPES.shows(&[
@@ -24,6 +25,7 @@ fn part_shapes_trusspart_style_alternatingsupports() {
 /// Decides "TrussPart.Style BridgeStyleSupports". About Enum.Style.BridgeStyleSupports as TrussPart.Style. Points: top crossbar;
 /// second crossbar; third crossbar; front left post. Recording:
 /// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_trusspart_style_bridgestylesupports() {
 	PART_SHAPES.shows(&[
@@ -36,6 +38,7 @@ fn part_shapes_trusspart_style_bridgestylesupports() {
 
 /// Decides "TrussPart.Style NoSupports". Points: top crossbar; second crossbar; third crossbar; front left post. Recording:
 /// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 #[ignore = "known failing: 1 of its 4 points differ, most front left post: 4.4 too bright"]
 fn part_shapes_trusspart_style_nosupports() {

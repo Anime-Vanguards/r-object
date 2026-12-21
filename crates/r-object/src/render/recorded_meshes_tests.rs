@@ -11,6 +11,7 @@ static EMPTY_MESHES: Shot = Shot::installed("audit-empty-meshes", [0.0, 12.856, 
 /// Decides "FileMesh without a MeshId". About FileMesh.MeshId. Points: top; front, upper; front, lower; right side; its
 /// shadow. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn empty_meshes_filemesh_without_a_meshid() {
 	EMPTY_MESHES.shows(&[
@@ -25,6 +26,7 @@ fn empty_meshes_filemesh_without_a_meshid() {
 /// Decides "SpecialMesh of MeshType FileMesh without a MeshId". About Enum.MeshType.FileMesh as SpecialMesh.MeshType. Points:
 /// top; front, upper; front, lower; its shadow. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713.
 /// Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn empty_meshes_specialmesh_of_meshtype_filemesh_without_a_meshid() {
 	EMPTY_MESHES.shows(&[
@@ -39,6 +41,7 @@ fn empty_meshes_specialmesh_of_meshtype_filemesh_without_a_meshid() {
 /// PartOperation.RenderFidelity. Points: left side of the block; front of the block; the ball, left; the ball, middle; the
 /// ball, lower. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713. Needs Roblox's default sky from
 /// an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn empty_meshes_partoperation_renderfidelity_set_to_performance() {
 	EMPTY_MESHES.shows(&[

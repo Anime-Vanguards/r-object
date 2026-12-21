@@ -10,6 +10,7 @@ static DECALS_TEXTURES: Shot = Shot::installed("audit-decals-textures", [0.0, 18
 
 /// Decides "NormalId.Top (FaceInstance.Face)". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_normalid_top_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
@@ -25,6 +26,7 @@ fn decals_textures_normalid_top_faceinstance_face() {
 /// Decides "NormalId.Bottom (FaceInstance.Face)". Points: top, back left; top, back right; front, left; front, right.
 /// Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_normalid_bottom_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
@@ -38,6 +40,7 @@ fn decals_textures_normalid_bottom_faceinstance_face() {
 /// Decides "NormalId.Front (FaceInstance.Face)". Points: top, back left; top, back right; front, left; front, right.
 /// Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_normalid_front_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
@@ -50,6 +53,7 @@ fn decals_textures_normalid_front_faceinstance_face() {
 
 /// Decides "NormalId.Back (FaceInstance.Face)". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_normalid_back_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
@@ -64,6 +68,7 @@ fn decals_textures_normalid_back_faceinstance_face() {
 
 /// Decides "NormalId.Left (FaceInstance.Face)". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_normalid_left_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
@@ -79,6 +84,7 @@ fn decals_textures_normalid_left_faceinstance_face() {
 /// Decides "NormalId.Right (FaceInstance.Face)". Points: top, back left; top, back right; front, left; front, right.
 /// Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_normalid_right_faceinstance_face() {
 	DECALS_TEXTURES.shows(&[
@@ -91,6 +97,7 @@ fn decals_textures_normalid_right_faceinstance_face() {
 
 /// Decides "Decal.Color3 red". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_decal_color3_red() {
 	DECALS_TEXTURES.shows(&[
@@ -105,6 +112,7 @@ fn decals_textures_decal_color3_red() {
 
 /// Decides "Decal.Transparency 0.5". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_decal_transparency_0_5() {
 	DECALS_TEXTURES.shows(&[
@@ -119,6 +127,7 @@ fn decals_textures_decal_transparency_0_5() {
 
 /// Decides "Decal.ZIndex over a second decal". Points: square 1; square 2; square 3; square 4; square 5; square 6. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 #[ignore = "known failing: 1 of its 6 points differ, most square 4: 2.4 too dark; a Decal on Plastic shines at 0.62 since 2026-12-20 (2.0 off at 0.6), the width of Studio's glint but not yet its shape at this angle"]
 fn decals_textures_decal_zindex_over_a_second_decal() {
@@ -135,6 +144,7 @@ fn decals_textures_decal_zindex_over_a_second_decal() {
 /// Decides "Texture.StudsPerTileU/V 1". About Texture.StudsPerTileU and Texture.StudsPerTileV. Points: square 1; square 2;
 /// square 3; square 4. Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default
 /// sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_texture_studspertileu_v_1() {
 	DECALS_TEXTURES.shows(&[
@@ -148,6 +158,7 @@ fn decals_textures_texture_studspertileu_v_1() {
 /// Decides "Texture.StudsPerTileU/V 4". About Texture.StudsPerTileU and Texture.StudsPerTileV. Points: square 1; square 2;
 /// square 3; square 4; square 5; square 6. Recording: automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00.
 /// Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_texture_studspertileu_v_4() {
 	DECALS_TEXTURES.shows(&[
@@ -162,6 +173,7 @@ fn decals_textures_texture_studspertileu_v_4() {
 
 /// Decides "Texture.OffsetStudsU 0.5". Points: square 1; square 2; square 3; square 4. Recording:
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn decals_textures_texture_offsetstudsu_0_5() {
 	DECALS_TEXTURES.shows(&[
@@ -177,6 +189,7 @@ static TEXTURE_OFFSETS: Shot = Shot::installed("audit-texture-offsets", [0.0, 12
 /// Decides "Texture without an offset, 4 studs a tile". About Texture.OffsetStudsU and Texture.OffsetStudsV at 0. Points:
 /// black half; red quarter; white quarter; front of the block. Recording:
 /// automation/3d-surface/audit-texture-offsets/2026-12-19-082025-9e1a35. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn texture_offsets_texture_without_an_offset_4_studs_a_tile() {
 	TEXTURE_OFFSETS.shows(&[
@@ -190,6 +203,7 @@ fn texture_offsets_texture_without_an_offset_4_studs_a_tile() {
 /// Decides "Texture.OffsetStudsU 1 of a 4 stud tile". Points: black half; white, left; red; white, right; front of the block.
 /// Recording: automation/3d-surface/audit-texture-offsets/2026-12-19-082025-9e1a35. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn texture_offsets_texture_offsetstudsu_1_of_a_4_stud_tile() {
 	TEXTURE_OFFSETS.shows(&[
@@ -204,6 +218,7 @@ fn texture_offsets_texture_offsetstudsu_1_of_a_4_stud_tile() {
 /// Decides "Texture.OffsetStudsV 1 of a 4 stud tile". Points: red, back; white, back; black; red, front; white, front; front
 /// of the block. Recording: automation/3d-surface/audit-texture-offsets/2026-12-19-082025-9e1a35. Needs Roblox's default sky
 /// from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn texture_offsets_texture_offsetstudsv_1_of_a_4_stud_tile() {
 	TEXTURE_OFFSETS.shows(&[

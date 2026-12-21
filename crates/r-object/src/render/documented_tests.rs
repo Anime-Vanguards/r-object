@@ -436,7 +436,7 @@ fn a_see_through_part_shows_what_is_behind_its_mirror() {
 
 /// MeshType: "The mesh is a prism.", "The mesh is a pyramid.", "The mesh is a parallel ramp."; Enum.MeshType.RightAngleRamp: "The mesh is a
 /// right angle ramp."; Enum.MeshType.CornerWedge: "The mesh is a corner wedge." All five types are deprecated. Studio draws the corner
-/// wedge, and nothing at all for the other four, no mesh and no shadow (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890): a
+/// wedge, and nothing at all for the other four, no mesh and no shadow (3d-surface/audit-special-mesh/2026-12-18-203639-ed8836): a
 /// recording of what Roblox does, which this holds r-object to over the one-line summaries.
 #[test]
 fn the_older_mesh_types() {

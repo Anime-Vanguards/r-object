@@ -590,7 +590,7 @@ pub(super) fn on_a_floor(studio: &Studio, mesh_type: Option<u32>) -> Shot {
 }
 
 /// Enum.MeshType.Prism: "The mesh is a prism."; Enum.MeshType.Pyramid: "The mesh is a pyramid." Both types are deprecated, and Studio
-/// draws nothing for them, no mesh and no shadow (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890): a recording of what Roblox
+/// draws nothing for them, no mesh and no shadow (3d-surface/audit-special-mesh/2026-12-18-203639-ed8836): a recording of what Roblox
 /// does, which this holds r-object to over the one-line summaries. A part of either type covers nothing from any side and leaves a sunlit
 /// floor as an empty one, where a Brick and its shadow show.
 #[test]

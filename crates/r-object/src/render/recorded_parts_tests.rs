@@ -9,6 +9,7 @@ static PART_EDGES: Shot = Shot::installed("audit-part-edges", [0.0, 17.755, 21.1
 
 /// Decides "BasePart.Size at its 0.001 minimum". Points: the part; left of it; right of it; over it. Recording:
 /// automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_size_at_its_0_001_minimum() {
 	PART_EDGES.shows(&[
@@ -22,6 +23,7 @@ fn part_edges_basepart_size_at_its_0_001_minimum() {
 /// Decides "BasePart.Size 0.05 thin plate". Points: its wide side, back upper; its wide side, upper; its wide side, middle;
 /// its wide side, front upper. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's
 /// default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_size_0_05_thin_plate() {
 	PART_EDGES.shows(&[
@@ -35,6 +37,7 @@ fn part_edges_basepart_size_0_05_thin_plate() {
 /// Decides "Coplanar plates of two colours". Points: the red plate alone, back; the red plate alone, left; the blue plate
 /// alone, right; the blue plate alone, front; where they meet, left; where they meet, right. Recording:
 /// automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_coplanar_plates_of_two_colours() {
 	PART_EDGES.shows(&[
@@ -50,6 +53,7 @@ fn part_edges_coplanar_plates_of_two_colours() {
 /// Decides "BasePart.CFrame turned 45 degrees on every axis". Points: the stud face, upper; the stud face, lower; the stud
 /// face, left; the upper face; its shadow. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs
 /// Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_cframe_turned_45_degrees_on_every_axis() {
 	PART_EDGES.shows(&[
@@ -64,6 +68,7 @@ fn part_edges_basepart_cframe_turned_45_degrees_on_every_axis() {
 /// Decides "BasePart.CastShadow false". Points: the part's front, upper; the part's front, lower; the floor where its shadow
 /// would fall; the floor further out. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs
 /// Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_castshadow_false() {
 	PART_EDGES.shows(&[
@@ -77,6 +82,7 @@ fn part_edges_basepart_castshadow_false() {
 /// Decides "BasePart.CastShadow true". Points: the part's front, upper; the part's front, lower; its shadow; its shadow,
 /// further out. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_castshadow_true() {
 	PART_EDGES.shows(&[
@@ -90,6 +96,7 @@ fn part_edges_basepart_castshadow_true() {
 /// Decides "BasePart.Transparency 1 casts no shadow". Points: where the part stands, upper; where the part stands, lower; the
 /// floor where its shadow would fall; the floor further out. Recording:
 /// automation/3d-surface/audit-part-edges/2026-12-19-074904-084807. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_transparency_1_casts_no_shadow() {
 	PART_EDGES.shows(&[
@@ -103,6 +110,7 @@ fn part_edges_basepart_transparency_1_casts_no_shadow() {
 /// Decides "BasePart.Color outside 0-1 (Color3.new(2, 0.5, -1))". Points: top, back left; top, back right; top, front left;
 /// top, front right; front, left; front, right. Recording: automation/3d-surface/audit-part-edges/2026-12-19-074904-084807.
 /// Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_edges_basepart_color_outside_0_1_color3_new_2_0_5_minus_1() {
 	PART_EDGES.shows(&[
@@ -120,6 +128,7 @@ static PART_SHAPES: Shot = Shot::installed("audit-part-shapes", [0.0, 26.632, 31
 /// Decides "PartType.Block at 4x4x4". About Enum.PartType.Block as Part.Shape. Points: top, left; top, right; front, left;
 /// front, right; right side. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's
 /// default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_block_at_4x4x4() {
 	PART_SHAPES.shows(&[
@@ -134,6 +143,7 @@ fn part_shapes_parttype_block_at_4x4x4() {
 /// Decides "PartType.Block at 2x6x3". About Enum.PartType.Block as Part.Shape. Points: top; front, upper; front, lower; right
 /// side. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_block_at_2x6x3() {
 	PART_SHAPES.shows(&[
@@ -146,6 +156,7 @@ fn part_shapes_parttype_block_at_2x6x3() {
 
 /// Decides "PartType.Ball at 4x4x4". About Enum.PartType.Ball as Part.Shape. Points: upper part; left; right; lower part.
 /// Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_ball_at_4x4x4() {
 	PART_SHAPES.shows(&[
@@ -158,6 +169,7 @@ fn part_shapes_parttype_ball_at_4x4x4() {
 
 /// Decides "PartType.Ball at 2x6x3". About Enum.PartType.Ball as Part.Shape. Points: upper part; left; right; lower part.
 /// Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_ball_at_2x6x3() {
 	PART_SHAPES.shows(&[
@@ -171,6 +183,7 @@ fn part_shapes_parttype_ball_at_2x6x3() {
 /// Decides "PartType.Cylinder at 4x4x4". About Enum.PartType.Cylinder as Part.Shape. Points: top of the side; middle of the
 /// side; bottom of the side; end. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's
 /// default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_cylinder_at_4x4x4() {
 	PART_SHAPES.shows(&[
@@ -184,6 +197,7 @@ fn part_shapes_parttype_cylinder_at_4x4x4() {
 /// Decides "PartType.Cylinder at 2x6x3". About Enum.PartType.Cylinder as Part.Shape. Points: middle of the side; bottom of the
 /// side; top of the side; end. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's
 /// default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_cylinder_at_2x6x3() {
 	PART_SHAPES.shows(&[
@@ -197,6 +211,7 @@ fn part_shapes_parttype_cylinder_at_2x6x3() {
 /// Decides "PartType.Wedge at 4x4x4". About Enum.PartType.Wedge as Part.Shape. Points: back, upper left; back, upper right;
 /// back, lower left; back, lower right. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs
 /// Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_wedge_at_4x4x4() {
 	PART_SHAPES.shows(&[
@@ -210,6 +225,7 @@ fn part_shapes_parttype_wedge_at_4x4x4() {
 /// Decides "PartType.Wedge at 2x6x3". About Enum.PartType.Wedge as Part.Shape. Points: back, upper left; back, upper right;
 /// back, lower left; back, lower right. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs
 /// Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 #[ignore = "known failing: 1 of its 4 points differ, most back, lower right: 3.0 too bright"]
 fn part_shapes_parttype_wedge_at_2x6x3() {
@@ -224,6 +240,7 @@ fn part_shapes_parttype_wedge_at_2x6x3() {
 /// Decides "PartType.CornerWedge at 4x4x4". About Enum.PartType.CornerWedge as Part.Shape. Points: left slope, upper; left
 /// slope, lower; front slope, middle; front slope, right. Recording:
 /// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_cornerwedge_at_4x4x4() {
 	PART_SHAPES.shows(&[
@@ -237,6 +254,7 @@ fn part_shapes_parttype_cornerwedge_at_4x4x4() {
 /// Decides "PartType.CornerWedge at 2x6x3". About Enum.PartType.CornerWedge as Part.Shape. Points: left slope, upper; left
 /// slope, lower; front slope, lower; front slope, upper. Recording:
 /// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_parttype_cornerwedge_at_2x6x3() {
 	PART_SHAPES.shows(&[
@@ -249,6 +267,7 @@ fn part_shapes_parttype_cornerwedge_at_2x6x3() {
 
 /// Decides "WedgePart". Points: back, upper left; back, upper right; back, lower left; back, lower right. Recording:
 /// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_wedgepart() {
 	PART_SHAPES.shows(&[
@@ -262,6 +281,7 @@ fn part_shapes_wedgepart() {
 /// Decides "CornerWedgePart". Points: left slope, upper; left slope, lower; front slope, lower; front slope, upper; right
 /// side. Recording: automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn part_shapes_cornerwedgepart() {
 	PART_SHAPES.shows(&[
@@ -278,6 +298,7 @@ static SHADOW_RECEIVERS: Shot = Shot::installed("audit-shadow-receivers", [0.0, 
 /// Decides "A shadow cast upon a part with CastShadow true". About BasePart.CastShadow. Points: the shadow's middle; the
 /// shadow's far end; the plate, lit, front; the plate, lit, back. Recording:
 /// automation/3d-surface/audit-shadow-receivers/2026-12-19-082351-48ac98. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn shadow_receivers_a_shadow_cast_upon_a_part_with_castshadow_true() {
 	SHADOW_RECEIVERS.shows(&[
@@ -291,6 +312,7 @@ fn shadow_receivers_a_shadow_cast_upon_a_part_with_castshadow_true() {
 /// Decides "A shadow cast upon a part with CastShadow false". About BasePart.CastShadow. Points: the shadow's middle; the
 /// shadow's far end; the plate, lit, front; the plate, lit, back. Recording:
 /// automation/3d-surface/audit-shadow-receivers/2026-12-19-082351-48ac98. Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn shadow_receivers_a_shadow_cast_upon_a_part_with_castshadow_false() {
 	SHADOW_RECEIVERS.shows(&[
@@ -307,6 +329,7 @@ static SURFACE_TYPES: Shot = Shot::installed("audit-surface-types", [0.0, 13.375
 /// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_smooth_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -323,6 +346,7 @@ fn surface_types_surfacetype_smooth_on_the_top_face() {
 /// a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_glue_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -339,6 +363,7 @@ fn surface_types_surfacetype_glue_on_the_top_face() {
 /// a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_weld_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -355,6 +380,7 @@ fn surface_types_surfacetype_weld_on_the_top_face() {
 /// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_studs_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -371,6 +397,7 @@ fn surface_types_surfacetype_studs_on_the_top_face() {
 /// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
 /// install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_inlet_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -387,6 +414,7 @@ fn surface_types_surfacetype_inlet_on_the_top_face() {
 /// middle of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left;
 /// front, right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky
 /// from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_universal_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -403,6 +431,7 @@ fn surface_types_surfacetype_universal_on_the_top_face() {
 /// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right; the axle. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky
 /// from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_hinge_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -420,6 +449,7 @@ fn surface_types_surfacetype_hinge_on_the_top_face() {
 /// of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right; front, left; front,
 /// right; the axle. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky
 /// from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_motor_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -437,6 +467,7 @@ fn surface_types_surfacetype_motor_on_the_top_face() {
 /// top, the middle of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs, right;
 /// front, left; front, right; the axle. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs
 /// Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_steppingmotor_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -454,6 +485,7 @@ fn surface_types_surfacetype_steppingmotor_on_the_top_face() {
 /// Points: top, the middle of a stud, right; top, the middle of a stud, left; top, between studs, left; top, between studs,
 /// right; front, left; front, right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs
 /// Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn surface_types_surfacetype_smoothnooutlines_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
@@ -473,6 +505,7 @@ static TRANSPARENT_OVERLAP: Shot = Shot::installed("audit-transparent-overlap", 
 /// alone, left; blue alone, lower right; both, left of the crossing (red nearer); both, right of the crossing (blue nearer);
 /// both, upper left. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-20-123728-376df6. Needs Roblox's
 /// default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn transparent_overlap_two_crossing_slabs_at_transparency_0_5() {
 	TRANSPARENT_OVERLAP.shows(&[
@@ -489,6 +522,7 @@ fn transparent_overlap_two_crossing_slabs_at_transparency_0_5() {
 /// slab alone, left; the slab alone, right; the slab inside the block, left; the slab inside the block, right; the block above
 /// the slab; the block below the slab. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-20-123728-376df6.
 /// Needs Roblox's default sky from an install.
+/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn transparent_overlap_a_slab_through_a_block_at_transparency_0_5() {
 	TRANSPARENT_OVERLAP.shows(&[
