@@ -1545,7 +1545,13 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		base = input.color.rgb * input.color.rgb;
 	}
 	if (shading == SHADING_NEON) {
-		var c = base * base * instance.params.w + frame.ambient.w;
+		// (under LightingStyle Soft its glow takes SOFT_NEON_OCCLUSION of Soft's darkening, as shade_surface's)
+		var neon_occlusion = 1.0;
+		if ((frame.counts.w & 2u) != 0u) {
+			let ao = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+			neon_occlusion = mix(1.0, 1.0 - SOFT_NEON_OCCLUSION * SOFT_OCCLUSION * (1.0 - ao), frame.outdoor_ambient.w);
+		}
+		var c = base * base * instance.params.w * neon_occlusion + frame.ambient.w;
 		if (frame.fog.z > 0.5) {
 			c = linear_fog(frame, input.world_position, c, 0.0);
 		}
@@ -1623,14 +1629,17 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let lg = light_grid_sky(input.world_position, gn);
 	let sky_open = lg.x;
 	let shadow = sun_shade(input.world_position, gn) * cloud_sun(input.world_position);
-	// shade's sun: a part with no textures takes its widened highlight (render::materials SUN_PEAK_WIDEN)
+	// shade's sun: a part with no textures takes its widened highlight and its own Fresnel rise (render::materials
+	// SUN_WIDEN, SUN_PEAK_WIDEN, SUN_RISE_BEND)
 	var sun_surface = surface;
 	var sun_peak = 0.0;
+	var sun_scale = -1.0;
 	if ((flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL)) == 0u) {
-		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + LOCAL_LIGHT_WIDEN * (1.0 - saturate(frame.environment.y)), 1.0));
+		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + SUN_WIDEN * (1.0 - saturate(frame.environment.y)), 1.0));
 		sun_peak = SUN_PEAK_WIDEN * saturate(frame.environment.y);
+		sun_scale = saturate(frame.environment.y);
 	}
-	var color = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, 1.0, sun_peak).light;
+	var color = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, 1.0, sun_scale, sun_peak, false).light;
 	let away = -dot(n, frame.sun_direction.xyz);
 	if (away > 0.0) {
 		color += surface.diffuse_weight * base / PI * away * frame.color_shift_bottom.rgb;
@@ -1651,7 +1660,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let lod = min(SPECULAR_LOD_BIAS + SPECULAR_LOD_SCALE * roughness, frame.environment.w);
 	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>((lod + SKY_FRESNEL_LOD_OFFSET) / frame.environment.w, n_dot_v), 0.0).rg;
 	let sky_fresnel = (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
-	let sky_irr = mix(LIGHT_GRID_SKY_CLOSED, sky_light(frame, n), sky_open);
+	let sky_irr = light_grid_sky_light(n, sky_light(frame, n), sky_open);
 	let sky_kd = (1.0 - eff_metal) * (vec3<f32>(1.0) - sky_spec * sky_fresnel);
 	color += sky_kd * base * sky_irr * (frame.environment.x * sky_occ);
 
