@@ -1239,13 +1239,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		reflectance *= high;
 	}
 	// it and Glass keep the sun's and the local lights' specular on top: the lights give it beside their light
-	// Reflectance isn't weakened by Transparency: over a part seen through, what it mirrors covers as much as it would on an opaque one
-	var mirrored = reflectance;
-	if (reflectance > 0.0 && shading != SHADING_GLASS && instance.color.a > 0.0 && instance.color.a < 1.0) {
-		let cover = 1.0 - (1.0 - instance.color.a) * (1.0 - saturate(reflectance));
-		alpha *= cover / instance.color.a;
-		mirrored = reflectance / cover;
-	}
+	// A see-through part blends its mirror as it blends the rest of its colour, by its opacity: what is behind shows as much as it would
+	// without Reflectance. Unmodified Studio in Edit mode (two takes each, the side set see_reflect): an orange SmoothPlastic pane before
+	// a wall half black and half white reads 36 / 52 / 65 of 255 over the black and 203 / 220 / 230 over the white at Transparency 0.8 and
+	// Reflectance 0.6, and 11 / 21 / 28 and 209 / 226 / 234 at 0.99 and 1; blended so r-object draws each within 1. Covering as an opaque
+	// part's mirror would, as the page's "not affected by Transparency" was read before, drew 107 / 159 / 186 and 144 / 207 / 227 over the
+	// black: a sky-blue pane where Studio shows the wall.
+	let mirrored = reflectance;
 	let bare = reflectance > 0.0 || shading == SHADING_GLASS;
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	// the geometric normal of the side drawn (double-sided meshes show both)

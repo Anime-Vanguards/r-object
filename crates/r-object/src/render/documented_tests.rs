@@ -414,18 +414,23 @@ fn a_normal_map_of_127_127_255_is_flat() {
 }
 
 /// BasePart.Reflectance: "a value of 1 indicates the part should fully reflect. Reflectance is not affected by Transparency unless the
-/// part is fully transparent, in which case reflectance will not render at all."
+/// part is fully transparent, in which case reflectance will not render at all." Unmodified Studio in Edit mode shows otherwise for a part
+/// seen through: an orange SmoothPlastic pane at Transparency 0.99 and Reflectance 1 before a wall half black and half white reads 11 of 255
+/// in red over the black and 209 over the white, and at 0.8 and 0.6 36 and 203 (two takes each, the side set see_reflect, studio-public-api
+/// 0.751.0.7511587): what is behind shows through it as through a part without Reflectance. A recording of what Roblox does, which this holds
+/// r-object to over the page's line; an opaque part does fully reflect, and a fully transparent one reflects nothing, as the page says.
 #[test]
-fn a_see_through_part_still_fully_reflects() {
+fn a_see_through_part_shows_what_is_behind_its_mirror() {
 	let studio = Studio::new("reflectance");
 	let over = |reflectance: f32, transparency: f32, background: f32| {
 		let mut model = ModelBuilder::new("Docs");
 		model.part(&PartSpec { name: "Pane".into(), size: Vec3::new(4.0, 4.0, 1.0), reflectance, transparency, ..Default::default() });
 		pixel(&studio.red(model, background, daylight), 48, 48)
 	};
-	assert!((over(1.0, 0.6, 0.0) - over(1.0, 0.6, 1.0)).abs() <= 1, "what stands behind a full mirror showed");
-	assert!((over(1.0, 0.6, 0.0) - over(1.0, 0.0, 0.0)).abs() <= 2, "{} against {}", over(1.0, 0.6, 0.0), over(1.0, 0.0, 0.0));
-	assert!(over(0.0, 0.6, 1.0) - over(0.0, 0.6, 0.0) > 60, "without Reflectance the background shows through");
+	let shows = |reflectance: f32, transparency: f32| over(reflectance, transparency, 1.0) - over(reflectance, transparency, 0.0);
+	assert!(shows(1.0, 0.99) > 150, "behind a nearly clear mirror the background shows, as Studio's 11 against 209: {}", shows(1.0, 0.99));
+	assert!((shows(1.0, 0.6) - shows(0.0, 0.6)).abs() <= 3, "as much as behind a part without Reflectance: {} against {}", shows(1.0, 0.6), shows(0.0, 0.6));
+	assert!(shows(1.0, 0.0).abs() <= 1, "an opaque full mirror hides it: {}", shows(1.0, 0.0));
 	assert!(over(1.0, 1.0, 0.0) < 5, "a fully transparent part reflects nothing");
 }
 
