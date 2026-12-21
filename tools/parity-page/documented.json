@@ -8030,6 +8030,17 @@
 					"quote": "the size of a virtual screen in virtual pixels which makes surfaceguis pixel to pixel compatible with screenguis"
 				},
 				{
+					"name": "SurfaceGui.ClipsDescendants",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#ClipsDescendants"
+				},
+				{
+					"name": "SurfaceGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
+					"kind": "documented rule",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#ClipsDescendants",
+					"quote": "even when this property is false guiobjects that are completely outside of the canvas will not render"
+				},
+				{
 					"name": "SurfaceGui.LightInfluence",
 					"kind": "property",
 					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#LightInfluence"
@@ -8140,6 +8151,21 @@
 					"name": "SurfaceGui.ZOffset",
 					"kind": "property",
 					"url": "https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#ZOffset"
+				},
+				{
+					"name": "ViewportFrame.Ambient",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ViewportFrame#Ambient"
+				},
+				{
+					"name": "ViewportFrame.LightColor",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ViewportFrame#LightColor"
+				},
+				{
+					"name": "ViewportFrame.LightDirection",
+					"kind": "property",
+					"url": "https://create.roblox.com/docs/reference/engine/classes/ViewportFrame#LightDirection"
 				},
 				{
 					"name": "Humanoid.DisplayDistanceType",

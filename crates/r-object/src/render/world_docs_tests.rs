@@ -1372,6 +1372,21 @@ fn a_billboard_clips_what_is_outside_its_canvas_with_plain_frames() {
 	assert_eq!(shown(true, 1.5), 0.0, "wholly outside");
 }
 
+/// SurfaceGui.ClipsDescendants: "portions of GuiObjects that fall outside of the SurfaceGui canvas borders will not be
+/// drawn." A Frame as large as the board starts halfway across it and halfway down it.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#ClipsDescendants
+#[test]
+fn a_surface_gui_cuts_an_overhanging_frame_at_both_canvas_edges() {
+	let studio = Studio::without_an_install("world-surface-clips");
+	for (clips, extent) in [(true, 1.5), (false, 3.0)] {
+		let child = frame(ORANGE, udim2(1.0, 0, 1.0, 0)).with_property("Position", udim2(0.5, 0, 0.5, 0));
+		let surface = InstanceBuilder::new("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ClipsDescendants", clips).with_child(child);
+		let shot = view(&studio, &in_the_dark(boarded("SurfaceGui", surface)), FRONT);
+		let [left, right, bottom, top] = shot.reach(bright);
+		assert!(near(left, 0.0) && near(top, 0.0) && near(right, extent) && near(bottom, -extent), "clips {clips}: {left}, {right}, {bottom}, {top}");
+	}
+}
+
 /// How wide in studs a 100-pixel Frame is on a SurfaceGui on a 4-stud face, and a Frame of scale 1.
 fn surface_widths(studio: &Studio, properties: &[(&str, Variant)]) -> [f32; 2] {
 	[udim2(0.0, 100, 1.0, 0), udim2(1.0, 0, 1.0, 0)].map(|size| {
@@ -1457,4 +1472,82 @@ fn a_surface_guis_z_offset_layers_it_without_lifting_it_with_plain_frames() {
 		view(&studio, &in_the_dark(boarded("SurfaceGui", surface)), Quat::from_rotation_y(-1.2) * FRONT).0
 	};
 	assert!(from_the_side(0.0) == from_the_side(50.0), "seen from the side, it stays on the surface");
+}
+
+/// A white SmoothPlastic cube in a ViewportFrame with no Sky. Keep the faces smooth so a stud
+/// cannot catch a light that grazes the face. Draw its world as in the skybox tests.
+fn viewport_cube(ambient: Color3, light: Color3, direction: Vec3) -> Scene {
+	let mut model = ModelBuilder::new("Docs");
+	let player = model.child(model.model, InstanceBuilder::new("PlayerGui").with_name("PlayerGui"));
+	let screen = model.child(player, InstanceBuilder::new("ScreenGui"));
+	let cube = InstanceBuilder::new("Part")
+		.with_property("Size", Vector3::new(4.0, 4.0, 4.0))
+		.with_property("Color", WHITE)
+		.with_property("Material", Enum::from_u32(272))
+		.with_property("TopSurface", Enum::from_u32(0))
+		.with_property("BottomSurface", Enum::from_u32(0));
+	let viewport = InstanceBuilder::new("ViewportFrame")
+		.with_property("Size", udim2(1.0, 0, 1.0, 0))
+		.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 10.0)))
+		.with_property("Ambient", ambient)
+		.with_property("LightColor", light)
+		.with_property("LightDirection", Vector3::new(direction.x, direction.y, direction.z))
+		.with_child(cube);
+	model.child(screen, viewport);
+	in_the_dark(model)
+}
+
+const BLACK: Color3 = Color3 { r: 0.0, g: 0.0, b: 0.0 };
+
+// Even without light the frame's surfaces have a minimum brightness (environment::viewport_floor).
+fn cube_face(studio: &Studio, scene: &Scene, side: Vec3) -> [i32; 3] {
+	view(studio, &scene.guis[0].viewports[0].scene, side).middle()
+}
+
+/// ViewportFrame.Ambient: "the lighting hue applied to the area within the ViewportFrame". With no direct light,
+/// both the front and back of a white cube take the ambient hue.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ViewportFrame#Ambient
+#[test]
+fn a_viewport_frames_ambient_tints_both_sides_of_a_cube() {
+	let studio = Studio::without_an_install("world-viewport-ambient");
+	let unlit = viewport_cube(BLACK, BLACK, FRONT);
+	let white = viewport_cube(WHITE, BLACK, FRONT);
+	let scene = viewport_cube(RED, BLACK, FRONT);
+	for side in [FRONT, -FRONT] {
+		let base = cube_face(&studio, &unlit, side);
+		let red = cube_face(&studio, &white, side)[0];
+		let pixel = cube_face(&studio, &scene, side);
+		assert!(dark(base) && red > 60 && within(pixel, [red, base[1], base[2]], 2), "{side}: {base:?} to {pixel:?}, red under white {red}");
+	}
+}
+
+/// ViewportFrame.LightColor: "The color of the emitted light." With no ambient, green light on white gives green.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ViewportFrame#LightColor
+#[test]
+fn a_viewport_frames_light_color_tints_a_white_face() {
+	let studio = Studio::without_an_install("world-viewport-light");
+	let unlit = viewport_cube(BLACK, BLACK, -FRONT);
+	let white = viewport_cube(BLACK, WHITE, -FRONT);
+	let scene = viewport_cube(BLACK, GREEN, -FRONT);
+	let base = cube_face(&studio, &unlit, FRONT);
+	let green = cube_face(&studio, &white, FRONT)[1];
+	let pixel = cube_face(&studio, &scene, FRONT);
+	assert!(dark(base) && green > 60 && within(pixel, [base[0], green, base[2]], 2), "{base:?} to {pixel:?}, green under white {green}");
+}
+
+/// ViewportFrame.LightDirection: "representing the direction of the light source". Shine along each of the
+/// six axes in turn. Only the face looking into the light is lit.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/ViewportFrame#LightDirection
+#[test]
+fn a_viewport_frames_direction_selects_the_lit_face() {
+	let studio = Studio::without_an_install("world-viewport-direction");
+	let unlit = viewport_cube(BLACK, BLACK, FRONT);
+	let baseline = SIDES.map(|side| cube_face(&studio, &unlit, facing_side(side)));
+	for direction in SIDES {
+		let scene = viewport_cube(BLACK, WHITE, direction);
+		for (side, base) in SIDES.into_iter().zip(baseline) {
+			let pixel = cube_face(&studio, &scene, facing_side(side));
+			assert!(dark(base) && if side == -direction { bright(pixel) } else { within(pixel, base, 2) }, "light along {direction}, seen from {side}: {base:?} to {pixel:?}");
+		}
+	}
 }

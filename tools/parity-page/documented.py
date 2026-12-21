@@ -65,8 +65,10 @@ AREAS = [
 		("BillboardGui", ["Active", "Adornee", "AlwaysOnTop", "Brightness", "ClipsDescendants", "CurrentDistance", "DistanceLowerLimit",
 			"DistanceStep", "DistanceUpperLimit", "ExtentsOffset", "ExtentsOffsetWorldSpace", "LightInfluence", "MaxDistance",
 			"PlayerToHideFrom", "Size", "SizeOffset", "StudsOffset", "StudsOffsetWorldSpace"]),
-		("SurfaceGui", ["AlwaysOnTop", "Brightness", "CanvasSize", "LightInfluence", "MaxDistance", "PixelsPerStud", "SizingMode",
-			"ToolPunchThroughDistance", "ZOffset"]),
+		("SurfaceGui", ["AlwaysOnTop", "Brightness", "CanvasSize", "ClipsDescendants", "LightInfluence", "MaxDistance", "PixelsPerStud",
+			"SizingMode", "ToolPunchThroughDistance", "ZOffset"]),
+		# (r-object draws the world inside a ViewportFrame and r-interface draws the frame around it)
+		("ViewportFrame", ["Ambient", "LightColor", "LightDirection"]),
 		# (the name and health bar a client draws over a humanoid's head: r-object draws them, r-engine owns the properties)
 		("Humanoid", ["DisplayDistanceType", "HealthDisplayDistance", "NameDisplayDistance", "NameOcclusion"]),
 	]),

@@ -234,6 +234,11 @@
 			"name": "BillboardGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
 			"kind": "drawn by r-interface",
 			"reason": "r-object cuts a BillboardGui's GuiObjects at its canvas when ClipsDescendants is true; one wholly outside the canvas is left out by r-interface's drawing, which r-object's tests stand in for with plain frames that draw whatever they are handed. r-interface counts it: GUI containers API (docs-gui_containers_api) \"BillboardGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render\""
+		},
+		{
+			"name": "SurfaceGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
+			"kind": "drawn by r-interface",
+			"reason": "r-object clips an overhanging GuiObject at the canvas when ClipsDescendants is true. r-interface leaves out a GuiObject wholly outside the canvas even when clipping is off. Its GUI containers API test (docs-gui_containers_api) counts this rule under SurfaceGui.ClipsDescendants."
 		}
 	]
 }
