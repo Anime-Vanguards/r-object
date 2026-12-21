@@ -21,32 +21,61 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "linux", test))]
+mod wsl;
+
+#[derive(Clone, Copy, Debug)]
+enum Lookup {
+	Native,
+	#[cfg(any(target_os = "linux", test))]
+	Wsl,
+}
+
+impl Lookup {
+	fn metadata(self, path: &Path) -> Option<std::fs::Metadata> {
+		match self {
+			Self::Native => path.metadata().ok(),
+			#[cfg(any(target_os = "linux", test))]
+			Self::Wsl => wsl::metadata(path),
+		}
+	}
+
+	fn is_dir(self, path: &Path) -> bool {
+		self.metadata(path).is_some_and(|m| m.is_dir())
+	}
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct StudioInstall {
 	pub content: PathBuf,
 	/// Lookup roots in order
 	pub roots: Vec<PathBuf>,
+	lookup: Lookup,
 }
 
 impl StudioInstall {
 	/// An install from its `content` folder (or the version folder holding `content`).
 	pub(crate) fn from_dir(dir: &Path) -> Option<StudioInstall> {
 		let content = if dir.join("content").is_dir() && !dir.join("textures").is_dir() { dir.join("content") } else { dir.to_path_buf() };
-		if !content.is_dir() {
+		Self::from_content(content, Lookup::Native)
+	}
+
+	fn from_content(content: PathBuf, lookup: Lookup) -> Option<StudioInstall> {
+		if !lookup.is_dir(&content) {
 			return None;
 		}
 		let version = content.parent().map(Path::to_path_buf).unwrap_or_else(|| content.clone());
 		let roots: Vec<PathBuf> = [version.join("PlatformContent").join("pc"), content.clone(), version.join("ExtraContent")]
 			.into_iter()
-			.filter(|p| p.is_dir())
+			.filter(|p| lookup.is_dir(p))
 			.collect();
-		Some(StudioInstall { content, roots })
+		Some(StudioInstall { content, roots, lookup })
 	}
 
 	/// The file for a normalised `rbxasset://` path, or for an old avatar mesh the file it now ships as
 	/// ([`MOVED`]).
 	pub(crate) fn find(&self, path: &str) -> Option<PathBuf> {
-		let at = |path: &str| self.roots.iter().map(|root| root.join(path)).find(|candidate| candidate.is_file());
+		let at = |path: &str| self.roots.iter().map(|root| root.join(path)).find(|candidate| self.lookup.metadata(candidate).is_some_and(|m| m.is_file()));
 		at(path).or_else(|| MOVED.iter().find(|(old, _)| old.eq_ignore_ascii_case(path)).and_then(|(_, now)| at(now)))
 	}
 }
@@ -64,16 +93,19 @@ const MOVED: [(&str, &str); 6] = [
 ];
 
 pub(crate) fn detect(explicit: Option<&Path>) -> Option<StudioInstall> {
+	detect_with(explicit, || std::env::var_os("R_OBJECT_ROBLOX_CONTENT"), || {
+		registry_content_folder().as_deref().and_then(StudioInstall::from_dir).or_else(installed)
+	})
+}
+
+fn detect_with(explicit: Option<&Path>, content: impl FnOnce() -> Option<std::ffi::OsString>, discover: impl FnOnce() -> Option<StudioInstall>) -> Option<StudioInstall> {
 	if let Some(dir) = explicit {
 		return StudioInstall::from_dir(dir);
 	}
-	if let Some(dir) = std::env::var_os("R_OBJECT_ROBLOX_CONTENT").filter(|v| !v.is_empty()) {
+	if let Some(dir) = content().filter(|v| !v.is_empty()) {
 		return StudioInstall::from_dir(Path::new(&dir));
 	}
-	if let Some(found) = registry_content_folder().as_deref().and_then(StudioInstall::from_dir) {
-		return Some(found);
-	}
-	installed()
+	discover()
 }
 
 /// The programs whose installs hold Roblox's built-in content, as (Windows executable, macOS app), in the
@@ -96,23 +128,38 @@ fn installed() -> Option<StudioInstall> {
 /// The newest install in `%LOCALAPPDATA%\Roblox\Versions` (none where that is unset).
 #[cfg(not(target_os = "macos"))]
 fn installed() -> Option<StudioInstall> {
-	installed_in(&PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Roblox").join("Versions"))
+	#[cfg(target_os = "linux")]
+	if wsl::is_wsl() {
+		return wsl::installed(Path::new("/mnt"), std::env::var_os("LOCALAPPDATA").as_deref(), std::env::var_os("USERPROFILE").as_deref());
+	}
+	installed_in(&PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Roblox").join("Versions"), Lookup::Native)
 }
 
 /// The newest install of the first program in a `Versions` folder: Studio's, else the Player's.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn installed_in(versions: &Path) -> Option<StudioInstall> {
-	PROGRAMS.iter().find_map(|(exe, _)| newest_in(versions, exe).as_deref().and_then(StudioInstall::from_dir))
+fn installed_in(versions: &Path, lookup: Lookup) -> Option<StudioInstall> {
+	PROGRAMS.iter().find_map(|(exe, _)| {
+		let content = newest_in(versions, exe, lookup)?;
+		match lookup {
+			Lookup::Native => StudioInstall::from_dir(&content),
+			#[cfg(any(target_os = "linux", test))]
+			Lookup::Wsl => StudioInstall::from_content(content, lookup),
+		}
+	})
 }
 
 /// The newest `<versions>\<v>` holding `exe` (by the executable's time), as its `content`.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn newest_in(versions: &Path, exe: &str) -> Option<PathBuf> {
+fn newest_in(versions: &Path, exe: &str, lookup: Lookup) -> Option<PathBuf> {
 	let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
 	for entry in std::fs::read_dir(versions).ok()?.flatten() {
-		let Ok(meta) = entry.path().join(exe).metadata() else {
+		let Some(meta) = lookup.metadata(&entry.path().join(exe)) else {
 			continue;
 		};
+		#[cfg(any(target_os = "linux", test))]
+		if matches!(lookup, Lookup::Wsl) && (!meta.is_file() || !lookup.is_dir(&entry.path().join("content"))) {
+			continue;
+		}
 		let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
 		if best.as_ref().is_none_or(|(t, _)| modified > *t) {
 			best = Some((modified, entry.path().join("content")));
@@ -199,7 +246,7 @@ mod tests {
 			std::fs::write(dir.join("content").join("textures").join("studs.dds"), name).unwrap();
 			std::fs::write(dir.join(exe), b"").unwrap();
 		};
-		let found = || installed_in(&versions).map(|install| std::fs::read_to_string(install.find("textures/studs.dds").unwrap()).unwrap());
+		let found = || installed_in(&versions, Lookup::Native).map(|install| std::fs::read_to_string(install.find("textures/studs.dds").unwrap()).unwrap());
 
 		assert_eq!(found(), None);
 		// only the Player: its content serves

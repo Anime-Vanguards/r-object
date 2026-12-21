@@ -15,6 +15,19 @@ Built-in textures, skies, and avatar meshes are read at run time from your own R
 - **No Roblox install:** `r-object` draws art of its own for studs and the other surface types, pre-2022 Plastic's grain, the pre-2022 tile maps' index, the Organic pattern's noise, the classic head, R6 limbs and their clothing, the legacy effects' particles and an `ImageHandleAdornment`'s default image (`render::own_art`). Other `rbxasset://` files cannot be read, and each one says so (`no Roblox Studio or Player install found to read it from`); `R_OBJECT_ROBLOX_CONTENT` can name a Roblox `content` folder instead.
 - **Old avatar meshes:** places still carry `rbxasset://fonts/head.mesh`, `fonts/torso.mesh` and the four limbs, which Roblox no longer installs. A Roblox client (0.747) draws a part with one of them exactly as with the file Roblox now installs (`avatar/heads/head.mesh`, `avatar/meshes/torso.mesh`, ...), so `r-object` reads that file. Other built-in files Roblox has removed (old gear meshes and textures) are not found, and the render lists them as missing.
 
+### Using a Windows install from WSL
+
+For the Linux build in WSL, pass your Windows local app data path into the session. In PowerShell, add `LOCALAPPDATA/up` to [WSLENV](https://learn.microsoft.com/en-us/windows/wsl/filesystems#share-environment-variables-between-windows-and-wsl-with-wslenv) before starting WSL. This keeps the setting in the current shell and asks WSL to translate the path on the way in.
+
+```powershell
+$env:WSLENV = (@($env:WSLENV, 'LOCALAPPDATA/up') | Where-Object { $_ }) -join ':'
+wsl.exe
+```
+
+In a session with `WSL_DISTRO_NAME` or `WSL_INTEROP`, r-object uses `LOCALAPPDATA` or, if unset or empty, `USERPROFILE` plus `AppData/Local`. It accepts a standard profile such as `C:\Users\<name>` or `/mnt/c/Users/<name>` on a default drive mount. It checks only that profile's `AppData/Local/Roblox/Versions`, choosing the newest Studio with content, then the newest Player. It never searches for other profiles. Automatic lookup skips symbolic links.
+
+For a custom mount, a redirected profile or a session without these variables, set `R_OBJECT_ROBLOX_CONTENT` in Linux to the absolute path of your Roblox `content` folder. The library's `AssetConfig::studio_content` takes priority over that variable. If either override is selected but points to a missing folder, discovery stops. With no usable install, the usual missing-content behavior above applies.
+
 ### Refused assets
 
 When Roblox refuses an asset, `r-object` records it as missing with the reason returned by `assetdelivery`:
