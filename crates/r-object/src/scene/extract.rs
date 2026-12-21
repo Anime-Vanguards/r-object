@@ -969,6 +969,14 @@ fn r6_limb_mesh(name: &str) -> Option<(&'static str, Vec3)> {
 	}
 }
 
+/// Whether an R6 character's Head hides its Decals and Textures: its SpecialMesh is a FileMesh tagged NoFace (CollectionService),
+/// and its model has a Humanoid. Studio in Edit shows neither a Decal, whatever its name, nor a Texture on it; untagged, without
+/// the Humanoid, with the tag on the Head or the Decal, or with a MeshType Head under the tag it shows them (the scene board's
+/// tricks/head-mesh-no-face-tag and -2, place files with no scripts, two Studio Edit takes each)
+fn no_face_head(no_face_mesh: bool, character: Option<&Character>, name: &str) -> bool {
+	no_face_mesh && name == "Head" && character.is_some_and(|character| character.rig_type == 0)
+}
+
 /// A Humanoid's body part as its character draws it: in its BodyColors colour (an R15 limb group in
 /// one colour), an R6 rig's block limbs as Studio's rounded limb meshes (or the character's
 /// CharacterMesh for the limb), and the composited texture of its body colours and clothing on R6
@@ -1247,6 +1255,8 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 
 	let is_mesh_capable = !matches!(part.geometry, Geometry::MeshPart { .. } | Geometry::Union { .. });
 	let mut has_mesh_modifier = false;
+	// whether its SpecialMesh is a FileMesh tagged NoFace (CollectionService): no_face_head
+	let mut no_face_mesh = false;
 	for &child_ref in instance.children() {
 		let Some(child) = document.dom.get_by_ref(child_ref) else {
 			continue;
@@ -1274,6 +1284,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				if !matches!(child.class.as_str(), "BlockMesh" | "CylinderMesh") {
 					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).clamp(Vec3::ZERO, Vec3::splat(2.0));
 				}
+				no_face_mesh = mesh_type == mesh_type::FILE_MESH && super::follow::has_tag(child, "NoFace");
 				part.geometry = Geometry::Special {
 					mesh_type,
 					mesh,
@@ -1340,6 +1351,9 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		&& matches!(part.geometry, Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. })
 	{
 		part.material = SMOOTH_PLASTIC;
+	}
+	if no_face_head(no_face_mesh, character.as_deref(), instance.name.as_str()) {
+		part.decals.clear();
 	}
 	part.texture = texture;
 	part.vertex_color = vertex_color;
@@ -2114,6 +2128,46 @@ mod tests {
 		assert!(matches!(&part("Torso").geometry, Geometry::MeshPart { mesh, .. } if mesh == "rbxassetid://48112070"));
 		assert!(matches!(&part("Left Arm").geometry, Geometry::MeshPart { mesh, .. } if mesh.ends_with("leftarm.mesh")));
 		assert!(scene.parts.iter().all(|part| part.composite.is_none()));
+	}
+
+	/// An R6 character's Head whose SpecialMesh is a FileMesh tagged NoFace shows none of its Decals or Textures, as Studio draws it; untagged,
+	/// without a Humanoid, with the tag on the Head instead, or on a MeshType Head mesh, the face shows (the scene board's
+	/// tricks/head-mesh-no-face-tag, two Studio Edit takes)
+	#[test]
+	fn a_no_face_tag_on_an_r6_heads_file_mesh_hides_its_face() {
+		use rbx_dom_weak::types::{Enum, Tags};
+
+		use crate::scene::build::PartSpec;
+		let head_decals = |humanoid: bool, mesh_tagged: bool, head_tagged: bool, file_mesh: bool| -> usize {
+			let mut model = ModelBuilder::new("Rig");
+			if humanoid {
+				let root = model.model;
+				model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(0)));
+			}
+			let head = model.part(&PartSpec { name: "Head".into(), size: glam::Vec3::new(2.0, 1.0, 1.0), ..Default::default() });
+			model.part(&PartSpec { name: "Torso".into(), size: glam::Vec3::new(2.0, 2.0, 1.0), ..Default::default() });
+			// the Decal before the mesh, as the sample place stores them
+			model.child(head, InstanceBuilder::new("Decal").with_name("face").with_property("Face", Enum::from_u32(5)).with_property("TextureContent", Variant::Content(Content::from_uri("rbxasset://textures/face.png"))));
+			model.child(head, InstanceBuilder::new("Texture").with_name("logo").with_property("Face", Enum::from_u32(5)).with_property("TextureContent", Variant::Content(Content::from_uri("rbxasset://textures/face.png"))));
+			let mut mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(if file_mesh { 5 } else { 0 }));
+			if file_mesh {
+				mesh = mesh.with_property("MeshContent", Variant::Content(Content::from_uri("rbxasset://avatar/heads/headA.mesh")));
+			}
+			if mesh_tagged {
+				mesh = mesh.with_property("Tags", Variant::Tags(Tags::from(vec!["NoFace".to_string()])));
+			}
+			model.child(head, mesh);
+			if head_tagged {
+				model.set(head, "Tags", Variant::Tags(Tags::from(vec!["NoFace".to_string()])));
+			}
+			let scene = super::extract(&model.into_document());
+			scene.parts.iter().find(|part| part.path.ends_with("Head")).expect("the head").decals.len()
+		};
+		assert_eq!(head_decals(true, true, false, true), 0, "tagged FileMesh with a Humanoid");
+		assert_eq!(head_decals(true, false, false, true), 2, "untagged");
+		assert_eq!(head_decals(false, true, false, true), 2, "tagged without a Humanoid");
+		assert_eq!(head_decals(true, false, true, true), 2, "the tag on the Head");
+		assert_eq!(head_decals(true, true, false, false), 2, "a tagged MeshType Head");
 	}
 
 	/// A MeshPart showing an EditableMesh (the engine emulator's snapshot of it) casts no shadow, as in a client;
