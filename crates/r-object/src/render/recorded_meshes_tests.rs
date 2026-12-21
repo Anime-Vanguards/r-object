@@ -26,7 +26,6 @@ fn empty_meshes_filemesh_without_a_meshid() {
 /// top; front, upper; front, lower; its shadow. Recording: automation/3d-surface/audit-empty-meshes/2026-12-19-081701-7bb713.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of 4 points differs, its shadow [1470, 840]: [73.8, 96.8, 130.2], Studio [71.7, 94.8, 128.1], 2.12 off where 2 is allowed. The point lies on the soft edge of the cube's sun shadow, partly sunlit, and was 1.69 lighter than Studio before every light's highlight followed one law (materials::HIGHLIGHT_WIDEN); that law brings this case's open floor to Studio's level (its top 1.00 -> 0.00 off, the floor right 1.50 -> 0.50), and the edge takes 0.6 of it. Nothing fails this mark when the case starts passing, so whoever changes the sun shadow's edge should run it with --include-ignored and take the mark off once it holds"]
 fn empty_meshes_specialmesh_of_meshtype_filemesh_without_a_meshid() {
 	EMPTY_MESHES.shows(&[
 		([1440, 508], [103.0, 124.0, 154.0]),

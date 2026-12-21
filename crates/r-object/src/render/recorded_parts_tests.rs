@@ -340,7 +340,6 @@ fn surface_types_surfacetype_glue_on_the_top_face() {
 /// right. Recording: automation/3d-surface/audit-surface-types/2026-12-19-074522-bc5b32. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, left: 2.6 too bright"]
 fn surface_types_surfacetype_weld_on_the_top_face() {
 	SURFACE_TYPES.shows(&[
 		([1481, 556], [80.125, 103.3125, 121.375]),
