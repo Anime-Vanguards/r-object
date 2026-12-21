@@ -27,7 +27,8 @@ use glam::Vec3;
 use serde::Serialize;
 
 use super::CaptureStudio;
-use super::compare::{CaptureSession, derived_images, write_comparison};
+use super::compare::{CaptureSession, derived_images};
+use super::evidence::{Evidence, Picture};
 use crate::output;
 use crate::render::camera::{Camera, CameraSpec};
 use crate::render::environment::sun_direction;
@@ -68,6 +69,7 @@ struct Sample {
 #[derive(Serialize)]
 struct RunResult {
 	label: String,
+	capture: Evidence,
 	environment: serde_json::Value,
 	camera: [f32; 12],
 	fov: f32,
@@ -136,7 +138,7 @@ fn sample(rgba: &[u8], width: u32, height: u32, x: f32, y: f32, radius: i32) -> 
 	sum.map(|value| value / count.max(1.0))
 }
 
-fn project(camera: &Camera, width: u32, height: u32, point: Vec3) -> Option<[f32; 2]> {
+pub(super) fn project(camera: &Camera, width: u32, height: u32, point: Vec3) -> Option<[f32; 2]> {
 	let clip = camera.view_projection(width as f32 / height as f32) * point.extend(1.0);
 	if clip.w <= 0.0 {
 		return None;
@@ -172,15 +174,14 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 	}
 	let bytes = experiment.model.to_rbxm()?;
 	let setup = setup_script(&experiment.model);
-	// the fixture as captured, for re-rendering or inspecting it offline
-	output::write_atomic(&out.join("model.rbxm"), &bytes)?;
 	let document = experiment.model.into_document();
 	let mut base_scene = scene::extract::extract(&document);
 	let bounds = base_scene.framing_bounds();
 	// R_OBJECT_RERENDER=1: r-object's side alone, against each run's studio.png from its last capture
 	let rerender = std::env::var_os("R_OBJECT_RERENDER").is_some();
+	let write_comparison = if rerender { super::compare::write_render } else { super::compare::write_comparison };
 	let mut studio = match super::compare::offline_studio() {
-		None if !rerender => Some(CaptureStudio::connect()?),
+		None if !rerender => Some(CaptureStudio::measured(None)?),
 		_ => None,
 	};
 	// captured at edit quality 21, read back, as `r-object compare` captures; put back when the capture Studio drops
@@ -192,6 +193,9 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		None => CaptureSession::offline(&bytes, &super::compare::offline_studio().unwrap_or_default()),
 	};
 	session.key_quality(None);
+	if !rerender {
+		output::write_atomic(&out.join("model.rbxm"), &bytes)?;
+	}
 	base_scene.materials.use_2022 = session.materials_2022;
 	// offline the setup is part of the model the capture cache keys on
 	if let Some(code) = &setup
@@ -210,20 +214,14 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		}
 		session.set_environment(&run.environment)?;
 		let camera = run.camera.place(bounds, width, height);
+		let directory = out.join(&run.label);
 		// timeline runs play in Studio frame by frame; r-object draws the frame Studio showed
 		if let Some(timeline) = timeline::get(&experiment.name, &run.label) {
-			let directory = out.join(&run.label);
-			// the playback both sides play (its time and frames are the captured frame's)
-			output::write_atomic(&directory.join("playback.json"), serde_json::to_string_pretty(&timeline.playback)?.as_bytes())?;
-			let (captured, record) = if rerender {
-				let (_, _, rgba) = output::decode_png(&directory.join("studio.png")).with_context(|| format!("R_OBJECT_RERENDER: reading {}", directory.join("studio.png").display()))?;
-				let record = std::fs::read_to_string(directory.join("studio.json")).context("R_OBJECT_RERENDER: the run's studio.json")?;
-				(rgba, serde_json::from_str(&record)?)
-			} else {
-				let document = scene::load::read_bytes(&bytes)?;
-				let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ *byte as u64).wrapping_mul(0x100_0000_01b3));
-				timeline::capture(&mut session, &camera, &timeline, &document, key, run.environment.exposure_compensation)?
-			};
+			let document = scene::load::read_bytes(&bytes)?;
+			let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ *byte as u64).wrapping_mul(0x100_0000_01b3));
+			let Picture { rgba: captured, companion, origin, .. } = timeline::capture(&mut session, &camera, &timeline, &document, key, run.environment.exposure_compensation, rerender.then_some(&directory))?;
+			let times = companion.context("missing timeline frame record")?;
+			let record: timeline::Captured = serde_json::from_slice(&times)?;
 			// R_OBJECT_BASELINE=playback: the model as authored, what r-object drew before playbacks
 			let mut scene = if baseline_has("playback") { scene::extract::extract(&scene::load::read_bytes(&bytes)?) } else { timeline::scene(&bytes, &timeline, &record)? };
 			// R_OBJECT_BASELINE=scroll: beams at rest, as before they scrolled
@@ -242,7 +240,12 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 			}
 			let mut image = images.into_iter().next().context("no image")?;
 			timeline::blank(&mut image.rgba, width, timeline::marker_rect(&camera, width, height));
+			if !rerender {
+				output::write_atomic(&directory.join("playback.json"), serde_json::to_string_pretty(&timeline.playback)?.as_bytes())?;
+				output::write_atomic(&directory.join("studio.json"), &times)?;
+			}
 			write_comparison(&directory, width, height, &captured, &image.rgba, derived_images())?;
+			origin.save(&directory)?;
 			// the same without particles, trails and beams: what the effects add (vfx_metrics.py)
 			let mut bare = scene.clone();
 			bare.particles.clear();
@@ -253,9 +256,15 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 				timeline::blank(&mut background.rgba, width, timeline::marker_rect(&camera, width, height));
 				output::write_png(&directory.join("background.png"), width, height, &background.rgba, true)?;
 			}
-			output::write_atomic(&directory.join("studio.json"), serde_json::to_string(&record)?.as_bytes())?;
 			eprintln!("r-object: calibrate {}/{}: frame at {:.4} s ({} frames)", experiment.name, run.label, record.time, record.frames.len());
-			results.push(RunResult { label: run.label.clone(), environment: environment_json(&run.environment), camera: camera.cframe_components(), fov: camera.fov, samples: Vec::new() });
+			results.push(RunResult {
+				label: run.label.clone(),
+				capture: origin.report(renderer, &request)?,
+				environment: environment_json(&run.environment),
+				camera: camera.cframe_components(),
+				fov: camera.fov,
+				samples: Vec::new(),
+			});
 			continue;
 		}
 		// particle runs emit and freeze their particles first (r-object gets the same as bursts), with the
@@ -263,22 +272,14 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		let setup = particles::setup(&experiment.name, &run.label);
 		if let Some(setup) = &setup {
 			session.key_setup(&setup.luau);
-			// a cached capture needs no setup, a burst of frames always does (offline neither runs)
-			if session.studio.is_some() && (burst(&experiment.name).is_some() || !session.cached(&camera)) {
-				session.set_camera(&camera)?;
-				if let Some(studio) = session.studio.as_mut() {
-					studio.luau(&setup.luau).context("running the capture setup")?;
-				}
-			}
 		}
-		let (captured, attempts) = if rerender {
-			let path = out.join(&run.label).join("studio.png");
-			let (_, _, rgba) = output::decode_png(&path).with_context(|| format!("R_OBJECT_RERENDER: reading {}", path.display()))?;
-			(rgba, 0)
+		let Picture { rgba: captured, attempts, origin, .. } = if rerender {
+			session.rerender(&directory, &camera, false)?
 		} else {
-			session.capture(&camera)?
+			session.capture(&camera, setup.as_ref().map(|setup| setup.luau.as_str()), burst(&experiment.name).is_some())?
 		};
 		let mut scene = base_scene.clone();
+		scene.materials.use_2022 = session.materials_2022;
 		scene.environment = run.environment.clone();
 		baseline(&mut scene.environment);
 		if let Some(setup) = &setup {
@@ -295,7 +296,8 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 			eprintln!("r-object: calibrate {}/{}: {warning}", experiment.name, run.label);
 		}
 		let image = images.into_iter().next().context("no image")?;
-		write_comparison(&out.join(&run.label), width, height, &captured, &image.rgba, derived_images())?;
+		write_comparison(&directory, width, height, &captured, &image.rgba, derived_images())?;
+		origin.save(&directory)?;
 		// `R_OBJECT_CALIBRATE_SOURCE=1`: what r-object's bloom reads, the exposed radiance x without the tone
 		// curve, as √(x / 16) and √(x / 2) (`linear16.png`, `linear2.png`; tools/analysis/bloom_fit.py)
 		if std::env::var_os("R_OBJECT_CALIBRATE_SOURCE").is_some() {
@@ -315,11 +317,16 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 			&& session.studio.is_some()
 		{
 			let frames = session.capture_frames(&camera, count, interval)?;
+			let mut pixels = blake3::Hasher::new();
 			for (index, (_, frame)) in frames.iter().enumerate() {
-				output::write_png(&out.join(&run.label).join(format!("frame{index}.png")), width, height, frame, true)?;
+				pixels.update(frame);
+				output::write_png(&directory.join(format!("frame{index}.png")), width, height, frame, true)?;
 			}
 			let times: Vec<f64> = frames.iter().map(|(time, _)| *time).collect();
-			output::write_atomic(&out.join(&run.label).join("frames.json"), serde_json::to_string(&times)?.as_bytes())?;
+			let times = serde_json::to_vec(&times)?;
+			let burst = session.new_origin(&camera, pixels.finalize().as_bytes(), Some(&times))?;
+			output::write_atomic(&directory.join("frames.json"), &times)?;
+			output::write_json_atomic(&directory.join("frames.capture.json"), &burst.report(renderer, &request)?, true)?;
 		}
 		let mut samples = Vec::new();
 		for probe in &experiment.probes {
@@ -337,6 +344,7 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 		eprintln!("r-object: calibrate {}/{}: {} captures, {} samples", experiment.name, run.label, attempts, samples.len());
 		results.push(RunResult {
 			label: run.label.clone(),
+			capture: origin.report(renderer, &request)?,
 			environment: environment_json(&run.environment),
 			camera: camera.cframe_components(),
 			fov: camera.fov,
@@ -350,7 +358,7 @@ pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()
 /// The view r-object draws against a capture from `camera`: at the capture's size, over the sky, and with GUIs at
 /// the capture Studio's DPI scale (`studio_gui_scale`, the session's), as `r-object compare` draws them
 /// (`compare::compared_view`). r-object's default (`height / 744`, 1.5 at 1116) drew a 200 x 50 BillboardGui 300
-/// pixels wide against a 96 dpi Studio's 200. None (offline, `R_OBJECT_RERENDER`) keeps the default.
+/// pixels wide against a 96 dpi Studio's 200. Legacy captures without a DPI keep the default.
 fn captured_view(camera: &Camera, width: u32, height: u32, studio_gui_scale: Option<f32>) -> ViewRequest {
 	super::compare::compared_view(&ViewRequest { camera: camera.spec(), ..Default::default() }, width, height, None, studio_gui_scale)
 }

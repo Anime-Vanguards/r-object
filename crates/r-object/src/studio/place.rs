@@ -74,6 +74,9 @@ pub fn build_with(environment: &Environment, materials_2022: bool, mesh_lods: Op
 	let root = dom.root_ref();
 	let mut attributes = Attributes::new();
 	attributes.insert(MATERIALS_ATTRIBUTE.to_string(), Variant::String(if materials_2022 { "2022" } else { "pre2022" }.to_string()));
+	// Retain the place inputs even where Studio does not expose these properties to scripts.
+	attributes.insert("RObjectTechnology".to_string(), Variant::Float64(environment.technology as f64));
+	attributes.insert("RObjectMeshLods".to_string(), Variant::Float64(mesh_lods.unwrap_or_default() as f64));
 	let mut workspace = InstanceBuilder::new("Workspace").with_name("Workspace").with_property("Attributes", attributes);
 	if let Some(value) = mesh_lods {
 		workspace = workspace.with_property("MeshStreamingAndImprovedLods", Variant::Enum(Enum::from_u32(value)));

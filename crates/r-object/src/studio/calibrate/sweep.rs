@@ -881,24 +881,31 @@ fn run_batch(renderer: &Renderer, studio: Option<&mut CaptureStudio>, spec: &Spe
 	let last = batch.moments.iter().copied().fold(0.0f32, f32::max);
 	let timeline = Timeline { playback: Playback { time: last, ..batch.playback.clone() }, duration: last + 0.3 };
 	let labels: Vec<String> = spec.moments.iter().map(|moment| format!("t{moment}")).collect();
-	let mut materials_2022 = true;
-	let mut gui_scale = None;
-	let frames: Vec<(Vec<u8>, Captured)> = match studio {
-		Some(studio) => {
-			let document = scene::load::read_bytes(bytes)?;
-			let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ *byte as u64).wrapping_mul(0x100_0000_01b3));
-			let marker = Marker::new(&batch.camera, width, height);
-			let script = timeline::runner(&timeline, &document, key, &marker, batch.environment.exposure_compensation)?;
-			let mut session = CaptureSession::start_settled(studio, bytes, 500)?;
-			materials_2022 = session.materials_2022;
-			gui_scale = session.gui_scale;
-			session.set_environment(&batch.environment)?;
-			let studio = session.studio.as_deref_mut().context("vfx-sweep: no Studio")?;
-			check_assets(studio, directory);
-			// each side's view without the effects, what they are measured against: Studio's with the
-			// model out of the world
-			timeline::session_camera(studio, &batch.camera)?;
-			studio.luau(&format!("local moved = {{}}
+
+	anyhow::ensure!(labels.len() == batch.moments.len(), "sweep moments differ from the saved batch");
+	let mut session = match studio {
+		Some(studio) => CaptureSession::start_settled(studio, bytes, 500)?,
+		None => CaptureSession::offline(bytes, &crate::studio::compare::offline_studio().unwrap_or_default()),
+	};
+	session.set_environment(&batch.environment)?;
+	session.verify_settings()?;
+	session.key_record(&std::fs::read(directory.join("playback.json"))?);
+	session.key_record(&serde_json::to_vec(&(&batch.moments, &spec.moments))?);
+	let live = session.studio.is_some();
+	let mut frames = Vec::new();
+	let mut captures = Vec::new();
+	if live {
+		session.set_camera(&batch.camera)?;
+		session.check_camera(&batch.camera, "before capturing")?;
+		let studio = session.studio()?;
+		let document = scene::load::read_bytes(bytes)?;
+		let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ *byte as u64).wrapping_mul(0x100_0000_01b3));
+		let marker = Marker::new(&batch.camera, width, height);
+		let script = timeline::runner(&timeline, &document, key, &marker, batch.environment.exposure_compensation)?;
+		check_assets(studio, directory);
+		// each side's view without the effects, what they are measured against: Studio's with the
+		// model out of the world
+		studio.luau(&format!("local moved = {{}}
 for _, model in workspace.RObjectCapture:GetChildren() do
 	for _, child in model:GetChildren() do
 		if child.Name ~= {GROUND:?} then
@@ -909,37 +916,46 @@ for _, model in workspace.RObjectCapture:GetChildren() do
 end
 _G.__r_object_sky_moved = moved
 return #moved"))?;
-			std::thread::sleep(Duration::from_millis(700));
-			let (_, _, mut sky) = studio.capture_viewport()?;
-			studio.luau("for _, item in _G.__r_object_sky_moved do item[1].Parent = item[2] end _G.__r_object_sky_moved = nil return 0")?;
-			timeline::blank(&mut sky, width, Marker::new(&batch.camera, width, height).rect);
-			output::write_png(&directory.join("studio-sky.png"), width, height, &sky, true)?;
-			let frames = capture(studio, &batch.camera, &timeline, &batch.moments, &script, true)?;
-			// Studio's play without the effects: the parts where they are at each moment, the sky
-			if spec.bare {
-				studio.luau("for _, instance in _G.__r_object_pristine:GetDescendants() do if instance:IsA(\"ParticleEmitter\") or instance:IsA(\"Trail\") or instance:IsA(\"Beam\") then instance:Destroy() end end return 0")?;
-				let bare = capture(studio, &batch.camera, &timeline, &batch.moments, &script, false)?;
-				for (label, (rgba, _)) in labels.iter().zip(&bare) {
-					output::write_png(&directory.join(label).join("studio-bare.png"), width, height, rgba, true)?;
-				}
+		std::thread::sleep(Duration::from_millis(700));
+		let (w, h, mut sky) = studio.capture_viewport()?;
+		studio.luau("for _, item in _G.__r_object_sky_moved do item[1].Parent = item[2] end _G.__r_object_sky_moved = nil return 0")?;
+		anyhow::ensure!((w, h) == (width, height), "sweep viewport changed");
+		timeline::blank(&mut sky, width, Marker::new(&batch.camera, width, height).rect);
+		output::write_png(&directory.join("studio-sky.png"), width, height, &sky, true)?;
+		frames = capture(studio, &batch.camera, &timeline, &batch.moments, &script, true)?;
+		// Studio's play without the effects: the parts where they are at each moment, the sky
+		if spec.bare {
+			studio.luau("for _, instance in _G.__r_object_pristine:GetDescendants() do if instance:IsA(\"ParticleEmitter\") or instance:IsA(\"Trail\") or instance:IsA(\"Beam\") then instance:Destroy() end end return 0")?;
+			let bare = capture(studio, &batch.camera, &timeline, &batch.moments, &script, false)?;
+			for (label, (rgba, _)) in labels.iter().zip(&bare) {
+				output::write_png(&directory.join(label).join("studio-bare.png"), width, height, rgba, true)?;
 			}
-			for (label, (rgba, captured)) in labels.iter().zip(&frames) {
-				output::write_png(&directory.join(label).join("studio.png"), width, height, rgba, true)?;
-				output::write_atomic(&directory.join(label).join("studio.json"), serde_json::to_string(captured)?.as_bytes())?;
-			}
-			frames
 		}
-		None => {
-			let mut frames = Vec::new();
-			for label in &labels {
-				let (_, _, rgba) = output::decode_png(&directory.join(label).join("studio.png")).with_context(|| format!("R_OBJECT_RERENDER: {}", directory.join(label).display()))?;
-				let captured: Captured = serde_json::from_str(&std::fs::read_to_string(directory.join(label).join("studio.json"))?)?;
-				frames.push((rgba, captured));
-			}
-			frames
-		}
-	};
-	let request = super::captured_view(&batch.camera, width, height, gui_scale);
+		session.check_camera(&batch.camera, "after capturing")?;
+		anyhow::ensure!(frames.len() == labels.len(), "incomplete sweep capture");
+	}
+	for (index, label) in labels.iter().enumerate() {
+		let dir = directory.join(label);
+		session.key_record(label.as_bytes());
+		let origin = if live {
+			let (rgba, captured) = &frames[index];
+			let times = serde_json::to_vec(captured)?;
+			let origin = session.new_origin(&batch.camera, rgba, Some(&times))?;
+			output::write_png(&dir.join("studio.png"), width, height, rgba, true)?;
+			output::write_atomic(&dir.join("studio.json"), &times)?;
+			origin.save(&dir)?;
+			origin
+		} else {
+			let picture = session.rerender(&dir, &batch.camera, true)?;
+			let times = picture.companion.context("missing sweep frame record")?;
+			frames.push((picture.rgba, serde_json::from_slice(&times)?));
+			picture.origin
+		};
+		let request = super::captured_view(&batch.camera, width, height, session.gui_scale);
+		captures.push(origin.report(renderer, &request)?);
+	}
+	let materials_2022 = session.materials_2022;
+	let request = super::captured_view(&batch.camera, width, height, session.gui_scale);
 	let marker = timeline::marker_rect(&batch.camera, width, height);
 	{
 		let ground = scene::extract::extract(&scene::load::read_bytes(bytes)?).parts.into_iter().filter(|part| part.path == format!("{ROOT}.{GROUND}")).collect();
@@ -976,7 +992,7 @@ return #moved"))?;
 		render(&bare, "parts.png")?;
 		drawn.push(serde_json::json!({ "label": label, "time": captured.time, "frames": captured.frames.len(), "emitters": scene.particles.len(), "particles": scene.particles.iter().map(|emitter| crate::render::particles::simulate(emitter).len()).sum::<usize>(), "trails": scene.trails.len(), "beams": scene.beams.len() }));
 	}
-	output::write_atomic(&directory.join("done.json"), serde_json::to_string_pretty(&serde_json::json!({ "runs": drawn, "materials2022": materials_2022 }))?.as_bytes())?;
+	output::write_atomic(&directory.join("done.json"), serde_json::to_string_pretty(&serde_json::json!({ "runs": drawn, "materials2022": materials_2022, "captures": captures }))?.as_bytes())?;
 	Ok(())
 }
 
@@ -990,16 +1006,18 @@ pub fn run(renderer: &Renderer, spec: &Spec, out: &Path) -> Result<()> {
 	if std::env::var_os("R_OBJECT_RERENDER").is_some() {
 		return rerender(&fresh, spec, out, &only);
 	}
+	anyhow::ensure!(crate::studio::compare::offline_studio().is_none(), "use R_OBJECT_RERENDER for stored sweeps");
 	if std::env::var_os("R_OBJECT_SWEEP_ASSETS").is_some() {
 		return assets_only(out, &only);
 	}
 	let batches = plan(spec, out)?;
 	let measured = if spec.effects.is_empty() && batches.is_empty() { HashMap::new() } else { measure_all(&batches.iter().flat_map(|batch| batch.effects.clone()).collect::<Vec<_>>(), &spec.moments, out)? };
-	let mut studio = CaptureStudio::connect()?;
+	let mut studio = CaptureStudio::measured(None)?;
 	// played at edit quality 21, read back, as `r-object compare` captures; put back when the capture Studio drops
 	studio.set_capture_quality(None)?;
 	let mut studio = Some(studio);
 	let mut failures = 0;
+	let mut failed = 0;
 	let mut drawing: Option<Renderer> = None;
 	let mut drawn = 0;
 	for (number, batch) in batches.iter().enumerate() {
@@ -1041,12 +1059,14 @@ pub fn run(renderer: &Renderer, spec: &Spec, out: &Path) -> Result<()> {
 				eprintln!("r-object: vfx-sweep {}: {error:#}", batch.name);
 				output::write_atomic(&directory.join("failed.json"), serde_json::to_string_pretty(&serde_json::json!({ "error": format!("{error:#}"), "effects": batch.effects }))?.as_bytes())?;
 				failures += 1;
+				failed += 1;
 				if failures >= 3 {
 					bail!("vfx-sweep: three batches failed in a row (the last: {error:#})");
 				}
 			}
 		}
 	}
+	anyhow::ensure!(failed == 0, "vfx-sweep: {failed} batches failed");
 	Ok(())
 }
 
@@ -1072,7 +1092,7 @@ fn rerender(fresh: &dyn Fn() -> Result<Renderer>, spec: &Spec, out: &Path, only:
 		let started = Instant::now();
 		match played(spec, &directory).and_then(|batch| run_batch(renderer, None, spec, &batch, &directory)) {
 			Ok(()) => eprintln!("r-object: vfx-sweep {name}: drawn again in {:.1} s", started.elapsed().as_secs_f32()),
-			Err(error) => eprintln!("r-object: vfx-sweep {name}: {error:#}"),
+			Err(error) => bail!("r-object: vfx-sweep {name}: {error:#}"),
 		}
 	}
 	Ok(())

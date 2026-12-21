@@ -26,6 +26,20 @@ r-object studio export "My Place" Workspace.Map --out map.rbxm  # Read-only expo
 r-object studio close
 ```
 
+## Checking the capture Studio
+
+Live comparisons and calibration require a reference pair. With the dedicated capture place open, run
+
+```sh
+r-object studio control --out control-pair
+```
+
+Choose a new directory. This command loads the dark scene from `neon-rows` twice, sets the camera and lighting each time, waits for steady frames, and records `a.png`, `b.png` and `control.json`. Check both images for three rows of colored tiles on black, sharp edges, the expected glow and a clear viewport. Check the Studio version, settings and physical viewport in the record. Select a pair you trust by setting `R_OBJECT_CAPTURE_CONTROL` to that directory. For a comparison with `--lod`, record the pair with the same `--lod` argument. Keep the pair for later runs, including after Studio updates. No comparison records or replaces its own reference.
+
+Each live session takes a fresh, uncached control before loading the subject, even on a cache hit. The three largest primary colors must appear at their projected centers. Both reference takes must agree within 2/255 on at least 99.99% of pixels, the same criterion used to wait for steady frames. The check measures two differences between the reference takes, the number of pixels outside 2/255 and the sum of absolute RGB changes. Against **each** reference image the new control has to stay within both measured differences. Identical repeats therefore require identical RGB. This checks Studio against Studio and never uses the subject's score.
+
+A missing, invalid, unsettled or mismatched pair stops a live measurement. A numerical drift failure leaves a dated result under `<state dir>/controls` and stops before the subject. Check the viewport, quality, capture place and Studio version before deciding if a new pair is warranted. Keep the earlier evidence. Reopen older capture places with this build if Studio cannot expose their technology or mesh streaming setting.
+
 ## Comparing scenes (`r-object compare`)
 
 ```sh
@@ -43,13 +57,19 @@ To keep comparisons deterministic, `r-object compare` freezes `Beam.TextureSpeed
 `r-object compare` and `r-object studio calibrate` set the capture Studio's `settings().Rendering.EditQualityLevel` to 21 (with `r-object compare --lod`, the level's quality) for their captures, read it back and fail if Studio reports another value, and put the previous value back when they finish, after an error too. Studio's default, `Automatic`, draws lower than `r-object` (no neon glow, for example).
 
 **Batch comparison and caching:**
-- Studio captures are cached in `<state dir>/captures` keyed by model, lighting, camera, resolution, edit quality, Studio version, and material generation, so reruns only re-render `r-object` and a capture taken at another quality is not reused.
-- Set `R_OBJECT_RECAPTURE=1` to force fresh Studio captures.
-- Set `R_OBJECT_CAPTURE_OFFLINE="<version>|<materials>"` to replay cached captures without Studio open.
-- `r-object`'s side draws GUIs (`BillboardGui` offsets, `SurfaceGui` layout) at the capture Studio's DPI scale, its window's DPI / 96, as Studio does; replayed offline, at `r-object`'s default (the image's height / 744).
+- Studio captures in `<state dir>/captures/checked` are bound to the model, materials, lighting, setup, camera, viewport, Studio version, effective settings and reference pair. The image and any timeline times must match the record. A different configuration has its own cache entry.
+- Set `R_OBJECT_RECAPTURE=1` to take fresh subject images. Each new record becomes current only after its files are written. Older records and the original flat cache remain in place.
+- Set `R_OBJECT_CAPTURE_OFFLINE="<version>|<materials>"` to replay cached captures without Studio or a new drift check. When more than one configuration matches, set `R_OBJECT_CAPTURE_CONFIG` to the desired `original.config` digest. The session keeps one configuration across views. Replay legacy images separately.
+- `r-object` draws GUIs at the stored Studio window DPI / 96 on replay too. Legacy images without evidence are available only offline. They use the default GUI scale (image height / 744) and carry unknown settings, date and drift. An offline lookup key does not establish how Studio actually captured them.
 - `tools/parity.py` runs a fixed benchmark (R15/R6 rigs and four classic catalog items by asset ID). `tools/survey.py` compares many instances from one place. Combine `r-object render --ids` with `tools/analysis/part_errors.py` to rank parts by pixel error.
 
 Before and after each capture, `r-object compare` reads back the capture Studio's camera (`CFrame`, `FieldOfView`, `CameraType`) and fails the capture, without caching it, when Studio has moved it from the camera `r-object` set (more than 0.001 studs, about 0.01° of rotation or 0.001° of field of view): Studio's edit camera can turn the camera toward a stray `Camera.Focus` after the camera script returns. To keep it from doing so, the camera script returns only after Studio has drawn a frame with the camera set (`RunService.RenderStepped`, a second at most): Studio then keeps the camera and moves `Focus` onto its view line.
+
+### Reading a capture record
+
+Each view in `report.json` and each calibration run in `samples.json` includes `capture`. Its `source` is `live`, `cache`, `offlineCache` or `rerender`. The `original` record (also saved as `capture.json` beside the image) holds the capture time, build, image digest and original control. Its `control.settings` gives the Studio version, material generation, read-back edit quality and mesh detail, DPI, viewport, graphics mode and available place settings. The `placeTechnology` and `placeMeshLods` fields record place inputs separately from properties Studio exposes. Graphics mode is Studio's preference, which may be automatic.
+
+The `render` fields describe the current r-object build and graphics backend. Dates are Unix milliseconds. Offline runs have a null `currentControl`, and legacy images have a null `original` and `originalDrift` of `unknown`. Treat them as historical comparisons.
 
 ## Measured parity
 
@@ -62,7 +82,7 @@ Pixel agreement (percentage of pixels within `2/255` / `8/255` of Studio):
 
 ## Calibration experiments
 
-`r-object studio calibrate <experiment>` builds a synthetic test scene in code (swatches, spheres, panels, emitters, lights), captures it in Studio, renders it in `r-object`, and outputs `out/calibrate/<experiment>/<run>/studio.png`, `r-object.png`, and `samples.json` (sampled pixel values at known world points for curve fitting). As in `r-object compare`, `r-object`'s side draws GUIs at the capture Studio's DPI scale (its window's DPI / 96); re-rendered offline (`R_OBJECT_RERENDER=1`), at `r-object`'s default (the image's height / 744).
+`r-object studio calibrate <experiment>` builds a synthetic test scene in code (swatches, spheres, panels, emitters, lights), captures it in Studio, renders it in `r-object`, and outputs `out/calibrate/<experiment>/<run>/studio.png`, `r-object.png`, and `samples.json` (sampled pixel values at known world points for curve fitting). Replay with `R_OBJECT_RERENDER=1` reads the saved Studio evidence without rewriting the images. Long exposures put the capture information in `exposure.json`, sweeps in `done.json` in run order, and bursts in `frames.capture.json`.
 
 Available experiment families are registered in `experiment()` in `crates/r-object/src/studio/calibrate.rs`, including `material-*`, `ibl-*`, `sky-*`, `atmosphere-*`, `fog*`, `post-*`, `bloom-*`, `neon-*`, `glass-*`, `light-*`, `lg-*` (light grid), `ao-*`, `shadow-*`, `particle-*`, `beam-*`, `trail-*`, `legacy-*`, `gui-*`, and `forcefield-*`.
 

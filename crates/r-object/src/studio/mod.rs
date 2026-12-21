@@ -10,6 +10,10 @@ pub mod calibrate;
 #[cfg(windows)]
 pub mod capture;
 pub mod compare;
+#[cfg(windows)]
+pub mod control;
+#[cfg(windows)]
+pub mod evidence;
 pub mod export;
 pub mod mcp;
 pub mod place;
@@ -26,6 +30,8 @@ pub struct CaptureStudio {
 	/// Whether [`CaptureStudio::set_capture_quality`] or a capture session changed Studio's quality and level of detail
 	/// settings: put back when this value drops.
 	restore_settings: bool,
+	#[cfg(windows)]
+	control: Option<control::Check>,
 	/// Held while this value lives: the capture Studio serves one process at a time.
 	_lock: std::fs::File,
 }
@@ -35,7 +41,15 @@ impl CaptureStudio {
 		let lock = lock_capture_studio()?;
 		let mut mcp = Mcp::connect()?;
 		let studio = mcp.find_studio(&place::place_file_name()).context("the capture Studio is not open (run `r-object studio open`)")?;
-		Ok(Self { mcp, id: studio.id, name: studio.name.unwrap_or_default(), restore_settings: false, _lock: lock })
+		Ok(Self {
+			mcp,
+			id: studio.id,
+			name: studio.name.unwrap_or_default(),
+			restore_settings: false,
+			#[cfg(windows)]
+			control: None,
+			_lock: lock,
+		})
 	}
 
 	/// Sets the quality Studio captures at ([`compare::capture_quality`]: edit quality 21 at full detail, or as a game

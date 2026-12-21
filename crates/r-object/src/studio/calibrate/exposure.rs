@@ -565,6 +565,8 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 	let dir = out.join(&run.label);
 	std::fs::create_dir_all(&dir)?;
 	let rerender = std::env::var_os("R_OBJECT_RERENDER").is_some();
+	anyhow::ensure!(rerender || crate::studio::compare::offline_studio().is_none(), "use R_OBJECT_RERENDER for stored exposures");
+	let mut studio = if rerender { None } else { Some(CaptureStudio::measured(None)?) };
 	let mut bytes = experiment.model.to_rbxm()?;
 	let mut exposure = exposure.clone();
 	// `R_OBJECT_RERENDER`: the model, playback, end and windows Studio played, kept beside its averages (a
@@ -599,16 +601,17 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 	}
 	let exposure = &exposure;
 	let bounds = scene::extract::extract(&scene::load::read_bytes(&bytes)?).framing_bounds();
-	let mut studio = if rerender { None } else { Some(CaptureStudio::connect()?) };
 	// played at edit quality 21, read back, as `r-object compare` captures; put back when the capture Studio drops
 	if let Some(studio) = studio.as_mut() {
 		studio.set_capture_quality(None)?;
 	}
 	let mut session = match studio.as_mut() {
 		Some(studio) => CaptureSession::start(studio, &bytes)?,
-		None => CaptureSession::offline(&bytes, ""),
+		None => CaptureSession::offline(&bytes, &crate::studio::compare::offline_studio().unwrap_or_default()),
 	};
 	session.set_environment(&run.environment)?;
+	session.verify_settings()?;
+	session.key_record(&serde_json::to_vec(&(&exposure.timeline.playback, exposure.timeline.duration, &exposure.edges, exposure.warm_plays))?);
 	let (width, height) = (session.width, session.height);
 	let pixels = (width * height) as usize;
 	let camera = run.camera.place(bounds, width, height);
@@ -616,6 +619,10 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 	let levels = levels();
 	let windows = exposure.edges.len() + 1;
 	let record_path = dir.join("plays.json");
+	if !rerender {
+		session.set_camera(&camera)?;
+		session.check_camera(&camera, "before capturing")?;
+	}
 	let record: Record = match session.studio.as_deref_mut() {
 		None => serde_json::from_str(&std::fs::read_to_string(&record_path).context("R_OBJECT_RERENDER: the exposure's plays.json")?)?,
 		Some(studio) => {
@@ -628,7 +635,6 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 				Some(failures) if !failures.is_empty() => eprintln!("r-object: {}: {} of the model's assets fail to load in the capture Studio ({})", experiment.name, failures.len(), failures.iter().flat_map(|(_, users)| users.iter().cloned()).collect::<Vec<_>>().join(", ")),
 				Some(_) => {}
 			}
-			timeline::session_camera(studio, &camera)?;
 			let window = studio.window()?;
 			let scale = window.dpi as f32 / 96.0;
 			let (logical_width, logical_height) = studio.viewport()?;
@@ -678,6 +684,55 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 			record
 		}
 	};
+	if !rerender {
+		session.check_camera(&camera, "after capturing")?;
+	}
+	anyhow::ensure!((1..=8).contains(&record.groups), "invalid exposure groups");
+	for play in record.plays.iter().chain(&record.bare) {
+		anyhow::ensure!(
+			play.indices.len() == play.windows.len() && play.indices.iter().all(|&index| (index as usize) < play.times.len()) && play.windows.iter().all(|&window| (window as usize) < windows),
+			"invalid exposure frame record"
+		);
+	}
+	let group_counts: Vec<Vec<u32>> = (0..record.groups as usize).map(|group| counts(&record.plays, record.groups, Some(group), windows)).collect();
+	let side = |name: &str| -> Vec<(String, Vec<u32>)> { group_counts.iter().enumerate().map(|(group, counts)| (format!("{name}-{}", letter(group)), counts.clone())).collect() };
+	let studio_bare_counts = counts(&record.bare, 1, None, windows);
+	// Bind the actual high precision source windows as well as the displayed mean and times.
+	let mut inputs = blake3::Hasher::new();
+	inputs.update(&std::fs::read(&record_path)?);
+	for (prefix, counts) in side("studio").into_iter().chain([("studio-bare".into(), studio_bare_counts.clone())]) {
+		for (window, frames) in counts.into_iter().enumerate() {
+			if frames != 0 {
+				inputs.update(&std::fs::read(dir.join(format!("{prefix}-w{window}.png")))?);
+			}
+		}
+	}
+	let inputs = inputs.finalize();
+	// the whole exposure: each window's mean weighed by its frames
+	let combine = |files: &[(String, Vec<u32>)]| -> Result<Vec<f32>> {
+		let mut sum = vec![0f32; pixels * 3];
+		let mut total = 0u32;
+		for (prefix, counts) in files {
+			for (window, &frames) in counts.iter().enumerate() {
+				if frames == 0 {
+					continue;
+				}
+				let (w, h, mean) = read_png16(&dir.join(format!("{prefix}-w{window}.png")))?;
+				anyhow::ensure!((w, h) == (width, height), "exposure window dimensions differ");
+				for (sum, value) in sum.iter_mut().zip(&mean) {
+					*sum += value * frames as f32;
+				}
+				total += frames;
+			}
+		}
+		Ok(sum.into_iter().map(|value| value / total.max(1) as f32).collect())
+	};
+	let studio_mean = displayed(&combine(&side("studio"))?);
+	let origin = if rerender {
+		session.rerender_origin(&dir, &camera, &studio_mean, Some(inputs.as_bytes()))?
+	} else {
+		session.new_origin(&camera, &studio_mean, Some(inputs.as_bytes()))?
+	};
 	// r-object: every captured frame at its time with Studio's frame times, a seed per play, in the window
 	// Studio's frame counted in, and without the effect (particles, trails and beams)
 	let started = Instant::now();
@@ -715,32 +770,12 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 	bare_sums.write(&dir, "r-object-bare", width, height)?;
 	drop(sums);
 	drop(bare_sums);
-	// the whole exposure: each window's mean weighed by its frames
-	let combine = |files: &[(String, Vec<u32>)]| -> Result<Vec<f32>> {
-		let mut sum = vec![0f32; pixels * 3];
-		let mut total = 0u32;
-		for (prefix, counts) in files {
-			for (window, &frames) in counts.iter().enumerate() {
-				if frames == 0 {
-					continue;
-				}
-				let (_, _, mean) = read_png16(&dir.join(format!("{prefix}-w{window}.png")))?;
-				for (sum, value) in sum.iter_mut().zip(&mean) {
-					*sum += value * frames as f32;
-				}
-				total += frames;
-			}
-		}
-		Ok(sum.into_iter().map(|value| value / total.max(1) as f32).collect())
-	};
-	let group_counts: Vec<Vec<u32>> = (0..record.groups as usize).map(|group| counts(&record.plays, record.groups, Some(group), windows)).collect();
-	let side = |name: &str| -> Vec<(String, Vec<u32>)> { group_counts.iter().enumerate().map(|(group, counts)| (format!("{name}-{}", letter(group)), counts.clone())).collect() };
-	let studio_mean = combine(&side("studio"))?;
 	let r_object_mean = combine(&side("r-object"))?;
-	crate::studio::compare::write_comparison(&dir, width, height, &displayed(&studio_mean), &displayed(&r_object_mean), crate::studio::compare::derived_images())?;
+	let write_comparison = if rerender { crate::studio::compare::write_render } else { crate::studio::compare::write_comparison };
+	write_comparison(&dir, width, height, &studio_mean, &displayed(&r_object_mean), crate::studio::compare::derived_images())?;
+	origin.save(&dir)?;
 	output::write_png(&dir.join("background.png"), width, height, &displayed(&combine(&[("r-object-bare".into(), counts(&record.plays, record.groups, None, windows))])?), true)?;
-	let studio_bare_counts = counts(&record.bare, 1, None, windows);
-	if studio_bare_counts.iter().any(|&frames| frames > 0) {
+	if !rerender && studio_bare_counts.iter().any(|&frames| frames > 0) {
 		output::write_png(&dir.join("studio-bare.png"), width, height, &displayed(&combine(&[("studio-bare".into(), studio_bare_counts.clone())])?), true)?;
 	}
 	// what each window spans by Studio's frame times
@@ -751,6 +786,7 @@ pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out
 		})
 		.collect();
 	let summary = serde_json::json!({
+		"capture": origin.report(renderer, &request)?,
 		"inner": exposure.inner,
 		"camera": camera.cframe_components(),
 		"fov": camera.fov,

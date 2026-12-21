@@ -601,24 +601,22 @@ const WARM_SETTLE_MS: u64 = 1000;
 /// Plays `timeline` in the capture Studio and keeps the frame nearest its moment (or reads the
 /// capture cache): the frame's pixels (the marker blanked) and its times.
 #[cfg(windows)]
-pub fn capture(session: &mut CaptureSession, camera: &Camera, timeline: &Timeline, document: &Document, model_key: u64, exposure: f32) -> Result<(Vec<u8>, Captured)> {
+pub(super) fn capture(session: &mut CaptureSession, camera: &Camera, timeline: &Timeline, document: &Document, model_key: u64, exposure: f32, rerender: Option<&std::path::Path>) -> Result<crate::studio::evidence::Picture> {
 	let (width, height) = (session.width, session.height);
 	let marker = Marker::new(camera, width, height);
 	let script = runner(timeline, document, model_key, &marker, exposure)?;
 	session.key_setup(&script);
-	let cache = session.cache_path(camera);
-	let sidecar = cache.with_extension("json");
-	if session.reuse
-		&& let (Ok((w, h, rgba)), Ok(text)) = (crate::output::decode_png(&cache), std::fs::read_to_string(&sidecar))
-		&& (w, h) == (width, height)
-	{
-		session.reused += 1;
-		return Ok((rgba, serde_json::from_str(&text).context("timeline capture sidecar")?));
+	let cold = std::env::var_os("R_OBJECT_TIMELINE_COLD").is_some();
+	session.key_record(&serde_json::to_vec(&(timeline.playback.time, cold))?);
+	if let Some(dir) = rerender {
+		return session.rerender(dir, camera, true);
 	}
-	let Some(studio) = session.studio.as_deref_mut() else {
-		bail!("offline: no cached timeline capture {}", cache.display());
-	};
-	session_camera(studio, camera)?;
+	if let Some(cached) = session.lookup(camera, true)? {
+		return Ok(cached);
+	}
+	session.set_camera(camera)?;
+	session.check_camera(camera, "before capturing")?;
+	let studio = session.studio()?;
 	let window = studio.window()?;
 	let scale = window.dpi as f32 / 96.0;
 	let (logical_width, logical_height) = studio.viewport()?;
@@ -628,7 +626,7 @@ pub fn capture(session: &mut CaptureSession, camera: &Camera, timeline: &Timelin
 	// ContentProvider:PreloadAsync, as sharp after a warm-up; particle-outer: an effect's thin crescents
 	// all but gone): the timeline plays once uncaptured, then again for the capture
 	// (`R_OBJECT_TIMELINE_COLD=1` skips the warm-up)
-	if std::env::var_os("R_OBJECT_TIMELINE_COLD").is_none() {
+	if !cold {
 		let result = studio.luau(&script).context("starting the timeline (warm-up)")?;
 		if !result.contains("started") {
 			bail!("the timeline did not start: {result}");
@@ -694,9 +692,8 @@ pub fn capture(session: &mut CaptureSession, camera: &Camera, timeline: &Timelin
 	};
 	let captured = Captured { time: times[index as usize], frames: times[..=index as usize].to_vec() };
 	blank(&mut rgba, width, marker.rect);
-	crate::output::write_png(&cache, width, height, &rgba, true)?;
-	crate::output::write_atomic(&sidecar, serde_json::to_string(&captured)?.as_bytes())?;
-	Ok((rgba, captured))
+	session.check_camera(camera, "after capturing")?;
+	session.store(camera, rgba, seen, Some(serde_json::to_vec(&captured)?))
 }
 
 /// Points Studio's camera (as `CaptureSession::set_camera`).

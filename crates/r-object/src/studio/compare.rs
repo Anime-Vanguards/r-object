@@ -9,6 +9,8 @@ use glam::Vec3;
 use serde::Serialize;
 
 use super::CaptureStudio;
+#[cfg(windows)]
+use super::evidence::{Evidence, Picture, Replay};
 use crate::output;
 use crate::render::{Background, Renderer, ViewRequest};
 use crate::scene::environment::PostEffect;
@@ -228,6 +230,8 @@ pub struct ViewReport {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub lod: Option<crate::render::LodView>,
 	pub capture_attempts: u32,
+	#[cfg(windows)]
+	pub capture: Evidence,
 	pub studio_ms: f64,
 	pub r_object_ms: f64,
 }
@@ -371,6 +375,11 @@ pub struct CaptureSession<'a> {
 	/// Hash of the model, lighting and Studio: with the camera and size, the key of a capture
 	model_key: u64,
 	lighting_key: u64,
+	pub(super) identity: String,
+	pub(super) lod: Option<crate::lod::Lod>,
+	model_recipe: [u8; 32],
+	pub(super) recipe: [u8; 32],
+	pub(super) replay: Replay,
 	/// Reuse captures under `<state dir>/captures` (off: always capture)
 	pub reuse: bool,
 	pub reused: u32,
@@ -378,7 +387,7 @@ pub struct CaptureSession<'a> {
 	/// comparison draws the same one.
 	pub materials_2022: bool,
 	/// The capture Studio's DPI scale (its window's DPI / 96), the scale it draws GUIs at: r-object's side of a
-	/// comparison draws them at it too. None offline, where r-object's default stands.
+	/// comparison draws them at it too. None for legacy offline images.
 	pub gui_scale: Option<f32>,
 	/// The capture Studio's MeshPartDetailLevel as read back after the session set it ([`FULL_DETAIL`], or
 	/// DistanceBased with levels of detail: [`CaptureSession::set_capture_quality`]); "offline" without a Studio
@@ -397,11 +406,15 @@ fn fnv(bytes: &[u8], seed: u64) -> u64 {
 /// How long a newly loaded model gets for its textures to reach the image before the first capture.
 const MODEL_SETTLE_MS: u64 = 3000;
 
+/// Required share of pixels within two channel steps in consecutive still frames.
+#[cfg(windows)]
+pub(super) const SETTLED_PERCENT: f64 = 99.99;
+
 /// `R_OBJECT_CAPTURE_OFFLINE=<Studio version>|<materials>` (e.g. `0.741.19.7411056|2022`): compare and
 /// calibrate replay the cached captures of that Studio and material generation without a Studio
 /// (a capture that is not cached is an error).
 pub fn offline_studio() -> Option<String> {
-	std::env::var("R_OBJECT_CAPTURE_OFFLINE").ok().filter(|identity| identity.contains('|'))
+	std::env::var("R_OBJECT_CAPTURE_OFFLINE").ok().filter(|identity| !identity.is_empty())
 }
 
 #[cfg(windows)]
@@ -411,7 +424,24 @@ impl<'a> CaptureSession<'a> {
 	pub fn offline(model: &[u8], identity: &str) -> Self {
 		let model_key = fnv(model, fnv(identity.as_bytes(), 0));
 		let materials_2022 = identity.rsplit('|').next().is_none_or(|materials| materials.trim() != "pre2022");
-		Self { studio: None, width: 1644, height: 1116, model_key, lighting_key: 0, reuse: true, reused: 0, materials_2022, gui_scale: None, detail: "offline".to_string() }
+		let (width, height) = super::capture::CAPTURE_VIEWPORT;
+		Self {
+			studio: None,
+			width,
+			height,
+			model_key,
+			lighting_key: 0,
+			identity: identity.into(),
+			lod: None,
+			model_recipe: *blake3::hash(model).as_bytes(),
+			recipe: [0; 32],
+			replay: Replay::Unselected,
+			reuse: true,
+			reused: 0,
+			materials_2022,
+			gui_scale: None,
+			detail: "offline".to_string(),
+		}
 	}
 
 	/// Uploads `model` (binary rbxm) into the capture place's `Workspace.RObjectCapture`.
@@ -469,10 +499,14 @@ return provider.RequestQueueSize",
 		if !detail.ends_with(FULL_DETAIL) {
 			bail!("the capture Studio's MeshPartDetailLevel reads {detail} after setting {FULL_DETAIL}");
 		}
-		let model_key = fnv(model, fnv(format!("{version}|{materials}").as_bytes(), 0));
-		let materials_2022 = materials.trim() != "pre2022";
-		let gui_scale = studio.window().ok().map(|window| window.dpi as f32 / 96.0);
-		Ok(Self { studio: Some(studio), width, height, model_key, lighting_key: 0, reuse: std::env::var("R_OBJECT_RECAPTURE").is_err(), reused: 0, materials_2022, gui_scale, detail })
+		let mut session = Self::offline(model, &format!("{}|{}", version.trim(), materials.trim()));
+		session.gui_scale = studio.window().ok().map(|window| window.dpi as f32 / 96.0);
+		session.studio = Some(studio);
+		session.width = width;
+		session.height = height;
+		session.reuse = std::env::var("R_OBJECT_RECAPTURE").is_err();
+		session.detail = detail;
+		Ok(session)
 	}
 
 	/// Sets the quality and level of detail the capture Studio captures at from here on ([`CaptureStudio::set_capture_quality`]:
@@ -556,6 +590,11 @@ _G.__r_object_materials = nil
 		if let Some((bytes, overrides)) = materials {
 			let text: String = overrides.iter().map(|(property, variant)| format!("{property}={variant};")).collect();
 			self.model_key = fnv(bytes, fnv(text.as_bytes(), self.model_key));
+			let mut recipe = blake3::Hasher::new();
+			recipe.update(&self.model_recipe);
+			recipe.update(blake3::hash(bytes).as_bytes());
+			recipe.update(&serde_json::to_vec(overrides)?);
+			self.model_recipe = *recipe.finalize().as_bytes();
 		}
 		Ok(())
 	}
@@ -564,6 +603,7 @@ _G.__r_object_materials = nil
 	/// cached at another quality is not reused; offline too, for a replay to find the same captures.
 	/// Before [`CaptureSession::set_environment`].
 	pub fn key_quality(&mut self, lod: Option<crate::lod::Lod>) {
+		self.lod = lod;
 		self.model_key = fnv(capture_quality(lod).0.as_bytes(), self.model_key);
 	}
 
@@ -575,18 +615,24 @@ _G.__r_object_materials = nil
 return 0")).context("setting the capture lighting")?;
 		}
 		self.lighting_key = fnv(script.as_bytes(), self.model_key);
+		self.recipe = self.model_recipe;
+		self.key_record(script.as_bytes());
 		Ok(())
 	}
 
 	/// Makes Luau that changes the loaded model's state (e.g. emits and freezes particles) part of
-	/// the capture cache key, after `set_environment`; the caller runs it unless `cached`.
+	/// the capture cache key, after `set_environment`.
 	pub fn key_setup(&mut self, code: &str) {
 		self.lighting_key = fnv(code.as_bytes(), self.lighting_key);
+		self.key_record(code.as_bytes());
 	}
 
-	/// Whether a capture from `camera` would come from the cache.
-	pub fn cached(&self, camera: &crate::render::camera::Camera) -> bool {
-		self.reuse && self.cache_path(camera).exists()
+	/// Bind an additional input without changing the address of a legacy offline capture.
+	pub(super) fn key_record(&mut self, bytes: &[u8]) {
+		let mut recipe = blake3::Hasher::new();
+		recipe.update(&self.recipe);
+		recipe.update(bytes);
+		self.recipe = *recipe.finalize().as_bytes();
 	}
 
 	pub(crate) fn cache_path(&self, camera: &crate::render::camera::Camera) -> PathBuf {
@@ -597,18 +643,22 @@ return 0")).context("setting the capture lighting")?;
 
 	/// Captures the viewport from a camera once two consecutive frames agree (lighting and
 	/// shadows settle over a few frames). Returns the pixels and the number of captures taken.
-	pub fn capture(&mut self, camera: &crate::render::camera::Camera) -> Result<(Vec<u8>, u32)> {
-		let cached = self.cache_path(camera);
-		if self.reuse
-			&& let Ok((width, height, rgba)) = output::decode_png(&cached)
-			&& (width, height) == (self.width, self.height)
+	pub(super) fn capture(&mut self, camera: &crate::render::camera::Camera, setup: Option<&str>, burst: bool) -> Result<Picture> {
+		let cached = self.lookup(camera, false)?;
+		if let Some(code) = setup
+			&& self.studio.is_some() && (burst || cached.is_none())
 		{
-			self.reused += 1;
-			return Ok((rgba, 0));
+			self.set_camera(camera)?;
+			self.studio()?.luau(code).context("running the capture setup")?;
 		}
-		if self.studio.is_none() {
-			bail!("offline: no cached capture {}", cached.display());
+		if let Some(picture) = cached {
+			return Ok(picture);
 		}
+		let (rgba, attempts) = self.fresh(camera, false)?;
+		self.store(camera, rgba, attempts, None)
+	}
+
+	pub(super) fn fresh(&mut self, camera: &crate::render::camera::Camera, control: bool) -> Result<(Vec<u8>, u32)> {
 		self.set_camera(camera)?;
 		let mut previous: Option<Vec<u8>> = None;
 		let mut attempts = 0;
@@ -622,10 +672,13 @@ return 0")).context("setting the capture lighting")?;
 				bail!("captured {width}x{height}, expected {}x{}", self.width, self.height);
 			}
 			attempts += 1;
-			if previous.as_ref().is_some_and(|previous| metrics(previous, &rgba).exact_percent >= 99.99) || attempts >= 8 {
+			let settled = previous.as_ref().is_some_and(|previous| metrics(previous, &rgba).exact_percent >= SETTLED_PERCENT);
+			if settled || attempts >= 8 {
 				// not cached when Studio moved the camera while it captured
 				self.check_camera(camera, "after capturing")?;
-				output::write_png(&cached, self.width, self.height, &rgba, true)?;
+				if control && !settled {
+					bail!("Studio control did not settle");
+				}
 				return Ok((rgba, attempts));
 			}
 			previous = Some(rgba);
@@ -633,7 +686,7 @@ return 0")).context("setting the capture lighting")?;
 	}
 
 	/// The capture Studio (an error offline).
-	fn studio(&mut self) -> Result<&mut CaptureStudio> {
+	pub(super) fn studio(&mut self) -> Result<&mut CaptureStudio> {
 		match self.studio.as_deref_mut() {
 			Some(studio) => Ok(studio),
 			None => bail!("offline: this needs the capture Studio"),
@@ -649,8 +702,10 @@ return 0")).context("setting the capture lighting")?;
 	/// without the capture cache: the time course of an animated scene, with each frame's capture
 	/// time in seconds after the first.
 	pub fn capture_frames(&mut self, camera: &crate::render::camera::Camera, count: u32, interval_ms: u64) -> Result<Vec<(f64, Vec<u8>)>> {
+		self.verify_settings()?;
 		self.set_camera(camera)?;
 		std::thread::sleep(std::time::Duration::from_millis(700));
+		self.check_camera(camera, "before capturing")?;
 		let start = Instant::now();
 		let mut frames = Vec::new();
 		for index in 0..count {
@@ -664,11 +719,13 @@ return 0")).context("setting the capture lighting")?;
 			}
 			frames.push((time, rgba));
 		}
+		self.check_camera(camera, "after capturing")?;
+		self.verify_settings()?;
 		Ok(frames)
 	}
 
 	/// Fails when the capture Studio's camera is no longer `camera` ([`camera_moved`]).
-	fn check_camera(&mut self, camera: &crate::render::camera::Camera, when: &str) -> Result<()> {
+	pub(super) fn check_camera(&mut self, camera: &crate::render::camera::Camera, when: &str) -> Result<()> {
 		let read = self.studio()?.luau(CAMERA_READBACK).context("reading back the capture Studio's camera")?;
 		if let Some(moved) = camera_moved(camera, &read)? {
 			bail!("the capture Studio's camera {when} is not the one r-object set: {moved}; Studio's edit camera turns it toward Camera.Focus when it takes it back, so the capture would show another view (not cached)");
@@ -681,8 +738,12 @@ return 0")).context("setting the capture lighting")?;
 /// images made from those two (`tools/analysis/side_by_side.py` draws them again from them).
 /// Without, earlier ones are removed: they would show an older comparison.
 pub fn write_comparison(directory: &Path, width: u32, height: u32, studio: &[u8], r_object: &[u8], derived: bool) -> Result<()> {
-	std::fs::create_dir_all(directory)?;
 	output::write_png(&directory.join("studio.png"), width, height, studio, true)?;
+	write_render(directory, width, height, studio, r_object, derived)
+}
+
+/// Replaying a run must leave the original Studio file intact.
+pub(super) fn write_render(directory: &Path, width: u32, height: u32, studio: &[u8], r_object: &[u8], derived: bool) -> Result<()> {
 	output::write_png(&directory.join("r-object.png"), width, height, r_object, true)?;
 	if derived {
 		let (diff, strip) = diff_images(width, height, studio, r_object);
@@ -797,7 +858,7 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 	let bytes = model_bytes(&document)?;
 	let mut studio = match offline_studio() {
 		Some(_) => None,
-		None => Some(CaptureStudio::connect()?),
+		None => Some(CaptureStudio::measured(options.lod)?),
 	};
 	let studio_name = studio.as_ref().map(|studio| studio.name.clone()).or_else(offline_studio).unwrap_or_default();
 	let mut session = match studio.as_mut() {
@@ -837,10 +898,10 @@ fn compare_views(renderer: &Renderer, options: &CompareOptions, scene: &scene::S
 	let mut reports = Vec::new();
 	let mut missing = Vec::new();
 	for view in &options.views {
-		let request = compared_view(&view.view, width, height, options.lod, session.gui_scale);
-		let camera = request.camera.place(renderer.framing_bounds(scene), width, height);
+		let camera = view.view.camera.place(renderer.framing_bounds(scene), width, height);
 		let studio_start = Instant::now();
-		let (captured, attempts) = session.capture(&camera)?;
+		let Picture { rgba: captured, attempts, origin, .. } = session.capture(&camera, None, false)?;
+		let request = compared_view(&view.view, width, height, options.lod, session.gui_scale);
 		let studio_ms = studio_start.elapsed().as_secs_f64() * 1000.0;
 
 		let r_object_start = Instant::now();
@@ -851,6 +912,7 @@ fn compare_views(renderer: &Renderer, options: &CompareOptions, scene: &scene::S
 
 		let directory = if options.views.len() == 1 { options.out.clone() } else { options.out.join(&view.name) };
 		write_comparison(&directory, width, height, &captured, &image.rgba, true)?;
+		origin.save(&directory)?;
 		// under levels of detail, r-object's full-detail side against the same capture too
 		let full_detail = match request.lod {
 			Some(_) => {
@@ -881,6 +943,7 @@ fn compare_views(renderer: &Renderer, options: &CompareOptions, scene: &scene::S
 			full_detail,
 			lod: image.lod,
 			capture_attempts: attempts,
+			capture: origin.report(renderer, &request)?,
 			studio_ms,
 			r_object_ms,
 		});

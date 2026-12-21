@@ -403,6 +403,14 @@ enum StudioCommand {
 	},
 	/// Run a calibration experiment (out/calibrate/<name>/samples.json)
 	Calibrate { name: String },
+	/// Take two independent Studio controls for review in a new directory
+	Control {
+		#[arg(long)]
+		out: PathBuf,
+		/// Same level of detail as the comparison
+		#[arg(long)]
+		lod: Option<String>,
+	},
 	/// Export an instance from any open Studio as a .rbxm (read-only: SerializationService)
 	Export {
 		/// Part of the Studio's name, e.g. "My Place"
@@ -1592,6 +1600,20 @@ fn studio(command: StudioCommand) -> Result<()> {
 			let mut studio = CaptureStudio::connect()?;
 			println!("{}", studio.luau(&code)?);
 			Ok(())
+		}
+		StudioCommand::Control { out, lod } => {
+			#[cfg(windows)]
+			{
+				let lod = lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
+				r_object::studio::control::record(&out, lod)?;
+				println!("Review both controls in {} before selecting them with R_OBJECT_CAPTURE_CONTROL", out.display());
+				Ok(())
+			}
+			#[cfg(not(windows))]
+			{
+				let _ = (out, lod);
+				bail!("Studio control needs Windows")
+			}
 		}
 		StudioCommand::Calibrate { name } => {
 			#[cfg(windows)]
