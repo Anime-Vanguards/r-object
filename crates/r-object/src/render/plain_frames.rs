@@ -1,8 +1,8 @@
-//! A stand-in for r-interface in tests: it fills Frames with their BackgroundColor3 at their BackgroundTransparency, each over what
-//! is under it, and draws nothing else, so that what r-object
-//! itself does with a SurfaceGui or BillboardGui (where it is, how large, how lit, over or under what) shows in a picture on a
-//! machine without r-interface. It ignores ClipsDescendants, so a GUI cut at its canvas is r-object's doing. What GUI objects look
-//! like, and what r-interface draws inside the surface, is r-interface's to test.
+//! A stand-in for r-interface in tests. It fills Frames and ViewportFrames with their BackgroundColor3 at their
+//! BackgroundTransparency, each over what is under it. It reports the bounds of each numbered ViewportFrame so
+//! r-object can draw its world there. It ignores ClipsDescendants, so any cut at a canvas is r-object's doing.
+//! This lets tests show where a SurfaceGui or BillboardGui lies, how large it is, how it is lit and what covers it
+//! on a machine without r-interface. What r-interface draws inside a surface is tested there.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -58,7 +58,7 @@ impl Sheet {
 	/// Draws what `parent`, at `within`, holds, on a canvas at `canvas`.
 	fn children(&mut self, dom: &WeakDom, parent: Ref, within: Rect, canvas: Rect) {
 		for &child in dom.get_by_ref(parent).map_or(&[][..], |parent| parent.children()) {
-			let Some(frame) = dom.get_by_ref(child).filter(|child| child.class == "Frame") else {
+			let Some(frame) = dom.get_by_ref(child).filter(|child| child.class == "Frame" || child.class == "ViewportFrame") else {
 				continue;
 			};
 			let udim2 = |name: &str| match frame.properties.get(&name.into()) {
