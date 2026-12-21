@@ -496,12 +496,11 @@ fn prioritize_lighting_quality_draws_as_recorded_at_lower_levels() {
 
 /// Lighting.PrioritizeLightingQuality: "As the rendering quality level reduces, a setting of `true` prioritizes features such as
 /// advanced shadows and high-quality shaders at closer distances, while a setting of `false` prioritizes view distance."
-/// The same recording (automation/obj-board/side/view-distance/sim-53d9d2c) at the levels r-object does not yet draw as the client
-/// does, 1 and 17, held to the same points and farthest pillar as [`prioritize_lighting_quality_draws_as_recorded_at_lower_levels`]
-/// (take 1, equal in take 2): at 1 the client draws the floor and the right-side pillars out to #10 (500 studs), at 17 all of
+/// The same recording (automation/obj-board/side/view-distance/sim-53d9d2c) at levels 1 and 17, which r-object drew short of the
+/// client until a quality level culled by the distance from the camera alone (8a9be21fa), held to the same points and farthest
+/// pillar as [`prioritize_lighting_quality_draws_as_recorded_at_lower_levels`] (take 1, equal in take 2): at 1 the client draws the floor and the right-side pillars out to #10 (500 studs), at 17 all of
 /// them, with either setting. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: at graphics quality level 1 r-object culls the floor and the near pillars the client draws (its view distance measured from a Camera.Focus out at the far target; OBJ-WORLD-2 is on culling from Camera.Focus); at 17 the board's frames still differ at the pillars' edge pixels (open)"]
 fn prioritize_lighting_quality_draws_as_recorded_at_levels_1_and_17() {
 	VD_SHADOWMAP_1.judged(pillars_as_recorded(10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
 	VD_VOXEL_1.judged(pillars_as_recorded(10, [[189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [189.0, 202.0, 211.0], [201.0, 220.0, 230.0], [201.0, 220.0, 230.0]]));
