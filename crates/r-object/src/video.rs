@@ -2304,7 +2304,9 @@ impl Encoder {
 	}
 
 	/// Takes every frame `receiver` gives (to `copies` too), then finishes the file and theirs.
-	fn consume<'r>(self, receiver: Receiver<OutputFrame<'r>>, (width, height): (u32, u32), mut copies: CopyRuns) -> Result<EncodedVideo> {
+	/// When `early_sheet` is provided, sends the collected contact-sheet thumbnails before waiting
+	/// on external encoder teardown so the caller can write `sheet.png` in parallel with ffmpeg.
+	fn consume<'r>(self, receiver: Receiver<OutputFrame<'r>>, (width, height): (u32, u32), mut copies: CopyRuns, early_sheet: Option<SyncSender<Vec<(usize, Vec<u8>)>>>) -> Result<EncodedVideo> {
 		let mut profile = OutputProfile::default();
 		let mut kept = Vec::new();
 		let mut brightness = Vec::new();
@@ -2339,10 +2341,7 @@ impl Encoder {
 				{
 					bail!("R_OBJECT_FRAME_REUSE=check: frame {} (its scene and camera the frame before's) drew other pixels", brightness.len());
 				}
-				let sheet = match sheet_index {
-					Some(_) => Some(rgba.context("sheet RGBA readback")?),
-					None => None,
-				};
+				let sheet = sheet_index.map(|_| rgba);
 				let gpu_measured = gpu_stats.map(|s| {
 					let count = (width as u64 * height as u64).max(1) as f64;
 					let mean = s.sum as f64 / count;
@@ -2363,7 +2362,10 @@ impl Encoder {
 					}
 					if let Some(rgba) = sheet {
 						let started = Instant::now();
-						thumbnail = Some(downscale(rgba, width, height, tile_width, tile_height));
+						thumbnail = Some(match rgba {
+							Some(rgba) => downscale(rgba, width, height, tile_width, tile_height),
+							None => downscale_nv12(pixels, width, height, tile_width, tile_height),
+						});
 						thumbnail_ms = started.elapsed().as_secs_f64() * 1000.0;
 					}
 					write(pixels, &mut profile)
@@ -2376,10 +2378,13 @@ impl Encoder {
 								measure_ms = started.elapsed().as_secs_f64() * 1000.0;
 							});
 						}
-						if let Some(rgba) = sheet {
+						if sheet.is_some() {
 							scope.spawn(|_| {
 								let started = Instant::now();
-								thumbnail = Some(downscale(rgba, width, height, tile_width, tile_height));
+								thumbnail = Some(match rgba {
+									Some(rgba) => downscale(rgba, width, height, tile_width, tile_height),
+									None => downscale_nv12(pixels, width, height, tile_width, tile_height),
+								});
 								thumbnail_ms = started.elapsed().as_secs_f64() * 1000.0;
 							});
 						}
@@ -2523,24 +2528,53 @@ impl Encoder {
 				"apng".into()
 			}
 			Encoder::Ffmpeg { mut child, input, errors, temporary, target, name, .. } => {
-				let mut stdin: Box<dyn Write> = match input {
+				let mut stdin: Box<dyn Write + Send> = match input {
 					Some(file) => Box::new(file),
 					None => Box::new(child.stdin.take().context("ffmpeg's stdin")?),
 				};
+				// Decouple ffmpeg stdin writes onto a dedicated writer thread with recycled buffers so
+				// GPU readback unmaps immediately instead of blocking on a full OS pipe buffer.
+				const PIPE_QUEUE: usize = 4;
+				let (send_tx, send_rx) = sync_channel::<Vec<u8>>(PIPE_QUEUE);
+				let (free_tx, free_rx) = sync_channel::<Vec<u8>>(PIPE_QUEUE);
+				for _ in 0..PIPE_QUEUE {
+					let _ = free_tx.send(Vec::new());
+				}
+				let writer = std::thread::Builder::new().name("r-object-ffmpeg".into()).spawn(move || -> std::io::Result<()> {
+					for frame in send_rx {
+						stdin.write_all(&frame)?;
+						let _ = free_tx.send(frame);
+					}
+					drop(stdin);
+					Ok(())
+				})?;
 				let mut broken = None;
 				for frame in receiver {
 					let written = consume(frame, &mut |pixels, profile| {
 						let pipe_start = Instant::now();
-						let written = stdin.write_all(pixels);
+						let mut buf = free_rx.recv().map_err(|_| anyhow!("ffmpeg writer closed"))?;
+						buf.clear();
+						buf.extend_from_slice(pixels);
+						send_tx.send(buf).map_err(|_| anyhow!("ffmpeg writer closed"))?;
 						profile.pipe_ms += pipe_start.elapsed().as_secs_f64() * 1000.0;
-						Ok(written?)
+						Ok(())
 					});
 					if let Err(error) = written {
 						broken = Some(error);
 						break;
 					}
 				}
-				drop(stdin);
+				drop(send_tx);
+				drop(free_rx);
+				if let Some(tx) = early_sheet {
+					let _ = tx.send(std::mem::take(&mut kept));
+				}
+				let write_err = writer.join().unwrap_or_else(|_| Err(std::io::Error::other("ffmpeg writer panicked"))).err();
+				if broken.is_none()
+					&& let Some(error) = write_err
+				{
+					broken = Some(error.into());
+				}
 				let status = child.wait()?;
 				let errors = errors.join().unwrap_or_default();
 				if !status.success() || broken.is_some() {
@@ -2914,7 +2948,7 @@ fn run_admitted(
 	let mut first_view = None;
 	let render_start = Instant::now();
 	let mut drawn_at = None;
-	let (EncodedVideo { name: encoded, profile: encoder_profile, thumbnails: kept, brightness, readback_ms: encoder_readbacks, copies, pending_mp4 }, (motion, census, effects)) = std::thread::scope(|scope| -> Result<_> {
+	let (EncodedVideo { name: encoded, profile: encoder_profile, thumbnails: kept, brightness, readback_ms: encoder_readbacks, copies, pending_mp4 }, (motion, census, effects), early_sheet_result) = std::thread::scope(|scope| -> Result<_> {
 		let (batch_sender, batch_receiver) = sync_channel::<Result<(Scene, PreparedSky, FrameTiming)>>(if builder.guis { GUI_FRAMES } else { SCENES_AHEAD });
 		let (found_sender, found_receiver) = sync_channel::<Result<(Scene, PreparedSky, FrameTiming, FrameGuis)>>(FOUND_FRAMES);
 		let (scene_sender, scene_receiver) = sync_channel::<Result<(ReadyFrame, f64)>>(8);
@@ -2935,9 +2969,10 @@ fn run_admitted(
 			upload_guis(renderer, found_receiver, scene_sender)
 		});
 		let size = (view.width, view.height);
+		let (sheet_tx, sheet_rx) = sync_channel::<Vec<(usize, Vec<u8>)>>(1);
 		let encoding = scope.spawn(move || {
 			let _clip = crate::par::ClipThread::enter();
-			encoder.consume(frame_receiver, size, copies)
+			encoder.consume(frame_receiver, size, copies, Some(sheet_tx))
 		});
 		// the authoring lints and effects' counts, and dropping each frame's scene, off the drawing
 		// thread: in frame order, as they were taken (a map clip's 3,710 part paths hashed per frame)
@@ -3158,10 +3193,26 @@ fn run_admitted(
 		drop(scene_receiver);
 		drop(frame_sender);
 		drop(lint_sender);
-		let encoded = encoding.join().map_err(|_| anyhow!("the encoder panicked"));
 		let linted = linting.join().map_err(|_| anyhow!("the lint thread panicked"));
+		let early_kept = sheet_rx.recv().ok();
+		let mut early_sheet_result: Option<(f64, Vec<Moment>, Option<PathBuf>)> = None;
+		if drawn.is_ok()
+			&& let Ok((_, ref census_early, _)) = linted
+			&& let Some(early_kept) = early_kept.filter(|k| !k.is_empty())
+		{
+			let sheet_start = Instant::now();
+			let has_emitters = census_early.counts().1 > 0;
+			let moments: Vec<Moment> = early_kept.iter().map(|(index, _)| Moment { time: times[*index], frame: *index, particles: particles_per_frame[*index] }).collect();
+			let tiles: Vec<(String, &[u8])> = early_kept.iter().map(|(index, rgba)| (sheet_label(times[*index], particles_per_frame[*index], has_emitters), rgba.as_slice())).collect();
+			let (width, height) = thumbnail_size(view.width, view.height);
+			let (rgba, width, height) = contact_sheet(&tiles, width, height, transparent);
+			let file = out.join("sheet.png");
+			output::write_png(&file, width, height, &rgba, true)?;
+			early_sheet_result = Some((sheet_start.elapsed().as_secs_f64() * 1000.0, moments, Some(file)));
+		}
+		let encoded = encoding.join().map_err(|_| anyhow!("the encoder panicked"));
 		drawn?;
-		Ok((encoded??, linted?))
+		Ok((encoded??, linted?, early_sheet_result))
 	})?;
 	profile.readback_ms += encoder_profile.readback_ms;
 	profile.pipe_ms = encoder_profile.pipe_ms;
@@ -3176,19 +3227,25 @@ fn run_admitted(
 	stats.untrusted_stamp_hashes += builder.untrusted_hashes;
 	stats.frames_without_particles = if stats.emitters > 0 { particles_per_frame.iter().filter(|&&particles| particles == 0).count() } else { 0 };
 
-	let sheet_start = Instant::now();
-	let moments: Vec<Moment> = kept.iter().map(|(index, _)| Moment { time: times[*index], frame: *index, particles: particles_per_frame[*index] }).collect();
-	let sheet = if kept.is_empty() {
-		None
+	let (moments, sheet) = if let Some((ms, moments, sheet)) = early_sheet_result {
+		timings.sheet_ms = ms;
+		(moments, sheet)
 	} else {
-		let tiles: Vec<(String, &[u8])> = kept.iter().map(|(index, rgba)| (sheet_label(times[*index], particles_per_frame[*index], stats.emitters > 0), rgba.as_slice())).collect();
-		let (width, height) = thumbnail_size(view.width, view.height);
-		let (rgba, width, height) = contact_sheet(&tiles, width, height, transparent);
-		let file = out.join("sheet.png");
-		output::write_png(&file, width, height, &rgba, true)?;
-		Some(file)
+		let sheet_start = Instant::now();
+		let moments: Vec<Moment> = kept.iter().map(|(index, _)| Moment { time: times[*index], frame: *index, particles: particles_per_frame[*index] }).collect();
+		let sheet = if kept.is_empty() {
+			None
+		} else {
+			let tiles: Vec<(String, &[u8])> = kept.iter().map(|(index, rgba)| (sheet_label(times[*index], particles_per_frame[*index], stats.emitters > 0), rgba.as_slice())).collect();
+			let (width, height) = thumbnail_size(view.width, view.height);
+			let (rgba, width, height) = contact_sheet(&tiles, width, height, transparent);
+			let file = out.join("sheet.png");
+			output::write_png(&file, width, height, &rgba, true)?;
+			Some(file)
+		};
+		timings.sheet_ms = sheet_start.elapsed().as_secs_f64() * 1000.0;
+		(moments, sheet)
 	};
-	timings.sheet_ms = sheet_start.elapsed().as_secs_f64() * 1000.0;
 	let frame_stats = build_frame_stats(&brightness, &times, &frame_timings, &encoder_readbacks, profile_frames);
 	stats.account = renderer.assets.account_advice(&stats.missing);
 	let lint = effects.lint(&builder.fades, &stats.missing);
@@ -3392,6 +3449,48 @@ fn fill(image: &mut [u8], image_width: u32, left: u32, top: u32, width: u32, hei
 			}
 		}
 	}
+}
+
+/// An NV12 (BT.709 limited-range) image scaled down to an opaque RGBA8 thumbnail.
+fn downscale_nv12(nv12: &[u8], width: u32, height: u32, target_width: u32, target_height: u32) -> Vec<u8> {
+	let mut out = vec![0u8; (target_width * target_height * 4) as usize];
+	let (w, h) = (width as usize, height as usize);
+	let uv_base = w * h;
+	let uv_w = w / 2;
+	let (scale_x, scale_y) = (width as f64 / target_width as f64, height as f64 / target_height as f64);
+	for y in 0..target_height {
+		let y0 = (y as f64 * scale_y) as usize;
+		let y1 = (((y + 1) as f64 * scale_y).ceil() as usize).min(h).max(y0 + 1);
+		for x in 0..target_width {
+			let x0 = (x as f64 * scale_x) as usize;
+			let x1 = (((x + 1) as f64 * scale_x).ceil() as usize).min(w).max(x0 + 1);
+			let (mut sum_y, mut sum_u, mut sum_v, mut count) = (0u64, 0u64, 0u64, 0u64);
+			for sy in y0..y1 {
+				let y_row = sy * w;
+				let uv_row = uv_base + (sy / 2) * uv_w * 2;
+				for sx in x0..x1 {
+					sum_y += nv12[y_row + sx] as u64;
+					let uv_idx = uv_row + (sx / 2) * 2;
+					sum_u += nv12[uv_idx] as u64;
+					sum_v += nv12[uv_idx + 1] as u64;
+					count += 1;
+				}
+			}
+			let inv = 1.0 / count.max(1) as f32;
+			let luma = (sum_y as f32 * inv - 16.0) / 219.0;
+			let cb = (sum_u as f32 * inv - 128.0) / 224.0;
+			let cr = (sum_v as f32 * inv - 128.0) / 224.0;
+			let r = ((luma + 1.5748 * cr).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+			let g = ((luma - 0.187324 * cb - 0.468124 * cr).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+			let b = ((luma + 1.8556 * cb).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+			let index = ((y * target_width + x) * 4) as usize;
+			out[index] = r;
+			out[index + 1] = g;
+			out[index + 2] = b;
+			out[index + 3] = 255;
+		}
+	}
+	out
 }
 
 /// An RGBA8 image scaled down by averaging each target pixel's footprint (alpha-weighted).
