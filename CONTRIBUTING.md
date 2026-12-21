@@ -2,6 +2,9 @@
 
 Thanks for contributing. This guide explains how changes are accepted, how to set up a local build, and what we cannot accept.
 
+For a first change, [replay a case or compare two builds](docs/contributing.md).
+The guide covers scene comparisons, Studio evidence and render benchmarks.
+
 ## Sources
 
 These rules hold for every change to this repository: code, data, tests and docs, whoever or whatever writes it.

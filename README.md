@@ -111,6 +111,7 @@ Current limitations:
 
 ## Contributing, security, and license
 
+- [Reproduce a parity gap or benchmark a change](docs/contributing.md)
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, the pull request guidelines, what we cannot accept, and how pull requests are synced from our internal repo. Coding agents should read [AGENTS.md](AGENTS.md).
 - **Security:** See [SECURITY.md](SECURITY.md) for private vulnerability reporting, Roblox API key, cookie and broker handling, and local HTTP listener security.
 - **Support & conduct:** [SUPPORT.md](SUPPORT.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

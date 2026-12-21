@@ -6,6 +6,7 @@ Reference guides for running `r-object`, understanding its rendering rules, and 
 
 | Guide | Topics |
 |---|---|
+| [contributing.md](contributing.md) | Scene comparisons, Studio evidence and render benchmarks |
 | [building.md](building.md) | Release binaries, verification, state directories, source builds, Cargo features, and x264 |
 | [render.md](render.md) | `r-object render`: inputs, cameras, LODs, map backdrops, collision view, outputs, lints, inspect/diff, and GUIs |
 | [playback.md](playback.md) | Effect timelines: CLI playback flags, JSON format, emit modes, and dynamic Lighting |
