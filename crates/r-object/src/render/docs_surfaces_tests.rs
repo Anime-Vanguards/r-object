@@ -840,6 +840,41 @@ fn a_decals_texture_pack_content_holds_its_maps() {
 	assert!(!look(&studio, plate(decal()), FRONT).drawn(0.5, 0.5));
 }
 
+/// SurfaceAppearance.TexturePackContent: "Defaults to an empty content." Without a pack or individual maps the mesh
+/// keeps its colour, just as with an explicit Content.none.
+#[test]
+fn a_surface_appearances_texture_pack_is_empty_by_default() {
+	let studio = Studio::without_an_install("appearance-pack-default");
+	let shown = |surface| {
+		let model = with(card(&studio, surface), "Color", tint([0.0, 0.0, 1.0]));
+		let scene = lit(model, daylight);
+		assert!(scene.parts[0].surface_appearance.as_ref().unwrap().texture_pack.is_none());
+		shoot(&studio, &scene, &view(FRONT, 0.0))
+	};
+	let bare = shown(appearance());
+	assert_eq!(hue(bare.at(0.5, 0.5)), 2);
+	assert_eq!(bare.furthest(&shown(appearance().with_property("TexturePackContent", Content::none()))), 0);
+}
+
+/// Decal.TexturePackContent: "Defaults to an empty content." With no maps, a second decal above a two-colour one
+/// leaves the entire lower image visible, whether its pack is omitted or explicitly empty.
+#[test]
+fn a_decals_texture_pack_is_empty_by_default() {
+	let studio = Studio::without_an_install("decal-pack-default");
+	let image = halves(&studio, "two.dds", true, [RED, BLUE]);
+	let lower = || plate(decal().with_property("ColorMap", image.clone()));
+	let alone = look(&studio, lower(), FRONT);
+	assert_eq!([hue(alone.at(0.5, 1.0)), hue(alone.at(0.5, -1.0))], [0, 2]);
+	for upper in [decal(), decal().with_property("TexturePackContent", Content::none())] {
+		let mut model = lower();
+		let part = body(&model);
+		model.child(part, upper.with_property("ZIndex", 1i32));
+		let scene = lit(model, daylight);
+		assert_eq!(scene.parts[0].decals.len(), 1);
+		assert_eq!(alone.furthest(&shoot(&studio, &scene, &view(FRONT, 0.0))), 0);
+	}
+}
+
 /// SurfaceAppearance.Color: "Applies a tint to your existing colormap." A yellow map under a cyan tint is green.
 #[test]
 fn a_surface_appearances_color_tints_its_map() {
