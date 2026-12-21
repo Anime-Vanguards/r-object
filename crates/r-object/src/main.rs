@@ -30,6 +30,8 @@ struct Cli {
 enum Command {
 	/// Render a model, place or asset to PNGs (through the warm render service unless --no-service)
 	Render(RenderArgs),
+	/// Edit and render a local scene offline, one JSON request per line on stdin (docs/scene.md)
+	Scene,
 	/// Render a model or an effect over a stretch of its timeline to a video (MP4 through ffmpeg),
 	/// with a contact sheet of moments (through the warm render service unless --no-service)
 	Video(VideoArgs),
@@ -2580,6 +2582,7 @@ fn run(command: Command) -> Result<()> {
 	select_binary_defaults(&command)?;
 	match command {
 		Command::Render(args) => render(args),
+		Command::Scene => r_object::scene::session::serve(),
 		Command::Video(args) => video(args),
 		Command::Serve(args) => {
 			if args.gpu_slots.is_some() {

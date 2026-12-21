@@ -30,6 +30,7 @@ pub mod playback;
 pub mod terrain;
 pub mod camera;
 pub mod props;
+pub mod session;
 pub mod trails;
 pub mod typed_delta;
 

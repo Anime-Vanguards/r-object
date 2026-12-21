@@ -877,7 +877,7 @@ fn recorded_device(folder: &std::path::Path) -> Option<String> {
 /// offsets round to whole pixels, as Roblox stores them). A property keeps its type, as in Roblox,
 /// where `Size = "big"` is an error: a value its type cannot take is one here too, never stored (r-object's
 /// readers would draw the property's default, and rbx_binary refuses a GUI holding it: guis::content).
-fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
+pub(super) fn variant(value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
 	use rbx_dom_weak::types::{BrickColor, Color3, Color3uint8, ColorSequence, ColorSequenceKeypoint, Content, ContentId, EnumItem, Font, FontStyle, FontWeight, NumberRange, NumberSequence, NumberSequenceKeypoint, Rect, UDim, UDim2, Vector2, Vector3};
 	let numbers = |value: &serde_json::Value| -> Option<Vec<f32>> { value.as_array().map(|array| array.iter().filter_map(nonfinite::number).map(|item| item as f32).collect()) };
 	// "nan", "inf" and "-inf" are numbers where the property is one
@@ -1099,7 +1099,7 @@ fn cframe_json(cframe: Affine3A) -> serde_json::Value {
 /// A property's value as the file holds it (or its class's default), as a playback value: what a
 /// tween starts from when nothing changed the property before, and `{"initial": true}`. A content
 /// value is the URI drawn from either of its names ("" for none).
-fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value> {
+pub(super) fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value> {
 	use serde_json::json;
 	if let Some(names) = super::load::content_names(instance.class.as_str(), property) {
 		return Some(json!(props::content(instance, &[names.content, names.legacy]).unwrap_or_default()));

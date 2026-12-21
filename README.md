@@ -88,6 +88,7 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 | [docs/cost.md](docs/cost.md) | `r-object cost`: draw call batching, triangle counts, LODs, and software occlusion culling |
 | [docs/cost-loop.md](docs/cost-loop.md) | Cost optimization workflow: per-instance phone ms attribution, findings, what-if edits, visual diffs, and Lune export |
 | [docs/service.md](docs/service.md) | Background render service, concurrency, HTTP API, job JSON, memory admission, and profiling |
+| [docs/scene.md](docs/scene.md) | `r-object scene`: edit, render and pick in one offline session over JSON lines |
 | [docs/viewport-worker.md](docs/viewport-worker.md) | `r-object viewport-worker`: persistent 3D worker and JSON protocol for `ViewportFrame`s |
 | [docs/assets.md](docs/assets.md) | Asset downloads, Open Cloud API keys, account broker, GPU texture caches, shared content store, and disk management |
 | [docs/parity.md](docs/parity.md) | Measuring parity against Studio: capture place, comparisons, calibration experiments |
