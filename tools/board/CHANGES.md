@@ -2,6 +2,20 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-21: drawn again on r-object eedca84e
+
+Scenes: 252 match, 2,413 differ, 800 wait → 261 match, 2,404 differ, 800 wait. The share rises from 7.27 % to 7.53 % (261 of 3,465).
+
+- **A newer r-object.** Every scene is drawn with r-object eedca84e; r-engine stays at 279a20ae4c. sky/fuzz-03, sky/fuzz-13,
+  post/sunrays-0.25-1, post/sunrays-1-1 and post/fuzz-01, -03, -22, -24 and -36 start matching; none stops. Over the 2,660 scenes scored
+  both times, the pixels past the floor fall from 8.1 % to 6.7 % on average: 118 scenes are better by a point or more, 2 are worse
+  (sky/fuzz-16 by 3.2 points, sun/clock-19-sky by 1.1).
+- **What got better.** Lighting.Technology Compatibility, now drawn with the default tone curve as the Voxel place it migrates to: the
+  12 technology/Compatibility-* scenes fall from 88-100 % to 4.8-35.4 %, and lighting-style's Compatibility scenes from 91-100 % to
+  9.4-68.7 % (yard 9.4 %, night 22.5 %, shiny 24-26 %, dusk 57.9 %, room 68.6 %). None matches yet. SunRays follow one law at every
+  Spread, and the sky from dusk to dawn is as bright as the recordings.
+- **Unchanged.** The clock-12 cloud scenes draw the same frames as before (sky/clouds-*-clock-12, sky/clouds-colored).
+
 ## 2026-12-21: drawn again on r-object 20ef0dab and r-engine 279a20ae4c, with the rendering-tricks group
 
 Scenes: 248 match, 2,299 differ, 798 wait → 252 match, 2,413 differ, 800 wait. The share falls from 7.41 % to 7.27 % (252 of 3,465): the
