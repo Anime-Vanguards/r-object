@@ -10,6 +10,7 @@ static RED_GRASS: Shot = Shot::installed("audit-terrain-terrain-setmaterialcolor
 /// back right, front left and front right, then on its front side. Recording:
 /// automation/3d-draw/audit-terrain-terrain-setmaterialcolor-grass-red/2026-12-18-160700-7cf16d.
 /// Needs Roblox's default sky from an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 #[ignore = "known failing: grass tinted red beside the pool looks pink in Studio. At all five points r-object draws too little blue. Studio measures 176 to 206 of 255."]
 fn grass_with_a_red_material_color_beside_water() {

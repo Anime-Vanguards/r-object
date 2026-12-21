@@ -11,6 +11,7 @@ static CAMERA_CAMERA_FIELDOFVIEWMINUS_1: Shot = Shot::installed_through_its_came
 /// Decides "Camera.FieldOfView 1". Points: the red pole, middle; the red pole, upper left; the red pole, upper right; the red
 /// pole, lower middle. Recording: 3d-draw/audit-camera-camera-fieldofview-1/2026-12-18-144153-1c0627. Needs Roblox's default
 /// sky from an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_camera_fieldofview_1() {
 	CAMERA_CAMERA_FIELDOFVIEWMINUS_1.shows(&[
@@ -25,6 +26,7 @@ static CAMERA_CAMERA_FIELDOFVIEWMINUS_20: Shot = Shot::installed_through_its_cam
 
 /// Decides "Camera.FieldOfView 20". Points: the red pole, middle; the red pole, upper; the green pole; the blue pole; the sky.
 /// Recording: 3d-draw/audit-camera-camera-fieldofview-20/2026-12-18-144153-e3b846. Needs Roblox's default sky from an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_camera_fieldofview_20() {
 	CAMERA_CAMERA_FIELDOFVIEWMINUS_20.shows(&[
@@ -41,6 +43,7 @@ static CAMERA_CAMERA_FIELDOFVIEWMINUS_70: Shot = Shot::installed_through_its_cam
 /// Decides "Camera.FieldOfView 70". Points: the red pole; the orange pole; the pink pole; the floor, right; the floor, left;
 /// the sky. Recording: 3d-draw/audit-camera-camera-fieldofview-70/2026-12-18-144153-3d9ef1. Needs Roblox's default sky from an
 /// install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_camera_fieldofview_70() {
 	CAMERA_CAMERA_FIELDOFVIEWMINUS_70.shows(&[
@@ -58,6 +61,7 @@ static CAMERA_CAMERA_FIELDOFVIEWMINUS_120: Shot = Shot::installed_through_its_ca
 /// Decides "Camera.FieldOfView 120". Points: the red pole; the orange pole; the pink pole; the floor, right; the floor, left;
 /// the sky. Recording: 3d-draw/audit-camera-camera-fieldofview-120/2026-12-18-144153-340365. Needs Roblox's default sky from
 /// an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_camera_fieldofview_120() {
 	CAMERA_CAMERA_FIELDOFVIEWMINUS_120.shows(&[
@@ -75,6 +79,7 @@ static CAMERA_FIELDOFVIEWMODE_VERTICAL: Shot = Shot::installed_through_its_camer
 /// Decides "FieldOfViewMode.Vertical". Points: the red pole; the orange pole; the pink pole; the floor, right; the floor,
 /// left; the sky. Recording: 3d-draw/audit-camera-fieldofviewmode-vertical/2026-12-18-144153-86c304. Needs Roblox's default
 /// sky from an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_fieldofviewmode_vertical() {
 	CAMERA_FIELDOFVIEWMODE_VERTICAL.shows(&[
@@ -92,6 +97,7 @@ static CAMERA_FIELDOFVIEWMODE_DIAGONAL: Shot = Shot::installed_through_its_camer
 /// Decides "FieldOfViewMode.Diagonal". Points: the red pole; the orange pole; the pink pole; the floor, right; the floor,
 /// left; the sky. Recording: 3d-draw/audit-camera-fieldofviewmode-diagonal/2026-12-18-144153-5a7304. Needs Roblox's default
 /// sky from an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_fieldofviewmode_diagonal() {
 	CAMERA_FIELDOFVIEWMODE_DIAGONAL.shows(&[
@@ -109,6 +115,7 @@ static CAMERA_FIELDOFVIEWMODE_MAXAXIS: Shot = Shot::installed_through_its_camera
 /// Decides "FieldOfViewMode.MaxAxis". Points: the red pole; the orange pole; the pink pole; the floor, right; the floor, left;
 /// the sky. Recording: 3d-draw/audit-camera-fieldofviewmode-maxaxis/2026-12-18-144153-a5c436. Needs Roblox's default sky from
 /// an install.
+/// Not measured: all three recordings lack measured client frame times and need independent replacements.
 #[test]
 fn camera_fieldofviewmode_maxaxis() {
 	CAMERA_FIELDOFVIEWMODE_MAXAXIS.shows(&[
