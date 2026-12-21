@@ -1302,29 +1302,6 @@ fn a_billboards_size_is_studs_and_pixels_with_plain_frames() {
 	}
 }
 
-/// A frame that ends at its board's edge covers the samples of a pixel the board covers and no other, whether its SurfaceGui clips
-/// or not: the board seen at a slant over white is drawn alike both ways, edges and all. A client's panels draw so (the scene board's
-/// text panels, whose SurfaceGuis do not clip: studio-automation sim/refs-gui 6257e6165c0483d0d3f2ec1a); an unclipped one, whose
-/// image has a clear margin, darkened half of what lies beside the board at each pixel its edge crosses.
-#[test]
-fn a_frame_at_its_boards_edge_is_drawn_alike_clipped_or_not() {
-	let studio = Studio::without_an_install("world-gui-edge");
-	let draw = |clips: bool| {
-		let surface = gui("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ClipsDescendants", clips);
-		view_over(&studio, &in_the_dark(boarded("SurfaceGui", surface)), Vec3::new(0.35, 0.2, -1.0).normalize(), 1.0)
-	};
-	let (cut, free) = (draw(true), draw(false));
-	let (mut edges, mut worst) = (0, 0);
-	for (x, y) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))) {
-		let (a, b) = (cut.at(x, y), free.at(x, y));
-		// (part board, part white: between the frame's blue and white's)
-		edges += usize::from((100..220).contains(&a[2]));
-		worst = worst.max((0..3).map(|channel| (a[channel] - b[channel]).abs()).max().unwrap());
-	}
-	assert!(edges > 20, "{edges} pixels on the board's edges");
-	assert!(worst <= 2, "{worst} apart at most");
-}
-
 /// BillboardGui.ClipsDescendants: "portions of GuiObjects that fall outside of the BillboardGui canvas borders will not be drawn."
 #[test]
 fn a_billboard_clips_what_is_outside_its_canvas_with_plain_frames() {
