@@ -268,6 +268,8 @@ mod recorded_camera_tests;
 #[cfg(test)]
 mod recorded_meshes_tests;
 #[cfg(test)]
+mod recorded_mesh_uv_tests;
+#[cfg(test)]
 mod recorded_parts_tests;
 #[cfg(test)]
 mod recorded_tricks_tests;

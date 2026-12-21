@@ -327,6 +327,7 @@ export const FITTED_ON = [
 	'3d-surface/decal-shine-2022-off/2026-12-19-203402-cc22fa',
 	'3d-surface/decal-shine-late-2022-mirror/2026-12-19-213901-1c9e13',
 	'3d-surface/decal-shine-late-2022-off/2026-12-19-220738-559145',
+	'3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256',
 	// (every take of these two families: LightingStyle Soft's occlusion was fitted on the greys, and what it acts on was found on the block and floor)
 	'3d-surface/ao-greys-',
 	'3d-surface/ao-foot-',

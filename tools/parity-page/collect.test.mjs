@@ -156,6 +156,15 @@ test('a test decides the one queued case it names, from that scene\'s recording'
 	assert.throws(() => decides(`Decides "PointLight.Range 4". Recording: ${FITTED_ON[0]}`, probes), /constants were fitted on/);
 });
 
+test('the recording used to choose textured mesh roughness cannot decide either solid modelling case', () => {
+	const scene = '3d-surface/audit-mesh-csg-uvs';
+	const { probes } = JSON.parse(readFileSync(new URL('./probes.json', import.meta.url), 'utf8'));
+	for (const name of ['A mesh cube minus a block', 'A mesh cube joined with a block']) {
+		assert.throws(() => decides(`Decides "${name}". Recording: ${scene}/2026-12-20-124331-21e256`, probes), /constants were fitted on/);
+		assert.equal(decides(`Decides "${name}". Recording: ${scene}/${RECORDING}`, probes), name);
+	}
+});
+
 test('a test of something r-object draws with its own art is counted for its sentence alone, and the page says so by group', () => {
 	assert.ok(drawsOwnArt(['Fire.Color']) && drawsOwnArt(['Part.Size', 'SurfaceType.Studs']) && drawsOwnArt(['CharacterMesh:GetChildren()']));
 	assert.ok(!drawsOwnArt(['Part.Size', 'SurfaceType.Smooth', 'Firework.Color', 'ImageHandleAdornment.Size']));
