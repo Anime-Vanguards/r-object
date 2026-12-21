@@ -1198,6 +1198,37 @@ fn a_surface_gui_is_on_its_face_with_plain_frames() {
 			assert_eq!(bright(view(&studio, &scene, facing_side(side)).middle()), index == face as usize, "face {face} from {side}");
 		}
 	}
+	check_panel_edges(&studio);
+}
+
+/// A clear margin around a panel must not darken the background beside its board. At a slant the last texel
+/// of the unclipped frame can end on the other side of a sample from the clip plane at one edge pixel.
+fn check_panel_edges(studio: &Studio) {
+	let draw = |clips: bool| {
+		let surface = gui("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ClipsDescendants", clips);
+		view_over(studio, &in_the_dark(boarded("SurfaceGui", surface)), Vec3::new(0.35, 0.2, -1.0).normalize(), 1.0)
+	};
+	let (cut, free) = (draw(true), draw(false));
+	let [red, _, blue] = cut.middle();
+	assert!(red > blue + 60, "the orange frame should fill the middle");
+	let edges = cut.count(|pixel| (100..220).contains(&pixel[2]));
+	assert!(edges > 20, "{edges} pixels between the frame and the white background");
+	let mut differences = 0;
+	for (x, y) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))) {
+		let (a, b) = (cut.at(x, y), free.at(x, y));
+		if (0..3).any(|c| (a[c] - b[c]).abs() > 2) {
+			differences += 1;
+			// A sample gained or lost at an edge lies between the colours on either side of it.
+			assert!(x > 0 && x + 1 < SIDE && y > 0 && y + 1 < SIDE, "off the board at ({x}, {y})");
+			let nearby = [cut.at(x - 1, y), cut.at(x + 1, y), cut.at(x, y - 1), cut.at(x, y + 1)];
+			for c in 0..3 {
+				let low = nearby.iter().fold(a[c], |v, p| v.min(p[c]));
+				let high = nearby.iter().fold(a[c], |v, p| v.max(p[c]));
+				assert!((low - 2..=high + 2).contains(&b[c]), "off the edge at ({x}, {y}): {a:?} vs {b:?}");
+			}
+		}
+	}
+	assert!(differences <= 1, "{differences} pixels differ by more than two levels");
 }
 
 /// SurfaceGuiBase.Adornee: "BasePart on which to apply the SurfaceGui, overriding the default parent association."
