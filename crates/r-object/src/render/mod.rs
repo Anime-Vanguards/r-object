@@ -14363,6 +14363,11 @@ mod camera_reuse_tests {
 	///
 	/// The renders follow each other and are compared with fresh renderers' after: maps are kept once seen
 	/// twice within 30 s, which a renderer started between the two renders outlasted on CI.
+	///
+	/// A PointLight's shadow is blurred by its size on the picture ([`point_shadow_spread`]), so two cameras share its maps
+	/// only where they see it at the same step: the lamps reach 30 studs, which both cameras see between half and 1.5 times
+	/// the half height of their view (0.60, 0.78 and 1.08). At 16 each saw its nearest lamp past a half and the other two
+	/// under it, so the two outer lamps took other steps from each camera and each camera's maps were its own.
 	#[test]
 	fn cameras_reaching_the_same_lights_share_their_shadow_maps() {
 		let state = std::env::temp_dir().join(format!("r-object-camera-shadows-test-{}", std::process::id()));
@@ -14373,7 +14378,7 @@ mod camera_reuse_tests {
 		for (index, x) in [-20.0f32, 0.0, 20.0].into_iter().enumerate() {
 			model.part(&part(&format!("Pillar{index}"), Vec3::new(x + 3.0, 2.0, 2.0), Vec3::new(1.0, 4.0, 1.0)));
 			let lamp = model.part(&PartSpec { cast_shadow: false, ..part(&format!("Lamp{index}"), Vec3::new(x, 6.0, 0.0), Vec3::splat(0.5)) });
-			model.child(lamp, InstanceBuilder::new("PointLight").with_property("Shadows", true).with_property("Range", 16.0f32).with_property("Brightness", 3.0f32));
+			model.child(lamp, InstanceBuilder::new("PointLight").with_property("Shadows", true).with_property("Range", 30.0f32).with_property("Brightness", 3.0f32));
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		// no sun: its cascades follow the camera
