@@ -38,12 +38,11 @@ impl Rules {
 
 	/// [`Rules::flat`], `seconds` into play.
 	fn flat_at(&self, seconds: f32, model: ModelBuilder, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
-		self.flat_under(0.5, seconds, model, eye, target, fov)
+		self.flat_under(0.5, seconds, crate::scene::extract::extract(&model.into_document()), eye, target, fov)
 	}
 
 	/// [`Rules::flat_at`] under another Ambient than 0.5.
-	fn flat_under(&self, ambient: f32, seconds: f32, model: ModelBuilder, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
-		let mut scene = crate::scene::extract::extract(&model.into_document());
+	fn flat_under(&self, ambient: f32, seconds: f32, mut scene: Scene, eye: [f32; 3], target: [f32; 3], fov: f32) -> Vec<u8> {
 		scene.time = seconds;
 		let environment = &mut scene.environment;
 		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::splat(ambient), Vec3::ZERO, 0.0);
@@ -188,13 +187,17 @@ fn decals_take_no_ambient_occlusion() {
 #[test]
 fn a_mirror_image_takes_the_ambient_occlusion() {
 	let rules = Rules::new("mirror");
+	// The mirror reflects the sky even under Ambient alone. Give it the same bright image with or without a Roblox install.
+	let white = rules.file("white.dds", &docs_material_tests::dds(&[[255; 4]; 256]));
 	let wall = |reflectance: f32, block: bool, ambient: f32| {
 		let mut model = ModelBuilder::new("Wall");
 		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 4.5)), size: Vec3::new(40.0, 40.0, 1.0), color: [200; 3], reflectance, ..Default::default() });
 		if block {
 			model.part(&PartSpec { name: "Block".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 2.0)), size: Vec3::new(3.0, 3.0, 1.0), color: [0; 3], ..Default::default() });
 		}
-		rules.flat_under(ambient, 0.0, model, [0.0, 0.0, -12.0], [0.0; 3], 50.0)
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| white.clone()), celestial_bodies_shown: false, ..Default::default() });
+		rules.flat_under(ambient, 0.0, scene, [0.0, 0.0, -12.0], [0.0; 3], 50.0)
 	};
 	// 3 pixels past the block's edge (decals_take_no_ambient_occlusion)
 	let near = 160 + (1.5 * 180.0 / (2.0 * 25f32.to_radians().tan()) / 13.5f32).ceil() as usize + 3;
