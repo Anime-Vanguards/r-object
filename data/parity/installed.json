@@ -3,13 +3,13 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-camera": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -70,19 +70,19 @@
 				"a point light far from the cameras focus still lights": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.25
 					}
 				}
 			}
 		},
 		"documented-lighting": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -119,7 +119,7 @@
 				"recorded lighting extendlightrangeto120 true": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.438
+						"largest_difference": 0.625
 					}
 				},
 				"recorded lighting environmentdiffusescale 0 5": {
@@ -131,19 +131,19 @@
 				"recorded lighting environmentspecularscale 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 1
 					}
 				}
 			}
 		},
 		"documented-materials": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -156,7 +156,7 @@
 				"materials realistic 2022 material plastic lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.812
 					}
 				},
 				"materials realistic 2022 material smoothplastic lightingstyle realistic 2022 materials": {
@@ -294,7 +294,7 @@
 				"materials soft 2022 material plastic lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.5
 					}
 				},
 				"materials soft 2022 material smoothplastic lightingstyle soft 2022 materials": {
@@ -319,12 +319,6 @@
 					"result": "pass",
 					"numbers": {
 						"largest_difference": 0.787
-					}
-				},
-				"materials soft 2022 material forcefield lightingstyle soft 2022 materials": {
-					"result": "pass",
-					"numbers": {
-						"largest_difference": 2
 					}
 				},
 				"materials soft 2022 material cardboard lightingstyle soft 2022 materials": {
@@ -385,12 +379,6 @@
 					"result": "pass",
 					"numbers": {
 						"largest_difference": 0.952
-					}
-				},
-				"materials soft pre 2022 material forcefield lightingstyle soft pre 2022 materials": {
-					"result": "pass",
-					"numbers": {
-						"largest_difference": 2
 					}
 				},
 				"materials soft pre 2022 material cardboard lightingstyle soft pre 2022 materials": {
@@ -480,13 +468,13 @@
 			}
 		},
 		"documented-meshes": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -499,13 +487,7 @@
 				"empty meshes filemesh without a meshid": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.562
-					}
-				},
-				"empty meshes specialmesh of meshtype filemesh without a meshid": {
-					"result": "pass",
-					"numbers": {
-						"largest_difference": 1.5
+						"largest_difference": 0.688
 					}
 				},
 				"empty meshes partoperation renderfidelity set to performance": {
@@ -541,7 +523,7 @@
 				"special mesh meshtype cylinder": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 1
 					}
 				},
 				"special mesh meshtype brick": {
@@ -553,25 +535,25 @@
 				"special mesh meshtype prism": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 0.75
 					}
 				},
 				"special mesh meshtype pyramid": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.812
+						"largest_difference": 0.75
 					}
 				},
 				"special mesh meshtype parallelramp": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1.188
 					}
 				},
 				"special mesh meshtype rightangleramp": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 0.938
 					}
 				},
 				"special mesh meshtype cornerwedge": {
@@ -583,7 +565,7 @@
 				"special mesh datamodelmesh scale 0 5 2 1": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.375
+						"largest_difference": 1.5
 					}
 				},
 				"special mesh datamodelmesh offset 0 1 0": {
@@ -637,7 +619,7 @@
 				"unions negateoperation in edit mode": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1
 					}
 				},
 				"mesh csg uvs a mesh cube minus a block": {
@@ -655,13 +637,13 @@
 			}
 		},
 		"documented-parts": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -686,7 +668,7 @@
 				"part edges basepart size at its 0 001 minimum": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.562
 					}
 				},
 				"part edges basepart size 0 05 thin plate": {
@@ -878,13 +860,13 @@
 			}
 		},
 		"documented-sky": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -945,7 +927,7 @@
 				"recorded low sun on a floor": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 0.125
 					}
 				},
 				"recorded atmosphere density 0 3": {
@@ -1011,13 +993,13 @@
 			}
 		},
 		"documented-surfaces": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -1126,13 +1108,13 @@
 			}
 		},
 		"documented-world-gui": {
-			"commit": "6bc36e5a23e9f6022e8b7211fb4a010c123811f8",
+			"commit": "f8f866df291bbddeb7baea83274bf3ec916603cb",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-21",
 			"sources": {
-				"crates/r-object/src": "505417c232a923bc3b479044942092f3a72c220213bf6335291f783cb93f3984",
-				"crates/r-object/shaders": "25bae8932b65688c4c7e11863d223ee17755ec7a8e7ba5af075635949adadaf1",
+				"crates/r-object/src": "44441195e6c0f25d0d9e1ae5711efc6a622a1afb37f7c557ee4f0c03143c8440",
+				"crates/r-object/shaders": "cd82610149d00e57d66c6f531a18a22a2f197c4d1531055405fe863a0d193cc5",
 				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
 				"crates/r-object-assets/src": "73db11eef21a6410ef6ee98aaf0154e5cf9f3b3ded6c99105ca55e7709ac9e88",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
@@ -1151,7 +1133,7 @@
 				"a health bar fades out as recorded": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1
 					}
 				},
 				"a subjects health bar draws as recorded": {
