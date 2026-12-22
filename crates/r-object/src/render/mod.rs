@@ -3922,14 +3922,10 @@ impl Renderer {
 			compare: Some(wgpu::CompareFunction::LessEqual),
 			..Default::default()
 		});
-		let (lut_size, lut) = prewarm.brdf_lut.take().unwrap_or_else(|| {
-			let size = 128;
-			(size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [half(*a), half(*b)]).collect())
-		});
 		let brdf_texture = gpu.create_texture_with_data(
 			&wgpu::TextureDescriptor {
 				label: Some("brdf lut"),
-				size: wgpu::Extent3d { width: lut_size, height: lut_size, depth_or_array_layers: 1 },
+				size: wgpu::Extent3d { width: environment::BRDF_TEXELS, height: environment::BRDF_TEXELS, depth_or_array_layers: 1 },
 				mip_level_count: 1,
 				sample_count: 1,
 				dimension: wgpu::TextureDimension::D2,
@@ -3938,7 +3934,7 @@ impl Renderer {
 				view_formats: &[],
 			},
 			wgpu::util::TextureDataOrder::LayerMajor,
-			bytemuck::cast_slice(&lut),
+			bytemuck::cast_slice(environment::brdf_table()),
 		);
 		let empty_shadow = device
 			.create_texture(&wgpu::TextureDescriptor {
