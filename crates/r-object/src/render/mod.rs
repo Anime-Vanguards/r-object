@@ -427,6 +427,8 @@ pub struct ViewRequest {
 	pub layers_only: bool,
 	/// Device pixels per GUI pixel for BillboardGuis (their pixel offsets, text, lines); default the
 	/// image height / 744, Studio's 1.5 at its 1116 px tall capture viewport (render::guis).
+	/// An explicit scale also applies to unlit LineHandleAdornment thickness. Without one,
+	/// each thickness pixel is one output pixel before the line's aspect correction.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub gui_scale: Option<f32>,
 	/// Calibration: the image is √(exposed radiance · this) without the tone curve, the bloom or
@@ -692,7 +694,10 @@ struct FrameUniform {
 	/// Where surfaces start taking the local lights' voxels instead of per pixel and where they take
 	/// them alone, from the camera, at the view's graphics quality ([`local_light_far`]); both 0: level
 	/// 21's 580 and 600 studs (common.wgsl LOCAL_LIGHT_FAR_START, LOCAL_LIGHT_FAR_END)
-	local_light_far: [f32; 4],
+	local_light_far: [f32; 2],
+	/// Render pixels per line handle pixel, before the aspect correction.
+	line_scale: f32,
+	_padding: f32,
 	/// The view's graphics quality shading ([`quality_shading`]): where the high-quality shading starts fading and
 	/// has gone from the camera, how far a part's box may be from the focus to be lit per pixel, the terms left out
 	quality_shading: [f32; 4],
@@ -2717,6 +2722,8 @@ struct DrawItem {
 	bound: (Vec3, f32),
 	/// The posed mesh vertices in world space, for clip-volume culling.
 	drawn_bounds: culling::Bounds,
+	/// The vertex shader expands this tube to a pixel width that can exceed its posed bounds.
+	line_handle: bool,
 	/// A ball in world space none of its triangles enters (its mesh's [`GpuMesh::hollow`] placed:
 	/// [`culling::hollow_in`]; radius 0: none): a local light whose shadow faces all lie inside it draws none of it
 	/// (kept_shadows)
@@ -2768,6 +2775,7 @@ impl DrawItem {
 			&& self.bound.0.to_array().map(f32::to_bits) == other.bound.0.to_array().map(f32::to_bits)
 			&& self.bound.1.to_bits() == other.bound.1.to_bits()
 			&& self.drawn_bounds == other.drawn_bounds
+			&& self.line_handle == other.line_handle
 			&& self.hollow.0.to_array().map(f32::to_bits) == other.hollow.0.to_array().map(f32::to_bits)
 			&& self.hollow.1.to_bits() == other.hollow.1.to_bits()
 			&& self.decal_order == other.decal_order
@@ -2798,7 +2806,7 @@ impl DrawItem {
 	/// chain's lower levels draw a subset of (a view's levels of detail, render::levels; `R_OBJECT_TUNE_LOD`).
 	/// Anything else stays conservative.
 	fn bounded(&self) -> bool {
-		self.mesh.lods.contains(&self.indices)
+		!self.line_handle && self.mesh.lods.contains(&self.indices)
 	}
 }
 
@@ -7292,6 +7300,7 @@ impl Renderer {
 			let piece = crate::scene::adornments::is_piece(part);
 			let adorned = part.adorned.unwrap_or_default();
 			let (unlit, on_top) = (piece && !adorned.lit, adorned.on_top);
+			let line_handle = unlit && part.class == "LineHandleAdornment" && adorned.pixels > 0.0;
 			if piece {
 				flags &= !TEX_VERTEX_COLOR;
 			}
@@ -7559,6 +7568,7 @@ impl Renderer {
 					center: if mesh.bind.is_some() { world.transform_point3((mesh.drawn.0 + mesh.drawn.1) * 0.5) } else { sort_point(part) },
 					bound,
 					drawn_bounds: culling::Bounds::new(mesh.drawn, world),
+					line_handle: false,
 					hollow: culling::hollow_in(mesh.hollow, world),
 					decal: true,
 					forcefield: false,
@@ -7741,7 +7751,7 @@ impl Renderer {
 				specular: [specular[0], detail.map_or(0.0, |detail| detail.layer as f32), 0.0, normal_strength],
 				material: [emission.x, emission.y, emission.z, noise_frequency],
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
-				texture: [if unlit { adorned.pixels } else { far[0] }, if unlit { adorned.outline as u32 as f32 } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
+				texture: [if unlit { adorned.pixels } else { far[0] }, if line_handle { -1.0 } else if unlit { adorned.outline as u32 as f32 } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
 				tint: [tint.x, tint.y, tint.z, tint_w],
 				lobe: [lobe.1, lobe.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
@@ -7760,7 +7770,7 @@ impl Renderer {
 			let texture_alpha = flags & TEX_ALPHA_TRANSPARENCY != 0;
 			// A SelectionSphere's outline draws with what blends, opaque or not, and writes no depth: its surface, a smaller ball
 			// behind it, shows over it when see-through (scene::adornments)
-			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || (unlit && adorned.outline);
+			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || (unlit && adorned.outline);
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
 			let casts = part.cast_shadow && (part.shadow_only || (crate::scene::casts_shadow(part.transparency) && !highlight_only));
@@ -7785,6 +7795,7 @@ impl Renderer {
 			out.main = Some((index, draws.len()));
 			draws.push(DrawItem {
 				drawn_bounds: culling::Bounds::new(mesh.drawn, world),
+				line_handle,
 				hollow: culling::hollow_in(mesh.hollow, world),
 				mesh,
 				indices: lod,
@@ -7887,6 +7898,7 @@ impl Renderer {
 				});
 				draws.push(DrawItem {
 					drawn_bounds: culling::Bounds::new(mesh.drawn, world),
+					line_handle: false,
 					hollow: culling::hollow_in(mesh.hollow, world),
 					mesh: mesh.clone(),
 					indices: draw_lod(&mesh),
@@ -9252,6 +9264,9 @@ impl Renderer {
 		let samples = view_samples(request, self.two_samples);
 		let (width, height) = (request.width.max(1), request.height.max(1));
 		let (render_width, render_height) = (width * supersample, height * supersample);
+		// The same display scale spans different view heights (audit-adornments and the
+		// scene board's adorn-line cases). Supersampling scales the render grid once.
+		let line_scale = request.gui_scale.filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0) * supersample as f32;
 		let limit = device.limits().max_texture_dimension_2d;
 		if render_width > limit || render_height > limit {
 			return Err(anyhow!("{render_width}x{render_height} exceeds the GPU's texture limit {limit}"));
@@ -9260,7 +9275,8 @@ impl Renderer {
 		if request.layers_alone() {
 			// its layers alone (ViewRequest::layers_only): their passes read the frame's camera and the parts'
 			// instances, nothing a shadow map, a light or the sky gives
-			let frame = self.frame_uniform(Some(&camera), render_width, render_height, 0);
+			let mut frame = self.frame_uniform(Some(&camera), render_width, render_height, 0);
+			frame.line_scale = line_scale;
 			let frame_buffer = lease.buffer("layers frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
 			let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
 			let layers = self.encode_view_layers(prepared, &mut encoder, &frame_group, (width, height), &profile);
@@ -9369,6 +9385,7 @@ impl Renderer {
 		});
 
 		let mut frame = self.frame_uniform(Some(&camera), render_width, render_height, lights.len() as u32);
+		frame.line_scale = line_scale;
 		// bit 1: every surface from the voxels; bit 2: LightingStyle Soft's ambient occlusion; bit 3: Glass
 		// moves nothing behind it, below quality level 16; bit 4: a ViewportFrame's world, whose Glass blends as a
 		// frame's (mesh.wgsl fs_glass)
@@ -9376,7 +9393,7 @@ impl Renderer {
 		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3
 			| u32::from(surface_light_own_face()) << 4;
 		if (far_start, far_end) != (LOCAL_LIGHT_FAR_START, LOCAL_LIGHT_FAR_END) {
-			frame.local_light_far = [far_start, far_end, 0.0, 0.0];
+			frame.local_light_far = [far_start, far_end];
 		}
 		// the level's shading: high quality within its radius of the camera, per pixel within its radius of the
 		// focus, the lowest shading past that (mesh.wgsl `shading_tier`)
@@ -15389,6 +15406,129 @@ mod coplanar_tests {
 mod adornment_tests {
 	use super::*;
 	use crate::render::fixture_state::FixtureState;
+
+	/// A line across a wide view has a narrower fade than one standing upright (line-widths,
+	/// audit-adornments). Check the core, partial edge and backdrop on a new pair of axes.
+	#[test]
+	fn line_handle_edges_follow_the_projected_axis() {
+		use crate::render::documented_tests::{Studio, lit};
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Color3;
+
+		let studio = Studio::without_an_install("line-edges");
+		let request = ViewRequest { width: 320, height: 180, gui_scale: Some(1.5), camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		for upright in [false, true] {
+			let mut model = ModelBuilder::new("Line");
+			let target = model.part(&PartSpec { transparency: 1.0, cframe: Affine3A::IDENTITY, ..Default::default() });
+			let turn = if upright { Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2) } else { Affine3A::from_rotation_y(-std::f32::consts::FRAC_PI_2) };
+			let at = turn * Affine3A::from_translation(Vec3::Z * 2.0);
+			let line = model.child(model.model, InstanceBuilder::new("LineHandleAdornment").with_property("Length", 4.0f32).with_property("Thickness", 4.0f32).with_property("CFrame", cframe(at)).with_property("Color3", Color3::new(1.0, 1.0, 1.0)));
+			model.set(line, "Adornee", target);
+			let (images, _) = studio.renderer.render(&lit(model, |_| {}), std::slice::from_ref(&request)).unwrap();
+			let levels = [0, 1, 2, 3].map(|offset: usize| {
+				let (x, y) = if upright { (160 + offset, 90) } else { (160, 90 + offset) };
+				images[0].rgba[(y * 320 + x) * 4]
+			});
+			assert!(levels[0] > 200 && levels[3] < 10, "{levels:?}");
+			if upright {
+				assert!(levels[1] > 200 && (20..150).contains(&levels[2]), "{levels:?}");
+			} else {
+				assert!(levels[1] < 10 && levels[2] < 10, "{levels:?}");
+			}
+		}
+	}
+
+	fn upright_line(on_top: bool) -> crate::scene::build::ModelBuilder {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Color3;
+
+		let mut model = ModelBuilder::new("Line");
+		let target = model.part(&PartSpec { transparency: 1.0, cframe: Affine3A::IDENTITY, ..Default::default() });
+		let upright = Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2) * Affine3A::from_translation(Vec3::Z * 2.0);
+		let line = model.child(model.model, InstanceBuilder::new("LineHandleAdornment").with_property("Length", 4.0f32).with_property("Thickness", 12.0f32).with_property("CFrame", cframe(upright)).with_property("Color3", Color3::new(1.0, 1.0, 1.0)));
+		model.set(line, "Adornee", target);
+		if on_top {
+			model.set(line, "AlwaysOnTop", true);
+			model.set(line, "ZIndex", 1i32);
+		}
+		model
+	}
+
+	/// Across an upright line of thickness 12, the pixel 7.5 from the axis is outside
+	/// at scale 1 and fully inside at 1.5, even at both horizontal subsamples.
+	#[test]
+	fn line_handle_scale_is_independent_of_view_height() {
+		use crate::render::documented_tests::{Studio, lit};
+
+		let studio = Studio::without_an_install("line-scale");
+		let scene = lit(upright_line(false), |_| {});
+		for (height, supersample) in [(128, 1), (128, 2), (1620, 1)] {
+			for gui_scale in [None, Some(1.0), Some(1.5)] {
+				let request = ViewRequest { width: 128, height, gui_scale, supersample, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+				let (images, _) = studio.renderer.render(&scene, &[request]).unwrap();
+				let [core, edge, outside] = [0, 7, 12].map(|x: usize| images[0].rgba[((height as usize / 2) * 128 + 64 + x) * 4]);
+				assert!(core > outside, "{height} at {gui_scale:?} x{supersample}");
+				assert_eq!(edge, if gui_scale == Some(1.5) { core } else { outside }, "{height} at {gui_scale:?} x{supersample}");
+			}
+		}
+	}
+
+	/// The unit tube misses the right plane even at its far side. The last pixel centre
+	/// is 7.6 pixels from the projected axis, inside the scaled line's solid radius of 8.25.
+	#[test]
+	fn line_handle_reaches_into_the_view_past_its_mesh_bounds() {
+		use crate::render::documented_tests::{Studio, lit};
+		use crate::scene::build::PartSpec;
+
+		let studio = Studio::without_an_install("line-frustum");
+		let camera = CameraSpec::LookAt { eye: [-10.36, 0.0, 20.0], target: [-10.36, 0.0, 0.0], fov: 50.0 };
+		let view = ViewRequest { width: 128, height: 128, gui_scale: Some(1.5), camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		for on_top in [false, true] {
+			let mut model = upright_line(on_top);
+			// A black wall hides the lower half unless AlwaysOnTop and a nonnegative ZIndex are set.
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(-5.18, -1.0, 10.0)), size: Vec3::new(4.0, 2.0, 0.2), color: [0; 3], ..Default::default() });
+			let (images, _) = studio.renderer.render(&lit(model, |_| {}), std::slice::from_ref(&view)).unwrap();
+			let red = |x: usize, y: usize| images[0].rgba[(y * 128 + x) * 4];
+			assert!(red(127, 60) > 200 && red(123, 60) < 10, "right edge, on top {on_top}");
+			assert_eq!(red(127, 68) > 200, on_top, "behind the wall");
+		}
+	}
+
+	#[test]
+	fn line_handle_ids_and_layers_use_the_projected_tube() {
+		use crate::render::documented_tests::{Studio, lit};
+
+		let studio = Studio::without_an_install("line-layers");
+		let scene = lit(upright_line(false), |_| {});
+		let line = scene.parts.iter().position(|part| part.class == "LineHandleAdornment").unwrap();
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 50.0 };
+		let view = ViewRequest { width: 128, height: 128, camera, ids: true, layers: true, msaa: 1, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		// At 1.5 the core extends beyond the raw mesh. At 1.25 the tube reaches 8.75
+		// pixels but colour has faded to zero by 8.125. The auxiliary targets stay 128 square.
+		for (scale, supersample, offset, visible) in [(1.5, 2, 7usize, true), (1.25, 1, 8, false)] {
+			let full = ViewRequest { gui_scale: Some(scale), supersample, ..view.clone() };
+			let alone = ViewRequest { layers_only: true, ids: false, ..full.clone() };
+			let (images, _) = studio.renderer.render(&scene, &[full]).unwrap();
+			let image = &images[0];
+			let inside = 64 * 128 + 64 + offset;
+			let outside = 64usize * 128 + 64 + 11;
+			let red = image.rgba[inside * 4];
+			assert!(if visible { red > 200 } else { red < 10 }, "scale {scale}, red {red}");
+			let ids = image.ids.as_ref().unwrap();
+			let depth = image.depth.as_ref().unwrap();
+			assert_eq!((ids[inside], ids[outside]), (line as u32 + 1, 0));
+			assert!(depth[inside] > 0.0 && depth[outside] == 0.0);
+			let layers = image.layers.as_ref().unwrap();
+			assert_eq!((layers.opaque[inside], layers.blended[inside], layers.blended[outside]), (0, 1, 0));
+			assert_eq!(layers.part_blended[line], layers.blended.iter().sum::<u32>());
+			let (only, _) = studio.renderer.render(&scene, &[alone]).unwrap();
+			assert!(only[0].rgba.is_empty());
+			let counts = only[0].layers.as_ref().unwrap();
+			assert!(counts.blended == layers.blended && counts.part_blended == layers.part_blended);
+		}
+	}
 
 	/// An adornment's pieces are unlit (SHADING_UNLIT): a BoxHandleAdornment of Color 0.5 grey reads 130 and white 223 in
 	/// the dark as under light, as a Roblox client draws them (the scene board's highlight probes), its adornee unseen.

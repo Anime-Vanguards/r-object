@@ -217,7 +217,13 @@ impl Shot {
 	/// A scene lit by Roblox's default sky whose client drew its GUIs at `gui_scale` device pixels a GUI pixel (a recording
 	/// taken at `--dpi-scale`: its BillboardGuis and name tags that many times their size).
 	pub(super) const fn installed_at_gui_scale(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, gui_scale: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: Some(gui_scale), playback: None, picture: Place::new() }
+		Self::installed(scene, eye, target, fov).with_gui_scale(gui_scale)
+	}
+
+	/// Device pixels per logical pixel from the recording, independent of the scene's sky.
+	pub(super) const fn with_gui_scale(mut self, gui_scale: f32) -> Self {
+		self.gui_scale = Some(gui_scale);
+		self
 	}
 
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.

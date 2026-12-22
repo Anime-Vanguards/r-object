@@ -112,7 +112,8 @@ fn highlight_highlight_at_defaults() {
 	]);
 }
 
-static ADORNMENTS: Shot = Shot::new("audit-adornments", [0.0, 35.509, 42.318], [0.0, 0.0, 0.0], 50.0);
+// The recording's manifest gives dpi_scale 1.5 for the full 2880 x 1620 view.
+static ADORNMENTS: Shot = Shot::new("audit-adornments", [0.0, 35.509, 42.318], [0.0, 0.0, 0.0], 50.0).with_gui_scale(1.5);
 
 /// Decides "SelectionBox.LineThickness 0.05". Points: the block's top; the block's front; the line along the top's front edge;
 /// the line down the front's edge; the line along the front's bottom. Recording:

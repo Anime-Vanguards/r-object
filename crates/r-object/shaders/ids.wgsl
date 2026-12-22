@@ -18,7 +18,7 @@ struct IdOutput {
 fn vs_ids(input: IdInput, @builtin(instance_index) instance_index: u32) -> IdOutput {
 	let instance = instances[instance_index];
 	var output: IdOutput;
-	output.clip = frame.view_proj * instance.model * vec4<f32>(input.position, 1.0);
+	output.clip = id_layer_clip(frame, instance, input.position);
 	output.id = ids[instance_index];
 	return output;
 }

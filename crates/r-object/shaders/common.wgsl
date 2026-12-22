@@ -80,7 +80,9 @@ struct Frame {
 	light_cluster_view: vec4<f32>,
 	// where surfaces start taking the local lights' voxels and take them alone at the view's graphics quality
 	// (render::local_light_far); both 0: LOCAL_LIGHT_FAR_START and _END
-	local_light_far: vec4<f32>,
+	local_light_far: vec2<f32>,
+	// Render pixels per line handle pixel, before the aspect correction.
+	line_scale: f32,
 	// the view's graphics quality shading (render::quality_shading, mesh.wgsl `shading_tier`): x and y where the
 	// high-quality shading starts fading and where it has gone, from the camera (studs); z how far a part's box may
 	// be from the focus and still be lit per pixel (past it the lowest shading; 0 nowhere); w which terms the lower
@@ -130,6 +132,7 @@ struct Instance {
 	// depth where it has taken over, z the opacity its shadow is cut by (parts: 1 -
 	// Transparency, a shadow-only part's 1; mesh.wgsl fs_shadow_cutout), w the power of the view depth (up to
 	// tint.w) the material normal map's strength (specular.w, at tint.w and past it) follows nearer (0: constant)
+	// Unlit pieces: x line thickness, y positive for a sphere outline, negative for a line handle.
 	texture: vec4<f32>,
 	// rgb the colour map's tint where it overlays the part colour (SurfaceAppearance.Color in
 	// AlphaMode Overlay, linear), else 1; a the view depth where the material normal map's falloff ends
@@ -424,6 +427,27 @@ const NEON_TRANSPARENT_CAP: f32 = 7.84;
 // at EV -1, 0 and +1 alike, 0.40 (6.44 / 16) at EV -2 (bloom-lines), and the bloom sees the clamped
 // edges (bloom-phase: 2.5 and 3.5 px lines glow alike at EV 0 and -1)
 const EXPOSED_CAP: f32 = 7.84;
+
+// The line's cross section is in pixels. Use the same tube for colour, ids and layer counts.
+fn line_position(frame: Frame, instance: Instance, position: vec3<f32>) -> vec3<f32> {
+	let axis = (instance.model * vec4<f32>(0.0, 0.0, position.z, 1.0)).xyz;
+	let depth = max((frame.view_proj * vec4<f32>(axis, 1.0)).w, 0.0);
+	let tall = length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y));
+	let pixel = 2.0 * depth * frame.viewport.w / tall;
+	var diameter = instance.texture.x;
+	if (instance.texture.y < 0.0) {
+		diameter = (diameter + 2.0) * frame.line_scale * frame.viewport.y * frame.viewport.z;
+	}
+	return axis + (instance.model * vec4<f32>(position.xy, 0.0, 0.0)).xyz * (pixel * diameter);
+}
+
+// Ids and layers sample geometry at the pixel centre. Only the colour pass fades the line's edge.
+fn id_layer_clip(frame: Frame, instance: Instance, position: vec3<f32>) -> vec4<f32> {
+	if (instance.flags.x == SHADING_UNLIT && instance.texture.y < 0.0) {
+		return frame.view_proj * vec4<f32>(line_position(frame, instance, position), 1.0);
+	}
+	return frame.view_proj * instance.model * vec4<f32>(position, 1.0);
+}
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 	let low = c / 12.92;

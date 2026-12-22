@@ -121,7 +121,7 @@ pub struct Adorned {
 	pub lit: bool,
 	/// Drawn over the world without a depth test, higher ones later.
 	pub on_top: Option<i32>,
-	/// The width of a line in pixels of the view, or 0: the piece is then a box one stud wide, narrowed as it is drawn.
+	/// The width of a line in pixels of the view, or 0 for other pieces. A line starts one stud wide and is scaled as it is drawn.
 	pub pixels: f32,
 	/// A ball's outline: a ring drawn where the camera sees the ball's edge.
 	pub outline: bool,
@@ -294,6 +294,18 @@ const FACES: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, V
 const HANDLE_GAP: f32 = 1.5;
 const HANDLE_SIZE: f32 = 0.75;
 const ARC_WIDTH: f32 = 0.12;
+
+// The visible sides of a line end at the projected front rim. A cap would fill the gap seen
+// at the far end in line-widths. Its round section also sets how it meets the block in audit-adornments.
+static LINE_HANDLE: LazyLock<Geometry> = LazyLock::new(|| {
+	let mut shape = Shape::new(&[4, HANDLE_SIDES]);
+	let angle = |step: u32| std::f32::consts::TAU * step as f32 / HANDLE_SIDES as f32;
+	for step in 0..HANDLE_SIDES {
+		let (a, b) = (angle(step), angle(step + 1));
+		shape.face(&[around(a, 0.5, -0.5), around(b, 0.5, -0.5), around(b, 0.5, 0.5), around(a, 0.5, 0.5)], around((a + b) * 0.5, 1.0, 0.0));
+	}
+	shape.geometry()
+});
 
 /// The frame whose -Z points along `direction` from `at`.
 fn towards(at: Vec3, direction: Vec3) -> Affine3A {
@@ -493,7 +505,8 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 					if pieces.adorned.pixels > 0.0 {
 						// (drawn on top, but no brighter: an AlwaysOnTop line shows its Color3 as one that isn't, unlike the other
 						// handles, recording 3d-draw/audit-adornments/2026-12-18-144153-efd1e4)
-						pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(1.0, 1.0, length), Geometry::Block, color, transparency, 1.0);
+						let shape = if pieces.adorned.lit { Geometry::Block } else { LINE_HANDLE.clone() };
+						pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -length * 0.5)), Vec3::new(1.0, 1.0, length), shape, color, transparency, 1.0);
 					}
 				}
 				"WireframeHandleAdornment" => {
@@ -757,6 +770,13 @@ mod tests {
 		}
 		assert!((at(cone) - Vec3::new(0.0, 1.5, -1.0)).length() < 1e-5, "its middle halfway to its point: {:?}", at(cone));
 		let line = &pieces("Line")[0];
+		let Geometry::Collision { mesh, .. } = &line.geometry else { panic!("missing line tube") };
+		assert_eq!(mesh.indices.len(), 24 * 6);
+		for face in mesh.indices.chunks_exact(3) {
+			let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(mesh.positions[face[i] as usize]));
+			let normal = (b - a).cross(c - a);
+			assert!(normal.dot(a) > 0.0 && normal.z.abs() < 1e-6, "only outward sides, no caps");
+		}
 		assert!((at(line) - Vec3::new(0.0, 1.5, -2.0)).length() < 1e-5 && (line.size.z - 4.0).abs() < 1e-5 && line.adorned.is_some_and(|adorned| adorned.pixels == 10.0));
 		assert!(pieces("Hidden").is_empty() && pieces("Unadorned").is_empty());
 		assert!(scene.parts.iter().filter(|part| super::is_piece(part)).all(|part| !part.cast_shadow));

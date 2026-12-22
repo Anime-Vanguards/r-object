@@ -3062,7 +3062,9 @@ impl Renderer {
 				ids: false,
 				layers: false,
 				layers_only: false,
-				gui_scale: None,
+				// A window uses the parent camera and its full output grid. A framed
+				// ViewportFrame above has its own grid in logical pixels.
+				gui_scale: request.gui_scale,
 				linear_scale: None,
 				texture: true,
 				opaque_share: true,

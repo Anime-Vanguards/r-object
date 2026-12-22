@@ -168,11 +168,22 @@ fn adorned_position(position: vec3<f32>, instance: Instance) -> vec3<f32> {
 		let up = cross(toward, right);
 		return center + (right * position.x + up * position.y + toward * position.z) * diameter;
 	}
-	let axis = (instance.model * vec4<f32>(0.0, 0.0, position.z, 1.0)).xyz;
-	let depth = max((frame.view_proj * vec4<f32>(axis, 1.0)).w, 0.0);
-	let tall = length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y));
-	let pixel = 2.0 * depth * frame.viewport.w / tall;
-	return axis + (instance.model * vec4<f32>(position.xy, 0.0, 0.0)).xyz * (pixel * instance.texture.x);
+	return line_position(frame, instance, position);
+}
+
+// The tube clips the edge fade. In line-widths and audit-adornments the fade spans one
+// logical pixel along X and the squared inverse aspect along Y, in the projected normal.
+// Cross the homogeneous centre and direction to keep the axis valid across the near plane.
+fn line_opacity(pixel: vec2<f32>, instance: Instance) -> f32 {
+	let center = frame.view_proj * instance.model[3];
+	let axis = frame.view_proj * instance.model[2];
+	let line = cross(center.xyw, axis.xyw);
+	let ndc = pixel * frame.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+	let ratio = frame.viewport.y * frame.viewport.z;
+	let normal = line.xy * frame.viewport.zw * vec2<f32>(1.0, ratio * ratio);
+	let distance_to_axis = abs(dot(line, vec3<f32>(ndc, 1.0))) / max(2.0 * frame.line_scale * length(normal), 1e-12);
+	let edge = saturate(distance_to_axis - (instance.texture.x - 1.0) * 0.5);
+	return 1.0 - pow(edge, 1.0 / 2.2);
 }
 
 fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
@@ -1212,6 +1223,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		return vec4<f32>(glow + frame.ambient.w, alpha);
 	}
 	if (shading == SHADING_UNLIT) {
+		if (instance.texture.y < 0.0) {
+			alpha *= line_opacity(input.clip.xy, instance);
+		}
 		// an adornment's piece: its colour² at its emission, no light (render::materials::SHADING_UNLIT)
 		return vec4<f32>(surface.albedo * instance.params.w, alpha);
 	}
