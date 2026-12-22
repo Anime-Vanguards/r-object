@@ -2458,8 +2458,8 @@ pub struct RendererInner {
 	gui_reaches: guis::GuiReaches,
 	/// A clip's GUI uploads' staging and its frames' own GUI textures, kept between frames
 	gui_uploads: Arc<guis::GuiUploads>,
-	/// The targets and buffers of finished renders, for the renders after them (reuse.rs)
-	reuse: reuse::Reuse,
+	/// The targets and buffers of finished renders, for the renders after them (reuse.rs), shared by the device's renderers
+	reuse: Arc<reuse::Reuse>,
 	/// Whether clips keep their ambient occlusion between frames: on an adapter that draws on a GPU
 	/// ([`ao::keeps`]; a test sets it to draw either way)
 	pub(crate) ao_keeps: std::sync::atomic::AtomicBool,
@@ -3836,18 +3836,19 @@ impl DevicePipelines {
 	}
 }
 
-/// One device for the tests that only draw, with its pipelines kept from test to test ([`DevicePipelines`]): their
-/// renderers are fresh but for the compiled shaders, so they draw and report what renderers on devices of their own
-/// do, and the software adapter compiles the pipelines once a process instead of once a test. Tests of the device's
-/// memory, its counters or its end make their own.
+/// One device for the tests that only draw, with its pipelines ([`DevicePipelines`]) and the targets they draw into
+/// ([`reuse::Reuse::of`]) kept from test to test: their renderers are fresh but for those, so they draw and report what
+/// renderers on devices of their own do, the software adapter compiles the pipelines once a process instead of once a
+/// test, and tests running side by side draw into one set of targets. Tests of the device's memory, its counters, its
+/// targets or its end make their own.
 #[cfg(test)]
 pub(crate) fn test_gpu() -> Arc<Gpu> {
-	static SHARED: std::sync::OnceLock<(Arc<Gpu>, SharedPipelines)> = std::sync::OnceLock::new();
+	static SHARED: std::sync::OnceLock<(Arc<Gpu>, SharedPipelines, Arc<reuse::Reuse>)> = std::sync::OnceLock::new();
 	SHARED
 		.get_or_init(|| {
 			let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-			let pipelines = DevicePipelines::take(&gpu);
-			(gpu, pipelines)
+			let (pipelines, reuse) = (DevicePipelines::take(&gpu), reuse::Reuse::of_tests(&gpu));
+			(gpu, pipelines, reuse)
 		})
 		.0
 		.clone()
@@ -4125,7 +4126,7 @@ impl Renderer {
 			}
 			primitives.insert(kind, uploaded);
 		}
-		let reuse = reuse::Reuse::for_adapter(gpu.adapter_info.device_type);
+		let reuse = reuse::Reuse::of(&gpu);
 		let ao_keeps = ao::keeps(gpu.adapter_info.device_type).into();
 		let scene_depth_pass = (!std::env::var("R_OBJECT_SCENE_DEPTH_COPY").is_ok_and(|value| value == "1")).into();
 		let shadow_finish_join = std::env::var("R_OBJECT_SHADOW_FINISH_JOIN").is_ok_and(|value| value == "1");
@@ -14225,7 +14226,10 @@ mod camera_reuse_tests {
 	/// A renderer reading Roblox's built-in content from an empty folder, as on a machine without Studio or
 	/// the Player (CI's): what a Roblox install would hold cannot load wherever the tests run.
 	fn renderer(state: &std::path::Path) -> Renderer {
-		let gpu = crate::render::test_gpu();
+		renderer_on(crate::render::test_gpu(), state)
+	}
+
+	fn renderer_on(gpu: Arc<Gpu>, state: &std::path::Path) -> Renderer {
 		let no_install = state.join("no-roblox-install");
 		std::fs::create_dir_all(&no_install).unwrap();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(no_install), ..r_object_assets::AssetConfig::new(state) });
@@ -14256,7 +14260,11 @@ mod camera_reuse_tests {
 	/// after it (4 s on a desktop's software adapter), which the tests below would count against the 30 s
 	/// their renders must follow each other within.
 	fn warmed(state: &std::path::Path) -> Renderer {
-		let renderer = renderer(state);
+		warmed_on(crate::render::test_gpu(), state)
+	}
+
+	fn warmed_on(gpu: Arc<Gpu>, state: &std::path::Path) -> Renderer {
+		let renderer = renderer_on(gpu, state);
 		let mut model = ModelBuilder::new("Warm");
 		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
 		renderer.render(&crate::scene::extract::extract(&model.into_document()), &[view([14.0, 9.0, -16.0])]).unwrap();
@@ -14609,7 +14617,8 @@ mod camera_reuse_tests {
 		const GIB: u64 = 1 << 30;
 		let state = std::env::temp_dir().join(format!("r-object-fit-vram-headroom-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&state);
-		let renderer = warmed(&state);
+		// (a device of its own: it counts the targets kept, which the renderers on one device share)
+		let renderer = warmed_on(Arc::new(Gpu::new().expect("a GPU (or the software adapter)")), &state);
 		let scene = scene();
 		let request = view([14.0, 9.0, -16.0]);
 		let gate = crate::budget::GpuGate::default();
