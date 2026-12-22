@@ -574,6 +574,21 @@ fn motion(start: Vec3, velocity: Vec3, acceleration: Vec3, drag: f32, wind: Vec3
 	(position, wind + terminal + (velocity - wind - terminal) * decay)
 }
 
+/// Both ends belong to the leg that leaves them. In particular, the last reverse step
+/// blends frame 1 into frame 0 before the next forward leg starts.
+fn ping_pong(count: u32, start: f32, elapsed: f32, blend: bool) -> (u32, u32, f32) {
+	let period = 2 * (count - 1);
+	let position = start + elapsed;
+	let reached = if blend { position } else { start + (elapsed - FRAME_REACHED).max(0.0) };
+	let step = reached.floor() as u32 % period;
+	if step < count - 1 {
+		(step, step + 1, position.fract())
+	} else {
+		let frame = period - step;
+		(frame, frame - 1, position.fract())
+	}
+}
+
 /// The flipbook frame at `age` (of `lifetime`) of an emitter's particle `index` (its place among the
 /// emitter's spawns, from 0: a Random sheet's frames follow it), the next one and the blend towards it.
 fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, rng: &mut Rng) -> (u32, u32, f32) {
@@ -611,15 +626,7 @@ fn flipbook(emitter: &ParticleEmitter, age: f32, lifetime: f32, index: u64, rng:
 		}
 		// PingPong: first to last and back; unblended, a step reached exactly shows the one before, as a
 		// OneShot's frame and a Loop's do
-		2 => {
-			let period = 2 * (count - 1);
-			let position = start + age * framerate;
-			let reached = if emitter.flipbook_blend_frames { position } else { start + (age * framerate - FRAME_REACHED).max(0.0) };
-			let step = reached.floor() as u32 % period;
-			let frame = if step < count { step } else { period - step };
-			let next = if step + 1 < count { step + 1 } else { period - (step + 1) % period };
-			(frame, next.min(count - 1), position.fract())
-		}
+		2 => ping_pong(count, start, age * framerate, emitter.flipbook_blend_frames),
 		// Random: not random. A client keys particle `index`'s step n = floor(age · framerate + phase)
 		// as (index << 16) + n and shows xorshift32(key) mod count (fixtures/playback-timing.luau
 		// "random", 0.747 on the sim's exact clock: 4 x 4, 2 x 2 and 8 x 8 sheets at framerates 1 to 120
@@ -1190,15 +1197,7 @@ fn eval_flipbook_cached(emitter: &ParticleEmitter, age: f32, lifetime: f32, inde
 				(frame, (frame + 1).min(count - 1), 0.0)
 			}
 		}
-		2 => {
-			let period = 2 * (count - 1);
-			let position = start + age * framerate;
-			let reached = if emitter.flipbook_blend_frames { position } else { start + (age * framerate - FRAME_REACHED).max(0.0) };
-			let step = reached.floor() as u32 % period;
-			let frame = if step < count { step } else { period - step };
-			let next = if step + 1 < count { step + 1 } else { period - (step + 1) % period };
-			(frame, next.min(count - 1), position.fract())
-		}
+		2 => ping_pong(count, start, age * framerate, emitter.flipbook_blend_frames),
 		3 => {
 			let position = age * framerate + phase;
 			let reached = if emitter.flipbook_blend_frames { position } else { (position - FRAME_REACHED).max(0.0) };
@@ -3768,6 +3767,48 @@ mod tests {
 		// Loop at 2 frames a second wraps after 8 seconds
 		let looping = ParticleEmitter { flipbook_mode: 0, flipbook_framerate: (2.0, 2.0), ..emitter };
 		assert_eq!(flipbook(&looping, 8.75, 100.0, 0, &mut rng).0, 1);
+	}
+
+	/// ParticleFlipbookMode.PingPong returns to the first frame. FlipbookBlendFrames
+	/// crossfades linearly to that frame, including on a live emitter whose birth is cached.
+	#[test]
+	fn ping_pong_blends_back_to_the_first_frame() {
+		use crate::scene::playback::Birth;
+
+		let birth = Birth {
+			born: 0.0,
+			spawned: 0.0,
+			cframe: glam::Affine3A::IDENTITY,
+			velocity: Vec3::ZERO,
+			stream: 1 << 40,
+			index: 0,
+			size: Vec3::ZERO,
+			follow: None,
+		};
+		for (layout, last) in [(1, 3), (2, 15), (3, 63), (4, 1)] {
+			let mut sheet = ParticleEmitter {
+				flipbook_layout: layout,
+				flipbook_size: (2, 1),
+				flipbook_mode: 2,
+				flipbook_framerate: (16.0, 16.0),
+				flipbook_blend_frames: true,
+				births: Some(Arc::new(VecDeque::from([birth]))),
+				..emitter()
+			};
+			let mut cached = CachedEmitterSlot::new(&sheet);
+			let turn = last as f32;
+			for (position, expected) in [
+				(0.0, (0, 1, 0.0)),
+				(turn + 0.25, (last, last - 1, 0.25)),
+				(2.0 * turn - 0.5, (1, 0, 0.5)),
+				(2.0 * turn, (0, 1, 0.0)),
+			] {
+				let age = position / 16.0;
+				sheet.clocks = (age, age);
+				assert_eq!(simulate(&sheet)[0].frames, expected, "layout {layout} at {position}");
+				assert_eq!(cached.simulate_live(&sheet)[0].frames, expected, "cached layout {layout} at {position}");
+			}
+		}
 	}
 
 	/// Unblended, Loop and PingPong sheets show the frame before at a whole frame, as OneShot ones do: a
