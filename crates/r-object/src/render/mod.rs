@@ -280,6 +280,10 @@ mod recorded_mesh_uv_tests;
 #[cfg(test)]
 mod recorded_parts_tests;
 #[cfg(test)]
+mod recorded_tall_heads_tests;
+#[cfg(test)]
+mod tall_head_tests;
+#[cfg(test)]
 mod recorded_tricks_tests;
 #[cfg(test)]
 mod recorded_tricks_faces_tests;
@@ -1465,15 +1469,15 @@ const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";
 /// 0.958 and 0.962 (a Roblox client, 0.747: ten sizes and Scales from the front and the side, 0.798-0.801
 /// on both axes).
 const HEAD_SCALE: f32 = 0.8;
-/// How many times taller than wide a Head still shows that mesh: past it Studio draws a plain cylinder as wide and tall as the
-/// mesh's box, and none of the part's Decals (Studio 0.751 in Edit mode: rounded up to 2.8 times, plain from 2.85, at widths of
-/// 0.25, 0.5 and 1 stud alike and whether Size or Scale makes it so).
-const HEAD_TALLEST: f32 = 2.825;
 
-/// Whether a SpecialMesh Head whose box is `size` is drawn as a plain cylinder ([`HEAD_TALLEST`]).
+/// Whether a SpecialMesh Head whose box (Size times Scale) is `size` is drawn as a plain cylinder: taller than twice the diagonal of
+/// the box's X and Z, Studio shows no head mesh but a cylinder as tall as the box and as wide as its smaller side, and none of the
+/// part's Decals and Textures (recorded_tall_heads_tests: 1 x 1 studs rounded up to 2.8 tall and plain from 2.85, 1 x 0.5 between 2.2
+/// and 2.5, 1 x 0.25 between 1.85 and 2.2, 1 x 2 between 4.4 and 5).
 fn plain_head(size: Vec3) -> bool {
-	size.y > HEAD_TALLEST * size.x.min(size.z)
+	size.y > 2.0 * size.x.hypot(size.z)
 }
+
 /// How much longer than wide a surface's texture footprint is read (mesh.wgsl ANISOTROPY too): a texture of one
 /// level of grey a mip on Decals tilted 50-78 degrees reads 7.1 of 255 off a client's at 8, 7.6 at 7, 7.5 at 9,
 /// 8.1 at 16 (fixtures/oblique-textures.luau)
