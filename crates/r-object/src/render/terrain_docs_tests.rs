@@ -227,6 +227,8 @@ fn halves(studio: &Studio, name: &str, left: [u8; 4], right: [u8; 4]) -> Content
 	studio.image(name, size, &pixels)
 }
 
+mod projection;
+
 /// How many times the middle row turns from dark to light and back.
 fn edges(pixels: &[[i32; 3]]) -> usize {
 	let row: Vec<bool> = pixels[SIDE * (SIDE / 2)..SIDE * (SIDE / 2 + 1)].iter().map(|pixel| pixel[0] > 60).collect();

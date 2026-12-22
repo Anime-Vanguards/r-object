@@ -1879,6 +1879,7 @@ const UV_MESH: u32 = 0;
 const UV_PLANAR: u32 = 1;
 const UV_BALL: u32 = 2;
 const UV_BOX: u32 = 3;
+const UV_TERRAIN: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Primitive {
@@ -7617,7 +7618,11 @@ impl Renderer {
 			let model = Mat4::from(world);
 			let normal_matrix = Mat4::from_mat3(glam::Mat3::from(world.matrix3).inverse().transpose());
 			let surfaces = if context.surface_maps && !varied { surface_groups(part) } else { 0 };
-			let uv_mode = uv_mode(flags, is_mesh, &part.geometry, surfaces);
+			let uv_mode = if flags & TEX_MATERIAL != 0 && part.class == "Terrain" {
+				UV_TERRAIN
+			} else {
+				uv_mode(flags, is_mesh, &part.geometry, surfaces)
+			};
 			// the drawn shape's size (a ball's diameter, a cylinder's length and diameter); meshes
 			// project onto the part's box
 			let drawn_size = if is_mesh { part.size } else { Vec3::new(local.matrix3.x_axis.length(), local.matrix3.y_axis.length(), local.matrix3.z_axis.length()) };

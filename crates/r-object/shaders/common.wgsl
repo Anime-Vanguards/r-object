@@ -388,6 +388,8 @@ const UV_PLANAR: u32 = 1u;
 const UV_BALL: u32 = 2u;
 // meshes and unions: projected along the dominant axis of the part-space normal
 const UV_BOX: u32 = 3u;
+// Terrain: each chunk and slot shares the same world-space projection
+const UV_TERRAIN: u32 = 4u;
 // a Ball's texture is 1 / 0.9575 larger than its cube's face coordinates (material-mapping)
 const BALL_UV_SCALE: f32 = 0.9575;
 

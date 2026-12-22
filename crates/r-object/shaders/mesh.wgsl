@@ -341,6 +341,10 @@ fn material_frame(input: VertexOutput, instance: Instance) -> MaterialFrame {
 		face = box_face(o);
 		let g = o * (0.5 / max(abs(dot(o, FACE_NORMAL[face])), 1e-4));
 		p = g * size / BALL_UV_SCALE;
+	} else if (mode == UV_TERRAIN) {
+		// Editing another cell can change the mesh bounds. Keep both the tile and its Organic noise in world space.
+		p = input.world_position;
+		face = box_face(input.world_normal);
 	} else {
 		p = (instance.part_inverse * vec4<f32>(input.world_position, 1.0)).xyz * size;
 		let n = (instance.part_inverse * vec4<f32>(normalize(input.world_normal), 0.0)).xyz * size;
@@ -351,7 +355,7 @@ fn material_frame(input: VertexOutput, instance: Instance) -> MaterialFrame {
 	let v_axis = MATERIAL_FACE_V[face];
 	// box faces count from their top-left corner, meshes from the face's centre (meshpart-relief:
 	// R15's torso mesh at 4x and 1x, NCC 0.93-0.98 from the centre against -0.01 from the corner)
-	let corner = select(0.5 * vec2<f32>(abs(dot(size, u_axis)), abs(dot(size, v_axis))), vec2<f32>(0.0), mode == UV_BOX);
+	let corner = select(0.5 * vec2<f32>(abs(dot(size, u_axis)), abs(dot(size, v_axis))), vec2<f32>(0.0), mode == UV_BOX || mode == UV_TERRAIN);
 	frame.studs = vec2<f32>(dot(p, u_axis), dot(p, v_axis)) + corner;
 	frame.u_axis = u_axis;
 	frame.up_axis = -v_axis;
