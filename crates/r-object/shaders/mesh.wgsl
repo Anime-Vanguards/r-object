@@ -80,8 +80,9 @@ struct VertexOutput {
 	@location(5) object_position: vec3<f32>,
 	@location(6) object_normal: vec3<f32>,
 	@location(7) @interpolate(flat) instance: u32,
-	// the lowest shading's direct specular, lit by vertex (`vertex_glint`), or a joint's light (`joint_light`); zero elsewhere
-	@location(8) vertex_glint: vec3<f32>,
+	// Vertex lighting (the lowest shading's glint or a joint's light). The AO prepass
+	// needs no lighting, so it uses this slot for camera-relative world position.
+	@location(8) light_or_ao_position: vec3<f32>,
 }
 
 // What a joint takes of the closed grid's grey per EnvironmentDiffuseScale (SHADING_JOINT; fixtures/joint-surfaces.luau
@@ -202,9 +203,9 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	output.object_position = input.position;
 	output.object_normal = input.normal;
 	output.instance = instance_index;
-	output.vertex_glint = vertex_glint(world.xyz, output.world_normal, instance);
+	output.light_or_ao_position = vertex_glint(world.xyz, output.world_normal, instance);
 	if (instance.flags.x == SHADING_JOINT) {
-		output.vertex_glint = joint_light(output.world_normal);
+		output.light_or_ao_position = joint_light(output.world_normal);
 	}
 	return output;
 }
@@ -212,6 +213,14 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 @vertex
 fn vs_main(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
 	return vertex_output(input, instance_index);
+}
+
+@vertex
+fn vs_ao_prepass(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
+	// Keep the main pass's clip position and all of surface_alpha's material coordinates.
+	var output = vertex_output(input, instance_index);
+	output.light_or_ao_position = output.world_position - frame.camera_position.xyz;
+	return output;
 }
 
 // A posed skinned mesh's bind pose: the same vertex of its unposed copy (render::skinning)
@@ -1248,7 +1257,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	}
 	if (shading == SHADING_JOINT) {
 		// a Hinge's or Motor's pin and disc: their colour as shown times their light by vertex (`joint_light`)
-		let shown = sqrt(surface.albedo) * input.vertex_glint;
+		let shown = sqrt(surface.albedo) * input.light_or_ao_position;
 		return vec4<f32>(shown * shown, alpha);
 	}
 
@@ -1300,7 +1309,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here
 		color = surface.diffuse_weight * surface.albedo / PI * max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_color.rgb * shadow;
-		color += input.vertex_glint * shadow;
+		color += input.light_or_ao_position * shadow;
 	}
 	// faces turned from the sun, past the near sun's radius of the focus
 	let back = back_sun(input.world_position, geometric_normal, n, instance);
@@ -2068,9 +2077,11 @@ fn ao_prepass_output(input: VertexOutput, front_facing: bool) -> AoPrepassOutput
 	output.depth = vec4<f32>(input.clip.z, 0.0, 0.0, 0.0);
 	var normal = normalize(input.world_normal) * select(-1.0, 1.0, front_facing);
 	if (AO_FACE_NORMALS) {
-		// the triangle's own normal, towards the camera
-		let face = normalize(cross(dpdx(input.world_position), dpdy(input.world_position)));
-		normal = face * select(-1.0, 1.0, dot(face, frame.camera_position.xyz - input.world_position) > 0.0);
+		// Subtract the eye before interpolation: far from the origin, rounding world
+		// position per pixel can tilt the face enough to occlude a flat surface.
+		let relative = input.light_or_ao_position;
+		let face = normalize(cross(dpdx(relative), dpdy(relative)));
+		normal = face * select(-1.0, 1.0, dot(face, -relative) > 0.0);
 	}
 	output.normal = vec4<f32>(normal, 1.0);
 	return output;

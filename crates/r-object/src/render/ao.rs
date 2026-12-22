@@ -400,7 +400,7 @@ impl<'a> AoTargets<'a> {
 	/// of the opaque draws and of the coverage draws on all 4 samples, as `vs_main` places them. A
 	/// main pass given this texture as its depth (a view of the AO's size and samples) loads it
 	/// instead of clearing it: its own opaque and coverage draws reach each of those depths with the
-	/// same vertex shader, so each sample still ends with the last fragment at its frontmost depth,
+	/// same clip calculation, so each sample still ends with the last fragment at its frontmost depth,
 	/// and the fragments behind are rejected before they shade (notes/render.md "Ambient occlusion").
 	pub fn depth(&self) -> Option<&wgpu::Texture> {
 		self.samples_depth.as_ref()
@@ -456,7 +456,7 @@ impl<'a> AoTargets<'a> {
 	/// drawn at, [`AoTargets::samples_at`]) each pixel's first sample of the opaque draws' depth goes
 	/// into that single-sampled target before the draws by coverage join them: the depth the view's own
 	/// pass of the same draws makes, its picture moved so that a pixel's middle lies where its first
-	/// sample does (`render::first_sample`), the same vertex shader rasterized at the same places, though
+	/// sample does (`render::first_sample`), the same clip positions rasterized at the same places, though
 	/// the moved picture's rounding can set a rare pixel's depth a bit apart. That pass then draws only the
 	/// parts this one does not (render::Renderer::render_view, "scene depth"; with R_OBJECT_SCENE_DEPTH_COPY=1).
 	#[allow(clippy::too_many_arguments)]
@@ -952,6 +952,42 @@ mod tests {
 	use super::super::camera::CameraSpec;
 	use super::super::{Renderer, ViewRequest};
 
+	/// An open floor under flat ambient alone has nothing to occlude it. Move the floor and camera
+	/// together, keeping the view oblique so the perspective interpolation varies across the floor.
+	#[test]
+	fn an_open_floor_does_not_occlude_itself_far_from_the_origin() {
+		let state = FixtureState::new("ao-open-floor");
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let level = |offset: Vec3| {
+			let mut model = crate::scene::build::ModelBuilder::new("OpenFloor");
+			model.part(&crate::scene::build::PartSpec {
+				name: "Floor".into(),
+				cframe: Affine3A::from_translation(offset - Vec3::Y * 0.5),
+				size: Vec3::new(64.0, 1.0, 64.0),
+				color: [200, 200, 200],
+				smooth: true,
+				..Default::default()
+			});
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.5), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let camera = CameraSpec::LookAt { eye: (offset + Vec3::new(6.0, 4.0, 8.0)).to_array(), target: (offset + Vec3::Y * 1.25).to_array(), fov: 55.0 };
+			let request = ViewRequest { width: 640, height: 400, camera, bloom: false, ..Default::default() };
+			let (images, _) = renderer.render(&scene, &[request]).unwrap();
+			// A strip well inside the floor, clear of the horizon and the screen edges.
+			let rows = images[0].rgba.chunks_exact(640 * 4).skip(260).take(100);
+			let sum: u32 = rows.flat_map(|row| row[40 * 4..600 * 4].chunks_exact(4)).map(|pixel| u32::from(pixel[0])).sum();
+			sum as f32 / (560 * 100) as f32
+		};
+		let open = level(Vec3::ZERO);
+		assert!(open > 80.0 && open < 240.0, "open floor level {open}");
+		for offset in [Vec3::Y * 100_000.0, Vec3::Y * 1_000_000.0, Vec3::new(100_000.0, 0.0, -100_000.0)] {
+			let far = level(offset);
+			assert!((far - open).abs() < 1.0, "open floor at {offset:?}: {far} against {open}");
+		}
+	}
+
 	/// A clip's kept occlusion is its frames drawn whole, as those of an adapter that keeps none.
 	#[test]
 	fn a_clip_s_kept_occlusion_is_its_frames_drawn_whole() {
@@ -1059,6 +1095,133 @@ mod tests {
 		assert!(darkest < 0.9 * open, "the slot darkens ({darkest} against {open})");
 		assert!(darkest > 0.52 * open, "and keeps at least 0.32 of its light ({darkest} against {open})");
 		drop(renderer);
+	}
+
+	/// The same plane, z = x/2, in local or world offsets with the same view. Inspect the prepass itself:
+	/// a singular model has no inverse for lighting, but still has a well-defined face.
+	#[test]
+	fn ao_face_normals_survive_large_offsets_and_a_flattened_axis() {
+		use crate::render::{GpuTexture, InstanceData, MaterialKey, TEX_COLOR, TextureUse, geometry::Vertex, half, profile::Profile};
+		use bytemuck::Zeroable;
+		use glam::{Mat4, Vec4};
+		use wgpu::BufferUsages;
+
+		let state = FixtureState::new("ao-face");
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu.clone(), assets).expect("a renderer");
+		let lease = renderer.reuse.lease(&gpu);
+		// Prepare one ordinary part for the frame and material bindings. Supply the vertices
+		// and its instance directly, so no asset fitting or culling can re-centre the plane.
+		let mut model = crate::scene::build::ModelBuilder::new("Plane");
+		model.part(&crate::scene::build::PartSpec { size: Vec3::ONE, smooth: true, ..Default::default() });
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let camera_at = |world: Vec3| CameraSpec::LookAt { eye: (world + Vec3::Z * 8.0).to_array(), target: world.to_array(), fov: 55.0 };
+		let view = ViewRequest { width: 320, height: 200, camera: camera_at(Vec3::ZERO), ..Default::default() };
+		let prepared = renderer.prepare(&scene, &mut Default::default(), &lease, None, std::slice::from_ref(&view), false, None).unwrap();
+		let material = renderer.material_group(&prepared.draws[0].material);
+		// Our coverage_samples rounds 223/255 to three samples and 224/255 to four.
+		let image = r_object_image::Image::from_rgba8(2, 1, vec![255, 255, 255, 223, 255, 255, 255, 224]);
+		let texture = GpuTexture::upload(&gpu, "coverage", &image, TextureUse::Color).unwrap();
+		let key = MaterialKey { color: Some("ao-mask".into()), clamped: true, ..Default::default() };
+		let mask = renderer.material_group(&renderer.bind_material(&key, &mut Vec::new(), None, Some(texture.into())));
+		let equal = std::cell::LazyCell::new(|| renderer.pipelines.ao_depth_check());
+		let indices = lease.buffer("plane indices", BufferUsages::INDEX, bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]));
+		let read = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 512, usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false });
+		let expected = Vec3::new(-0.5, 0.0, 1.0).normalize();
+
+		for (offset, flat, world) in [
+			(0.0, false, Vec3::ZERO),
+			(1_000_000.0, false, Vec3::ZERO),
+			(0.0, true, Vec3::ZERO),
+			(0.0, false, Vec3::Z * 1_000_000.0),
+			(0.0, false, Vec3::new(100_000.0, -100_000.0, 0.0)),
+		] {
+			let camera = camera_at(world).place(None, view.width, view.height);
+			let frame = renderer.frame_uniform(Some(&camera), view.width, view.height, 0);
+			let uniform = lease.buffer("frame", BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
+			let group = renderer.frame_bind_group(&prepared, &uniform, &renderer.no_light_bindings(&prepared), renderer.plain_frame_views());
+			let vertices = [(-12.0, -12.0), (12.0, -12.0), (12.0, 12.0), (-12.0, 12.0)].map(|(x, y)| Vertex {
+				position: [x, y, if flat { 0.0 } else { offset + 0.5 * x }],
+				uv: [0.5 + x, 0.5],
+				normal: Vec3::Z.to_array(),
+				tangent: Vec4::X.to_array(),
+				..Default::default()
+			});
+			let buffer = lease.buffer("plane vertices", BufferUsages::VERTEX, bytemuck::cast_slice(&vertices));
+			let mut transform = Mat4::from_translation(world - offset * Vec3::Z);
+			if flat {
+				transform.z_axis = Vec4::ZERO;
+				transform.x_axis.z = 0.5;
+			}
+			// Identity deliberately leaves the flat case's local normal facing +Z.
+			let mut instance = InstanceData { model: transform.to_cols_array_2d(), normal_matrix: Mat4::IDENTITY.to_cols_array_2d(), color: [1.0; 4], ..InstanceData::zeroed() };
+			for mobile in [false, true] {
+				let targets = super::AoTargets::new(&lease, view.width, view.height, None, false, mobile);
+				let normals = targets.textures.iter().find(|t| t.format() == super::AO_NORMAL_FORMAT && t.sample_count() == 1 && t.width() == view.width).unwrap();
+				for (coverage, masked) in [(false, false), (true, false), (true, true)] {
+					instance.flags[1] = if masked { TEX_COLOR } else { 0 };
+					gpu.write_buffer(&prepared.instances, 0, bytemuck::bytes_of(&instance));
+					let binding = if masked { &mask } else { &material };
+					let mut encoder = gpu.device.create_command_encoder(&Default::default());
+					let opaque = (!coverage).then_some((&buffer, &indices, 0..6, 0, true));
+					let covered = coverage.then_some((&buffer, &indices, 0..6, 0, true, binding));
+					targets.encode(&lease, &mut encoder, &renderer.pipelines, &group, &camera, opaque.into_iter(), covered.into_iter(), None, &Profile::new(&gpu));
+					// Keep the original strip, or straddle the mask well outside its filtered transition.
+					let copy = |encoder: &mut wgpu::CommandEncoder, base: u64| {
+						let spans = if masked { [128, 176] } else { [144, 160] };
+						for (i, x) in spans.into_iter().enumerate() {
+							let mut source = normals.as_image_copy();
+							source.origin = wgpu::Origin3d { x, y: 80, z: 0 };
+							let layout = wgpu::TexelCopyBufferLayout { offset: base + i as u64 * 128, ..Default::default() };
+							encoder.copy_texture_to_buffer(source, wgpu::TexelCopyBufferInfo { buffer: &read, layout }, wgpu::Extent3d { width: 16, height: 1, depth_or_array_layers: 1 });
+						}
+					};
+					copy(&mut encoder, 0);
+					if let Some((samples, depth)) = &targets.samples {
+						// Both texels pass fs_cutout_depth. Only exact depth matches with vs_main
+						// turn white samples black, so even one mismatched sample affects the resolve.
+						let mut color = super::white(samples).unwrap();
+						color.resolve_target = Some(&targets.normals);
+						let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+							color_attachments: &[Some(color)],
+							depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
+							..Default::default()
+						});
+						pass.set_pipeline(&equal);
+						pass.set_bind_group(0, &group, &[]);
+						pass.set_bind_group(1, binding, &[]);
+						pass.set_vertex_buffer(0, buffer.slice(..));
+						pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+						pass.draw_indexed(0..6, 0, 0..1);
+						drop(pass);
+						copy(&mut encoder, 256);
+					}
+					let submission = gpu.submit([encoder.finish()]);
+					let (tx, rx) = std::sync::mpsc::channel();
+					read.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+					gpu.wait_mapped(submission, &rx).unwrap().unwrap();
+					{
+						let mapped = read.slice(..).get_mapped_range();
+						let pixels = bytemuck::cast_slice::<u8, [u16; 4]>(&mapped);
+						for (i, &[x, y, z, a]) in pixels[..32].iter().enumerate() {
+							let rejected = masked && i < 16;
+							if targets.samples.is_some() {
+								assert_eq!(pixels[32 + i][3], half(if rejected { 1.0 } else { 0.0 }), "depth at {world:?}, coverage {coverage}, masked {masked}, pixel {i}");
+							}
+							if rejected {
+								assert_eq!([x, y, z, a], [0; 4], "223 at {world:?}, mobile {mobile}, pixel {i}");
+								continue;
+							}
+							assert!(x.abs_diff(half(expected.x)) <= 8 && (y & 0x7fff) <= half(0.005) && z.abs_diff(half(expected.z)) <= 8 && a == half(1.0),
+								"offset {offset}, world {world:?}, flat {flat}, mobile {mobile}, coverage {coverage}, masked {masked}, pixel {i}: {x:x} {y:x} {z:x} {a:x}");
+						}
+					}
+					read.unmap();
+				}
+				targets.release(&lease);
+			}
+		}
 	}
 
 	/// The opaque parts' single-sampled depth the effects read (render::Renderer::render_view's "scene depth") taken from the

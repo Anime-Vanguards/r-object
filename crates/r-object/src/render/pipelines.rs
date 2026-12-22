@@ -1110,6 +1110,11 @@ impl Pipelines {
 		})
 	}
 
+	#[cfg(test)]
+	pub(super) fn ao_depth_check(&self) -> wgpu::RenderPipeline {
+		self.mesh_pipeline_compare("vs_main", &[Vertex::layout()], AO_SAMPLES, "fs_cutout_depth", None, None, false, wgpu::ColorWrites::ALL, wgpu::CompareFunction::Equal)
+	}
+
 	fn mesh_pipeline(&self, samples: u32, entry: &str, cull: Option<wgpu::Face>, blend: Option<wgpu::BlendState>, write_depth: bool, write_mask: wgpu::ColorWrites) -> wgpu::RenderPipeline {
 		self.mesh_pipeline_from("vs_main", &[Vertex::layout()], samples, entry, cull, blend, write_depth, write_mask)
 	}
@@ -1212,7 +1217,7 @@ impl Pipelines {
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some(entry),
 			layout: Some(layout),
-			vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+			vertex: wgpu::VertexState { module, entry_point: Some("vs_ao_prepass"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
 			primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
 			depth_stencil: Some(wgpu::DepthStencilState {
 				format: DEPTH_FORMAT,
@@ -1669,7 +1674,7 @@ impl Pipelines {
 			self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 				label: Some(entry),
 				layout: Some(layout),
-				vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
+				vertex: wgpu::VertexState { module, entry_point: Some("vs_ao_prepass"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
 				primitive: wgpu::PrimitiveState { cull_mode: (!double_sided).then_some(wgpu::Face::Back), ..Default::default() },
 				depth_stencil: Some(wgpu::DepthStencilState {
 					format: DEPTH_FORMAT,
