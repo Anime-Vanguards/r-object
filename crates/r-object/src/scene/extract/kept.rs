@@ -1238,6 +1238,11 @@ impl KeptWalk {
 		if self.slots[index].part {
 			let part_idx = (self.bases[PARTS] + offsets[PARTS]) as usize;
 			let existing = &self.scene.parts[part_idx];
+			// A truss draws whole segments from one end. Let extract_part place that box in the new
+			// frame and seed it from the authored size when the two sizes differ.
+			if instance.class == "TrussPart" && super::part_size(instance) != existing.size {
+				return false;
+			}
 			let new_seed = document.loaded_seed(referent).unwrap_or_else(|| super::super::part_seed(glam::Vec3::from(cframe.translation), existing.size));
 			if !affine_bits_eq(existing.cframe, cframe) || existing.seed != new_seed {
 				let cframe_changed = !affine_bits_eq(existing.cframe, cframe);
@@ -2945,6 +2950,43 @@ mod fuzz_tests {
 
 	fn make_cframe(x: f32, y: f32, z: f32) -> Variant {
 		Variant::CFrame(CFrame::new(Vector3::new(x, y, z), Matrix3::identity()))
+	}
+
+	#[test]
+	fn moving_a_truss_keeps_its_segments_in_the_parts_frame() {
+		use glam::Vec3;
+
+		// A quarter turn about Z takes local +X to +Y and local +Y to -X.
+		let turn = Matrix3::new(Vector3::new(0.0, -1.0, 0.0), Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+		for (size, offset) in [
+			(Vector3::new(3.0, 2.0, 3.0), Vec3::new(0.0, -0.5, 0.0)),
+			(Vector3::new(1.0, 5.0, 1.0), Vec3::new(0.5, 0.0, 0.0)),
+			(Vector3::new(2.0, 2.0, 3.5), Vec3::new(0.0, 0.0, -0.75)),
+			(Vector3::new(6.0, 1.0, 4.0), Vec3::ZERO),
+			(Vector3::new(2.0, 8.0, 2.0), Vec3::ZERO),
+		] {
+			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let ws = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace"));
+			let part = dom.insert(
+				ws,
+				InstanceBuilder::new("TrussPart")
+					.with_property("CFrame", make_cframe(0.0, 0.0, 0.0))
+					.with_property("Size", Variant::Vector3(size)),
+			);
+			let mut doc = Document::new(dom);
+			let mut kept = KeptWalk::new(&doc, false);
+			let mut changes = Changes::default();
+			changes.props.push((part, ustr("CFrame")));
+			for x in [3.0, 7.0] {
+				let frame = CFrame::new(Vector3::new(x, 6.0, -4.0), turn);
+				doc.dom.get_by_ref_mut(part).unwrap().properties.insert(ustr("CFrame"), Variant::CFrame(frame));
+				kept.update_seen(&doc, &changes, None);
+				let drawn = &kept.scene().parts[0];
+				assert_eq!(Vec3::from(drawn.cframe.translation), Vec3::new(x, 6.0, -4.0) + offset);
+				assert_eq!(kept.scene().parts, super::super::extract(&doc).parts);
+				doc.keep_seed(part);
+			}
+		}
 	}
 
 	/// 300-frame differential fuzz: `KeptWalk::update` (exercising O(1) `update_part_cframe`,
