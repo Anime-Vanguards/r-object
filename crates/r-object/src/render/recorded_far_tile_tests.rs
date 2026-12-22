@@ -1,7 +1,7 @@
 //! Far tiles against a recording of an unmodified Studio through its public API (studio-harness, Studio 0.751.0.7511587) at graphics
 //! quality level 21. recorded_scenes.rs draws the scene.
 
-use super::recorded_scenes::{Shot, VIEW, Verdict};
+use super::recorded_scenes::{Shot, Verdict};
 
 /// How far the spread of a slab's levels may be from Studio's, per channel, in levels of 255.
 const MATCH: f64 = 1.0;
@@ -32,7 +32,7 @@ fn a_far_tile_brings_its_own_tint_mask() {
 				let (mut sum, mut squares) = (0.0, 0.0);
 				for y in TOP..TOP + SIDE {
 					for x in left..left + SIDE {
-						let level = f64::from(picture.rgba[(y * VIEW.0 as usize + x) * 4 + channel]);
+						let level = f64::from(picture.at(x, y)[channel]);
 						sum += level;
 						squares += level * level;
 					}

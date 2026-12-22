@@ -334,7 +334,6 @@ impl PrewarmedEnvironment {
 /// [`super::Renderer::new_with_prewarm`]. Holds zero `wgpu` objects and zero VRAM.
 pub struct CpuPrewarm {
 	pub(super) supports_bc: bool,
-	pub(super) brdf_lut: Option<(u32, Vec<u16>)>,
 	pub(super) wang_index: Option<r_object_image::Image>,
 	pub(super) packs: Mutex<HashMap<String, TexturePack>>,
 	pub(super) textures: Mutex<HashMap<(String, TextureUse), GpuTexture>>,
@@ -349,7 +348,6 @@ impl CpuPrewarm {
 	pub fn empty() -> Self {
 		Self {
 			supports_bc: false,
-			brdf_lut: None,
 			wang_index: None,
 			packs: Mutex::new(HashMap::new()),
 			textures: Mutex::new(HashMap::new()),
@@ -377,8 +375,7 @@ impl CpuPrewarm {
 		let config = assets.config();
 
 		// 1. BRDF LUT + Wang index (used in Renderer::new)
-		let size = 128;
-		let brdf_lut = Some((size, environment::brdf_lut(size).iter().flat_map(|[a, b]| [super::half(*a), super::half(*b)]).collect()));
+		environment::brdf_table();
 		let wang_index = assets
 			.fetch(WANG_INDEX)
 			.ok()
@@ -622,7 +619,6 @@ impl CpuPrewarm {
 		};
 		Self {
 			supports_bc,
-			brdf_lut,
 			wang_index,
 			packs: Mutex::new(parsed_packs),
 			textures: Mutex::new(opened_textures),
