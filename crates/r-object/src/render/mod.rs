@@ -214,6 +214,8 @@ mod surface_rule_tests;
 #[cfg(test)]
 mod texture_alpha_tests;
 #[cfg(test)]
+mod neon_mesh_tests;
+#[cfg(test)]
 mod post_tests;
 #[cfg(test)]
 mod quality_tests;
