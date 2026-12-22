@@ -784,6 +784,30 @@ class Loop(unittest.TestCase):
 		self.assertRegex(group, r"^cameras far out +fit half, 1 scenes")
 		self.assertRegex(group, r"all classes +70 -> 30 +-57\.1%[\s\S]*the other scenes +fit half, 1 scenes")
 
+	def test_a_check_cut_short_has_scenes_of_both_halves(self):
+		import time
+		import loop
+		row = {"steady": True, "apart": 0.0, "whole": None}
+		rows = {f"{half}{n}": {**row, "scene": f"g{half}{n}/x", "half": half, "past": n, "split": [[n, 0, 0, 0]] + [[0] * 4] * 5} for half in ("fit", "check") for n in range(1, 41)}
+		wanted = loop.chosen(rows, 60, [loop.weigher("sun shadow")])
+		self.assertEqual((len(wanted), wanted[:4]), (60, ["fit40", "check40", "fit39", "check39"]))
+
+		class Drawer:
+			def __init__(self, *_):
+				self.process = mock.Mock(poll=lambda: None)
+			def draw(self, jobs):
+				time.sleep(0.05)
+				return [{"views": []} for _ in jobs]
+			def stop(self):
+				pass
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Drawer), \
+				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
+			jobs = {k: {"views": [{}]} for k in wanted}
+			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=time.monotonic() + 0.12)[:2]
+			self.assertTrue(10 <= len(done) < 60)
+			self.assertEqual((list(done), errors), (wanted[:len(done)], {}))
+			self.assertEqual(len(loop.draw_each("r-object", jobs, {}, lambda k, f: k)[0]), 60)
+
 	def test_a_scene_not_drawn_is_in_no_count(self):
 		import loop
 		names = {"a": "shapes/one", "b": "shapes/two", "c": "shapes/three"}

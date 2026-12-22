@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import http.client
 import inspect
+import itertools
 import json
 import os
 import re
@@ -43,6 +44,7 @@ import classes  # noqa: E402
 THREADS = min(8, os.cpu_count() or 1)
 # Scenes in one request to the drawing process: the next group is drawn while this one is held to the rule
 GROUP = 48
+SECONDS = float(os.environ.get("BOARD_LOOP_SECONDS", 0))  # after so long a check begins no more scenes (0: it draws them all)
 # Baselines kept: the newest, and every one of the last day, so that work begun on one can end on it (--base)
 KEEP = 3
 
@@ -339,9 +341,9 @@ class Drawer:
 					f.unlink()
 
 
-def draw_each(r_object, jobs, change, use, gui=False, ids=False):
+def draw_each(r_object, jobs, change, use, gui=False, ids=False, until=None):
 	"""Draws `jobs` ({key: job}) with one process and gives each scene's pictures to `use`(key, their folder), on threads beside the
-	drawing. A scene that fails is drawn once more. Returns (what `use` made, the errors, the scenes drawn twice, the seconds waited
+	drawing. A scene that fails is drawn once more; after `until` (time.monotonic) no more are begun. Returns (what `use` made, the errors, the scenes drawn twice, the seconds waited
 	for the graphics card, the seconds drawing)."""
 	(HOME / "pictures").mkdir(parents=True, exist_ok=True)
 	done, errors, again = {}, {}, []
@@ -364,6 +366,8 @@ def draw_each(r_object, jobs, change, use, gui=False, ids=False):
 					for i in range(0, len(left), GROUP):
 						while not owner_away():
 							time.sleep(1)
+						if until is not None and time.monotonic() > until:
+							break
 						keys = left[i:i + GROUP]
 						asked = [{**jobs[k], "out": str(Path(pictures) / k), "views": [{**jobs[k]["views"][0], "ids": ids}]} for k in keys]
 						for k, result in zip(keys, drawer.draw(asked)):
@@ -796,12 +800,13 @@ def weigher(cls=None, term=None):
 def chosen(rows, count, weights, group=None):
 	"""The scenes that show best what is worked on, the same for every change held to one baseline: from each half the ones with the most
 	pixels of the term, then of the class (`weights`, one function each), at most three of a recipe, so that none speaks for all. For a
-	group of WHOLE, its scenes."""
-	if group:
-		return [k for k, r in rows.items() if r["whole"] == group and "split" in r]
-	out = []
+	group of WHOLE, its scenes. The halves take turns and the scenes with most come first, so that a check cut short is still of both."""
+	sides = []
 	for side in ("fit", "check"):
 		some, of = [], collections.Counter()
+		if group:
+			some = sorted((k for k, r in rows.items() if r["whole"] == group and "split" in r and r["half"] == side), key=lambda k: (-rows[k]["past"], k))
+			weights = []
 		for n, weight in enumerate(weights, 1):
 			left = sorted((k for k, r in rows.items() if r["half"] == side and "split" in r and steady(r) and not r["whole"] and weight(r) and k not in some), key=lambda k: (-weight(rows[k]), k))
 			for k in left:
@@ -810,8 +815,8 @@ def chosen(rows, count, weights, group=None):
 				of[recipe(rows[k]["scene"])] += 1
 				if of[recipe(rows[k]["scene"])] <= 3:
 					some.append(k)
-		out += some
-	return out
+		sides.append(some)
+	return [k for pair in itertools.zip_longest(*sides) for k in pair if k]
 
 
 def shader_folder(folder, exe):
@@ -911,7 +916,7 @@ def cmd_check(a):
 	rows, errors, again, waited, drew = {}, {}, [], 0.0, 0.0
 	with pool_of() if any(k in base["fits"] for k in wanted) else contextlib.nullcontext() as pool:
 		for gui in (False, True):
-			got, bad, twice, w, d = draw_each(exe, {k: base["jobs"][k] for k in wanted if was[k]["gui"] == gui}, change, use, gui=gui)
+			got, bad, twice, w, d = draw_each(exe, {k: base["jobs"][k] for k in wanted if was[k]["gui"] == gui}, change, use, gui=gui, until=start + SECONDS if SECONDS else None)
 			rows.update(got)
 			errors.update(bad)
 			again += twice
@@ -919,6 +924,9 @@ def cmd_check(a):
 	settle(rows, {k: f for k, f in frames.items() if was[k]["ask"]}, cases, exe, change, base["flats"])
 	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
 	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole)
+	late = len(wanted) - len(rows) - len(errors)
+	if late:
+		print(f"CUT SHORT after {SECONDS:g} s: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first")
 	if left:
 		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and the scenes with GUI: --all has them")
 	board.log(f"loop: {len(rows)} scenes in {time.monotonic() - start - waited:.1f} s ({ready - start:.1f} s reading the board, {drew:.1f} s drawing), after {waited:.1f} s of waiting for the graphics card")
