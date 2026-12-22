@@ -326,12 +326,13 @@ pub struct ContentNames {
 	pub legacy: &'static str,
 }
 
-/// The names of the content value `name` (either of them) is on `class` or a superclass (a Texture's
-/// Decal.Texture), for every content ID the reflection database migrates to a Content property; None
-/// for any other property. In Roblox they are one value: setting `Image` sets `ImageContent`, and
-/// files read here hold the Content name alone ([`fold_content_ids`]), which r-object draws from
-/// (`props::content`).
+/// Either name of a content value on `class` or a superclass (a Texture's Decal.Texture). Files
+/// read here hold the Content name alone for IDs migrated by reflection ([`fold_content_ids`]).
+/// CharacterMesh also has three integer IDs, which can still be present under their own names.
 pub fn content_names(class: &str, name: &str) -> Option<ContentNames> {
+	if class == "CharacterMesh" {
+		return super::character::asset_names(name);
+	}
 	reading().content_ids.get(class)?.iter().find_map(|(legacy, migration)| {
 		let content = *migration.new_property_names().first()?;
 		(legacy.as_str() == name || content == name).then_some(ContentNames { content, legacy: legacy.as_str() })

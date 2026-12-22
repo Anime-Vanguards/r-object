@@ -10,7 +10,7 @@ use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::Ref;
 use serde::{Deserialize, Serialize};
 
-use super::load::Document;
+use super::load::{ContentNames, Document};
 use super::props;
 
 /// The limbs a Humanoid of each `Enum.HumanoidRigType` treats as its body.
@@ -143,9 +143,9 @@ impl Character {
 				}
 				"CharacterMesh" => {
 					let body_part = props::enum_value(child, "BodyPart", 0);
-					if let Some(mesh) = character_mesh_asset(child, "MeshContent", "MeshId") {
-						let base = character_mesh_asset(child, "BaseTextureContent", "BaseTextureId");
-						let overlay = character_mesh_asset(child, "OverlayTextureContent", "OverlayTextureId");
+					if let Some(mesh) = character_mesh_asset(child, MESH) {
+						let base = character_mesh_asset(child, BASE_TEXTURE);
+						let overlay = character_mesh_asset(child, OVERLAY_TEXTURE);
 						character.meshes.entry(body_part).or_insert(LimbMesh { mesh, base, overlay });
 					}
 				}
@@ -233,10 +233,18 @@ impl Character {
 	}
 }
 
-/// The R15 limb group a body part belongs to, from its upper part down (the head is none).
+const MESH: ContentNames = ContentNames { content: "MeshContent", legacy: "MeshId" };
+const BASE_TEXTURE: ContentNames = ContentNames { content: "BaseTextureContent", legacy: "BaseTextureId" };
+const OVERLAY_TEXTURE: ContentNames = ContentNames { content: "OverlayTextureContent", legacy: "OverlayTextureId" };
+
+/// Each integer ID and Content pair shares one value (https://create.roblox.com/docs/reference/engine/classes/CharacterMesh).
+pub(super) fn asset_names(name: &str) -> Option<ContentNames> {
+	[MESH, BASE_TEXTURE, OVERLAY_TEXTURE].into_iter().find(|names| name == names.content || name == names.legacy)
+}
+
 /// A CharacterMesh asset: its Content property, or its int64 asset id (MeshId, BaseTextureId and OverlayTextureId are int64
 /// on the class page; 0 is none).
-fn character_mesh_asset(instance: &Instance, content: &str, id: &str) -> Option<String> {
+pub(super) fn character_mesh_asset(instance: &Instance, ContentNames { content, legacy: id }: ContentNames) -> Option<String> {
 	props::content(instance, &[content]).or_else(|| match instance.properties.get(&rbx_dom_weak::ustr(id))? {
 		rbx_dom_weak::types::Variant::Int64(number) if *number > 0 => Some(format!("rbxassetid://{number}")),
 		rbx_dom_weak::types::Variant::Int32(number) if *number > 0 => Some(format!("rbxassetid://{number}")),
@@ -245,6 +253,7 @@ fn character_mesh_asset(instance: &Instance, content: &str, id: &str) -> Option<
 	})
 }
 
+/// The R15 limb group a body part belongs to, from its upper part down (the head is none).
 fn r15_group(limb: &str) -> Option<&'static [&'static str]> {
 	const GROUPS: [&[&str]; 5] = [
 		&["UpperTorso", "LowerTorso"],

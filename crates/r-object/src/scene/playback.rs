@@ -1102,7 +1102,12 @@ fn cframe_json(cframe: Affine3A) -> serde_json::Value {
 pub(super) fn authored(instance: &Instance, property: &str) -> Option<serde_json::Value> {
 	use serde_json::json;
 	if let Some(names) = super::load::content_names(instance.class.as_str(), property) {
-		return Some(json!(props::content(instance, &[names.content, names.legacy]).unwrap_or_default()));
+		let uri = if instance.class == "CharacterMesh" {
+			super::character::character_mesh_asset(instance, names)
+		} else {
+			props::content(instance, &[names.content, names.legacy])
+		};
+		return Some(json!(uri.unwrap_or_default()));
 	}
 	let number = |value: f32| nonfinite::json(value as f64);
 	let numbers = |values: &[f32]| serde_json::Value::Array(values.iter().map(|&value| number(value)).collect());
@@ -1215,6 +1220,8 @@ struct Channel {
 	property: &'static str,
 	/// The other name, set alike where the instance holds it.
 	alias: Option<&'static str>,
+	/// CharacterMesh's legacy name takes an int64 instead of a URI.
+	integer_id: bool,
 	/// The value in the file (or the class's default).
 	initial: Option<serde_json::Value>,
 	events: Vec<(f32, Event)>,
@@ -1255,7 +1262,58 @@ enum Event {
 	Tween(std::sync::Arc<Tween>),
 }
 
+/// Keep integer JSON exact even above f64's last consecutive integer. Recordings can also
+/// spell an ID as a floating-point number.
+fn character_mesh_id(value: &serde_json::Value) -> Option<i64> {
+	value.as_i64().or_else(|| {
+		let number = value.as_f64()?;
+		let range = i64::MIN as f64..-(i64::MIN as f64);
+		(value.is_f64() && range.contains(&number)).then_some(number as i64)
+	})
+}
+
 impl Channel {
+	/// Check the spelling used by the recording before the two names share one timeline.
+	fn check_asset(&self, name: &str, value: &serde_json::Value) -> Result<()> {
+		if self.integer_id && !value.is_object() {
+			if self.alias == Some(name) && (character_mesh_id(value).is_none() || value.as_f64().is_some_and(|number| number.fract() != 0.0)) {
+				bail!("playback: CharacterMesh.{name} takes an integer asset ID, got {}", shown(value));
+			}
+			if name == self.property && !value.is_string() {
+				bail!("playback: CharacterMesh.{name} takes a content URI, got {}", shown(value));
+			}
+		}
+		Ok(())
+	}
+
+	fn primary_variant(&self, value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
+		use rbx_dom_weak::types::Content;
+		if !self.integer_id {
+			return variant(value, existing);
+		}
+		if let Some(id) = character_mesh_id(value) {
+			let content = if id > 0 { Content::from_uri(format!("rbxassetid://{id}")) } else { Content::none() };
+			return Ok(Variant::Content(content));
+		}
+		variant(value, Some(&Variant::Content(Content::none())))
+	}
+
+	fn alias_variant(&self, value: &serde_json::Value, old: &Variant) -> Result<Variant> {
+		if !self.integer_id {
+			return variant(value, Some(old));
+		}
+		if let Some(id) = character_mesh_id(value) {
+			return Ok(Variant::Int64(id));
+		}
+		// A URI without a numeric ID (including a clear) must not leave the old asset as a fallback.
+		let uri = value.as_str().context("expected an asset ID or content URI")?;
+		let id = match r_object_assets::ContentId::parse(uri) {
+			Ok(r_object_assets::ContentId::Asset { id, .. }) => i64::try_from(id).unwrap_or_default(),
+			_ => 0,
+		};
+		Ok(Variant::Int64(id))
+	}
+
 	fn finalize(&mut self, grid: &[f32]) {
 		let initial = self.initial.as_ref();
 		if let Some(tween) = &self.keyframes {
@@ -2290,7 +2348,20 @@ impl StateEvents {
 				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
 				_ => authored(instance, property),
 			});
-			channels.push(Channel { referent, property, alias, initial, events: Vec::new(), keyframes: None, sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false });
+			let integer_id = alias.is_some() && instance.is_some_and(|instance| instance.class == "CharacterMesh");
+			channels.push(Channel {
+				referent,
+				property,
+				alias,
+				integer_id,
+				initial,
+				events: Vec::new(),
+				keyframes: None,
+				sorted_keyframes: Vec::new(),
+				states: Vec::new(),
+				done: 0,
+				tweens: false,
+			});
 			channels.len() - 1
 		})
 	}
@@ -2331,6 +2402,7 @@ impl StateEvents {
 					continue;
 				};
 				let index = self.channel(document, referent, name);
+				self.channels[index].check_asset(name, &value)?;
 				self.channels[index].events.push((at, Event::Set(value)));
 				if let Some(touched) = touched.as_deref_mut() {
 					touched.channels.push(index);
@@ -3417,6 +3489,11 @@ impl Playback {
 			let start = quantize(&grid, tween.at);
 			for referent in of_class(document, paths.get(&tween.target)?, tween.class.as_deref()) {
 				let index = state.channel(document, referent, &tween.property);
+				if state.channels[index].integer_id {
+					for value in tween.to.iter().chain(tween.keys.iter().map(|key| &key.value)) {
+						state.channels[index].check_asset(&tween.property, value)?;
+					}
+				}
 				if tween.keys.is_empty() {
 					state.channels[index].events.push((start, Event::Tween(tween.clone())));
 				} else {
@@ -3862,7 +3939,7 @@ impl Resolved<'_> {
 						Some(cached) => cached.clone(),
 						None => {
 							let existing = document.dom.get_by_ref(channel.referent).and_then(|instance| props::get(instance, channel.property).cloned());
-							let converted = variant(value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
+							let converted = channel.primary_variant(value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
 							// (a relative local path set is read where the document's are)
 							let converted = document.local_content(converted);
 							let _ = primary.set(converted.clone());
@@ -3876,7 +3953,7 @@ impl Resolved<'_> {
 							None => {
 								let computed = match document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias_name)).cloned()) {
 									Some(old) => {
-										let converted = variant(value, Some(&old)).with_context(|| format!("playback: {}.{alias_name}", path_of(document, channel.referent)))?;
+										let converted = channel.alias_variant(value, &old).with_context(|| format!("playback: {}.{alias_name}", path_of(document, channel.referent)))?;
 										Some(document.local_content(converted))
 									}
 									None => None,
@@ -3896,7 +3973,7 @@ impl Resolved<'_> {
 				continue;
 			};
 			let existing = document.dom.get_by_ref(channel.referent).and_then(|instance| props::get(instance, channel.property).cloned());
-			let converted = variant(&value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
+			let converted = channel.primary_variant(&value, existing.as_ref()).with_context(|| format!("playback: {}.{}", path_of(document, channel.referent), channel.property))?;
 			// (a relative local path set is read where the document's are)
 			let converted = document.local_content(converted);
 			undo.set(document, channel.referent, channel.property, converted);
@@ -3904,7 +3981,7 @@ impl Resolved<'_> {
 			if let Some(alias) = channel.alias
 				&& let Some(old) = document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias)).cloned())
 			{
-				let converted = variant(&value, Some(&old)).with_context(|| format!("playback: {}.{alias}", path_of(document, channel.referent)))?;
+				let converted = channel.alias_variant(&value, &old).with_context(|| format!("playback: {}.{alias}", path_of(document, channel.referent)))?;
 				let converted = document.local_content(converted);
 				undo.set(document, channel.referent, alias, converted);
 			}
@@ -5812,6 +5889,121 @@ mod tests {
 		assert_eq!(after, before);
 	}
 
+	fn character_mesh_rig(ids: bool) -> (Document, Ref) {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Content, Enum};
+		let mut model = ModelBuilder::new("Rig");
+		let root = model.model;
+		model.child(root, InstanceBuilder::new("Humanoid"));
+		let mesh = InstanceBuilder::new("CharacterMesh").with_name("Look").with_property("BodyPart", Enum::from_u32(1));
+		let mesh = if ids {
+			mesh.with_property("MeshId", 11i64).with_property("BaseTextureId", 12i64).with_property("OverlayTextureId", 13i64)
+		} else {
+			mesh.with_property("MeshContent", Content::from_uri("rbxassetid://11"))
+				.with_property("BaseTextureContent", Content::from_uri("rbxassetid://12"))
+				.with_property("OverlayTextureContent", Content::from_uri("rbxassetid://13"))
+		};
+		let look = model.child(root, mesh);
+		model.part(&PartSpec { name: "Torso".into(), size: Vec3::new(2.0, 2.0, 1.0), ..Default::default() });
+		(model.into_document(), look)
+	}
+
+	fn check_character_mesh(document: &Document, mesh_id: i64, texture_id: Option<i64>) {
+		let scene = crate::scene::extract::extract(document);
+		let torso = scene.parts.iter().find(|part| part.path.ends_with("Torso")).unwrap();
+		let uri = |id| format!("rbxassetid://{id}");
+		assert!(matches!(&torso.geometry, crate::scene::Geometry::MeshPart { mesh, .. } if mesh == &uri(mesh_id)));
+		assert_eq!(torso.texture, texture_id.map(uri));
+	}
+
+	/// CharacterMesh.MeshContent and BaseTextureContent: "the two stay in sync." For OverlayTextureContent,
+	/// "Setting either OverlayTextureContent or Class.CharacterMesh.OverlayTextureId updates the other".
+	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/CharacterMesh
+	#[test]
+	fn character_mesh_ids_and_content_share_the_r6_limbs_timeline() {
+		use serde_json::json;
+		let set = |at: f32, property: &str, value| Action { at, target: "Rig.Look".into(), set: [(property.to_string(), value)].into(), ..Default::default() };
+		let large = 9_007_199_254_740_993i64;
+		let playback = Playback {
+			actions: vec![
+				set(0.1, "MeshId", json!(large)),
+				set(0.1, "BaseTextureId", json!(22)),
+				set(0.1, "OverlayTextureId", json!(0)),
+				set(0.2, "MeshContent", json!("rbxassetid://31")),
+				set(0.2, "OverlayTextureContent", json!("rbxassetid://33")),
+				set(0.3, "OverlayTextureContent", json!("")),
+				set(0.4, "BaseTextureContent", json!("")),
+				set(0.5, "MeshId", json!({"initial": true})),
+				set(0.5, "BaseTextureContent", json!({"initial": true})),
+			],
+			..Default::default()
+		};
+		for ids in [false, true] {
+			let (mut document, look) = character_mesh_rig(ids);
+			for (time, mesh, texture) in [(0.15, large, Some(22)), (0.25, 31, Some(33)), (0.35, 31, Some(22)), (0.45, 31, None), (0.55, 11, Some(12))] {
+				let undo = state_at(&playback, &mut document, time);
+				check_character_mesh(&document, mesh, texture);
+				let props = &document.dom.get_by_ref(look).unwrap().properties;
+				let Some(Variant::Content(content)) = props.get(&rbx_dom_weak::ustr("MeshContent")) else { panic!("missing MeshContent") };
+				assert_eq!(content.as_uri(), Some(format!("rbxassetid://{mesh}").as_str()));
+				if ids {
+					assert_eq!(props.get(&rbx_dom_weak::ustr("MeshId")), Some(&Variant::Int64(mesh)));
+				}
+				undo.restore(&mut document);
+				check_character_mesh(&document, 11, Some(13));
+			}
+		}
+	}
+
+	#[test]
+	fn character_mesh_ids_and_content_keep_their_types() {
+		use serde_json::json;
+		let (document, _) = character_mesh_rig(false);
+		for (name, value) in [("MeshContent", json!(42)), ("MeshId", json!("rbxassetid://42")), ("BaseTextureId", json!(u64::MAX)), ("OverlayTextureId", json!(1.5))] {
+			let action = Action { target: "Rig.Look".into(), set: [(name.to_string(), value)].into(), ..Default::default() };
+			let playback = Playback { actions: vec![action], ..Default::default() };
+			assert!(playback.resolve(&document).is_err(), "{name}");
+		}
+	}
+
+	/// CharacterMesh.OverlayTextureContent: "both reflect the same texture."
+	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/CharacterMesh
+	#[test]
+	fn character_mesh_keys_and_live_changes_update_both_names() {
+		use serde_json::json;
+		let (mut document, look) = character_mesh_rig(true);
+		let keys = Playback {
+			tweens: vec![Tween {
+				target: "Rig.Look".into(),
+				property: "OverlayTextureContent".into(),
+				keys: vec![TweenKey { at: 0.0, value: json!(""), ..Default::default() }],
+				..Default::default()
+			}],
+			..Default::default()
+		};
+		let undo = state_at(&keys, &mut document, 0.0);
+		check_character_mesh(&document, 11, Some(12));
+		undo.restore(&mut document);
+
+		let mut playback = Playback { frames: Some(vec![0.0]), ..Default::default() };
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.0, false, false).unwrap();
+		for (at, name, value, id) in [(0.1, "OverlayTextureContent", json!("rbxassetid://23"), 23), (0.2, "OverlayTextureId", json!(0), 0)] {
+			playback.frames.as_mut().unwrap().push(at);
+			playback.actions.push(Action { at, target: "Rig.Look".into(), set: [(name.to_string(), value)].into(), ..Default::default() });
+			overlay.switch_to_file(&mut document);
+			let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			check_character_mesh(&document, 11, Some(if id == 0 { 12 } else { id }));
+			let props = &document.dom.get_by_ref(look).unwrap().properties;
+			assert_eq!(props.get(&rbx_dom_weak::ustr("OverlayTextureId")), Some(&Variant::Int64(id)));
+		}
+		overlay.switch_to_file(&mut document);
+		check_character_mesh(&document, 11, Some(13));
+	}
+
 	#[test]
 	fn material_properties_play_back_under_either_name() {
 		use rbx_dom_weak::{InstanceBuilder, WeakDom, ustr};
@@ -7082,7 +7274,7 @@ mod tests {
 			],
 			..Default::default()
 		};
-		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: Some(std::sync::Arc::new(tween.clone())), sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
+		let mut key_channel = Channel { referent: Ref::none(), property: "Transparency", alias: None, integer_id: false, initial: Some(serde_json::json!(0.0)), events: Vec::new(), keyframes: Some(std::sync::Arc::new(tween.clone())), sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false };
 		key_channel.finalize(&[]);
 		for step in -2..=24 {
 			let t = step as f32 * 0.05;

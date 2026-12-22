@@ -22,7 +22,7 @@ use rbx_dom_weak::types::{Ref, Variant};
 
 use super::{
 	Action, Channel, ChannelState, Document, Emit, Event, Movers, Mover, PathCache, Paths, Playback, PreparedViewer, Resolved, StateEvents, StateTouched, Timeline, TimelineSink, Track, TrailAnchor, Burst,
-	descendants, effect_events, file_timeline, masked, path_key, props, quantize, reach_terms, rest_cframe, track_key, variant, world_runs, world_spans,
+	descendants, effect_events, file_timeline, masked, path_key, props, quantize, reach_terms, rest_cframe, track_key, world_runs, world_spans,
 };
 
 /// What a live scene's resolution keeps beside its own fields ([`Resolved::live`]).
@@ -2070,7 +2070,7 @@ fn channel_value(document: &Document, channel: &Channel, time: f32, existing: Op
 			let converted = match primary.get() {
 				Some(cached) => cached.clone(),
 				None => {
-					let converted = variant(value, existing).map_err(|error| error.context(format!("playback: {}", channel.property)))?;
+					let converted = channel.primary_variant(value, existing).map_err(|error| error.context(format!("playback: {}", channel.property)))?;
 					let converted = document.local_content(converted);
 					let _ = primary.set(converted.clone());
 					converted
@@ -2082,7 +2082,7 @@ fn channel_value(document: &Document, channel: &Channel, time: f32, existing: Op
 	let Some(value) = channel.at(time) else {
 		return Ok(None);
 	};
-	let converted = variant(&value, existing).map_err(|error| error.context(format!("playback: {}", channel.property)))?;
+	let converted = channel.primary_variant(&value, existing).map_err(|error| error.context(format!("playback: {}", channel.property)))?;
 	Ok(Some(document.local_content(converted)))
 }
 
@@ -2104,7 +2104,7 @@ fn alias_value(document: &Document, channel: &Channel, time: f32, old: &Variant)
 			let converted = match alias.get() {
 				Some(cached) => cached.clone(),
 				None => {
-					let computed = Some(document.local_content(variant(value, Some(old))?));
+					let computed = Some(document.local_content(channel.alias_variant(value, old)?));
 					let _ = alias.set(computed.clone());
 					computed
 				}
@@ -2115,7 +2115,7 @@ fn alias_value(document: &Document, channel: &Channel, time: f32, old: &Variant)
 	let Some(value) = channel.at(time) else {
 		return Ok(None);
 	};
-	Ok(Some(document.local_content(variant(&value, Some(old))?)))
+	Ok(Some(document.local_content(channel.alias_variant(&value, old)?)))
 }
 
 /// Adds an instance's mover as [`Resolved::apply_state`] finds it, if it has one.
