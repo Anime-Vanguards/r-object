@@ -356,6 +356,8 @@ const TEX_NORMAL_RG: u32 = 131072u;
 const TEX_WANG: u32 = 262144u;
 // a FileMesh's vertex colours tint the part's colour (MeshParts)
 const TEX_VERTEX_TINT: u32 = 524288u;
+// Part.Reflectance masked by a MaterialVariant or SurfaceAppearance metalness map
+const TEX_CUSTOM_METAL_MASK: u32 = 1048576u;
 // a decal on a Ball or Cylinder: through the uv of the primitive's face it names, on that face alone
 const TEX_DECAL_FACE_ONLY: u32 = 4194304u;
 // a MeshPart in a ViewportFrame: its FileMesh's vertex alpha is the frame image's alpha (render::guis

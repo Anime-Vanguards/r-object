@@ -989,3 +989,5 @@ fn a_pixelated_surface_appearance_keeps_its_pixels() {
 	}
 	assert!(between(&shot) <= 2);
 }
+
+mod mapped_reflections;

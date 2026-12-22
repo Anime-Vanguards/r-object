@@ -1522,6 +1522,7 @@ const TEX_DECAL_CENTERED: u32 = 65536;
 const TEX_NORMAL_RG: u32 = 131072;
 const TEX_WANG: u32 = 262144;
 const TEX_VERTEX_TINT: u32 = 524288;
+const TEX_CUSTOM_METAL_MASK: u32 = 1048576;
 const TEX_DECAL_FACE_ONLY: u32 = 4194304;
 const TEX_VERTEX_ALPHA: u32 = 8388608;
 const TEX_DECAL_BIND: u32 = 16777216;
@@ -7741,6 +7742,9 @@ impl Renderer {
 			// most built-in materials show none either (materials::shows_reflectance); one drawn through a MaterialVariant keeps it, not
 			// measured
 			let reflectance = if part.texture.is_some() || (!varied && !materials::shows_reflectance(part.material)) { 0.0 } else { part.reflectance };
+			if reflectance > 0.0 && flags & TEX_METALNESS != 0 && (varied || part.surface_appearance.is_some()) {
+				flags |= TEX_CUSTOM_METAL_MASK;
+			}
 			let index = instances.len() as u32;
 			let specular = specular_params(&params);
 			instances.push(InstanceData {

@@ -2514,3 +2514,6 @@ fn a_2022_forcefield_displays_its_textures_range_from_dark_to_light() {
 fn a_pre_2022_forcefield_displays_its_textures_range_from_dark_to_light() {
 	displays_its_textures_range(false);
 }
+
+mod mapped_reflections;
+mod mirror_scope;
