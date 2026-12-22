@@ -242,6 +242,8 @@ mod recorded_post_tests;
 #[cfg(test)]
 mod recorded_sky_tests;
 #[cfg(test)]
+mod kept_skies;
+#[cfg(test)]
 mod recorded_scenes;
 #[cfg(test)]
 mod recorded_adornments_tests;
@@ -2193,12 +2195,22 @@ fn build_specular_chain(source: &CubeImage, haze: Option<&environment::Atmospher
 	while base.size > 128 {
 		base = base.downsample();
 	}
+	let haze = haze.map(|hazed| hazed.haze_cube(base.size));
+	let make = || filtered_chain(&base, haze.as_ref(), levels);
+	#[cfg(test)]
+	return kept_skies::chain(&base, haze.as_ref(), levels, make);
+	#[cfg(not(test))]
+	make()
+}
+
+/// The chain filtered from `base`, its alpha from `haze` filtered as it is.
+fn filtered_chain(base: &CubeImage, haze: Option<&CubeImage>, levels: u32) -> SpecularChain {
 	let (chain, shares) = match haze {
-		Some(hazed) => {
-			let [chain, shares] = environment::prefilter_specular_all([&base, &hazed.haze_cube(base.size)], levels);
+		Some(haze) => {
+			let [chain, shares] = environment::prefilter_specular_all([base, haze], levels);
 			(chain, Some(shares))
 		}
-		None => (environment::prefilter_specular(&base, levels), None),
+		None => (environment::prefilter_specular(base, levels), None),
 	};
 	let packed = chain
 		.iter()
