@@ -344,7 +344,6 @@ fn recorded_blureffect_size_56() {
 /// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
 /// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
 /// Recording: 3d-light/audit-bloomeffect-bloomeffect-intensity-0-4/2026-12-17-231901-834dfa (repeat 1).
-#[ignore = "known failing: 2 of 9 points differ: [-8.57, 0, -0.5]: [164.2, 164.2, 160.8], Studio [162.0, 162.0, 160.2]; [-8.87, 0, -0.5]: [80.0, 80.0, 77.2], Studio [77.0, 77.0, 75.2]"]
 #[test]
 fn recorded_bloomeffect_intensity_0_4() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
@@ -367,7 +366,6 @@ fn recorded_bloomeffect_intensity_0_4() {
 /// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
 /// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
 /// Recording: 3d-light/audit-bloomeffect-bloomeffect-intensity-3/2026-12-17-231946-467147 (repeat 1).
-#[ignore = "known failing: 4 of 9 points differ: [-8.87, 0, -0.5]: [219.2, 219.2, 217.2], Studio [216.2, 216.2, 214.0]; [-9.27, 0, -0.5]: [122.2, 122.2, 119.2], Studio [119.8, 119.8, 115.2]; [4, 3.4, -0.5]: [129.1, 129.1, 125.3], Studio [124.4, 12"]
 #[test]
 fn recorded_bloomeffect_intensity_3() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
@@ -436,7 +434,6 @@ fn recorded_bloomeffect_size_56() {
 /// bar hides it; wall 2.5 studs left of where the white bar hides it; wall 0.4 studs above the white cube; wall 0.9 studs
 /// above the white cube; wall 0.4 studs below the orange cube; wall 0.9 studs below the orange cube.
 /// Recording: 3d-light/audit-bloomeffect-bloomeffect-threshold-0-5/2026-12-17-232215-113bbf (repeat 1).
-#[ignore = "known failing: 3 of 9 points differ: [-8.87, 0, -0.5]: [159.2, 159.2, 155.0], Studio [154.5, 154.5, 152.2]; [4, 3.4, -0.5]: [67.1, 67.1, 64.2], Studio [64.6, 64.6, 62.4]; [9, -3.4, -0.5]: [70.6, 14.2, 0.0], Studio [68.2, 13.4, 0.0]"]
 #[test]
 fn recorded_bloomeffect_threshold_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(0.0, 0.0, 0.0).into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into()), ("ClockTime", 0.0f32.into())];
