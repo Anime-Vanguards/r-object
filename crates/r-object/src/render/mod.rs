@@ -13466,45 +13466,6 @@ mod lighting_style_tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
-	/// A SurfaceLight lights its own face, as a Roblox client does (lights.wgsl `local_light_share`; the scene board's
-	/// lights/surface-face-Top: a grey plate's face 231 under its own light, 3 in r-object before): at night a plate whose top
-	/// face carries the light reads as the same plate lit straight down by a like face a stud above it, and its unlit
-	/// side stays dark.
-	#[test]
-	fn a_surface_light_lights_its_own_face() {
-		let state = std::env::temp_dir().join(format!("r-object-surface-own-face-test-{}", std::process::id()));
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		// NormalId: Top 1, Bottom 4
-		let light = |face: u32| rbx_dom_weak::InstanceBuilder::new("SurfaceLight").with_property("Face", rbx_dom_weak::types::Enum::from_u32(face)).with_property("Angle", 90.0f32).with_property("Range", 10.0f32).with_property("Brightness", 1.0f32);
-		let scene = |own: bool| {
-			let mut model = ModelBuilder::new("Own");
-			let plate = model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::ZERO), size: Vec3::new(4.0, 0.4, 4.0), color: [160; 3], material: 272, cast_shadow: false, ..Default::default() });
-			if own {
-				model.child(plate, light(1));
-			} else {
-				let above = model.part(&PartSpec { name: "Above".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 1.3, 0.0)), size: Vec3::new(4.0, 0.2, 4.0), transparency: 1.0, cast_shadow: false, ..Default::default() });
-				model.child(above, light(4));
-			}
-			let mut scene = crate::scene::extract::extract(&model.into_document());
-			let environment = &mut scene.environment;
-			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
-			scene
-		};
-		// the top face's middle and the side facing the camera, from above and in front
-		let view = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0, 12.0, -16.0], target, fov: 0.5 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-		let level = |image: &ViewImage| image.rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / (image.rgba.len() / 4) as f32;
-		let (own, _) = renderer.render(&scene(true), &[view([0.0, 0.2, 0.0]), view([0.0, 0.0, -2.0])]).unwrap();
-		let (lit, _) = renderer.render(&scene(false), &[view([0.0, 0.2, 0.0])]).unwrap();
-		let (face, side, straight) = (level(&own[0]), level(&own[1]), level(&lit[0]));
-		assert!(straight > 60.0, "the plate lit from a stud above: {straight}");
-		assert!((face - straight).abs() <= 1.0, "the plate's face under its own light {face}, lit from above {straight}");
-		assert!(side < 3.0, "its side, behind the face's plane: {side}");
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
 	/// A white cube on a white floor under Ambient alone, seen straight down. The light-grid
 	/// fixture's "contacts" in the engine (0.747): LightingStyle Soft darkens it by 0.874 of Realistic's darkening.
 	#[test]

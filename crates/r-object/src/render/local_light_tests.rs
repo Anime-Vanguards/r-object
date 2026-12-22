@@ -185,3 +185,25 @@ fn a_surface_light_shines_from_a_little_behind_its_face() {
 		assert!((ring - studio).abs() <= 5.5, "{out} studs out the floor is {ring}, Studio's {studio}");
 	}
 }
+
+/// A SurfaceLight's own face takes it from behind (lights.wgsl `local_light_share`): no highlight, and the more Fresnel's loss the straighter the
+/// face is seen. A plate of 0.8 grey, 4 x 1 x 3 studs, turned 25 degrees, reads 187, 184 and 181 along its lit face in Studio (0.751, quality 21)
+/// seen from (7, 6, 9), where r-object drew 203, 204 and 206 with the light before the face; what r-object is still brighter by, up to 4, grows
+/// with that loss.
+#[test]
+fn a_surface_light_lights_its_own_face_from_behind() {
+	let views = Views::new();
+	let scene = on_a_floor(&views, |model| {
+		let place = Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)) * Affine3A::from_rotation_y(25f32.to_radians());
+		let plate = model.part(&PartSpec { name: "Plate".into(), cframe: place, size: Vec3::new(4.0, 1.0, 3.0), color: [204; 3], material: 272, ..Default::default() });
+		model.child(plate, surface_light(2, 90.0).with_property("Range", 8.0f32));
+	});
+	let eye = Vec3::new(7.0, 6.0, 9.0);
+	for (point, studio) in [(Vec3::new(-0.726, 2.0, 1.993), 187.4), (Vec3::new(0.634, 2.0, 1.359), 183.9), (Vec3::new(1.993, 2.0, 0.726), 181.0)] {
+		let level = views.level(&scene, eye, point);
+		assert!((level - studio).abs() <= 5.0, "the face at {point} is {level}, Studio's {studio}");
+	}
+	// its sides, behind the face's plane, stay dark
+	let side = views.level(&scene, eye, Vec3::new(1.812, 2.0, -0.845) + Vec3::new(0.0, 0.2, 0.0));
+	assert!(side < 15.0, "the plate's side is {side}");
+}

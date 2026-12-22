@@ -379,8 +379,9 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		source += light.up.xyz * clamp(across.y, -light.up.w, light.up.w);
 		source -= light.direction.xyz * SURFACE_LIGHT_BEHIND;
 		straight = abs(across.x) <= light.right.w && abs(across.y) <= light.up.w && dot(offset, light.direction.xyz) > 0.0;
-		// its own face takes the light whole, as a point straight ahead of it at no distance does: a Roblox client lights
-		// it (0.747, the scene board's lights/surface-face-Top: a grey plate's face 231 under its own light of Brightness
+		// its own face takes the light whole and from behind, where the light shines from: no highlight, and Fresnel's loss as for a light far
+		// under a wrapped surface (Studio, 0.751, quality 21: a plate of 0.8 grey reads 187, 184 and 181 along its lit face, where a light before
+		// it gave 203, 204 and 206). A Roblox client lights it (0.747, the scene board's lights/surface-face-Top: a grey plate's face 231 under its own light of Brightness
 		// 3, where r-object drew it 3; lighting-style/night-*-Realistic: a wall green-yellow under its green SurfaceLight and
 		// an orange lamp, orange in r-object), whatever its Angle, Shadows, Range or Brightness (notes/render.md "Local
 		// lights"), where the face's nearest point is the point itself and left the light no direction. Its shadow and
@@ -389,8 +390,9 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		let inside = abs(across.x) <= light.right.w + SURFACE_LIGHT_ON_FACE && abs(across.y) <= light.up.w + SURFACE_LIGHT_ON_FACE;
 		if (surface_light_own_face() && on_plane && inside) {
 			if (light.color.w > 0.0) {
-				share.l = light.direction.xyz;
+				share.l = -light.direction.xyz;
 				share.radiance = light.color.xyz * light_fade(0.0, light.color.w);
+				share.wrap = sqrt(light.right.w * light.up.w) / SURFACE_LIGHT_BEHIND;
 			}
 			return share;
 		}
