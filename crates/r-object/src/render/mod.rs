@@ -202,6 +202,8 @@ mod mobile_tests;
 #[cfg(test)]
 mod local_light_tests;
 #[cfg(test)]
+mod surface_light_tests;
+#[cfg(test)]
 mod sun_shadow_tests;
 #[cfg(test)]
 mod surface_rule_tests;
@@ -2427,6 +2429,9 @@ pub struct Renderer {
 	sky_blocks: bool,
 	/// Draws with the lean mobile shaders where they cover a view ([`mobile_fast_from_env`]), on the legacy path
 	mobile_fast: bool,
+	/// Whether a SurfaceLight lights its own face ([`surface_light_own_face`]), which a test can turn off
+	/// ([`Renderer::without_surface_light_own_face`])
+	surface_light_own_face: bool,
 }
 
 struct CachedCostMesh {
@@ -3877,6 +3882,13 @@ impl Renderer {
 		self
 	}
 
+	/// This renderer drawing as with `R_OBJECT_NO_SURFACE_LIGHT_OWN_FACE` set, which a process reads once.
+	#[cfg(test)]
+	pub(crate) fn without_surface_light_own_face(mut self) -> Self {
+		self.surface_light_own_face = false;
+		self
+	}
+
 	pub fn new(gpu: Arc<Gpu>, assets: r_object_assets::Assets) -> Result<Self> {
 		r_object_assets::set_stand_ins(own_art::file);
 		Self::new_with_prewarm(gpu, assets, None)
@@ -4164,6 +4176,7 @@ impl Renderer {
 			assets,
 			stream: None,
 			mobile_fast: mobile_fast_from_env(),
+			surface_light_own_face: surface_light_own_face(),
 			inner: Arc::new(RendererInner {
 				pipelines,
 				defaults,
@@ -4376,13 +4389,13 @@ impl Renderer {
 	/// A view of this renderer sharing the GPU device, pipelines and every GPU cache, using `assets`
 	/// for asset lookups (e.g. an offline handle on one shared render service).
 	pub fn with_assets(&self, assets: r_object_assets::Assets) -> Self {
-		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None, sky_blocks: self.sky_blocks, mobile_fast: self.mobile_fast }
+		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None, sky_blocks: self.sky_blocks, mobile_fast: self.mobile_fast, surface_light_own_face: self.surface_light_own_face }
 	}
 
 	/// This renderer drawing with the lean mobile shaders or without them, whatever `R_OBJECT_MOBILE_FAST` says: its
 	/// pipelines and caches shared.
 	pub fn with_mobile_fast(&self, mobile_fast: bool) -> Self {
-		Self { gpu: self.gpu.clone(), assets: self.assets.clone(), inner: self.inner.clone(), stream: self.stream.clone(), sky_blocks: self.sky_blocks, mobile_fast }
+		Self { gpu: self.gpu.clone(), assets: self.assets.clone(), inner: self.inner.clone(), stream: self.stream.clone(), sky_blocks: self.sky_blocks, mobile_fast, surface_light_own_face: self.surface_light_own_face }
 	}
 
 	/// A texture a view handed out ([`ViewRequest::texture`]) that its holder is done with: a later
@@ -9331,7 +9344,7 @@ impl Renderer {
 		// frame's (mesh.wgsl fs_glass)
 		let framed = environment.viewport.is_some();
 		frame.counts[3] = u32::from(soft) | u32::from(environment.soft_lighting()) << 1 | u32::from(!quality.glass_refraction || framed) << 2 | u32::from(framed) << 3
-			| u32::from(surface_light_own_face()) << 4;
+			| u32::from(self.surface_light_own_face) << 4;
 		if (far_start, far_end) != (LOCAL_LIGHT_FAR_START, LOCAL_LIGHT_FAR_END) {
 			frame.local_light_far = [far_start, far_end, 0.0, 0.0];
 		}
@@ -13477,42 +13490,44 @@ mod lighting_style_tests {
 		let _ = std::fs::remove_dir_all(&state);
 	}
 
-	/// A SurfaceLight lights its own face, as a Roblox client does (lights.wgsl `local_light_share`; the scene board's
-	/// lights/surface-face-Top: a grey plate's face 231 under its own light, 3 in r-object before): at night a plate whose top
-	/// face carries the light reads as the same plate lit straight down by a like face a stud above it, and its unlit
-	/// side stays dark.
+	/// With `R_OBJECT_NO_SURFACE_LIGHT_OWN_FACE` a SurfaceLight leaves its own face as dark as with no light, though it shines from behind it
+	/// (lights.wgsl SURFACE_LIGHT_BEHIND), and nothing else changes: the floor a quarter of a stud under the face is lit from behind the face either
+	/// way, 0.3 studs out 116 of 255 where a light shining from the face itself gives 108. The same on the legacy path, where a phone draws.
 	#[test]
-	fn a_surface_light_lights_its_own_face() {
+	fn a_surface_light_s_own_face_can_stay_unlit() {
 		let state = std::env::temp_dir().join(format!("r-object-surface-own-face-test-{}", std::process::id()));
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		// NormalId: Top 1, Bottom 4
-		let light = |face: u32| rbx_dom_weak::InstanceBuilder::new("SurfaceLight").with_property("Face", rbx_dom_weak::types::Enum::from_u32(face)).with_property("Angle", 90.0f32).with_property("Range", 10.0f32).with_property("Brightness", 1.0f32);
-		let scene = |own: bool| {
+		let assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let renderer = || Renderer::new(crate::render::test_gpu(), assets()).expect("a renderer");
+		let (lit, unlit) = (renderer(), renderer().without_surface_light_own_face());
+		let scene = |brightness: f32| {
 			let mut model = ModelBuilder::new("Own");
-			let plate = model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::ZERO), size: Vec3::new(4.0, 0.4, 4.0), color: [160; 3], material: 272, cast_shadow: false, ..Default::default() });
-			if own {
-				model.child(plate, light(1));
-			} else {
-				let above = model.part(&PartSpec { name: "Above".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 1.3, 0.0)), size: Vec3::new(4.0, 0.2, 4.0), transparency: 1.0, cast_shadow: false, ..Default::default() });
-				model.child(above, light(4));
-			}
+			model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(20.0, 1.0, 20.0), color: [204; 3], material: 272, ..Default::default() });
+			let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.4, 0.0)), size: Vec3::splat(0.3), color: [204; 3], material: 272, cast_shadow: false, ..Default::default() });
+			// NormalId: Bottom 4
+			model.child(lamp, rbx_dom_weak::InstanceBuilder::new("SurfaceLight").with_property("Face", rbx_dom_weak::types::Enum::from_u32(4)).with_property("Angle", 90.0f32).with_property("Range", 14.0f32).with_property("Brightness", brightness).with_property("Shadows", false));
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			let environment = &mut scene.environment;
-			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::splat(0.1), Vec3::ZERO, 0.0, 0.0, 0.0);
 			scene
 		};
-		// the top face's middle and the side facing the camera, from above and in front
-		let view = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0, 12.0, -16.0], target, fov: 0.5 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-		let level = |image: &ViewImage| image.rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / (image.rgba.len() / 4) as f32;
-		let (own, _) = renderer.render(&scene(true), &[view([0.0, 0.2, 0.0]), view([0.0, 0.0, -2.0])]).unwrap();
-		let (lit, _) = renderer.render(&scene(false), &[view([0.0, 0.2, 0.0])]).unwrap();
-		let (face, side, straight) = (level(&own[0]), level(&own[1]), level(&lit[0]));
-		assert!(straight > 60.0, "the plate lit from a stud above: {straight}");
-		assert!((face - straight).abs() <= 1.0, "the plate's face under its own light {face}, lit from above {straight}");
-		assert!(side < 3.0, "its side, behind the face's plane: {side}");
-		drop(renderer);
+		// the face from under it, and the floor 0.3 studs from under its middle
+		let view = |eye: [f32; 3], target: [f32; 3]| ViewRequest { width: 8, height: 8, camera: CameraSpec::LookAt { eye, target, fov: 0.5 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let views = [view([0.4, 0.05, 0.3], [0.0, 0.25, 0.0]), view([0.01, 3.0, 0.0], [0.3, 0.0, 0.0])];
+		let draw = |renderer: &Renderer, brightness: f32| -> [f32; 2] {
+			let (images, _) = renderer.render(&scene(brightness), &views).unwrap();
+			[0, 1].map(|index| images[index].rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / 64.0)
+		};
+		for mobile_fast in [false, true] {
+			let (lit, unlit) = (lit.with_mobile_fast(mobile_fast), unlit.with_mobile_fast(mobile_fast));
+			let [face, floor] = draw(&lit, 1.0);
+			let [dark_face, same_floor] = draw(&unlit, 1.0);
+			let [no_light, _] = draw(&unlit, 0.0);
+			assert!(face > no_light + 100.0, "the face under its own light: {face}, with no light {no_light}");
+			assert_eq!(dark_face, no_light, "the face its own light leaves unlit, and with no light (mobile {mobile_fast})");
+			assert_eq!(same_floor, floor, "the floor under the face, with the face unlit and lit (mobile {mobile_fast})");
+			assert!(floor > 112.0, "the floor under the face, lit from behind the face: {floor} (mobile {mobile_fast})");
+		}
+		drop((lit, unlit));
 		let _ = std::fs::remove_dir_all(&state);
 	}
 

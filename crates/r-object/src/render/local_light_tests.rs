@@ -6,13 +6,13 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::Color3;
 
-struct Views {
+pub(super) struct Views {
 	renderer: Renderer,
 	state: std::path::PathBuf,
 }
 
 impl Views {
-	fn new() -> Self {
+	pub(super) fn new() -> Self {
 		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		let state = std::env::temp_dir().join(format!("r-object-local-light-test-{}-{id}", std::process::id()));
@@ -23,7 +23,7 @@ impl Views {
 	}
 
 	/// A Sky of one colour of the test's own (no Roblox install needed), no sun or moon drawn
-	fn sky(&self) -> crate::scene::environment::Sky {
+	pub(super) fn sky(&self) -> crate::scene::environment::Sky {
 		let path = self.state.join("sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
 		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
@@ -31,7 +31,7 @@ impl Views {
 	}
 
 	/// The mean level (0-255) of the pixels round `point` seen from `eye`, in a view a degree wide
-	fn level(&self, scene: &Scene, eye: Vec3, point: Vec3) -> f32 {
+	pub(super) fn level(&self, scene: &Scene, eye: Vec3, point: Vec3) -> f32 {
 		let view = ViewRequest { width: 8, height: 8, camera: CameraSpec::LookAt { eye: eye.to_array(), target: point.to_array(), fov: 0.2 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 		let (images, _) = self.renderer.render(scene, &[view]).unwrap();
 		let image = &images[0];
