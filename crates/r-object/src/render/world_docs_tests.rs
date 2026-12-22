@@ -1457,16 +1457,27 @@ fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas_with_plain_frames() {
 #[test]
 fn a_surface_guis_z_offset_layers_it_without_lifting_it_with_plain_frames() {
 	let studio = Studio::without_an_install("world-z-offset");
-	let blue_over = |orange: f32, blue: f32| {
+	let blue_over = |orange: f32, blue: f32, on_top: bool| {
 		let mut model = ModelBuilder::new("Docs");
 		let board = model.part(&PartSpec { name: "Board".into(), size: Vec3::new(3.0, 3.0, 0.5), color: [0; 3], ..Default::default() });
 		for (offset, color) in [(orange, ORANGE), (blue, [0, 0, 255])] {
-			model.child(board, InstanceBuilder::new("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ZOffset", offset).with_child(frame(color, udim2(1.0, 0, 1.0, 0))));
+			model.child(
+				board,
+				InstanceBuilder::new("SurfaceGui")
+					.with_property("LightInfluence", 0.0f32)
+					.with_property("AlwaysOnTop", on_top)
+					.with_property("ZOffset", offset)
+					.with_child(frame(color, udim2(1.0, 0, 1.0, 0))),
+			);
 		}
-		let [r, _, b] = view(&studio, &in_the_dark(model), FRONT).middle();
+		let pixel @ [r, _, b] = view(&studio, &in_the_dark(model), FRONT).middle();
+		assert!(bright(pixel), "expected a panel, got {pixel:?}");
 		b > r
 	};
-	assert_ne!(blue_over(1.0, 0.0), blue_over(0.0, 1.0), "the offsets pick which is over the other");
+	for on_top in [false, true] {
+		assert!(!blue_over(1.0, 0.0, on_top), "orange over blue, AlwaysOnTop {on_top}");
+		assert!(blue_over(0.0, 1.0, on_top), "blue over orange, AlwaysOnTop {on_top}");
+	}
 	let from_the_side = |offset: f32| {
 		let surface = gui("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ZOffset", offset);
 		view(&studio, &in_the_dark(boarded("SurfaceGui", surface)), Quat::from_rotation_y(-1.2) * FRONT).0

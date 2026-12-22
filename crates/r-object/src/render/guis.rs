@@ -820,7 +820,8 @@ pub(super) struct GuiDraw {
 	normal: Vec3,
 	params: [f32; 4],
 	/// The point it sorts by among transparent geometry, and how many studs its place in that order
-	/// moves towards the camera from there (a SurfaceGui's [`surface_sort_offset`]).
+	/// moves towards the camera from there (a SurfaceGui's [`surface_sort_offset`]). In the overlay
+	/// pass, only the ZOffset itself breaks ties between panels at the same depth.
 	pub center: Vec3,
 	pub sort_offset: f32,
 	/// AlwaysOnTop: in the layer over the finished image.
@@ -1107,6 +1108,8 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 	let right = Vec3::from(camera.world.x_axis).normalize_or(Vec3::X);
 	let up = Vec3::from(camera.world.y_axis).normalize_or(Vec3::Y);
 	let back = Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z);
+	// MaxDistance is measured from the camera's position, even when the projection uses a distant eye.
+	let stand = camera.stand();
 	let tan = (camera.fov.to_radians() * 0.5).tan().max(1e-9);
 	// the view's device scale, GUI pixels to its own (unsupersampled) pixels
 	let view_gui_scale = request.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(height as f32 / REFERENCE_HEIGHT);
@@ -1130,7 +1133,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "facing away from camera".into() });
 					continue;
 				}
-				if gui.max_distance > 0.0 && camera.distance(center) > gui.max_distance {
+				if gui.max_distance > 0.0 && stand.distance(center) > gui.max_distance {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond MaxDistance".into() });
 					continue;
 				}
@@ -1180,7 +1183,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					normal,
 					params: [gui.light_influence, gui.brightness, 0.0, 0.0],
 					center,
-					sort_offset: surface_sort_offset(surface.z_offset),
+					sort_offset: if gui.always_on_top { surface.z_offset } else { surface_sort_offset(surface.z_offset) },
 					overlay: gui.always_on_top,
 					screen: None,
 					framed,
@@ -1210,7 +1213,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "behind near plane".into() });
 					continue;
 				}
-				if gui.max_distance > 0.0 && camera.distance(position) > gui.max_distance {
+				if gui.max_distance > 0.0 && stand.distance(position) > gui.max_distance {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond MaxDistance".into() });
 					continue;
 				}
@@ -1219,8 +1222,11 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				// (DistanceLowerLimit, DistanceUpperLimit and DistanceStep change nothing drawn: Studio's Edit view and a play
 				// test's client draw 2-stud billboards at one depth alike with and without them, 3d-draw/world-billboard-distance)
 				let [x_scale, x_offset, y_scale, y_offset] = billboard.size;
-				let pixel_width = (x_scale * focal / depth + x_offset * gui_scale).round();
-				let pixel_height = (y_scale * focal / depth + y_offset * gui_scale).round();
+				// An orthographic view spans its specified stud size at the camera's stand. Use that
+				// scale at every distance, keeping the quad at the projected adornee's depth.
+				let size_depth = if camera.pull > 0.0 { camera.pull } else { depth };
+				let pixel_width = (x_scale * focal / size_depth + x_offset * gui_scale).round();
+				let pixel_height = (y_scale * focal / size_depth + y_offset * gui_scale).round();
 				if pixel_width < 1.0 || pixel_height < 1.0 {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "zero pixel size".into() });
 					continue;
@@ -3203,7 +3209,10 @@ impl Renderer {
 		if overlays.is_empty() {
 			return None;
 		}
-		overlays.sort_by(|a, b| overlay_order((a.screen, camera.depth(a.center)), (b.screen, camera.depth(b.center))));
+		overlays.sort_by(|a, b| {
+			overlay_order((a.screen, camera.depth(a.center)), (b.screen, camera.depth(b.center)))
+				.then_with(|| a.sort_offset.total_cmp(&b.sort_offset))
+		});
 		let frame = self.frame_uniform(Some(camera), width, height, 0);
 		let frame_buffer = lease.buffer("gui overlay frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
 		let frame_group = self.frame_bind_group(prepared, &frame_buffer, &self.no_light_bindings(prepared), self.plain_frame_views());
@@ -3332,7 +3341,8 @@ impl Renderer {
 
 /// The order of the overlay layer's GUIs (each its ScreenGui DisplayOrder, its depth along the
 /// camera's forward axis, Camera::depth), first drawn first: the world's AlwaysOnTop GUIs far to near, then the ScreenGuis by
-/// DisplayOrder, the higher over (screen-gui-probes: DisplayOrder 2 over 1); a tie keeps the scene's order.
+/// DisplayOrder, the higher over (screen-gui-probes: DisplayOrder 2 over 1). The caller breaks depth ties
+/// by SurfaceGui.ZOffset before falling back to scene order.
 fn overlay_order(a: (Option<i32>, f32), b: (Option<i32>, f32)) -> std::cmp::Ordering {
 	match (a.0, b.0) {
 		(None, None) => b.1.total_cmp(&a.1),
@@ -4381,6 +4391,71 @@ mod tests {
 		// one that clips has no margins whatever it is told
 		let clips = GuiKey::new(7, [120.0, 40.0], 1.5, true);
 		assert_eq!(clips.fit_reaching([500.0; 4]), clips.fit());
+	}
+
+	/// SurfaceGui.MaxDistance and BillboardGui.MaxDistance measure how far the panel is from the camera.
+	/// The board is six studs ahead but eight to the side. Both its centre and its near face are over nine studs away.
+	/// https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#MaxDistance
+	/// https://create.roblox.com/docs/reference/engine/classes/BillboardGui#MaxDistance
+	#[test]
+	fn orthographic_world_guis_use_the_camera_position_for_max_distance() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, UDim, UDim2};
+
+		let request = ViewRequest { width: 400, height: 200, ..Default::default() };
+		let camera = Camera::orthographic(glam::Affine3A::from_translation(Vec3::new(-8.0, 0.0, 6.0)), 20.0);
+		let size = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+		for (limit, hidden) in [(9.0f32, 2), (11.0, 0), (0.0, 0)] {
+			let mut model = ModelBuilder::new("Panels");
+			let board = model.part(&PartSpec { size: Vec3::ONE, ..Default::default() });
+			for gui in [InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2)), InstanceBuilder::new("BillboardGui").with_property("Size", size)] {
+				model.child(board, gui.with_property("MaxDistance", limit).with_child(InstanceBuilder::new("Frame").with_property("Size", size)));
+			}
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
+			assert_eq!((draws.len(), skipped.len()), (2 - hidden, hidden), "MaxDistance {limit}");
+			assert!(skipped.iter().all(|skip| skip.reason == "beyond MaxDistance"));
+		}
+	}
+
+	/// BillboardGui.Size combines a size in studs with a pixel offset. In an orthographic view
+	/// of 20 studs over 200 pixels, four studs always span 40 pixels, even far from the camera.
+	/// https://create.roblox.com/docs/reference/engine/classes/Camera#ProjectionType
+	/// https://create.roblox.com/docs/reference/engine/classes/BillboardGui#Size
+	#[test]
+	fn orthographic_billboards_keep_their_stud_size_at_any_distance() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let mut model = ModelBuilder::new("Panels");
+		let board = model.part(&PartSpec { size: Vec3::ONE, ..Default::default() });
+		let size = UDim2::new(UDim::new(4.0, 6), UDim::new(2.0, 4));
+		for overlay in [false, true] {
+			model.child(
+				board,
+				InstanceBuilder::new("BillboardGui")
+					.with_property("Size", size)
+					.with_property("AlwaysOnTop", overlay)
+					.with_property("ClipsDescendants", true)
+					.with_child(InstanceBuilder::new("Frame")),
+			);
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let request = ViewRequest { width: 400, height: 200, gui_scale: Some(2.0), supersample: 2, ..Default::default() };
+		for away in [6.0, 8192.0] {
+			let camera = Camera::orthographic(glam::Affine3A::from_translation(Vec3::Z * away), 20.0);
+			let draws = plan(&scene, &camera, &request);
+			assert_eq!(draws.len(), 2);
+			assert_ne!(draws[0].overlay, draws[1].overlay);
+			let projection = camera.view_projection(2.0);
+			for draw in draws {
+				let [a, _, _, b] = draw.corners.map(|corner| projection.project_point3(corner));
+				let pixels = [(b.x - a.x) * 200.0, (a.y - b.y) * 100.0];
+				assert_eq!(pixels.map(f32::round), [52.0, 28.0], "{away} studs, overlay {}: {pixels:?}", draw.overlay);
+			}
+		}
 	}
 
 	/// The scene board's billboards as a 0.751 client draws them, 404 pixels tall at GUI scale 1.5: the first and last column and
