@@ -28,6 +28,8 @@ use crate::scene::load::Document;
 use crate::scene::playback::{Action, Playback};
 use crate::scene::{Scene, props};
 
+mod newer_materials;
+
 /// A picture's side in pixels.
 const SIDE: usize = 48;
 const MIDDLE: (usize, usize) = (SIDE / 2, SIDE / 2);
