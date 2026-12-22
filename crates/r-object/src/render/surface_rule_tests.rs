@@ -210,6 +210,63 @@ fn a_mirror_image_takes_the_ambient_occlusion() {
 	assert!((plain - mirror).abs() <= 0.02, "beside the block the plain wall is as dark as under Ambient {plain}, the mirror as under {mirror}");
 }
 
+/// A mirror image is lit as the surface's own colour is: under a sky of one colour a part at Reflectance 1 that is as bright as a gray
+/// one under Ambient is so under the sun, the sky's light and a PointLight too. Read from Studio 0.751.0.7511598 in Edit mode at quality level 21
+/// through its public API: SmoothPlastic balls at Reflectance 0 to 1 under the default sky, a gray one with a PointLight before it;
+/// r-object is within 1 to 3 % of their light at 0.5 and 1. It gave the image none of the PointLight's light before, and did not take
+/// off what the surface reflects of the sun's and the sky's.
+#[test]
+fn a_mirror_image_is_lit_as_the_surface_s_own_colour_is() {
+	let rules = Rules::new("mirror-lit");
+	let white = rules.file("white.dds", &docs_material_tests::dds(&[[255; 4]; 256]));
+	let shown = |color: u8, reflectance: f32, (ambient, sun, sky, lamp): (f32, f32, f32, bool)| {
+		let mut model = ModelBuilder::new("Mirror");
+		model.part(&PartSpec { name: "Ball".into(), shape: Some(0), size: Vec3::splat(6.0), color: [color; 3], reflectance, cast_shadow: false, ..Default::default() });
+		if lamp {
+			let carrier = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(3.0, 3.0, -7.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+			model.dom.insert(carrier, InstanceBuilder::new("PointLight").with_property("Range", 30.0f32).with_property("Brightness", 1.0f32));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| white.clone()), celestial_bodies_shown: false, ..Default::default() });
+		(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.global_shadows) = (Vec3::splat(ambient), Vec3::ZERO, sun, false);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (sky, 1.0);
+		let request = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -12.0], target: [0.0; 3], fov: 45.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let (images, _) = rules.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		[(160, 90), (130, 60), (190, 60), (160, 130), (195, 90)].map(|(x, y): (usize, usize)| images[0].rgba[(y * 320 + x) * 4])
+	};
+	let ambient = (0.3, 0.0, 0.0, false);
+	let gray = (0..=255u8).step_by(3).min_by_key(|&gray| shown(gray, 0.0, ambient)[0].abs_diff(shown(0, 1.0, ambient)[0])).unwrap();
+	for light in [ambient, (0.0, 1.0, 0.0, false), (0.0, 0.0, 0.5, false), (0.0, 0.0, 0.0, true)] {
+		let (mirror, plain) = (shown(0, 1.0, light), shown(gray, 0.0, light));
+		assert!(plain.iter().any(|&level| level > 60) && mirror.iter().zip(plain).all(|(mirror, plain)| mirror.abs_diff(plain) <= 3), "(Ambient, sun, sky, PointLight) {light:?}: the mirror {mirror:?}, gray {gray} {plain:?}");
+	}
+}
+
+/// At any Reflectance over 0 the light a smooth part reflects besides its mirror image is the sharp sky's, not a blurred one: a black
+/// SmoothPlastic ball at Reflectance 0.05 in Studio (as above) shows the clouds' and the horizon's edges, and at 0 a blur. Here a sky
+/// whose sides are half white, half black, on a black ball no diffuse light reaches.
+#[test]
+fn a_part_with_any_reflectance_reflects_the_sharp_sky() {
+	let rules = Rules::new("mirror-sharp");
+	let halves: Vec<[u8; 4]> = (0..4096).map(|texel| if texel % 64 < 32 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+	let halves = rules.file("halves.dds", &docs_material_tests::dds(&halves));
+	let steepest = |reflectance: f32| {
+		let mut model = ModelBuilder::new("Sharp");
+		model.part(&PartSpec { name: "Ball".into(), shape: Some(0), size: Vec3::splat(6.0), color: [0; 3], reflectance, cast_shadow: false, ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| halves.clone()), celestial_bodies_shown: false, ..Default::default() });
+		(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.global_shadows) = (Vec3::ZERO, Vec3::ZERO, 0.0, false);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.exposure_compensation) = (0.0, 1.0, 3.0);
+		let request = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -12.0], target: [0.0; 3], fov: 45.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let (images, _) = rules.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		(130..190).map(|x| images[0].rgba[(90 * 320 + x) * 4].abs_diff(images[0].rgba[(90 * 320 + x + 2) * 4])).max().unwrap()
+	};
+	let (none, little) = (steepest(0.0), steepest(0.01));
+	assert!(little > 60 && none < little / 2, "the steepest step over 2 pixels: {none} at Reflectance 0, {little} at 0.01");
+}
+
 /// A MaterialVariant shades as its maps make it, not as its base material: a Roblox client 0.747 draws a cube of a
 /// variant on Metal exactly as one on Plastic, Wood, Brick, Concrete or Fabric, maps or none (the scene board's
 /// material-variants, under the sun and the sky). Before, r-object drew the Metal variant as metal. Not measured: its views
