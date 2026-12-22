@@ -934,6 +934,10 @@ impl Layout {
 	}
 }
 
+fn draw_cell(part: &PreparedPart) -> i64 {
+	part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite()).map_or(i64::MIN, |x| x.floor() as i64)
+}
+
 /// The order parts' draws go down in, and so which of two opaque faces in one plane shows where they overlap: the later
 /// draw, as the depth test keeps the later of equal depths. Opaque parts of SmoothPlastic and Plastic go down before all others,
 /// wherever they stand and whichever was made first: Studio 0.752.400 showed the other material over them in every
@@ -961,8 +965,7 @@ pub(super) fn lies_under(part: &PreparedPart) -> bool {
 /// What decides a part's place in [`draw_order`] before the order the parts were made in: whether it lies under the others, then its
 /// cell along X.
 fn draw_group(part: &PreparedPart) -> (bool, i64) {
-	let cell = part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite());
-	(!lies_under(part), cell.map_or(i64::MIN, |x| x.floor() as i64))
+	(!lies_under(part), draw_cell(part))
 }
 
 /// A part's draw placed after the instances and draws before its part.
@@ -985,11 +988,12 @@ impl LastFrame {
 			return None;
 		}
 		let changed: Vec<usize> = (0..parts.len()).filter(|&position| !reused[position]).collect();
-		if changed.iter().any(|&position| parts[position].instances.len() != last[position].instances.len() || parts[position].draws.len() != last[position].draws.len()) {
-			return None;
-		}
-		// (a part that took another material or crossed into another cell may have another place in the order)
-		if changed.iter().any(|&position| draw_group(&parts[position]) != draw_group(&last[position])) {
+		// Offsets also encode the order of equal-depth draws. Crossing a cell edge or taking another
+		// material can change that order even when both parts still draw the same number of faces.
+		if changed.iter().any(|&position| {
+			let (part, old) = (&parts[position], &last[position]);
+			part.instances.len() != old.instances.len() || part.draws.len() != old.draws.len() || draw_group(part) != draw_group(old)
+		}) {
 			return None;
 		}
 		let mut instances = self.instances.clone();
@@ -1436,6 +1440,33 @@ mod clip_tests {
 				assert!(rgba == expected[index], "frame {index} prepared beside the last one's draw differs from the frame drawn after it");
 				prepared = next.map(|next| next.join().unwrap());
 			});
+		}
+	}
+
+	#[test]
+	fn coplanar_clip_reorders_draws_when_a_panel_crosses_a_cell_edge() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let state = FixtureState::new("clip-coplanar");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0; 3], fov: 30.0 }, ..Default::default() };
+		let kept = ClipKept::new();
+		// The second panel wins within one cell. Across the edge, the fixed panel is in the later cell.
+		for x in [0.5, -0.5, -1.0, 0.0] {
+			let mut model = ModelBuilder::new("Panels");
+			for (name, at, color) in [("Fixed", 1.0, [25, 75, 240]), ("Moving", x, [230, 40, 25])] {
+				model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(at, 0.0, -0.2)), size: Vec3::new(4.0, 4.0, 0.4), color, cast_shadow: false, ..Default::default() });
+			}
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, Some((&kept, false))).unwrap();
+			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+			let pixel = &rgba[(32 * 64 + 32) * 4..][..3];
+			assert_eq!(pixel[0] > pixel[2], x >= 0.0, "panel at {x}: {pixel:?}");
+			let last = kept.geometry.last.lock();
+			let last = last.as_ref().expect("clip frame");
+			assert_eq!(last.offsets, super::Layout::of(&last.geometry.parts).offsets, "panel at {x}");
 		}
 	}
 
