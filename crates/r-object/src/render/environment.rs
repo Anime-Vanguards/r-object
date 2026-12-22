@@ -598,8 +598,8 @@ const MOON_STRENGTH: [(f32, f32); 14] = [
 	(28.5, 0.023),
 	(28.625, 0.023),
 ];
-/// With the sky's light on, the night is lit at this much of Brightness · EnvironmentDiffuseScale²
-/// from the moon's direction, whatever the hour, when the moon alone gives less, the dimmed sun too
+/// The sky supplies at least this much of Brightness · EnvironmentDiffuseScale² along the selected
+/// direction whenever the sun or moon alone gives less, including the gap between the two curves
 /// (light-night-terms, -twilight: a white wall's light with it over without it, 0.206 ± 0.003 from
 /// 19.5 to 4.5 and from 5.3 to 6 and 17.75 to 18.7 at the default Lighting, where the sky specular
 /// keeps 0.961 of the noon sun's; 0.052-0.068 at EnvironmentDiffuseScale 0.5, 0.206 · 0.25 = 0.052,
@@ -645,7 +645,10 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 		let strength = Vec3::splat(table(&MOON_STRENGTH, since)).max(night_sky) * (1.0 + NIGHT_LIGHT_MORE * night_depth(clock_time));
 		return DirectLight { direction, strength };
 	}
-	DirectLight { direction: moon_direction(clock_time, latitude_degrees), strength: Vec3::ZERO }
+	// Between the two strength curves the directional part of the sky light still reaches exposed faces.
+	// Clouds still read the direction with no direct light. Preserve their previous input in that case.
+	let direction = if night_sky == Vec3::ZERO { moon_direction(clock_time, latitude_degrees) } else { direction };
+	DirectLight { direction, strength: night_sky }
 }
 
 /// Hours of the moon's strength curve, also used for atmospheric glare (morning hours past 24).
@@ -1372,6 +1375,35 @@ mod tests {
 			let expected = if from_sun { sun_direction(clock, latitude) } else { moon_direction(clock, latitude) };
 			assert_eq!(light.direction, expected, "{clock} o'clock, {latitude}");
 			assert_eq!(light.strength, direct_light(clock, 38.0, 1.0).strength);
+		}
+	}
+
+	/// At latitude 38 the two sides of the suspended box in light-measure differ by at least 37 levels
+	/// of 255 in the twilight sweep. The brighter side reverses between lm-08 and lm-09 and between lm-12 and lm-13.
+	#[test]
+	fn the_sky_still_lights_exposed_faces_through_twilight() {
+		for (clock, from_sun) in [(4.74, false), (4.82, true), (19.0, true), (19.18, true), (19.22, false)] {
+			let light = direct_light(clock, 38.0, 1.0);
+			let expected = if from_sun { sun_direction(clock, 38.0) } else { moon_direction(clock, 38.0) };
+			assert_eq!(light.direction, expected, "{clock} o'clock");
+			assert_eq!(light.strength, Vec3::splat(NIGHT_SKY_LIGHT));
+			let unlit = direct_light(clock, 38.0, 0.0);
+			assert_eq!(unlit.strength, Vec3::ZERO);
+			assert_eq!(unlit.direction, moon_direction(clock, 38.0));
+		}
+	}
+
+	/// At half diffuse scale the directional sky contribution exceeds both curves at their ends.
+	/// Crossing those clock times should neither extinguish the light nor switch bodies.
+	#[test]
+	fn the_sky_bridges_both_strength_curves() {
+		for (edge, from_sun) in [(4.625, false), (5.25, true), (18.75, true), (19.375, false)] {
+			for clock in [edge - 0.001, edge, edge + 0.001] {
+				let light = direct_light(clock, 38.0, 0.5);
+				let expected = if from_sun { sun_direction(clock, 38.0) } else { moon_direction(clock, 38.0) };
+				assert_eq!(light.direction, expected, "{clock} o'clock");
+				assert_eq!(light.strength, Vec3::splat(NIGHT_SKY_LIGHT * 0.25), "{clock} o'clock");
+			}
 		}
 	}
 

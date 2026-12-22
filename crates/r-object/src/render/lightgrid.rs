@@ -4564,6 +4564,19 @@ pub(super) mod tests {
 		assert!(sun(-30.0) > 0.99, "past the edge towards the sun, lit: {}", sun(-30.0));
 	}
 
+	#[test]
+	fn the_grid_only_carries_the_active_light_above_the_horizon() {
+		let mut scene = Scene::default();
+		scene.environment.environment_diffuse_scale = 1.0;
+		for (clock, latitude, above) in [(4.74, 38.0, true), (4.82, 38.0, false), (19.18, 38.0, false), (19.22, 38.0, true), (19.68, -55.9, false), (19.73, -86.9, true)] {
+			(scene.environment.clock_time, scene.environment.geographic_latitude) = (clock, latitude);
+			assert_eq!(grid_sun(&scene).is_some(), above, "{clock} o'clock, latitude {latitude}");
+		}
+		scene.environment.clock_time = 19.0;
+		scene.environment.environment_diffuse_scale = 0.0;
+		assert_eq!(grid_sun(&scene), None);
+	}
+
 	/// The Roblox client's voxel sun round occupied voxels (0.747, graphics quality 5, fixtures/quality-levels.luau, the sun
 	/// 26 degrees up), read 6 studs along the normal as a surface reads it: a block one layer tall on a floor leaves the
 	/// floor beside it in the sun (`sunfield`: 1.00 from 2 studs past it; P23's sweep across the layers 0.73), a block two
