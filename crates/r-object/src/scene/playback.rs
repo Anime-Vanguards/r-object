@@ -4431,8 +4431,16 @@ impl Resolved<'_> {
 	/// When an attachment of `trail` last became another one, at or before `time`: the trail starts anew there.
 	fn reattached(&self, trail: Ref, time: f32) -> f32 {
 		["Attachment0", "Attachment1"].into_iter().filter_map(|name| self.reference_steps(trail, name)).fold(f32::NEG_INFINITY, |last, (first, events)| {
-			let mut held = first;
-			events.iter().take_while(|(at, _)| *at <= time + 1e-6).fold(last, |last, &(at, named)| if std::mem::replace(&mut held, named) == named { last } else { last.max(at) })
+			let end = events.partition_point(|(at, _)| *at <= time + 1e-6);
+			// Skip repeated writes of the same attachment.
+			for index in (0..end).rev() {
+				let (at, named) = events[index];
+				let previous = if index == 0 { first } else { events[index - 1].1 };
+				if named != previous {
+					return last.max(at);
+				}
+			}
+			last
 		})
 	}
 
@@ -4558,9 +4566,12 @@ impl Resolved<'_> {
 			eye.map_or(min_length, |eye| min_length / crate::render::distance_lod(eye.distance(middle(point))).max(TRAIL_LOD_FLOOR))
 		};
 		let lifetime = trail.lifetime.max(0.0);
+		// Even when both ends match the last draw, one may have changed and changed back between draws.
+		let from = self.reattached(trail.referent, time);
 		let (mut points, mut previous, mut fresh, mut pending, first, mut dropped_before, mut cut_for) = match kept {
 			Some(scan)
 				if scan.time <= time
+					&& from <= scan.time + 1e-6
 					&& scan.index <= self.frames.len()
 					&& scan.attachment0 == trail.attachment0
 					&& scan.attachment1 == trail.attachment1
@@ -4572,10 +4583,7 @@ impl Resolved<'_> {
 			{
 				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for)
 			}
-			_ => {
-				let from = self.reattached(trail.referent, time);
-				(Vec::new(), f32::NEG_INFINITY, true, None, self.frames.partition_point(|&frame| frame < from - 1e-6), 0.0f32, f32::INFINITY)
-			}
+			_ => (Vec::new(), f32::NEG_INFINITY, true, None, self.frames.partition_point(|&frame| frame < from - 1e-6), 0.0f32, f32::INFINITY),
 		};
 		#[cfg(test)]
 		if first == 0 {
@@ -6320,6 +6328,44 @@ mod tests {
 		// a reference takes a path or null, and the path names an instance
 		assert!(Playback { actions: vec![set(0.1, "Attachment0", serde_json::json!(4))], ..Default::default() }.resolve(&document).is_err());
 		assert!(Playback { actions: vec![set(0.1, "Attachment0", serde_json::json!("Fx.Holder.C"))], ..Default::default() }.resolve(&document).is_err());
+	}
+
+	/// Trail.Attachment0 and Attachment1 (create.roblox.com/docs/reference/engine/classes/Trail):
+	/// changing either removes the segments already drawn, even if the next view sees the original pair.
+	#[test]
+	fn interrupted_trail_forgets_segments_when_an_attachment_changes_back() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let mut end = |name: &str, y: f32| model.child(arm, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y * y))));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		end("Other", 2.0);
+		model.child(arm, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a)).with_property("Attachment1", Variant::Ref(b)).with_property("Enabled", true).with_property("Lifetime", 2.0f32));
+		let mut document = model.into_document();
+		for (property, original) in [("Attachment0", "Fx.Arm.A"), ("Attachment1", "Fx.Arm.B")] {
+			let set = |at, target: &str| Action { at, target: "Fx.Arm.Ribbon".into(), set: [(property.to_string(), serde_json::json!(target))].into(), ..Default::default() };
+			let actions = vec![set(0.4, "Fx.Arm.Other"), set(0.6, original), set(0.9, original)];
+			let keys = vec![MotionKey { at: 0.0, cframe: vec![0.0; 3], ..Default::default() }, MotionKey { at: 1.0, cframe: vec![20.0, 0.0, 0.0], easing: Some("Linear".into()), ..Default::default() }];
+			let playback = Playback { actions, motion: vec![Motion { target: "Fx.Arm".into(), keys, ..Default::default() }], ..Default::default() };
+			let mut resolved = playback.resolve_at(&document, 0.25).unwrap();
+			for time in [0.25, 1.0] {
+				assert!(resolved.at(time));
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let mut scene = crate::scene::extract::extract(&document);
+				resolved.apply_history(&document, &mut scene);
+				undo.restore(&mut document);
+				let points = &scene.trails[0].points;
+				assert!(points.len() > 1);
+				if time < 0.4 {
+					assert!(points[0].time < 0.1);
+				} else {
+					// The repeated assignment at 0.9 leaves the strip from 0.6 intact.
+					assert!((points[0].time - 0.6).abs() < 1e-5, "{property}: {:?}", points[0]);
+				}
+			}
+		}
 	}
 
 	/// With MinLength over 0 a trail's newest point follows its attachments, keeping the time it was made, until
