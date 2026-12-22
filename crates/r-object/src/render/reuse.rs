@@ -100,13 +100,13 @@ pub struct Reuse {
 	scratch: Mutex<Vec<Scratch>>,
 	/// The most texture memory kept between renders ([`KEPT_BYTES`], [`Reuse::for_adapter`])
 	kept_bytes: u64,
-	/// How long what is given back stays past that ([`IN_USE_FOR`])
-	in_use_for: Duration,
+	/// How long what goes unused stays, a buffer's only bound ([`KEPT_FOR`])
+	kept_for: Duration,
 }
 
 impl Default for Reuse {
 	fn default() -> Self {
-		Self { textures: Mutex::default(), buffers: Mutex::default(), scratch: Mutex::default(), kept_bytes: KEPT_BYTES, in_use_for: IN_USE_FOR }
+		Self { textures: Mutex::default(), buffers: Mutex::default(), scratch: Mutex::default(), kept_bytes: KEPT_BYTES, kept_for: KEPT_FOR }
 	}
 }
 
@@ -141,11 +141,11 @@ impl Reuse {
 		made
 	}
 
-	/// The pool of the tests' device, which keeps no more than its budget: its renders are many tests', of many sizes, each
-	/// done with its targets, not one clip's frames.
+	/// The pool of the tests' device, which keeps nothing unused for long: its renders are many tests', of many sizes, each soon
+	/// done with its targets and buffers.
 	#[cfg(test)]
 	pub(super) fn of_tests(gpu: &Gpu) -> std::sync::Arc<Self> {
-		let made = std::sync::Arc::new(Self { in_use_for: Duration::ZERO, ..Self::for_adapter(gpu.adapter_info.device_type) });
+		let made = std::sync::Arc::new(Self { kept_for: Duration::from_secs(1), ..Self::for_adapter(gpu.adapter_info.device_type) });
 		*gpu.reuse.lock() = std::sync::Arc::downgrade(&made);
 		made
 	}
@@ -254,7 +254,7 @@ impl Reuse {
 	/// textures (scratch targets among them) past the budget ([`KEPT_BYTES`]), but not those given back within
 	/// [`IN_USE_FOR`], nor the scratch targets renders draw into now.
 	fn evict(&self, now: Instant) {
-		let fresh = |used: Instant| now.saturating_duration_since(used) < KEPT_FOR;
+		let fresh = |used: Instant| now.saturating_duration_since(used) < self.kept_for;
 		self.buffers.lock().retain(|kept| fresh(kept.used));
 		let mut textures = self.textures.lock();
 		let mut scratch = self.scratch.lock();
@@ -276,7 +276,7 @@ impl Reuse {
 					(None, Some(shared)) => (shared, true),
 					(None, None) => break,
 				};
-				if now.saturating_duration_since(used) < self.in_use_for {
+				if now.saturating_duration_since(used) < IN_USE_FOR {
 					break;
 				}
 				total -= if scratch_first { idle.pop().map_or(0, |entry| entry.bytes) } else { textures.pop().map_or(0, |kept| kept.bytes) };
@@ -585,15 +585,17 @@ mod tests {
 	#[test]
 	fn a_target_drawn_into_stays_past_the_budget() {
 		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse { in_use_for: Duration::ZERO, ..Reuse::for_adapter(wgpu::DeviceType::Cpu) };
+		let reuse = Reuse::for_adapter(wgpu::DeviceType::Cpu);
 		// 64 MiB of a budget of 48
 		let big = wgpu::TextureDescriptor { size: wgpu::Extent3d { width: 4096, height: 2048, depth_or_array_layers: 1 }, ..target(32) };
 		let drawing = reuse.lease(&gpu);
 		let held = drawing.scratch(&big);
 		drop(reuse.lease(&gpu).texture(&target(32)));
+		reuse.evict(Instant::now() + 2 * IN_USE_FOR);
 		assert_eq!(reuse.stats().0, 1, "the one drawn into alone");
 		assert!(reuse.lease(&gpu).scratch(&big) == held, "a render beside it made a second");
 		drop(drawing);
+		reuse.evict(Instant::now() + 2 * IN_USE_FOR);
 		assert_eq!(reuse.stats().0, 0);
 	}
 

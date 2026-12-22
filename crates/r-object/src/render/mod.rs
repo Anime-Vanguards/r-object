@@ -3860,7 +3860,9 @@ pub(crate) fn test_gpu() -> Arc<Gpu> {
 	static SHARED: std::sync::OnceLock<(Arc<Gpu>, SharedPipelines, Arc<reuse::Reuse>)> = std::sync::OnceLock::new();
 	SHARED
 		.get_or_init(|| {
-			let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+			// (in small blocks: a block of the allocator's stays whole while one small thing of a test's lies in it)
+			let blocks = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) };
+			let gpu = Arc::new(Gpu::with_memory_hints(blocks).expect("a GPU (or the software adapter)"));
 			let (pipelines, reuse) = (DevicePipelines::take(&gpu), reuse::Reuse::of_tests(&gpu));
 			(gpu, pipelines, reuse)
 		})
