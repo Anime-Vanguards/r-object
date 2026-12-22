@@ -499,6 +499,11 @@ fn distribution_ggx(n_dot_h: f32, alpha: f32) -> f32 {
 }
 
 
+// The least Part.Reflectance that shows, on any material but Glass (not measured there). Black and white SmoothPlastic balls in Studio
+// 0.751.0.7511598 look at 0.001, 0.004 and 0.01 as at 0, with no mirror image and a blurred sky, and at 0.02 and 0.05 show the whole of
+// their mirror image and the sharp sky (mir-black-*, mir-white-*). It lies between 0.01 and 0.02: the middle is an approximation
+const REFLECTANCE_SHOWN: f32 = 0.015;
+
 // What is left of a surface's sky specular (x) and metalness (y) at its view depth (notes/render.md
 // "Specular fade"): Studio fades both linearly to none, at 1 / frame.specular_fade.x and .y studs
 // (render::materials SPECULAR_FADE; ibl-fade: spheres as large on screen from 10 to 1000 studs, a
@@ -1207,9 +1212,13 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		return vec4<f32>(shown * shown, alpha);
 	}
 
-	// Part.Reflectance (reflectance): a mirror image of the sky lit by half the diffuse light there,
-	// blended over the diffuse shading (direct and sky specular stay on top); metals show none
+	// Part.Reflectance (reflectance): a mirror image of the sky at half its light, blended over the surface's colour and lit as that
+	// colour is, by every light and less what the surface reflects of each (below; the sun's and lights' specular and the sky's stay
+	// on top); metals show none
 	var reflectance = instance.params.z * (1.0 - map_metalness);
+	if (shading != SHADING_GLASS && instance.params.z < REFLECTANCE_SHOWN) {
+		reflectance = 0.0;
+	}
 	if (shading_term(8u) && high < 1.0) {
 		reflectance *= high;
 	}
@@ -1220,9 +1229,14 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// Reflectance 0.6, and 11 / 21 / 28 and 209 / 226 / 234 at 0.99 and 1; blended so r-object draws each within 1. Covering as an opaque
 	// part's mirror would, as the page's "not affected by Transparency" was read before, drew 107 / 159 / 186 and 144 / 207 / 227 over the
 	// black: a sky-blue pane where Studio shows the wall.
-	let mirrored = reflectance;
-	let bare = reflectance > 0.0 || shading == SHADING_GLASS;
+	let bare = shading == SHADING_GLASS;
 	let v = normalize(frame.camera_position.xyz - input.world_position);
+	let r = reflect(-v, n);
+	let own_albedo = surface.albedo;
+	let mirrors = reflectance > 0.0 && shading != SHADING_GLASS;
+	if (mirrors) {
+		surface.albedo = mix(surface.albedo, 0.5 * textureSampleLevel(environment_map, linear_sampler, r, 0.0).rgb, reflectance);
+	}
 	// the geometric normal of the side drawn (double-sided meshes show both)
 	let geometric_normal = normalize(input.world_normal) * select(-1.0, 1.0, front_facing);
 	// OutdoorAmbient only as far as the light grid sees the sky (Ambient everywhere: lightgrid)
@@ -1341,8 +1355,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let sky_diffuse = sky_kd * surface.albedo * sky_irradiance * (frame.environment.x * sky_occlusion);
 	color += sky_diffuse;
 
-	let r = reflect(-v, n);
-	// Part.Reflectance's and Glass's direct specular (`bare`, above the lights)
+	// Glass's direct specular (`bare`, above the lights)
 	var direct_spec = vec3<f32>(0.0);
 	if (bare) {
 		direct_spec = sun.glint + local.glint;
@@ -1364,33 +1377,23 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		glass_share = glass_reflection(0.0) * grazing;
 		color = (1.0 - glass_share) * (color - lit) + (1.0 - GLASS_DIRECT_FRESNEL * grazing) * max(lit - direct_spec, vec3<f32>(0.0)) + direct_spec + glass_share * glass_env;
 	}
-	if (reflectance > 0.0) {
+	if (reflectance > 0.0 && shading == SHADING_GLASS) {
 		// Glass's mirror is as blurred as its roughness makes its other reflections (the scene board's Glass balls at Reflectance
-		// 0.1 to 1 show the sky's clouds blurred: color/Glass-reflectance-*, studio-automation sim-53d9d2c)
-		let mirror = textureSampleLevel(environment_map, linear_sampler, r, select(0.0, lod, shading == SHADING_GLASS)).rgb;
-		var image = mirror;
-		if (shading == SHADING_GLASS) {
-			// Glass's mirror is the sky itself tinted as its Fresnel's is, whatever the light on it
-			// (glass-client "reflectance": white, black and lavender Glass cubes read the same at every
-			// Reflectance under flat light, the sun alone, the sky alone and the default lighting, the
-			// rest (1 - Reflectance) of the cube without; white's the sky's own light, black's 0.5 of it)
-			image = mirror * glass_tint;
-		} else {
-			let sun_light = frame.sun_color.rgb * shadow * max(dot(n, frame.sun_direction.xyz), 0.0) / PI;
-			// (the ambient and the sky's light as the ambient occlusion leaves them: a ball and a block of Reflectance 0.5 in Studio keep, beside a floor, the same share of
-			// the mirrored sky as of the ambient light, 0.48-1.00 within 0.01)
-			image = mirror * 0.5 * (flat_ambient * occlusion + sky_irradiance * (frame.environment.x * sky_occlusion) + sun_light);
-		}
-		color = mix(color - direct_spec, image, mirrored) + direct_spec;
-		if (shading == SHADING_GLASS) {
-			glass_mirror = reflectance * image;
-		}
+		// 0.1 to 1 show the sky's clouds blurred: color/Glass-reflectance-*, studio-automation sim-53d9d2c). It is the sky itself tinted
+		// as its Fresnel's is, whatever the light on it (glass-client "reflectance": white, black and lavender Glass cubes read the same
+		// at every Reflectance under flat light, the sun alone, the sky alone and the default lighting, the rest (1 - Reflectance) of the
+		// cube without; white's the sky's own light, black's 0.5 of it)
+		let image = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb * glass_tint;
+		color = mix(color - direct_spec, image, reflectance) + direct_spec;
+		glass_mirror = reflectance * image;
 	}
 	// the sky specular: the prefiltered sky (render::environment::prefilter_specular) times its Fresnel,
 	// s and the fade (ibl-spheres at 150 studs: a white mirror metal shows the default sky at 0.76, a
 	// dielectric head-on at 0.034) in the sky's colour (frame.sky_specular_colour, for fits); the
-	// closed grid leaves 0.12 of it (lg-terms)
-	let prefiltered = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb;
+	// closed grid leaves 0.12 of it (lg-terms). Where Reflectance shows (REFLECTANCE_SHOWN) it is the
+	// sharp sky. A surface keeps the blur by its metalness (all of it on 2022 Metal, which shows no Reflectance in Studio, mat-Metal-*;
+	// between, not measured)
+	let prefiltered = textureSampleLevel(environment_map, linear_sampler, r, select(lod, lod * map_metalness, mirrors)).rgb;
 	var specular = (prefiltered * frame.sky_specular_colour.rgb + MIRROR_GLOW) * sky_fresnel * sky_specular * sky_reach;
 	// where the grid is closed the sky the surface reflects is the closed grid's grey, as its diffuse light is (the
 	// light-grid fixture's "sky" in the engine, 0.747: under a roof a white floor reflects (1.01, 1, 0.92) times
@@ -1411,7 +1414,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		glass_specular = specular;
 		glass_reflected = glass_share * (1.0 - reflectance) * glass_env;
 	}
-	color += surface.albedo * instance.params.w;
+	color += own_albedo * instance.params.w;
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		// an emissive mask glows in the part colour (instance.material, with the strength) times the
 		// colour map (as decoded, before the textures' 2.9 % loss) times the mask as stored
