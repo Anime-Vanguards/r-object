@@ -627,6 +627,10 @@ impl KeptWalk {
 			}
 		}
 		for &top in &changes.came {
+			if Some(top) == document.material_service {
+				// Loose variants accepted before the service arrived no longer belong to the scene.
+				marks.marked.extend(self.slots.iter().filter(|slot| slot.counts[VARIANTS] != 0).map(|slot| slot.referent));
+			}
 			self.mark_moved(document, top, Ref::none(), &mut marks.marked, &mut environment);
 			moved.push(top);
 			// (new joints)

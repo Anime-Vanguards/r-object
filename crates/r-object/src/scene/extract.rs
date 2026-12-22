@@ -1594,6 +1594,22 @@ mod tests {
 		assert!(!model.is_place && super::extract(&model).materials.use_2022 && super::materials(&model).use_2022, "a model keeps the 2022 materials");
 	}
 
+	#[test]
+	fn a_late_material_service_displaces_cached_loose_variants() {
+		use crate::scene::typed_delta::TypedDeltaFrame;
+		let variant = InstanceBuilder::new("MaterialVariant").with_name("Loose").with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+		let folder = InstanceBuilder::new("Folder").with_child(variant);
+		let mut live = crate::scene::live::Live::new();
+		live.push_typed(TypedDeltaFrame { file_roots: vec![folder], frames: vec![0.0], ..Default::default() }).unwrap();
+		assert!(live.frame().unwrap().materials.variant(256, "Loose").is_some());
+
+		let service = InstanceBuilder::new("MaterialService").with_property("PlasticName", "Loose");
+		live.push_typed(TypedDeltaFrame { frame: 1, time: 0.1, file_roots: vec![service], frames: vec![0.1], ..Default::default() }).unwrap();
+		let materials = &live.frame().unwrap().materials;
+		assert!(materials.variant(256, "Loose").is_none());
+		assert!(materials.variant(256, "").is_none());
+	}
+
 	/// A recording can have a MaterialService without a Workspace root. A variant elsewhere cannot
 	/// supply a missing override (MaterialService:GetMaterialVariant), even when it has the right base.
 	#[test]
