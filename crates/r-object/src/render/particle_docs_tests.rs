@@ -1026,7 +1026,8 @@ fn clear_removes_the_burst_in_the_recorded_picture() {
 		([1465, 1039], [34.9375, 43.8125, 62.625]),
 		([1440, 1022], [35.0, 44.0, 63.5]),
 	];
-	Shot::installed("audit-particles", [0.0, 44.386, 52.898], [0.0; 3], 50.0).with_playback(|| particle_audit(false)).check_control(&points);
+	static CONTROL: Shot = Shot::installed("audit-particles", [0.0, 44.386, 52.898], [0.0; 3], 50.0).with_playback(|| particle_audit(false));
+	CONTROL.check_control(&points);
 	CLEARED.shows(&points);
 }
 

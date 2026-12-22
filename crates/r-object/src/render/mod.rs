@@ -244,6 +244,8 @@ mod recorded_sky_tests;
 #[cfg(test)]
 mod kept_skies;
 #[cfg(test)]
+mod recorded_pictures;
+#[cfg(test)]
 mod recorded_scenes;
 #[cfg(test)]
 mod recorded_adornments_tests;
