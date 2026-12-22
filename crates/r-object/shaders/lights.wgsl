@@ -327,6 +327,11 @@ fn surface_light_own_face() -> bool {
 // 255 everywhere but at the night sky's stars)
 const SURFACE_LIGHT_ON_FACE: f32 = 1e-3;
 
+// How far behind its face, in studs, a SurfaceLight shines from. On a floor 0.25, 0.5 and 1 stud under faces of 0.3 and 1.2 studs, Angle 90 and 180,
+// Studio (0.751, quality 21) is up to 7.8 of 255 brighter in the light's fall than a light shining from the face itself; each of the five scenes asks
+// for 0.0093 to 0.0102 studs, whatever its height, size and Angle. Floors 2.35 and 4.85 studs under one agree (nine scenes, Angle 30 to 150).
+const SURFACE_LIGHT_BEHIND: f32 = 0.01;
+
 // What one light brings to a surface point before the surface's own shading: `voxels`, what its voxels give the
 // far surfaces (the reader scales it, VOXEL_LIGHT_SURFACES); per pixel the direction `l` to it, its colour times its
 // strength (`radiance`: fade, cone, shadow and grazing darkening; 0 beyond its Range, or where its voxels alone light
@@ -367,11 +372,12 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	var source = light.position.xyz;
 	var straight = false;
 	if (kind == 2u) {
-		// a SurfaceLight shines from the point of its face nearest the surface (light-surface)
+		// a SurfaceLight shines from the point of its face nearest the surface (light-surface), a little behind it
 		let offset = world_position - light.position.xyz;
 		let across = vec2<f32>(dot(offset, light.right.xyz), dot(offset, light.up.xyz));
 		source += light.right.xyz * clamp(across.x, -light.right.w, light.right.w);
 		source += light.up.xyz * clamp(across.y, -light.up.w, light.up.w);
+		source -= light.direction.xyz * SURFACE_LIGHT_BEHIND;
 		straight = abs(across.x) <= light.right.w && abs(across.y) <= light.up.w && dot(offset, light.direction.xyz) > 0.0;
 		// its own face takes the light whole, as a point straight ahead of it at no distance does: a Roblox client lights
 		// it (0.747, the scene board's lights/surface-face-Top: a grey plate's face 231 under its own light of Brightness
