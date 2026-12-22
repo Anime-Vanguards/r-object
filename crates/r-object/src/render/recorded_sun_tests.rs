@@ -1,7 +1,7 @@
 //! The sun on faces turned from it, against a recording of an unmodified Studio through its public API (studio-harness, Studio
 //! 0.751.0.7511587) at graphics quality level 21. recorded_scenes.rs draws the scene.
 
-use super::recorded_scenes::{Shot, VIEW, Verdict};
+use super::recorded_scenes::{Shot, Verdict};
 
 /// How far a front's mean may be from Studio's, per channel, in levels of 255.
 const MATCH: f64 = 2.0;
@@ -48,8 +48,7 @@ fn a_face_turned_from_the_sun_takes_it_where_its_normal_map_faces_it() {
 			let mut sum = [0u64; 3];
 			for y in top..bottom {
 				for x in left..right {
-					let at = (y * VIEW.0 as usize + x) * 4;
-					for (sum, &level) in sum.iter_mut().zip(&picture.rgba[at..at + 3]) {
+					for (sum, level) in sum.iter_mut().zip(picture.at(x, y)) {
 						*sum += u64::from(level);
 					}
 				}

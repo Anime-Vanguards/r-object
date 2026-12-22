@@ -544,7 +544,7 @@ fn pillars_as_recorded(farthest: u32, levels: [[f32; 3]; 5]) -> impl FnOnce(&sup
 			let scale = 360.0 / 2.0 / (fov.to_radians() / 2.0).tan() / offset.dot(ahead);
 			((320.0 + scale * offset.dot(right)).round() as usize + 2, (180.0 - scale * offset.dot(right.cross(ahead))).round() as usize + 22)
 		};
-		let pixel = |x: usize, y: usize, channel: usize| picture.rgba[(y * VD_VIEW.0 as usize + x) * 4 + channel] as f32;
+		let pixel = |x: usize, y: usize, channel: usize| picture.at(x, y)[channel] as f32;
 		let points = [Vec3::new(-10.0, 0.0, -28.0), Vec3::new(2.0, 0.0, -24.0), Vec3::new(14.0, 0.0, -30.0), Vec3::new(-3.0, 12.0, -48.5), Vec3::new(3.0, 10.0, -98.5)];
 		let (mut misses, mut worst) = (Vec::new(), 0.0f32);
 		for (point, studio) in points.iter().zip(levels) {
