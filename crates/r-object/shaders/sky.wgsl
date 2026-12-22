@@ -16,7 +16,7 @@ struct SkyParams {
 	moon: vec4<f32>,
 	// x the sun's weight, y the moon's: what a texel of value 1 adds to the √ radiance (0: not drawn)
 	bodies: vec4<f32>,
-	// the skybox's own images: x 1 when drawn from them (else the cube), z the radiance of a texel
+	// the skybox's own images: x 1 when drawn from them (else the cube), y sample count, z the radiance of a texel
 	// of 1, w 1 when they are the default sky's own, blended where two meet (render::SkyImages::seamless)
 	images: vec4<f32>,
 	// SkyboxOrientation's rotation by columns: a direction looks along rotation · direction in them
@@ -469,12 +469,18 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	// images (lane-sky-seam-custom-square). When minifying, the coarser level's half texel spans
 	// at most one footprint. Check the actual levels only in that narrow strip.
 	let size = f32(textureDimensions(sky_images).x);
-	let edge = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y));
+	let border = min(at.xy, vec2<f32>(1.0) - at.xy);
+	let edge = min(border.x, border.y);
 	let span2 = max(dot(du, du), dot(dv, dv));
 	if (sky.images.w > 0.5 && (edge * size < 0.5 || edge * edge < span2)) {
 		let lod = min(0.5 * log2(max(1.0, span2 * size * size)), f32(textureNumLevels(sky_images) - 1u));
 		let coarse = ceil(lod);
-		if (edge * f32(textureDimensions(sky_images, i32(coarse)).x) < 0.5) {
+		// A coarse mip can reach past a seam even when all four samples stay on this face
+		// (fog-gradient-end60 and straight-up). Only extend the base blend where a sample
+		// crosses. The four offsets come in opposite pairs, so two projections suffice.
+		let reach = max(abs(du * STAR_SAMPLES[0].x + dv * STAR_SAMPLES[0].y), abs(du * STAR_SAMPLES[1].x + dv * STAR_SAMPLES[1].y));
+		let covered = select(reach.y, reach.x, border.x <= border.y) >= edge;
+		if ((sky.images.y != 4.0 || edge * size < 0.5 || covered) && edge * f32(textureDimensions(sky_images, i32(coarse)).x) < 0.5) {
 			let other = skybox_neighbour(turned, edge);
 			texel = skybox_level(at, other, edge, floor(lod));
 			if (fract(lod) > 0.0) {

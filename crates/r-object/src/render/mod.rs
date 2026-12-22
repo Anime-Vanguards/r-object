@@ -829,7 +829,7 @@ struct SkyUniform {
 	sun: [f32; 4],
 	moon: [f32; 4],
 	bodies: [f32; 4],
-	/// The skybox's images: x 1 when drawn from them, z SKY_RADIANCE
+	/// The skybox's images: x 1 when drawn from them, y sample count, z SKY_RADIANCE
 	images: [f32; 4],
 	/// SkyboxOrientation's rotation, by columns
 	rotation: [[f32; 4]; 3],
@@ -9883,7 +9883,7 @@ impl Renderer {
 			uniform.stars = star_uniform(environment, supersample);
 		});
 		if let Some(images) = &prepared.environment.images {
-			sky_uniform.images = [1.0, 0.0, SKY_RADIANCE, if images.seamless { 1.0 } else { 0.0 }];
+			sky_uniform.images = [1.0, samples as f32, SKY_RADIANCE, if images.seamless { 1.0 } else { 0.0 }];
 			sky_uniform.rotation = [images.rotation.x_axis, images.rotation.y_axis, images.rotation.z_axis].map(|column| column.extend(0.0).to_array());
 			if let Some((above, below)) = images.tint {
 				sky_uniform.tint_above = above.extend(1.0).to_array();

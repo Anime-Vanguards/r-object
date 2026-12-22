@@ -40,7 +40,11 @@ impl SkyTest {
 	/// The scene's sky seen from the origin, as √(radiance / SKY_RADIANCE) · 255 (a skybox texel's own value; no
 	/// tone curve or bloom), the RGB of each pixel.
 	fn shown(&self, scene: &Scene, target: [f32; 3], fov: f32, size: u32) -> Vec<[u8; 3]> {
-		let view = ViewRequest { width: size, height: size, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
+		self.shown_with_samples(scene, target, fov, size, 4)
+	}
+
+	fn shown_with_samples(&self, scene: &Scene, target: [f32; 3], fov: f32, size: u32, msaa: u32) -> Vec<[u8; 3]> {
+		let view = ViewRequest { width: size, height: size, msaa, camera: CameraSpec::LookAt { eye: [0.0; 3], target, fov }, background: Background::Sky, bloom: false, linear_scale: Some(1.0 / SKY_RADIANCE), ..Default::default() };
 		let (images, stats) = self.renderer.render(scene, std::slice::from_ref(&view)).unwrap();
 		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
 		images[0].rgba.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect()
@@ -151,11 +155,7 @@ fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 	assert_eq!(between(&stepped), 0, "a custom sky of the same images keeps its edges: {stepped:?}");
 }
 
-/// The same seam minified. A pixel covers about six texels of the 256-wide face at the seam,
-/// so the sampler mixes levels 2 and 3. The middle two pixels are three texels either side:
-/// only level 3 reaches across, with weight (1/2 - 3/8) times the fractional part of log2(6).
-#[test]
-fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
+fn minified_seam() -> (SkyTest, Scene) {
 	let sky = SkyTest::new();
 	let mut scene = night(String::new(), 0, 12.0);
 	let defaults = crate::scene::environment::Sky::default().skybox;
@@ -163,14 +163,39 @@ fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
 		let relative = address.strip_prefix("rbxasset://").expect("an rbxasset address");
 		scene.environment.sky.as_mut().expect("a sky").skybox[index] = sky.solid_at(relative, 256, 256, if index == 2 { 255 } else { 0 });
 	}
+	(sky, scene)
+}
+
+/// The same seam minified without MSAA. A pixel covers about six texels at the seam,
+/// so the sampler mixes levels 2 and 3. The middle two pixels are three texels either side:
+/// only level 3 reaches across, with weight (1/2 - 3/8) times the fractional part of log2(6).
+#[test]
+fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
+	let (sky, scene) = minified_seam();
 	let fov = 2.0 * 0.75f32.atan().to_degrees();
-	let pixels = sky.shown(&scene, [1.0, 0.0, -1.0], fov, 64);
+	let pixels = sky.shown_with_samples(&scene, [1.0, 0.0, -1.0], fov, 64, 1);
 	let red = |x: usize| pixels[32 * 64 + x][0];
 	// About 19 of 255 from the other face, allowing for the perspective across a pixel.
 	for share in [255 - red(31), red(32)] {
 		assert!((14..=24).contains(&share), "the coarser level's share across the seam: {share}");
 	}
 	assert_eq!([red(30), red(33)], [255, 0]);
+}
+
+/// A coarse tap reaches the neighbour in both middle columns, but the four samples stop
+/// 3/8 pixel from each centre. Move the seam 0.15 pixel to put just one sample across it.
+#[test]
+fn the_default_sky_extends_the_blend_only_where_a_sample_crosses() {
+	let (sky, scene) = minified_seam();
+	let middle = |offset: f32| {
+		let shift = offset * 1.5 / 64.0;
+		let pixels = sky.shown_with_samples(&scene, [1.0 + shift, 0.0, -1.0 + shift], 2.0 * 0.75f32.atan().to_degrees(), 64, 4);
+		[255 - pixels[32 * 64 + 31][0], pixels[32 * 64 + 32][0]]
+	};
+	assert_eq!(middle(0.0), [0, 0]);
+	// At 2.08 texels from the seam only level 3 reaches across, contributing about 36/255.
+	let [left, right] = middle(0.15);
+	assert!((31..=41).contains(&left) && right == 0, "shares across the seam: {left}, {right}");
 }
 
 /// Roblox's default sky draws the same from its BC blocks and, as on a GPU without BC compression, from texels: within 3 of
