@@ -80,7 +80,10 @@ const BLOOM_LEVEL_WEIGHTS: [f32; 5] = [0.986, 1.010, 1.037, 1.056, 0.970];
 const BLOOM_TAPS: [f32; 5] = [0.3103, 0.3103, 0.125, 0.125, 0.125];
 /// The tents' radii in texels of the level they blur, up to the first level, the second, ... (refitted
 /// with the deeper taps from 4.10, 3.93 and 3.45: the compact deeper levels take wider tents up)
-const BLOOM_TENTS: [f32; 4] = [3.44, 4.00, 4.11, 4.24];
+/// With flat texels preserved on the way down, the widest tent at 4.24 spread too much light
+/// into the tail. At 4.20 the mean error over the 128 pixels left of the slab in the offline
+/// model falls from 1.61 to 0.86 at Intensity 3 and 0.71 to 0.45 at Threshold 0.5 (bloom_levels).
+const BLOOM_TENTS: [f32; 4] = [3.44, 4.00, 4.11, 4.20];
 
 /// A BloomEffect's threshold in tone-curve input units is 1.951 Threshold plus this: at Threshold 0 a
 /// uniform area of x glows as 3.42 (x - 0.001) in a Roblox client (0.747; fixtures/tone-bloom.luau's
@@ -341,6 +344,70 @@ mod tests {
 		assert!((middle[4] - 0.369).abs() < 0.001);
 		assert!((wide[4] - 0.970).abs() < 0.001);
 		assert_eq!(wide, at(80.0));
+	}
+
+	/// The second level sees 5.75 in all channels inside a capped white source at Threshold 1.
+	/// Repeat one texel at all sixteen taps and read the actual shader result before the blur.
+	#[test]
+	fn downsampling_keeps_a_uniform_bloom_level() {
+		use crate::render::{BloomUniform, DevicePipelines, HDR_FORMAT, Key, test_gpu};
+		use wgpu::util::DeviceExt;
+
+		let gpu = test_gpu();
+		let pipelines = DevicePipelines::take(&gpu).0;
+		let device = &gpu.device;
+		let bloom = bloom_of(vec![PostEffect::Bloom { intensity: 0.4, size: 24.0, threshold: 1.0 }]);
+		let params = BloomUniform { source: [1.0, bloom.threshold, bloom.cap, 0.0], footprint: [1.0, 1.0, 0.0, bloom.weighting[1]], blur: [0.0, 0.0, 0.0, bloom.taps[1]] };
+		let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&params), usage: wgpu::BufferUsages::UNIFORM });
+		let texture = |usage| wgpu::TextureDescriptor {
+			label: None,
+			size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: HDR_FORMAT,
+			usage,
+			view_formats: &[],
+		};
+		// Half floats for [5.75, 5.75, 5.75, 1].
+		let pixel = [0x45c0u16, 0x45c0, 0x45c0, 0x3c00];
+		let input = gpu.create_texture_with_data(&texture(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST), wgpu::util::TextureDataOrder::LayerMajor, bytemuck::bytes_of(&pixel));
+		let output = device.create_texture(&texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC));
+		let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+			label: None,
+			layout: &pipelines.bloom_layout,
+			entries: &[
+				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&input.create_view(&Default::default())) },
+				wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
+			],
+		});
+		let mut encoder = device.create_command_encoder(&Default::default());
+		{
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("uniform bloom"),
+				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+					view: &output.create_view(&Default::default()),
+					depth_slice: None,
+					resolve_target: None,
+					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+				})],
+				depth_stencil_attachment: None,
+				timestamp_writes: None,
+				occlusion_query_set: None,
+			});
+			pass.set_pipeline(pipelines.get(Key::BloomDown));
+			pass.set_bind_group(0, &group, &[]);
+			pass.draw(0..3, 0..1);
+		}
+		let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 8, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+		encoder.copy_texture_to_buffer(output.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &read, layout: Default::default() }, output.size());
+		let submitted = gpu.submit([encoder.finish()]);
+		let (sender, mapped) = std::sync::mpsc::channel();
+		read.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+			let _ = sender.send(result);
+		});
+		gpu.wait_mapped(submitted, &mapped).unwrap().unwrap();
+		assert_eq!(&*read.slice(..).get_mapped_range(), bytemuck::bytes_of(&pixel));
 	}
 
 	/// Below graphics quality level 12 a BloomEffect adds nothing and the built-in glow takes the level's tier:

@@ -86,17 +86,21 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	let outer = bloom.blur.w;
 	var taps = array<f32, 4>(outer, 0.5 - outer, 0.5 - outer, outer);
 	var color = vec3<f32>(0.0);
+	var lowest = vec3<f32>(bloom.source.z);
 	var total = 0.0;
 	for (var y = 0; y < 4; y++) {
 		for (var x = 0; x < 4; x++) {
 			let position = clamp(origin + vec2<i32>(x, y), vec2<i32>(0), size - 1);
 			let texel = textureLoad(input, position, 0).rgb;
 			let weight = taps[x] * taps[y] / (1.0 + bloom.footprint.w * brightness(texel, bloom.footprint.z));
+			lowest = min(lowest, texel);
 			color += texel * weight;
 			total += weight;
 		}
 	}
-	color /= total;
+	// A positive weighted mean cannot fall below its smallest input. A few ulps lost in the
+	// sums can otherwise turn a flat 5.75 into 5.625 in blue when stored() truncates it.
+	color = max(color / total, lowest);
 	if (bloom.source.w > 0.5) {
 		// the brightest channel's excess over the threshold, the colour's ratios kept (an orange source's
 		// halo keeps the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold
