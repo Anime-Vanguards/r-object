@@ -896,6 +896,7 @@ def cmd_check(a):
 	if gone:
 		raise SystemExit(f"loop: this checkout's board builds {gone[0]} otherwise than the baseline's: run `loop.py prepare` with this one")
 	ready = time.monotonic()
+	board.log(f"loop: the board is read, {ready - start:.1f} s")
 	frames = {}
 
 	def use(k, pictures):
