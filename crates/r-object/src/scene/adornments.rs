@@ -5,7 +5,7 @@
 //! class; notes/render.md "Adornments"). One that is not Visible, has no Adornee, or whose Adornee is neither a part nor
 //! a model of parts draws nothing.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::Instance;
@@ -198,13 +198,19 @@ fn around(angle: f32, radius: f32, z: f32) -> Vec3 {
 	Vec3::new(angle.cos() * radius, angle.sin() * radius, z)
 }
 
+/// The unlit cylinder and cone handles have a corner every 15 degrees. Both front views in the scene board
+/// (adorn-cyl-front and adorn-cone-front, Studio 0.751.0.7511587) show a regular 24-gon, also seen from the
+/// side and after rotation. The 270 degree cylinder with a hole has 18 steps on both rims (adorn-cyl-angle).
+const HANDLE_SIDES: u32 = 24;
+static CYLINDER_HANDLE: LazyLock<Geometry> = LazyLock::new(|| sector(360.0, 0.0, HANDLE_SIDES));
+static CONE_HANDLE: LazyLock<Geometry> = LazyLock::new(|| spike(HANDLE_SIDES, 0.0, false));
+
 /// A cylinder along Z with a hole `inner` of its radius wide, over `angle` degrees.
-fn sector(angle: f32, inner: f32) -> Geometry {
-	const FULL: f32 = 48.0;
+fn sector(angle: f32, inner: f32, sides: u32) -> Geometry {
 	let angle = angle.clamp(0.0, 360.0);
 	let inner = inner.clamp(0.0, 1.0) * 0.5;
-	let mut shape = Shape::new(&[1, angle.to_bits(), inner.to_bits()]);
-	let steps = (angle / 360.0 * FULL).ceil().max(1.0) as u32;
+	let steps = (angle / 360.0 * sides as f32).ceil().max(1.0) as u32;
+	let mut shape = Shape::new(&[1, angle.to_bits(), inner.to_bits(), steps]);
 	let at = |step: u32| (angle * step as f32 / steps as f32).to_radians();
 	for step in 0..steps {
 		let (a, b) = (at(step), at(step + 1));
@@ -214,7 +220,8 @@ fn sector(angle: f32, inner: f32) -> Geometry {
 			shape.face(&[around(a, inner, -0.5), around(b, inner, -0.5), around(b, inner, 0.5), around(a, inner, 0.5)], -middle);
 		}
 		for (z, out) in [(-0.5, Vec3::NEG_Z), (0.5, Vec3::Z)] {
-			shape.face(&[around(a, inner, z), around(a, 0.5, z), around(b, 0.5, z), around(b, inner, z)], out);
+			let cap = [around(a, inner, z), around(a, 0.5, z), around(b, 0.5, z), around(b, inner, z)];
+			shape.face(if inner > 0.0 { &cap } else { &cap[..3] }, out);
 		}
 	}
 	if angle < 360.0 {
@@ -303,7 +310,7 @@ fn adorned_handles(pieces: &mut Pieces, instance: &Instance, frame: Affine3A, si
 		let across = 2.0 * (half.max_element() + HANDLE_GAP);
 		for (axis, shown) in [(Vec3::X, axes.contains(Axes::X)), (Vec3::Y, axes.contains(Axes::Y)), (Vec3::Z, axes.contains(Axes::Z))] {
 			if shown {
-				pieces.piece(frame * towards(Vec3::ZERO, axis), Vec3::new(across, across, ARC_WIDTH), sector(360.0, 1.0 - 2.0 * ARC_WIDTH / across), color, transparency, 1.0);
+				pieces.piece(frame * towards(Vec3::ZERO, axis), Vec3::new(across, across, ARC_WIDTH), sector(360.0, 1.0 - 2.0 * ARC_WIDTH / across, 48), color, transparency, 1.0);
 			}
 		}
 		return;
@@ -447,16 +454,29 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 				"CylinderHandleAdornment" => {
 					let (radius, height) = (props::f32(instance, "Radius", 1.0), props::f32(instance, "Height", 1.0));
 					let (angle, inner) = (props::f32(instance, "Angle", 360.0), props::f32(instance, "InnerRadius", 0.0));
-					if angle >= 360.0 && inner <= 0.0 {
+					// Keep the smooth normals of the solid primitives when lit. The handle meshes have flat faces.
+					let solid = angle >= 360.0 && inner <= 0.0;
+					if solid && pieces.adorned.lit {
 						let turn = Affine3A::from_quat(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
 						pieces.piece(at * turn, Vec3::new(height, 2.0 * radius, 2.0 * radius), Geometry::Cylinder, color, transparency, bright);
 					} else if angle > 0.0 && inner < radius {
-						pieces.piece(at, Vec3::new(2.0 * radius, 2.0 * radius, height), sector(angle, inner / radius), color, transparency, bright);
+						let shape = if solid {
+							CYLINDER_HANDLE.clone()
+						} else {
+							sector(angle, inner / radius, if pieces.adorned.lit { 48 } else { HANDLE_SIDES })
+						};
+						pieces.piece(at, Vec3::new(2.0 * radius, 2.0 * radius, height), shape, color, transparency, bright);
 					}
 				}
 				"ConeHandleAdornment" => {
 					let (radius, height) = (props::f32(instance, "Radius", 0.5), props::f32(instance, "Height", 2.0));
-					let shape = if props::bool(instance, "Hollow", false) { spike(32, 0.0, true) } else { Geometry::Cone };
+					let shape = if props::bool(instance, "Hollow", false) {
+						spike(32, 0.0, true)
+					} else if pieces.adorned.lit {
+						Geometry::Cone
+					} else {
+						CONE_HANDLE.clone()
+					};
 					pieces.piece(at * Affine3A::from_translation(Vec3::new(0.0, 0.0, -height * 0.5)), Vec3::new(2.0 * radius, 2.0 * radius, height), shape, color, transparency, bright);
 				}
 				"PyramidHandleAdornment" => {
@@ -610,6 +630,33 @@ mod tests {
 		CFrame::new(Vector3::new(x, y, z), Matrix3::identity())
 	}
 
+	#[test]
+	fn a_three_quarter_cylinder_handle_keeps_the_spacing_of_both_rims() {
+		let mut model = ModelBuilder::new("Adorned");
+		let target = model.part(&PartSpec::default());
+		let cylinder = model.child(model.model, InstanceBuilder::new("CylinderHandleAdornment")
+			.with_property("Radius", 1.5f32)
+			.with_property("Height", 2.0f32)
+			.with_property("InnerRadius", 0.8f32)
+			.with_property("Angle", 270.0f32));
+		model.set(cylinder, "Adornee", target);
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let part = scene.parts.iter().find(|part| super::is_piece(part)).unwrap();
+		let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("missing cylinder mesh") };
+		// adorn-cyl-angle: both rims have 18 chords, each spanning 15 degrees.
+		for radius in [0.8f32, 1.5] {
+			let mut corners = [false; 19];
+			for &[x, y, z] in &mesh.positions {
+				if z == 0.5 && (x.hypot(y) * part.size.x - radius).abs() < 1e-5 {
+					let step = y.atan2(x).to_degrees().rem_euclid(360.0) / 15.0;
+					assert!((step - step.round()).abs() < 1e-5, "unexpected rim vertex at {x}, {y}");
+					corners[step.round() as usize] = true;
+				}
+			}
+			assert!(corners.iter().all(|&present| present), "rim of radius {radius}: {corners:?}");
+		}
+	}
+
 	/// Each class's pieces as a client draws them about a 2-stud cube at (0, 1.5, 0): a SelectionBox's twelve edges
 	/// 2 x LineThickness square reaching past the corners, and its faces at SurfaceTransparency; a SelectionSphere's
 	/// outline, 1 stud wide; the handles in their CFrame (a cylinder along Z, a cone's base at its origin and its point along -Z, a line
@@ -693,10 +740,21 @@ mod tests {
 		assert!((at(handle) - Vec3::new(0.0, 2.5, 0.0)).length() < 1e-5 && handle.size == Vec3::new(3.0, 1.0, 1.0));
 		assert!((handle.color.x - 0.5 * super::BRIGHT).abs() < 1e-5, "AlwaysOnTop draws brighter: {:?}", handle.color);
 		let cylinder = &pieces("Cylinder")[0];
-		assert!(cylinder.cframe.transform_vector3(Vec3::X).abs().distance(Vec3::Z) < 1e-5, "along Z");
-		assert_eq!(cylinder.size, Vec3::new(4.0, 2.0, 2.0));
+		assert!(cylinder.cframe.transform_vector3(Vec3::Z).distance(Vec3::Z) < 1e-5, "along Z");
+		assert_eq!(cylinder.size, Vec3::new(2.0, 2.0, 4.0));
 		let cone = &pieces("Cone")[0];
-		assert_eq!((cone.geometry.clone(), cone.size), (Geometry::Cone, Vec3::new(2.0, 2.0, 2.0)));
+		assert_eq!(cone.size, Vec3::splat(2.0));
+		for part in [cylinder, cone] {
+			let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("missing handle mesh") };
+			assert!(mesh.positions.contains(&[0.0, 0.0, -0.5]), "the cylinder's far cap centre or the cone's tip");
+			// Viewed along Z, the rim reaches its radius at each corner and falls back between them.
+			for step in 0..48 {
+				let angle = (step as f32 * 7.5).to_radians();
+				let extent = mesh.positions.iter().filter(|p| p[2] == 0.5).map(|p| p[0] * angle.cos() + p[1] * angle.sin()).fold(f32::MIN, f32::max);
+				let expected = if step % 2 == 0 { 0.5 } else { 0.5 * 7.5f32.to_radians().cos() };
+				assert!((extent - expected).abs() < 1e-5, "{} at {angle}: {extent}", part.class);
+			}
+		}
 		assert!((at(cone) - Vec3::new(0.0, 1.5, -1.0)).length() < 1e-5, "its middle halfway to its point: {:?}", at(cone));
 		let line = &pieces("Line")[0];
 		assert!((at(line) - Vec3::new(0.0, 1.5, -2.0)).length() < 1e-5 && (line.size.z - 4.0).abs() < 1e-5 && line.adorned.is_some_and(|adorned| adorned.pixels == 10.0));
