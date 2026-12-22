@@ -1884,10 +1884,16 @@ mod tests {
 	#[test]
 	fn a_batch_s_helpers_are_lent_from_the_limit() {
 		let (running, most, ran) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+		let room = Arc::new(AtomicUsize::new(0));
 		let job = {
-			let (running, most, ran) = (running.clone(), most.clone(), ran.clone());
+			let (running, most, ran, room) = (running.clone(), most.clone(), ran.clone(), room.clone());
 			move |id: usize| {
 				most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+				// (until every thread there is room for has been in a job at once: on a busy PC one starts late)
+				let begun = Instant::now();
+				while most.load(Ordering::SeqCst) < room.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(2) {
+					std::thread::sleep(Duration::from_millis(1));
+				}
 				std::thread::sleep(Duration::from_millis(25));
 				ran.lock().push(id);
 				running.fetch_sub(1, Ordering::SeqCst);
@@ -1896,6 +1902,7 @@ mod tests {
 		};
 		for limit in [1usize, 2, 3, 5] {
 			most.store(0, Ordering::SeqCst);
+			room.store(limit, Ordering::SeqCst);
 			ran.lock().clear();
 			let answers = Arc::new(Mutex::new(Vec::new()));
 			let workers = {
