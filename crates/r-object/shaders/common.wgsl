@@ -83,6 +83,7 @@ struct Frame {
 	local_light_far: vec2<f32>,
 	// Render pixels per line handle pixel, before the aspect correction.
 	line_scale: f32,
+	scene_samples: u32,
 	// the view's graphics quality shading (render::quality_shading, mesh.wgsl `shading_tier`): x and y where the
 	// high-quality shading starts fading and where it has gone, from the camera (studs); z how far a part's box may
 	// be from the focus and still be lit per pixel (past it the lowest shading; 0 nowhere); w which terms the lower

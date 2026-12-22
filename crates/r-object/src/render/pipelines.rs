@@ -123,7 +123,7 @@ pub enum Key {
 	SceneDepth(bool),
 	/// The same for parts that write depth where their texels are opaque (`fs_cutout_prepass`)
 	SceneDepthCutout(bool),
-	/// The same for parts drawn by coverage, where they cover 2 or more samples (`fs_coverage_prepass`)
+	/// The same for parts drawn by coverage, where they cover at least half the samples (`fs_coverage_prepass`)
 	SceneDepthCoverage(bool),
 	/// The ambient occlusion's inputs drawn from the opaque parts (double-sided parts'?)
 	AoPrepass(bool),

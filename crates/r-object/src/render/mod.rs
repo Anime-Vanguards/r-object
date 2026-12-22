@@ -697,7 +697,8 @@ struct FrameUniform {
 	local_light_far: [f32; 2],
 	/// Render pixels per line handle pixel, before the aspect correction.
 	line_scale: f32,
-	_padding: f32,
+	/// Samples in the scene colour and depth targets, after the device fallback.
+	scene_samples: u32,
 	/// The view's graphics quality shading ([`quality_shading`]): where the high-quality shading starts fading and
 	/// has gone from the camera, how far a part's box may be from the focus to be lit per pixel, the terms left out
 	quality_shading: [f32; 4],
@@ -1359,8 +1360,8 @@ fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Vec3, 
 }
 
 /// The samples a view draws with: the fewer of `msaa` and its graphics quality level's anti-aliasing
-/// (crate::quality::Quality::msaa: none at levels 1-16, 4 samples from 17), as 1, 2 or 4; 2 where the
-/// device draws them (`two`), else 4, and 3 as 2
+/// (crate::quality::Quality::msaa: none at levels 1-16, 2 samples at 17, 4 from 18). A request for 3
+/// counts as 2. A device without 2-sample support (`two` false) draws 4 in place of 2.
 pub(crate) fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 	let level = request.quality.map_or(4, |level| crate::quality::Quality::new(level, false, true).msaa);
 	match level.min(request.msaa) {
@@ -2830,7 +2831,7 @@ pub(crate) struct DrawFamilies {
 }
 
 impl DrawFamilies {
-	/// Those of `draws` in a view that draws by coverage (4 samples) or not.
+	/// Those of `draws` in a view that draws by coverage (2 or 4 samples) or not.
 	fn of<'a>(draws: impl Iterator<Item = &'a DrawItem>, coverage: bool) -> Self {
 		let mut families = Self::default();
 		for draw in draws {
@@ -9398,6 +9399,7 @@ impl Renderer {
 
 		let mut frame = self.frame_uniform(Some(&camera), render_width, render_height, lights.len() as u32);
 		frame.line_scale = line_scale;
+		frame.scene_samples = samples;
 		// bit 1: every surface from the voxels; bit 2: LightingStyle Soft's ambient occlusion; bit 3: Glass
 		// moves nothing behind it, below quality level 16; bit 4: a ViewportFrame's world, whose Glass blends as a
 		// frame's (mesh.wgsl fs_glass)
@@ -10602,7 +10604,7 @@ impl Renderer {
 				}
 				// and the transparent parts that write depth where they are opaque (particle-sort
 				// clothes-front: a particle half a Size in front of such a head shows at half opacity), drawn
-				// by coverage where they cover 2 or more of the 4 samples (particle-sa-coverage)
+				// by coverage where they cover at least half the samples (particle-sa-coverage)
 				for double_sided in [false, true] {
 					// (as above)
 					let mut sided = visible_draws.iter().copied().filter(|draw| draw.write_depth && draw.double_sided == double_sided).peekable();

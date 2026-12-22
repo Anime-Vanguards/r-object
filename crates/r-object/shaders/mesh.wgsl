@@ -2000,24 +2000,24 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	return vec4<f32>(sqrt(color), max(behind.a, saturate(1.0 - 2.0 * t)));
 }
 
-// A part at Transparency 0 whose SurfaceAppearance is in AlphaMode Transparency covers round(4a) of
-// the 4 samples of each pixel its texel of alpha a falls in, opaque and writing depth there, so what
+// A part at Transparency 0 whose SurfaceAppearance is in AlphaMode Transparency covers round(n a) of
+// a pixel's n samples at texel alpha a, opaque and writing depth there, so what
 // lies behind shows in the other samples whatever the order it is drawn in (particle-sa-coverage: the
-// light through such a quad steps at alpha 0.125, 0.375, 0.625 and 0.875 and is flat in between, no
+// light through such a quad at 4 samples steps at alpha 0.125, 0.375, 0.625 and 0.875 and is flat in between, no
 // dither as the hardware's alpha to coverage gives)
 struct CoverageOutput {
 	@location(0) color: vec4<f32>,
 	@builtin(sample_mask) mask: u32,
 }
 
-fn coverage_samples(alpha: f32) -> u32 {
-	return u32(clamp(floor(alpha * 4.0 + 0.5), 0.0, 4.0));
+fn coverage_samples(alpha: f32, count: u32) -> u32 {
+	return u32(floor(saturate(alpha) * f32(count) + 0.5));
 }
 
 @fragment
 fn fs_coverage(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> CoverageOutput {
 	let shaded = shade(input, front_facing, false, false);
-	let samples = coverage_samples(shaded.a);
+	let samples = coverage_samples(shaded.a, frame.scene_samples);
 	if (samples == 0u) {
 		discard;
 	}
@@ -2027,12 +2027,12 @@ fn fs_coverage(input: VertexOutput, @builtin(front_facing) front_facing: bool) -
 	return output;
 }
 
-// The scene depth prepass for those parts, where soft particles fade: where they cover 2 or more of
-// the 4 samples (particle-sa-coverage: behind a quad's texels on 1 sample a particle fades by the
+// The scene depth prepass for those parts, where soft particles fade: where they cover at least half
+// the samples (particle-sa-coverage at 4 samples: behind a quad's texels on 1 sample a particle fades by the
 // panel behind it as it does alone, on 2 or 3 by its distance to the quad)
 @fragment
 fn fs_coverage_prepass(input: VertexOutput) {
-	if (coverage_samples(surface_alpha(input)) < 2u) {
+	if (coverage_samples(surface_alpha(input), frame.scene_samples) * 2u < frame.scene_samples) {
 		discard;
 	}
 }
@@ -2091,7 +2091,7 @@ fn fs_ao_prepass_samples(input: VertexOutput, @builtin(front_facing) front_facin
 @fragment
 fn fs_ao_prepass_coverage_samples(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let output = ao_prepass_output(input, front_facing);
-	if (coverage_samples(surface_alpha(input)) < 4u) {
+	if (coverage_samples(surface_alpha(input), 4u) < 4u) {
 		discard;
 	}
 	return output.normal;
@@ -2107,7 +2107,7 @@ const AO_FACE_NORMALS: bool = true;
 @fragment
 fn fs_ao_prepass_coverage(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> AoPrepassOutput {
 	let output = ao_prepass_output(input, front_facing);
-	if (coverage_samples(surface_alpha(input)) < 4u) {
+	if (coverage_samples(surface_alpha(input), 4u) < 4u) {
 		discard;
 	}
 	return output;

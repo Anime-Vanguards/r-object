@@ -68,7 +68,7 @@ pub struct Quality {
 	pub bloom_effect: bool,
 	/// Ambient occlusion (from 20).
 	pub ambient_occlusion: bool,
-	/// Anti-aliasing samples: 1 at levels 1-16, 4 from 17.
+	/// Anti-aliasing samples: 1 at levels 1-16, 2 at 17, 4 from 18.
 	pub msaa: u32,
 	/// Glass refracts what is behind it (from 16; plain blending below; mesh.wgsl `fs_glass`).
 	pub glass_refraction: bool,
@@ -282,6 +282,7 @@ impl Quality {
 			ambient_occlusion: level >= 20,
 			msaa: match level {
 				0..=16 => 1,
+				17 => 2,
 				_ => 4,
 			},
 			glass_refraction: level >= 16,
@@ -476,7 +477,7 @@ mod tests {
 		assert_eq!([5, 6, 11, 12].map(|level| Quality::new(level, false, true).glow), [0, 1, 1, 2]);
 		assert!(!Quality::new(11, false, true).bloom_effect && Quality::new(12, false, true).bloom_effect);
 		assert!(!Quality::new(19, false, true).ambient_occlusion && Quality::new(20, false, true).ambient_occlusion);
-		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 4, 4]);
+		assert_eq!([16, 17, 18].map(|level| Quality::new(level, false, true).msaa), [1, 2, 4]);
 		assert!(!Quality::new(15, false, true).glass_refraction && Quality::new(16, false, true).sun_rays_depth_of_field);
 		// Rate: max(level, 2) / 21 (Rate 300 for 2.7 s: 0.100 of 21's at 1 and 2, 0.240 at 5, 0.480 at 10)
 		for (level, share) in [(1, 0.0952), (2, 0.0952), (5, 0.238), (10, 0.476), (16, 0.762)] {

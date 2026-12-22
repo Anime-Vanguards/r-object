@@ -641,8 +641,12 @@ impl GuiPipelines {
 				stencil: Default::default(),
 				bias: wgpu::DepthBiasState { constant: 0, slope_scale: 1.0, clamp: 0.0 },
 			};
-			// (gui.wgsl reads a pixel at the places of 4x MSAA's samples: with those samples, each covers its own)
-			let entry = if SAMPLE_COUNTS[index] == 4 { "fs_gui_covered" } else { "fs_gui" };
+			// Match the GUI's texel reads and mask to the scene target.
+			let entry = match SAMPLE_COUNTS[index] {
+				4 => "fs_gui_covered",
+				2 => "fs_gui_covered_two",
+				_ => "fs_gui",
+			};
 			self.pipeline("gui", entry, SAMPLE_COUNTS[index], HDR_FORMAT, Some(depth))
 		})
 	}
@@ -4937,6 +4941,101 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn a_surface_guis_mask_matches_the_depth_samples() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::guis::{Placement, Viewport};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, Vector2};
+
+		let state = FixtureState::new("gui-depth-samples");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		// At focal length 64 the clear holder fills the view from 8 studs away. A black
+		// plate 4 studs away covers [32.5, 95.5) on both axes, in front of the red square.
+		let mut model = ModelBuilder::new("Mask");
+		let holder = model.part(&PartSpec { size: Vec3::new(16.0, 16.0, 0.5), transparency: 1.0, ..Default::default() });
+		model.child(
+			holder,
+			InstanceBuilder::new("SurfaceGui")
+				.with_property("Face", Enum::from_u32(5))
+				.with_property("CanvasSize", Vector2::new(256.0, 256.0))
+				.with_property("ClipsDescendants", true)
+				.with_property("LightInfluence", 0.0f32),
+		);
+		model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(0.0, 0.0, -4.0)), size: Vec3::new(63.0 / 16.0, 63.0 / 16.0, 0.5), color: [0; 3], ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment.global_shadows = false;
+		scene.environment.brightness = 0.0;
+		scene.environment.environment_specular_scale = 0.0;
+		let mut rgba = vec![0; 256 * 256 * 4];
+		// A second square in the clear distinguishes the two diagonal taps from four.
+		for span in [65usize..191, 17..47] {
+			for y in span.clone() {
+				for x in span.clone() {
+					rgba[(256 * y + x) * 4..][..4].copy_from_slice(&[128, 0, 0, 255]);
+				}
+			}
+		}
+		let image = Arc::new(GuiImage::from_rgba(256, 256, rgba).unwrap());
+		let base = ViewRequest {
+			width: 128,
+			height: 128,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.25], target: [0.0; 3], fov: 90.0 },
+			background: super::super::Background::Transparent,
+			bloom: false,
+			..Default::default()
+		};
+		let key = plan(&scene, &base.camera.place(None, 128, 128), &base)[0].key;
+		let (mut textures, mut warnings, mut skipped) = (HashMap::new(), Vec::new(), HashMap::new());
+		renderer.upload_guis(vec![(key, image, false)], &mut textures, &mut warnings, &mut skipped);
+		assert!(warnings.is_empty() && textures.contains_key(&key), "{warnings:?}");
+
+		let check = |scene: &Scene, quality, cap, expected_samples| {
+			let window = !scene.guis[0].viewports.is_empty();
+			let request = ViewRequest { quality: Some(quality), msaa: cap, ..base.clone() };
+			let samples = super::super::view_samples(&request, renderer.two_samples);
+			assert_eq!(samples, expected_samples);
+			eprintln!("Q{quality}, cap {cap}, window={window}: {samples}x");
+			let (pending, mut stats) = renderer.submit_views(scene, std::slice::from_ref(&request), None, None, Some((textures.clone(), skipped.clone())), None, None).unwrap();
+			let view = pending.into_iter().next().unwrap().finish(&mut stats).unwrap();
+			let red = |x: usize, y: usize| view.rgba[(128 * y + x) * 4];
+			let alpha = |x: usize, y: usize| view.rgba[(128 * y + x) * 4 + 3];
+			assert!(red(16, 16) > 60 && red(64, 64) < 20, "the plate hides the central square");
+			assert_eq!(alpha(64, 8), if window { 255 } else { 0 });
+			let corners = [alpha(8, 8), alpha(23, 8)];
+			let expected = if samples == 2 { [128, 0] } else { [64, 64] };
+			assert!(corners.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 2), "{samples}x exposed corners: {corners:?}");
+			if samples > 1 {
+				// A reversed bit paints the unoccluded half instead (255); an unmasked average gives 191.
+				for (x, y) in [(32, 64), (95, 64), (64, 32), (64, 95)] {
+					let a = alpha(x, y);
+					assert!(a.abs_diff(128) <= 2, "{samples}x window={window} at ({x}, {y}): alpha {a}");
+				}
+			}
+		};
+		let two_or_four = if renderer.two_samples { 2 } else { 4 };
+		check(&scene, 16, 4, 1);
+		check(&scene, 18, 4, 4);
+		check(&scene, 17, 2, two_or_four);
+
+		// A window elsewhere on the GUI must leave the square's mask intact.
+		let mut world = ModelBuilder::new("Window");
+		world.part(&PartSpec { size: Vec3::new(20.0, 20.0, 0.5), ..Default::default() });
+		scene.guis[0].viewports.push(Viewport {
+			placement: vec![Placement { size: [0.125, 0.0, 0.125, 0.0], position: [0.4375, 0.0, 0.0, 0.0], anchor: [0.0; 2] }],
+			tint: [1.0; 4],
+			scene: Arc::new(crate::scene::extract::extract(&world.into_document())),
+			kind: ViewportKind::Window,
+			corner_radius: None,
+			rotation: 0.0,
+			frame: rbx_dom_weak::types::Ref::new(),
+		});
+		check(&scene, 17, 2, two_or_four);
+		check(&scene, 18, 4, 4);
+	}
+
 	/// What a Roblox client shows of GUIs in the world (fixtures/world-guis.luau; notes/render.md "GUIs"): a SurfaceGui
 	/// facing the sun takes it with GlobalShadows on as without them, a PointLight lights a SurfaceGui beside it, a
 	/// billboard seen against the sun takes 0.41 of it from behind with GlobalShadows on, and a SurfaceGui seen smaller
@@ -5087,6 +5186,22 @@ mod tests {
 		// (a pixel 1.8 texels wide holds the four samples over two of them: one to three quarters of a line)
 		assert!(levels.len() >= 2, "lines of the image show: {levels:?}");
 
+		// Put both edges of the opaque board through pixel centres. A black panel with
+		// clear margins must cover the board's samples and leave the other samples clear.
+		let mut edge = view(Vec3::new(0.0, 0.0, -0.25 - focal * 6.0 / 83.5), Vec3::ZERO, 40.0, 256);
+		edge.quality = Some(17);
+		edge.background = super::super::Background::Transparent;
+		let camera = edge.camera.place(None, edge.width, edge.height);
+		let key = plan(&scene, &camera, &edge)[0].key;
+		let margin = key.margin();
+		assert!(margin[0] > 0);
+		let columns = r_interface::image_size(key.canvas(), key.scale(), margin).0;
+		let panel = draw(&scene, &edge, &|column, _| if (margin[0]..columns - margin[0]).contains(&column) { [0, 0, 0, 255] } else { [0; 4] });
+		for x in [44, 211] {
+			let alpha = panel.rgba[(64 * 256 + x) * 4 + 3];
+			assert!(alpha.abs_diff(128) <= 2, "level 17 panel edge at {x} covers half a pixel: {alpha}");
+		}
+
 		// The same lines as glyphs on a solid panel.
 		// Supply the glyph texels directly so this exercises sampling without a font installation.
 		// At 1.4 texels per pixel, x=130.5 lands at 228.5, the middle of a black column.
@@ -5108,7 +5223,7 @@ mod tests {
 		lighting(&mut scene, 0.0, false);
 		let mut request = view(Vec3::new(0.0, 0.0, -0.25 - focal * 1.4 / (25.0 * 1.5)), Vec3::ZERO, 40.0, 256);
 		request.gui_scale = Some(1.5);
-		let letters = draw(&scene, &request, &|column, row| {
+		let glyphs = |column: u32, row: u32| {
 			let value = match row {
 				0..50 => 0,
 				50..75 => 51,
@@ -5116,12 +5231,18 @@ mod tests {
 				_ => 255,
 			};
 			[value, value, value, 255]
-		});
+		};
+		let letters = draw(&scene, &request, &glyphs);
 		let red = |x: usize, y: usize| letters.rgba[(y * 256 + x) * 4];
 		let (black, grey) = (red(130, 42), red(128, 58));
 		assert!(grey.saturating_sub(black) > 10, "reference bands: {black}, {grey}");
 		assert!(red(130, 70).abs_diff(black) <= 2, "black at the glyph centre: {} against {black}", red(130, 70));
 		assert!(red(128, 70).abs_diff(grey) <= 2, "a fifth white: {} against {grey}", red(128, 70));
+		request.quality = Some(17);
+		let at_17 = draw(&scene, &request, &glyphs);
+		let red_17 = |x: usize, y: usize| at_17.rgba[(y * 256 + x) * 4];
+		assert!(red_17(130, 70).abs_diff(red_17(130, 42)) <= 2, "level 17 black glyph centre");
+		assert!(red_17(128, 70).abs_diff(red_17(128, 58)) <= 2, "level 17 filtered glyph centre");
 
 		// a white SurfaceGui that does not clip (its quad reaching past the face by its margins) on a black part 6,000
 		// studs out, seen at 75 degrees from near and far: drawn over the whole face (the face won over a third of it,

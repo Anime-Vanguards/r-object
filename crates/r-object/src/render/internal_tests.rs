@@ -120,12 +120,13 @@ fn cascades_drawn_by_their_casters_texels_shade_as_their_whole_squares() {
 }
 
 // (from quality_tests.rs)
-/// Anti-aliasing by level: none at 1-16, 4 samples from 17, as `msaa` asks no more.
+/// The recorded bars have solid edges at level 16, half coverage at 17 and quarters at 18.
 #[test]
 fn a_level_draws_its_samples() {
 	let at = |quality: Option<u32>, msaa: u32, two: bool| view_samples(&ViewRequest { quality, msaa, ..Default::default() }, two);
-	assert_eq!([None, Some(21), Some(18), Some(17), Some(16), Some(1)].map(|quality| at(quality, 4, true)), [4, 4, 4, 4, 1, 1]);
-	assert_eq!(at(Some(17), 4, false), 4);
+	assert_eq!([None, Some(21), Some(18), Some(17), Some(16), Some(1)].map(|quality| at(quality, 4, true)), [4, 4, 4, 2, 1, 1]);
+	assert_eq!([1, 2, 3, 4].map(|cap| at(Some(17), cap, true)), [1, 2, 2, 2]);
+	assert_eq!([1, 2, 3, 4].map(|cap| at(Some(17), cap, false)), [1, 4, 4, 4]);
 	assert_eq!((at(Some(21), 1, true), at(Some(17), 1, true)), (1, 1));
 	// a view that asks for 2 itself (a ViewportFrame's picture at level 17)
 	assert_eq!((at(None, 2, true), at(None, 2, false), at(Some(16), 2, true)), (2, 4, 1));

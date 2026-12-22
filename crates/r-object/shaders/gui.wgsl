@@ -68,16 +68,16 @@ const GUI_LIT_SCALE: f32 = 0.98;
 // positions of 4x MSAA, averaged: the coverage of its whole-pixel rects (a SurfaceGui's image is drawn at least as fine as
 // the screen shows it, guis.rs `surface_scale`; a billboard's 1:1, each texel under all four)
 fn gui_sample(uv: vec2<f32>) -> vec4<f32> {
-	return gui_read(uv).sum * 0.25;
+	return gui_read(uv, 4u).sum * 0.25;
 }
 
-// The four texels under a pixel's samples, added up, and the samples whose texel holds anything (a bit each)
+// The texels under a pixel's samples, added up, and the samples whose texel holds anything (a bit each)
 struct GuiRead {
 	sum: vec4<f32>,
 	covered: u32,
 }
 
-fn gui_read(uv: vec2<f32>) -> GuiRead {
+fn gui_read(uv: vec2<f32>, count: u32) -> GuiRead {
 	let size = vec2<f32>(textureDimensions(gui_texture, 0));
 	let dx = dpdx(uv);
 	let dy = dpdy(uv);
@@ -85,8 +85,10 @@ fn gui_read(uv: vec2<f32>) -> GuiRead {
 	// (in the order the GPU numbers the samples of 4x MSAA, so that bit i of a sample mask is sample i)
 	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
 	var read = GuiRead(vec4<f32>(0.0), 0u);
-	for (var i = 0u; i < 4u; i++) {
-		let at = uv + (dx * samples[i].x + dy * samples[i].y) / 16.0;
+	for (var i = 0u; i < count; i++) {
+		// At 2x use the diagonal pair, assuming sample zero is at the lower right.
+		let offset = select(samples[i], vec2<f32>(select(4.0, -4.0, i == 1u)), count == 2u);
+		let at = uv + (dx * offset.x + dy * offset.y) / 16.0;
 		let texel = textureLoad(gui_texture, clamp(vec2<i32>(floor(at * size)), vec2<i32>(0), last), 0);
 		read.sum += texel;
 		read.covered |= select(0u, 1u << i, texel.a > 0.0);
@@ -222,6 +224,10 @@ fn corner_coverage(uv: vec2<f32>) -> f32 {
 	return select(1.0, rounded, gui_window.corner.x > 0.0 && gui_window.corner.y > 0.0);
 }
 
+fn inside_window(uv: vec2<f32>) -> bool {
+	return all(uv >= gui_window.rect.xy) && all(uv <= gui_window.rect.zw);
+}
+
 // What the GUI draw shows at this pixel (premultiplied display colour, c · a), its image `texel` with
 // the world of its ViewportFrame, if it shows one.
 fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
@@ -264,7 +270,7 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 	let at = input.clip.xy * frame.viewport.zw;
 	let world = textureSampleLevel(window_texture, window_sampler, at, 0.0);
 	let opaque = textureSampleLevel(window_share, window_sampler, at, 0.0).r;
-	let inside = all(input.uv >= gui_window.rect.xy) && all(input.uv <= gui_window.rect.zw);
+	let inside = inside_window(input.uv);
 	let opacity = select(0.0, gui_window.tint.a * rounded, inside);
 	let coverage = world.a * opacity;
 	let hole = opaque * (1.0 - world.a) * opacity;
@@ -281,20 +287,21 @@ struct GuiCovered {
 	@builtin(sample_mask) covered: u32,
 }
 
-// In a scene drawn with 4x MSAA: over the samples its content covers, as the client's geometry is, and none of the others. Where a
+// In a scene drawn with MSAA: over the samples its content covers, as the client's geometry is, and none of the others. Where a
 // board's edge crosses a pixel, its GUI covers the samples the board does; blended over all four at half its opacity, the panel of
 // an unclipped SurfaceGui (whose image has a clear margin round its canvas) darkened the sky beside the board too (56 of 255 where
 // a client reads 99: the scene board's text panels, sim/refs-gui 6257e6165c0483d0d3f2ec1a, the edge at 108.49 pixels). Over one
 // background the two are the same.
-@fragment
-fn fs_gui_covered(input: GuiOutput) -> GuiCovered {
-	let read = gui_read(input.uv);
-	// (a window's world may show where the GUI's own image is clear)
-	let covered = select(read.covered, 15u, gui_window.tint.a > 0.0 || read.covered == 0u);
+fn gui_covered(input: GuiOutput, count: u32) -> GuiCovered {
+	let read = gui_read(input.uv, count);
+	// Only the window's rect can show its world through clear texels. Framed pictures
+	// test their own rotated coordinates in gui_texel.
+	let world = gui_window.tint.a > 0.0 && (gui_window.mode.x > 0.5 || inside_window(input.uv));
+	let covered = select(read.covered, select(15u, 3u, count == 2u), world || read.covered == 0u);
 	var texel = read.sum / f32(countOneBits(covered));
 	// On a solid text panel the letters are read once at the pixel centre. Keep the
-	// four samples at the panel's edge, including where the filter reaches its clear margin.
-	if (input.params.w > 0.0 && read.sum.a == 4.0) {
+	// individual samples at the panel's edge, including where the filter reaches its clear margin.
+	if (input.params.w > 0.0 && read.sum.a == f32(count)) {
 		let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
 		if (centre.a == 1.0) {
 			texel = centre;
@@ -302,6 +309,16 @@ fn fs_gui_covered(input: GuiOutput) -> GuiCovered {
 	}
 	let color = gui_in_scene(input, gui_texel(input, texel));
 	return GuiCovered(color, covered);
+}
+
+@fragment
+fn fs_gui_covered(input: GuiOutput) -> GuiCovered {
+	return gui_covered(input, 4u);
+}
+
+@fragment
+fn fs_gui_covered_two(input: GuiOutput) -> GuiCovered {
+	return gui_covered(input, 2u);
 }
 
 // A GUI's `texel` (premultiplied display colour, c · a) as it is lit, fogged and blended in the scene
