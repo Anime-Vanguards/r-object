@@ -5,6 +5,7 @@ use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Ref, Variant, Vector3};
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::camera::{Camera, CameraSpec};
 use super::particles::{ParticleVertex, quads, simulate};
 use super::{Background, ViewRequest};
@@ -187,7 +188,7 @@ impl From<Made> for InstanceBuilder {
 /// A renderer of its own with a folder for the images and meshes a test makes.
 pub(super) struct Studio {
 	pub(super) renderer: super::Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 pub(super) const SIDE: usize = 96;
@@ -218,21 +219,20 @@ impl Studio {
 	}
 
 	fn with(name: &str, install: bool) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-documented-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let mut config = r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) };
+		let state = FixtureState::new(name);
+		let mut config = r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) };
 		if !install {
-			let empty = state.join(NO_INSTALL);
-			std::fs::create_dir_all(&empty).unwrap();
+			let empty = state.path().join(NO_INSTALL);
+			std::fs::create_dir(&empty).unwrap();
 			config.studio_content = Some(empty);
 		}
 		Self { renderer: super::Renderer::new(super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer"), state }
 	}
 
 	pub(super) fn file(&self, name: &str, bytes: &[u8]) -> ContentId {
-		let path = self.state.join(name);
+		let path = self.state.path().join(name);
 		std::fs::write(&path, bytes).unwrap();
-		ContentId::from(format!("file:///{}", path.display().to_string().replace('\\', "/")).as_str())
+		ContentId::from(file_uri(&path).as_str())
 	}
 
 	/// An image `width` pixels wide of these RGBA pixels.
@@ -263,12 +263,6 @@ impl Studio {
 		let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 30.0 }, background: Background::Color([background; 3]), bloom: false, ..Default::default() };
 		let (images, stats) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 		(images[0].rgba.clone(), stats.missing)
-	}
-}
-
-impl Drop for Studio {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

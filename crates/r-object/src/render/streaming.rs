@@ -858,17 +858,18 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::{FixtureState, file_uri};
 	/// What was read ahead is held until a draw asks for it (the draw holds it then), and what no draw asked for is let go
 	/// at [`HOLD_FOR`] (1.5 s in tests): the cache does not drop the one, and nothing stays pinned past the first minutes.
 	#[test]
 	fn read_ahead_holds_what_no_draw_has_asked_for_and_lets_go_once_one_has() {
-		let state = std::env::temp_dir().join(format!("r-object-read-ahead-hold-{}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("read-ahead-hold");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
 		for name in ["asked", "unasked"] {
 			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[30, 90, 200, 255].repeat(16), true).unwrap()).unwrap();
 		}
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
 		let lines = ["asked", "unasked"].map(|name| format!("image Color rbxasset://textures/{name}.png")).to_vec();
 		let ahead = renderer.read_ahead(lines, 1, u64::MAX);
@@ -888,20 +889,19 @@ mod tests {
 		until(&|| ahead.never_asked.load(Ordering::Acquire) == 1);
 		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 1));
 		drop(drawn);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// What an earlier window loaded is read from disk into the caches before a draw asks: the draw finds it ready.
 	/// A file not on disk is left to the window, and the byte cap stops it.
 	#[test]
 	fn read_ahead_loads_what_an_earlier_window_loaded() {
-		let state = std::env::temp_dir().join(format!("r-object-read-ahead-{}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("read-ahead");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
 		for name in ["first", "second"] {
 			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[90, 160, 30, 255].repeat(16), true).unwrap()).unwrap();
 		}
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
 		let lines = |names: &[&str]| names.iter().map(|name| format!("image Color rbxasset://textures/{name}.png")).collect::<Vec<_>>();
 		let wait = |ahead: &ReadAhead, files: u64| {
 			let deadline = Instant::now() + Duration::from_secs(20);
@@ -926,21 +926,20 @@ mod tests {
 		wait(&ahead, 2);
 		assert_eq!(ahead.loaded.load(Ordering::Acquire), 1);
 		assert!(ahead.capped.load(Ordering::Acquire));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A window's list holds what its draws found loaded already (by a warm-up here) beside what it loaded itself, so a
 	/// later window reads both ahead; what was loaded and no draw of the window asked for is not on it.
 	#[test]
 	fn a_window_lists_what_its_draws_found_loaded_already() {
-		let state = std::env::temp_dir().join(format!("r-object-window-loads-{}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("window-loads");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
 		for name in ["warm", "unasked", "read"] {
 			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[60, 120, 240, 255].repeat(16), true).unwrap()).unwrap();
 		}
 		let uri = |name: &str| format!("rbxasset://textures/{name}.png");
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
 		// a warm-up loads two before the window opens; its draw asks for one of them and for one on disk only
 		for name in ["warm", "unasked"] {
@@ -965,7 +964,6 @@ mod tests {
 		assert!(!listed.contains(&line("unasked")), "{listed:?}");
 		// what it loaded itself is the old list
 		assert_eq!(kept.streamed_loads(), vec![line("read")]);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A read-ahead takes at most an eighth of the GPU's budget, and lets go of what no draw asked for past 80 % of it.
@@ -1002,11 +1000,11 @@ mod tests {
 	/// it is queued for the next one, as before.
 	#[test]
 	fn a_draw_reads_a_file_on_disk_itself_and_draws_it() {
-		let state = std::env::temp_dir().join(format!("r-object-inline-{}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("inline");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
 		std::fs::write(content.join("textures").join("on-disk.png"), crate::output::encode_png(4, 4, &[200, 40, 10, 255].repeat(16), true).unwrap()).unwrap();
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
 		for queue_only in [false, true] {
 			QUEUE_ONLY.with(|cell| cell.set(queue_only));
 			let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config.clone())).unwrap();
@@ -1021,7 +1019,6 @@ mod tests {
 			assert_eq!((pending, queued, held.lock().len()), if queue_only { (true, 1, 0) } else { (false, 0, 1) }, "queue only: {queue_only}");
 		}
 		QUEUE_ONLY.with(|cell| cell.set(false));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	use super::*;
@@ -1065,12 +1062,12 @@ mod tests {
 
 	fn draw_during_load(kind: ImageKind) {
 		let pack = matches!(kind, ImageKind::Pack);
-		let state = std::env::temp_dir().join(format!("r-object-stream-test-{}", std::process::id()));
+		let state = FixtureState::new("stream");
 		let config = r_object_assets::AssetConfig {
 			store: None,
 			offline: false,
-			studio_content: Some(state.join("no-install")),
-			..r_object_assets::AssetConfig::new(&state)
+			studio_content: Some(state.path().join("no-install")),
+			..r_object_assets::AssetConfig::new(state.path())
 		};
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
 		let mut model = ModelBuilder::new("Streaming");
@@ -1220,8 +1217,8 @@ mod tests {
 		if ["R_OBJECT_STREAM_MAPS", "R_OBJECT_STREAM_WORLDS"].iter().any(|name| std::env::var(name).as_deref() == Ok("0")) {
 			return;
 		}
-		let state = std::env::temp_dir().join(format!("r-object-stream-world-{}", std::process::id()));
-		let config = r_object_assets::AssetConfig { store: None, offline: false, studio_content: Some(state.join("no-install")), ..r_object_assets::AssetConfig::new(&state) };
+		let state = FixtureState::new("stream-world");
+		let config = r_object_assets::AssetConfig { store: None, offline: false, studio_content: Some(state.path().join("no-install")), ..r_object_assets::AssetConfig::new(state.path()) };
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
 		let uri = "rbxassetid://7070719";
 		let mut model = ModelBuilder::new("World");
@@ -1287,8 +1284,8 @@ mod tests {
 
 	#[test]
 	fn a_new_draw_lookup_cannot_fetch_or_join_an_in_flight_cache_cell() {
-		let state = std::env::temp_dir().join(format!("r-object-window-guard-{}", std::process::id()));
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let state = FixtureState::new("window-guard");
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(state.path()))).unwrap();
 		let uri = "rbxasset://missing.mesh";
 		let assets = renderer.assets.without_fetches();
 		assert!(assets.with_offline(true).fetch(uri).is_err());
@@ -1321,11 +1318,10 @@ mod tests {
 		if !local_lane() {
 			return;
 		}
-		let state = std::env::temp_dir().join(format!("r-object-window-local-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let file = state.join("map.png");
+		let state = FixtureState::new("window-local");
+		let file = state.path().join("map.png");
 		crate::output::write_png(&file, 4, 4, &[240, 16, 8, 255].repeat(16), true).unwrap();
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(state.path()))).unwrap();
 		// More downloads than there are threads for them, all stuck.
 		let stuck: Vec<String> = (0..WORKERS + LOCAL_WORKERS + 1).map(|i| format!("rbxassetid://70080{i}")).collect();
 		let (ready, start) = mpsc::channel();
@@ -1348,7 +1344,7 @@ mod tests {
 		for uri in &stuck {
 			loads.schedule(&renderer, Key::Pack(uri.clone()));
 		}
-		let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
+		let uri = file_uri(&file);
 		let image = Key::Image(uri, TextureUse::Color);
 		loads.schedule(&renderer, image.clone());
 		{
@@ -1373,8 +1369,8 @@ mod tests {
 		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
 			return;
 		}
-		let state = std::env::temp_dir().join(format!("r-object-window-surfaces-{}", std::process::id()));
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let state = FixtureState::new("window-surfaces");
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(state.path()))).unwrap();
 		let loads = Arc::new(Loads::default());
 		let (send, receive) = mpsc::sync_channel(3);
 		assert!(loads.queue.set(send).is_ok());
@@ -1397,8 +1393,8 @@ mod tests {
 		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
 			return;
 		}
-		let state = std::env::temp_dir().join(format!("r-object-window-detail-{}", std::process::id()));
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let state = FixtureState::new("window-detail");
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(state.path()))).unwrap();
 		let loads = Arc::new(Loads::default());
 		let (send, receive) = mpsc::sync_channel(1);
 		assert!(loads.queue.set(send).is_ok());
@@ -1428,8 +1424,8 @@ mod tests {
 		if std::env::var("R_OBJECT_STREAM_SKY").as_deref() == Ok("0") {
 			return;
 		}
-		let state = std::env::temp_dir().join(format!("r-object-window-sky-{}", std::process::id()));
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
+		let state = FixtureState::new("window-sky");
+		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(state.path()))).unwrap();
 		let mut scene = Scene::default();
 		scene.environment.clock_time = 12.0;
 		scene.environment.sky = Some(crate::scene::environment::Sky {
@@ -1458,8 +1454,8 @@ mod tests {
 	fn a_cold_mesh_only_queues_work_even_without_a_worker() {
 		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
 		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
-		let state = std::env::temp_dir().join(format!("r-object-queue-test-{}", std::process::id()));
-		let config = r_object_assets::AssetConfig::new(&state);
+		let state = FixtureState::new("queue");
+		let config = r_object_assets::AssetConfig::new(state.path());
 		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
 		let loads = Arc::new(Loads::default());
 		let (send, receive) = mpsc::sync_channel(3);
@@ -1496,12 +1492,12 @@ mod tests {
 		use crate::render::resources::LoadError;
 		use crate::scene::Geometry;
 
-		let state = std::env::temp_dir().join(format!("r-object-stream-mesh-{}", std::process::id()));
+		let state = FixtureState::new("stream-mesh");
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig {
 			store: None,
 			offline: false,
-			studio_content: Some(state.join("no-install")),
-			..r_object_assets::AssetConfig::new(&state)
+			studio_content: Some(state.path().join("no-install")),
+			..r_object_assets::AssetConfig::new(state.path())
 		})).unwrap();
 		let mut model = ModelBuilder::new("Preview");
 		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });

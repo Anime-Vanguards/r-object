@@ -429,6 +429,7 @@ pub fn encode_part_ids(
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::FixtureState;
 	use std::sync::Arc;
 
 	use glam::{Affine3A, Vec3};
@@ -442,17 +443,16 @@ mod tests {
 	/// per pixel they cover, the one behind never, and the sky past the wall's edges has no opaque part.
 	#[test]
 	fn layers_count_the_see_through_fragments_in_front_of_the_opaque_part() {
-		let state = std::env::temp_dir().join(format!("r-object-layers-test-{}", std::process::id()));
+		let state = FixtureState::new("layers");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = ModelBuilder::new("Layers");
 		let at = |x: f32, z: f32| Affine3A::from_translation(Vec3::new(x, 0.0, z));
 		let wall_ref = model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(8.0, 8.0, 1.0), ..Default::default() });
 		// a decal on the wall's face toward the camera (Back, +Z): a blended layer of the wall's own, at
 		// its depth; one on the face away from it (Front) is hidden
-		std::fs::create_dir_all(&state).unwrap();
-		let image = state.join("decal.png");
+		let image = state.path().join("decal.png");
 		crate::output::write_png(&image, 4, 4, &[255u8; 64], true).unwrap();
 		for face in [2, 5] {
 			model.child(wall_ref, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("Texture", rbx_dom_weak::types::ContentId::from(image.display().to_string())).with_property("Face", rbx_dom_weak::types::Enum::from_u32(face)));
@@ -506,16 +506,15 @@ mod tests {
 		let mut moved = scene.clone();
 		Arc::make_mut(&mut moved.parts[left]).cframe.translation.x += 3.0;
 		same(&moved, &view, "a sheet moved");
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A camera inside a single-sided Part sees through its back faces in `part_ids` (`--ids`) and
 	/// `layers` just as it does in the main pass; a `DoubleSided` part keeps its back faces in both.
 	#[test]
 	fn camera_inside_single_sided_part_culls_back_faces_in_ids_and_layers() {
-		let state = std::env::temp_dir().join(format!("r-object-inside-ids-test-{}", std::process::id()));
+		let state = FixtureState::new("inside-ids");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = ModelBuilder::new("Inside");
 		model.part(&PartSpec { name: "Enclosure".into(), size: Vec3::splat(4.0), color: [0, 0, 255], ..Default::default() });
@@ -548,6 +547,5 @@ mod tests {
 		assert_eq!(images[0].layers.as_ref().unwrap().opaque[center], enclosure as u32 + 1, "DoubleSided enclosure back faces must appear in opaque layers");
 		let pixel = &images[0].rgba[center * 4..center * 4 + 3];
 		assert!(pixel[2] > 100 && pixel[0] < 60, "expected blue DoubleSided enclosure interior, got {pixel:?}");
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

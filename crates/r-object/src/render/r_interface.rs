@@ -2430,6 +2430,7 @@ mod direct {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 
 	/// r-interface reads its fonts from `R_INTERFACE_ROBLOX_CONTENT`: the r-interface r-object starts, through Node,
 	/// as the release program or straight through its render service, gets r-object's `R_OBJECT_ROBLOX_CONTENT` as that
@@ -2590,7 +2591,8 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			eprintln!("skipped: no Node");
 			return;
 		}
-		let root = std::env::temp_dir().join(format!("r-object-r-interface-missing-fonts-{}", std::process::id()));
+		let fixture = FixtureState::new("r-interface-missing-fonts");
+		let root = fixture.path();
 		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 		let gui = dom.insert(dom.root_ref(), InstanceBuilder::new("BillboardGui").with_name("Tag"));
 		dom.insert(gui, InstanceBuilder::new("TextLabel").with_name("Label").with_property("Text", "RUNNER").with_property("TextScaled", true));
@@ -2610,11 +2612,10 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			let (images, report) = render(&Installation::checkout(r_interface.to_path_buf()), std::slice::from_ref(&request), 1.0, None, &root.join("base"), true).unwrap();
 			(images.iter().map(|image| (image.width, image.height, image.stable)).collect::<Vec<_>>(), report.warnings)
 		};
-		let (images, warnings) = kept(&stand_in_r_interface(&root, &["rbxasset://fonts/families/LegacyArial.json"]));
+		let (images, warnings) = kept(&stand_in_r_interface(root, &["rbxasset://fonts/families/LegacyArial.json"]));
 		assert_eq!(images, vec![(160, 50, false)]);
 		assert!(warnings.iter().any(|warning| warning == "r-interface: missing font: rbxasset://fonts/families/LegacyArial.json"), "{warnings:?}");
-		assert_eq!(kept(&stand_in_r_interface(&root, &[])).0, vec![(160, 50, true)]);
-		let _ = std::fs::remove_dir_all(&root);
+		assert_eq!(kept(&stand_in_r_interface(root, &[])).0, vec![(160, 50, true)]);
 	}
 
 	/// A ScreenGui laid out in the top bar's band keeps its GUI objects in a Frame of the band that draws
@@ -2809,9 +2810,9 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 	/// sent.
 	#[test]
 	fn r_object_proves_r_interfaces_token_to_r_interfaces_service() {
-		let r_interface = std::env::temp_dir().join(format!("r-object-r-interface-token-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&r_interface);
-		if state_dir(&r_interface) != plain(&r_interface.join(".cache")) {
+		let fixture = FixtureState::new("r-interface-token");
+		let r_interface = fixture.path();
+		if state_dir(r_interface) != plain(&r_interface.join(".cache")) {
 			eprintln!("R_INTERFACE_STATE_DIR or R_INTERFACE_CACHE_DIR is set: skipped");
 			return;
 		}
@@ -2834,17 +2835,16 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			(seen, secret)
 		});
 		let mut nonce = None;
-		let (status, _, _) = direct::ask(&r_interface, port, &mut nonce, "GET", "/health", b"", Duration::from_secs(10)).unwrap();
+		let (status, _, _) = direct::ask(r_interface, port, &mut nonce, "GET", "/health", b"", Duration::from_secs(10)).unwrap();
 		assert_eq!((status, nonce.as_deref()), (200, Some("first")));
-		let (status, _, _) = direct::ask(&r_interface, port, &mut nonce, "POST", "/render", b"{}", Duration::from_secs(10)).unwrap();
+		let (status, _, _) = direct::ask(r_interface, port, &mut nonce, "POST", "/render", b"{}", Duration::from_secs(10)).unwrap();
 		assert_eq!(status, 200);
-		let (status, _, _) = direct::ask(&r_interface, port, &mut nonce, "POST", "/render", b"{}", Duration::from_secs(10)).unwrap();
+		let (status, _, _) = direct::ask(r_interface, port, &mut nonce, "POST", "/render", b"{}", Duration::from_secs(10)).unwrap();
 		assert_eq!((status, nonce.as_deref()), (200, Some("second")));
 		let (seen, secret) = server.join().unwrap();
 		assert_eq!(seen, [(false, false), (true, true), (true, true), (true, false), (true, true)]);
-		let header = direct::r_interface_header(&r_interface, port, Some("second"));
+		let header = direct::r_interface_header(r_interface, port, Some("second"));
 		assert!(header.starts_with("X-R-Interface: 1\r\nX-R-Interface-Token: ") && !header.contains(&secret), "{header}");
-		let _ = std::fs::remove_dir_all(&r_interface);
 	}
 
 	#[test]
@@ -2871,8 +2871,8 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 	/// kept no service was ever found off Windows and every atlas went through Node.
 	#[test]
 	fn a_located_checkout_is_named_as_r_interface_names_itself() {
-		let root = std::env::temp_dir().join(format!("r-object-r-interface-named-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&root);
+		let fixture = FixtureState::new("r-interface-named");
+		let root = fixture.path();
 		let checkout = root.join("workspace").join("r-object");
 		let r_interface = root.join("workspace").join("r-interface");
 		std::fs::create_dir_all(&checkout).unwrap();
@@ -2902,13 +2902,12 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			assert_eq!(locate_with_diagnosed(None, Some(link.join("cli").join("r-interface.mjs").into_os_string()), None, None, None), Ok(Some(Installation::checkout(name.clone()))));
 		}
 
-		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	#[test]
 	fn locate_checks_r_object_r_interface_r_interface_home_sibling_and_path_in_order() {
-		let root = std::env::temp_dir().join(format!("r-object-r-interface-locate-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&root);
+		let fixture = FixtureState::new("r-interface-locate");
+		let root = fixture.path();
 		let make = |name: &str| {
 			let dir = root.join(name);
 			std::fs::create_dir_all(dir.join("cli")).unwrap();
@@ -2954,15 +2953,14 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		// None when nothing provides r-interface
 		assert_eq!(locate_with_diagnosed(None, None, None, None, None), Ok(None));
 
-		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	/// The release program draws where no checkout is found: the one R_OBJECT_R_INTERFACE names (a path, or a name on the PATH),
 	/// else the first on the PATH, after every checkout there.
 	#[test]
 	fn locate_falls_back_to_the_release_program() {
-		let root = std::env::temp_dir().join(format!("r-object-r-interface-program-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&root);
+		let fixture = FixtureState::new("r-interface-program");
+		let root = fixture.path();
 		let file = if cfg!(windows) { "r-interface.exe" } else { "r-interface" };
 		let program = |folder: &str| {
 			let dir = root.join(folder);
@@ -2985,10 +2983,10 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		// named: a path before the PATH's, a bare name on the PATH, a relative path from the caller's folder
 		assert_eq!(locate_with_diagnosed(Some(installed.clone().into_os_string()), None, None, Some(path.clone()), None), found(&installed));
 		assert_eq!(locate_with_diagnosed(Some("r-interface".into()), None, None, Some(path.clone()), None), found(&first));
-		let here = locate_with_diagnosed(Some(Path::new("second").join(file).into_os_string()), None, None, None, Some(&root)).unwrap().unwrap();
-		assert_eq!(here, Installation::program(second, Some(&root)));
+		let here = locate_with_diagnosed(Some(Path::new("second").join(file).into_os_string()), None, None, None, Some(root)).unwrap().unwrap();
+		assert_eq!(here, Installation::program(second, Some(root)));
 		// it is started in the folder it was found for, or where this process works when that one is gone
-		assert_eq!(here.command().get_current_dir(), Some(plain(&root).as_path()));
+		assert_eq!(here.command().get_current_dir(), Some(plain(root).as_path()));
 		assert_eq!(Installation::program(first.clone(), Some(&root.join("gone"))).command().get_current_dir(), None);
 		// a script outside a checkout, and a folder without one, are neither
 		std::fs::write(root.join("r-interface.mjs"), "").unwrap();
@@ -3021,7 +3019,6 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		let wins = locate_with_diagnosed(None, None, None, Some(behind), None).unwrap().unwrap();
 		assert!(!wins.is_program() && wins.canonicalize().unwrap() == on_path.canonicalize().unwrap(), "{wins:?}");
 
-		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	/// The program takes what Node takes but for the name of its output directory, and no option only Node knows.

@@ -579,6 +579,7 @@ impl Rows {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 
 	#[test]
 	fn layouts_pad_rows_and_round_blocks() {
@@ -595,13 +596,11 @@ mod tests {
 	}
 
 	/// A renderer reading assets offline from a cache under the temporary folder `name` that holds `uri` as a 16 x 16 PNG of `rgba`.
-	fn seeded(name: &str, uri: &str, rgba: &[u8]) -> (super::super::Renderer, std::path::PathBuf) {
-		let state = std::env::temp_dir().join(format!("r-object-{name}-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.join("no-studio")), ..r_object_assets::AssetConfig::new(&state) };
+	fn seeded(name: &str, uri: &str, rgba: &[u8]) -> (FixtureState, super::super::Renderer) {
+		let state = FixtureState::new(name);
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.path().join("no-studio")), ..r_object_assets::AssetConfig::new(state.path()) };
 		let renderer = super::super::Renderer::new(super::super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer");
-		let png = state.join("image.png");
+		let png = state.path().join("image.png");
 		crate::output::write_png(&png, 16, 16, rgba, true).unwrap();
 		// the asset cache's layout (r_object_assets: FNV-1a 128 of the URI)
 		let mut hash = 0x6c62272e07bb014262b821756295c58du128;
@@ -610,12 +609,12 @@ mod tests {
 			hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
 		}
 		let hex = format!("{hash:032x}");
-		let dir = state.join("assets").join(&hex[..2]);
+		let dir = state.path().join("assets").join(&hex[..2]);
 		std::fs::create_dir_all(&dir).unwrap();
 		let bytes = std::fs::read(&png).unwrap();
 		std::fs::write(dir.join(format!("{hex}.bin")), &bytes).unwrap();
 		std::fs::write(dir.join(format!("{hex}.json")), serde_json::json!({"uri": uri, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
-		(renderer, state)
+		(state, renderer)
 	}
 
 	/// A SurfaceAppearance's EmissiveMask image is drawn as its red alone, box-filtered on the stored values into the
@@ -626,7 +625,7 @@ mod tests {
 	fn emissive_masks_box_filter_their_red() {
 		let uri = "rbxassetid://7171717";
 		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| [if (index % 16 + index / 16) % 2 == 0 { 255 } else { 0 }, 90, 200, (index * 7 % 256) as u8]).collect();
-		let (renderer, state) = seeded("emissive-mask", uri, &rgba);
+		let (_state, renderer) = seeded("emissive-mask", uri, &rgba);
 
 		let key = mask_key(uri);
 		assert_ne!(key, uri);
@@ -642,7 +641,6 @@ mod tests {
 			assert!((mean - 127.5).abs() < 3.0, "level {level}: red {mean}");
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets to avoid compression artifacts." Every map of a Pixelated
@@ -651,7 +649,7 @@ mod tests {
 	fn pixelated_maps_are_read_uncompressed() {
 		let uri = "rbxassetid://7272727";
 		let rgba: Vec<u8> = (0..16 * 16u32).flat_map(|index| [(index * 37 % 256) as u8, (index * 91 % 256) as u8, (index * 13 % 256) as u8, 255]).collect();
-		let (renderer, state) = seeded("pixelated", uri, &rgba);
+		let (_state, renderer) = seeded("pixelated", uri, &rgba);
 		let key = raw_key(uri);
 		assert!(key.starts_with(RAW_PREFIX) && key != uri);
 		assert_eq!(super::super::downloads::key_source(&key), uri);
@@ -669,7 +667,6 @@ mod tests {
 		let mask = renderer.texture_image(&raw_key(&mask_key(uri)), TextureUse::Color).expect("the mask").into_image();
 		assert!(!mask.format.is_block_compressed(), "mask: {:?}", mask.format);
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]

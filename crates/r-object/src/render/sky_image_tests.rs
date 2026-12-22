@@ -1,24 +1,23 @@
 //! Skybox images that are not square, against a Roblox 0.747 client's frames (fixtures/sky-images.luau; notes/render.md
 //! "Sky"): a 2 x 7 image stretched over its faces.
 
+use super::fixture_state::FixtureState;
 use super::*;
 
 struct SkyTest {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	_state: FixtureState,
 	content: std::path::PathBuf,
 }
 
 impl SkyTest {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-sky-image-test-{}-{id}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("sky-image");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content.clone()), ..r_object_assets::AssetConfig::new(&state) });
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state, content }
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content.clone()), ..r_object_assets::AssetConfig::new(state.path()) });
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), _state: state, content }
 	}
 
 	/// An RGB image of `width` x `height` as a content file, its rbxasset:// address.
@@ -45,12 +44,6 @@ impl SkyTest {
 		let (images, stats) = self.renderer.render(scene, std::slice::from_ref(&view)).unwrap();
 		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
 		images[0].rgba.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect()
-	}
-}
-
-impl Drop for SkyTest {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -131,8 +124,8 @@ fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 /// texels drew it 0.84 apart on average and 8 at worst. Compared where an install has the default sky.
 #[test]
 fn the_default_sky_draws_alike_from_blocks_and_texels() {
-	let state = std::env::temp_dir().join(format!("r-object-sky-forms-test-{}", std::process::id()));
-	let assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+	let state = FixtureState::new("sky-forms");
+	let assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 	if assets().studio_file("textures/sky/sky512_up.tex").is_none() {
 		assert!(std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "the default sky's two forms need an install, and none here has it");
 		eprintln!("not compared: the default sky's two forms need an install, and this machine has none");
@@ -150,7 +143,6 @@ fn the_default_sky_draws_alike_from_blocks_and_texels() {
 	let differences: Vec<f32> = a.chunks_exact(4).zip(b.chunks_exact(4)).flat_map(|(a, b)| (0..3).map(move |channel| (a[channel] as f32 - b[channel] as f32).abs())).collect();
 	let worst = differences.iter().copied().fold(0.0f32, f32::max);
 	let mean = differences.iter().sum::<f32>() / differences.len() as f32;
-	let _ = std::fs::remove_dir_all(&state);
 	assert!(worst <= 3.0 && mean <= 0.5, "the default sky from blocks and from texels: worst {worst}, mean {mean}");
 }
 

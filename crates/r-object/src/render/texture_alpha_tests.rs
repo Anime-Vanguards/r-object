@@ -7,6 +7,7 @@
 //! tests' 32 x 32 views at 320 x 320, the middle read as the middle 10 x 10) or over a floor under the sun or a shadowed
 //! PointLight (96 x 96); two takes in fresh sessions that agree at every pixel (automation/rules/texture-alpha, 2026-12-19).
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
@@ -14,7 +15,7 @@ use rbx_dom_weak::types::{Content, ContentId, Enum, Vector3};
 
 struct Kit {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 	/// a 4 x 4 stud quad, both faces (vertex_colour_tests::quad_mesh)
 	mesh: String,
 	/// the same quad as the engine emulator writes an EditableMesh's snapshot
@@ -44,30 +45,26 @@ enum Holder {
 
 impl Kit {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-texture-alpha-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(state.join("editable-meshes")).unwrap();
+		let state = FixtureState::new(name);
+		std::fs::create_dir_all(state.path().join("editable-meshes")).unwrap();
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let bytes = super::vertex_colour_tests::quad_mesh([255; 4]);
-		let mesh_path = state.join("card.mesh");
+		let mesh_path = state.path().join("card.mesh");
 		std::fs::write(&mesh_path, &bytes).unwrap();
-		let editable_path = state.join("editable-meshes").join("0123456789abcdef-232.mesh");
+		let editable_path = state.path().join("editable-meshes").join("0123456789abcdef-232.mesh");
 		std::fs::write(&editable_path, &bytes).unwrap();
-		let clear_path = state.join("clear.mesh");
+		let clear_path = state.path().join("clear.mesh");
 		std::fs::write(&clear_path, super::vertex_colour_tests::quad_mesh([255, 255, 255, 0])).unwrap();
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), mesh: Self::uri(&mesh_path), editable: Self::uri(&editable_path), clear: Self::uri(&clear_path), state }
-	}
-
-	fn uri(path: &std::path::Path) -> String {
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), mesh: file_uri(&mesh_path), editable: file_uri(&editable_path), clear: file_uri(&clear_path), state }
 	}
 
 	/// A 64 x 64 image of (204, 153, 102): its left half (u < 0.5) at alpha `left`, its right half at `right`.
 	fn map(&self, left: u8, right: u8) -> String {
-		let path = self.state.join(format!("tan-{left}-{right}.png"));
+		let path = self.state.path().join(format!("tan-{left}-{right}.png"));
 		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [204, 153, 102, if index % 64 < 32 { left } else { right }]).collect();
 		crate::output::write_png(&path, 64, 64, &rgba, false).unwrap();
-		Self::uri(&path)
+		file_uri(&path)
 	}
 
 	/// A red 4 x 4 card at `cframe` drawing the quad as `kind` with `texture` (or the EditableMesh snapshot's
@@ -114,12 +111,6 @@ impl Kit {
 		let (images, stats) = self.renderer.render(scene, std::slice::from_ref(request)).unwrap();
 		assert!(stats.missing.iter().all(|reason| reason.contains("rbxasset://")), "missing {:?}", stats.missing);
 		images[0].rgba.chunks(4).flat_map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).collect::<Vec<_>>()).collect()
-	}
-}
-
-impl Drop for Kit {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

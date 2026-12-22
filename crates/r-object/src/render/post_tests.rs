@@ -5,6 +5,7 @@
 //! sun 40 degrees up over a black sky, from views on and off its axis (automation/rules/rays: 2026-12-19-mxu3w2tm,
 //! 2026-12-19-mxu3yymh) and past the view's edge (3d-light/lane-rays-low-*).
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -12,17 +13,14 @@ use crate::scene::environment::PostEffect;
 
 struct Post {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Post {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-post-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("post");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
 	}
 
@@ -32,12 +30,6 @@ impl Post {
 		let (images, _) = self.renderer.render(scene, std::slice::from_ref(&view)).expect("a render");
 		let placed = view.camera.place(None, view.width, view.height);
 		(images[0].rgba.iter().step_by(4).map(|&red| red as f32).collect(), placed)
-	}
-}
-
-impl Drop for Post {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -141,9 +133,9 @@ fn sun_rays_fade_by_the_sun_s_angle_from_the_view_s_axis() {
 #[test]
 fn the_rays_of_a_sun_past_the_view_s_edge_are_as_strong_as_studio_s() {
 	let post = Post::new();
-	let image = post.state.join("black.png");
+	let image = post.state.path().join("black.png");
 	crate::output::write_png(&image, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
-	let face = format!("file:///{}", image.display().to_string().replace('\\', "/"));
+	let face = file_uri(&image);
 	let sky = crate::scene::environment::Sky { skybox: std::array::from_fn(|_| face.clone()), celestial_bodies_shown: false, star_count: 0, ..Default::default() };
 	// the sun 40 degrees up at noon
 	let black = Environment { clock_time: 12.0, geographic_latitude: -26.5, sky: Some(sky), ..flat(0.0) };

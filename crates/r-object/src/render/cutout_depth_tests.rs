@@ -2,6 +2,7 @@
 //! with depth, so two of them cannot swap whatever order the see-through draws take; a part at
 //! Transparency 0.02 is a see-through draw and sorts (notes/render.md, "Cut-outs and the blend order").
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::types::{Content, Vector3};
@@ -15,31 +16,26 @@ const OTHER_SIDE: Vec3 = Vec3::new(4.0, -5.0, 0.0);
 
 struct Cards {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 	mesh: String,
 }
 
 impl Cards {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-cutout-depth-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new(name);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let mesh_path = state.join("card.mesh");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let mesh_path = state.path().join("card.mesh");
 		std::fs::write(&mesh_path, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), mesh: Self::uri(&mesh_path), state }
-	}
-
-	fn uri(path: &std::path::Path) -> String {
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), mesh: file_uri(&mesh_path), state }
 	}
 
 	/// A colour map of one colour: its left half (u < 0.5) at alpha `left`, its right half at `right`.
 	fn map(&self, color: [u8; 3], left: u8, right: u8) -> String {
-		let path = self.state.join(format!("map-{}-{}-{}-{left}-{right}.png", color[0], color[1], color[2]));
+		let path = self.state.path().join(format!("map-{}-{}-{}-{left}-{right}.png", color[0], color[1], color[2]));
 		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [color[0], color[1], color[2], if index % 64 < 32 { left } else { right }]).collect();
 		crate::output::write_png(&path, 64, 64, &rgba, false).unwrap();
-		Self::uri(&path)
+		file_uri(&path)
 	}
 
 	/// Two upright cards 16 x 30 studs facing the eye, 4 studs apart (the near one at z 0), their middles
@@ -112,12 +108,6 @@ impl Cards {
 		let lift = if near_high { 6.0 } else { -6.0 };
 		let (near, far) = (Vec3::new(0.0, lift, 0.0) - EYE, Vec3::new(0.0, -lift, 4.0) - EYE);
 		(near.length() > far.length(), near.dot(Self::forward(pitch)) > far.dot(Self::forward(pitch)))
-	}
-}
-
-impl Drop for Cards {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

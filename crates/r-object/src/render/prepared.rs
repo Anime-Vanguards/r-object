@@ -1224,6 +1224,7 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::{FixtureState, file_uri};
 	use crate::scene::{Decal, Highlight, Skeleton};
 	use std::time::Duration;
 
@@ -1326,11 +1327,10 @@ mod tests {
 	/// again: a file rewritten between them changes the key.
 	#[test]
 	fn a_keys_local_files_are_stamped_for_that_key_alone() {
-		let state = std::env::temp_dir().join(format!("r-object-key-stamps-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let path = state.join("sign.png");
+		let state = FixtureState::new("key-stamps");
+		let path = state.path().join("sign.png");
 		std::fs::write(&path, [1u8; 16]).unwrap();
-		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+		let uri = file_uri(&path);
 		let mut base = scene();
 		let decal = Decal { surface: Default::default(), face: 5, texture: uri.clone(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
 		Arc::make_mut(&mut base.parts[0]).decals.push(decal);
@@ -1341,7 +1341,6 @@ mod tests {
 		std::fs::write(&path, [2u8; 32]).unwrap();
 		let after = super::key(&base, 1.0, true);
 		assert!(before.parts[0][..] != after.parts[0][..], "the rewritten file's new stamp");
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]
@@ -1357,6 +1356,7 @@ mod tests {
 
 #[cfg(test)]
 mod clip_tests {
+	use crate::render::fixture_state::FixtureState;
 	use glam::{Affine3A, Vec3};
 
 	use super::super::camera::CameraSpec;
@@ -1367,10 +1367,9 @@ mod clip_tests {
 	/// parts moving, one turning see-through, one more part, and back.
 	#[test]
 	fn a_clip_frame_prepared_beside_the_last_ones_draw_is_the_frame_drawn_after_it() {
-		let state = std::env::temp_dir().join(format!("r-object-clip-ahead-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("clip-ahead");
 		let gpu = crate::render::test_gpu();
-		let renderer = |gpu| Renderer::new(gpu, r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) })).expect("a renderer");
+		let renderer = |gpu| Renderer::new(gpu, r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) })).expect("a renderer");
 		let (one_by_one, ahead) = (renderer(gpu.clone()), renderer(gpu));
 		let scene_at = |x: f32, see_through: bool, extra: bool| {
 			let mut model = crate::scene::build::ModelBuilder::new("Row");
@@ -1416,7 +1415,6 @@ mod clip_tests {
 				prepared = next.map(|next| next.join().unwrap());
 			});
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A clip's frames prepared from its last frame (its unchanged parts taken by their bytes, the
@@ -1424,10 +1422,9 @@ mod clip_tests {
 	/// one more part (laid out anew), and back.
 	#[test]
 	fn a_clip_frame_from_the_last_one_draws_as_it_alone() {
-		let state = std::env::temp_dir().join(format!("r-object-clip-geometry-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("clip-geometry");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let scene_at = |x: f32, see_through: bool, extra: bool| {
 			let mut model = crate::scene::build::ModelBuilder::new("Row");
@@ -1459,12 +1456,12 @@ mod clip_tests {
 		}
 		assert!(patched >= 4, "frames were made from the last frame ({patched})");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }
 
 #[cfg(test)]
 mod retry_tests {
+	use crate::render::fixture_state::{FixtureState, file_uri};
 	use std::sync::Arc;
 	use std::time::Instant;
 
@@ -1479,9 +1476,9 @@ mod retry_tests {
 	/// offline).
 	#[test]
 	fn a_scene_kept_with_failed_loads_is_prepared_again_when_they_are_retried() {
-		let state = std::env::temp_dir().join(format!("r-object-retry-test-{}", std::process::id()));
+		let state = FixtureState::new("retry");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = crate::scene::build::ModelBuilder::new("Yard");
 		model.part(&crate::scene::build::PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(20.0, 1.0, 20.0), ..Default::default() });
@@ -1513,16 +1510,13 @@ mod retry_tests {
 		assert!(renderer.preparations.get(&key, renderer.dropped_failures(false) + 1, false).is_none(), "not kept past a failure let go of");
 		assert!(!renderer.render(&scene, std::slice::from_ref(&request)).unwrap().1.geometry_reused);
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]
 	fn offline_view_reuses_preparation_with_missing_assets_without_poisoning_online() {
-		let state = std::env::temp_dir().join(format!("r-object-prepared-offline-isolation-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("prepared-offline-isolation");
 		let gpu = crate::render::test_gpu();
-		let online_assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: false, ..r_object_assets::AssetConfig::new(&state) });
+		let online_assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: false, ..r_object_assets::AssetConfig::new(state.path()) });
 		let online = Renderer::new(gpu, online_assets.clone()).expect("a renderer");
 		let offline = online.with_assets(online_assets.with_offline(true));
 		let mut model = crate::scene::build::ModelBuilder::new("Yard");
@@ -1540,7 +1534,6 @@ mod retry_tests {
 		assert!(online.preparations.get(&key, online.dropped_failures(false), false).is_none(), "online view must not receive offline-only preparation");
 		assert!(online.preparations.get(&key, online.dropped_failures(true), true).is_some(), "offline view still hits its kept preparation");
 		drop((offline, online));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Guards `key.content(image)` for character composite clothing layers in `Key::part`: rewriting a
@@ -1549,12 +1542,11 @@ mod retry_tests {
 	fn rewriting_local_composite_layer_changes_prepared_scene_key() {
 		use crate::scene::character::{Composite, Layer, Layout};
 
-		let dir = std::env::temp_dir().join(format!("r-object-prepared-composite-key-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
+		let fixture = FixtureState::new("prepared-composite-key");
+		let dir = fixture.path();
 		let shirt = dir.join("shirt.png");
 		std::fs::write(&shirt, b"SHIRT_TEMPLATE_V1").unwrap();
-		let uri = format!("file:///{}", shirt.display().to_string().replace('\\', "/").replace(' ', "%20"));
+		let uri = file_uri(&shirt);
 
 		let mut model = crate::scene::build::ModelBuilder::new("Rig");
 		model.part(&crate::scene::build::PartSpec { name: "Torso".into(), ..Default::default() });
@@ -1572,6 +1564,5 @@ mod retry_tests {
 		std::fs::write(&shirt, b"SHIRT_TEMPLATE_V2").unwrap();
 		let key_b = super::key(&scene, 0.0, false);
 		assert!(!key_a.same(&key_b), "rewriting a local composite layer image must change the prepared SceneKey");
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

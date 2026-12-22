@@ -975,6 +975,7 @@ fn skin(source: &SkinSource, matrices: &[Affine3A], mesh_scale: MeshScale, origi
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::{FixtureState, file_uri};
 	use glam::{Affine3A, Quat, Vec3, Vec3A};
 
 	use super::{MeshScale, SkinBone, SkinSource, Vertex, bone_matrices, face_matrices, facs, is_identity, skin};
@@ -1201,14 +1202,12 @@ mod tests {
 			b
 		}
 
-		let state = std::env::temp_dir().join(format!("r-object-skin-source-stamp-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let mesh_path = state.join("rig.mesh");
-		let uri = format!("file:///{}", mesh_path.display().to_string().replace('\\', "/").replace(' ', "%20"));
+		let state = FixtureState::new("skin-source-stamp");
+		let mesh_path = state.path().join("rig.mesh");
+		let uri = file_uri(&mesh_path);
 
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("renderer");
 
 		let mut model = crate::scene::build::ModelBuilder::new("Rig");
@@ -1237,7 +1236,6 @@ mod tests {
 			posed_b.drawn
 		);
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]

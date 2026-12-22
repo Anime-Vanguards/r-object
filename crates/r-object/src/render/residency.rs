@@ -642,6 +642,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 	use crate::render::resources::TextureUse;
 	use crate::render::{CameraSpec, content_key, texture_files};
 
@@ -649,10 +650,9 @@ mod tests {
 	/// the whole image does.
 	#[test]
 	fn maps_held_from_a_coarser_level_draw_as_whole_ones() {
-		let state = std::env::temp_dir().join(format!("r-object-residency-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("residency");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu.clone(), assets).expect("a renderer");
 		// every render's maps through the feedback, however few
 		renderer.residency_from.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -660,7 +660,7 @@ mod tests {
 		let rgba: Vec<u8> = (0..256u32 * 256 * 4).map(|index| (index.wrapping_mul(2654435761) >> 13) as u8).collect();
 		let mut image = r_object_image::Image::from_rgba8(256, 256, rgba);
 		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
-		let path = state.join("decal.tex");
+		let path = state.path().join("decal.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://424242";
 		let key = uri.to_string();
@@ -681,7 +681,6 @@ mod tests {
 		assert!(from_coarser[0].rgba == whole[0].rgba, "the same pixels");
 		drop(texture);
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A clip's frames under one camera skip the feedback once it has seen their parts: a part moved
@@ -689,10 +688,9 @@ mod tests {
 	/// frame drawn on its own does.
 	#[test]
 	fn a_clip_skips_the_feedback_for_what_it_saw_and_reads_the_rest_whole() {
-		let state = std::env::temp_dir().join(format!("r-object-clip-residency-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("clip-residency");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu.clone(), assets).expect("a renderer");
 		renderer.residency_from.store(0, std::sync::atomic::Ordering::Relaxed);
 		// an image of `side` texels with its mips, as a kept texture file the cache finds for `uri`
@@ -700,7 +698,7 @@ mod tests {
 			let rgba: Vec<u8> = (0..side * side * 4).map(|index| (index.wrapping_add(seed).wrapping_mul(2654435761) >> 13) as u8).collect();
 			let mut image = r_object_image::Image::from_rgba8(side, side, rgba);
 			r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
-			let path = state.join(format!("{seed}.tex"));
+			let path = state.path().join(format!("{seed}.tex"));
 			assert!(texture_files::write(&path, &image, TextureUse::Color));
 			let key = uri.to_string();
 			renderer.textures.get_or_load(&(content_key(&key), TextureUse::Color), || texture_files::open(&path, &key).ok_or_else(|| anyhow!("the texture file"))).unwrap()
@@ -736,7 +734,6 @@ mod tests {
 		assert!(near == whole[0].rgba, "the frame is the one drawn on its own");
 		drop((still_map, mover_map));
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 }

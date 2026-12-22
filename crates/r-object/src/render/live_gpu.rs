@@ -2540,6 +2540,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 	use crate::scene::{Geometry, Part, Scene};
 
 	#[test]
@@ -2630,10 +2631,9 @@ mod tests {
 		use super::super::{CameraSpec, ClipKept, Renderer, ViewRequest, content_key, texture_files};
 		use crate::scene::{Decal, Highlight, Light, LightKind, Tiling, particles::ParticleEmitter, playback::Birth};
 
-		let state = std::env::temp_dir().join(format!("r-object-live-gpu-parity-{}", std::process::id()));
-		let _ = std::fs::create_dir_all(&state);
+		let state = FixtureState::new("live-gpu-parity");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 
 		// Pre-populate two remote-keyed textures for tiled-Texture scrolling and effect-URI reuse.
@@ -2644,7 +2644,7 @@ mod tests {
 				.collect();
 			let mut img = r_object_image::Image::from_rgba8(side, side, rgba);
 			r_object_image::generate_mips_with(&mut img, r_object_image::MipFilter::Triangle, true);
-			let path = state.join(name);
+			let path = state.path().join(name);
 			assert!(texture_files::write(&path, &img, TextureUse::Color));
 			let key = uri.to_string();
 			let _ = renderer
@@ -2981,7 +2981,6 @@ mod tests {
 				assert_eq!(diff_pixels, 0, "live={scene_live} frame {frame}: LiveGpuCache diverged by {diff_pixels} pixels vs fresh render");
 			}
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A kept view whose parts move every frame keeps its GPU-driven draws' caches at what the scene draws: a part prepared
@@ -2990,16 +2989,14 @@ mod tests {
 	#[test]
 	fn moving_parts_leave_the_draw_caches_at_the_scenes_size() {
 		use super::super::{CameraSpec, ClipKept, Renderer, ViewRequest};
-		let state = std::env::temp_dir().join(format!("r-object-live-gpu-caches-{}", std::process::id()));
-		let _ = std::fs::create_dir_all(&state);
+		let state = FixtureState::new("live-gpu-caches");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		// (the caches are the GPU-driven path's: a software adapter such as a CI runner's WARP, or R_OBJECT_GPU_DRIVEN=0, draws
 		// on the legacy path, which keeps none)
 		if !renderer.draws_gpu_driven() {
 			eprintln!("skipped: this device draws on the legacy path ({}), which keeps no indirect draw caches", renderer.gpu.adapter_info.name);
-			let _ = std::fs::remove_dir_all(&state);
 			return;
 		}
 		let part = |name: String, pos: Vec3| {
@@ -3060,6 +3057,5 @@ mod tests {
 		eprintln!("draw cache over {frames} frames of {movers} moving parts, at most: kept {kept} records, forgotten {forgotten}");
 		assert!(forgotten <= (movers + 1) * 4, "the cache holds the scene's draws, not every frame's ({forgotten} records)");
 		assert!(kept > forgotten * 4, "kept: the cache grows by the moving parts' draws each frame ({kept} records)");
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

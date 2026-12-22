@@ -945,6 +945,7 @@ fn white(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachment<'_>
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::FixtureState;
 	use glam::{Affine3A, Vec3};
 
 	use super::super::camera::CameraSpec;
@@ -955,10 +956,9 @@ mod tests {
 	fn a_clip_s_kept_occlusion_is_its_frames_drawn_whole() {
 		use std::sync::atomic::Ordering;
 		assert!(!super::keeps(wgpu::DeviceType::Cpu) && super::keeps(wgpu::DeviceType::DiscreteGpu) && super::keeps(wgpu::DeviceType::IntegratedGpu));
-		let state = std::env::temp_dir().join(format!("r-object-ao-history-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("ao-history");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		// kept, whatever the adapter the tests draw on (a runner's draws on the CPU)
 		renderer.ao_keeps.store(true, Ordering::Relaxed);
@@ -997,7 +997,6 @@ mod tests {
 		assert!(Some(frame(4.0, Some(&unkept))) == last, "a clip's frame without keeping is the kept one's");
 		assert!(unkept.ao.kept.lock().is_none(), "an occlusion was kept");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A wall far behind a part still darkens beside the part's edge, less the farther it is, and not at all 160 studs
@@ -1006,10 +1005,9 @@ mod tests {
 	/// block's edge against the open wall.
 	#[test]
 	fn a_wall_far_behind_a_part_darkens_beside_its_edge_less_with_the_gap() {
-		let state = std::env::temp_dir().join(format!("r-object-ao-tail-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("ao-tail");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let (width, height) = (320u32, 200u32);
 		// the block 4 studs across, 10 studs from the camera, filling the same pixels whatever the gap
@@ -1035,7 +1033,6 @@ mod tests {
 		assert!(far < near, "less 40 studs behind ({far} against {near})");
 		assert!(beyond.abs() < 0.5, "none 160 studs behind ({beyond})");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// The opaque parts' single-sampled depth the effects read (render::Renderer::render_view's "scene depth") taken from the
@@ -1045,10 +1042,9 @@ mod tests {
 	/// half-transparent part among them, each drawn both ways.
 	#[test]
 	fn the_scene_depth_from_the_prepass_draws_as_its_own_pass() {
-		let state = std::env::temp_dir().join(format!("r-object-scene-depth-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("scene-depth");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = crate::scene::build::ModelBuilder::new("SceneDepth");
 		let part = |name: &str, cframe: Affine3A, size: Vec3, material: u32, transparency: f32, shape: Option<u32>| crate::scene::build::PartSpec { name: name.into(), cframe, size, color: [200, 180, 160], material, transparency, shape, ..Default::default() };
@@ -1078,6 +1074,5 @@ mod tests {
 			assert!(differing * 100 < copied.rgba.len() / 4, "view {index}: {differing} pixels differ between the prepass's first samples and the depth pass");
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

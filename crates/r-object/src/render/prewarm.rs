@@ -1032,6 +1032,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::FixtureState;
 	use glam::{Affine3A, Vec3};
 
 	use super::*;
@@ -1041,9 +1042,7 @@ mod tests {
 
 	#[test]
 	fn cpu_prewarm_produces_pixel_identical_render() {
-		let state = std::env::temp_dir().join(format!("r-object-cpu-prewarm-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("cpu-prewarm");
 		let mut model = crate::scene::build::ModelBuilder::new("PrewarmScene");
 		model.part(&crate::scene::build::PartSpec {
 			name: "Floor".into(),
@@ -1075,7 +1074,7 @@ mod tests {
 			..Default::default()
 		};
 		let views = std::slice::from_ref(&request);
-		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let gpu = crate::render::test_gpu();
 
 		let cold = Renderer::new(gpu.clone(), make_assets()).expect("cold renderer");
@@ -1116,16 +1115,14 @@ mod tests {
 		assert_eq!(cold_f3[0].rgba, warm_f3[0].rgba, "frame 3: incremental update after lazy Detail rebuild must match cold render pixel-for-pixel");
 
 		drop((cold, warm));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A dusk sky's maps prewarmed draw what they draw made cold: the sky mirrored, which is dimmer than the one drawn
 	/// ([`environment::CubeImage::mirrored`]), and the one distant surfaces fade into through an Atmosphere.
 	#[test]
 	fn a_prewarmed_dusk_sky_is_mirrored_as_a_cold_one() {
-		let state = std::env::temp_dir().join(format!("r-object-cpu-prewarm-dusk-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		let content = state.join("content");
+		let state = FixtureState::new("cpu-prewarm-dusk");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures")).unwrap();
 		let texels: Vec<u8> = (0..64u32).flat_map(|texel| [90 + texel as u8, 140, 230 - texel as u8, 255]).collect();
 		crate::output::write_png(&content.join("textures/dusk.png"), 8, 8, &texels, true).unwrap();
@@ -1141,7 +1138,7 @@ mod tests {
 		scene.environment.atmosphere = Some(crate::scene::environment::Atmosphere { density: 0.4, offset: 0.0, color: Vec3::new(0.8, 0.7, 0.6), decay: Vec3::splat(0.4), glare: 0.0, haze: 1.0 });
 		let request = ViewRequest { width: 256, height: 144, camera: CameraSpec::LookAt { eye: [0.0, 4.0, -14.0], target: [0.0, 3.0, 1.0], fov: 70.0 }, ..Default::default() };
 		let views = std::slice::from_ref(&request);
-		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content.clone()), ..r_object_assets::AssetConfig::new(&state) });
+		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content.clone()), ..r_object_assets::AssetConfig::new(state.path()) });
 		let gpu = crate::render::test_gpu();
 		let cold = Renderer::new(gpu.clone(), make_assets()).expect("cold renderer");
 		let (cold_images, stats) = cold.render_kept(&scene, views, &ClipKept::live()).expect("cold render");
@@ -1152,7 +1149,6 @@ mod tests {
 		let (warm_images, _) = warm.render_kept(&scene, views, &ClipKept::live()).expect("warm render");
 		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "a prewarmed dusk sky must draw as a cold one, pixel for pixel");
 		drop((cold, warm));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]

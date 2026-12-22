@@ -6,6 +6,7 @@
 //! 180 under an Ambient of 0.5 alone; two takes in fresh sessions that agree within 1 of 255 at every pixel
 //! (automation/rules/surface, 2026-12-19-mxu8bkhj and 2026-12-19-mxu8d64b).
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
@@ -13,22 +14,21 @@ use rbx_dom_weak::types::{Color3, Content, ContentId, Enum, Vector3};
 
 struct Rules {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Rules {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-surface-rules-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new(name);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
 	}
 
 	fn file(&self, name: &str, bytes: &[u8]) -> String {
-		let path = self.state.join(name);
+		let path = self.state.path().join(name);
 		std::fs::write(&path, bytes).unwrap();
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
+		file_uri(&path)
 	}
 
 	/// `model` under Ambient alone, from `eye` towards `target`: its 320 x 180 picture's red channel.
@@ -52,12 +52,6 @@ impl Rules {
 		let (images, stats) = self.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 		assert!(stats.missing.iter().all(|reason| reason.contains("rbxasset://")), "missing {:?}", stats.missing);
 		images[0].rgba.iter().step_by(4).copied().collect()
-	}
-}
-
-impl Drop for Rules {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -158,9 +152,9 @@ fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {
 #[test]
 fn decals_take_no_ambient_occlusion() {
 	let rules = Rules::new("decals");
-	let path = rules.state.join("white.png");
+	let path = rules.state.path().join("white.png");
 	crate::output::write_png(&path, 8, 8, &[255; 8 * 8 * 4], false).unwrap();
-	let white = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+	let white = file_uri(&path);
 	// a wall facing the eye and a block standing 1.5 studs before it: the wall's pixels beside the block
 	let wall = |decal: bool| {
 		let mut model = ModelBuilder::new("Wall");

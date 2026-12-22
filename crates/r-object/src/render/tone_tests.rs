@@ -9,6 +9,7 @@
 //! SmoothPlastic tiles under a flat Ambient of 1 alone, a black wall 66 studs away, and squares just under the built-in
 //! bloom's threshold. A level is the mean of (R + G + B) / 3 over a square of pixels round a point, as here.
 
+use super::fixture_state::FixtureState;
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::Environment;
@@ -16,18 +17,15 @@ use crate::scene::environment::PostEffect;
 
 struct Tone {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	_state: FixtureState,
 }
 
 impl Tone {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-tone-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("tone");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), _state: state }
 	}
 
 	/// `scene` seen from 60 studs along +Z at the fixture's view (40 degrees, 1644 x 1116), and the mean
@@ -58,12 +56,6 @@ impl Tone {
 				sum / ((side / 2 * 2 + 1) * (side / 2 * 2 + 1)) as f32
 			})
 			.collect()
-	}
-}
-
-impl Drop for Tone {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

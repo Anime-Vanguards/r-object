@@ -8,6 +8,7 @@
 //! (automation/rules/glass: level 21 2026-12-19-mxu5q3uk and 2026-12-19-mxu6z4jn, level 15 2026-12-19-mxu6zlxi and
 //! 2026-12-19-mxu7015n; their largest changes 166 and 164, 182 and 182, 3 and 3).
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
@@ -18,32 +19,31 @@ const SMOOTH_PLASTIC: u32 = 272;
 
 struct Bench {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 	white: String,
 	black: String,
 }
 
 impl Bench {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-glass-test-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		direct_light_tests::serve_glass_roughness(&state);
+		let state = FixtureState::new(name);
+		direct_light_tests::serve_glass_roughness(state.path());
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let face = |name: &str, level: u8| {
-			let path = state.join(format!("{name}.png"));
+			let path = state.path().join(format!("{name}.png"));
 			crate::output::write_png(&path, 8, 8, &[level, level, level, 255].repeat(64), false).unwrap();
-			format!("file:///{}", path.display().to_string().replace('\\', "/"))
+			file_uri(&path)
 		};
 		let (white, black) = (face("white-sky", 255), face("black-sky", 0));
 		Self { renderer, state, white, black }
 	}
 
 	fn file(&self, name: &str, bytes: &[u8]) -> String {
-		let path = self.state.join(name);
+		let path = self.state.path().join(name);
 		std::fs::write(&path, bytes).unwrap();
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
+		file_uri(&path)
 	}
 
 	/// The model's scene under the white Sky (`white`, else a black one), in the dark unless `light` changes it
@@ -62,12 +62,6 @@ impl Bench {
 		let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye, target, fov }, background: Background::Color([0.0; 3]), bloom: false, quality, ..Default::default() };
 		let (images, _) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 		images.into_iter().next().unwrap().rgba
-	}
-}
-
-impl Drop for Bench {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

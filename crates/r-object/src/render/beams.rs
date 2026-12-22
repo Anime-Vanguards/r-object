@@ -743,6 +743,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 
 	/// A FaceCamera beam whose curve doubles back past Attachment1 (CurveSize0 3, CurveSize1 -3: the second
 	/// control point a stud past the end) keeps each row's sides where the row before had them, so no quad
@@ -812,9 +813,8 @@ mod tests {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-beam-view-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let state = FixtureState::new("beam-view");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		const SIZE: (u32, u32) = (160, 120);
 		let spec = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 1.0], fov: 50.0 };
@@ -853,7 +853,6 @@ mod tests {
 		assert!(!red_at(beams[1]), "the beam past the view's side where it stands");
 		assert!(!red_at(beams[2]), "the beam behind the eye where it stands");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]

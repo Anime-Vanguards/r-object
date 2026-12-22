@@ -11,12 +11,14 @@
 //! images show the same whatever that file holds; a case that would turn on the file itself is a known failure, here and on a
 //! machine without an install alike.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use glam::Vec3;
 use rbx_dom_weak::types::{Color3, Color3uint8, Content, ContentId, Enum, Ref, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
+use super::fixture_state::FixtureState;
 use super::camera::CameraSpec;
 use super::{Background, Renderer, ViewRequest};
 use crate::scene::build::cframe;
@@ -34,7 +36,8 @@ type Pixel = [i32; 3];
 
 /// A renderer of its own, offline, whose asset cache holds images of the tests' making.
 struct Bench {
-	renderer: Mutex<Renderer>,
+	renderer: Renderer,
+	_state: FixtureState,
 }
 
 /// An image 16 texels a side from its texels' colours.
@@ -62,9 +65,8 @@ pub(super) fn dds(pixels: &[[u8; 4]]) -> Vec<u8> {
 impl Bench {
 	/// `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
 	fn new(name: &str, images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-docs-materials-{name}-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		let content = state.join("content");
+		let state = FixtureState::new(name);
+		let content = state.path().join("content");
 		std::fs::create_dir_all(&content).unwrap();
 		for (path, bytes) in files {
 			let path = content.join(path);
@@ -75,13 +77,13 @@ impl Bench {
 			// the asset cache's layout (r_object_assets: FNV-1a 128 of the URI)
 			let hash = format!("rbxassetid://{id}").bytes().fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| (hash ^ byte as u128).wrapping_mul(0x0000000001000000000000000000013b));
 			let hex = format!("{hash:032x}");
-			let folder = state.join("assets").join(&hex[..2]);
+			let folder = state.path().join("assets").join(&hex[..2]);
 			std::fs::create_dir_all(&folder).unwrap();
 			std::fs::write(folder.join(format!("{hex}.bin")), dds(pixels)).unwrap();
 		}
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
 		let assets = r_object_assets::Assets::new(config);
-		// read once, every file is answered from memory: the folder can go
+		// Warm the asset cache before drawing. The renderer still uses the folder for textures.
 		for (id, _) in images {
 			assets.fetch(&format!("rbxassetid://{id}")).expect("a stand-in");
 		}
@@ -89,8 +91,7 @@ impl Bench {
 			assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
 		}
 		let renderer = Renderer::new(super::test_gpu(), assets).expect("a renderer");
-		let _ = std::fs::remove_dir_all(&state);
-		Self { renderer: Mutex::new(renderer) }
+		Self { renderer, _state: state }
 	}
 
 	/// The scene from 10 studs before the face at -Z, nothing missing.
@@ -115,8 +116,7 @@ impl Bench {
 	}
 
 	fn draw(&self, scene: &Scene, request: ViewRequest) -> (Picture, Vec<String>) {
-		let renderer = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
-		let (mut images, stats) = renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+		let (mut images, stats) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 		(Picture { rgba: images.remove(0).rgba }, stats.missing)
 	}
 }
@@ -274,10 +274,13 @@ enum Varied {
 }
 
 /// A bench whose stand-ins for the documented maps differ from the plain ones in `varied`.
-fn listed(varied: Varied) -> &'static Bench {
-	static BENCHES: [OnceLock<Bench>; 5] = [const { OnceLock::new() }; 5];
-	BENCHES[varied as usize]
-		.get_or_init(|| {
+fn listed(varied: Varied) -> Rc<Bench> {
+	// Reuse a bench on this test thread and drop its files when the thread exits.
+	thread_local! {
+		static BENCHES: [OnceCell<Rc<Bench>>; 5] = const { [const { OnceCell::new() }; 5] };
+	}
+	BENCHES.with(|benches| {
+		benches[varied as usize].get_or_init(|| {
 			let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
 			// (a table at a time: maps that both list are the same image)
 			for (index, (_, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
@@ -295,8 +298,9 @@ fn listed(varied: Varied) -> &'static Bench {
 					}
 				}
 			}
-			Bench::new(&format!("listed-{}", varied as usize), &images, &[])
-		})
+			Rc::new(Bench::new(&format!("listed-{}", varied as usize), &images, &[]))
+		}).clone()
+	})
 }
 
 /// A white plate of `name` in a place with or without the 2022 materials.
@@ -353,10 +357,9 @@ fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool) {
 }
 
 /// The stand-ins the MaterialVariant tests name.
-fn bench() -> &'static Bench {
-	static BENCH: OnceLock<Bench> = OnceLock::new();
-	BENCH
-		.get_or_init(|| {
+fn bench() -> Rc<Bench> {
+	thread_local! {
+		static BENCH: Rc<Bench> = {
 			let grey = |value: u8| flat([value, value, value, 255]);
 			let images = [
 				("7000000", flat([0, 0, 0, 255])),
@@ -386,8 +389,10 @@ fn bench() -> &'static Bench {
 				// black in each tile's left half, white in its right
 				(BLACK_WHITE, image(|x, _| if x < 8 { [0, 0, 0, 255] } else { [255; 4] })),
 			];
-			Bench::new("variants", &images.map(|(id, pixels)| (id.to_string(), pixels)), &[])
-		})
+			Rc::new(Bench::new("variants", &images.map(|(id, pixels)| (id.to_string(), pixels)), &[]))
+		};
+	}
+	BENCH.with(Rc::clone)
 }
 
 const RED: &str = "7000010";
@@ -2409,13 +2414,15 @@ fn a_pre_2022_snow_part_shows_its_2022_maps() {
 /// The shades across a 4 x 4 stud MeshPart of `name` facing the camera, `seconds` into play, its UVs laid out over the whole 0:1
 /// space and its TextureID a ramp from black to white across them.
 fn ramp(name: &str, use_2022: bool, seconds: f32) -> Vec<i32> {
-	static BENCH: OnceLock<Bench> = OnceLock::new();
 	const RAMP: &str = "7000030";
-	let bench = BENCH.get_or_init(|| {
-		let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
-		let images = [("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
-		Bench::new("forcefield", &images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))])
-	});
+	thread_local! {
+		static BENCH: Rc<Bench> = {
+			let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
+			let images = [("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
+			Rc::new(Bench::new("forcefield", &images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))]))
+		};
+	}
+	let bench = BENCH.with(Rc::clone);
 	let mut place = Place::new().serving("Use2022MaterialsXml", use_2022);
 	let size = Vector3::new(4.0, 4.0, 0.05);
 	let plate = InstanceBuilder::new("MeshPart")

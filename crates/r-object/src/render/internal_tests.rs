@@ -2,24 +2,22 @@
 //! parity page's Measured rules row leaves them out). They guard the renderer's internals: depth-of-field layers, the sun's
 //! cascade atlas, the quality levels' sample counts and switches, and the parts' cluster boxes.
 
+use super::fixture_state::FixtureState;
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 
 /// The sun at ClockTime 16.2, GeographicLatitude 38, alone (no ambient or environment light), for the cascade check.
 struct Sun {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	_state: FixtureState,
 }
 
 impl Sun {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-internal-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("internal");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), _state: state }
 	}
 
 	fn lit(mut scene: Scene) -> Scene {
@@ -27,12 +25,6 @@ impl Sun {
 		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
 		(environment.clock_time, environment.geographic_latitude, environment.shadow_softness, environment.brightness) = (16.2, 38.0, 0.2, 2.0);
 		scene
-	}
-}
-
-impl Drop for Sun {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

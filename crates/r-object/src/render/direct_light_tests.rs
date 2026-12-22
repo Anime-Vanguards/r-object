@@ -2,6 +2,7 @@
 //! microfacet model mesh.wgsl's `direct_light` is (GGX, Smith's masking in Schlick's form, Schlick's Fresnel), worked out
 //! here on its own. Scenes that need no Roblox content.
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
@@ -28,7 +29,7 @@ pub(super) fn serve_glass_roughness(state: &std::path::Path) {
 
 struct Kit {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 	quad: String,
 	black: String,
 }
@@ -126,11 +127,10 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 
 impl Kit {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-direct-light-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		serve_glass_roughness(&state);
+		let state = FixtureState::new(name);
+		serve_glass_roughness(state.path());
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let mut kit = Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state, quad: String::new(), black: String::new() };
 		// a quad a stud wide facing +Z, u along +X and the image's up along +Y, its tangents the file's own
 		let mut bytes = b"version 2.00\n".to_vec();
@@ -148,21 +148,17 @@ impl Kit {
 		for index in [0u32, 1, 2, 0, 2, 3] {
 			bytes.extend_from_slice(&index.to_le_bytes());
 		}
-		let path = kit.state.join("quad.mesh");
+		let path = kit.state.path().join("quad.mesh");
 		std::fs::write(&path, bytes).unwrap();
-		kit.quad = Self::uri(&path);
+		kit.quad = file_uri(&path);
 		kit.black = kit.image([0; 3]);
 		kit
 	}
 
-	fn uri(path: &std::path::Path) -> String {
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
-	}
-
 	fn image(&self, rgb: [u8; 3]) -> String {
-		let path = self.state.join(format!("{}-{}-{}.png", rgb[0], rgb[1], rgb[2]));
+		let path = self.state.path().join(format!("{}-{}-{}.png", rgb[0], rgb[1], rgb[2]));
 		crate::output::write_png(&path, 8, 8, &[rgb[0], rgb[1], rgb[2], 255].repeat(64), false).unwrap();
-		Self::uri(&path)
+		file_uri(&path)
 	}
 
 	/// The middle of a plate's radiance under the sun at Brightness 1 and EnvironmentSpecularScale `scale`, the sky
@@ -229,12 +225,6 @@ impl Kit {
 		let expected = law(plate, place, scale);
 		let drawn = self.radiance(plate, place, scale, expected);
 		assert!((drawn - expected).abs() < expected * tolerance + 5e-5, "{what} at {place:?}, EnvironmentSpecularScale {scale}: {drawn}, {expected} expected");
-	}
-}
-
-impl Drop for Kit {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

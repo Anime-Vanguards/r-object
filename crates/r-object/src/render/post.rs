@@ -549,6 +549,7 @@ impl<'a> PostPasses<'a> {
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::FixtureState;
 	use glam::{Affine3A, Vec3};
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, NumberSequence, NumberSequenceKeypoint, Variant};
@@ -583,10 +584,9 @@ mod tests {
 	/// depth, a near-only field leaves it sharp (the backdrop behind it is far) (post-depth-blended).
 	#[test]
 	fn what_blends_takes_the_far_blur_of_its_own_depth() {
-		let state = std::env::temp_dir().join(format!("r-object-dof-blended-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("dof-blended");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = ModelBuilder::new("BlendedField");
 		model.part(&PartSpec { name: "Backdrop".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 600.0)), size: Vec3::new(2000.0, 2000.0, 1.0), color: [0, 0, 0], material: 288, ..Default::default() });
@@ -631,6 +631,5 @@ mod tests {
 		assert!(default >= sharp + 12, "the default field blurs the beam's edges: {default} ramp pixels against {sharp}");
 		assert!(near.abs_diff(sharp) <= 1, "a near-only field leaves it sharp before the far backdrop: {near} ramp pixels against {sharp}");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

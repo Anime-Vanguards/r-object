@@ -1,6 +1,7 @@
 //! The lean mobile shaders (render::mobile_fast_from_env) against the full ones: which draws and views they take, how far
 //! a scene they draw strays from the full path's picture, and that what they don't cover falls back to the full shaders.
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 
@@ -60,14 +61,13 @@ fn the_lean_shader_takes_only_views_it_shades() {
 /// A renderer offline in a folder of its own, its pictures compared the full way and the lean
 struct Bench {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Bench {
 	fn new(name: &str) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-mobile-{name}-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let state = FixtureState::new(name);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(crate::render::test_gpu(), assets).expect("a renderer"), state }
 	}
 
@@ -78,12 +78,6 @@ impl Bench {
 			images.into_iter().next().unwrap().rgba
 		};
 		(draw(false), draw(true))
-	}
-}
-
-impl Drop for Bench {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -125,7 +119,7 @@ fn the_lean_shaders_draw_close_to_the_full_ones() {
 #[test]
 fn what_the_lean_shader_leaves_draws_as_the_full_path_does() {
 	let bench = Bench::new("fallback");
-	let path = bench.state.join("mask.png");
+	let path = bench.state.path().join("mask.png");
 	let texels: Vec<u8> = (0..64).flat_map(|index| [204, 128, 77, if index % 2 == 0 { 0 } else { 255 }]).collect();
 	crate::output::write_png(&path, 8, 8, &texels, false).unwrap();
 	let mut model = ModelBuilder::new("Fallback");
@@ -138,7 +132,7 @@ fn what_the_lean_shader_leaves_draws_as_the_full_path_does() {
 	let mask = scene.parts.iter().position(|part| part.path.ends_with("Mask")).unwrap();
 	Arc::make_mut(&mut scene.parts[mask]).surface_appearance = Some(crate::scene::SurfaceAppearance {
 		pixelated: false,
-		color_map: Some(format!("file:///{}", path.display().to_string().replace('\\', "/"))),
+		color_map: Some(file_uri(&path)),
 		normal_map: None,
 		metalness_map: None,
 		roughness_map: None,

@@ -212,6 +212,7 @@ impl Face {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 	use crate::render::camera::CameraSpec;
 	use crate::render::lightgrid;
 
@@ -331,9 +332,9 @@ mod tests {
 		if !enabled() {
 			return;
 		}
-		let state = std::env::temp_dir().join(format!("r-object-light-box-test-{}", std::process::id()));
+		let state = FixtureState::new("light-box");
 		let renderer = || {
-			let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+			let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 			crate::render::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer")
 		};
 		let slab = |y: f32, z: f32| block([-48.0, y - 2.0, z - 48.0], [48.0, y + 2.0, z + 48.0]);
@@ -353,7 +354,6 @@ mod tests {
 		for index in [0, 1, 0] {
 			assert!(draw(&kept, &views[index..=index])[0] == both[index], "view {index} alone");
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// What finding the box costs a live frame of 30,000 parts.

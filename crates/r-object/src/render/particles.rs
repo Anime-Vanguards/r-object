@@ -3048,6 +3048,7 @@ fn off_view(view: &Mat4, corners: &[Vec3; 4]) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::{FixtureState, file_uri};
 
 	/// A still white emitter on an attachment at the origin, emitting upwards.
 	fn emitter() -> ParticleEmitter {
@@ -3261,13 +3262,12 @@ mod tests {
 		use glam::Affine3A;
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, ContentId, NumberRange, NumberSequence, NumberSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-particle-exposure-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let white = state.join("white.png");
+		let state = FixtureState::new("particle-exposure");
+		let white = state.path().join("white.png");
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let white = format!("file:///{}", white.display().to_string().replace('\\', "/"));
+		let white = file_uri(&white);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		// (wall, eye, field of view, ambient, then per emitter where, Size, colour, opacity, Brightness, count;
@@ -3327,7 +3327,6 @@ mod tests {
 				}
 			}
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// The scene target stops what blends at its cap each time (particle.wgsl `fs_target_cap`; a Roblox
@@ -3339,13 +3338,12 @@ mod tests {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, ContentId, NumberRange, NumberSequence, NumberSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-particle-cap-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let white = state.join("white.png");
+		let state = FixtureState::new("particle-cap");
+		let white = state.path().join("white.png");
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let white = format!("file:///{}", white.display().to_string().replace('\\', "/"));
+		let white = file_uri(&white);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		// (where, squares under, their Brightness, the black square's opacity, the client's level)
@@ -3387,7 +3385,6 @@ mod tests {
 			let read = images[0].rgba[index] as f32;
 			assert!((read - level).abs() <= 2.0, "{count} squares under a black one of opacity {opacity}: {read} where the client shows {level}");
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Beams that add light stop at the scene target's cap as particles do (a Roblox client, 0.748, quality
@@ -3399,13 +3396,12 @@ mod tests {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, ContentId, NumberRange, NumberSequence, NumberSequenceKeypoint, Variant};
-		let state = std::env::temp_dir().join(format!("r-object-beam-cap-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let white = state.join("white.png");
+		let state = FixtureState::new("beam-cap");
+		let white = state.path().join("white.png");
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let white = format!("file:///{}", white.display().to_string().replace('\\', "/"));
+		let white = file_uri(&white);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		let white_color = ColorSequence { keypoints: vec![ColorSequenceKeypoint::new(0.0, Color3::new(1.0, 1.0, 1.0)), ColorSequenceKeypoint::new(1.0, Color3::new(1.0, 1.0, 1.0))] };
@@ -3463,7 +3459,6 @@ mod tests {
 			let read = images[0].rgba[(y * width as usize + x) * 4] as f32;
 			assert!((read - level).abs() <= 2.0, "{beams} beams under a black square of Transparency 0.5: {read} where the client shows {level}");
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]
@@ -3472,12 +3467,11 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{ContentId, NumberRange, NumberSequence, NumberSequenceKeypoint};
 
-		let state = std::env::temp_dir().join(format!("r-object-particle-ambient-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let white = state.join("white.png");
+		let state = FixtureState::new("particle-ambient");
+		let white = state.path().join("white.png");
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let texture = format!("file:///{}", white.display().to_string().replace('\\', "/"));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let texture = file_uri(&white);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let mut model = ModelBuilder::new("Ambient");
 		let anchor = model.part(&PartSpec { name: "Anchor".into(), transparency: 1.0, cast_shadow: false, ..Default::default() });
@@ -3514,7 +3508,6 @@ mod tests {
 			assert!(actual.abs_diff(expected) <= 1, "particle level {actual}, Roblox {expected}");
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// An image file's coarser levels keep what a Roblox client's keep: its texels averaged on the stored
@@ -3528,10 +3521,9 @@ mod tests {
 		use glam::Affine3A;
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{ContentId, NumberRange, NumberSequence, NumberSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-particle-mips-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("particle-mips");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		// 256-texel images whose even columns are opaque white and odd ones `odd`; where each is drawn, and
@@ -3544,9 +3536,9 @@ mod tests {
 		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 30.0)), size: Vec3::new(200.0, 100.0, 1.0), color: [0, 0, 0], cast_shadow: false, ..Default::default() });
 		for (index, &(odd, at, _)) in cases.iter().enumerate() {
 			let rgba: Vec<u8> = (0..256 * 256).flat_map(|texel| if texel % 2 == 0 { [255; 4] } else { odd }).collect();
-			let path = state.join(format!("columns-{index}.png"));
+			let path = state.path().join(format!("columns-{index}.png"));
 			crate::output::write_png(&path, 256, 256, &rgba, false).unwrap();
-			let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+			let uri = file_uri(&path);
 			let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
 			model.child(
 				holder,
@@ -3582,7 +3574,6 @@ mod tests {
 			let read = sum / 81.0;
 			assert!((read - level).abs() <= 2.0, "white beside {odd:?}: {read} where the client shows {level}");
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A cross-fade weighs each frame's colour by its alpha: a white frame half faded into a transparent one
@@ -3595,10 +3586,9 @@ mod tests {
 		use glam::Affine3A;
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-particle-crossfade-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("particle-crossfade");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		let (width, height, fov, distance) = (240u32, 120u32, 40.0f32, 30.0f32);
@@ -3608,9 +3598,9 @@ mod tests {
 		for (index, &(under, at)) in cases.iter().enumerate() {
 			// a 2 x 2 sheet: the left frames opaque white, the right ones transparent with `under` beneath
 			let rgba: Vec<u8> = (0..64 * 64).flat_map(|texel| if texel % 64 < 32 { [255; 4] } else { [under, under, under, 0] }).collect();
-			let path = state.join(format!("sheet-{index}.png"));
+			let path = state.path().join(format!("sheet-{index}.png"));
 			crate::output::write_png(&path, 64, 64, &rgba, false).unwrap();
-			let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+			let uri = file_uri(&path);
 			let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
 			model.child(
 				holder,
@@ -3652,7 +3642,6 @@ mod tests {
 			reads.push(sum / 25.0);
 		}
 		assert!(reads.iter().all(|read| (read - 130.0).abs() <= 3.0) && (reads[0] - reads[1]).abs() <= 1.0, "black beneath {}, white beneath {}: the client shows 130 for both", reads[0], reads[1]);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Two partly transparent frames of different colours cross-fade weighed by their alphas, as a white
@@ -3665,10 +3654,9 @@ mod tests {
 		use glam::Affine3A;
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint};
-		let state = std::env::temp_dir().join(format!("r-object-particle-crossfade2-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("particle-crossfade2");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		let (width, height, fov, distance) = (320u32, 120u32, 40.0f32, 30.0f32);
@@ -3679,9 +3667,9 @@ mod tests {
 		for (index, &(red, blue, at, _)) in cases.iter().enumerate() {
 			// a 2 x 2 sheet: the left frames red at one alpha, the right ones blue at another
 			let rgba: Vec<u8> = (0..64 * 64).flat_map(|texel| if texel % 64 < 32 { [255, 0, 0, red] } else { [0, 0, 255, blue] }).collect();
-			let path = state.join(format!("sheet-{index}.png"));
+			let path = state.path().join(format!("sheet-{index}.png"));
 			crate::output::write_png(&path, 64, 64, &rgba, false).unwrap();
-			let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+			let uri = file_uri(&path);
 			let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
 			model.child(
 				holder,
@@ -3722,7 +3710,6 @@ mod tests {
 			}
 			assert!((sum[0] - client[0]).abs() <= 2.0 && (sum[1] - client[1]).abs() <= 2.0, "red at {red} into blue at {blue}: {sum:?}, the client's {client:?}");
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// WindAffectsDrag: Drag pulls the velocity towards Workspace.GlobalWind, the velocity relative to it
@@ -4529,13 +4516,12 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Content, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint};
 
-		let state = std::env::temp_dir().join(format!("r-object-particle-layers-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("particle-layers");
 		let image = |name: &str, width: u32, height: u32, texel: &dyn Fn(u32, u32) -> [u8; 4]| {
-			let path = state.join(name);
+			let path = state.path().join(name);
 			let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| texel(x, y))).collect();
 			crate::output::write_png(&path, width, height, &pixels, false).unwrap();
-			format!("file:///{}", path.display().to_string().replace('\\', "/"))
+			file_uri(&path)
 		};
 		let white = image("white.png", 8, 8, &|_, _| [255; 4]);
 		let quarters = image("quarters.png", 8, 8, &|x, y| match (x < 4, y < 4) {
@@ -4559,8 +4545,8 @@ mod tests {
 			(true, false) => [0, 0, 255, 255],
 			(false, false) => [255; 4],
 		});
-		let absent = format!("file:///{}", state.join("absent.png").display().to_string().replace('\\', "/"));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let absent = file_uri(&state.path().join("absent.png"));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let constant = |value: f32| NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, value, 0.0), NumberSequenceKeypoint::new(1.0, value, 0.0)] };
 		let mut model = ModelBuilder::new("Layers");
@@ -4656,6 +4642,5 @@ mod tests {
 		let plate = read(11, 0.5, 0.5);
 		assert!(plate[0] < 20 && plate[1] > 100 && plate[2] > 100, "a layered particle under ZOffset 4 behind a plate: {plate:?}");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

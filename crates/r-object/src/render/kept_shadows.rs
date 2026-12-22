@@ -1463,6 +1463,7 @@ fn sorted(members: &[Member]) -> std::vec::IntoIter<u32> {
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::FixtureState;
 	use glam::{Affine3A, Quat, Vec3};
 	use rbx_dom_weak::types::Enum;
 
@@ -1623,10 +1624,9 @@ mod tests {
 	#[test]
 	fn a_shell_round_the_lights_casts_into_none_of_their_faces() {
 		let _one = crate::render::recorded_pictures::one_at_a_time();
-		let state = std::env::temp_dir().join(format!("r-object-kept-shell-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("kept-shell");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let views = [ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye: [0.0, 60.0, 0.01], target: [0.0, 0.0, 0.0], fov: 80.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
 		// (one after another, for what each keeps is 0.4 GB of maps)
@@ -1649,7 +1649,6 @@ mod tests {
 			assert_eq!(counts, still, "frame {frame}: the turning shell drew faces again (lights drawn whole, faces in part, draws, texels)");
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A face's changed rectangles ([`super::Rects`]) each hold whole every rectangle added, lie apart and are at most
@@ -1687,10 +1686,9 @@ mod tests {
 	#[test]
 	fn static_dynamic_shadows_match_whole_frame_bit_for_bit() {
 		let _one = crate::render::recorded_pictures::one_at_a_time();
-		let state = std::env::temp_dir().join(format!("r-object-kept-split-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("kept-split");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		// still for 30 frames (the sun's cascades kept), then a dolly (drawn again every frame)
 		let views = |frame: usize| {
@@ -1728,7 +1726,6 @@ mod tests {
 		// (all but the first frame and the one a part joins draw only what changed)
 		assert!(kept_frames >= 50 && part_faces > 0, "the lights kept what they drew: {kept_frames} frames, {part_faces} faces drawn in part");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A caster whose colour or material changes while its mesh, transform, and cast settings stay put (and a moving
@@ -1737,10 +1734,9 @@ mod tests {
 	#[test]
 	fn color_only_change_keeps_local_and_sun_shadows() {
 		let _one = crate::render::recorded_pictures::one_at_a_time();
-		let state = std::env::temp_dir().join(format!("r-object-kept-color-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("kept-color");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let views = [ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye: [0.0, 40.0, 0.01], target: [0.0, 0.0, 0.0], fov: 80.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
 		let make_scene = |frame: usize| {
@@ -1782,7 +1778,6 @@ mod tests {
 			}
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A SpotLight whose Angle alone changes blurs its moments by another width ([`super::ShadowLight::blur`]), so a live
@@ -1790,10 +1785,9 @@ mod tests {
 	#[test]
 	fn a_spot_lights_angle_takes_its_moments_again() {
 		let _one = crate::render::recorded_pictures::one_at_a_time();
-		let state = std::env::temp_dir().join(format!("r-object-kept-angle-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("kept-angle");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let views = [ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye: [0.0, 24.0, 0.01], target: [0.0, 0.0, 0.0], fov: 60.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
 		let make_scene = |angle: f32| {
@@ -1821,7 +1815,6 @@ mod tests {
 			assert_eq!(drawn > 0, matches!(frame, 0 | 2 | 4), "frame {frame} (Angle {angle}): {drawn} lights drawn whole");
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A large cylinder enclosing an off-center light (where the box-centered hollow ball is smaller than the light's
@@ -1830,10 +1823,9 @@ mod tests {
 	#[test]
 	fn moving_off_center_shell_around_light_redraws_no_faces() {
 		let _one = crate::render::recorded_pictures::one_at_a_time();
-		let state = std::env::temp_dir().join(format!("r-object-kept-cluster-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("kept-cluster");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let views = [ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye: [100.0, 45.0, 0.01], target: [100.0, 0.0, 0.0], fov: 80.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
 		let make_scene = |turn: f32| {
@@ -1872,6 +1864,5 @@ mod tests {
 			}
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

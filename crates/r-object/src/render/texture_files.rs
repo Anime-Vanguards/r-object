@@ -651,6 +651,7 @@ fn file_bytes(path: &Path) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::{FixtureState, file_uri};
 
 	#[test]
 	fn only_downloaded_assets_are_kept() {
@@ -691,8 +692,8 @@ mod tests {
 	#[test]
 	fn a_kept_texture_reads_back_as_written() {
 		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let directory = std::env::temp_dir().join(format!("r-object-texture-files-{}", std::process::id()));
-		std::fs::create_dir_all(&directory).unwrap();
+		let fixture = FixtureState::new("texture-files");
+		let directory = fixture.path();
 		let path = directory.join("a.tex");
 		let rgba: Vec<u8> = (0..37 * 21 * 4).map(|index| (index * 7 % 251) as u8).collect();
 		let mut image = r_object_image::Image::from_rgba8(37, 21, rgba);
@@ -715,14 +716,13 @@ mod tests {
 		assert_eq!((loaded.width, loaded.height, loaded.full_bytes, loaded.has_alpha, loaded.max_base()), (37, 21, texture.bytes(), texture.has_alpha, 0));
 		let held = loaded.levels_from(&gpu, 3, &|_| Ok(())).unwrap();
 		assert_eq!((held.base, held.bytes, held.texture.mip_level_count()), (0, texture.bytes(), image.levels.len() as u32));
-		let _ = std::fs::remove_dir_all(&directory);
 	}
 
 	#[test]
 	fn a_kept_texture_goes_up_from_the_level_asked_for() {
 		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let directory = std::env::temp_dir().join(format!("r-object-texture-levels-{}", std::process::id()));
-		std::fs::create_dir_all(&directory).unwrap();
+		let fixture = FixtureState::new("texture-levels");
+		let directory = fixture.path();
 		let path = directory.join("b.tex");
 		// 96 x 64 halves evenly 5 times (3 x 2), its RGBA8 levels down to 1 x 1
 		let rgba: Vec<u8> = (0..96 * 64 * 4).map(|index| (index * 13 % 253) as u8).collect();
@@ -746,12 +746,12 @@ mod tests {
 		assert_eq!(max_base(r_object_image::PixelFormat::Bc1, 1024, 512, 11), 7);
 		assert_eq!(max_base(r_object_image::PixelFormat::Bc1, 1000, 512, 10), 1);
 		assert_eq!(max_base(r_object_image::PixelFormat::Rgba8, 1024, 1024, 1), 0);
-		let _ = std::fs::remove_dir_all(&directory);
 	}
 
 	#[test]
 	fn a_texture_kept_elsewhere_is_taken_whole_or_not_at_all() {
-		let directory = std::env::temp_dir().join(format!("r-object-texture-take-{}", std::process::id()));
+		let fixture = FixtureState::new("texture-take");
+		let directory = fixture.path();
 		let (store, other, own) = (directory.join("store"), directory.join("other"), directory.join("own"));
 		for dir in [&store, &other, &own] {
 			std::fs::create_dir_all(dir).unwrap();
@@ -769,43 +769,39 @@ mod tests {
 		assert!(!store.join("a.tex").exists());
 		assert_eq!(file_bytes(&own.join("a.tex")), bytes, "a name of the same file");
 		assert!(take_from(vec![(store.join("b.tex"), true)].into_iter(), &own.join("b.tex"), "test", None).is_none());
-		let _ = std::fs::remove_dir_all(&directory);
 	}
 
 	#[test]
 	fn local_files_are_cached_by_content_and_streamed_from_disk() {
-		let state = std::env::temp_dir().join(format!("r-object-local-tex-cache-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("local-tex-cache");
 		let gpu = std::sync::Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = super::super::Renderer::new(gpu, assets).expect("a renderer");
-		let png_a = state.join("a.png");
-		let png_b = state.join("b.png");
+		let png_a = state.path().join("a.png");
+		let png_b = state.path().join("b.png");
 		let red = [240u8, 30, 20, 255].repeat(32 * 32);
 		crate::output::write_png(&png_a, 32, 32, &red, true).unwrap();
 		std::fs::copy(&png_a, &png_b).unwrap();
-		let uri = |p: &Path| format!("file:///{}", p.display().to_string().replace('\\', "/"));
 		// First load writes a content-addressed .tex file and returns an on-disk GpuTexture for residency
-		let tex_a = renderer.make_texture(&uri(&png_a), TextureUse::Color).unwrap();
+		let tex_a = renderer.make_texture(&file_uri(&png_a), TextureUse::Color).unwrap();
 		assert!(tex_a.held().is_none(), "kept on disk until residency or load_whole asks for levels");
 		assert!(tex_a.max_base() > 0, "32x32 halves evenly for mip streaming");
-		let tex_dir = directory_for(&state);
+		let tex_dir = directory_for(state.path());
 		let tex_count = || std::fs::read_dir(&tex_dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|ext| ext == "tex")).count();
 		assert_eq!(tex_count(), 1, "one .tex written for png_a");
 		// Identical bytes at another path reuse the exact same .tex file
-		let tex_b = renderer.make_texture(&uri(&png_b), TextureUse::Color).unwrap();
+		let tex_b = renderer.make_texture(&file_uri(&png_b), TextureUse::Color).unwrap();
 		assert!(tex_b.held().is_none());
 		assert_eq!(tex_count(), 1, "identical bytes at png_b share the same .tex");
 		// Rewriting png_a in place with different pixels (same 32x32 size) writes a new .tex
 		let green = [20u8, 220, 40, 255].repeat(32 * 32);
 		crate::output::write_png(&png_a, 32, 32, &green, true).unwrap();
-		let tex_a2 = renderer.make_texture(&uri(&png_a), TextureUse::Color).unwrap();
+		let tex_a2 = renderer.make_texture(&file_uri(&png_a), TextureUse::Color).unwrap();
 		assert!(tex_a2.held().is_none());
 		assert_eq!(tex_count(), 2, "rewritten local file gets a new content-addressed .tex");
 		// A truncated/corrupted .tex (simulated dying writer) is rejected by open() and recreated cleanly
 		let raw_green = std::fs::read(&png_a).unwrap();
-		let green_tex = tex_dir.join(local_name(&uri(&png_a), &raw_green, TextureUse::Color, renderer.gpu.supports_bc()));
+		let green_tex = tex_dir.join(local_name(&file_uri(&png_a), &raw_green, TextureUse::Color, renderer.gpu.supports_bc()));
 		let whole = file_bytes(&green_tex);
 		std::fs::write(&green_tex, &whole[..HEADER - 4]).unwrap();
 		assert!(open(&green_tex, "corrupt").is_none(), "truncated header rejected");
@@ -815,18 +811,16 @@ mod tests {
 		wrong_magic[..8].copy_from_slice(b"RORTEX0\0");
 		std::fs::write(&green_tex, &wrong_magic).unwrap();
 		assert!(open(&green_tex, "old-version").is_none(), "older layout magic rejected");
-		let healed = renderer.make_texture(&uri(&png_a), TextureUse::Color).unwrap();
+		let healed = renderer.make_texture(&file_uri(&png_a), TextureUse::Color).unwrap();
 		assert!(healed.held().is_none());
 		assert_eq!(file_bytes(&green_tex), whole, "corrupt .tex replaced cleanly on next load");
 		drop((tex_a, tex_b, tex_a2, healed, renderer));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	#[test]
 	fn concurrent_writers_of_one_texture_file_succeed_cleanly() {
-		let directory = std::env::temp_dir().join(format!("r-object-texture-race-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&directory);
-		std::fs::create_dir_all(&directory).unwrap();
+		let fixture = FixtureState::new("texture-race");
+		let directory = fixture.path();
 		let path = directory.join("shared.tex");
 		let rgba: Vec<u8> = (0..32 * 32 * 4).map(|index| (index * 11 % 251) as u8).collect();
 		let mut image = r_object_image::Image::from_rgba8(32, 32, rgba);
@@ -850,6 +844,5 @@ mod tests {
 		});
 		assert_eq!(file_bytes(&path), expected);
 		assert!(open(&path, "shared").is_some());
-		let _ = std::fs::remove_dir_all(&directory);
 	}
 }

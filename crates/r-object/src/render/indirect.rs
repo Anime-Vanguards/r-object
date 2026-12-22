@@ -2069,6 +2069,7 @@ pub fn encode_effect_occlusion(
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 	use crate::render::culling::{Bounds, Frustum};
 	use wgpu::util::DeviceExt;
 
@@ -2308,8 +2309,8 @@ mod tests {
 		use crate::render::{CameraSpec, ClipKept, Renderer, ViewRequest};
 		use crate::scene::build::{ModelBuilder, PartSpec};
 
-		let state = std::env::temp_dir().join(format!("r-object-crossing-test-{}", std::process::id()));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let state = FixtureState::new("crossing");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		let scenes = [-3.0, 3.0].map(|x| {
 			let mut model = ModelBuilder::new("Crossing");
@@ -2336,7 +2337,6 @@ mod tests {
 		let alone = renderer.render(&scenes[1], &views).unwrap().0.pop().unwrap().rgba;
 		assert!(repeat[1] == alone, "crossing differs from a standalone frame");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Two invisible panels carry a front decal each, at x = -6 and +6, before a wall. On one frame the right
@@ -2351,9 +2351,8 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::ContentId;
 
-		let state = std::env::temp_dir().join(format!("r-object-decal-swap-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let state = FixtureState::new("decal-swap");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		// a white disc with see-through corners
 		let side = 16u32;
@@ -2365,7 +2364,7 @@ mod tests {
 			.collect();
 		let mut image = r_object_image::Image::from_rgba8(side, side, rgba);
 		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
-		let path = state.join("disc.tex");
+		let path = state.path().join("disc.tex");
 		assert!(texture_files::write(&path, &image, TextureUse::Color));
 		let uri = "rbxassetid://550055";
 		let texture = renderer.textures.get_or_load(&(content_key(uri), TextureUse::Color), || texture_files::open(&path, uri).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
@@ -2391,7 +2390,6 @@ mod tests {
 		}
 		drop(texture);
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Validates naga compilation & Vulkan pipeline creation for all new WGSL modules:

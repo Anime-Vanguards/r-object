@@ -5,6 +5,7 @@
 //! (automation/rules/sun, 2026-12-19-mxu70i24 and 2026-12-19-mxu72ucb): how far the shadow maps reach and what leaks under
 //! a plate 3 studs over a floor in the last cascade, and how wide a shadow's edge is.
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::types::{Content, Vector3};
@@ -14,22 +15,15 @@ const SUN: Vec3 = Vec3::new(-0.862626, 0.439530, 0.250380);
 
 struct Sun {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Sun {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-sun-shadow-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("sun-shadow");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
-	}
-
-	fn uri(path: &std::path::Path) -> String {
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
 	}
 
 	/// The fixture's Lighting: the sun alone (no ambient or environment light).
@@ -43,9 +37,9 @@ impl Sun {
 	/// A Sky of the test's own black images with no sun or moon drawn. The sky lights nothing under
 	/// [`Sun::lit`], and the views draw a background colour.
 	fn black_sky(&self) -> crate::scene::environment::Sky {
-		let path = self.state.join("black-sky.png");
+		let path = self.state.path().join("black-sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
-		crate::scene::environment::Sky { skybox: std::array::from_fn(|_| Self::uri(&path)), celestial_bodies_shown: false, ..Default::default() }
+		crate::scene::environment::Sky { skybox: std::array::from_fn(|_| file_uri(&path)), celestial_bodies_shown: false, ..Default::default() }
 	}
 
 	/// The mean level (0-255) of the `side` x `side` pixels round `at` in `image` seen by `view`.
@@ -61,12 +55,6 @@ impl Sun {
 			}
 		}
 		sum / ((side / 2 * 2 + 1) * (side / 2 * 2 + 1)) as f32
-	}
-}
-
-impl Drop for Sun {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -144,9 +132,9 @@ fn far_level(sun: &Sun, target: Vec3, back: f32, height: Option<f32>) -> (f32, f
 #[test]
 fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
 	let sun = Sun::new();
-	let mesh_path = sun.state.join("card.mesh");
+	let mesh_path = sun.state.path().join("card.mesh");
 	std::fs::write(&mesh_path, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
-	let mesh = Sun::uri(&mesh_path);
+	let mesh = file_uri(&mesh_path);
 	let card = Vec3::new(0.0, 3.0, 0.0);
 	let sky = sun.black_sky();
 	// `count` x `count` squares on a 6-stud card, the opaque ones where (column + row) is even
@@ -167,13 +155,13 @@ fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
 		}
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		if let Some(part) = scene.parts.iter_mut().find(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })) {
-			let map_path = sun.state.join(format!("checker-{count}.png"));
+			let map_path = sun.state.path().join(format!("checker-{count}.png"));
 			let cell = 64 / count;
 			let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [60, 140, 60, if (index % 64 / cell + index / 64 / cell).is_multiple_of(2) { 255 } else { 0 }]).collect();
 			crate::output::write_png(&map_path, 64, 64, &rgba, false).unwrap();
 			Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
 				pixelated: false,
-				color_map: Some(Sun::uri(&map_path)),
+				color_map: Some(file_uri(&map_path)),
 				normal_map: None,
 				metalness_map: None,
 				roughness_map: None,

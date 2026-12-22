@@ -159,6 +159,7 @@ pub fn checked() -> Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 
 	/// The table holds every shader in the crate's shaders folder, so a new one can't be left out of `r-object shaders` and
 	/// the check.
@@ -185,8 +186,8 @@ mod tests {
 	/// differs and how to make it again.
 	#[test]
 	fn a_shader_folder_made_from_other_shaders_is_refused() {
-		let root = std::env::temp_dir().join(format!("r-object-shader-folder-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&root);
+		let fixture = FixtureState::new("shader-folder");
+		let root = fixture.path();
 		let old: &[(&str, &str)] = &[("mesh.wgsl", "const A: f32 = 1.0;"), ("sky.wgsl", "const B: f32 = 2.0;")];
 		let folder = root.join("made");
 		write(&folder, old).unwrap();
@@ -219,6 +220,5 @@ mod tests {
 		let error = check(&copied, old).unwrap_err().to_string();
 		assert!(error.contains("has no base.txt") && error.contains(copied.display().to_string().as_str()) && error.contains("r-object shaders <new folder>"), "{error}");
 		assert!(check(&root.join("missing"), old).unwrap_err().to_string().contains("is not a folder"));
-		let _ = std::fs::remove_dir_all(&root);
 	}
 }

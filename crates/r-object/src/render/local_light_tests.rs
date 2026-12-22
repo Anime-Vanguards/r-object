@@ -1,6 +1,7 @@
 //! Local lights against Studio recordings taken through the public API (studio-harness, Studio 0.751.630): the scenes
 //! are rebuilt here from the recording's own script and read at the recording's camera.
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
@@ -8,25 +9,22 @@ use rbx_dom_weak::types::Color3;
 
 struct Views {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Views {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-local-light-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("local light");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
 	}
 
 	/// A Sky of one colour of the test's own (no Roblox install needed), no sun or moon drawn
 	fn sky(&self) -> crate::scene::environment::Sky {
-		let path = self.state.join("sky.png");
+		let path = self.state.path().join("sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
-		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+		let uri = file_uri(&path);
 		crate::scene::environment::Sky { skybox: std::array::from_fn(|_| uri.clone()), celestial_bodies_shown: false, ..Default::default() }
 	}
 
@@ -60,12 +58,6 @@ impl Views {
 			across(row) + (across(row + 1) - across(row)) * y.fract()
 		};
 		points.iter().map(read).collect()
-	}
-}
-
-impl Drop for Views {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 

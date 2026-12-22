@@ -176,6 +176,7 @@ fn flat_levels() -> Vec<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+	use crate::render::fixture_state::FixtureState;
 	use super::super::*;
 	use crate::scene::build::{ModelBuilder, PartSpec};
 
@@ -233,16 +234,15 @@ mod tests {
 	/// strength; SmoothPlastic and 2022 Plastic show none (render::materials::DETAIL_PRE2022).
 	#[test]
 	fn pre_2022_plastic_shows_its_detail_normal_map() {
-		let state = std::env::temp_dir().join(format!("r-object-detail-maps-{}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("detail-maps");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(content.join("textures").join("plastic")).unwrap();
 		std::fs::write(content.join("textures").join("plastic").join("normaldetail.dds"), stripes()).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let plastic = relief(&columns(&renderer, materials::PLASTIC, false));
 		let smooth = relief(&columns(&renderer, 272, false));
 		let plastic_2022 = relief(&columns(&renderer, materials::PLASTIC, true));
-		let _ = std::fs::remove_dir_all(&state);
 		assert!(spread(&plastic) > 3.0, "pre-2022 Plastic: {}", spread(&plastic));
 		assert!(spread(&smooth) < 0.5 && spread(&plastic_2022) < 0.5, "SmoothPlastic {}, 2022 Plastic {}", spread(&smooth), spread(&plastic_2022));
 		// the stripes repeat every tile: 1 / 1.3 studs, 180 / (2 x 3 x tan 35°) = 42.84 pixels a stud
@@ -256,13 +256,12 @@ mod tests {
 	/// remain unavailable, and still reports the missing layers.
 	#[test]
 	fn retry_only_reloads_missing_detail_layers() {
-		let state = std::env::temp_dir().join(format!("r-object-detail-retry-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		let content = state.join("content");
+		let state = FixtureState::new("detail-retry");
+		let content = state.path().join("content");
 		let plastic_dds = content.join("textures").join("plastic").join("normaldetail.dds");
 		std::fs::create_dir_all(plastic_dds.parent().unwrap()).unwrap();
 		std::fs::write(&plastic_dds, stripes()).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 
 		let mut missing1 = Vec::new();
@@ -291,6 +290,5 @@ mod tests {
 		// Layer 0 stays intact on the GPU after retry
 		let plastic = relief(&columns(&renderer, materials::PLASTIC, false));
 		assert!(spread(&plastic) > 3.0, "pre-2022 Plastic after retry: {}", spread(&plastic));
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

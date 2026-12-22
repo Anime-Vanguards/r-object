@@ -333,6 +333,7 @@ pub fn composite(rgba: &mut [u8], width: u32, height: u32, mask: &[u8], styles: 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 
 	#[test]
 	fn fill_inside_and_a_two_pixel_outline_across_the_edge() {
@@ -415,9 +416,9 @@ mod tests {
 		use crate::render::{Background, Renderer, ViewRequest};
 		use crate::scene::build::{ModelBuilder, PartSpec};
 
-		let state = std::env::temp_dir().join(format!("r-object-highlight-offset-test-{}", std::process::id()));
+		let state = FixtureState::new("highlight-offset");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let size = 64u32;
 		let (eye, fov) = (20.0f32, 30.0f32);
@@ -448,7 +449,6 @@ mod tests {
 		}
 		assert_eq!(ahead, [0, 0], "the mask's edge ahead of the part's");
 		assert_eq!(behind, [2, 6], "steps whose mask edge is a pixel behind the part's, left edge and top edge (of 16)");
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A kept image (ViewRequest::texture: r-interface play's window draws the world so) shows its Highlights as the same view
@@ -462,9 +462,9 @@ mod tests {
 		use crate::render::{Background, ClipKept, Renderer, ViewRequest};
 		use crate::scene::build::{ModelBuilder, PartSpec};
 
-		let state = std::env::temp_dir().join(format!("r-object-kept-highlight-test-{}", std::process::id()));
+		let state = FixtureState::new("kept-highlight");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = ModelBuilder::new("KeptHighlight");
 		model.part(&PartSpec { name: "Box".into(), size: Vec3::new(4.0, 3.0, 2.0), color: [40, 90, 200], ..Default::default() });
@@ -513,7 +513,6 @@ mod tests {
 			renderer.give_back(texture);
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Measured on Roblox client 0.748: a camera inside a single-sided Part sees neither that part's
@@ -529,9 +528,9 @@ mod tests {
 		use crate::render::{Background, Renderer, ViewRequest};
 		use crate::scene::build::{ModelBuilder, PartSpec};
 
-		let state = std::env::temp_dir().join(format!("r-object-inside-highlight-test-{}", std::process::id()));
+		let state = FixtureState::new("inside-highlight");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 
 		let mut model = ModelBuilder::new("InsideHighlight");
@@ -594,7 +593,6 @@ mod tests {
 		let rgb = &images[0].rgba[center..center + 3];
 		assert!(rgb[2] > 100 && rgb[1] < 80, "expected DoubleSided enclosure to occlude cyan backdrop highlight, got {rgb:?}");
 
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Measured on Roblox client 0.748.0.7481526:
@@ -614,11 +612,9 @@ mod tests {
 		use crate::render::{Background, Renderer, ViewRequest};
 		use crate::scene::build::{ModelBuilder, PartSpec};
 
-		let state = std::env::temp_dir().join(format!("r-object-neg-scale-special-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("neg-scale-special");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 
 		let outside_view = ViewRequest {
@@ -671,7 +667,7 @@ mod tests {
 		// 2. Single-sided FileMesh quad (CCW facing +Z) with Scale = (-4, 4, 4) vs (4, 4, 4):
 		//    signed Scale mirrors vertices and flips winding, so (-4, 4, 4) is culled from +Z
 		//    in RGBA, Highlight, and part_ids, and visible from -Z.
-		let quad_mesh = state.join("quad.mesh");
+		let quad_mesh = state.path().join("quad.mesh");
 		let v = |x: i32, y: i32| format!("[{x},{y},0][0,0,1][0,0,0]");
 		let faces = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)].map(|(x, y)| v(x, y)).concat();
 		std::fs::write(&quad_mesh, format!("version 1.01\n2\n{faces}\n")).unwrap();
@@ -704,7 +700,6 @@ mod tests {
 		assert_eq!(images[1].ids.as_ref().unwrap()[center], q_idx as u32 + 1, "FileMesh with odd negative scale must draw from -Z in part_ids");
 		assert_eq!(&images[1].rgba[center * 4..center * 4 + 3], [0, 255, 0], "FileMesh with odd negative scale must draw Highlight from -Z");
 
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A part of a Humanoid's model takes a Highlight at any Transparency under 1 and none at 1, Glass too; a part
@@ -721,9 +716,9 @@ mod tests {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
 
-		let state = std::env::temp_dir().join(format!("r-object-character-highlight-test-{}", std::process::id()));
+		let state = FixtureState::new("character-highlight");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		// a card 3 studs across before a green wall, alone or in a character, under a Highlight filled blue: whether the
 		// card's middle is the fill
@@ -762,6 +757,5 @@ mod tests {
 		for (name, held, transparency, glass, expected) in cards {
 			assert_eq!(filled(name, held, transparency, glass), expected, "{name} {} at Transparency {transparency}{}", if held { "in a character" } else { "alone" }, if glass { " of Glass" } else { "" });
 		}
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }

@@ -1559,6 +1559,7 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod cache_tests {
 	use super::*;
+	use crate::render::fixture_state::FixtureState;
 
 	/// The pipelines made count as saved once their cache is written, never before: a write that
 	/// fails is tried again once its retry is due, a driver without data is asked again, and a second
@@ -1622,8 +1623,8 @@ mod cache_tests {
 	/// (`< written / 2`) overwrites the stale file.
 	#[test]
 	fn overgrown_pipeline_cache_resets_file_for_fresh_start() {
-		let folder = std::env::temp_dir().join(format!("r-object-pipeline-cache-reset-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&folder);
+		let fixture = FixtureState::new("pipeline-cache-reset");
+		let folder = fixture.path();
 		let file = folder.join("pipelines").join("adapter.bin");
 		assert!(write_cache_file(&file, &vec![3u8; 8192]));
 		assert!(file.is_file());
@@ -1657,7 +1658,6 @@ mod cache_tests {
 			|| panic!("compact fresh cache must not reset"),
 		));
 		assert_eq!(written.get(), 16 * 1024);
-		let _ = std::fs::remove_dir_all(&folder);
 	}
 
 	/// Pipelined non-blocking `Gpu::uploaded` ring produces identical GPU buffer/texture contents to
@@ -1725,8 +1725,8 @@ mod cache_tests {
 	/// Two devices of one adapter write one cache file: each through a temporary of its own.
 	#[test]
 	fn two_writers_of_one_cache_file_do_not_collide() {
-		let folder = std::env::temp_dir().join(format!("r-object-pipeline-cache-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&folder);
+		let fixture = FixtureState::new("pipeline-cache");
+		let folder = fixture.path();
 		let file = folder.join("pipelines").join("adapter.bin");
 		let (first, second) = (vec![1u8; 1 << 20], vec![2u8; 1 << 20]);
 		std::thread::scope(|scope| {
@@ -1742,7 +1742,6 @@ mod cache_tests {
 		let written = std::fs::read(&file).unwrap();
 		assert!(written == first || written == second, "one writer's whole cache");
 		assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no temporary left");
-		let _ = std::fs::remove_dir_all(&folder);
 	}
 
 	/// A run with `R_OBJECT_SHADER_DIR` keeps its pipelines in a file of its own, named by what the folder holds: the
@@ -1750,8 +1749,8 @@ mod cache_tests {
 	/// the folder uses the same file, other contents (the folder edited included) another.
 	#[test]
 	fn a_shader_dir_run_never_touches_the_shared_cache_file() {
-		let root = std::env::temp_dir().join(format!("r-object-shader-dir-cache-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&root);
+		let fixture = FixtureState::new("shader-dir-cache");
+		let root = fixture.path();
 		let state = root.join("state");
 		let key = "wgpu_pipeline_cache_vulkan_4318_9989";
 		let shared = CacheFile::locate(&state, key, None);
@@ -1792,15 +1791,14 @@ mod cache_tests {
 		assert!(a.file.is_file() && !c.file.exists(), "the file in use is kept, the other pruned");
 		assert_eq!(std::fs::read(&shared.file).unwrap(), vec![1u8; 4096], "the shared file keeps its bytes");
 		assert_eq!(std::fs::metadata(&shared.file).unwrap().modified().unwrap(), shared_time, "and is never written");
-		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	/// Shader folders' cache files past their budget lose the least recently used first; the one in use counts as just
 	/// used and stays, and the shared file and a write's temporary are never counted or deleted.
 	#[test]
 	fn shader_dir_caches_past_their_budget_lose_the_least_recently_used() {
-		let dir = std::env::temp_dir().join(format!("r-object-shader-dir-prune-{}", std::process::id())).join("pipelines");
-		let _ = std::fs::remove_dir_all(&dir);
+		let fixture = FixtureState::new("shader-dir-prune");
+		let dir = fixture.path().join("pipelines");
 		std::fs::create_dir_all(&dir).unwrap();
 		let key = "wgpu_pipeline_cache_vulkan_1_2";
 		let cache = |tag: &str| dir.join(format!("{key}-shaders-{tag}"));
@@ -1817,7 +1815,6 @@ mod cache_tests {
 		assert!(used.is_file() && !recent.exists());
 		assert!(shared.is_file() && temporary.is_file(), "never the shared file or a temporary");
 		assert!(!is_shader_dir_cache(key) && !is_shader_dir_cache("-shaders-000000000000000a") && !is_shader_dir_cache(&format!("{key}-shaders-00000000000000zz")));
-		let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 	}
 }
 

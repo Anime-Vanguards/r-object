@@ -4,13 +4,14 @@
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Color3, Enum, Variant};
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::environment::{Atmosphere, Sky};
 
 pub(super) struct Views {
 	pub(super) renderer: Renderer,
-	pub(super) state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Views {
@@ -20,10 +21,8 @@ impl Views {
 
 	/// A renderer whose Studio holds `files` alone (their paths in its content folder), whatever is installed here.
 	pub(super) fn with_studio(files: &[(&str, Vec<u8>)]) -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-docs-light-test-{}-{id}", std::process::id()));
-		let content = state.join("content");
+		let state = FixtureState::new("docs-light");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(&content).unwrap();
 		for (name, bytes) in files {
 			let path = content.join(name);
@@ -31,7 +30,7 @@ impl Views {
 			std::fs::write(path, bytes).unwrap();
 		}
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
 	}
 
@@ -43,12 +42,6 @@ impl Views {
 	/// The picture's middle pixel, 0 to 255.
 	pub(super) fn middle(&self, scene: &Scene, view: &ViewRequest) -> [f32; 3] {
 		self.draw(scene, view)[((view.height / 2) * view.width + view.width / 2) as usize]
-	}
-}
-
-impl Drop for Views {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
 	}
 }
 
@@ -106,11 +99,11 @@ pub(super) fn skybox(views: &Views, colors: [[u8; 3]; 6]) -> InstanceBuilder {
 /// The address of an image of one colour.
 pub(super) fn plain_image(views: &Views, [r, g, b]: [u8; 3]) -> String {
 	let name = format!("plain-{r}-{g}-{b}.png");
-	let path = views.state.join(&name);
+	let path = views.state.path().join(&name);
 	if !path.exists() {
 		crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
 	}
-	format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))
+	file_uri(&path)
 }
 
 #[test]
@@ -376,9 +369,9 @@ fn a_mirror_reflects_the_skybox_turned_by_skybox_orientation() {
 	const FACES: [(&str, [u8; 3]); 6] = [("SkyboxBk", [230, 20, 20]), ("SkyboxDn", [40, 40, 40]), ("SkyboxFt", [20, 230, 20]), ("SkyboxLf", [20, 20, 230]), ("SkyboxRt", [230, 230, 20]), ("SkyboxUp", [20, 230, 230])];
 	let mut faces = Vec::new();
 	for (name, [r, g, b]) in FACES {
-		let path = views.state.join(format!("{name}.png"));
+		let path = views.state.path().join(format!("{name}.png"));
 		crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
-		faces.push((name, format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))));
+		faces.push((name, file_uri(&path)));
 	}
 	let ball = PartSpec { name: "Ball".into(), shape: Some(0), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -12.0)), size: Vec3::splat(3.0), color: [255, 255, 255], reflectance: 1.0, cast_shadow: false, ..Default::default() };
 	let look = view(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));

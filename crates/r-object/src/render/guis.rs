@@ -3372,6 +3372,7 @@ fn composite_overlay_piece(rgba: &mut [u8], layer: &[u8]) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::render::fixture_state::{FixtureState, file_uri};
 	use crate::render::gui_files::gui_image;
 
 	/// A SurfaceGui's ZOffset moves it that many studs towards the camera in the blend order, less 0.08
@@ -3389,14 +3390,13 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Vector2};
 
-		let state = std::env::temp_dir().join(format!("r-object-gui-zoffset-order-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("gui-zoffset-order");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		let white = state.join("white.png");
+		let white = state.path().join("white.png");
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let white = format!("file:///{}", white.display().to_string().replace('\\', "/"));
+		let white = file_uri(&white);
 		let yellow = Color3::new(1.0, 1.0, 0.0);
 		// squares (studs in front of the face, their ZOffset) across a 0.002-stud plate 40 studs out
 		let squares: [(f32, f32); 4] = [(2.9, 0.0), (3.1, 0.0), (0.0, 2.9), (0.0, 3.1)];
@@ -3464,7 +3464,6 @@ mod tests {
 		let margin = [(-0.09, 0.0), (-0.07, 0.0), (0.0, 0.0), (0.5, 0.0)];
 		assert_eq!(over(&scene(0.0, &margin), margin.len()), vec![false, true, true, true], "0.09 / 0.07 studs behind, on, 0.5 in front of a GUI of ZOffset 0");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A see-through part sorts a tenth of a stud further than its centre (render::PART_SORT_BACK): in a
@@ -3481,14 +3480,13 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, ContentId, Enum, NumberRange, NumberSequence, NumberSequenceKeypoint, Vector2};
 
-		let state = std::env::temp_dir().join(format!("r-object-part-sort-back-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("part-sort-back");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		let white = state.join("white.png");
+		let white = state.path().join("white.png");
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
-		let white = format!("file:///{}", white.display().to_string().replace('\\', "/"));
+		let white = file_uri(&white);
 		let column = |index: usize| -3.0 + index as f32 * 2.0;
 		const NEON: u32 = 288;
 		// plates (studs in front of the face, colour) before a 0.002-stud plate 40 studs out holding a
@@ -3570,17 +3568,15 @@ mod tests {
 		let over: Vec<bool> = seen.iter().map(|pixel| pixel[2] > 60).collect();
 		assert_eq!(over, vec![false, true, false, true], "plates 0.09 / 0.11 / 0 / 0.5 studs before particle squares: {seen:?}");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// An in-process r-interface's atlas left on the GPU makes GUI textures holding what the CPU makes of its pixels read back:
 	/// every premultiplied value at every alpha (and values over their alpha too), in cells anywhere in the atlas.
 	#[test]
 	fn gui_textures_made_on_the_gpu_hold_what_the_cpu_makes() {
-		let state = std::env::temp_dir().join(format!("r-object-gui-on-gpu-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("gui-on-gpu");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu.clone(), assets).expect("a renderer");
 		// the atlas as r-interface's frame target holds it: x the value, y the alpha
 		let (width, height) = (256u32, 260u32);
@@ -3647,7 +3643,6 @@ mod tests {
 		renderer.release_idle();
 		assert!(renderer.gui_uploads.premul_textures.lock().is_empty(), "release_idle must clear recycled premultiply textures");
 		assert!(renderer.gui_uploads.premul_atlas.lock().is_none(), "release_idle must drop cached premultiply atlas bind group");
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A texture's texels, rows unpadded (COPY_SRC).
@@ -3881,14 +3876,13 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{CFrame, Color3, Content, Enum, Matrix3, UDim, UDim2, Variant, Vector3};
 
-		let state = std::env::temp_dir().join(format!("r-object-screen-viewport-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("screen-viewport");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		let mask_mesh = state.join("mask.mesh");
+		let mask_mesh = state.path().join("mask.mesh");
 		std::fs::write(&mask_mesh, super::super::vertex_colour_tests::quad_mesh([0, 0, 0, 0])).unwrap();
-		let mask_uri = format!("file:///{}", mask_mesh.display().to_string().replace('\\', "/"));
+		let mask_uri = file_uri(&mask_mesh);
 		let whole = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
 		let (width, height) = (128u32, 64u32);
 		// a cover over the screen's top half in a ScreenGui at `cover_order`; the frame's at -5
@@ -3960,7 +3954,6 @@ mod tests {
 			assert!(white(at(&image, 1.0, 1.0)), "{case}: the mask's hole over the cover {:?}", at(&image, 1.0, 1.0));
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A ScreenGui's ViewportFrame turned by its Rotation turns its picture with it, about the frame's centre, and
@@ -3974,10 +3967,9 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{CFrame, Color3, ColorSequence, ColorSequenceKeypoint, Enum, Matrix3, UDim, UDim2, Variant, Vector3};
 
-		let state = std::env::temp_dir().join(format!("r-object-screen-viewport-turn-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("screen-viewport-turn");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let (width, height) = (160u32, 160u32);
 		// a frame 80 x 20 GUI pixels at the view's centre, holding a white plate wider than its picture under white
@@ -4036,7 +4028,6 @@ mod tests {
 		let quarter = at(&shaded, 60, 80);
 		assert!(quarter[0] > 230 && (110..=145).contains(&quarter[1]), "a quarter across the gradient: {quarter:?}");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// A 64 x 64 view filled by a ScreenGui's ViewportFrame (transparent background, over black) whose camera at
@@ -4048,10 +4039,9 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{CFrame, Color3, Enum, Matrix3, UDim, UDim2, Variant, Vector3};
 
-		let state = std::env::temp_dir().join(format!("r-object-viewport-{name}-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new(name);
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let (width, height) = (64u32, 64u32);
 		let mut model = ModelBuilder::new("Scene");
@@ -4085,7 +4075,6 @@ mod tests {
 		let (pending, mut stats) = renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
 		let image = pending.into_iter().next().unwrap().finish(&mut stats).unwrap().rgba;
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 		image
 	}
 
@@ -4604,14 +4593,13 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Content, Enum, UDim, UDim2};
 
-		let dir = std::env::temp_dir().join(format!("r-object-gui-live-plan-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
+		let fixture = FixtureState::new("gui-live-plan");
+		let dir = fixture.path();
 		let sign = dir.join("sign.png");
 		let png_a = b"PNG_BYTES_VERSION_A_1234";
 		let png_b = b"PNG_BYTES_VERSION_B_9876";
 		std::fs::write(&sign, png_a).unwrap();
-		let sign_uri = format!("file:///{}", sign.display().to_string().replace('\\', "/"));
+		let sign_uri = file_uri(&sign);
 
 		let mut model = ModelBuilder::new("SignModel");
 		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
@@ -4663,7 +4651,6 @@ mod tests {
 		assert_eq!(stable_a, vec![true, true], "unchanged file must be marked stable");
 		assert_ne!(staged_race.get(&sign), staged_a.get(&sign), "staged content-addressed path must change between B and A");
 
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	/// A GUI that failed transiently during video prefetch (reported in `guis.1` without being
@@ -4679,11 +4666,10 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::Enum;
 
-		let dir = std::env::temp_dir().join(format!("r-object-gui-retry-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
+		let fixture = FixtureState::new("gui-retry");
+		let dir = fixture.path();
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 
 		let mut model = ModelBuilder::new("RetryGui");
@@ -4769,7 +4755,6 @@ mod tests {
 		});
 		assert_eq!(sink.0.lock().len(), 1, "invalid R_OBJECT_R_INTERFACE must warn once per run per cause, got: {:?}", *sink.0.lock());
 
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]
@@ -4876,10 +4861,9 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::{Color3, Enum, UDim, UDim2, Vector2};
 
-		let state = std::env::temp_dir().join(format!("r-object-world-gui-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("world-gui");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let sun = crate::render::environment::sun_direction(14.5, 0.0);
 		// the sun alone (Brightness 2) or nothing at all, no fog
@@ -5034,7 +5018,6 @@ mod tests {
 		}
 
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// GPU `gui_composite.wgsl` must produce byte-exact RGBA matching CPU `composite_overlays`
@@ -5042,11 +5025,9 @@ mod tests {
 	/// and rounding boundaries.
 	#[test]
 	fn gpu_gui_composite_matches_cpu_composite_byte_for_byte() {
-		let state = std::env::temp_dir().join(format!("r-object-gui-composite-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("gui-composite");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let device = &renderer.gpu.device;
 		let queue = &renderer.gpu.queue;
@@ -5177,7 +5158,6 @@ mod tests {
 		}
 		assert_eq!(diffs, 0, "GPU gui_composite differed from CPU composite_overlays on {diffs} channels (max_diff={max_diff})");
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// Hold a real cache insertion across window draws. The normal resolver joins
@@ -5190,8 +5170,9 @@ mod tests {
 		use rbx_dom_weak::{InstanceBuilder, types::Enum};
 		use std::sync::mpsc;
 
-		let dir = std::env::temp_dir().join(format!("r-object-window-guis-{}", std::process::id()));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let fixture = FixtureState::new("window-guis");
+		let dir = fixture.path();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		let mut model = ModelBuilder::new("Displays");
 		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), transparency: 1.0, ..Default::default() });
@@ -5266,8 +5247,9 @@ mod tests {
 		use rbx_dom_weak::{InstanceBuilder, types::Enum};
 		use std::sync::mpsc;
 
-		let dir = std::env::temp_dir().join(format!("r-object-viewport-display-{}", std::process::id()));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let fixture = FixtureState::new("viewport-display");
+		let dir = fixture.path();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		let mut model = ModelBuilder::new("Displays");
 		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
@@ -5322,7 +5304,6 @@ mod tests {
 			window.pending = Some(receive);
 			previous = Some(current);
 		}
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	/// An image the GPU cache does not keep (drawn without some of its fonts)
@@ -5334,8 +5315,9 @@ mod tests {
 		use rbx_dom_weak::{InstanceBuilder, types::Enum};
 		use std::sync::mpsc;
 
-		let dir = std::env::temp_dir().join(format!("r-object-unkept-gui-{}", std::process::id()));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let fixture = FixtureState::new("unkept-gui");
+		let dir = fixture.path();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		let mut model = ModelBuilder::new("Displays");
 		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
@@ -5373,7 +5355,6 @@ mod tests {
 		scene.guis[0].content_hash = 2;
 		window.resolve(&renderer, &scene, &mut [plan(&scene, &camera, &view)], &loads, now);
 		assert!(window.unkept.is_empty() && window.pending.is_some(), "a changed GUI is asked for");
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	/// Every update misses. Each completed atlas must still be shown while
@@ -5386,8 +5367,9 @@ mod tests {
 		use rbx_dom_weak::{InstanceBuilder, types::Enum};
 		use std::sync::mpsc;
 
-		let dir = std::env::temp_dir().join(format!("r-object-gui-animation-{}", std::process::id()));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let fixture = FixtureState::new("gui-animation");
+		let dir = fixture.path();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
 		let mut model = ModelBuilder::new("Displays");
 		let part = model.part(&PartSpec { size: Vec3::new(4.0, 4.0, 1.0), ..Default::default() });
@@ -5455,11 +5437,10 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::Enum;
 
-		let dir = std::env::temp_dir().join(format!("r-object-kick-world-guis-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
+		let fixture = FixtureState::new("kick-world-guis");
+		let dir = fixture.path();
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Arc::new(Renderer::new(gpu, assets).expect("a renderer"));
 
 		let mut model = ModelBuilder::new("KickGui");
@@ -5496,7 +5477,6 @@ mod tests {
 		assert_eq!(imgs_a[0].rgba, imgs_b[0].rgba, "kick_world_guis must match render_kept byte-for-byte");
 
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	/// A kept image (ViewRequest::texture: r-interface play's window draws the world so) shows its AlwaysOnTop SurfaceGui as the
@@ -5512,11 +5492,10 @@ mod tests {
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::Enum;
 
-		let dir = std::env::temp_dir().join(format!("r-object-kept-overlay-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
+		let fixture = FixtureState::new("kept-overlay");
+		let dir = fixture.path();
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let mut model = ModelBuilder::new("Board");
 		let part = model.part(&PartSpec { name: "Hex".into(), size: Vec3::new(4.0, 4.0, 1.0), transparency: 1.0, ..Default::default() });
@@ -5549,7 +5528,6 @@ mod tests {
 		assert_eq!(shown, read[0].rgba, "the kept image shows what the read-back one does");
 		renderer.give_back(texture);
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]
@@ -5723,9 +5701,8 @@ mod tests {
 	/// images here are the test's own, with the backgrounds where the layout objects' documented rules put them.
 	#[test]
 	fn a_framed_world_is_drawn_where_its_guis_image_laid_its_frame_out() {
-		let state = std::env::temp_dir().join(format!("r-object-laid-frames-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let state = FixtureState::new("laid-frames");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let request = laid_out_view();
 		let camera = request.camera.place(None, request.width, request.height);
@@ -5758,7 +5735,6 @@ mod tests {
 			assert_worlds_on_backdrops(&image.rgba, &expected, case);
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 
 	/// The same scenes drawn through the r-interface R_OBJECT_R_INTERFACE names: each world's rect is the rect r-interface drew
@@ -5775,9 +5751,8 @@ mod tests {
 			eprintln!("skipped: R_OBJECT_R_INTERFACE names no r-interface");
 			return;
 		};
-		let state = std::env::temp_dir().join(format!("r-object-laid-frames-r-interface-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let state = FixtureState::new("laid-frames-r-interface");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let request = laid_out_view();
 		let camera = request.camera.place(None, request.width, request.height);
@@ -5822,6 +5797,5 @@ mod tests {
 			assert_worlds_on_backdrops(rgba, &expected, case);
 		}
 		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
 	}
 }
