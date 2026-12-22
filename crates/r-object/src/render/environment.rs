@@ -625,33 +625,30 @@ fn table3(points: &[(f32, [f32; 3])], at: f32) -> Vec3 {
 	Vec3::from(v0).lerp(Vec3::from(v1), ((at - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0))
 }
 
-/// By day the moon lights in the sun's place, as strong as the sun at that hour, once the sun stands lower than this (the y of
-/// its direction): only south of latitude -82, where the noon sun is under the horizon. The open floor's light in the scene
-/// board's sun group: at sun y -0.399 and -0.359 what the moon's height gives within 5 %, at -0.199 the sky's alone. Where
-/// between -0.199 and -0.343 Studio changes over isn't measured yet: this is the middle.
-const SUN_LIGHTS_DOWN_TO: f32 = -0.271;
+/// Sun height at which the moon takes over the directional light. On a ball and a turned box with no floor
+/// (studio-automation light-measure, Studio 0.751.0.7511587), the highlight and the brighter side both followed
+/// the sun down to y = -0.2998 at latitude -90 and the moon at -0.3040 at latitude 38.
+const SUN_LIGHTS_DOWN_TO: f32 = -0.3;
 
-/// Lighting's directional light at a ClockTime and latitude with EnvironmentDiffuseScale
-/// `diffuse_scale`: the sun from 5.25 to 18.75 (below the horizon at either end; the moon for it under
-/// [`SUN_LIGHTS_DOWN_TO`]), the moon from 19.375 to 4.625, nothing between (light-night-twilight: neither lights a white ball or wall from
-/// 4.75 to 5.2 and 18.8 to 19.25, the moon at 4.5 and 19.5, the sun below the horizon at 5.3 and 18.7).
+/// The sun's height selects the light's direction. Its strength follows the clock and EnvironmentDiffuseScale,
+/// even where the moon lights the scene by day or the sun lights it at night.
 pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) -> DirectLight {
 	let hours = clock_time.rem_euclid(24.0);
 	let night_sky = Vec3::splat(NIGHT_SKY_LIGHT * diffuse_scale.clamp(0.0, 1.0).powi(2));
+	let sun = sun_direction(clock_time, latitude_degrees);
+	let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_direction(clock_time, latitude_degrees) } else { sun };
 	if (5.25..18.75).contains(&hours) {
-		let sun = sun_direction(clock_time, latitude_degrees);
-		let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_direction(clock_time, latitude_degrees) } else { sun };
 		return DirectLight { direction, strength: table3(&SUN_STRENGTH, hours).max(night_sky) };
 	}
 	let since = if hours < 12.0 { hours + 24.0 } else { hours };
 	if MOON_HOURS.contains(&since) {
 		let strength = Vec3::splat(table(&MOON_STRENGTH, since)).max(night_sky) * (1.0 + NIGHT_LIGHT_MORE * night_depth(clock_time));
-		return DirectLight { direction: moon_direction(clock_time, latitude_degrees), strength };
+		return DirectLight { direction, strength };
 	}
 	DirectLight { direction: moon_direction(clock_time, latitude_degrees), strength: Vec3::ZERO }
 }
 
-/// The moon's hours, 19.375 to 4.625 o'clock (the morning's counted on past 24).
+/// Hours of the moon's strength curve, also used for atmospheric glare (morning hours past 24).
 const MOON_HOURS: std::ops::Range<f32> = 19.375..28.625;
 
 /// How deep in the night a ClockTime is, 0 to 1: the moon's strength ([`MOON_STRENGTH`]) from 21 o'clock's up to
@@ -1355,6 +1352,26 @@ mod tests {
 			for clock in [5.25, 5.5, 6.0, 6.25, 6.5, 17.5, 18.0, 18.5, 18.74] {
 				assert_eq!(light(clock, latitude).direction, sun_direction(clock, latitude), "{clock} o'clock, {latitude}");
 			}
+		}
+	}
+
+	/// The ball's highlight changes sides in both sweeps in light-measure (lm-23 to lm-25,
+	/// lm-17 to lm-20). Seen from -Z, the sun still lights the ball at 9 and 9.25 near the pole and at
+	/// 21.1 and 21.5 farther north. Its strength stays on the day or night curve for the hour.
+	#[test]
+	fn the_light_follows_the_suns_height_by_day_and_by_night() {
+		for (latitude, clock, from_sun) in [
+			(-90.0, 9.0, true),
+			(-90.0, 9.25, true),
+			(-90.0, 9.55, false),
+			(-45.0, 21.1, true),
+			(-45.0, 21.5, true),
+			(-45.0, 21.9, false),
+		] {
+			let light = direct_light(clock, latitude, 1.0);
+			let expected = if from_sun { sun_direction(clock, latitude) } else { moon_direction(clock, latitude) };
+			assert_eq!(light.direction, expected, "{clock} o'clock, {latitude}");
+			assert_eq!(light.strength, direct_light(clock, 38.0, 1.0).strength);
 		}
 	}
 
