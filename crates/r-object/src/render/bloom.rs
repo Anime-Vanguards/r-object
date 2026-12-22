@@ -65,7 +65,8 @@ const BLOOM_SIZE_SCALE: f32 = 1335.0;
 /// within ~3 px of a source's edge, the fourth ends the halo ~52 px out (bloom-wide, bloom-kernel).
 /// Refitted with the deeper levels' taps (BLOOM_TAPS) on the halo metric of the whole bloom set
 /// (0.940, 1.140, 0.943, 0.978 and 1.060 before).
-const BLOOM_LEVEL_WEIGHTS: [f32; 5] = [0.986, 1.010, 1.037, 1.056, 1.073];
+/// The fifth weight and its tent are fitted together on the widest halos (bloom_levels).
+const BLOOM_LEVEL_WEIGHTS: [f32; 5] = [0.986, 1.010, 1.037, 1.056, 0.970];
 /// Each level's downsample weighs the 4 x 4 finer texels around its texel's centre by (a, 0.5 - a,
 /// 0.5 - a, a) per axis; a for the first level, the second, ... The first two's outer-heavy taps (as
 /// 4 bilinear taps 1.12 px out would give) set where thin sources glow (bloom-phase: a 4 px line
@@ -79,7 +80,7 @@ const BLOOM_LEVEL_WEIGHTS: [f32; 5] = [0.986, 1.010, 1.037, 1.056, 1.073];
 const BLOOM_TAPS: [f32; 5] = [0.3103, 0.3103, 0.125, 0.125, 0.125];
 /// The tents' radii in texels of the level they blur, up to the first level, the second, ... (refitted
 /// with the deeper taps from 4.10, 3.93 and 3.45: the compact deeper levels take wider tents up)
-const BLOOM_TENTS: [f32; 4] = [3.44, 4.00, 4.11, 4.11];
+const BLOOM_TENTS: [f32; 4] = [3.44, 4.00, 4.11, 4.24];
 
 /// A BloomEffect's threshold in tone-curve input units is 1.951 Threshold plus this: at Threshold 0 a
 /// uniform area of x glows as 3.42 (x - 0.001) in a Roblox client (0.747; fixtures/tone-bloom.luau's
@@ -171,13 +172,13 @@ impl Bloom {
 }
 
 /// The levels a bloom of BloomEffect.Size `size` keeps in a picture of `extent` = √(width x height) pixels, and their
-/// weights: log2(radius) - 0.9 of them, the last one partly, for a radius of size x extent / [`BLOOM_SIZE_SCALE`]
+/// weights: log2(radius) - 0.9 through the fourth, for a radius of size x extent / [`BLOOM_SIZE_SCALE`]
 /// pixels, at most 56 (the documentation: Size "determines the radius of the bloom effect in pixels"; that it grows
 /// with the picture's size is measured, BLOOM_SIZE_SCALE). Each level's texels are twice the one before's, in the
 /// picture's pixels, so one more level doubles how far the glow reaches. Chain fits per run at 1644 x 1116 (bloom-effect,
 /// bloom-effect-size) keep 2.1 levels at Size 8, 2.67 at 12, 3.05 at 16, 3.69 at 24, 4.1 at 32, 4.46 at 40 and 4.9 at
-/// 56 (this gives within 0.07 of each); 80 draws as 56. However small the
-/// radius, one whole level stays: beside a cyan Neon cube under a BloomEffect of Size 8 and Threshold 0.8 in a 644 x 404
+/// 56. Size 80 draws as 56. However small the radius, one whole level stays:
+/// beside a cyan Neon cube under a BloomEffect of Size 8 and Threshold 0.8 in a 644 x 404
 /// view (a 3 px radius: the scene board's `neon/bloom-1-8-0.8`, recorded with our own automation tool) the light is 1.74
 /// at 0-1 px out, 0.73 at 1-2, 0.31 at 2-3 and the floor's own 0.20 from 3 px on, as one level gives (1.88 / 0.80 / 0.33 /
 /// 0.20); 0.71 of one gives 1.46 / 0.64 / 0.29, and the radius held at 6 px, as before, reached 12 px. The same recording tool's
@@ -189,14 +190,27 @@ impl Bloom {
 /// scenes matching there, scored with the board's own inputs, all still match. Unmodified Studio in Edit mode, two takes each of
 /// three of those scenes in the same view, agrees with that tool's takes, and against them the share past the floor is, with
 /// 6 px and with one level: neon/bloom-1-8-0.8 18.43 -> 1.28 %, post/bloom-2-8-1.5 4.00 -> 3.32, neon/fuzz-20 91.20 -> 6.87.
+///
+/// The fifth level fades in from the end of the fourth to the radius limit. On the white Neon slab in Studio
+/// 0.751.630.7511057 (3d-light/audit-bloomeffect-bloomeffect-{threshold-2,size-56}, 2880 x 1620), a logarithmic
+/// ramp gave too much light at a radius of 38.8 px and too little at the limit. Fitting the weight and tent on
+/// the slab's edge profile, a ramp in the square root of the radius fits closer than a straight or logarithmic
+/// one. In an offline model of the chain the mean error along that row falls from 1.41 to 0.40 and 2.33 to
+/// 0.90 of 255. On the other slab profiles, intensity-0-4, intensity-3 and threshold-0-5, the errors fall
+/// from 1.28 to 0.40, 1.93 to 1.51 and 1.40 to 0.54.
 /// Whether the 56 px end holds the radius, as here, or the Size before the picture's size comes in
 /// is not measured.
 fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; 5] {
 	if size <= 0.0 {
 		return [0.0; 5];
 	}
-	let radius = size * extent / tuned_bloom("scale").unwrap_or(BLOOM_SIZE_SCALE);
-	let count = (radius.min(56.0).log2() - 0.9).max(1.0);
+	let radius = (size * extent / tuned_bloom("scale").unwrap_or(BLOOM_SIZE_SCALE)).min(56.0);
+	let fifth_start = 2.0_f32.powf(4.0 + 0.9);
+	let count = if radius > fifth_start {
+		4.0 + (radius.sqrt() - fifth_start.sqrt()) / (56.0_f32.sqrt() - fifth_start.sqrt())
+	} else {
+		(radius.log2() - 0.9).max(1.0)
+	};
 	std::array::from_fn(|index| BLOOM_LEVEL_WEIGHTS[index] * (count - index as f32).clamp(0.0, 1.0) * amplitude)
 }
 
@@ -312,6 +326,21 @@ mod tests {
 			assert_eq!(at(size, width, height).levels, [BLOOM_LEVEL_WEIGHTS[0], 0.0, 0.0, 0.0, 0.0], "Size {size} at {width} x {height}");
 		}
 		assert_eq!(at(56.0, 3840, 2160).levels, at(56.0, 1920, 1080).levels);
+	}
+
+	/// The fifth level at the two radii of the slab recordings in bloom_levels. The first four already
+	/// have their full weight there, so widening the halo only adds light from the coarsest level.
+	#[test]
+	fn the_widest_bloom_fades_in_up_to_the_radius_limit() {
+		let at = |size| bloom_levels(size, 2160.0, 1.0);
+		let narrow = at(18.0);
+		let middle = at(24.0);
+		let wide = at(56.0);
+		assert_eq!(narrow[4], 0.0);
+		assert_eq!(&middle[..4], &wide[..4]);
+		assert!((middle[4] - 0.369).abs() < 0.001);
+		assert!((wide[4] - 0.970).abs() < 0.001);
+		assert_eq!(wide, at(80.0));
 	}
 
 	/// Below graphics quality level 12 a BloomEffect adds nothing and the built-in glow takes the level's tier:
