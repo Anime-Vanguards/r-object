@@ -503,9 +503,8 @@ static TRANSPARENT_OVERLAP: Shot = Shot::installed("audit-transparent-overlap", 
 /// Decides "Two crossing slabs at Transparency 0.5". About BasePart.Transparency, whose page says "When transparent parts
 /// overlap, render order may act unpredictably, so you should avoid semi-transparent parts from overlapping." Points: red
 /// alone, left; blue alone, lower right; both, left of the crossing (red nearer); both, right of the crossing (blue nearer);
-/// both, upper left. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-20-123728-376df6. Needs Roblox's
+/// both, upper left. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-22-180547-b4e86b. Needs Roblox's
 /// default sky from an install.
-/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn transparent_overlap_two_crossing_slabs_at_transparency_0_5() {
 	TRANSPARENT_OVERLAP.shows(&[
@@ -520,9 +519,8 @@ fn transparent_overlap_two_crossing_slabs_at_transparency_0_5() {
 /// Decides "A slab through a block at Transparency 0.5". About BasePart.Transparency, whose page says "When transparent parts
 /// overlap, render order may act unpredictably, so you should avoid semi-transparent parts from overlapping." Points: the
 /// slab alone, left; the slab alone, right; the slab inside the block, left; the slab inside the block, right; the block above
-/// the slab; the block below the slab. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-20-123728-376df6.
+/// the slab; the block below the slab. Recording: automation/3d-surface/audit-transparent-overlap/2026-12-22-180547-b4e86b.
 /// Needs Roblox's default sky from an install.
-/// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
 fn transparent_overlap_a_slab_through_a_block_at_transparency_0_5() {
 	TRANSPARENT_OVERLAP.shows(&[
