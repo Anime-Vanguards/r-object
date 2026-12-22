@@ -1171,8 +1171,8 @@ fn resolved_value(value: &serde_json::Value, current: Option<&serde_json::Value>
 
 /// A TweenService tween's value `elapsed` seconds into one of its iterations from `from` (to `to`, and
 /// back again within the iteration when it reverses), held at the iteration's end past it.
-fn tweened(tween: &Tween, from: &serde_json::Value, elapsed: f32, initial: Option<&serde_json::Value>) -> serde_json::Value {
-	let to = tween.to.as_ref().and_then(|to| resolved_value(to, Some(from), initial)).unwrap_or_else(|| from.clone());
+fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: f32) -> serde_json::Value {
+	let to = tween.to.as_ref().and_then(|to| resolved_value(to, Some(from), channel.initial.as_ref())).unwrap_or_else(|| from.clone());
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
@@ -1181,7 +1181,7 @@ fn tweened(tween: &Tween, from: &serde_json::Value, elapsed: f32, initial: Optio
 	let elapsed = elapsed.max(0.0);
 	// reversing, time carries through the turn: the way back is the same curve traced backwards
 	let progress = if elapsed <= duration { elapsed / duration } else { 2.0 - elapsed / duration };
-	lerp_value(from, &to, ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out"))))
+	channel.interpolate(from, &to, ease(progress, Some(tween.easing.as_deref().unwrap_or("Quad")), Some(tween.direction.as_deref().unwrap_or("Out"))))
 }
 
 /// One iteration of a TweenService tween: its duration, twice that when it reverses.
@@ -1284,6 +1284,14 @@ impl Channel {
 			}
 		}
 		Ok(())
+	}
+
+	fn interpolate(&self, from: &serde_json::Value, to: &serde_json::Value, alpha: f32) -> serde_json::Value {
+		// Asset IDs step like their URI aliases. Numeric interpolation invents IDs and rounds large keys.
+		if self.integer_id {
+			return if alpha < 1.0 { from.clone() } else { to.clone() };
+		}
+		lerp_value(from, to, alpha)
 	}
 
 	fn primary_variant(&self, value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
@@ -1417,7 +1425,7 @@ impl Channel {
 							let cycle = tween_cycle(&tween);
 							if cycle <= 0.0 || elapsed >= cycle - FRAME_SLACK {
 								// the iteration ends: its end value, then the next one from the next frame
-								value = Some(tweened(&tween, &from, cycle, initial));
+								value = Some(tweened(self, &tween, &from, cycle));
 								run.done += 1;
 								if tween.repeat_count < 0 || run.done <= tween.repeat_count {
 									run.origin = time;
@@ -1426,7 +1434,7 @@ impl Channel {
 									running = None;
 								}
 							} else {
-								value = Some(tweened(&tween, &from, elapsed, initial));
+								value = Some(tweened(self, &tween, &from, elapsed));
 								piece = Some(ChannelState::Tween { start: run.origin, from, tween });
 							}
 						}
@@ -1464,7 +1472,7 @@ impl Channel {
 			let (t1, v1, easing, direction) = &self.sorted_keyframes[index];
 			let span = t1 - t0;
 			let alpha = if span > 1e-6 { ease((t - t0) / span, easing.as_deref(), direction.as_deref()) } else { 1.0 };
-			return Some(lerp_value(v0, v1, alpha));
+			return Some(self.interpolate(v0, v1, alpha));
 		}
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 		if index == 0 {
@@ -1472,7 +1480,7 @@ impl Channel {
 		}
 		match &self.states[index - 1].1 {
 			ChannelState::Value { json, .. } => json.clone(),
-			ChannelState::Tween { start, from, tween } => Some(tweened(tween, from, t - start, self.initial.as_ref())),
+			ChannelState::Tween { start, from, tween } => Some(tweened(self, tween, from, t - start)),
 		}
 	}
 
@@ -5964,6 +5972,29 @@ mod tests {
 			let action = Action { target: "Rig.Look".into(), set: [(name.to_string(), value)].into(), ..Default::default() };
 			let playback = Playback { actions: vec![action], ..Default::default() };
 			assert!(playback.resolve(&document).is_err(), "{name}");
+		}
+	}
+
+	#[test]
+	fn character_mesh_numeric_keys_step_like_content_and_keep_the_exact_id() {
+		use serde_json::json;
+		let large = 9_007_199_254_740_993i64;
+		let (mut document, look) = character_mesh_rig(true);
+		for property in ["MeshId", "MeshContent"] {
+			let key = |at, id: i64| TweenKey {
+				at,
+				value: if property == "MeshId" { json!(id) } else { json!(format!("rbxassetid://{id}")) },
+				..Default::default()
+			};
+			let tween = Tween { target: "Rig.Look".into(), property: property.into(), keys: vec![key(0.0, 11), key(1.0, large)], ..Default::default() };
+			let playback = Playback { tweens: vec![tween], ..Default::default() };
+			for (time, mesh) in [(0.5, 11), (1.0, large), (1.1, large)] {
+				let undo = state_at(&playback, &mut document, time);
+				check_character_mesh(&document, mesh, Some(13));
+				let props = &document.dom.get_by_ref(look).unwrap().properties;
+				assert_eq!(props.get(&rbx_dom_weak::ustr("MeshId")), Some(&Variant::Int64(mesh)));
+				undo.restore(&mut document);
+			}
 		}
 	}
 
