@@ -1211,9 +1211,9 @@ struct Running {
 /// keyframe tween holding it at every moment.
 struct Channel {
 	referent: Ref,
-	/// A content value's Content name (`ImageContent` for `Image` too: one value, which r-object draws).
+	/// One timeline under the public name, including writes under the file or legacy name.
 	property: &'static str,
-	/// That value's content ID name, set alike where the instance holds it (a model built in code).
+	/// The other name, set alike where the instance holds it.
 	alias: Option<&'static str>,
 	/// The value in the file (or the class's default).
 	initial: Option<serde_json::Value>,
@@ -2272,17 +2272,25 @@ struct StateTouched {
 impl StateEvents {
 	/// The channel of a property of an instance, made when there is none.
 	fn channel(&mut self, document: &Document, referent: Ref, property: &str) -> usize {
-		// a content ID and the Content property that replaced it are one value in Roblox (`Image`
-		// sets ImageContent): one channel under the Content name, which files hold and r-object draws
-		let names = document.dom.get_by_ref(referent).and_then(|instance| super::load::content_names(instance.class.as_str(), property));
-		let property: &'static str = match names {
-			Some(names) => names.content,
-			None => interned(property),
+		let instance = document.dom.get_by_ref(referent);
+		let names = instance.and_then(|instance| match property {
+			"MaterialVariant" | "MaterialVariantSerialized" if props::is_a(instance, "BasePart") => Some(("MaterialVariant", "MaterialVariantSerialized")),
+			"Use2022Materials" | "Use2022MaterialsXml" if instance.class == "MaterialService" => Some(("Use2022Materials", "Use2022MaterialsXml")),
+			_ => super::load::content_names(instance.class.as_str(), property).map(|names| (names.content, names.legacy)),
+		});
+		let (property, alias) = match names {
+			Some((name, other)) => (name, Some(other)),
+			None => (interned(property), None),
 		};
 		let channels = &mut self.channels;
 		*self.known.entry((referent, property)).or_insert_with(|| {
-			let initial = document.dom.get_by_ref(referent).and_then(|instance| authored(instance, property));
-			channels.push(Channel { referent, property, alias: names.map(|names| names.legacy), initial, events: Vec::new(), keyframes: None, sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false });
+			// Restore what the file draws even when only the serialized property has a value.
+			let initial = instance.and_then(|instance| match alias {
+				Some("MaterialVariantSerialized") => Some(serde_json::json!(super::extract::material_variant_name(instance))),
+				Some("Use2022MaterialsXml") => Some(serde_json::json!(super::extract::uses_2022(instance))),
+				_ => authored(instance, property),
+			});
+			channels.push(Channel { referent, property, alias, initial, events: Vec::new(), keyframes: None, sorted_keyframes: Vec::new(), states: Vec::new(), done: 0, tweens: false });
 			channels.len() - 1
 		})
 	}
@@ -3892,7 +3900,7 @@ impl Resolved<'_> {
 			// (a relative local path set is read where the document's are)
 			let converted = document.local_content(converted);
 			undo.set(document, channel.referent, channel.property, converted);
-			// the content ID's own name too where the instance holds it, which would draw otherwise
+			// the other name too where the instance holds it, which would draw otherwise
 			if let Some(alias) = channel.alias
 				&& let Some(old) = document.dom.get_by_ref(channel.referent).and_then(|instance| instance.properties.get(&rbx_dom_weak::ustr(alias)).cloned())
 			{
@@ -5802,6 +5810,42 @@ mod tests {
 		undo.restore(&mut document);
 		let after: Vec<Option<String>> = swaps.iter().map(|(path, property, _)| drawn(&document, path, property)).collect();
 		assert_eq!(after, before);
+	}
+
+	#[test]
+	fn material_properties_play_back_under_either_name() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom, ustr};
+		use serde_json::json;
+
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let block = InstanceBuilder::new("Part").with_name("Block").with_property("CFrame", crate::scene::build::cframe(glam::Affine3A::IDENTITY));
+		let part = dom.insert(root, block.with_property("MaterialVariantSerialized", "Saved"));
+		let service = dom.insert(root, InstanceBuilder::new("MaterialService").with_name("MaterialService").with_property("Use2022MaterialsXml", true));
+		let mut document = Document::new(dom);
+		let set = |at, target: &str, property: &str, value| Action { at, target: target.into(), set: [(property.to_owned(), value)].into(), ..Default::default() };
+		let playback = Playback {
+			actions: vec![
+				set(1.0, "Block", "MaterialVariant", json!("Other")),
+				set(1.0, "MaterialService", "Use2022Materials", json!(false)),
+				set(2.0, "Block", "MaterialVariantSerialized", json!("Third")),
+				set(2.0, "MaterialService", "Use2022MaterialsXml", json!(true)),
+				set(3.0, "Block", "MaterialVariant", json!("")),
+				set(3.0, "MaterialService", "Use2022Materials", json!(false)),
+				set(4.0, "Block", "MaterialVariant", json!({"initial": true})),
+				set(4.0, "MaterialService", "Use2022Materials", json!({"initial": true})),
+			],
+			..Default::default()
+		};
+		for (time, name, modern) in [(0.0, "Saved", true), (1.0, "Other", false), (2.0, "Third", true), (3.0, "", false), (4.0, "Saved", true)] {
+			let undo = state_at(&playback, &mut document, time);
+			let scene = crate::scene::extract::extract(&document);
+			assert_eq!(scene.parts[0].material_variant, name, "at {time} s");
+			assert_eq!(scene.materials.use_2022, modern, "at {time} s");
+			undo.restore(&mut document);
+			assert!(!document.dom.get_by_ref(part).unwrap().properties.contains_key(&ustr("MaterialVariant")));
+			assert!(!document.dom.get_by_ref(service).unwrap().properties.contains_key(&ustr("Use2022Materials")));
+		}
 	}
 
 	#[test]

@@ -835,9 +835,7 @@ fn walk_one(
 			let emitters = super::legacy::read(document, referent, instance, &mut scene.warnings);
 			scene.particles.extend(emitters);
 		}
-		// a place's variants work in its MaterialService alone; those exported along with a model, shown by itself or set in a place,
-		// apply after the place's own (a MaterialService's are read with it, in a recording's scene too, which is no place)
-		if class == "MaterialVariant" && (!document.is_place || document.setting.is_some()) && !in_material_service(document, instance) {
+		if class == "MaterialVariant" && document.exported_variant(instance) {
 			scene.materials.variants.push(read_material_variant(instance));
 		}
 	}
@@ -1114,6 +1112,11 @@ fn solid_mesh_data(instance: &Instance, name: &str) -> Option<Arc<Vec<u8>>> {
 	Some(bytes)
 }
 
+/// A saved part carries the name as MaterialVariantSerialized. The public property's default is "".
+pub(super) fn material_variant_name(instance: &Instance) -> String {
+	["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default()
+}
+
 /// Adds a part to the scene; returns it instead when it is an invisible Glass part (only a Highlight
 /// draws it) and the document does not keep invisible parts ([`Document::keep_invisible`]).
 fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
@@ -1216,8 +1219,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		geometry,
 		color: props::color(instance, color_property(instance), Vec3::splat(163.0 / 255.0)),
 		material: props::enum_value(instance, "Material", 256),
-		// files store the name as MaterialVariantSerialized; MaterialVariant's reflection default is ""
-		material_variant: ["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default(),
+		material_variant: material_variant_name(instance),
 		transparency: props::transparency(instance),
 		reflectance: props::f32(instance, "Reflectance", 0.0),
 		cast_shadow: props::bool(instance, "CastShadow", true) && !editable_mesh,
@@ -1400,18 +1402,21 @@ fn add_material_variant(document: &Document, instance: &Instance, materials: &mu
 	}
 }
 
-/// A document's MaterialService (or, without one, the MaterialVariants anywhere in it).
+/// The materials a document lends. Only a model without a service lends loose MaterialVariants.
 pub fn materials(document: &Document) -> Materials {
 	if let Some(service) = document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 		return read_material_service(document, service);
 	}
 	let mut materials = without_material_service(document);
+	if document.is_place {
+		return materials;
+	}
 	let mut stack = vec![document.dom.root_ref()];
 	while let Some(referent) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {
 			continue;
 		};
-		if instance.class == "MaterialVariant" {
+		if instance.class == "MaterialVariant" && document.exported_variant(instance) {
 			add_material_variant(document, instance, &mut materials);
 		}
 		stack.extend(instance.children().iter().rev().copied());
@@ -1442,25 +1447,10 @@ fn without_material_service(document: &Document) -> Materials {
 	Materials { use_2022: !document.is_place, ..Materials::default() }
 }
 
-/// Whether `instance` is under the document's MaterialService
-fn in_material_service(document: &Document, instance: &Instance) -> bool {
-	let Some(service) = document.material_service else {
-		return false;
-	};
-	let mut parent = instance.parent();
-	while let Some(holder) = document.dom.get_by_ref(parent) {
-		if parent == service {
-			return true;
-		}
-		parent = holder.parent();
-	}
-	false
-}
-
 /// `MaterialService.Use2022Materials` as its document holds it: under the name a file does (`Use2022MaterialsXml`) or the
 /// property's own, which a live scene's instances have ([`super::load::normalize_typed_instance`]). Off, its default, where
 /// the service has neither.
-fn uses_2022(service: &Instance) -> bool {
+pub(super) fn uses_2022(service: &Instance) -> bool {
 	let held = ["Use2022MaterialsXml", "Use2022Materials"].iter().find_map(|name| service.properties.get(&rbx_dom_weak::ustr(name)));
 	matches!(held, Some(rbx_dom_weak::types::Variant::Bool(true)))
 }
@@ -1602,6 +1592,45 @@ mod tests {
 		dom.insert(root, InstanceBuilder::new("Part"));
 		let model = super::super::load::Document::new(dom);
 		assert!(!model.is_place && super::extract(&model).materials.use_2022 && super::materials(&model).use_2022, "a model keeps the 2022 materials");
+	}
+
+	/// A recording can have a MaterialService without a Workspace root. A variant elsewhere cannot
+	/// supply a missing override (MaterialService:GetMaterialVariant), even when it has the right base.
+	#[test]
+	fn a_recording_takes_variants_only_from_its_service() {
+		use crate::scene::typed_delta::TypedDeltaFrame;
+		let variant = |name: &str| InstanceBuilder::new("MaterialVariant").with_name(name).with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+		let service = InstanceBuilder::new("MaterialService").with_property("PlasticName", "Missing").with_child(variant("Kept"));
+		let folder = InstanceBuilder::new("Folder").with_child(variant("Missing"));
+		let mut live = crate::scene::live::Live::new();
+		live.push_typed(TypedDeltaFrame { file_roots: vec![service, folder], frames: vec![0.0], ..Default::default() }).unwrap();
+		let materials = live.scene().unwrap().materials;
+		assert!(materials.variant(256, "Kept").is_some());
+		assert!(materials.variant(256, "").is_none());
+		assert!(materials.variant(256, "Missing").is_none());
+	}
+
+	#[test]
+	fn a_model_setting_brings_only_its_own_exported_variants() {
+		let document = |name: &str, class: &str| {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let variant = InstanceBuilder::new("MaterialVariant").with_name(name).with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+			dom.insert(root, InstanceBuilder::new(class).with_child(variant));
+			super::super::load::Document::new(dom)
+		};
+		let mut place = document("Stray", "Workspace");
+		let mut model = document("Exported", "Model");
+		assert!(super::materials(&place).variants.is_empty(), "a place without a service lends no variants");
+		assert!(super::materials(&model).variant(256, "Exported").is_some());
+		place.add_setting(&model, None);
+		let materials = super::extract(&place.copy()).materials;
+		assert!(materials.variant(256, "Exported").is_some());
+		assert!(materials.variant(256, "Stray").is_none());
+		model.add_setting(&document("Stray", "Workspace"), None);
+		let materials = super::extract(&model).materials;
+		assert!(materials.variant(256, "Exported").is_some());
+		assert!(materials.variant(256, "Stray").is_none());
 	}
 
 	/// A variant saved with Neon, Glass or ForceField as its BaseMaterial is one of Plastic, as a client loads it

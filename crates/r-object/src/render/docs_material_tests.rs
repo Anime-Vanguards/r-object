@@ -597,6 +597,15 @@ fn glass_hides_see_through_parts_behind_it() {
 	assert!(solid[0] > shown("Glass", None)[0] + 15, "an opaque part shows through Glass: {solid:?}");
 }
 
+fn played(document: &mut Document, actions: &[Action], time: f32) -> Scene {
+	let playback = Playback { time, actions: actions.to_vec(), ..Default::default() };
+	let resolved = playback.resolve(document).expect("a playback");
+	let undo = resolved.apply_state(document).expect("its state");
+	let scene = lit(document, flat_light);
+	undo.restore(document);
+	scene
+}
+
 /// BasePart.MaterialVariant: "The system searches the MaterialVariant instance with the specified `MaterialVariant` name and Material
 /// type. If it successfully finds a matching MaterialVariant instance, it uses that instance to replace the default material. The
 /// default material can be the built-in material or an override MaterialVariant specified in MaterialService."
@@ -614,6 +623,24 @@ fn a_parts_material_variant_replaces_its_default_material() {
 	alike("no such name: the built-in material", shown("Green", false), painted([255; 3]), 2);
 	alike("no such name: the override", shown("Green", true), painted(BLUE_PAINT), 10);
 	alike("a name of another material's variant", shown("Wooden", false), painted([255; 3]), 2);
+
+	// Change and then clear the name on a saved part. The empty name reveals the base override.
+	let mut place = Place::new()
+		.variant("Saved", "Plastic", |builder| map(builder, "ColorMap", RED))
+		.variant("Other", "Plastic", |builder| map(builder, "ColorMap", GREY))
+		.variant("Default", "Plastic", |builder| map(builder, "ColorMap", BLUE))
+		.serving("PlasticName", "Default");
+	let part = place.block("Plastic", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [255; 3], 0.0);
+	let properties = &mut place.dom.get_by_ref_mut(part).unwrap().properties;
+	properties.remove(&rbx_dom_weak::ustr("MaterialVariant"));
+	properties.insert(rbx_dom_weak::ustr("MaterialVariantSerialized"), "Saved".into());
+	let mut document = Document::new(place.dom);
+	let set = |at, value| Action { at, target: "Workspace.Plastic".into(), set: [("MaterialVariant".to_owned(), value)].into(), ..Default::default() };
+	let actions = vec![set(1.0, serde_json::json!("Other")), set(2.0, serde_json::json!("")), set(3.0, serde_json::json!({"initial": true}))];
+	for (time, color) in [(0.0, RED_PAINT), (1.0, [128; 3]), (2.0, BLUE_PAINT), (3.0, RED_PAINT)] {
+		let scene = played(&mut document, &actions, time);
+		alike(&format!("MaterialVariant at {time} s"), bench().glance(&scene), painted(color), 10);
+	}
 }
 
 /// A Plastic part shown through a MaterialVariant, its own or its base material's override, draws none of its surface types: Studio
@@ -654,7 +681,13 @@ fn use_2022_materials_switches_the_material_pack() {
 		plain.block("SmoothPlastic", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [red, green, blue], 0.0);
 		let bench = listed(Varied::Color);
 		let brick = bench.picture(&built_in("Brick", use_2022, flat_light), 0.0).middle();
-		alike(&format!("Use2022Materials {use_2022}"), brick, bench.picture(&plain.scene(flat_light), 0.0).middle(), 10);
+		let expected = bench.picture(&plain.scene(flat_light), 0.0).middle();
+		alike(&format!("Use2022Materials {use_2022}"), brick, expected, 10);
+
+		let mut document = Document::new(Place::new().serving("Use2022MaterialsXml", !use_2022).plate("Brick", "").dom);
+		let switch = Action { at: 1.0, target: "MaterialService".into(), set: [("Use2022Materials".to_owned(), serde_json::json!(use_2022))].into(), ..Default::default() };
+		let changed = played(&mut document, &[switch], 1.5);
+		alike(&format!("switched to Use2022Materials {use_2022}"), bench.picture(&changed, 0.0).middle(), expected, 10);
 	}
 }
 
@@ -665,12 +698,7 @@ fn a_base_material_override_set_during_play_shows_from_then_on() {
 	let mut document = Document::new(Place::new().variant("Worn", "Brick", |builder| map(builder, "ColorMap", RED)).plate("Brick", "").dom);
 	let mut shown = |time: f32| {
 		let actions = vec![Action { at: 1.0, target: "MaterialService".into(), set: [("BrickName".to_string(), serde_json::json!("Worn"))].into(), ..Default::default() }];
-		let playback = Playback { time, actions, ..Default::default() };
-		let resolved = playback.resolve(&document).expect("a playback");
-		let undo = resolved.apply_state(&mut document).expect("its state");
-		let scene = lit(&document, flat_light);
-		undo.restore(&mut document);
-		bench().glance(&scene)
+		bench().glance(&played(&mut document, &actions, time))
 	};
 	let (before, after) = (shown(0.5), shown(1.5));
 	let red = painted(RED_PAINT);
@@ -719,6 +747,17 @@ fn the_effective_variant_is_a_descendant_of_material_service() {
 	alike("in a Folder in MaterialService", shown(true), red, 10);
 	let outside = shown(false);
 	assert!(outside[1] > red[1] + 40, "in the Workspace: the built-in Brick, {outside:?}");
+
+	// Borrowing a place's materials cannot turn a stray Workspace variant into the part's red map.
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+	let variant = InstanceBuilder::new("MaterialVariant").with_name("Worn").with_property("BaseMaterial", Enum::from_u32(material("SmoothPlastic")));
+	dom.insert(workspace, map(variant, "ColorMap", RED));
+	let lender = Document::new(dom);
+	let mut scene = Place::new().plate("SmoothPlastic", "Worn").scene(flat_light);
+	scene.take_materials(&crate::scene::extract::materials(&lender));
+	alike("the built-in SmoothPlastic", bench().glance(&scene), painted([255; 3]), 2);
 }
 
 /// MaterialVariant.AlphaMode: "This property determines how the alpha channel of the MaterialVariant.ColorMap is used.", each mode as

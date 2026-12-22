@@ -30,6 +30,8 @@ pub struct Document {
 	/// The name of the Folder holding another file's world drawn around this one's (`--map`,
 	/// [`Document::add_setting`]): framing leaves out what is under it.
 	pub setting: Option<String>,
+	/// The setting's root and whether it is a model carrying its variants outside a service.
+	setting_variants: Option<(Ref, bool)>,
 	/// The seeds ([`super::Part::seed`]) of the parts a playback has moved or resized, as loaded; they
 	/// stay when it puts them back.
 	seeds: HashMap<Ref, u64>,
@@ -469,7 +471,7 @@ impl Document {
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, seeds: HashMap::new(), play: false, scripted: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), play: false, scripted: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -541,7 +543,28 @@ impl Document {
 		}
 		self.roots.push(holder);
 		self.setting = Some(name.clone());
+		self.setting_variants = Some((holder, map.allows_exported_variants()));
 		name
+	}
+
+	/// Studio exports a model with its variants beside it. A place or a recording with a MaterialService
+	/// takes variants only from that service, which the scene reads separately.
+	fn allows_exported_variants(&self) -> bool {
+		!self.is_place && self.material_service.is_none()
+	}
+
+	/// A model drawn as a setting can bring its own variants without making a place's loose ones work.
+	pub(super) fn exported_variant(&self, instance: &rbx_dom_weak::Instance) -> bool {
+		if let Some((folder, exported)) = self.setting_variants {
+			let mut parent = instance.parent();
+			while let Some(holder) = self.dom.get_by_ref(parent) {
+				if parent == folder {
+					return exported;
+				}
+				parent = holder.parent();
+			}
+		}
+		self.allows_exported_variants()
 	}
 
 	/// The seed ([`super::Part::seed`]) of a part a playback has moved or resized, from its position and
@@ -588,7 +611,7 @@ impl Document {
 				queue.extend(instance.children().iter().copied());
 			}
 		}
-		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), seeds: self.seeds.clone(), play: self.play, scripted: self.scripted, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, scripted: self.scripted, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Gives the document a Lighting for a playback to change, in place of its own: a copy of
