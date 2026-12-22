@@ -7431,7 +7431,8 @@ impl Renderer {
 				// and R15-face-half show the black eye at half skin colour with the full reflection.
 				if is_head_mesh && !context.viewport && composite_face(part, decal) {
 					key = decal_key;
-					flags |= TEX_COLOR | TEX_ALPHA_OVERLAY;
+					// The overlay alone samples the face. Keep TEX_COLOR as it was for the skin's sun highlight.
+					flags |= TEX_ALPHA_OVERLAY;
 					face_layer = Some((decal_material, decal));
 					continue;
 				}
@@ -15443,47 +15444,53 @@ mod composited_body_part_tests {
 		drop(renderer);
 	}
 
+	fn classic_head(rig: Option<u32>, colour: Vec3, face: Option<String>) -> Scene {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+
+		let mut model = ModelBuilder::new("Rig");
+		let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::ONE, color: [255; 3], material: materials::PLASTIC, ..Default::default() });
+		model.child(head, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::HEAD)));
+		if let Some(rig) = rig {
+			model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let part = Arc::make_mut(&mut scene.parts[0]);
+		part.color = colour;
+		if let Some(texture) = face {
+			part.decals.push(crate::scene::Decal {
+				face: 5,
+				texture,
+				color: Vec3::new(0.0, 0.5, 1.0),
+				transparency: 0.25,
+				z_index: 1,
+				tiling: None,
+				uv_offset: [0.0; 2],
+				uv_scale: [1.0; 2],
+				surface: Default::default(),
+			});
+		}
+		scene
+	}
+
 	/// Studio Edit 0.751, avatars R6-face-half and R15-face-half: the eye at half opacity
 	/// reads as half the skin colour lit once. The surface reflection stays at full strength.
 	#[test]
 	fn classic_face_blends_with_skin_before_lighting() {
 		use crate::render::fixture_state::file_uri;
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::Enum;
 
 		let state = FixtureState::new("face-overlay");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(test_gpu(), assets).unwrap();
 		let image = state.path().join("face.png");
+		// The image's 2/3 alpha times 3/4 opacity covers half the white skin.
 		crate::output::write_png(&image, 8, 8, &[255, 255, 255, 170].repeat(64), false).unwrap();
 		let request = ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -4.0], target: [0.0; 3], fov: 24.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 		let render = |rig: Option<u32>, face: bool| {
-			let mut model = ModelBuilder::new("Rig");
-			let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::ONE, color: [255; 3], material: materials::PLASTIC, ..Default::default() });
-			model.child(head, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::HEAD)));
-			if let Some(rig) = rig {
-				model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
-			}
-			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let colour = if face { Vec3::ONE } else { Vec3::new(0.5, 0.75, 1.0) };
+			let mut scene = classic_head(rig, colour, face.then(|| file_uri(&image)));
 			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 1.0, global_shadows: false, ..Default::default() };
-			let part = Arc::make_mut(&mut scene.parts[0]);
-			if face {
-				// The image's 2/3 alpha times 3/4 opacity covers half the white skin.
-				part.decals.push(crate::scene::Decal {
-					face: 5,
-					texture: file_uri(&image),
-					color: Vec3::new(0.0, 0.5, 1.0),
-					transparency: 0.25,
-					z_index: 1,
-					tiling: None,
-					uv_offset: [0.0; 2],
-					uv_scale: [1.0; 2],
-					surface: Default::default(),
-				});
-			} else {
-				part.color = Vec3::new(0.5, 0.75, 1.0);
-			}
 			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
 			let center = (16usize * 32 + 16) * 4;
 			([0, 1, 2].map(|i| images[0].rgba[center + i]), stats.draws)
@@ -15496,6 +15503,44 @@ mod composited_body_part_tests {
 			assert_eq!(draws, 1);
 		}
 		assert_eq!(render(None, true).1, 2, "outside a character the decal draws separately");
+	}
+
+	#[test]
+	fn clear_classic_face_preserves_the_skin_sun_highlight() {
+		use crate::render::fixture_state::file_uri;
+
+		let state = FixtureState::new("face-sun");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let image = state.path().join("clear-face.png");
+		crate::output::write_png(&image, 8, 8, &[255, 255, 255, 0].repeat(64), false).unwrap();
+		let request = ViewRequest { width: 48, height: 48, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -4.0], target: [0.0; 3], fov: 24.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		// Black Plastic isolates the sun's reflection. The oblique light puts its peak off centre.
+		let render = |rig, face| {
+			let mut scene = classic_head(Some(rig), Vec3::ZERO, face);
+			scene.environment = crate::scene::Environment {
+				clock_time: 8.0,
+				geographic_latitude: 0.0,
+				brightness: 3.0,
+				ambient: Vec3::ZERO,
+				outdoor_ambient: Vec3::ZERO,
+				environment_diffuse_scale: 0.0,
+				environment_specular_scale: 0.0,
+				global_shadows: false,
+				..Default::default()
+			};
+			let (mut images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			assert_eq!(stats.draws, 1);
+			assert!(!stats.missing.iter().any(|message| message.contains("clear-face.png")), "{:?}", stats.missing);
+			images.remove(0).rgba
+		};
+		for rig in [0, 1] {
+			let bare = render(rig, None);
+			let clear = render(rig, Some(file_uri(&image)));
+			assert!(bare.chunks_exact(4).any(|pixel| pixel[0] > 8), "rig {rig}: no sun highlight");
+			let difference = bare.iter().zip(&clear).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+			assert!(difference <= 1, "rig {rig}: clear face changed the sun highlight by {difference} levels");
+		}
 	}
 
 	/// Which body parts count as composited: an R6 limb, an R15 MeshPart, a head wearing a mesh; not an R15 rig's Part

@@ -914,10 +914,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (is_decal && decal_left_out(input, instance, coordinates)) {
 		discard;
 	}
+	// A face overlay samples the colour slot without giving the skin a textured sun highlight.
+	let has_colour_map = (flags & (TEX_COLOR | TEX_ALPHA_OVERLAY)) != 0u;
 	var raw_texel = vec4<f32>(1.0);
 	if ((flags & TEX_ISOTROPIC) != 0u) {
 		raw_texel = own_texture(input.instance, uv, organic.dx, organic.dy);
-	} else if ((flags & TEX_COLOR) != 0u) {
+	} else if (has_colour_map) {
 		raw_texel = material_texel(input.instance, MAT_COLOR, uv, organic, wang);
 	}
 	// far tiling (pre-2022 Slate, Concrete, Granite, CorrodedMetal, Salt; 2022 Granite, Fabric, Salt,
@@ -1013,7 +1015,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the colour map as decoded, before the textures' 2.9 % loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)
 	var colour_map = texel.rgb / TEXTURE_ALBEDO_SCALE;
-	if ((flags & TEX_COLOR) != 0u && shading != SHADING_FORCEFIELD) {
+	if (has_colour_map && shading != SHADING_FORCEFIELD) {
 		if ((flags & TEX_ALPHA_OVERLAY) != 0u) {
 			// a SurfaceAppearance in AlphaMode Overlay (and a body part's composite): the part colour and
 			// the tinted map mixed by the map's alpha in Roblox's gamma-2 colour space, then squared
