@@ -210,6 +210,8 @@ mod texture_alpha_tests;
 #[cfg(test)]
 mod post_tests;
 #[cfg(test)]
+mod bloom_edit_view_tests;
+#[cfg(test)]
 mod quality_tests;
 #[cfg(test)]
 mod tone_tests;

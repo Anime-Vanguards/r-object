@@ -5,7 +5,7 @@
 //! Measured on Neon lines and dots at every phase of the pixel grid, squares, ladders over the threshold
 //! and coloured sources at a 1116 px tall viewport: the exposed scene (each sample already clamped at
 //! EXPOSED_CAP, shaders/common.wgsl) clamped at the cap; a chain of half-resolution levels whose
-//! texels weigh the 4 x 4 finer texels around their centre and each by its brightness
+//! texels weigh the 4 x 4 finer texels around their centre and each channel by its own brightness
 //! (BLOOM_WEIGHTING), the first keeping its brightest channel's excess over the threshold, then back up
 //! the chain, every level stored as R11G11B10 floats keep it; the first level is added to x before the
 //! tone curve. Threshold and cap in tone-curve input units. The chain runs on the picture's own pixels, and
@@ -33,7 +33,7 @@ pub(super) const BLOOM_THRESHOLD: f32 = 3.885;
 /// that excess (3.873 where the GPU rounds 7.78 down to 7.777, 3.877 where it rounds to 7.781) fell
 /// on either side of a storage step at 3.875: every capped halo 0.8 % apart by GPU.
 const BLOOM_CAP: f32 = 7.75;
-/// Each downsample weighs its texels by 1 / (1 + this x their brightest channel) and normalises (a
+/// Each downsample weighs each channel of its texels by 1 / (1 + this x that channel) and normalises (a
 /// weak Karis average), the first level's and the others': a texel partly covered by a source reads
 /// under its linear mean, a uniform area keeps its value (bloom-phase, bloom-lines, bloom-pairs: a
 /// 3 px line at EV -2 whose best texel is 4.44 glows less than a 4 px one whose texel is 4.55 and
@@ -80,14 +80,6 @@ const BLOOM_TAPS: [f32; 5] = [0.3103, 0.3103, 0.125, 0.125, 0.125];
 /// The tents' radii in texels of the level they blur, up to the first level, the second, ... (refitted
 /// with the deeper taps from 4.10, 3.93 and 3.45: the compact deeper levels take wider tents up)
 const BLOOM_TENTS: [f32; 4] = [3.44, 4.00, 4.11, 4.11];
-
-/// A BloomEffect's threshold in tone-curve input units is 1.951 Threshold plus this: at Threshold 0 a
-/// uniform area of x glows as 3.42 (x - 0.001) in a Roblox client (0.747; fixtures/tone-bloom.luau's
-/// gray tiles under a BloomEffect of Intensity 1, Size 24, Threshold 0 at EV 0 and -2: 1.65 x at x
-/// 0.002, 2.9 x at 0.008, 3.35 x at 0.03, 3.4 x from 0.07, where r-object's threshold of 0 gave 3.55 x).
-/// Below x 0.001 the client still glows 0.6-1.1 x, which this leaves out (bloom-shape retro-threshold0:
-/// fog-lit black at EV -2 reads 1 of 255 in Studio and the client, 2 in r-object before, 0 now).
-const BLOOM_EFFECT_THRESHOLD_OFFSET: f32 = 0.001;
 
 /// The built-in glow's three strengths by graphics quality level (crate::quality::Quality::glow: levels 1-5, 6-11,
 /// 12 and up), each [threshold, amplitude, the downsamples' brightness weighting, how much of it reads the
@@ -150,14 +142,14 @@ pub(super) struct Bloom {
 	pub levels: [f32; 5],
 	/// The working grid's cap on the exposed radiance
 	pub cap: f32,
-	/// How much the first level's downsample, and the deeper ones', weigh a texel down by its brightness
+	/// How much the first level's downsample, and the deeper ones', weigh a texel's channels down by their brightness
 	pub weighting: [f32; 2],
 	/// Each level's outer tap weight (BLOOM_TAPS)
 	pub taps: [f32; 5],
 	/// Each level's tent radius on the way up, in texels of the level it blurs (BLOOM_TENTS)
 	pub tents: [f32; 4],
 	/// How much the downsamples' weighting, and the first level's peak against the threshold, read the
-	/// luminance instead of the brightest channel (0 for the brightest channel)
+	/// luminance instead of the channel itself and of the brightest channel (0 for none of it)
 	pub luminance: [f32; 2],
 	/// The intensity a bloom of Size 0 keeps: each pixel's own light over the threshold, without any bleed
 	pub own: f32,
@@ -202,7 +194,6 @@ fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; 5] {
 
 /// The bloom a scene draws. A BloomEffect replaces the built-in bloom (bloom-effect: Intensity 0
 /// removes every halo). Fitted per run with the built-in's chain: its threshold is 1.951 Threshold
-/// (plus BLOOM_EFFECT_THRESHOLD_OFFSET)
 /// (0.5, 0.95 and 1.5 fit 1.04, 1.87-1.88 and 2.92; at 3 only saturated sources glow and the
 /// threshold trades with the weights, 5.9 with the built-in's; 1.966 before the toe's refit), its
 /// levels weigh the built-in's times Intensity (levels 2-4 per unit of Intensity 1.15, 0.94, 0.64 at
@@ -213,6 +204,15 @@ fn bloom_levels(size: f32, extent: f32, amplitude: f32) -> [f32; 5] {
 /// and 60 matched 9 at 60 exactly, 4 + 4 matched 8, Thresholds 1 and 2 matched 1, 3 and 2 matched 2,
 /// Sizes 30 and 40 matched 40; a Camera's BloomEffect and ColorCorrectionEffect drew exactly as the
 /// Lighting's).
+///
+/// At Threshold 0 a faint area glows less than in proportion to its light: the brightness the excess is divided by has 0.002 added
+/// (bloom.wgsl BLOOM_FAINT). Fitted to one wall of a uniform gray filling a 1004 x 624 view under an Ambient of 1 alone, with a
+/// BloomEffect of Intensity 1, Size 24 and Threshold 0 (Studio 0.751.0.7511598 through its public API, faint--2-* and faint-0-* in
+/// render/bloom_edit_view_tests.rs): x 0.002, 0.0044, 0.0079, 0.0123, 0.0177, 0.0315 and 0.0709 show 2, 6, 11, 18, 26, 44 and 86 of
+/// 255, by ExposureCompensation -2 as by 0, so x 0.0079 glows 2.3 x and 0.0709 2.7 x. This draws 2, 6, 11, 18, 26, 44 and 88 in red and green; the best
+/// fixed amount over the threshold, 0.0012, draws the fifth and sixth as 26 and 45, and 0.001, as before, draws 2, 6, 12, 18, 27, 45
+/// and 88. What is left at x 0.0709 would take 2 % off every glow, which the edges of Neon plates in the same view rule out. At
+/// Threshold 0.5 and up the 0.002 takes under 0.3 % off a glow.
 ///
 /// At a graphics quality level (crate::quality::Quality) below 12 BloomEffects add nothing (a white
 /// Neon bar's halo in the dark 0.8 studs out reads 78 of 255 at level 11 with a BloomEffect of Threshold
@@ -240,7 +240,7 @@ pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality, wid
 	}
 	match combined {
 		Some((intensity, size, threshold)) => Bloom {
-			threshold: 1.951 * threshold + BLOOM_EFFECT_THRESHOLD_OFFSET,
+			threshold: 1.951 * threshold,
 			levels: bloom_levels(size, extent, intensity),
 			own: if size > 0.0 { 0.0 } else { intensity },
 			..built_in

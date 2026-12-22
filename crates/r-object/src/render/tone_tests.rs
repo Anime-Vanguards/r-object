@@ -184,7 +184,7 @@ fn nothing_under_the_bloom_threshold_glows() {
 
 /// A BloomEffect at Threshold 0 lets a uniform area glow in the client: gray 16 tiles at EV -2 (x 0.0019) under Intensity
 /// 1, Size 24 show 2.1 of 255 (1 without the effect) and gray 32 12.8 (3 without it), where r-object's threshold of 0
-/// made gray 16 4 (view grid-ev-2-bloom1-t0). Gray 32 is 13.9 here, 1.1 over the client's.
+/// made gray 16 4 (view grid-ev-2-bloom1-t0).
 #[test]
 fn a_bloom_effect_at_threshold_0_spares_faint_areas() {
 	let mut tone = Tone::new();
@@ -192,7 +192,7 @@ fn a_bloom_effect_at_threshold_0_spares_faint_areas() {
 	scene.environment = Environment { fog_color: Vec3::ZERO, effects: vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 0.0 }], ..flat(1.0, -2.0) };
 	let levels = tone.levels(&scene, Vec3::ZERO, &points, 9);
 	assert!(levels[0] <= 3.0, "gray 16 at EV -2: {}, the client 2.1", levels[0]);
-	assert!((levels[1] - 12.8).abs() <= 1.1, "gray 32 at EV -2: {}, the client 12.8", levels[1]);
+	assert!((levels[1] - 12.8).abs() <= 1.0, "gray 32 at EV -2: {}, the client 12.8", levels[1]);
 }
 
 /// Lighting.Technology Compatibility takes the default tone curve of itself, not ColorGradingEffect's Retro: Studio's edit
