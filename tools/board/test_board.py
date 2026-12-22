@@ -784,6 +784,34 @@ class Loop(unittest.TestCase):
 		self.assertRegex(group, r"^cameras far out +fit half, 1 scenes")
 		self.assertRegex(group, r"all classes +70 -> 30 +-57\.1%[\s\S]*the other scenes +fit half, 1 scenes")
 
+	def test_what_the_loop_keeps_comes_back_the_same(self):
+		import numpy as np
+		import loop
+		rng = np.random.default_rng(3)
+		arrays = {"takes": rng.integers(0, 256, (3, 3, 20, 30), dtype=np.uint8), "varies": rng.random((20, 30)) > 0.5, "none": np.zeros((0, 4), dtype=np.int32),
+			"count": rng.random(7), "how": np.array("windows"), "ask": np.array(True), "places": np.asfortranarray(rng.integers(-1, 4, (20, 30)).astype(np.int8))}
+		with tempfile.TemporaryDirectory() as folder:
+			loop.save(Path(folder) / "a" / "b.bin", **arrays)
+			back = loop.load(Path(folder) / "a" / "b.bin")
+			self.assertEqual([f.name for f in (Path(folder) / "a").iterdir()], ["b.bin"])
+		self.assertEqual(list(back), list(arrays))
+		for name, a in arrays.items():
+			self.assertEqual((back[name].dtype, back[name].shape), (a.dtype, a.shape), name)
+			np.testing.assert_array_equal(back[name], a, name)
+		self.assertEqual((str(back["how"]), bool(back["ask"])), ("windows", True))
+
+	def test_the_kept_cases_are_the_boards(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			first = loop.board_cases()
+			with mock.patch.object(board, "all_cases", lambda *_: self.fail("built again")):
+				again = loop.board_cases()
+		wanted = {}
+		for c in board.all_cases():
+			wanted.setdefault(c["key"], c)
+		self.assertEqual(first, wanted)
+		self.assertEqual(again, wanted)
+
 	def test_a_check_cut_short_has_scenes_of_both_halves(self):
 		import time
 		import loop

@@ -26,6 +26,7 @@ import inspect
 import itertools
 import json
 import os
+import pickle
 import re
 import shutil
 import subprocess
@@ -33,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 HOME = Path(os.environ.get("BOARD_LOOP", "board-loop"))
@@ -560,17 +562,52 @@ def settle(rows, frames, cases, r_object, change, flats):
 # --- the store ----------------------------------------------------------------------------------------------------------------------
 
 def save(path, **arrays):
+	"""Arrays in one file: a line that says what they are, then each compressed on its own, the takes after the first as what they differ by.
+	(numpy's own zip of arrays took 5 ms a scene of a check's time, one scene after the other; this takes 5 ms on every core at once.)"""
 	import numpy as np
+	head, blobs = {}, []
+	for name, a in arrays.items():
+		a = np.ascontiguousarray(a) if np.ndim(a) else np.asarray(a)
+		steps = a.dtype == np.uint8 and a.ndim == 4
+		blobs.append(zlib.compress((np.concatenate([a[:1], a[1:] - a[:-1]]) if steps else a).tobytes(), 1))
+		head[name] = [a.dtype.str, a.shape, steps, len(blobs[-1])]
 	path.parent.mkdir(parents=True, exist_ok=True)
-	temporary = path.with_name(f"{path.stem}.{os.getpid()}-{threading.get_ident()}.npz")
-	np.savez_compressed(temporary, **arrays)  # (a tenth of the size, and read no slower)
+	temporary = path.with_name(f"{path.stem}.{os.getpid()}-{threading.get_ident()}.tmp")
+	temporary.write_bytes(b"\n".join([json.dumps(head).encode(), b"".join(blobs)]))
 	os.replace(temporary, path)
 
 
 def load(path):
 	import numpy as np
-	with np.load(path, allow_pickle=False) as f:
-		return {k: f[k] for k in f.files}
+	data = path.read_bytes()
+	at = data.index(b"\n") + 1
+	head, out = json.loads(data[:at]), {}
+	for name, (kind, shape, steps, size) in head.items():
+		kind = np.dtype(kind)
+		a = np.frombuffer(zlib.decompress(data[at:at + size], bufsize=max(1, kind.itemsize * int(np.prod(shape)))), dtype=kind).reshape(shape)
+		out[name], at = np.add.accumulate(a, axis=0, dtype=kind) if steps else a, at + size
+	return out
+
+
+def board_cases():
+	"""Every scene of this checkout's board by its key. board.py builds them in three seconds; they are kept by the sources they come from."""
+	here = Path(board.__file__).parent
+	mark = hashlib.sha256()
+	for f in sorted([here / "board.py", here / "kit.py", *(f for name in ("groups", "scenes", "places") for f in (here / name).glob("*.*"))]):
+		mark.update(f.name.encode() + f.read_bytes())
+	path = HOME / "cases" / f"{mark.hexdigest()[:16]}.pickle"
+	try:
+		return pickle.loads(path.read_bytes())
+	except (OSError, EOFError, pickle.UnpicklingError):
+		pass
+	cases = {}
+	for c in board.all_cases():
+		cases.setdefault(c["key"], c)
+	path.parent.mkdir(parents=True, exist_ok=True)
+	temporary = path.with_suffix(f".{os.getpid()}")
+	temporary.write_bytes(pickle.dumps(cases))
+	os.replace(temporary, path)
+	return cases
 
 
 def rule_mark():
@@ -586,7 +623,7 @@ RULE = rule_mark()
 def reference_kept(c):
 	"""A scene's reference from the store, made again when its takes or the rule changed."""
 	import numpy as np
-	path = HOME / "refs" / f"{c['key']}.npz"
+	path = HOME / "refs" / f"{c['key']}.bin"
 	mark = json.dumps([RULE, [[str(t), t.stat().st_size, t.stat().st_mtime_ns] for t in board.takes(c)]])
 	if path.exists():
 		ref = load(path)
@@ -596,6 +633,18 @@ def reference_kept(c):
 	return load(path)
 
 
+def mark_of(ref):
+	return hashlib.sha256(str(ref["mark"]).encode()).hexdigest()[:12]
+
+
+def reference_of(base, k):
+	"""A scene's reference as the baseline was held to it. (reference_kept asks the drive about every recording first: seconds in a check.)"""
+	ref = load(HOME / "refs" / f"{k}.bin")
+	if base["refs"][k] != mark_of(ref):
+		raise SystemExit(f"loop: the recordings of {base['scenes'][k]['scene']} are others than the baseline {base['name']} was held to: run `loop.py prepare`")
+	return ref
+
+
 def base_kept(name=None):
 	"""(A baseline's folder, the baseline): the latest unless named."""
 	bases = HOME / "bases"
@@ -603,7 +652,7 @@ def base_kept(name=None):
 		raise SystemExit("loop: no main build is prepared here: run `loop.py prepare` first")
 	folder = bases / (name or (bases / "latest.txt").read_text(encoding="utf-8").strip())
 	base = json.loads((folder / "base.json").read_text(encoding="utf-8"))
-	if base["rule"] != RULE:
+	if base["rule"] != RULE or "refs" not in base:  # (without: kept in another format)
 		raise SystemExit(f"loop: the baseline {base['name']} was made with another board.py, classes.py or rule in loop.py than this checkout's: run `loop.py prepare` with this one")
 	for r in base["scenes"].values():
 		r["half"], r["whole"] = half(r["scene"]), whole(r["scene"])
@@ -623,7 +672,7 @@ def make_reference(c):
 
 def hold_base(c, out):
 	"""A scene's row in a new baseline, its window fits, and whether settle is to look at it."""
-	ref, frame, sorted_ = reference_kept(c), load(out / "frames" / f"{c['key']}.npz")["frame"], out / "classes" / f"{c['key']}.npz"
+	ref, frame, sorted_ = reference_kept(c), load(out / "frames" / f"{c['key']}.bin")["frame"], out / "classes" / f"{c['key']}.bin"
 	row, past, fit = held(ref, frame)
 	if sorted_.exists():
 		row["split"], row["darker"] = split(load(sorted_), past, frame, ref["takes"][0])
@@ -673,7 +722,7 @@ def cmd_prepare(a):
 	drawn, again = [], []
 
 	def keep(k, folder):
-		save(frames / f"{k}.npz", frame=frame_from(cases[k], folder))
+		save(frames / f"{k}.bin", frame=frame_from(cases[k], folder))
 	for gui in (False, True):
 		got, bad, twice, _, _ = draw_each(exe, {k: j for k, j in jobs.items() if bool(cases[k].get("gui")) == gui}, {}, keep, gui=gui)
 		drawn += got
@@ -682,7 +731,7 @@ def cmd_prepare(a):
 		lap("GUI scenes drawn" if gui else "scenes drawn")
 
 	def frame_of(k):
-		return load(frames / f"{k}.npz")["frame"]
+		return load(frames / f"{k}.bin")["frame"]
 
 	# The class of every pixel, from this build's own frames (classes.classify): drawn without the sun's shadow, without AO and with ids
 	sunless = classes.sunless_shaders(HOME / "sunless", exe)
@@ -703,7 +752,7 @@ def cmd_prepare(a):
 				frame = frame_of(k).transpose(1, 2, 0).astype(np.int16)
 				ids, floor = got["ids"]
 				places = np.isin(ids, list(floor)) + 2 * (np.abs(frame - got["noshadow"]).max(axis=2) > 1)
-				save(sorted_ / f"{k}.npz", classes=classes.classify(frame, got["noshadow"], got["noao"], ids, floor), places=places.astype(np.int8))
+				save(sorted_ / f"{k}.bin", classes=classes.classify(frame, got["noshadow"], got["noao"], ids, floor), places=places.astype(np.int8))
 		with futures.ThreadPoolExecutor(THREADS) as pool:
 			list(pool.map(sort_pixels, list(parts)))
 	lap("pixels sorted into classes")
@@ -721,7 +770,9 @@ def cmd_prepare(a):
 	lap("held to the rule")
 	settle(rows, ask, cases, exe, {}, flats)
 	lap("matches with textures judged")
-	base = {"name": name, "commit": a.commit, "exe": str(exe), "published": run, "made": time.strftime("%Y-%m-%d %H:%M"), "rule": RULE,
+	with futures.ThreadPoolExecutor(THREADS) as pool:
+		refs = dict(zip(rows, pool.map(lambda k: mark_of(load(HOME / "refs" / f"{k}.bin")), rows)))
+	base = {"name": name, "commit": a.commit, "refs": refs, "exe": str(exe), "published": run, "made": time.strftime("%Y-%m-%d %H:%M"), "rule": RULE,
 		"engine": board.MACHINE.get("rEngineSha"), "seconds": times, "errors": errors, "again": again, "jobs": jobs, "flats": flats, "fits": fits, "scenes": rows}
 	temporary = out / f"base.{os.getpid()}.tmp"
 	temporary.write_text(json.dumps(base), encoding="utf-8")
@@ -783,7 +834,7 @@ def weigher(cls=None, term=None):
 	place = PLACES.index(term) if term in PLACES else None
 	if term and place is None:
 		groups = set(term.split(","))
-		if groups - {c["group"] for c in board.all_cases()}:
+		if groups - {f.stem.replace("_", "-") for f in board.GROUPS.glob("*.py")}:
 			raise SystemExit(f"loop: --term is one of {'; '.join(PLACES)}, or board groups, not {term!r}")
 	if term and index is None:
 		raise SystemExit("loop: --term goes with --class")
@@ -891,7 +942,7 @@ def cmd_check(a):
 	change, said = change_of(a, exe)
 	published()
 	some = set(wanted)
-	cases = {c["key"]: c for c in board.all_cases({was[k]["scene"].split("/")[0] for k in wanted}) if c["key"] in some}
+	cases = {k: c for k, c in board_cases().items() if k in some}
 	gone = [was[k]["scene"] for k in wanted if k not in cases]
 	if gone:
 		raise SystemExit(f"loop: this checkout's board builds {gone[0]} otherwise than the baseline's: run `loop.py prepare` with this one")
@@ -900,18 +951,18 @@ def cmd_check(a):
 	frames = {}
 
 	def use(k, pictures):
-		c, ref = cases[k], reference_kept(cases[k])
+		c, ref = cases[k], reference_of(base, k)
 		frame, kept = frame_from(c, pictures), None
 		if k in base["fits"]:
-			kept = load(folder / "frames" / f"{k}.npz")["frame"], base["fits"][k]
+			kept = load(folder / "frames" / f"{k}.bin")["frame"], base["fits"][k]
 		row, past, _ = pool.submit(hold_again, c, frame, kept).result() if kept else held(ref, frame)
 		if "split" in was[k]:
-			row["split"], row["darker"] = split(load(folder / "classes" / f"{k}.npz"), past, frame, ref["takes"][0])
+			row["split"], row["darker"] = split(load(folder / "classes" / f"{k}.bin"), past, frame, ref["takes"][0])
 		row.update({f: was[k][f] for f in ("scene", "half", "gui")})
 		if a.judge or was[k]["ask"] and row["status"] == "matches":
 			frames[k] = frame
 		if a.frames:
-			save(Path(a.frames).resolve() / f"{k}.npz", frame=frame)
+			save(Path(a.frames).resolve() / f"{k}.bin", frame=frame)
 		return row
 
 	rows, errors, again, waited, drew = {}, {}, [], 0.0, 0.0
@@ -1027,10 +1078,10 @@ def report(was, rows, errors, again, cls, term, top, group=None):
 		print(f"NOT DRAWN, in no count above: {was[k]['scene']}: {e[:200]}")
 
 
-def look(c, folder, cls, term):
+def look(base, k, folder, cls, term):
 	"""r-object minus Roblox at the median pixel past the floor of a class (and place) in one scene, by channel."""
 	import numpy as np
-	ref, frame, sorted_ = reference_kept(c), load(folder / "frames" / f"{c['key']}.npz")["frame"], load(folder / "classes" / f"{c['key']}.npz")
+	ref, frame, sorted_ = reference_of(base, k), load(folder / "frames" / f"{k}.bin")["frame"], load(folder / "classes" / f"{k}.bin")
 	mine = hold(ref, frame)[0]
 	if cls:
 		mine &= sorted_["classes"] == class_index(cls)
@@ -1068,10 +1119,9 @@ def cmd_scenes(a):
 	print("by board group: " + ", ".join(f"{g} {n}" for g, n in groups.most_common(8) if n))
 	published()
 	some = dict(sorted(((k, r) for k, r in rows.items() if weight(r)), key=lambda kr: -weight(kr[1]))[:max(a.top, 60)])
-	cases = {c["key"]: c for c in board.all_cases({r["scene"].split("/")[0] for r in some.values()}) if c["key"] in some}
 	folder = base_kept(a.base)[0]
 	with futures.ThreadPoolExecutor(THREADS) as pool:
-		looks = dict(zip(some, pool.map(lambda k: look(cases[k], folder, a.cls, a.term), some)))
+		looks = dict(zip(some, pool.map(lambda k: look(base, k, folder, a.cls, a.term), some)))
 	print(f"in the {len(some)} scenes with the most, r-object minus Roblox (the median pixel of a scene, red green blue): " + tally(looks.values()))
 	for k, r in list(some.items())[:a.top]:
 		print(f"  {r['half']:5s} {weight(r):7d} px, r-object darker in {100 * weight(r, 'darker') / max(1, weight(r)):3.0f}%, by {' '.join(f'{v:+d}' for v in looks[k])}; {sized(r)}")
@@ -1090,7 +1140,7 @@ def cmd_show(a):
 	exe = Path(a.r_object or base["exe"]).resolve()
 	change, said = change_of(a, exe)
 	published()
-	cases = {c["key"]: c for c in board.all_cases({base["scenes"][k]["scene"].split("/")[0] for k in keys}) if c["key"] in keys}
+	cases = {k: c for k, c in board_cases().items() if k in keys}
 	new, errors = {}, {}
 	if said or a.r_object:
 		for gui in (False, True):
@@ -1104,8 +1154,8 @@ def cmd_show(a):
 		if k in errors:
 			print(f"NOT DRAWN: {base['scenes'][k]['scene']}: {errors[k][:200]}")
 			continue
-		ref, main = reference_kept(cases[k]), load(folder / "frames" / f"{k}.npz")["frame"]
-		sorted_ = load(folder / "classes" / f"{k}.npz") if index is not None and (folder / "classes" / f"{k}.npz").exists() else None
+		ref, main = reference_of(base, k), load(folder / "frames" / f"{k}.bin")["frame"]
+		sorted_ = load(folder / "classes" / f"{k}.bin") if index is not None and (folder / "classes" / f"{k}.bin").exists() else None
 		mine = None if sorted_ is None else (sorted_["classes"] == index) & (True if place is None else sorted_["places"] == place)
 		take, shown, maps = ref["takes"][0], [("Roblox", ref["takes"][0]), ("r-object, main", main)] + ([("r-object, changed", new[k])] if k in new else []), []
 		for title, frame in shown[1:]:
