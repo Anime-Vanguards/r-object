@@ -227,6 +227,7 @@ fn halves(studio: &Studio, name: &str, left: [u8; 4], right: [u8; 4]) -> Content
 	studio.image(name, size, &pixels)
 }
 
+mod mapped_reflections;
 mod projection;
 
 /// How many times the middle row turns from dark to light and back.
