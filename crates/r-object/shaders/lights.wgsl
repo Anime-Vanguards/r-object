@@ -388,8 +388,8 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		// grazing darkening, cast from behind the face, never reach it.
 		let on_plane = abs(dot(offset, light.direction.xyz)) <= SURFACE_LIGHT_ON_FACE;
 		let inside = abs(across.x) <= light.right.w + SURFACE_LIGHT_ON_FACE && abs(across.y) <= light.up.w + SURFACE_LIGHT_ON_FACE;
-		if (surface_light_own_face() && on_plane && inside) {
-			if (light.color.w > 0.0) {
+		if (on_plane && inside) {
+			if (surface_light_own_face() && light.color.w > 0.0) {
 				share.l = -light.direction.xyz;
 				share.radiance = light.color.xyz * light_fade(0.0, light.color.w);
 				share.wrap = sqrt(light.right.w * light.up.w) / SURFACE_LIGHT_BEHIND;
