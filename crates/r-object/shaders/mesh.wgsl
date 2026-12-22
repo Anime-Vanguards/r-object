@@ -499,6 +499,11 @@ fn distribution_ggx(n_dot_h: f32, alpha: f32) -> f32 {
 }
 
 
+// The least Part.Reflectance that shows, on any material but Glass (not measured there). Black and white SmoothPlastic balls in Studio
+// 0.751.0.7511598 look at 0.001, 0.004 and 0.01 as at 0, with no mirror image and a blurred sky, and at 0.02 and 0.05 show the whole of
+// their mirror image and the sharp sky (mir-black-*, mir-white-*). It lies between 0.01 and 0.02: the middle is an approximation
+const REFLECTANCE_SHOWN: f32 = 0.015;
+
 // What is left of a surface's sky specular (x) and metalness (y) at its view depth (notes/render.md
 // "Specular fade"): Studio fades both linearly to none, at 1 / frame.specular_fade.x and .y studs
 // (render::materials SPECULAR_FADE; ibl-fade: spheres as large on screen from 10 to 1000 studs, a
@@ -1211,6 +1216,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// colour is, by every light and less what the surface reflects of each (below; the sun's and lights' specular and the sky's stay
 	// on top); metals show none
 	var reflectance = instance.params.z * (1.0 - map_metalness);
+	if (shading != SHADING_GLASS && instance.params.z < REFLECTANCE_SHOWN) {
+		reflectance = 0.0;
+	}
 	if (shading_term(8u) && high < 1.0) {
 		reflectance *= high;
 	}
@@ -1382,9 +1390,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the sky specular: the prefiltered sky (render::environment::prefilter_specular) times its Fresnel,
 	// s and the fade (ibl-spheres at 150 studs: a white mirror metal shows the default sky at 0.76, a
 	// dielectric head-on at 0.034) in the sky's colour (frame.sky_specular_colour, for fits); the
-	// closed grid leaves 0.12 of it (lg-terms). At any Reflectance over 0 it is the sharp sky (a black SmoothPlastic ball at
-	// Reflectance 0.05 shows the clouds' and the horizon's edges in Studio 0.751, at 0 a blur)
-	let prefiltered = textureSampleLevel(environment_map, linear_sampler, r, select(lod, 0.0, mirrors)).rgb;
+	// closed grid leaves 0.12 of it (lg-terms). Where Reflectance shows (REFLECTANCE_SHOWN) it is the
+	// sharp sky. A surface keeps the blur by its metalness (all of it on 2022 Metal, which shows no Reflectance in Studio, mat-Metal-*;
+	// between, not measured)
+	let prefiltered = textureSampleLevel(environment_map, linear_sampler, r, select(lod, lod * map_metalness, mirrors)).rgb;
 	var specular = (prefiltered * frame.sky_specular_colour.rgb + MIRROR_GLOW) * sky_fresnel * sky_specular * sky_reach;
 	// where the grid is closed the sky the surface reflects is the closed grid's grey, as its diffuse light is (the
 	// light-grid fixture's "sky" in the engine, 0.747: under a roof a white floor reflects (1.01, 1, 0.92) times
