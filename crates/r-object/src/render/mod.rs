@@ -1481,6 +1481,65 @@ const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";
 /// 0.958 and 0.962 (a Roblox client, 0.747: ten sizes and Scales from the front and the side, 0.798-0.801
 /// on both axes).
 const HEAD_SCALE: f32 = 0.8;
+
+/// Limit the travel to a quarter mesh unit per end so the two innermost rings
+/// stay apart. Flatter heads keep the affine transform.
+const MAX_HEAD_INSET: f32 = 0.25;
+
+/// On a wide character head the two rounded ends move together without changing shape.
+/// Studio Edit 0.751, avatars head-mesh-wide on both rigs: the eyes, mouth and outer
+/// outline all move by the projection of half the height difference at each end.
+fn head_mesh(part: &Part, scale: Vec3) -> (std::borrow::Cow<'static, str>, Vec3) {
+	let size = part.size * scale.abs();
+	let width = size.x.min(size.z);
+	let height = size.y;
+	if part.body_part.is_some() && part.path.rsplit('.').next() == Some("Head") && height < width && height > 0.0 {
+		let inset = (1.0 - height / width) * 0.5 / HEAD_SCALE;
+		if inset > 0.0 && inset <= MAX_HEAD_INSET {
+			return (format!("{HEAD_MESH}#inset={inset}").into(), Vec3::splat(width * HEAD_SCALE));
+		}
+	}
+	(HEAD_MESH.into(), Vec3::new(width, height, width) * HEAD_SCALE)
+}
+
+/// Keep the same source, cache key and geometry in cold and prewarmed draws.
+enum MeshVariant {
+	Original,
+	Lod(usize),
+	HeadInset(f32),
+}
+
+impl MeshVariant {
+	fn source(uri: &str) -> Result<(&str, Self)> {
+		if let Some((source, level)) = uri.rsplit_once("#lod=") {
+			return Ok((source, Self::Lod(level.parse().with_context(|| format!("{uri}: #lod= takes a level number"))?)));
+		}
+		if let Some(value) = uri.strip_prefix(HEAD_MESH).and_then(|suffix| suffix.strip_prefix("#inset="))
+			&& let Ok(inset) = value.parse::<f32>()
+			&& inset > 0.0
+			&& inset <= MAX_HEAD_INSET
+		{
+			return Ok((HEAD_MESH, Self::HeadInset(inset)));
+		}
+		Ok((uri, Self::Original))
+	}
+
+	fn geometry(self, mut mesh: r_object_mesh::Mesh) -> geometry::CpuMesh {
+		match self {
+			Self::Lod(level) if level > 0 && !mesh.lods.is_empty() => {
+				mesh.lods = vec![mesh.lods[level.min(mesh.lods.len() - 1)].clone()];
+			}
+			Self::HeadInset(inset) => {
+				for [_, y, _] in &mut mesh.positions {
+					*y = y.signum() * (y.abs() - inset).max(0.0);
+				}
+			}
+			_ => {}
+		}
+		geometry::from_mesh(&mesh)
+	}
+}
+
 /// How much longer than wide a surface's texture footprint is read (mesh.wgsl ANISOTROPY too): a texture of one
 /// level of grey a mip on Decals tilted 50-78 degrees reads 7.1 of 255 off a client's at 8, 7.6 at 7, 7.5 at 9,
 /// 8.1 at 16 (fixtures/oblique-textures.luau)
@@ -5406,10 +5465,7 @@ impl Renderer {
 	}
 
 	fn load_mesh(&self, uri: &str) -> Result<Arc<GpuMesh>> {
-		let (source, level) = match uri.rsplit_once("#lod=") {
-			Some((source, level)) => (source, level.parse::<usize>().with_context(|| format!("{uri}: #lod= takes a level number"))?),
-			None => (uri, 0),
-		};
+		let (source, variant) = MeshVariant::source(uri)?;
 		let local_snap = local_snapshot_for(source);
 		let stamped = match &local_snap {
 			Some((_, snap)) => snap.stamp.stamp_uri(uri),
@@ -5452,17 +5508,14 @@ impl Renderer {
 					Err(error) => return Err(LoadError::Cached(anyhow!("{error}"))),
 				},
 			};
-			let mut mesh = match r_object_mesh::decode_mesh(&fetched.bytes) {
+			let mesh = match r_object_mesh::decode_mesh(&fetched.bytes) {
 				Ok(mesh) => mesh,
 				Err(error) => {
 					let err = anyhow!("{uri}: {error}");
 					return Err(if keep { LoadError::Cached(err) } else { LoadError::Uncached(err) });
 				}
 			};
-			if level > 0 && !mesh.lods.is_empty() {
-				mesh.lods = vec![mesh.lods[level.min(mesh.lods.len() - 1)].clone()];
-			}
-			let cpu = geometry::from_mesh(&mesh);
+			let cpu = variant.geometry(mesh);
 			if let Err(err) = self.gpu_room((std::mem::size_of_val(cpu.vertices.as_slice()) + std::mem::size_of_val(cpu.indices.as_slice())) as u64) {
 				return Err(LoadError::Uncached(err));
 			}
@@ -6277,14 +6330,15 @@ impl Renderer {
 					}
 					kind::WEDGE | kind::RIGHT_ANGLE_RAMP => (primitive(Primitive::Wedge), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
 					kind::HEAD => {
-						// Studio's head mesh, sized by the part's smaller horizontal extent and its height
-						// (notes/render.md "SpecialMesh"); a block until the mesh is available
-						let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
-						let vertical = size.y * abs_scale.y;
-						match self.load_mesh(HEAD_MESH) {
-							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal) * HEAD_SCALE)), false),
+						let (uri, mesh_scale) = head_mesh(part, *scale);
+						match self.load_mesh(&uri) {
+							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(mesh_scale)), false),
 							Err(error) if error.is::<streaming::Pending>() => return Err(error),
-							Err(_) => (primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal * 0.958, vertical * 0.962, horizontal * 0.958))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false),
+							Err(_) => {
+								let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
+								let vertical = size.y * abs_scale.y;
+								(primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal * 0.958, vertical * 0.962, horizontal * 0.958))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false)
+							}
 						}
 					}
 					_ => (primitive(Primitive::Block), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(size * abs_scale)), false),
@@ -15761,6 +15815,87 @@ mod composited_body_part_tests {
 			assert!(bare.chunks_exact(4).any(|pixel| pixel[0] > 8), "rig {rig}: no sun highlight");
 			let difference = bare.iter().zip(&clear).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
 			assert!(difference <= 1, "rig {rig}: clear face changed the sun highlight by {difference} levels");
+		}
+	}
+
+	#[test]
+	fn a_wide_heads_pose_and_shape_have_separate_cache_inputs() {
+		use super::live_gpu::{PartDiff, classify_part_diff};
+
+		for rig in [Some(0), Some(1)] {
+			let mut scene = classic_head(rig, Vec3::ONE, None);
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			part.size = Vec3::new(1.0, 0.8, 1.0);
+			let original = scene.parts[0].clone();
+			let key = prepared::key(&scene, 0.0, false);
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			part.cframe = Affine3A::from_translation(Vec3::Y) * Affine3A::from_rotation_x(0.7);
+			assert!(matches!(classify_part_diff(&original, part), PartDiff::Fast { cframe: true, .. }));
+			assert_eq!(head_mesh(&original, Vec3::ONE), head_mesh(part, Vec3::ONE));
+			part.cframe = original.cframe;
+			part.size.y = 0.7;
+			assert!(matches!(classify_part_diff(&original, part), PartDiff::Full));
+			assert_ne!(head_mesh(&original, Vec3::ONE).0, head_mesh(part, Vec3::ONE).0);
+			assert_ne!(key.parts[0], prepared::key(&scene, 0.0, false).parts[0]);
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			part.size = original.size;
+			part.path = "Rig.Accessory.Handle".into();
+			part.body_part = None;
+			assert!(matches!(classify_part_diff(&original, part), PartDiff::Full));
+			assert_eq!(head_mesh(part, Vec3::ONE).0.as_ref(), HEAD_MESH);
+			assert_ne!(key.parts[0], prepared::key(&scene, 0.0, false).parts[0]);
+		}
+	}
+
+	#[test]
+	fn a_short_head_keeps_the_barrel_between_its_caps() {
+		for rig in [Some(0), Some(1)] {
+			let scene = classic_head(rig, Vec3::ONE, None);
+			let part = &scene.parts[0];
+			let (short, scale) = head_mesh(part, Vec3::new(1.0, 0.51, 1.0));
+			assert_eq!(short.as_ref(), HEAD_MESH);
+			assert_eq!(scale, Vec3::new(1.0, 0.51, 1.0) * HEAD_SCALE);
+			let (wide, _) = head_mesh(part, Vec3::new(-1.5, 0.8, -1.0));
+			assert!(matches!(MeshVariant::source(&wide), Ok((HEAD_MESH, MeshVariant::HeadInset(_)))));
+			assert!(matches!(MeshVariant::source(&format!("{HEAD_MESH}#inset=0.31")), Ok((_, MeshVariant::Original))));
+		}
+	}
+
+	#[test]
+	fn wide_classic_heads_keep_their_rounded_ends() {
+		let state = FixtureState::new("wide-head");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let original = renderer.load_mesh(HEAD_MESH).unwrap();
+		let height = |mesh: &GpuMesh| mesh.bounds.1.y - mesh.bounds.0.y;
+		for rig in [Some(0), Some(1), None] {
+			let mut scene = classic_head(rig, Vec3::ONE, None);
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			let (plain, _, _) = renderer.part_mesh(part).unwrap();
+			assert!(Arc::ptr_eq(&plain, &original));
+			let Geometry::Special { scale, offset, .. } = &mut part.geometry else { panic!("expected head mesh") };
+			*scale = Vec3::new(1.6, 1.0, 1.25);
+			*offset = Vec3::Y;
+			let (wide, local, _) = renderer.part_mesh(part).unwrap();
+			assert_eq!(local.transform_point3(Vec3::ZERO), Vec3::Y);
+			if rig.is_none() {
+				assert!(Arc::ptr_eq(&wide, &original));
+				assert!((local.matrix3.y_axis.length() - 0.8).abs() < 1e-5);
+				continue;
+			}
+			// Width 1.25, height 1. The end caps each travel 0.125 studs towards
+			// the centre. The drawing transform itself stays uniform.
+			assert!(!Arc::ptr_eq(&wide, &original));
+			assert!((local.matrix3.y_axis.length() - 1.0).abs() < 1e-5);
+			assert!((height(&original) - height(&wide) - 0.25).abs() < 1e-5);
+			assert_eq!(wide.bounds.0.x, original.bounds.0.x);
+			assert_eq!(wide.bounds.1.z, original.bounds.1.z);
+			part.size *= 2.0;
+			let (larger, _, _) = renderer.part_mesh(part).unwrap();
+			assert!(Arc::ptr_eq(&wide, &larger), "same proportions share the mesh");
+			part.size.y = 0.0;
+			let (flat, _, _) = renderer.part_mesh(part).unwrap();
+			assert!(Arc::ptr_eq(&flat, &original));
 		}
 	}
 

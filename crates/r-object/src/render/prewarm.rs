@@ -26,7 +26,7 @@ use super::resources::{DecalFaces, GpuTexture, TextureUse};
 use super::texture_files;
 use super::texture_pack::{self, TexturePack};
 use super::texels;
-use super::{HEAD_MESH, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest, WANG_INDEX};
+use super::{MeshVariant, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest, WANG_INDEX};
 
 /// Cap on pre-opened `.tex` file handles retained in a standby [`CpuPrewarm`].
 const MAX_PREWARMED_TEXTURES: usize = 1024;
@@ -401,8 +401,8 @@ impl CpuPrewarm {
 						mesh_uris.insert(uri.clone());
 					}
 				}
-				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. } => {
-					mesh_uris.insert(HEAD_MESH.to_string());
+				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } => {
+					mesh_uris.insert(super::head_mesh(part, *scale).0.into_owned());
 				}
 				Geometry::Union { asset, mesh_data, smoothing, .. } => {
 					if let Some(data) = mesh_data {
@@ -853,16 +853,10 @@ fn finish_cpu_mesh(cpu: CpuMesh, compute_lod0_pos: bool, compress: bool) -> Stor
 }
 
 fn decode_remote_mesh(assets: &r_object_assets::Assets, uri: &str, compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
-	let (source, level) = match uri.rsplit_once("#lod=") {
-		Some((source, level)) => (source, level.parse::<usize>().ok()?),
-		None => (uri, 0),
-	};
+	let (source, variant) = MeshVariant::source(uri).ok()?;
 	let fetched = assets.fetch(source).ok()?;
-	let mut mesh = r_object_mesh::decode_mesh(&fetched.bytes).ok()?;
-	if level > 0 && !mesh.lods.is_empty() {
-		mesh.lods = vec![mesh.lods[level.min(mesh.lods.len() - 1)].clone()];
-	}
-	let cpu = geometry::from_mesh(&mesh);
+	let mesh = r_object_mesh::decode_mesh(&fetched.bytes).ok()?;
+	let cpu = variant.geometry(mesh);
 	let key = format!("mesh:{}", super::content_key(uri));
 	Some((key, finish_cpu_mesh(cpu, true, compress)))
 }

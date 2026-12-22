@@ -88,6 +88,9 @@ impl Key {
 	fn downloads(&self) -> Vec<Download> {
 		match self {
 			Key::Image(uri, _) => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+			Key::Mesh(uri) if uri.starts_with(super::HEAD_MESH) && matches!(super::MeshVariant::source(uri), Ok((_, super::MeshVariant::HeadInset(_)))) => {
+				vec![Download::Asset(super::HEAD_MESH.to_owned())]
+			}
 			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Asset(uri.clone())],
 			Key::Union(uri, _) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
 			Key::InlineUnion(..) | Key::Sky | Key::Detail => Vec::new(),
