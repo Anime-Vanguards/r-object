@@ -14,7 +14,7 @@ static FOCUS_FAR: Shot = Shot::installed_through_its_camera("world-camera-focus-
 /// Focus and all. Points: the floor, left of the lamp; the floor, right of the lamp; the wall, left of the lamp; the wall, right of
 /// the lamp. Recording: automation/3d-draw/world-camera-focus-5000/2026-12-18-144153-fc27a5 (the same picture with the focus at the
 /// lamp: automation/3d-draw/world-camera-focus-near/2026-12-18-144153-16d486). Needs Roblox's default sky from an install.
-/// Not measured: all three recordings lack measured client frame times and need independent replacements.
+/// Three independent timed takes per view (wave-1222-focus-b/sessions.json) reproduced all four RGB means exactly.
 #[test]
 fn a_point_light_far_from_the_cameras_focus_still_lights() {
 	FOCUS_FAR.shows(&[
