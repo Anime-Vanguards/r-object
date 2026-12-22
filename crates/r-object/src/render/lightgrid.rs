@@ -51,6 +51,8 @@ const SHEET: f32 = 0.70;
 /// (studio-automation, 2026-12-20: walls 36 x 40 x 1 by z = 0, -4 and -64 under OutdoorAmbient alone, 0.098 closed at the
 /// foot in each). Four voxels read as any more do, within a step of the grid's 8 bits.
 const AROUND: f32 = 16.0;
+/// From how many voxels on one round or sloped part's layers are filled side by side ([`build_filler`]).
+const LAYERS_APART: usize = 4096;
 
 pub struct LightGrid {
 	/// World position of the grid's minimum corner (a multiple of 4).
@@ -184,6 +186,8 @@ struct Filler {
 	inverse: Mat3A,
 	/// Half the world box's extent.
 	extent: Vec3A,
+	/// How far a voxel's corners lie from its middle, in the part's frame.
+	voxel_reach: f32,
 	/// A box whose axes lie along the world's: its world box is exact.
 	aligned: bool,
 	/// A box standing as an upright sheet: thinner than a voxel across one horizontal axis and taller than it is
@@ -755,6 +759,8 @@ impl Filler {
 			})
 			.or_else(|| matches!(fill, Fill::Box).then(|| Self::leaning(rotation, size, center, half)).flatten());
 		let slant = sheet.and_then(|sheet| (sheet.lean != [0.0; 2]).then(|| Slant::new(rotation, size, center)).flatten());
+		let inverse = rotation.transpose();
+		let corner = |y: f32, z: f32| (inverse * (Vec3A::new(1.0, y, z) * (VOXEL * 0.5))).length();
 		Filler {
 			fill,
 			sheet,
@@ -764,8 +770,9 @@ impl Filler {
 			size,
 			center,
 			half,
-			inverse: rotation.transpose(),
+			inverse,
 			extent: rotation.abs() * half,
+			voxel_reach: corner(1.0, 1.0).max(corner(1.0, -1.0)).max(corner(-1.0, 1.0)).max(corner(-1.0, -1.0)),
 			aligned: matches!(fill, Fill::Box) && (0..3).all(|column| rotation.col(column).abs().max_element() > 0.9999),
 		}
 	}
@@ -888,8 +895,8 @@ impl Filler {
 					}
 				}
 			}
-			// a voxel wholly inside the shape counts every point (each cell `factor`), one wholly past a face
-			// of its box none: its corners say so without the 512 points between them ([`Filler::whole`])
+			// a voxel wholly inside the shape counts every point (each cell `factor`), one wholly outside it none:
+			// its middle or its corners say so without the 512 points between them ([`Filler::whole`])
 			Fill::Volume(shape, factor) => match self.whole(shape, corner) {
 				Some(true) => cells = [factor; CELLS * CELLS],
 				Some(false) => {}
@@ -939,29 +946,63 @@ impl Filler {
 
 	/// Whether every point [`Filler::sampled`] counts in the voxel at `corner` is inside the shape (`Some(true)`:
 	/// all eight of the voxel's corners are, and the shapes bulge nowhere inwards) or outside it (`Some(false)`:
-	/// the corners all lie past one face of the shape's box). `None` where the corners do not say, and far
+	/// the corners all lie past one face of the shape's box or past its slope, or the voxel's middle lies farther from
+	/// its round side than the corners from the middle). `None` where they do not say, and far
 	/// from the origin, where a float's steps are too coarse to speak for the points between the corners (those
 	/// lie a quarter stud inside the voxel, the corners' rounding here under a hundredth).
+	///
+	/// A ball fills half of its box: with the box's faces alone to tell by, each voxel between the two was sampled, and
+	/// a 400-stud ball turning took over a second of every frame.
 	fn whole(&self, shape: Shape, corner: Vec3A) -> Option<bool> {
 		const FAR: f32 = 1e4;
 		const PAST: f32 = 0.05;
 		if !(corner.abs().max_element() < FAR && self.center.abs().max_element() < FAR) {
 			return None;
 		}
+		let middle = self.inverse * (corner + Vec3A::splat(VOXEL * 0.5) - self.center);
+		// how far the voxel's middle lies outside the shape's round side, in studs (inside it, below 0)
+		let outside = match shape {
+			Shape::Ball => middle.length() - self.size.min_element() * 0.5,
+			// (at least: a step in the ellipsoid's own coordinates is no shorter than one along its shortest axis)
+			Shape::Ellipsoid => ((middle / self.half).length() - 1.0) * self.half.min_element(),
+			Shape::Cylinder => middle.y.hypot(middle.z) - self.size.y.min(self.size.z) * 0.5,
+			Shape::Upright => middle.x.hypot(middle.z) - self.size.x.min(self.size.z) * 0.5,
+			Shape::Wedge | Shape::CornerWedge => f32::NEG_INFINITY,
+		};
+		if outside > self.voxel_reach + PAST {
+			return Some(false);
+		}
+		if matches!(shape, Shape::Ball) && outside < -(self.voxel_reach + PAST) {
+			return Some(true);
+		}
 		let mut all = true;
+		// the least the corners rise over each slope, in the shape's coordinates
+		let mut over = [f32::MAX; 2];
 		let (mut low, mut high) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
 		for index in 0..8 {
 			let offset = Vec3A::new(if index & 1 == 0 { 0.0 } else { VOXEL }, if index & 2 == 0 { 0.0 } else { VOXEL }, if index & 4 == 0 { 0.0 } else { VOXEL });
 			let local = self.inverse * (corner + offset - self.center);
-			all &= inside(shape, local / self.half, self.size);
+			let u = local / self.half;
+			all &= inside(shape, u, self.size);
+			match shape {
+				Shape::Wedge => over[0] = over[0].min(u.y - u.z),
+				Shape::CornerWedge => over = [over[0].min(u.y - u.x), over[1].min(u.y + u.z)],
+				_ => {}
+			}
 			low = low.min(local);
 			high = high.max(local);
 		}
 		if all {
 			return Some(true);
 		}
+		let past = PAST / self.half.min_element();
+		let sloped = match shape {
+			Shape::Wedge => over[0] > past,
+			Shape::CornerWedge => over[0] > past || over[1] > past,
+			_ => false,
+		};
 		// (in studs along the shape's axes: every corner more than PAST beyond the same face)
-		((low - self.half).max_element() > PAST || (high + self.half).min_element() < -PAST).then_some(false)
+		(sloped || (low - self.half).max_element() > PAST || (high + self.half).min_element() < -PAST).then_some(false)
 	}
 
 	/// The share of each stud cell of the voxel at `corner` for a turned box (`Fill::Box`, `!self.aligned`),
@@ -2557,7 +2598,8 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 			}
 		}
 		Fill::Disc | Fill::Volume(_, _) => {
-			for y in first[1]..=last[1] {
+			let layer = |y: usize| {
+				let mut layer = Vec::new();
 				let y_off = nz * y;
 				for z in first[2]..=last[2] {
 					let row_off = nx * (z + y_off);
@@ -2565,9 +2607,19 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 						let voxel = x + row_off;
 						let share = filler.cells(corner(voxel, min, dims), sky_top).iter().sum::<f32>() / (CELLS * CELLS) as f32;
 						if share > 0.0 {
-							sky.push((voxel as u32, share));
+							layer.push((voxel as u32, share));
 						}
 					}
+				}
+				layer
+			};
+			// (one part over many voxels is a frame's whole wait: its layers side by side)
+			let voxels: usize = (0..3).map(|axis| last[axis] + 1 - first[axis]).product();
+			if voxels >= LAYERS_APART {
+				sky = (first[1]..last[1] + 1).into_par_iter().map(layer).collect::<Vec<_>>().concat();
+			} else {
+				for y in first[1]..=last[1] {
+					sky.append(&mut layer(y));
 				}
 			}
 		}
@@ -5026,7 +5078,7 @@ pub(super) mod tests {
 	}
 
 	/// The volume shapes' whole voxels ([`Filler::whole`]) are what the points count ([`Filler::sampled`]):
-	/// every voxel of random balls, ellipsoids, cylinders, wedges and corner wedges, turned and not.
+	/// every voxel of random balls, ellipsoids, cylinders lying and standing, wedges and corner wedges, turned and not.
 	#[test]
 	fn whole_voxels_of_volume_shapes_match_the_sampled_ones() {
 		let mut seed = 0x7f4a_7c15u32;
@@ -5038,7 +5090,7 @@ pub(super) mod tests {
 		};
 		let (mut inside_count, mut outside_count, mut mixed) = (0, 0, 0);
 		for index in 0..400 {
-			let (shape, factor) = [(Shape::Ball, 0.79), (Shape::Ellipsoid, 0.89), (Shape::Cylinder, 0.93), (Shape::Wedge, 1.0), (Shape::CornerWedge, 1.0)][index % 5];
+			let (shape, factor) = [(Shape::Ball, 0.79), (Shape::Ellipsoid, 0.89), (Shape::Cylinder, 0.93), (Shape::Wedge, 1.0), (Shape::CornerWedge, 1.0), (Shape::Upright, 0.93)][index % 6];
 			let size = Vec3::new(1.0 + random() * 40.0, 1.0 + random() * 40.0, 1.0 + random() * 40.0);
 			let position = Vec3::new(random() * 400.0 - 200.0, random() * 100.0, random() * 400.0 - 200.0);
 			let mut part = block(position - size * 0.5, position + size * 0.5);
@@ -5050,6 +5102,10 @@ pub(super) mod tests {
 			}
 			if index % 4 == 0 {
 				part.size = (size / VOXEL).ceil() * VOXEL * 2.0;
+			}
+			// (a script's frame need not be a rotation: some stretched and skewed)
+			if index % 13 == 5 {
+				part.cframe.matrix3 *= glam::Mat3A::from_cols(Vec3A::new(1.2, 0.1, 0.0), Vec3A::new(0.0, 0.8, 0.3), Vec3A::new(0.2, 0.0, 1.1));
 			}
 			let filler = Filler::new(&part, Fill::Volume(shape, factor));
 			let low = ((Vec3::from(filler.center - filler.extent) / VOXEL).floor() - Vec3::ONE) * VOXEL;
@@ -5069,7 +5125,7 @@ pub(super) mod tests {
 							}
 							Some(false) => {
 								outside_count += 1;
-								assert!(sampled.iter().all(|cell| *cell == 0.0), "part {index}: a voxel past the box at {corner} sampled {sampled:?}");
+								assert!(sampled.iter().all(|cell| *cell == 0.0), "part {index}: a voxel outside at {corner} sampled {sampled:?}");
 							}
 							None => mixed += 1,
 						}
@@ -5081,7 +5137,20 @@ pub(super) mod tests {
 				y += VOXEL;
 			}
 		}
-		assert!(inside_count > 2000 && outside_count > 2000 && mixed > 2000, "{inside_count} whole voxels, {outside_count} past the box, {mixed} sampled");
+		assert!(inside_count > 2000 && outside_count > 2000 && mixed > 2000, "{inside_count} whole voxels, {outside_count} outside, {mixed} sampled");
+	}
+
+	/// Of a large round or sloped part only the voxels at its surface are sampled at their 512 points: a tenth of its box at
+	/// most, where every one between a ball and its box was (half of it).
+	#[test]
+	fn a_large_shape_is_sampled_at_its_surface_alone() {
+		let part = block(Vec3::splat(-200.0), Vec3::splat(200.0));
+		for shape in [Shape::Ball, Shape::Ellipsoid, Shape::Cylinder, Shape::Upright, Shape::Wedge, Shape::CornerWedge] {
+			let filler = Filler::new(&part, Fill::Volume(shape, 1.0));
+			let corners = (0..100 * 100 * 100).map(|index| Vec3A::new((index % 100) as f32, (index / 100 % 100) as f32, (index / 10_000) as f32) * VOXEL - 200.0);
+			let sampled = corners.filter(|&corner| filler.whole(shape, corner).is_none()).count();
+			assert!(sampled > 1000 && sampled < 100_000, "{sampled} of 1,000,000 voxels sampled");
+		}
 	}
 
 	/// A sparse update's cost on a place of many blocks: `cargo test --release lightgrid_update_cost -- --ignored --nocapture`
