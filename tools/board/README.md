@@ -208,6 +208,36 @@ the most of it. A change that cuts its class's pixels and the scenes it blocks i
 Scenes whose recorded takes differ on 2 % of their pixels or more (`STEADY_SHARE`) are counted in rows of their own and left
 out of the rankings: their pixels cannot be closed one by one.
 
+### The quick loop
+
+`loop.py` shows in seconds what a change does to several hundred scenes, by the board's own rule:
+
+```
+python tools/board/loop.py prepare --r-object <r-object.exe of main> --commit <sha>             # once per main build: minutes
+python tools/board/loop.py check --class AO --shaders crates/r-object/shaders                    # edited shaders, no build
+python tools/board/loop.py check --class AO --set R_OBJECT_TUNE_AO=strength=2.0                  # a constant set at run time
+python tools/board/loop.py check --class AO --r-object target/release/r-object.exe --all         # a build, every scored scene
+python tools/board/loop.py show coplanar/gap-0.003-d150 --class AO --out out/look                # Roblox, r-object, where they differ
+```
+
+`prepare` runs every scored scene's script once and keeps the recording, draws the scenes with main's build, and keeps of each
+scene what the rule needs that is not r-object's: the takes, the floor, every tile's limits, and each pixel's class
+(`classes.py`) and place (part or floor, sunlit or in shadow). `check` draws the scenes with the change in one r-object process
+(`r-object serve`, its `/batch`) and holds each frame against that. It takes 300 scenes that show the class best, at most three
+of a kind, and every scene that matches on main as a guard; the matching scenes whose textures the client places anew and the
+scenes with GUI are only in `--all`, which draws every scored scene.
+
+What it prints: the pixels past the floor by class, before and after, on the fit half and on the check half. The half is decided
+by the scene's group and the first word of its name, so near-duplicates are on one side, the same in every run. Fit on the fit half
+only; a change that gains there and not on the check half has the wrong shape. Then the scenes that began or stopped matching, each
+with its pixels past the floor and its fullest tile against that tile's limit, and the scenes the change moved most. A scene that
+could not be drawn is drawn once more; one that fails twice is named and is in no count.
+
+The rule is `board.py`'s, read out of its functions. `check --judge` has `board.score_case` judge every frame as well and fails on
+any verdict or pixel count that differs, and `test_board.py` compares the two on made-up scenes. Run `prepare` again when main's
+picture or the rule has changed (`check` refuses a baseline made with another rule). Everything it keeps is in `BOARD_LOOP`
+(about 1.2 GB), and can be deleted.
+
 ## Writing cases
 
 A group is a module in `groups/` with `TITLE`, `ORDER` and `cases()`; `kit.py` has the helpers (`case`, `part`,

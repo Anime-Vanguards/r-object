@@ -689,5 +689,107 @@ class Classes(unittest.TestCase):
 				self.assertEqual((alone["sun shadow"], blocks["sun shadow"], blocks["AO"]), (True, True, False))
 
 
+class Loop(unittest.TestCase):
+	"""loop.py holds a frame to the board's rule: what it says is what score_case says."""
+
+	def scene(self, takes, frame, material=None):
+		"""(loop's row, score_case's result) of a made-up scene."""
+		import numpy as np
+		from PIL import Image
+		import loop
+		case = {"group": "shapes", "name": "block", "key": "l" * 24, "size": [takes[0].shape[1], takes[0].shape[0]], "quality": 21}
+		if material:
+			case["context"] = {"world": [{"props": [["Material", {"$e": f"Enum.Material.{material}"}]]}]}
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			refs = root / "refs" / "made-up" / case["key"]
+			refs.mkdir(parents=True)
+			for n, take in enumerate(takes, 1):
+				Image.fromarray(take).save(refs / f"take-{n}.webp", lossless=True)
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+			loop.write_picture(root / "run", case, loop.planes(frame))
+			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+				ref = loop.reference(case)
+				loop.save(root / "kept.npz", **ref)
+				row, past, fits = loop.held(loop.load(root / "kept.npz"), loop.planes(frame))
+				# (a frame held again with the fits of another one says the same)
+				other = np.ascontiguousarray(loop.planes(np.roll(frame, 1, axis=0)))
+				kept = loop.held(ref, other)[2]
+				self.assertEqual(loop.held(ref, loop.planes(frame), (other, kept) if kept else None)[0], row)
+				with mock.patch.object(board, "needs_loaded_check", lambda *_: False):
+					theirs = board.score_case(case, root / "run")
+		self.assertEqual(int(past.sum()), row["past"])
+		return row, theirs
+
+	def test_verdicts_and_pixels_are_the_boards(self):
+		import numpy as np
+		rng = np.random.default_rng(1)
+		seen = set()
+		for n in range(40):
+			h, w = [(180, 320), (128, 192), (100, 150)][n % 3]
+			base = np.full((h, w, 3), 120, dtype=np.int16)
+			base[40:90, 50:140] = 200
+			textured = n % 4 == 3
+			if textured:
+				base += rng.integers(-20, 21, (h, w, 1), dtype=np.int16)
+			noise = int(rng.integers(0, 3))
+			takes = [np.clip(base + rng.integers(-noise, noise + 1, base.shape), 0, 255).astype(np.uint8) for _ in range(2 + n % 2)]
+			if textured:
+				takes[1] = np.roll(takes[1], 3, axis=1)
+			frame = np.array(takes[0]).astype(np.int16)
+			y, x = int(rng.integers(0, h - 20)), int(rng.integers(0, w - 20))
+			frame[y:y + int(rng.integers(1, 20)), x:x + int(rng.integers(1, 20))] += int(rng.integers(-12, 13))
+			frame += int(rng.integers(0, 3)) * (n % 5 == 0)
+			if n % 8 == 3:
+				frame = (frame + np.roll(frame, 1, axis=1)) // 2  # (its texture is blurred)
+			row, theirs = self.scene(takes, np.clip(frame, 0, 255).astype(np.uint8), "Grass" if textured else None)
+			self.assertEqual((row["status"], row["past"]), (theirs["status"], theirs["pastPixels"]), n)
+			seen.add((row["how"], row["status"]))
+		self.assertLessEqual({("tiles", "matches"), ("tiles", "differs"), ("windows", "matches"), ("windows", "differs"), ("never", "differs")}, seen)
+
+	def test_scenes_built_alike_are_on_one_side(self):
+		import loop
+		self.assertEqual(loop.recipe("coplanar/gap-0.003-d150"), loop.recipe("coplanar/gap-0.02-d25"))
+		self.assertEqual({loop.half(s) for s in ("edges/checker-d12", "edges/checker-d120")}, {loop.half("edges/checker-d30")})
+		sides = [loop.half(f"group{n}/scene") for n in range(200)]
+		self.assertTrue(70 < sides.count("fit") < 130)
+
+	def test_a_scene_not_drawn_is_in_no_count(self):
+		import loop
+		names = {"a": "shapes/one", "b": "shapes/two", "c": "shapes/three"}
+		def sun(n):
+			rows = [[0] * 4 for _ in range(6)]
+			rows[0][1] = n
+			return {"split": rows, "darker": rows}
+		row = {"past": 10, "steps": 2, "tile": [3, 16.0], "mean": [0.1, 2.0], "crowded": 0, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "half": "fit"}
+		was = {k: {**row, "scene": s, "status": "matches" if k == "a" else "differs", **sun(10)} for k, s in names.items()}
+		now = {"a": {**was["a"], "status": "differs", "past": 40, "steps": 5, "tile": [21, 16.0], "crowded": 1, **sun(40)}, "b": {**was["b"], "past": 4, **sun(4)}}
+		said = io.StringIO()
+		with contextlib.redirect_stdout(said):
+			loop.report(was, now, {"c": "no device"}, ["c"], "sun shadow", "floor, sunlit", 5)
+		said = said.getvalue()
+		self.assertIn("fit half, 2 scenes", said)
+		self.assertRegex(said, r"  sun shadow +20 -> 44 +\+120\.0%")
+		self.assertRegex(said, r">   floor, sunlit +20 -> 44 +\+120\.0%")
+		self.assertIn("LOST shapes/one: 40 px past the floor by at most 5, fullest tile 21/16, 1 crowded and 0 far tiles; before: 10 px, 3/16", said)
+		self.assertIn("NOT DRAWN, in no count above: shapes/three: no device", said)
+		self.assertIn("drawn twice after a failure: 1 (shapes/three)", said)
+
+	def test_checks_take_turns_and_a_dead_one_holds_nobody_up(self):
+		import os
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "owner_away", lambda: True), \
+				mock.patch.object(loop, "alive", lambda pid: pid == os.getpid()):
+			(Path(folder) / "turns").mkdir()
+			(Path(folder) / "turns" / "1-1-1").write_text("")
+			with loop.turn(wait=5) as waited:
+				self.assertLess(waited, 5)
+				self.assertEqual(len(list((Path(folder) / "turns").iterdir())), 1)
+				with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+					with loop.turn(wait=0.3):
+						pass
+			self.assertEqual(list((Path(folder) / "turns").iterdir()), [])
+
+
 if __name__ == "__main__":
 	unittest.main()
