@@ -13,9 +13,8 @@
 //!   WaterWaveSpeed times a minute; Decoration grows animated grass on Grass, GrassLength long, swaying in Workspace.GlobalWind.
 //!
 //! Our own choices where the docs say nothing: the surface is a surface net (Gibson, "Constrained elastic surface nets", 1998)
-//! over occupancy sampled at the cell centres, crossing at 0.5; a default material shows the maps the Materials guide lists for it
-//! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part, and a custom material without a MaterialVariant is
-//! its tint with a gentle procedural brightness variation of our own; waves are two crossed sine trains whose crest-to-trough
+//! over occupancy sampled at the cell centres, crossing at 0.5; a base material shows the maps the Materials guide lists for it
+//! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part; waves are two crossed sine trains whose crest-to-trough
 //! height is WaterWaveSize; grass is thin blades, [`GRASS_PER_STUD2`] per square stud, GrassLength studs tall.
 //!
 //! The voxels: a Terrain in a place file keeps them in `SmoothGrid`, whose format is not documented and not read here (the
@@ -516,7 +515,7 @@ fn phases(look: &Look, time: f32) -> (f32, f32) {
 	(phase(time, waves_hz, WAVE_STEPS), phase(time, sway(look.wind).0, SWAY_STEPS))
 }
 
-/// A chunk's solid surface: its slots without a dress in their colours, then each dressed slot's faces in their material
+/// A chunk's solid surface: missing slots in purple, then each dressed slot's faces in their material
 fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Option<Dress>]) -> Vec<Arc<Part>> {
 	let key = hash_of((mesh.key, "solid"));
 	let (plain, dressed) = undress(&mesh.solid, &mesh.faces, dresses);
@@ -578,27 +577,23 @@ pub(super) fn detail_name(variant: &str, face: u32) -> String {
 	format!("{variant}\0terrain {face}")
 }
 
-/// Each slot's MaterialVariant: the one it names, else its base material's override. A default slot (2 to 22) that SetMaterialSlot
-/// never set and that has no variant shows its material's own maps, those the Materials guide lists for it (the render's built-in
-/// materials, 2022 maps), in its MaterialColors tint, as a part of that material in that colour does. Any other slot without a
-/// variant, or whose variant is gone, is drawn in its colour.
+/// Each slot's MaterialVariant: the one it names, else its base material's override. Without either, Terrain:SetMaterialSlot
+/// uses the base material's own appearance in the slot's tint. A deleted variant leaves that same base and tint.
 fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Option<Dress>> {
 	let mut dresses: Vec<Option<Dress>> = (0..SLOTS).map(|_| None).collect();
+	let defaults = DEFAULT_MATERIALS.map(material_value);
 	for (slot, dress) in dresses.iter_mut().enumerate() {
 		let entry = voxels.slots.iter().rev().find(|entry| usize::from(entry.slot) == slot);
-		let own = slot.checked_sub(2).and_then(|index| DEFAULT_MATERIALS.get(index)).and_then(|name| material_value(name));
 		let (base, name) = match entry {
-			Some(entry) if entry.cleared => continue,
+			Some(entry) if entry.cleared || !defaults.contains(&Some(entry.base)) => continue,
 			Some(entry) => (entry.base, entry.variant.as_str()),
-			None => match own {
-				Some(own) => (own, ""),
-				None => continue,
+			None => match slot.checked_sub(2).and_then(|index| defaults.get(index)) {
+				Some(&Some(own)) => (own, ""),
+				_ => continue,
 			},
 		};
 		let Some(variant) = materials.variant(base, name) else {
-			if entry.is_none() {
-				*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint: look.colors[slot] });
-			}
+			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint: look.colors[slot] });
 			continue;
 		};
 		let face = |face: u32| {
@@ -789,15 +784,13 @@ const CUBE_EDGES: [(IVec3, IVec3); 12] = [
 ];
 
 /// A surface net of `values` through one chunk: a quad around every edge this chunk owns (its lower sample inside the chunk)
-/// where `crosses(inside, outside)` says the surface is drawn; `color` gives a vertex its colour and slot from its cube. Each quad
-/// is the side of the cell its edge leaves, which Terrain gives "the material of the cell": its two triangles' slots, in the
-/// last list, are that cell's.
-fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool, color: impl Fn(IVec3, Vec3) -> ([u8; 3], u8)) -> (Triangles, Vec<u8>, Vec<u8>) {
+/// where `crosses(inside, outside)` says the surface is drawn. Each quad takes its inside cell's slot for both triangles.
+/// Only water and missing materials keep the vertex colour. Other faces take their slot's tint in [`undress`].
+fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool, color: [u8; 3]) -> (Triangles, Vec<u8>) {
 	let mut mesh = Triangles::default();
-	let mut slots = Vec::new();
 	let mut faces = Vec::new();
 	let mut vertex_of: Vec<Option<u32>> = vec![None; (SIDE * SIDE * SIDE) as usize];
-	let mut vertex = |mesh: &mut Triangles, slots: &mut Vec<u8>, cube: IVec3| -> Option<u32> {
+	let mut vertex = |mesh: &mut Triangles, cube: IVec3| -> Option<u32> {
 		if cube.min_element() < 0 || cube.max_element() > CHUNK {
 			return None;
 		}
@@ -809,9 +802,8 @@ fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool
 		let id = mesh.positions.len() as u32;
 		mesh.positions.push(position.to_array());
 		mesh.normals.push(normal.to_array());
-		let ([r, g, b], slot) = color(cube, position);
+		let [r, g, b] = color;
 		mesh.colors.push([r, g, b, 255]);
-		slots.push(slot);
 		vertex_of[index] = Some(id);
 		Some(id)
 	};
@@ -831,7 +823,7 @@ fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool
 					};
 					let (b, c) = (AXES[(axis + 1) % 3], AXES[(axis + 2) % 3]);
 					let cubes = [low - b - c, low - c, low, low - b];
-					let Some(quad) = cubes.iter().map(|&cube| vertex(&mut mesh, &mut slots, cube)).collect::<Option<Vec<u32>>>() else { continue };
+					let Some(quad) = cubes.iter().map(|&cube| vertex(&mut mesh, cube)).collect::<Option<Vec<u32>>>() else { continue };
 					// Counter-clockwise seen from +axis; turned round when the outside is below
 					if outward > 0.0 {
 						mesh.indices.extend_from_slice(&[quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
@@ -844,7 +836,7 @@ fn surface(field: &Field, values: &[f32], crosses: impl Fn(usize, usize) -> bool
 			}
 		}
 	}
-	(mesh, slots, faces)
+	(mesh, faces)
 }
 
 /// A gentle brightness variation of our own (value noise, 8 studs across), 0.94 to 1.06
@@ -867,22 +859,6 @@ fn scaled(color: [u8; 3], by: f32) -> [u8; 3] {
 	color.map(|channel| (f32::from(channel) * by).round().clamp(0.0, 255.0) as u8)
 }
 
-/// The slot of the most occupied solid corner of a cube
-fn cube_slot(field: &Field, cube: IVec3) -> u8 {
-	let mut best = (f32::NEG_INFINITY, AIR_SLOT);
-	for dx in 0..2 {
-		for dy in 0..2 {
-			for dz in 0..2 {
-				let index = at(cube + IVec3::new(dx, dy, dz));
-				if field.solid[index] > best.0 {
-					best = (field.solid[index], field.slot[index]);
-				}
-			}
-		}
-	}
-	best.1
-}
-
 /// Every chunk's surfaces, in the chunks' order
 fn mesh(voxels: &Voxels, look: &Look) -> Vec<ChunkMesh> {
 	// An edge belongs to the chunk of its lower sample, so a chunk's surface may be drawn by the chunk below or behind it
@@ -903,41 +879,37 @@ fn mesh(voxels: &Voxels, look: &Look) -> Vec<ChunkMesh> {
 /// One chunk's surfaces; none where it draws nothing
 fn mesh_chunk(voxels: &Voxels, look: &Look, chunk: IVec3) -> Option<ChunkMesh> {
 	let field = Field::of(voxels, chunk);
-	let (solid, slots, faces) = surface(
-		&field,
-		&field.solid,
-		|inside, outside| field.solid[inside] > ISO && field.solid[outside] <= ISO,
-		|cube, position| {
-			let slot = cube_slot(&field, cube);
-			(scaled(look.colors[usize::from(slot)], variation(position)), slot)
-		},
-	);
+	let (solid, faces) = surface(&field, &field.solid, |inside, outside| field.solid[inside] > ISO && field.solid[outside] <= ISO, INVALID);
 	let water_inside = |index: usize| field.liquid[index] > ISO && field.solid[index] <= ISO;
 	let open = |index: usize| field.liquid[index] <= ISO && field.solid[index] <= ISO;
-	let (water, _, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), |_, _| (look.water.color, WATER_SLOT));
+	let (water, _) = surface(&field, &field.liquid, |inside, outside| water_inside(inside) && open(outside), look.water.color);
 	if solid.indices.is_empty() && water.indices.is_empty() {
 		return None;
 	}
-	let grass = if look.decoration { grass(&solid, &slots, look) } else { Vec::new() };
+	let grass = if look.decoration { grass(&solid, &faces, look) } else { Vec::new() };
 	let bits = |samples: &[f32]| samples.iter().map(|sample| sample.to_bits()).collect::<Vec<u32>>();
 	let key = hash_of((chunk.to_array(), bits(&field.solid), bits(&field.liquid), &field.slot, look.ground()));
 	Some(ChunkMesh { key, solid, faces, water, grass })
 }
 
-/// Grass blades on the chunk's surface facing up whose three corners are a Grass slot
-fn grass(solid: &Triangles, slots: &[u8], look: &Look) -> Vec<Blade> {
+/// Grass blades take the same slot as the face they grow on, even where several materials share its vertices.
+fn grass(solid: &Triangles, faces: &[u8], look: &Look) -> Vec<Blade> {
 	let mut blades = Vec::new();
-	for triangle in solid.indices.chunks_exact(3) {
+	for (triangle, &slot) in solid.indices.chunks_exact(3).zip(faces) {
+		let slot = usize::from(slot);
+		if !look.grass[slot] {
+			continue;
+		}
 		let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(solid.positions[triangle[corner] as usize]));
 		let cross = (b - a).cross(c - a);
 		let area = cross.length() * 0.5;
-		if area <= 1e-6 || cross.normalize().y < 0.6 || !triangle.iter().all(|&vertex| look.grass[usize::from(slots[vertex as usize])]) {
+		if area <= 1e-6 || cross.normalize().y < 0.6 {
 			continue;
 		}
 		let seed = hash_of([a, b, c].map(|p| p.to_array().map(f32::to_bits)));
 		let wanted = area * GRASS_PER_STUD2;
 		let count = wanted.floor() as u64 + u64::from(unit(seed, 0) < wanted.fract());
-		let color = solid.colors[triangle[0] as usize];
+		let color = scaled(look.colors[slot], variation(a));
 		for index in 0..count {
 			let (mut u, mut v) = (unit(seed, 1 + index * 4), unit(seed, 2 + index * 4));
 			if u + v > 1.0 {
@@ -949,7 +921,7 @@ fn grass(solid: &Triangles, slots: &[u8], look: &Look) -> Vec<Blade> {
 				side: Vec3::new(angle.cos(), 0.0, angle.sin()),
 				height: 0.6 + 0.4 * unit(seed, 4 + index * 4),
 				phase: unit(seed ^ 0x5bd1_e995, index),
-				color: [color[0], color[1], color[2]],
+				color,
 			});
 		}
 	}

@@ -1,8 +1,8 @@
 # Terrain
 
 r-object draws a Terrain's voxels as a smooth surface, with its water and grass (`crates/r-object/src/scene/terrain.rs`).
-The rules follow Roblox's documentation (the Terrain class page, the Environmental terrain and Custom terrain materials guides);
-where the documentation leaves a detail open, the choice below is our own and is marked so. Nothing here was compared with Studio.
+The rules follow Roblox's documentation (the Terrain class page, the Environmental terrain and Custom terrain materials guides).
+Where the documentation leaves a detail open, the choice below is our own and is marked so.
 
 ## Where the voxels come from
 
@@ -14,7 +14,8 @@ where the documentation leaves a detail open, the choice below is our own and is
   on the target `Terrain`, binary values as base64 text.
 - A scene drawn while it is recorded (`r-interface play`) gets the same Terrain without `RVoxels`. Its takes bring the voxels
   instead, in the RVoxels form below with only the chunks whose cells changed (one that emptied as all Air) and every slot entry.
-  Only the chunks around a changed cell are meshed again.
+  Cell edits rebuild the surface locally. Changing just a slot's base material can reuse the surface when its tint and
+  grass stay the same.
 - The recorded `GlobalWind` also drives the recording's particles (ParticleEmitter.WindAffectsDrag), with or without voxels.
 
 ## RVoxels
@@ -36,12 +37,11 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - A default slot draws its MaterialColors colour; with default colours these are the colour key table of the Environmental
   terrain guide. A slot entry (SetMaterialSlot) draws its tint, also over a default slot. A cleared or unset slot draws bright
   purple, 255, 0, 255 (the shade is our own).
-- A default slot that SetMaterialSlot never set and that has no MaterialVariant shows its material's maps, those the Materials
-  guide lists for it, in their 2022 version whatever MaterialService.Use2022Materials says (the guide's pre-2022 maps are those of
-  parts). They are tinted by the slot's MaterialColors colour as a part's colour tints them, and tile every 8 studs as on a part,
-  projected along the axis the surface faces most (own until measured). Water has no maps listed and keeps its own look.
-- Any other slot without a MaterialVariant is its tint with a gentle brightness variation of our own, drawn untextured
-  (SmoothPlastic).
+- Without a MaterialVariant or base material override, both default and custom slots show their base material's maps.
+  [SetMaterialSlot](https://create.roblox.com/docs/reference/engine/classes/Terrain#SetMaterialSlot) supplies the tint for
+  a configured slot, even when its variant is missing. Other default slots use MaterialColors. The maps are the 2022 ones
+  from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs, projected along the
+  axis the surface faces most (own until measured). Water keeps its own look.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
   or Bottom. Each quad of the surface is the side of one cell, and its triangles take that cell's slot (Terrain: "the material of
@@ -53,5 +53,6 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
 - Water is the surface between liquid cells and air, drawn with WaterColor, WaterTransparency and WaterReflectance (reflecting
   the sky). Waves are two crossed sine trains whose trough-to-crest height is WaterWaveSize (at most 1) and which go up and down
   WaterWaveSpeed times a minute (at most 100), drawn in 64 steps per cycle.
-- With Decoration on, the Grass material grows blades, 1.5 per square stud of ground facing up, GrassLength studs tall (0.1 to 1).
+- With Decoration on, each upward-facing Grass triangle grows blades in its own slot's tint, even at a boundary with another
+  material. There are 1.5 blades per square stud, GrassLength studs tall (0.1 to 1).
   They sway gently with no wind and lean along GlobalWind as it grows.

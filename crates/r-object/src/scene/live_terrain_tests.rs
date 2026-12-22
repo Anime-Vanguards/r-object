@@ -123,6 +123,38 @@ fn a_live_terrain_is_drawn_as_a_file_of_its_cells() {
 	assert_eq!((live.differed(), live.documents_differed()), (0, 0));
 }
 
+/// Changing only a slot's base changes the material even when the cells and tint stay the same. Clearing it and
+/// bringing it back as Grass must also remove and restore the decoration.
+#[test]
+fn live_slot_edits_change_the_material_without_repainting_cells() {
+	let mut live = live(Mode::Kept);
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::splat(1), IVec3::splat(3), full(40));
+	let mut sent = Voxels::default();
+	for (frame, (base, cleared)) in [(896, false), (1296, false), (1280, false), (1280, true), (1280, false)].into_iter().enumerate() {
+		voxels.slots = vec![SlotEntry { slot: 40, base, color: [20, 200, 30], cleared, variant: String::new() }];
+		let mut next = take(frame as u32);
+		if frame == 0 {
+			next.file_roots.push(root_terrain(0.0));
+		}
+		next.terrain = Some(changed(&sent, &voxels));
+		sent = voxels.clone();
+		let before = live.terrain.meshed;
+		live.push_typed(next).unwrap();
+		assert!(!live.is_still_since_draw());
+		let scene = live.frame().unwrap();
+		let parts = terrain_parts(&scene.parts);
+		let ground = parts.iter().find(|part| !part.path.ends_with("#grass")).unwrap();
+		assert_eq!(ground.material, if cleared { 272 } else { base });
+		assert_eq!(parts.iter().any(|part| part.path.ends_with("#grass")), !cleared && base == 1280);
+		if frame == 1 {
+			assert!(scene.live_edits.0.as_ref().unwrap().parts.iter().any(|(_, edit)| edit.full));
+			assert_eq!(live.terrain.meshed, before, "the base alone needs no new surface");
+		}
+		assert_eq!(parts, of_a_file(&voxels, 0.0, live.time()), "frame {frame}");
+	}
+}
+
 /// An edit meshes the chunks its cells are drawn in and no others, and the GPU is told of those parts alone.
 #[test]
 fn an_edit_changes_only_the_chunks_around_it() {

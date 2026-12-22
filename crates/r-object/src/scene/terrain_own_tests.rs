@@ -149,8 +149,8 @@ fn a_playback_action_changes_a_material_color() {
 }
 
 /// A default slot shows its own material (the renderer's built-in maps, those the Materials guide lists) in its MaterialColors
-/// tint, each chunk's centre a whole number of tiles from the world's so the tiles meet; a slot SetMaterialSlot set without a
-/// MaterialVariant stays its tint on SmoothPlastic, and so does a cleared one.
+/// tint, each chunk's centre a whole number of tiles from the world's so the tiles meet. A configured slot takes the same
+/// mapping with its own base and tint.
 #[test]
 fn default_slots_show_their_materials() {
 	let mut voxels = Voxels::default();
@@ -161,13 +161,68 @@ fn default_slots_show_their_materials() {
 	let parts: Vec<&Part> = terrain_parts(&scene, "Terrain").collect();
 	let rock: Vec<&&Part> = parts.iter().filter(|part| part.material == 896).collect();
 	assert!(!rock.is_empty() && rock.iter().all(|part| part.material_variant.is_empty()), "the rock is drawn as Rock");
-	for part in &rock {
+	let custom: Vec<&&Part> = parts.iter().filter(|part| part.material == 1280).collect();
+	assert!(!custom.is_empty() && custom.iter().all(|part| part.material_variant.is_empty()), "the custom slot is drawn as Grass");
+	assert_eq!(rock.len() + custom.len(), parts.len());
+	for part in &parts {
 		let tiles = Vec3::from(part.cframe.translation) / BUILT_IN_TILE;
 		assert!(tiles.round().abs_diff_eq(tiles, 1e-4), "a chunk off the tiles: {tiles} tiles");
 	}
-	let custom: Vec<&&Part> = parts.iter().filter(|part| part.material == SMOOTH_PLASTIC).collect();
-	assert!(!custom.is_empty(), "the custom slot stays untextured");
 	assert!(solid(&scene).iter().all(|(p, color)| near(*color, if p.x < 20.0 { [102, 108, 111] } else { [190, 90, 60] })));
+}
+
+/// Two adjacent slots with the same base retain separate tints, even after one loses its variant or is cleared.
+#[test]
+fn adjacent_slots_keep_their_own_tints() {
+	let mut voxels = Voxels::default();
+	voxels.set(IVec3::splat(1), full(40));
+	voxels.set(IVec3::splat(1) + IVec3::X, full(41));
+	voxels.slots.push(SlotEntry { slot: 40, base: 896, color: [255, 0, 0], cleared: false, variant: String::new() });
+	voxels.slots.push(SlotEntry { slot: 41, base: 896, color: [0, 0, 255], cleared: false, variant: "Removed".into() });
+	for cleared in [false, true] {
+		voxels.slots[1].cleared = cleared;
+		let scene = drawn(&voxels, vec![]);
+		let parts: Vec<_> = terrain_parts(&scene, "Terrain").collect();
+		assert_eq!(parts.len(), 2);
+		let right = if cleared { (SMOOTH_PLASTIC, INVALID) } else { (896, [0, 0, 255]) };
+		for (material, [r, g, b]) in [(896, [255, 0, 0]), right] {
+			assert!(parts.iter().any(|part| {
+				let Geometry::Collision { mesh, .. } = &part.geometry else { return false };
+				part.material == material && part.material_variant.is_empty() && !mesh.indices.is_empty() && mesh.indices.iter().all(|&i| mesh.colors[i as usize] == [r, g, b, 255])
+			}), "material {material}, tint {r} {g} {b}, cleared {cleared}");
+		}
+	}
+}
+
+/// A single grass cell at a chunk corner, surrounded by equally full rock cells. Its four vertices are shared with rock.
+#[test]
+fn grass_grows_on_its_own_face_at_a_material_boundary() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::new(15, 0, 15), IVec3::new(17, 0, 17), full(ROCK));
+	voxels.set(IVec3::new(16, 0, 16), full(40));
+	voxels.slots.push(SlotEntry { slot: 40, base: 1280, color: [0, 255, 0], cleared: false, variant: String::new() });
+	let grass = blades(&drawn(&voxels, vec![("Decoration", Variant::Bool(true))]));
+	// Two flat triangles, each eight square studs. Dropping either one loses half the blades.
+	assert_eq!(grass.len(), 3 * (16.0 * GRASS_PER_STUD2) as usize);
+	for blade in grass.chunks_exact(3) {
+		let foot = (blade[0].0 + blade[1].0) * 0.5;
+		assert!((64.0..=68.0).contains(&foot.x) && (64.0..=68.0).contains(&foot.z), "{foot}");
+		assert!(blade.iter().all(|(_, [r, g, b, _])| *r == 0 && *g > 0 && *b == 0));
+	}
+}
+
+/// All four corners have a more occupied Grass neighbour. The two triangles still belong to Rock.
+#[test]
+fn grass_stays_off_a_rock_cell_among_full_grass_cells() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::new(-17, 0, -17), IVec3::new(-15, 0, -15), full(GRASS));
+	voxels.set(IVec3::new(-16, 0, -16), Cell { solid: 192, ..full(ROCK) });
+	let grass = blades(&drawn(&voxels, vec![("Decoration", Variant::Bool(true))]));
+	assert!(!grass.is_empty());
+	for blade in grass.chunks_exact(3) {
+		let foot = (blade[0].0 + blade[1].0) * 0.5;
+		assert!(foot.x <= -64.0 || foot.x >= -60.0 || foot.z <= -64.0 || foot.z >= -60.0, "{foot}");
+	}
 }
 
 /// Each cell's side takes its own material, so two full cells of two default materials side by side meet where the cells do: the
