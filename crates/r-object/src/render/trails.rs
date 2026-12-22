@@ -128,10 +128,11 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 	}
 	let lifetime = trail.lifetime.max(1e-6);
 	let middles: Vec<Vec3> = points.iter().map(|point| (point.position0 + point.position1) * 0.5).collect();
-	// distance along the trail from its newest point (the head) and from its oldest
+	// As in trail_history, a gap while disabled contributes no length to the ribbon.
 	let mut from_head = vec![0.0f32; points.len()];
 	for index in (0..points.len() - 1).rev() {
-		from_head[index] = from_head[index + 1] + middles[index].distance(middles[index + 1]);
+		let step = if points[index + 1].starts_strip { 0.0 } else { middles[index].distance(middles[index + 1]) };
+		from_head[index] = from_head[index + 1] + step;
 	}
 	let length = from_head[0];
 	let texture_length = if trail.texture_length.abs() > 1e-6 { trail.texture_length } else { 1e-6 };
@@ -150,8 +151,9 @@ pub fn triangles(trail: &Trail, eye: Vec3, out: &mut Vec<BeamVertex>) -> Option<
 		};
 		let center = middles[index];
 		let tangent = {
-			let previous = middles[index.saturating_sub(1)];
-			let next = middles[(index + 1).min(points.len() - 1)];
+			// A strip's ends take their direction from their own segment alone.
+			let previous = if index == 0 || point.starts_strip { center } else { middles[index - 1] };
+			let next = if index + 1 == points.len() || points[index + 1].starts_strip { center } else { middles[index + 1] };
 			(next - previous).normalize_or(Vec3::X)
 		};
 		let across = (point.position0 - point.position1) * 0.5;
@@ -233,6 +235,64 @@ mod tests {
 		assert_eq!(vertices.len(), 12);
 		let ys: Vec<f32> = vertices.iter().map(|vertex| vertex.position[1]).collect();
 		assert!(ys.iter().all(|y| (y.abs() - 0.5).abs() < 1e-5), "{ys:?}");
+	}
+
+	/// Two straight strips of 2 and 4 studs, with the trail disabled for 7 studs between them.
+	fn interrupted() -> Trail {
+		let point = |time, x, y: f32, starts_strip| TrailPoint { time, position0: Vec3::new(x, y + 0.5, 0.0), position1: Vec3::new(x, y - 0.5, 0.0), starts_strip };
+		trail(vec![point(0.0, 0.0, 0.0, true), point(0.2, 2.0, 0.0, false), point(0.6, 2.0, 7.0, true), point(1.0, 6.0, 7.0, false)])
+	}
+
+	/// Trail.Enabled and TextureMode (create.roblox.com/docs/reference/engine/classes/Trail):
+	/// no segments while disabled. Stretch repeats across the overall length, Wrap tiles from the head.
+	#[test]
+	fn interrupted_trail_textures_span_only_drawn_segments() {
+		let mut ribbon = interrupted();
+		ribbon.texture_length = 3.0;
+		for (mode, repeats) in [(0, 3.0), (1, 2.0)] {
+			ribbon.texture_mode = mode;
+			let mut vertices = Vec::new();
+			assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut vertices).is_some());
+			assert_eq!(vertices.len(), 12);
+			let u = |i: usize| vertices[i].uvq[0] / vertices[i].uvq[2];
+			assert_eq!(u(2), u(6), "no texture between strips, mode {mode}");
+			assert!((u(0) - u(2) - repeats / 3.0).abs() < 1e-5, "first strip, mode {mode}");
+			assert!((u(6) - 2.0 * repeats / 3.0).abs() < 1e-5 && u(8) == 0.0, "second strip, mode {mode}");
+		}
+	}
+
+	/// Trail.TextureMode.Static stays stamped in place when the preceding strip expires.
+	#[test]
+	fn interrupted_trail_keeps_its_static_texture() {
+		let mut ribbon = interrupted();
+		ribbon.texture_mode = 2;
+		ribbon.texture_length = 3.0;
+		let mut before = Vec::new();
+		assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut before).is_some());
+		ribbon.points.drain(..2);
+		ribbon.dropped_length = 2.0;
+		let mut after = Vec::new();
+		assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut after).is_some());
+		assert_eq!((before.len(), after.len()), (12, 6));
+		for (old, new) in before[6..].iter().zip(after) {
+			assert_eq!(old.uvq, new.uvq);
+		}
+	}
+
+	/// Trail.FaceCamera turns each strip to the camera, including both ends at the break.
+	#[test]
+	fn interrupted_trail_faces_the_camera_on_each_strip() {
+		let mut ribbon = interrupted();
+		ribbon.face_camera = true;
+		let mut vertices = Vec::new();
+		assert!(triangles(&ribbon, Vec3::Z * 20.0, &mut vertices).is_some());
+		assert_eq!(vertices.len(), 12);
+		// Both strips run along X. Each pair of corners must stay across that axis.
+		for (segment, (start, end)) in vertices.chunks_exact(6).zip([(0.0, 2.0), (2.0, 6.0)]) {
+			for (vertex, x) in segment.iter().zip([start, start, end, start, end, end]) {
+				assert!((vertex.position[0] - x).abs() < 1e-5, "{:?}", vertex.position);
+			}
+		}
 	}
 
 	/// WidthScale above 1 draws the attachments' own width (a client's trails at 1.5, 2 and 4 alike);
