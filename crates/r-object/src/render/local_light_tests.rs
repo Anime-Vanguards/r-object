@@ -1,5 +1,5 @@
-//! Local lights against Studio recordings taken through the public API (studio-harness, Studio 0.751.630): the scenes
-//! are rebuilt here from the recording's own script and read at the recording's camera.
+//! Local lights against Studio recordings taken through the public API (studio-harness, Studio 0.751.630) and the scene
+//! board (studio-automation, Studio 0.751.0.7511587).
 
 use super::fixture_state::{FixtureState, file_uri};
 use super::*;
@@ -139,4 +139,54 @@ fn a_spot_light_s_shadow_softens_in_steps_by_the_box_round_its_cone() {
 			assert!((spread / studio - 1.0).abs() < 0.08, "Angle {angle} at {size}: {spread} times as wide as up close, Studio {studio}");
 		}
 	}
+}
+
+/// A lamp facing down over an otherwise dark floor. The cone tests isolate its light in a close view.
+fn cone_floor(kind: LightKind, angle: f32, height: f32) -> Scene {
+	let floor = PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(24.0, 1.0, 24.0), color: [204; 3], material: 272, ..Default::default() };
+	let mut scene = super::docs_light_tests::scene(&[floor], &[], vec![]);
+	scene.lights.push(crate::scene::Light {
+		path: "Lamp".into(),
+		kind,
+		cframe: Affine3A::from_translation(Vec3::Y * height),
+		part_size: Vec3::new(4.0, 0.4, 4.0),
+		color: Vec3::ONE,
+		brightness: 3.0,
+		range: 12.0,
+		angle,
+		face: 4,
+		shadows: false,
+		placed: false,
+	});
+	scene
+}
+
+/// lights/surface-angle-90 and surface-face-Bottom: the cone starts 0.01 studs behind the face. Two points
+/// at the same slope from that plane see the same light. Both are inside the Range plateau and the face is
+/// large enough to bring the diffuse cosine to one at both points.
+#[test]
+fn a_surface_light_opens_just_behind_its_face() {
+	let views = Views::new();
+	let level = |height: f32, beyond: f32| {
+		let scene = cone_floor(LightKind::Surface, 90.0, height);
+		let at = Vec3::new(2.0 + beyond, 0.0, 0.0);
+		views.level(&scene, at + Vec3::new(0.0, 0.3, 0.2), at)
+	};
+	// Bottom faces 0.49 and 4.99 studs up, points 0.85 times the emitting depth past the edge.
+	let near = level(0.69, 0.425);
+	let far = level(5.19, 4.25);
+	assert!(far > 0.0 && (near - far).abs() <= 2.0, "near {near}, far {far}");
+}
+
+/// lights/spot-angle-0: at 5 studs the six lit floor pixels in both takes include one 0.025 studs from
+/// the axis (red 237) and one 0.059 away (104). At 0.073 the floor is as dark as in lights/disabled.
+#[test]
+fn a_zero_angle_spot_light_still_has_a_narrow_cone() {
+	let views = Views::new();
+	let scene = cone_floor(LightKind::Spot, 0.0, 5.0);
+	let [centre, rim, outside, dark] = [0.025, 0.059, 0.073, 0.15].map(|x| {
+		let at = Vec3::X * x;
+		views.level(&scene, at + Vec3::new(0.0, 0.3, 0.2), at)
+	});
+	assert!(centre > rim && rim > outside && outside == dark, "centre {centre}, rim {rim}, outside {outside}, dark {dark}");
 }
