@@ -179,3 +179,24 @@ fn the_rays_of_a_sun_past_the_view_s_edge_are_as_strong_as_studio_s() {
 	}
 	assert!(off.is_empty(), "{off:#?}");
 }
+
+/// How far the light of what lies beside a Neon plate glows into it: a red 4 x 0.2 x 4 Neon plate on a green floor under the sun
+/// alone (ClockTime 14.5, Brightness 3), from 14 studs up in a 1004 x 624 view. The green levels down the picture's middle column,
+/// from the plate's far edge in and up to its near edge, read from Studio 0.751.0.7511598 in Edit mode at quality level 21 through
+/// its public API. With every channel weighed by a texel's brightest one (bloom.wgsl `weights`) they were 2 to 5 levels higher.
+#[test]
+fn what_lies_beside_neon_glows_into_it_as_the_clients() {
+	let post = Post::new();
+	let mut model = ModelBuilder::new("Glow");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(64.0, 1.0, 64.0), color: [0, 255, 0], material: 272, ..Default::default() });
+	model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::Y * 0.1), size: Vec3::new(4.0, 0.2, 4.0), color: [255, 0, 0], material: 288, cast_shadow: false, ..Default::default() });
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = Environment { clock_time: 14.5, geographic_latitude: 38.0, brightness: 3.0, shadow_softness: 0.2, global_shadows: true, ..flat(0.0) };
+	let camera = CameraSpec::LookAt { eye: [0.0, 14.0, 3.0], target: [0.0; 3], fov: 55.2483 };
+	let view = ViewRequest { width: 1004, height: 624, camera, background: Background::Color([0.0; 3]), ..Default::default() };
+	let (images, _) = post.renderer.render(&scene, std::slice::from_ref(&view)).expect("a render");
+	let green = |rows: [usize; 6]| rows.map(|row| images[0].rgba[(row * 1004 + 502) * 4 + 1]);
+	let (far, near) = (green([230, 231, 232, 233, 234, 235]), green([390, 391, 392, 393, 394, 395]));
+	let off = |shown: [u8; 6], client: [u8; 6]| shown.iter().zip(client).map(|(shown, client)| shown.abs_diff(client)).max().unwrap();
+	assert!(off(far, [63, 64, 36, 19, 18, 17]) <= 2 && off(near, [9, 12, 14, 33, 63, 64]) <= 2, "far edge {far:?}, near edge {near:?}");
+}
