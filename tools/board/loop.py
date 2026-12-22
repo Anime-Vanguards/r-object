@@ -958,7 +958,8 @@ def report(was, rows, errors, again, cls, term, top):
 		print(f"  {len(fuller)} still match with a fuller tile: " + ", ".join(f"{was[k]['scene']} {was[k]['tile'][0]} -> {rows[k]['tile'][0]}/{rows[k]['tile'][1]:g}" for k in fuller[:3]))
 	steps = sorted((weight(rows[k]) - weight(was[k]), k) for k in still)
 	print(f"{(cls or 'all classes') + (f' ({term})' if term else '')}, by scene: {sum(s < 0 for s, _ in steps)} have fewer pixels, {sum(s > 0 for s, _ in steps)} more, {sum(s == 0 for s, _ in steps)} as many")
-	for title, some in (("most fewer", [s for s in steps[:top] if s[0] < 0]), ("most more", [s for s in reversed(steps[-top:]) if s[0] > 0])):
+	named = [s for s in steps if was[s[1]]["half"] == "fit"]  # (the check half's scenes are not for looking at)
+	for title, some in (("fell most, fit half", [s for s in named[:top] if s[0] < 0]), ("rose most, fit half", [s for s in reversed(named[-top:]) if s[0] > 0])):
 		if some:
 			print(f"  {title}: " + ", ".join(f"{was[k]['scene']} {weight(was[k])} -> {weight(rows[k])}" for _, k in some))
 	if again:
