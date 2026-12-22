@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>r-object in a page</title>
+<style>
+	html, body { margin: 0; height: 100%; background: #15171a; color: #e8e8e8; font: 14px/1.4 system-ui, sans-serif; }
+	canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+	#bar { position: fixed; inset: 12px auto auto 12px; padding: 8px 12px; background: #000a; border-radius: 8px; }
+	#words { white-space: pre-line; }
+</style>
+<canvas id="view"></canvas>
+<div id="bar"><input id="file" type="file" accept=".rbxm,.rbxmx,.rbxl,.rbxlx" aria-label="Model file"><div id="words" role="status">Starting</div></div>
+<script type="module">
+	import init, { Viewer, asset_id } from "./pkg/r_object_web.js";
+
+	// ?model=<file>, ?quality=<1-21>, ?assets=<folder with a file per asset id>, ?spin, ?scale=<canvas pixels per CSS pixel>
+	const asked = new URLSearchParams(location.search);
+	const canvas = document.getElementById("view");
+	const words = document.getElementById("words");
+	const assets = asked.get("assets") ?? "assets";
+	const say = (text) => { words.textContent = text; };
+
+	const size = () => {
+		const scale = Number(asked.get("scale")) || devicePixelRatio;
+		return [Math.max(1, Math.round(canvas.clientWidth * scale)), Math.max(1, Math.round(canvas.clientHeight * scale))];
+	};
+
+	async function show(viewer, bytes) {
+		viewer.load(new Uint8Array(bytes));
+		const missing = [];
+		for (let wanted = viewer.wanted(); wanted.length; wanted = viewer.wanted()) {
+			await Promise.all(wanted.map(async (uri) => {
+				const id = asset_id(uri);
+				const got = id && await fetch(`${assets}/${id}`).catch(() => null);
+				if (got?.ok) viewer.provide(uri, new Uint8Array(await got.arrayBuffer()));
+				else missing.push(uri);
+			}));
+		}
+		return missing;
+	}
+
+	async function main() {
+		if (!navigator.gpu) throw new Error("This browser has no WebGPU");
+		await init();
+		[canvas.width, canvas.height] = size();
+		const viewer = await Viewer.create(canvas);
+		if (asked.has("quality")) viewer.set_quality(Number(asked.get("quality")));
+		let missing = [], loaded = false, failed = false;
+		const open = async (bytes) => {
+			loaded = false;
+			missing = await show(viewer, bytes);
+			say("Compiling shaders");
+			await viewer.ready;
+			[loaded, failed] = [true, false];
+		};
+
+		canvas.addEventListener("pointerdown", (event) => canvas.setPointerCapture(event.pointerId));
+		canvas.addEventListener("pointermove", (event) => {
+			if (!event.buttons) return;
+			if (event.buttons & 1 && !event.shiftKey) viewer.turn(-event.movementX * 0.4, event.movementY * 0.4);
+			else viewer.pan(-event.movementX / canvas.clientHeight, event.movementY / canvas.clientHeight);
+		});
+		canvas.addEventListener("wheel", (event) => { event.preventDefault(); viewer.zoom(Math.exp(event.deltaY * 0.001)); }, { passive: false });
+		canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+		document.getElementById("file").addEventListener("change", async (event) => {
+			const [file] = event.target.files;
+			if (file) await open(await file.arrayBuffer()).catch((error) => say(error.message));
+		});
+
+		let frames = 0, since = performance.now(), busy = 0;
+		const frame = (now) => {
+			requestAnimationFrame(frame);
+			if (!loaded || failed) return;
+			if (asked.has("spin")) viewer.turn(0.5, 0);
+			viewer.resize(...size());
+			const began = performance.now();
+			try {
+				viewer.draw();
+			} catch (error) {
+				failed = true;
+				say(error.message);
+				return;
+			}
+			busy += performance.now() - began;
+			frames++;
+			if (now - since >= 1000) {
+				const stats = JSON.parse(viewer.stats);
+				say(`${(frames * 1000 / (now - since)).toFixed(0)} fps, ${(busy / frames).toFixed(1)} ms of script a frame\n${stats.parts} parts, ${stats.triangles} triangles, ${stats.draws} draws${missing.length ? `\n${missing.length} assets not found` : ""}`);
+				[frames, since, busy] = [0, now, 0];
+			}
+		};
+		requestAnimationFrame(frame);
+		// (for a test that drives the page)
+		globalThis.viewer = viewer;
+		say("Choose a model file");
+		if (asked.has("model")) {
+			const got = await fetch(asked.get("model"));
+			if (!got.ok) throw new Error(`${asked.get("model")}: ${got.status}`);
+			await open(await got.arrayBuffer());
+		}
+	}
+	main().catch((error) => { console.error(error); say(error.message); });
+</script>
+</html>

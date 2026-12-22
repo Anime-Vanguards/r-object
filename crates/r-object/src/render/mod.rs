@@ -3257,6 +3257,47 @@ impl DrawFamilies {
 	}
 }
 
+/// What [`Renderer::make_pipelines_apart`] makes: the slowest first, as they are what a first frame waits for.
+fn keys_apart(scene: Option<&Scene>, samples: u32) -> Vec<Key> {
+	let Some(scene) = scene else {
+		return vec![
+			Key::Opaque(samples, false),
+			Key::Sky(samples),
+			Key::Resolve,
+			Key::SunDepth,
+			Key::SunDepthFront,
+			Key::SunMoments,
+			Key::SunMomentsArray,
+			Key::SunBlur,
+			Key::SceneDepth(false),
+			if samples > 1 { Key::AoPrepassSamples(false) } else { Key::AoPrepass(false) },
+			Key::AoResolve,
+			Key::AoHalf,
+			Key::Ao,
+			Key::AoBlur,
+			Key::AoUp,
+			Key::BloomExtract,
+			Key::BloomDown,
+			Key::BloomUp,
+		];
+	};
+	let mut keys = Vec::new();
+	for part in scene.parts.iter().filter(|part| !part.shadow_only) {
+		let side = part.double_sided;
+		if part.transparency >= 1.0 {
+			// (its decals show all the same)
+		} else if part.transparency > 0.0 {
+			keys.push(if part.material == materials::GLASS { Key::Glass(samples, side) } else { Key::Transparent(samples, side) });
+		} else if side {
+			keys.extend([Key::Opaque(samples, true), Key::SceneDepth(true), if samples > 1 { Key::AoPrepassSamples(true) } else { Key::AoPrepass(true) }]);
+		}
+		if !part.decals.is_empty() {
+			keys.push(Key::Decal(samples, part.skeleton.is_some()));
+		}
+	}
+	keys
+}
+
 /// A blended draw: a transparent part, a beam, a trail, an emitter's particles, a legacy effect's or a GUI.
 enum Blended<'a> {
 	Part(&'a DrawItem),
@@ -4680,6 +4721,20 @@ impl Renderer {
 				refuse_room: Default::default(),
 			}),
 		})
+	}
+
+	/// Makes the pipelines a view as `request` draws with, in a set of its own that is dropped again: what any model's view
+	/// needs, or with a `scene` what its parts need beyond that. For a program that can have its driver compile them apart
+	/// from a frame and find them again by what they are (r-object-web, in a browser); this renderer still makes its own,
+	/// the first time a view draws with each.
+	pub fn make_pipelines_apart(&self, scene: Option<&Scene>, request: &ViewRequest) {
+		let pipelines = Pipelines::new(&self.gpu.device, self.gpu.pipeline_cache.as_ref(), Default::default(), self.gpu.bindless_texture_capacity());
+		for key in keys_apart(scene, view_samples(request, self.two_samples)) {
+			pipelines.get(key);
+		}
+		if scene.is_none() {
+			pipelines.ao_history(&self.gpu.device);
+		}
 	}
 
 	/// Pre-compiles the pipelines a live view draws with on up to eight worker threads in parallel,
@@ -15913,6 +15968,32 @@ mod pipeline_tests {
 		assert!(renderer.pipelines.is_made(Key::Transparent(samples, false)) || renderer.pipelines.is_made(Key::Transparent(samples, true)), "{:?}", renderer.pipelines.made_keys());
 		assert!(made() > count);
 	}
+
+	/// What is made apart is what a live view of plain, Glass and see-through parts draws with, and leaves the renderer's own
+	/// pipelines and their count alone.
+	#[test]
+	fn pipelines_made_apart_are_those_a_live_view_draws_with() {
+		let state = FixtureState::new("pipelines-apart");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu.clone(), assets).expect("a renderer");
+		let mut model = crate::scene::build::ModelBuilder::new("Parts");
+		for (index, (material, transparency)) in [(materials::PLASTIC, 0.0), (materials::GLASS, 0.5), (materials::PLASTIC, 0.5)].into_iter().enumerate() {
+			model.part(&crate::scene::build::PartSpec { name: format!("Part{index}"), size: glam::Vec3::splat(3.0), cframe: glam::Affine3A::from_translation(glam::Vec3::X * 4.0 * index as f32), material, transparency, ..Default::default() });
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let view = ViewRequest { width: 320, height: 180, camera: CameraSpec::LookAt { eye: [12.0, 10.0, -12.0], target: [4.0, 0.0, 0.0], fov: 70.0 }, texture: true, ..Default::default() };
+		renderer.make_pipelines_apart(None, &view);
+		renderer.make_pipelines_apart(Some(&scene), &view);
+		assert_eq!((gpu.pipelines_made.load(std::sync::atomic::Ordering::Acquire), renderer.pipelines.made_keys()), (0, Vec::new()));
+		let samples = view_samples(&view, renderer.two_samples);
+		let apart: Vec<Key> = [None, Some(&scene)].into_iter().flat_map(|scene| keys_apart(scene, samples)).collect();
+		renderer.render_kept(&scene, &[view], &ClipKept::new()).unwrap();
+		let missed: Vec<Key> = renderer.pipelines.made_keys().into_iter().filter(|key| !apart.contains(key)).collect();
+		assert!(missed.is_empty(), "drawn with and not made apart: {missed:?}");
+		assert!(apart.contains(&Key::Glass(samples, false)) && apart.contains(&Key::Transparent(samples, false)), "{apart:?}");
+	}
+
 	/// A clip's frames leave the pipelines they made to the clip's end: the driver's cache is asked for once,
 	/// at [`Renderer::save_clip_pipelines`], not after each frame that made one.
 	#[test]

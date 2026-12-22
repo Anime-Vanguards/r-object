@@ -24,6 +24,7 @@ entry and its only executable, stored with Unix mode 0755.
 | Linux x86_64 | `ubuntu-22.04` | glibc 2.35 or later |
 | macOS arm64 | `macos-15` | renders through Metal and reads built-in content from `RobloxStudio.app` |
 | Android arm64 | none: built from source | Vulkan; draws with the lean mobile shaders, close to but not the same as the other platforms ([rendering.md](rendering.md#choices-of-our-own)) |
+| Web (wasm32) | none: built from source | WebGPU; a module that draws on a page's canvas, not the command line ([web.md](web.md)) |
 
 Android and other architectures have no release job. An Android build cross-compiles with the NDK's clang
 (API 30 here, for Android 11):

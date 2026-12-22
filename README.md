@@ -91,6 +91,7 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 | [docs/scene.md](docs/scene.md) | `r-object scene`: edit, render and pick in one offline session over JSON lines |
 | [docs/viewport-worker.md](docs/viewport-worker.md) | `r-object viewport-worker`: persistent 3D worker and JSON protocol for `ViewportFrame`s |
 | [docs/assets.md](docs/assets.md) | Asset downloads, Open Cloud API keys, account broker, GPU texture caches, shared content store, and disk management |
+| [docs/web.md](docs/web.md) | r-object in a web page: the WebGPU viewer, its build, assets and limits |
 | [docs/parity.md](docs/parity.md) | Measuring parity against Studio: capture place, comparisons, calibration experiments |
 | [docs/rendering.md](docs/rendering.md) | Renderer internals: scene extraction, color pipeline, lighting, shadows, sky, clouds, post effects, GUIs |
 | [docs/materials.md](docs/materials.md) | Built-in materials (2022 & pre-2022), SurfaceAppearance, MaterialVariants, Neon, Glass, ForceField, decals, characters |

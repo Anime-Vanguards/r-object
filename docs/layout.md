@@ -10,6 +10,7 @@ This page maps out the crates, tools, and directories in `r-object`.
   - `viewport.rs`: the `r-object viewport-worker` JSON protocol for `ViewportFrame` rendering.
   - `studio/`: the Studio parity harness and calibration experiments.
 - **`crates/r-object/examples/tools`** — Diagnostic and probe utilities (scans, dumps, one-off renders) grouped into a single example binary so Cargo compiles and links them once instead of once per tool. Run `cargo run -p r-object --release --example tools` to list available tools, or pass `-- <tool> [args]` to run one. To add a tool, create a file with a `pub fn main()` reading `std::env::args()` and register it in `main.rs`.
+- **`crates/r-object-web`** — The renderer as a WebAssembly module that draws on a page's canvas with WebGPU, with a demo page ([web.md](web.md)). It is a workspace of its own, outside the root one.
 - **`crates/r-object-mesh`** — Roblox mesh decoder covering FileMesh versions 1.00–7.00 (including Draco-compressed meshes) and union mesh data.
 - **`crates/r-object-image`** — Texture decoder supporting PNG, JPEG, WebP, GIF, BMP, TGA, DDS, and KTX2 (with zstd and BCn block compression).
 - **`crates/r-object-assets`** — Content URI resolution (`rbxasset://`, `rbxassetid://`, asset URLs, local files), HTTP downloads, the disk cache and shared content store, Roblox install detection, and authentication ([assets.md](assets.md)).

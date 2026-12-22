@@ -1,0 +1,20 @@
+[package]
+name = "zstd"
+description = "The part of the zstd crate's API that r-object's browser build calls, over ruzstd"
+version = "0.13.3"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+# The features r-object and rbx_binary name, all of which are always on here
+[features]
+default = []
+arrays = []
+legacy = []
+zdict_builder = []
+
+[dependencies]
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+
+[dev-dependencies]
+ruzstd = "0.9.1"

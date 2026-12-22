@@ -1,0 +1,47 @@
+[package]
+name = "r-object-web"
+description = "r-object's renderer in a web page: WebAssembly, drawing with the browser's WebGPU"
+version = "0.34.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/Anime-Vanguards/r-object"
+publish = false
+
+# A workspace of its own: [patch] and the profile below apply to the browser build alone, never to r-object's
+[workspace]
+members = ["zstd"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+r-object = { path = "../r-object" }
+anyhow = "1.0.100"
+serde_json = "1.0.145"
+glam = "0.30"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "console"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "wgsl"] }
+
+# The zstd crate compiles C, which needs a clang for wasm32. This one has the calls r-object, its crates and rbx_binary make,
+# answered by ruzstd, which is Rust alone (MIT).
+[patch.crates-io]
+zstd = { path = "zstd" }
+
+[profile.release]
+# (one unit, or link-time optimisation over all of it, keeps one core at it for over ten minutes)
+opt-level = 3
+lto = "off"
+codegen-units = 16
+panic = "abort"
+strip = "debuginfo"
+
+# While working on the port: builds in a fraction of the time, draws slower
+[profile.iter]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+incremental = true
