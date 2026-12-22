@@ -1282,14 +1282,12 @@ fn analyze_gui_2d(dom: &WeakDom, root: Ref, allow_solid_fill: bool, allow_scale_
 		return (Some([0, 0, 0, 0]), false);
 	}
 	// Check for a single full-canvas solid-fill Frame (e.g. fullscreen fade Transition.LOADING).
-	if allow_solid_fill && visible.len() == 1 {
-		if let Some(inst) = dom.get_by_ref(visible[0]) {
-			let bg_t = props::f32(inst, "BackgroundTransparency", 0.0);
-			if inst.class == "Frame" && (0.0..1.0).contains(&bg_t) && fills_parent(inst) && !has_ui_component(dom, visible[0]) {
-				let c = props::color(inst, "BackgroundColor3", glam::Vec3::new(163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0));
-				let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-				return (Some([byte(c.x), byte(c.y), byte(c.z), byte(1.0 - bg_t)]), false);
-			}
+	if allow_solid_fill && visible.len() == 1 && let Some(inst) = dom.get_by_ref(visible[0]) {
+		let bg_t = props::f32(inst, "BackgroundTransparency", 0.0);
+		if inst.class == "Frame" && (0.0..1.0).contains(&bg_t) && fills_parent(inst) && !has_ui_component(dom, visible[0]) {
+			let c = props::color(inst, "BackgroundColor3", glam::Vec3::new(163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0));
+			let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+			return (Some([byte(c.x), byte(c.y), byte(c.z), byte(1.0 - bg_t)]), false);
 		}
 	}
 	// Check if a clipping BillboardGui is pure scale-only (Frame / Stretch ImageLabel, zero pixel offsets).
