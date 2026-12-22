@@ -328,8 +328,8 @@ fn surface_light_own_face() -> bool {
 const SURFACE_LIGHT_ON_FACE: f32 = 1e-3;
 
 // How far behind its face, in studs, a SurfaceLight shines from. On a floor 0.25, 0.5 and 1 stud under faces of 0.3 and 1.2 studs, Angle 90 and 180,
-// Studio (0.751, quality 21) is up to 7.8 of 255 brighter in the light's fall than a light shining from the face itself; each of the five scenes asks
-// for 0.0093 to 0.0102 studs, whatever its height, size and Angle. Floors 2.35 and 4.85 studs under one agree (nine scenes, Angle 30 to 150).
+// Studio (0.751.0.7511598, quality 21: behind-*) is up to 9 of 255 brighter in the light's fall than a light shining from the face itself; each of the
+// five scenes asks for 0.0100 to 0.0105 studs. Ten scenes no fit saw, floors 2.35 and 4.85 studs under one at Angle 30 to 180 (cone-surface-*), agree.
 const SURFACE_LIGHT_BEHIND: f32 = 0.01;
 
 // What one light brings to a surface point before the surface's own shading: `voxels`, what its voxels give the
@@ -379,9 +379,12 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		source += light.up.xyz * clamp(across.y, -light.up.w, light.up.w);
 		source -= light.direction.xyz * SURFACE_LIGHT_BEHIND;
 		straight = abs(across.x) <= light.right.w && abs(across.y) <= light.up.w && dot(offset, light.direction.xyz) > 0.0;
-		// its own face takes the light whole and from behind, where the light shines from: no highlight, and Fresnel's loss as for a light far
-		// under a wrapped surface (Studio, 0.751, quality 21: a plate of 0.8 grey reads 187, 184 and 181 along its lit face, where a light before
-		// it gave 203, 204 and 206). A Roblox client lights it (0.747, the scene board's lights/surface-face-Top: a grey plate's face 231 under its own light of Brightness
+		// its own face takes the light whole and from behind, where the light shines from, with Fresnel's loss as for a light far under a wrapped
+		// surface (Studio 0.751.0.7511598, quality 21: along the lit face of a plate of 0.8 grey SmoothPlastic, seen 23 to 31 degrees off straight on,
+		// 187, 184 and 181, where a light before it gave 203, 204 and 206 and this gives 190, 188 and 186: lip-surface). Not drawn: the highlight
+		// Studio has there seen straight on, in the middle of the face 158 on that grey, 154 on 0.5 grey and 237 on Plastic, 142, 82 and 157 here
+		// (own-front, own-front-grey, own-front-plastic).
+		// That a Roblox client lights the face at all is from older recordings (0.747, the scene board's lights/surface-face-Top: a grey plate's face 231 under its own light of Brightness
 		// 3, where r-object drew it 3; lighting-style/night-*-Realistic: a wall green-yellow under its green SurfaceLight and
 		// an orange lamp, orange in r-object), whatever its Angle, Shadows, Range or Brightness (notes/render.md "Local
 		// lights"), where the face's nearest point is the point itself and left the light no direction. Its shadow and

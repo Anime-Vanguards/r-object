@@ -202,6 +202,8 @@ mod mobile_tests;
 #[cfg(test)]
 mod local_light_tests;
 #[cfg(test)]
+mod surface_light_tests;
+#[cfg(test)]
 mod sun_shadow_tests;
 #[cfg(test)]
 mod surface_rule_tests;

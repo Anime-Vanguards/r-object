@@ -6,13 +6,13 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::Color3;
 
-struct Views {
+pub(super) struct Views {
 	renderer: Renderer,
 	state: std::path::PathBuf,
 }
 
 impl Views {
-	fn new() -> Self {
+	pub(super) fn new() -> Self {
 		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		let state = std::env::temp_dir().join(format!("r-object-local-light-test-{}-{id}", std::process::id()));
@@ -23,7 +23,7 @@ impl Views {
 	}
 
 	/// A Sky of one colour of the test's own (no Roblox install needed), no sun or moon drawn
-	fn sky(&self) -> crate::scene::environment::Sky {
+	pub(super) fn sky(&self) -> crate::scene::environment::Sky {
 		let path = self.state.join("sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
 		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
@@ -31,7 +31,7 @@ impl Views {
 	}
 
 	/// The mean level (0-255) of the pixels round `point` seen from `eye`, in a view a degree wide
-	fn level(&self, scene: &Scene, eye: Vec3, point: Vec3) -> f32 {
+	pub(super) fn level(&self, scene: &Scene, eye: Vec3, point: Vec3) -> f32 {
 		let view = ViewRequest { width: 8, height: 8, camera: CameraSpec::LookAt { eye: eye.to_array(), target: point.to_array(), fov: 0.2 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
 		let (images, _) = self.renderer.render(scene, &[view]).unwrap();
 		let image = &images[0];
@@ -147,63 +147,4 @@ fn a_spot_light_s_shadow_softens_in_steps_by_the_box_round_its_cone() {
 			assert!((spread / studio - 1.0).abs() < 0.08, "Angle {angle} at {size}: {spread} times as wide as up close, Studio {studio}");
 		}
 	}
-}
-
-/// A night with a little ambient light, a floor of 0.8 grey SmoothPlastic with its top at 0, and `add`'s parts
-fn on_a_floor(views: &Views, add: impl FnOnce(&mut ModelBuilder)) -> Scene {
-	let mut model = ModelBuilder::new("Floor");
-	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(64.0, 1.0, 64.0), color: [204; 3], material: 272, ..Default::default() });
-	add(&mut model);
-	let mut scene = crate::scene::extract::extract(&model.into_document());
-	let environment = &mut scene.environment;
-	// (a little brighter than the recordings' 0.02 and 0.05, for the night sky that lights them and this black one does not)
-	(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::splat(0.086), Vec3::splat(0.086), 0.0);
-	(environment.environment_diffuse_scale, environment.environment_specular_scale) = (1.0, 1.0);
-	(environment.clock_time, environment.global_shadows) = (0.0, true);
-	environment.sky = Some(views.sky());
-	scene
-}
-
-/// A SurfaceLight of Brightness 1, Range 14 and no Shadows on `face` (NormalId: Back 2, Bottom 4)
-fn surface_light(face: u32, angle: f32) -> InstanceBuilder {
-	InstanceBuilder::new("SurfaceLight").with_property("Face", rbx_dom_weak::types::Enum::from_u32(face)).with_property("Angle", angle).with_property("Range", 14.0f32).with_property("Brightness", 1.0f32).with_property("Shadows", false)
-}
-
-/// A SurfaceLight shines from 0.01 studs behind its face (lights.wgsl SURFACE_LIGHT_BEHIND): a face of 0.3 studs, Angle 90, a quarter of a stud
-/// over the floor lights the floor 0.3 and 0.35 studs from under its middle at 146 and 88 of 255 in Studio (0.751, quality 21), where
-/// r-object drew 140 and 80 shining from the face itself (this darker night takes up to 4 off each).
-#[test]
-fn a_surface_light_shines_from_a_little_behind_its_face() {
-	let views = Views::new();
-	let scene = on_a_floor(&views, |model| {
-		let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.4, 0.0)), size: Vec3::splat(0.3), transparency: 1.0, cast_shadow: false, ..Default::default() });
-		model.child(lamp, surface_light(4, 90.0));
-	});
-	for (out, studio) in [(0.3f32, 145.6f32), (0.35, 88.4)] {
-		// (the pool of a square face is no circle: the mean of sixteen ways round)
-		let ring: f32 = (0..16).map(|step| (step as f32 + 0.5) * std::f32::consts::PI / 8.0).map(|turn| views.level(&scene, Vec3::new(0.01, 3.0, 0.0), Vec3::new(out * turn.cos(), 0.0, out * turn.sin()))).sum::<f32>() / 16.0;
-		assert!((ring - studio).abs() <= 5.5, "{out} studs out the floor is {ring}, Studio's {studio}");
-	}
-}
-
-/// A SurfaceLight's own face takes it from behind (lights.wgsl `local_light_share`): no highlight, and the more Fresnel's loss the straighter the
-/// face is seen. A plate of 0.8 grey, 4 x 1 x 3 studs, turned 25 degrees, reads 187, 184 and 181 along its lit face in Studio (0.751, quality 21)
-/// seen from (7, 6, 9), where r-object drew 203, 204 and 206 with the light before the face; what r-object is still brighter by, up to 4, grows
-/// with that loss.
-#[test]
-fn a_surface_light_lights_its_own_face_from_behind() {
-	let views = Views::new();
-	let scene = on_a_floor(&views, |model| {
-		let place = Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)) * Affine3A::from_rotation_y(25f32.to_radians());
-		let plate = model.part(&PartSpec { name: "Plate".into(), cframe: place, size: Vec3::new(4.0, 1.0, 3.0), color: [204; 3], material: 272, ..Default::default() });
-		model.child(plate, surface_light(2, 90.0).with_property("Range", 8.0f32));
-	});
-	let eye = Vec3::new(7.0, 6.0, 9.0);
-	for (point, studio) in [(Vec3::new(-0.726, 2.0, 1.993), 187.4), (Vec3::new(0.634, 2.0, 1.359), 183.9), (Vec3::new(1.993, 2.0, 0.726), 181.0)] {
-		let level = views.level(&scene, eye, point);
-		assert!((level - studio).abs() <= 5.0, "the face at {point} is {level}, Studio's {studio}");
-	}
-	// its sides, behind the face's plane, stay dark
-	let side = views.level(&scene, eye, Vec3::new(1.812, 2.0, -0.845) + Vec3::new(0.0, 0.2, 0.0));
-	assert!(side < 15.0, "the plate's side is {side}");
 }
