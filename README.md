@@ -102,7 +102,7 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 `r-object` is used daily in production workflows by its maintainers, with Windows (MSVC) as the primary development platform. Prebuilt releases cover Windows `x86_64`, Linux `x86_64`, and macOS `arm64`. It is not published on crates.io, and CLI flags, job JSON schemas, and the fields of a render's [`summary.json`](docs/render.md#output-files-and-pixel-ids) may evolve between commits.
 
 Current limitations:
-- **No smooth terrain or water:** `Workspace.Terrain` geometry, water, and grass are skipped. Only Terrain `Clouds` are rendered.
+- **Terrain in place files** uses the undocumented `SmoothGrid` format, which r-object skips. [Scripted and recorded Terrain](docs/terrain.md) renders with smooth surfaces, water and grass. `Terrain.Clouds` render independently.
 - **No layered clothing fitting:** `WrapLayer` and `WrapTarget` meshes render as their raw authored geometry rather than fitted to the character rig, and the render's warnings say so.
 - **Clouds:** Terrain `Clouds` are fitted to Studio's pictures, but the fine detail along their edges stays in one place where Studio moves it ([docs/rendering.md](docs/rendering.md#clouds)).
 - **Parts not in this repository:** this repository is published from the maintainers' internal one (see [CONTRIBUTING.md](CONTRIBUTING.md#how-pull-requests-are-merged)), which keeps a few parts back:

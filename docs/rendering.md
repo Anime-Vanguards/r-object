@@ -15,7 +15,9 @@ Core modules: `crates/r-object/src/scene/` (loading and extraction), `crates/r-o
 
 **Rendered:** All primitive shapes (including Studs and surface types, and the pins and discs of `Hinge`, `Motor` and `SteppingMotor` surfaces), `MeshPart`s, `SpecialMesh`es, unions, 2022 and pre-2022 materials with `MaterialVariant`s, `SurfaceAppearance`, `Decal`s, `Texture`s, `Neon`, `ForceField`, transparency, `Glass`, `ParticleEmitter`s, `Beam`s, `Trail`s, legacy effects (`Fire`, `Smoke`, `Sparkles`, `ForceField` shield, `Explosion`), skinned meshes, R6/R15 characters (`BodyColors`, `Shirt`, `Pants`, `ShirtGraphic`, `CharacterMesh`), visible constraints (see below), `Highlight`s, `SelectionBox`es, `SelectionSphere`s and handle adornments (see below), `SurfaceGui`s / `BillboardGui`s / `ScreenGui`s (via `r-interface`), `ViewportFrame`s, local lights with shadows, sun shadows, voxel light grid, SSAO, skybox (sun, moon & stars), `Atmosphere`, fog, `Terrain.Clouds`, bloom, `ColorCorrection`, `ColorGrading`, `Blur`, `DepthOfField`, and `SunRays`.
 
-**Not rendered:** `Workspace.Terrain` smooth terrain, water, and grass. Layered clothing renders as its raw authored mesh rather than fitted to the character, and the render's `warnings` say so in one line.
+**[Terrain](terrain.md)** from scripts, recorded `RVoxels` and live voxel updates renders as smooth surfaces with water and grass. r-object skips the undocumented `SmoothGrid` data in place files and reports a warning. `Terrain.Clouds` can render without voxels.
+
+**Layered clothing** keeps its original mesh shape. The renderer warns when it cannot fit the clothing to the character.
 
 **Adornments:** drawn in their colour without light, after Roblox's documentation:
 
