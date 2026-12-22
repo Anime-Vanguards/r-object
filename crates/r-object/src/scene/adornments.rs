@@ -250,6 +250,35 @@ fn spike(sides: u32, turned: f32, open: bool) -> Geometry {
 	shape.geometry()
 }
 
+/// The unlit sphere handle has 18 sides around Z and nine steps from pole to pole. In adorn-sphere-front
+/// (Studio 0.751.0.7511587) the projected corners are 230.81 pixels from the centre, the flats 227.30.
+/// The same radius scale gives the rim in SphereHandleAdornment-offset-rotated and the exposed caps
+/// where the sphere meets its block in audit-adornments.
+static SPHERE_HANDLE: LazyLock<Geometry> = LazyLock::new(|| {
+	const SIDES: u32 = 18;
+	const STEPS: u32 = SIDES / 2;
+	const RADIUS: f32 = 0.5 * 1.01589;
+	let mut shape = Shape::new(&[5, SIDES, RADIUS.to_bits()]);
+	let at = |side: u32, step: u32| {
+		let turn = std::f32::consts::TAU * (side % SIDES) as f32 / SIDES as f32;
+		let (r, z) = (std::f32::consts::PI * step as f32 / STEPS as f32).sin_cos();
+		around(turn, r * RADIUS, z * RADIUS)
+	};
+	for side in 0..SIDES {
+		let rim = |step| [at(side, step), at(side + 1, step)];
+		let [a, b] = rim(1);
+		shape.face(&[Vec3::Z * RADIUS, a, b], Vec3::Z);
+		for step in 1..STEPS - 1 {
+			let [a, b] = rim(step);
+			let [c, d] = rim(step + 1);
+			shape.face(&[a, c, d, b], a + d);
+		}
+		let [a, b] = rim(STEPS - 1);
+		shape.face(&[Vec3::NEG_Z * RADIUS, b, a], Vec3::NEG_Z);
+	}
+	shape.geometry()
+});
+
 /// A SelectionSphere's outline: the side of a ball one stud across that faces +Z, less a cap of `hole` radians round +Z, in a box one
 /// stud deep. The vertex shader turns +Z to the camera, so the ball's surface shows round its rim, hidden where its adornee covers it.
 fn ring(hole: f32) -> Geometry {
@@ -461,7 +490,8 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 				"BoxHandleAdornment" => pieces.piece(at, props::vec3(instance, "Size", Vec3::ONE), Geometry::Block, color, transparency, bright),
 				"SphereHandleAdornment" => {
 					let radius = props::f32(instance, "Radius", 1.0);
-					pieces.piece(at, Vec3::splat(2.0 * radius), Geometry::Ball, color, transparency, bright);
+					let shape = if pieces.adorned.lit { Geometry::Ball } else { SPHERE_HANDLE.clone() };
+					pieces.piece(at, Vec3::splat(2.0 * radius), shape, color, transparency, bright);
 				}
 				"CylinderHandleAdornment" => {
 					let (radius, height) = (props::f32(instance, "Radius", 1.0), props::f32(instance, "Height", 1.0));
@@ -641,6 +671,108 @@ mod tests {
 
 	fn cframe(x: f32, y: f32, z: f32) -> CFrame {
 		CFrame::new(Vector3::new(x, y, z), Matrix3::identity())
+	}
+
+	#[test]
+	fn an_unlit_sphere_handle_projects_eighteen_sides_about_its_z_axis() {
+		let mut model = ModelBuilder::new("Adorned");
+		let target = model.part(&PartSpec::default());
+		let sphere = model.child(model.model, InstanceBuilder::new("SphereHandleAdornment").with_property("Radius", 2.0f32));
+		model.set(sphere, "Adornee", target);
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let part = scene.parts.iter().find(|part| super::is_piece(part)).unwrap();
+		let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("missing sphere handle mesh") };
+		// adorn-sphere-front, 720 pixels high at 30 degrees, 12 studs away. Check the corners and the flats.
+		let focal = 360.0 / 15.0f32.to_radians().tan();
+		for step in 0..36 {
+			let (y, x) = (step as f32 * 10.0).to_radians().sin_cos();
+			let reach = mesh.positions.iter().map(|&point| {
+				let p = Vec3::from(point) * part.size;
+				(x * p.x + y * p.y) * focal / (12.0 - p.z)
+			}).fold(0.0f32, f32::max);
+			let expected = if step % 2 == 0 { 230.81 } else { 227.30 };
+			assert!((reach - expected).abs() < 0.05, "step {step}: {reach}");
+		}
+	}
+
+	#[test]
+	fn an_unlit_sphere_handle_is_closed_and_faces_outwards() {
+		let Geometry::Collision { mesh, .. } = &*super::SPHERE_HANDLE else { panic!("missing sphere handle mesh") };
+		// Each flat face has its own vertices. Match edges by position across faces, including both poles and the seam.
+		let mut edges = std::collections::HashSet::new();
+		assert_eq!(mesh.indices.len(), 18 * (2 + 7 * 2) * 3);
+		for triangle in mesh.indices.as_chunks::<3>().0 {
+			let [a, b, c] = triangle.map(|i| Vec3::from(mesh.positions[i as usize]));
+			assert!((b - a).cross(c - a).dot(a) > 0.0, "inward or empty triangle {triangle:?}");
+			let [a, b, c] = [a, b, c].map(|p| p.to_array().map(f32::to_bits));
+			for edge in [(a, b), (b, c), (c, a)] {
+				assert!(edges.insert(edge), "duplicate edge at {triangle:?}");
+			}
+		}
+		assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))), "open sphere handle");
+	}
+
+	#[test]
+	fn only_unlit_sphere_handles_share_the_faceted_mesh() {
+		use rbx_dom_weak::types::Enum;
+
+		let Geometry::Collision { mesh: shared, key: shared_key, .. } = &*super::SPHERE_HANDLE else { panic!("missing sphere handle mesh") };
+		// Default with and without the legacy override, Shaded, XRay, XRayShaded and AlwaysOnTop.
+		for (shading, on_top, layer) in [(0, false, None), (0, true, Some(3)), (1, false, None), (2, false, Some(-1)), (3, false, Some(-1)), (4, false, Some(3))] {
+			let mut model = ModelBuilder::new("Adorned");
+			let target = model.part(&PartSpec::default());
+			let handle = model.child(model.model, InstanceBuilder::new("SphereHandleAdornment")
+				.with_property("Radius", if on_top { 2.0f32 } else { 1.0 })
+				.with_property("AlwaysOnTop", on_top)
+				.with_property("ZIndex", 3i32)
+				.with_property("Shading", Enum::from_u32(shading)));
+			model.set(handle, "Adornee", target);
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let part = scene.parts.iter().find(|part| super::is_piece(part)).unwrap();
+			let lit = matches!(shading, 1 | 3);
+			let adorned = part.adorned.unwrap();
+			assert_eq!((adorned.lit, adorned.on_top), (lit, layer), "Shading {shading}, AlwaysOnTop {on_top}");
+			if lit {
+				assert!(matches!(part.geometry, Geometry::Ball), "Shading {shading}");
+			} else {
+				let Geometry::Collision { mesh, key, .. } = &part.geometry else { panic!("missing mesh for Shading {shading}") };
+				assert!(std::sync::Arc::ptr_eq(mesh, shared) && key == shared_key, "Shading {shading}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_rotated_sphere_handle_covers_the_recorded_rim() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::cframe;
+		use glam::Vec2;
+
+		let mut model = ModelBuilder::new("Adorned");
+		let shift = Affine3A::from_translation(Vec3::Y * 1.5);
+		let target = model.part(&PartSpec { size: Vec3::splat(2.0), cframe: shift * Affine3A::from_rotation_y(25f32.to_radians()), ..Default::default() });
+		let offset = shift * Affine3A::from_rotation_y(45f32.to_radians()) * Affine3A::from_rotation_z(30f32.to_radians());
+		let handle = model.child(model.model, InstanceBuilder::new("SphereHandleAdornment").with_property("Radius", 1.5f32).with_property("CFrame", cframe(offset)));
+		model.set(handle, "Adornee", target);
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let part = scene.parts.iter().find(|part| super::is_piece(part)).unwrap();
+		let Geometry::Collision { mesh, .. } = &part.geometry else { panic!("missing sphere handle mesh") };
+		let camera = CameraSpec::LookAt { eye: [5.0, 4.0, 7.0], target: [0.0, 1.5, 0.0], fov: 50.0 }.place(None, 640, 360);
+		let projection = camera.view_projection(640.0 / 360.0);
+		let screen: Vec<_> = mesh.positions.iter().map(|&point| {
+			let p = projection.project_point3(part.cframe.transform_point3(Vec3::from(point) * part.size));
+			Vec2::new(320.0 * (1.0 + p.x), 180.0 * (1.0 - p.y))
+		}).collect();
+		// Screen Y increases downwards, so front faces wind clockwise.
+		let covered = |p: Vec2| mesh.indices.as_chunks::<3>().0.iter().any(|triangle| {
+			let [a, b, c] = triangle.map(|i| screen[i as usize] - p);
+			a.perp_dot(b) <= 0.0 && b.perp_dot(c) <= 0.0 && c.perp_dot(a) <= 0.0
+		});
+		// SphereHandleAdornment-offset-rotated, both automation takes of Studio 0.751.0.7511587. Above the cube the first pixel is
+		// solid (31, 223, 158), the second mixed with sky (91, 212, 185). Check the four sample locations.
+		let hits = |x, y| [(3.0, 1.0), (7.0, 3.0), (1.0, 5.0), (5.0, 7.0)].iter()
+			.filter(|&&(dx, dy)| covered(Vec2::new(x, y) + Vec2::new(dx, dy) / 8.0)).count();
+		assert_eq!(hits(328.0, 43.0), 4);
+		assert!((1..4).contains(&hits(353.0, 51.0)));
 	}
 
 	#[test]
