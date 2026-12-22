@@ -198,6 +198,8 @@ mod gaps_tests;
 #[cfg(test)]
 mod glass_tests;
 #[cfg(test)]
+mod glass_highlight_tests;
+#[cfg(test)]
 mod mobile_tests;
 #[cfg(test)]
 mod local_light_tests;
