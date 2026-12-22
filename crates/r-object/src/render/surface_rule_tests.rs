@@ -292,8 +292,11 @@ fn forcefield_gray(gray: f32, alphas: &[f32]) -> f32 {
 	gray * covered * (materials::FORCEFIELD_RADIANCE / (AMBIENT_SCALE * 0.25)).sqrt()
 }
 
-/// Not measured: the slabs far off are not recorded yet under a black sky (the first take showed Roblox's default sky behind
-/// them). The slabs before a black wall read 72, 11 and 3 of 255 at gaps 0.1, 0.2 and 0.28 in the client (views ff-contact-*).
+/// Not measured: the white slabs at 0 and 67 degrees against the wall still need matching views.
+/// The distant grey slabs against black read 2, 8 and 75 at the centre at 0, 70 and 80 degrees. Each view repeats
+/// exactly in two fresh client sessions with our automation tool (studio-automation, 2026-12-22, Studio
+/// 0.751.0.7511587, identity 2, level 21). The contact views (ff-contact-*) separately read 72, 11 and 3
+/// of 255 at gaps 0.1, 0.2 and 0.28.
 #[test]
 fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	let rules = Rules::new("forcefield");
@@ -304,11 +307,12 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 		at(&rules.flat(model, [0.0, 0.0, -20.0], [0.0; 3], 50.0), 160, 90)
 	};
 	// a slab far off, turned from the view: both faces at 1 - 2 n·v, squared, 0.05 at the least
-	for (degrees, n_dot_v) in [(0.0f32, 1.0f32), (70.0, 0.34202), (80.0, 0.17365)] {
+	for (degrees, n_dot_v, recorded) in [(0.0f32, 1.0f32, 2), (70.0, 0.34202, 8), (80.0, 0.17365, 75)] {
 		let mut model = ModelBuilder::new("Slab");
 		model.part(&PartSpec { name: "Slab".into(), cframe: Affine3A::from_rotation_y(degrees.to_radians()), size: Vec3::new(8.0, 8.0, 0.05), color: [128; 3], material: 1584, cast_shadow: false, ..Default::default() });
 		let alpha = (1.0 - 2.0 * n_dot_v).max(0.0).powi(2).max(0.05);
 		let (shown, expected) = (at(&rules.flat(model, [0.0, 0.0, -200.0], [0.0; 3], 4.0), 160, 90), reference(forcefield_gray(128.0, &[alpha; 2])));
+		assert!((shown - recorded).abs() <= 2, "a slab turned {degrees} degrees shows {shown}, the client shows {recorded}");
 		assert!((shown - expected).abs() <= 2, "a slab turned {degrees} degrees shows {shown}, {expected} expected");
 	}
 	// At 67 degrees (n·v 0.391) the rim has reached the same 0.05 as a face seen square on.
