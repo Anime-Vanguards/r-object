@@ -1461,6 +1461,15 @@ const HEAD_MESH: &str = "rbxasset://avatar/heads/head.mesh";
 /// 0.958 and 0.962 (a Roblox client, 0.747: ten sizes and Scales from the front and the side, 0.798-0.801
 /// on both axes).
 const HEAD_SCALE: f32 = 0.8;
+/// How many times taller than wide a Head still shows that mesh: past it Studio draws a plain cylinder as wide and tall as the
+/// mesh's box, and none of the part's Decals (Studio 0.751 in Edit mode: rounded up to 2.8 times, plain from 2.85, at widths of
+/// 0.25, 0.5 and 1 stud alike and whether Size or Scale makes it so).
+const HEAD_TALLEST: f32 = 2.825;
+
+/// Whether a SpecialMesh Head whose box is `size` is drawn as a plain cylinder ([`HEAD_TALLEST`]).
+fn plain_head(size: Vec3) -> bool {
+	size.y > HEAD_TALLEST * size.x.min(size.z)
+}
 /// How much longer than wide a surface's texture footprint is read (mesh.wgsl ANISOTROPY too): a texture of one
 /// level of grey a mip on Decals tilted 50-78 degrees reads 7.1 of 255 off a client's at 8, 7.6 at 7, 7.5 at 9,
 /// 8.1 at 16 (fixtures/oblique-textures.luau)
@@ -6230,6 +6239,9 @@ impl Renderer {
 						// (notes/render.md "SpecialMesh"); a block until the mesh is available
 						let horizontal = (size.x * abs_scale.x).min(size.z * abs_scale.z);
 						let vertical = size.y * abs_scale.y;
+						if plain_head(size * abs_scale) {
+							return Ok((primitive(Primitive::Cylinder), Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal))) * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), false));
+						}
 						match self.load_mesh(HEAD_MESH) {
 							Ok(mesh) => (mesh, Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(Vec3::new(horizontal, vertical, horizontal) * HEAD_SCALE)), false),
 							Err(error) if error.is::<streaming::Pending>() => return Err(error),
@@ -7340,7 +7352,8 @@ impl Renderer {
 			// projection of the box face reached the silhouette; a Top one lies turned half round from the
 			// box's, as the material textures' faces are; a Texture tiles that face in its studs)
 			let face_only = !mesh_uv && matches!(part.geometry, Geometry::Ball | Geometry::Cylinder);
-			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && decal.transparency < 1.0) {
+			let bare_head = matches!(&part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } if plain_head(part.size * scale.abs()));
+			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && !bare_head && decal.transparency < 1.0) {
 				use crate::scene::extract::mesh_type;
 				// without the head mesh (a cylinder) a classic head shows its Front decal only
 				if !mesh_uv && matches!(special_mesh, Some(mesh_type::HEAD | mesh_type::FILE_MESH)) && decal.face != 5 {

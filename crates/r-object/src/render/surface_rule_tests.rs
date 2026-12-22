@@ -119,6 +119,43 @@ fn a_classic_head_is_0_8_of_its_mesh() {
 	assert!((tall - 1.2025 * stud(19.5)).abs() <= 2.5, "{tall} pixels tall, {} expected", 1.2025 * stud(19.5));
 }
 
+/// A SpecialMesh Head more than about 2.8 times as tall as wide is a plain cylinder filling its mesh's box, without the part's
+/// Decals, by the box Size times Scale makes: unmodified Studio 0.751.0.7511598 in Edit mode through its public API, two takes
+/// alike, Heads 2.55 to 2.99 times as tall as wide round up to 2.8 and plain from 2.85, half as wide the same between 2.8 and
+/// 2.9; a Head of 1 x 4 x 1 draws as the Cylinder of that size beside it, and a face on its Front, Top, Back or Right shows
+/// nothing where one of 1 x 2 x 1 shows it.
+#[test]
+fn a_tall_head_is_a_plain_cylinder() {
+	let rules = Rules::new("tall-heads");
+	let draw = |size: Vec3, scale: Vec3, decal: bool| {
+		let mut model = ModelBuilder::new("Head");
+		let part = model.part(&PartSpec { name: "Head".into(), size, color: [255; 3], ..Default::default() });
+		model.child(part, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(0)).with_property("Scale", Vector3::new(scale.x, scale.y, scale.z)));
+		if decal {
+			let black = rules.file("black.dds", &docs_material_tests::dds(&[[0, 0, 0, 255]; 256]));
+			model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(black.as_str())).with_property("Face", Enum::from_u32(5)));
+		}
+		rules.flat(model, [0.0, 0.0, -30.0], [0.0; 3], 10.0)
+	};
+	// how much of the width its top edge has: a rounded one narrows
+	let edge = |picture: &[u8]| {
+		let across = |y: usize| (0..320).filter(|&x| at(picture, x, y) > 20).count() as f32;
+		let top = (0..180).find(|&y| across(y) > 0.0).unwrap();
+		across(top + 1) / across(90)
+	};
+	for (width, tall, plain) in [(1.0, 2.8, false), (1.0, 2.85, true), (0.5, 2.8, false), (0.5, 2.9, true)] {
+		let shown = edge(&draw(Vec3::new(width, width * tall, width * 1.5), Vec3::ONE, false));
+		assert_eq!(shown > 0.97, plain, "{width} wide, {tall} times as tall: its top edge {shown} of its width");
+	}
+	assert!(edge(&draw(Vec3::ONE, Vec3::new(1.0, 4.0, 1.0), false)) > 0.97, "made tall by its Scale");
+	let mut model = ModelBuilder::new("Cylinder");
+	model.part(&PartSpec { cframe: Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2), size: Vec3::new(4.0, 1.0, 1.0), color: [255; 3], shape: Some(2), ..Default::default() });
+	let cylinder = rules.flat(model, [0.0, 0.0, -30.0], [0.0; 3], 10.0);
+	let tall = draw(Vec3::new(1.0, 4.0, 1.0), Vec3::ONE, true);
+	assert!(tall.iter().zip(&cylinder).all(|(&head, &cylinder)| head.abs_diff(cylinder) <= 1), "a Head of 1 x 4 x 1 with a Decal is the Cylinder of its size");
+	assert!(at(&draw(Vec3::new(1.0, 2.0, 1.0), Vec3::ONE, true), 160, 90) < 20, "a shorter one shows its Decal");
+}
+
 /// Not measured: no allowed source makes a texture whose mip levels we choose (an EditableImage has none of its own).
 #[test]
 fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {
