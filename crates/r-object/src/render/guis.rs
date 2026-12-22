@@ -160,7 +160,7 @@ struct GuiVertex {
 	position: [f32; 3],
 	uv: [f32; 2],
 	normal: [f32; 3],
-	/// x LightInfluence, y Brightness, z the transparency an overlay draw takes (a name tag's fade), w unused
+	/// x LightInfluence, y Brightness, z overlay transparency (a name tag's fade), w filter glyphs at the pixel centre
 	params: [f32; 4],
 }
 
@@ -562,7 +562,7 @@ impl GuiPipelines {
 				],
 			})
 		};
-		// (the GUI draws read the image's texels themselves, gui.wgsl `gui_sample`; the bind group keeps a sampler)
+		// Text on a flat panel reads at the pixel centre with a linear filter (gui.wgsl `fs_gui_covered`).
 		let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
 			label: Some("gui"),
 			mag_filter: wgpu::FilterMode::Linear,
@@ -3109,11 +3109,22 @@ impl Renderer {
 			let Some(texture) = textures.get(&draw.key) else {
 				continue;
 			};
+			// Only an image at the glyph scale still holds the original glyph texels.
+			// A window can be showing a previous image while today's panel is drawn.
+			let mut params = draw.params;
+			if !draw.overlay
+				&& draw.key.glyph_scale() == Some(texture.fit.scale)
+				&& let Some(gui) = scene.guis.get(draw.gui)
+				&& draw.key.content == gui.content_hash
+				&& gui.text_on_solid_background()
+			{
+				params[3] = 1.0;
+			}
 			let mut quad = |texture: &GuiTexture| {
 				let [u, v] = texture.uv;
 				let uvs = [[0.0, 0.0], [u, 0.0], [0.0, v], [u, v]];
 				let corners = draw.corners_for(&texture.fit);
-				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: draw.params };
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params };
 				let start = vertices.len() as u32;
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
@@ -5073,6 +5084,42 @@ mod tests {
 		assert!(levels.len() <= 5, "each pixel shows 0-4 quarters of a line, as 4x MSAA samples of geometry do: {levels:?}");
 		// (a pixel 1.8 texels wide holds the four samples over two of them: one to three quarters of a line)
 		assert!(levels.len() >= 2, "lines of the image show: {levels:?}");
+
+		// The same lines as glyphs on a solid panel.
+		// Supply the glyph texels directly so this exercises sampling without a font installation.
+		// At 1.4 texels per pixel, x=130.5 lands at 228.5, the middle of a black column.
+		// The outer two MSAA samples fall on white. At x=128.5 the centre reads 20% white.
+		let mut model = ModelBuilder::new("Letters");
+		let part = model.part(&PartSpec { size: Vec3::new(12.0, 4.0, 0.5), ..Default::default() });
+		let gui = model.child(
+			part,
+			InstanceBuilder::new("SurfaceGui")
+				.with_property("Face", Enum::from_u32(5))
+				.with_property("CanvasSize", Vector2::new(300.0, 100.0))
+				.with_property("ClipsDescendants", true)
+				.with_property("LightInfluence", 0.0f32),
+		);
+		let full = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+		model.child(gui, InstanceBuilder::new("Frame").with_property("Size", full).with_property("BorderSizePixel", 0i32));
+		model.child(gui, InstanceBuilder::new("TextLabel").with_property("Size", full).with_property("BackgroundTransparency", 1.0f32));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		lighting(&mut scene, 0.0, false);
+		let mut request = view(Vec3::new(0.0, 0.0, -0.25 - focal * 1.4 / (25.0 * 1.5)), Vec3::ZERO, 40.0, 256);
+		request.gui_scale = Some(1.5);
+		let letters = draw(&scene, &request, &|column, row| {
+			let value = match row {
+				0..50 => 0,
+				50..75 => 51,
+				_ if column.is_multiple_of(3) => 0,
+				_ => 255,
+			};
+			[value, value, value, 255]
+		});
+		let red = |x: usize, y: usize| letters.rgba[(y * 256 + x) * 4];
+		let (black, grey) = (red(130, 42), red(128, 58));
+		assert!(grey.saturating_sub(black) > 10, "reference bands: {black}, {grey}");
+		assert!(red(130, 70).abs_diff(black) <= 2, "black at the glyph centre: {} against {black}", red(130, 70));
+		assert!(red(128, 70).abs_diff(grey) <= 2, "a fifth white: {} against {grey}", red(128, 70));
 
 		// a white SurfaceGui that does not clip (its quad reaching past the face by its margins) on a black part 6,000
 		// studs out, seen at 75 degrees from near and far: drawn over the whole face (the face won over a third of it,

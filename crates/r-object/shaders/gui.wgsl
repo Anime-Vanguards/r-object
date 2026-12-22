@@ -10,7 +10,6 @@
 @group(0) @binding(5) var linear_sampler: sampler;
 
 @group(1) @binding(0) var gui_texture: texture_2d<f32>;
-// (unread: the image's texels are read by `gui_sample`)
 @group(1) @binding(1) var gui_sampler: sampler;
 
 // A ViewportFrame's world (scene::guis::Viewport), straight alpha in display values: a window's as
@@ -39,7 +38,7 @@ struct GuiInput {
 	@location(0) position: vec3<f32>,
 	@location(1) uv: vec2<f32>,
 	@location(2) normal: vec3<f32>,
-	// x LightInfluence, y Brightness, z and w unused
+	// x LightInfluence, y Brightness, z overlay transparency, w filter glyphs at the pixel centre
 	@location(3) params: vec4<f32>,
 }
 
@@ -292,7 +291,16 @@ fn fs_gui_covered(input: GuiOutput) -> GuiCovered {
 	let read = gui_read(input.uv);
 	// (a window's world may show where the GUI's own image is clear)
 	let covered = select(read.covered, 15u, gui_window.tint.a > 0.0 || read.covered == 0u);
-	let color = gui_in_scene(input, gui_texel(input, read.sum / f32(countOneBits(covered))));
+	var texel = read.sum / f32(countOneBits(covered));
+	// On a solid text panel the letters are read once at the pixel centre. Keep the
+	// four samples at the panel's edge, including where the filter reaches its clear margin.
+	if (input.params.w > 0.0 && read.sum.a == 4.0) {
+		let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
+		if (centre.a == 1.0) {
+			texel = centre;
+		}
+	}
+	let color = gui_in_scene(input, gui_texel(input, texel));
 	return GuiCovered(color, covered);
 }
 

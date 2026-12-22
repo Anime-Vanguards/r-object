@@ -1187,6 +1187,45 @@ fn is_gui(instance: &Instance) -> bool {
 	props::class_is_a(instance.class.as_str(), "GuiBase") || props::class_is_a(instance.class.as_str(), "UIComponent")
 }
 
+fn fills_parent(inst: &Instance) -> bool {
+	props::udim2(inst, "Size") == Some([1.0, 0.0, 1.0, 0.0])
+		&& props::udim2(inst, "Position").unwrap_or([0.0; 4]) == [0.0; 4]
+		&& props::vec2(inst, "AnchorPoint", [0.0, 0.0]) == [0.0, 0.0]
+		&& props::f32(inst, "Rotation", 0.0) == 0.0
+		&& props::i32(inst, "BorderSizePixel", 1) == 0
+		&& props::enum_value(inst, "Style", 0) == 0
+		&& props::enum_value(inst, "AutomaticSize", 0) == 0
+}
+
+impl Gui {
+	/// On a flat background, filtering the composed colour is the same as filtering
+	/// the glyph over that colour. Keep geometry sampling for any other edges.
+	pub(crate) fn text_on_solid_background(&self) -> bool {
+		let Some(tree) = &self.dom else {
+			return false;
+		};
+		if !self.viewports.is_empty() || !matches!(self.kind, GuiKind::Surface(_)) {
+			return false;
+		}
+		let (mut background, mut text) = (false, false);
+		for inst in tree.dom.descendants_of(tree.root) {
+			if inst.referent() == tree.root {
+				continue;
+			}
+			if !props::bool(inst, "Visible", true) {
+				return false;
+			}
+			let transparency = props::f32(inst, "BackgroundTransparency", 0.0);
+			match inst.class.as_str() {
+				"Frame" if transparency == 0.0 && fills_parent(inst) && props::enum_value(inst, "SizeConstraint", 0) == 0 => background = true,
+				"TextLabel" if transparency == 1.0 && inst.children().is_empty() => text = true,
+				_ => return false,
+			}
+		}
+		background && text
+	}
+}
+
 /// Inspects a stripped 2D GUI subtree (`subtree_gui_only`, where ViewportFrames are plain Frames
 /// without their 3D worlds) for two exact fast paths:
 /// 1. `solid`: the entire canvas is guaranteed to rasterise to one uniform straight-alpha RGBA
@@ -1246,24 +1285,7 @@ fn analyze_gui_2d(dom: &WeakDom, root: Ref, allow_solid_fill: bool, allow_scale_
 	if allow_solid_fill && visible.len() == 1 {
 		if let Some(inst) = dom.get_by_ref(visible[0]) {
 			let bg_t = props::f32(inst, "BackgroundTransparency", 0.0);
-			let size = props::udim2(inst, "Size").unwrap_or([0.0, 100.0, 0.0, 100.0]);
-			let pos = props::udim2(inst, "Position").unwrap_or([0.0; 4]);
-			let anchor = props::vec2(inst, "AnchorPoint", [0.0, 0.0]);
-			let rot = props::f32(inst, "Rotation", 0.0);
-			let border = props::i32(inst, "BorderSizePixel", 1);
-			let style = props::enum_value(inst, "Style", 0);
-			let auto_size = props::enum_value(inst, "AutomaticSize", 0);
-			if inst.class == "Frame"
-				&& (0.0..1.0).contains(&bg_t)
-				&& size == [1.0, 0.0, 1.0, 0.0]
-				&& pos == [0.0, 0.0, 0.0, 0.0]
-				&& anchor == [0.0, 0.0]
-				&& rot == 0.0
-				&& border == 0
-				&& style == 0
-				&& auto_size == 0
-				&& !has_ui_component(dom, visible[0])
-			{
+			if inst.class == "Frame" && (0.0..1.0).contains(&bg_t) && fills_parent(inst) && !has_ui_component(dom, visible[0]) {
 				let c = props::color(inst, "BackgroundColor3", glam::Vec3::new(163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0));
 				let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
 				return (Some([byte(c.x), byte(c.y), byte(c.z), byte(1.0 - bg_t)]), false);
@@ -2654,6 +2676,28 @@ mod tests {
 
 	fn extract(model: ModelBuilder) -> crate::scene::Scene {
 		crate::scene::extract::extract(&model.into_document())
+	}
+
+	#[test]
+	fn only_text_on_a_solid_background_can_be_filtered_as_one_image() {
+		let panel = |kind: &str, width: f32, extra: Option<&str>| {
+			let mut model = ModelBuilder::new("Sign");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new(kind));
+			let size = UDim2::new(UDim::new(width, 0), UDim::new(1.0, 0));
+			let back = model.child(gui, InstanceBuilder::new("Frame").with_property("Size", size).with_property("BorderSizePixel", 0i32));
+			model.child(back, InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32));
+			if let Some(class) = extra {
+				model.child(back, InstanceBuilder::new(class));
+			}
+			extract(model).guis[0].text_on_solid_background()
+		};
+		assert!(panel("SurfaceGui", 1.0, None));
+		assert!(!panel("SurfaceGui", 0.5, None));
+		assert!(!panel("BillboardGui", 1.0, None));
+		for class in ["Frame", "ImageLabel", "UIStroke", "UICorner", "UIListLayout"] {
+			assert!(!panel("SurfaceGui", 1.0, Some(class)), "{class}");
+		}
 	}
 
 	#[test]
