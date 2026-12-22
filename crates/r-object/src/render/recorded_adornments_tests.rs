@@ -312,7 +312,6 @@ fn adornments_pyramidhandleadornment_alwaysontop_true() {
 /// Decides "LineHandleAdornment, AlwaysOnTop false". Points: it over the block; it near its end; the block's top; the block's
 /// front. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1578, 819]: [218.8, 107.9, 14.7], Studio [221.3125, 101.0625, 6.6875]"]
 fn adornments_linehandleadornment_alwaysontop_false() {
 	ADORNMENTS.shows(&[
 		([1580, 793], [223.0, 97.0, 0.0]),
@@ -325,7 +324,6 @@ fn adornments_linehandleadornment_alwaysontop_false() {
 /// Decides "LineHandleAdornment, AlwaysOnTop true". Points: it over the block; it near its end; the block's top; the block's
 /// front. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1855, 819]: [220.1, 103.8, 9.8], Studio [221.3125, 101.0625, 6.5625]"]
 fn adornments_linehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1860, 793], [223.0, 97.0, 0.0]),
