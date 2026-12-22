@@ -54,6 +54,39 @@ fn night(skybox: String, star_count: i32, clock_time: f32) -> Scene {
 	scene
 }
 
+/// Both discs shrink in the scene board's sun-size and moon-size views. On a black sky, give
+/// each a striped red channel and a green channel equal to the stripes' mean. In the wide view
+/// each pixel covers over four texels, in the narrow one less than one.
+#[test]
+fn the_sun_and_moon_filter_their_images_at_the_projected_size() {
+	let sky = SkyTest::new();
+	let black = sky.solid_at("textures/black.png", 8, 8, 0);
+	let texels: Vec<_> = (0..128 * 128).map(|i| [if i % 2 == 0 { 0 } else { 200 }, 100, 0]).collect();
+	let stripes = sky.image("stripes", 128, 128, &texels);
+	for moon in [false, true] {
+		let mut scene = night(black.clone(), 0, if moon { 0.0 } else { 12.0 });
+		// At this latitude both bodies face -Z. Show one at a time.
+		scene.environment.geographic_latitude = -66.5;
+		let bodies = scene.environment.sky.as_mut().expect("a sky");
+		bodies.celestial_bodies_shown = true;
+		if moon {
+			bodies.moon_texture = stripes.clone();
+			bodies.moon_angular_size = 20.0;
+		} else {
+			bodies.sun_texture = stripes.clone();
+			bodies.sun_angular_size = 20.0;
+		}
+		let draw = |fov| sky.shown(&scene, [0.0, 0.0, -1.0], fov, 64);
+		let wide = draw(40.0);
+		let narrow = draw(5.0);
+		let middle = 32 * 64 + 28..32 * 64 + 36;
+		for &[red, green, _] in &wide[middle.clone()] {
+			assert!(green > 0 && red.abs_diff(green) <= 1, "moon {moon}, wide: {red} vs {green}");
+		}
+		assert!(narrow[middle].iter().any(|&[red, green, _]| red.abs_diff(green) > 20), "moon {moon}: missing stripes up close");
+	}
+}
+
 /// A client stretches every skybox image over its face, whatever its size, and samples it bilinearly on its stored
 /// values (fixtures/sky-images.luau "faces": a 2 x 7 image within 0.14 of 255 of that in its scene target), as it
 /// does a square one: the front image's middle column the mean of its two columns' values, not of their light.

@@ -102,7 +102,7 @@ fn buffered_clouds(ndc: vec2<f32>) -> vec4<f32> {
 // viewer, upright and mirrored left to right (sky-elements: a white square sun texture covers 10.5
 // degrees each way at SunAngularSize 21; moon-black-size30 shows the moon texture's right edge on
 // the left)
-fn body(texture: texture_2d<f32>, centre: vec4<f32>, direction: vec3<f32>) -> vec3<f32> {
+fn body(texture: texture_2d<f32>, centre: vec4<f32>, direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let facing = dot(direction, centre.xyz);
 	if (facing <= 0.0 || centre.w <= 0.0) {
 		return vec3<f32>(0.0);
@@ -114,7 +114,15 @@ fn body(texture: texture_2d<f32>, centre: vec4<f32>, direction: vec3<f32>) -> ve
 	if (any(abs(uv) > vec2<f32>(1.0))) {
 		return vec3<f32>(0.0);
 	}
-	return textureSampleLevel(texture, sky_sampler, uv * 0.5 + 0.5, 0.0).rgb;
+	// Project the pixel's footprint onto the same plane, including the change in depth across
+	// the pixel. Level zero alone leaves too much fine detail on small discs (the scene board's
+	// moon-size-11 and sun-size-11). Take the ray derivatives before the bounds checks.
+	let dx = ddx - direction * (dot(ddx, centre.xyz) / facing);
+	let dy = ddy - direction * (dot(ddy, centre.xyz) / facing);
+	let scale = -0.5 / (facing * centre.w);
+	let du = vec2<f32>(dot(dx, right), dot(dx, up)) * scale;
+	let dv = vec2<f32>(dot(dy, right), dot(dy, up)) * scale;
+	return textureSampleGrad(texture, sky_sampler, uv * 0.5 + 0.5, du, dv).rgb;
 }
 
 // The stars (notes/render.md "Sky elements"): StarCount stars (up to 5,000) strewn over the whole sky, 0.635 of them above the
@@ -516,8 +524,8 @@ fn fs_sky(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// centre is (√sky + 1.11)², its texture's value times the weight, at any exposure), the clouds over
 	// them (the skybox and its haze behind: clouds stay white over an Atmosphere)
 	var shown = sqrt(max(color * sky.params.x, vec3<f32>(0.0)));
-	shown += body(sun_texture, sky.sun, direction) * sky.bodies.x;
-	shown += body(moon_texture, sky.moon, direction) * sky.bodies.y;
+	shown += body(sun_texture, sky.sun, direction, ddx, ddy) * sky.bodies.x;
+	shown += body(moon_texture, sky.moon, direction, ddx, ddy) * sky.bodies.y;
 	// an Atmosphere fades the clouds by their elevation
 	// (render::clouds::atmosphere_fade; notes/render.md "Clouds")
 	if (sky.clouds.x > 0.5 && sky.cloud_spare.z > 0.0) {
@@ -538,6 +546,8 @@ fn fs_sky_simple(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	}
 	let point = sky.rays * vec4<f32>(input.ndc, 0.5, 1.0);
 	let direction = normalize(point.xyz / point.w);
+	let ddx = dpdx(direction);
+	let ddy = dpdy(direction);
 	var color: vec3<f32>;
 	if (sky.images.x > 0.5) {
 		let rotation = mat3x3<f32>(sky.rotation[0].xyz, sky.rotation[1].xyz, sky.rotation[2].xyz);
@@ -552,7 +562,7 @@ fn fs_sky_simple(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		color = textureSampleLevel(sky_cube, sky_sampler, direction, 0.0).rgb;
 	}
 	var shown = sqrt(max(color * sky.params.x, vec3<f32>(0.0)));
-	shown += body(sun_texture, sky.sun, direction) * sky.bodies.x;
-	shown += body(moon_texture, sky.moon, direction) * sky.bodies.y;
+	shown += body(sun_texture, sky.sun, direction, ddx, ddy) * sky.bodies.x;
+	shown += body(moon_texture, sky.moon, direction, ddx, ddy) * sky.bodies.y;
 	return vec4<f32>(shown, 1.0);
 }
