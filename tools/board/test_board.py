@@ -754,6 +754,36 @@ class Loop(unittest.TestCase):
 		sides = [loop.half(f"group{n}/scene") for n in range(200)]
 		self.assertTrue(70 < sides.count("fit") < 130)
 
+	def test_scenes_wrong_as_a_whole_are_groups_with_two_halves(self):
+		import re
+		import loop
+		scenes = sorted({f"{c['group']}/{c['name']}" for c in board.all_cases()})
+		for name, (some, _) in loop.WHOLE.items():
+			self.assertEqual({loop.half(s) for s in scenes if loop.whole(s) == name}, {"fit", "check"}, name)
+			self.assertEqual([s for s in scenes if re.fullmatch(some, s) and loop.whole(s) != name], [], name)
+		self.assertIsNone(loop.whole("camera/far-x-1000"))
+		self.assertEqual((loop.whole("camera/far-x-1000000"), loop.half("camera/far-x-1000000")), ("cameras far out", "check"))
+
+	def test_a_whole_group_is_counted_apart_from_the_classes(self):
+		import loop
+		flat = {"split": [[0, 5, 0, 0]] + [[0] * 4] * 5, "darker": [[0] * 4] * 6}
+		row = {"status": "differs", "past": 5, "steps": 2, "tile": [30, 16.0], "mean": [0.1, 2.0], "crowded": 1, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "half": "fit", **flat}
+		was = {"a": {**row, "scene": "shapes/one", "whole": None}, "b": {**row, "scene": "camera/far-y-1000000", "whole": "cameras far out", "past": 70}, "c": {**row, "scene": "shapes/two", "whole": None, "published": "matches"}}
+		now = {"a": was["a"], "b": {**was["b"], "past": 30}}
+		def said(*a):
+			out = io.StringIO()
+			with contextlib.redirect_stdout(out):
+				loop.report(was, now, {}, [], *a)
+			return out.getvalue()
+		classes = said("sun shadow", None, 5)
+		self.assertRegex(classes, r"fit half, 1 scenes")
+		self.assertRegex(classes, r"all classes +5 -> 5 ")
+		self.assertIn("counted apart, cameras far out: 1 scenes, 70 -> 30 -57.1%", classes)
+		self.assertIn("already lost on main, before this change (they match in the published score): 1\n  shapes/two: 5 px past", classes)
+		group = said(None, None, 5, "cameras far out")
+		self.assertRegex(group, r"^cameras far out +fit half, 1 scenes")
+		self.assertRegex(group, r"all classes +70 -> 30 +-57\.1%[\s\S]*the other scenes +fit half, 1 scenes")
+
 	def test_a_scene_not_drawn_is_in_no_count(self):
 		import loop
 		names = {"a": "shapes/one", "b": "shapes/two", "c": "shapes/three"}
@@ -761,7 +791,7 @@ class Loop(unittest.TestCase):
 			rows = [[0] * 4 for _ in range(6)]
 			rows[0][1] = n
 			return {"split": rows, "darker": rows}
-		row = {"past": 10, "steps": 2, "tile": [3, 16.0], "mean": [0.1, 2.0], "crowded": 0, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "half": "fit"}
+		row = {"past": 10, "steps": 2, "tile": [3, 16.0], "mean": [0.1, 2.0], "crowded": 0, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "half": "fit", "whole": None}
 		was = {k: {**row, "scene": s, "status": "matches" if k == "a" else "differs", **sun(10)} for k, s in names.items()}
 		now = {"a": {**was["a"], "status": "differs", "past": 40, "steps": 5, "tile": [21, 16.0], "crowded": 1, **sun(40)}, "b": {**was["b"], "past": 4, **sun(4)}}
 		said = io.StringIO()

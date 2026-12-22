@@ -231,7 +231,13 @@ What it prints: the pixels past the floor by class, before and after, on the fit
 by the scene's group and the first word of its name, so near-duplicates are on one side, the same in every run. Fit on the fit half
 only; a change that gains there and not on the check half has the wrong shape. Then the scenes that began or stopped matching, each
 with its pixels past the floor and its fullest tile against that tile's limit, and the scenes the change moved most. A scene that
-could not be drawn is drawn once more; one that fails twice is named and is in no count.
+could not be drawn is drawn once more; one that fails twice is named and is in no count. Scenes that match in the published score
+but not on main are named too, as lost before the change.
+
+Some scenes are wrong as a whole, for a reason of their own: those lit by Technology Compatibility, R6 clothing and graphics, floors
+at a grazing angle, cameras far out (`WHOLE` in `loop.py`). The classes' counts leave them out, so that no constant is fitted to
+them, and say what a change did to each group on a line of its own. `check --whole "cameras far out"` works on such a group: its
+scenes come first in the table, on two halves of their own.
 
 The rule is `board.py`'s, read out of its functions. `check --judge` has `board.score_case` judge every frame as well and fails on
 any verdict or pixel count that differs, and `test_board.py` compares the two on made-up scenes. Run `prepare` again when main's

@@ -88,7 +88,26 @@ def recipe(scene):
 
 def half(scene):
 	"""`fit` or `check`, by the recipe: a scene and its near-duplicates are on one side, the same in every run."""
+	name = whole(scene)
+	if name and WHOLE[name][1]:
+		return "fit" if re.fullmatch(WHOLE[name][1], scene) else "check"
 	return ("fit", "check")[int(hashlib.sha1(recipe(scene).encode()).hexdigest(), 16) % 2]
+
+
+# Scenes that are wrong as a whole, for a reason of their own: each such group is work of its own (--whole), and the classes' counts leave
+# it out, so that no constant of the picture is fitted to it. By name: which scenes, and which of them are the fit half (None: by the
+# recipe). The two halves show the same fault on different things: another hour, garment or axis.
+WHOLE = {
+	"Compatibility lighting": (r"(lighting-style/\w+-|technology/)Compatibility-.*", r"lighting-style/(room|shiny)-.*|technology/.*-clock-.*"),
+	"R6 clothing and graphics": (r"\w+/R6-(dressed|shirt|pants|graphic|face).*", r"avatars/R6-(shirt(?!-and)|face|graphic-(grid|tint)).*"),
+	"floors at a grazing angle": (r"materials/.*-floor-grazing", None),
+	"cameras far out": (r"camera/far-\w+-(50000|100000|1000000)", r"camera/far-y-.*"),
+}
+
+
+def whole(scene):
+	"""The group of WHOLE a scene is in, or None."""
+	return next((name for name, (scenes, _) in WHOLE.items() if re.fullmatch(scenes, scene)), None)
 
 
 # --- what a scene is given ------------------------------------------------------------------------------------------------
@@ -582,6 +601,8 @@ def base_kept(name=None):
 	base = json.loads((folder / "base.json").read_text(encoding="utf-8"))
 	if base["rule"] != RULE:
 		raise SystemExit(f"loop: the baseline {base['name']} was made with another board.py, classes.py or rule in loop.py than this checkout's: run `loop.py prepare` with this one")
+	for r in base["scenes"].values():
+		r["half"], r["whole"] = half(r["scene"]), whole(r["scene"])
 	return folder, base
 
 
@@ -744,6 +765,14 @@ def steady(row):
 	return row["apart"] < classes.STEADY_SHARE
 
 
+def whole_named(name):
+	for w in WHOLE:
+		if name and w.lower() == name.lower():
+			return w
+	if name:
+		raise SystemExit(f"loop: --whole is one of {'; '.join(WHOLE)}, not {name!r}")
+
+
 def weigher(cls=None, term=None):
 	"""What a row counts for: every pixel past the floor, a class's, or those of one term of it: a place (PLACES) or a board group."""
 	index, groups = class_index(cls) if cls else None, set()
@@ -764,14 +793,17 @@ def weigher(cls=None, term=None):
 	return weight
 
 
-def chosen(rows, count, weights):
+def chosen(rows, count, weights, group=None):
 	"""The scenes that show best what is worked on, the same for every change held to one baseline: from each half the ones with the most
-	pixels of the term, then of the class (`weights`, one function each), at most three of a recipe, so that none speaks for all."""
+	pixels of the term, then of the class (`weights`, one function each), at most three of a recipe, so that none speaks for all. For a
+	group of WHOLE, its scenes."""
+	if group:
+		return [k for k, r in rows.items() if r["whole"] == group and "split" in r]
 	out = []
 	for side in ("fit", "check"):
 		some, of = [], collections.Counter()
 		for n, weight in enumerate(weights, 1):
-			left = sorted((k for k, r in rows.items() if r["half"] == side and "split" in r and steady(r) and weight(r) and k not in some), key=lambda k: (-weight(rows[k]), k))
+			left = sorted((k for k, r in rows.items() if r["half"] == side and "split" in r and steady(r) and not r["whole"] and weight(r) and k not in some), key=lambda k: (-weight(rows[k]), k))
 			for k in left:
 				if len(some) >= count // 2 * n // len(weights):
 					break
@@ -846,7 +878,7 @@ def cmd_check(a):
 	elif a.all or a.gui:
 		wanted = [k for k, r in was.items() if a.all or r["gui"]]
 	else:
-		wanted = chosen(was, a.scenes, [weigher(a.cls, a.term), weigher(a.cls)] if a.term else [weigher(a.cls)])
+		wanted = chosen(was, a.scenes, [weigher(a.cls, a.term), weigher(a.cls)] if a.term else [weigher(a.cls)], a.whole)
 		guard = [k for k in was if was[k]["status"] == "matches" and k not in set(wanted)]
 		wanted += [k for k in guard if was[k]["how"] == "tiles"]
 		left = len(guard) - sum(was[k]["how"] == "tiles" for k in guard)
@@ -886,7 +918,7 @@ def cmd_check(a):
 			waited, drew = waited + w, drew + d
 	settle(rows, {k: f for k, f in frames.items() if was[k]["ask"]}, cases, exe, change, base["flats"])
 	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
-	report(was, rows, errors, again, a.cls, a.term, a.top)
+	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole)
 	if left:
 		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and the scenes with GUI: --all has them")
 	board.log(f"loop: {len(rows)} scenes in {time.monotonic() - start - waited:.1f} s ({ready - start:.1f} s reading the board, {drew:.1f} s drawing), after {waited:.1f} s of waiting for the graphics card")
@@ -926,29 +958,37 @@ def moved_text(before, now):
 	return f"{before:>9d} -> {now:<9d}" + (f"{(now - before) / before * 100:+6.1f}%" if before else " " * 7)
 
 
-def report(was, rows, errors, again, cls, term, top):
-	"""The table: pixels past the floor by class on the two halves, the verdicts that changed, the scenes a change moved most."""
+def report(was, rows, errors, again, cls, term, top, group=None):
+	"""The table: pixels past the floor by class on the two halves, the verdicts that changed, the scenes a change moved most. With a
+	group of WHOLE the first table is of its scenes, and the other scenes have a second one."""
 	def total(some, of, weight):
 		return sum(weight(of[k]) for k in some)
 
 	def match(row):
 		return row["status"] == "matches"
 
+	def table(title, some):
+		sides = [[k for k in some if was[k]["half"] == side] for side in ("fit", "check")]
+		print(f"{title:26s}  {'fit half, ' + str(len(sides[0])) + ' scenes':31s}  check half, {len(sides[1])} scenes")
+		places = [(f"  {place}", weigher(cls, place)) for place in PLACES] if cls and cls.lower() != "sky" else []
+		terms = [(f"  {term}", weigher(cls, term))] if term and term not in PLACES else []
+		for name in [*classes.CLASSES, None]:
+			mine = bool(cls and name and name.lower() == cls.lower())
+			for title, weight in [(name or "all classes", weigher(name)), *(places + terms if mine else [])]:
+				cells = [moved_text(total(side, was, weight), total(side, rows, weight)) for side in sides]
+				print(f"{'>' if mine and title.strip() == (term or name) else ' '} {title:24s}  {cells[0]:31s}  {cells[1]}")
+
 	classed = [k for k, r in rows.items() if "split" in r]
-	still = [k for k in classed if steady(was[k])]
-	sides = [[k for k in still if was[k]["half"] == side] for side in ("fit", "check")]
-	print(f"{'pixels past the floor':22s}  {'fit half, ' + str(len(sides[0])) + ' scenes':31s}  check half, {len(sides[1])} scenes")
-	places = [(f"  {place}", weigher(cls, place)) for place in PLACES] if cls and cls.lower() != "sky" else []
-	terms = [(f"  {term}", weigher(cls, term))] if term and term not in PLACES else []
-	for name in [*classes.CLASSES, None]:
-		mine = bool(cls and name and name.lower() == cls.lower())
-		for title, weight in [(name or "all classes", weigher(name)), *(places + terms if mine else [])]:
-			cells = [moved_text(total(some, was, weight), total(some, rows, weight)) for some in sides]
-			print(f"{'>' if mine and title.strip() == (term or name) else ' '} {title:20s}  {cells[0]:31s}  {cells[1]}")
-	weight = weigher(cls, term)
+	steadily = [k for k in classed if steady(was[k])]
+	still = [k for k in steadily if was[k]["whole"] == group]
+	table(group or "pixels past the floor", still)
+	if group:
+		table("the other scenes", [k for k in steadily if not was[k]["whole"]])
+	weight, what = weigher(cls, term), group or (cls or "all classes") + (f" ({term})" if term else "")
 	dark = [100 * sum(weight(of[k], "darker") for k in still) / max(1, total(still, of, weight)) for of in (was, rows)]
-	print(f"r-object is the darker one in {dark[0]:.0f}% -> {dark[1]:.0f}% of the pixels of {(cls or 'all classes') + (f' ({term})' if term else '')}")
-	for title, some in ((f"takes {classes.STEADY_SHARE:.0%} or more apart", [k for k in classed if k not in set(still)]), ("with GUI", [k for k in rows if was[k]["gui"]])):
+	print(f"r-object is the darker one in {dark[0]:.0f}% -> {dark[1]:.0f}% of the pixels of {what}")
+	for title, some in (*((w, [k for k in steadily if was[k]["whole"] == w]) for w in WHOLE if w != group),
+			(f"takes {classes.STEADY_SHARE:.0%} or more apart", [k for k in classed if not steady(was[k])]), ("with GUI", [k for k in rows if was[k]["gui"]])):
 		if some:
 			print(f"counted apart, {title}: {len(some)} scenes, {' '.join(moved_text(total(some, was, weigher()), total(some, rows, weigher())).split())}")
 	guard = [k for k in rows if match(was[k])]
@@ -958,11 +998,16 @@ def report(was, rows, errors, again, cls, term, top):
 		print(f"  LOST {sized(rows[k])}; before: {was[k]['past']} px, {was[k]['tile'][0]}/{was[k]['tile'][1]:g}")
 	for k in gained[:20]:
 		print(f"  gained {sized(rows[k])}; before: {was[k]['past']} px, {was[k]['tile'][0]}/{was[k]['tile'][1]:g}")
+	early = [k for k, r in was.items() if r.get("published") == "matches" and not match(r)]
+	if early:
+		print(f"already lost on main, before this change (they match in the published score): {len(early)}")
+		for k in early:
+			print(f"  {sized(was[k])}" + ("" if k not in rows else "; matches again now" if match(rows[k]) else f"; now {rows[k]['past']} px, {rows[k]['tile'][0]}/{rows[k]['tile'][1]:g}"))
 	fuller = sorted((k for k in guard if match(rows[k]) and rows[k]["tile"][0] > was[k]["tile"][0]), key=lambda k: -rows[k]["tile"][0] / rows[k]["tile"][1])
 	if fuller:
 		print(f"  {len(fuller)} still match with a fuller tile: " + ", ".join(f"{was[k]['scene']} {was[k]['tile'][0]} -> {rows[k]['tile'][0]}/{rows[k]['tile'][1]:g}" for k in fuller[:3]))
 	steps = sorted((weight(rows[k]) - weight(was[k]), k) for k in still)
-	print(f"{(cls or 'all classes') + (f' ({term})' if term else '')}, by scene: {sum(s < 0 for s, _ in steps)} have fewer pixels, {sum(s > 0 for s, _ in steps)} more, {sum(s == 0 for s, _ in steps)} as many")
+	print(f"{what}, by scene: {sum(s < 0 for s, _ in steps)} have fewer pixels, {sum(s > 0 for s, _ in steps)} more, {sum(s == 0 for s, _ in steps)} as many")
 	named = [s for s in steps if was[s[1]]["half"] == "fit"]  # (the check half's scenes are not for looking at)
 	for title, some in (("fell most, fit half", [s for s in named[:top] if s[0] < 0]), ("rose most, fit half", [s for s in reversed(named[-top:]) if s[0] > 0])):
 		if some:
@@ -977,7 +1022,9 @@ def look(c, folder, cls, term):
 	"""r-object minus Roblox at the median pixel past the floor of a class (and place) in one scene, by channel."""
 	import numpy as np
 	ref, frame, sorted_ = reference_kept(c), load(folder / "frames" / f"{c['key']}.npz")["frame"], load(folder / "classes" / f"{c['key']}.npz")
-	mine = hold(ref, frame)[0] & (sorted_["classes"] == class_index(cls))
+	mine = hold(ref, frame)[0]
+	if cls:
+		mine &= sorted_["classes"] == class_index(cls)
 	if term in PLACES:
 		mine &= sorted_["places"] == PLACES.index(term)
 	return [int(v) for v in np.median(frame[:, mine].astype(np.int16) - ref["takes"][0][:, mine], axis=1)]
@@ -997,15 +1044,15 @@ def tally(looks):
 def cmd_scenes(a):
 	_, base = base_kept(a.base)
 	if a.json:
-		print(json.dumps({k: base[k] for k in ("name", "commit", "exe", "made")} | {"stale": published()[0] != base["published"], "classes": classes.CLASSES, "places": PLACES,
+		print(json.dumps({k: base[k] for k in ("name", "commit", "exe", "made")} | {"stale": published()[0] != base["published"], "classes": classes.CLASSES, "places": PLACES, "whole": list(WHOLE),
 			"scenes": [r | {"key": k, "steady": steady(r)} for k, r in base["scenes"].items()]}))
 		return
-	if not a.cls:
+	if not a.cls and not a.whole:
 		print_base(base)
 		return
 	weight = weigher(a.cls, a.term)
-	rows = {k: r for k, r in base["scenes"].items() if "split" in r and steady(r) and (not a.half or r["half"] == a.half)}
-	print(f"{a.cls}{f' ({a.term})' if a.term else ''}: {sum(map(weight, rows.values()))} px past the floor in {sum(bool(weight(r)) for r in rows.values())} of {len(rows)} scenes")
+	rows = {k: r for k, r in base["scenes"].items() if "split" in r and steady(r) and r["whole"] == a.whole and (not a.half or r["half"] == a.half)}
+	print(f"{a.whole or a.cls}{f' ({a.term})' if a.term else ''}: {sum(map(weight, rows.values()))} px past the floor in {sum(bool(weight(r)) for r in rows.values())} of {len(rows)} scenes")
 	groups = collections.Counter()
 	for r in rows.values():
 		groups[r["scene"].split("/")[0]] += weight(r)
@@ -1113,7 +1160,10 @@ def main():
 		sub.choices[name].add_argument("--base", help="another baseline than the latest")
 	for name in ("check", "scenes"):
 		sub.choices[name].add_argument("--top", type=int, default=5)
+		sub.choices[name].add_argument("--whole", type=whole_named, help=f"instead of a class, scenes that are wrong as a whole: {'; '.join(WHOLE)}")
 	a = p.parse_args()
+	if getattr(a, "whole", None) and a.cls:
+		p.error("--whole goes without --class")
 	{"prepare": cmd_prepare, "check": cmd_check, "scenes": cmd_scenes, "show": cmd_show}[a.cmd](a)
 
 
