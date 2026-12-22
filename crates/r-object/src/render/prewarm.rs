@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::Vec3;
 use parking_lot::Mutex;

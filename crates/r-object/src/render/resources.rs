@@ -524,7 +524,7 @@ impl<V> Clone for CellState<V> {
 struct Entry<V> {
 	cell: Arc<OnceLock<CellState<V>>>,
 	last_used: u64,
-	created: std::time::Instant,
+	created: web_time::Instant,
 	/// One past the tick of the last lookup that found it ([`Cache::get`], [`Cache::ready`]); 0: none has
 	asked: u64,
 }
@@ -587,13 +587,13 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	/// When the first failure it remembers now is retried (`None`: it remembers none), and
 	/// [`Cache::dropped_failures`]: what a preparation shaped by its failures may stand for a fresh one
 	/// until (render::prepared::Failures).
-	pub fn failures(&self) -> (Option<std::time::Instant>, u64) {
+	pub fn failures(&self) -> (Option<web_time::Instant>, u64) {
 		self.failures_for(false)
 	}
 
 	/// Like [`Cache::failures`], including isolated offline-view failures when `offline_view` is `true`.
-	pub fn failures_for(&self, offline_view: bool) -> (Option<std::time::Instant>, u64) {
-		let now = std::time::Instant::now();
+	pub fn failures_for(&self, offline_view: bool) -> (Option<web_time::Instant>, u64) {
+		let now = web_time::Instant::now();
 		let mut first = {
 			let entries = self.entries.lock();
 			entries.values().filter(|entry| matches!(entry.cell.get(), Some(CellState::CachedErr(_))) || entry.holds_stand_in()).map(|entry| entry.created + FAILURE_TTL).filter(|retried| *retried > now).min()
@@ -703,7 +703,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 						}
 						_ => {
 							let cell = Arc::new(OnceLock::new());
-							offline.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now(), asked: 0 });
+							offline.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: web_time::Instant::now(), asked: 0 });
 							cell
 						}
 					}
@@ -748,12 +748,12 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 								let mut entries = self.entries.lock();
 								match entries.get(key) {
 									None => {
-										entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now(), asked: 0 });
+										entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: web_time::Instant::now(), asked: 0 });
 										false
 									}
 									Some(entry) => match entry.cell.get() {
 										Some(CellState::CachedErr(_) | CellState::Uncached | CellState::UncachedErr) => {
-											entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now(), asked: 0 });
+											entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: web_time::Instant::now(), asked: 0 });
 											false
 										}
 										// An online load is in flight: keep our Ok cell in `offline` until online
@@ -816,7 +816,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 					}
 					_ => {
 						let cell = Arc::new(OnceLock::new());
-						entries.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now(), asked: 0 });
+						entries.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: web_time::Instant::now(), asked: 0 });
 						cell
 					}
 				}
@@ -909,7 +909,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		}
 		let cell = Arc::new(OnceLock::new());
 		let _ = cell.set(CellState::Cached(Arc::new(value)));
-		entries.insert(key, Entry { cell, last_used: tick, created: std::time::Instant::now(), asked: 0 });
+		entries.insert(key, Entry { cell, last_used: tick, created: web_time::Instant::now(), asked: 0 });
 	}
 
 	/// A failed load that a synchronous lookup would still return without starting a new load.
@@ -954,7 +954,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 
 	/// The values a lookup has found since `mark` ([`Cache::mark`]), each with when it was loaded: what the draws
 	/// that look their values up (a window's) drew with, whoever loaded it.
-	pub(super) fn asked_since(&self, mark: u64) -> Vec<(K, std::time::Instant)> {
+	pub(super) fn asked_since(&self, mark: u64) -> Vec<(K, web_time::Instant)> {
 		let entries = self.entries.lock();
 		entries.iter().filter(|(_, entry)| entry.asked > mark && matches!(entry.cell.get(), Some(CellState::Cached(_))) && !entry.holds_stand_in()).map(|(key, entry)| (key.clone(), entry.created)).collect()
 	}
@@ -1082,11 +1082,11 @@ mod tests {
 	fn failures_are_remembered_until_retried_and_counted_when_let_go_of() {
 		let cache: Cache<u32, Blob> = Cache::new(100);
 		assert_eq!(cache.failures(), (None, 0));
-		let before = std::time::Instant::now();
+		let before = web_time::Instant::now();
 		assert!(cache.get_or_load(&1, || Err(anyhow!("refused"))).is_err());
 		let (retried, dropped) = cache.failures();
 		let retried = retried.expect("the failure remembered");
-		assert!(retried >= before + FAILURE_TTL && retried <= std::time::Instant::now() + FAILURE_TTL);
+		assert!(retried >= before + FAILURE_TTL && retried <= web_time::Instant::now() + FAILURE_TTL);
 		assert_eq!(dropped, 0);
 		assert!(cache.get_or_load(&1, || panic!("retried while remembered")).is_err());
 		// past the budget, the least recently used go first: the failure, then the older blob

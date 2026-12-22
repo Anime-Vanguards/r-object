@@ -8,7 +8,7 @@
 use super::{materials, texels, Renderer};
 use anyhow::{Context, Result, anyhow, bail};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// A layer's side in texels.
 const SIDE: u32 = 512;

@@ -1,4 +1,5 @@
-//! HTTP for assetdelivery, the thumbnails API and the CDN (ureq 3, rustls, no OpenSSL).
+//! HTTP for assetdelivery, the thumbnails API and the CDN (ureq 3, rustls, no OpenSSL). A browser build sends
+//! nothing: its page fetches what a scene needs and gives it ([`crate::Assets::provide`]).
 //!
 //! - Redirects are followed here, not by ureq, so no request header crosses a redirect. The
 //!   cookie is sent only on the first hop, and only when that URL's origin is exactly the
@@ -18,7 +19,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -244,17 +245,20 @@ struct HostStats {
 	last: Option<Instant>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct CountingConnector {
 	inner: ureq::unversioned::transport::DefaultConnector,
 	stats: Arc<Mutex<BTreeMap<String, HostStats>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for CountingConnector {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("CountingConnector").finish()
 	}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ureq::unversioned::transport::Connector<()> for CountingConnector {
 	type Out = Box<dyn ureq::unversioned::transport::Transport>;
 
@@ -328,8 +332,10 @@ impl Drop for StatsGuard<'_> {
 }
 
 pub(crate) struct Client {
+	#[cfg(not(target_arch = "wasm32"))]
 	agent: ureq::Agent,
 	/// For an account broker on this machine over plain http (a tunnel), made on first use
+	#[cfg(not(target_arch = "wasm32"))]
 	loopback: OnceLock<ureq::Agent>,
 	endpoints: Endpoints,
 	permits: Permits,
@@ -368,6 +374,7 @@ impl Drop for Client {
 /// never through a proxy from the environment. Sizes the keep-alive pool to `max_concurrent` so
 /// parallel CDN downloads reuse connections instead of repeating TCP+TLS handshakes per file
 /// (`R_OBJECT_HTTP_LEGACY_POOL=1` restores ureq's 3-per-host / 10-total defaults).
+#[cfg(not(target_arch = "wasm32"))]
 fn agent(local: bool, max_concurrent: usize, stats: Option<&Arc<Mutex<BTreeMap<String, HostStats>>>>) -> ureq::Agent {
 	let mut builder = ureq::Agent::config_builder()
 		.max_redirects(0)
@@ -415,10 +422,13 @@ impl Client {
 		// Tests talk to 127.0.0.1
 		let max_concurrent = max_concurrent.max(1);
 		let stats = http_stats_enabled().then(|| Arc::new(Mutex::new(BTreeMap::new())));
+		#[cfg(not(target_arch = "wasm32"))]
 		let agent = agent(endpoints.allow_http, max_concurrent, stats.as_ref());
 		let key_limit = RateLimit::never_probed();
 		Client {
+			#[cfg(not(target_arch = "wasm32"))]
 			agent,
+			#[cfg(not(target_arch = "wasm32"))]
 			loopback: OnceLock::new(),
 			endpoints,
 			permits: Permits { free: Mutex::new(max_concurrent), cond: Condvar::new() },
@@ -486,6 +496,7 @@ impl Client {
 	}
 
 	/// The agent that reaches `broker`: its URL is https, or http on this machine ([`crate::broker::base_url`]).
+	#[cfg(not(target_arch = "wasm32"))]
 	fn broker_agent(&self, broker: &Broker) -> &ureq::Agent {
 		if broker.base.starts_with("https://") { &self.agent } else { self.loopback.get_or_init(|| agent(true, 16, self.stats.as_ref())) }
 	}
@@ -513,6 +524,7 @@ impl Client {
 	/// One GET, following redirects without any of the original headers. The credential goes only on
 	/// the first hop: the cookie to the assetdelivery origin, a broker's token to the broker, which is
 	/// sent an assetdelivery request in its place, an API key to Open Cloud's asset delivery route.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub(crate) fn get(&self, url: &str, credential: Option<&Credential>, accept: &str) -> Result<Reply, Failure> {
 		let mut current = url.to_string();
 		for hop in 0..=MAX_REDIRECTS {
@@ -583,10 +595,23 @@ impl Client {
 		Err(Failure::Transport("too many redirects".into()))
 	}
 
+	/// Refused: a browser build sends nothing itself.
+	#[cfg(target_arch = "wasm32")]
+	pub(crate) fn get(&self, _url: &str, _credential: Option<&Credential>, _accept: &str) -> Result<Reply, Failure> {
+		Err(Failure::BadUrl("a browser build downloads nothing itself"))
+	}
+
+	/// Refused, as [`Client::get`] is.
+	#[cfg(target_arch = "wasm32")]
+	pub(crate) fn post_json(&self, _url: &str, _body: &[u8], _credential: Option<&Credential>) -> Result<Reply, Failure> {
+		Err(Failure::BadUrl("a browser build downloads nothing itself"))
+	}
+
 	/// One POST of a JSON body for the assetdelivery origin, the only place it may be for (the
 	/// credential with it), no redirects followed. A 403 carrying `x-csrf-token` is answered once with
 	/// the token, as Roblox's web APIs ask of cookie-authenticated POSTs; a broker answers that
 	/// challenge itself, so a request sent to one never carries a CSRF token.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub(crate) fn post_json(&self, url: &str, body: &[u8], credential: Option<&Credential>) -> Result<Reply, Failure> {
 		if !self.cookie_allowed(url) {
 			return Err(Failure::BadUrl("POST only to assetdelivery"));
@@ -739,6 +764,7 @@ fn random() -> f64 {
 }
 
 /// Short description of a transport error: no URLs, no header values.
+#[cfg(not(target_arch = "wasm32"))]
 fn describe(error: &ureq::Error) -> String {
 	match error {
 		ureq::Error::Timeout(which) => format!("timed out ({which:?})"),

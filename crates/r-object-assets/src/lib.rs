@@ -33,6 +33,9 @@
 //! kept out of every log, error, cache and child process like the cookie ([`hide_api_key`]). A program that
 //! embeds these assets can give them the key itself ([`Assets::with_api_key`]).
 
+// (a browser build sends nothing: what only a request needs goes unused, http.rs)
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
+
 mod apikey;
 mod broker;
 mod cache;
@@ -271,6 +274,8 @@ fn reason_suffix(reason: &Option<RefusalReason>) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
 	StudioInstall,
+	/// The program that embeds these assets ([`Assets::provide`]).
+	Provided,
 	/// What the renderer draws where no install has the file ([`set_stand_ins`]).
 	StandIn,
 	LocalFile,
@@ -423,6 +428,8 @@ struct Inner {
 	account: OnceLock<Account>,
 	key: OnceLock<Key>,
 	memory: Mutex<MemoryCache>,
+	/// What [`Assets::provide`] was given, by canonical URI: never evicted, as nothing could fetch it again
+	provided: Mutex<HashMap<String, Arc<Fetched>>>,
 	inflight: Mutex<HashMap<String, Arc<Slot>>>,
 	/// CDN content-hash dedup across distinct asset keys in this process (`R_OBJECT_CDN_DEDUP=0` disables)
 	cdn_dedup: Mutex<HashMap<String, Arc<warm::CdnSlot>>>,
@@ -482,6 +489,7 @@ impl Assets {
 			inner: Arc::new(Inner {
 				disk: DiskCache::new(&config.state_dir, &config.shared, config.store.as_deref()),
 				memory: Mutex::new(MemoryCache::new(config.memory_budget)),
+				provided: Mutex::new(HashMap::new()),
 				client,
 				studio: OnceLock::new(),
 				account: account_cell,
@@ -595,6 +603,29 @@ impl Assets {
 			ContentId::StudioAsset(p) => self.studio()?.find(&p),
 			_ => None,
 		}
+	}
+
+	/// Gives these assets (and every view of them) the content of `uri`, which every later fetch of it answers with before it
+	/// looks anywhere else: for a program that gets its assets itself, such as a page, whose build downloads nothing. It is
+	/// kept until [`Assets::forget_provided`]. A local file's path is refused: those are read in place.
+	pub fn provide(&self, uri: &str, bytes: Vec<u8>) -> Result<(), AssetError> {
+		let id = ContentId::parse(uri)?;
+		if matches!(id, ContentId::File(_)) {
+			return Err(AssetError::InvalidUri(uri.to_string()));
+		}
+		let bytes = gunzip_if_needed(bytes, uri)?;
+		self.inner.provided.lock().insert(id.canonical(), Arc::new(Fetched { uri: uri.to_string(), bytes, source: Source::Provided }));
+		Ok(())
+	}
+
+	/// Whether [`Assets::provide`] was given the content of `uri`.
+	pub fn is_provided(&self, uri: &str) -> bool {
+		ContentId::parse(uri).is_ok_and(|id| self.inner.provided.lock().contains_key(&id.canonical()))
+	}
+
+	/// Lets go of everything [`Assets::provide`] was given; returns its bytes.
+	pub fn forget_provided(&self) -> usize {
+		std::mem::take(&mut *self.inner.provided.lock()).values().map(|fetched| fetched.bytes.len()).sum()
 	}
 
 	/// Bytes of content held by the in-memory cache.
@@ -849,6 +880,9 @@ impl Assets {
 	/// The memory cache, then one shared load per key (concurrent callers wait for the first).
 	fn fetch_keyed(&self, key: &str, uri: &str, stamp: Option<FileStamp>, load: impl FnOnce() -> Result<Fetched, AssetError>) -> Result<Arc<Fetched>, AssetError> {
 		let key = key.to_string();
+		if let Some(given) = self.inner.provided.lock().get(&key) {
+			return Ok(respell(given.clone(), uri));
+		}
 		if let Some(hit) = self.inner.memory.lock().get(&key, stamp) {
 			return Ok(respell(hit, uri));
 		}
@@ -1313,6 +1347,49 @@ fn run_before_local_read_hook(path: &Path) {
 #[cfg(not(test))]
 #[inline]
 fn run_before_local_read_hook(_path: &Path) {}
+
+#[cfg(test)]
+mod provided_tests {
+	use super::*;
+
+	fn offline() -> Assets {
+		let state = std::env::temp_dir().join(format!("r-object-assets-provided-{}", std::process::id()));
+		Assets::new(AssetConfig { offline: true, ..AssetConfig::new(&state) })
+	}
+
+	#[test]
+	fn provided_content_answers_every_spelling_of_its_uri_and_every_view() {
+		let assets = offline();
+		let view = assets.clone();
+		assert!(assets.fetch("rbxassetid://123456").is_err());
+		assets.provide("rbxassetid://123456", b"given".to_vec()).unwrap();
+		for uri in ["rbxassetid://123456", "https://www.roblox.com/asset/?id=123456"] {
+			assert!(view.is_provided(uri), "{uri}");
+			let fetched = view.fetch(uri).unwrap();
+			assert_eq!((fetched.bytes.as_slice(), fetched.source), (&b"given"[..], Source::Provided), "{uri}");
+		}
+		assert!(!assets.is_provided("rbxassetid://123457"));
+	}
+
+	#[test]
+	fn provided_content_is_unpacked_and_kept_until_forgotten() {
+		use std::io::Write;
+		let assets = offline();
+		let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+		packed.write_all(b"unpacked").unwrap();
+		assets.provide("rbxassetid://7", packed.finish().unwrap()).unwrap();
+		assert_eq!(assets.fetch("rbxassetid://7").unwrap().bytes, b"unpacked");
+		assert_eq!(assets.forget_provided(), 8);
+		assert!(assets.fetch("rbxassetid://7").is_err());
+	}
+
+	#[test]
+	fn a_local_file_cannot_be_provided() {
+		let assets = offline();
+		let path = std::env::temp_dir().join("r-object-assets-provided.png");
+		assert!(matches!(assets.provide(&path.to_string_lossy(), vec![1]), Err(AssetError::InvalidUri(_))));
+	}
+}
 
 #[cfg(test)]
 mod local_race_tests {

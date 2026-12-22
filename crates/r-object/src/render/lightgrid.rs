@@ -3501,7 +3501,7 @@ fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, kept:
 	let rev_x = step_x > 0;
 	std::thread::scope(|scope| {
 		for first in 0..threads {
-			scope.spawn(move || {
+			let layers = move || {
 				let (buf_at, values_at) = (buf_at, values_at);
 				let mut row_z = vec![1.0f32; nx];
 				for order in (first..ny).step_by(threads) {
@@ -3592,7 +3592,13 @@ fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, kept:
 						done[order].store(row + 1, Ordering::Release);
 					}
 				}
-			});
+			};
+			// (one thread: this one, which is all a browser build has)
+			if threads == 1 {
+				layers();
+			} else {
+				scope.spawn(layers);
+			}
 		}
 	});
 	values
@@ -5058,7 +5064,7 @@ pub(super) mod tests {
 			parts.push(part);
 		}
 		let mut scene = Scene { parts: parts.into_iter().map(Arc::new).collect(), ..Default::default() };
-		let start = std::time::Instant::now();
+		let start = web_time::Instant::now();
 		let mut state = build_from(&scene, None, true, None).unwrap();
 		eprintln!("{} parts: {:?} voxels built in {:.1} ms", scene.parts.len(), state.dims, start.elapsed().as_secs_f64() * 1000.0);
 		// some parts' voxels combined again, asking every filler (as an update did) and those of the blocks: of the
@@ -5074,10 +5080,10 @@ pub(super) mod tests {
 			let mut by_every = Vec::new();
 			let mut by_blocks = Vec::new();
 			for _ in 0..9 {
-				let start = std::time::Instant::now();
+				let start = web_time::Instant::now();
 				let asked: Vec<f32> = affected.par_iter().map(|&voxel| voxel_transmission(voxel, &every, &fillers, &detail.filled, state.origin, state.dims, top)).collect();
 				by_every.push(start.elapsed().as_secs_f64() * 1000.0);
-				let start = std::time::Instant::now();
+				let start = web_time::Instant::now();
 				let blocks = Blocks::new(&fillers, &detail.filled, state.origin, state.dims);
 				let near: Vec<f32> = affected.par_iter().map(|&voxel| voxel_transmission(voxel, blocks.near(voxel), &fillers, &detail.filled, state.origin, state.dims, top)).collect();
 				by_blocks.push(start.elapsed().as_secs_f64() * 1000.0);
@@ -5092,7 +5098,7 @@ pub(super) mod tests {
 			for index in [100 + step * 37, 5000 + step * 91, 20000 + step * 13] {
 				Arc::make_mut(&mut scene.parts[index]).cframe.translation += glam::Vec3A::new(1.5, 0.5, -1.0);
 			}
-			let start = std::time::Instant::now();
+			let start = web_time::Instant::now();
 			state = build_from(&scene, Some(state), true, None).unwrap();
 			times.push(start.elapsed().as_secs_f64() * 1000.0);
 		}
@@ -5120,7 +5126,7 @@ pub(super) mod tests {
 			parts.push(part);
 		}
 		let scene = Scene { parts: parts.into_iter().map(Arc::new).collect(), ..Default::default() };
-		let start = std::time::Instant::now();
+		let start = web_time::Instant::now();
 		let grid = build(&scene).unwrap();
 		eprintln!("{} parts: {:?} voxels in {:.1} ms", scene.parts.len(), grid.dims, start.elapsed().as_secs_f64() * 1000.0);
 	}

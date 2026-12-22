@@ -386,7 +386,7 @@ pub(super) fn skin_live_pose_into(
 		if prev_pose == Some(hash) {
 			return SkinLiveOutcome::Unchanged;
 		}
-		let start = std::time::Instant::now();
+		let start = web_time::Instant::now();
 		let drawn = skin_slice_from_bind_with_bounds(source, matrices, mesh_scale, origin, allow_par_verts, folded, out);
 		let skin_ns = start.elapsed().as_nanos() as u64;
 		SkinLiveOutcome::Updated { pose: hash, drawn, skin_ns }
@@ -504,7 +504,7 @@ impl Renderer {
 		}
 		let key = format!("{stamped}#{hash:016x}");
 		let pose = |pooled: bool| {
-			let start = std::time::Instant::now();
+			let start = web_time::Instant::now();
 			let (vertices, drawn) = skin_with_bounds(&source, &matrices, mesh_scale, origin);
 			let skinned = start.elapsed();
 			let bytes: &[u8] = bytemuck::cast_slice(&vertices);
@@ -592,7 +592,7 @@ impl Renderer {
 		{
 			return part.mesh.clone();
 		}
-		let start = std::time::Instant::now();
+		let start = web_time::Instant::now();
 		let (vertices, drawn) = skin_with_bounds(source, matrices, mesh_scale, origin);
 		let skinned = start.elapsed();
 		let bytes: &[u8] = bytemuck::cast_slice(&vertices);

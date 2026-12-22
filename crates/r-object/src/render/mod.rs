@@ -380,7 +380,7 @@ pub use downloads::downloads;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
@@ -3526,7 +3526,12 @@ fn spawn_gui_work(run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
 
 /// A thread pool for parallel work inside cache loaders (see [`Renderer::environment`]).
 pub(crate) fn inner_pool() -> &'static rayon::ThreadPool {
-	INNER_POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(crate::worker_threads()).thread_name(|index| format!("r-object-inner-{index}")).build().expect("inner thread pool"))
+	INNER_POOL.get_or_init(|| {
+		let pool = rayon::ThreadPoolBuilder::new().num_threads(crate::worker_threads()).thread_name(|index| format!("r-object-inner-{index}"));
+		// (a browser build's one thread is the pool: crate::init_threads)
+		let pool = if cfg!(target_arch = "wasm32") { pool.num_threads(1).use_current_thread() } else { pool };
+		pool.build().expect("inner thread pool")
+	})
 }
 
 static INNER_POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
@@ -6210,26 +6215,22 @@ impl Renderer {
 		// new service hung so, at 0 % CPU). And a sky's work on the main pool could find every worker
 		// waiting for these maps. Here neither the initialiser's thread nor the inner pool's work
 		// waits on a cache.
-		let result = std::thread::scope(|scope| {
-			scope
-				.spawn(|| {
-					let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
-					self.environments.get_or_load_checked(&key, &self.assets, || {
-						let base = match base {
-							Ok(base) => base,
-							Err(error) => {
-								let moved = sky_snaps.iter().any(|snap| snap.as_ref().is_some_and(|(path, s)| !s.still_unchanged(path)));
-								return Err(if moved { resources::LoadError::Uncached(error) } else { resources::LoadError::Cached(error) });
-							}
-						};
-						let stable = base.stable;
-						let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, surface_tint, atmosphere, glare_light, glare_tint, lighting.brightness));
-						Ok(resources::LoadOutcome { value: maps, keep: stable, offline_fallback: false })
-					})
-				})
-				.join()
-				.unwrap_or_else(|_| Err(anyhow!("making the sky's maps panicked")))
-		});
+		let result = crate::par::apart(|| {
+			let base = self.skies.get_or_load_checked(&sky_key, &self.assets, || inner_pool().install(|| self.sky_base(&sky, &sky_snaps)));
+			self.environments.get_or_load_checked(&key, &self.assets, || {
+				let base = match base {
+					Ok(base) => base,
+					Err(error) => {
+						let moved = sky_snaps.iter().any(|snap| snap.as_ref().is_some_and(|(path, s)| !s.still_unchanged(path)));
+						return Err(if moved { resources::LoadError::Uncached(error) } else { resources::LoadError::Cached(error) });
+					}
+				};
+				let stable = base.stable;
+				let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, surface_tint, atmosphere, glare_light, glare_tint, lighting.brightness));
+				Ok(resources::LoadOutcome { value: maps, keep: stable, offline_fallback: false })
+			})
+		})
+		.unwrap_or_else(|_| Err(anyhow!("making the sky's maps panicked")));
 		match result {
 			Ok(maps) => maps,
 			Err(error) => {
@@ -6250,21 +6251,17 @@ impl Renderer {
 		if let Some(maps) = self.environments.get(&key) {
 			return maps;
 		}
-		let made = std::thread::scope(|scope| {
-			scope
-				.spawn(|| {
-					self.environments.get_or_load(&key, || {
-						Ok(inner_pool().install(|| {
-							let fallback = environment::gradient_cube(64, own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND);
-							let mut light = fallback.clone();
-							while light.size > SKY_LIGHT_TEXELS {
-								light = light.downsample();
-							}
-							self.upload_environment(&fallback, &fallback, None, None, SkyLight { cube: light.ambient_cube(), haze: None })
-						}))
-					})
-				})
-				.join()
+		let made = crate::par::apart(|| {
+			self.environments.get_or_load(&key, || {
+				Ok(inner_pool().install(|| {
+					let fallback = environment::gradient_cube(64, own_sky::ZENITH, own_sky::HORIZON, own_sky::GROUND);
+					let mut light = fallback.clone();
+					while light.size > SKY_LIGHT_TEXELS {
+						light = light.downsample();
+					}
+					self.upload_environment(&fallback, &fallback, None, None, SkyLight { cube: light.ambient_cube(), haze: None })
+				}))
+			})
 		});
 		made.expect("making the gradient sky panicked").expect("gradient sky")
 	}
@@ -15022,7 +15019,7 @@ mod camera_reuse_tests {
 		let mut edited = scene.clone();
 		Arc::make_mut(&mut edited.parts[2]).cframe.translation.y += 1.5;
 		let mut drawn = Vec::new();
-		let started = std::time::Instant::now();
+		let started = web_time::Instant::now();
 		let first_views = vec![view([14.0, 9.0, -16.0])];
 		let (first, first_stats) = renderer.render(&scene, &first_views).unwrap();
 		assert!(!first_stats.geometry_reused);

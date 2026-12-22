@@ -17,7 +17,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -236,18 +236,23 @@ impl Tracker {
 /// A Vulkan timeline semaphore of r-object's own, signalled with each submission's number by the batch that
 /// carries it (`add_signal_semaphore`, under [`Tracker::submitting`]): the poller waits on it without
 /// any of wgpu's locks.
+#[cfg(not(target_arch = "wasm32"))]
 struct Timeline {
 	device: ash::Device,
 	semaphore: ash::vk::Semaphore,
 }
 
+/// A browser's device has none.
+#[cfg(target_arch = "wasm32")]
+enum Timeline {}
+
 impl Timeline {
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	fn new(_adapter: &wgpu::Adapter, _device: &wgpu::Device) -> Option<Self> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	fn new(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<Self> {
 		if std::env::var("R_OBJECT_GPU_TIMELINE").is_ok_and(|value| value == "0") {
 			return None;
@@ -276,6 +281,7 @@ impl Timeline {
 	}
 
 	/// Has the batch carrying submission `number`'s signal by `timeout`?
+	#[cfg(not(target_arch = "wasm32"))]
 	fn wait(&self, number: u64, timeout: Duration) -> Result<bool, ash::vk::Result> {
 		let semaphores = [self.semaphore];
 		let values = [number];
@@ -291,7 +297,8 @@ impl Timeline {
 
 /// The poller: polls the device each time the GPU has done a submission someone made, until the
 /// device goes. Each poll fires the callbacks of what is done (readbacks' mappings, [`Tracker::finished`],
-/// GPU slots going back).
+/// GPU slots going back). A browser fires them itself, between the page's tasks: nothing polls there.
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 	let mut early = 0u32;
 	#[cfg(target_vendor = "apple")]
@@ -372,6 +379,7 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 
 /// One poll during rendering or shutdown; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
 /// device's lost callback, [`Tracker::lose`], has run): the poller ends there instead of with that panic.
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_quietly(device: &wgpu::Device, tracker: &Tracker, poll_type: wgpu::PollType) -> bool {
 	if tracker.is_lost() {
 		return false;
@@ -792,12 +800,12 @@ pub fn wants_low_priority() -> bool {
 /// A device whose queue has the low global priority ([`wants_low_priority`]), where Vulkan's driver
 /// offers it; `None` to make the device as usual.
 fn low_priority_device(adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	{
 		let _ = (adapter, descriptor);
 		None
 	}
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	{
 		use ash::vk;
 		if !wants_low_priority() {
@@ -885,6 +893,11 @@ impl Gpu {
 	/// [`Gpu::read_pipeline_cache`] during standby warmup) instead of reading the cache file on wake.
 	pub fn on_adapter_with_cache(found: &GpuAdapter, preloaded_cache: Option<&[u8]>) -> Result<Self> {
 		pollster::block_on(Self::create(found.instance.clone(), found.adapter.clone(), memory_hints(), preloaded_cache))
+	}
+
+	/// [`Gpu::on_adapter`] without blocking: a page asks its browser for the device and has it in a later task.
+	pub async fn on_adapter_async(found: &GpuAdapter) -> Result<Self> {
+		Self::create(found.instance.clone(), found.adapter.clone(), memory_hints(), None).await
 	}
 
 	/// A device whose allocator sizes its memory blocks by `memory_hints` (`MemoryUsage`: small blocks, for a process that renders small images and stays up between them).
@@ -1151,7 +1164,7 @@ impl Gpu {
 		let tracker = &self.tracker;
 		let mut last = tracker.submitting.lock();
 		let number = *last + 1;
-		#[cfg(not(target_vendor = "apple"))]
+		#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 		if let Some(timeline) = tracker.timeline()
 			// SAFETY: the queue's own Vulkan object; the semaphore goes with the next batch, this one
 			// (every submission is made under `submitting`)
@@ -1191,6 +1204,11 @@ impl Gpu {
 		Submitted(number)
 	}
 
+	/// Nothing polls in a browser ([`poll_loop`]).
+	#[cfg(target_arch = "wasm32")]
+	fn start_poller(&self) {}
+
+	#[cfg(not(target_arch = "wasm32"))]
 	fn start_poller(&self) {
 		let mut poller = self.poller.lock();
 		if poller.is_none() {
@@ -1201,6 +1219,7 @@ impl Gpu {
 
 	/// Waits until the GPU has done `submission` (60 s at most), its callbacks fired: the readbacks it
 	/// carried can be mapped. The poller polls for it; nothing here holds wgpu's locks.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
 		let deadline = Instant::now() + Duration::from_secs(60);
 		let mut state = self.tracker.state.lock();
@@ -1216,6 +1235,13 @@ impl Gpu {
 			}
 		}
 		Ok(())
+	}
+
+	/// Whether the GPU has done `submission`, without waiting: a page's one thread is the one the browser would tell it on, so a
+	/// wait here would never end. What reads pixels back asks between tasks instead ([`Gpu::submit_then`]).
+	#[cfg(target_arch = "wasm32")]
+	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
+		if self.tracker.state.lock().done >= submission.0 { Ok(()) } else { Err(wgpu::PollError::Timeout) }
 	}
 
 	/// Waits for `submission`, then for the mapping of a buffer it wrote (`ready`, the receiver of its
@@ -1301,12 +1327,12 @@ impl Gpu {
 	/// The GPU's own memory as the system shares it out (Vulkan's VK_EXT_memory_budget): what this
 	/// process uses and the budget the system gives it, which shrinks as other programs (a game) take
 	/// more. `None` on other backends or without the extension.
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	pub fn vram(&self) -> Option<Vram> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	pub fn vram(&self) -> Option<Vram> {
 		let pinned = match pinned_budget() {
 			Some(Pin::Bytes(bytes)) => Some(bytes),
@@ -1317,12 +1343,12 @@ impl Gpu {
 	}
 
 	/// The largest device-local heap: the GPU's own memory, whatever is granted (a replay's default pin)
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	pub fn vram_total(&self) -> Option<u64> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	pub fn vram_total(&self) -> Option<u64> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
@@ -1334,7 +1360,7 @@ impl Gpu {
 	}
 
 	/// What VK_EXT_memory_budget says now ([`Gpu::vram`])
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	fn measured_vram(&self) -> Option<Vram> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
@@ -1417,7 +1443,9 @@ impl Gpu {
 		// The poller can stop with work in flight, including submissions made directly on
 		// the queue. Drain it on every backend before wgpu's short queue-drop timeout
 		// can fire on a slow adapter. A lost device has nothing left to wait for.
+		#[cfg(not(target_arch = "wasm32"))]
 		poll_quietly(&self.device, &self.tracker, wgpu::PollType::wait_indefinitely());
+		#[cfg(not(target_arch = "wasm32"))]
 		if let Some(timeline) = &self.tracker.timeline {
 			// SAFETY: no batch left to signal it (the queue is idle) and no wait on it (the poller ended)
 			unsafe { timeline.device.destroy_semaphore(timeline.semaphore, None) };
@@ -1829,7 +1857,7 @@ mod cache_tests {
 #[cfg(test)]
 mod lost_tests {
 	use std::sync::Arc;
-	use std::time::{Duration, Instant};
+	use web_time::{Duration, Instant};
 
 	use super::Gpu;
 
@@ -1883,7 +1911,7 @@ mod lost_tests {
 
 #[cfg(all(test, target_vendor = "apple"))]
 mod tests {
-	use std::time::{Duration, Instant};
+	use web_time::{Duration, Instant};
 
 	use super::Gpu;
 

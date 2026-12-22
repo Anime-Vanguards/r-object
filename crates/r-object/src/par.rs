@@ -39,9 +39,25 @@ pub(crate) fn spread(items: usize, least: usize) -> bool {
 	items >= least || !CLIP.get()
 }
 
+/// Runs `work` on a thread of its own and waits for it (an error: it panicked): for work that may not run on the caller's
+/// pool, whose queued work a waiting worker takes on. A browser build has the one thread, and no pool to take work from.
+pub(crate) fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> std::thread::Result<T> {
+	if cfg!(target_arch = "wasm32") {
+		return Ok(work());
+	}
+	std::thread::scope(|scope| scope.spawn(work).join())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn work_apart_runs_on_its_own_thread_and_its_panic_is_an_error() {
+		let here = std::thread::current().id();
+		assert_ne!(apart(|| std::thread::current().id()).unwrap(), here);
+		assert!(apart(|| -> u32 { std::panic::resume_unwind(Box::new("no")) }).is_err());
+	}
 
 	#[test]
 	fn a_clips_thread_keeps_short_loops() {

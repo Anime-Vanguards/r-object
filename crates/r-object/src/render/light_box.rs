@@ -374,7 +374,7 @@ mod tests {
 		let scene = Scene { parts, ..Default::default() };
 		let view = camera([0.0, 130.0, 0.0], [0.0, 90.0, -200.0], 70.0);
 		let time = |name: &str, run: &mut dyn FnMut()| {
-			let mut took: Vec<f64> = (0..60).map(|_| { let from = std::time::Instant::now(); run(); from.elapsed().as_secs_f64() * 1e3 }).collect();
+			let mut took: Vec<f64> = (0..60).map(|_| { let from = web_time::Instant::now(); run(); from.elapsed().as_secs_f64() * 1e3 }).collect();
 			took.sort_by(f64::total_cmp);
 			eprintln!("{name}: {:.3} ms median, {:.3} least", took[30], took[0]);
 		};
