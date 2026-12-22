@@ -7640,6 +7640,18 @@ impl Renderer {
 			// a SurfaceAppearance's map, a material's pack or a body part's composite
 			// (a ForceField's is neither its colour nor its coverage)
 			let part_texture = !forcefield && part.surface_appearance.is_none() && flags & TEX_COLOR != 0 && flags & (TEX_MATERIAL | TEX_ALPHA_OVERLAY | TEX_ALPHA_TRANSPARENCY | TEX_ALPHA_TINTMASK) == 0;
+			// A MeshPart's own texture takes the lighting and shine of textured SmoothPlastic in place
+			// of Neon. Decide after missing and pending maps have lost TEX_COLOR.
+			let (texture_material, params) = if part_texture
+				&& params.shading == materials::SHADING_NEON
+				&& part.class == "MeshPart"
+				&& matches!(part.geometry, Geometry::MeshPart { .. })
+			{
+				const SMOOTH_PLASTIC: u32 = 272;
+				(SMOOTH_PLASTIC, materials::params(SMOOTH_PLASTIC))
+			} else {
+				(part.material, params)
+			};
 			// an R15 character's Head shows the stored colour at Transparency 0 as any part does, but its shadow is cut
 			// by the alpha there as past it (automation/rules/texture-alpha, a 0.751 client: a red Head's MeshPart under
 			// a tan image at alpha 0, 128 or 255 reads the image's 147 / 103.8 / 56, and at alpha 0 casts no shadow,
@@ -7727,7 +7739,7 @@ impl Renderer {
 				model: model.to_cols_array_2d(),
 				normal_matrix: normal_matrix.to_cols_array_2d(),
 				color: [base.x, base.y, base.z, opacity],
-				params: [if part_texture { materials::own_texture_roughness(part.material, params.roughness) } else { params.roughness }, params.metalness, reflectance, emissive],
+				params: [if part_texture { materials::own_texture_roughness(texture_material, params.roughness) } else { params.roughness }, params.metalness, reflectance, emissive],
 				size: [drawn_size.x, drawn_size.y, drawn_size.z, studs_per_tile],
 				flags: [
 					if unlit && adorned.facing {
