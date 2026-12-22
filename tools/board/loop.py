@@ -991,7 +991,7 @@ def tally(looks):
 def cmd_scenes(a):
 	_, base = base_kept(a.base)
 	if a.json:
-		print(json.dumps({k: base[k] for k in ("name", "commit", "exe", "made")} | {"classes": classes.CLASSES, "places": PLACES,
+		print(json.dumps({k: base[k] for k in ("name", "commit", "exe", "made")} | {"stale": published()[0] != base["published"], "classes": classes.CLASSES, "places": PLACES,
 			"scenes": [r | {"key": k, "steady": steady(r)} for k, r in base["scenes"].items()]}))
 		return
 	if not a.cls:
