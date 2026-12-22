@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -192,7 +193,11 @@ class Recordings(unittest.TestCase):
 		tmp = tempfile.TemporaryDirectory()
 		self.addCleanup(tmp.cleanup)
 		self.root = Path(tmp.name)
-		self.case = {"group": "shapes", "name": "block", "key": "x", "size": [320, 180], "quality": 21}
+		self.case = {"group": "shapes", "name": "block", "key": "x", "size": [320, 180], "quality": 21, "context": {},
+			"camera": {"eye": [0, 0, 1], "target": [0, 0, 0], "fov": 50}}
+		fov = math.degrees(2 * math.atan(math.tan(math.radians(25)) * 224 / 180))
+		self.camera = {"mode": "lookAt", **self.case["camera"], "fov": fov}
+		self.args = ["--size", "324x224@1.5", "--quality", "21", "--camera", json.dumps(self.camera, sort_keys=True)]
 		for name, value in (("CACHE", self.root), ("CLIENT", {"id": "default"}), ("REFS_FROM", {}), ("CHECKED_TAKES", {})):
 			self.enter_patch(mock.patch.object(board, name, value))
 
@@ -200,8 +205,8 @@ class Recordings(unittest.TestCase):
 		patch.start()
 		self.addCleanup(patch.stop)
 
-	def take(self, folder, n, scale=1.5):
-		path = self.root / folder / "x" / f"take-{n}.webp"
+	def take(self, folder, n, scale=1.5, key="x"):
+		path = self.root / folder / key / f"take-{n}.webp"
 		path.parent.mkdir(parents=True, exist_ok=True)
 		path.touch()
 		path.with_suffix(".json").write_text(json.dumps({"view": [324, 224], "centre_of_view": True, "device_scale": scale}))
@@ -230,23 +235,191 @@ class Recordings(unittest.TestCase):
 					board.main()
 		self.assertEqual(seen, [(studio, (324, 224), 2)] * 2 + [(paths, (324, 224), 1.5)] * 2)
 
-	def test_a_same_size_crop_cannot_hide_a_different_render_view_scale_or_quality(self):
+	def output(self, name="x", size=(320, 180)):
+		from PIL import Image
+		path = self.root / "shapes" / f"{name}.png"
+		path.parent.mkdir(exist_ok=True)
+		Image.new("RGB", size, "white").save(path)
+		path.with_suffix(".given.json").write_text(json.dumps({"args": self.args}))
+		return path
+
+	def inputs(self, key="x"):
+		from PIL import Image
 		for n in (1, 2):
-			self.take("refs/default", n)
-		group = self.root / "shapes"
-		group.mkdir()
-		res = {"view": [324, 224], "takesDetail": [1, 1]}
-		for name in ("x", "x-flat"):
-			(group / f"{name}.png").touch()
-			given = group / f"{name}.given.json"
-			with self.assertRaisesRegex(SystemExit, "needs --size"):
-				board.check_render_settings(self.case, self.root, res)
-			for size, quality in (("320x180@1.5", "21"), ("324x224@1", "21"), ("324x224@1.5", "1")):
-				given.write_text(json.dumps({"args": ["--size", size, "--quality", quality]}))
-				with self.assertRaisesRegex(SystemExit, "needs --"):
-					board.check_render_settings(self.case, self.root, res)
-			given.write_text(json.dumps({"args": ["--size", "324x224@1.5", "--quality", "21"]}))
-			board.check_render_settings(self.case, self.root, res)
+			Image.new("RGB", self.case["size"], "white").save(self.take("refs/default", n, key=key), lossless=True)
+		return self.output(key)
+
+	def publish(self, cases, *extra):
+		args = ["board.py", "score", "--run", str(self.root), "--write", "--frames", *extra]
+		client = {"id": "default", "source": "studio-public-api", "studio": "test", "build": "test"}
+		with mock.patch.object(sys, "argv", args), mock.patch.object(board, "HERE", self.root), \
+				mock.patch.object(board, "CLIENT", client), mock.patch.object(board, "SCORE_THREADS", 1), \
+				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", cases)]), contextlib.redirect_stderr(io.StringIO()):
+			board.main()
+
+	def test_a_same_size_crop_cannot_hide_a_different_render_view_scale_quality_or_camera(self):
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		primary = self.inputs()
+		flat = self.output("x-flat")
+		for path in (primary, flat):
+			given = path.with_suffix(".given.json")
+			bad = [[], ["--size", "320x180@1.5", *self.args[2:]], ["--size", "324x224@1", *self.args[2:]],
+				[*self.args[:3], "1", *self.args[4:]], self.args[:-2], self.args + ["--camera"],
+				self.args + self.args[-2:], self.args + ["--camera={}"], [*self.args[:-1], "{"]]
+			for change in ({"mode": "other"}, {"eye": [0, 0, 2]}, {"eye": [0, 0, True]}, {"target": [1, 0, 0]},
+					{"fov": 50}, {"fov": self.camera["fov"] + 1e-10}):
+				bad.append([*self.args[:-1], json.dumps({**self.camera, **change})])
+			for args in bad:
+				with self.subTest(path=path.name, args=args), self.assertRaisesRegex(SystemExit, "needs --"):
+					given.write_text(json.dumps({"args": args}))
+					board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+			given.write_text(json.dumps({"args": self.args}))
+		board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+
+	def test_full_view_and_cropped_cameras(self):
+		case = dict(self.case, size=[640, 360])
+		self.assertAlmostEqual(board.render_camera(case, (644, 404))["fov"], 55.246198337765435)
+		self.assertEqual(board.render_camera(case, (640, 360)), {"mode": "lookAt", **case["camera"]})
+		case["camera"] = {**case["camera"], "fov": 0.5}
+		self.assertEqual(board.render_camera(case, (640, 360))["fov"], 1)
+		case["camera"]["fov"] = 120
+		with self.assertRaises(ValueError):
+			board.render_camera(case, (644, 404))
+
+	def test_a_mapped_material_requires_a_flat_even_without_a_loaded_check(self):
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		self.inputs()
+		self.assertFalse(board.needs_loaded_check(self.case, board.takes(self.case)))
+		with self.assertRaisesRegex(SystemExit, "missing required"):
+			self.publish([self.case])
+		self.case["place_file"] = "scene.rbxl"
+		self.publish([self.case])
+
+	def test_each_take_must_describe_the_case_and_a_possible_centre_crop(self):
+		self.inputs()
+		meta = self.root / "refs/default/x/take-2.json"
+		good = json.loads(meta.read_text())
+		for change in ({"quality": 1}, {"render_quality_level": 1}, {"edit_quality": "Enum.QualityLevel.Level01"},
+				{"client_settings": {"render_quality_set_by_tool": 1}}, {"size": [318, 180]}, {"view": [318, 180]},
+				{"view": [324, 221]}, {"view": [324, 226]}, {"centre_of_view": False},
+				{"device_scale": 0}, {"device_scale": -1}, {"device_scale": 1}, {"device_scale": float("inf")}):
+			meta.write_text(json.dumps({**good, **change}))
+			with self.subTest(change=change), self.assertRaises(SystemExit):
+				board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+		meta.write_text(json.dumps({**good, "size": self.case["size"], "quality": 21, "edit_quality": "Enum.QualityLevel.Level21"}))
+		board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+
+	def test_draw_checks_the_original_before_cutting_the_centre(self):
+		from PIL import Image
+		self.take("refs/default", 1)
+		for name, size, code, errors in (("short", (320, 180), 0, []), ("wide", (326, 224), 0, []),
+				("failed", (324, 224), 1, []), ("stopped", (324, 224), 0, ["stopped"]), ("ok", (324, 224), 0, [])):
+			out = self.root / name
+			view = self.root / f"{name}.png"
+			image = Image.new("RGB", size)
+			image.putpixel((2, 22), (255, 0, 0))
+			image.save(view)
+			result = {"views": [{"file": str(view)}], "script": {"errors": errors}}
+			process = mock.Mock(returncode=code, stdout=json.dumps(result), stderr="")
+			with mock.patch.object(board, "r_object_script", return_value=""), mock.patch.object(board.subprocess, "run", return_value=process):
+				_, err = board.render_case(self.case, "unused", out)
+			png = out / "shapes/x.png"
+			self.assertEqual(png.with_suffix(".errors.json").exists(), bool(errors))
+			if name != "ok":
+				self.assertTrue(err, name)
+				self.assertFalse(png.exists())
+				self.assertFalse(png.with_suffix(".given.json").exists())
+				continue
+			self.assertIsNone(err)
+			with Image.open(png) as crop:
+				self.assertEqual(crop.size, (320, 180))
+				self.assertEqual(crop.getpixel((0, 0)), (255, 0, 0))
+			board.check_render_settings(self.case, out, {"view": [324, 224]})
+
+	def test_wrong_or_unreadable_final_png_cannot_stand_even_for_an_unused_flat(self):
+		self.inputs()
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		for name in ("x-flat", "x"):
+			path = self.output(name, (324, 224))
+			with self.assertRaisesRegex(SystemExit, "320x180 PNG"):
+				self.publish([self.case])
+			path.write_bytes(b"broken")
+			with self.assertRaisesRegex(SystemExit, "cannot read"):
+				self.publish([self.case])
+			self.output(name)
+
+	def test_a_wrong_size_take_cannot_broadcast_across_the_render(self):
+		from PIL import Image
+		self.inputs()
+		Image.new("RGB", (1, 180), "white").save(self.take("refs/default", 2), lossless=True)
+		with self.assertRaisesRegex(SystemExit, "expected 320x180"):
+			self.publish([self.case])
+
+	def test_stopped_scripts_cannot_count_even_with_identical_pixels_and_checked_takes(self):
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		primary = self.inputs()
+		flat = self.output("x-flat")
+		checked = board.takes(self.case)
+		for frame in (flat, primary):
+			frame.with_suffix(".errors.json").write_text('["stopped"]')
+			with mock.patch.object(board, "CHECKED_TAKES", {"x": checked}):
+				res = board.score_case(self.case, self.root)
+				self.assertEqual(res["status"], "differs")
+				self.assertEqual(res["rObjectErrors"], ["stopped"])
+			with self.assertRaisesRegex(SystemExit, "stopped script"):
+				self.publish([self.case])
+		self.assertFalse((self.root / "scores.json").exists())
+
+	def test_preflight_sees_a_stale_floor_before_it_can_exclude_a_later_row(self):
+		self.inputs()
+		self.inputs("y")
+		second = dict(self.case, key="y", name="other", context={"world": [{"props": [["Material", {"$e": "Material.Wood"}]]}]})
+		flat = self.output("y-flat")
+		flat.with_suffix(".given.json").write_text(json.dumps({"args": [*self.args[:-1], json.dumps({**self.camera, "fov": 50})]}))
+		with mock.patch.object(board, "score_case", side_effect=AssertionError), self.assertRaisesRegex(SystemExit, "y-flat.png needs --camera"):
+			self.publish([self.case, second])
+
+	def test_a_late_failure_keeps_the_old_frames_and_both_json_files(self):
+		self.inputs()
+		self.inputs("y")
+		second = dict(self.case, key="y", name="other")
+		frame = self.root / "frames/shapes/block.client.webp"
+		frame.parent.mkdir(parents=True)
+		files = [frame, self.root / "board.json", self.root / "scores.json"]
+		for path in files:
+			path.write_bytes(b"old")
+		write = board.frame_images
+
+		def fail_second(c, *args):
+			if c["key"] == "y":
+				raise OSError("second image failed")
+			return write(c, *args)
+
+		with mock.patch.object(board, "frame_images", side_effect=fail_second), self.assertRaisesRegex(OSError, "second image failed"):
+			self.publish([self.case, second])
+		self.assertTrue(all(path.read_bytes() == b"old" for path in files))
+		with mock.patch.object(board, "frame_images", return_value=[{"src": "shapes/absent.webp"}]), \
+				self.assertRaisesRegex(SystemExit, "missing page frame"):
+			self.publish([self.case])
+		self.assertTrue(all(path.read_bytes() == b"old" for path in files))
+		check = self.root / "check.json"
+		check.write_text('{"cases":[]}')
+		with self.assertRaisesRegex(SystemExit, "held client take"):
+			self.publish([self.case], "--client-check", str(check))
+		self.assertTrue(all(path.read_bytes() == b"old" for path in files))
+		self.publish([self.case, second])
+		self.assertTrue(all(path.read_bytes() != b"old" for path in files))
+		self.assertTrue((frame.parent / "other.client.webp").is_file())
+		self.assertEqual([r["status"] for r in json.loads(files[1].read_text())["cases"]], ["matches", "matches"])
+
+	def test_a_missing_primary_stays_a_miss(self):
+		from PIL import Image
+		for n in (1, 2):
+			Image.new("RGB", self.case["size"]).save(self.take("refs/default", n), lossless=True)
+		self.publish([self.case])
+		row, = json.loads((self.root / "board.json").read_text())["cases"]
+		self.assertEqual(row["status"], "differs")
+		self.assertIn("drew nothing", row["reason"])
 
 	def test_write_refuses_a_stale_crop_and_keeps_the_recording_path_private(self):
 		from PIL import Image
@@ -268,7 +441,7 @@ class Recordings(unittest.TestCase):
 			with self.assertRaisesRegex(SystemExit, "needs --size"):
 				board.main()
 			self.assertFalse((self.root / "board.json").exists())
-			given.write_text(json.dumps({"args": ["--size", "324x224@1.5", "--quality", "21"]}))
+			given.write_text(json.dumps({"args": self.args}))
 			board.main()
 			result = json.loads((self.root / "board.json").read_text())
 			self.assertEqual(result["otherClients"], [{**client, "cases": 1}])

@@ -22,8 +22,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -325,6 +327,26 @@ def emits(c):
 	return walk((c.get("context") or {}).get("world"))
 
 
+def render_camera(c, size):
+	# The client sets Camera.FieldOfView, while --camera draws the value as given.
+	cam = {"mode": "lookAt", **c["camera"]}
+	# The recorded frame may be the centre of a larger view (recorded_view): r-object then draws that view, with the field
+	# of view that puts the case's frame in its centre, and its frame is cut the same way. What follows the view's size
+	# (the glow's reach, GUI laid out in pixels) is then drawn for the same view on both sides.
+	if size != tuple(c["size"]):
+		cam["fov"] = math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"]) / 2) * size[1] / c["size"][1]))
+		if cam["fov"] > 120.0:
+			raise ValueError(f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}")
+	# Camera.FieldOfView "is clamped between 1 and 120 degrees" (the Camera reference), and the client clamps the value it
+	# sets, the whole view's: a case narrower than 1 degree shows its frame at the view's 1 degree
+	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
+	return cam
+
+
+def needs_flat(c):
+	return has_maps(c) and not c.get("place_file")
+
+
 def render_case(c, r_object, out, extra=(), extra_env=None):
 	"""Draws case `c` with `r_object` into `out`; `extra` adds command-line options and `extra_env` environment settings
 	(classes.py draws the same view without shadows, without AO and with part ids)."""
@@ -335,19 +357,11 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	script = d / f"{name}.luau"
 	ctx, place = r_object_side(c)
 	text = r_object_script(c, ctx)
-	# The client sets Camera.FieldOfView, while --camera draws the value as given.
-	cam = {"mode": "lookAt", **c["camera"]}
-	# The recorded frame may be the centre of a larger view (recorded_view): r-object then draws that view, with the field
-	# of view that puts the case's frame in its centre, and its frame is cut the same way. What follows the view's size
-	# (the glow's reach, GUI laid out in pixels) is then drawn for the same view on both sides.
 	size = recorded_view(c) or tuple(c["size"])
-	if size != tuple(c["size"]):
-		cam["fov"] = math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"]) / 2) * size[1] / c["size"][1]))
-		if cam["fov"] > 120.0:
-			return c, f"its recorded frame is the centre of a {size[0]}x{size[1]} view, which needs a field of view of {cam['fov']:.1f}"
-	# Camera.FieldOfView "is clamped between 1 and 120 degrees" (the Camera reference), and the client clamps the value it
-	# sets, the whole view's: a case narrower than 1 degree shows its frame at the view's 1 degree
-	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
+	try:
+		cam = render_camera(c, size)
+	except ValueError as err:
+		return c, str(err)
 	vdir = d / name
 	args = ["--camera", json.dumps(cam), "--size", render_size(c, size), "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
@@ -385,9 +399,10 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	# (the engine that runs a .luau case's script is part of what r-object is given: a frame drawn with another one is drawn again)
 	if env.get("R_OBJECT_R_ENGINE"):
 		now["r_engine"] = env["R_OBJECT_R_ENGINE"]
-	if png.exists() and given.exists() and json.loads(given.read_text(encoding="utf-8")) == now:
+	errors = d / f"{name}.errors.json"
+	if png.exists() and given.exists() and not errors.exists() and json.loads(given.read_text(encoding="utf-8")) == now:
 		return c, None
-	for old in (png, given, d / f"{name}.errors.json"):
+	for old in (png, given, errors):
 		old.unlink(missing_ok=True)
 	script.write_text(text, encoding="utf-8")
 	# (a case whose scene is a place file: r-object draws the file itself, the place as it loads; its key covers the file)
@@ -399,7 +414,14 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
 	(d / f"{name}.log").write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
 	try:
+		from PIL import Image
 		res = json.loads(p.stdout.strip().splitlines()[-1])
+		script_errors = (res.get("script") or {}).get("errors") or []
+		if script_errors:
+			errors.write_text(json.dumps(script_errors, indent=1))
+			return c, f"r-object's script stopped before the scene was finished: {script_errors[0]}"
+		if p.returncode:
+			return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
 		wrong = gui_mismatch(c, res.get("guis") or {})
 		if wrong:
 			return c, wrong
@@ -407,15 +429,17 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		view = view if view.is_absolute() else Path(res.get("out", vdir)).parent / view
 		if not view.exists():
 			view = vdir / view.name
-		script_errors = (res.get("script") or {}).get("errors") or []
-		if size == tuple(c["size"]):
-			shutil.copyfile(view, png)
-		else:
-			from PIL import Image
-			x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
-			Image.open(view).convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
-		if script_errors:
-			(d / f"{name}.errors.json").write_text(json.dumps(script_errors, indent=1))
+		with Image.open(view) as original:
+			if original.format != "PNG":
+				return c, "r-object did not draw a PNG"
+			if original.size != size:
+				return c, f"r-object drew {original.width}x{original.height}, expected {size[0]}x{size[1]} before cropping"
+			original.load()
+			if size == tuple(c["size"]):
+				shutil.copyfile(view, png)
+			else:
+				x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
+				original.convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
 		given.write_text(json.dumps(now), encoding="utf-8")
 		return c, None
 	except Exception as err:  # noqa: BLE001 - r-object's failure is the case's result
@@ -455,7 +479,12 @@ def recorded_scale(c):
 	in offsets comes out as large on both sides. Takes drawn at different scales do not stand for one another."""
 	if CLIENT is None:
 		return 1.0
-	scales = {float(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("device_scale") or 1.0) for t in takes(c)}
+	scales = set()
+	for take in takes(c):
+		scale = json.loads(take.with_suffix(".json").read_text(encoding="utf-8")).get("device_scale", 1.0)
+		if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+			raise SystemExit(f"board: {take} has invalid device_scale {scale}")
+		scales.add(float(scale))
 	if len(scales) > 1:
 		raise SystemExit(f"board: {c['group']}/{c['name']} has takes drawn at different device scales ({sorted(scales)})")
 	return next(iter(scales), 1.0)
@@ -468,12 +497,23 @@ def recorded_view(c):
 	if CLIENT is None:
 		return None
 	views = set()
+	size = list(c["size"])
+	quality = c["quality"]
 	for take in takes(c):
 		meta = json.loads(take.with_suffix(".json").read_text(encoding="utf-8"))
-		if meta.get("centre_of_view") and meta.get("view"):
-			views.add(tuple(meta["view"]))
-		else:
-			views.add(tuple(c["size"]))
+		for field, expected in (("size", size), ("quality", quality), ("render_quality_level", quality),
+				("edit_quality", f"Enum.QualityLevel.Level{quality:02d}")):
+			if field in meta and (meta[field] != expected or isinstance(meta[field], bool)):
+				raise SystemExit(f"board: {take} declares {field} {meta[field]}, expected {expected}")
+		settings = meta.get("client_settings") or {}
+		if settings.get("render_quality_set_by_tool", quality) != quality:
+			raise SystemExit(f"board: {take} has a different render_quality_set_by_tool than {quality}")
+		view = meta.get("view", size)
+		centre = meta.get("centre_of_view", False)
+		if (not isinstance(view, list) or len(view) != 2 or any(type(v) is not int or v < n for v, n in zip(view, size))
+				or type(centre) is not bool or (centre and "view" not in meta) or (view != size and not centre)):
+			raise SystemExit(f"board: {take} has no centred {size[0]}x{size[1]} frame in view {view}")
+		views.add(tuple(view))
 	if len(views) > 1:
 		raise SystemExit(f"board: {c['group']}/{c['name']} has takes cut from views of different sizes ({sorted(views)})")
 	view = next(iter(views), None)
@@ -483,26 +523,75 @@ def recorded_view(c):
 
 
 def render_size(c, size):
-	return f"{size[0]}x{size[1]}@{recorded_scale(c):g}"
+	scale = str(recorded_scale(c)).removesuffix(".0")
+	return f"{size[0]}x{size[1]}@{scale}"
 
 
-def check_render_settings(c, run, res):
-	"""Two different views can leave a crop of the same size. Check the original render inputs before publishing."""
-	size = render_size(c, res.get("view", c["size"]))
-	names = [c["key"]]
-	if "takesDetail" in res:
-		names.append(c["key"] + "-flat")
-	for name in names:
-		frame = run / c["group"] / f"{name}.png"
+def render_frames(c, run, res=None):
+	"""All outputs the renderer owes this case, plus any other floor the loaded check would read."""
+	frame = run / c["group"] / f"{c['key']}.png"
+	yield frame
+	flat = frame.with_name(f"{c['key']}-flat.png")
+	if needs_flat(c) or (flat.exists() and ("takesDetail" in (res or {}) or needs_loaded_check(c, takes(c)))):
+		yield flat
+
+
+def camera_arg(text):
+	def fields(pairs):
+		camera = dict(pairs)
+		if len(camera) != len(pairs):
+			raise ValueError("duplicate camera field")
+		# Python otherwise compares true and false equal to coordinates 1 and 0.
+		for value in camera.values():
+			if isinstance(value, bool) or (isinstance(value, list) and any(isinstance(v, bool) for v in value)):
+				raise ValueError("boolean camera value")
+		return camera
+
+	try:
+		return json.loads(text, object_pairs_hook=fields)
+	except ValueError:
+		return None
+
+
+def check_render_settings(c, run, res=None):
+	"""Validate the selected takes and the renderer's inputs before a floor or verdict can set the row apart."""
+	from PIL import Image
+	view = recorded_view(c) or tuple(c["size"])
+	size = render_size(c, view)
+	for frame in render_frames(c, run, res):
+		errors = frame.with_suffix(".errors.json")
+		if errors.exists():
+			raise SystemExit(f"board: {errors} reports a stopped script. Render again.")
 		if not frame.exists():
-			continue  # score_case reports missing frames
+			if frame.stem != c["key"] and (frame.parent / f"{c['key']}.png").exists():
+				raise SystemExit(f"board: missing required untextured render {frame}")
+			continue  # score_case counts a missing primary as a miss
+		try:
+			camera = render_camera(c, view)
+		except ValueError as err:
+			raise SystemExit(f"board: {frame}: {err}") from err
 		given = frame.with_suffix(".given.json")
-		args = json.loads(given.read_text(encoding="utf-8"))["args"] if given.exists() else []
-		for flag, expected in (("--size", size), ("--quality", str(c["quality"]))):
-			values = [value for option, value in zip(args, args[1:]) if option == flag]
+		try:
+			args = json.loads(given.read_text(encoding="utf-8"))["args"] if given.exists() else []
+			if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+				raise ValueError("expected a list of arguments")
+		except (KeyError, TypeError, ValueError) as err:
+			raise SystemExit(f"board: invalid render arguments in {given}") from err
+		for flag, expected in (("--size", size), ("--quality", str(c["quality"])), ("--camera", camera)):
+			values = [args[i + 1] if i + 1 < len(args) and arg == flag else None
+				for i, arg in enumerate(args) if arg == flag or arg.startswith(flag + "=")]
+			if flag == "--camera" and len(values) == 1 and values[0] is not None:
+				values = [camera_arg(values[0])]
 			if values != [expected]:
 				raise SystemExit(f"board: {frame} needs {flag} {expected} for its selected takes, got {values}. "
 					"Render again with the same --refs-from and --checked-takes as score.")
+		try:
+			with Image.open(frame) as image:
+				if image.format != "PNG" or image.size != tuple(c["size"]):
+					raise SystemExit(f"board: {frame} must be a {c['size'][0]}x{c['size'][1]} PNG")
+				image.load()
+		except OSError as err:
+			raise SystemExit(f"board: cannot read {frame}: {err}") from err
 
 
 def checked_only(c):
@@ -606,7 +695,7 @@ def cmd_render(a):
 			gate.wait()
 			got = render_case(c, a.r_object, out)
 			# (a textured case's untextured floor, flat_case: drawn beside it as <key>-flat.png)
-			if not got[1] and has_maps(c) and not c.get("place_file"):
+			if not got[1] and needs_flat(c):
 				flat_err = render_case(flat_case(c), a.r_object, out)[1]
 				if flat_err:
 					return c, f"its untextured floor: {flat_err}"
@@ -642,6 +731,8 @@ def load_frame(c, path):
 	"""A frame of case `c` to score or show: load_rgb, and in a GUI case both sides' icons covered alike, so the board
 	publishes no picture of Roblox's logo and counts nothing there. Every frame scored or written goes through here."""
 	img = load_rgb(path)
+	if img.shape[:2] != (c["size"][1], c["size"][0]):
+		raise SystemExit(f"board: {path} is {img.shape[1]}x{img.shape[0]}, expected {c['size'][0]}x{c['size'][1]}")
 	if not c.get("gui"):
 		return img
 	img = img.copy()
@@ -1027,7 +1118,15 @@ def _score_case(c, run, held=None):
 		# (the case needs more settle frames, or frames=1 if what it shows never stops moving)
 		out.update(status="unsettled", reason=f"the client was still changing at its last frame ({', '.join(moving)})")
 		return out
-	errs = run / c["group"] / f"{c['key']}.errors.json"
+	if held is None:
+		for frame in render_frames(c, run):
+			errs = frame.with_suffix(".errors.json")
+			if errs.exists():
+				out["rObjectErrors"] = json.loads(errs.read_text())[:3]
+				prefix = "" if frame == png else "untextured render: "
+				message = out["rObjectErrors"][0] if out["rObjectErrors"] else "see the render errors"
+				out.update(status="differs", reason=f"{prefix}r-object's script stopped before the scene was finished: {message}")
+				return out
 	if held is not None and (png is None or not png.exists()):
 		out.update(status="uncaptured", reason=f"no client take {held}")
 		return out
@@ -1159,11 +1258,6 @@ def _score_case(c, run, held=None):
 			d = out["fit"]["detail"]
 			out["reason"] = (f"r-object draws {'less' if d['r_object'] < min(d['takes']) else 'more'} fine detail where the client's takes "
 				f"vary ({d['r_object']} against the takes' {min(d['takes'])}-{max(d['takes'])}) than the window fit allows")
-	if errs.exists():
-		out["rObjectErrors"] = json.loads(errs.read_text())[:3]
-		# (12-19, OBJ-PARTS: nine CSG scenes were drawn half-built after their script stopped, and read as plain picture misses)
-		if out["status"] == "differs" and not out.get("reason"):
-			out["reason"] = f"r-object's script stopped before the scene was finished: {out['rObjectErrors'][0]}"
 	return out
 
 
@@ -1252,7 +1346,17 @@ SCORE_THREADS = min(8, os.cpu_count() or 1)
 
 
 def cmd_score(a):
-	if a.client_take and (a.write or a.frames):
+	# A worker, an image encoder or the client check can still fail after another row finishes.
+	# Stage each file on its destination volume. Nothing live changes until the whole batch is ready.
+	with ExitStack() as stack:
+		def stage(folder):
+			return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=folder)))
+
+		score_board(a, stage)
+
+
+def score_board(a, stage):
+	if a.client_take is not None and (a.write or a.frames):
 		raise SystemExit("board: --client-take tests the rule on the client; it writes no board.json or frames")
 	run = run_dir(a.run)
 	groups = load_groups(a.groups, a.per_group)
@@ -1266,6 +1370,11 @@ def cmd_score(a):
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
 	others = load_recordings(a)
+	items = [(title, c) for _, title, cases in groups for c in cases]
+	if a.client_take is None:
+		with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
+			list(pool.map(lambda item: check_render_settings(item[1], run), items))
+	folder = stage(HERE) if a.frames or a.write else None
 
 	def one(item):
 		title, c = item
@@ -1295,17 +1404,15 @@ def cmd_score(a):
 		if c["key"] in REFS_FROM and res["status"] != "excluded":
 			res["client"] = REFS_FROM[c["key"]]["id"]
 		res["title"] = title
-		if a.write and res["status"] not in UNSCORED:
-			check_render_settings(c, run, res)
 		if a.frames and res["status"] not in UNSCORED:
-			res["frames"] = frame_images(c, run, res, HERE / "frames", a.client_take)
+			res["frames"] = frame_images(c, run, res, folder / "frames", a.client_take)
 		res.pop("_windows", None)
 		res.pop("_bad", None)
 		return res
 
 	# (on threads: a varying scene's window search is FFTs, which numpy runs without the GIL)
 	with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
-		results = list(pool.map(one, [(title, c) for _, title, cases in groups for c in cases]))
+		results = list(pool.map(one, items))
 	by = {}
 	for r in results:
 		by.setdefault(r["group"], []).append(r)
@@ -1319,14 +1426,9 @@ def cmd_score(a):
 	log(f"{'all':24s} {m:4d} / {len(scored):4d} match; {waiting} more wait for checked textures and count as not matching: {m} / {len(scored) + waiting}")
 	out = Path(a.out) if a.out else run / "scores.json"
 	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), "cases": results}
-	out.write_text(json.dumps(doc, indent=1))
+	scores = stage(out.parent) / "scores.json"
+	scores.write_text(json.dumps(doc, indent=1), encoding="utf-8")
 	if a.write:
-		if a.frames:
-			# (a frame no case shows any more goes, so the folder holds exactly what board.json names)
-			named = {f["src"] for r in results for f in r.get("frames", [])}
-			for path in (HERE / "frames").rglob("*.webp"):
-				if path.relative_to(HERE / "frames").as_posix() not in named:
-					os.remove(path)
 		board = {"schema": SCHEMA, "r_object": a.r_object_sha or "", "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 			"client": {k: CLIENT[k] for k in ("build", "studio", "source")}, "rule": RULE,
 			"groups": [{"id": gid, "title": title} for gid, title, _ in groups], "cases": [
@@ -1343,7 +1445,27 @@ def cmd_score(a):
 			# (a withdrawn ruling's column, {retired: {date, reason}}: kept with its results, never on the page)
 			if any(c.get("retired") for c in cols):
 				board["retiredColumns"] = [c for c in cols if c.get("retired")]
-		(HERE / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
+		(folder / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
+	if a.frames:
+		named = [f["src"] for r in results for f in r.get("frames", [])]
+		keep = set(named)
+		if len(keep) != len(named) or any(not r.get("frames") for r in scored):
+			raise SystemExit("board: missing or duplicate page frames")
+		for src in named:
+			if not FRAME_SRC.fullmatch(src) or not (folder / "frames" / src).is_file():
+				raise SystemExit(f"board: invalid or missing page frame {src}")
+		frames = HERE / "frames"
+		for src in named:
+			(frames / src).parent.mkdir(parents=True, exist_ok=True)
+			(folder / "frames" / src).replace(frames / src)
+	scores.replace(out)
+	if a.write:
+		(folder / "board.json").replace(HERE / "board.json")
+		if a.frames:
+			# (a frame no case shows any more goes, so the folder holds exactly what board.json names)
+			for path in frames.rglob("*.webp"):
+				if path.relative_to(frames).as_posix() not in keep:
+					os.remove(path)
 	log(f"board: scores in {out}")
 
 
