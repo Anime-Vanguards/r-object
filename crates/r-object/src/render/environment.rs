@@ -430,19 +430,46 @@ pub fn stored(color: Vec3) -> Vec3 {
 /// Split-sum BRDF table (Karis 2013): x = roughness, y = N·V (texel centres) → (scale, bias) of F0. GGX with
 /// α = roughness² and the height-correlated Smith visibility (Heitz 2014).
 pub fn brdf_lut(size: u32) -> Vec<[f32; 2]> {
+	let samples = 512;
+	// (a column's texels share their roughness, so its half vectors)
+	let halves: Vec<Vec<Vec3>> = (0..size).into_par_iter().map(|x| ggx_halves((x as f32 + 0.5) / size as f32, samples)).collect();
 	(0..size * size)
 		.into_par_iter()
-		.map(|index| split_sum_brdf(((index % size) as f32 + 0.5) / size as f32, ((index / size) as f32 + 0.5) / size as f32, 512))
+		.map(|index| split_sum_over(&halves[(index % size) as usize], ((index % size) as f32 + 0.5) / size as f32, ((index / size) as f32 + 0.5) / size as f32))
 		.collect()
+}
+
+/// A side of [`brdf_table`], in texels
+pub const BRDF_TEXELS: u32 = 128;
+
+/// [`brdf_lut`] of [`BRDF_TEXELS`] a side as Rg16Float words, worked out once a process for all its renderers.
+pub fn brdf_table() -> &'static [u16] {
+	static TABLE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+	if let Some(table) = TABLE.get() {
+		return table;
+	}
+	// (worked out before the cell is asked for: a rayon worker waiting inside its initialiser could take on another
+	// renderer's start, which would wait for the cell its own thread is filling)
+	let table = brdf_lut(BRDF_TEXELS).iter().flat_map(|[a, b]| [super::half(*a), super::half(*b)]).collect();
+	TABLE.get_or_init(|| table)
+}
+
+/// The GGX half vectors about +Z that [`split_sum_brdf`] sums over at a roughness.
+fn ggx_halves(roughness: f32, samples: u32) -> Vec<Vec3> {
+	(0..samples).map(|sample| importance_sample_ggx(hammersley(sample, samples), roughness, Vec3::Z)).collect()
 }
 
 /// One entry of [`brdf_lut`]: (scale, bias) of F0 at a roughness and N·V.
 pub fn split_sum_brdf(roughness: f32, n_dot_v: f32, samples: u32) -> [f32; 2] {
+	split_sum_over(&ggx_halves(roughness, samples), roughness, n_dot_v)
+}
+
+/// [`split_sum_brdf`] over its roughness' half vectors ([`ggx_halves`]).
+fn split_sum_over(halves: &[Vec3], roughness: f32, n_dot_v: f32) -> [f32; 2] {
 	let v = Vec3::new((1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v);
 	let a2 = (roughness * roughness).powi(2);
 	let (mut a, mut b) = (0.0f32, 0.0f32);
-	for sample in 0..samples {
-		let h = importance_sample_ggx(hammersley(sample, samples), roughness, Vec3::Z);
+	for &h in halves {
 		let l = 2.0 * v.dot(h) * h - v;
 		let n_dot_l = l.z;
 		if n_dot_l > 0.0 {
@@ -455,7 +482,7 @@ pub fn split_sum_brdf(roughness: f32, n_dot_v: f32, samples: u32) -> [f32; 2] {
 			b += fc * g_vis;
 		}
 	}
-	[a / samples as f32, b / samples as f32]
+	[a / halves.len() as f32, b / halves.len() as f32]
 }
 
 /// Direction towards the sun for a clock time and latitude, as `Lighting:GetSunDirection()` returns
@@ -1259,6 +1286,42 @@ mod tests {
 				assert_eq!((a.size, &a.faces), (b.size, &b.faces));
 			}
 		}
+	}
+
+	/// The BRDF table is, bit for bit, the split sum with each texel's half vectors worked out for it alone, and every
+	/// renderer of a process reads the same one.
+	#[test]
+	fn the_brdf_table_is_each_texels_own_split_sum() {
+		let alone = |roughness: f32, n_dot_v: f32| {
+			let v = Vec3::new((1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v);
+			let a2 = (roughness * roughness).powi(2);
+			let (mut a, mut b) = (0.0f32, 0.0f32);
+			for sample in 0..512 {
+				let h = importance_sample_ggx(hammersley(sample, 512), roughness, Vec3::Z);
+				let l = 2.0 * v.dot(h) * h - v;
+				if l.z > 0.0 {
+					let (n_dot_h, v_dot_h) = (h.z.max(1e-6), v.dot(h).max(0.0));
+					let g = 2.0 * n_dot_v * l.z / (l.z * (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt() + n_dot_v * (l.z * l.z * (1.0 - a2) + a2).sqrt());
+					let g_vis = g * v_dot_h / (n_dot_h * n_dot_v);
+					let fc = (1.0 - v_dot_h).powi(5);
+					a += (1.0 - fc) * g_vis;
+					b += fc * g_vis;
+				}
+			}
+			[a / 512.0, b / 512.0]
+		};
+		let (size, table) = (BRDF_TEXELS, brdf_table());
+		assert_eq!(table.len(), (size * size * 2) as usize);
+		let lut = brdf_lut(size);
+		let at = |index: u32| (index as f32 + 0.5) / size as f32;
+		for x in (0..size).step_by(9).chain([size - 1]) {
+			for y in 0..size {
+				let (want, index) = (alone(at(x), at(y)), (y * size + x) as usize);
+				assert_eq!(lut[index].map(f32::to_bits), want.map(f32::to_bits), "roughness {}, n·v {}", at(x), at(y));
+				assert_eq!([table[index * 2], table[index * 2 + 1]], want.map(super::super::half), "roughness {}, n·v {}", at(x), at(y));
+			}
+		}
+		assert!(std::ptr::eq(table, brdf_table()));
 	}
 
 	/// The split sum's scale and bias: a smooth surface reflects all of a white F0 and Schlick's share of a black one, a

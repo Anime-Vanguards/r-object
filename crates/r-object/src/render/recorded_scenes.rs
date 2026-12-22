@@ -28,6 +28,8 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+pub(super) use super::recorded_pictures::Picture;
+use super::recorded_pictures::{Place, one_at_a_time};
 use super::*;
 use crate::scene::load::read_bytes;
 use crate::scene::playback::Playback;
@@ -41,7 +43,7 @@ pub(super) const VIEW: (u32, u32) = (2880, 1620);
 /// One side of Roblox's default sky, as an install holds it.
 const DEFAULT_SKY: &str = "textures/sky/sky512_up.tex";
 
-/// A recorded scene, its picture kept for all the tests that read it.
+/// A recorded scene, its picture kept for the tests that read it ([`super::recorded_pictures`]).
 pub(super) struct Shot {
 	/// fixtures/recorded/<scene>.rbxl or board/<file> under tools/board/places.
 	scene: &'static str,
@@ -56,12 +58,7 @@ pub(super) struct Shot {
 	/// view's default (ViewRequest::gui_scale).
 	gui_scale: Option<f32>,
 	playback: Option<fn() -> Playback>,
-	picture: OnceLock<Picture>,
-}
-
-pub(super) struct Picture {
-	pub(super) rgba: Vec<u8>,
-	pub(super) missing: Vec<String>,
+	picture: Place,
 }
 
 /// Where a scene is seen from.
@@ -138,12 +135,6 @@ pub(super) fn name_tags(name: &str, eye: [f32; 3], target: [f32; 3], fov: f32) -
 	guis::name_tags(&scene, &request.camera.place(None, request.width, request.height), &request)
 }
 
-/// The mean of the 4x4 pixels round a point, per channel.
-fn level(rgba: &[u8], (width, height): (u32, u32), [x, y]: [usize; 2]) -> [f32; 3] {
-	assert!(x >= 2 && y >= 2 && x + 2 <= width as usize && y + 2 <= height as usize);
-	[0, 1, 2].map(|channel| (0..16).map(|index| rgba[((y - 2 + index / 4) * width as usize + x - 2 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0)
-}
-
 /// Notes a comparison that was made, for the run's record: where the test asked for it, whether it held and how far off it was.
 fn note(at: &Location, verdict: &Verdict) {
 	static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -193,29 +184,29 @@ fn left_out(missing: &[String], here: impl Fn(&str) -> bool) -> Result<String, S
 impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	pub(super) const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, playback: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new() }
 	}
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	pub(super) const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new() }
 	}
 
 	/// A scene lit by Roblox's default sky whose client drew its GUIs at `gui_scale` device pixels a GUI pixel (a recording
 	/// taken at `--dpi-scale`: its BillboardGuis and name tags that many times their size).
 	pub(super) const fn installed_at_gui_scale(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, gui_scale: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: Some(gui_scale), playback: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: Some(gui_scale), playback: None, picture: Place::new() }
 	}
 
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.
 	pub(super) const fn installed_through_its_camera(scene: &'static str) -> Self {
-		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: OnceLock::new() }
+		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new() }
 	}
 
 	/// A scene lit by Roblox's default sky, recorded at another view size (`size`, pixels) and graphics quality level: what a
 	/// view draws (the parts' size cull) follows both, so it is drawn at the recording's.
 	pub(super) const fn installed_at(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, size: (u32, u32), quality: u32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, picture: OnceLock::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, picture: Place::new() }
 	}
 
 	/// Replay calls the place cannot store, such as a burst followed by Clear.
@@ -224,51 +215,53 @@ impl Shot {
 		self
 	}
 
-	fn picture(&self) -> &Picture {
-		self.picture.get_or_init(|| {
+	fn picture(&'static self) -> Picture {
+		self.picture.picture(|| {
 			let (scene, request) = read(self.scene, &self.camera, self.playback);
 			let request = ViewRequest { width: self.size.0, height: self.size.1, quality: self.quality, gui_scale: self.gui_scale, ..request };
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
+			let one = one_at_a_time();
 			let (mut images, stats) = renderer.render(&scene, &[request]).expect("a render");
+			drop((one, renderer));
 			let (missing, other): (Vec<_>, Vec<_>) = stats.missing.into_iter().partition(|what| roblox_file(what).is_some());
 			if !other.is_empty() {
 				say(&format!("{}: drawn without {} of its own images: {}", self.scene, other.len(), other[0]));
 			}
-			Picture { rgba: images.remove(0).rgba, missing }
+			(images.remove(0).rgba, self.size.0, missing)
 		})
 	}
 
 	/// A negative control must fail the same comparison at one or more of the recorded points.
-	pub(super) fn check_control(&self, points: &[([usize; 2], [f32; 3])]) {
+	pub(super) fn check_control(&'static self, points: &[([usize; 2], [f32; 3])]) {
 		if self.installed && !bench(true).sky {
 			return;
 		}
 		let picture = self.picture();
-		assert!(picture.missing.is_empty(), "control missing: {:?}", picture.missing);
-		assert!(!self.compare(picture, points).misses.is_empty(), "{} also matches its negative control", self.scene);
+		assert!(picture.missing().is_empty(), "control missing: {:?}", picture.missing());
+		assert!(!self.compare(&picture, points).misses.is_empty(), "{} also matches its negative control", self.scene);
 	}
 
 	/// Holds the scene's picture to what `judge` finds in it. Nothing is compared, and nothing can pass, where the scene needs an
 	/// install this machine lacks or its maps could not be fetched.
 	#[track_caller]
-	pub(super) fn judged(&self, judge: impl FnOnce(&Picture) -> Verdict) {
+	pub(super) fn judged(&'static self, judge: impl FnOnce(&Picture) -> Verdict) {
 		let at = Location::caller();
 		if self.installed && !bench(true).sky {
 			assert!(std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "{} needs Roblox's default sky, and no install here has it", self.scene);
 			// (drawn all the same: a crash fails here too)
-			let of = judge(self.picture()).of;
+			let of = judge(&self.picture()).of;
 			say(&format!("{}:{} {}: compared 0 of {of}: it needs Roblox's default sky from an install, and this machine has none", at.file(), at.line(), self.scene));
 			return;
 		}
 		let picture = self.picture();
-		if !picture.missing.is_empty() {
+		if !picture.missing().is_empty() {
 			let offline = bench(self.installed).assets.with_offline(true);
-			let why = left_out(&picture.missing, |file| offline.fetch(file).is_ok()).unwrap_or_else(|wrong| panic!("{} compared nothing: {wrong}", self.scene));
-			assert!(std::env::var_os("R_OBJECT_TEST_LOG_DIR").is_none(), "{} maps {why}", picture.missing.len());
-			say(&format!("{}:{} {}: compared 0 of {}: {} maps {why}", at.file(), at.line(), self.scene, judge(picture).of, picture.missing.len()));
+			let why = left_out(picture.missing(), |file| offline.fetch(file).is_ok()).unwrap_or_else(|wrong| panic!("{} compared nothing: {wrong}", self.scene));
+			assert!(std::env::var_os("R_OBJECT_TEST_LOG_DIR").is_none(), "{} maps {why}", picture.missing().len());
+			say(&format!("{}:{} {}: compared 0 of {}: {} maps {why}", at.file(), at.line(), self.scene, judge(&picture).of, picture.missing().len()));
 			return;
 		}
-		let verdict = judge(picture);
+		let verdict = judge(&picture);
 		assert!(verdict.of > 0, "{}: nothing to compare", self.scene);
 		say(&format!("{}:{} {}: compared {} of {}", at.file(), at.line(), self.scene, verdict.of, verdict.of));
 		if self.installed {
@@ -279,7 +272,7 @@ impl Shot {
 
 	/// Every point shows the level Studio recorded there: the mean of the same 4x4 pixels, unrounded.
 	#[track_caller]
-	pub(super) fn shows(&self, points: &[([usize; 2], [f32; 3])]) {
+	pub(super) fn shows(&'static self, points: &[([usize; 2], [f32; 3])]) {
 		assert!(points.len() >= 4);
 		// (a mean of 16 pixels is a whole number of sixteenths)
 		assert!(points.iter().flat_map(|&(_, studio)| studio).all(|level| (level * 16.0).fract() == 0.0), "rounded off the recording, so it can pass where its own levels would not");
@@ -287,12 +280,12 @@ impl Shot {
 	}
 
 	fn compare(&self, picture: &Picture, points: &[([usize; 2], [f32; 3])]) -> Verdict {
-		assert_eq!(picture.rgba.len(), self.size.0 as usize * self.size.1 as usize * 4);
+		assert_eq!(picture.size(), (self.size.0 as usize, self.size.1 as usize));
 		let mut worst = 0.0f32;
 		let misses = points
 			.iter()
 			.filter_map(|&(at, studio)| {
-				let level = level(&picture.rgba, self.size, at);
+				let level = picture.level(at);
 				let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
 				worst = worst.max(off);
 				(off > MATCH).then(|| format!("{at:?}: {level:.1?}, Studio {studio:?}"))
@@ -309,9 +302,11 @@ impl Shot {
 fn a_scene_drawn_through_its_own_camera_is_seen_as_the_recording_saw_it() {
 	static THROUGH: Shot = Shot::installed_through_its_camera("audit-camera-camera-fieldofview-20");
 	static GIVEN: Shot = Shot::installed("audit-camera-camera-fieldofview-20", [0.0, 5.0, 20.0], [0.0, 5.0, 0.0], 20.0);
-	let (through, given) = (&THROUGH.picture().rgba, &GIVEN.picture().rgba);
-	let differ = through.iter().zip(given).filter(|(a, b)| a != b).count();
-	assert_eq!(differ, 0, "{differ} of {} channels differ", through.len());
+	let (through, given) = (THROUGH.picture(), GIVEN.picture());
+	assert_eq!(through.size(), given.size());
+	let (width, height) = through.size();
+	let differ = (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).filter(|&(x, y)| through.at(x, y) != given.at(x, y)).count();
+	assert_eq!(differ, 0, "{differ} of {} pixels differ", width * height);
 }
 
 /// A map missing for any reason but a download that isn't here and didn't come now is a failure: the sun's test on ClayRoofTiles once
