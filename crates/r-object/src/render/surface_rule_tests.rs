@@ -307,6 +307,16 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 		let (shown, expected) = (at(&rules.flat(model, [0.0, 0.0, -200.0], [0.0; 3], 4.0), 160, 90), reference(forcefield_gray(128.0, &[alpha; 2])));
 		assert!((shown - expected).abs() <= 2, "a slab turned {degrees} degrees shows {shown}, {expected} expected");
 	}
+	// At 67 degrees (n·v 0.391) the rim has reached the same 0.05 as a face seen square on.
+	// White over black separates that from the contact curve's 0.060 on each of the two faces.
+	let white_slab = |degrees: f32| {
+		let mut model = ModelBuilder::new("Rim");
+		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), size: Vec3::new(40.0, 40.0, 1.0), color: [0; 3], material: 288, cast_shadow: false, ..Default::default() });
+		model.part(&PartSpec { name: "Slab".into(), cframe: Affine3A::from_rotation_y(degrees.to_radians()), size: Vec3::new(8.0, 8.0, 0.05), color: [255; 3], material: 1584, cast_shadow: false, ..Default::default() });
+		at(&rules.flat(model, [0.0, 0.0, -40.0], [0.0; 3], 4.0), 160, 90)
+	};
+	let (turned, straight) = (white_slab(67.0), white_slab(0.0));
+	assert!(straight > 0 && (turned - straight).abs() <= 1, "a white slab shows {turned} at 67 degrees and {straight} straight on");
 	// slabs facing the eye before a black wall on a step of the kept depth (2622 of 131.07 a stud): 1 - 3 gaps, squared
 	let wall = 2622.0 / 131.07;
 	for gap in [0.1f32, 0.2, 0.28] {
