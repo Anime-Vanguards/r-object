@@ -6604,6 +6604,37 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn a_live_trail_switches_tracked_anchors_on_a_reference_change() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let mut end = |name: &str, y: f32| model.child(arm, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y * y))));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		end("Other", 2.0);
+		model.child(arm, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a)).with_property("Attachment1", Variant::Ref(b)).with_property("Enabled", true));
+		let mut document = model.into_document();
+		let keys = vec![MotionKey { at: 0.0, cframe: vec![0.0; 3], ..Default::default() }];
+		let mut playback = Playback { frames: Some(vec![0.0]), motion: vec![Motion { target: "Fx.Arm".into(), keys, ..Default::default() }], ..Default::default() };
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.0, true, true).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		live.resolved().apply_history(&document, &mut scene);
+		assert_eq!(scene.trails[0].points[0].position0.y, 1.0);
+
+		playback.frames.as_mut().unwrap().push(0.1);
+		playback.actions.push(Action { at: 0.1, target: "Fx.Arm.Ribbon".into(), set: [("Attachment0".into(), serde_json::json!("Fx.Arm.Other"))].into(), ..Default::default() });
+		overlay.switch_to_file(&mut document);
+		let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+		assert_eq!(grown.anew, None);
+		overlay.switch_to_applied(&mut document);
+		live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		live.resolved().apply_history(&document, &mut scene);
+		assert_eq!(scene.trails[0].points[0].position0.y, 2.0);
+	}
+
 	/// With MinLength over 0 a trail's newest point follows its attachments, keeping the time it was made, until
 	/// it is MinLength (over the effects' level of detail at its distance from the camera) from the point
 	/// before; the next frame makes a new one, checked at once (trail-minlength, trail-lod, and

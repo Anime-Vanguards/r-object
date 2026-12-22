@@ -42,7 +42,6 @@ pub(super) struct LiveEmitters {
 struct TrailSlot {
 	referent: Ref,
 	scan: Option<TrailScan>,
-	anchors: Option<(TrailAnchor, TrailAnchor)>,
 }
 
 /// An anchor kept from the frame before for an attachment now at `cframe`: one on a track while nothing its place on the
@@ -247,7 +246,7 @@ impl LiveEmitters {
 			return;
 		}
 		let mut old: HashMap<Ref, TrailSlot> = self.trails.drain(..).map(|slot| (slot.referent, slot)).collect();
-		self.trails = trails.iter().map(|trail| old.remove(&trail.referent).unwrap_or(TrailSlot { referent: trail.referent, scan: None, anchors: None })).collect();
+		self.trails = trails.iter().map(|trail| old.remove(&trail.referent).unwrap_or(TrailSlot { referent: trail.referent, scan: None })).collect();
 		for (referent, slot) in old {
 			if let Some(scan) = slot.scan {
 				r.trails.lock().insert(referent, scan);
@@ -331,13 +330,19 @@ impl Resolved<'_> {
 		let mut emitters = live.emitters.lock();
 		emitters.align_trails(trails, self);
 		for (slot, trail) in emitters.trails.iter_mut().zip(trails.iter_mut()) {
-			let (anchor0, anchor1) = match slot.anchors {
-				Some((anchor0, anchor1)) if !live.places && live.place_refs.is_empty() && anchor_holds(&anchor0, &trail.cframe0) && anchor_holds(&anchor1, &trail.cframe1) => (anchor0, anchor1),
-				_ => {
-					self.trail_anchors(document, trail)
+			let (anchor0, anchor1) = match &slot.scan {
+				Some(scan)
+					if scan.attachment0 == trail.attachment0
+						&& scan.attachment1 == trail.attachment1
+						&& !live.places
+						&& live.place_refs.is_empty()
+						&& anchor_holds(&scan.anchor0, &trail.cframe0)
+						&& anchor_holds(&scan.anchor1, &trail.cframe1) =>
+				{
+					(scan.anchor0, scan.anchor1)
 				}
+				_ => self.trail_anchors(document, trail),
 			};
-			slot.anchors = Some((anchor0, anchor1));
 			// (or the one a resolution made anew took up: [`Resolved::resume`])
 			let kept = slot.scan.take().or_else(|| self.trails.lock().remove(&trail.referent));
 			slot.scan = Some(self.trail_history(trail, anchor0, anchor1, kept, next_frame));
