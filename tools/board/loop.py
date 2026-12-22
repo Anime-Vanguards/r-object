@@ -214,7 +214,10 @@ def alive(pid):
 @contextlib.contextmanager
 def turn(wait=3600):
 	"""The graphics card for one check at a time, first come first served, and only while the owner is away. Yields the seconds
-	waited. The ticket of a process that is gone counts for nothing."""
+	waited. The ticket of a process that is gone counts for nothing. BOARD_LOOP_TURN=held: whoever started this has seen to it."""
+	if os.environ.get("BOARD_LOOP_TURN") == "held":
+		yield 0.0
+		return
 	line = HOME / "turns"
 	line.mkdir(parents=True, exist_ok=True)
 	mine = line / f"{time.time_ns()}-{os.getpid()}-{threading.get_ident()}"
@@ -340,6 +343,8 @@ def draw_each(r_object, jobs, change, use, gui=False, ids=False):
 				for attempt in range(2):
 					failed = []
 					for i in range(0, len(left), GROUP):
+						while not owner_away():
+							time.sleep(1)
 						keys = left[i:i + GROUP]
 						asked = [{**jobs[k], "out": str(Path(pictures) / k), "views": [{**jobs[k]["views"][0], "ids": ids}]} for k in keys]
 						for k, result in zip(keys, drawer.draw(asked)):
