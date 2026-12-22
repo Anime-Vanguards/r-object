@@ -97,7 +97,9 @@ fn the_occlusion_keeps_to_its_own_side_of_a_step() {
 }
 
 
-/// Not measured: its view under a black sky is not recorded yet (the first take showed Roblox's default sky round the head).
+/// Against black, both centre lines of the white head have 78 pixels above 20 in red. Two fresh client sessions
+/// with our automation tool (studio-automation, 2026-12-22, Studio 0.751.0.7511587, identity 2, level 21) agree at
+/// every pixel. The size check below also holds the projection of the scaled mesh to the same bounds.
 #[test]
 fn a_classic_head_is_0_8_of_its_mesh() {
 	let rules = Rules::new("heads");
@@ -107,6 +109,8 @@ fn a_classic_head_is_0_8_of_its_mesh() {
 	let picture = rules.flat(model, [0.0, 0.0, -20.0], [0.0; 3], 8.0);
 	let lit = |x: usize, y: usize| at(&picture, x, y) > 20;
 	let (across, tall) = ((0..320).filter(|&x| lit(x, 90)).count() as f32, (0..180).filter(|&y| lit(160, y)).count() as f32);
+	assert!((across - 78.0).abs() <= 1.5, "{across} pixels across, the client shows 78");
+	assert!((tall - 78.0).abs() <= 2.5, "{tall} pixels tall, the client shows 78");
 	// 1.25 studs of the mesh's 1.198 and 1.202 at 0.8, at the silhouette's distance (the middle across; the front rim tall)
 	let stud = |distance: f32| 180.0 / (2.0 * 4f32.to_radians().tan() * distance);
 	assert!((across - 1.1975 * stud(20.0)).abs() <= 1.5, "{across} pixels across, {} expected", 1.1975 * stud(20.0));
