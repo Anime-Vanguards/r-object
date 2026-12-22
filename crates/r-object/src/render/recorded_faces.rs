@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use glam::{DVec3, dvec3};
 use serde::Deserialize;
 
-use super::recorded_scenes::{Shot, VIEW, Verdict};
+use super::recorded_scenes::{Picture, Shot, VIEW, Verdict};
 
 const TOLERANCE: f64 = 2.0;
 /// The texture's measures: how far from Studio's they may be besides, as a share of them.
@@ -90,13 +90,13 @@ fn points(face: &str, centre: DVec3, size: DVec3, eye: DVec3) -> Vec<DVec3> {
 }
 
 /// The picture at each point, between the four pixels round it.
-fn read(rgba: &[u8], camera: &Camera, points: &[DVec3]) -> Vec<Color> {
+fn read(picture: &Picture, camera: &Camera, points: &[DVec3]) -> Vec<Color> {
 	let (width, height) = (VIEW.0 as f64, VIEW.1 as f64);
 	let eye = DVec3::from(camera.eye);
 	let ahead = (DVec3::from(camera.target) - eye).normalize();
 	let right = ahead.cross(DVec3::Y).normalize();
 	let up = right.cross(ahead);
-	let pixel = |x: usize, y: usize, channel: usize| rgba[(y * VIEW.0 as usize + x) * 4 + channel] as f64;
+	let pixel = |x: usize, y: usize, channel: usize| picture.at(x, y)[channel] as f64;
 	points
 		.iter()
 		.map(|&point| {
@@ -191,14 +191,14 @@ fn misses(ours: &[Color], studio: &[Color]) -> (Vec<String>, f64) {
 
 /// The block of `case` ("<scene> | <case>", a key of fixtures/recorded/faces.json) looks as Studio draws it, by its faces.
 #[track_caller]
-pub(super) fn shows_faces(shot: &Shot, case: &str) {
+pub(super) fn shows_faces(shot: &'static Shot, case: &str) {
 	let block = blocks().get(case).unwrap_or_else(|| panic!("no recorded faces of {case}"));
 	assert_eq!(block.faces.len(), block.measures.len());
 	let eye = DVec3::from(block.camera.eye);
 	shot.judged(|picture| {
 		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: block.faces.len() * MEASURES };
 		for (face, studio) in block.faces.iter().zip(&block.measures) {
-			let ours = measures(&read(&picture.rgba, &block.camera, &points(face, block.centre.into(), block.size.into(), eye)));
+			let ours = measures(&read(picture, &block.camera, &points(face, block.centre.into(), block.size.into(), eye)));
 			let (far, worst) = misses(&ours, studio);
 			verdict.worst = verdict.worst.max(worst as f32);
 			verdict.misses.extend(far.into_iter().map(|miss| format!("{face}: {miss}")));

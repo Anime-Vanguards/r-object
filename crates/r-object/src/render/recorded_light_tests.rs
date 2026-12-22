@@ -8,13 +8,12 @@
 //! were fitted on these recordings (materials::LOCAL_LIGHT_FRESNEL, bloom::BUILT_IN_GLOW, lights.wgsl POINT_SHADOW_WARP), so
 //! they are no independent match.
 
-use std::sync::OnceLock;
-
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Color3, Enum, Variant};
 
 use super::docs_light_tests::{Views, lighting};
 use super::*;
+use super::recorded_pictures::{Picture, Place, one_at_a_time};
 use super::recorded_scenes::Shot;
 use crate::scene::build::{ModelBuilder, PartSpec};
 
@@ -81,16 +80,16 @@ pub(super) struct Recorded {
 	/// The camera's vertical field of view.
 	fov: f32,
 	scene: fn() -> Scene,
-	picture: OnceLock<Vec<u8>>,
+	picture: Place,
 }
 
 impl Recorded {
 	pub(super) const fn new(eye: Vec3, target: Vec3, fov: f32, scene: fn() -> Scene) -> Self {
-		Self { eye, target, fov, scene, picture: OnceLock::new() }
+		Self { eye, target, fov, scene, picture: Place::new() }
 	}
 
-	fn picture(&self) -> &[u8] {
-		self.picture.get_or_init(|| picture(&(self.scene)(), self.eye, self.target, self.fov, Background::Color([0.0; 3])))
+	fn picture(&'static self) -> Picture {
+		self.picture.picture(|| (picture(&(self.scene)(), self.eye, self.target, self.fov, Background::Color([0.0; 3])), VIEW.0, Vec::new()))
 	}
 }
 
@@ -98,26 +97,24 @@ impl Recorded {
 fn picture(scene: &Scene, eye: Vec3, target: Vec3, fov: f32, background: Background) -> Vec<u8> {
 	let camera = CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov };
 	let request = ViewRequest { width: VIEW.0, height: VIEW.1, camera, background, ..Default::default() };
-	let (images, _) = Views::new().renderer.render(scene, &[request]).expect("a render");
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let (images, _) = views.renderer.render(scene, &[request]).expect("a render");
 	images.into_iter().next().unwrap().rgba
 }
 
-/// The mean of the 4x4 pixels round where `point` shows in such a picture.
-fn level(picture: &[u8], eye: Vec3, target: Vec3, fov: f32, point: Vec3) -> [f32; 3] {
+/// The pixel in the middle of the 4x4 round where `point` shows in such a picture.
+fn shows_at(eye: Vec3, target: Vec3, fov: f32, point: Vec3) -> [usize; 2] {
 	let (width, height) = (VIEW.0 as f32, VIEW.1 as f32);
 	let ahead = (target - eye).normalize();
 	let right = ahead.cross(Vec3::Y).normalize();
 	let offset = point - eye;
 	let scale = height / 2.0 / (fov.to_radians() / 2.0).tan() / offset.dot(ahead);
-	let at = [width / 2.0 + scale * offset.dot(right), height / 2.0 - scale * offset.dot(right.cross(ahead))].map(|pixel| pixel.round() as usize - 2);
-	[0, 1, 2].map(|channel| {
-		let block = (0..16).map(|index| picture[((at[1] + index / 4) * VIEW.0 as usize + at[0] + index % 4) * 4 + channel] as f32);
-		block.sum::<f32>() / 16.0
-	})
+	[width / 2.0 + scale * offset.dot(right), height / 2.0 - scale * offset.dot(right.cross(ahead))].map(|pixel| pixel.round() as usize)
 }
 
 /// Every point shows the level Studio recorded there.
-fn assert_levels(picture: &[u8], eye: Vec3, target: Vec3, fov: f32, points: impl Iterator<Item = (Vec3, [f32; 3])>) {
+fn assert_levels(picture: &Picture, eye: Vec3, target: Vec3, fov: f32, points: impl Iterator<Item = (Vec3, [f32; 3])>) {
 	let points: Vec<(Vec3, [f32; 3])> = points.collect();
 	let count = points.len();
 	assert!(count >= 4);
@@ -128,7 +125,7 @@ fn assert_levels(picture: &[u8], eye: Vec3, target: Vec3, fov: f32, points: impl
 	// R_OBJECT_PRINT_LEVELS: every point's level beside Studio's, for fitting (the test decides as before)
 	let print = std::env::var_os("R_OBJECT_PRINT_LEVELS").is_some();
 	for (point, studio) in points {
-		let level = level(picture, eye, target, fov, point);
+		let level = picture.level(shows_at(eye, target, fov, point));
 		if print {
 			eprintln!("level {point} {level:?} studio {studio:?}");
 		}
@@ -140,13 +137,13 @@ fn assert_levels(picture: &[u8], eye: Vec3, target: Vec3, fov: f32, points: impl
 }
 
 /// Every point of the floor (x, z) shows the level Studio recorded there.
-pub(super) fn assert_recorded(recorded: &Recorded, points: &[([f32; 2], [f32; 3])]) {
-	assert_levels(recorded.picture(), recorded.eye, recorded.target, recorded.fov, points.iter().map(|&([x, z], studio)| (Vec3::new(x, 0.0, z), studio)));
+pub(super) fn assert_recorded(recorded: &'static Recorded, points: &[([f32; 2], [f32; 3])]) {
+	assert_levels(&recorded.picture(), recorded.eye, recorded.target, recorded.fov, points.iter().map(|&([x, z], studio)| (Vec3::new(x, 0.0, z), studio)));
 }
 
 /// Every point, of the floor or of what stands on it, shows the level Studio recorded there.
-pub(super) fn assert_recorded_at(recorded: &Recorded, points: &[([f32; 3], [f32; 3])]) {
-	assert_levels(recorded.picture(), recorded.eye, recorded.target, recorded.fov, points.iter().map(|&(point, studio)| (Vec3::from(point), studio)));
+pub(super) fn assert_recorded_at(recorded: &'static Recorded, points: &[([f32; 3], [f32; 3])]) {
+	assert_levels(&recorded.picture(), recorded.eye, recorded.target, recorded.fov, points.iter().map(|&(point, studio)| (Vec3::from(point), studio)));
 }
 
 /// A part of a recorded scene: its size, place, colour and Enum.Material.
@@ -192,7 +189,7 @@ impl Case<'_> {
 		let root = model.dom.root_ref();
 		model.child(root, InstanceBuilder::new("Lighting").with_properties(before).with_properties(self.lighting).with_children(self.children));
 		let (eye, target, fov) = (Vec3::from(self.camera.0), Vec3::from(self.camera.1), self.camera.2);
-		let picture = picture(&crate::scene::extract::extract(&model.into_document()), eye, target, fov, Background::Sky);
+		let picture = Picture::of(&picture(&crate::scene::extract::extract(&model.into_document()), eye, target, fov, Background::Sky), VIEW.0);
 		assert_levels(&picture, eye, target, fov, points.iter().map(|&(point, studio)| (Vec3::from(point), studio)));
 	}
 }

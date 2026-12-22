@@ -54,6 +54,8 @@ pub struct Gpu {
 	adapter_memory: std::sync::OnceLock<Option<AdapterMemory>>,
 	/// The pipelines renderers on this device draw with, while one holds them ([`super::Renderer::new`])
 	pub(super) pipelines: Mutex<super::DevicePipelines>,
+	/// The targets its renderers draw into, kept while one of them lives ([`super::reuse::Reuse::of`])
+	pub(super) reuse: Mutex<std::sync::Weak<super::reuse::Reuse>>,
 	/// Capacity of the bindless sampled-texture descriptor array (`0` when unsupported).
 	bindless_texture_capacity: u32,
 }
@@ -1029,6 +1031,7 @@ impl Gpu {
 			poller: Mutex::new(None),
 			adapter_memory: std::sync::OnceLock::new(),
 			pipelines: Mutex::default(),
+			reuse: Mutex::default(),
 			bindless_texture_capacity: if bindless_texture_capacity >= 256 { bindless_texture_capacity } else { 0 },
 		})
 	}
