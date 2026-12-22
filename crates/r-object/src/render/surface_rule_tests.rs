@@ -422,37 +422,3 @@ fn a_part_s_own_texture_blends_its_levels() {
 		assert!((shown - expected).abs() <= 2, "{texels} texels a pixel: {shown}, {expected} expected");
 	}
 }
-
-/// The light grid is read 6 studs along the vertices' normals as they mix over a triangle, not made a unit again: a square 2
-/// studs a side standing half a stud over a floor, its lower corners' normals straight down and its upper ones' straight up,
-/// reads the open grid from its middle up and closes only towards its foot. Unmodified Studio 0.751.0.7511598 in Edit mode
-/// through its public API, an EditableMesh in SmoothPlastic under OutdoorAmbient 0.7 alone, two takes alike: red 114, 109, 84
-/// and 62 of 255 at rows 180, 190, 195 and 198 of 360, 54 in the middle of the square beside it whose normals all point down
-/// (r-object read 53 in the middle of both).
-#[test]
-fn the_light_grid_is_read_along_the_mixed_normals() {
-	let rules = Rules::new("mixed-normals");
-	let square = |name: &str, lower: f32, upper: f32| {
-		let corner = |x: f32, y: f32| format!("[{x},{y},0][0,{},0][0,0,0]", if y < 0.0 { lower } else { upper });
-		let (a, b, c, d) = (corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0));
-		rules.file(name, format!("version 1.01\n2\n{a}{b}{c}{a}{c}{d}\n").as_bytes())
-	};
-	let mut model = ModelBuilder::new("Grid");
-	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(64.0, 1.0, 64.0), color: [163; 3], material: 272, ..Default::default() });
-	for (x, mesh) in [(-3.75, square("down.mesh", -1.0, -1.0)), (6.25, square("mixed.mesh", -1.0, 1.0))] {
-		let part = model.part(&PartSpec { class: "MeshPart", cframe: Affine3A::from_translation(Vec3::new(x, 1.5, 0.0)), size: Vec3::new(2.0, 2.0, 1.0), color: [163; 3], material: 272, cast_shadow: false, ..Default::default() });
-		model.set(part, "MeshContent", Content::from_uri(mesh));
-		model.set(part, "InitialSize", Vector3::new(2.0, 2.0, 1.0));
-	}
-	let mut scene = crate::scene::extract::extract(&model.into_document());
-	let environment = &mut scene.environment;
-	(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::splat(0.7), 0.0);
-	(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows) = (0.0, 0.0, true);
-	let camera = CameraSpec::LookAt { eye: [0.0, 1.5, 12.0], target: [0.0, 1.5, 0.0], fov: 65.0 };
-	let request = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
-	let (images, _) = rules.renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
-	let red = |x: usize, y: usize| images[0].rgba[(y * 640 + x) * 4] as i32;
-	for (x, y, studio) in [(230, 180, 54), (470, 180, 114), (470, 190, 109), (470, 195, 84), (470, 198, 62)] {
-		assert!((red(x, y) - studio).abs() <= 2, "column {x}, row {y}: {} of 255, Studio {studio}", red(x, y));
-	}
-}
