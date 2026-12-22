@@ -41,7 +41,7 @@ fn light_cone(cos_angle: f32, cos_half: f32) -> f32 {
 
 // The cone opens from just behind a SurfaceLight's face. On the scene board's floor, the falloff beyond the edge
 // of a 0.3-stud face 4.85 studs up fits a depth of 4.86 (lights/surface-angle-90, Studio 0.751). The same inset
-// fits a 3-stud plate 2.8 studs up and its side faces. The face itself and its shadow still use the actual plane.
+// fits a 3-stud plate 2.8 studs up and its side faces. Only the cone uses this inset.
 const SURFACE_LIGHT_INSET: f32 = 0.01;
 
 // The share of a shadowed light reaching `world_position`: its shadow face by the major axis from
@@ -394,7 +394,6 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 			return share;
 		}
 		straight = abs(across.x) <= light.right.w && abs(across.y) <= light.up.w;
-		source -= light.direction.xyz * SURFACE_LIGHT_INSET;
 	}
 	let to_light = source - world_position;
 	let distance = length(to_light);
@@ -404,9 +403,14 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	}
 	let l = to_light / distance;
 	var strength = light_fade(distance, range);
-	if (kind != 0u) {
-		// straight ahead of a SurfaceLight's face the cone is whole at any Angle, 0 included (light-angle-small)
-		strength *= select(light_cone(dot(-l, light.direction.xyz), light.direction.w), 1.0, straight);
+	// Straight ahead of the face the cone is whole at any Angle, 0 included (light-angle-small).
+	if (kind != 0u && !straight) {
+		var ray = -l;
+		if (kind == 2u) {
+			// Keep distance, shading and wrap relative to the nearest point on the actual face.
+			ray = normalize(-to_light + light.direction.xyz * SURFACE_LIGHT_INSET);
+		}
+		strength *= light_cone(dot(ray, light.direction.xyz), light.direction.w);
 	}
 	if (light.shadow.x >= 0.0 && strength > 0.0) {
 		strength *= light_shadow(light, world_position, geometric_normal);

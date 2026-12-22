@@ -161,21 +161,45 @@ fn cone_floor(kind: LightKind, angle: f32, height: f32) -> Scene {
 	scene
 }
 
-/// lights/surface-angle-90 and surface-face-Bottom: the cone starts 0.01 studs behind the face. Two points
-/// at the same slope from that plane see the same light. Both are inside the Range plateau and the face is
-/// large enough to bring the diffuse cosine to one at both points.
+/// Range is measured from the face. The cone's inset would put the point at 0.095 beyond Range 0.1.
+#[test]
+fn a_surface_light_fades_from_its_face_even_at_short_range() {
+	let views = Views::new();
+	let level = |gap: f32, range: f32| {
+		let mut scene = cone_floor(LightKind::Surface, 0.0, 0.2 + gap);
+		scene.lights[0].range = range;
+		views.level(&scene, Vec3::new(0.0, 0.3, 0.2), Vec3::ZERO)
+	};
+	let dark = level(0.095, 0.0);
+	let [inner, rim, outside, behind] = [0.085, 0.095, 0.105, -0.005].map(|gap| level(gap, 0.1));
+	assert!(inner > rim && rim > dark, "inner {inner}, rim {rim}, dark {dark}");
+	assert_eq!([outside, behind], [dark, dark]);
+}
+
+/// lights/surface-angle-90 and surface-face-Bottom: the cone starts 0.01 studs behind the face.
+/// Compare equal slopes both at full strength and in the fade. The face is large enough to bring the
+/// diffuse cosine to one throughout.
 #[test]
 fn a_surface_light_opens_just_behind_its_face() {
 	let views = Views::new();
-	let level = |height: f32, beyond: f32| {
-		let scene = cone_floor(LightKind::Surface, 90.0, height);
+	let level = |gap: f32, beyond: f32, range: f32| {
+		let mut scene = cone_floor(LightKind::Surface, 90.0, 0.2 + gap);
+		scene.lights[0].range = range;
 		let at = Vec3::new(2.0 + beyond, 0.0, 0.0);
 		views.level(&scene, at + Vec3::new(0.0, 0.3, 0.2), at)
 	};
-	// Bottom faces 0.49 and 4.99 studs up, points 0.85 times the emitting depth past the edge.
-	let near = level(0.69, 0.425);
-	let far = level(5.19, 4.25);
-	assert!(far > 0.0 && (near - far).abs() <= 2.0, "near {near}, far {far}");
+	// Sample 0.85 times the depth from the cone origin past the edge, then outside the cone.
+	let near = level(0.49, 0.425, 12.0);
+	let far = level(4.99, 4.25, 12.0);
+	let outside = level(0.49, 0.55, 12.0);
+	assert!(far > outside && (near - far).abs() <= 2.0, "near {near}, far {far}, outside {outside}");
+
+	// Same slope, now 85% of Range from the physical edge. At these distances the extra
+	// attenuation beyond the smoothstep differs by less than 0.2%.
+	let faded = |gap: f32, beyond: f32| level(gap, beyond, gap.hypot(beyond) / 0.85);
+	let near_fade = faded(0.19, 0.17);
+	let far_fade = faded(1.99, 1.7);
+	assert!(near_fade > outside && near_fade < near && (near_fade - far_fade).abs() <= 2.0, "near fade {near_fade}, far fade {far_fade}, full {near}, outside {outside}");
 }
 
 /// lights/spot-angle-0: at 5 studs the six lit floor pixels in both takes include one 0.025 studs from
