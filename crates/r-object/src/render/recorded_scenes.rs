@@ -102,6 +102,28 @@ fn bench(installed: bool) -> &'static Bench {
 	})
 }
 
+/// Lets go of what `renderer` keeps of a scene just drawn but its sky, the one thing most of the scenes share: each scene is
+/// drawn once ([`super::recorded_pictures`]), and a hundred of them left every cache filled to its budget, 1 GB, for the run's
+/// end. What another scene shows again is read from the disk cache.
+fn let_go(renderer: &Renderer) {
+	renderer.preparations.clear();
+	renderer.shadows.clear();
+	renderer.skins.release_posed();
+	renderer.gui_textures.shrink_to(0);
+	renderer.gui_uploads.trim(true);
+	renderer.effect_bindings.lock().clear();
+	renderer.staging.release();
+	renderer.environments.shrink_to(16 << 20);
+	renderer.skies.shrink_to(16 << 20);
+	renderer.textures.shrink_to(0);
+	renderer.packs.shrink_to(0);
+	renderer.meshes.shrink_to(0);
+	renderer.materials.lock().retain(|_, material| material.strong_count() > 0);
+	renderer.megabuffer.prune();
+	renderer.prune_bindless();
+	renderer.assets.release_memory();
+}
+
 fn fixtures() -> PathBuf {
 	Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/recorded")
 }
@@ -222,6 +244,7 @@ impl Shot {
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
 			let one = one_at_a_time();
 			let (mut images, stats) = renderer.render(&scene, &[request]).expect("a render");
+			let_go(&renderer);
 			drop((one, renderer));
 			let (missing, other): (Vec<_>, Vec<_>) = stats.missing.into_iter().partition(|what| roblox_file(what).is_some());
 			if !other.is_empty() {

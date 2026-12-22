@@ -1622,23 +1622,31 @@ mod tests {
 	/// still, and the frames are the bytes of a render keeping nothing (which draws it into every face).
 	#[test]
 	fn a_shell_round_the_lights_casts_into_none_of_their_faces() {
+		let _one = crate::render::recorded_pictures::one_at_a_time();
 		let state = std::env::temp_dir().join(format!("r-object-kept-shell-test-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		let views = [ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye: [0.0, 60.0, 0.01], target: [0.0, 0.0, 0.0], fov: 80.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
-		let (turning, still) = (ClipKept::live(), ClipKept::live());
-		for frame in 0..26 {
-			let (from_turning, _) = renderer.render_kept(&room_in(frame, Some(frame as f32 * 0.4)), &views, &turning).unwrap();
-			renderer.render_kept(&room_in(frame, Some(0.0)), &views, &still).unwrap();
+		// (one after another, for what each keeps is 0.4 GB of maps)
+		let clip = |turn: f32| {
+			let kept = ClipKept::live();
+			let frames = (0..26).map(|frame| {
+				let (images, _) = renderer.render_kept(&room_in(frame, Some(frame as f32 * turn)), &views, &kept).unwrap();
+				let counts = kept.shadows.state.lock().lights.as_ref().expect("the lights' maps kept").counts;
+				(images, counts)
+			});
+			frames.collect::<Vec<_>>()
+		};
+		let (still, turning) = (clip(0.0), clip(0.4));
+		for (frame, ((from_turning, counts), (_, still))) in turning.iter().zip(&still).enumerate() {
 			let (fresh, _) = renderer.render(&room_in(frame, Some(frame as f32 * 0.4)), &views).unwrap();
 			let lit = from_turning[0].rgba.chunks(4).filter(|pixel| pixel[0] > 8).count();
 			assert!(lit > 1000, "frame {frame}: the lights reach the floor ({lit} pixels lit)");
 			let differing = from_turning[0].rgba.chunks(4).zip(fresh[0].rgba.chunks(4)).filter(|(a, b)| a != b).count();
 			assert_eq!(differing, 0, "frame {frame}: the kept faces differ from a render keeping nothing");
-			let counts = |kept: &ClipKept| kept.shadows.state.lock().lights.as_ref().expect("the lights' maps kept").counts;
-			assert_eq!(counts(&turning), counts(&still), "frame {frame}: the turning shell drew faces again (lights drawn whole, faces in part, draws, texels)");
+			assert_eq!(counts, still, "frame {frame}: the turning shell drew faces again (lights drawn whole, faces in part, draws, texels)");
 		}
 		drop(renderer);
 		let _ = std::fs::remove_dir_all(&state);
@@ -1678,6 +1686,7 @@ mod tests {
 
 	#[test]
 	fn static_dynamic_shadows_match_whole_frame_bit_for_bit() {
+		let _one = crate::render::recorded_pictures::one_at_a_time();
 		let state = std::env::temp_dir().join(format!("r-object-kept-split-test-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let gpu = crate::render::test_gpu();
@@ -1689,17 +1698,19 @@ mod tests {
 			let eye = [0.8 * along, 60.0 - 0.5 * along, 0.01 + 0.6 * along];
 			[ViewRequest { width: 192, height: 192, camera: CameraSpec::LookAt { eye, target: [0.3 * along, 0.0, 0.0], fov: 80.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }]
 		};
+		// (the whole lights' clip first, by itself, for what each keeps is 0.4 GB of maps)
+		let whole = ClipKept { shadows: KeptShadows::new(false), ..ClipKept::live() };
+		let from_whole: Vec<_> = (0..60).map(|frame| renderer.render_kept(&room(frame), &views(frame), &whole).unwrap().0).collect();
+		drop(whole);
 		let split = ClipKept::live();
 		assert!(split.shadows.split, "a live view keeps static casters apart unless R_OBJECT_STATIC_SHADOW_SPLIT=0");
-		let whole = ClipKept { shadows: KeptShadows::new(false), ..ClipKept::live() };
 		let mut kept_faces = 0;
 		// frames whose lights all held what they drew, and the faces they drew again in part
 		let (mut kept_frames, mut part_faces) = (0, 0);
-		for frame in 0..60 {
+		for (frame, from_whole) in from_whole.iter().enumerate() {
 			let scene = room(frame);
 			let views = views(frame);
 			let (from_split, _) = renderer.render_kept(&scene, &views, &split).unwrap();
-			let (from_whole, _) = renderer.render_kept(&scene, &views, &whole).unwrap();
 			let (fresh, _) = renderer.render(&scene, &views).unwrap();
 			let lit = from_split[0].rgba.chunks(4).filter(|pixel| pixel[0] > 8).count();
 			assert!(lit > 1000, "frame {frame}: the lights reach the floor ({lit} pixels lit)");
@@ -1725,6 +1736,7 @@ mod tests {
 	/// once the caster actually moves, shadows update and still match bit for bit.
 	#[test]
 	fn color_only_change_keeps_local_and_sun_shadows() {
+		let _one = crate::render::recorded_pictures::one_at_a_time();
 		let state = std::env::temp_dir().join(format!("r-object-kept-color-test-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let gpu = crate::render::test_gpu();
@@ -1777,6 +1789,7 @@ mod tests {
 	/// view takes them again: each frame is the bytes of a fresh render, and one at the same Angle draws no light again.
 	#[test]
 	fn a_spot_lights_angle_takes_its_moments_again() {
+		let _one = crate::render::recorded_pictures::one_at_a_time();
 		let state = std::env::temp_dir().join(format!("r-object-kept-angle-test-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let gpu = crate::render::test_gpu();
@@ -1816,6 +1829,7 @@ mod tests {
 	/// lies past the light's farthest kept point, matching a fresh render bit for bit.
 	#[test]
 	fn moving_off_center_shell_around_light_redraws_no_faces() {
+		let _one = crate::render::recorded_pictures::one_at_a_time();
 		let state = std::env::temp_dir().join(format!("r-object-kept-cluster-test-{}", std::process::id()));
 		std::fs::create_dir_all(&state).unwrap();
 		let gpu = crate::render::test_gpu();

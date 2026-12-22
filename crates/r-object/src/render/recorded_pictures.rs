@@ -11,8 +11,8 @@ const BAND: usize = 16;
 /// The most bytes of packed pictures kept: about 25 of them, more than any module has.
 const MOST: usize = 64 << 20;
 
-/// Held while a picture of the recordings' size is drawn: the GPU draws them one after another whoever asks, and each takes
-/// 0.3 GB of its own beside the targets renderers share.
+/// Held while a picture of the recordings' size is drawn, or a test draws clips that keep their shadows: the GPU draws them one
+/// after another whoever asks, and each takes 0.3 GB and more of its own beside the targets renderers share.
 pub(super) fn one_at_a_time() -> MutexGuard<'static, ()> {
 	static DRAWING: Mutex<()> = Mutex::new(());
 	DRAWING.lock().unwrap_or_else(PoisonError::into_inner)
