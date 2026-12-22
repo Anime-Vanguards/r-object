@@ -7734,6 +7734,14 @@ impl Renderer {
 				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
 				_ => face.map_or(Vec3::ONE, |decal| linear(decal.color)),
 			};
+			// Normally the material and Organic noise offsets. A composited R6 face samples slightly farther
+			// right than an R15 face (Studio Edit 0.751, R6-acc-face-visor).
+			let tiling = if face.is_some() && part.body_part == Some(0) {
+				flags |= TEX_DECAL_MESH_UV | TEX_DECAL_UV;
+				[1.0, 1.0, 0.0063, 0.0]
+			} else {
+				[offset[0], offset[1], noise_offset[0], noise_offset[1]]
+			};
 			// Only built-in material maps use normal falloff. Overlays use w for opacity.
 			let tint_w = if flags & TEX_ALPHA_OVERLAY != 0 { face.map_or(1.0, |decal| 1.0 - decal.transparency) } else { normal_falloff.0 };
 			// a mesh texture turns Part.Reflectance's mirror off (reflectance-meshes: a SpecialMesh or
@@ -7767,9 +7775,7 @@ impl Renderer {
 					surfaces,
 					uv_mode,
 				],
-				// parts: the material texture offset in tiles and the Organic noise's (decals use these for
-				// their tiling)
-				tiling: [offset[0], offset[1], noise_offset[0], noise_offset[1]],
+				tiling,
 				part_inverse: part_inverse.to_cols_array_2d(),
 				// y: a detail normal map's layer (render::detail); z: 1 where the normal map's levels mix linearly
 				specular: [specular[0], detail.map_or(0.0, |detail| detail.layer as f32), 0.0, normal_strength],
@@ -15691,6 +15697,33 @@ mod composited_body_part_tests {
 			assert_eq!(draws, 1);
 		}
 		assert_eq!(render(None, true).1, 2, "outside a character the decal draws separately");
+	}
+
+	// The observed R6 offset is about one texel on a 160-wide image. Use the same mesh and
+	// projection for both rigs so the test also works with the fallback head.
+	#[test]
+	fn only_the_r6_composited_face_offsets_the_image() {
+		use crate::render::fixture_state::file_uri;
+
+		let state = FixtureState::new("face-offset");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let request = ViewRequest { width: 256, height: 128, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -3.0], target: [0.0; 3], fov: 18.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let scan = |rig, edge| {
+			let path = state.path().join(format!("edge-{rig}-{edge}.png"));
+			let row: Vec<u8> = (0..160).flat_map(|x| [0, 0, 0, if x < edge { 255 } else { 0 }]).collect();
+			crate::output::write_png(&path, 160, 160, &row.repeat(160), false).unwrap();
+			let mut scene = classic_head(Some(rig), Vec3::ONE, Some(file_uri(&path)));
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			assert_eq!(stats.draws, 1);
+			(112..144).map(|x| images[0].rgba[(64 * 256 + x) * 4]).collect::<Vec<_>>()
+		};
+		let r6 = scan(0, 80);
+		let r15 = scan(1, 80);
+		let shifted = scan(1, 79);
+		assert!(r6.iter().zip(&r15).any(|(a, b)| a.abs_diff(*b) > 20), "the edge did not move");
+		assert!(r6.iter().zip(&shifted).all(|(a, b)| a.abs_diff(*b) <= 3), "R6 {r6:?}, shifted R15 {shifted:?}");
 	}
 
 	#[test]

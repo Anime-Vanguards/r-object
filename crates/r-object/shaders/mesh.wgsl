@@ -820,13 +820,15 @@ fn material_coordinates(input: VertexOutput, instance: Instance, is_decal: bool)
 	// 0.25 it moves left by a quarter of the face); the face's own extent still bounds it, the image's
 	// edges held past its own
 	var image_uv = decal_uv;
-	if ((flags & TEX_DECAL_UV) != 0u) {
+	let transformed = (flags & TEX_DECAL_UV) != 0u;
+	if (transformed) {
 		image_uv = decal_uv * instance.tiling.xy + instance.tiling.zw;
 	}
 	if (is_decal && instance.texture.y != 0.0) {
 		image_uv = turned_uv(image_uv, instance.texture.y);
 	}
-	uv = select(uv, image_uv, is_decal);
+	// A composited face can use the decal UV transform in the head's own draw.
+	uv = select(uv, image_uv, is_decal || transformed);
 	let organic = organic_layers(uv, tiles, instance, input.instance);
 	let wang = (flags & TEX_WANG) != 0u;
 	var coordinates: MaterialCoordinates;
