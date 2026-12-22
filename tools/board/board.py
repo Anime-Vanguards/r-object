@@ -42,11 +42,11 @@ MACHINE = json.loads((CACHE / "machine.json").read_text()) if (CACHE / "machine.
 # The recording the Roblox frames come from (BOARD_CACHE/client.json): `id` names its folder under refs/, `build`, `studio`
 # and `source` are what board.json and the page say about it.
 CLIENT = json.loads((CACHE / "client.json").read_text(encoding="utf-8")) if (CACHE / "client.json").exists() else None
-# Scenes whose frames come from another recording than CLIENT's (score --refs-from): key -> that recording's client entry
-# ({id, build, studio, source}); its takes are in BOARD_CACHE/refs/<its id>/<key>. The board's client cannot record them.
+# A case from another recording (render and score --refs-from): key -> client entry. Its takes are under
+# BOARD_CACHE/refs/<its id>/<key>, or <directory>/<key> for a recording kept in its own folder.
 REFS_FROM = {}
 # Scenes that draw a downloaded texture, each with the recorder's takes whose own log shows every texture it draws loaded
-# (score --checked-takes): no other take of the recorder's may score them
+# (render and score --checked-takes): no other take of the recorder's may score them
 CHECKED_TAKES = {}
 SCHEMA = 1
 
@@ -349,7 +349,7 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	# sets, the whole view's: a case narrower than 1 degree shows its frame at the view's 1 degree
 	cam["fov"] = min(max(cam["fov"], 1.0), 120.0)
 	vdir = d / name
-	args = ["--camera", json.dumps(cam), "--size", f"{size[0]}x{size[1]}@{recorded_scale(c):g}", "--quality", str(c["quality"])]
+	args = ["--camera", json.dumps(cam), "--size", render_size(c, size), "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
 	# draws on (its stage), so a case that builds one is drawn on a stage that has one (places/clouds-stage.rbxlx; its Lighting
 	# saves only what the takes logged, Realistic and PrioritizeLightingQuality true, as the Technology that loads as them, Future:
@@ -424,11 +424,29 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 
 # --- the Roblox takes ---
 
+def load_recordings(a):
+	"""Draw and score with the same recordings, including the view and device scale of each case's flat frame."""
+	checked = json.loads(Path(a.checked_takes).read_text(encoding="utf-8")) if a.checked_takes else {}
+	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
+	refs = {}
+	for entry in others:
+		for key in entry["keys"]:
+			if key in refs:
+				raise SystemExit(f"board: more than one recording for {key} in {a.refs_from}")
+			refs[key] = entry["client"]
+	REFS_FROM.clear()
+	REFS_FROM.update(refs)
+	CHECKED_TAKES.clear()
+	CHECKED_TAKES.update(checked)
+	return others
+
+
 def ref_dir(c):
 	"""A case's recorded Roblox frames: take-<n>.webp (lossless), each with a .json saying how it was taken."""
 	if CLIENT is None:
 		raise SystemExit(f"board: no recorded Roblox frames: {CACHE / 'client.json'} is missing")
-	return CACHE / "refs" / REFS_FROM.get(c["key"], CLIENT)["id"] / c["key"]
+	client = REFS_FROM.get(c["key"], CLIENT)
+	return Path(client.get("directory", CACHE / "refs" / client["id"])) / c["key"]
 
 
 def recorded_scale(c):
@@ -464,6 +482,29 @@ def recorded_view(c):
 	return None if view is None or view == tuple(c["size"]) else view
 
 
+def render_size(c, size):
+	return f"{size[0]}x{size[1]}@{recorded_scale(c):g}"
+
+
+def check_render_settings(c, run, res):
+	"""Two different views can leave a crop of the same size. Check the original render inputs before publishing."""
+	size = render_size(c, res.get("view", c["size"]))
+	names = [c["key"]]
+	if "takesDetail" in res:
+		names.append(c["key"] + "-flat")
+	for name in names:
+		frame = run / c["group"] / f"{name}.png"
+		if not frame.exists():
+			continue  # score_case reports missing frames
+		given = frame.with_suffix(".given.json")
+		args = json.loads(given.read_text(encoding="utf-8"))["args"] if given.exists() else []
+		for flag, expected in (("--size", size), ("--quality", str(c["quality"]))):
+			values = [value for option, value in zip(args, args[1:]) if option == flag]
+			if values != [expected]:
+				raise SystemExit(f"board: {frame} needs {flag} {expected} for its selected takes, got {values}. "
+					"Render again with the same --refs-from and --checked-takes as score.")
+
+
 def checked_only(c):
 	"""Whether a scene may be scored from checked takes only: it draws a downloaded texture, and its frames are the recorder's. The
 	takes of an ordinary Studio (REFS_FROM) count as they are."""
@@ -483,7 +524,7 @@ def sides(c, run, held=None):
 	tk = takes(c)
 	if held is None:
 		return tk, run / c["group"] / f"{c['key']}.png"
-	own = next((t for t in tk if t.stem == f"take-{held}"), ref_dir(c) / f"take-{held}.webp")
+	own = next((t for t in tk if t.stem == f"take-{held}"), None)
 	return [t for t in tk if t != own], own
 
 
@@ -551,6 +592,7 @@ class ExclusiveGate:
 
 
 def cmd_render(a):
+	load_recordings(a)
 	gate = ExclusiveGate()
 	gate.wait()
 	out = run_dir(a.run)
@@ -986,7 +1028,7 @@ def _score_case(c, run, held=None):
 		out.update(status="unsettled", reason=f"the client was still changing at its last frame ({', '.join(moving)})")
 		return out
 	errs = run / c["group"] / f"{c['key']}.errors.json"
-	if held is not None and not png.exists():
+	if held is not None and (png is None or not png.exists()):
 		out.update(status="uncaptured", reason=f"no client take {held}")
 		return out
 	if not png.exists():
@@ -1221,14 +1263,9 @@ def cmd_score(a):
 	UNVERIFIED.update(unverified)
 	pending = json.loads(Path(a.texture_pending).read_text(encoding="utf-8")) if a.texture_pending else {}
 	was = json.loads(Path(a.unchecked_notes).read_text(encoding="utf-8")) if a.unchecked_notes else {}
-	CHECKED_TAKES.clear()
-	CHECKED_TAKES.update(json.loads(Path(a.checked_takes).read_text(encoding="utf-8")) if a.checked_takes else {})
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
-	others = json.loads(Path(a.refs_from).read_text(encoding="utf-8")) if a.refs_from else []
-	for entry in others:
-		for k in entry["keys"]:
-			REFS_FROM[k] = entry["client"]
+	others = load_recordings(a)
 
 	def one(item):
 		title, c = item
@@ -1258,6 +1295,8 @@ def cmd_score(a):
 		if c["key"] in REFS_FROM and res["status"] != "excluded":
 			res["client"] = REFS_FROM[c["key"]]["id"]
 		res["title"] = title
+		if a.write and res["status"] not in UNSCORED:
+			check_render_settings(c, run, res)
 		if a.frames and res["status"] not in UNSCORED:
 			res["frames"] = frame_images(c, run, res, HERE / "frames", a.client_take)
 		res.pop("_windows", None)
@@ -1390,6 +1429,9 @@ def main():
 		s.add_argument("--limit", type=int, default=0)
 		s.add_argument("--per-group", type=int, default=0, help="only every k-th case of each group, this many")
 		s.add_argument("--run", default="main")
+		if name in ("render", "score"):
+			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
+			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source, optional directory}, keys: [...]}: those scenes' frames from that recording")
 		if name == "render":
 			s.add_argument("--r-object", required=True)
 			s.add_argument("--parallel", type=int, default=2)
@@ -1400,14 +1442,12 @@ def main():
 			s.add_argument("--r-object-sha")
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
-			s.add_argument("--checked-takes", help="a JSON {scene key: [take paths]} of every scene that draws a downloaded texture, with the recorder's takes whose own log shows it loaded: no other take of the recorder's scores it")
 			s.add_argument("--unchecked-notes", help="a JSON {scene key: {status, passedOlderTest, note}}: what a scene that now waits for checked textures scored on its older takes")
 			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: their misses are marked texture pending")
 			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
-			s.add_argument("--refs-from", help="a JSON list of {client: {id, build, studio, source}, keys: [...]}: those scenes' frames from that recording")
 			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category; one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
 	a = p.parse_args()
 	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)

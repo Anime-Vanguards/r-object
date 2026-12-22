@@ -187,6 +187,103 @@ class Stages(unittest.TestCase):
 		self.assertEqual(saved, {"Name": "Lighting", "LightingStyle": "0", "PrioritizeLightingQuality": "true", "Technology": "4"})
 
 
+class Recordings(unittest.TestCase):
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name)
+		self.case = {"group": "shapes", "name": "block", "key": "x", "size": [320, 180], "quality": 21}
+		for name, value in (("CACHE", self.root), ("CLIENT", {"id": "default"}), ("REFS_FROM", {}), ("CHECKED_TAKES", {})):
+			self.enter_patch(mock.patch.object(board, name, value))
+
+	def enter_patch(self, patch):
+		patch.start()
+		self.addCleanup(patch.stop)
+
+	def take(self, folder, n, scale=1.5):
+		path = self.root / folder / "x" / f"take-{n}.webp"
+		path.parent.mkdir(parents=True, exist_ok=True)
+		path.touch()
+		path.with_suffix(".json").write_text(json.dumps({"view": [324, 224], "centre_of_view": True, "device_scale": scale}))
+		return path
+
+	def test_render_uses_the_selected_recording_for_both_frames(self):
+		paths = [self.take("checked", n) for n in (1, 2)]
+		self.take("refs/default", 1, scale=1)
+		checked = self.root / "checked.json"
+		checked.write_text(json.dumps({"x": list(map(str, paths))}))
+		refs = self.root / "refs.json"
+		refs.write_text(json.dumps([{"client": {"id": "studio-edit", "directory": str(self.root / "other")}, "keys": ["x"]}]))
+		studio = [self.take("other", n, scale=2) for n in (1, 2)]
+		seen = []
+
+		def draw(c, exe, out):
+			seen.append((board.takes(c), board.recorded_view(c), board.recorded_scale(c)))
+			return c, None
+
+		args = ["board.py", "render", "--r-object", "unused", "--run", str(self.root), "--checked-takes", str(checked)]
+		with mock.patch.object(board, "ExclusiveGate"), mock.patch.object(board, "all_cases", return_value=[self.case]), \
+				mock.patch.object(board, "has_maps", return_value=True), mock.patch.object(board, "render_case", side_effect=draw), \
+				contextlib.redirect_stderr(io.StringIO()):
+			for extra in (["--refs-from", str(refs)], []):
+				with mock.patch.object(sys, "argv", args + extra):
+					board.main()
+		self.assertEqual(seen, [(studio, (324, 224), 2)] * 2 + [(paths, (324, 224), 1.5)] * 2)
+
+	def test_a_same_size_crop_cannot_hide_a_different_render_view_scale_or_quality(self):
+		for n in (1, 2):
+			self.take("refs/default", n)
+		group = self.root / "shapes"
+		group.mkdir()
+		res = {"view": [324, 224], "takesDetail": [1, 1]}
+		for name in ("x", "x-flat"):
+			(group / f"{name}.png").touch()
+			given = group / f"{name}.given.json"
+			with self.assertRaisesRegex(SystemExit, "needs --size"):
+				board.check_render_settings(self.case, self.root, res)
+			for size, quality in (("320x180@1.5", "21"), ("324x224@1", "21"), ("324x224@1.5", "1")):
+				given.write_text(json.dumps({"args": ["--size", size, "--quality", quality]}))
+				with self.assertRaisesRegex(SystemExit, "needs --"):
+					board.check_render_settings(self.case, self.root, res)
+			given.write_text(json.dumps({"args": ["--size", "324x224@1.5", "--quality", "21"]}))
+			board.check_render_settings(self.case, self.root, res)
+
+	def test_write_refuses_a_stale_crop_and_keeps_the_recording_path_private(self):
+		from PIL import Image
+		client = {"id": "studio-edit", "source": "studio-public-api", "studio": "test", "build": "test"}
+		refs = self.root / "refs.json"
+		refs.write_text(json.dumps([{"client": {**client, "directory": str(self.root / "other")}, "keys": ["x"]}]))
+		frame = Image.new("RGB", self.case["size"], "white")
+		for n in (1, 2):
+			frame.save(self.take("other", n), lossless=True)
+		group = self.root / "shapes"
+		group.mkdir()
+		frame.save(group / "x.png")
+		args = ["board.py", "score", "--run", str(self.root), "--refs-from", str(refs), "--write"]
+		with mock.patch.object(sys, "argv", args), mock.patch.object(board, "HERE", self.root), \
+				mock.patch.object(board, "CLIENT", {**client, "id": "default"}), contextlib.redirect_stderr(io.StringIO()), \
+				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", [self.case])]):
+			given = group / "x.given.json"
+			given.write_text(json.dumps({"args": ["--size", "320x180@1", "--quality", "21"]}))
+			with self.assertRaisesRegex(SystemExit, "needs --size"):
+				board.main()
+			self.assertFalse((self.root / "board.json").exists())
+			given.write_text(json.dumps({"args": ["--size", "324x224@1.5", "--quality", "21"]}))
+			board.main()
+			result = json.loads((self.root / "board.json").read_text())
+			self.assertEqual(result["otherClients"], [{**client, "cases": 1}])
+			self.assertEqual(result["cases"][0]["view"], [324, 224])
+
+	def test_a_client_holdout_cannot_come_from_unchecked_takes(self):
+		checked = [self.take("checked", n) for n in (1, 2)]
+		board.CHECKED_TAKES["x"] = checked
+		self.take("refs/default", 3)
+		self.assertEqual(board.score_case(self.case, self.root, held=3)["status"], "uncaptured")
+		third = self.take("checked", 3)
+		board.CHECKED_TAKES["x"] = [*checked, third]
+		self.assertEqual(board.sides(self.case, self.root, held=3), (checked, third))
+
+
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 

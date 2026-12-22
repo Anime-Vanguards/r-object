@@ -170,6 +170,12 @@ python tools/board/board.py score --run <name>                            # comp
 python tools/board/board.py check                                         # the frames board.json names are there (CI runs it)
 ```
 
+When scoring with `--refs-from` or `--checked-takes`, pass the same files to `render` and `score`. Select the
+recordings before drawing. The view and device scale of those takes determine the camera and size of both the
+render and its untextured frame. A crop can hide the difference, so `score --write` checks their saved render
+arguments and stops if they are missing or disagree. A client in `--refs-from` may name a local `directory`
+containing its scene-key folders instead of `BOARD_CACHE/refs/<id>`. This path stays out of `board.json`.
+
 Draw the scenes with two builds and compare the folders (`r-object diff`) to see what a change does to them. `render`
 waits while an exclusive session of the session queue runs, before it starts and between cases, for at most 20 minutes a
 session; `BOARD_WAIT_EXCLUSIVE=0` draws at once.
