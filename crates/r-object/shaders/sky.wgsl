@@ -413,6 +413,37 @@ fn through_atmosphere(direction: vec3<f32>, skybox: vec3<f32>) -> vec3<f32> {
 	return skybox * (1.0 - haze) + sky.haze_color.rgb * light * haze + glare * (haze * haze);
 }
 
+// The face across the closest edge, at the same point along that edge. Dropping the major axis
+// picks the next face. Its projection divides by the second-largest component, so scale it back
+// by the ratio of the two components to land on the edge in both images.
+fn skybox_neighbour(turned: vec3<f32>, edge: f32) -> vec3<f32> {
+	let major = abs(turned);
+	var across = turned;
+	if (major.x >= major.y && major.x >= major.z) {
+		across.x = 0.0;
+	} else if (major.y >= major.z) {
+		across.y = 0.0;
+	} else {
+		across.z = 0.0;
+	}
+	let face = roblox_sky(across).z;
+	let uv = (roblox_sky_on(turned, face) - 0.5) * (1.0 - 2.0 * edge) + 0.5;
+	return vec3<f32>(uv, face);
+}
+
+// A bilinear tap reaches the next face within half a texel of this level, before the two levels
+// are mixed. Using the full-size face's half texel misses the wider seam in a wide view
+// (the scene board's default-9, celestial-hidden and sky-horizon-clock9).
+fn skybox_level(at: vec3<f32>, other: vec3<f32>, edge: f32, level: f32) -> vec3<f32> {
+	let own = textureSampleLevel(sky_images, sky_sampler, at.xy, i32(at.z), level).rgb;
+	let weight = 0.5 - edge * f32(textureDimensions(sky_images, i32(level)).x);
+	if (weight <= 0.0) {
+		return own;
+	}
+	let neighbour = textureSampleLevel(sky_images, sky_sampler, other.xy, i32(other.z), level).rgb;
+	return mix(own, neighbour, weight);
+}
+
 // The skybox drawn from its own images, as the cube would hold it with all their detail. Each
 // pixel's mip from its own footprint on the image it samples, as a GPU picks it: the direction's
 // screen derivatives `ddx` and `ddy` projected onto that image (continuous across the images' seams,
@@ -426,33 +457,21 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let du = roblox_sky_on(turned + rotation * ddx, at.z) - at.xy;
 	let dv = roblox_sky_on(turned + rotation * ddy, at.z) - at.xy;
 	var texel = textureSampleGrad(sky_images, sky_sampler, at.xy, i32(at.z), du, dv).rgb;
-	// Within half a texel of an image's edge the neighbouring image's edge texel shares the pixel, as a cube's seamless
-	// filtering blends them: clamped to its own image, the seam the default skybox draws read 1 to 2 of 255 too bright all
-	// along and the column beside it 1 too dark (the scene board's coplanar/tiled-floor-seams-plain: 61 pixels past the
-	// recordings' rule, 5 with this; tiled-floor-seams-low 105 -> 49; of 80 other board scenes that show the sky, 61 closer to
-	// the recordings and none further, as our own automation tool recorded them)
+	// Only the default sky blends across faces. A custom sky keeps its edges, even on square
+	// images (lane-sky-seam-custom-square). When minifying, the coarser level's half texel spans
+	// at most one footprint. Check the actual levels only in that narrow strip.
 	let size = f32(textureDimensions(sky_images).x);
-	let edge = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)) * size;
-	// (a custom sky's images are each sampled on their own, edges clamped: fixtures/sky-images.luau "faces", a 2 x 7 image
-	// bilinear across its whole face; lane-sky-seam-custom-square, six square 256 x 256 images with a step at the seam)
-	if (edge < 0.5 && sky.images.w > 0.5) {
-		// the direction pushed two texels across the nearest edge: the major axis shrunk, so the next one leads
-		let major = abs(turned);
-		let shrink = 1.0 - 2.0 / size;
-		var across = turned;
-		if (major.x >= major.y && major.x >= major.z) {
-			across.x *= shrink;
-		} else if (major.y >= major.z) {
-			across.y *= shrink;
-		} else {
-			across.z *= shrink;
-		}
-		let other = roblox_sky(across);
-		if (other.z != at.z) {
-			let other_du = roblox_sky_on(across + rotation * ddx, other.z) - other.xy;
-			let other_dv = roblox_sky_on(across + rotation * ddy, other.z) - other.xy;
-			let neighbour = textureSampleGrad(sky_images, sky_sampler, other.xy, i32(other.z), other_du, other_dv).rgb;
-			texel = mix(texel, neighbour, 0.5 - edge);
+	let edge = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y));
+	let span2 = max(dot(du, du), dot(dv, dv));
+	if (sky.images.w > 0.5 && (edge * size < 0.5 || edge * edge < span2)) {
+		let lod = min(0.5 * log2(max(1.0, span2 * size * size)), f32(textureNumLevels(sky_images) - 1u));
+		let coarse = ceil(lod);
+		if (edge * f32(textureDimensions(sky_images, i32(coarse)).x) < 0.5) {
+			let other = skybox_neighbour(turned, edge);
+			texel = skybox_level(at, other, edge, floor(lod));
+			if (fract(lod) > 0.0) {
+				texel = mix(texel, skybox_level(at, other, edge, coarse), fract(lod));
+			}
 		}
 	}
 	var radiance = texel * texel * sky.images.z;

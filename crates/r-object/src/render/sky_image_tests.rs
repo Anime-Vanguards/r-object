@@ -118,6 +118,28 @@ fn the_default_sky_blends_its_seams_in_either_form_and_a_custom_sky_does_not() {
 	assert_eq!(between(&stepped), 0, "a custom sky of the same images keeps its edges: {stepped:?}");
 }
 
+/// The same seam minified. A pixel covers about six texels of the 256-wide face at the seam,
+/// so the sampler mixes levels 2 and 3. The middle two pixels are three texels either side:
+/// only level 3 reaches across, with weight (1/2 - 3/8) times the fractional part of log2(6).
+#[test]
+fn the_default_sky_blends_across_a_seam_at_each_mip_level() {
+	let sky = SkyTest::new();
+	let mut scene = night(String::new(), 0, 12.0);
+	let defaults = crate::scene::environment::Sky::default().skybox;
+	for (index, address) in defaults.iter().enumerate() {
+		let relative = address.strip_prefix("rbxasset://").expect("an rbxasset address");
+		scene.environment.sky.as_mut().expect("a sky").skybox[index] = sky.solid_at(relative, 256, 256, if index == 2 { 255 } else { 0 });
+	}
+	let fov = 2.0 * 0.75f32.atan().to_degrees();
+	let pixels = sky.shown(&scene, [1.0, 0.0, -1.0], fov, 64);
+	let red = |x: usize| pixels[32 * 64 + x][0];
+	// About 19 of 255 from the other face, allowing for the perspective across a pixel.
+	for share in [255 - red(31), red(32)] {
+		assert!((14..=24).contains(&share), "the coarser level's share across the seam: {share}");
+	}
+	assert_eq!([red(30), red(33)], [255, 0]);
+}
+
 /// Roblox's default sky draws the same from its BC blocks and, as on a GPU without BC compression, from texels: within 3 of
 /// 255 at every pixel of a view across a seam, 0.5 on average (what a GPU may decode BC1 apart from this CPU). The view
 /// shrinks the images, so it reads their smaller levels, which both forms take from the file: with levels of its own making the
