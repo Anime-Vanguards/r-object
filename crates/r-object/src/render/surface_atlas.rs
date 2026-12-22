@@ -77,3 +77,41 @@ pub(super) fn images() -> [Image; 2] {
 		image
 	})
 }
+
+/// Studio Edit 0.751.0.7511587, surfaces/Inlet-on-cornerwedge, Studs-on-cornerwedge
+/// and fuzz-17. Look straight at each slope with our own atlas. The two triangular faces
+/// show five centres down the column nearest the apex. A 1.53 by 2 slope
+/// has three. Compare the centres with the gaps, in studs above the face centre.
+#[test]
+fn surface_rows_on_wedge_slopes() {
+	use super::docs_parts_tests::{body, look, one};
+	use super::documented_tests::Studio;
+	use glam::Vec3;
+	use rbx_dom_weak::types::Enum;
+
+	let studio = Studio::without_an_install("surface-rows");
+	let cube = Vec3::splat(3.0);
+	let corner_rows = [1.05, 0.34, -0.38, -1.09, -1.81];
+	for (class, size, property, from, right, rows) in [
+		("CornerWedgePart", cube, "BackSurface", Vec3::Y + Vec3::Z, 1.0, &corner_rows[..]),
+		("CornerWedgePart", cube, "LeftSurface", Vec3::Y - Vec3::X, -1.0, &corner_rows[..]),
+		("WedgePart", Vec3::new(2.91, 1.53, 2.0), "FrontSurface", Vec3::new(0.0, 2.0, -1.53), 0.0, &[0.90, 0.18, -0.54][..]),
+		("Part", cube, "BackSurface", Vec3::Z, 0.0, &[1.0, 0.0, -1.0][..]),
+	] {
+		for (surface, sign) in [(3, 1), (4, -1)] {
+			let mut model = one(|part| {
+				part.class = class;
+				part.size = size;
+				part.material = 256;
+			});
+			let part = body(&model);
+			model.set(part, property, Enum::from_u32(surface));
+			let shot = look(&studio, model, from.normalize());
+			let value = |up| sign * shot.at(right, up)[1];
+			for pair in rows.windows(2) {
+				let gap = value((pair[0] + pair[1]) * 0.5);
+				assert!(value(pair[0]).min(value(pair[1])) > gap + 6, "{class} {property} surface {surface} at {pair:?}");
+			}
+		}
+	}
+}

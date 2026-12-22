@@ -970,6 +970,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (instance.flags.w == UV_BALL) {
 		let corner = 0.5 * vec2<f32>(abs(dot(instance.size.xyz, MATERIAL_FACE_U[material.face])), abs(dot(instance.size.xyz, MATERIAL_FACE_V[material.face])));
 		surface_studs = (material.studs - corner) * BALL_UV_SCALE + corner;
+	} else if (surface_group != 0u && material.face >= 6u) {
+		// Studs and Inlet on slopes count the rise and run from the top edge, as Organic does.
+		// Studio Edit 0.751, surfaces/Inlet-on-cornerwedge and fuzz-17: 5.94 rows over
+		// 3 by 3 studs and 3.49 over 1.53 by 2. Only the surface atlas takes this spacing.
+		let v_edge = MATERIAL_FACE_V[material.face] * instance.size.xyz;
+		surface_studs.y = input.uv.y * ORGANIC_SLOPE_SCALE * dot(abs(v_edge), vec3<f32>(1.0));
 	}
 	let surface_tiles = surface_studs * 0.5;
 	let surface_uv = vec2<f32>(fract(surface_tiles.x), (f32(max(surface_group, 1u) - 1u) * 4.0 + 1.0 + fract(surface_tiles.y)) / SURFACE_ATLAS_TILES);
