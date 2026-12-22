@@ -1542,6 +1542,27 @@ fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
+/// A single plain face can use the head's own UVs and colour map slot. Keep projected, layered and
+/// independently mapped decals on their usual path.
+fn composite_face(part: &Part, decal: &crate::scene::Decal) -> bool {
+	part.body_part.is_some()
+		&& part.path.rsplit('.').next() == Some("Head")
+		&& part.material == materials::PLASTIC
+		&& part.material_variant.is_empty()
+		&& part.transparency == 0.0
+		&& part.reflectance == 0.0
+		&& part.texture.is_none()
+		&& part.surface_appearance.is_none()
+		&& part.decals.len() == 1
+		&& decal.face == 5
+		&& !decal.texture.is_empty()
+		&& decal.transparency >= 0.0
+		&& decal.tiling.is_none()
+		&& decal.uv_offset == [0.0; 2]
+		&& decal.uv_scale == [1.0; 2]
+		&& decal.surface == crate::scene::DecalSurface::default()
+}
+
 /// The Organic pattern's noise: Studio's 32 x 32 gray noise (notes/materials.md "Organic pattern").
 const ORGANIC_NOISE: &str = "rbxasset://textures/noise.dds";
 /// Studio's wang index: per cell of a Wang-tiled material (pre-2022), the atlas cell to show.
@@ -7353,6 +7374,7 @@ impl Renderer {
 			// projection of the box face reached the silhouette; a Top one lies turned half round from the
 			// box's, as the material textures' faces are; a Texture tiles that face in its studs)
 			let face_only = !mesh_uv && matches!(part.geometry, Geometry::Ball | Geometry::Cylinder);
+			let mut face_layer = None;
 			for (decal_index, decal) in part.decals.iter().enumerate().filter(|(_, decal)| !part.shadow_only && decal.transparency < 1.0) {
 				use crate::scene::extract::mesh_type;
 				// without the head mesh (a cylinder) a classic head shows its Front decal only
@@ -7405,6 +7427,14 @@ impl Renderer {
 				let [normal, metalness, roughness] = maps.map(|map| map.map(|(map, _)| map));
 				let decal_key = MaterialKey { color: texture.is_some().then_some(uri), normal, metalness, roughness, emissive, clamped: decal.tiling.is_none() };
 				let decal_material = self.bind_material(&decal_key, missing, context.stand_ins, texture);
+				// Blend the face into the skin before lighting. In Studio Edit 0.751, avatars R6-face-half
+				// and R15-face-half show the black eye at half skin colour with the full reflection.
+				if is_head_mesh && !context.viewport && composite_face(part, decal) {
+					key = decal_key;
+					flags |= TEX_COLOR | TEX_ALPHA_OVERLAY;
+					face_layer = Some((decal_material, decal));
+					continue;
+				}
 				if let (Some(local_keys), Some(uri), Some(tex)) = (local_keys, decal_key.color.as_deref(), decal_material.maps[0].as_ref()) {
 					stable &= proof_matches(uri, &tex.proof, local_keys);
 				}
@@ -7550,7 +7580,10 @@ impl Renderer {
 				out.transform_only_ok = part.skeleton.is_none() && mesh.bind.is_none();
 				return (out, stable);
 			}
-			let material = self.material_bind_group_in(&key, missing, context.stand_ins);
+			let (material, face) = match face_layer {
+				Some((binding, decal)) => (binding, Some(decal)),
+				None => (self.material_bind_group_in(&key, missing, context.stand_ins), None),
+			};
 			if let Some(local_keys) = local_keys {
 				let uris = [&key.color, &key.normal, &key.metalness, &key.roughness, &key.emissive];
 				for (uri, tex) in uris.iter().zip(&material.maps) {
@@ -7662,8 +7695,10 @@ impl Renderer {
 			let tint = match (&part.surface_appearance, &part.geometry) {
 				(Some(appearance), _) if appearance.alpha_mode == 0 => linear(appearance.color),
 				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
-				_ => Vec3::ONE,
+				_ => face.map_or(Vec3::ONE, |decal| linear(decal.color)),
 			};
+			// Only built-in material maps use normal falloff. Overlays use w for opacity.
+			let tint_w = if flags & TEX_ALPHA_OVERLAY != 0 { face.map_or(1.0, |decal| 1.0 - decal.transparency) } else { normal_falloff.0 };
 			// a mesh texture turns Part.Reflectance's mirror off (reflectance-meshes: a SpecialMesh or
 			// MeshPart with a TextureId at Reflectance 0.5 reads 0.98-1.03 of itself at 0, untextured
 			// ones 0.63-0.94; the Linked Sword's 0.4 shows its texture, no sky)
@@ -7701,7 +7736,7 @@ impl Renderer {
 				material: [emission.x, emission.y, emission.z, noise_frequency],
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
 				texture: [if unlit { adorned.pixels } else { far[0] }, if unlit { adorned.outline as u32 as f32 } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
-				tint: [tint.x, tint.y, tint.z, normal_falloff.0],
+				tint: [tint.x, tint.y, tint.z, tint_w],
 				lobe: [lobe.1, lobe.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
 				cluster_high: [0.0; 4],
@@ -15406,6 +15441,61 @@ mod composited_body_part_tests {
 		let r15 = middle(Some(("UpperTorso", 1)));
 		assert!((r15 - block).abs() <= 0.5, "an R15 Part torso {r15} against the block's {block}");
 		drop(renderer);
+	}
+
+	/// Studio Edit 0.751, avatars R6-face-half and R15-face-half: the eye at half opacity
+	/// reads as half the skin colour lit once. The surface reflection stays at full strength.
+	#[test]
+	fn classic_face_blends_with_skin_before_lighting() {
+		use crate::render::fixture_state::file_uri;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::Enum;
+
+		let state = FixtureState::new("face-overlay");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let image = state.path().join("face.png");
+		crate::output::write_png(&image, 8, 8, &[255, 255, 255, 170].repeat(64), false).unwrap();
+		let request = ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -4.0], target: [0.0; 3], fov: 24.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let render = |rig: Option<u32>, face: bool| {
+			let mut model = ModelBuilder::new("Rig");
+			let head = model.part(&PartSpec { name: "Head".into(), size: Vec3::ONE, color: [255; 3], material: materials::PLASTIC, ..Default::default() });
+			model.child(head, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(crate::scene::extract::mesh_type::HEAD)));
+			if let Some(rig) = rig {
+				model.child(model.model, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 1.0, global_shadows: false, ..Default::default() };
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			if face {
+				// The image's 2/3 alpha times 3/4 opacity covers half the white skin.
+				part.decals.push(crate::scene::Decal {
+					face: 5,
+					texture: file_uri(&image),
+					color: Vec3::new(0.0, 0.5, 1.0),
+					transparency: 0.25,
+					z_index: 1,
+					tiling: None,
+					uv_offset: [0.0; 2],
+					uv_scale: [1.0; 2],
+					surface: Default::default(),
+				});
+			} else {
+				part.color = Vec3::new(0.5, 0.75, 1.0);
+			}
+			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			let center = (16usize * 32 + 16) * 4;
+			([0, 1, 2].map(|i| images[0].rgba[center + i]), stats.draws)
+		};
+		for rig in [Some(0), Some(1)] {
+			let (solid, _) = render(rig, false);
+			let (face, draws) = render(rig, true);
+			assert!(solid[0] < solid[1] && solid[1] < solid[2], "expected a lit head, got {solid:?}");
+			assert!((0..3).all(|i| face[i].abs_diff(solid[i]) <= 2), "{rig:?}: face {face:?}, solid {solid:?}");
+			assert_eq!(draws, 1);
+		}
+		assert_eq!(render(None, true).1, 2, "outside a character the decal draws separately");
 	}
 
 	/// Which body parts count as composited: an R6 limb, an R15 MeshPart, a head wearing a mesh; not an R15 rig's Part

@@ -1017,7 +1017,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			// part colour the map reveals (fixtures/vertex-colour-maps.luau in a Roblox 0.747 client: an
 			// Overlay map at alpha 0.5 as the gamma-2 mix of Color x colour and the map, within 3 %)
 			let map = texel.rgb * instance.tint.rgb;
-			let mixed = mix(sqrt(base), sqrt(map), texel.a);
+			// tint.w is the face decal's opacity, 1 for other overlays.
+			let mixed = mix(sqrt(base), sqrt(map), texel.a * instance.tint.w);
 			base = mixed * mixed;
 		} else if ((flags & TEX_ALPHA_TINTMASK) != 0u && (flags & TEX_MATERIAL) != 0u) {
 			// built-in packs: the part colour mixed towards white by the alpha in Roblox's gamma-2
