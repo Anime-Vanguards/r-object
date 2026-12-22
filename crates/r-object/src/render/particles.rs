@@ -3110,6 +3110,27 @@ mod tests {
 	}
 
 	#[test]
+	fn a_disc_emitting_up_starts_on_the_top_face_or_through_the_part() {
+		let mut rng = Rng::new(3, 1);
+		let disc = |shape_style| ParticleEmitter { attachment: false, shape: 3, shape_style, ..emitter() };
+		let (volume, surface) = (disc(0), disc(1));
+		for side in [2.0, 3.0] {
+			let size = Vec3::splat(side);
+			let half = side * 0.5;
+			let (mut below, mut above) = (false, false);
+			for _ in 0..200 {
+				let (face, _) = spawn(&surface, size, &mut rng);
+				assert_eq!(face.y, half, "surface of {side}: {face}");
+				let (inside, _) = spawn(&volume, size, &mut rng);
+				assert!(inside.y.abs() <= half, "volume of {side}: {inside}");
+				below |= inside.y < 0.0;
+				above |= inside.y > 0.0;
+			}
+			assert!(below && above, "volume of {side} should span both sides of the centre");
+		}
+	}
+
+	#[test]
 	fn cylinders_and_discs_take_their_frame_and_shape_partial() {
 		let part = |shape: u32, partial: f32, direction: u32| ParticleEmitter { attachment: false, shape, shape_partial: partial, emission_direction: direction, ..emitter() };
 		let size = Vec3::splat(4.0);
