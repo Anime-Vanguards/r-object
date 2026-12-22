@@ -97,8 +97,8 @@ fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepar
 	};
 	let occluded = prepared.draws.iter().any(|&(_, highlight)| prepared.styles[highlight].depth_mode == 1);
 	if occluded {
-		// (see-through Glass hides an Occluded Highlight, see-through Plastic doesn't: an unmodified Studio's two Edit takes of a
-		// box behind a pane of each at Transparency 0.5)
+		// (see-through Glass hides an Occluded Highlight, see-through SmoothPlastic doesn't: an unmodified Studio, a box behind a
+		// pane of each at Transparency 0.5; other Transparencies are not measured)
 		for item in draws.iter().filter(|item| (!item.transparent || (item.glass && !item.highlight_only)) && !item.decal) {
 			pass.set_pipeline(pipelines.highlight_depth.get(item.double_sided));
 			draw(&mut pass, item);

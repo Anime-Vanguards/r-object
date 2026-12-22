@@ -190,8 +190,6 @@ mod plain_frames;
 #[cfg(test)]
 mod world_docs_tests;
 #[cfg(test)]
-mod glass_highlight_tests;
-#[cfg(test)]
 mod camera_docs_tests;
 #[cfg(test)]
 mod terrain_docs_tests;
@@ -199,6 +197,8 @@ mod terrain_docs_tests;
 mod gaps_tests;
 #[cfg(test)]
 mod glass_tests;
+#[cfg(test)]
+mod glass_highlight_tests;
 #[cfg(test)]
 mod mobile_tests;
 #[cfg(test)]
