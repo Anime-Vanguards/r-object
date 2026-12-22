@@ -7384,7 +7384,7 @@ impl Renderer {
 				// a Decal's image does not repeat past its edges, a Texture's tiles (decal-shapes: blockUpperLeft
 				// on a ball's face, whose far edges r-object's repeating sampler drew red)
 				let surface = &decal.surface;
-				let key = |uri: String| if surface.pixelated { texels::raw_key(&uri) } else { uri };
+				let decal_map_key = |uri: String| if surface.pixelated { texels::raw_key(&uri) } else { uri };
 				// a decal whose maps the engine packed, with no image or map of its own, draws the pack's (Decal.TexturePackContent:
 				// "the engine packs its color, normal, roughness, metalness, and emissive maps into a single texture-pack asset and
 				// references it here")
@@ -7399,14 +7399,14 @@ impl Renderer {
 					_ => None,
 				};
 				let image = packed.as_ref().map_or_else(|| decal.texture.to_string(), |pack| pack.color.clone().unwrap_or_default());
-				let uri = key(image.clone());
+				let uri = decal_map_key(image.clone());
 				let (normal_map, metalness_map, roughness_map, emissive_mask) = match &packed {
 					Some(pack) => (pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()),
 					None => (surface.normal_map.clone(), surface.metalness_map.clone(), surface.roughness_map.clone(), surface.emissive_mask.clone()),
 				};
 				// Pin the ready texture through binding. A second cache lookup could start a new load.
-				let maps = [(&normal_map, TextureUse::Normal), (&metalness_map, TextureUse::Scalar), (&roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (key(map.to_string()), usage)));
-				let emissive = emissive_mask.as_deref().map(|mask| key(texels::mask_key(mask)));
+				let maps = [(&normal_map, TextureUse::Normal), (&metalness_map, TextureUse::Scalar), (&roughness_map, TextureUse::Scalar)].map(|(map, usage)| map.as_ref().map(|map| (decal_map_key(map.to_string()), usage)));
+				let emissive = emissive_mask.as_deref().map(|mask| decal_map_key(texels::mask_key(mask)));
 				let waiting = maps.iter().flatten().map(|(map, usage)| (map, *usage)).chain(emissive.iter().map(|map| (map, TextureUse::Color)));
 				if waiting.map(|(map, usage)| self.load_texture_in(map, usage, context.stand_ins)).any(|loaded| loaded.is_err_and(|error| error.is::<streaming::Pending>())) {
 					out.streaming = true;
