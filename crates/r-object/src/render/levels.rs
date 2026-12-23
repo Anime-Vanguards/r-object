@@ -49,6 +49,15 @@ enum Shown {
 	Level(usize),
 }
 
+/// The same envelope for a lower level and for planning its material bindings before the view is drawn.
+pub(super) fn clip_bounds(scene: &Scene, geometry: &PreparedGeometry, index: usize) -> super::culling::Bounds {
+	let draw = &geometry.draws[index];
+	let Some(bounds) = draw.mesh.lod_bounds else { return draw.drawn_bounds };
+	let position = geometry.draw_parts[index] as usize;
+	let world = scene.parts[position].cframe * geometry.parts[position].local;
+	super::culling::Bounds::new(bounds, world)
+}
+
 /// `geometry`'s draws as `lod` has Roblox draw them from `camera`, and what they were; `None` when
 /// every draw shows as prepared (all at full detail, nothing left out). With `client`, the parts that
 /// level's view distance and size cull leave out are left out instead of Studio's edit quality's: the view
@@ -119,9 +128,8 @@ pub(super) fn for_view(scene: &Scene, geometry: &PreparedGeometry, camera: &Came
 				// a level the file leaves empty draws the one above it
 				let level = (0..=level).rev().find(|&level| !draw.mesh.lods[level].is_empty()).unwrap_or(0);
 				draw.indices = draw.mesh.lods[level].clone();
-				if level > 0 && let Some(bounds) = draw.mesh.lod_bounds {
-					let world = scene.parts[position].cframe * geometry.parts[position].local;
-					draw.drawn_bounds = super::culling::Bounds::new(bounds, world);
+				if level > 0 {
+					draw.drawn_bounds = clip_bounds(scene, geometry, index);
 				}
 				draw.runs = None;
 				changed = true;

@@ -1207,11 +1207,22 @@ impl IndirectScene {
 			let (center, _) = draw.drawn_bounds.sphere();
 			let extent = draw.drawn_bounds.corners()[7] - center;
 			let bounded = u32::from(draw.bounded());
-			// bit 4, a decal casting the sun's shadow as a fallback caster (`build_side_lists`; cull_indirect.wgsl reads
-			// bits 0-3 alone): a change in it rebuilds the side lists as a change in the others does
-			let decal_caster = caster.decal && caster.casts_shadow;
+			// Bit 4 tracks sun casters outside the shader's buckets. A posed mesh can
+			// start or stop casting without changing either of its zero indirect counts.
+			let fallback_caster = caster.casts_shadow && !casts_shadow;
 			let fallback = if index_count == 0 && !draw.decal && !draw.indices.is_empty() { VIEW_FALLBACK } else { 0 };
-			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(decal_caster) << 4) | fallback;
+			// A changed part can move between CPU passes with identical indirect
+			// counts and buckets. Keep build_side_lists' other inputs above bit 5.
+			let side_flags = (u32::from(draw.transparent) << 6)
+				| (u32::from(draw.decal) << 7)
+				| (u32::from(draw.glass) << 8)
+				| (u32::from(draw.forcefield) << 9)
+				| (u32::from(draw.write_depth) << 10)
+				| (u32::from(draw.highlight_only) << 11)
+				| (u32::from(draw.occludes) << 12)
+				| (u32::from(caster.shadow_cutout) << 13)
+				| (u32::from(caster.indices.is_empty()) << 14);
+			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(fallback_caster) << 4) | fallback | side_flags;
 			let meta = GpuDrawMeta {
 				drawn_center_bound_r: [center.x, center.y, center.z, draw.bound.1],
 				drawn_extent_pad: [extent.x, extent.y, extent.z, 0.0],
@@ -1444,6 +1455,9 @@ impl IndirectScene {
 			st.part_draw_ranges.resize(prepared.parts.len(), (0, 0));
 
 			let prev_len = st.draw_meta.len();
+			// A slot exposed again by resize is zero on the CPU but can still hold an
+			// older material on the GPU. Zero itself is a valid bindless material.
+			let prev_instances = st.instance_materials.len();
 			let can_diff_draws = st.draws_buf.is_some() && draw_count <= st.draws_cap;
 			let can_diff_insts = st.instance_materials_buf.is_some()
 				&& st.cutout_instance_materials_buf.is_some()
@@ -1506,13 +1520,13 @@ impl IndirectScene {
 				}
 				let inst = draw.instance as usize;
 				if inst < inst_count {
-					if !complete || !can_diff_insts || st.instance_materials[inst] != entry.mat_id {
+					if !complete || !can_diff_insts || inst >= prev_instances || st.instance_materials[inst] != entry.mat_id {
 						st.instance_materials[inst] = entry.mat_id;
 						if can_diff_insts {
 							push_dirty(&mut dirty_insts, inst);
 						}
 					}
-					if !complete || !can_diff_insts || st.cutout_instance_materials[inst] != entry.cutout_mat_id {
+					if !complete || !can_diff_insts || inst >= prev_instances || st.cutout_instance_materials[inst] != entry.cutout_mat_id {
 						st.cutout_instance_materials[inst] = entry.cutout_mat_id;
 						if can_diff_insts {
 							push_dirty(&mut dirty_cutout_insts, inst);
@@ -1624,7 +1638,9 @@ impl IndirectScene {
 		for (i, (draw, caster)) in draws.iter().zip(casters).enumerate() {
 			let idx = i as u32;
 			let in_mega = draw_meta[i].mesh_args[0] > 0;
-			let caster_in_mega = draw_meta[i].caster_args[0] > 0;
+			// Match the shader's sun gate. Even a decal with a full index range draws
+			// through draw_decal_shadows, never through an indirect sun bucket.
+			let caster_in_mega = draw_meta[i].flags_buckets[1] & 2 != 0;
 			if draw.glass {
 				side.glass_draws.push(idx);
 			}
@@ -2341,6 +2357,120 @@ mod tests {
 		let cpu_vis: Vec<u32> = probes.iter().map(|&b| u32::from(cpu_culler.visible(b))).collect();
 		assert_eq!(gpu_vis, cpu_vis, "gpu vs cpu effect visibility mismatch");
 		assert_eq!(gpu_vis, vec![1, 0, 0, 1, 0]);
+	}
+
+	#[test]
+	fn a_decal_without_face_runs_still_has_a_sun_pass() {
+		use crate::render::docs_meshes_tests::WHITE;
+		use crate::render::docs_parts_tests::{FRONT, body, one, view};
+		use crate::render::documented_tests::{Made, Studio, daylight, lit};
+		use rbx_dom_weak::types::Enum;
+
+		let studio = Studio::without_an_install("sun-decal-range");
+		let mut model = one(|part| {
+			part.size = Vec3::new(4.0, 4.0, 0.1);
+			part.transparency = 1.0;
+		});
+		let plate = body(&model);
+		let image = studio.flat("face.dds", WHITE);
+		model.child(plate, Made::new("Decal").with_property("Texture", image).with_property("Face", Enum::from_u32(5)));
+		let scene = lit(model, daylight);
+		let ahead = studio.renderer.prepare_views(&scene, &[view(FRONT, 0.0)], None, None, None).unwrap();
+		let caster = &ahead.prepared.casters().draws[0];
+		assert!(caster.decal && caster.casts_shadow && caster.runs.is_none());
+		// Its 40:1 aspect excludes face runs. Model a registered cube, then cull
+		// only the view. Neither case sets bit 1 or emits a shader sun command.
+		let mut meta = GpuDrawMeta::zeroed();
+		meta.caster_args[0] = caster.indices.end - caster.indices.start;
+		assert!(meta.caster_args[0] > 0);
+		meta.flags_buckets[1] = 1 | (1 << 4);
+		for hidden in [false, true] {
+			let mut draw = caster.clone();
+			if hidden {
+				draw.indices = 0..0;
+			}
+			meta.mesh_args[0] = draw.indices.end - draw.indices.start;
+			let side = IndirectScene::build_side_lists(&[meta], &[draw], std::slice::from_ref(caster), false);
+			assert_eq!(side.fallback_sun_casters, [0]);
+			assert_eq!(side.has_sun_cutout_sided, [false; 2]);
+		}
+	}
+
+	#[test]
+	fn a_kept_posed_mesh_can_start_and_stop_casting_without_changing_ranges() {
+		use crate::render::docs_meshes_tests::{WHITE, mesh_file, mesh_part, square, with};
+		use crate::render::docs_parts_tests::{FRONT, body, view};
+		use crate::render::documented_tests::{Made, Studio, daylight, lit};
+		use crate::render::ClipKept;
+		use crate::scene::build::cframe;
+
+		let studio = Studio::without_an_install("posed-caster-toggle");
+		if !studio.renderer.draws_gpu_driven() {
+			return;
+		}
+		let mesh = studio.file("posed.mesh", &mesh_file(&[vec![square(WHITE)]], true));
+		let clip = ClipKept::new();
+		for (casts, transparency) in [(false, 0.0f32), (true, 0.0), (true, 0.2), (true, 0.0), (false, 0.0)] {
+			let model = with(with(mesh_part(&mesh), "HasSkinnedMesh", true), "CastShadow", casts);
+			let mut model = with(model, "Transparency", transparency);
+			let part = body(&model);
+			let root = model.child(part, Made::new("Bone").with_name("Root"));
+			model.child(root, Made::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X))));
+			let scene = lit(model, daylight);
+			studio.renderer.render_kept(&scene, &[view(FRONT, 0.0)], &clip).unwrap();
+			let state = clip.indirect.inner.lock();
+			assert_eq!(state.draw_meta.len(), 1);
+			let meta = state.draw_meta[0];
+			assert_eq!((meta.mesh_args[0], meta.caster_args[0]), (0, 0));
+			assert_eq!(state.side_lists.fallback_sun_casters.contains(&0), casts);
+			assert_eq!(state.side_lists.all_sun_caster_draws.contains(&0), casts);
+			assert_eq!(state.side_lists.fallback_opaque.contains(&0), transparency == 0.0);
+			assert_eq!(state.side_lists.transparent_draws.contains(&0), transparency > 0.0);
+		}
+	}
+
+	#[test]
+	fn a_kept_material_slot_restores_zero_after_shrinking_and_growing() {
+		use crate::render::docs_meshes_tests::{GREEN, RED, WHITE, hue, mesh_file, square};
+		use crate::render::docs_parts_tests::{FRONT, Shot, view};
+		use crate::render::documented_tests::{Studio, daylight, lit};
+		use crate::render::ClipKept;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::types::Vector3;
+
+		let studio = Studio::without_an_install("material-regrowth");
+		if !studio.renderer.draws_gpu_driven() {
+			return;
+		}
+		let mesh = studio.file("panel.mesh", &mesh_file(&[vec![square(WHITE)]], false));
+		let red = studio.flat("red.dds", RED);
+		let green = studio.flat("green.dds", GREEN);
+		let clip = ClipKept::new();
+		let frame = |second| {
+			let mut model = ModelBuilder::new("Panels");
+			for (x, texture) in [(-1.5, Some(red.clone())), (1.5, second)] {
+				let Some(texture) = texture else { continue };
+				let part = model.part(&PartSpec {
+					class: "MeshPart",
+					size: Vec3::new(2.0, 2.0, 0.2),
+					cframe: Affine3A::from_translation(Vec3::X * x),
+					color: [255; 3],
+					..Default::default()
+				});
+				model.set(part, "MeshId", mesh.clone());
+				model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.2));
+				model.set(part, "TextureID", texture);
+			}
+			let scene = lit(model, daylight);
+			let image = studio.renderer.render_kept(&scene, &[view(FRONT, 0.0)], &clip).unwrap().0.remove(0);
+			Shot(image.rgba)
+		};
+		assert_eq!(hue(frame(Some(green)).at(-1.5, 0.0)), 1);
+		assert_eq!(clip.indirect.inner.lock().instance_materials.as_slice(), &[0, 1]);
+		assert!(!frame(None).drawn(-1.5, 0.0));
+		let again = frame(Some(red.clone()));
+		assert_eq!(clip.indirect.inner.lock().instance_materials.as_slice(), &[0, 0]);
+		assert_eq!(hue(again.at(-1.5, 0.0)), 0);
 	}
 
 	#[test]

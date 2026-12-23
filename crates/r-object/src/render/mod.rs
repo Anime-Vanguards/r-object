@@ -1233,13 +1233,10 @@ static SUN_ATLAS_WHOLE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// (or `RObjectNoSunShadowMaps` says so), else 21's (splits, texels and filter below 21 not measured: the client's
 /// edges within the reach read as 21's) less those whose sphere lies wholly past the level's reach, which no
 /// point takes.
-fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality) -> Vec<SunCascade> {
+fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality, receivers: impl Iterator<Item = culling::Bounds> + Clone) -> Vec<SunCascade> {
 	let (Some(reach), true) = (sun_reach(quality, environment), prepared.sun_shadows) else {
 		return Vec::new();
 	};
-	// Camera framing can discard the floor as an outlier when most parts are parked far away. Every drawn
-	// surface can receive a shadow, including those that do not cast one.
-	let receivers = prepared.draws.iter().map(|draw| draw.drawn_bounds);
 	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &tuned_sun_shadows().0);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
@@ -9567,7 +9564,10 @@ impl Renderer {
 		let sun = prepared.sun_direction;
 		// the sun's cascades for this camera at the view's graphics quality (notes/render.md "Shadows",
 		// "Graphics quality levels")
-		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality);
+		// Camera framing can discard the floor as an outlier when most parts are parked far away. Every drawn
+		// surface can receive a shadow, including those that do not cast one.
+		let receivers = prepared.draws.iter().map(|draw| draw.drawn_bounds);
+		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality, receivers);
 		let shadow_start = Instant::now();
 		let sun_atlas = if let Some((synced, mega_vb, mega_ib, _, _, cutout_bindless_bg)) = &gpu_driven {
 			let (cached_sun, sun_plan) = if !sun_cascades.is_empty() && sun_cascades.len() <= 4 {

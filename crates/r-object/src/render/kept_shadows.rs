@@ -1684,6 +1684,60 @@ mod tests {
 	}
 
 	#[test]
+	fn a_kept_light_face_empties_and_returns_with_the_pose() {
+		use crate::render::docs_meshes_tests::{WHITE, mesh_file, mesh_part, square, with};
+		use crate::render::docs_parts_tests::body;
+		use crate::render::documented_tests::{Made, Studio, daylight, lit};
+		use crate::scene::build::cframe;
+
+		let _one = crate::render::recorded_pictures::one_at_a_time();
+		let studio = Studio::without_an_install("posed-face-return");
+		let mut face = square(WHITE);
+		for corner in &mut face.corners {
+			corner.y += 3.0;
+		}
+		let mesh = studio.file("panel.mesh", &mesh_file(&[vec![face]], true));
+		let clip = ClipKept { kept_shadows: true, shadows: KeptShadows::new(true), ..ClipKept::live() };
+		// The panel's bind pose misses the lamp. The posed panel is its only caster.
+		// Keep all positions in one draw cell so the face updates incrementally.
+		for (frame, x) in [40.0, 1.0, 40.0, 41.0].into_iter().enumerate() {
+			let mut model = with(with(mesh_part(&mesh), "HasSkinnedMesh", true), "DoubleSided", true);
+			let part = body(&model);
+			let root = model.child(part, Made::new("Bone").with_name("Root"));
+			model.child(root, Made::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x))));
+			let at = |z| Affine3A::from_translation(Vec3::new(40.0, 3.0, z));
+			model.part(&PartSpec { name: "Wall".into(), cframe: at(4.0), size: Vec3::new(14.0, 14.0, 0.2), cast_shadow: false, ..Default::default() });
+			let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: at(-6.0), transparency: 1.0, cast_shadow: false, ..Default::default() });
+			model.child(lamp, Made::new("PointLight").with_property("Shadows", true).with_property("Range", 18.0f32).with_property("Brightness", 4.0f32));
+			let scene = lit(model, daylight);
+			let request = ViewRequest {
+				width: 96,
+				height: 96,
+				camera: CameraSpec::LookAt { eye: [40.0, 3.0, -14.0], target: [40.0 + frame as f32, 3.0, 0.0], fov: 50.0 },
+				background: Background::Color([0.0; 3]),
+				bloom: false,
+				..Default::default()
+			};
+			if frame == 1 {
+				let layers = ViewRequest { layers: true, layers_only: true, ..request.clone() };
+				let image = studio.renderer.render_kept(&scene, &[layers], &clip).unwrap().0.remove(0);
+				assert!(image.layers.is_some() && image.rgba.is_empty());
+			}
+			let views = std::slice::from_ref(&request);
+			let kept = studio.renderer.render_kept(&scene, views, &clip).unwrap().0.remove(0);
+			let fresh = studio.renderer.render(&scene, views).unwrap().0.remove(0);
+			assert!(kept.rgba == fresh.rgba, "frame {frame} differs from a fresh render");
+			let state = clip.shadows.state.lock();
+			let lights = state.lights.as_ref().expect("point light shadows");
+			assert_eq!(lights.counts[0], usize::from(frame == 0));
+			assert_eq!(lights.split[0].faces[4].drawn(), frame != 1);
+			if frame == 3 {
+				assert!(lights.counts[3] > 0, "the last move must restore texels within the face");
+			}
+		}
+	}
+
+	#[test]
 	fn static_dynamic_shadows_match_whole_frame_bit_for_bit() {
 		let _one = crate::render::recorded_pictures::one_at_a_time();
 		let state = FixtureState::new("kept-split");

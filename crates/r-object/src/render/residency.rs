@@ -271,7 +271,16 @@ impl Renderer {
 		let render = (width * supersample, height * supersample);
 		let camera = request.camera.place(prepared.bounds, width, height);
 		let frustum = super::culling::Frustum::new(camera.view_projection(width as f32 / height as f32));
-		let draws: Vec<&DrawItem> = prepared.draws.iter().filter(|draw| draw.in_frustum(&frustum)).collect();
+		// The draws still have their full-detail ranges here. A lower level can bring a
+		// material (including a decal's) into view or into another sun cascade.
+		let levels = camera.pull == 0.0 && (request.lod.is_some() || request.quality.is_some());
+		let planned = prepared.draws.iter().enumerate().map(|(index, draw)| {
+			let bounds = if levels { super::levels::clip_bounds(scene, prepared, index) } else { draw.drawn_bounds };
+			(draw, bounds)
+		});
+		let draws: Vec<&DrawItem> = planned.clone().filter_map(|(draw, bounds)| {
+			(draw.in_frustum(&frustum) || (levels && draw.mesh.lod_bounds.is_some() && frustum.intersects(bounds))).then_some(draw)
+		}).collect();
 		let mut rasters = Vec::new();
 		// multisampled, the parts drawn by their texels' alpha also go into the single-sampled scene
 		// depth and the occlusion's prepass
@@ -284,7 +293,7 @@ impl Renderer {
 			rasters.push(Raster { width: render.0, height: render.1, samples: 1, draws: by_texels });
 		}
 		rasters.push(Raster { width: render.0, height: render.1, samples, draws });
-		let shadows = self.shadow_texels(scene, prepared, &camera, width as f32 / height as f32, &super::view_quality(request, &scene.environment));
+		let shadows = self.shadow_texels(scene, prepared, &camera, width as f32 / height as f32, &super::view_quality(request, &scene.environment), planned.map(|(_, bounds)| bounds));
 		ViewPlan { camera, render, rasters, shadows }
 	}
 
@@ -293,14 +302,14 @@ impl Renderer {
 	/// of the sun's cascades reaching it, a shadowed light's face at its near side. Their colour maps are
 	/// read for those maps whether the view shows them or not, from the level those texels pick (a
 	/// part out of view still shadows what it does).
-	fn shadow_texels<'a>(&self, scene: &Scene, prepared: &'a Prepared, camera: &Camera, aspect: f32, quality: &crate::quality::Quality) -> Vec<(&'a DrawItem, f32)> {
+	fn shadow_texels<'a>(&self, scene: &Scene, prepared: &'a Prepared, camera: &Camera, aspect: f32, quality: &crate::quality::Quality, receivers: impl Iterator<Item = super::culling::Bounds> + Clone) -> Vec<(&'a DrawItem, f32)> {
 		// (decals among them: those that cast the sun's shadow on a part that casts none itself, DrawItem::decal)
 		let cutouts: Vec<&DrawItem> = prepared.casters().draws.iter().filter(|draw| draw.shadow_cutout).collect();
 		if cutouts.is_empty() {
 			return Vec::new();
 		}
 		let sun = prepared.sun_direction;
-		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality);
+		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality, receivers);
 		let lights: Vec<super::ShadowLight> = prepared.lights.iter().filter(|light| light.shadow[1] > 0.0).map(super::shadow_light).collect();
 		let size = super::light_shadow_size(lights.len().min(super::MAX_SHADOW_LIGHTS)) as f32;
 		let mut texels = Vec::new();
@@ -312,11 +321,12 @@ impl Renderer {
 				}
 			}
 			if draw.casts_light_shadow {
+				let (center, radius) = draw.shadow_bound();
 				for light in &lights {
-					let distance = draw.bound.0.distance(light.origin);
-					if distance <= light.reach + draw.bound.1 * 2.0 {
+					let distance = center.distance(light.origin);
+					if distance <= light.reach + radius * 2.0 {
 						let half = if light.aim.w > 0.0 { light.aim.w } else { (super::LIGHT_SHADOW_FOV * 0.5).to_radians().tan() };
-						texel = texel.min(2.0 * (distance - draw.bound.1).max(draw.bound.1).max(light.near) * half / size);
+						texel = texel.min(2.0 * (distance - radius).max(radius).max(light.near) * half / size);
 					}
 				}
 			}
@@ -352,7 +362,7 @@ impl Renderer {
 		let mut shadow_maps: Vec<&Arc<GpuTexture>> = Vec::new();
 		for &(draw, texel) in plans.iter().flat_map(|plan| &plan.shadows) {
 			let Some(map) = draw.material.maps[0].as_ref().filter(|map| map.id != 0) else { continue };
-			let texels = map.width.max(map.height) as f32 * texel / (2.0 * draw.bound.1).max(1e-3);
+			let texels = map.width.max(map.height) as f32 * texel / (2.0 * draw.shadow_bound().1).max(1e-3);
 			let level = if texels > 1.0 { texels.log2().floor() as u32 } else { 0 };
 			let base = level.saturating_sub(MARGIN).min(map.max_base());
 			let entry = shadow_bases.entry(map.id).or_insert_with(|| {
@@ -645,6 +655,102 @@ mod tests {
 	use crate::render::fixture_state::FixtureState;
 	use crate::render::resources::TextureUse;
 	use crate::render::{CameraSpec, content_key, texture_files};
+
+	#[test]
+	fn a_wider_level_brings_its_material_and_both_decals_into_the_plan() {
+		use crate::render::docs_meshes_tests::{GREEN, RED, WHITE, mesh_file, mesh_part, square, with};
+		use crate::render::docs_parts_tests::{FRONT, body, view};
+		use crate::render::documented_tests::{Made, Studio, daylight, lit};
+		use crate::scene::build::cframe;
+		use glam::{Affine3A, Vec3};
+		use rbx_dom_weak::types::{Enum, Vector3};
+
+		let studio = Studio::without_an_install("lod-groups");
+		let mut wide = square(WHITE);
+		for corner in &mut wide.corners {
+			corner.x *= 2.0;
+		}
+		let mesh = studio.file("clip.mesh", &mesh_file(&[vec![square(WHITE)], vec![wide]], false));
+		let mut model = with(mesh_part(&mesh), "Size", Vector3::new(100.0, 40.0, 0.2));
+		let part = body(&model);
+		model.set(part, "CFrame", cframe(Affine3A::from_translation(Vec3::X * 280.0)));
+		for (name, color) in [("red.dds", RED), ("green.dds", GREEN)] {
+			model.child(part, Made::new("Decal").with_property("Texture", studio.flat(name, color)).with_property("Face", Enum::from_u32(5)));
+		}
+		let scene = lit(model, daylight);
+		let mut request = ViewRequest {
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -300.0], target: [0.0; 3], fov: 70.0 },
+			..view(FRONT, 0.0)
+		};
+		let ahead = studio.renderer.prepare_views(&scene, std::slice::from_ref(&request), None, None, None).unwrap();
+		let prepared = &ahead.prepared;
+		let fine = studio.renderer.residency_plan(&scene, prepared, &request);
+		assert!(fine.rasters.last().unwrap().draws.is_empty());
+		for client in [false, true] {
+			request.quality = client.then_some(21);
+			request.lod = (!client).then_some(crate::lod::Lod { quality: 21, cull: false });
+			let plan = studio.renderer.residency_plan(&scene, prepared, &request);
+			let draws = &plan.rasters.last().unwrap().draws;
+			assert_eq!(draws.len(), 3);
+			assert_eq!(draws.iter().filter(|draw| draw.decal).count(), 2);
+			assert!(!Arc::ptr_eq(&draws[0].material, &draws[1].material));
+			let groups = studio.renderer.view_groups(prepared, std::slice::from_ref(&plan), &mut Report::default(), None, true, false).unwrap();
+			assert_eq!(groups.groups.len(), 3);
+			for draw in draws {
+				assert!(groups.get(&draw.material).is_some());
+			}
+			if let Some(lod) = request.lod {
+				let (selected, _) = crate::render::levels::for_view(&scene, prepared, &plan.camera, lod, None);
+				let selected = selected.expect("the lower level enters the view");
+				for draw in &selected.draws {
+					assert_eq!(draw.indices, draw.mesh.lods[1]);
+					assert!(groups.get(&draw.material).is_some());
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_spot_light_needs_the_alpha_map_at_the_pose_outside_the_view() {
+		use crate::render::docs_meshes_tests::{WHITE, mesh_file, mesh_part, square, with};
+		use crate::render::docs_parts_tests::{FRONT, body, view};
+		use crate::render::documented_tests::{Made, Studio, daylight, lit};
+		use crate::scene::build::{PartSpec, cframe};
+		use glam::{Affine3A, Vec3};
+		use rbx_dom_weak::types::Enum;
+
+		let studio = Studio::without_an_install("posed-cutout");
+		let mut face = square([255, 255, 255, 200]);
+		for corner in &mut face.corners {
+			corner.y += 3.0;
+		}
+		let mesh = studio.file("tip.mesh", &mesh_file(&[vec![face]], true));
+		let mut model = with(with(mesh_part(&mesh), "HasSkinnedMesh", true), "Transparency", 0.2f32);
+		let part = body(&model);
+		model.set(part, "TextureID", studio.image("cut.dds", 2, &[WHITE, [0; 4], WHITE, [0; 4]]));
+		let root = model.child(part, Made::new("Bone").with_name("Root"));
+		model.child(root, Made::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * 40.0))));
+		let lamp = model.part(&PartSpec {
+			cframe: Affine3A::from_translation(Vec3::new(40.0, 3.0, -5.0)),
+			transparency: 1.0,
+			cast_shadow: false,
+			..Default::default()
+		});
+		model.child(lamp, Made::new("SpotLight").with_property("Shadows", true).with_property("Range", 10.0f32).with_property("Face", Enum::from_u32(2)));
+		let scene = lit(model, daylight);
+		let request = view(FRONT, 0.0);
+		let ahead = studio.renderer.prepare_views(&scene, std::slice::from_ref(&request), None, None, None).unwrap();
+		let prepared = &ahead.prepared;
+		let draw = &prepared.casters().draws[0];
+		assert!(draw.mesh.bind.is_some() && draw.shadow_cutout && draw.material.maps[0].is_some());
+		let light = crate::render::shadow_light(&prepared.lights[0]);
+		assert!(draw.shadows_light(light.origin, light.reach));
+		assert!(draw.bound.0.distance(light.origin) > light.reach + 2.0 * draw.bound.1);
+		let plan = studio.renderer.residency_plan(&scene, prepared, &request);
+		assert!(plan.rasters.last().unwrap().draws.is_empty());
+		assert_eq!(plan.shadows.len(), 1);
+		assert!(std::ptr::eq(plan.shadows[0].0, draw));
+	}
 
 	/// A decal's image held from a coarser level (what a view far from it samples) draws exactly as
 	/// the whole image does.
