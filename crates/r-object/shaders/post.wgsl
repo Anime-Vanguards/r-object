@@ -97,9 +97,11 @@ const DOF_FAR_SLOPE: f32 = 1.5;
 // that is drawn to be 1 stud deep, so that only the way from the view's axis counts (render::post FieldView)
 fn dof_distance(pixel: vec2<i32>) -> f32 {
 	let depth_value = textureLoad(scene_depth, pixel, 0);
+	if (depth_value <= 0.0) {
+		return 1e9;
+	}
 	let place = ((vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0) * post.view.xy;
-	let distance = select(post.lens.x / depth_value * length(vec3<f32>(place, 1.0)), length(vec3<f32>(place * post.lens.y, 1.0)), post.lens.y > 0.0);
-	return select(1e9, distance, depth_value > 0.0);
+	return select(post.lens.x / depth_value * length(vec3<f32>(place, 1.0)), length(vec3<f32>(place * post.lens.y, 1.0)), post.lens.y > 0.0);
 }
 
 // The far blur goes by the distance from the camera, not the view depth
@@ -185,7 +187,8 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		// on by the golden angle
 		direction = vec2<f32>(-0.7373688 * direction.x - 0.6754903 * direction.y, 0.6754903 * direction.x - 0.7373688 * direction.y);
 	}
-	return vec4<f32>(select(own.rgb, sum.rgb / sum.a, sum.a > 1e-4), own.a);
+	// (where all of the disc is in focus nothing counts)
+	return vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a);
 }
 
 // The near layer: the picture's radiance blurred, laid over the sharp one by how near each pixel is. It is drawn on a level of 1,

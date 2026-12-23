@@ -407,13 +407,20 @@ pub struct FieldView {
 	pub supersample: u32,
 }
 
-/// The scene's DepthOfFieldEffect (the first one).
+/// The scene's DepthOfFieldEffect (the first one). A scene can hold any float: a NaN counts as 0, and a band past
+/// [`DOF_FOCUS_MAX`] ends there, so that the shaders only ever get numbers they can add.
 pub fn depth_of_field(effects: &[PostEffect]) -> Option<[f32; 4]> {
 	effects.iter().find_map(|effect| match effect {
-		PostEffect::DepthOfField { far_intensity, focus_distance, in_focus_radius, near_intensity } => Some([*focus_distance, in_focus_radius.max(0.0), far_intensity.clamp(0.0, 1.0), near_intensity.clamp(0.0, 1.0)]),
+		PostEffect::DepthOfField { far_intensity, focus_distance, in_focus_radius, near_intensity } => {
+			let within = |value: f32, low: f32, high: f32| if value.is_nan() { 0.0 } else { value.clamp(low, high) };
+			Some([within(*focus_distance, -DOF_FOCUS_MAX, DOF_FOCUS_MAX), within(*in_focus_radius, 0.0, DOF_FOCUS_MAX), within(*far_intensity, 0.0, 1.0), within(*near_intensity, 0.0, 1.0)])
+		}
 		_ => None,
 	})
 }
+
+/// The farthest a [`depth_of_field`]'s band is told apart, studs: past all that is drawn.
+const DOF_FOCUS_MAX: f32 = 1e8;
 
 /// Whether a [`depth_of_field`] blurs what lies before its band: with a band that reaches the camera nothing does.
 pub fn has_near_layer(focus: [f32; 4]) -> bool {
@@ -674,6 +681,25 @@ mod tests {
 	}
 
 	#[test]
+	fn a_field_of_any_floats_reaches_the_shaders_as_numbers() {
+		let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN, -1.0, 0.0, 12.0];
+		for focus_distance in odd {
+			for in_focus_radius in odd {
+				for intensity in odd {
+					let effect = PostEffect::DepthOfField { far_intensity: intensity, focus_distance, in_focus_radius, near_intensity: intensity };
+					let focus = super::depth_of_field(&[effect]).unwrap();
+					assert!(focus.iter().all(|value| value.is_finite()) && (focus[0] + focus[1]).is_finite(), "{focus:?}");
+					for distance in [0.0, 1.0, 1e9] {
+						assert!((0.0..=1.0).contains(&super::far_blur_share(focus, distance, 1116)), "{focus:?} at {distance}");
+					}
+				}
+			}
+		}
+		let plain = PostEffect::DepthOfField { far_intensity: 0.75, focus_distance: 0.05, in_focus_radius: 10.0, near_intensity: 0.25 };
+		assert_eq!(super::depth_of_field(&[plain]), Some([0.05, 10.0, 0.75, 0.25]));
+	}
+
+	#[test]
 	fn far_blur_share_follows_the_field() {
 		let cutscene = [85.0, 30.0, 0.79, 0.0];
 		assert_eq!(super::far_blur_share(cutscene, 100.0, 1116), 0.0, "in focus");
@@ -895,6 +921,10 @@ mod tests {
 		for row in height / 6..height * 5 / 6 {
 			let [left, right] = [10, width - 10].map(|x| light(&sharp, row * width + x));
 			let (dark, board) = (left.min(right), left.max(right));
+			for x in [10, width - 10] {
+				let [before, after] = [&sharp, &field].map(|picture| light(picture, row * width + x));
+				assert!((after - before).abs() < 0.05 * (board - dark), "row {row}, away from the edge: {before} without the field, {after} with it");
+			}
 			for x in 10..width - 10 {
 				let [before, after] = [&sharp, &field].map(|picture| (light(picture, row * width + x) - dark) / (board - dark));
 				if (0.4..0.9).contains(&before) {
@@ -904,7 +934,7 @@ mod tests {
 		}
 		let mean = |index: usize| shares.iter().map(|share| share[index]).sum::<f32>() / shares.len() as f32;
 		assert!(shares.len() > 30, "{} pixels on the edge", shares.len());
-		assert!(mean(1) < 0.4, "the edge's pixels keep {} of the board's light, {} without the field", mean(1), mean(0));
+		assert!((0.1..0.4).contains(&mean(1)), "the edge's pixels keep {} of the board's light, {} without the field", mean(1), mean(0));
 	}
 
 	/// Studio's far blur of a wall 70 studs off (Roblox Studio 0.752, quality level 21, a view 1063 x 1189 turned by 0.05 radians, FocusDistance
