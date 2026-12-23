@@ -3687,7 +3687,7 @@ fn propagate_sun(transmission: &[f32], dims: [usize; 3], sun: Vec3, mut kept: Op
 				($x:expr, $inside_z:expr) => {{
 					let x = $x;
 					let along_z = if $inside_z { row_z[x] } else { 1.0 };
-					let here = w.x * pass_sun(from_x_light, from_x_through) + w.y * pass_row[x] + w.z * along_z;
+					let here = whole_byte(w.x * pass_sun(from_x_light, from_x_through) + w.y * pass_row[x] + w.z * along_z);
 					let t = lay_row[x];
 					let pt = pass_sun(here, t);
 					pass_row[x] = pt;
@@ -3825,7 +3825,7 @@ fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, kept:
 									} else {
 										1.0
 									};
-									let here = w.x * pass_sun(from_x_light, from_x_through) + w.y * passed + w.z * along_z;
+									let here = whole_byte(w.x * pass_sun(from_x_light, from_x_through) + w.y * passed + w.z * along_z);
 									let t = lay_row[x];
 									let pt = pass_sun(here, t);
 									row_z[x] = pt;
@@ -3866,6 +3866,17 @@ fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, kept:
 		}
 	});
 	values
+}
+
+/// The sun's light entering a voxel as the client keeps it from one voxel to the next: in bytes, rounded up (a sum short of a
+/// whole byte by less than a thousandth of one is that byte: the weights' own rounding).
+///
+/// Our own automation tool (studio-automation ro-issues-1223/parts walls and plates, two takes, Roblox 0.751), the floor 640 studs
+/// down beside 72 blocks at two times of day: rounded up, where the exact sums and sums rounded to the nearest byte grow darker
+/// with every voxel the light crosses, up to 10 levels of 255 under a plate 30 studs up at 16:30.
+#[inline(always)]
+fn whole_byte(light: f32) -> f32 {
+	((light * 255.0 + 0.999) as i32).min(255) as f32 / 255.0
 }
 
 /// A voxel's stored sun light, of 255.
@@ -3959,7 +3970,7 @@ fn propagate_sun_again(transmission: &[f32], through: &[u32], light: &mut [f32],
 					Some(previous) => pass_sun(light[previous + index], transmission[previous + index]),
 					None => 1.0,
 				};
-				let here = w.x * pass_sun(from_x_light, from_x_through) + w.y * passed + w.z * along_z;
+				let here = whole_byte(w.x * pass_sun(from_x_light, from_x_through) + w.y * passed + w.z * along_z);
 				let differs = here.to_bits() != light[base + index].to_bits();
 				if differs {
 					light[base + index] = here;
@@ -4600,6 +4611,18 @@ pub(super) mod tests {
 		let (one, two) = (under(vec![roof(24.0)]), under(vec![roof(24.0), roof(16.0)]));
 		assert!((one - 0.5).abs() < 0.02, "one roof: {one}");
 		assert!(two < 0.02, "two roofs: {two}");
+	}
+
+	/// The sun's light goes from voxel to voxel in whole bytes, rounded up ([`whole_byte`]): behind a closed voxel, half of it from
+	/// the voxel before and half from the open one above, the shade halves at each step and is gone after eight (the exact halves
+	/// would leave it a byte darker from the third voxel on).
+	#[test]
+	fn the_sun_passes_in_bytes_rounded_up() {
+		let mut transmission = [1.0f32; 10];
+		transmission[9] = 0.0;
+		let mut values = propagate_sun(&transmission, [10, 1, 1], Vec3::new(1.0, 1.0, 0.0).normalize(), None);
+		values.reverse();
+		assert_eq!(values, [255, 128, 192, 224, 240, 248, 252, 254, 255, 255]);
 	}
 
 	/// An upright sheet fills the voxel its top edge stands in by its whole share for the sun (`sunfield`, `sunslice`: walls
