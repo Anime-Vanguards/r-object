@@ -2521,8 +2521,6 @@ struct Settings {
 	trail_eye: Option<[f32; 3]>,
 	device: Option<String>,
 	frames: Option<Vec<f32>>,
-	/// A recording of play ([`Playback::play`])
-	play: bool,
 	/// Whether it has an action or a tween (events the grid times)
 	events: bool,
 	/// The latest of its actions' and tweens' moments, ten seconds on ([`Playback::latest`]); None without any
@@ -2539,7 +2537,6 @@ impl Settings {
 			trail_eye: playback.trail_eye,
 			device: playback.device.clone(),
 			frames: playback.frames.clone(),
-			play: playback.play,
 			events: !playback.actions.is_empty() || !playback.tweens.is_empty(),
 			events_latest,
 		}
@@ -2715,13 +2712,6 @@ pub(crate) fn history_fast() -> bool {
 fn beam_scroll_kept() -> bool {
 	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*ON.get_or_init(|| !std::env::var("R_OBJECT_BEAM_SCROLL_KEPT").is_ok_and(|value| value.trim() == "0"))
-}
-
-/// Whether a recording of play's beams scroll from its first frame after moment 0 (unless `R_OBJECT_BEAM_SCROLL_FIRST_DRAWN=0`:
-/// from moment 0, as before). [`Resolved::drawn_frame`]
-fn beam_scroll_first_drawn() -> bool {
-	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	*ON.get_or_init(|| !std::env::var("R_OBJECT_BEAM_SCROLL_FIRST_DRAWN").is_ok_and(|value| value.trim() == "0"))
 }
 
 /// One birth recorded by [`RateScan`] so forward steps materialize still-living particles without
@@ -5267,20 +5257,14 @@ impl Resolved<'_> {
 		scan
 	}
 
-	/// Whether a beam's scroll counts `frame` as a frame drawn: a recording of play's moment 0 is its script's build,
-	/// which a client never draws (it first draws the world a RenderStepped later), and a beam scrolls from the first
-	/// frame drawn (a Roblox client 0.747, the scene board's beams a case's script holds after k RenderSteppeds: the
-	/// texture moved by the speed times (k - 2) / 60 s at k = 10, 30 and 45, within 0.004 s, where r-object's moved by (k - 1)
-	/// / 60 s). `R_OBJECT_BEAM_SCROLL_FIRST_DRAWN=0`: from moment 0.
-	fn drawn_frame(&self, frame: f32) -> bool {
-		!(self.playback.play && frame <= 0.0 && beam_scroll_first_drawn())
-	}
-
 	/// A beam's TextureSpeed scroll at the moment drawn ([`Resolved::apply_history_timed`]): its scan (`kept`, where it
 	/// holds) taken on through the frames not scanned yet, and the texture's offset now. Before the playback first changes
 	/// the speed, the beam scrolls at the file's (the channel's initial value): a beam held at TextureSpeed 0 keeps the
 	/// scroll it built up, as a Roblox client's does (the scene board's animated-textures beams, held and slowed to
-	/// 0.0001 alike). Before, that speed was the one drawn, 0, and every held beam drew unscrolled.
+	/// 0.0001 alike). Before, that speed was the one drawn, 0, and every held beam drew unscrolled. The scroll starts at
+	/// moment 0, in a recording of play too: a speed a script sets after k RenderSteppeds finds the texture moved by
+	/// (k - 1) / 60 s (a Roblox client 0.751, the same beams: k = 10, 30 and 45, speeds 0.5 to 3.3 either way, each
+	/// TextureMode). A client 0.747's recordings had it a frame less, and recordings of play started a frame later for it.
 	fn beam_scroll(&self, beam: &super::beams::Beam, kept: Option<BeamScan>) -> (BeamScan, f32) {
 		self.scan_beam(beam.referent, beam.texture_speed, beam.texture.is_some(), kept, &self.frames, self.time)
 	}
@@ -5313,13 +5297,6 @@ impl Resolved<'_> {
 				next += 1;
 			}
 			let put = timeline.offsets[from..next].last().filter(|_| textured_at(frame));
-			if !self.drawn_frame(frame) {
-				// (set while the world was built: the cycle the first frame drawn starts from)
-				if let Some(&(_, put)) = put {
-					offset = -(put as f64);
-				}
-				continue;
-			}
 			if !timeline.enabled_at(frame) {
 				offset = 0.0;
 				previous = None;
@@ -8546,11 +8523,11 @@ mod tests {
 		}
 	}
 
-	/// A beam held at TextureSpeed 0 keeps the scroll it built up (a Roblox client 0.747, the scene board's
+	/// A beam held at TextureSpeed 0 keeps the scroll it built up (a Roblox client 0.751, the scene board's
 	/// animated-textures beams, a case's script setting TextureSpeed to 0 after k RenderSteppeds: the texture stays
-	/// moved by the speed times (k - 2) / 60 s at k = 10, 30 and 45, held and slowed to 0.0001 alike). Before, r-object took
+	/// moved by the speed times (k - 1) / 60 s at k = 10, 30 and 45, held and slowed to 0.0001 alike). Before, r-object took
 	/// the speed before the change to be the one drawn, 0, and drew every held beam unscrolled. A recording of play
-	/// starts a frame later, at its first frame drawn: its moment 0 is the script's build, which a client never draws.
+	/// scrolls from moment 0 as any playback does.
 	#[test]
 	fn a_beam_keeps_its_scroll_when_its_speed_drops_to_zero() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -8565,7 +8542,7 @@ mod tests {
 		}
 		let mut document = model.into_document();
 		let hold = |name: &str| Action { at: 30.0 / 60.0, target: format!("Fx.Ends.{name}"), set: [("TextureSpeed".to_string(), serde_json::json!(0.0))].into(), ..Default::default() };
-		for (play, steps) in [(false, 29.0f64), (true, 28.0)] {
+		for play in [false, true] {
 			let playback = Playback { time: 1.5, actions: vec![hold("Held"), hold("Back"), hold("Fast")], play, ..Default::default() };
 			let resolved = playback.resolve(&document).unwrap();
 			let undo = resolved.apply_state(&mut document).unwrap();
@@ -8575,7 +8552,7 @@ mod tests {
 			for (name, speed) in [("Held", 1.0f64), ("Back", -1.7), ("Fast", 3.3)] {
 				let beam = scene.beams.iter().find(|beam| beam.path.ends_with(name)).unwrap();
 				assert_eq!(beam.texture_speed, 0.0, "{name}: held");
-				let want = (speed * steps / 60.0).rem_euclid(1.0) as f32;
+				let want = (speed * 29.0 / 60.0).rem_euclid(1.0) as f32;
 				assert!((beam.texture_offset - want).abs() < 1e-4, "{name}, play {play}: offset {} where {want}", beam.texture_offset);
 			}
 		}
