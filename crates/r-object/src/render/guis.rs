@@ -3746,6 +3746,7 @@ mod tests {
 	fn batches_are_made_frame_by_frame() {
 		let gui = |path: &str| Gui {
 			path: path.into(),
+			referent: rbx_dom_weak::types::Ref::none(),
 			kind: GuiKind::Billboard(crate::scene::guis::BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [0.0; 4], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO }),
 			content: Arc::new(Vec::new()),
 			dom: None,
@@ -3801,6 +3802,7 @@ mod tests {
 		let framed = Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: Some((Arc::new(vec![1]), 99)), over_local_files: Vec::new(), gradient: None };
 		let gui = Gui {
 			path: "Billboard".into(),
+			referent: rbx_dom_weak::types::Ref::none(),
 			kind: GuiKind::Billboard(billboard),
 			content: Arc::new(Vec::new()),
 			dom: None,
@@ -3855,6 +3857,7 @@ mod tests {
 		};
 		let gui = |inset: bool| Gui {
 			path: "PlayerGui.View".into(),
+			referent: rbx_dom_weak::types::Ref::none(),
 			kind: GuiKind::Screen(ScreenGui { display_order: -5, area: if inset { ScreenArea::BelowTopBar } else { ScreenArea::Whole } }),
 			content: Arc::new(Vec::new()),
 			dom: None,
@@ -4625,6 +4628,7 @@ mod tests {
 		let billboard = BillboardGui { anchor: Vec3::ZERO, half_axes: [Vec3::ZERO; 3], size: [24.0, 0.0, 12.0, 0.0], size_offset: [0.0; 2], camera_offset: Vec3::ZERO, extents_offset: Vec3::ZERO, world_offset: Vec3::ZERO };
 		let gui = Gui {
 			path: "Billboard".into(),
+			referent: rbx_dom_weak::types::Ref::none(),
 			kind: GuiKind::Billboard(billboard),
 			content: Arc::new(Vec::new()),
 			dom: None,
@@ -4666,6 +4670,7 @@ mod tests {
 
 		let screen = |name: &str, display_order: i32, area: ScreenArea| Gui {
 			path: format!("PlayerGui.{name}"),
+			referent: rbx_dom_weak::types::Ref::none(),
 			kind: GuiKind::Screen(ScreenGui { display_order, area }),
 			content: Arc::new(Vec::new()),
 			dom: None,

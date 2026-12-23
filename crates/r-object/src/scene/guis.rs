@@ -95,6 +95,9 @@ impl std::fmt::Debug for GuiDom {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gui {
 	pub path: String,
+	/// The instance it was read from (a Humanoid for its name tag), `Ref::none()` for Roblox's own GUI: same-named
+	/// siblings share a `path`.
+	pub referent: Ref,
 	pub kind: GuiKind,
 	/// The GUI instance and its descendants as a binary model (references outside it cleared): what
 	/// r-interface draws.
@@ -855,6 +858,7 @@ pub fn name_tag(document: &Document, referent: Ref, instance: &Instance, warning
 	let (content, base_content_hash) = contents[0].clone();
 	Some(Gui {
 		path,
+		referent,
 		kind: GuiKind::NameTag(NameTag { head: centre, name_distance, health_distance, subject, viewer: None, health: share, model, canvases, contents, text: display.clone(), color, occluders: Arc::new(Vec::new()), occlusion: Occlusion::of(instance) }),
 		content,
 		dom: None,
@@ -880,6 +884,7 @@ pub fn chrome(chrome: super::chrome::Chrome) -> Gui {
 	let hash = fnv1a(&content);
 	Gui {
 		path: "CoreGui".into(),
+		referent: Ref::none(),
 		kind: GuiKind::Chrome(chrome),
 		content: Arc::new(content),
 		dom: None,
@@ -2661,6 +2666,7 @@ fn read_inner(
 		gui: Gui {
 			viewports,
 			path,
+			referent,
 			kind,
 			base_content_hash,
 			content_hash,

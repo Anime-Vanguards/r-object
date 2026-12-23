@@ -259,6 +259,7 @@ pub enum Kind {
 	Beam,
 	Trail,
 	Billboard,
+	Surface,
 	Adornment,
 	NameTag,
 }
@@ -416,6 +417,10 @@ pub struct Analysis {
 	/// The beams' and trails' items, for what their ribbons shade from each view.
 	beams: HashMap<usize, crate::scene::beams::Beam>,
 	trails: HashMap<usize, crate::scene::trails::Trail>,
+	/// The SurfaceGuis' items with their face's centre and normal: each draws for an eye in front of its face only.
+	surface_faces: HashMap<usize, (Vec3, Vec3)>,
+	/// The BillboardGui each billboard item (one a texture run) is of, for the billboards counted once.
+	billboard_guis: HashMap<usize, rbx_dom_weak::types::Ref>,
 }
 
 /// An emitter's steady state, and the part following the camera it stands on, if any.
@@ -596,26 +601,124 @@ fn character_of(document: &Document, part: rbx_dom_weak::types::Ref) -> Option<r
 	None
 }
 
-/// How many GUI objects under an instance show something: a BillboardGui showing nothing makes no
-/// draw call (k1: "empty", "frame transparent 1").
-fn shows(document: &Document, referent: rbx_dom_weak::types::Ref) -> usize {
-	let Some(instance) = document.dom.get_by_ref(referent) else { return 0 };
-	let mut count = 0;
-	for &child in instance.children() {
-		let Some(object) = document.dom.get_by_ref(child) else { continue };
-		if !props::class_is_a(object.class.as_str(), "GuiObject") || !props::bool(object, "Visible", true) {
+/// What one GUI quad draws with: Roblox starts a new draw where the texture changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GuiTexture {
+	Plain,
+	Image(String),
+	/// Text of any font: the glyphs share one atlas.
+	Glyphs,
+	/// A UIStroke, or a CanvasGroup's draw: it joins no other.
+	Own(usize),
+}
+
+/// The quads of each draw of a BillboardGui's or SurfaceGui's content, two triangles a quad: its quads in the order
+/// they draw, one draw per run of one texture (Studio 0.751 Scene Analysis "UI": ten frames one draw of twenty
+/// triangles, a frame and a label two, three images of one picture one and of three pictures three, two triangles
+/// a glyph and none a space, two fonts one draw). A shown background's border is four quads more. Text with a
+/// TextStrokeTransparency draws each glyph five times; a UIStroke is a draw of its own, the glyphs again on text and
+/// eight quads on a frame. A CanvasGroup draws its content and one quad more.
+fn gui_runs(document: &Document, root: rbx_dom_weak::types::Ref) -> Vec<u32> {
+	let global = document.dom.get_by_ref(root).is_some_and(|gui| props::enum_value(gui, "ZIndexBehavior", 1) == 0);
+	let mut quads = Vec::new();
+	gui_quads(document, root, global, &mut quads);
+	if global {
+		quads.sort_by_key(|&(z, _, _)| z);
+	}
+	let mut runs: Vec<(GuiTexture, u32)> = Vec::new();
+	for (_, texture, count) in quads {
+		match runs.last_mut() {
+			Some((last, total)) if *last == texture => *total += count,
+			_ => runs.push((texture, count)),
+		}
+	}
+	runs.into_iter().map(|(_, count)| count).collect()
+}
+
+/// The shown quads under `referent`, each with its ZIndex: siblings in ZIndex order (Sibling behaviour), or the tree's
+/// order for the caller to sort (Global).
+fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, quads: &mut Vec<(i32, GuiTexture, u32)>) {
+	let Some(instance) = document.dom.get_by_ref(referent) else { return };
+	let mut children: Vec<_> = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).collect();
+	if !global {
+		children.sort_by_key(|child| props::i32(child, "ZIndex", 1));
+	}
+	for object in children {
+		let class = object.class.as_str();
+		if !props::class_is_a(class, "GuiObject") {
+			gui_quads(document, object.referent(), global, quads);
 			continue;
 		}
-		let class = object.class.as_str();
-		let background = props::f32(object, "BackgroundTransparency", 0.0) < 1.0;
-		let text = matches!(class, "TextLabel" | "TextButton" | "TextBox") && props::string(object, "Text").is_some_and(|text| !text.is_empty()) && props::f32(object, "TextTransparency", 0.0) < 1.0;
-		let image = matches!(class, "ImageLabel" | "ImageButton") && props::content(object, &["ImageContent", "Image"]).is_some() && props::f32(object, "ImageTransparency", 0.0) < 1.0;
-		if background || text || image {
-			count += 1;
+		if !props::bool(object, "Visible", true) {
+			continue;
 		}
-		count += shows(document, child);
+		let z = props::i32(object, "ZIndex", 1);
+		if class == "CanvasGroup" {
+			if props::f32(object, "GroupTransparency", 0.0) < 1.0 {
+				for quad_count in gui_runs(document, object.referent()) {
+					quads.push((z, GuiTexture::Own(quads.len()), quad_count));
+				}
+				quads.push((z, GuiTexture::Own(quads.len()), 1));
+				gui_strokes(document, object, false, 0, z, quads);
+			}
+			continue;
+		}
+		if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 {
+			let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
+			quads.push((z, GuiTexture::Plain, 1 + border));
+		}
+		if matches!(class, "ImageLabel" | "ImageButton")
+			&& props::f32(object, "ImageTransparency", 0.0) < 1.0
+			&& let Some(image) = props::content(object, &["ImageContent", "Image"])
+		{
+			quads.push((z, GuiTexture::Image(image), 1));
+		}
+		let mut glyphs = 0;
+		if matches!(class, "TextLabel" | "TextButton" | "TextBox") && props::f32(object, "TextTransparency", 0.0) < 1.0 {
+			glyphs = visible_glyphs(object);
+			if glyphs > 0 {
+				let copies = if props::f32(object, "TextStrokeTransparency", 1.0) < 1.0 { 5 } else { 1 };
+				quads.push((z, GuiTexture::Glyphs, glyphs * copies));
+			}
+		}
+		let text_object = matches!(class, "TextLabel" | "TextButton" | "TextBox");
+		gui_strokes(document, object, text_object, glyphs, z, quads);
+		gui_quads(document, object.referent(), global, quads);
 	}
-	count
+}
+
+/// A draw for each UIStroke of a GUI object: eight quads round its frame, or on a text object with ApplyStrokeMode
+/// Contextual its glyphs again.
+fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object: bool, glyphs: u32, z: i32, quads: &mut Vec<(i32, GuiTexture, u32)>) {
+	for stroke in object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "UIStroke") {
+		if !props::bool(stroke, "Enabled", true) || props::f32(stroke, "Transparency", 0.0) >= 1.0 || props::f32(stroke, "Thickness", 1.0) <= 0.0 {
+			continue;
+		}
+		let count = if text_object && props::enum_value(stroke, "ApplyStrokeMode", 0) == 0 { glyphs } else { 8 };
+		if count > 0 {
+			quads.push((z, GuiTexture::Own(quads.len()), count));
+		}
+	}
+}
+
+/// The glyphs a TextLabel draws quads for: its text's characters but spaces, RichText's tags left out.
+fn visible_glyphs(object: &rbx_dom_weak::Instance) -> u32 {
+	let Some(mut text) = props::string(object, "Text") else { return 0 };
+	if props::bool(object, "RichText", false) {
+		let mut plain = String::with_capacity(text.len());
+		let mut rest = text.as_str();
+		while let Some(open) = rest.find('<') {
+			let Some(close) = rest[open..].find('>') else { break };
+			plain.push_str(&rest[..open]);
+			rest = &rest[open + close + 1..];
+		}
+		plain.push_str(rest);
+		for (entity, character) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")] {
+			plain = plain.replace(entity, character);
+		}
+		text = plain;
+	}
+	text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).count() as u32
 }
 
 /// The parts of an item not decided by the rule that made it.
@@ -917,39 +1020,74 @@ impl Analysis {
 			trail_items.insert(items.len() - 1, trail.clone());
 		}
 
-		// GUIs and adornments, read from the document: a BillboardGui that shows something is a UI draw
-		// whatever it holds, SurfaceGuis add none to the counted passes (v1, v2, k1); a
-		// SelectionBox is twelve (an edge each), a handle adornment one (v1)
-		let anchors: HashMap<&str, (Vec3, [f32; 4])> = scene
-			.guis
-			.iter()
-			.filter_map(|gui| match &gui.kind {
-				crate::scene::guis::GuiKind::Billboard(billboard) => Some((gui.path.as_str(), (billboard.anchor + billboard.world_offset, billboard.size))),
-				_ => None,
-			})
-			.collect();
+		// GUIs and adornments: a BillboardGui or SurfaceGui draws its content's texture runs in the UI pass (a
+		// SurfaceGui from its face's side only); a SelectionBox is twelve draws (an edge each), a handle adornment one,
+		// of its shape's triangles (v1)
+		let mut billboards: HashMap<rbx_dom_weak::types::Ref, (Vec3, [f32; 4])> = HashMap::new();
+		let mut surfaces: HashMap<rbx_dom_weak::types::Ref, (&crate::scene::guis::SurfaceGui, f32, bool)> = HashMap::new();
+		for gui in &scene.guis {
+			match &gui.kind {
+				crate::scene::guis::GuiKind::Billboard(billboard) => {
+					billboards.insert(gui.referent, (billboard.anchor + billboard.world_offset, billboard.size));
+				}
+				crate::scene::guis::GuiKind::Surface(surface) => {
+					surfaces.insert(gui.referent, (surface, gui.max_distance, gui.always_on_top));
+				}
+				// the name (ten triangles a glyph: its stroked text) and, shown, the health bar (h1: one draw of 16)
+				crate::scene::guis::GuiKind::NameTag(tag) => {
+					let glyphs = tag.text.chars().filter(|c| !c.is_whitespace()).count() as u32;
+					let bounds = (tag.head - Vec3::ONE, tag.head + Vec3::ONE);
+					let base = ItemBase { bounds, center: tag.head, path: gui.path.clone() };
+					items.push(effect(Kind::NameTag, Pass::Ui, 1, glyphs * 10, base, false, tag.name_distance, false));
+					if tag.health.is_some() {
+						let base = ItemBase { bounds, center: tag.head, path: gui.path.clone() };
+						items.push(effect(Kind::NameTag, Pass::Ui, 1, 16, base, false, tag.health_distance, false));
+					}
+				}
+				_ => {}
+			}
+		}
+		let mut surface_faces = HashMap::new();
+		let mut billboard_guis = HashMap::new();
 		let mut stack: Vec<rbx_dom_weak::types::Ref> = document.held_roots();
 		while let Some(referent) = stack.pop() {
 			let Some(instance) = document.dom.get_by_ref(referent) else { continue };
 			stack.extend(instance.children().iter().copied());
 			let class = instance.class.as_str();
-			if class == "BillboardGui" && props::bool(instance, "Enabled", true) {
+			if matches!(class, "BillboardGui" | "SurfaceGui") && props::bool(instance, "Enabled", true) {
 				let path = document.path_of(referent);
-				let elements = shows(document, referent);
-				if let (Some(&(anchor, size)), true) = (anchors.get(path.as_str()), elements > 0) {
+				if let Some(&(anchor, size)) = billboards.get(&referent) {
 					let max_distance = props::f32(instance, "MaxDistance", f32::INFINITY);
 					let max_distance = if max_distance > 0.0 { max_distance } else { f32::INFINITY };
 					// culled by a world box around it (bb2: drawn 2-4 studs past the view's
 					// edge at 25 studs, more as the camera tilts): its studs, its pixels at 30 studs
 					let radius = (glam::Vec2::new(size[0] + size[1] * 0.04, size[2] + size[3] * 0.04).length() * 0.5).max(1.0);
-					let base = ItemBase { bounds: (anchor - Vec3::splat(radius), anchor + Vec3::splat(radius)), center: anchor, path };
-					items.push(effect(Kind::Billboard, Pass::Ui, 1, elements as u32 * 10, base, false, max_distance, props::bool(instance, "AlwaysOnTop", false)));
+					for quads in gui_runs(document, referent) {
+						let base = ItemBase { bounds: (anchor - Vec3::splat(radius), anchor + Vec3::splat(radius)), center: anchor, path: path.clone() };
+						billboard_guis.insert(items.len(), referent);
+						items.push(effect(Kind::Billboard, Pass::Ui, 1, quads * 2, base, false, max_distance, props::bool(instance, "AlwaysOnTop", false)));
+					}
+				} else if let Some(&(surface, max_distance, always)) = surfaces.get(&referent) {
+					let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| surface.point(u, v));
+					let bounds = corners.iter().fold((corners[0], corners[0]), |(low, high), &corner| (low.min(corner), high.max(corner)));
+					let max_distance = if max_distance > 0.0 { max_distance } else { f32::INFINITY };
+					for quads in gui_runs(document, referent) {
+						let base = ItemBase { bounds, center: surface.point(0.5, 0.5), path: path.clone() };
+						surface_faces.insert(items.len(), (surface.point(0.5, 0.5), surface.normal()));
+						items.push(effect(Kind::Surface, Pass::Ui, 1, quads * 2, base, false, max_distance, always));
+					}
 				}
 			}
-			let draws = match class {
-				"SelectionBox" => 12,
-				"BoxHandleAdornment" | "SphereHandleAdornment" | "CylinderHandleAdornment" | "ConeHandleAdornment" | "LineHandleAdornment" | "ImageHandleAdornment" | "SelectionSphere" => 1,
-				_ => 0,
+			let (draws, triangles) = match class {
+				"SelectionBox" => (12, 12),
+				"BoxHandleAdornment" => (1, 12),
+				"SphereHandleAdornment" | "SelectionSphere" => (1, 324),
+				// a cylinder with an InnerRadius draws nothing Scene Analysis counts
+				"CylinderHandleAdornment" if props::f32(instance, "InnerRadius", 0.0) > 0.0 => (0, 0),
+				"CylinderHandleAdornment" | "LineHandleAdornment" => (1, 96),
+				"ConeHandleAdornment" => (1, 48),
+				"ImageHandleAdornment" => (1, 2),
+				_ => (0, 0),
 			};
 			if draws > 0 && props::bool(instance, "Visible", true) {
 				let target = props::reference(instance, "Adornee").filter(|target| target.is_some()).unwrap_or_else(|| instance.parent());
@@ -959,22 +1097,7 @@ impl Analysis {
 				{
 					let bounds = world_box(&cframe, props::vec3(part, "Size", Vec3::new(4.0, 1.0, 2.0)));
 					let base = ItemBase { bounds, center: (bounds.0 + bounds.1) * 0.5, path: document.path_of(referent) };
-					items.push(effect(Kind::Adornment, Pass::Ui, draws, 12, base, false, f32::INFINITY, props::bool(instance, "AlwaysOnTop", false)));
-				}
-			}
-			// a Humanoid with a Head shows its name over it (h1: a UI draw per R15 and R6 rig,
-			// none for a model of blocks)
-			if class == "Humanoid" && props::enum_value(instance, "DisplayDistanceType", 0) != 2 {
-				let head = document
-					.dom
-					.get_by_ref(instance.parent())
-					.and_then(|model| model.children().iter().filter_map(|child| document.dom.get_by_ref(*child)).find(|child| child.name == "Head" && props::is_a(child, "BasePart")));
-				if let Some(head) = head
-					&& let Some(cframe) = props::cframe(head, "CFrame")
-				{
-					let center = Vec3::from(cframe.translation);
-					let base = ItemBase { bounds: (center - Vec3::ONE, center + Vec3::ONE), center, path: document.path_of(referent) };
-					items.push(effect(Kind::NameTag, Pass::Ui, 1, 60, base, false, props::f32(instance, "NameDisplayDistance", 100.0), false));
+					items.push(effect(Kind::Adornment, Pass::Ui, draws, triangles, base, false, f32::INFINITY, props::bool(instance, "AlwaysOnTop", false)));
 				}
 			}
 		}
@@ -1042,6 +1165,8 @@ impl Analysis {
 			emitters: emitter_items,
 			beams: beam_items,
 			trails: trail_items,
+			surface_faces,
+			billboard_guis,
 		}
 	}
 }
@@ -1514,7 +1639,7 @@ fn breakdown_kind(analysis: &Analysis, batch: &Batch) -> &'static str {
 		Kind::Emitter => "emitters",
 		Kind::Beam => "beams",
 		Kind::Trail => "trails",
-		Kind::Billboard | Kind::Adornment | Kind::NameTag => "GUIs and adornments",
+		Kind::Billboard | Kind::Surface | Kind::Adornment | Kind::NameTag => "GUIs and adornments",
 	}
 }
 
@@ -1596,6 +1721,7 @@ impl Analysis {
 		// the transparent queue: (depth, label (MAX: alone), pass, item, triangles)
 		let mut queue: Vec<(f32, u32, u8, usize, u64)> = Vec::new();
 		let mut characters_seen: HashSet<u32> = HashSet::new();
+		let mut billboards_seen: HashSet<Option<&rbx_dom_weak::types::Ref>> = HashSet::new();
 		let record = options.items || options.attribute;
 		let mut drawn: Vec<(u32, u8, u64)> = Vec::new();
 		let mut hidden: Vec<u32> = Vec::new();
@@ -1615,6 +1741,11 @@ impl Analysis {
 				None => (stored, Vec3::ZERO),
 			};
 			if !culler.in_frustum(item.cluster_bounds.unwrap_or(item.bounds)) {
+				culled.frustum += 1;
+				continue;
+			}
+			// a SurfaceGui draws from its face's side only
+			if self.surface_faces.get(&index).is_some_and(|&(center, normal)| (camera.eye - center).dot(normal) <= 0.0) {
 				culled.frustum += 1;
 				continue;
 			}
@@ -1776,7 +1907,8 @@ impl Analysis {
 						fills.push(EmitterFill { path: item.path.clone(), fill, particles: 0 });
 					}
 				}
-				Kind::Billboard => visible.billboards += 1,
+				Kind::Billboard => visible.billboards += u64::from(billboards_seen.insert(self.billboard_guis.get(&index))),
+				Kind::Surface => {}
 				Kind::Adornment => visible.adornments += 1,
 				Kind::NameTag => {}
 			}
@@ -1925,7 +2057,8 @@ impl Analysis {
 		let mut batches = HashSet::new();
 		let mut alone = 0;
 		let mut meshes = HashSet::new();
-		for item in &self.items {
+		let mut billboards = HashSet::new();
+		for (index, item) in self.items.iter().enumerate() {
 			match item.label {
 				Some(label) if !item.sorted => {
 					batches.insert(label);
@@ -1956,7 +2089,7 @@ impl Analysis {
 					}
 				}
 				Kind::Trail => counts.trails += 1,
-				Kind::Billboard => counts.billboards += 1,
+				Kind::Billboard => counts.billboards += u64::from(billboards.insert(self.billboard_guis.get(&index))),
 				Kind::Highlight => counts.highlights += 1,
 				_ => {}
 			}
@@ -2387,6 +2520,88 @@ mod tests {
 			let view = view(&analyze(model).0);
 			assert_eq!(view.passes.get(&Pass::Transparent).copied().unwrap_or_default().draws, drawn, "CurveSize {curve}");
 		}
+	}
+
+	/// The UI pass of the BillboardGuis, SurfaceGuis and adornments under one part before the test camera.
+	#[test]
+	fn guis_draw_their_texture_runs() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let size = UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0));
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32);
+		let image = |uri: &str| InstanceBuilder::new("ImageLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Image", rbx_dom_weak::types::ContentId::from(uri));
+		let mut model = ModelBuilder::new("Guis");
+		let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
+		// ten frames: one draw of twenty triangles
+		let gui = model.child(part, InstanceBuilder::new("BillboardGui").with_property("Size", size));
+		for _ in 0..10 {
+			model.child(gui, frame());
+		}
+		// a frame, then ten glyphs (a space has none): two
+		let gui = model.child(part, InstanceBuilder::new("BillboardGui").with_property("Size", size));
+		model.child(gui, frame());
+		model.child(gui, InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Text", "Hello World"));
+		// three images of one picture in one draw, another after them in its own
+		let gui = model.child(part, InstanceBuilder::new("BillboardGui").with_property("Size", size));
+		for uri in ["rbxasset://textures/a.png", "rbxasset://textures/a.png", "rbxasset://textures/a.png", "rbxasset://textures/b.png"] {
+			model.child(gui, image(uri));
+		}
+		// a SurfaceGui draws from its face's side only: Back (+Z) faces the camera, Front does not
+		for face in [2, 5] {
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(face)));
+			model.child(gui, frame());
+		}
+		model.child(part, InstanceBuilder::new("BoxHandleAdornment"));
+		model.child(part, InstanceBuilder::new("SphereHandleAdornment"));
+		let view = view(&analyze(model).0);
+		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1 + 2 + 2 + 1 + 1 + 1, triangles: 20 + 22 + 8 + 2 + 12 + 324 });
+		assert_eq!(view.visible.billboards, 3);
+	}
+
+	#[test]
+	fn gui_borders_strokes_and_canvas_groups_draw_as_studio_counts_them() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let size = UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0));
+		let label = |text: &str| InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Text", text);
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32);
+		let mut model = ModelBuilder::new("Guis");
+		let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
+		let billboard = |model: &mut ModelBuilder| model.child(part, InstanceBuilder::new("BillboardGui").with_property("Size", size));
+		// a frame's default border: five quads
+		let gui = billboard(&mut model);
+		model.child(gui, InstanceBuilder::new("Frame"));
+		// two labels, their glyphs in one draw, stroked text five quads a glyph
+		let gui = billboard(&mut model);
+		model.child(gui, label("ab"));
+		model.child(gui, label("cd").with_property("TextStrokeTransparency", 0.0f32));
+		// a UIStroke draws the glyphs again, or eight quads round a frame
+		let gui = billboard(&mut model);
+		let text = model.child(gui, label("ab"));
+		model.child(text, InstanceBuilder::new("UIStroke"));
+		let gui = billboard(&mut model);
+		let outlined = model.child(gui, frame());
+		model.child(outlined, InstanceBuilder::new("UIStroke"));
+		// a CanvasGroup: its content, then one quad
+		let gui = billboard(&mut model);
+		let group = model.child(gui, InstanceBuilder::new("CanvasGroup").with_property("BorderSizePixel", 0i32));
+		model.child(group, frame());
+		model.child(group, label("ab"));
+		// a cylinder with an inner radius draws nothing
+		model.child(part, InstanceBuilder::new("CylinderHandleAdornment").with_property("InnerRadius", 1.0f32));
+		let view = view(&analyze(model).0);
+		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1 + 1 + 2 + 2 + 3, triangles: 10 + 24 + 8 + 18 + 8 });
+	}
+
+	#[test]
+	fn name_tags_draw_ten_triangles_a_glyph_and_a_shown_health_bar_one_draw_more() {
+		let mut model = ModelBuilder::new("World");
+		let character = model.child(model.model, InstanceBuilder::new("Model").with_name("Npc"));
+		model.child(character, InstanceBuilder::new("Humanoid").with_property("Health", 50.0f32));
+		let head = model.part(&PartSpec { name: "Head".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 12.0, 16.0)), size: Vec3::ONE, ..Default::default() });
+		model.dom.transfer_within(head, character);
+		let view = view(&analyze(model).0);
+		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 2, triangles: 3 * 10 + 16 });
 	}
 
 	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.
