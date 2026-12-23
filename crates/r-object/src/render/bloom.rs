@@ -120,8 +120,8 @@ const GLOW_TIERS: [[f32; 5]; 3] = [
 /// leaves the picture as it is without one: the scene board's (tools/board) `neon/red` and `neon/red-bloom`,
 /// `neon/white` and `neon/white-bloom`, by day and at night, differ by under 0.003 in linear light at every distance
 /// from the block. (1.3 at Size 24 and then 1.2 at Size 26 were fitted before on recordings of one picture height,
-/// where the strength made up for the chain's grid of a fixed height: [`BLOOM_SIZE_SCALE`]. materials::LOCAL_LIGHT_FRESNEL
-/// was fitted together with that 1.2.) The board's glowing Neon scenes and the `neon-sizes`
+/// where the strength made up for the chain's grid of a fixed height: [`BLOOM_SIZE_SCALE`].)
+/// The board's glowing Neon scenes and the `neon-sizes`
 /// side set chose BLOOM_SIZE_SCALE, so their matching proves no more than the fit; the neon-ladder recording is in
 /// tools/parity-page/collect.mjs FITTED_ON.
 const BUILT_IN_GLOW: f32 = 1.0;

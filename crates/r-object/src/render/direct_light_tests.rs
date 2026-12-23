@@ -317,9 +317,9 @@ fn lamp_law(place: Place) -> f32 {
 
 impl Kit {
 	/// The middle of a SmoothPlastic plate of `color` lit by a `class` light 6 studs out in the sun's direction alone (a
-	/// SurfaceLight from a face 3 studs across turned to it; no sun, sky or ambient): the picture's mean of √(radiance ·
+	/// SurfaceLight from a face 3 studs across turned to it; no sun, sky or ambient) at an EnvironmentSpecularScale: the picture's mean of √(radiance ·
 	/// `linear_scale`) squared, and whether any of it clipped.
-	fn lamp_reading(&self, class: &str, color: u8, place: Place, linear_scale: f32) -> (f32, bool) {
+	fn lamp_reading(&self, class: &str, color: u8, place: Place, specular_scale: f32, linear_scale: f32) -> (f32, bool) {
 		let (view, [x, y, normal]) = frame(place);
 		let centre = Vec3::new(0.0, 600.0, 0.0);
 		let mut model = ModelBuilder::new("Plate");
@@ -335,7 +335,7 @@ impl Kit {
 		let mut scene = crate::scene::extract::extract(&model.into_document());
 		let environment = &mut scene.environment;
 		(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0);
-		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, specular_scale);
 		(environment.clock_time, environment.geographic_latitude, environment.global_shadows) = (0.0, 0.0, false);
 		environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| self.black.clone()), celestial_bodies_shown: false, ..Default::default() });
 		let request = ViewRequest {
@@ -362,10 +362,10 @@ impl Kit {
 	}
 
 	/// `lamp_reading`'s radiance at an exposure that puts the picture's middle between 0.05 and 0.96 of white.
-	fn lamp_radiance(&self, class: &str, color: u8, place: Place) -> f32 {
+	fn lamp_radiance(&self, class: &str, color: u8, place: Place, specular_scale: f32) -> f32 {
 		let mut linear_scale = 1.0;
 		for _ in 0..16 {
-			match self.lamp_reading(class, color, place, linear_scale) {
+			match self.lamp_reading(class, color, place, specular_scale, linear_scale) {
 				(_, true) => linear_scale *= 0.25,
 				(mean, false) if mean < 0.05 => linear_scale *= 4.0,
 				(mean, false) => return mean / linear_scale,
@@ -384,11 +384,30 @@ fn every_local_light_s_highlight_follows_one_law() {
 	let places = [Place { view: 50.0, turn: 0.0, about: 0.0 }, Place { view: 90.0, turn: 0.0, about: 0.0 }, Place { view: 50.0, turn: 14.0, about: 40.0 }, Place { view: 90.0, turn: 30.0, about: 250.0 }, Place { view: 140.0, turn: 0.0, about: 0.0 }, Place { view: 150.0, turn: 4.0, about: 90.0 }];
 	for class in ["PointLight", "SurfaceLight"] {
 		for place in places {
-			let black = kit.lamp_radiance(class, 0, place);
-			let white = kit.lamp_radiance(class, 255, place);
+			let black = kit.lamp_radiance(class, 0, place, 0.0);
+			let white = kit.lamp_radiance(class, 255, place, 0.0);
 			let drawn = black / (white - black);
 			let expected = lamp_law(place);
 			assert!((drawn - expected).abs() < expected * 0.04, "{class} at {place:?}: {drawn}, {expected} expected");
+		}
+	}
+}
+
+/// A local light's diffuse light loses the whole Fresnel term at EnvironmentSpecularScale 1, as the sun's does (`law`): a tenth to a
+/// quarter of it where the light comes from across the view. Beside a large SurfaceLight the scene board's floors were up to 4 of
+/// 255 too bright while it lost 0.6 of Schlick's rise (lighting-style/night-Future-*).
+#[test]
+fn a_local_light_s_diffuse_light_loses_the_whole_fresnel_term() {
+	let kit = Kit::new("loss");
+	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
+	for class in ["PointLight", "SurfaceLight"] {
+		for (place, least) in [(Place { view: 50.0, turn: 0.0, about: 0.0 }, 0.0), (Place { view: 130.0, turn: 10.0, about: 200.0 }, 0.09), (Place { view: 150.0, turn: 4.0, about: 90.0 }, 0.2)] {
+			// (what a black plate shows is no diffuse light: its highlight, and at scale 1 the sky's reflection)
+			let diffuse = |scale: f32| kit.lamp_radiance(class, 255, place, scale) - kit.lamp_radiance(class, 0, place, scale);
+			let lost = 1.0 - diffuse(1.0) / diffuse(0.0);
+			let (view, _) = frame(place);
+			let expected = fade * (0.04 + 0.96 * (1.0 - view.dot((view + sun()).normalize())).powi(5));
+			assert!(expected > least && (lost - expected).abs() < 0.012, "{class} at {place:?}: {lost} lost, {expected} expected");
 		}
 	}
 }
@@ -397,7 +416,7 @@ fn every_local_light_s_highlight_follows_one_law() {
 #[test]
 fn the_shader_s_highlight_is_the_documented_one() {
 	let source = include_str!("../../shaders/mesh.wgsl");
-	for (name, value) in [("HIGHLIGHT_WIDEN", materials::HIGHLIGHT_WIDEN), ("HIGHLIGHT_MASK", materials::HIGHLIGHT_MASK), ("HIGHLIGHT_STRENGTH", materials::HIGHLIGHT_STRENGTH), ("LOCAL_LIGHT_FRESNEL", materials::LOCAL_LIGHT_FRESNEL)] {
+	for (name, value) in [("HIGHLIGHT_WIDEN", materials::HIGHLIGHT_WIDEN), ("HIGHLIGHT_MASK", materials::HIGHLIGHT_MASK), ("HIGHLIGHT_STRENGTH", materials::HIGHLIGHT_STRENGTH)] {
 		assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "mesh.wgsl's {name} differs from materials::{name}");
 	}
 	assert!(source.contains(&format!("const GLASS_SUN_WIDEN: f32 = {:?};", materials::GLASS_SUN_WIDEN)), "mesh.wgsl's GLASS_SUN_WIDEN differs from materials::GLASS_SUN_WIDEN");

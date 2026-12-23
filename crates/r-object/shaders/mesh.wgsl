@@ -568,7 +568,6 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // With `bare` the same light on the surface with a black albedo comes beside it (`glint`: no diffuse, a
 // metal's share rising from black; what Part.Reflectance and Glass keep on top of their mirror image,
 // shade_surface).
-// `lamp` is a local light: the diffuse light loses only LOCAL_LIGHT_FRESNEL of Schlick's rise beyond F0 (the sun's loses all of it).
 // `own_lobe` is the sun on a surface drawn from textures or on Glass, whose highlight is the surface's own lobe (`direct_lobe`).
 struct Lit {
 	light: vec3<f32>,
@@ -577,7 +576,7 @@ struct Lit {
 	blackout: vec3<f32>,
 }
 
-fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, lamp: bool, own_lobe: bool) -> Lit {
+fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, own_lobe: bool) -> Lit {
 	var lit: Lit;
 	lit.light = vec3<f32>(0.0);
 	lit.glint = vec3<f32>(0.0);
@@ -591,8 +590,7 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 	let v_dot_h = max(dot(v, h), 0.0);
 	let rise = schlick_rise(v_dot_h);
 	let f = surface.specular_f0 + (vec3<f32>(1.0) - surface.specular_f0) * rise;
-	let taken = surface.specular_f0 + (vec3<f32>(1.0) - surface.specular_f0) * rise * select(1.0, LOCAL_LIGHT_FRESNEL, lamp);
-	let diffuse = (1.0 - surface.metalness) * (vec3<f32>(1.0) - surface.sky_share * taken) * surface.albedo / PI * diffuse_cos;
+	let diffuse = (1.0 - surface.metalness) * (vec3<f32>(1.0) - surface.sky_share * f) * surface.albedo / PI * diffuse_cos;
 	let n_dot_l = diffuse_cos;
 	if (n_dot_l <= 0.0) {
 		lit.light = diffuse * radiance;
@@ -615,8 +613,6 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 // The sun's highlight on Glass is wider than Glass's roughness makes it, r' = √(r² + it) (render::materials GLASS_SUN_WIDEN,
 // where the recordings behind it are named)
 const GLASS_SUN_WIDEN: f32 = 0.02;
-// The diffuse light of a local light loses this much of Schlick's rise (render::materials LOCAL_LIGHT_FRESNEL)
-const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 
 // What one light adds at a surface point, into the light's own share (`sum`: its light, and with `bare` its
 // glint, `direct_light`) and the far surfaces' voxels (`voxels`); nothing at all beyond its Range and its
@@ -624,7 +620,7 @@ const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
 fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, far: f32, distant: f32, read_at: vec3<f32>, bare: bool, sum: ptr<function, Lit>, voxels: ptr<function, vec3<f32>>) {
 	let share = local_light_share(index, world_position, geometric_normal, far, distant, read_at);
 	*voxels += share.voxels;
-	let lit = direct_light(surface, n, v, share.l, share.radiance, share.wrap, bare, true, false);
+	let lit = direct_light(surface, n, v, share.l, share.radiance, share.wrap, bare, false);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
 	(*sum).blackout = max((*sum).blackout, share.blackout);
@@ -1343,7 +1339,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + GLASS_SUN_WIDEN, 1.0));
 		own_lobe = true;
 	}
-	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, false, own_lobe);
+	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, own_lobe);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here
@@ -1713,7 +1709,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let shadow = sun_shade(input.world_position, gn) * cloud_sun(input.world_position);
 	// shade's sun: a part with no textures takes the one highlight law (`highlight_lobe`), a textured one its own lobe
 	let own_lobe = (flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL)) != 0u;
-	var color = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, false, own_lobe).light;
+	var color = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, own_lobe).light;
 	let away = -dot(n, frame.sun_direction.xyz);
 	if (away > 0.0) {
 		color += surface.diffuse_weight * base / PI * away * frame.color_shift_bottom.rgb;

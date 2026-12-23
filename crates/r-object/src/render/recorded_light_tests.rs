@@ -5,7 +5,7 @@
 //! draw the same point a tenth of a level apart, so a rounded level can pass on one and fail on another.
 //!
 //! These hold what is right, and are not on the parity page: r-object's own constants for local lights and the built-in glow
-//! were fitted on these recordings (materials::LOCAL_LIGHT_FRESNEL, bloom::BUILT_IN_GLOW, lights.wgsl POINT_SHADOW_WARP), so
+//! were fitted on these recordings (bloom::BUILT_IN_GLOW, lights.wgsl POINT_SHADOW_WARP), so
 //! they are no independent match.
 
 use rbx_dom_weak::InstanceBuilder;

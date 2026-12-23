@@ -188,11 +188,6 @@ pub const HIGHLIGHT_STRENGTH: f32 = 1.167;
 /// ([`HIGHLIGHT_WIDEN`]) leaves it: the sun on Glass shines with Glass's own lobe at this width, as on a surface drawn from textures.
 pub const GLASS_SUN_WIDEN: f32 = 0.02;
 
-/// How much of Schlick's rise from F0 toward white a local light's diffuse light loses (shaders/mesh.wgsl `direct_light`, which mirrors
-/// it), scaled as the sun's loss is by EnvironmentSpecularScale. Its highlight takes the whole rise ([`HIGHLIGHT_WIDEN`]). On the scene
-/// board's 90 scenes of local lights, losing the whole rise draws 2 % more pixels past the rule than this (41 scenes further, 4 closer).
-pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
-
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 const F0: f32 = 0.04;
 
