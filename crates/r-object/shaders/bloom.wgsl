@@ -2,8 +2,8 @@
 // on lines and dots at every phase of the pixel grid: the exposed scene (each sample clamped before
 // the MSAA resolve, mesh.wgsl) clamped again, then a chain of half-resolution levels down and back
 // up. Going down, each level texel weighs the 4 x 4 finer texels around its centre, the outer ring
-// more than the inner and each the less the brighter it is; the first level keeps only its
-// brightest channel's excess over the threshold. Going up, each level adds the coarser one,
+// more than the inner and each channel the less the brighter that channel is; the first level keeps only
+// its brightest channel's excess over the threshold. Going up, each level adds the coarser one,
 // upsampled bilinearly and blurred by a tent. Every level is stored as Studio stores it, in
 // R11G11B10 floats. The resolve samples the first level bilinearly. The chain runs on the picture's
 // own pixels (a supersampled render averaged down to them first); how many levels it keeps follows the
@@ -67,17 +67,34 @@ fn fs_extract(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+// (resolve.wgsl own_glow divides by the same)
+const BLOOM_FAINT: f32 = 0.002;
 
-// a texel's brightness for the weighting and the threshold: its brightest channel, mixed towards its
-// luminance by `share`
+// a texel's brightness for the threshold: its brightest channel, mixed towards its luminance by `share`
 fn brightness(color: vec3<f32>, share: f32) -> f32 {
 	return mix(max(color.r, max(color.g, color.b)), dot(color, LUMINANCE), share);
+}
+
+// a texel's weight, one for each channel by that channel's own brightness (all three by the luminance as bloom.footprint.z goes to
+// 1). By the brightest channel, a red Neon plate gave its texels away to a green or a white floor beside it, and the floor's colour
+// glowed into the plate 2 to 5 of 255 over Studio's (render/bloom_edit_view_tests.rs)
+fn weights(color: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(1.0) / (vec3<f32>(1.0) + bloom.footprint.w * mix(color, vec3<f32>(dot(color, LUMINANCE)), bloom.footprint.z));
+}
+
+// what of a colour glows: its brightest channel's excess over the threshold, the colour's ratios kept (an orange source's halo keeps
+// the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold glows (render/bloom.rs BLOOM_THRESHOLD). The
+// brightness it is divided by is held off zero by BLOOM_FAINT, which shows where the threshold is 0: Studio's faint areas glow
+// weaker than in proportion to their light there (render/bloom.rs bloom_parameters)
+fn over_threshold(color: vec3<f32>) -> vec3<f32> {
+	let peak = brightness(color, bloom.source.w - 1.0);
+	return color * (max(peak - bloom.source.y, 0.0) / (peak + BLOOM_FAINT));
 }
 
 @fragment
 fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	// the next level: texel j from finer texels 2j - 1 .. 2j + 2 per axis (clamped to the edge), each
-	// weighed down by its brightness, so a source covering part of the footprint counts less than its
+	// weighed down by its brightness (`weights`), so a source covering part of the footprint counts less than its
 	// mean (a weighted Karis average; uniform areas keep their value)
 	let origin = vec2<i32>(input_position.clip.xy) * 2 - 1;
 	let size = vec2<i32>(textureDimensions(input));
@@ -86,24 +103,19 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	let outer = bloom.blur.w;
 	var taps = array<f32, 4>(outer, 0.5 - outer, 0.5 - outer, outer);
 	var color = vec3<f32>(0.0);
-	var total = 0.0;
+	var total = vec3<f32>(0.0);
 	for (var y = 0; y < 4; y++) {
 		for (var x = 0; x < 4; x++) {
 			let position = clamp(origin + vec2<i32>(x, y), vec2<i32>(0), size - 1);
 			let texel = textureLoad(input, position, 0).rgb;
-			let weight = taps[x] * taps[y] / (1.0 + bloom.footprint.w * brightness(texel, bloom.footprint.z));
+			let weight = taps[x] * taps[y] * weights(texel);
 			color += texel * weight;
 			total += weight;
 		}
 	}
 	color /= total;
 	if (bloom.source.w > 0.5) {
-		// the brightest channel's excess over the threshold, the colour's ratios kept (an orange source's
-		// halo keeps the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold
-		// glows (render/bloom.rs BLOOM_THRESHOLD)
-		let peak = brightness(color, bloom.source.w - 1.0);
-		let excess = max(peak - bloom.source.y, 0.0);
-		color = select(vec3<f32>(0.0), color * (excess / peak), peak > 1e-5);
+		color = over_threshold(color);
 	}
 	return stored(color);
 }
@@ -175,17 +187,13 @@ fn fs_down_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	let c10 = textureSampleLevel(input, bloom_sampler, vec2<f32>(hi.x, lo.y), 0.0).rgb;
 	let c01 = textureSampleLevel(input, bloom_sampler, vec2<f32>(lo.x, hi.y), 0.0).rgb;
 	let c11 = textureSampleLevel(input, bloom_sampler, vec2<f32>(hi.x, hi.y), 0.0).rgb;
-	let fw = bloom.footprint.w;
-	let fz = bloom.footprint.z;
-	let w00 = 1.0 / (1.0 + fw * brightness(c00, fz));
-	let w10 = 1.0 / (1.0 + fw * brightness(c10, fz));
-	let w01 = 1.0 / (1.0 + fw * brightness(c01, fz));
-	let w11 = 1.0 / (1.0 + fw * brightness(c11, fz));
+	let w00 = weights(c00);
+	let w10 = weights(c10);
+	let w01 = weights(c01);
+	let w11 = weights(c11);
 	var color = (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / (w00 + w10 + w01 + w11);
 	if (bloom.source.w > 0.5) {
-		let peak = brightness(color, bloom.source.w - 1.0);
-		let excess = max(peak - bloom.source.y, 0.0);
-		color = select(vec3<f32>(0.0), color * (excess / peak), peak > 1e-5);
+		color = over_threshold(color);
 	}
 	return stored(color);
 }

@@ -94,7 +94,7 @@ fn tonemap(color: vec3<f32>, mode: f32) -> vec3<f32> {
 fn own_glow(light: vec3<f32>) -> vec3<f32> {
 	let taken = min(light, vec3<f32>(resolve.bloom.w));
 	let peak = max(taken.r, max(taken.g, taken.b));
-	return taken * (max(peak - resolve.rays.w, 0.0) / (peak + 0.001)) * resolve.rays.z;
+	return taken * (max(peak - resolve.rays.w, 0.0) / (peak + 0.002)) * resolve.rays.z;
 }
 
 @fragment
