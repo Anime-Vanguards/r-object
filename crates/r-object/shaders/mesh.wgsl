@@ -2295,35 +2295,8 @@ fn vs_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -
 	return frame.shadow_view_proj * world;
 }
 
-// A SurfaceLight's six shadow faces, drawn from its point behind the face (render::light_shadow_matrices_at):
-// nothing behind the face's plane casts, frame.camera_position holding that plane in these passes (xyz
-// the face's normal, w its offset). fixtures/local-lights.luau "carriers" in a Roblox client: an opaque
-// carrier, at Angle 30 to 180, and a plate between the face and that point light the floor as an
-// invisible carrier does, where r-object had shadowed it whole. (A SurfaceLight of Angle up to 120 draws its
-// one aimed face with its near plane at the face instead.)
-struct ShadowClipOutput {
-	@builtin(position) clip: vec4<f32>,
-	@location(0) world: vec3<f32>,
-}
-
-@vertex
-fn vs_shadow_clip(input: VertexInput, @builtin(instance_index) instance_index: u32) -> ShadowClipOutput {
-	let world = instances[instance_index].model * vec4<f32>(input.position, 1.0);
-	var output: ShadowClipOutput;
-	output.clip = frame.shadow_view_proj * world;
-	output.world = world.xyz;
-	return output;
-}
-
-@fragment
-fn fs_shadow_clip(input: ShadowClipOutput) {
-	if (dot(input.world, frame.camera_position.xyz) + frame.camera_position.w < 0.0) {
-		discard;
-	}
-}
-
 // The same for a part whose colour map's alpha cuts its shadow (render::DrawItem::shadow_cutout): its
-// texture coordinate too
+// texture coordinate and its place too
 struct ShadowCutoutOutput {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uv: vec2<f32>,
@@ -2377,14 +2350,12 @@ fn shadow_cut(input: ShadowCutoutOutput) -> bool {
 
 @fragment
 fn fs_shadow_cutout(input: ShadowCutoutOutput) {
-	// nothing behind a SurfaceLight's face casts (fs_shadow_clip; the plane is 0 in other shadow passes)
-	let cut = shadow_cut(input);
-	if (dot(input.world, frame.camera_position.xyz) + frame.camera_position.w < 0.0 || cut) {
+	if (shadow_cut(input)) {
 		discard;
 	}
 }
 
-// A Decal's or Texture's shadow from the sun or a SurfaceLight, on a part that casts none of its own (render::DrawItem::decal with casts_shadow): the
+// A Decal's or Texture's shadow from the sun, on a part that casts none of its own (render::DrawItem::decal with casts_shadow): the
 // part's face triangles drawn from the sun, kept where the decal draws (decal_left_out) and its colour map's alpha times
 // 1 - the decal's Transparency (instance.color.a) is over SHADOW_CUT_OPACITY, at the decal's own image coordinate
 // (material_coordinates). Two Studio Edit takes of a floating block at Transparency 1: a Top Texture of an opaque image
@@ -2412,15 +2383,13 @@ fn decal_shadow_cut(input: VertexOutput) -> bool {
 
 @fragment
 fn fs_decal_shadow(input: VertexOutput) {
-	// nothing behind a SurfaceLight's face casts (as fs_shadow_cutout)
-	let cut = decal_shadow_cut(input);
-	if (dot(input.world_position, frame.camera_position.xyz) + frame.camera_position.w < 0.0 || cut) {
+	if (decal_shadow_cut(input)) {
 		discard;
 	}
 }
 
-// A point or spot light's shadow faces are drawn about the light (render::Pipelines::point_shadow:
-// frame.camera_position its origin, frame.shadow_view_proj its face's view-projection from there), and hold
+// A light's shadow faces are drawn about the light (render::Pipelines::point_shadow: frame.camera_position its
+// origin, a SurfaceLight's the point behind its face, frame.shadow_view_proj its face's view-projection from there), and hold
 // the depth each fragment's own position gives: what the rasteriser interpolates over a floor's triangles
 // clipped at the face's near plane lay in steps, and world positions thousands of studs out interpolated over
 // them were off by a tenth of a stud, both of which the warped moments (lights.wgsl `point_light_shadow`) read
@@ -2430,12 +2399,27 @@ fn point_shadow_depth(relative: vec3<f32>) -> f32 {
 	return clip.z / clip.w;
 }
 
+// Whether `relative` lies behind the face of a SurfaceLight of six shadow faces, where nothing casts: frame.sun_direction
+// holds the face's plane in these passes (xyz its normal, w how far from the light's origin; render::ShadowLight::clip_plane;
+// all 0 for other lights). fixtures/local-lights.luau "carriers" in a Roblox client: an opaque carrier, at Angle 30 to 180,
+// and a plate between the face and that point light the floor as an invisible carrier does, where r-object had shadowed it
+// whole. (A SurfaceLight of Angle up to 120 draws its one aimed face with its near plane at the face instead.)
+fn behind_light_face(relative: vec3<f32>) -> bool {
+	return dot(relative, frame.sun_direction.xyz) < frame.sun_direction.w;
+}
+
+struct PointShadowOutput {
+	@builtin(position) clip: vec4<f32>,
+	// its place from the light's origin
+	@location(0) relative: vec3<f32>,
+}
+
 @vertex
-fn vs_point_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> ShadowClipOutput {
+fn vs_point_shadow(input: VertexInput, @builtin(instance_index) instance_index: u32) -> PointShadowOutput {
 	let relative = (instances[instance_index].model * vec4<f32>(input.position, 1.0)).xyz - frame.camera_position.xyz;
-	var output: ShadowClipOutput;
+	var output: PointShadowOutput;
 	output.clip = frame.shadow_view_proj * vec4<f32>(relative, 1.0);
-	output.world = relative;
+	output.relative = relative;
 	return output;
 }
 
@@ -2462,20 +2446,26 @@ fn vs_point_decal_shadow(input: VertexInput, @builtin(instance_index) instance_i
 
 @fragment
 fn fs_point_decal_shadow(input: VertexOutput) -> @builtin(frag_depth) f32 {
-	if (decal_shadow_cut(input)) {
+	let relative = input.world_position - frame.camera_position.xyz;
+	let cut = decal_shadow_cut(input);
+	if (cut || behind_light_face(relative)) {
 		discard;
 	}
-	return point_shadow_depth(input.world_position - frame.camera_position.xyz);
+	return point_shadow_depth(relative);
 }
 
 @fragment
-fn fs_point_shadow(input: ShadowClipOutput) -> @builtin(frag_depth) f32 {
-	return point_shadow_depth(input.world);
+fn fs_point_shadow(input: PointShadowOutput) -> @builtin(frag_depth) f32 {
+	if (behind_light_face(input.relative)) {
+		discard;
+	}
+	return point_shadow_depth(input.relative);
 }
 
 @fragment
 fn fs_point_shadow_cutout(input: ShadowCutoutOutput) -> @builtin(frag_depth) f32 {
-	if (shadow_cut(input)) {
+	let cut = shadow_cut(input);
+	if (cut || behind_light_face(input.world)) {
 		discard;
 	}
 	return point_shadow_depth(input.world);

@@ -114,13 +114,12 @@ struct State {
 	open: bool,
 }
 
-/// The local lights' maps: their depth faces, SurfaceLights' moments and point and spot lights' moments.
+/// The local lights' maps: their depth faces and their moments.
 struct Lights {
 	/// The maps' sizes and layers, and each light's kind (its moments' layers follow the kinds before it)
-	shape: [u32; 5],
+	shape: [u32; 4],
 	kinds: Vec<u8>,
 	depth: wgpu::Texture,
-	moments: Option<wgpu::Texture>,
 	points: Option<wgpu::Texture>,
 	/// By the light's place among the frame's shadowed lights
 	kept: Vec<KeptLight>,
@@ -240,11 +239,10 @@ pub(super) struct LightsUse {
 	/// By the light's place: whether it is drawn
 	pub dirty: Vec<bool>,
 	pub depth: wgpu::Texture,
-	pub moments: Option<wgpu::Texture>,
 	pub points: Option<wgpu::Texture>,
 	/// The kept lights' faces that hold a caster ([`KeptLight::drawn`]; none for the dirty)
 	pub drawn: Vec<[bool; 6]>,
-	shape: [u32; 5],
+	shape: [u32; 4],
 	kinds: Vec<u8>,
 	/// What drew the dirty lights, as they are drawn
 	pub drew: Vec<Option<KeptLight>>,
@@ -398,10 +396,9 @@ fn cuts_hold(cuts: &[(Arc<GpuTexture>, Option<u32>)]) -> bool {
 }
 
 /// The place of `draw` in `draws` (it is one of them).
-/// What each light's moments take of which array: a point or spot light's and a SurfaceLight's, one layer aimed or six, each after
-/// those of its array before it.
+/// What each light's moments take of their array, each after those before it: one layer aimed (1) or six (0).
 fn kinds(lights: &[ShadowLight]) -> Vec<u8> {
-	lights.iter().map(|light| light.point() as u8 * 2 + (light.aim.w > 0.0) as u8).collect()
+	lights.iter().map(|light| (light.aim.w > 0.0) as u8).collect()
 }
 
 fn draw_index(draws: &[DrawItem], draw: &DrawItem) -> usize {
@@ -430,12 +427,12 @@ impl Frame<'_> {
 	}
 
 	/// The local lights' maps for `lights` (the frame's shadowed lights in their order) at `size` texels in `layers`
-	/// depth layers and `moments` SurfaceLight moment layers (made here when none are kept), the point and spot lights'
-	/// moments kept (`points`: their layers and size; made where they are drawn when none are), and which lights
-	/// are drawn again: those the last frame's maps do not hold as these casters would draw them.
+	/// depth layers (made here when none are kept), their moments kept (`points`: their layers and size; made where
+	/// they are drawn when none are), and which lights are drawn again: those the last frame's maps do not hold as
+	/// these casters would draw them.
 	#[allow(clippy::too_many_arguments)]
-	pub fn lights(&self, device: &wgpu::Device, geometry: &PreparedGeometry, lights: &[ShadowLight], size: u32, layers: u32, moments: (u32, wgpu::TextureFormat), points: (u32, u32), depth_format: wgpu::TextureFormat) -> LightsUse {
-		let shape = [size, layers, moments.0, points.0, points.1];
+	pub fn lights(&self, device: &wgpu::Device, geometry: &PreparedGeometry, lights: &[ShadowLight], size: u32, layers: u32, points: (u32, u32), depth_format: wgpu::TextureFormat) -> LightsUse {
+		let shape = [size, layers, points.0, points.1];
 		let kinds = kinds(lights);
 		let mut state = self.kept.state.lock();
 		let kept = state.lights.take().filter(|kept| kept.shape == shape && kept.kinds == kinds);
@@ -452,16 +449,15 @@ impl Frame<'_> {
 			.collect();
 		let drawn = lights.iter().enumerate().map(|(index, _)| kept.as_ref().and_then(|kept| kept.kept.get(index)).map_or([false; 6], |held| held.drawn)).collect();
 		let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-		let (depth, moment_maps, point_maps, previous) = match kept {
-			Some(kept) => (kept.depth, kept.moments, kept.points, kept.kept),
+		let (depth, point_maps, previous) = match kept {
+			Some(kept) => (kept.depth, kept.points, kept.kept),
 			None => (
 				layered(device, "kept light shadow maps", size, layers, depth_format, usage),
-				(moments.0 > 0).then(|| layered(device, "kept surface shadow moments", size, moments.0, moments.1, usage)),
 				None,
 				Vec::new(),
 			),
 		};
-		LightsUse { drew: vec![None; lights.len()], dirty, depth, moments: moment_maps, points: point_maps, drawn, shape, kinds, previous }
+		LightsUse { drew: vec![None; lights.len()], dirty, depth, points: point_maps, drawn, shape, kinds, previous }
 	}
 
 	/// What drew light `index` again: its casters (`casters`, of `geometry`) and its faces' that hold one.
@@ -471,7 +467,7 @@ impl Frame<'_> {
 
 	/// The lights' maps as this frame leaves them (kept once it is submitted: [`Frame::commit`]); `drawn` by face.
 	pub fn lights_done(&self, using: LightsUse, drawn: &[bool]) {
-		let LightsUse { depth, moments, points, shape, kinds, drew, previous, .. } = using;
+		let LightsUse { depth, points, shape, kinds, drew, previous, .. } = using;
 		{
 			let mut counts = self.drawn.lock();
 			counts[0] = drew.iter().filter(|drew| drew.is_some()).count();
@@ -494,7 +490,6 @@ impl Frame<'_> {
 			shape,
 			kinds,
 			depth,
-			moments,
 			points,
 			kept,
 			statics: None,
@@ -514,8 +509,8 @@ impl Frame<'_> {
 	/// ([`Slots`]), the light where it was and its cut-out casters' colour maps at the levels they held ([`SplitLight`];
 	/// else it is drawn whole).
 	#[allow(clippy::too_many_arguments)]
-	pub fn split_lights(&self, device: &wgpu::Device, lights: &[ShadowLight], size: u32, layers: u32, moments: (u32, wgpu::TextureFormat), points: (u32, u32), depth_format: wgpu::TextureFormat) -> SplitUse {
-		let shape = [size, layers, moments.0, points.0, points.1];
+	pub fn split_lights(&self, device: &wgpu::Device, lights: &[ShadowLight], size: u32, layers: u32, points: (u32, u32), depth_format: wgpu::TextureFormat) -> SplitUse {
+		let shape = [size, layers, points.0, points.1];
 		let kinds = kinds(lights);
 		let mut state = self.kept.state.lock();
 		let kept = state.lights.take().filter(|kept| kept.shape == shape && kept.kinds == kinds && kept.statics.is_some());
@@ -536,12 +531,11 @@ impl Frame<'_> {
 						(_, held) => held,
 					})
 					.collect();
-				SplitUse { depth: kept.depth, statics: kept.statics.expect("kept apart"), moments: kept.moments, points: kept.points, held, shape, kinds }
+				SplitUse { depth: kept.depth, statics: kept.statics.expect("kept apart"), points: kept.points, held, shape, kinds }
 			}
 			None => SplitUse {
 				depth: layered(device, "kept light shadow maps", size, layers, depth_format, usage | wgpu::TextureUsages::COPY_DST),
 				statics: layered(device, "kept static light shadows", size, layers, depth_format, usage | wgpu::TextureUsages::COPY_SRC),
-				moments: (moments.0 > 0).then(|| layered(device, "kept surface shadow moments", size, moments.0, moments.1, usage)),
 				points: None,
 				held: lights.iter().map(|_| None).collect(),
 				shape,
@@ -554,7 +548,7 @@ impl Frame<'_> {
 	/// once it is submitted: [`Frame::commit`]); `counts`: the lights drawn whole, the faces drawn again in part, the
 	/// draws, and the texels those faces drew again of all theirs (R_OBJECT_PROFILE's note).
 	pub fn split_done(&self, using: SplitUse, lights: Vec<SplitLight>, counts: [usize; 5]) {
-		let SplitUse { depth, statics, moments, points, shape, kinds, .. } = using;
+		let SplitUse { depth, statics, points, shape, kinds, .. } = using;
 		{
 			let mut drawn = self.drawn.lock();
 			drawn[0] = counts[0];
@@ -568,7 +562,6 @@ impl Frame<'_> {
 			shape,
 			kinds,
 			depth,
-			moments,
 			points,
 			kept: Vec::new(),
 			statics: Some(statics),
@@ -720,14 +713,6 @@ impl Rect {
 		!self.is_empty() && !other.is_empty() && self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
 	}
 
-	/// Grown by `x` and `y` texels on each side, within a face of `size`.
-	pub fn grown(&self, x: u32, y: u32, size: u32) -> Rect {
-		if self.is_empty() {
-			return *self;
-		}
-		Rect { x0: self.x0.saturating_sub(x), y0: self.y0.saturating_sub(y), x1: (self.x1 + x).min(size), y1: (self.y1 + y).min(size) }
-	}
-
 	/// The texels of a face of `size` that `draw` can cover under `face` (its view-projection, world to clip, a
 	/// perspective one with its near plane `near` from the eye): [`Rect::within`] of its drawn box, or the whole face
 	/// when the box does not hold everything it draws.
@@ -806,11 +791,6 @@ impl Rects {
 
 	pub fn is_empty(&self) -> bool {
 		self.count == 0
-	}
-
-	/// Their box.
-	pub fn bounds(&self) -> Rect {
-		self.iter().fold(Rect::default(), |bounds, rect| bounds.union(*rect))
 	}
 
 	/// The texels they cover.
@@ -1026,11 +1006,10 @@ impl SplitLight {
 pub(super) struct SplitUse {
 	pub depth: wgpu::Texture,
 	pub statics: wgpu::Texture,
-	pub moments: Option<wgpu::Texture>,
 	pub points: Option<wgpu::Texture>,
 	/// By the light's place: what its faces hold, when they are kept as they are (else it is drawn whole)
 	pub held: Vec<Option<SplitLight>>,
-	shape: [u32; 5],
+	shape: [u32; 4],
 	kinds: Vec<u8>,
 }
 
@@ -1039,13 +1018,13 @@ pub(super) struct SplitUse {
 pub(super) enum FaceMoments {
 	/// Nothing: they are as the frame before left them
 	Kept,
-	/// All of them (a point or spot light's face that holds no caster takes the empty moments)
+	/// All of them (a face that holds no caster takes the empty moments)
 	Whole,
 	/// Those its depth's changed texels reach through the blur
 	Texels(Rects),
 }
 
-/// The tiles (`tile` moment texels a side, by their place in the grid of them) of a point or spot light's moments of
+/// The tiles (`tile` moment texels a side, by their place in the grid of them) of a light's moments of
 /// `moment_size` whose blur, `reach` texels each way (point_shadow_moments.wgsl), takes a texel of `rect` of a
 /// face of `size`: the moments' texels are the middle ones of the face's, and each tile's texels are the same
 /// arithmetic whichever tiles a dispatch takes.
@@ -1071,14 +1050,6 @@ pub(super) fn moment_tiles(rect: Rect, size: u32, moment_size: u32, reach: u32, 
 	tiles
 }
 
-/// How a light's casters draw into its faces: about its origin (a point or spot light's), clipped behind a
-/// SurfaceLight's face, or plain (render::Renderer::render_light_shadow_maps).
-#[derive(Clone, Copy)]
-struct CasterPasses {
-	point: bool,
-	clipped: bool,
-}
-
 impl super::Renderer {
 	/// [`super::Renderer::render_light_shadow_maps`] for a live view whose lights keep their static casters apart
 	/// ([`SplitLight`]): each light drawn whole where nothing of it is kept, else only its faces' changed texels, then the
@@ -1094,7 +1065,7 @@ impl super::Renderer {
 		profile: &super::profile::Profile,
 		encoder: &mut wgpu::CommandEncoder,
 		frame: &Frame<'_>,
-	) -> super::LightShadowMaps {
+	) -> wgpu::TextureView {
 		let device = &self.gpu.device;
 		let geometry = prepared.casters();
 		let matrices: Vec<Mat4> = lights.iter().flat_map(super::light_shadow_matrices_at).collect();
@@ -1102,9 +1073,8 @@ impl super::Renderer {
 		// (as render_light_shadow_maps lays them out)
 		let most = device.limits().max_texture_array_layers / 6 * 6;
 		let layers = (6 * lights.len().next_power_of_two() as u32).min(most);
-		let moment_layers: u32 = lights.iter().filter(|shadow| shadow.face > 0.0).map(|shadow| if shadow.aim.w > 0.0 { 1 } else { 6 }).sum();
 		let point_shape = (super::point_moment_layers(lights), super::point_shadow_side(lights.len()));
-		let mut using = frame.split_lights(device, lights, size, layers, (moment_layers, super::SUN_MOMENTS_FORMAT), point_shape, super::SHADOW_FORMAT);
+		let mut using = frame.split_lights(device, lights, size, layers, point_shape, super::SHADOW_FORMAT);
 		let array = |texture: &wgpu::Texture, label: &str| texture.create_view(&wgpu::TextureViewDescriptor { label: Some(label), dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 		let layer_view = |texture: &wgpu::Texture, layer: u32| {
 			texture.create_view(&wgpu::TextureViewDescriptor { label: Some("light shadow face"), dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default() })
@@ -1114,7 +1084,7 @@ impl super::Renderer {
 		let restore_buffer = lease.buffer("kept light depth", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&<super::SunBlurUniform as bytemuck::Zeroable>::zeroed()));
 		let restore_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("kept light depth"),
-			layout: &self.pipelines.surface_shadow_rows_layout,
+			layout: &self.pipelines.depth_layers_layout,
 			entries: &[wgpu::BindGroupEntry { binding: 0, resource: restore_buffer.as_entire_binding() }, wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&statics_array) }],
 		});
 		let [restore, clear] = self.pipelines.kept_light_depth(device);
@@ -1128,9 +1098,6 @@ impl super::Renderer {
 		let mut counts = [0usize; 5];
 		for (light_index, (shadow, face_matrices)) in lights.iter().zip(matrices.chunks(6)).enumerate() {
 			let (origin, reach, aimed) = (shadow.origin, shadow.reach, shadow.aim.w > 0.0);
-			let point = shadow.face <= 0.0;
-			let clip_plane = shadow.clip_plane();
-			let passes = CasterPasses { point, clipped: clip_plane.is_some() };
 			// an aimed light's one face (the shader reads no other)
 			let face_count = if aimed { 1 } else { 6 };
 			let read = &read[light_index * 6..light_index * 6 + face_count];
@@ -1220,19 +1187,14 @@ impl super::Renderer {
 					(SplitLight::new(shadow, faces, geometry.draws.len(), geometry), None)
 				}
 			};
-			// the bind group a face's casters draw with: its projection (a point or spot light's about its origin, as
-			// mesh.wgsl vs_point_shadow draws them; a SurfaceLight's plane behind which nothing casts)
-			let origin_matrices = point.then(|| super::light_shadow_matrices_about(shadow));
+			// the bind group a face's casters draw with: its projection about the light's origin, as mesh.wgsl
+			// vs_point_shadow draws them, and a SurfaceLight's plane behind which nothing casts
+			let origin_matrices = super::light_shadow_matrices_about(shadow);
 			let face_group = |face: usize| {
 				let mut uniform = self.frame_uniform(None, 1, 1, 0);
-				uniform.shadow_view_proj = face_matrices[face].to_cols_array_2d();
-				if let Some(plane) = clip_plane {
-					uniform.camera_position = plane.into();
-				}
-				if let Some(origin_matrices) = &origin_matrices {
-					uniform.shadow_view_proj = origin_matrices[face].to_cols_array_2d();
-					uniform.camera_position = [origin.x, origin.y, origin.z, 1.0];
-				}
+				uniform.shadow_view_proj = origin_matrices[face].to_cols_array_2d();
+				uniform.camera_position = [origin.x, origin.y, origin.z, 1.0];
+				uniform.sun_direction = shadow.clip_plane().into();
 				let buffer = lease.buffer("light shadow frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 				self.frame_bind_group(prepared, &buffer, &no_lights, self.plain_frame_views())
 			};
@@ -1241,8 +1203,8 @@ impl super::Renderer {
 				let held = &light.faces[face];
 				drawn[layer as usize] = held.drawn();
 				let change = changes.as_ref().map(|changes| &changes[face]);
-				// a point or spot light's face that holds no caster takes the empty moments, its depth not drawn
-				if point && !held.drawn() {
+				// a face that holds no caster takes the empty moments, its depth not drawn
+				if !held.drawn() {
 					if change.is_none_or(|change| change.became_empty) {
 						moments[layer as usize] = FaceMoments::Whole;
 					}
@@ -1253,7 +1215,7 @@ impl super::Renderer {
 					None => {
 						let group = face_group(face);
 						self.split_pass(encoder, &layer_view(&using.statics, layer), wgpu::LoadOp::Clear(1.0), profile, |pass| {
-							counts[2] += self.draw_split_casters(pass, geometry, held.statics.iter().map(|member| member.draw), passes, groups, &group);
+							counts[2] += self.draw_split_casters(pass, geometry, held.statics.iter().map(|member| member.draw), groups, &group);
 						});
 						if !held.statics.is_empty() {
 							let origin = wgpu::Origin3d { x: 0, y: 0, z: layer };
@@ -1266,24 +1228,24 @@ impl super::Renderer {
 						if held.statics.is_empty() || !held.dynamics.is_empty() {
 							let load = if held.statics.is_empty() { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load };
 							self.split_pass(encoder, &layer_view(&using.depth, layer), load, profile, |pass| {
-								counts[2] += self.draw_split_casters(pass, geometry, sorted(&held.dynamics), passes, groups, &group);
+								counts[2] += self.draw_split_casters(pass, geometry, sorted(&held.dynamics), groups, &group);
 							});
 						}
 						moments[layer as usize] = FaceMoments::Whole;
 					}
-					// a point or spot light's face that held no caster: drawn anew (it holds no static caster yet)
-					Some(change) if point && change.became_drawn => {
+					// a face that held no caster: drawn anew (it holds no static caster yet)
+					Some(change) if change.became_drawn => {
 						counts[1] += 1;
 						let group = face_group(face);
 						self.split_pass(encoder, &layer_view(&using.statics, layer), wgpu::LoadOp::Clear(1.0), profile, |pass| {
-							counts[2] += self.draw_split_casters(pass, geometry, held.statics.iter().map(|member| member.draw), passes, groups, &group);
+							counts[2] += self.draw_split_casters(pass, geometry, held.statics.iter().map(|member| member.draw), groups, &group);
 						});
 						self.split_pass(encoder, &layer_view(&using.depth, layer), wgpu::LoadOp::Load, profile, |pass| {
 							// (the face's depth put back from the static casters' whole: nothing kept is there)
 							pass.set_pipeline(restore);
 							pass.set_bind_group(0, &restore_group, &[]);
 							pass.draw(0..3, layer..layer + 1);
-							counts[2] += self.draw_split_casters(pass, geometry, sorted(&held.dynamics), passes, groups, &group);
+							counts[2] += self.draw_split_casters(pass, geometry, sorted(&held.dynamics), groups, &group);
 						});
 						moments[layer as usize] = FaceMoments::Whole;
 					}
@@ -1302,13 +1264,13 @@ impl super::Renderer {
 									pass.set_pipeline(clear);
 									pass.draw(0..3, layer..layer + 1);
 									let there = held.statics.iter().filter(|member| member.rect.overlaps(&change.statics)).map(|member| member.draw);
-									counts[2] += self.draw_split_casters(pass, geometry, there, passes, groups, &group);
+									counts[2] += self.draw_split_casters(pass, geometry, there, groups, &group);
 									pass.set_scissor_rect(0, 0, size, size);
 								}
 								// casters that settled, drawn into it whole (the face's depth holds them already)
 								let mut promoted = change.promoted.clone();
 								promoted.sort_unstable();
-								counts[2] += self.draw_split_casters(pass, geometry, promoted.into_iter(), passes, groups, &group);
+								counts[2] += self.draw_split_casters(pass, geometry, promoted.into_iter(), groups, &group);
 							});
 						}
 						if !change.dynamics.is_empty() {
@@ -1323,7 +1285,7 @@ impl super::Renderer {
 									pass.draw(0..3, layer..layer + 1);
 									let mut there: Vec<u32> = held.dynamics.iter().filter(|member| member.rect.overlaps(rect)).map(|member| member.draw).collect();
 									there.sort_unstable();
-									counts[2] += self.draw_split_casters(pass, geometry, there.into_iter(), passes, groups, &group);
+									counts[2] += self.draw_split_casters(pass, geometry, there.into_iter(), groups, &group);
 								}
 							});
 							counts[3] += change.dynamics.area() as usize;
@@ -1333,21 +1295,19 @@ impl super::Renderer {
 					}
 				}
 			}
-			// a spot light's other faces, which the shader never reads, take the empty moments as render_light_shadow_maps
+			// an aimed light's other faces, which the shader never reads, take the empty moments as render_light_shadow_maps
 			// gives them
-			if point && changes.is_none() {
+			if changes.is_none() {
 				for face in face_count..6 {
 					moments[light_index * 6 + face] = FaceMoments::Whole;
 				}
 			}
 			done.push(light);
 		}
-		// the moments: a SurfaceLight's faces' own, the point and spot lights' together
-		let surface_moments = (moment_layers > 0).then(|| self.split_surface_moments(lights, &depth_array, using.moments.as_ref().expect("surface moments kept"), &moments, size, lease, profile, encoder));
 		let (point_view, _, _) = self.point_light_moments(lights, &drawn, &depth_array, size, false, lease, profile, encoder, Some((&vec![true; lights.len()], &mut using.points)), Some(&moments));
 		frame.drew_shadows(counts[2]);
 		frame.split_done(using, done, counts);
-		super::LightShadowMaps { depth: depth_array, moments: surface_moments, point_moments: point_view }
+		point_view
 	}
 
 	/// A depth pass into one face's layer `view` (`load`: kept or cleared), its draws `draw`'s.
@@ -1364,7 +1324,7 @@ impl super::Renderer {
 
 	/// The casters `draws` (by draw, in order) into a face with its bind group `group`, through the pipelines
 	/// render_light_shadow_maps draws them with; returns how many.
-	fn draw_split_casters(&self, pass: &mut wgpu::RenderPass<'_>, geometry: &PreparedGeometry, draws: impl Iterator<Item = u32>, passes: CasterPasses, groups: &super::residency::ViewGroups, group: &wgpu::BindGroup) -> usize {
+	fn draw_split_casters(&self, pass: &mut wgpu::RenderPass<'_>, geometry: &PreparedGeometry, draws: impl Iterator<Item = u32>, groups: &super::residency::ViewGroups, group: &wgpu::BindGroup) -> usize {
 		let mut sides: [Vec<&DrawItem>; 2] = [Vec::new(), Vec::new()];
 		let mut cut: [Vec<(&DrawItem, wgpu::BindGroup)>; 2] = [Vec::new(), Vec::new()];
 		let mut decals: Vec<&DrawItem> = Vec::new();
@@ -1382,18 +1342,12 @@ impl super::Renderer {
 		if count == 0 {
 			return 0;
 		}
-		let device = &self.gpu.device;
+		let pipelines = self.pipelines.point_shadow(&self.gpu.device);
 		for (double_sided, sided) in sides.iter().enumerate() {
 			if sided.is_empty() {
 				continue;
 			}
-			pass.set_pipeline(if passes.point {
-				&self.pipelines.point_shadow(device)[double_sided]
-			} else if passes.clipped {
-				self.pipelines.light_shadow_clip(device)[double_sided]
-			} else {
-				self.pipelines.get(if double_sided == 1 { super::Key::Shadow } else { super::Key::LightShadow })
-			});
+			pass.set_pipeline(&pipelines[double_sided]);
 			pass.set_bind_group(0, group, &[]);
 			let mut runs = super::runs::Runs::new(1);
 			for draw in sided {
@@ -1401,7 +1355,6 @@ impl super::Renderer {
 			}
 			runs.finish(pass);
 		}
-		let pipelines = if passes.point { &self.pipelines.point_shadow(device)[..] } else { &self.pipelines.shadow_cutout(device)[..] };
 		for (double_sided, list) in cut.iter().enumerate() {
 			if list.is_empty() {
 				continue;
@@ -1416,92 +1369,9 @@ impl super::Renderer {
 		}
 		if !decals.is_empty() {
 			pass.set_bind_group(0, group, &[]);
-			self.draw_decal_shadows(pass, groups, decals.into_iter(), super::pipelines::DecalShadowPass::local(passes.point));
+			self.draw_decal_shadows(pass, groups, decals.into_iter(), super::pipelines::DecalShadowPass::Light);
 		}
 		count
-	}
-
-	/// SurfaceLights' moments (render_light_shadow_maps' rows and columns) into the kept `target`, of each face only
-	/// what `moments` (by layer) says: a face's changed texels reach the moments within the box's reach of them each way.
-	#[allow(clippy::too_many_arguments)]
-	fn split_surface_moments(&self, lights: &[ShadowLight], depth: &wgpu::TextureView, target: &wgpu::Texture, moments: &[FaceMoments], size: u32, lease: &super::reuse::Lease, profile: &super::profile::Profile, encoder: &mut wgpu::CommandEncoder) -> wgpu::TextureView {
-		let device = &self.gpu.device;
-		let reach = (4.0 * size as f32 / 1024.0).round().max(1.0);
-		let reach_texels = reach as u32;
-		let mut rows: Option<wgpu::TextureView> = None;
-		let mut next_moment_layer = 0u32;
-		for (light_index, shadow) in lights.iter().enumerate() {
-			if shadow.face <= 0.0 {
-				continue;
-			}
-			let aimed = shadow.aim.w > 0.0;
-			let near = shadow.near;
-			let far = shadow.reach.max(near + 0.1);
-			for face in 0..if aimed { 1 } else { 6 } {
-				let layer = (light_index * 6 + face) as u32;
-				let moment_layer = next_moment_layer;
-				next_moment_layer += 1;
-				// the moments taken again, and the rows those read
-				let (texels, row_texels) = match moments[layer as usize] {
-					FaceMoments::Kept => continue,
-					FaceMoments::Whole => (Rect::full(size), Rect::full(size)),
-					FaceMoments::Texels(rects) => {
-						let texels = rects.bounds().grown(reach_texels, reach_texels, size);
-						(texels, texels.grown(0, reach_texels, size))
-					}
-				};
-				let rows_view = rows.get_or_insert_with(|| {
-					lease
-						.scratch(&wgpu::TextureDescriptor {
-							label: Some("surface shadow rows"),
-							size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-							mip_level_count: 1,
-							sample_count: 1,
-							dimension: wgpu::TextureDimension::D2,
-							format: super::SUN_MOMENTS_FORMAT,
-							usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-							view_formats: &[],
-						})
-						.create_view(&Default::default())
-				});
-				let uniform = super::SunBlurUniform { params: [near, far, reach, layer as f32], depth: [0.0; 4], region: [size as f32, 0.0, 0.0, 0.0], place: [0.0; 4], weights: [[0.0; 4]; 4] };
-				let uniform_buffer = lease.buffer("surface shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
-				let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-					label: Some("surface shadow rows"),
-					layout: &self.pipelines.surface_shadow_rows_layout,
-					entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }, wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) }],
-				});
-				let cols_target = target.create_view(&wgpu::TextureViewDescriptor {
-					label: Some("surface shadow moments layer"),
-					dimension: Some(wgpu::TextureViewDimension::D2),
-					base_array_layer: moment_layer,
-					array_layer_count: Some(1),
-					..Default::default()
-				});
-				let cols_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-					label: Some("surface shadow cols"),
-					layout: &self.pipelines.sun_blur_layout,
-					entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(rows_view) }],
-				});
-				for (label, view, group, key, rect, load) in [
-					("surface shadow rows", &*rows_view, &rows_group, super::Key::SurfaceShadowRows, row_texels, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
-					("surface shadow cols", &cols_target, &cols_group, super::Key::SurfaceShadowCols, texels, wgpu::LoadOp::Load),
-				] {
-					let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-						label: Some(label),
-						color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
-						depth_stencil_attachment: None,
-						timestamp_writes: profile.pass(label),
-						occlusion_query_set: None,
-					});
-					pass.set_scissor_rect(rect.x0, rect.y0, rect.x1 - rect.x0, rect.y1 - rect.y0);
-					pass.set_pipeline(self.pipelines.get(key));
-					pass.set_bind_group(0, group, &[]);
-					pass.draw(0..3, 0..1);
-				}
-			}
-		}
-		target.create_view(&wgpu::TextureViewDescriptor { label: Some("surface shadow moments"), dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
 	}
 }
 

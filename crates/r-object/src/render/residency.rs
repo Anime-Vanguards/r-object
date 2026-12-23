@@ -311,7 +311,6 @@ impl Renderer {
 		let sun = prepared.sun_direction;
 		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality, receivers);
 		let lights: Vec<super::ShadowLight> = prepared.lights.iter().filter(|light| light.shadow[1] > 0.0).map(super::shadow_light).collect();
-		let size = super::light_shadow_size(lights.len().min(super::MAX_SHADOW_LIGHTS)) as f32;
 		let mut texels = Vec::new();
 		for draw in cutouts {
 			let mut texel = f32::INFINITY;
@@ -325,8 +324,7 @@ impl Renderer {
 				for light in &lights {
 					let distance = center.distance(light.origin);
 					if distance <= light.reach + radius * 2.0 {
-						let across = if light.point() { light.texel() } else { 2.0 * light.across / size };
-						texel = texel.min((distance - radius).max(radius).max(light.near) * across);
+						texel = texel.min((distance - radius).max(radius).max(light.near) * light.texel());
 					}
 				}
 			}

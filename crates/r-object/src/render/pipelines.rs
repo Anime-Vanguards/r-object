@@ -61,20 +61,12 @@ pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The ambient occlusion's multisampled prepass (render::ao, `samples` in R_OBJECT_TUNE_AO)
 pub const AO_SAMPLES: u32 = 4;
 
-/// Whose shadow pass casting decals are drawn into ([`Pipelines::decal_shadow`]): the sun's, a SurfaceLight's
-/// face or a point or spot light's (drawn about it, [`Pipelines::point_shadow`]), each one depth sample a texel.
+/// Whose shadow pass casting decals are drawn into ([`Pipelines::decal_shadow`]): the sun's or a local light's
+/// (drawn about it, [`Pipelines::point_shadow`]), each one depth sample a texel.
 #[derive(Clone, Copy)]
 pub enum DecalShadowPass {
 	Sun,
-	SurfaceLight,
-	Point,
-}
-
-impl DecalShadowPass {
-	/// A local light's: `point` for a point or spot light's faces
-	pub fn local(point: bool) -> Self {
-		if point { Self::Point } else { Self::SurfaceLight }
-	}
+	Light,
 }
 
 /// The fragment entry of [`Key::OnTop`].
@@ -86,10 +78,6 @@ const ON_TOP: &str = "fs_on_top";
 /// adapter's on a new one), where two views of fixtures/shapes.rbxmx draw with 17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
-	/// Local lights' shadow depth, both faces (double-sided casters)
-	Shadow,
-	/// The same culling back faces
-	LightShadow,
 	/// The sun's cascades: depth from the sun (no bias; both faces of double-sided casters, the faces
 	/// turned towards the sun of the rest: `SunDepthFront`), its warped moments blurred along rows,
 	/// then along columns into the atlas (shadow_blur.wgsl)
@@ -98,9 +86,6 @@ pub enum Key {
 	SunMoments,
 	SunMomentsArray,
 	SunBlur,
-	/// Pre-filtered separable box moments for SurfaceLight shadow faces (`fs_surface_shadow_rows`, `fs_surface_shadow_cols`)
-	SurfaceShadowRows,
-	SurfaceShadowCols,
 	/// The ambient occlusion after its prepass (render::ao): the multisampled prepass resolved to one
 	/// sample per pixel, the half-resolution depth and normals, the disk over them, the blur of its results
 	/// and each pixel's of those
@@ -173,7 +158,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 102;
+	const COUNT: usize = 98;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -205,8 +190,7 @@ impl Key {
 			index => first + index * 2 + flag as usize,
 		};
 		match self {
-			Key::Shadow => 0,
-			Key::LightShadow => 1,
+			Key::FieldDepth(nearest) => nearest as usize,
 			Key::SunDepth => 2,
 			Key::SunDepthFront => 3,
 			Key::SunMoments => 4,
@@ -219,7 +203,7 @@ impl Key {
 			Key::BloomDown => 11,
 			Key::BloomUp => 12,
 			Key::Resolve => 13,
-			Key::ResolveOpaque => 95,
+			Key::ResolveOpaque => 58,
 			Key::SceneDepth(double_sided) => 14 + double_sided as usize,
 			Key::SceneDepthCutout(double_sided) => 16 + double_sided as usize,
 			Key::SceneDepthCoverage(double_sided) => 18 + double_sided as usize,
@@ -240,8 +224,6 @@ impl Key {
 				index => 54 + index,
 			},
 			Key::AoHalf => 56,
-			Key::SurfaceShadowRows => 57,
-			Key::SurfaceShadowCols => 58,
 			Key::BloomBlur => 59,
 			Key::BloomBlurAdd => 60,
 			Key::AoFirstSample => 75,
@@ -253,9 +235,8 @@ impl Key {
 			Key::SkySimple(samples) => 90 + sample(samples),
 			Key::BloomExtractFast => 93,
 			Key::BloomDownFast => 94,
-			Key::SunMomentsArray => 96,
-			Key::FieldDepth(nearest) => 97 + nearest as usize,
-			Key::BallOutline(samples) => 99 + sample(samples),
+			Key::SunMomentsArray => 57,
+			Key::BallOutline(samples) => 95 + sample(samples),
 		}
 	}
 
@@ -263,15 +244,11 @@ impl Key {
 	#[cfg(test)]
 	pub fn all() -> Vec<Key> {
 		let mut keys = vec![
-			Key::Shadow,
-			Key::LightShadow,
 			Key::SunDepth,
 			Key::SunDepthFront,
 			Key::SunMoments,
 			Key::SunMomentsArray,
 			Key::SunBlur,
-			Key::SurfaceShadowRows,
-			Key::SurfaceShadowCols,
 			Key::AoResolve,
 			Key::AoFirstSample,
 			Key::AoHalf,
@@ -420,7 +397,8 @@ pub struct Pipelines {
 	/// How the disk reads the half-resolution depth: between its texels
 	pub sun_moments_layout: wgpu::BindGroupLayout,
 	pub sun_blur_layout: wgpu::BindGroupLayout,
-	pub surface_shadow_rows_layout: wgpu::BindGroupLayout,
+	/// A blur's uniform and an array of depth layers: the sun's cascades', the local lights' faces'
+	pub depth_layers_layout: wgpu::BindGroupLayout,
 	/// Texture residency's feedback (render::residency): a material's sampler and maps' sizes and
 	/// slots, and the buffer the fragments record into
 	pub residency_material_layout: wgpu::BindGroupLayout,
@@ -458,27 +436,24 @@ pub struct Pipelines {
 	shadow_cutout_bindless: [OnceLock<wgpu::RenderPipeline>; 2],
 	/// A clip's occlusion kept between frames (render::ao::AoHistory), made the first time one is kept
 	ao_history: OnceLock<AoHistoryPipelines>,
-	/// `Key::LightShadow` and `Key::Shadow` for a SurfaceLight's six faces, leaving out what is behind
-	/// its face (`fs_shadow_clip`), made the first time one casts
-	light_shadow_clip: OnceLock<[wgpu::RenderPipeline; 2]>,
-	/// Point and spot lights' shadow passes, writing each fragment's own depth with no bias (`fs_point_shadow`,
+	/// The local lights' shadow passes, writing each fragment's own depth with no bias (`fs_point_shadow`,
 	/// `fs_point_shadow_cutout`), made the first time one casts
 	point_shadow: OnceLock<[wgpu::RenderPipeline; 4]>,
-	/// Fallback fragment passes for point and spot lights' shadow moments when storage-texture compute is
+	/// Fallback fragment passes for the local lights' shadow moments when storage-texture compute is
 	/// unavailable (`fs_point_shadow_rows`, `fs_point_shadow_cols`, `fs_point_shadow_empty`)
 	point_shadow_blur: OnceLock<[wgpu::RenderPipeline; 3]>,
-	/// Fused compute passes for point and spot lights' shadow moments (`cs_point_shadow_moments`,
+	/// Fused compute passes for the local lights' shadow moments (`cs_point_shadow_moments`,
 	/// `cs_point_shadow_empty`), made the first time one casts on an adapter supporting `Rgba32Float` storage
 	point_shadow_moments: OnceLock<PointMomentsPipelines>,
 	/// A live view's kept local-light faces: their depth put back from the static casters' and cleared
 	/// under a scissor (render::kept_shadows)
 	kept_light_depth: OnceLock<[wgpu::RenderPipeline; 2]>,
-	/// The same four for parts whose colour map's alpha cuts their shadow (`fs_shadow_cutout`), made the
-	/// first time one casts: the sun's single- and double-sided, local lights' single- and double-sided
-	shadow_cutout: OnceLock<[wgpu::RenderPipeline; 4]>,
+	/// The sun's shadow passes for parts whose colour map's alpha cuts their shadow (`fs_shadow_cutout`), made the
+	/// first time one casts: single- and double-sided
+	shadow_cutout: OnceLock<[wgpu::RenderPipeline; 2]>,
 	/// The shadow passes for a Decal or Texture on a part that casts none of its own, by [`DecalShadowPass`],
 	/// each made the first time one casts in it
-	decal_shadow: [OnceLock<wgpu::RenderPipeline>; 3],
+	decal_shadow: [OnceLock<wgpu::RenderPipeline>; 2],
 	/// Terrain Clouds' march into their reduced buffer and its blur (sky.wgsl `fs_clouds`,
 	/// `fs_cloud_blur`), made the first time a view draws them
 	clouds: OnceLock<[wgpu::RenderPipeline; 2]>,
@@ -541,8 +516,7 @@ impl Pipelines {
 				texture_entry(11, wgpu::TextureViewDimension::D2, float),
 				// Studio's wang index (pre-2022 Wang-tiled materials)
 				texture_entry(12, wgpu::TextureViewDimension::D2, float),
-				// local lights' shadow maps (six faces per light with Shadows) and their view-projections
-				texture_entry(13, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Depth),
+				// local lights' shadow faces' view-projections (six per light with Shadows)
 				buffer_entry(14, wgpu::BufferBindingType::Storage { read_only: true }),
 				// the light grid's sky visibility (notes/render.md "Light grid")
 				texture_entry(15, wgpu::TextureViewDimension::D3, float),
@@ -556,9 +530,7 @@ impl Pipelines {
 				texture_entry(19, wgpu::TextureViewDimension::Cube, float),
 				// the view's lights by cluster (render::light_clusters)
 				buffer_entry(20, wgpu::BufferBindingType::Storage { read_only: true }),
-				// pre-filtered box moments for SurfaceLight shadow maps (shadow_blur.wgsl)
-				texture_entry(21, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: false }),
-				// point and spot lights' warped shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`)
+				// and their warped shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`)
 				texture_entry(22, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: false }),
 				// the pre-2022 materials' detail normal maps, a layer each (render::detail)
 				texture_entry(23, wgpu::TextureViewDimension::D2Array, float),
@@ -664,8 +636,8 @@ impl Pipelines {
 			label: Some("sun blur"),
 			entries: &[buffer_entry(0, wgpu::BufferBindingType::Uniform), texture_entry(2, wgpu::TextureViewDimension::D2, unfiltered)],
 		});
-		let surface_shadow_rows_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-			label: Some("surface shadow rows"),
+		let depth_layers_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+			label: Some("depth layers"),
 			entries: &[buffer_entry(0, wgpu::BufferBindingType::Uniform), texture_entry(3, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Depth)],
 		});
 		let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -798,7 +770,7 @@ impl Pipelines {
 			ao_resolve_layout,
 			sun_moments_layout,
 			sun_blur_layout,
-			surface_shadow_rows_layout,
+			depth_layers_layout,
 			residency_material_layout,
 			residency_layout,
 			opaque_share_layouts,
@@ -823,7 +795,6 @@ impl Pipelines {
 			scene_depth_cutout_bindless: std::array::from_fn(|_| OnceLock::new()),
 			shadow_cutout_bindless: std::array::from_fn(|_| OnceLock::new()),
 			ao_history: OnceLock::new(),
-			light_shadow_clip: OnceLock::new(),
 			point_shadow: OnceLock::new(),
 			point_shadow_blur: OnceLock::new(),
 			point_shadow_moments: OnceLock::new(),
@@ -946,15 +917,11 @@ impl Pipelines {
 			// sphere-plastic-shadow: an effect's bubble, Glass and SmoothPlastic, lit whole); local
 			// lights' shadows come from the faces turned towards the light: a part around the light
 			// (its own or another) does not darken the room (light-shadows "own-ball", "other-ball")
-			Key::Shadow => self.shadow_pipeline(None),
-			Key::LightShadow => self.shadow_pipeline(back),
 			Key::SunDepth => self.sun_depth_pipeline(None),
 			Key::SunDepthFront => self.sun_depth_pipeline(back),
 			Key::SunMoments => self.sun_pass("sun moments", &self.sun_moments_layout, "fs_sun_moments"),
-			Key::SunMomentsArray => self.sun_pass("sun moments array", &self.surface_shadow_rows_layout, "fs_sun_moments_array"),
+			Key::SunMomentsArray => self.sun_pass("sun moments array", &self.depth_layers_layout, "fs_sun_moments_array"),
 			Key::SunBlur => self.sun_pass("sun blur", &self.sun_blur_layout, "fs_sun_blur"),
-			Key::SurfaceShadowRows => self.sun_pass("surface shadow rows", &self.surface_shadow_rows_layout, "fs_surface_shadow_rows"),
-			Key::SurfaceShadowCols => self.sun_pass("surface shadow cols", &self.sun_blur_layout, "fs_surface_shadow_cols"),
 			Key::AoResolve => self.ao_resolve_pipeline(),
 			Key::AoFirstSample => self.ao_first_sample_pipeline(),
 			Key::AoHalf => self.ao_pipeline("fs_ao_half", &[ao_target(AO_SURFACE_FORMAT), ao_target(AO_NORMAL_FORMAT)]),
@@ -994,31 +961,6 @@ impl Pipelines {
 			Key::SkySimple(samples) => self.sky_pipeline(samples, "fs_sky_simple"),
 			Key::DecalOnTop(samples) => self.mesh_pipeline_compare("vs_main", &[Vertex::layout()], samples, "fs_decal", back, Some(premultiplied), false, all, wgpu::CompareFunction::Always),
 		}
-	}
-
-	fn shadow_pipeline(&self, cull: Option<wgpu::Face>) -> wgpu::RenderPipeline {
-		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-			label: Some("shadow"),
-			layout: Some(&self.shadow_pipeline_layout),
-			vertex: wgpu::VertexState {
-				module: self.module(Module::Mesh),
-				entry_point: Some("vs_shadow"),
-				buffers: &[Vertex::layout()],
-				compilation_options: Default::default(),
-			},
-			primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
-			depth_stencil: Some(wgpu::DepthStencilState {
-				format: SHADOW_FORMAT,
-				depth_write_enabled: true,
-				depth_compare: wgpu::CompareFunction::LessEqual,
-				stencil: Default::default(),
-				bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-			}),
-			multisample: Default::default(),
-			fragment: None,
-			multiview: None,
-			cache: self.cache.as_ref(),
-		})
 	}
 
 	fn sun_depth_pipeline(&self, cull: Option<wgpu::Face>) -> wgpu::RenderPipeline {
@@ -1402,10 +1344,10 @@ impl Pipelines {
 	/// The shadow passes for parts whose colour map's alpha cuts their shadow (`vs_shadow_cutout`,
 	/// `fs_shadow_cutout`), as `sun_depth_front`, `sun_depth`, `light_shadow` and `shadow` draw the rest:
 	/// [sun single-sided, sun double-sided, local lights single-sided, local lights double-sided].
-	pub fn shadow_cutout(&self, device: &wgpu::Device) -> &[wgpu::RenderPipeline; 4] {
+	pub fn shadow_cutout(&self, device: &wgpu::Device) -> &[wgpu::RenderPipeline; 2] {
 		self.shadow_cutout.get_or_init(|| {
 			let _making = making(&self.made, &"shadow cutout");
-			let pipeline = |cull: Option<wgpu::Face>, bias: wgpu::DepthBiasState| {
+			let pipeline = |cull: Option<wgpu::Face>| {
 				device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 					label: Some("shadow cutout"),
 					layout: Some(&self.mesh_pipeline_layout),
@@ -1416,7 +1358,7 @@ impl Pipelines {
 						depth_write_enabled: true,
 						depth_compare: wgpu::CompareFunction::LessEqual,
 						stencil: Default::default(),
-						bias,
+						bias: Default::default(),
 					}),
 					multisample: Default::default(),
 					fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_shadow_cutout"), targets: &[], compilation_options: Default::default() }),
@@ -1424,13 +1366,7 @@ impl Pipelines {
 					cache: self.cache.as_ref(),
 				})
 			};
-			let light_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
-			[
-				pipeline(Some(wgpu::Face::Back), Default::default()),
-				pipeline(None, Default::default()),
-				pipeline(Some(wgpu::Face::Back), light_bias),
-				pipeline(None, light_bias),
-			]
+			[pipeline(Some(wgpu::Face::Back)), pipeline(None)]
 		})
 	}
 
@@ -1440,8 +1376,7 @@ impl Pipelines {
 	pub fn decal_shadow(&self, device: &wgpu::Device, of: DecalShadowPass) -> &wgpu::RenderPipeline {
 		let (label, vertex, fragment) = match of {
 			DecalShadowPass::Sun => ("decal shadow", "vs_decal_shadow", "fs_decal_shadow"),
-			DecalShadowPass::SurfaceLight => ("surface light decal shadow", "vs_decal_shadow", "fs_decal_shadow"),
-			DecalShadowPass::Point => ("point light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow"),
+			DecalShadowPass::Light => ("local light decal shadow", "vs_point_decal_shadow", "fs_point_decal_shadow"),
 		};
 		self.decal_shadow[of as usize].get_or_init(|| {
 			let _making = making(&self.made, &label);
@@ -1465,42 +1400,13 @@ impl Pipelines {
 		})
 	}
 
-	/// The local lights' shadow passes (`light_shadow`, then `shadow` for double-sided casters) leaving out
-	/// what is behind a SurfaceLight's face, whose plane the pass's frame holds (`vs_shadow_clip`,
-	/// `fs_shadow_clip`): [single-sided, double-sided].
-	pub fn light_shadow_clip(&self, device: &wgpu::Device) -> [&wgpu::RenderPipeline; 2] {
-		let [single, double] = self.light_shadow_clip.get_or_init(|| {
-			let _making = making(&self.made, &"light shadow clip");
-			let pipeline = |cull: Option<wgpu::Face>| {
-				device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-					label: Some("light shadow clip"),
-					layout: Some(&self.shadow_pipeline_layout),
-					vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_shadow_clip"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
-					primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
-					depth_stencil: Some(wgpu::DepthStencilState {
-						format: SHADOW_FORMAT,
-						depth_write_enabled: true,
-						depth_compare: wgpu::CompareFunction::LessEqual,
-						stencil: Default::default(),
-						bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-					}),
-					multisample: Default::default(),
-					fragment: Some(wgpu::FragmentState { module: self.module(Module::Mesh), entry_point: Some("fs_shadow_clip"), targets: &[], compilation_options: Default::default() }),
-					multiview: None,
-					cache: self.cache.as_ref(),
-				})
-			};
-			[pipeline(Some(wgpu::Face::Back)), pipeline(None)]
-		});
-		[single, double]
-	}
-
-	/// Point and spot lights' shadow passes (`vs_point_shadow`, `vs_point_shadow_cutout` with `fs_point_shadow`,
+	/// The local lights' shadow passes (`vs_point_shadow`, `vs_point_shadow_cutout` with `fs_point_shadow`,
 	/// `fs_point_shadow_cutout`), drawn about the light: each fragment writes the depth its own interpolated
 	/// position gives and no bias moves it (the rasterised depth of a floor's triangles clipped at the 0.05-stud
 	/// near plane lay in steps of ~2.6e-4, 4.7 studs of floor wide 30 studs out, and world positions 12,000
 	/// studs out interpolated over them were off by a tenth of a stud, which the warped moments read as
-	/// shadow: a floor 6 studs under the light 0.64-0.85 of the light 10-22 studs out against 1.00):
+	/// shadow: a floor 6 studs under the light 0.64-0.85 of the light 10-22 studs out against 1.00), leaving out what is
+	/// behind the face of a SurfaceLight of six (`behind_light_face`):
 	/// [single-sided, double-sided, cut-out single-sided, cut-out double-sided].
 	pub fn point_shadow(&self, device: &wgpu::Device) -> &[wgpu::RenderPipeline; 4] {
 		self.point_shadow.get_or_init(|| {
@@ -1530,13 +1436,13 @@ impl Pipelines {
 		})
 	}
 
-	/// Fallback fragment passes for point and spot lights' shadow moments when `POINT_MOMENTS_FORMAT` cannot
+	/// Fallback fragment passes for the local lights' shadow moments when `POINT_MOMENTS_FORMAT` cannot
 	/// be bound as a storage texture: [rows, columns, empty].
 	pub(super) fn point_shadow_blur(&self, _device: &wgpu::Device) -> &[wgpu::RenderPipeline; 3] {
 		self.point_shadow_blur.get_or_init(|| {
 			let _making = making(&self.made, &"point shadow blur");
 			[
-				self.blur_pass("point shadow rows", &self.surface_shadow_rows_layout, "fs_point_shadow_rows", POINT_MOMENTS_FORMAT),
+				self.blur_pass("point shadow rows", &self.depth_layers_layout, "fs_point_shadow_rows", POINT_MOMENTS_FORMAT),
 				self.blur_pass("point shadow cols", &self.sun_blur_layout, "fs_point_shadow_cols", POINT_MOMENTS_FORMAT),
 				self.blur_pass("point shadow empty", &self.sun_blur_layout, "fs_point_shadow_empty", POINT_MOMENTS_FORMAT),
 			]
@@ -1544,12 +1450,12 @@ impl Pipelines {
 	}
 
 	/// A live view's kept local-light faces (render::kept_shadows): [a face's depth put back from its static
-	/// casters' (`fs_kept_depth`, the bind group of `surface_shadow_rows_layout` binding those as its depth
+	/// casters' (`fs_kept_depth`, the bind group of `depth_layers_layout` binding those as its depth
 	/// array), the face cleared to depth 1 (binding nothing)], each over whatever the face held, under the pass's scissor.
 	pub(super) fn kept_light_depth(&self, device: &wgpu::Device) -> &[wgpu::RenderPipeline; 2] {
 		self.kept_light_depth.get_or_init(|| {
 			let _making = making(&self.made, &"kept light depth");
-			let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("kept light depth"), bind_group_layouts: &[&self.surface_shadow_rows_layout], push_constant_ranges: &[] });
+			let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("kept light depth"), bind_group_layouts: &[&self.depth_layers_layout], push_constant_ranges: &[] });
 			// (the clear binds nothing: its pass draws into a layer of the array the other reads)
 			let bare = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("kept light depth clear"), bind_group_layouts: &[], push_constant_ranges: &[] });
 			let module = self.module(Module::SunBlur);
@@ -1570,7 +1476,7 @@ impl Pipelines {
 		})
 	}
 
-	/// Fused compute passes for point and spot lights' shadow moments (`point_shadow_moments.wgsl`).
+	/// Fused compute passes for the local lights' shadow moments (`point_shadow_moments.wgsl`).
 	pub(super) fn point_shadow_moments(&self, device: &wgpu::Device) -> &PointMomentsPipelines {
 		self.point_shadow_moments.get_or_init(|| {
 			let _making = making(&self.made, &"point shadow moments");
@@ -1909,7 +1815,7 @@ impl AoHistoryPipelines {
 	}
 }
 
-/// Compute pipelines for point and spot lights' shadow moments (`point_shadow_moments.wgsl`).
+/// Compute pipelines for the local lights' shadow moments (`point_shadow_moments.wgsl`).
 pub(super) struct PointMomentsPipelines {
 	pub layout: wgpu::BindGroupLayout,
 	pub moments: wgpu::ComputePipeline,

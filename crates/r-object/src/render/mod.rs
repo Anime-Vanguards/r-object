@@ -825,10 +825,9 @@ struct LightData {
 	/// rgb 1.98 · Brightness · Color², w how far from the light they reach
 	voxel_color: [f32; 4],
 	/// x: 1 when far surfaces take its voxels, 0 for a light placed with a playback (light-latency);
-	/// y: the Range its shadow's depth goes over, and a SurfaceLight's grazing darkening by
-	/// ([`shared_graze_ranges`]); z: a SurfaceLight's shadow frustum's half-angle tangent when its map is
-	/// one aimed face (0: six faces); w: the first of its shadow's moment layers, a SurfaceLight's in
-	/// `light_shadow_moments`, a point or spot light's in `light_point_moments` (-1 without)
+	/// y: what its shadow's depth goes over: its Range ([`shared_graze_ranges`]), a SurfaceLight's from its shadow's point
+	/// behind the face; z: the tangent of half its Angle when its map is one aimed face (0: six faces); w: the first of its
+	/// shadow's moment layers in `light_point_moments`
 	extra: [f32; 4],
 	/// rgb: 1 for each channel of its Color a client cannot light with ([`light_void`]), 0 otherwise; w unused
 	blackout: [f32; 4],
@@ -2611,8 +2610,6 @@ struct Defaults {
 	/// A one-texel moment atlas: no sun shadow
 	empty_moments: wgpu::TextureView,
 	/// A one-layer array: no local light shadow maps
-	empty_light_shadows: wgpu::TextureView,
-	empty_light_moments: wgpu::TextureView,
 	empty_point_moments: wgpu::TextureView,
 	/// One identity matrix: no local light shadow faces
 	no_light_matrices: wgpu::Buffer,
@@ -3256,21 +3253,11 @@ struct SunIndirectPlan {
 	cascade_mask: u32,
 }
 
-/// A view's local light shadow maps ([`Renderer::render_light_shadow_maps`]): the depth faces, SurfaceLights'
-/// box moments and point and spot lights' warped moments.
-struct LightShadowMaps {
-	depth: wgpu::TextureView,
-	moments: Option<wgpu::TextureView>,
-	point_moments: Option<wgpu::TextureView>,
-}
-
 /// What a frame bind group gives the shader of local lights: a view's lights, their shadow maps
-/// (six layers each) and those maps' view-projections.
+/// (a layer a face) and those maps' view-projections.
 struct LightBindings<'a> {
 	lights: &'a wgpu::Buffer,
-	shadow_maps: &'a wgpu::TextureView,
-	shadow_moments: &'a wgpu::TextureView,
-	/// Point and spot lights' warped moments ([`Renderer::render_light_shadow_maps`])
+	/// Their shadow maps' warped moments ([`Renderer::render_light_shadow_maps`])
 	point_moments: &'a wgpu::TextureView,
 	shadow_matrices: &'a wgpu::Buffer,
 	/// Their voxels baked for the view ([`voxel_field`])
@@ -3645,19 +3632,11 @@ fn voxel_reach(range: f32) -> f32 {
 
 /// Shadow maps of local lights with Shadows: six faces around the light (its position, behind a
 /// SurfaceLight's face) for every shadowed light a view reaches, up to MAX_SHADOW_LIGHTS (each costs
-/// a pixel it reaches 16 compares). Studio shadows all of them (light-many: 24 in view, each over
-/// its own slab), so a SurfaceLight's faces get fewer texels the more lights there are: 1024 for up to 4, 512 for
-/// up to 16, 256 beyond, the same memory (the filter keeps its width in the light's view).
+/// a pixel it reaches four texels). Studio shadows all of them (light-many: 24 in view, each over
+/// its own slab), so past 16 lights their maps get fewer texels ([`point_shadow_side`]).
 const MAX_SHADOW_LIGHTS: usize = 64;
-fn light_shadow_size(lights: usize) -> u32 {
-	match lights {
-		0..=4 => 1024,
-		5..=16 => 512,
-		_ => 256,
-	}
-}
-/// How far a SurfaceLight's six faces see from their middle to a side (the tangent of 50°): past the 45° where the next face
-/// begins, so the filter taps around a face's edge stay on it.
+/// How far from its middle to a side (the tangent of 50°) a light's face takes casters ([`light_face_cone`]): past the 45° where the
+/// next face begins and the texels its Gaussian reaches there.
 const LIGHT_SHADOW_ACROSS: f32 = 1.191_753_6;
 
 /// How far a PointLight's six shadow faces see from their middle to a side: the tangent of 46.5°.
@@ -3667,13 +3646,13 @@ const LIGHT_SHADOW_ACROSS: f32 = 1.191_753_6;
 /// counts rounded to whole texels along the face's two axes, a texel as wide as it is 1 stud from the light ([`light_shadow_matrices_at`]).
 /// So all but 2 of the 105 rows of edges in the first fall on the right texel; with the texels 0.03 % wider or narrower a third of them do not. A
 /// SpotLight's one face of up to 120° sees exactly its Angle, with the same texels and rounding (lane-spot-shadow-texels-160, Angles 30, 60,
-/// 90 and 120).
+/// 90 and 120), and so does a SurfaceLight's from its point behind the face ([`SURFACE_SHADOW_BLUR`]).
 const POINT_SHADOW_ACROSS: f32 = 1.053_780_1;
 
-/// The texels a side of a PointLight's or SpotLight's map, by the light's size on the picture ([`light_shadow_side`])
+/// The texels a side of a light's map, by the light's size on the picture ([`light_shadow_side`])
 const POINT_SHADOW_SIDES: [u32; 3] = [384, 256, 128];
 
-/// The texels a side of a view's point and spot lights' moments, for `lights` shadowed lights: a map's most for up to 16, and past
+/// The texels a side of a view's lights' shadow maps, for `lights` shadowed lights: a map's most for up to 16, and past
 /// that the most of which as many lights take no more memory than 16 of those (226 MB).
 fn point_shadow_side(lights: usize) -> u32 {
 	let [most, .., least] = POINT_SHADOW_SIDES;
@@ -3682,28 +3661,23 @@ fn point_shadow_side(lights: usize) -> u32 {
 }
 
 /// Sets how far each of a view's shadowed lights' maps see ([`ShadowLight`] `across`) and returns the texels a side of them all. A
-/// point or spot light's maps are drawn at its own texel's width, a texel's edge on their middle, as wide as the array is: its moments lie
-/// in the middle [`point_shadow_side`] of them.
+/// light's maps are drawn at its own texel's width, a texel's edge on their middle, as wide as the array is.
 fn lay_out_light_shadows(lights: &mut [ShadowLight]) -> u32 {
-	let count = lights.len();
-	let surfaces = if lights.iter().any(|light| !light.point()) { light_shadow_size(count) } else { 0 };
-	let points = if lights.iter().any(ShadowLight::point) { point_shadow_side(count) } else { 0 };
-	let size = surfaces.max(points);
-	for light in lights.iter_mut().filter(|light| light.point()) {
-		light.side = light.side.min(points);
+	let size = point_shadow_side(lights.len());
+	for light in lights {
+		light.side = light.side.min(size);
 		light.across = 0.5 * size as f32 * light.texel();
 	}
 	size
 }
 
-/// The layers of a view's point and spot lights' moments: room for a power of two of lights of six faces, as the depth faces
+/// The layers of a view's lights' moments: room for a power of two of lights of six faces, as the depth faces
 /// (render_light_shadow_maps).
 fn point_moment_layers(lights: &[ShadowLight]) -> u32 {
-	let faces: u32 = lights.iter().filter(|light| light.point()).map(ShadowLight::faces).sum();
+	let faces: u32 = lights.iter().map(ShadowLight::faces).sum();
 	6 * faces.div_ceil(6).next_power_of_two()
 }
-/// A SurfaceLight's six faces' near plane, of the way from its shadow's point to the face (shadow_light;
-/// lights.wgsl `surface_light_shadow` reads its depth with it): just short of 1 / √3.
+/// A SurfaceLight's six faces' near plane, of the way from its shadow's point to the face (shadow_light): just short of 1 / √3.
 const SIX_FACES_NEAR: f32 = 0.99 / 1.732_050_8;
 /// From this distance to the camera surfaces take local light from the lights' voxels alone, which
 /// no part shadows (light-far; common.wgsl LOCAL_LIGHT_FAR_END): a light whose reach lies wholly
@@ -3774,25 +3748,23 @@ pub(crate) struct ShadowLight {
 	aim: Vec4,
 	near: f32,
 	face: f32,
-	/// A point or spot light's: the Range its moments' depth goes over (LightData extra.y; 0 for a
-	/// SurfaceLight)
+	/// What its moments' depth goes over: its Range (LightData extra.y), a SurfaceLight's from its origin
 	range: f32,
-	/// A point or spot light's: the texels a side of its own map ([`light_shadow_side`]; 0 for a SurfaceLight)
+	/// The texels a side of its own map ([`light_shadow_side`])
 	side: u32,
-	/// and how much wider than a PointLight's its Gaussian is ([`point_shadow_blur`])
+	/// How much wider than a PointLight's its Gaussian is ([`point_shadow_blur`])
 	blur: f32,
-	/// How far its maps see from their middle to a side, in the tangent of its faces (a point or spot light's:
-	/// [`lay_out_light_shadows`])
+	/// How far its maps see from their middle to a side, in the tangent of its faces ([`lay_out_light_shadows`])
 	across: f32,
 }
 
 impl ShadowLight {
-	/// The width of a point or spot light's texels, in the tangent of its faces
+	/// The width of its texels, in the tangent of its faces
 	fn texel(&self) -> f32 {
 		2.0 * if self.aim.w > 0.0 { self.aim.w } else { POINT_SHADOW_ACROSS } / self.side as f32
 	}
 
-	/// The sigma of a point or spot light's Gaussian, in its texels: 1.6, 2.25 and 2.775 measured for PointLights' maps of 128, 256 and
+	/// The sigma of its Gaussian, in its texels: 1.6, 2.25 and 2.775 measured for PointLights' maps of 128, 256 and
 	/// 384 texels ([`POINT_SHADOW_ACROSS`]), the root of a fiftieth of them
 	fn sigma(&self) -> f32 {
 		self.blur * (self.side as f32 / 50.0).sqrt()
@@ -3803,25 +3775,16 @@ impl ShadowLight {
 		(2.4 * self.sigma()).round() as u32
 	}
 
-	/// Whether it is a point or spot light: its shadow is read from the moments of [`Renderer::point_light_moments`]
-	fn point(&self) -> bool {
-		self.face <= 0.0
-	}
-
 	/// The faces its maps have: one aimed, or six about it
 	fn faces(&self) -> u32 {
 		if self.aim.w > 0.0 { 1 } else { 6 }
 	}
 
-	/// The plane behind which nothing casts its shadow (xyz its normal, w its offset: what is behind
-	/// has dot(p, xyz) + w < 0), for a SurfaceLight drawn with six faces; its aimed face's near plane
-	/// lies on the face instead.
-	fn clip_plane(&self) -> Option<Vec4> {
-		let direction = self.aim.truncate();
-		(self.face > 0.0 && self.aim.w <= 0.0).then(|| {
-			let centre = self.origin + direction * self.face;
-			Vec4::from((direction, -direction.dot(centre)))
-		})
+	/// The plane behind which nothing casts its shadow, from its origin (xyz its normal, w how far along it: what is behind
+	/// has dot(p, xyz) < w), for a SurfaceLight drawn with six faces; its aimed face's near plane lies on the face
+	/// instead. All 0 where there is none.
+	fn clip_plane(&self) -> Vec4 {
+		if self.face > 0.0 && self.aim.w <= 0.0 { Vec4::from((self.aim.truncate(), self.face)) } else { Vec4::ZERO }
 	}
 }
 
@@ -3869,19 +3832,15 @@ fn light_shadow_matrices_at(light: &ShadowLight) -> [Mat4; 6] {
 	light_shadow_matrices(light, false)
 }
 
-/// [`light_shadow_matrices_at`] as far out as the maps are read, by which a light's casters are chosen: a point or spot light's maps are drawn
-/// as wide as the array is ([`lay_out_light_shadows`]), beside a SurfaceLight's 2.7 times their own width, of which only their own texels
+/// [`light_shadow_matrices_at`] as far out as the maps are read, by which a light's casters are chosen: a light's maps are drawn
+/// as wide as the array is ([`lay_out_light_shadows`]), up to three times their own width, of which only their own texels
 /// and those its Gaussian reaches past them count.
 fn light_shadow_matrices_read(light: &ShadowLight) -> [Mat4; 6] {
-	if !light.point() {
-		return light_shadow_matrices_at(light);
-	}
 	let read = (0.5 * light.side as f32 + light.reach_texels() as f32 + 1.0) * light.texel();
 	light_shadow_matrices_at(&ShadowLight { across: light.across.min(read), ..*light })
 }
 
-/// [`light_shadow_matrices_at`] for places given from the light's own origin, as mesh.wgsl `vs_point_shadow` draws a point or
-/// spot light's casters.
+/// [`light_shadow_matrices_at`] for places given from the light's own origin, as mesh.wgsl `vs_point_shadow` draws its casters.
 fn light_shadow_matrices_about(light: &ShadowLight) -> [Mat4; 6] {
 	light_shadow_matrices(light, true)
 }
@@ -3893,13 +3852,11 @@ fn light_shadow_matrices(light: &ShadowLight, about: bool) -> [Mat4; 6] {
 	let face = |direction: Vec3, up: Vec3| {
 		let placed = Mat4::look_at_rh(light.origin, light.origin + direction, up);
 		let mut view = if about { Mat4::look_at_rh(Vec3::ZERO, direction, up) } else { placed };
-		// a point or spot light's place counts rounded to its texels along the face's two axes, not along its depth (POINT_SHADOW_ACROSS)
-		if light.point() {
-			let texel = light.texel();
-			for axis in 0..2 {
-				let rounded = (placed.w_axis[axis] / texel).round() * texel;
-				view.w_axis[axis] = if about { rounded - placed.w_axis[axis] } else { rounded };
-			}
+		// the light's place counts rounded to its texels along the face's two axes, not along its depth (POINT_SHADOW_ACROSS)
+		let texel = light.texel();
+		for axis in 0..2 {
+			let rounded = (placed.w_axis[axis] / texel).round() * texel;
+			view.w_axis[axis] = if about { rounded - placed.w_axis[axis] } else { rounded };
 		}
 		projection * view
 	};
@@ -3982,16 +3939,15 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 		// studs thick; 4.1 behind 8 x 2, 2 x 8 and 8 x 8 faces at 90, 4.0 at 180), no narrower than 10
 		// degrees: a narrower face's shadow is not nearly parallel (a Roblox client, 0.748: the sides of
 		// blocks before 8-100-stud faces of Angle 0 lit from the edge facing the light by as far into its
-		// shadow as that apex puts them, lights.wgsl `surface_light_shadow`; the depth its variance floor
-		// grows with, surface_light_through_width, takes the same 10 degrees)
+		// shadow as that apex puts them)
 		let angle = if light.angle > 120.0 { 90.0 } else { light.angle.max(10.0) };
 		apex = right[3].max(up[3]) / (angle * 0.5).to_radians().tan();
-		// up to 120 degrees what it lights lies in that frustum: one face aimed down it, a little wider
-		// for the filter's taps, keeps Studio's crisp narrow shadows (light-surface-apex-small: Angle 0-60,
-		// edges within a texel), where six 100-degree faces from an apex hundreds of studs back blurred
-		// them away (a cutscene's Angle-0 rim light, 489 studs back: 1.1-stud texels)
+		// up to 120 degrees what it lights lies in that frustum: one face aimed down it, exactly as wide
+		// (SURFACE_SHADOW_BLUR), keeps Studio's crisp narrow shadows (light-surface-apex-small: Angle 0-60), where six
+		// 100-degree faces from an apex hundreds of studs back blurred them away (a cutscene's Angle-0 rim light, 489
+		// studs back: 1.1-stud texels)
 		if light.angle <= 120.0 {
-			aim = (angle * 0.5).to_radians().tan() * 1.1;
+			aim = (angle * 0.5).to_radians().tan();
 		}
 	} else if light.kind == LightKind::Spot && light.angle <= 120.0 {
 		aim = (light.angle.max(1.0) * 0.5).to_radians().tan();
@@ -4017,7 +3973,7 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 		up,
 		shadow: [-1.0, if light.shadows { 1.0 } else { 0.0 }, apex, 0.0],
 		voxel_color: [voxel_color.x, voxel_color.y, voxel_color.z, voxel_reach(light.range.max(0.0))],
-		extra: [if light.placed { 0.0 } else { 1.0 }, light.range, aim, 0.0],
+		extra: [if light.placed { 0.0 } else { 1.0 }, light.range + apex, aim, 0.0],
 		blackout: [void.x, void.y, void.z, 0.0],
 	}
 }
@@ -4031,21 +3987,19 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 	// lies on the face, six faces cut it in the shadow pass (ShadowLight::clip_plane). What lies before
 	// the face is at least 1 / √3 of the way to it along the axis of the face it falls in, which is
 	// its depth there: six faces' near plane sits just short of that (a point light's at 0.05), where
-	// at 0.05 the depth of a board 75 studs out came back to within 0.007 studs alone, and the variance
-	// of its far side (lights.wgsl `surface_light_shadow`) flickered by 2 of 255
+	// at 0.05 the depth of a board 75 studs out came back to within 0.007 studs alone
 	let aim = light.extra[2];
 	let near = if aim > 0.0 { light.shadow[2].max(0.05) } else { (light.shadow[2] * SIX_FACES_NEAR).max(0.05) };
-	let point = light.position[3] < 1.5;
 	ShadowLight {
 		origin,
 		reach: light.color[3] + light.shadow[2],
 		aim: Vec4::from((direction, aim)),
 		near,
 		face: light.shadow[2],
-		range: if point { light.extra[1].max(light.color[3]) } else { 0.0 },
-		side: if point { POINT_SHADOW_SIDES[0] } else { 0 },
-		blur: if point { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) } else { 0.0 },
-		across: if aim > 0.0 { aim } else { LIGHT_SHADOW_ACROSS },
+		range: light.extra[1].max(light.color[3] + light.shadow[2]),
+		side: POINT_SHADOW_SIDES[0],
+		blur: if light.position[3] > 1.5 { SURFACE_SHADOW_BLUR } else { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) },
+		across: if aim > 0.0 { aim } else { POINT_SHADOW_ACROSS },
 	}
 }
 
@@ -4102,7 +4056,16 @@ fn point_shadow_blur(spot: bool, cos_half: f32) -> f32 {
 	WIDE[index] + (WIDE[index + 1] - WIDE[index]) * (at - index as f32).min(1.0)
 }
 
-/// A shadowed light's grazing darkening (mesh.wgsl `light_graze`) goes by the longest Range of the
+/// How much wider than a PointLight's the Gaussian of a SurfaceLight's shadow is ([`ShadowLight::sigma`]): 0.55 texels of its 384.
+///
+/// Its map is a SpotLight's from its point behind the face, over exactly its Angle, that point rounded to whole texels as a
+/// SpotLight's place is ([`POINT_SHADOW_ACROSS`]), the depth over its Range from there, with the same warp, bleeding and least variance.
+/// Worked out so for the floors and blocks of four of the scene board's lamps (studio-automation, Studio 0.751;
+/// lights/surface-shadows-True, -fuzz-30 and -fuzz-35, pairs/single-light-night-surface: Angles 90 to 113), the share of the light round
+/// the shadows' edges comes out within 0.011 to 0.032 rms, with 256 or 512 texels 0.05 to 0.1, with twice or half that Gaussian 0.04 to 0.08.
+const SURFACE_SHADOW_BLUR: f32 = 0.2;
+
+/// What a shadowed light's own shadow darkens (lights.wgsl `point_light_shadow`) goes by the longest Range of the
 /// shadowed lights at its very position (light-graze-pairs: a shadowed PointLight of Range 25 darkens
 /// a grazed floor to 0.91 22 studs out alone, beside a shadowed one of Range 25 or an unshadowed one of
 /// Range 42 alike, to 0.97 beside a shadowed one of Range 40 on the same part, as the rule at Range 40
@@ -4117,7 +4080,7 @@ fn shared_graze_ranges(lights: &mut [LightData]) {
 		}
 		let here = at(&lights[index]);
 		let range = lights.iter().filter(|other| other.shadow[1] > 0.0 && at(other).distance(here) < 0.01).map(|other| other.color[3]).fold(lights[index].color[3], f32::max);
-		lights[index].extra[1] = range;
+		lights[index].extra[1] = range + lights[index].shadow[2];
 	}
 }
 
@@ -4325,30 +4288,6 @@ impl Renderer {
 				view_formats: &[],
 			})
 			.create_view(&Default::default());
-		let empty_light_shadows = device
-			.create_texture(&wgpu::TextureDescriptor {
-				label: Some("no light shadows"),
-				size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-				mip_level_count: 1,
-				sample_count: 1,
-				dimension: wgpu::TextureDimension::D2,
-				format: SHADOW_FORMAT,
-				usage: wgpu::TextureUsages::TEXTURE_BINDING,
-				view_formats: &[],
-			})
-			.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-		let empty_light_moments = device
-			.create_texture(&wgpu::TextureDescriptor {
-				label: Some("no light moments"),
-				size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-				mip_level_count: 1,
-				sample_count: 1,
-				dimension: wgpu::TextureDimension::D2,
-				format: SUN_MOMENTS_FORMAT,
-				usage: wgpu::TextureUsages::TEXTURE_BINDING,
-				view_formats: &[],
-			})
-			.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 		let empty_point_moments = device
 			.create_texture(&wgpu::TextureDescriptor {
 				label: Some("no point light moments"),
@@ -4410,8 +4349,6 @@ impl Renderer {
 			brdf_lut: brdf_texture.create_view(&Default::default()),
 			empty_shadow,
 			empty_moments,
-			empty_light_shadows,
-			empty_light_moments,
 			empty_point_moments,
 			no_light_matrices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
 				label: Some("no light shadow matrices"),
@@ -4581,15 +4518,11 @@ impl Renderer {
 		}
 		let samples = if samples == 2 && !self.two_samples { 4 } else { samples };
 		let keys = [
-			Key::Shadow,
-			Key::LightShadow,
 			Key::SunDepth,
 			Key::SunDepthFront,
 			Key::SunMoments,
 			Key::SunMomentsArray,
 			Key::SunBlur,
-			Key::SurfaceShadowRows,
-			Key::SurfaceShadowCols,
 			Key::AoResolve,
 			Key::AoFirstSample,
 			Key::AoHalf,
@@ -8275,10 +8208,10 @@ impl Renderer {
 	/// below the shadow cut in Transparency (light-shadows, light-transparency), and of them only what reaches the
 	/// light's sphere and the face's view.
 	#[allow(clippy::too_many_arguments)]
-	fn render_light_shadow_maps(&self, prepared: &Prepared, lights: &[ShadowLight], size: u32, groups: &residency::ViewGroups, lease: &reuse::Lease, profile: &profile::Profile, encoder: &mut wgpu::CommandEncoder, publish: &mut Vec<PendingShadows>, kept: Option<&kept_shadows::Frame<'_>>) -> LightShadowMaps {
+	fn render_light_shadow_maps(&self, prepared: &Prepared, lights: &[ShadowLight], size: u32, groups: &residency::ViewGroups, lease: &reuse::Lease, profile: &profile::Profile, encoder: &mut wgpu::CommandEncoder, publish: &mut Vec<PendingShadows>, kept: Option<&kept_shadows::Frame<'_>>) -> wgpu::TextureView {
 		let key = shadow_reuse::local_key(lights, size);
 		if prepared.immutable && kept.is_none() && let Some(maps) = self.shadows.get(prepared.casters(), &key, &self.reuse) {
-			let found = LightShadowMaps { depth: maps.view.clone(), moments: maps.moments.clone(), point_moments: maps.point_moments.clone() };
+			let found = maps.view.clone();
 			lease.hold(maps);
 			return found;
 		}
@@ -8287,7 +8220,6 @@ impl Renderer {
 			return self.render_split_light_shadows(prepared, lights, size, groups, lease, profile, encoder, frame);
 		}
 		let keep = prepared.immutable && kept.is_none() && self.shadows.repeated(prepared.casters(), &key);
-		let matrices: Vec<Mat4> = lights.iter().flat_map(light_shadow_matrices_at).collect();
 		let read: Vec<Mat4> = lights.iter().flat_map(light_shadow_matrices_read).collect();
 		// room for a power of two of lights: a clip whose lights come and go draws into a few arrays
 		// kept between its frames, not one per count (a barrage clip kept nine, 567 MB; the faces past
@@ -8304,17 +8236,12 @@ impl Renderer {
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 			view_formats: &[],
 		};
-		// maps the cache keeps are its alone; the rest are this frame's scratch. Point and spot lights read
-		// their moments alone (point_light_moments): without a SurfaceLight the cache keeps no depth
-		let keep_depth = keep && lights.iter().any(|light| light.face > 0.0);
 		// a live frame's: the maps kept from the frame before, the lights whose casters and projection held not drawn
-		// again (kept_shadows)
-		let moment_layers: u32 = lights.iter().filter(|shadow| shadow.face > 0.0).map(|shadow| if shadow.aim.w > 0.0 { 1 } else { 6 }).sum();
+		// again (kept_shadows). Surfaces read the moments alone (point_light_moments): the cache keeps no depth
 		let point_shape = (point_moment_layers(lights), point_shadow_side(lights.len()));
-		let mut using = kept.map(|frame| frame.lights(&self.gpu.device, prepared.casters(), lights, size, layers, (moment_layers, SUN_MOMENTS_FORMAT), point_shape, SHADOW_FORMAT));
+		let mut using = kept.map(|frame| frame.lights(&self.gpu.device, prepared.casters(), lights, size, layers, point_shape, SHADOW_FORMAT));
 		let texture = match &using {
 			Some(using) => using.depth.clone(),
-			None if keep_depth => lease.kept(&desc),
 			None => lease.scratch(&desc),
 		};
 		let no_lights = self.no_light_bindings(prepared);
@@ -8324,7 +8251,7 @@ impl Renderer {
 		let mut drawn = vec![false; lights.len() * 6];
 		let mut single: Vec<&DrawItem> = Vec::new();
 		let mut double: Vec<&DrawItem> = Vec::new();
-		for (light_index, (shadow, face_matrices)) in lights.iter().zip(matrices.chunks(6)).enumerate() {
+		for (light_index, shadow) in lights.iter().enumerate() {
 			if let Some(using) = &using
 				&& !using.dirty[light_index]
 			{
@@ -8332,9 +8259,8 @@ impl Renderer {
 				continue;
 			}
 			let (origin, reach, aimed) = (shadow.origin, shadow.reach, shadow.aim.w > 0.0);
-			let point = shadow.face <= 0.0;
-			let clip_plane = shadow.clip_plane();
-			let origin_matrices = point.then(|| light_shadow_matrices_about(shadow));
+			// its faces are drawn about it (mesh.wgsl vs_point_shadow)
+			let origin_matrices = light_shadow_matrices_about(shadow);
 			let casters: Vec<&DrawItem> = prepared
 				.casters()
 				.draws
@@ -8380,8 +8306,8 @@ impl Renderer {
 				}
 				let face_decals: Vec<&DrawItem> = decals.iter().copied().filter(|draw| draw.in_frustum(&frustum) && in_face(draw)).collect();
 				let any_caster = !(single.is_empty() && double.is_empty() && cut_single.is_empty() && cut_double.is_empty() && face_decals.is_empty());
-				// Point and spot lights never read depth directly; an empty face takes empty moments without a depth clear pass.
-				if point && !any_caster {
+				// an empty face takes empty moments without a depth clear pass
+				if !any_caster {
 					continue;
 				}
 				let layer = (light_index * 6 + face) as u32;
@@ -8393,16 +8319,10 @@ impl Renderer {
 					..Default::default()
 				});
 				let mut frame = self.frame_uniform(None, 1, 1, 0);
-				frame.shadow_view_proj = face_matrices[face].to_cols_array_2d();
-				// a SurfaceLight's six faces: the plane behind which nothing casts (mesh.wgsl fs_shadow_clip)
-				if let Some(plane) = clip_plane {
-					frame.camera_position = plane.into();
-				}
-				// a point or spot light's faces are drawn about it (mesh.wgsl vs_point_shadow)
-				if let Some(ref origin_mats) = origin_matrices {
-					frame.shadow_view_proj = origin_mats[face].to_cols_array_2d();
-					frame.camera_position = [origin.x, origin.y, origin.z, 1.0];
-				}
+				frame.shadow_view_proj = origin_matrices[face].to_cols_array_2d();
+				frame.camera_position = [origin.x, origin.y, origin.z, 1.0];
+				// a SurfaceLight's six faces: the plane behind which nothing casts (mesh.wgsl `behind_light_face`)
+				frame.sun_direction = shadow.clip_plane().into();
 				let frame_buffer = lease.buffer("light shadow frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
 				let bind_group = self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views());
 				let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -8416,23 +8336,13 @@ impl Renderer {
 					timestamp_writes: profile.pass("light shadow"),
 					occlusion_query_set: None,
 				});
-				if !any_caster {
-					continue;
-				}
 				drawn[light_index * 6 + face] = true;
 				pass.set_bind_group(0, &bind_group, &[]);
-				let clipped = clip_plane.is_some();
 				for (double_sided, sided) in [(false, &single), (true, &double)] {
 					if sided.is_empty() {
 						continue;
 					}
-					pass.set_pipeline(if point {
-						&self.pipelines.point_shadow(&self.gpu.device)[double_sided as usize]
-					} else if clipped {
-						self.pipelines.light_shadow_clip(&self.gpu.device)[double_sided as usize]
-					} else {
-						self.pipelines.get(if double_sided { Key::Shadow } else { Key::LightShadow })
-					});
+					pass.set_pipeline(&self.pipelines.point_shadow(&self.gpu.device)[double_sided as usize]);
 					let mut runs = runs::Runs::new(1);
 					for &draw in sided {
 						runs.draw(&mut pass, &draw.mesh.vertex_buffer, &draw.mesh.index_buffer, draw.indices.clone(), draw.instance, None);
@@ -8440,7 +8350,7 @@ impl Renderer {
 					runs.finish(&mut pass);
 				}
 				if !cut_single.is_empty() || !cut_double.is_empty() {
-					let pipelines = if point { &self.pipelines.point_shadow(&self.gpu.device)[..] } else { &self.pipelines.shadow_cutout(&self.gpu.device)[..] };
+					let pipelines = self.pipelines.point_shadow(&self.gpu.device);
 					for (pipeline, list) in [(&pipelines[2], &cut_single), (&pipelines[3], &cut_double)] {
 						if list.is_empty() {
 							continue;
@@ -8453,131 +8363,10 @@ impl Renderer {
 						runs.finish(&mut pass);
 					}
 				}
-				self.draw_decal_shadows(&mut pass, groups, face_decals.into_iter(), pipelines::DecalShadowPass::local(point));
+				self.draw_decal_shadows(&mut pass, groups, face_decals.into_iter(), pipelines::DecalShadowPass::Light);
 			}
 		}
 		let view = texture.create_view(&wgpu::TextureViewDescriptor { label: Some("light shadow maps"), dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-		let (moments_view, moments_texture, moments_bytes) = if moment_layers > 0 {
-			let moments_desc = wgpu::TextureDescriptor {
-				label: Some("surface shadow moments"),
-				size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: moment_layers },
-				mip_level_count: 1,
-				sample_count: 1,
-				dimension: wgpu::TextureDimension::D2,
-				format: SUN_MOMENTS_FORMAT,
-				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-				view_formats: &[],
-			};
-			let moments_tex = match using.as_ref().and_then(|using| using.moments.clone()) {
-				Some(kept) => kept,
-				None if keep => lease.kept(&moments_desc),
-				None => lease.scratch(&moments_desc),
-			};
-			let rows_desc = wgpu::TextureDescriptor {
-				label: Some("surface shadow rows"),
-				size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-				mip_level_count: 1,
-				sample_count: 1,
-				dimension: wgpu::TextureDimension::D2,
-				format: SUN_MOMENTS_FORMAT,
-				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-				view_formats: &[],
-			};
-			let rows_tex = lease.scratch(&rows_desc);
-			let rows_view = rows_tex.create_view(&Default::default());
-			let reach = (4.0 * size as f32 / 1024.0).round().max(1.0);
-			let device = &self.gpu.device;
-			let mut next_moment_layer = 0u32;
-			for (light_index, shadow) in lights.iter().enumerate() {
-				if shadow.face <= 0.0 {
-					continue;
-				}
-				let aimed = shadow.aim.w > 0.0;
-				let near = shadow.near;
-				let far = shadow.reach.max(near + 0.1);
-				let face_count = if aimed { 1 } else { 6 };
-				// (a kept light's moments are as the frame before left them)
-				if using.as_ref().is_some_and(|using| !using.dirty[light_index]) {
-					next_moment_layer += face_count as u32;
-					continue;
-				}
-				for face in 0..face_count {
-					let layer = (light_index * 6 + face) as u32;
-					let moment_layer = next_moment_layer;
-					next_moment_layer += 1;
-					let uniform = SunBlurUniform {
-						params: [near, far, reach, layer as f32],
-						depth: [0.0; 4],
-						region: [size as f32, 0.0, 0.0, 0.0],
-						place: [0.0; 4],
-						weights: [[0.0; 4]; 4],
-					};
-					let uniform_buffer = lease.buffer("surface shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
-					let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-						label: Some("surface shadow rows"),
-						layout: &self.pipelines.surface_shadow_rows_layout,
-						entries: &[
-							wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-							wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
-						],
-					});
-					{
-						let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-							label: Some("surface shadow rows"),
-							color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-								view: &rows_view,
-								depth_slice: None,
-								resolve_target: None,
-								ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-							})],
-							depth_stencil_attachment: None,
-							timestamp_writes: profile.pass("surface shadow rows"),
-							occlusion_query_set: None,
-						});
-						pass.set_pipeline(self.pipelines.get(Key::SurfaceShadowRows));
-						pass.set_bind_group(0, &rows_group, &[]);
-						pass.draw(0..3, 0..1);
-					}
-					let cols_target = moments_tex.create_view(&wgpu::TextureViewDescriptor {
-						label: Some("surface shadow moments layer"),
-						dimension: Some(wgpu::TextureViewDimension::D2),
-						base_array_layer: moment_layer,
-						array_layer_count: Some(1),
-						..Default::default()
-					});
-					let cols_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-						label: Some("surface shadow cols"),
-						layout: &self.pipelines.sun_blur_layout,
-						entries: &[
-							wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-							wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&rows_view) },
-						],
-					});
-					{
-						let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-							label: Some("surface shadow cols"),
-							color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-								view: &cols_target,
-								depth_slice: None,
-								resolve_target: None,
-								ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-							})],
-							depth_stencil_attachment: None,
-							timestamp_writes: profile.pass("surface shadow cols"),
-							occlusion_query_set: None,
-						});
-						pass.set_pipeline(self.pipelines.get(Key::SurfaceShadowCols));
-						pass.set_bind_group(0, &cols_group, &[]);
-						pass.draw(0..3, 0..1);
-					}
-				}
-			}
-			let m_view = moments_tex.create_view(&wgpu::TextureViewDescriptor { label: Some("surface shadow moments"), dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-			let m_bytes = size as u64 * size as u64 * moment_layers as u64 * SUN_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64;
-			(Some(m_view), Some(moments_tex), m_bytes)
-		} else {
-			(None, None, 0)
-		};
 		let (point_view, point_texture, point_bytes) = match using.as_mut() {
 			Some(using) => self.point_light_moments(lights, &drawn, &view, size, keep, lease, profile, encoder, Some((&using.dirty, &mut using.points)), None),
 			None => self.point_light_moments(lights, &drawn, &view, size, keep, lease, profile, encoder, None, None),
@@ -8586,15 +8375,13 @@ impl Renderer {
 			frame.lights_done(using, &drawn);
 		}
 		if keep {
-			let depth_bytes = if keep_depth { size as u64 * size as u64 * layers as u64 * SHADOW_FORMAT.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap() as u64 } else { 0 };
-			let kept_view = if keep_depth { view.clone() } else { self.defaults.empty_light_shadows.clone() };
-			let maps = shadow_reuse::Maps { view: kept_view, moments: moments_view.clone(), point_moments: point_view.clone(), places: Vec::new(), bytes: depth_bytes + moments_bytes + point_bytes };
-			publish.push(PendingShadows { key, maps, textures: keep_depth.then_some(texture).into_iter().chain(moments_texture).chain(point_texture).collect() });
+			let maps = shadow_reuse::Maps { view: point_view.clone(), places: Vec::new(), bytes: point_bytes };
+			publish.push(PendingShadows { key, maps, textures: vec![point_texture] });
 		}
-		LightShadowMaps { depth: view, moments: moments_view, point_moments: point_view }
+		point_view
 	}
 
-	/// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): a layer for each of their faces
+	/// The lights' shadow moments (lights.wgsl `point_light_shadow`): a layer for each of their faces
 	/// ([`point_moment_layers`]), a texel for each of the middle [`point_shadow_side`] of the depth faces' (14 MB for six
 	/// while there are 16 lights at most), each light's blurred with its Gaussian ([`ShadowLight::sigma`]). Runs in one fused
 	/// shared-memory compute pass over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports
@@ -8610,7 +8397,7 @@ impl Renderer {
 	/// `faces`: with the static casters kept apart, what each light's face (by layer) takes again
 	/// (kept_shadows::FaceMoments); it then decides alone.
 	#[allow(clippy::too_many_arguments)]
-	fn point_light_moments(&self, lights: &[ShadowLight], drawn: &[bool], maps: &wgpu::TextureView, size: u32, keep: bool, lease: &reuse::Lease, profile: &profile::Profile, encoder: &mut wgpu::CommandEncoder, mut kept: Option<(&[bool], &mut Option<wgpu::Texture>)>, faces: Option<&[kept_shadows::FaceMoments]>) -> (Option<wgpu::TextureView>, Option<wgpu::Texture>, u64) {
+	fn point_light_moments(&self, lights: &[ShadowLight], drawn: &[bool], maps: &wgpu::TextureView, size: u32, keep: bool, lease: &reuse::Lease, profile: &profile::Profile, encoder: &mut wgpu::CommandEncoder, mut kept: Option<(&[bool], &mut Option<wgpu::Texture>)>, faces: Option<&[kept_shadows::FaceMoments]>) -> (wgpu::TextureView, wgpu::Texture, u64) {
 		#[repr(C)]
 		#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 		struct PointShadowFace {
@@ -8618,12 +8405,9 @@ impl Renderer {
 			layers: [u32; 4],
 			tile: [u32; 4],
 		}
-		if !lights.iter().any(ShadowLight::point) {
-			return (None, None, 0);
-		}
 		let moment_size = point_shadow_side(lights.len());
 		let layers = point_moment_layers(lights);
-		let use_compute = self.gpu.supports_point_moments_storage() && lights.iter().filter(|light| light.point()).all(|light| light.reach_texels() <= POINT_SHADOW_MAX_REACH);
+		let use_compute = self.gpu.supports_point_moments_storage() && lights.iter().all(|light| light.reach_texels() <= POINT_SHADOW_MAX_REACH);
 		let desc = |label, width, height, layers, usage| wgpu::TextureDescriptor {
 			label: Some(label),
 			size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
@@ -8664,7 +8448,7 @@ impl Renderer {
 			let mut empty_faces = Vec::new();
 			let mut tile_faces = Vec::new();
 			let mut layer = 0u32;
-			for (light_index, light) in lights.iter().enumerate().filter(|(_, light)| light.point()) {
+			for (light_index, light) in lights.iter().enumerate() {
 				let far = light.reach.max(light.near + 0.1);
 				for face in 0..light.faces() {
 					let entry = PointShadowFace {
@@ -8700,7 +8484,7 @@ impl Renderer {
 			let tile_group = (!tile_faces.is_empty()).then(|| bind(&tile_faces, "point shadow tiles"));
 			if faces.is_some() && drawn_group.is_none() && empty_group.is_none() && tile_group.is_none() {
 				let bytes = moment_size as u64 * moment_size as u64 * layers as u64 * pipelines::POINT_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64;
-				return (Some(view), Some(moments), bytes);
+				return (view, moments, bytes);
 			}
 			let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
 				label: Some("point shadow moments"),
@@ -8726,7 +8510,7 @@ impl Renderer {
 			let rows_view = rows.create_view(&Default::default());
 			let passes = self.pipelines.point_shadow_blur(device);
 			let mut layer = 0u32;
-			for (light_index, light) in lights.iter().enumerate().filter(|(_, light)| light.point()) {
+			for (light_index, light) in lights.iter().enumerate() {
 				for face in 0..light.faces() {
 					// (the tiles taken as the whole face: these passes draw faces whole)
 					if taken(light_index, face as usize).is_none() {
@@ -8743,7 +8527,7 @@ impl Renderer {
 					let uniform_buffer = lease.buffer("point shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 					let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 						label: Some("point shadow rows"),
-						layout: &self.pipelines.surface_shadow_rows_layout,
+						layout: &self.pipelines.depth_layers_layout,
 						entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }, wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(maps) }],
 					});
 					let target = moments.create_view(&wgpu::TextureViewDescriptor { label: Some("point shadow moments layer"), dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default() });
@@ -8777,7 +8561,7 @@ impl Renderer {
 			}
 		}
 		let bytes = moment_size as u64 * moment_size as u64 * layers as u64 * pipelines::POINT_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64;
-		(Some(view), Some(moments), bytes)
+		(view, moments, bytes)
 	}
 
 	/// The draws among `casters` whose colour map's alpha cuts their shadow, each with its material's
@@ -9044,7 +8828,7 @@ impl Renderer {
 			}
 		}
 		if keep {
-			publish.push(PendingShadows { key, maps: shadow_reuse::Maps { view: atlas.clone(), moments: None, point_moments: None, places: places.clone(), bytes: width as u64 * height as u64 * SUN_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64 }, textures: vec![atlas_texture] });
+			publish.push(PendingShadows { key, maps: shadow_reuse::Maps { view: atlas.clone(), places: places.clone(), bytes: width as u64 * height as u64 * SUN_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64 }, textures: vec![atlas_texture] });
 		}
 		if let (Some(frame), Some(using)) = (kept, using) {
 			frame.sun_done(using);
@@ -9264,7 +9048,7 @@ impl Renderer {
 				let blur_buffer = indirect_scene.write_sun_blur_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&blur));
 				moments_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
 					label: Some("sun moments array"),
-					layout: &self.pipelines.surface_shadow_rows_layout,
+					layout: &self.pipelines.depth_layers_layout,
 					entries: &[
 						wgpu::BindGroupEntry { binding: 0, resource: blur_buffer.as_entire_binding() },
 						wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_array_view) },
@@ -9428,8 +9212,6 @@ impl Renderer {
 				key: plan.key,
 				maps: shadow_reuse::Maps {
 					view: atlas.clone(),
-					moments: None,
-					point_moments: None,
 					places: plan.places.clone(),
 					bytes: width as u64 * height as u64 * SUN_MOMENTS_FORMAT.block_copy_size(None).unwrap() as u64,
 				},
@@ -9463,7 +9245,7 @@ impl Renderer {
 
 	/// Local light bindings for passes that shade nothing.
 	fn no_light_bindings<'a>(&'a self, prepared: &'a Prepared) -> LightBindings<'a> {
-		LightBindings { lights: &prepared.no_lights, shadow_maps: &self.defaults.empty_light_shadows, shadow_moments: &self.defaults.empty_light_moments, point_moments: &self.defaults.empty_point_moments, shadow_matrices: &self.defaults.no_light_matrices, voxel_field: &self.defaults.no_voxel_field, clusters: &self.defaults.no_light_clusters }
+		LightBindings { lights: &prepared.no_lights, point_moments: &self.defaults.empty_point_moments, shadow_matrices: &self.defaults.no_light_matrices, voxel_field: &self.defaults.no_voxel_field, clusters: &self.defaults.no_light_clusters }
 	}
 
 	/// The views of a frame without the sun's shadow, a depth copy, occlusion or glass.
@@ -9498,7 +9280,6 @@ impl Renderer {
 				wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(surface_albedo_view) },
 				wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(surface_normal_view) },
 				wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&self.defaults.wang_index.view) },
-				wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(lights.shadow_maps) },
 				wgpu::BindGroupEntry { binding: 14, resource: lights.shadow_matrices.as_entire_binding() },
 				wgpu::BindGroupEntry {
 					binding: 15,
@@ -9509,7 +9290,6 @@ impl Renderer {
 				wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&prepared.environment.faded) },
 				wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(lights.voxel_field) },
 				wgpu::BindGroupEntry { binding: 20, resource: lights.clusters.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(lights.shadow_moments) },
 				wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(lights.point_moments) },
 				// (a placeholder array where no part has a detail normal map: never read)
 				wgpu::BindGroupEntry {
@@ -9659,23 +9439,19 @@ impl Renderer {
 		// order, an orbit around a lit place drew every light's six faces again every frame
 		shadowed.sort_by_key(|&index| places[index]);
 		let mut shadow_lights: Vec<ShadowLight> = Vec::with_capacity(shadowed.len());
-		let (mut surface_moment_layer, mut point_moment_layer) = (0u32, 0u32);
+		let mut moment_layer = 0u32;
 		for index in shadowed {
 			let light = &mut lights[index];
 			light.shadow[0] = (shadow_lights.len() * 6) as f32;
 			// from behind a SurfaceLight's face (light_data)
 			let mut sl = shadow_light(light);
+			// (a SurfaceLight's keeps the most: not measured for one small on the picture)
 			if light.position[3] < 1.5 {
 				sl.side = light_shadow_side(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(sl.origin), camera.fov);
 			}
-			if sl.face > 0.0 {
-				light.extra[3] = surface_moment_layer as f32;
-				surface_moment_layer += sl.faces();
-			} else {
-				// render_light_shadow_maps' point light moments, a layer a face in this order
-				light.extra[3] = point_moment_layer as f32;
-				point_moment_layer += sl.faces();
-			}
+			// render_light_shadow_maps' moments, a layer a face in this order
+			light.extra[3] = moment_layer as f32;
+			moment_layer += sl.faces();
 			shadow_lights.push(sl);
 		}
 		let shadow_size = lay_out_light_shadows(&mut shadow_lights);
@@ -10114,9 +9890,7 @@ impl Renderer {
 		spans.mark("voxels");
 		let light_bindings = LightBindings {
 			lights: lights_buffer.as_ref().unwrap_or(&prepared.no_lights),
-			shadow_maps: shadow_maps.as_ref().map(|maps| &maps.depth).unwrap_or(&self.defaults.empty_light_shadows),
-			shadow_moments: shadow_maps.as_ref().and_then(|maps| maps.moments.as_ref()).unwrap_or(&self.defaults.empty_light_moments),
-			point_moments: shadow_maps.as_ref().and_then(|maps| maps.point_moments.as_ref()).unwrap_or(&self.defaults.empty_point_moments),
+			point_moments: shadow_maps.as_ref().unwrap_or(&self.defaults.empty_point_moments),
 			shadow_matrices: shadow_matrices_buffer.as_ref().unwrap_or(&self.defaults.no_light_matrices),
 			voxel_field: baked.as_ref().unwrap_or(&self.defaults.no_voxel_field),
 			clusters: clusters_buffer.as_ref().unwrap_or(&self.defaults.no_light_clusters),
@@ -14549,7 +14323,7 @@ mod surface_light_shadow_tests {
 		let (lit, shadowed) = (back(false), back(true));
 		assert!(lit > 50.0 && shadowed < 0.1 * lit, "the board's far side: {shadowed} with Shadows, {lit} without");
 		// a wide face lets light through what is thin along its shadow's depth (lights.wgsl
-		// `surface_light_through`): the far side of a board 0.5 studs thick 10 studs before a 40-stud face
+		// `POINT_SHADOW_FLOOR`): the far side of a board 0.5 studs thick 10 studs before a 40-stud face
 		// of Angle 0 keeps most of the light, one 6 studs thick none (the client: 0.25-21 stud boards before
 		// faces of 8-214 studs)
 		let wide = |thickness: f32, shadows: bool| {
@@ -14559,7 +14333,7 @@ mod surface_light_shadow_tests {
 		};
 		let (lit, thin, thick) = (wide(0.5, false), wide(0.5, true), wide(6.0, true));
 		assert!(lit > 50.0 && thin > 0.85 * lit && thin < lit && thick < 0.05 * lit, "a wide face's board, 0.5 and 6 studs thick: {thin} and {thick} with Shadows, {lit} without");
-		// the variance near what casts (lights.wgsl `surface_light_shadow`; the client, 0.748): an 8-stud face
+		// the variance near what casts (lights.wgsl `point_light_shadow`; the client, 0.748): an 8-stud face
 		// of Angle 0 lights the side of a board 1.28 studs thick 2 studs before it whole (r-object's filter had
 		// dimmed it to 0.6 at its far edge), and a 25-stud face the side of a 7.5-stud block 6.25 studs before
 		// it from the edge facing the light only: 0.3 studs from that edge most of the light, 6 studs in none
@@ -15897,7 +15671,7 @@ mod pipeline_tests {
 		for key in [Key::Opaque(samples, false), Key::Sky(samples), Key::Resolve] {
 			assert!(keys.contains(&key), "{key:?} is not among {keys:?}");
 		}
-		for key in [Key::Opaque(samples, true), Key::Transparent(samples, false), Key::Glass(samples, false), Key::Decal(samples, false), Key::Shadow, Key::LightShadow, Key::SunDepth, Key::SceneDepth(false), Key::OpaqueShare(false)] {
+		for key in [Key::Opaque(samples, true), Key::Transparent(samples, false), Key::Glass(samples, false), Key::Decal(samples, false), Key::SunDepth, Key::SceneDepth(false), Key::OpaqueShare(false)] {
 			assert!(!keys.contains(&key), "{key:?} was made for a plate: {keys:?}");
 		}
 		assert!(keys.len() <= 20, "{} pipelines for a plate: {keys:?}", keys.len());

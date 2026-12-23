@@ -1,4 +1,4 @@
-// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`), fused into one streaming
+// The local lights' shadow moments (lights.wgsl `point_light_shadow`), fused into one streaming
 // compute pass over all faces in parallel using workgroup shared memory: each workgroup walks down a
 // 32x64 moment tile four moment rows at a time, warping each moment texel's depth
 // once into a small row buffer, blurring the row with the face's Gaussian into a 24-row ring

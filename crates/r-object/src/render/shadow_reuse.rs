@@ -22,12 +22,8 @@ const KEPT_MAPS: usize = 8;
 
 #[derive(Clone)]
 pub(super) struct Maps {
+	/// The sun's atlas, or the local lights' warped moments (`light_point_moments`)
 	pub view: wgpu::TextureView,
-	/// Pre-filtered SurfaceLight shadow moments (`light_shadow_moments`), when a local-light cache entry
-	/// holds at least one shadowed SurfaceLight
-	pub moments: Option<wgpu::TextureView>,
-	/// Point and spot lights' warped moments (`light_point_moments`), when it holds one
-	pub point_moments: Option<wgpu::TextureView>,
 	/// The sun's atlas: where it holds each cascade (none for a local light's maps)
 	pub places: Vec<super::SunPlace>,
 	pub bytes: u64,

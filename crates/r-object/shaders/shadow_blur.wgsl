@@ -92,60 +92,7 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return sum / weights;
 }
 
-// Separable box pre-filter for SurfaceLight variance shadow maps (lights.wgsl `surface_light_shadow`):
-// turns the 2D (2*reach+2)^2 per-pixel loop into 2 passes of 2*reach+1 taps once per rendered shadow
-// face, storing (E[d - near], E[(d - near)^2], min(d), max(d)). Reuses `SunBlur`:
-//   params = (near, far, reach, layer)
-//   region = (size, 0, 0, 0)
-@fragment
-fn fs_surface_shadow_rows(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let texel = vec2<i32>(floor(input.clip.xy));
-	let last = i32(blur.region.x) - 1;
-	let reach = i32(blur.params.z);
-	let layer = i32(blur.params.w);
-	let near = blur.params.x;
-	let far = blur.params.y;
-	let far_near = far * near;
-	let far_minus_near = far - near;
-	var sum = 0.0;
-	var sum_sq = 0.0;
-	var d_min = 1e30;
-	var d_max = -1e30;
-	for (var offset = -reach; offset <= reach; offset++) {
-		let stored = textureLoad(light_depth_array, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), layer, 0);
-		let d = far_near / (far - stored * far_minus_near);
-		let ds = d - near;
-		sum += ds;
-		sum_sq += ds * ds;
-		d_min = min(d_min, d);
-		d_max = max(d_max, d);
-	}
-	let inv = 1.0 / f32(2 * reach + 1);
-	return vec4<f32>(sum * inv, sum_sq * inv, d_min, d_max);
-}
-
-@fragment
-fn fs_surface_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let texel = vec2<i32>(floor(input.clip.xy));
-	let last = i32(blur.region.x) - 1;
-	let reach = i32(blur.params.z);
-	var sum = 0.0;
-	var sum_sq = 0.0;
-	var d_min = 1e30;
-	var d_max = -1e30;
-	for (var offset = -reach; offset <= reach; offset++) {
-		let row = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + offset, 0, last)), 0);
-		sum += row.x;
-		sum_sq += row.y;
-		d_min = min(d_min, row.z);
-		d_max = max(d_max, row.w);
-	}
-	let inv = 1.0 / f32(2 * reach + 1);
-	return vec4<f32>(sum * inv, sum_sq * inv, d_min, d_max);
-}
-
-// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): a Roblox client's shadow of a point
-// or spot light is a variance shadow map of the negatively warped depth, w = -e^(-c z), z the face's planar
+// The local lights' shadow moments (lights.wgsl `point_light_shadow`): a Roblox client's shadow of a light is a variance shadow map of the negatively warped depth, w = -e^(-c z), z the face's planar
 // depth over the light's Range (1 where the map holds nothing), and of the positively warped one, v = e^(c (z - 1)):
 // w, w², v and v² of one depth a moment texel, blurred with a Gaussian
 // (render::ShadowLight `sigma`) along rows, then along columns, the moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:

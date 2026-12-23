@@ -161,9 +161,9 @@ struct Light {
 	shadow: vec4<f32>,
 	// what its voxels give (`voxel_light`): rgb 1.98 · Brightness · Color², w how far they reach
 	voxel_color: vec4<f32>,
-	// x 1 when far surfaces take its voxels, 0 for a light placed with a playback; y the Range its
-	// shadow's grazing darkening goes by (the longest of the shadowed lights at its position); z tan(half-angle)
-	// of an aimed SurfaceLight; w first dense layer in light_shadow_moments (-1 if none)
+	// x 1 when far surfaces take its voxels, 0 for a light placed with a playback; y what its shadow's depth
+	// goes over (the longest Range of the shadowed lights at its position, a SurfaceLight's from its shadow's point);
+	// z tan(half-angle) of a light whose shadow map is one aimed face; w its first layer in light_point_moments
 	extra: vec4<f32>,
 	// rgb 1 for each channel of its Color that a client cannot light with (below 0, or too large to decode): that channel
 	// reads 0 wherever the light reaches (render::light_data, `local_light_share`)

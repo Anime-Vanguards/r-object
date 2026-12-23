@@ -765,6 +765,64 @@ fn a_surface_light_lights_the_rim_round_its_face_as_recorded() {
 	assert!(dark.is_empty(), "not lit as the face is: {dark:?}");
 }
 
+/// The shadow edges of a block under a SurfaceLight lie where a map of 384 texels over the light's own cone puts them, seen from
+/// the cone's apex behind the face, that place rounded to whole texels, and are as wide as recorded (mod.rs `ShadowLight`). The
+/// scene board's pairs/single-light-night-surface (our own automation tool, sim-53d9d2c, both takes the same): column, row and green level of
+/// 64 pixels of the floor, evenly among those where a tenth to nine tenths of the light are left.
+#[test]
+fn a_surface_lights_shadow_edges_lie_on_its_maps_texels_as_recorded() {
+	let mut model = ModelBuilder::new("Recorded");
+	let turned = Affine3A::from_translation(Vec3::Y * 1.5) * Affine3A::from_rotation_y(20.0f32.to_radians());
+	for part in [
+		PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(256.0, 1.0, 256.0), color: [163; 3], material: 272, ..Default::default() },
+		PartSpec { cframe: turned, size: Vec3::splat(3.0), color: [217, 89, 38], material: 272, ..Default::default() },
+		PartSpec { cframe: Affine3A::from_translation(Vec3::new(-4.2, 1.5, -1.8)), size: Vec3::splat(3.0), color: [242; 3], material: 272, ..Default::default() },
+	] {
+		model.part(&part);
+	}
+	let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(1.8, 6.6, 2.4)), size: Vec3::new(1.8, 0.2, 1.8), transparency: 1.0, ..Default::default() });
+	let light = InstanceBuilder::new("SurfaceLight")
+		.with_property("Range", 15.0f32)
+		.with_property("Brightness", 2.0f32)
+		.with_property("Shadows", true)
+		.with_property("Angle", 90.0f32)
+		// Enum.NormalId.Bottom
+		.with_property("Face", Enum::from_u32(4));
+	model.child(holder, light);
+	let around: [(&str, Variant); 6] = [
+		("ClockTime", 0.0f32.into()),
+		("Brightness", 0.0f32.into()),
+		("Ambient", Color3::new(0.03, 0.03, 0.04).into()),
+		("OutdoorAmbient", Color3::new(0.05, 0.05, 0.07).into()),
+		("EnvironmentDiffuseScale", 1.0f32.into()),
+		("EnvironmentSpecularScale", 1.0f32.into()),
+	];
+	let root = model.dom.root_ref();
+	model.child(root, lighting(&around, vec![]));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let camera = CameraSpec::LookAt { eye: [4.8, 3.9, 6.6], target: [-0.9, 1.35, 0.0], fov: 50.0 };
+	let view = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	let recorded: [(usize, usize, u8); 64] = [
+		(255, 209, 67), (250, 213, 47), (444, 215, 46), (444, 217, 58), (443, 219, 41), (444, 221, 90), (233, 224, 55), (230, 226, 48),
+		(227, 228, 55), (222, 231, 89), (442, 232, 133), (441, 234, 127), (226, 236, 57), (226, 238, 138), (439, 239, 70), (440, 241, 137),
+		(234, 243, 100), (236, 245, 158), (438, 246, 137), (240, 248, 163), (438, 249, 121), (245, 251, 131), (437, 252, 137), (247, 254, 179),
+		(435, 255, 64), (253, 257, 168), (437, 258, 166), (257, 260, 184), (268, 260, 30), (269, 261, 31), (273, 262, 27), (276, 263, 28),
+		(435, 263, 137), (291, 264, 31), (292, 265, 27), (295, 266, 30), (298, 267, 26), (302, 268, 25), (313, 268, 29), (433, 269, 117),
+		(323, 270, 30), (321, 271, 28), (322, 272, 26), (429, 272, 71), (339, 273, 30), (336, 274, 30), (339, 275, 26), (427, 275, 172),
+		(350, 276, 29), (350, 277, 27), (422, 277, 169), (359, 278, 31), (361, 279, 29), (364, 280, 29), (417, 280, 68), (375, 281, 32),
+		(376, 282, 33), (386, 282, 35), (385, 283, 32), (388, 284, 35), (391, 285, 32), (411, 285, 101), (408, 286, 138), (408, 287, 192),
+	];
+	let off: Vec<f32> = recorded.iter().map(|&(x, y, green)| pixels[y * 640 + x][1] - f32::from(green)).collect();
+	let mean = off.iter().map(|off| off.abs()).sum::<f32>() / off.len() as f32;
+	let most = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
+	// (where most is lost the next pixels are 70 to 80 apart: 12 is a sixth of a pixel; the old map, wider and softer, was 11
+	// off on average and 53 at most)
+	assert!(mean < 2.5 && most < 12.0, "{mean} of 255 off on average and {most} at most: {off:?}");
+}
+
 /// A black SmoothPlastic ball in a closed black box, 96 x 48 x 96 studs inside, with no light but what it reflects, 16 times as bright.
 /// (The recording has five more balls beside it, of materials with textures, which no reflection shows.)
 fn ball_indoors() -> Scene {
