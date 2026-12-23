@@ -214,3 +214,48 @@ fn a_zero_angle_spot_light_still_has_a_narrow_cone() {
 	});
 	assert!(centre > rim && rim > outside && outside == dark, "centre {centre}, rim {rim}, outside {outside}, dark {dark}");
 }
+
+/// A local light is measured from the part of a pixel the triangle covers (mesh.wgsl `covered_position`), so the edge the two triangles of
+/// a lit floor share shows where the light changes fast. The scene board's crowds/lights-64 (studio-automation board/sim-53d9d2c): blue on
+/// that edge reads 145 of 255 between 158 above it and 117 below, where a smooth floor would read 139.
+#[test]
+fn the_edge_a_lit_floor_s_triangles_share_shows() {
+	const SIZE: [u32; 2] = [640, 360];
+	let views = Views::new();
+	let mut model = ModelBuilder::new("Edge");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(40.0, 1.0, 40.0), color: [255; 3], material: 272, ..Default::default() });
+	for at in [-9.0f32, -3.0, 3.0, 9.0].into_iter().flat_map(|along| [Vec3::new(along, 1.0, along + 2.0), Vec3::new(along, 1.0, 2.0 - along)]) {
+		let holder = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		model.child(holder, InstanceBuilder::new("PointLight").with_property("Brightness", 3.0f32).with_property("Range", 4.0f32));
+	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+	(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+	(environment.clock_time, environment.geographic_latitude) = (0.0, 0.0);
+	environment.sky = Some(views.sky());
+	let eye = Vec3::new(0.0, 30.0, 14.0);
+	let camera = CameraSpec::LookAt { eye: eye.to_array(), target: [0.0; 3], fov: 50.0 };
+	let view = ViewRequest { width: SIZE[0], height: SIZE[1], camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let (images, _) = views.renderer.render(&scene, &[view]).unwrap();
+	let level = |x: usize, y: usize| images[0].rgba[(y * SIZE[0] as usize + x) * 4] as f32;
+	let ahead = (-eye).normalize();
+	let right = ahead.cross(Vec3::Y).normalize();
+	let up = right.cross(ahead);
+	let scale = SIZE[1] as f32 / 2.0 / 25.0f32.to_radians().tan();
+	// how far a pixel stands out of the ones above and below it, most along the line z = turn x
+	let edge = |turn: f32| {
+		(-120..=120)
+			.map(|step| {
+				let along = step as f32 * 0.1;
+				let offset = Vec3::new(along, 0.0, turn * along) - eye;
+				let depth = offset.dot(ahead);
+				let (x, y) = (SIZE[0] as f32 / 2.0 + scale * offset.dot(right) / depth, SIZE[1] as f32 / 2.0 - scale * offset.dot(up) / depth);
+				let (x, y) = (x as usize, y as usize);
+				(level(x, y) - (level(x, y - 1) + level(x, y + 1)) / 2.0).abs()
+			})
+			.fold(0.0f32, f32::max)
+	};
+	let (one, other) = (edge(1.0), edge(-1.0));
+	assert!(one.max(other) >= 3.0 + one.min(other), "the two diagonals stand out by {one} and {other} of 255");
+}

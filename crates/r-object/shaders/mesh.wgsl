@@ -83,6 +83,9 @@ struct VertexOutput {
 	// Vertex lighting (the lowest shading's glint or a joint's light). The AO prepass
 	// needs no lighting, so it uses this slot for camera-relative world position.
 	@location(8) light_or_ao_position: vec3<f32>,
+	// The world position inside what the triangle covers of the pixel, which local lights are measured from: a lit floor shows its two
+	// triangles' shared edge in Roblox, up to 6 levels where the light changes fast (the scene board's crowds/lights-64 and lights-144).
+	@location(9) @interpolate(perspective, centroid) covered_position: vec3<f32>,
 }
 
 // What a joint takes of the closed grid's grey per EnvironmentDiffuseScale (SHADING_JOINT; fixtures/joint-surfaces.luau
@@ -196,6 +199,7 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	var output: VertexOutput;
 	output.clip = frame.view_proj * world;
 	output.world_position = world.xyz;
+	output.covered_position = world.xyz;
 	output.world_normal = normalize((instance.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz);
 	output.world_tangent = vec4<f32>(normalize((instance.model * vec4<f32>(input.tangent.xyz, 0.0)).xyz), input.tangent.w);
 	output.uv = input.uv;
@@ -1371,7 +1375,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if (away > 0.0) {
 		color += surface.diffuse_weight * surface.albedo / PI * away * frame.color_shift_bottom.rgb;
 	}
-	let local = local_lights(surface, input.world_position, n, v, geometric_normal, input.clip.xy, bare);
+	let local = local_lights(surface, input.covered_position, n, v, geometric_normal, input.clip.xy, bare);
 	color += local.light;
 	let lit = color;
 
