@@ -6,7 +6,7 @@
 //   node tools/parity-page/collect.mjs --logs <dir> --out <parity.json> [--board <board.json> --results <results.json>]
 //     [--repo <owner/name>] [--commit <sha>] [--scored <dir>]
 //
-// Every case ends in one of four states, and one that isn't measured or doesn't apply gives a reason from states.mjs's list
+// Every case ends in one of the page's states, and one that isn't measured or doesn't apply gives a reason from states.mjs's list
 // (FORMAT.md). The categories:
 //
 // Documented behaviour: what Roblox's API reference documents about the classes r-object draws (documented.json, from documented.py),

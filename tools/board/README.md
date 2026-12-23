@@ -30,6 +30,10 @@ A scene matches when r-object differs from the client no more than the client di
   (below). The constants are explained under "Where the constants come from".
 - A scene that differs is "near the floor" when under 0.1 % of its pixels are past the floor, or none is more than
   3/255 past it.
+- The parity page shows a scene that differs as Close, in yellow, when the difference is hard to see (`isClose` in
+  `page.mjs`): every tile passes the distance test, at least 99.9 % of the pixels are within 8/255 of the nearest take, and
+  none is more than 32/255 past the floor. It is worked out from `board.json`, so no scene has to be scored again. A close
+  scene isn't a match and never raises the share. A night scene whose stars miss their own checks is never close.
 - A case may state a looser `tolerance` only with a written `reason`; such cases are counted apart, never as exact.
 
 ## The recorded frames

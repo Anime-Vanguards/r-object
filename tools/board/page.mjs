@@ -22,6 +22,14 @@ const FIT_A = 2;
 const FIT_FAILING = 0.1;
 const FIT_MEDIAN = 1.2;
 
+// A scene that differs is close when the difference is hard to see: no square is further from the recordings on average than a
+// matching scene's may be, nearly every pixel is within a few levels of them, and none is far off. Pixels can't say that of a scene
+// where Roblox places its textures anew each time, nor of one that differs for a reason of its own (a picture that is missing, the stars of a night sky).
+const CLOSE_LEVELS = 8;
+const CLOSE_SHARE = 0.999;
+const CLOSE_MOST = 32;
+export const isClose = (c) => c.status === 'differs' && !c.reason && !c.fit && !c.stars?.outside && c.tiles?.far === 0 && c.within8 >= CLOSE_SHARE && c.maxPast <= CLOSE_MOST;
+
 // A share as a percentage with two significant digits (or `digits`): 0.001636 is "0.16%"
 export function percent(share, digits = SHARE_DIGITS) {
 	return share === 0 ? '0%' : `${Number((share * 100).toPrecision(digits))}%`;
@@ -147,7 +155,7 @@ export function boardCategory(board) {
 			else {
 				const r = caseResults(c);
 				results[title][c.name] = r;
-				if (r.differ.length) failing.push({ name: c.name, path, match: r.lines.length - r.differ.length, total: r.lines.length });
+				if (r.differ.length) failing.push({ name: c.name, path, match: r.lines.length - r.differ.length, total: r.lines.length, ...(isClose(c) ? { close: true } : {}) });
 				else passing.push({ name: c.name, path });
 			}
 		}
@@ -160,7 +168,7 @@ export function boardCategory(board) {
 	const compared = board.cases.filter((c) => SCORED.has(c.status));
 	const automation = compared.filter((c) => sources(c) === AUTOMATION).length;
 	const differs = compared.filter((c) => c.status === 'differs');
-	const near = differs.filter((c) => c.near).length;
+	const close = differs.filter(isClose).length;
 	// (the rule's check, tried on Roblox itself: how often a fresh recording passes it, on the scenes held out of the rule's
 	// calibration where the board has them, else on all that have that take; the most r-object could expect)
 	const tried = board.clientCheck?.heldOut ?? board.clientCheck;
@@ -176,7 +184,7 @@ export function boardCategory(board) {
 				...(board.cases.some((c) => c.stars) ? ["Roblox places the stars of a night sky anew each time, so they are left out of that and compared as a whole: how many there are, how bright, how large and how spread out. A night scene matches when its stars and the rest of the picture both do."] : []),
 				...(automation ? [automationNote(automation, compared.length, 'compared scenes')] : []),
 				...(tried ? [`We tried the rule on Roblox itself: a further recording, compared with the others in the same way, matches in ${count(tried.matches)} of ${count(tried.scored)} scenes.`] : []),
-				...(near ? [`${count(near)} of the ${count(differs.length)} scenes that differ are close: fewer than 0.1% of their pixels are off, or none by more than 3 of 255.`] : []),
+				...(close ? [`A scene is close when it misses that rule by too little to see. In every part of the picture, r-object's colours are on average as near to Roblox's as in a scene that matches, at least ${percent(CLOSE_SHARE, 3)} of the pixels are within ${CLOSE_LEVELS} of 255, and none is off by more than ${CLOSE_MOST} beyond what the recordings differ by. A close scene doesn't count in the share.`] : []),
 			],
 			groups,
 		},
@@ -199,6 +207,7 @@ const COLUMNS = {
 };
 function columnCategories(board) {
 	const sources = sourcesOf(board);
+	const close = new Set(board.cases.filter(isClose).map((c) => `${c.group}/${c.name}`));
 	return (board.columns ?? []).map((col) => {
 		const said = COLUMNS[col.id];
 		if (!said) throw new Error(`board: tools/board/page.mjs has no name for the column ${col.id}: add it to COLUMNS`);
@@ -209,7 +218,7 @@ function columnCategories(board) {
 			if (!cases.length) continue;
 			const path = groupFile(id);
 			const passing = cases.filter((c) => c.status === 'matches').map((c) => ({ name: c.name, path }));
-			const failing = cases.filter((c) => c.status === 'differs').map((c) => ({ name: c.name, path }));
+			const failing = cases.filter((c) => c.status === 'differs').map((c) => ({ name: c.name, path, ...(close.has(`${c.group}/${c.name}`) ? { close: true } : {}) }));
 			const waiting = cases.filter((c) => !SCORED.has(c.status)).map((c) => away(c, path));
 			compared += cases.length - waiting.length;
 			automation += cases.filter((c) => SCORED.has(c.status) && sources(c) === AUTOMATION).length;

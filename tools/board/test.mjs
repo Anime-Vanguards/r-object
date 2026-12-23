@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { collect, docTests, measuredModules, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
 import { renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
-import { ALLOWED_SOURCES, boardCategory, caseResults, percent } from './page.mjs';
+import { ALLOWED_SOURCES, boardCategory, caseResults, isClose, percent } from './page.mjs';
 
 const frame = (group, name, side) => ({ src: `${group}/${name}.${side}.webp`, caption: side, width: 640, height: 360 });
 
@@ -91,21 +91,38 @@ test('a verdict its checks do not bear out is refused', () => {
 	assert.throws(() => caseResults(scene('shapes', 'a', { tiles: crowded })), /checks say otherwise/);
 });
 
-test('the Scenes category counts each group and lists its scenes, and says how many sit near the floor', () => {
+test('the Scenes category counts each group and lists its scenes, and marks the close ones', () => {
 	const { category, results } = boardCategory(board([
 		scene('shapes', 'block'),
-		scene('shapes', 'wedge', { status: 'differs', pastShare: 0.0004, tiles: crowded, near: true }),
+		scene('shapes', 'wedge', { status: 'differs', pastShare: 0.0004, within8: 0.9995, maxPast: 12, tiles: crowded }),
 		scene('mesh-parts', 'tetra', { status: 'differs', pastShare: 0.3, tiles: both, near: false }),
 	]));
 	assert.equal(category.id, 'scenes');
 	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2], ['Mesh parts', 0, 1]]);
-	assert.deepEqual(category.groups[0].failing, [{ name: 'wedge', path: 'tools/board/groups/shapes.py', match: 2, total: 3 }]);
+	assert.deepEqual(category.groups[0].failing, [{ name: 'wedge', path: 'tools/board/groups/shapes.py', match: 2, total: 3, close: true }]);
 	assert.deepEqual(category.groups[1].failing[0].path, 'tools/board/groups/mesh_parts.py');
 	assert.equal(category.match, 'Scenes r-object draws the same as Roblox.');
 	assert.equal(category.roblox, 'Roblox Studio 0.747');
 	assert.match(category.how[0], /at quality level 21, and the two pictures are compared pixel by pixel\.$/);
-	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are close: /);
+	assert.equal(category.groups[1].failing[0].close, undefined);
+	assert.match(category.how.at(-1), /^A scene is close when it misses that rule by too little to see\. .* at least 99\.9% of the pixels are within 8 of 255, and none is off by more than 32 /);
 	assert.deepEqual(Object.keys(results), ['Part shapes', 'Mesh parts']);
+});
+
+test('a scene is close only when no part of it is far off, on average or in any pixel', () => {
+	const close = { status: 'differs', pastShare: 0.05, within8: 0.999, maxPast: 32, tiles: crowded };
+	const at = (change) => isClose(scene('shapes', 'a', { ...close, ...change }));
+	assert.equal(at({}), true);
+	assert.equal(at({ within8: 0.9989 }), false);
+	assert.equal(at({ maxPast: 33 }), false);
+	assert.equal(at({ tiles: both }), false);
+	assert.equal(at({ tiles: undefined }), false);
+	assert.equal(at({ within8: undefined }), false);
+	assert.equal(at({ status: 'matches' }), false);
+	assert.equal(at({ reason: 'r-object drew nothing (render failed)' }), false);
+	assert.equal(at({ fit: { windows: 112, failing: 12, median: 1, worst: 3, own: 4 } }), false);
+	assert.equal(at({ stars: { takes: [51, 55] } }), true);
+	assert.equal(at({ stars: { takes: [51, 55], r_object: 90, checks: {}, outside: ['how many there are'] } }), false);
 });
 
 test('a scene whose recordings can\'t judge it is not measured, though its picture was compared', () => {
@@ -235,6 +252,10 @@ test('other rulings\' columns are categories of their own beside Scenes, with th
 	assert.deepEqual(extra[0].groups.map((g) => [g.name, g.match, g.failing.length, g.total]), [['Part shapes', 1, 1, 2], ['Mesh parts', 0, 0, 1]]);
 	assert.equal(extra[0].groups[1].notMeasured[0].reason, 'recordings-disagree');
 	assert.throws(() => boardCategory({ ...b, columns: [{ id: 'new', cases: [] }] }), /no name for the column new/);
+	// (a night scene that is close is close in both categories)
+	const night = scene('shapes', 'night', { status: 'differs', pastShare: 0.05, within8: 0.9995, maxPast: 20, tiles: crowded });
+	const both = boardCategory({ ...b, cases: [...b.cases, night] });
+	for (const c of [both.category, both.extra[0]]) assert.deepEqual(c.groups[0].failing.map((f) => [f.name, f.close]), [['night', true]], c.name);
 	const { data, results } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: b });
 	assert.deepEqual(data.categories.map((c) => c.id), ['documented', 'scenes', 'scenes-stars', 'rendering']);
 	assert.deepEqual(validate(data), []);
