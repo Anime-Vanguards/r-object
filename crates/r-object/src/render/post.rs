@@ -375,11 +375,13 @@ pub fn far_blur_share(focus: [f32; 4], distance: f32, height: u32) -> f32 {
 	(far_sigma(focus, distance, height as f32) / far_sigma_widest(height as f32)).min(1.0)
 }
 
-/// What a DepthOfFieldEffect needs of the view: the camera's near plane, the tangents of half its angles (across, up) and how many
+/// What a DepthOfFieldEffect needs of the view: the camera's near plane, how far its eye is behind where it stands ([`super::camera::PULL`]
+/// for an orthographic one, whose distances count from there), the tangents of half its angles (across, up) and how many
 /// render pixels a side make a pixel of the view.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldView {
 	pub near_plane: f32,
+	pub pull: f32,
 	pub tangents: [f32; 2],
 	pub supersample: u32,
 }
@@ -514,7 +516,7 @@ impl<'a> PostPasses<'a> {
 	#[allow(clippy::too_many_arguments)]
 	fn field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
 		let focus = [focus[0], focus[1], focus[2], if has_near_layer(focus) { focus[3] } else { 0.0 }];
-		let uniform = PostUniform { focus, lens: [view.near_plane, 0.0, 0.0, 0.0], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
+		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, 0.0, 0.0], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
 		let far = if focus[2] > 0.0 { self.far_level(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let near = if focus[3] > 0.0 { self.near_layer(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
@@ -756,6 +758,52 @@ mod tests {
 		// a near board along the bottom border widens the blur of every other one
 		let [bare, bordered] = [false, true].map(|border| across(8.0, 1.0, border).2);
 		assert!(bare < 0.02 && (0.4..0.62).contains(&bordered), "11 rows out {bare} of the board's light, {bordered} with a board along the border (Studio: 0 and 0.51)");
+	}
+
+	/// The field counts from where the camera stands: a board blurs as much before an orthographic camera, whose eye is far behind that
+	/// (camera::PULL), as at the same distance before a perspective one. A board of two greys whose edge crosses the view's middle, opaque
+	/// and see-through, in focus, behind the focus and before it.
+	#[test]
+	fn an_orthographic_camera_blurs_by_the_distance_from_where_it_stands() {
+		use crate::scene::camera::{CameraInstance, FieldOfViewMode, OrthographicMode, ProjectionType};
+		let state = FixtureState::new("dof-orthographic");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let (width, height) = (48usize, 600usize);
+		let components = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+		let cameras = [
+			CameraSpec::CFrame { components, fov: 50.0, near: None },
+			CameraSpec::Instance(CameraInstance { components, field_of_view: 70.0, field_of_view_mode: FieldOfViewMode::Vertical, projection_type: ProjectionType::Orthographic, orthographic_mode: OrthographicMode::Vertical, orthographic_size: 20.0, focus: None }),
+		];
+		// the rows round the edge, under each camera
+		let rows = |distance: f32, transparency: f32, field: Option<[f32; 4]>| {
+			cameras.clone().map(|camera| {
+				// (the edge a third of a pixel up, off the rows' border)
+				let across = if matches!(camera, CameraSpec::Instance(_)) { 20.0 } else { 2.0 * distance * 25f32.to_radians().tan() };
+				let edge = across / height as f32 / 3.0;
+				let mut model = ModelBuilder::new("Halves");
+				for (name, y, grey) in [("Light", 200.0, 178), ("Dark", -200.0, 51)] {
+					model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, y + edge, -distance - 0.025)), size: Vec3::new(400.0, 400.0, 0.05), color: [grey; 3], transparency, material: 288, cast_shadow: false, ..Default::default() });
+				}
+				let mut scene = crate::scene::extract::extract(&model.into_document());
+				scene.environment.effects = field.map(|[focus_distance, in_focus_radius, far_intensity, near_intensity]| PostEffect::DepthOfField { far_intensity, focus_distance, in_focus_radius, near_intensity }).into_iter().collect();
+				let request = ViewRequest { width: width as u32, height: height as u32, camera, background: crate::render::Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+				let sky = renderer.prepare_environment(&scene);
+				let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+				let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+				(height / 2 - 14..height / 2 + 14).map(|row| rgba[(row * width + width / 2) * 4 + 1]).collect::<Vec<u8>>()
+			})
+		};
+		let (far, near) = ([12.0, 2.0, 1.0, 0.0], [40.0, 5.0, 0.0, 1.0]);
+		// (distance, Transparency, the field, whether it blurs the board; the near ones near enough to blur whole at the view's corners as well,
+		// which are further from a perspective camera and which the near blur's width goes by)
+		for (distance, transparency, field, blurs) in [(13.0, 0.0, far, false), (20.0, 0.0, far, true), (45.0, 0.0, far, true), (200.0, 0.0, far, true), (13.0, 0.5, far, false), (45.0, 0.5, far, true), (8.0, 0.0, near, true), (16.0, 0.0, near, true), (38.0, 0.0, near, false)] {
+			let [perspective, orthographic] = rows(distance, transparency, Some(field));
+			let [_, sharp] = rows(distance, transparency, None);
+			let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+			assert!(off(&perspective, &orthographic) <= 3, "{distance} studs off, Transparency {transparency}: {orthographic:?} orthographic, {perspective:?} perspective");
+			assert_eq!(off(&orthographic, &sharp) > 3, blurs, "{distance} studs off, Transparency {transparency}: {orthographic:?}, {sharp:?} without the field");
+		}
 	}
 
 	/// The near blur's last spread grows with the view's height, and past [`super::DOF_NEAR_SMALL_VIEW`] its level gets coarser: two boards side

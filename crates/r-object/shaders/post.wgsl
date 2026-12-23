@@ -8,7 +8,8 @@ struct PostParams {
 	blur: vec4<f32>,
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
-	// depth of field: x the camera's near plane (reversed-Z depth → view depth)
+	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y how far its eye is behind where it stands (an
+	// orthographic one's, render::camera PULL)
 	lens: vec4<f32>,
 	// x the blurred level's texel size in render pixels in fs_post_over and fs_post_blur_out; fs_post_far has its own
 	texels: vec4<f32>,
@@ -81,11 +82,16 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 
+// How far what a pixel shows is from where the camera stands, studs; nothing drawn is far off
+fn dof_distance(pixel: vec2<i32>) -> f32 {
+	let depth_value = textureLoad(scene_depth, pixel, 0);
+	let place = (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0;
+	return select(1e9, post.lens.x / depth_value * length(vec3<f32>(place * post.view.xy, 1.0)) - post.lens.y, depth_value > 0.0);
+}
+
 // The far blur goes by the distance from the camera, not the view depth
 fn dof_far(pixel: vec2<i32>) -> f32 {
-	let depth_value = textureLoad(scene_depth, pixel, 0);
-	let ray = (2.0 * (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) - 1.0) * post.view.xy;
-	let distance = select(1e9, post.lens.x / depth_value * sqrt(1.0 + dot(ray, ray)), depth_value > 0.0);
+	let distance = max(dof_distance(pixel), 1e-3);
 	let past = DOF_FAR_SLOPE * saturate(1.0 - (post.focus.x + post.focus.y + DOF_FAR_START) / distance);
 	return past * past;
 }
@@ -97,12 +103,10 @@ const DOF_NEAR_FROM: f32 = 0.6;
 
 fn dof_near_amount(pixel: vec2<i32>) -> f32 {
 	let near_edge = post.focus.x - post.focus.y;
-	let depth_value = textureLoad(scene_depth, pixel, 0);
-	if (post.focus.w <= 0.0 || near_edge <= 0.0 || depth_value <= 0.0) {
+	if (post.focus.w <= 0.0 || near_edge <= 0.0) {
 		return 0.0;
 	}
-	let place = (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0;
-	let distance = max(post.lens.x / depth_value * length(vec3<f32>(place * post.view.xy, 1.0)) - DOF_NEAR_FROM, 1e-3);
+	let distance = max(dof_distance(pixel) - DOF_NEAR_FROM, 1e-3);
 	return saturate((near_edge - distance) / distance);
 }
 
