@@ -714,12 +714,16 @@ fn stepped_depth(depth: f32) -> f32 {
 fn depth_gap(position: vec4<f32>) -> f32 {
 	let pixel = vec2<i32>(position.xy);
 	let near = frame.camera_position.w;
+	// Before an orthographic camera (frame.fog.w > 0, render::camera PULL) Studio's glow is whole before anything opaque, however far
+	// behind: gaps of 0 to 300 studs, 8 to 510 studs off, read 3 to 9 of 255 over white Neon (0.752.400, its beta feature Orthographic Camera)
+	if (frame.fog.w > 0.0) {
+		return select(1e9, 0.0, textureLoad(scene_depth, pixel, 0) > 0.0);
+	}
 	let behind = near / max(textureLoad(scene_depth, pixel, 0), 1e-9);
 	// (held to the glow's reach: at the edge of what is behind, the row above is another surface)
 	let above = near / max(textureLoad(scene_depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0), 1e-9);
 	let slope = clamp(above - behind, -FORCEFIELD_CONTACT_REACH, FORCEFIELD_CONTACT_REACH);
-	// (from where the camera stands: an orthographic one's eye is frame.fog.w studs behind it, render::camera PULL)
-	return stepped_depth(behind - frame.fog.w + FORCEFIELD_DEPTH_ROW * slope) - (near / max(position.z, 1e-9) - frame.fog.w);
+	return stepped_depth(behind + FORCEFIELD_DEPTH_ROW * slope) - near / max(position.z, 1e-9);
 }
 
 // Where a surface reads its material maps (shade_surface; the residency feedback, fs_residency): its
