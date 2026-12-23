@@ -547,9 +547,8 @@ pub fn parallel_ramp() -> CpuMesh {
 
 /// Roblox's Ball: a cube whose faces are `subdivisions` x `subdivisions` grids, every vertex pushed
 /// onto the unit-diameter sphere (Studio's silhouettes have their corners at the directions of
-/// (3, k), k = -3..3: 6 subdivisions; notes/render.md "Part geometry"). Material coordinates are
-/// projected per pixel (the shader's ball mapping); the vertices carry their cube face's for the
-/// tangents.
+/// (3, k), k = -3..3: 6 subdivisions; notes/render.md "Part geometry"). The material's coordinates
+/// are the cube face's before the push, even over each flat triangle.
 pub fn sphere(subdivisions: u32) -> CpuMesh {
 	let mut builder = Builder::new();
 	let n = subdivisions;

@@ -384,18 +384,15 @@ const TEX_PIXELATED: u32 = 2147483648u;
 // How material textures map onto the drawn shape (instance.flags.w; notes/materials.md "Mapping")
 // the mesh's own uv (SurfaceAppearance, MeshPart.TextureID)
 const UV_MESH: u32 = 0u;
-// primitives: the vertex uv spans its flat face (code in color.a, MATERIAL_FACE_U / V)
+// primitives: the vertex uv spans its flat face (code in color.a, MATERIAL_FACE_U / V), on a Ball the cube face its
+// triangle was pushed out from, evenly over the triangle
 const UV_PLANAR: u32 = 1u;
-// a Ball: the surface point projected from the centre onto the cube face of its dominant axis
-const UV_BALL: u32 = 2u;
 // meshes and unions: projected along the dominant axis of the part-space normal
 const UV_BOX: u32 = 3u;
 // Terrain: each chunk and slot shares the same world-space projection
 const UV_TERRAIN: u32 = 4u;
 // The decal's normalized box is the mesh's object space, including the bind pose on a skinned mesh.
 const UV_DECAL_LOCAL: u32 = 5u;
-// a Ball's texture is 1 / 0.9575 larger than its cube's face coordinates (material-mapping)
-const BALL_UV_SCALE: f32 = 0.9575;
 
 // material texture faces: the unit-space edges along which u and v grow across the face (box faces
 // in NormalId order, the wedge's slope, the corner wedge's two slopes); render::geometry::MATERIAL_FACES

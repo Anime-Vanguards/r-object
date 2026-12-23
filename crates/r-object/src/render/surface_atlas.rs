@@ -145,8 +145,10 @@ fn ball_marks_follow_the_cube_uvs_across_each_triangle() {
 
 /// The scaled Sphere in Studio Edit 0.751, audit-special-mesh, has two studs across its top
 /// and four along it. Enlarge it to separate the mappings. Both points fall in cell (11, 23)
-/// of a 15 by 30 top. Universal keeps its projected stud there. The image changes colour
-/// between the points, independently of the green channel used to see the marks.
+/// of a 15 by 30 top. Universal and Weld take the coordinates that Studs, Inlet and the materials
+/// take: on Balls and Sphere SpecialMeshes recorded in Studio 0.751 (studio-automation sim-385b170, ro-surf-1223
+/// ballmarks, three views) their marks lie closer to the client's so than projected onto the cube.
+/// The image changes colour between the points, independently of the green channel used to see the marks.
 #[test]
 fn scaled_sphere_marks_use_the_drawn_top_face() {
 	use super::docs_parts_tests::{body, look, one};
@@ -159,7 +161,7 @@ fn scaled_sphere_marks_use_the_drawn_top_face() {
 	let mut pixels = vec![[255, 255, 0, 255]; 256 * 256];
 	pixels[201 * 256..].fill([0, 255, 255, 255]);
 	let image = studio.image("bands.dds", 256, &pixels);
-	for (surface, sign) in [(3, 1), (4, -1), (5, -1)] {
+	for (surface, sign) in [(3, 1), (4, -1), (5, 1)] {
 		let mut model = one(|part| {
 			part.size = Vec3::splat(30.0);
 			part.material = 256;

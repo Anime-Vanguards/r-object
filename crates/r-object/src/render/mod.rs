@@ -1955,17 +1955,15 @@ fn surface_groups(part: &Part) -> u32 {
 }
 
 /// How a part's material textures and surface types map onto the drawn shape: planar per face on
-/// primitives, projected on balls and meshes, the mesh's own uv without either. Surface types tile the
+/// primitives, projected on meshes, the mesh's own uv without either. Surface types tile the
 /// face's frame also on a Plastic without a texture pack (the pre-2022 Plastic: Studio 0.747 puts its studs
 /// where the 2022 Plastic's are, r-interface's viewport-models in a place without Use2022Materials; with the mesh's
 /// uv a cylinder's and a ball's studs came out larger and shifted).
-fn uv_mode(flags: u32, is_mesh: bool, geometry: &Geometry, surfaces: u32) -> u32 {
+fn uv_mode(flags: u32, is_mesh: bool, surfaces: u32) -> u32 {
 	if flags & TEX_MATERIAL == 0 && surfaces == 0 {
 		UV_MESH
 	} else if is_mesh {
 		UV_BOX
-	} else if matches!(geometry, Geometry::Ball | Geometry::Special { mesh_type: crate::scene::extract::mesh_type::SPHERE, .. }) {
-		UV_BALL
 	} else {
 		UV_PLANAR
 	}
@@ -1974,7 +1972,6 @@ fn uv_mode(flags: u32, is_mesh: bool, geometry: &Geometry, surfaces: u32) -> u32
 /// How material textures map onto the drawn shape (`UV_*` in shaders/common.wgsl).
 const UV_MESH: u32 = 0;
 const UV_PLANAR: u32 = 1;
-const UV_BALL: u32 = 2;
 const UV_BOX: u32 = 3;
 const UV_TERRAIN: u32 = 4;
 const UV_DECAL_LOCAL: u32 = 5;
@@ -7767,7 +7764,7 @@ impl Renderer {
 			let uv_mode = if flags & TEX_MATERIAL != 0 && part.class == "Terrain" {
 				UV_TERRAIN
 			} else {
-				uv_mode(flags, is_mesh, &part.geometry, surfaces)
+				uv_mode(flags, is_mesh, surfaces)
 			};
 			// the drawn shape's size (a ball's diameter, a cylinder's length and diameter); meshes
 			// project onto the part's box
@@ -13606,10 +13603,9 @@ mod viewport_frame_tests {
 	/// Surface types without a material texture (the pre-2022 Plastic) still take the face's frame.
 	#[test]
 	fn surface_types_tile_the_face_frame_without_a_texture_pack() {
-		assert_eq!(uv_mode(0, false, &Geometry::Cylinder, 1 << 4), UV_PLANAR);
-		assert_eq!(uv_mode(0, false, &Geometry::Ball, 1 << 4), UV_BALL);
-		assert_eq!(uv_mode(0, false, &Geometry::Block, 0), UV_MESH);
-		assert_eq!(uv_mode(TEX_MATERIAL, false, &Geometry::Block, 0), UV_PLANAR);
+		assert_eq!(uv_mode(0, false, 1 << 4), UV_PLANAR);
+		assert_eq!(uv_mode(0, false, 0), UV_MESH);
+		assert_eq!(uv_mode(TEX_MATERIAL, false, 0), UV_PLANAR);
 	}
 
 	/// Without a Roblox install (a CI runner, a machine without Studio) the default sky is r-object's own
