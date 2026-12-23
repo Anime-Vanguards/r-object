@@ -1,5 +1,5 @@
 // The depth DepthOfFieldEffect blurs a pixel by (reversed: 0 where nothing is drawn): the farthest of the pixel's samples,
-// so that a pixel an outline crosses blurs as what lies behind it (render::post DOF_BEND). Where the single-sampled
+// so that a pixel an outline crosses blurs as what lies behind it (render::post DOF_FAR_REACH). Where the single-sampled
 // depth is nearer than every sample, a see-through part that writes depth stands there, which the samples do not hold yet.
 
 // read as a float texture, as ao.wgsl's depth_samples

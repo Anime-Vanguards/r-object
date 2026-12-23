@@ -33,27 +33,34 @@ const BLUR_WHOLE_SIZE: f32 = 12.0;
 /// The largest Size recorded. What a larger one draws is not measured yet.
 const BLUR_LARGEST_SIZE: f32 = 56.0;
 
-/// DepthOfFieldEffect's largest blur and its middle level (sigma px at 1116 px; post-depth: the far
-/// checkers stop growing at 6.1-6.6 px).
+/// The scale of DepthOfFieldEffect's near blur (px at 1116 px; post.wgsl's near image lies off by shares of it).
 const DOF_SIGMA: f32 = 6.6;
-const DOF_MID_SIGMA: f32 = 3.0;
 /// The near image's blur at NearIntensity 0.5 and over (the boards 8 and 16 studs off before a band from 35: 8.3 to 9.2 px
-/// in a view 1620 px tall).
+/// in a view 1620 px tall: studio-harness 3d-light/audit-depthoffieldeffect-depthoffieldeffect-{focusdistance-10, focusdistance-40,
+/// infocusradius-30, nearintensity-1}, 2026-12-17). Before the band 0.15 to 0.19 of the edge between a board's white and dark half is
+/// blurred at a share of 0.25 of the view depth and all of it from 1.19 (post.wgsl DOF_NEAR_SLOPE), its edge where the board's is.
 const DOF_NEAR_SIGMA: f32 = 6.3;
-/// The share of a pixel's view depth past the sharp band at which the far blur is as wide as the middle layer, and the one
-/// at which it is as wide as it gets (post.wgsl `dof_blurs`, which mirrors them). From the edge between the white and the dark
-/// half of six boards 8 to 110 studs away in four recorded scenes (studio-harness 3d-light/
-/// audit-depthoffieldeffect-depthoffieldeffect-{focusdistance-10, focusdistance-40, infocusradius-30, nearintensity-1},
-/// 2026-12-17, a view 1620 px tall), on linear light. Behind the band, at FarIntensity 0.75, the edge is a mix of the sharp
-/// one and a blur: at shares 0.06, 0.25, 0.36, 0.46, 0.59 and 0.63 of the depth 0, 0.16, 0.35, 0.46, 0.86 and 0.88 of it
-/// blurred, (1.54 share)^2 (a free power fits 2.09), by 4.2 px, the middle layer's width; then all of it, by 6.3 and 8.2 px at
-/// 0.75 and 0.86. Before the band 0.15 to 0.19 of it is blurred at a share of 0.25 and all of it from 1.19, its edge where the
-/// board's is. The four scenes' points off by more than 2 of 255 went from 18 of 96 to 3.
-const DOF_BEND: f32 = 0.648;
-const DOF_WIDEST: f32 = 0.92;
+/// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far`, fs_post_far, fs_post_far_gather). What lies `d` studs from the
+/// camera (the distance, not the view depth) has the size s = (DOF_FAR_SLOPE (d - FocusDistance - InFocusRadius - DOF_FAR_START) / d)^2.
+/// Its light spreads evenly over a disc of radius DOF_FAR_REACH x the view's height x FarIntensity x s, on a level of half the
+/// view's pixels, and then over a small disc of DOF_FAR_SMOOTH of that level's texels, whatever the height; the result shows by the
+/// share s, all of it from 1. Under a FarIntensity of DOF_FAR_FINE_BELOW the level is as large as the view and the second disc as
+/// large as the first.
+///
+/// Measured in Roblox Studio 0.752 at quality level 21, on linear light: grey boards 15 to 350 studs off with an edge and a 4 px line
+/// across each, 3 degrees aslant, in a view 1063 x 1189 at FarIntensity 0.25, 0.5, 0.75 and 1, the band ending 14 and 40 studs off
+/// (the same picture whatever part of that is InFocusRadius). The rule draws them within 0.8 of 255 (root mean square), white dots
+/// show the disc. A line's variance grows as a constant, the small disc's, and FarIntensity squared; at 0.05 to 0.21 as FarIntensity
+/// squared alone, twice the disc's; at 0.22 the constant is there. That the reach goes by the height and the small disc by nothing:
+/// a board in focus before boards 13 to 200 studs off in views 1063 x 1189, 581 x 1163 and 1037 x 580.
+const DOF_FAR_START: f32 = 0.55;
+const DOF_FAR_SLOPE: f32 = 1.5;
+const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
+const DOF_FAR_SMOOTH: f32 = 2.32;
+const DOF_FAR_FINE_BELOW: f32 = 0.215;
 
-/// How much a DepthOfFieldEffect's widths, given in px of a view REFERENCE_HEIGHT tall, grow with the view: slower than its
-/// height, as its power 0.784. Two heights say so: 1620 px (the recorded scenes of [`DOF_BEND`]) and 404 px, where the scene
+/// How much the near blur's widths, given in px of a view REFERENCE_HEIGHT tall, grow with the view: slower than its
+/// height, as its power 0.784. Two heights say so: 1620 px (the recorded scenes of [`DOF_NEAR_SIGMA`]) and 404 px, where the scene
 /// board's fifteen scenes with the effect draw closest at 1.35 times the width the height alone would give (1.2 to 1.6
 /// tried). Between and beyond them it is a guess.
 fn dof_scale(height: u32) -> f32 {
@@ -136,7 +143,11 @@ pub struct SunRaysUniform {
 enum Pass {
 	Down,
 	Blur,
+	/// The near blur's level
 	Radiance,
+	/// The far blur's level, then a disc over it
+	Far,
+	FarGather,
 	Dof,
 	/// A premultiplied layer (the level binding) over the source
 	Over,
@@ -158,7 +169,7 @@ pub struct PostPipelines {
 	/// pass of its is made
 	modules: [std::sync::OnceLock<wgpu::ShaderModule>; 2],
 	/// Each [`Pass`]'s pipeline, made the first time an effect draws with it
-	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 10],
+	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 12],
 	sampler: wgpu::Sampler,
 }
 
@@ -224,6 +235,8 @@ impl PostPipelines {
 				Pass::Down => "fs_post_down",
 				Pass::Blur => "fs_post_blur",
 				Pass::Radiance => "fs_post_radiance",
+				Pass::Far => "fs_post_far",
+				Pass::FarGather => "fs_post_far_gather",
 				Pass::Dof => "fs_post_dof",
 				Pass::Over => "fs_post_over",
 				Pass::BlurOut => "fs_post_blur_out",
@@ -318,14 +331,36 @@ pub fn blur(effects: &[PostEffect], height: u32) -> Option<Blur> {
 /// The steps what blends takes its far blur in (render::mod: one layer each that a frame uses).
 pub const FAR_STEPS: u32 = 6;
 
-/// The far blur's width at a view depth as a share of the largest, as post.wgsl's dof_blurs has it for the
-/// opaque scene (focus: FocusDistance, InFocusRadius, FarIntensity, NearIntensity).
-pub fn far_blur_share(focus: [f32; 4], depth: f32) -> f32 {
-	let behind = ((depth - (focus[0] + focus[1])) / depth.max(1e-3)).clamp(0.0, 1.0);
-	let middle = DOF_MID_SIGMA / DOF_SIGMA;
-	let width = if behind < DOF_BEND { middle * behind / DOF_BEND } else { middle + (1.0 - middle) * (behind - DOF_BEND) / (DOF_WIDEST - DOF_BEND) };
-	let intensity = (2.0 * focus[2]).min(1.0);
-	(width * intensity).min(1.0)
+/// How wide the far blur draws what lies `distance` studs from the camera in a view `height` pixels tall (focus: FocusDistance,
+/// InFocusRadius, FarIntensity, NearIntensity): the root mean square of its two discs across a line, by how much of it shows.
+fn far_sigma(focus: [f32; 4], distance: f32, height: f32) -> f32 {
+	let past = DOF_FAR_SLOPE * (1.0 - (focus[0] + focus[1] + DOF_FAR_START) / distance.max(1e-3)).clamp(0.0, 1.0);
+	let size = past * past;
+	let radius = DOF_FAR_REACH * height * focus[2] * size;
+	let smooth = 2.0 * DOF_FAR_SMOOTH;
+	// (a disc's variance across a line is a quarter of its radius squared)
+	let second = if focus[2] < DOF_FAR_FINE_BELOW { radius } else { smooth };
+	0.5 * (size.min(1.0) * (radius * radius + second * second)).sqrt()
+}
+
+/// The widest [`far_sigma`] in a view `height` pixels tall.
+fn far_sigma_widest(height: f32) -> f32 {
+	far_sigma([0.0, 0.0, 1.0, 0.0], f32::INFINITY, height)
+}
+
+/// [`far_sigma`] as a share of the widest, for what blends (by its depth, which it is ordered by: the shares then only fall from
+/// back to front).
+pub fn far_blur_share(focus: [f32; 4], distance: f32, height: u32) -> f32 {
+	(far_sigma(focus, distance, height as f32) / far_sigma_widest(height as f32)).min(1.0)
+}
+
+/// What a DepthOfFieldEffect needs of the view: the camera's near plane, the tangents of half its angles (across, up) and how many
+/// render pixels a side make a pixel of the view.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldView {
+	pub near_plane: f32,
+	pub tangents: [f32; 2],
+	pub supersample: u32,
 }
 
 /// The scene's DepthOfFieldEffect (the first one).
@@ -436,32 +471,54 @@ impl<'a> PostPasses<'a> {
 		output
 	}
 
+	/// The far blur's level ([`DOF_FAR_REACH`]) of the scene target `color`, by its `depth`; read back over the whole view.
+	#[allow(clippy::too_many_arguments)]
+	fn far_level(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
+		let fine = focus[2] < DOF_FAR_FINE_BELOW;
+		let cell = if fine { 1 } else { 2 };
+		let level = (size.0.div_ceil(cell * view.supersample), size.1.div_ceil(cell * view.supersample));
+		let reduce = PostUniform {
+			blur: [view.tangents[0], view.tangents[1], 0.0, 0.0],
+			focus,
+			lens: [view.near_plane, 0.0, 0.0, 0.0],
+			texels: [size.0 as f32 / level.0 as f32, size.1 as f32 / level.1 as f32, cell as f32, view.supersample as f32],
+		};
+		let mut target = self.target(lease, "dof far", level, HDR_FORMAT);
+		self.pass(lease, self.pipelines.pipeline(Pass::Far), color, reduce, filler, filler, depth, target);
+		let reach = DOF_FAR_REACH * level.1 as f32 * focus[2];
+		for disc in [[reach, 0.0], if fine { [reach, 0.0] } else { [0.0, DOF_FAR_SMOOTH] }] {
+			let source = self.views[target].clone();
+			target = self.target(lease, "dof far", level, HDR_FORMAT);
+			self.pass(lease, self.pipelines.pipeline(Pass::FarGather), &source, PostUniform { blur: [disc[0], disc[1], 0.0, 0.0], ..Default::default() }, filler, filler, depth, target);
+		}
+		target
+	}
+
 	/// The field alone: the scene target `color` (premultiplied √x, `size` render pixels) blurred by its
 	/// `depth`, into a new target of the same kind; returns its index.
 	#[allow(clippy::too_many_arguments)]
-	fn field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], near_plane: f32, filler: &wgpu::TextureView) -> usize {
+	fn field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
 		let scale = dof_scale(size.1);
 		let factor = (size.1 / REFERENCE_HEIGHT as u32).clamp(1, 8);
 		let working = (size.0.div_ceil(factor), size.1.div_ceil(factor));
-		let lens = [near_plane, DOF_SIGMA * scale, DOF_MID_SIGMA * scale, DOF_SIGMA * scale];
-		// the layers: each pixel's membership of the middle, widest and near layer with its radiance (the
-		// middle and near ones' plain, the widest's times the membership)
-		let layer = |which: f32| PostUniform { blur: [0.0, 0.0, 0.0, which], focus, lens, texels: [0.0, 0.0, factor as f32, 0.0] };
-		let mut layers = Vec::new();
-		for (which, label) in [(0.0, "dof middle"), (1.0, "dof widest"), (2.0, "dof near")] {
-			let target = self.target(lease, label, working, HDR_FORMAT);
-			self.pass(lease, self.pipelines.pipeline(Pass::Radiance), color, layer(which), filler, filler, depth, target);
-			layers.push(self.views[target].clone());
-		}
-		let (mid, mid_texels) = self.gaussian(lease, &layers[0], working, DOF_MID_SIGMA * scale / factor as f32, None, filler, depth, "dof level");
-		let (wide, wide_texels) = self.gaussian(lease, &layers[1], working, DOF_SIGMA * scale / factor as f32, None, filler, depth, "dof level");
+		let far = if focus[2] > 0.0 {
+			let far = self.far_level(lease, color, depth, size, focus, view, filler);
+			self.views[far].clone()
+		} else {
+			filler.clone()
+		};
+		let lens = [view.near_plane, DOF_SIGMA * scale, 0.0, 0.0];
+		// the near layer: each pixel's radiance with its membership
+		let target = self.target(lease, "dof near", working, HDR_FORMAT);
+		self.pass(lease, self.pipelines.pipeline(Pass::Radiance), color, PostUniform { focus, lens, texels: [0.0, 0.0, factor as f32, 0.0], ..Default::default() }, filler, filler, depth, target);
+		let layer = self.views[target].clone();
 		// the near layer's own width, by NearIntensity (its membership only fades it in)
 		let near_sigma = DOF_NEAR_SIGMA * (2.0 * focus[3]).min(1.0);
-		let (near, near_texels) = self.gaussian(lease, &layers[2], working, near_sigma * scale / factor as f32, None, filler, depth, "dof level");
+		let (near, near_texels) = self.gaussian(lease, &layer, working, near_sigma * scale / factor as f32, None, filler, depth, "dof level");
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
-		let uniform = PostUniform { focus, lens, texels: [mid_texels * factor as f32, wide_texels * factor as f32, 0.0, near_texels * factor as f32], ..Default::default() };
-		let (mid, wide, near) = (self.views[mid].clone(), self.views[wide].clone(), self.views[near].clone());
-		self.pass_near(lease, self.pipelines.pipeline(Pass::Dof), color, uniform, [&mid, &wide, &near], depth, output);
+		let uniform = PostUniform { blur: [view.tangents[0], view.tangents[1], 0.0, 0.0], focus, lens, texels: [0.0, 0.0, 0.0, near_texels * factor as f32] };
+		let near = self.views[near].clone();
+		self.pass_near(lease, self.pipelines.pipeline(Pass::Dof), color, uniform, [&far, filler, &near], depth, output);
 		output
 	}
 
@@ -471,15 +528,15 @@ impl<'a> PostPasses<'a> {
 	/// by that share and laid over the field's far image in turn, the field's near blur taken after over
 	/// all of it; returns its index.
 	#[allow(clippy::too_many_arguments)]
-	pub fn depth_of_field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], near_plane: f32, filler: &wgpu::TextureView, late: &[(f32, &wgpu::TextureView)]) -> usize {
+	pub fn depth_of_field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView, late: &[(f32, &wgpu::TextureView)]) -> usize {
 		if late.is_empty() {
-			return self.field(lease, color, depth, size, focus, near_plane, filler);
+			return self.field(lease, color, depth, size, focus, view, filler);
 		}
-		let scale = dof_scale(size.1);
-		let mut current = self.field(lease, color, depth, size, [focus[0], focus[1], focus[2], 0.0], near_plane, filler);
+		let widest = far_sigma_widest((size.1 / view.supersample) as f32) * view.supersample as f32;
+		let mut current = self.field(lease, color, depth, size, [focus[0], focus[1], focus[2], 0.0], view, filler);
 		for (share, layer) in late {
 			let (level, texels) = if *share > 0.0 {
-				let (index, texels) = self.gaussian(lease, layer, size, share * DOF_SIGMA * scale, None, filler, depth, "late level");
+				let (index, texels) = self.gaussian(lease, layer, size, share * widest, None, filler, depth, "late level");
 				(self.views[index].clone(), texels)
 			} else {
 				((*layer).clone(), 1.0)
@@ -491,7 +548,7 @@ impl<'a> PostPasses<'a> {
 		}
 		if focus[3] > 0.0 {
 			let combined = self.views[current].clone();
-			current = self.field(lease, &combined, depth, size, [focus[0], focus[1], 0.0, focus[3]], near_plane, filler);
+			current = self.field(lease, &combined, depth, size, [focus[0], focus[1], 0.0, focus[3]], view, filler);
 		}
 		current
 	}
@@ -568,16 +625,16 @@ mod tests {
 	#[test]
 	fn far_blur_share_follows_the_field() {
 		let cutscene = [85.0, 30.0, 0.79, 0.0];
-		assert_eq!(super::far_blur_share(cutscene, 100.0), 0.0, "in focus");
-		assert!(super::far_blur_share(cutscene, 160.0) < 0.25, "just past the field's far edge");
+		assert_eq!(super::far_blur_share(cutscene, 100.0, 1116), 0.0, "in focus");
+		assert!(super::far_blur_share(cutscene, 160.0, 1116) < 0.25, "just past the field's far edge");
 		let default = [0.05, 10.0, 0.75, 0.75];
-		assert_eq!(super::far_blur_share(default, 1e6), 1.0, "the largest");
+		assert!(super::far_blur_share([0.05, 10.0, 1.0, 0.75], 1e6, 1116) > 0.999, "the largest");
 		// post.wgsl has the same figures
 		let source = include_str!("../../shaders/post.wgsl");
-		for (name, value) in [("DOF_BEND", super::DOF_BEND), ("DOF_WIDEST", super::DOF_WIDEST)] {
+		for (name, value) in [("DOF_FAR_START", super::DOF_FAR_START), ("DOF_FAR_SLOPE", super::DOF_FAR_SLOPE)] {
 			assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "post.wgsl's {name} differs");
 		}
-		assert!(super::far_blur_share(default, 50.0) > super::far_blur_share(default, 20.0));
+		assert!(super::far_blur_share(default, 50.0, 1116) > super::far_blur_share(default, 20.0, 1116));
 	}
 
 	/// A white Beam 60 studs out before a black backdrop 600 out: Roblox's default field blurs it by its own
@@ -609,7 +666,6 @@ mod tests {
 				.with_property("TextureSpeed", 0.0f32),
 		);
 		let document = model.into_document();
-		// at the height the field was measured at, so its largest blur is 6.6 px
 		let (width, height) = (600usize, 1116usize);
 		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 10.0], fov: 20.0 }, ..Default::default() };
 		let draw = |effects: Vec<PostEffect>| {
@@ -675,5 +731,114 @@ mod tests {
 		let mean = |index: usize| shares.iter().map(|share| share[index]).sum::<f32>() / shares.len() as f32;
 		assert!(shares.len() > 30, "{} pixels on the edge", shares.len());
 		assert!(mean(1) < 0.4, "the edge's pixels keep {} of the board's light, {} without the field", mean(1), mean(0));
+	}
+
+	/// Studio's far blur of a wall 70 studs off (Roblox Studio 0.752, quality level 21, a view 1063 x 1189 turned by 0.05 radians, FocusDistance
+	/// 12, InFocusRadius 2): a line 4 px wide on it, and a board in focus 12 studs off before it. The light per row, as shares of the line's
+	/// light and of the board's, over the columns between 0.18 and 0.22 of the view's axis to the right.
+	struct Aslant {
+		width: usize,
+		height: usize,
+		/// (rows above the line's middle, rows above the board's upper edge) of each pixel of those columns, and its index
+		pixels: Vec<([f32; 2], usize)>,
+	}
+
+	impl Aslant {
+		const LINE: [f32; 2] = [0.36, 0.36314];
+		const BOARD: [f32; 2] = [0.2, 0.27];
+
+		fn new() -> Self {
+			let (width, height) = (1063usize, 1189usize);
+			let focal = height as f32 / 2.0 / 25f32.to_radians().tan();
+			let (sin, cos) = 0.05f32.sin_cos();
+			let mut pixels = Vec::new();
+			for index in 0..width * height {
+				let [x, y] = [(index % width) as f32 + 0.5 - width as f32 / 2.0, height as f32 / 2.0 - (index / width) as f32 - 0.5].map(|v| v / focal);
+				let [across, up] = [x * cos + y * sin, y * cos - x * sin];
+				if (0.18..0.22).contains(&across) {
+					pixels.push(([(up - (Self::LINE[0] + Self::LINE[1]) * 0.5) * focal, (up - Self::BOARD[1]) * focal], index));
+				}
+			}
+			Self { width, height, pixels }
+		}
+
+		/// The light (before the tone curve, resolve.wgsl) of the green channel with FarIntensity `far`, without the effect for None.
+		fn draw(&self, renderer: &Renderer, far: Option<f32>) -> Vec<f32> {
+			let mut model = ModelBuilder::new("Aslant");
+			let mut flat = |name: &str, depth: f32, [low, high]: [f32; 2], grey: u8| {
+				let turn = Affine3A::from_rotation_z(0.05) * Affine3A::from_translation(Vec3::new(0.0, (low + high) * 0.5 * depth, -depth - 0.005));
+				model.part(&PartSpec { name: name.into(), cframe: turn, size: Vec3::new(4.0 * depth, (high - low) * depth, 0.01), color: [grey; 3], material: 288, ..Default::default() });
+			};
+			flat("Wall", 70.0, [-1.0, Self::LINE[0]], 20);
+			flat("Line", 70.0, Self::LINE, 110);
+			flat("Wall above", 70.0, [Self::LINE[1], 1.0], 20);
+			flat("Board", 12.0, Self::BOARD, 110);
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment.effects = far.map(|far| PostEffect::DepthOfField { far_intensity: far, focus_distance: 12.0, in_focus_radius: 2.0, near_intensity: 0.0 }).into_iter().collect();
+			let request = ViewRequest { width: self.width as u32, height: self.height as u32, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -10.0], fov: 50.0 }, bloom: false, ..Default::default() };
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+			let shown = |x: f32| (x * x * (2.86323 - 0.12587 * x) / (x * (1.98625 * x + 2.2946) + 1.0)).sqrt() * 255.0;
+			let light: Vec<f32> = (0..=255).map(|value| (0..16).fold([0.0f32, 2.0], |[low, high], _| if shown((low + high) * 0.5) < value as f32 { [(low + high) * 0.5, high] } else { [low, (low + high) * 0.5] })[0]).collect();
+			rgba.as_chunks::<4>().0.iter().map(|pixel| light[pixel[1] as usize]).collect()
+		}
+
+		/// The mean light by whole rows from `rows.start` above the line's middle (`from` 0) or the board's edge (1).
+		fn rows(&self, light: &[f32], from: usize, rows: std::ops::Range<i32>, offset: f32) -> Vec<f32> {
+			let mut sums = vec![[0.0f32; 2]; rows.len()];
+			for (place, index) in &self.pixels {
+				let row = (place[from] + offset).floor() as i32 - rows.start;
+				if let Some(sum) = usize::try_from(row).ok().and_then(|row| sums.get_mut(row)) {
+					*sum = [sum[0] + light[*index], sum[1] + 1.0];
+				}
+			}
+			sums.iter().map(|[sum, count]| sum / count).collect()
+		}
+	}
+
+	/// Far behind the field a line spreads over a disc whose radius grows with FarIntensity ([`super::DOF_FAR_REACH`]), not a bell: the
+	/// thousandths of its light in each row from its middle out, as Studio shows them ([`Aslant`]).
+	#[test]
+	fn the_far_blur_spreads_light_over_a_disc_as_in_studio() {
+		let state = FixtureState::new("dof-disc");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let view = Aslant::new();
+		let line = |far: Option<f32>| {
+			let rows = view.rows(&view.draw(&renderer, far), 0, -24..25, 0.5);
+			let wall = (rows[..3].iter().sum::<f32>() + rows[46..].iter().sum::<f32>()) / 6.0;
+			rows.iter().map(|row| row - wall).collect::<Vec<f32>>()
+		};
+		let whole: f32 = line(None).iter().sum();
+		let studio: [(f32, [f32; 21]); 4] = [
+			(1.0, [50.0, 50.0, 50.0, 48.5, 47.0, 45.0, 42.5, 39.0, 35.0, 30.5, 25.0, 19.5, 14.5, 10.0, 6.0, 3.5, 2.0, 1.0, 0.0, 0.0, 0.0]),
+			(0.5, [90.0, 88.0, 82.0, 73.0, 61.5, 49.5, 36.5, 25.5, 16.5, 9.5, 5.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+			(0.25, [118.0, 112.5, 99.5, 80.5, 59.5, 39.5, 23.5, 12.0, 5.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+			(0.1, [249.0, 223.5, 117.0, 29.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+		];
+		for (far, shares) in studio {
+			let rows = line(Some(far));
+			let drawn: Vec<f32> = (0..21).map(|row| (rows[24 - row] + rows[24 + row]) * 0.5 / whole * 1000.0).collect();
+			let off = drawn.iter().zip(shares).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
+			assert!(off < if far < 0.2 { 25.0 } else { 4.0 }, "FarIntensity {far}: {off} thousandths off, drawn {drawn:.1?}");
+		}
+	}
+
+	/// What is in focus gives little of its light to the blur behind it: the percent of the board's light in the rows past its edge, as
+	/// Studio shows them ([`Aslant`]).
+	#[test]
+	fn what_is_in_focus_gives_the_far_blur_little_light() {
+		let state = FixtureState::new("dof-in-focus");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let view = Aslant::new();
+		for (far, studio) in [(1.0, [10.6, 7.7, 6.1, 5.2, 4.4, 4.0, 3.5, 3.1, 2.7, 2.1, 1.7, 1.2, 0.7, 0.4]), (0.25, [17.9, 12.7, 8.5, 5.1, 2.7, 1.2, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])] {
+			let rows = view.rows(&view.draw(&renderer, Some(far)), 1, -12..40, 0.0);
+			let (board, wall) = (rows[0], rows[46..].iter().sum::<f32>() / 6.0);
+			let drawn: Vec<f32> = rows[13..27].iter().map(|row| (row - wall) / (board - wall) * 100.0).collect();
+			let off = drawn.iter().zip(studio).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
+			assert!(off < 3.5, "FarIntensity {far}: {off} percent off, drawn {drawn:.1?}");
+		}
 	}
 }
