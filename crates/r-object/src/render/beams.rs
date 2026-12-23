@@ -512,7 +512,8 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 	let mut base_verts = if beam.face_camera { Vec::new() } else { Vec::with_capacity(points.len() * 2) };
 	let mut lit_min = Vec3::splat(f32::INFINITY);
 	let mut lit_max = Vec3::splat(f32::NEG_INFINITY);
-	for (index, &point) in points.iter().enumerate() {
+	for index in kept_rows(&points) {
+		let point = points[index];
 		let t = index as f32 / segments as f32;
 		let f = if length > 1e-6 { along[index] / length } else { t };
 		let tangent = row_tangent(ctrl, index, segments);
@@ -665,6 +666,25 @@ fn vertex_color(color: Vec3, opacity: f32) -> [f32; 4] {
 	[cut(color.x), cut(color.y), cut(color.z), cut(opacity)]
 }
 
+/// A row of a beam's curve nearer than this to the row before it (studs) is left out: 19 beams that turn back on themselves,
+/// recorded from 30 and from 120 studs with FaceCamera on and off, end at the row before the turn while that is 0.0146 to 0.0484
+/// studs short of it and at the turn from 0.0585 on, whatever that is in pixels.
+const ROW_GAP: f32 = 0.05;
+
+/// Which rows of a beam's curve its ribbon has: its first, its last and between them each at least [`ROW_GAP`] from the last one kept.
+/// (Measured from the last one kept: straight beams of rows 0.02 and 0.03 studs apart, coloured row by row, show the colours of every
+/// third and every second row, within 2 levels of 255.)
+fn kept_rows(points: &[Vec3]) -> impl Iterator<Item = usize> + '_ {
+	let mut last = points[0];
+	(0..points.len()).filter(move |&index| {
+		let keep = index == 0 || index + 1 == points.len() || points[index].distance(last) >= ROW_GAP;
+		if keep {
+			last = points[index];
+		}
+		keep
+	})
+}
+
 /// How many evenly spaced values a beam's Color and Transparency sequences are sampled into.
 const SEQUENCE_SAMPLES: usize = 32;
 
@@ -732,7 +752,8 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 	let transparencies: Vec<f32> = (0..SEQUENCE_SAMPLES).map(|k| beam.transparency_at(k as f32 / (SEQUENCE_SAMPLES - 1) as f32)).collect();
 	let mut rows = Vec::with_capacity(points.len());
 	let mut camera_side = face_camera_side(beam, eye, y0);
-	for (index, &point) in points.iter().enumerate() {
+	for index in kept_rows(&points) {
+		let point = points[index];
 		let t = index as f32 / segments as f32;
 		// width, twist, Color and Transparency follow the distance along the beam, not the curve's
 		// parameter (beam-shape: pitch's twist; beam-color: curve-gradient)
@@ -947,6 +968,37 @@ mod tests {
 		assert!((tip - 0.3226).abs() < 1e-3, "{tip}");
 		assert_eq!(resampled(&samples, 0.0, lerp), 1.0);
 		assert_eq!(resampled(&samples, 1.0, lerp), 1.0);
+	}
+
+	/// Where the ribbon of a beam that turns back on itself ends (the effects probe's folds): a line of 20 segments from -3 to 3
+	/// studs, CurveSize -4 and 1, or 0 and -2, at several scales. Its fifth row, or its nineteenth, is the furthest out.
+	#[test]
+	fn a_beam_leaves_out_rows_nearer_than_a_twentieth_of_a_stud() {
+		let furthest = |curve: [f32; 2], scale: f32, face_camera: bool| {
+			let at = |x: f32| glam::Affine3A::from_translation(Vec3::new(x * scale, 0.0, 0.0));
+			let beam = Beam { attachment0: at(-3.0), attachment1: at(3.0), curve_size0: curve[0] * scale, curve_size1: curve[1] * scale, segments: 20, width0: 0.4, width1: 0.4, face_camera, ..curved_beam() };
+			let cached = build_cached_beam_curve(&beam, 20);
+			let mut out = Vec::new();
+			triangles(&beam, Vec3::new(0.0, 0.0, 30.0), Vec3::Z, &mut out);
+			let reach = |values: &mut dyn Iterator<Item = f32>| values.fold(0.0f32, |far, x| if x.abs() > far.abs() { x } else { far });
+			let drawn = reach(&mut out.iter().map(|vertex| vertex.position[0]));
+			assert!((drawn - reach(&mut cached.rows.iter().map(|row| row.point.x))).abs() < 1e-3, "both ways of building it have the same rows");
+			drawn / scale
+		};
+		for face_camera in [false, true] {
+			for scale in [1.0, 2.0, 3.0] {
+				assert!((furthest([-4.0, 1.0], scale, face_camera) + 3.9934).abs() < 1e-3, "{scale}: the row before the turn");
+			}
+			for scale in [4.0, 6.0, 16.0] {
+				assert!((furthest([-4.0, 1.0], scale, face_camera) + 4.008).abs() < 1e-3, "{scale}: the turn");
+			}
+			for scale in [0.5, 1.0, 1.5] {
+				assert!((furthest([0.0, -2.0], scale, face_camera) - 3.2858).abs() < 1e-3, "{scale}: the row before the turn");
+			}
+			for scale in [2.0, 4.0, 8.0] {
+				assert!((furthest([0.0, -2.0], scale, face_camera) - 3.318).abs() < 1e-3, "{scale}: the turn");
+			}
+		}
 	}
 
 	/// beams/color-gradient on the board: red to green to blue over ten segments. What Roblox's pixels ask of each vertex, in 255ths.
