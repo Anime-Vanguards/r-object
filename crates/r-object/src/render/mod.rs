@@ -14057,8 +14057,10 @@ mod lighting_style_tests {
 
 	/// A SurfaceLight lights its own face, as a Roblox client does (lights.wgsl `local_light_share`; the scene board's
 	/// lights/surface-face-Top: a grey plate's face 231 under its own light, 3 in r-object before): at night a plate whose top
-	/// face carries the light reads as the same plate lit straight down by a like face a stud above it, and its unlit
-	/// side stays dark.
+	/// face carries the light, the same plate lit straight down by a like face a stud above it, and a black plate there, which shows the
+	/// highlight alone, each read within 2 of 255 of studio-automation 3d-light/lane-surface-own-face (0.751: 167.5, 168.0 and 9.0, the
+	/// camera 12 studs up, 16 back and 9, -9 and 0 studs beside the plate). Its unlit side stays dark. (Roblox's own-lit face shows some
+	/// highlight, r-object's none: 166.)
 	#[test]
 	fn a_surface_light_lights_its_own_face() {
 		let state = FixtureState::new("surface-own-face");
@@ -14067,9 +14069,9 @@ mod lighting_style_tests {
 		let renderer = Renderer::new(gpu, assets).expect("a renderer");
 		// NormalId: Top 1, Bottom 4
 		let light = |face: u32| rbx_dom_weak::InstanceBuilder::new("SurfaceLight").with_property("Face", rbx_dom_weak::types::Enum::from_u32(face)).with_property("Angle", 90.0f32).with_property("Range", 10.0f32).with_property("Brightness", 1.0f32);
-		let scene = |own: bool| {
+		let scene = |own: bool, color: u8| {
 			let mut model = ModelBuilder::new("Own");
-			let plate = model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::ZERO), size: Vec3::new(4.0, 0.4, 4.0), color: [160; 3], material: 272, cast_shadow: false, ..Default::default() });
+			let plate = model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::ZERO), size: Vec3::new(4.0, 0.4, 4.0), color: [color; 3], material: 272, cast_shadow: false, ..Default::default() });
 			if own {
 				model.child(plate, light(1));
 			} else {
@@ -14081,14 +14083,15 @@ mod lighting_style_tests {
 			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
 			scene
 		};
-		// the top face's middle and the side facing the camera, from above and in front
-		let view = |target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [0.0, 12.0, -16.0], target, fov: 0.5 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		// the top face's middle and the side facing the camera, from above and in front, the camera `x` studs beside the plate
+		let view = |x: f32, target: [f32; 3]| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [x, 12.0, -16.0], target, fov: 0.5 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
 		let level = |image: &ViewImage| image.rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / (image.rgba.len() / 4) as f32;
-		let (own, _) = renderer.render(&scene(true), &[view([0.0, 0.2, 0.0]), view([0.0, 0.0, -2.0])]).unwrap();
-		let (lit, _) = renderer.render(&scene(false), &[view([0.0, 0.2, 0.0])]).unwrap();
-		let (face, side, straight) = (level(&own[0]), level(&own[1]), level(&lit[0]));
-		assert!(straight > 60.0, "the plate lit from a stud above: {straight}");
-		assert!((face - straight).abs() <= 1.0, "the plate's face under its own light {face}, lit from above {straight}");
+		let (own, _) = renderer.render(&scene(true, 160), &[view(9.0, [0.0, 0.2, 0.0]), view(9.0, [0.0, 0.0, -2.0])]).unwrap();
+		let [lit, shine] = [(160, -9.0), (0, 0.0)].map(|(color, x)| level(&renderer.render(&scene(false, color), &[view(x, [0.0, 0.2, 0.0])]).unwrap().0[0]));
+		for (found, recorded, what) in [(level(&own[0]), 167.5f32, "the plate's face under its own light"), (lit, 168.0, "the plate lit from a stud above"), (shine, 9.0, "a black plate's highlight there")] {
+			assert!((found - recorded).abs() < 2.0, "{what}: {found}, recorded {recorded}");
+		}
+		let side = level(&own[1]);
 		assert!(side < 3.0, "its side, behind the face's plane: {side}");
 		drop(renderer);
 	}

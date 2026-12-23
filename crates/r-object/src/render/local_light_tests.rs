@@ -161,7 +161,8 @@ fn cone_floor(kind: LightKind, angle: f32, height: f32) -> Scene {
 	scene
 }
 
-/// Range is measured from the face. The cone's inset would put the point at 0.095 beyond Range 0.1.
+/// Range is measured from the face. The inset the light shines from would put the point at 0.095 beyond Range 0.1. What lies no farther
+/// behind the face than that inset is lit, as the rim round it is (a_surface_light_lights_the_rim_round_its_face_as_recorded).
 #[test]
 fn a_surface_light_fades_from_its_face_even_at_short_range() {
 	let views = Views::new();
@@ -171,8 +172,9 @@ fn a_surface_light_fades_from_its_face_even_at_short_range() {
 		views.level(&scene, Vec3::new(0.0, 0.3, 0.2), Vec3::ZERO)
 	};
 	let dark = level(0.095, 0.0);
-	let [inner, rim, outside, behind] = [0.085, 0.095, 0.105, -0.005].map(|gap| level(gap, 0.1));
+	let [inner, rim, outside, inset, behind] = [0.085, 0.095, 0.105, -0.005, -0.015].map(|gap| level(gap, 0.1));
 	assert!(inner > rim && rim > dark, "inner {inner}, rim {rim}, dark {dark}");
+	assert!(inset > inner, "inside the inset {inset}, inner {inner}");
 	assert_eq!([outside, behind], [dark, dark]);
 }
 

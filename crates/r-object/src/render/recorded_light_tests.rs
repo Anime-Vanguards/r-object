@@ -491,3 +491,26 @@ fn the_box_and_ball_change_lit_sides_at_dusk() {
 		}
 	}
 }
+/// The rim of a plate under its own SurfaceLight on top: where a side of the plate covers most of a pixel, its first 0.01 studs
+/// are lit as whole as the face is, and the pixel reads the face's own level. The scene board's lights/surface-face-Top
+/// (our own automation tool, both takes the same): column and row, 227 to 231 of 255 each, where r-object had left them dark.
+#[test]
+fn a_surface_light_lights_the_rim_round_its_face_as_recorded() {
+	let mut model = ModelBuilder::new("Recorded");
+	let plate = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * 3.0), size: Vec3::new(3.0, 0.4, 3.0), color: [163; 3], ..Default::default() });
+	// Enum.NormalId.Top
+	let light = InstanceBuilder::new("SurfaceLight").with_property("Range", 12.0f32).with_property("Brightness", 3.0f32).with_property("Angle", 90.0f32).with_property("Face", Enum::from_u32(1));
+	model.child(plate, light);
+	let root = model.dom.root_ref();
+	model.child(root, lighting(&[("ClockTime", 0.0f32.into()), ("Brightness", 0.0f32.into())], vec![]));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let camera = CameraSpec::LookAt { eye: [7.0, 6.0, 9.0], target: [0.0, 1.0, 0.0], fov: 55.0 };
+	let view = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	let rim = [(262, 123), (271, 125), (280, 127), (289, 129), (298, 131), (307, 133), (316, 135), (325, 137), (333, 136), (341, 133), (349, 130), (354, 128), (362, 125), (367, 123)];
+	let dark: Vec<_> = rim.iter().map(|&(x, y)| (x, y, pixels[y * 640 + x][0])).filter(|&(_, _, red)| (red - 231.0).abs() > 2.0).collect();
+	assert!(dark.is_empty(), "not lit as the face is: {dark:?}");
+}
+

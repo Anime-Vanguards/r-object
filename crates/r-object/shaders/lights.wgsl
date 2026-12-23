@@ -39,10 +39,15 @@ fn light_cone(cos_angle: f32, cos_half: f32) -> f32 {
 	return t * t;
 }
 
-// The cone opens from just behind a SurfaceLight's face. On the scene board's floor, the falloff beyond the edge
-// of a 0.3-stud face 4.85 studs up fits a depth of 4.86 (lights/surface-angle-90, Studio 0.751). The same inset
-// fits a 3-stud plate 2.8 studs up and its side faces. Only the cone uses this inset.
+// A SurfaceLight shines from just behind its face. On the scene board's floor, the falloff beyond the edge of a 0.3-stud
+// face 4.85 studs up fits a depth of 4.86 (lights/surface-angle-90, Studio 0.751); the same inset fits a 3-stud plate 2.8
+// studs up, its lit rim and a side 0.5 studs ahead of its face (lights/surface-face-Top, -Bottom, -Right).
 const SURFACE_LIGHT_INSET: f32 = 0.01;
+// Kept from 0 in the square of a light's distance where its direction is made of length 1: a SurfaceLight's own face, 0.01
+// studs from it, takes a direction 3 % short, everything else one of length 1. With it the face loses as much to Fresnel as
+// in a Roblox client at n·v 0.25 to 0.93 (lights/surface-face-Right, -Back and lighting-style/night-Future-*: within 1 of 255, blue
+// up to 2; 5 too dark at length 1).
+const LIGHT_DIRECTION_FLOOR: f32 = 7e-6;
 
 // The share of a shadowed light reaching `world_position`: its shadow face by the major axis from
 // the light (a SurfaceLight's: from light.shadow.z behind its face, render::light_data). A point or spot
@@ -368,51 +373,46 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	let kind = u32(light.position.w);
 	var source = light.position.xyz;
 	var straight = false;
+	var own_face = false;
+	// how far behind its face the light starts, which its Range leaves out
+	var inset = vec3<f32>(0.0);
 	if (kind == 2u) {
 		// a SurfaceLight shines from the point of its face nearest the surface (light-surface)
 		let offset = world_position - light.position.xyz;
 		let across = vec2<f32>(dot(offset, light.right.xyz), dot(offset, light.up.xyz));
 		source += light.right.xyz * clamp(across.x, -light.right.w, light.right.w);
 		source += light.up.xyz * clamp(across.y, -light.up.w, light.up.w);
-		let ahead = dot(offset, light.direction.xyz);
-		// its own face takes the light whole, as a point straight ahead of it at no distance does: a Roblox client lights
-		// it (0.747, the scene board's lights/surface-face-Top: a grey plate's face 231 under its own light of Brightness
-		// 3, where r-object drew it 3; lighting-style/night-*-Realistic: a wall green-yellow under its green SurfaceLight and
-		// an orange lamp, orange in r-object), whatever its Angle, Shadows, Range or Brightness (notes/render.md "Local
-		// lights"), where the face's nearest point is the point itself and left the light no direction. Its shadow and
-		// grazing darkening, cast from behind the face, never reach it.
-		let on_plane = abs(ahead) <= SURFACE_LIGHT_ON_FACE;
-		let inside = abs(across.x) <= light.right.w + SURFACE_LIGHT_ON_FACE && abs(across.y) <= light.up.w + SURFACE_LIGHT_ON_FACE;
-		if (surface_light_own_face() && on_plane && inside) {
-			if (light.color.w > 0.0) {
-				share.l = light.direction.xyz;
-				share.radiance = light.color.xyz * light_fade(0.0, light.color.w);
-			}
+		// from just behind the face, so the face takes its own light, as in a Roblox client (0.747, the scene board's
+		// lights/surface-face-*: a grey plate's face 226 to 231 of 255 under its own light of Brightness 3), whatever the Angle and
+		// Shadows, and so do the first 0.01 studs of the sides round it. The light comes from behind there: no highlight, and a
+		// diffuse part that loses more to Fresnel the more squarely the face is seen (notes/render.md "Local lights")
+		inset = light.direction.xyz * SURFACE_LIGHT_INSET;
+		source -= inset;
+		let ahead = dot(offset, light.direction.xyz) + SURFACE_LIGHT_INSET;
+		if (ahead <= 0.0) {
 			return share;
 		}
-		if (ahead <= 0.0) {
+		own_face = ahead <= SURFACE_LIGHT_INSET + SURFACE_LIGHT_ON_FACE && abs(across.x) <= light.right.w + SURFACE_LIGHT_ON_FACE && abs(across.y) <= light.up.w + SURFACE_LIGHT_ON_FACE;
+		if (own_face && !surface_light_own_face()) {
 			return share;
 		}
 		straight = abs(across.x) <= light.right.w && abs(across.y) <= light.up.w;
 	}
 	let to_light = source - world_position;
 	let distance = length(to_light);
+	let reached = length(to_light + inset);
 	let range = light.color.w;
-	if (distance >= range || distance < 1e-4) {
+	if (reached >= range || distance < 1e-4) {
 		return share;
 	}
 	let l = to_light / distance;
-	var strength = light_fade(distance, range);
+	var strength = light_fade(reached, range);
 	// Straight ahead of the face the cone is whole at any Angle, 0 included (light-angle-small).
-	if (kind != 0u && !straight) {
-		var ray = -l;
-		if (kind == 2u) {
-			// Keep distance, shading and wrap relative to the nearest point on the actual face.
-			ray = normalize(-to_light + light.direction.xyz * SURFACE_LIGHT_INSET);
-		}
-		strength *= light_cone(dot(ray, light.direction.xyz), light.direction.w);
+	if (kind != 0u && !straight && !own_face) {
+		strength *= light_cone(dot(-l, light.direction.xyz), light.direction.w);
 	}
-	if (light.shadow.x >= 0.0 && strength > 0.0) {
+	// (a shadow, cast from behind the face, never reaches the face itself)
+	if (light.shadow.x >= 0.0 && strength > 0.0 && !own_face) {
 		strength *= light_shadow(light, world_position, geometric_normal);
 		if (kind == 2u && light.extra.z > 0.0) {
 			// a face of Angle up to 120, its one shadow face aimed down the normal (render::light_data), darkens
@@ -444,7 +444,7 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	if (strength > 0.0 && dot(geometric_normal, l) + wrap > 0.0) {
 		share.blackout = light.blackout.xyz;
 	}
-	share.l = l;
+	share.l = to_light / sqrt(distance * distance + LIGHT_DIRECTION_FLOOR);
 	share.radiance = light.color.xyz * strength;
 	share.wrap = wrap;
 	return share;
