@@ -3346,12 +3346,23 @@ impl Renderer {
 					Some(over) => (QuadPlace::of(draw, over), quad(over, &mut vertices)),
 					None => (QuadPlace::of(draw, texture), own.clone()),
 				};
+				// An unturned image, or a background without a stroke, is its rect: a quad of that alone, whose edges the GPU covers samples by
+				// as it does the edges of the part it lies on. Tested by the shader instead, one that ends where its part does left some of the
+				// part's samples to the part: a dark line along a turned board (scene board world-text board-tilted-60).
+				let whole = !viewport.has_world() && viewport.rotation == 0.0 && edges.is_none_or(|edges| edges.reach == 0.0);
 				let range = if viewport.has_world() {
 					range
 				} else {
 					// (what it covers may lie past the images' margins, which hold what r-interface draws alone)
 					let canvas = draw.key.canvas();
-					let extent = if draw.key.clips { place.extent } else { edges.map_or(place.extent, |edges| union(place.extent, turned_box(placed.rect, viewport.rotation, edges.past(), canvas))) };
+					let extent = if whole {
+						let clipped = |edge: f32| if draw.key.clips { edge.clamp(0.0, 1.0) } else { edge };
+						placed.rect.map(clipped)
+					} else if draw.key.clips {
+						place.extent
+					} else {
+						edges.map_or(place.extent, |edges| union(place.extent, turned_box(placed.rect, viewport.rotation, edges.past(), canvas)))
+					};
 					let letters = if viewport.over_text() && draw.key.glyph_scale().is_some_and(|scale| over.as_ref().is_some_and(|over| over.fit.scale == scale)) { 2.0 } else { 0.0 };
 					layer(&place, extent, letters, &mut vertices)
 				};
@@ -3360,8 +3371,9 @@ impl Renderer {
 				corner[2] = viewport.rotation.to_radians();
 				corner[3] = place.pixels_across_over_down(draw.key.canvas());
 				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [mode, 0.0, 0.0, 0.0], corner, image: placed.uv, ..Default::default() };
+				uniform.mode[3] = f32::from(u8::from(whole));
 				if let Some((gradient, steps)) = viewport.gradient().map(crate::scene::guis::Gradient::drawn) {
-					uniform.mode = [mode, gradient.colors.len() as f32, gradient.transparency.len() as f32, 0.0];
+					(uniform.mode[1], uniform.mode[2]) = (gradient.colors.len() as f32, gradient.transparency.len() as f32);
 					uniform.plane[3] = steps;
 					for (slot, (time, color)) in uniform.colors.iter_mut().zip(&gradient.colors) {
 						*slot = [*time, color[0], color[1], color[2]];

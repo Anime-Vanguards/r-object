@@ -2212,8 +2212,16 @@ fn shape_out(dom: &mut WeakDom, referent: Ref) {
 fn text_stroke(dom: &WeakDom, gui: Ref, global: bool) -> Option<[f32; 4]> {
 	let mut found = None;
 	for label in draw_order(dom, gui, global).into_iter().filter_map(|referent| dom.get_by_ref(referent)).filter(|instance| instance.class == "TextLabel") {
-		if matches!(props::get(label, "Text"), Some(Variant::String(text)) if text.is_empty()) {
+		let text = match props::get(label, "Text") {
+			Some(Variant::String(text)) => text.as_str(),
+			_ => "Label",
+		};
+		if text.is_empty() {
 			continue;
+		}
+		// (the stroke of letters seen through is as strong as any, scene board world-text fuzz-17, and a mark has none)
+		if props::bool(label, "RichText", false) && ["transparency", "<mark", "<stroke"].iter().any(|tag| text.contains(tag)) {
+			return None;
 		}
 		let opacity = 1.0 - props::f32(label, "TextStrokeTransparency", 1.0).clamp(0.0, 1.0);
 		let color = props::color(label, "TextStrokeColor3", Vec3::ZERO);
@@ -3528,6 +3536,9 @@ mod tests {
 		assert_eq!(read(false, vec![red().with_property("TextTransparency", 0.5f32)]), (None, Some(TextPanel::Clear), 1));
 		assert_eq!(read(true, vec![red()]), (None, Some(TextPanel::Solid), 0));
 		assert_eq!(read(false, vec![red(), InstanceBuilder::new("TextButton")]).0, None);
+		let rich = |text: &str| red().with_property("RichText", true).with_property("Text", text);
+		assert!(read(false, vec![rich("<b>bold</b>")]).0.is_some());
+		assert_eq!(read(false, vec![rich("<font transparency=\"0.6\">faint</font>")]).0, None);
 	}
 
 	#[test]

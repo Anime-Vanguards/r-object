@@ -18,7 +18,8 @@
 // rect in the quad's uv and the image's tint (ImageColor3, its opacity in w: 0 for a GUI that shows no
 // world); an ImageLabel's image from its own texture (mode.x 2) is laid in as a framed one's picture, and so is a background drawn as a
 // shape (mode.x 3: tint its colour and opacity, colors[0] its stroke's opacity and colour); a framed one's UIGradient: t = plane.x · x + plane.y · y + plane.z over the frame (x, y its
-// fractions), mode.y colour keypoints (t, r, g, b) and mode.z transparency ones (t, value); corner.xy
+// fractions), mode.y colour keypoints (t, r, g, b) and mode.z transparency ones (t, value); mode.w 1 for an image or a shape
+// whose quad is its rect and no more; corner.xy
 // its UICorner's radius in the quad's uv (0: square corners), corner.z a framed one's Rotation (radians,
 // clockwise) and corner.w the quad's pixels per uv across over those down
 struct GuiWindow {
@@ -277,7 +278,7 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	for (var i = 0u; i < edge_samples; i++) {
 		let offset = sample_place(i, edge_samples);
 		let at = place + (dx * offset.x + dy * offset.y) / 16.0;
-		covered += select(0.0, sample_share(i), all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
+		covered += select(0.0, sample_share(i), gui_window.mode.w > 0.5 || all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
 	}
 	let span = gui_window.image.zw - gui_window.image.xy;
 	let read = textureSampleGrad(window_texture, window_sampler, gui_window.image.xy + place * span, dx * span, dy * span);
@@ -332,7 +333,7 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 		let offset = sample_place(i, edge_samples);
 		let at = p + (dx * offset.x + dy * offset.y) / 16.0;
 		let share = sample_share(i);
-		if (all(at >= -half) && all(at < half)) {
+		if (gui_window.mode.w > 0.5 || all(at >= -half) && all(at < half)) {
 			filled += share * tint.a * rounded;
 		} else if (turned) {
 			filled += select(0.0, share * strip, all(at >= -half - rim) && all(at < half + rim));
