@@ -1005,6 +1005,9 @@ pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
 /// (studio-automation far-parts/20261221-214051): the last cubes to shadow the floor were 1,997 and 1,999 studs
 /// beyond the first two spheres, rounded here to 2,000. In a separate view of the third, the last was at 1,992.
 const SUN_CASTER_REACH: f32 = 2_000.0;
+/// How far beyond a cascade's sphere, away from the sun, its depth pass still draws, in the sphere's radii: the blur of
+/// a surface nearly along the sun's rays takes texels whose depth is past the sphere's far side.
+const SUN_FAR_ROOM: f32 = 1.0;
 const SUN_MSAA_VARIANCE: f32 = 0.091;
 /// The moments' warp over a cascade's depth (-1..1 across its sphere). A weak one: where the filter mixes depths (wider
 /// filters over shadow-gap's plates' narrow bands) Studio lets more through than a strong one does.
@@ -1454,7 +1457,7 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 		// A corner of the scene a billion studs away used to put the eye there too. At that depth f32 loses the
 		// separation between the floor and a block on it, even when the distant part casts no shadow.
 		let reach = radius + SUN_CASTER_REACH;
-		let far_plane = reach + radius + 1.0;
+		let far_plane = reach + radius * (1.0 + SUN_FAR_ROOM) + 1.0;
 		let view = Mat4::look_at_rh(snapped + sun * reach, snapped, up);
 		let projection = Mat4::orthographic_rh(-half, half, -half, half, 0.0, far_plane);
 		cascades.push(SunCascade {

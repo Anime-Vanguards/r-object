@@ -26,9 +26,12 @@ struct SunBlur {
 
 // The warped moments of a depth (0..1 over the depth pass's range): relative to the cascade's
 // sphere, -1 at its sunward side and +1 at the far one; casters in front of the sphere flatten onto
-// its sunward side (Studio's "pancaking")
+// its sunward side (Studio's "pancaking"). What lies past the far side keeps its own depth, up to the pass's
+// far plane (render::SUN_FAR_ROOM): held at +1, a wall nearly along the sun's rays drew a dark streak on
+// itself where it leaves the sphere, as the texels past it stood nearer the sun than the wall does. A texel
+// nothing draws to is at +1.
 fn warped_moments(depth: f32) -> vec4<f32> {
-	let z = clamp((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0, 1.0);
+	let z = select(max((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0), 1.0, depth >= 1.0);
 	let positive = exp(blur.params.z * z);
 	let negative = -exp(-blur.params.z * z);
 	return vec4<f32>(positive, positive * positive, negative, negative * negative);

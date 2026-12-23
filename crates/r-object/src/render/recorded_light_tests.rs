@@ -539,6 +539,48 @@ fn a_facet_takes_a_spot_light_where_it_covers_the_pixel_as_recorded() {
 	assert!(mean.abs() < 1.0 && most <= 2.0, "red is {mean} of 255 off on average and {most} at most: {off:?}");
 }
 
+/// A wall the setting sun shines nearly along (ClockTime 18.2) shows no shadow of its own: the blur of its sun shadow map takes
+/// texels past the map's far side, and with those left empty a dark streak of up to 3.5 levels ran down the wall. The scene
+/// board's banding/fuzz-03 (our own automation tool, both takes): the wall's level, the mean of its three channels, is the same
+/// all along each of three rows of the picture. (The level itself hangs on the sky, which a test has no pictures of.)
+#[test]
+fn a_wall_along_the_suns_rays_shows_no_streak_as_recorded() {
+	let mut model = ModelBuilder::new("Recorded");
+	model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 6.0, -3.0)), size: Vec3::new(80.0, 40.0, 1.0), color: [135, 163, 168], material: 272, ..Default::default() });
+	let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(-1.07, 9.13, 5.0)), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
+	// Enum.NormalId.Front
+	let light = InstanceBuilder::new("SurfaceLight").with_property("Range", 36.8f32).with_property("Brightness", 1.0f32).with_property("Color", Color3::new(0.43, 0.76, 0.94)).with_property("Angle", 45.4f32).with_property("Face", Enum::from_u32(5));
+	model.child(holder, light);
+	let root = model.dom.root_ref();
+	// (what the board sets before every scene, then this one's own two)
+	let grey = |share: f32| Variant::from(Color3::new(share, share, share));
+	let sunset: [(&str, Variant); 9] = [
+		("Ambient", grey(0.25)),
+		("OutdoorAmbient", grey(0.5)),
+		("Brightness", 2.0f32.into()),
+		("GeographicLatitude", 38.0f32.into()),
+		("EnvironmentDiffuseScale", 1.0f32.into()),
+		("EnvironmentSpecularScale", 1.0f32.into()),
+		("GlobalShadows", true.into()),
+		("ClockTime", 18.2f32.into()),
+		("ExposureCompensation", 0.66f32.into()),
+	];
+	model.child(root, lighting(&sunset, vec![]));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	// the board's picture is the middle 640 x 360 of this one, 70 degrees high
+	let camera = CameraSpec::LookAt { eye: [0.0, 6.0, 25.0], target: [0.0, 6.0, -3.0], fov: 76.3197 };
+	let view = ViewRequest { width: 644, height: 404, camera, quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	for (row, recorded) in [(120, 110.1f32), (150, 109.2), (180, 108.6)] {
+		let levels: Vec<f32> = (540..600).map(|column| pixels[(row + 22) * 644 + column + 2].iter().take(3).sum::<f32>() / 3.0).collect();
+		let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+		assert!((mean - recorded).abs() < 5.0, "row {row}: {mean} of 255, recorded {recorded}");
+		assert!(levels.iter().all(|level| (level - mean).abs() < 1.2), "row {row} is not even: {levels:?}");
+	}
+}
+
 /// The rim of a plate under its own SurfaceLight on top: where a side of the plate covers most of a pixel, its first 0.01 studs
 /// are lit as whole as the face is, and the pixel reads the face's own level. The scene board's lights/surface-face-Top
 /// (our own automation tool, both takes the same): column and row, 227 to 231 of 255 each, where r-object had left them dark.
