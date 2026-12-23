@@ -76,6 +76,8 @@ fn binary_mask(property: &str, paint: &str, channel: usize) {
 
 /// MaterialVariant.MetalnessMap: "For this reason, most pixels in a metalness map will be either pure black or pure white."
 /// Black is non-metal, white is metal. Only the white half should reflect red, and only with environment reflections enabled.
+/// "When Lighting.EnvironmentSpecularScale is 0, metalness has no effect." With BasePart.Reflectance at 1,
+/// both halves reflect the sky. At 0, both show the paint.
 #[test]
 fn the_binary_metalness_map_colours_only_the_metals_reflection() {
 	binary_mask("MetalnessMap", RED, 0);
@@ -83,6 +85,8 @@ fn the_binary_metalness_map_colours_only_the_metals_reflection() {
 
 /// MaterialVariant.MetalnessMapContent: "For this reason, most pixels in a metalness map will be either pure black or pure white."
 /// The same two endpoints in a Content image on blue paint.
+/// "When Lighting.EnvironmentSpecularScale is 0, metalness has no effect." With BasePart.Reflectance at 1,
+/// both halves reflect the sky. At 0, both show the paint.
 #[test]
 fn the_binary_metalness_content_keeps_the_non_metals_mirror() {
 	binary_mask("MetalnessMapContent", BLUE, 2);
