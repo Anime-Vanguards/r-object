@@ -17,6 +17,7 @@ fn releasing_free_memory_starts_no_thread_pool() {
 /// beside the other requests' jobs. With a limit of three, two batches of ten jobs and four single
 /// jobs never run more than three jobs at once, every job runs once, and a batch never waits for a
 /// thread it holds itself. (A batch started a thread for each of its jobs before, whatever the limit.)
+/// The first jobs stay until three run, so that a busy machine, slow to start a thread, does not read as unused room.
 #[test]
 fn a_batch_never_runs_more_jobs_at_once_than_the_job_limit() {
 	use std::sync::Arc;
@@ -24,10 +25,14 @@ fn a_batch_never_runs_more_jobs_at_once_than_the_job_limit() {
 	use std::time::{Duration, Instant};
 	const LIMIT: usize = 3;
 	let (running, most, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+	let begun = Instant::now();
 	let job = {
 		let (running, most, done) = (running.clone(), most.clone(), done.clone());
 		move || {
 			most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+			while most.load(Ordering::SeqCst) < LIMIT && begun.elapsed() < Duration::from_secs(20) {
+				std::thread::sleep(Duration::from_millis(1));
+			}
 			std::thread::sleep(Duration::from_millis(5));
 			running.fetch_sub(1, Ordering::SeqCst);
 			done.fetch_add(1, Ordering::SeqCst);
