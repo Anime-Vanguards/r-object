@@ -1833,7 +1833,6 @@ fn materials_realistic_pre_2022_large_2_material_glacier_lightingstyle_realistic
 /// studs a side, where its own scene's 4 stud block could not decide it. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022-large-2/2026-12-18-062121-3d04be. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: its front's mean is 2.5 too high"]
 fn materials_realistic_pre_2022_large_2_material_granite_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_2, "audit-materials-realistic-pre-2022-large-2 | Material.Granite, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -2011,7 +2010,6 @@ fn material_variants_materialvariant_on_plastic_materialpattern_regular_studsper
 /// top, front left; top, front right; front, left; front, right. Recording:
 /// 3d-surface/audit-material-variants/2026-12-19-182044-061865. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, back right: 2.04 too bright"]
 fn material_variants_materialvariant_on_plastic_materialpattern_organic_studspertile_10() {
 	MATERIAL_VARIANTS.shows(&[
 		([1513, 521], [146.25, 153.5625, 160.25]),
@@ -2185,7 +2183,6 @@ static NEWER_MATERIALS_2022: Shot = Shot::installed("newer-materials-2022", [0.0
 /// left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-085017-71a6f1. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.1 too bright"]
 fn newer_materials_2022_cardboard() {
 	NEWER_MATERIALS_2022.shows(&[
 		([737, 578], [127.625, 141.5, 156.5]),
@@ -2201,7 +2198,6 @@ fn newer_materials_2022_cardboard() {
 /// front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-125451-29c800. Needs Roblox's default sky
 /// from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most front, right: 2.2 too bright"]
 fn newer_materials_2022_carpet() {
 	NEWER_MATERIALS_2022.shows(&[
 		([1165, 578], [165.6875, 179.875, 192.8125]),
@@ -2233,7 +2229,6 @@ fn newer_materials_2022_ceramictiles() {
 /// front, left; front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-085017-71a6f1. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, back right: 2.1 too bright"]
 fn newer_materials_2022_clayrooftiles() {
 	NEWER_MATERIALS_2022.shows(&[
 		([2021, 578], [132.25, 140.5, 158.125]),
@@ -2314,7 +2309,6 @@ static NEWER_MATERIALS_PRE_2022: Shot = Shot::installed("newer-materials-pre-202
 /// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-121447-89315c. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.1 too bright"]
 fn newer_materials_pre_2022_cardboard() {
 	NEWER_MATERIALS_PRE_2022.shows(&[
 		([737, 578], [127.625, 141.5, 156.5]),
@@ -2346,7 +2340,6 @@ fn newer_materials_pre_2022_ceramictiles() {
 /// front, left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-121447-89315c. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, back right: 2.1 too bright"]
 fn newer_materials_pre_2022_clayrooftiles() {
 	NEWER_MATERIALS_PRE_2022.shows(&[
 		([2021, 578], [132.25, 140.5, 158.125]),
