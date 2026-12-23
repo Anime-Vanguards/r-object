@@ -144,7 +144,7 @@ fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, open: f32) -> vec3<f32> {
 const LIGHT_GRID_OFFSET: f32 = 6.0;
 
 // A Roblox client keeps the sky's grid in a box of 8 x 4 x 8 chunks near the camera (render::light_box, which the grid's
-// texture is cut to), read 504 studs either side of its middle along X and Z. Past it a surface reads the open sky.
+// texture is cut to), read 504 studs either side of its middle along X and Z and 126 along Y. Past it a surface reads the open sky.
 fn light_grid_kept(point: vec3<f32>) -> bool {
 	return all(point >= frame.light_box_low.xyz) && all(point < frame.light_box_high.xyz);
 }

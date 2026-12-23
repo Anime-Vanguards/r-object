@@ -23,8 +23,9 @@ use crate::scene::{Part, Scene};
 const CHUNK: Vec3 = Vec3::new(128.0, 64.0, 128.0);
 /// The box's half extents.
 const HALF: Vec3 = Vec3::new(512.0, 128.0, 512.0);
-/// The box's outer studs along X and Z, which read open.
-const RIM: f32 = 8.0;
+/// The box's outer studs, which read open: along X and Z, and along Y half a voxel (the dark side of a block 300 studs high,
+/// scene board shapes/block-huge, turns as light as the open 125 to 126 studs below the ground, where the box ends at 128).
+const RIM: Vec3 = Vec3::new(8.0, 2.0, 8.0);
 /// How far past the nearest thing the point the box follows is, along the look's X and Z: half a chunk.
 const AHEAD: f32 = 64.0;
 
@@ -87,8 +88,7 @@ pub(super) fn uniform(light_box: Option<LightBox>, sun_apart: bool, eye: Vec3) -
 	match light_box {
 		Some(light_box) => {
 			let (low, high) = light_box.corners();
-			let rim = Vec3::new(RIM, 0.0, RIM);
-			((low + rim).extend(f32::from(u8::from(sun_apart))).into(), (high - rim).extend(0.0).into())
+			((low + RIM).extend(f32::from(u8::from(sun_apart))).into(), (high - RIM).extend(0.0).into())
 		}
 		None => {
 			let middle = (eye / CHUNK.x + 0.5).floor() * CHUNK.x;
