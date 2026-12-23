@@ -120,8 +120,15 @@ impl Camera {
 		(self.eye.distance(point) - self.pull).max(0.0)
 	}
 
+	/// World to camera: the camera's turn transposed and its place turned by that, in 32 bits as Roblox takes them. A general
+	/// inverse's rounding moves the picture by 0.7 pixels at 100,000 studs from the origin and 0.8 at 1,000,000
+	/// (`far_views_lie_where_the_recordings_have_them`); a camera whose axes are no rotation keeps it.
 	pub fn view(&self) -> Mat4 {
-		Mat4::from(self.world.inverse())
+		let turn = self.world.matrix3.transpose();
+		if !(turn * self.world.matrix3).abs_diff_eq(glam::Mat3A::IDENTITY, 1e-4) {
+			return Mat4::from(self.world.inverse());
+		}
+		Mat4::from(Affine3A { matrix3: turn, translation: -(turn * self.world.translation) })
 	}
 
 	/// The view-projection's inverse (in 64 bits for an orthographic camera, whose far eye 32 do not hold).
@@ -465,6 +472,36 @@ mod tests {
 				assert!((saved.place(None, w, h).fov - placed.fov).abs() < 1e-4);
 				assert!(((placed.fov.to_radians() * 0.5).tan() * axis - tangent * extent).abs() < 1e-5, "{mode} {w}x{h}");
 			}
+		}
+	}
+
+	/// studio-automation: the scene board's camera/far-* pictures, the box beside each one's middle against the same scene at the
+	/// origin (edges registered to a few hundredths of a pixel): 32-bit positions move it sideways or up by the order the
+	/// camera's matrices are worked out in. With the general inverse the last two lie 0.8 and 2.6 pixels off.
+	#[test]
+	fn far_views_lie_where_the_recordings_have_them() {
+		let (width, height) = (644.0f32, 404.0f32);
+		let fov = 2.0 * (25.0f32.to_radians().tan() * height / 360.0).atan().to_degrees();
+		let turn = glam::Mat3::from_rotation_y(20.0f32.to_radians());
+		let corners = |at: Vec3| {
+			let camera = look_at(at + Vec3::new(6.0, 4.0, 8.0), at + Vec3::new(0.0, 1.2, 0.0), fov, 0.1);
+			let projected = camera.view_projection(width / height);
+			std::array::from_fn::<glam::Vec2, 8, _>(|corner| {
+				let side = |bit: usize| if corner >> bit & 1 == 1 { 1.0 } else { -1.0 };
+				let point = turn * Vec3::new(side(0), 1.5 * side(1), side(2)) + (at + Vec3::new(-2.0, 1.5, 0.0));
+				let clip = projected * point.extend(1.0);
+				glam::Vec2::new(clip.x / clip.w * width, -clip.y / clip.w * height) * 0.5
+			})
+		};
+		let near = corners(Vec3::ZERO);
+		for (at, recorded) in [
+			(Vec3::new(50_000.0, 0.0, 0.0), glam::Vec2::new(0.03, 0.01)),
+			(Vec3::new(100_000.0, 0.0, 0.0), glam::Vec2::new(-0.15, 0.0)),
+			(Vec3::new(100_000.0, 0.0, -100_000.0), glam::Vec2::new(-0.63, 0.01)),
+			(Vec3::new(0.0, 1_000_000.0, 0.0), glam::Vec2::new(-0.02, -0.46)),
+		] {
+			let moved = corners(at).iter().zip(&near).map(|(far, near)| *far - *near).sum::<glam::Vec2>() / 8.0;
+			assert!((moved - recorded).abs().max_element() < 0.45, "{at}: {moved} pixels, recorded {recorded}");
 		}
 	}
 

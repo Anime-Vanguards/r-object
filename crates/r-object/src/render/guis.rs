@@ -5062,7 +5062,11 @@ mod tests {
 				assert!((width - 1572.0).abs() < 0.01 && (height - 862.0).abs() < 0.01, "canvas {width} x {height} at play {play}");
 				let (left, upper) = pixel(draw.corners[0]);
 				let (right, lower) = pixel(draw.corners[3]);
-				assert!(left.abs() < 0.02 && upper.abs() < 0.02 && (right - 1572.0).abs() < 0.02 && (lower - 862.0).abs() < 0.02, "{left},{upper} - {right},{lower}");
+				// Within two steps of a 32-bit place. This camera lies past 2,048 studs along the world's y (2,050) and along two of
+				// its own axes (2,143 and -2,222), so both a corner's place in the world and the view matrix's translation (the
+				// camera's place turned by its axes) are rounded to 1/4,096 stud. The corners lie ten studs away, where a stud is
+				// 61.6 pixels: one step is 0.015 pixels.
+				assert!(left.abs() < 0.03 && upper.abs() < 0.03 && (right - 1572.0).abs() < 0.03 && (lower - 862.0).abs() < 0.03, "{left},{upper} - {right},{lower}");
 				match (draw.key.inset(), layout) {
 					(None, None) => {}
 					(Some(found), Some(expected)) => assert!(found.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-3), "laid out in {found:?}, not {expected:?}"),
