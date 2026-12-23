@@ -2908,6 +2908,8 @@ struct DrawItem {
 	drawn_bounds: culling::Bounds,
 	/// The vertex shader expands this tube to a pixel width that can exceed its posed bounds.
 	line_handle: bool,
+	/// A SelectionSphere's outline (`Pipelines::ball_outline`)
+	ball_outline: bool,
 	/// A ball in world space none of its triangles enters (its mesh's [`GpuMesh::hollow`] placed:
 	/// [`culling::hollow_in`]; radius 0: none): a local light whose shadow faces all lie inside it draws none of it
 	/// (kept_shadows)
@@ -2960,6 +2962,7 @@ impl DrawItem {
 			&& self.bound.1.to_bits() == other.bound.1.to_bits()
 			&& self.drawn_bounds == other.drawn_bounds
 			&& self.line_handle == other.line_handle
+			&& self.ball_outline == other.ball_outline
 			&& self.hollow.0.to_array().map(f32::to_bits) == other.hollow.0.to_array().map(f32::to_bits)
 			&& self.hollow.1.to_bits() == other.hollow.1.to_bits()
 			&& self.decal_order == other.decal_order
@@ -7499,6 +7502,7 @@ impl Renderer {
 			let adorned = part.adorned.unwrap_or_default();
 			let (unlit, on_top) = (piece && !adorned.lit, adorned.on_top);
 			let line_handle = unlit && part.class == "LineHandleAdornment" && adorned.pixels > 0.0;
+			let ball_outline = unlit && adorned.outline.is_some();
 			if piece {
 				flags &= !TEX_VERTEX_COLOR;
 			}
@@ -7760,6 +7764,7 @@ impl Renderer {
 					bound,
 					drawn_bounds: culling::Bounds::new(mesh.drawn, world),
 					line_handle: false,
+					ball_outline: false,
 					hollow: culling::hollow_in(mesh.hollow, world),
 					decal: true,
 					forcefield: false,
@@ -7968,7 +7973,7 @@ impl Renderer {
 				specular: [specular[0], detail.map_or(0.0, |detail| detail.layer as f32), 0.0, normal_strength],
 				material: [emission.x, emission.y, emission.z, noise_frequency],
 				// what of it shadows (`fs_shadow_cutout`): 1 - Transparency, a shadow-only part's whole
-				texture: [if unlit { adorned.pixels } else { far[0] }, if line_handle { -1.0 } else if unlit { adorned.outline as u32 as f32 } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
+				texture: [if unlit { adorned.pixels } else { far[0] }, if line_handle { -1.0 } else if unlit { adorned.outline.unwrap_or(0.0) } else { far[1] }, if part.shadow_only { 1.0 } else { 1.0 - part.transparency }, normal_falloff.1],
 				tint: [tint.x, tint.y, tint.z, tint_w],
 				lobe: [lobe.1, lobe.0, detail.map_or(0.0, |detail| detail.studs_per_tile), detail.map_or(0.0, |detail| detail.strength)],
 				cluster_low: [0.0; 4],
@@ -7987,7 +7992,7 @@ impl Renderer {
 			let texture_alpha = flags & TEX_ALPHA_TRANSPARENCY != 0;
 			// A SelectionSphere's outline draws with what blends, opaque or not, and writes no depth: its surface, a smaller ball
 			// behind it, shows over it when see-through (scene::adornments)
-			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || (unlit && adorned.outline);
+			let transparent = forcefield || opacity < 1.0 || texture_alpha || part.shadow_only || on_top.is_some() || line_handle || ball_outline;
 			// the sun's and local lights' shadows alike (scene::casts_shadow); a shadow-only part's at any
 			// Transparency
 			let casts = part.cast_shadow && (part.shadow_only || (crate::scene::casts_shadow(part.transparency) && !highlight_only));
@@ -8013,6 +8018,7 @@ impl Renderer {
 			draws.push(DrawItem {
 				drawn_bounds: culling::Bounds::new(mesh.drawn, world),
 				line_handle,
+				ball_outline,
 				hollow: culling::hollow_in(mesh.hollow, world),
 				mesh,
 				indices: lod,
@@ -8116,6 +8122,7 @@ impl Renderer {
 				draws.push(DrawItem {
 					drawn_bounds: culling::Bounds::new(mesh.drawn, world),
 					line_handle: false,
+					ball_outline: false,
 					hollow: culling::hollow_in(mesh.hollow, world),
 					mesh: mesh.clone(),
 					indices: draw_lod(&mesh),
@@ -10961,7 +10968,13 @@ impl Renderer {
 							pass.set_pipeline(self.pipelines.cutout_depth(samples, draw.double_sided));
 							pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
 						}
-						pass.set_pipeline(if draw.on_top.is_some() { self.pipelines.on_top(samples, draw.double_sided) } else { self.pipelines.transparent(samples, draw.double_sided) });
+						pass.set_pipeline(if draw.on_top.is_some() {
+							self.pipelines.on_top(samples, draw.double_sided)
+						} else if draw.ball_outline {
+							self.pipelines.ball_outline(samples)
+						} else {
+							self.pipelines.transparent(samples, draw.double_sided)
+						});
 						pass.draw_indexed(draw.indices.clone(), 0, draw.instance..draw.instance + 1);
 					}
 					Blended::Decal(draw) => {

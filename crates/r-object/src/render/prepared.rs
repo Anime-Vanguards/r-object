@@ -717,9 +717,9 @@ impl Key {
 		self.optional(adorned.as_ref(), |key, adorned| {
 			let crate::scene::Adorned { lit, on_top, pixels, outline, facing } = adorned;
 			key.number(*lit as u64);
-			key.number(*outline as u64);
 			key.number(*facing as u64);
 			key.floats(&[*pixels]);
+			key.optional(*outline, |key, radius| key.floats(&[radius]));
 			key.optional(*on_top, |key, order| key.number(order as i64 as u64));
 		});
 		self.optional(composite.as_ref(), |key, composite| {

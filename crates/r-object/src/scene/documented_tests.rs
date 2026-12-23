@@ -546,9 +546,9 @@ fn handles_stand_at_the_faces_and_axes_they_name() {
 #[test]
 fn a_selection_sphere_is_an_outline_until_its_surface_shows() {
 	let bare = adorning(InstanceBuilder::new("SelectionSphere"));
-	assert!(bare.len() == 1 && bare[0].adorned.is_some_and(|adorned| adorned.outline));
+	assert!(bare.len() == 1 && bare[0].adorned.is_some_and(|adorned| adorned.outline.is_some()));
 	let surfaced = adorning(InstanceBuilder::new("SelectionSphere").with_property("SurfaceTransparency", 0.5f32).with_property("SurfaceColor3", rbx_dom_weak::types::Color3::new(0.0, 1.0, 0.0)));
-	assert!(surfaced.iter().any(|piece| piece.geometry == super::Geometry::Ball && piece.transparency == 0.5 && piece.color == Vec3::Y));
+	assert!(surfaced.iter().any(|piece| piece.adorned.is_some_and(|adorned| adorned.outline.is_none()) && piece.transparency == 0.5 && piece.color == Vec3::Y));
 }
 
 /// GuiBase3d.Visible: "Determines whether this GuiBase3d object and its descendants will be displayed."

@@ -151,6 +151,9 @@ pub enum Key {
 	Transparent(u32, bool),
 	/// As Transparent, over the world without a depth test.
 	OnTop(u32, bool),
+	/// As Transparent, a SelectionSphere's outline: each pixel against the ball inside its mesh, at that ball's depth
+	/// (`fs_ball_outline`), by sample count.
+	BallOutline(u32),
 	/// Transparent Glass (`fs_glass`, replacing what is behind it, writing its depth)
 	Glass(u32, bool),
 	/// Depth alone where a transparent part is opaque (`fs_cutout_depth`), after its colour
@@ -171,7 +174,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 99;
+	const COUNT: usize = 102;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -189,6 +192,7 @@ impl Key {
 			Key::Sky(samples) => Key::Sky(listed(samples)),
 			Key::SkySimple(samples) => Key::SkySimple(listed(samples)),
 			Key::DecalOnTop(samples) => Key::DecalOnTop(listed(samples)),
+			Key::BallOutline(samples) => Key::BallOutline(listed(samples)),
 			other => other,
 		}
 	}
@@ -252,6 +256,7 @@ impl Key {
 			Key::BloomDownFast => 94,
 			Key::SunMomentsArray => 96,
 			Key::FieldDepth(nearest) => 97 + nearest as usize,
+			Key::BallOutline(samples) => 99 + sample(samples),
 		}
 	}
 
@@ -293,6 +298,7 @@ impl Key {
 		keys.extend(SAMPLE_COUNTS.map(Key::Sky));
 		keys.extend(SAMPLE_COUNTS.map(Key::SkySimple));
 		keys.extend(SAMPLE_COUNTS.map(Key::DecalOnTop));
+		keys.extend(SAMPLE_COUNTS.map(Key::BallOutline));
 		keys
 	}
 }
@@ -975,6 +981,7 @@ impl Pipelines {
 			Key::OpaqueSimple(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque_simple", cull(double_sided), None, true, all),
 			Key::OnTop(samples, double_sided) => self.mesh_pipeline(samples, ON_TOP, cull(double_sided), Some(premultiplied), false, all),
 			Key::Transparent(samples, double_sided) => self.mesh_pipeline(samples, "fs_transparent", cull(double_sided), Some(premultiplied), false, all),
+			Key::BallOutline(samples) => self.mesh_pipeline(samples, "fs_ball_outline", back, Some(premultiplied), false, all),
 			Key::Glass(samples, double_sided) => self.mesh_pipeline(samples, "fs_glass", cull(double_sided), None, true, all),
 			Key::CutoutDepth(samples, double_sided) => self.mesh_pipeline(samples, "fs_cutout_depth", cull(double_sided), None, true, wgpu::ColorWrites::empty()),
 			Key::Coverage(samples, double_sided) => self.mesh_pipeline(samples, "fs_coverage", cull(double_sided), None, true, all),
@@ -1592,6 +1599,11 @@ impl Pipelines {
 
 	pub fn transparent(&self, samples: u32, double_sided: bool) -> &wgpu::RenderPipeline {
 		self.get(Key::Transparent(samples, double_sided))
+	}
+
+	/// A SelectionSphere's outline (`fs_ball_outline`).
+	pub fn ball_outline(&self, samples: u32) -> &wgpu::RenderPipeline {
+		self.get(Key::BallOutline(samples))
 	}
 
 	pub fn cutout_depth(&self, samples: u32, double_sided: bool) -> &wgpu::RenderPipeline {

@@ -160,21 +160,6 @@ fn joint_light(normal: vec3<f32>) -> vec3<f32> {
 	return frame.ambient.rgb + LIGHT_GRID_SKY_CLOSED * (JOINT_SKY_SHARE * frame.environment.x) + sun;
 }
 
-// Where the two adornments that look to the camera put a vertex: a line instance.texture.x pixels wide along its Z, and a ball's
-// outline (scene::adornments::ring), its +Z turned to the camera
-fn adorned_position(position: vec3<f32>, instance: Instance) -> vec3<f32> {
-	let eye = frame.camera_position.xyz;
-	if (instance.texture.y > 0.0) {
-		let center = instance.model[3].xyz;
-		let diameter = length(instance.model[0].xyz);
-		let toward = normalize(eye - center);
-		let right = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(toward.y) > 0.99), toward));
-		let up = cross(toward, right);
-		return center + (right * position.x + up * position.y + toward * position.z) * diameter;
-	}
-	return line_position(frame, instance, position);
-}
-
 // The tube clips the edge fade. In line-widths and audit-adornments the fade spans one
 // logical pixel along X and the squared inverse aspect along Y, in the projected normal.
 // Cross the homogeneous centre and direction to keep the axis valid across the near plane.
@@ -193,8 +178,9 @@ fn line_opacity(pixel: vec2<f32>, instance: Instance) -> f32 {
 fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 	let instance = instances[instance_index];
 	var world = instance.model * vec4<f32>(input.position, 1.0);
-	if (instance.flags.x == SHADING_UNLIT && (instance.texture.x > 0.0 || instance.texture.y > 0.0)) {
-		world = vec4<f32>(adorned_position(input.position, instance), 1.0);
+	if (instance.flags.x == SHADING_UNLIT && instance.texture.x > 0.0) {
+		// a line, instance.texture.x pixels wide along its Z
+		world = vec4<f32>(line_position(frame, instance, input.position), 1.0);
 	}
 	var output: VertexOutput;
 	output.clip = frame.view_proj * world;
@@ -1811,6 +1797,42 @@ fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool
 	let shaded = shade(input, front_facing, false, false);
 	// premultiplied alpha, in √x
 	return vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))) * shaded.a, shaded.a);
+}
+
+struct BallOutline {
+	@location(0) color: vec4<f32>,
+	@builtin(frag_depth) depth: f32,
+}
+
+// A SelectionSphere's outline: its mesh covers a pixel's samples, and the ray through the pixel's centre decides whether it shows and
+// how deep, against the true ball inside the mesh, less what lies within an angle of cosine instance.texture.y round the way to the
+// camera (scene::adornments::outline, where the recordings are named)
+@fragment
+fn fs_ball_outline(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> BallOutline {
+	let instance = instances[input.instance];
+	// from the pixel, not from the mesh's world position: that one runs off on a triangle seen edge on
+	let ndc = input.clip.xy * frame.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+	let to_x = vec3<f32>(frame.view_proj[0].x, frame.view_proj[1].x, frame.view_proj[2].x);
+	let to_y = vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y);
+	let forward = vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w);
+	var ray = normalize(cross(to_x - ndc.x * forward, to_y - ndc.y * forward));
+	ray *= sign(dot(ray, forward));
+	let middle = instance.model[3].xyz - frame.camera_position.xyz;
+	let radius = 0.5 * length(instance.model[0].xyz);
+	let along = dot(ray, middle);
+	let aside = middle - ray * along;
+	let within = radius * radius - dot(aside, aside);
+	let hit = ray * (along - sqrt(max(within, 0.0)));
+	let hole = instance.texture.y;
+	if (within <= 0.0 || dot(hit, ray) <= 0.0 || (hole < 1.0 && dot(hit - middle, -normalize(middle)) > hole * radius)) {
+		discard;
+	}
+	let shaded = shade(input, front_facing, false, false);
+	let clip = frame.view_proj * vec4<f32>(frame.camera_position.xyz + hit, 1.0);
+	var output: BallOutline;
+	output.color = vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))) * shaded.a, shaded.a);
+	output.depth = clip.z / clip.w;
+	return output;
 }
 
 // Glass shows the opaque scene through it, moved against its normal: sampled at P - k cos^p(θ) n⊥,

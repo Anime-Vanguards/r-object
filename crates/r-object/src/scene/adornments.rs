@@ -123,8 +123,8 @@ pub struct Adorned {
 	pub on_top: Option<i32>,
 	/// The width of a line in pixels of the view, or 0 for other pieces. A line starts one stud wide and is scaled as it is drawn.
 	pub pixels: f32,
-	/// A ball's outline: a ring drawn where the camera sees the ball's edge.
-	pub outline: bool,
+	/// A ball's outline ([`outline`]): the cosine of the angle round the way to the camera that is left out of it, 1 for none.
+	pub outline: Option<f32>,
 	/// Darker the more a face turns from the camera (render::materials::SHADING_FACING).
 	pub facing: bool,
 }
@@ -283,33 +283,6 @@ static SPHERE_HANDLE: LazyLock<Geometry> = LazyLock::new(|| {
 	shape.geometry()
 });
 
-/// A SelectionSphere's outline: the side of a ball one stud across that faces +Z, less a cap of `hole` radians round +Z, in a box one
-/// stud deep. The vertex shader turns +Z to the camera, so the ball's surface shows round its rim, hidden where its adornee covers it.
-fn ring(hole: f32) -> Geometry {
-	const AROUND: u32 = 64;
-	const DOWN: u32 = 16;
-	let at = |across: u32, down: u32| {
-		let tilt = hole + (std::f32::consts::FRAC_PI_2 - hole) * down as f32 / DOWN as f32;
-		let turn = std::f32::consts::TAU * across as f32 / AROUND as f32;
-		Vec3::new(tilt.sin() * turn.cos(), tilt.sin() * turn.sin(), tilt.cos()) * 0.5
-	};
-	let mut shape = Shape::new(&[3, hole.to_bits()]);
-	for across in 0..AROUND {
-		for down in 0..DOWN {
-			let corners = [at(across, down), at(across + 1, down), at(across + 1, down + 1), at(across, down + 1)];
-			shape.face(&corners, corners[0] + corners[2]);
-		}
-	}
-	for z in [-0.5f32, 0.5] {
-		let first = shape.mesh.positions.len() as u32;
-		shape.mesh.positions.push([0.0, 0.0, z]);
-		shape.mesh.normals.push([0.0, 0.0, 1.0]);
-		shape.mesh.colors.push([255; 4]);
-		shape.mesh.indices.extend([first; 3]);
-	}
-	shape.geometry()
-}
-
 /// How wide a SelectionSphere's outline is, in studs as the camera sees it: the ball's surface shows from its rim this far in, the
 /// middle left out, so a ball of a radius up to this one shows whole. About a 3-stud cube (radius 1.7) the ball shows where it pokes
 /// out of the faces, and the one in front lacks its upper part: the ball less a hole of radius 0.7 covers 0.954 of what the
@@ -318,6 +291,16 @@ fn ring(hole: f32) -> Geometry {
 /// same). About a 1.5-stud ball (radius 0.95) an unmodified Studio's Edit takes show a whole disc, no hole (OBJ-TRICKS' side set
 /// `tricks`, selsphere-default and -fill-0.5).
 const OUTLINE_WIDTH: f32 = 1.0;
+
+/// What [`Adorned::outline`] says of a ball of `radius` studs. The outline is the sphere handle's mesh ([`SPHERE_HANDLE`]) with
+/// each pixel's own ray against the true ball inside it (mesh.wgsl `fs_ball_outline`): a pixel shows by the mesh's share of its
+/// four samples, but only where the ray through its centre meets the ball. Of the 181 pixels on the rim in the scene board's
+/// tricks/selsphere-default, a client's differ from that in 8, from the mesh alone in 118; the ball that fits best has the radius
+/// itself, to 0.05 %, there and in highlight/adorn-selsphere-wide, -opaque and -alone, which had no part in finding the rule.
+fn outline(radius: f32) -> f32 {
+	let hole = (radius - OUTLINE_WIDTH).max(0.0) / radius;
+	(1.0 - hole * hole).sqrt()
+}
 
 /// The middles of a box's faces, by NormalId: the way out and its axis.
 const FACES: [Vec3; 6] = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z];
@@ -459,16 +442,15 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		"SelectionSphere" => {
 			let radius = SPHERE_PER_SIDE * size.min_element() + SPHERE_ADDS;
 			let at = Affine3A::from_translation(frame.translation.into());
-			// the surface, unlit: a ball of half the adornee's smallest side, without what the outline adds. The outline writes no
+			// the surface, unlit: the sphere handle's mesh at half the adornee's smallest side, without what the outline adds. The outline writes no
 			// depth (render's `transparent`), so a see-through surface, drawn after it, shows over it though it lies behind, and an
 			// opaque one, drawn before, under it. About a 1.5-stud ball (the scene board's tricks/selsphere-*; an unmodified
 			// Studio's two Edit takes and our own automation tool's take, the same within 1 level), a cyan surface (0, 0.8, 1) at
 			// SurfaceTransparency 0.5 tints the outline's disc from its middle out to the part's own radius, 9 / 202 / 243 to
-			// 2 / 201 / 236, speckled where it meets the part; at 0 under a cyan outline the disc is the outline's alone.
-			pieces.piece(at, Vec3::splat(2.0 * SPHERE_PER_SIDE * size.min_element()), Geometry::Ball, props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
-			pieces.adorned.outline = true;
-			let hole = ((radius - OUTLINE_WIDTH).max(0.0) / radius).asin();
-			pieces.piece(at, Vec3::splat(2.0 * radius), ring(hole), color, transparency, BRIGHT);
+			// 2 / 201 / 236, but for spots where the middles of the mesh's facets dip into the round part; at 0 under a cyan outline the disc is the outline's alone.
+			pieces.piece(at, Vec3::splat(2.0 * SPHERE_PER_SIDE * size.min_element()), SPHERE_HANDLE.clone(), props::color(instance, "SurfaceColor3", color), props::f32(instance, "SurfaceTransparency", 1.0), 1.0);
+			pieces.adorned.outline = Some(outline(radius));
+			pieces.piece(at, Vec3::splat(2.0 * radius), SPHERE_HANDLE.clone(), color, transparency, BRIGHT);
 		}
 		"SurfaceSelection" => {
 			// a frame round the face: a bar SURFACE_BAR square along each of its edges, reaching to their outer sides
@@ -861,12 +843,12 @@ mod tests {
 		}), "on the cube's edges");
 
 		let sphere = pieces("Sphere");
-		assert!(sphere.len() == 1 && sphere[0].adorned.is_some_and(|adorned| adorned.outline), "an outline, its surface unseen");
+		assert!(sphere.len() == 1 && sphere[0].adorned.is_some_and(|adorned| adorned.outline.is_some()), "an outline, its surface unseen");
 		assert!((sphere[0].size - Vec3::splat(2.4)).abs().max_element() < 1e-5 && (sphere[0].color.y - super::BRIGHT).abs() < 1e-5);
 		// (its radius 1.2: the surface shows from the rim 1 stud in, a hole of 0.2 left in the middle)
-		let Geometry::Collision { mesh, .. } = &sphere[0].geometry else { panic!("{:?}", sphere[0].geometry) };
-		let nearest = mesh.positions.iter().filter(|at| at[0].hypot(at[1]) > 1e-6).map(|at| at[2]).fold(f32::MIN, f32::max);
-		assert!((nearest - 0.5 * (0.2f32 / 1.2).asin().cos()).abs() < 1e-4, "the outline's hole: {nearest}");
+		let hole = sphere[0].adorned.and_then(|adorned| adorned.outline).unwrap();
+		assert!((hole - (0.2f32 / 1.2).asin().cos()).abs() < 1e-6, "the outline's hole: {hole}");
+		assert!(sphere[0].geometry == *super::SPHERE_HANDLE, "the sphere handle's mesh round it");
 
 		// its surface is a ball of the adornee's half side, and the outline of a ball up to 1 stud in radius has no hole
 		let mut model = ModelBuilder::new("Adorned");
@@ -875,14 +857,10 @@ mod tests {
 		let sphere = model.child(root, InstanceBuilder::new("SelectionSphere").with_property("SurfaceTransparency", 0.5f32));
 		model.set(sphere, "Adornee", target);
 		let scene = crate::scene::extract::extract(&model.into_document());
-		let (surface, outline): (Vec<_>, Vec<_>) = scene.parts.iter().filter(|part| super::is_piece(part)).partition(|part| matches!(part.geometry, Geometry::Ball));
+		let (surface, outline): (Vec<_>, Vec<_>) = scene.parts.iter().filter(|part| super::is_piece(part)).partition(|part| part.adorned.is_some_and(|adorned| adorned.outline.is_none()));
+		assert!(surface.iter().chain(&outline).all(|part| part.geometry == *super::SPHERE_HANDLE));
 		assert!(surface.len() == 1 && outline.len() == 1 && (surface[0].size - Vec3::splat(1.5)).abs().max_element() < 1e-5 && (outline[0].size - Vec3::splat(1.9)).abs().max_element() < 1e-5);
-		let Geometry::Collision { mesh, .. } = &outline[0].geometry else { panic!("{:?}", outline[0].geometry) };
-		let seen: f32 = mesh.indices.chunks_exact(3).map(|corners| {
-			let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from(mesh.positions[corners[corner] as usize]));
-			(b - a).cross(c - a).z * 0.5
-		}).sum();
-		assert!((seen - std::f32::consts::PI * 0.25).abs() < 0.005, "the disc is whole: {seen}");
+		assert_eq!(outline[0].adorned.and_then(|adorned| adorned.outline), Some(1.0), "the disc is whole");
 
 		// a SurfaceSelection's Transparency does nothing
 		for transparency in [0.0f32, 0.5, 1.0] {
