@@ -2414,6 +2414,61 @@ mod tests {
 		);
 	}
 
+	/// An explicit BodyColors value matching its class default still wins over a conflicting
+	/// BrickColor. The binary writer omits the palette property, but a typed take can hold both.
+	#[test]
+	fn clothing_body_color_precedence_survives_live_default_stripping() {
+		use crate::scene::typed_delta::{TypedDeltaFrame, TypedDeltaInstance};
+		use rbx_dom_weak::types::{BrickColor, Content, Enum, Variant};
+		use rbx_dom_weak::{Ustr, ustr};
+
+		let precise = crate::scene::props::default(ustr("BodyColors"), ustr("TorsoColor3")).unwrap();
+		let Variant::Color3(rgb) = precise else { panic!("expected TorsoColor3") };
+		let expected = glam::Vec3::new(rgb.r, rgb.g, rgb.b);
+		assert_ne!(expected, glam::Vec3::X);
+
+		for (rig, class, torso) in [(0, "Part", "Torso"), (1, "MeshPart", "UpperTorso")] {
+			let mut instances = Vec::new();
+			let mut root = InstanceBuilder::new("Model").with_name("Rig");
+			let mut add = |class: &str, name: &str, properties: Vec<(Ustr, Variant)>| {
+				let record_id = instances.len() as u32;
+				if record_id != 0 {
+					root.add_child(InstanceBuilder::new(class).with_name(name).with_properties(properties.clone()));
+				}
+				instances.push(TypedDeltaInstance {
+					record_id,
+					parent_record: (record_id != 0).then_some(0),
+					parent_folder: None,
+					create_folder: None,
+					class_name: class.into(),
+					name: name.into(),
+					path: if record_id == 0 { name.into() } else { format!("Rig.{name}") },
+					properties,
+					inline_refs: Vec::new(),
+				});
+			};
+			add("Model", "Rig", vec![]);
+			add("Humanoid", "Humanoid", vec![(ustr("RigType"), Enum::from_u32(rig).into())]);
+			add(class, torso, vec![(ustr("BrickColor"), BrickColor::ReallyBlue.into())]);
+			add("Pants", "Pants", vec![(ustr("PantsTemplateContent"), Content::from_uri("rbxassetid://2").into())]);
+			add("BodyColors", "BodyColors", vec![(ustr("TorsoColor3"), precise.clone()), (ustr("TorsoColor"), BrickColor::ReallyRed.into())]);
+
+			let bytes = model(vec![root]);
+			let offline = crate::scene::extract::extract(&load::read_bytes(&bytes).unwrap());
+			let mut binary = Live::new();
+			binary.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+			let mut typed = Live::new();
+			typed.push_typed(TypedDeltaFrame { instances, frames: vec![0.0], ..Default::default() }).unwrap();
+			for (source, scene) in [("offline", offline), ("binary", binary.scene().unwrap()), ("typed", typed.scene().unwrap())] {
+				let part = scene.parts.iter().find(|part| part.path.ends_with(torso)).expect(torso);
+				assert_eq!(part.color, expected, "{source} {torso}");
+				let composite = part.composite.as_ref().unwrap();
+				assert_eq!(composite.pants.as_ref().unwrap().image, "rbxassetid://2");
+				assert_eq!(composite.colors[0], expected.to_array(), "{source} {torso}");
+			}
+		}
+	}
+
 	/// Differential proof: identical multi-frame streams fed through `Live::push` (.rbxm + JSON)
 	/// and `Live::push_typed` (`TypedDeltaFrame`) must yield identical scenes, histories, and cameras
 	/// on every single frame (including multi-root folders, ContentId folding, inline/cross-take refs,

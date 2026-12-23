@@ -154,6 +154,22 @@ pub fn reference(instance: &Instance, name: &str) -> Option<rbx_dom_weak::types:
 	}
 }
 
+/// A model made in code may hold only the BrickColor. Prefer an explicit colour to its nearest
+/// BrickColor, and either to the class default.
+pub(super) fn color_or_brick(instance: &Instance, name: &str, brick: &str) -> Vec3 {
+	let holds = |key: &str| instance.properties.contains_key(&rbx_dom_weak::ustr(key));
+	let fallback = Vec3::splat(163.0 / 255.0);
+	if !holds(name) && holds(brick) {
+		// An untyped playback value must not hide the class's default colour.
+		return color(instance, brick, color(instance, name, fallback));
+	}
+	color(instance, name, fallback)
+}
+
+pub(super) fn part_color(instance: &Instance) -> Vec3 {
+	color_or_brick(instance, "Color", "BrickColor")
+}
+
 /// A colour property as sRGB components in 0..1 (Color3 or Color3uint8, BrickColor as a fallback).
 pub fn color(instance: &Instance, name: &str, fallback: Vec3) -> Vec3 {
 	match get(instance, name) {
@@ -290,6 +306,19 @@ mod tests {
 	use rbx_dom_weak::types::{Content, ContentId};
 
 	use super::{content, transparency};
+
+	/// Playback without a stored BrickColor can supply an untyped number or triple. Neither
+	/// should turn the default head colour grey.
+	#[test]
+	fn clothing_untyped_palette_values_keep_the_body_default() {
+		use rbx_dom_weak::types::{Variant, Vector3};
+		let plain = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("BodyColors"));
+		let expected = super::color(plain.root(), "HeadColor3", glam::Vec3::ZERO);
+		for value in [Variant::Float32(23.0), Variant::Vector3(Vector3::new(0.0, 0.0, 1.0))] {
+			let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("BodyColors").with_property("HeadColor", value));
+			assert_eq!(super::color_or_brick(dom.root(), "HeadColor3", "HeadColor"), expected);
+		}
+	}
 
 	/// A file's own texture properties before the class's defaults (particle-orient-texture)
 	#[test]

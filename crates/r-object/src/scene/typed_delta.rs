@@ -219,7 +219,8 @@ pub(crate) fn strip_default_properties(instance: &mut rbx_dom_weak::Instance) {
 		if non_visual_property(name_str) {
 			return false;
 		}
-		if preserve_property(name_str) {
+		// An explicit body colour, even the default, takes priority over its BrickColor.
+		if preserve_property(name_str) || (class_str == "BodyColors" && name_str.ends_with("Color3")) {
 			return true;
 		}
 		super::props::default(class, name) != Some(value)

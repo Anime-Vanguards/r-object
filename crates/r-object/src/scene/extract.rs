@@ -1119,12 +1119,6 @@ pub(super) fn current_seed(instance: &Instance) -> Option<u64> {
 	Some(super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
 }
 
-/// The property that holds a part's colour: its Color, or its BrickColor where it has that alone (a model made in code).
-fn color_property(instance: &Instance) -> &'static str {
-	let holds = |name: &str| instance.properties.contains_key(&rbx_dom_weak::ustr(name));
-	if !holds("Color") && holds("BrickColor") { "BrickColor" } else { "Color" }
-}
-
 /// What a negated part's own colours are multiplied by. The negation sets its Color to white and keeps the part's colour in its mesh's
 /// faces, as a union keeps its parts'. Unmodified Studio, Edit mode, 3d-surface/audit-negate-colours/2026-12-19-212840-dd028e: the
 /// tint is the opaque white slab's and [`NEGATE_TRANSPARENCY`] the black one's. Not fitted: its white, green and half-transparent
@@ -1265,7 +1259,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		cframe: drawn_cframe,
 		size: drawn_size,
 		geometry,
-		color: props::color(instance, color_property(instance), Vec3::splat(163.0 / 255.0)),
+		color: props::part_color(instance),
 		material: props::enum_value(instance, "Material", 256),
 		material_variant: material_variant_name(instance),
 		transparency: props::transparency(instance),
@@ -2295,6 +2289,64 @@ mod tests {
 			}
 			// the composite draws the texture: the part does not draw its own over it
 			assert_eq!(part.texture, None, "{name}");
+		}
+	}
+
+	/// BasePart.BrickColor: "Determines the color of a part." The clothing base and the part
+	/// underneath it must agree, including when a model supplies only BrickColor.
+	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BasePart#BrickColor
+	#[test]
+	fn clothing_keeps_a_parts_brick_color() {
+		use rbx_dom_weak::types::{BrickColor, Color3uint8, Enum};
+
+		for (rig, class, torso) in [(0, "Part", "Torso"), (1, "MeshPart", "UpperTorso")] {
+			for precise in [false, true] {
+				let mut model = ModelBuilder::new("Rig");
+				let root = model.model;
+				model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+				model.child(root, InstanceBuilder::new("ShirtGraphic").with_property("Graphic", "rbxassetid://3"));
+				let body = model.child(root, InstanceBuilder::new(class).with_name(torso).with_property("BrickColor", BrickColor::ReallyRed));
+				let expected = if precise {
+					model.set(body, "Color", Color3uint8::new(251, 2, 1));
+					glam::Vec3::new(251.0, 2.0, 1.0) / 255.0
+				} else {
+					glam::Vec3::X
+				};
+				let scene = super::extract(&model.into_document());
+				let part = scene.parts.iter().find(|part| part.path.ends_with(torso)).expect(torso);
+				assert_eq!(part.color, expected, "{torso}");
+				let composite = part.composite.as_ref().expect("a dressed torso");
+				assert_eq!(composite.graphic.as_ref().unwrap().image, "rbxassetid://3");
+				assert_eq!(composite.colors[0], expected.to_array(), "{torso}");
+			}
+		}
+	}
+
+	/// BodyColors.LeftArmColor: "Setting this will also set BodyColors.LeftArmColor3".
+	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BodyColors#LeftArmColor
+	#[test]
+	fn clothing_uses_body_colors_brick_color_over_the_limb() {
+		use rbx_dom_weak::types::{BrickColor, Color3, Enum};
+
+		for (rig, class, arm, region) in [(0, "Part", "Left Arm", 1), (1, "MeshPart", "LeftHand", 0)] {
+			for precise in [false, true] {
+				let mut model = ModelBuilder::new("Rig");
+				let root = model.model;
+				model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+				model.child(root, InstanceBuilder::new("Shirt").with_property("ShirtTemplate", "rbxassetid://1"));
+				model.child(root, InstanceBuilder::new(class).with_name(arm).with_property("BrickColor", BrickColor::ReallyRed));
+				let colors = model.child(root, InstanceBuilder::new("BodyColors").with_property("LeftArmColor", BrickColor::BrightBlue));
+				let expected = if precise {
+					model.set(colors, "LeftArmColor3", Color3::new(0.05, 0.41, 0.67));
+					glam::Vec3::new(0.05, 0.41, 0.67)
+				} else {
+					glam::Vec3::new(13.0, 105.0, 172.0) / 255.0
+				};
+				let scene = super::extract(&model.into_document());
+				let part = scene.parts.iter().find(|part| part.path.ends_with(arm)).expect(arm);
+				assert_eq!(part.color, expected, "{arm}");
+				assert_eq!(part.composite.as_ref().expect("a dressed arm").colors[region], expected.to_array(), "{arm}");
+			}
 		}
 	}
 

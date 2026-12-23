@@ -138,8 +138,15 @@ impl Character {
 				"Pants" if character.pants.is_none() => character.pants = layer(child, &["PantsTemplateContent", "PantsTemplate"]),
 				"ShirtGraphic" if character.graphic.is_none() => character.graphic = layer(child, &["TextureContent", "Graphic"]),
 				"BodyColors" if character.body_colors.is_none() => {
-					let names = ["HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3", "LeftLegColor3", "RightLegColor3"];
-					character.body_colors = Some(names.map(|name| props::color(child, name, Vec3::splat(163.0 / 255.0))));
+					let names = [
+						("HeadColor3", "HeadColor"),
+						("TorsoColor3", "TorsoColor"),
+						("LeftArmColor3", "LeftArmColor"),
+						("RightArmColor3", "RightArmColor"),
+						("LeftLegColor3", "LeftLegColor"),
+						("RightLegColor3", "RightLegColor"),
+					];
+					character.body_colors = Some(names.map(|(name, brick)| props::color_or_brick(child, name, brick)));
 				}
 				"CharacterMesh" => {
 					let body_part = props::enum_value(child, "BodyPart", 0);
@@ -150,7 +157,7 @@ impl Character {
 					}
 				}
 				_ if props::class_is_a(child.class.as_str(), "BasePart") && limbs.contains(&child.name.as_str()) && !character.colors.contains_key(&child.name) => {
-					character.colors.insert(child.name.clone(), props::color(child, "Color", Vec3::splat(163.0 / 255.0)));
+					character.colors.insert(child.name.clone(), props::part_color(child));
 					if rig_type == 1
 						&& child.class == "MeshPart"
 						&& let Some(texture) = props::content(child, &["TextureContent", "TextureID"])
