@@ -722,7 +722,7 @@ impl Live {
 					(state, KeptDoc::Dual(applied))
 				};
 				if let Some(scans) = scans {
-					state.resume(scans);
+					state.resume(scans, &self.document);
 				}
 				applied_at = started.elapsed();
 				let applied = match &kept_doc {
@@ -1011,6 +1011,7 @@ impl Live {
 		}
 		let dropped = actions.iter().zip(&kept).filter_map(|(action, &keep)| (!keep).then_some(action));
 		let calls = dropped.clone().any(|action| action.emit.is_some() || action.clear).then_some(last);
+		let parents = dropped.clone().any(|action| action.parent.is_some()).then_some(last);
 		if !state.checkpoint_beams(&self.document, overlay, dropped, cut) {
 			return 0;
 		}
@@ -1022,7 +1023,7 @@ impl Live {
 		if eager {
 			self.playback.actions.shrink_to_fit();
 		}
-		state.forgot_actions(&kept, calls);
+		state.forgot_actions(&kept, calls, parents);
 		forgotten
 	}
 
@@ -3588,6 +3589,39 @@ mod tests {
 				(3, 2, 1.0), (4, 3, 1.0), (5, 4, 1.0), (6, 5, 1.0),
 				(8, 6, 9.0), (9, 7, 9.0),
 			]);
+		}
+	}
+
+	/// A Fire's two systems go on from their own Rate counts where its new parent changes both their paths, as in a scene
+	/// that kept every action.
+	#[test]
+	fn a_fire_moved_after_a_sweep_goes_on_as_if_nothing_was_swept() {
+		let part = |name: &str, x| InstanceBuilder::new("Part").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![part("Arm", 1.0).with_child(InstanceBuilder::new("Fire").with_name("Flame")), part("Pad", 9.0)]);
+		let first = br#"{"frames":[0,0.25,0.5,0.75,1],"actions":[
+			{"at":0,"target":"Arm.Flame","enabled":false},
+			{"at":0.5,"target":"Arm.Flame","enabled":true}
+		]}"#;
+		let moved = br#"{"actions":[{"at":1.25,"target":"Arm.Flame","parent":"Pad"}]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let run = |sweep: bool| {
+				let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new(), String::new()], playback: first, ..Default::default() }).unwrap();
+				live.scene().unwrap();
+				if sweep {
+					assert!(live.forget_before_all(1.0).actions > 0);
+				}
+				live.push(LiveFrame { playback: moved, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+				live.push(LiveFrame { playback: br#"{"frames":[1.25,1.5]}"#, ..Default::default() }).unwrap();
+				let systems = &live.frame().unwrap().particles;
+				systems.iter().map(|e| (e.path.clone(), e.births.as_ref().unwrap().iter().map(|b| (b.index, b.stream, b.born, b.cframe.translation.x)).collect::<Vec<_>>())).collect::<Vec<_>>()
+			};
+			let whole = run(false);
+			assert_eq!(whole.len(), 2);
+			assert!(whole.iter().all(|(path, births)| path.starts_with("Pad.Flame#") && !births.is_empty()), "{whole:?}");
+			assert_eq!(run(true), whole, "single={single}, fast={fast}");
 		}
 	}
 

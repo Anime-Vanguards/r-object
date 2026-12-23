@@ -22,7 +22,7 @@ use rbx_dom_weak::types::{Ref, Variant};
 
 use super::{
 	Action, Channel, ChannelState, Document, Emit, Event, Movers, Mover, PathCache, Paths, Playback, PreparedViewer, Resolved, StateEvents, StateTouched, Timeline, TimelineSink, Track, TrailAnchor, Burst,
-	descendants, effect_events, file_timeline, masked, path_key, props, quantize, reach_terms, rest_cframe, track_key, world_runs, world_spans,
+	descendants, effect_events, file_timeline, masked, out_of_world_timeline, props, quantize, reach_terms, rest_cframe, system_key, track_key, world_runs, world_spans,
 };
 
 /// What a live scene's resolution keeps beside its own fields ([`Resolved::live`]).
@@ -31,7 +31,7 @@ pub(super) struct Extra {
 	/// Roblox's own GUI is left out (a live scene without the screen: [`crate::scene::live::Live::without_screen`])
 	pub(super) no_chrome: bool,
 	/// Each emitter's view over the frames so far ([`Resolved::watched_live`])
-	pub(super) views: parking_lot::Mutex<HashMap<(Ref, u64, u64), ViewScan>>,
+	pub(super) views: parking_lot::Mutex<HashMap<(Ref, u64), ViewScan>>,
 	/// Precomputed camera frustum params parallel to `Resolved::playback.viewer` (avoids per-emitter `tan`/`sqrt`).
 	pub(super) prepared_viewer: Vec<PreparedViewer>,
 	/// Each effect's timeline's version: a view masks it again when it changes
@@ -594,6 +594,9 @@ enum Pending {
 	Resolve,
 }
 
+/// When each effect was in the world: (time, in the world) at every change
+type WorldSpans = HashMap<Ref, Vec<(f32, bool)>>;
+
 /// Move the old timeline lists only while rebuilding. Cleared calls still
 /// determine both burst ordinals and particle indices.
 pub(crate) struct LiveScans {
@@ -601,6 +604,8 @@ pub(crate) struct LiveScans {
 	through: Option<f32>,
 	prior: HashMap<Ref, (u64, u64)>,
 	calls: Vec<(Ref, Vec<Burst>, Vec<f32>)>,
+	/// The frame the removed parentings go through, and when each effect was in the world up to it ([`world_spans`])
+	worlds: Option<(f32, WorldSpans)>,
 }
 
 /// A recording's resolution a live scene extends take by take (module docs).
@@ -632,6 +637,8 @@ pub(crate) struct LiveState {
 	pending: Vec<(f32, Pending)>,
 	/// Frame through which the timelines own calls removed from the recording.
 	calls_through: Option<f32>,
+	/// Frame through which [`Resolved::out_of_world`] owns parentings removed from the recording.
+	parents_through: Option<f32>,
 	/// Each parented instance's parent at the latest frame (by its index in [`Resolved::parents`])
 	targets: Vec<Ref>,
 	/// The instances under each parent that are not its in the file, by their index in [`Resolved::parents`]
@@ -717,6 +724,7 @@ impl LiveState {
 			last_parent: f32::NEG_INFINITY,
 			pending: Vec::new(),
 			calls_through: None,
+			parents_through: None,
 			targets: Vec::new(),
 			moved_in: HashMap::new(),
 			mover_index: HashMap::new(),
@@ -885,20 +893,44 @@ impl LiveState {
 			}
 		}
 		let through = self.calls_through;
+		// The recording still has each instance's last parent, but not when an effect left the world and came back.
+		let worlds = self.parents_through.map(|through| {
+			let before = |spans: &[(f32, bool)]| spans[..spans.partition_point(|&(at, _)| at <= through)].to_vec();
+			(through, self.resolved.out_of_world.iter().map(|(&id, (_, spans))| (id, before(spans))).filter(|(_, spans)| spans.len() > 1).collect())
+		});
 		let mut scans = self.into_scans();
-		for (&(id, _, _), scan) in &mut scans.scans {
+		for (&(id, _), scan) in &mut scans.scans {
 			if let Some(&n) = removed.get(&id) {
 				scan.burst_rates = scan.burst_rates.split_off(n.min(scan.burst_rates.len()));
 			}
 		}
-		LiveScans { scans, through, prior, calls }
+		LiveScans { scans, through, prior, calls, worlds }
 	}
 
 	/// Splice by frame, never by count. A retained mixed action may have
 	/// replayed some of the prefix. World spans are applied to raw calls once.
-	pub(crate) fn resume(&mut self, kept: LiveScans) {
+	pub(crate) fn resume(&mut self, kept: LiveScans, file: &Document) {
 		let r = &mut self.resolved;
 		r.resume(kept.scans);
+		let start = -r.playback.prewarm;
+		if let Some((through, worlds)) = kept.worlds {
+			self.parents_through = Some(through);
+			for (id, mut spans) in worlds {
+				let Some(timeline) = r.timelines.get_mut(&id) else { continue };
+				// (none here where the parentings left never take it out of the world, or back)
+				let (raw, now) = r.out_of_world.entry(id).or_insert_with(|| (timeline.clone(), Vec::new()));
+				let (before, after) = now.split_at(now.partition_point(|&(at, _)| at <= through));
+				// A parenting that came late for its frame can leave it elsewhere than the removed ones did.
+				for (at, inside) in before.last().map(|&(_, inside)| (through, inside)).into_iter().chain(after.iter().copied()) {
+					if spans.last().is_some_and(|&(_, last)| last != inside) {
+						spans.push((at, inside));
+					}
+				}
+				*now = spans;
+				let explosion = file.dom.get_by_ref(id).is_some_and(|instance| instance.class == "Explosion");
+				*timeline = out_of_world_timeline(raw, now, explosion, start);
+			}
+		}
 		let Some(through) = kept.through else { return };
 		self.calls_through = Some(through);
 		if let Some(live) = r.live.as_mut() {
@@ -911,8 +943,9 @@ impl LiveState {
 			clears.extend(raw.clears.iter().copied().filter(|&at| at > through));
 			raw.emits = emits;
 			raw.clears = clears;
+			// (never an Explosion: only ParticleEmitters' calls are kept)
 			if let Some((raw, spans)) = r.out_of_world.get(&id) {
-				*timeline = raw.clone().in_world(spans).sorted(-r.playback.prewarm);
+				*timeline = out_of_world_timeline(raw, spans, false, start);
 			}
 		}
 	}
@@ -942,7 +975,7 @@ impl LiveState {
 		if !r.fast && r.live.is_some() {
 			let mut needs = Needs::default();
 			let mut retain = |id, frame: f32| {
-				let oldest = frame - 1.0 / 120.0;
+				let oldest = frame - super::live_emitters::NEED_MARGIN;
 				for at in std::iter::once(id).chain(r.birth_chain(document, id, frame)) {
 					// Moving parent chains and model pivots can involve other
 					// supports between births. Keep the conservative floor there.
@@ -967,7 +1000,7 @@ impl LiveState {
 					retain(id, burst.at);
 				}
 			}
-			for (&(id, _, _), scan) in r.scans.lock().iter() {
+			for (&(id, _), scan) in r.scans.lock().iter() {
 				if scan.time == r.time && let Some(birth) = scan.live.front() {
 					retain(id, birth.frame);
 				}
@@ -1186,9 +1219,12 @@ impl LiveState {
 
 	/// The playback's actions were kept as `kept` says (by their index before; [`crate::scene::live::Live::forget_before`]): the
 	/// actions it took in and those that reach under their targets are counted and named as they are now.
-	pub(crate) fn forgot_actions(&mut self, kept: &[bool], calls: Option<f32>) {
-		if let Some(at) = calls {
-			self.calls_through = Some(self.calls_through.map_or(at, |old| old.max(at)));
+	/// `calls` and `parents`: the frame the sweep went through, where it took emits or clears, and parentings.
+	pub(crate) fn forgot_actions(&mut self, kept: &[bool], calls: Option<f32>, parents: Option<f32>) {
+		for (through, at) in [(&mut self.calls_through, calls), (&mut self.parents_through, parents)] {
+			if let Some(at) = at {
+				*through = Some(through.map_or(at, |old| old.max(at)));
+			}
 		}
 		let mut now = Vec::with_capacity(kept.len());
 		let mut next = 0usize;
@@ -1669,8 +1705,7 @@ impl LiveState {
 				if let Some(lens) = lens {
 					merge(raw, lens);
 				}
-				let moved = raw.clone().in_world(spans);
-				let timeline = if explosion { moved.goes_off_entering(spans) } else { moved }.sorted(start);
+				let timeline = out_of_world_timeline(raw, spans, explosion, start);
 				r.timelines.insert(referent, timeline);
 			}
 			None => {
@@ -2838,7 +2873,7 @@ impl Resolved<'_> {
 	/// the whole grid each frame.
 	#[allow(clippy::too_many_arguments)]
 	pub(super) fn watched_live(&self, live: &Extra, referent: Ref, base: &Timeline, emitter: &crate::scene::particles::ParticleEmitter, mount: super::EmitterFrames<'_>, size_channel: Option<&Channel>) -> Arc<Timeline> {
-		let view_key_of = (referent, emitter.seed, path_key(&emitter.path));
+		let view_key_of = (referent, system_key(emitter));
 		let key = view_key(self, emitter, mount, size_channel);
 		let version = live.version(referent);
 		let mut views = live.views.lock();

@@ -2619,9 +2619,9 @@ pub struct Resolved<'a> {
 	/// The forced switches of every instance they reach ([`Action::force`]): (time, on), in time order.
 	forced: std::collections::HashMap<Ref, Vec<(f32, bool)>>,
 	/// Each Rate emitter's monotonic accumulator and live-birth ring through the last grid frame
-	/// drawn ([`Resolved::apply_history_timed`]), keyed by `(referent, seed)` so multi-system
-	/// legacy effects never collide.
-	scans: parking_lot::Mutex<std::collections::HashMap<(Ref, u64, u64), RateScan>>,
+	/// drawn ([`Resolved::apply_history_timed`]), by its instance and which of its systems it is
+	/// ([`system_key`]).
+	scans: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), RateScan>>,
 	/// Each Trail's incremental grid scan up to the last frame drawn, so later moments append new
 	/// grid points instead of replaying from `t = 0`.
 	trails: parking_lot::Mutex<std::collections::HashMap<Ref, TrailScan>>,
@@ -2631,7 +2631,7 @@ pub struct Resolved<'a> {
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 	/// Each emitter's viewer-masked timeline (with precomputed [`ScaleCurve`]s) over the grid
 	/// ([`Resolved::watched_timeline`]), worked out once per grid.
-	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64, u64), std::sync::Arc<Timeline>>>,
+	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64), std::sync::Arc<Timeline>>>,
 	/// What Roblox's own GUI is read from over the recording, with the local player and the stats it was read
 	/// for ([`Resolved::chrome_track`]).
 	chrome: parking_lot::Mutex<Option<(ChromePlaces, std::sync::Arc<super::chrome::Track>)>>,
@@ -3683,10 +3683,9 @@ impl Playback {
 		let mut out_of_world = std::collections::HashMap::new();
 		for (referent, spans) in world_spans(document, &parents, start, timelines.keys().copied().filter(|&referent| document.dom.get_by_ref(referent).is_some_and(|instance| world_runs(instance.class.as_str())))) {
 			if let Some(timeline) = timelines.get_mut(&referent) {
-				out_of_world.insert(referent, (timeline.clone(), spans.clone()));
-				let moved = std::mem::take(timeline).in_world(&spans);
 				let explosion = document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Explosion");
-				*timeline = if explosion { moved.goes_off_entering(&spans) } else { moved }.sorted(start);
+				let moved = out_of_world_timeline(timeline, &spans, explosion, start);
+				out_of_world.insert(referent, (std::mem::replace(timeline, moved), spans));
 			}
 		}
 		for (_, _, events) in &mut refs {
@@ -3802,7 +3801,7 @@ impl Playback {
 /// [`Resolved::at`] keeps them for a moment of the same resolution.
 pub(crate) struct Scans {
 	grid: Vec<f32>,
-	scans: std::collections::HashMap<(Ref, u64, u64), RateScan>,
+	scans: std::collections::HashMap<(Ref, u64), RateScan>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
 	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 }
@@ -3969,9 +3968,7 @@ impl Resolved<'_> {
 		if let Some(live) = &self.live {
 			return Some(self.watched_live(live, referent, base, emitter, mount, size_channel));
 		}
-		// a legacy effect's systems that share a random stream (Sparkles' stars and their white cores) share
-		// its seed, so the key tells them apart by path
-		let view_key = (referent, emitter.seed, path_key(&emitter.path));
+		let view_key = (referent, system_key(emitter));
 		if let Some(cached) = self.views.lock().get(&view_key) {
 			return Some(cached.clone());
 		}
@@ -4740,11 +4737,11 @@ impl Resolved<'_> {
 				let version = live.version(referent);
 				let key = live::view_key(self, emitter, mount, size_channel);
 				// (one that left the scene and came back goes on from the scan it left: [`live_emitters::LiveEmitters::align`])
-				let view = kept.view.get_or_insert_with(|| live.views.lock().remove(&(referent, emitter.seed, path_key(&emitter.path))).unwrap_or_else(live::ViewScan::new));
+				let view = kept.view.get_or_insert_with(|| live.views.lock().remove(&(referent, system_key(emitter))).unwrap_or_else(live::ViewScan::new));
 				let (timeline, revised) = view.advance(self, live, || base_timeline, emitter, mount, size_channel, Some(key), version);
 				if revised {
 					kept.rate = None;
-					self.scans.lock().remove(&(referent, emitter.seed, path_key(&emitter.path)));
+					self.scans.lock().remove(&(referent, system_key(emitter)));
 				}
 				Some(timeline)
 			}
@@ -4831,14 +4828,14 @@ impl Resolved<'_> {
 			// 400 filled it with particles long gone by 10.2 s and the emitter stopped (map
 			// clips from 10 s: a map's Specks thinned to none, 4,718 particles to 1,464)
 			let monotonic = timeline.time_curve.valid_for(start) && timeline.time_curve.monotonic;
-			let scan_key = || (referent, emitter.seed, path_key(&emitter.path));
+			let scan_key = (referent, system_key(emitter));
 			// Advance strictly forward from the previous moment's live-birth ring when valid,
 			// so already-scanned grid frames are never replayed.
 			let resume = if monotonic {
 				let scan = match kept.as_deref_mut() {
 					// (or the one a resolution made anew took up: [`Resolved::resume`])
-					Some(kept) => kept.rate.take().or_else(|| self.scans.lock().remove(&scan_key())),
-					None => self.scans.lock().remove(&scan_key()),
+					Some(kept) => kept.rate.take().or_else(|| self.scans.lock().remove(&scan_key)),
+					None => self.scans.lock().remove(&scan_key),
 				};
 				scan.filter(|scan| {
 					!scan.capped
@@ -4910,7 +4907,7 @@ impl Resolved<'_> {
 				match kept.as_deref_mut() {
 					Some(kept) => kept.rate = Some(scan),
 					None => {
-						self.scans.lock().insert(scan_key(), scan);
+						self.scans.lock().insert(scan_key, scan);
 					}
 				}
 			}
@@ -5674,9 +5671,22 @@ mod skewed_cframes {
 	}
 }
 
-/// An emitter's path as a cache key (FNV-1a): a legacy effect's systems sharing one seed differ by it.
-fn path_key(path: &str) -> u64 {
-	path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3))
+/// Which of its instance's emitters this is, for what its history keeps from moment to moment: a legacy effect draws
+/// several, told apart by the system's name at the end of their path (FNV-1a), and a ParticleEmitter is the only one. The
+/// rest of the path changes where the playback parents the instance elsewhere, while its history goes on.
+fn system_key(emitter: &super::particles::ParticleEmitter) -> u64 {
+	if emitter.mount.is_none() {
+		return 0;
+	}
+	let name = emitter.path.rsplit('#').next().unwrap_or_default();
+	name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The timeline of an effect the playback takes out of the world and back (`spans`: [`world_spans`]), from `raw`, the one
+/// it would have in the world throughout.
+fn out_of_world_timeline(raw: &Timeline, spans: &[(f32, bool)], explosion: bool, start: f32) -> Timeline {
+	let moved = raw.clone().in_world(spans);
+	if explosion { moved.goes_off_entering(spans) } else { moved }.sorted(start)
 }
 
 #[cfg(test)]

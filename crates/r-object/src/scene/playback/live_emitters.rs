@@ -21,14 +21,14 @@ use std::sync::Arc;
 use glam::{Affine3A, Vec3};
 use rbx_dom_weak::types::Ref;
 
-use super::{BeamScan, TrailScan, Birth, Births, ChannelState, Document, EmitterPlace, RateScan, Resolved, Timeline, TrailAnchor, affine_bits_eq, live, path_key, reach_terms};
+use super::{BeamScan, TrailScan, Birth, Births, ChannelState, Document, EmitterPlace, RateScan, Resolved, Timeline, TrailAnchor, affine_bits_eq, live, reach_terms, system_key};
 use crate::scene::beams::Beam;
 use crate::scene::trails::Trail;
 use crate::scene::particles::ParticleEmitter;
 
 /// How much earlier than a live birth's frame its emitter's history reads its track and properties ([`live::Needs`]):
-/// the velocity's poses half a 60 Hz frame either side, and room.
-const NEED_MARGIN: f32 = 0.05;
+/// the velocity's poses half a 60 Hz frame either side.
+pub(super) const NEED_MARGIN: f32 = 1.0 / 120.0;
 
 /// A live scene's emitters, in the drawn scene's order ([`Resolved::live_particles`]).
 #[derive(Default)]
@@ -77,8 +77,7 @@ struct Steady {
 /// One emitter's: what tells it apart from the others, the births it drew last and what they were worked out from.
 struct Slot {
 	referent: Option<Ref>,
-	seed: u64,
-	path: String,
+	system: u64,
 	births: Births,
 	kept: Kept,
 }
@@ -175,43 +174,29 @@ pub(super) fn place_chain(document: &Document, parent: Ref, track: Option<Ref>) 
 
 impl Slot {
 	fn new(emitter: &ParticleEmitter) -> Self {
-		Self { referent: emitter.referent, seed: emitter.seed, path: emitter.path.clone(), births: Births::default(), kept: Kept::default() }
+		Self { referent: emitter.referent, system: system_key(emitter), births: Births::default(), kept: Kept::default() }
 	}
 
 	fn is(&self, emitter: &ParticleEmitter) -> bool {
 		self.referent == emitter.referent
-			&& self.seed == emitter.seed
-			&& (emitter.births.as_ref().is_some_and(|births| Arc::ptr_eq(births, &self.births)) || self.path == emitter.path)
+			&& (emitter.births.as_ref().is_some_and(|births| Arc::ptr_eq(births, &self.births)) || self.system == system_key(emitter))
 	}
 }
 
 impl LiveEmitters {
-	/// Lines its slots up with the drawn scene's emitters: each emitter takes the slot it had, by its referent, seed and
-	/// path (a legacy effect's systems share a referent and a seed), or a new one. One that left the scene (its part
+	/// Lines its slots up with the drawn scene's emitters: each emitter takes the slot it had, by its referent and which
+	/// of the instance's systems it is ([`system_key`]), or a new one. One that left the scene (its part
 	/// parented out of the world) leaves its Rate and view scans where a resolution keeps them, to go on from when it
 	/// comes back, as a resolution's emitter does ([`Resolved::emitter_history`]), not from the start.
 	fn align(&mut self, particles: &[ParticleEmitter], r: &Resolved<'_>, live: &live::Extra) {
 		if self.slots.len() == particles.len() && self.slots.iter().zip(particles).all(|(slot, emitter)| slot.is(emitter)) {
 			return;
 		}
-		let mut old: HashMap<(Option<Ref>, u64, String), Slot> = HashMap::with_capacity(self.slots.len());
-		for mut slot in self.slots.drain(..) {
-			let path = std::mem::take(&mut slot.path);
-			old.insert((slot.referent, slot.seed, path), slot);
-		}
-		self.slots = particles
-			.iter()
-			.map(|emitter| match old.remove(&(emitter.referent, emitter.seed, emitter.path.clone())) {
-				Some(mut slot) => {
-					slot.path.clone_from(&emitter.path);
-					slot
-				}
-				None => Slot::new(emitter),
-			})
-			.collect();
-		for ((referent, seed, path), slot) in old {
+		let mut old: HashMap<(Option<Ref>, u64), Slot> = self.slots.drain(..).map(|slot| ((slot.referent, slot.system), slot)).collect();
+		self.slots = particles.iter().map(|emitter| old.remove(&(emitter.referent, system_key(emitter))).unwrap_or_else(|| Slot::new(emitter))).collect();
+		for ((referent, system), slot) in old {
 			let Some(referent) = referent else { continue };
-			let key = (referent, seed, path_key(&path));
+			let key = (referent, system);
 			if let Some(mut rate) = slot.kept.rate {
 				// A fresh resolution takes up the Rate scan without the parked view.
 				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
@@ -236,11 +221,11 @@ impl LiveEmitters {
 	}
 
 	/// Its emitters' Rate scans and its trails' scans, for a resolution made anew ([`super::Scans`]).
-	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64, u64), RateScan>, trails: &mut HashMap<Ref, TrailScan>) {
+	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64), RateScan>, trails: &mut HashMap<Ref, TrailScan>) {
 		for slot in self.slots {
 			if let (Some(referent), Some(mut rate)) = (slot.referent, slot.kept.rate) {
 				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
-				scans.insert((referent, slot.seed, path_key(&slot.path)), rate);
+				scans.insert((referent, slot.system), rate);
 			}
 		}
 		for slot in self.trails {
