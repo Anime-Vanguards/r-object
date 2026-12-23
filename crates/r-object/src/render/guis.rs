@@ -482,6 +482,7 @@ struct WindowUniform {
 	rect: [f32; 4],
 	tint: [f32; 4],
 	mode: [f32; 4],
+	/// Its gradient's t over the picture (scene::guis::Gradient::plane) and the steps it is taken in (`Gradient::drawn`).
 	plane: [f32; 4],
 	colors: [[f32; 4]; GRADIENT_KEYS],
 	transparency: [[f32; 4]; GRADIENT_KEYS],
@@ -1005,7 +1006,12 @@ impl FramedDraw {
 		}
 		let thickness = shape.stroke.map_or(0.0, |stroke| stroke.thickness * placed.scale);
 		let rect = crate::scene::guis::Laid { rect: drawn, scale: placed.scale }.fractions(canvas);
-		let place = FramedPlace { rect, size: (0, 0), plane: [0.0; 3], corner: viewport.corner(placed, canvas), uv: [0.0, 0.0, 1.0, 1.0] };
+		// (over the object as it is laid out, not as its edges lie on the pixels)
+		let plane = viewport.gradient().map_or([0.0; 3], |gradient| {
+			let [a, b, c] = gradient.plane([width, height]);
+			[a * drawn[2] / width, b * drawn[3] / height, c + a * (drawn[0] - x) / width + b * (drawn[1] - y) / height]
+		});
+		let place = FramedPlace { rect, size: (0, 0), plane, corner: viewport.corner(placed, canvas), uv: [0.0, 0.0, 1.0, 1.0] };
 		Some((place, ShapeEdges::of(thickness, grid)))
 	}
 }
@@ -3354,8 +3360,9 @@ impl Renderer {
 				corner[2] = viewport.rotation.to_radians();
 				corner[3] = place.pixels_across_over_down(draw.key.canvas());
 				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [mode, 0.0, 0.0, 0.0], corner, image: placed.uv, ..Default::default() };
-				if let Some(gradient) = viewport.gradient() {
+				if let Some((gradient, steps)) = viewport.gradient().map(crate::scene::guis::Gradient::drawn) {
 					uniform.mode = [mode, gradient.colors.len() as f32, gradient.transparency.len() as f32, 0.0];
+					uniform.plane[3] = steps;
 					for (slot, (time, color)) in uniform.colors.iter_mut().zip(&gradient.colors) {
 						*slot = [*time, color[0], color[1], color[2]];
 					}

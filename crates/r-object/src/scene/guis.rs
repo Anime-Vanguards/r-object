@@ -205,6 +205,8 @@ pub enum ViewportKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaped {
 	pub stroke: Option<Stroke>,
+	/// Its UIGradient (never beside a stroke).
+	pub gradient: Option<Gradient>,
 	/// What the GUI draws over it, as [`Framed::over`].
 	pub over: Option<(Arc<Vec<u8>>, u64)>,
 	pub over_local_files: Vec<PathBuf>,
@@ -361,6 +363,37 @@ impl Gradient {
 		let (cx, cy) = ((0.5 + self.offset[0]) * width, (0.5 + self.offset[1]) * height);
 		[dx * width / span, dy * height / span, 0.5 - (cx * dx + cy * dy) / span]
 	}
+
+	/// Its keypoints as a client draws them: Color's and Transparency's together, the ends among them, each with both values there
+	/// (between keypoints of its own a value is their plain mix, a colour's square is held in 8 bits), and the steps `t` takes from
+	/// 0 to 1, a pixel's colour being that of the nearest: 256 between two of them when they lie evenly, else 0, no steps
+	/// (r-interface's gradients.rs, measured on ScreenGuis; scene board gui frame-gradient-color, in the world, without its dither).
+	/// One with a hard stop or more keypoints than [`GRADIENT_KEYS`] stays as it is.
+	pub fn drawn(&self) -> (Self, f32) {
+		let mut times: Vec<f32> = self.colors.iter().map(|key| key.0).chain(self.transparency.iter().map(|key| key.0)).chain([0.0, 1.0]).filter(|time| (0.0..=1.0).contains(time)).collect();
+		times.sort_by(f32::total_cmp);
+		times.dedup();
+		let stop = self.colors.windows(2).any(|pair| pair[0].0 == pair[1].0) || self.transparency.windows(2).any(|pair| pair[0].0 == pair[1].0);
+		if stop || times.len() > GRADIENT_KEYS {
+			return (self.clone(), 0.0);
+		}
+		let square = |value: f32| ((value * value * 255.0 + 0.5).floor() / 255.0).sqrt();
+		let colors = times.iter().map(|&time| (time, mixed(&self.colors, time, [1.0; 3]).map(square))).collect();
+		let transparency = times.iter().map(|&time| (time, mixed(&self.transparency.iter().map(|key| (key.0, [key.1])).collect::<Vec<_>>(), time, [0.0])[0])).collect();
+		let spans = (times.len() - 1) as f32;
+		let even = times.iter().enumerate().all(|(at, time)| (time * spans - at as f32).abs() < 1e-4);
+		(Self { colors, transparency, ..self.clone() }, if even { 256.0 * spans } else { 0.0 })
+	}
+}
+
+/// The value of a sequence's keypoints at `time`, a plain mix of the two around it; `none` without any.
+fn mixed<const N: usize>(keys: &[(f32, [f32; N])], time: f32, none: [f32; N]) -> [f32; N] {
+	let Some(after) = keys.iter().position(|key| key.0 >= time) else {
+		return keys.last().map_or(none, |key| key.1);
+	};
+	let (start, end) = (keys[after.saturating_sub(1)], keys[after]);
+	let share = if end.0 > start.0 { (time - start.0) / (end.0 - start.0) } else { 1.0 };
+	std::array::from_fn(|channel| start.1[channel] + (end.1[channel] - start.1[channel]) * share)
 }
 
 /// The attribute (a number) that numbers a ViewportFrame whose world render::guis draws in its GUI's content, as in
@@ -442,7 +475,8 @@ impl Viewport {
 
 	pub fn gradient(&self) -> Option<&Gradient> {
 		match &self.kind {
-			ViewportKind::Window | ViewportKind::Shape(_) => None,
+			ViewportKind::Window => None,
+			ViewportKind::Shape(shape) => shape.gradient.as_ref(),
 			ViewportKind::Framed(framed) => framed.gradient.as_ref(),
 			ViewportKind::Image(image) => image.gradient.as_ref(),
 		}
@@ -2161,7 +2195,10 @@ fn picture_out(instance: &mut Instance) {
 /// Takes the background, its corners and its border's stroke from a Frame or TextLabel, which are drawn apart ([`Shaped`]): its
 /// place, its text and what it holds stay.
 fn shape_out(dom: &mut WeakDom, referent: Ref) {
-	let edges: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "UICorner" || is_border(dom, child))).collect();
+	// (a label's UIGradient colours its letters too)
+	let frame = dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Frame");
+	let own = |child: &Instance| child.class == "UICorner" || frame && child.class == "UIGradient" || is_border(dom, child);
+	let edges: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(own)).collect();
 	for edge in edges {
 		dom.destroy(edge);
 	}
@@ -2373,6 +2410,13 @@ fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], sha
 	}
 	let text = text_panel(&dom, clone) == Some(TextPanel::Clear);
 	Some(encode(dom, clone).map(|(bytes, files)| (bytes, files, text)))
+}
+
+/// Whether an object's UIGradients are linear, end where they end and fill it, as [`Gradient`] has them.
+fn plain_gradients(document: &Document, object: &Instance) -> bool {
+	object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "UIGradient").all(|gradient| {
+		props::enum_value(gradient, "Type", 0) == 0 && props::enum_value(gradient, "TileMode", 0) == 0 && props::f32(gradient, "Scale", 1.0) == 1.0
+	})
 }
 
 /// A ViewportFrame's UIGradient (an enabled one), as it shades the frame's picture.
@@ -2617,7 +2661,7 @@ fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, 
 				}
 				rounded = true;
 			}
-			"UIGradient" | "UIShadow" => return None,
+			"UIShadow" => return None,
 			"UIStroke" if is_border(&document.dom, child) && props::bool(child, "Enabled", true) && props::f32(child, "Transparency", 0.0) < 1.0 => {
 				let usual = ["BorderStrokePosition", "LineJoinMode", "StrokeSizingMode"].iter().all(|name| props::enum_value(child, name, 0) == 0);
 				if stroke.is_some() || !usual || !child.children().is_empty() {
@@ -2631,21 +2675,25 @@ fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, 
 	}
 	let rotation = props::f32(item, "Rotation", 0.0);
 	let stroke = stroke.filter(|stroke| stroke.thickness > 0.0);
+	let gradient = gradient(document, item);
+	if gradient.is_some() && (stroke.is_some() || !plain_gradients(document, item)) {
+		return None;
+	}
 	// (a client gives a quarter turn no soft edge; a stroke goes over what its object holds)
 	if rotation != 0.0 && rotation % 90.0 == 0.0 || stroke.is_some() && (rounded || rotation != 0.0 || holds) || opacity > 0.0 && props::i32(item, "BorderSizePixel", 1) > 0 {
 		return None;
 	}
-	if !(plain || rounded || rotation != 0.0 || stroke.is_some()) || opacity <= 0.0 && stroke.is_none() {
+	if !(plain || rounded || rotation != 0.0 || stroke.is_some() || gradient.is_some()) || opacity <= 0.0 && stroke.is_none() {
 		return None;
 	}
 	let color = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0);
-	Some((Shaped { stroke, over: None, over_local_files: Vec::new(), over_text: false }, [color.x, color.y, color.z, opacity].map(eight_bits)))
+	Some((Shaped { stroke, gradient, over: None, over_local_files: Vec::new(), over_text: false }, [color.x, color.y, color.z, opacity].map(eight_bits)))
 }
 
 /// What an ImageLabel or ImageButton draws from its own texture; `None` when it draws no image or r-interface draws it
 /// ([`pictures`]).
 fn pictured(document: &Document, item: &Instance) -> Option<Pictured> {
-	if !is_image(item) || props::f32(item, "ImageTransparency", 0.0) >= 1.0 {
+	if !is_image(item) || props::f32(item, "ImageTransparency", 0.0) >= 1.0 || !plain_gradients(document, item) {
 		return None;
 	}
 	let image = props::content(item, &["ImageContent", "Image"]).filter(|image| !image.trim().is_empty())?;
@@ -3252,9 +3300,11 @@ mod tests {
 		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Clear));
 		assert_eq!(panel("SurfaceGui", 0.5, None), Some(TextPanel::Clear));
 		assert_eq!(panel("BillboardGui", 1.0, None), None);
-		for class in ["Frame", "ImageLabel", "UIStroke", "UIGradient", "TextButton", "CanvasGroup"] {
+		for class in ["Frame", "ImageLabel", "UIStroke", "TextButton", "CanvasGroup"] {
 			assert_eq!(panel("SurfaceGui", 1.0, Some(class)), None, "{class}");
 		}
+		// (a background's gradient goes with it)
+		assert_eq!(panel("SurfaceGui", 1.0, Some("UIGradient")), Some(TextPanel::Clear));
 		assert_eq!(panel("SurfaceGui", 1.0, Some("UIListLayout")), Some(TextPanel::Clear));
 		// a label straight on the part, with a stroke round its letters, one round its box (drawn apart), and with a background
 		let label = |background: f32, mode: Option<u32>| {
@@ -3415,6 +3465,12 @@ mod tests {
 		let (shape, tint) = one(frame(), vec![corner()]).unwrap();
 		assert_eq!((shape.stroke, shape.over.is_none(), tint[3]), (None, true, 192.0 / 255.0));
 		assert!(one(frame().with_property("Rotation", 10.0f32), vec![]).is_some());
+		// with a gradient, which a client draws in steps of its own and r-interface keeps when it is not a plain one
+		let gradient = || InstanceBuilder::new("UIGradient");
+		let (shape, _) = one(frame(), vec![gradient()]).unwrap();
+		assert!(shape.gradient.is_some());
+		assert!(one(frame(), vec![gradient().with_property("TileMode", Enum::from_u32(1))]).is_none());
+		assert!(one(frame(), vec![gradient(), stroke()]).is_none());
 		let (shape, _) = one(frame().with_property("BackgroundTransparency", 1.0f32), vec![stroke()]).unwrap();
 		assert_eq!(shape.stroke, Some(super::Stroke { color: [0.0; 3], opacity: 1.0, thickness: 3.0 }));
 		// what r-interface keeps
@@ -3425,6 +3481,27 @@ mod tests {
 		assert!(one(frame(), vec![corner(), stroke()]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("LineJoinMode", Enum::from_u32(2))]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("Enabled", false)]).is_none());
+	}
+
+	#[test]
+	fn a_gradient_is_drawn_from_both_its_sequences_keypoints_in_steps() {
+		let gradient = |colors: &[(f32, f32)], transparency: &[(f32, f32)]| super::Gradient {
+			rotation: 0.0,
+			offset: [0.0; 2],
+			colors: colors.iter().map(|&(time, value)| (time, [value, 0.0, 1.0])).collect(),
+			transparency: transparency.to_vec(),
+		};
+		// two ends: 256 steps between them
+		let (drawn, steps) = gradient(&[(0.0, 1.0), (1.0, 0.0)], &[(0.0, 0.0)]).drawn();
+		assert_eq!((steps, drawn.colors.as_slice(), drawn.transparency.as_slice()), (256.0, &[(0.0, [1.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0])][..], &[(0.0, 0.0), (1.0, 0.0)][..]));
+		// a keypoint of one in the middle of the other: the other's value there is a plain mix, its square in 8 bits
+		let (drawn, steps) = gradient(&[(0.0, 1.0), (1.0, 0.0)], &[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]).drawn();
+		assert_eq!((steps, drawn.colors.len(), drawn.transparency[1]), (512.0, 3, (0.5, 1.0)));
+		assert_eq!(drawn.colors[1].1[0], (64.0f32 / 255.0).sqrt());
+		// uneven ones have no steps, and a hard stop stays as it is
+		assert_eq!(gradient(&[(0.0, 1.0), (0.3, 0.5), (1.0, 0.0)], &[(0.0, 0.0)]).drawn().1, 0.0);
+		let stop = gradient(&[(0.0, 1.0), (0.5, 1.0), (0.5, 0.0), (1.0, 0.0)], &[(0.0, 0.0)]);
+		assert_eq!(stop.drawn(), (stop.clone(), 0.0));
 	}
 
 	#[test]

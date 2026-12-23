@@ -232,6 +232,13 @@ fn gradient_colour(t: f32) -> vec3<f32> {
 	return select(vec3<f32>(1.0), colour, count > 0u);
 }
 
+// A UIGradient's t at `place` in the picture's rect, as a client takes it: the nearest of plane.w steps from 0 to 1, when it has any
+fn gradient_t(place: vec2<f32>) -> f32 {
+	let t = dot(gui_window.plane.xy, place) + gui_window.plane.z;
+	let steps = gui_window.plane.w;
+	return select(t, floor(t * steps + 0.5) / max(steps, 1.0), steps > 0.0);
+}
+
 fn gradient_opacity(t: f32) -> f32 {
 	let count = u32(gui_window.mode.z);
 	var value = gui_window.transparency[0].y;
@@ -274,7 +281,7 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	}
 	let span = gui_window.image.zw - gui_window.image.xy;
 	let read = textureSampleGrad(window_texture, window_sampler, gui_window.image.xy + place * span, dx * span, dy * span);
-	let t = dot(gui_window.plane.xy, place) + gui_window.plane.z;
+	let t = gradient_t(place);
 	let coverage = read.a * gui_window.tint.a * gradient_opacity(t) * rounded * covered;
 	let picture = read.rgb * gui_window.tint.rgb * gradient_colour(t) * coverage;
 	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
@@ -315,7 +322,9 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 	let ring = soft_edge(box_distance(p, half + reach, gui_window.image.z));
 	let outer = half + reach + gui_window.image.w;
 	let past = abs(p) - half;
-	let strip = clamp(gui_window.tint.a * (1.0 - max(past.x, past.y) / max(rim, 1e-9)), 0.0, 1.0);
+	let t = gradient_t(p / max(half * 2.0, vec2<f32>(1e-9)) + 0.5);
+	let tint = vec4<f32>(gui_window.tint.rgb * gradient_colour(t), gui_window.tint.a * gradient_opacity(t));
+	let strip = clamp(tint.a * (1.0 - max(past.x, past.y) / max(rim, 1e-9)), 0.0, 1.0);
 	let turned = gui_window.corner.z != 0.0 && radius <= 0.0;
 	var filled = 0.0;
 	var stroked = 0.0;
@@ -324,7 +333,7 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 		let at = p + (dx * offset.x + dy * offset.y) / 16.0;
 		let share = sample_share(i);
 		if (all(at >= -half) && all(at < half)) {
-			filled += share * gui_window.tint.a * rounded;
+			filled += share * tint.a * rounded;
 		} else if (turned) {
 			filled += select(0.0, share * strip, all(at >= -half - rim) && all(at < half + rim));
 		} else if (reach > 0.0) {
@@ -332,7 +341,7 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 		}
 	}
 	let coverage = filled + stroked;
-	let shape = max(gui_window.tint.rgb, vec3<f32>(darkest)) * filled + max(gui_window.colors[0].yzw, vec3<f32>(darkest)) * stroked;
+	let shape = max(tint.rgb, vec3<f32>(darkest)) * filled + max(gui_window.colors[0].yzw, vec3<f32>(darkest)) * stroked;
 	return vec4<f32>(texel.rgb * coverage + shape * (1.0 - texel.a), coverage);
 }
 
@@ -369,7 +378,7 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		}
 		let inside = all(place >= vec2<f32>(0.0)) && all(place <= vec2<f32>(1.0));
 		let world = textureSampleLevel(window_texture, window_sampler, clamp(place, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-		let t = dot(gui_window.plane.xy, place) + gui_window.plane.z;
+		let t = gradient_t(place);
 		let coverage = select(0.0, world.a * gui_window.tint.a * gradient_opacity(t) * rounded, inside);
 		let picture = world.rgb * gui_window.tint.rgb * gradient_colour(t) * coverage;
 		return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
