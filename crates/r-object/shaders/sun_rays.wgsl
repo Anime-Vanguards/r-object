@@ -85,7 +85,7 @@ fn fs_sun_rays(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let at = input.ndc + stride * f32(i);
 		let point = rays.rays * vec4<f32>(at, 0.5, 1.0);
 		let toward = dot(normalize(point.xyz / point.w), rays.sun.xyz);
-		light += textureSampleLevel(source, linear_sampler, view_uv(at), 0.0).r * (1.0 - g * g) / pow(min(1.0 + g * g - 2.0 * g * toward, 1.0), 1.5);
+		light += textureSampleLevel(source, linear_sampler, view_uv(at), 0.0).r * (1.0 - g * g) / pow(clamp(1.0 + g * g - 2.0 * g * toward, 0.01, 1.0), 1.5);
 	}
 	return vec4<f32>(rays.color.rgb * light / rays.place.z, 1.0);
 }

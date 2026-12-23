@@ -89,10 +89,11 @@ fn near_level(near_intensity: f32, height: u32) -> u32 {
 
 /// SunRaysEffect, per unit Intensity: [`SUN_RAYS_DAY`] times the cosine of the sun's angle from the view's axis times the mean of
 ///
-/// (1 - g²) / min(1 + g² - 2 g cos θ, 1)^1.5, g from SUN_RAYS_G at Spread 0 to SUN_RAYS_G_WIDE at Spread 1 in a straight line,
+/// (1 - g²) / clamp(1 + g² - 2 g cos θ, 0.01, 1)^1.5, g from SUN_RAYS_G at Spread 0 to SUN_RAYS_G_WIDE at Spread 1 in a straight line,
 ///
 /// over [`sun_rays_steps`] equal steps from the pixel along the straight way on the view towards the sun: half of that way in all, the last
-/// step at its middle. θ is the angle between a step's direction and the sun (the Henyey-Greenstein phase function, its denominator at most 1).
+/// step at its middle. θ is the angle between a step's direction and the sun (the Henyey-Greenstein phase function, its denominator held between
+/// 0.01 and 1, so that a small Spread's rays level off round the sun).
 /// The way to a sun past the view's edge ends where it leaves the view; θ still goes by the sun itself. Each step counts by the open share of
 /// the rest of its way ([`SUN_RAYS_COVER_STEPS`]). Several effects: their Intensities add, the strongest one's Spread.
 ///
@@ -100,7 +101,9 @@ fn near_level(near_intensity: f32, height: u32) -> u32 {
 /// the view's middle and 30 to 55 degrees off it (lane-rays-profile-*, automation/obj-light/rays-off), and 2 to 60 degrees past the edges and
 /// corners of 30, 50, 60 and 90 degree views (lane-rays-low-*). Fitted to the views with the sun inside: g 0.990 and 0.600, the share of the way 0.500
 /// at 12 steps, the denominator's cap 1 at each of Spreads 0.25, 0.5 and 1. All 38 views come out 0.19 of 255 off (root mean square: 8-bit
-/// rounding), those past the edge with nothing fitted to them.
+/// rounding), those past the edge with nothing fitted to them. The denominator's floor: three pairs of Intensity and Spread in views 404 tall
+/// (simulator recordings of Roblox Studio 0.751, rays-*), each less the same view without rays, within 110 pixels of the sun: 0.38 to 0.48 of 255 off at
+/// Spreads 0 and 0.1, from 0.70 to 1.32 with no floor; 0.0095 fits as well, 0.009 and 0.0105 worse. Spreads from about 0.23 up never reach it.
 const SUN_RAYS_G: f32 = 0.99;
 const SUN_RAYS_G_WIDE: f32 = 0.6;
 

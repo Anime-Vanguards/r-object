@@ -178,6 +178,34 @@ fn supersampling_keeps_the_wall_in_the_way_of_sun_rays() {
 	}
 }
 
+/// Near the sun a small Spread's rays level off. Simulator recordings (Roblox Studio 0.751, graphics quality level 21, 644 x 404,
+/// views rays-0_1-0_1 and rays-0_5-0, the same view without rays taken off): the red level those rays alone show, pixels right of and below the sun.
+/// Every point lies within 1.5 of Studio's; r-object had drawn 3 to 5 more.
+#[test]
+fn the_rays_of_a_small_spread_level_off_round_the_sun() {
+	let post = Post::new();
+	let mut scene = crate::scene::extract::extract(&ModelBuilder::new("Rays").into_document());
+	let environment = Environment { clock_time: 14.5, geographic_latitude: 41.7333, ..black_sky(&post) };
+	let views = [
+		((0.1, 0.1), [(-35, 0, 251.3), (-50, 0, 248.4), (-80, 0, 223.0), (0, 40, 251.2), (60, 40, 234.7), (0, 150, 101.8)]),
+		((0.5, 0.0), [(-35, 0, 251.3), (-50, 0, 250.3), (-80, 0, 230.3), (0, 40, 251.7), (60, 40, 240.1), (0, 150, 105.1)]),
+	];
+	let mut off = Vec::new();
+	for ((intensity, spread), points) in views {
+		scene.environment = Environment { effects: vec![PostEffect::SunRays { intensity, spread }], ..environment.clone() };
+		let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [-20.0, 22.0, 25.0], fov: 60.0 };
+		let view = ViewRequest { width: 644, height: 404, camera, background: Background::Sky, bloom: false, ..Default::default() };
+		let image = post.renderer.render(&scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba;
+		for (right, down, studio) in points {
+			let level = image[((96 + down) * 644 + 418 + right) as usize * 4] as f32;
+			if (level - studio).abs() > 1.5 {
+				off.push(format!("Intensity {intensity}, Spread {spread}, {right} right and {down} down: {level}, Studio {studio}"));
+			}
+		}
+	}
+	assert!(off.is_empty(), "{off:#?}");
+}
+
 /// The rays of a sun past the view's edge, as Studio shows them. Recorded with our own automation tool (studio-automation) of
 /// Roblox Studio 0.751 (3d-light/lane-rays-low-*, two takes each): SunRaysEffect at Intensity 0.1 over a black sky, the sun 40
 /// degrees up, 2880 x 1620, the green level of 13 x 13 pixels. Every point lies within 1 of Studio's. r-object had drawn
