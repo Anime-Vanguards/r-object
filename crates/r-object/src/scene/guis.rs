@@ -185,6 +185,34 @@ pub enum ViewportKind {
 	Framed(Framed),
 	/// An ImageLabel's or ImageButton's image on a SurfaceGui, drawn from its own texture ([`Pictured`]).
 	Image(Pictured),
+	/// A Frame's or TextLabel's background on a SurfaceGui, with its border's UIStroke ([`Shaped`]).
+	Shape(Shaped),
+}
+
+/// A background on a SurfaceGui that is drawn as the shape it is and not read out of an image of the GUI: its colour and opacity
+/// are the [`Viewport::tint`], its corners and turn the Viewport's. A Roblox client draws a GUI in the world by the rules it draws
+/// one on the screen by, with the scene's four samples a pixel for what is geometry there and one reading at the pixel's centre for
+/// what is shaded: the rect (or a stroke's box and hole) covers samples, and a UICorner's soft edge is one opacity a pixel
+/// (r-interface's edges.rs `corner_edge`). On the scene board's panels, head on and turned up to 13 degrees, that leaves no
+/// edge pixel more than 2 levels of 255 off (0.751 client, sim/refs-gui frame-corner-*, frame-rotation-45, frame-uistroke-*,
+/// fuzz-17, -26 and -27), where an image of the GUI read at the four samples left 400 to 800 of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shaped {
+	pub stroke: Option<Stroke>,
+	/// What the GUI draws over it, as [`Framed::over`].
+	pub over: Option<(Arc<Vec<u8>>, u64)>,
+	pub over_local_files: Vec<PathBuf>,
+	/// Whether that is text alone.
+	pub over_text: bool,
+}
+
+/// A UIStroke round a square background: outside it, its corners rounded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+	pub color: [f32; 3],
+	pub opacity: f32,
+	/// GUI pixels.
+	pub thickness: f32,
 }
 
 /// The image of an ImageLabel or ImageButton on a SurfaceGui. A Roblox client draws it as geometry with the image's own
@@ -203,6 +231,8 @@ pub struct Pictured {
 	/// What the GUI draws over it, as [`Framed::over`].
 	pub over: Option<(Arc<Vec<u8>>, u64)>,
 	pub over_local_files: Vec<PathBuf>,
+	/// Whether that is text alone.
+	pub over_text: bool,
 	/// Its UIGradient.
 	pub gradient: Option<Gradient>,
 }
@@ -381,6 +411,7 @@ impl Viewport {
 			ViewportKind::Window => None,
 			ViewportKind::Framed(framed) => framed.over.as_ref(),
 			ViewportKind::Image(image) => image.over.as_ref(),
+			ViewportKind::Shape(shape) => shape.over.as_ref(),
 		}
 	}
 
@@ -390,20 +421,30 @@ impl Viewport {
 			ViewportKind::Window => &[],
 			ViewportKind::Framed(framed) => &framed.over_local_files,
 			ViewportKind::Image(image) => &image.over_local_files,
+			ViewportKind::Shape(shape) => &shape.over_local_files,
+		}
+	}
+
+	/// Whether what [`Viewport::over`] holds is text alone, on nothing ([`TextPanel::Clear`]).
+	pub fn over_text(&self) -> bool {
+		match &self.kind {
+			ViewportKind::Window | ViewportKind::Framed(_) => false,
+			ViewportKind::Image(image) => image.over_text,
+			ViewportKind::Shape(shape) => shape.over_text,
 		}
 	}
 
 	pub fn gradient(&self) -> Option<&Gradient> {
 		match &self.kind {
-			ViewportKind::Window => None,
+			ViewportKind::Window | ViewportKind::Shape(_) => None,
 			ViewportKind::Framed(framed) => framed.gradient.as_ref(),
 			ViewportKind::Image(image) => image.gradient.as_ref(),
 		}
 	}
 
-	/// Whether it draws a world: a ViewportFrame's, not an image.
+	/// Whether it draws a world: a ViewportFrame's, not an image or a shape.
 	pub fn has_world(&self) -> bool {
-		!matches!(self.kind, ViewportKind::Image(_))
+		!matches!(self.kind, ViewportKind::Image(_) | ViewportKind::Shape(_))
 	}
 
 	/// Where its world is drawn when its GUI is laid out in `layout` (x, y, width, height in GUI pixels of the canvas: a
@@ -1358,11 +1399,17 @@ fn text_panel(dom: &WeakDom, root: Ref) -> Option<TextPanel> {
 		match inst.class.as_str() {
 			// (a TextLabel's UIStroke in its Contextual mode outlines the letters, and is a letter texture as they are)
 			"UIStroke" if letters(inst.parent()) && props::enum_value(inst, "ApplyStrokeMode", 0) == 0 => {}
+			"UIStroke" if !props::bool(inst, "Enabled", true) => {}
+			// (what only places the others)
+			"Folder" | "UIListLayout" | "UIGridLayout" | "UITableLayout" | "UIFlexItem" | "UIPadding" | "UIScale" | "UISizeConstraint" | "UITextSizeConstraint" | "UIAspectRatioConstraint" => {}
 			_ if !props::bool(inst, "Visible", true) => return None,
 			"Frame" if props::f32(inst, "BackgroundTransparency", 0.0) == 0.0 && fills_parent(inst) && props::enum_value(inst, "SizeConstraint", 0) == 0 => solid = true,
 			"TextLabel" if props::f32(inst, "BackgroundTransparency", 0.0) == 1.0 => text = true,
-			// (a clear frame that holds nothing draws nothing: an image drawn from its own texture leaves one, [`picture_out`])
-			"Frame" if props::f32(inst, "BackgroundTransparency", 0.0) >= 1.0 && inst.children().is_empty() => {}
+			// (a clear frame draws nothing: an image or a shape drawn apart leaves one, [`picture_out`], [`shape_out`]. One that
+			// clips or turns what it holds has an edge, or turns the letters)
+			"Frame"
+				if props::f32(inst, "BackgroundTransparency", 0.0) >= 1.0
+					&& (inst.children().is_empty() || !props::bool(inst, "ClipsDescendants", false) && props::f32(inst, "Rotation", 0.0) == 0.0) => {}
 			_ => return None,
 		}
 	}
@@ -1884,13 +1931,14 @@ struct GuiContent {
 /// draws a ViewportFrame's background alone (render::guis draws the world), and a world that moves
 /// would otherwise make a new image (a new r-interface call) every frame. Each frame of `drawn` (the frames whose worlds
 /// render::guis draws, in [`Gui::viewports`]' order) is numbered so in [`VIEWPORT_ATTRIBUTE`], for r-interface to say where it
-/// laid it out. When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
+/// laid it out; the backgrounds of `shapes` are left out too ([`shape_out`]). When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
 /// [`WeakDom`] directly.
 #[allow(clippy::too_many_arguments)]
 fn content(
 	document: &Document,
 	referent: Ref,
 	drawn: &[Ref],
+	shapes: &[Ref],
 	allow_solid_fill: bool,
 	allow_scale_invariant: bool,
 	allow_text: bool,
@@ -1909,6 +1957,9 @@ fn content(
 				picture_out(copy);
 			}
 		}
+	}
+	for &shape in shapes.iter().filter_map(|shape| doc_map.get(shape)) {
+		shape_out(&mut dom, shape);
 	}
 	let (solid, scale_invariant) = analyze_gui_2d(&dom, clone, allow_solid_fill, allow_scale_invariant);
 	let text = allow_text.then(|| text_panel(&dom, clone)).flatten();
@@ -2093,6 +2144,24 @@ fn picture_out(instance: &mut Instance) {
 	}
 }
 
+/// Takes the background, its corners and its border's stroke from a Frame or TextLabel, which are drawn apart ([`Shaped`]): its
+/// place, its text and what it holds stay.
+fn shape_out(dom: &mut WeakDom, referent: Ref) {
+	let edges: Vec<Ref> = dom.get_by_ref(referent).map(Instance::children).unwrap_or_default().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|child| child.class == "UICorner" || is_border(dom, child))).collect();
+	for edge in edges {
+		dom.destroy(edge);
+	}
+	if let Some(instance) = dom.get_by_ref_mut(referent) {
+		instance.properties.insert(rbx_dom_weak::ustr("BackgroundTransparency"), Variant::Float32(1.0));
+	}
+}
+
+/// Whether `stroke` is a UIStroke round its parent's background, not round a TextLabel's letters.
+fn is_border(dom: &WeakDom, stroke: &Instance) -> bool {
+	let letters = dom.get_by_ref(stroke.parent()).is_some_and(|parent| parent.class == "TextLabel");
+	stroke.class == "UIStroke" && !(letters && props::enum_value(stroke, "ApplyStrokeMode", 0) == 0)
+}
+
 /// ImageColor3 tints the background in the rendered image as well as the world. The shader
 /// tints the world, so apply the same colour to the fill we hand off to r-interface.
 fn viewport_background(frame: &Instance) -> Option<Variant> {
@@ -2214,8 +2283,10 @@ fn clear_own(dom: &mut WeakDom, referent: Ref) {
 
 /// What a GUI draws over one of its ViewportFrames (`frame`), as content of its own ([`Framed::over`]):
 /// what the GUI draws up to and including the frame draws none of its own. `None` when nothing draws
-/// after the frame. The images of `pictures` are drawn apart from the content ([`pictures`]) and left out of it.
-fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>), rbx_binary::EncodeError>> {
+/// after the frame. The images of `pictures` and the backgrounds of `shapes` are drawn apart from the content ([`pictures`]) and
+/// left out of it; over a background lies its own object's text too. With it, whether it is text alone.
+#[allow(clippy::type_complexity)]
+fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
 	let (mut dom, clone) = subtree(document, gui);
 	// an object's copy, found by its child indices from the GUI
 	let copy_of = |dom: &WeakDom, object: Ref| {
@@ -2229,20 +2300,26 @@ fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], glo
 		path.iter().rev().try_fold(clone, |at, &index| dom.get_by_ref(at)?.children().get(index).copied())
 	};
 	let copy = copy_of(&dom, frame)?;
+	// (found before any is changed: a border's stroke taken out moves the ones after it)
+	let shaped: Vec<Ref> = shapes.iter().filter_map(|&shape| copy_of(&dom, shape)).collect();
 	for &picture in pictures {
 		if let Some(picture) = copy_of(&dom, picture).and_then(|picture| dom.get_by_ref_mut(picture)) {
 			picture_out(picture);
 		}
 	}
+	for &shape in &shaped {
+		shape_out(&mut dom, shape);
+	}
 	let order = draw_order(&dom, clone, global);
-	let at = order.iter().position(|&referent| referent == copy)?;
-	if at + 1 == order.len() {
+	let under = order.iter().position(|&referent| referent == copy)? + usize::from(!shapes.contains(&frame));
+	if under == order.len() {
 		return None;
 	}
-	for &referent in &order[..=at] {
+	for &referent in &order[..under] {
 		clear_own(&mut dom, referent);
 	}
-	Some(encode(dom, clone))
+	let text = text_panel(&dom, clone) == Some(TextPanel::Clear);
+	Some(encode(dom, clone).map(|(bytes, files)| (bytes, files, text)))
 }
 
 /// A ViewportFrame's UIGradient (an enabled one), as it shades the frame's picture.
@@ -2338,8 +2415,8 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				frames.drawn.push(child);
 				continue;
 			};
-			let (over, over_local_files) = match over_content(document, gui, child, &[], global) {
-				Some(Ok((bytes, local_files))) => (Some((Arc::new(bytes.clone()), fnv1a(&bytes))), local_files),
+			let (over, over_local_files) = match over_content(document, gui, child, &[], &[], global) {
+				Some(Ok((bytes, local_files, _))) => (Some((Arc::new(bytes.clone()), fnv1a(&bytes))), local_files),
 				Some(Err(error)) => {
 					warnings.push(format!("{}: could not serialise what draws over its ViewportFrame (drawn under its world): {error}", document.path_of(child)));
 					(None, Vec::new())
@@ -2361,16 +2438,22 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 	(found, frames)
 }
 
-/// Of a SurfaceGui's images, how many may have something else drawn over them for all of them to be drawn from their own
-/// textures: each such one takes one more image of the GUI, of what comes after it. Past that r-interface draws them all with
-/// the rest, in one image.
+/// How many more images of a SurfaceGui its images and shapes drawn apart may take, of what the GUI draws over them: those with
+/// nothing else between them share one. Past that r-interface draws them all with the rest, in one image.
 const PICTURES_UNDER_CONTENT: usize = 4;
 
-/// The images of a SurfaceGui without ViewportFrames that are drawn from their own textures ([`Pictured`]), in the order the
-/// GUI draws them. r-interface keeps the ones whose shape is not a rect of the canvas or not theirs alone: 9-slices, and
-/// what a CanvasGroup, a ScrollingFrame, a clipping or a turned object holds.
+/// How many images and shapes of one SurfaceGui are drawn apart, each a quad over the GUI's.
+const PICTURES: usize = 64;
+
+/// The images of a SurfaceGui without ViewportFrames that are drawn from their own textures ([`Pictured`]) and its backgrounds that
+/// are drawn as shapes ([`Shaped`]), in the order the GUI draws them. r-interface keeps the ones whose shape is not a rect of the
+/// canvas or not theirs alone: 9-slices, and what a CanvasGroup, a ScrollingFrame, a clipping or a turned object holds.
 fn pictures(document: &Document, gui: Ref, global: bool, warnings: &mut Vec<String>) -> Vec<Viewport> {
 	static NO_WORLD: std::sync::LazyLock<Arc<Scene>> = std::sync::LazyLock::new(|| Arc::new(Scene::default()));
+	let order = draw_order(&document.dom, gui, global);
+	let class = |referent: &Ref| document.dom.get_by_ref(*referent).map_or("", |instance| instance.class.as_str());
+	// (beside letters a plain background is a shape too: with it gone the letters are read as a client's, [`text_panel`])
+	let letters = order.iter().any(|referent| class(referent) == "TextLabel") && order.iter().all(|referent| matches!(class(referent), "Frame" | "TextLabel" | "ImageLabel" | "ImageButton"));
 	let mut found = Vec::new();
 	let mut stack = vec![(gui, Vec::new())];
 	while let Some((referent, placement)) = stack.pop() {
@@ -2397,6 +2480,16 @@ fn pictures(document: &Document, gui: Ref, global: bool, warnings: &mut Vec<Stri
 					rotation: props::f32(item, "Rotation", 0.0),
 					frame: child,
 				});
+			} else if let Some((shape, tint)) = shaped(document, item, letters && !(own.len() == 1 && is_back(item))) {
+				found.push(Viewport {
+					placement: own.clone(),
+					tint,
+					scene: NO_WORLD.clone(),
+					kind: ViewportKind::Shape(shape),
+					corner_radius: corner_radius(document, item),
+					rotation: props::f32(item, "Rotation", 0.0),
+					frame: child,
+				});
 			}
 			let plain = !matches!(item.class.as_str(), "CanvasGroup" | "ScrollingFrame") && !props::bool(item, "ClipsDescendants", false) && props::f32(item, "Rotation", 0.0) == 0.0;
 			if plain {
@@ -2404,39 +2497,95 @@ fn pictures(document: &Document, gui: Ref, global: bool, warnings: &mut Vec<Stri
 			}
 		}
 	}
-	if found.is_empty() {
-		return found;
+	if found.is_empty() || found.len() > PICTURES {
+		return Vec::new();
 	}
-	let images: Vec<Ref> = found.iter().map(|picture| picture.frame).collect();
-	let order = draw_order(&document.dom, gui, global);
+	let (images, shapes): (Vec<Viewport>, Vec<Viewport>) = found.iter().cloned().partition(|picture| matches!(picture.kind, ViewportKind::Image(_)));
+	let [images, shapes] = [images, shapes].map(|pictures| pictures.iter().map(|picture| picture.frame).collect::<Vec<Ref>>());
 	let at = |frame: Ref| order.iter().position(|&referent| referent == frame);
 	found.sort_by_key(|picture| at(picture.frame));
-	// the last thing drawn besides the images: only what comes before it has anything over it
-	let last = order.iter().rposition(|&referent| draws_own(&document.dom, referent, images.contains(&referent)));
-	let covered = |frame: Ref| at(frame) < last;
-	if found.iter().filter(|picture| covered(picture.frame)).count() > PICTURES_UNDER_CONTENT {
+	// how much the GUI draws after each besides the images and the shapes (after a background, its own object's text first)
+	let after = |frame: Ref| {
+		let under = at(frame).map_or(order.len(), |at| at + usize::from(!shapes.contains(&frame)));
+		order[under..].iter().filter(|&referent| if shapes.contains(referent) { class(referent) == "TextLabel" } else { draws_own(&document.dom, *referent, images.contains(referent)) }).count()
+	};
+	let mut contents: Vec<usize> = found.iter().map(|picture| after(picture.frame)).filter(|&count| count > 0).collect();
+	contents.sort_unstable();
+	contents.dedup();
+	if contents.len() > PICTURES_UNDER_CONTENT {
 		return Vec::new();
 	}
 	for picture in &mut found {
-		if !covered(picture.frame) {
+		if after(picture.frame) == 0 {
 			continue;
 		}
-		let (content, files) = match over_content(document, gui, picture.frame, &images, global) {
-			Some(Ok((bytes, files))) => {
+		let (content, files, text) = match over_content(document, gui, picture.frame, &images, &shapes, global) {
+			Some(Ok((bytes, files, text))) => {
 				let hash = fnv1a(&bytes);
-				((Arc::new(bytes), hash), files)
+				((Arc::new(bytes), hash), files, text)
 			}
 			Some(Err(error)) => {
-				warnings.push(format!("{}: could not serialise what draws over its image (drawn with the GUI's own): {error}", document.path_of(picture.frame)));
+				warnings.push(format!("{}: could not serialise what draws over it (drawn with the GUI's own): {error}", document.path_of(picture.frame)));
 				return Vec::new();
 			}
 			None => continue,
 		};
-		if let ViewportKind::Image(image) = &mut picture.kind {
-			(image.over, image.over_local_files) = (Some(content), files);
+		match &mut picture.kind {
+			ViewportKind::Image(image) => (image.over, image.over_local_files, image.over_text) = (Some(content), files, text),
+			ViewportKind::Shape(shape) => (shape.over, shape.over_local_files, shape.over_text) = (Some(content), files, text),
+			ViewportKind::Window | ViewportKind::Framed(_) => {}
 		}
 	}
 	found
+}
+
+/// Whether a GUI's child is a background of the whole canvas, which an image of the GUI holds as well as a shape would.
+fn is_back(item: &Instance) -> bool {
+	props::f32(item, "BackgroundTransparency", 0.0) == 0.0 && fills_parent(item) && props::enum_value(item, "SizeConstraint", 0) == 0
+}
+
+/// A Frame's or TextLabel's background when it is drawn as a shape of its own, with its colour and opacity: a rounded or a turned
+/// one, one with a stroke round it, and with `plain` a square one. `None` when it draws none or r-interface draws it: one with a
+/// gradient, a shadow, a BorderSizePixel, corners of more than one radius, or a stroke of another kind than Roblox's default round
+/// a square one.
+fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, [f32; 4])> {
+	if !matches!(item.class.as_str(), "Frame" | "TextLabel") || props::enum_value(item, "Style", 0) != 0 || props::bool(item, "ClipsDescendants", false) {
+		return None;
+	}
+	let opacity = 1.0 - props::f32(item, "BackgroundTransparency", 0.0).clamp(0.0, 1.0);
+	let (mut stroke, mut rounded, mut holds) = (None, false, false);
+	for child in item.children().iter().filter_map(|&child| document.dom.get_by_ref(child)) {
+		match child.class.as_str() {
+			"UICorner" => {
+				let radii = ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"].map(|name| child.properties.get(&rbx_dom_weak::ustr(name)));
+				if rounded || radii.iter().any(|radius| *radius != radii[0]) {
+					return None;
+				}
+				rounded = true;
+			}
+			"UIGradient" | "UIShadow" => return None,
+			"UIStroke" if is_border(&document.dom, child) && props::bool(child, "Enabled", true) && props::f32(child, "Transparency", 0.0) < 1.0 => {
+				let usual = ["BorderStrokePosition", "LineJoinMode", "StrokeSizingMode"].iter().all(|name| props::enum_value(child, name, 0) == 0);
+				if stroke.is_some() || !usual || !child.children().is_empty() {
+					return None;
+				}
+				let color = props::color(child, "Color", Vec3::ZERO);
+				stroke = Some(Stroke { color: color.into(), opacity: 1.0 - props::f32(child, "Transparency", 0.0).max(0.0), thickness: props::f32(child, "Thickness", 1.0) });
+			}
+			class => holds |= props::class_is_a(class, "GuiObject") || class == "Folder",
+		}
+	}
+	let rotation = props::f32(item, "Rotation", 0.0);
+	let stroke = stroke.filter(|stroke| stroke.thickness > 0.0);
+	// (a client gives a quarter turn no soft edge; a stroke goes over what its object holds)
+	if rotation != 0.0 && rotation % 90.0 == 0.0 || stroke.is_some() && (rounded || rotation != 0.0 || holds) || opacity > 0.0 && props::i32(item, "BorderSizePixel", 1) > 0 {
+		return None;
+	}
+	if !(plain || rounded || rotation != 0.0 || stroke.is_some()) || opacity <= 0.0 && stroke.is_none() {
+		return None;
+	}
+	let color = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0);
+	Some((Shaped { stroke, over: None, over_local_files: Vec::new(), over_text: false }, [color.x, color.y, color.z, opacity]))
 }
 
 /// What an ImageLabel or ImageButton draws from its own texture; `None` when it draws no image or r-interface draws it
@@ -2460,7 +2609,7 @@ fn pictured(document: &Document, item: &Instance) -> Option<Pictured> {
 	let ([x, y], [width, height]) = (props::vec2(item, "ImageRectOffset", [0.0; 2]), props::vec2(item, "ImageRectSize", [0.0; 2]));
 	let part = (width != 0.0 && height != 0.0).then_some([x, y, width, height]);
 	let pixelated = props::enum_value(item, "ResampleMode", 0) == 1;
-	Some(Pictured { image, fit, part, pixelated, over: None, over_local_files: Vec::new(), gradient: gradient(document, item) })
+	Some(Pictured { image, fit, part, pixelated, over: None, over_local_files: Vec::new(), over_text: false, gradient: gradient(document, item) })
 }
 
 /// Whether a GuiObject may draw something of its own besides its image when that one is drawn apart (`apart`).
@@ -2952,12 +3101,13 @@ fn read_inner(
 	}
 	// (the frames whose worlds or images are drawn, numbered in the content as in `viewports`)
 	let drawn: Vec<Ref> = viewports.iter().map(|viewport| viewport.frame).collect();
+	let shapes: Vec<Ref> = viewports.iter().filter(|viewport| matches!(viewport.kind, ViewportKind::Shape(_))).map(|viewport| viewport.frame).collect();
 	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
 	let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
 	let allow_text = !viewports.iter().any(Viewport::has_world) && matches!(kind, GuiKind::Surface(_));
 	let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
 	let GuiContent { bytes: content, base_hash: base_content_hash, dom, mut local_files, solid, scale_invariant, text, patch } =
-		match content(document, referent, &drawn, allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, keep && direct_world) {
+		match content(document, referent, &drawn, &shapes, allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, keep && direct_world) {
 		Ok(result) => result,
 		Err(error) => {
 			warnings.push(format!("{path}: could not serialise the GUI (not drawn): {error}"));
@@ -3029,12 +3179,14 @@ mod tests {
 			extract(model).guis[0].text
 		};
 		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Solid));
-		assert_eq!(panel("SurfaceGui", 0.5, None), None);
+		// (a background of half the canvas is drawn apart, [`super::Shaped`], and leaves the letters alone)
+		assert_eq!(panel("SurfaceGui", 0.5, None), Some(TextPanel::Clear));
 		assert_eq!(panel("BillboardGui", 1.0, None), None);
-		for class in ["Frame", "ImageLabel", "UIStroke", "UICorner", "UIListLayout"] {
+		for class in ["Frame", "ImageLabel", "UIStroke", "UIGradient", "TextButton", "CanvasGroup"] {
 			assert_eq!(panel("SurfaceGui", 1.0, Some(class)), None, "{class}");
 		}
-		// a label straight on the part, with a stroke round its letters, one round its box, and with a background
+		assert_eq!(panel("SurfaceGui", 1.0, Some("UIListLayout")), Some(TextPanel::Solid));
+		// a label straight on the part, with a stroke round its letters, one round its box (drawn apart), and with a background
 		let label = |background: f32, mode: Option<u32>| {
 			let mut model = ModelBuilder::new("Sign");
 			let part = model.part(&PartSpec::default());
@@ -3047,7 +3199,7 @@ mod tests {
 		};
 		assert_eq!(label(1.0, None), Some(TextPanel::Clear));
 		assert_eq!(label(1.0, Some(0)), Some(TextPanel::Clear));
-		assert_eq!(label(1.0, Some(1)), None);
+		assert_eq!(label(1.0, Some(1)), Some(TextPanel::Clear));
 		assert_eq!(label(0.0, None), None);
 	}
 
@@ -3128,13 +3280,13 @@ mod tests {
 			model.child(gui, clear(image_label("rbxasset://textures/b.png")));
 		});
 		assert_eq!(found[0].image, "rbxasset://textures/b.png");
-		// more of them under a label than take an image of the GUI each: r-interface draws all
+		// more of them with a label of their own over each than the GUI has images for: r-interface draws all
 		let many = |count: usize| {
 			pictured("SurfaceGui", |model, gui| {
 				for _ in 0..count {
 					model.child(gui, clear(image_label("rbxasset://textures/a.png")));
+					model.child(gui, clear(InstanceBuilder::new("TextLabel")));
 				}
-				model.child(gui, clear(InstanceBuilder::new("TextLabel")));
 			})
 			.len()
 		};
@@ -3142,10 +3294,82 @@ mod tests {
 		assert_eq!(many(super::PICTURES_UNDER_CONTENT + 1), 0);
 	}
 
+	/// The shapes of a SurfaceGui that `fill` puts its objects in ([`super::Shaped`]), with the text its own image holds.
+	fn shapes(fill: impl FnOnce(&mut ModelBuilder, rbx_dom_weak::types::Ref)) -> (Vec<(super::Shaped, [f32; 4])>, Option<TextPanel>) {
+		let mut model = ModelBuilder::new("Sign");
+		let part = model.part(&PartSpec::default());
+		let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+		fill(&mut model, gui);
+		let scene = extract(model);
+		let shapes = scene.guis[0].viewports.iter().filter_map(|viewport| match &viewport.kind {
+			super::ViewportKind::Shape(shape) => Some((shape.clone(), viewport.tint)),
+			_ => None,
+		});
+		(shapes.collect(), scene.guis[0].text)
+	}
+
+	#[test]
+	fn a_surface_guis_rounded_turned_and_stroked_backgrounds_are_shapes() {
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("BackgroundTransparency", 0.25f32);
+		let one = |frame: InstanceBuilder, held: Vec<InstanceBuilder>| {
+			let (found, _) = shapes(|model, gui| {
+				let frame = model.child(gui, frame);
+				for child in held {
+					model.child(frame, child);
+				}
+			});
+			assert!(found.len() < 2);
+			found.into_iter().next()
+		};
+		let (corner, stroke) = (|| InstanceBuilder::new("UICorner"), || InstanceBuilder::new("UIStroke").with_property("Thickness", 3.0f32));
+		assert!(one(frame(), vec![]).is_none());
+		let (shape, tint) = one(frame(), vec![corner()]).unwrap();
+		assert_eq!((shape.stroke, shape.over.is_none(), tint[3]), (None, true, 0.75));
+		assert!(one(frame().with_property("Rotation", 10.0f32), vec![]).is_some());
+		let (shape, _) = one(frame().with_property("BackgroundTransparency", 1.0f32), vec![stroke()]).unwrap();
+		assert_eq!(shape.stroke, Some(super::Stroke { color: [0.0; 3], opacity: 1.0, thickness: 3.0 }));
+		// what r-interface keeps
+		assert!(one(frame().with_property("Rotation", 90.0f32), vec![]).is_none());
+		assert!(one(frame().with_property("BackgroundTransparency", 1.0f32), vec![corner()]).is_none());
+		assert!(one(frame().with_property("BorderSizePixel", 1i32), vec![corner()]).is_none());
+		assert!(one(frame(), vec![corner(), InstanceBuilder::new("UIGradient")]).is_none());
+		assert!(one(frame(), vec![corner(), stroke()]).is_none());
+		assert!(one(frame(), vec![stroke().with_property("LineJoinMode", Enum::from_u32(2))]).is_none());
+		assert!(one(frame(), vec![stroke().with_property("Enabled", false)]).is_none());
+	}
+
+	#[test]
+	fn the_backgrounds_beside_letters_are_shapes_and_leave_the_letters_alone() {
+		let label = || InstanceBuilder::new("TextLabel").with_property("BorderSizePixel", 0i32);
+		// a label's own background lies under its text
+		let (found, text) = shapes(|model, gui| {
+			model.child(gui, label());
+		});
+		assert_eq!((found.len(), found[0].0.over.is_some(), found[0].0.over_text, text), (1, true, true, Some(TextPanel::Clear)));
+		// two rows of a list: the text of both is over the first, the second's over the second
+		let (found, text) = shapes(|model, gui| {
+			model.child(gui, InstanceBuilder::new("UIListLayout"));
+			model.child(gui, label());
+			model.child(gui, label());
+		});
+		assert_eq!((found.len(), text), (2, Some(TextPanel::Clear)));
+		assert!(found.iter().all(|(shape, _)| shape.over_text));
+		assert_ne!(found[0].0.over.as_ref().unwrap().1, found[1].0.over.as_ref().unwrap().1);
+		// two frames under one label share what is over them
+		let plain = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32);
+		let (found, _) = shapes(|model, gui| {
+			model.child(gui, plain());
+			model.child(gui, plain());
+			model.child(gui, label().with_property("BackgroundTransparency", 1.0f32));
+		});
+		assert_eq!(found.len(), 2);
+		assert_eq!(found[0].0.over.as_ref().unwrap().1, found[1].0.over.as_ref().unwrap().1);
+	}
+
 	#[test]
 	fn an_image_lies_in_its_object_as_its_scale_type_says() {
 		use super::{ImageFit, ImagePlace, Pictured};
-		let image = |fit: ImageFit, part: Option<[f32; 4]>| Pictured { image: String::new(), fit, part, pixelated: false, over: None, over_local_files: Vec::new(), gradient: None };
+		let image = |fit: ImageFit, part: Option<[f32; 4]>| Pictured { image: String::new(), fit, part, pixelated: false, over: None, over_local_files: Vec::new(), over_text: false, gradient: None };
 		// a wide object and a square image
 		let object = [10.0, 20.0, 200.0, 100.0];
 		let place = |fit, part, size: f32| image(fit, part).place(object, 1.0, [size, size], None).unwrap();

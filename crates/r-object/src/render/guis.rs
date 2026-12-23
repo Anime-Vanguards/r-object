@@ -467,7 +467,7 @@ struct WindowUniform {
 	colors: [[f32; 4]; GRADIENT_KEYS],
 	transparency: [[f32; 4]; GRADIENT_KEYS],
 	corner: [f32; 4],
-	/// An image's coordinates at its rect's corners (scene::guis::ImagePlace::uv).
+	/// An image's coordinates at its rect's corners (scene::guis::ImagePlace::uv), or a shape's [`ShapeEdges`] in uv down.
 	image: [f32; 4],
 }
 
@@ -969,6 +969,52 @@ impl FramedDraw {
 		let rect = crate::scene::guis::Laid { rect: drawn, scale: placed.scale }.fractions(canvas);
 		Some(FramedPlace { rect, size: (size[0] as u32, size[1] as u32), plane, corner: viewport.corner(placed, canvas), uv })
 	}
+
+	/// Where a shape (scene::guis::Shaped) is drawn over the GUI's image `texture`, as [`FramedDraw::place_image`], with its edges'
+	/// measures in GUI pixels: [`ShapeEdges`].
+	fn place_shape(&self, draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, shape: &crate::scene::guis::Shaped, texture: &GuiTexture) -> Option<(FramedPlace, ShapeEdges)> {
+		let canvas = draw.key.canvas();
+		let placed = viewport.placed(draw.key.inner(), draw.number(self.viewport).and_then(|number| laid(Some(texture), number)));
+		let grid = draw.key.glyph_scale().unwrap_or(texture.fit.scale);
+		let [x, y, width, height] = placed.rect;
+		let [left, top, right, bottom] = [x, y, x + width, y + height].map(|edge| if viewport.rotation == 0.0 { (edge * grid + 0.5).floor() / grid } else { edge });
+		let drawn = [left, top, right - left, bottom - top];
+		if !(drawn[2] > 0.0 && drawn[3] > 0.0) {
+			return None;
+		}
+		let thickness = shape.stroke.map_or(0.0, |stroke| stroke.thickness * placed.scale);
+		let rect = crate::scene::guis::Laid { rect: drawn, scale: placed.scale }.fractions(canvas);
+		let place = FramedPlace { rect, size: (0, 0), plane: [0.0; 3], corner: viewport.corner(placed, canvas), uv: [0.0, 0.0, 1.0, 1.0] };
+		Some((place, ShapeEdges::of(thickness, grid)))
+	}
+}
+
+/// The measures of a shape's edges (GUI pixels), as r-interface's edges.rs and coverage.rs have them, measured on a Roblox
+/// client's ScreenGuis: the shader draws them with the scene's samples (gui.wgsl `gui_shape`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShapeEdges {
+	/// One device pixel: how far past its sides a turned background fades out.
+	rim: f32,
+	/// How far past the background its stroke reaches.
+	reach: f32,
+	/// The radius of the stroke's outer corners: its reach and half a device pixel.
+	round: f32,
+	/// How far past that reach the box the stroke is drawn in goes (coverage.rs `stroke_margin`).
+	margin: f32,
+}
+
+impl ShapeEdges {
+	/// Those of a shape with a stroke of `thickness` GUI pixels (0: none), its GUI laid out at `grid` device pixels a GUI pixel.
+	fn of(thickness: f32, grid: f32) -> Self {
+		let rim = 1.0 / grid;
+		let margin = if thickness * grid < 2.625 { 0.0 } else { 0.1515 * rim };
+		Self { rim, reach: thickness, round: thickness + 0.5 * rim, margin }
+	}
+
+	/// How far past the background anything of the shape is drawn.
+	fn past(&self) -> f32 {
+		if self.reach > 0.0 { self.reach + self.margin } else { self.rim }
+	}
 }
 
 /// Where canvas fractions lie in the uv of a GUI's quad: it spans its texture's extent, margins included, over 0..u and 0..v.
@@ -998,6 +1044,21 @@ impl QuadPlace {
 		let ([left, top, right, bottom], [u, v]) = (self.extent, self.uv);
 		((right - left) * canvas[0] / u.max(1e-6)) / ((bottom - top) * canvas[1] / v.max(1e-6)).max(1e-6)
 	}
+}
+
+/// The box of `rect` (canvas fractions) grown by `past` GUI pixels and turned by `rotation` degrees about its centre, on a canvas of
+/// `canvas` GUI pixels.
+fn turned_box([left, top, right, bottom]: [f32; 4], rotation: f32, past: f32, canvas: [f32; 2]) -> [f32; 4] {
+	let (sin, cos) = rotation.to_radians().sin_cos();
+	let half = [(right - left) * canvas[0] * 0.5 + past, (bottom - top) * canvas[1] * 0.5 + past];
+	let across = (half[0] * cos.abs() + half[1] * sin.abs()) / canvas[0];
+	let down = (half[0] * sin.abs() + half[1] * cos.abs()) / canvas[1];
+	let (x, y) = ((left + right) * 0.5, (top + bottom) * 0.5);
+	[x - across, y - down, x + across, y + down]
+}
+
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+	[a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 impl GuiDraw {
@@ -3039,6 +3100,10 @@ impl Renderer {
 				let frame = match &viewport.kind {
 					ViewportKind::Window => continue,
 					ViewportKind::Framed(frame) => frame,
+					ViewportKind::Shape(_) => {
+						worlds.entry(index).or_default().pictures.push(Picture { texture: None, view: self.guis.blank.clone(), framed: at, image: None });
+						continue;
+					}
 					ViewportKind::Image(image) => {
 						match self.effect_image(&image.image, super::TextureUse::Color) {
 							Ok(image) => worlds.entry(index).or_default().pictures.push(Picture { texture: None, view: image.view(), framed: at, image: Some(image) }),
@@ -3170,7 +3235,7 @@ impl Renderer {
 					None => 0.0,
 				};
 			}
-			let mut quad = |texture: &GuiTexture| {
+			let quad = |texture: &GuiTexture, vertices: &mut Vec<GuiVertex>| {
 				let [u, v] = texture.uv;
 				let uvs = [[0.0, 0.0], [u, 0.0], [0.0, v], [u, v]];
 				let corners = draw.corners_for(&texture.fit);
@@ -3179,7 +3244,18 @@ impl Renderer {
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
 			};
-			let own = quad(texture);
+			let own = quad(texture, &mut vertices);
+			// a quad for an image or a shape drawn apart: over `extent` of the canvas (canvas fractions), what draws over it read as
+			// `letters` says (gui.wgsl `gui_letters`)
+			let layer = |place: &QuadPlace, extent: [f32; 4], letters: f32, vertices: &mut Vec<GuiVertex>| {
+				let [left, top, right, bottom] = place.rect(extent);
+				let uvs = [[left, top], [right, top], [left, bottom], [right, bottom]];
+				let corners = draw.corners_in(extent);
+				let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], letters] };
+				let start = vertices.len() as u32;
+				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
+				start..vertices.len() as u32
+			};
 			let place = QuadPlace::of(draw, texture);
 			let world_group = |label: &str, uniform: &WindowUniform, view: &wgpu::TextureView, share: Option<&wgpu::TextureView>, sampler: &wgpu::Sampler| {
 				let buffer = lease.buffer("gui window", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(uniform));
@@ -3207,7 +3283,13 @@ impl Renderer {
 					continue;
 				};
 				// (where render_worlds drew its picture for: the rect of its background in the GUI's image)
+				let mut edges = None;
 				let (placed, mode, sampler) = match (&viewport.kind, &picture.image) {
+					(ViewportKind::Shape(shape), _) => {
+						let (placed, of) = framed.place_shape(draw, viewport, shape, texture).unzip();
+						edges = of;
+						(placed, 3.0, &self.guis.window_sampler)
+					}
 					(ViewportKind::Image(image), Some(own)) => {
 						let repeated = matches!(image.fit, crate::scene::guis::ImageFit::Tile(_)) && image.part.is_none();
 						(framed.place_image(draw, viewport, image, texture, [own.width as f32, own.height as f32]), 2.0, &self.guis.image_samplers[usize::from(image.pixelated) * 2 + usize::from(repeated)])
@@ -3221,8 +3303,17 @@ impl Renderer {
 				// that image holds the canvas otherwise than the GUI's
 				let over = framed.over.and_then(|key| textures.get(&key)).cloned();
 				let (place, range) = match over.as_ref().filter(|over| over.fit != texture.fit) {
-					Some(over) => (QuadPlace::of(draw, over), quad(over)),
+					Some(over) => (QuadPlace::of(draw, over), quad(over, &mut vertices)),
 					None => (QuadPlace::of(draw, texture), own.clone()),
+				};
+				let range = if viewport.has_world() {
+					range
+				} else {
+					// (what it covers may lie past the images' margins, which hold what r-interface draws alone)
+					let canvas = draw.key.canvas();
+					let extent = if draw.key.clips { place.extent } else { edges.map_or(place.extent, |edges| union(place.extent, turned_box(placed.rect, viewport.rotation, edges.past(), canvas))) };
+					let letters = if viewport.over_text() && draw.key.glyph_scale().is_some_and(|scale| over.as_ref().is_some_and(|over| over.fit.scale == scale)) { 2.0 } else { 0.0 };
+					layer(&place, extent, letters, &mut vertices)
 				};
 				let mut corner = place.corner(placed.corner);
 				// its Rotation, and the quad's pixels per uv across over down (it turns in the canvas's pixels)
@@ -3236,6 +3327,15 @@ impl Renderer {
 					}
 					for (slot, (time, value)) in uniform.transparency.iter_mut().zip(&gradient.transparency) {
 						*slot = [*time, *value, 0.0, 0.0];
+					}
+				}
+				if let (Some(edges), ViewportKind::Shape(shape)) = (edges, &viewport.kind) {
+					// (in the quad's uv down, a GUI pixel being `unit` of it)
+					let unit = place.rect([0.0, 0.0, 1.0, 1.0 / draw.key.canvas()[1]]);
+					let unit = unit[3] - unit[1];
+					uniform.image = [edges.rim, edges.reach, edges.round, edges.margin].map(|measure| measure * unit);
+					if let Some(stroke) = &shape.stroke {
+						uniform.colors[0] = [stroke.opacity, stroke.color[0], stroke.color[1], stroke.color[2]];
 					}
 				}
 				layers.push((over, world_group("gui framed", &uniform, &picture.view, None, sampler), range));

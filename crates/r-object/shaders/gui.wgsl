@@ -16,7 +16,8 @@
 // this view's camera draws it, the view's size, with the share of each pixel an opaque surface of it
 // covers; a framed one's as its own camera draws it, the frame's proportions (mode.x 1). The frame's
 // rect in the quad's uv and the image's tint (ImageColor3, its opacity in w: 0 for a GUI that shows no
-// world); an ImageLabel's image from its own texture (mode.x 2) is laid in as a framed one's picture; a framed one's UIGradient: t = plane.x · x + plane.y · y + plane.z over the frame (x, y its
+// world); an ImageLabel's image from its own texture (mode.x 2) is laid in as a framed one's picture, and so is a background drawn as a
+// shape (mode.x 3: tint its colour and opacity, colors[0] its stroke's opacity and colour); a framed one's UIGradient: t = plane.x · x + plane.y · y + plane.z over the frame (x, y its
 // fractions), mode.y colour keypoints (t, r, g, b) and mode.z transparency ones (t, value); corner.xy
 // its UICorner's radius in the quad's uv (0: square corners), corner.z a framed one's Rotation (radians,
 // clockwise) and corner.w the quad's pixels per uv across over those down
@@ -28,7 +29,8 @@ struct GuiWindow {
 	colors: array<vec4<f32>, 20>,
 	transparency: array<vec4<f32>, 20>,
 	corner: vec4<f32>,
-	// an image's coordinates at the rect's corners (mode.x 2)
+	// an image's coordinates at the rect's corners (mode.x 2); a shape's edges in uv down (mode.x 3): a device pixel, how far its
+	// stroke reaches, that stroke's outer corners' radius, and how much further the box it is drawn in goes
 	image: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
@@ -250,10 +252,68 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 }
 
+// The signed distance from `p` to a box of half size `half` with corners of `radius`, centred on the origin: below 0 inside
+fn box_distance(p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
+	let q = abs(p) - half + radius;
+	return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+// A client's soft edge at `distance` from an outline: a smoothstep over how much the distance changes across the pixel, taken
+// once for each 2 x 2 block (r-interface's edges.rs `corner_edge`, measured on ScreenGuis)
+fn soft_edge(distance: f32) -> f32 {
+	let t = clamp(0.5 - distance / max(fwidthCoarse(distance), 1e-9), 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t);
+}
+
+// A background drawn as the shape it is (scene::guis::Shaped) under `texel`, what the GUI draws over it. A client draws a GUI in the
+// world as it draws one on the screen: its geometry covers the scene's samples, and what is shaded is read once, at the pixel's
+// centre. A round corner is an opacity over the whole rect; a turned rect without one has a strip a device pixel wide round it,
+// whose opacity falls from the rect's to nothing across it (and goes on rising inside, where a centre lies in the rect and a sample
+// in the strip); a stroke is the box round the rect without the rect, its outer corners round and soft
+// (0.751 client, scene board gui frame-corner-*, frame-rotation-*, frame-uistroke-* and fuzz-17 to -27).
+fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+	let stretch = vec2<f32>(max(gui_window.corner.w, 1e-6), 1.0);
+	let half = (gui_window.rect.zw - gui_window.rect.xy) * 0.5 * stretch;
+	let from_centre = (uv - (gui_window.rect.xy + gui_window.rect.zw) * 0.5) * stretch;
+	let c = cos(gui_window.corner.z);
+	let s = sin(gui_window.corner.z);
+	let p = vec2<f32>(c * from_centre.x + s * from_centre.y, c * from_centre.y - s * from_centre.x);
+	let dx = dpdx(p);
+	let dy = dpdy(p);
+	let radius = gui_window.corner.y;
+	let rounded = select(1.0, soft_edge(box_distance(p, half, radius)), radius > 0.0);
+	let rim = gui_window.image.x;
+	let reach = gui_window.image.y;
+	let ring = soft_edge(box_distance(p, half + reach, gui_window.image.z));
+	let outer = half + reach + gui_window.image.w;
+	let past = abs(p) - half;
+	let strip = clamp(gui_window.tint.a * (1.0 - max(past.x, past.y) / max(rim, 1e-9)), 0.0, 1.0);
+	let turned = gui_window.corner.z != 0.0 && radius <= 0.0;
+	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
+	var filled = 0.0;
+	var stroked = 0.0;
+	for (var i = 0u; i < 4u; i++) {
+		let at = p + (dx * samples[i].x + dy * samples[i].y) / 16.0;
+		if (all(at >= -half) && all(at < half)) {
+			filled += 0.25 * gui_window.tint.a * rounded;
+		} else if (turned) {
+			filled += select(0.0, 0.25 * strip, all(at >= -half - rim) && all(at < half + rim));
+		} else if (reach > 0.0) {
+			stroked += select(0.0, 0.25 * gui_window.colors[0].x * ring, all(at >= -outer) && all(at < outer));
+		}
+	}
+	let coverage = filled + stroked;
+	let shape = gui_window.tint.rgb * filled + gui_window.colors[0].yzw * stroked;
+	return vec4<f32>(texel.rgb * coverage + shape * (1.0 - texel.a), coverage);
+}
+
 // What the GUI draw shows at this pixel (premultiplied display colour, c · a), its image `texel` with
 // the world of its ViewportFrame, if it shows one.
 fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 	var texel = texel_in;
+	if (gui_window.mode.x > 2.5) {
+		return gui_shape(texel, input.uv);
+	}
 	if (gui_window.mode.x > 0.5) {
 		// a turned frame turns its picture about its centre with its background (r-interface turns that): read
 		// the picture where this pixel was before the turn, in the canvas's pixels
@@ -322,7 +382,7 @@ fn gui_covered(input: GuiOutput, count: u32) -> GuiCovered {
 	let read = gui_read(input.uv, count);
 	// Only the window's rect can show its world through clear texels. Framed pictures
 	// test their own rotated coordinates in gui_texel.
-	let world = gui_window.tint.a > 0.0 && (gui_window.mode.x > 0.5 || inside_window(input.uv));
+	let world = gui_window.mode.x > 2.5 || gui_window.tint.a > 0.0 && (gui_window.mode.x > 0.5 || inside_window(input.uv));
 	let covered = select(read.covered, select(15u, 3u, count == 2u), world || read.covered == 0u);
 	let texel = gui_letters(input, read.sum / f32(countOneBits(covered)), read.sum.a == f32(count));
 	let color = gui_in_scene(input, gui_texel(input, texel));
