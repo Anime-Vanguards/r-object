@@ -77,6 +77,19 @@ fn gui_sample(uv: vec2<f32>) -> vec4<f32> {
 	return gui_read(uv, 4u).sum * 0.25;
 }
 
+// How many samples of a pixel a GUI's edges are read at: 1, its centre, for an AlwaysOnTop one, which a client draws over the
+// finished picture, past the scene's MSAA. Its edges are hard there: a pixel is in or out (0.751 client, scene board world-text
+// alwaysontop-behind-pillar: no pixel of the panel's outline mixes with what is behind it).
+var<private> edge_samples: u32 = 4u;
+
+// Where sample `i` of `count` lies in a pixel, in sixteenths from its centre, in the order the GPU numbers the samples of 4x MSAA
+// (so that bit i of a sample mask is sample i). At 2x use the diagonal pair, assuming sample zero is at the lower right.
+fn sample_place(i: u32, count: u32) -> vec2<f32> {
+	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
+	let place = select(samples[i], vec2<f32>(select(4.0, -4.0, i == 1u)), count == 2u);
+	return select(place, vec2<f32>(0.0), count == 1u);
+}
+
 // The texels under a pixel's samples, added up, and the samples whose texel holds anything (a bit each)
 struct GuiRead {
 	sum: vec4<f32>,
@@ -88,12 +101,9 @@ fn gui_read(uv: vec2<f32>, count: u32) -> GuiRead {
 	let dx = dpdx(uv);
 	let dy = dpdy(uv);
 	let last = vec2<i32>(size) - 1;
-	// (in the order the GPU numbers the samples of 4x MSAA, so that bit i of a sample mask is sample i)
-	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
 	var read = GuiRead(vec4<f32>(0.0), 0u);
 	for (var i = 0u; i < count; i++) {
-		// At 2x use the diagonal pair, assuming sample zero is at the lower right.
-		let offset = select(samples[i], vec2<f32>(select(4.0, -4.0, i == 1u)), count == 2u);
+		let offset = sample_place(i, count);
 		let at = uv + (dx * offset.x + dy * offset.y) / 16.0;
 		let texel = textureLoad(gui_texture, clamp(vec2<i32>(floor(at * size)), vec2<i32>(0), last), 0);
 		read.sum += texel;
@@ -240,11 +250,11 @@ fn inside_window(uv: vec2<f32>) -> bool {
 fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	let dx = dpdx(place);
 	let dy = dpdy(place);
-	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
 	var covered = 0.0;
-	for (var i = 0u; i < 4u; i++) {
-		let at = place + (dx * samples[i].x + dy * samples[i].y) / 16.0;
-		covered += select(0.0, 0.25, all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
+	for (var i = 0u; i < edge_samples; i++) {
+		let offset = sample_place(i, edge_samples);
+		let at = place + (dx * offset.x + dy * offset.y) / 16.0;
+		covered += select(0.0, 1.0 / f32(edge_samples), all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
 	}
 	let span = gui_window.image.zw - gui_window.image.xy;
 	let read = textureSampleGrad(window_texture, window_sampler, gui_window.image.xy + place * span, dx * span, dy * span);
@@ -291,17 +301,18 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 	let past = abs(p) - half;
 	let strip = clamp(gui_window.tint.a * (1.0 - max(past.x, past.y) / max(rim, 1e-9)), 0.0, 1.0);
 	let turned = gui_window.corner.z != 0.0 && radius <= 0.0;
-	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
+	let share = 1.0 / f32(edge_samples);
 	var filled = 0.0;
 	var stroked = 0.0;
-	for (var i = 0u; i < 4u; i++) {
-		let at = p + (dx * samples[i].x + dy * samples[i].y) / 16.0;
+	for (var i = 0u; i < edge_samples; i++) {
+		let offset = sample_place(i, edge_samples);
+		let at = p + (dx * offset.x + dy * offset.y) / 16.0;
 		if (all(at >= -half) && all(at < half)) {
-			filled += 0.25 * gui_window.tint.a * rounded;
+			filled += share * gui_window.tint.a * rounded;
 		} else if (turned) {
-			filled += select(0.0, 0.25 * strip, all(at >= -half - rim) && all(at < half + rim));
+			filled += select(0.0, share * strip, all(at >= -half - rim) && all(at < half + rim));
 		} else if (reach > 0.0) {
-			stroked += select(0.0, 0.25 * gui_window.colors[0].x * ring, all(at >= -outer) && all(at < outer));
+			stroked += select(0.0, share * gui_window.colors[0].x * ring, all(at >= -outer) && all(at < outer));
 		}
 	}
 	let coverage = filled + stroked;
@@ -450,7 +461,8 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 // 255 behind a wall), at 1 - params.z of its opacity (a name over a head fading out near its distance)
 @fragment
 fn fs_gui_overlay(input: GuiOutput) -> @location(0) vec4<f32> {
-	let read = gui_sample(input.uv);
+	edge_samples = 1u;
+	let read = gui_read(input.uv, edge_samples).sum;
 	let texel = gui_letters(input, read, read.a == 1.0);
 	let opacity = 1.0 - saturate(input.params.z);
 	// a framed ViewportFrame's picture laid in (gui_texel); no window draws here
