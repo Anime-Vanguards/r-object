@@ -2,6 +2,32 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-23: drawn again on r-object e3455a0f, and scenes that waited without need are scored
+
+Scenes: 261 match, 2,404 differ, 800 wait → 382 match, 2,452 differ, 887 wait. The share rises from 7.53 % to 10.27 % (382 of 3,721). 236
+scenes are set apart, down from 362, and none waits for a second take, down from 60.
+
+- **A newer r-object.** Every scene is drawn with r-object e3455a0f (was eedca84e). 119 scenes that differed match now, most of them in sky,
+  banding and particles. Five stop matching: mesh-parts/mesh-sphere-Glass, coplanar/plate-above-0.001-far, coplanar/plate-sheet-0.001-far,
+  edges/checker-d120 and banding/point-wall-r40-b2, each on one to three tiles. Over the 2,648 scenes scored both times, the pixels past the
+  floor fall from 6.7 % to 4.6 % on average: 746 scenes are better by a point or more, 16 are worse (atmosphere/fuzz-00 by 23.5 points, pairs/row03 by 9.1).
+- **Second takes.** The 60 scenes with fewer than two takes have both now: 3 match, 57 differ.
+- **Transparency sorting.** The simulator agrees with Studio 0.751.0.7511587 on 39 of the 40 scenes recorded in both, above the 95 % a group needs
+  (37 of 40 on the older Studio). The miss is sorting/fuzz-06, one level off in one tile. Of the 66 scenes, 3 match, 24 differ and 39
+  wait for takes whose textures are checked.
+- **Lighting style Soft.** These 72 waited for a recording of a running client. The simulator's takes are that: it runs the Studio client in
+  play. 8 of them have two takes from it and two from Studio's Edit mode, and 14 of the 16 Edit takes match the simulator's by the scene rule.
+  The other two are Edit's second takes of yard-Voxel and dusk-Voxel, which miss on the same patch of about 60 x 16 pixels; Edit's first takes
+  of both agree with the simulator there. So the scenes no longer wait for another kind of recording: 49 differ and 23 wait for checked textures.
+- **Shadows and sun.** shadows/Ball-floating-0, shadows/Ball-floating-1, shadows/Ball-low-sun and sun/clock-17.8 were set apart because an older
+  Studio differed from the simulator; the current one agrees. sun/clock-18 differed only by its stars. All five differ.
+- **Night sky.** 142 scenes were set apart because the two takes' stars disagree. Roblox places stars anew in every session, so more takes
+  would not have settled it. Now the picture without its stars is judged first, and a scene that fails there differs. One that passes is
+  held to how far the client's own star counts vary between sessions, from 726 of its takes, and only if a sky with no stars, twice the stars or one brightness
+  for all of them would fail. 122 differ, 18 match and 2 have too few stars to decide. The scenes the older rule decided keep it.
+- **New.** The 70 rendering-tricks scenes added on 12-21 are scored for the first time: 1 matches, 44 differ, 25 wait. 17 others in the group
+  now draw what the client does, but its takes cannot show that their textures had loaded, so they are set apart until they are recorded again.
+
 ## 2026-12-21: drawn again on r-object eedca84e
 
 Scenes: 252 match, 2,413 differ, 800 wait → 261 match, 2,404 differ, 800 wait. The share rises from 7.27 % to 7.53 % (261 of 3,465).
