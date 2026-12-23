@@ -56,6 +56,8 @@ struct ParticleOutput {
 	@location(5) @interpolate(flat) extra: vec4<f32>,
 	// the light that is the same over the whole particle (common.wgsl `even_light`)
 	@location(6) @interpolate(flat) lit: vec3<f32>,
+	// what the fog leaves of it at its corner (fog_kept)
+	@location(12) kept: f32,
 }
 
 // A particle with layers: `ParticleOutput`'s fields, then its layers' (`LayerInput`), which plain particles never carry
@@ -73,10 +75,11 @@ struct LayeredOutput {
 	@location(9) @interpolate(flat) warp_base: vec4<f32>,
 	@location(10) @interpolate(flat) warp_detail: vec4<f32>,
 	@location(11) @interpolate(flat) layer: vec4<f32>,
+	@location(12) kept: f32,
 }
 
 fn plain_output(input: LayeredOutput) -> ParticleOutput {
-	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.lit);
+	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.lit, input.kept);
 }
 
 @vertex
@@ -107,6 +110,11 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	output.extra = input.extra;
 	// (per vertex, not per pixel: an aura at 1650 px: its particles 2.67 -> 2.25 ms a view)
 	output.lit = even_light(frame);
+	// Lighting's fog is worked out at the four corners and carried between them, not at each pixel as over a beam:
+	// a square of Size 2 seven studs off in a black fog to 10 keeps 0.178 of its light all the way up its middle and
+	// 0.193 to 0.163 across it, straight, where its pixels' own distances give 0.215 to 0.223 and 0.232 to 0.198
+	// (its quad reaches one Size to each side, so its corners are further off than any of what shows)
+	output.kept = fog_kept(frame, input.position);
 	return output;
 }
 
@@ -114,7 +122,7 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 @vertex
 fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutput {
 	let plain = particle_vertex(input);
-	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, plain.lit, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer);
+	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, plain.lit, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer, plain.kept);
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and
@@ -248,8 +256,8 @@ fn particle_shade(input: ParticleOutput, texel: vec4<f32>) -> vec4<f32> {
 		discard;
 	}
 	let light = particle_light(input, texel);
-	// fog fades what it shows and covers alike (fog_kept)
-	let alpha = light.alpha * fog_kept(frame, input.world_position);
+	// fog fades what it shows and covers alike
+	let alpha = light.alpha * input.kept;
 	// the background keeps 1 - min(1, opacity · (1 - LightEmission)): negative LightEmission makes a
 	// particle more opaque, never darker than its own colour (particle-basic: negative-half is 129
 	// over black and white)

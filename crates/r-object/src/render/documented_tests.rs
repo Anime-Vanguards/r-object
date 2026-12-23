@@ -532,6 +532,38 @@ fn particles_beams_and_trails_take_the_skys_light_from_every_side_alike() {
 	}
 }
 
+/// Lighting's fog takes a particle by its corners' distances and a beam by each pixel's own: in a black fog from 10 to 10.6 studs a
+/// square whose middle is 10 studs off and whose corners are 10.4 shows one level all over, less than the middle of a beam as large.
+#[test]
+fn fog_takes_a_particle_by_its_corners_and_a_beam_by_its_pixels() {
+	let studio = Studio::new("corner-fog");
+	let blank = ContentId::from(studio.flat("white", [255; 4]).as_str());
+	let seen = |class: &str| -> [i32; 3] {
+		let mut model = ModelBuilder::new("Docs");
+		let holder = model.part(&PartSpec { name: "Holder".into(), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		let ends: Vec<Ref> = [-2.0f32, 2.0].iter().map(|&x| model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(if class == "Beam" { Vec3::X * x } else { Vec3::ZERO }))))).collect();
+		let mut shown = InstanceBuilder::new(class).with_property("LightInfluence", 0.0f32).with_property("Texture", blank.clone());
+		if class == "Beam" {
+			shown = shown.with_property("Transparency", NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 0.0, 0.0)] }).with_property("FaceCamera", true).with_property("Width0", 4.0f32).with_property("Width1", 4.0f32);
+		}
+		let shown = model.child(holder, shown);
+		if class == "Beam" {
+			model.set(shown, "Attachment0", ends[0]);
+			model.set(shown, "Attachment1", ends[1]);
+		}
+		let mut scene = lit(model, |environment| (environment.fog_color, environment.fog_start, environment.fog_end) = (Vec3::ZERO, 10.0, 10.6));
+		for emitter in &mut scene.particles {
+			(emitter.bursts, emitter.rate, emitter.speed, emitter.size_keys) = (vec![(0.5, 1)], 0.0, (0.0, 0.0), vec![(0.0, 2.0, 0.0), (1.0, 2.0, 0.0)]);
+		}
+		let picture = studio.picture(&scene, 0.0);
+		// the middle, half way to a corner and nearly at it
+		[48, 64, 80].map(|at: usize| picture[(at * SIDE + at) * 4] as i32)
+	};
+	let (square, beam) = (seen("ParticleEmitter"), seen("Beam"));
+	assert!(square[0] > 5 && square.iter().all(|level| (level - square[0]).abs() <= 1), "{square:?}");
+	assert!(beam[0] > beam[1] + 8 && beam[1] > beam[2] + 60 && beam[0] > square[0] + 60, "{beam:?} and {square:?}");
+}
+
 /// The red picture of a part 6 studs wide standing in front of one adornment of a small part behind it.
 fn behind_a_wall(studio: &Studio, builder: InstanceBuilder) -> Vec<u8> {
 	let mut model = ModelBuilder::new("Docs");
