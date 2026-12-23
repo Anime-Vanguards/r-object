@@ -1060,6 +1060,39 @@ fn a_plain_file_mesh_on_plastic_shines_as_smooth_plastic() {
 	assert!(apart(None) > 0, "a block");
 }
 
+/// The light grid is read 6 studs along the normal the vertices' own make between them, unnormalised: 3 studs out of the middle of a
+/// face whose corners' normals lean 60 degrees either way, where more of the sky shows past a roof than 6 studs out of a flat one.
+/// Source: studio-automation board/sim-53d9d2c characters, avatars, mesh-parts (R6-plain, R6-pants-grid, R6-back, mesh-sphere)
+#[test]
+fn a_curved_mesh_reads_the_light_grid_along_its_interpolated_normal() {
+	let studio = Studio::without_an_install("grid-normal");
+	let middle = |lean: f32| {
+		let mut file = mesh_file(&[vec![square(WHITE)]], false);
+		// a vertex is 40 bytes from byte 37 on, its normal the second three floats
+		for (corner, side) in [-1.0f32, -1.0, 1.0, 1.0].into_iter().enumerate() {
+			let normal = [side * lean.sin(), 0.0, -lean.cos()];
+			let bytes: Vec<u8> = normal.iter().flat_map(|value| value.to_le_bytes()).collect();
+			file[37 + corner * 40 + 12..][..12].copy_from_slice(&bytes);
+		}
+		let mut model = one(|_| ());
+		let part = body(&model);
+		model.child(part, special(5).with_property("MeshId", studio.file(&format!("lean-{lean}.mesh"), &file)));
+		model.part(&PartSpec { name: "Roof".into(), size: Vec3::new(80.0, 1.0, 60.0), cframe: Affine3A::from_translation(Vec3::new(0.0, 6.0, -34.0)), ..Default::default() });
+		let sky = |environment: &mut crate::scene::Environment| {
+			(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::ZERO, Vec3::splat(0.6));
+			(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+			// without them nothing is sheltered from the sky
+			environment.global_shadows = true;
+		};
+		let request = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 0.0, -5.0], target: [0.0; 3], fov: 40.0 }, ..view(FRONT, 0.0) };
+		let shot = shoot(&studio, &lit(model, sky), &request);
+		let at = (request.height as usize / 2 * request.width as usize + request.width as usize / 2) * 4;
+		shot.0[at + 1] as i32
+	};
+	let (flat, curved) = (middle(0.0), middle(std::f32::consts::FRAC_PI_3));
+	assert!(curved > flat + 8, "flat {flat}, curved {curved}");
+}
+
 /// How far apart the darkest and the brightest pixel are inside the box round the picture's middle, of a model seen from so far that
 /// a stud is a pixel.
 fn contrast_from_afar(studio: &Studio, model: ModelBuilder, [across, tall]: [usize; 2]) -> i32 {

@@ -1334,7 +1334,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// the geometric normal of the side drawn (double-sided meshes show both)
 	let geometric_normal = normalize(input.world_normal) * select(-1.0, 1.0, front_facing);
 	// OutdoorAmbient only as far as the light grid sees the sky (Ambient everywhere: lightgrid)
-	let light_grid_sky_sample = light_grid_sky(input.world_position, geometric_normal);
+	// The grid is read along the vertices' normals as they interpolate, which are shorter than 1 between two that differ: the bottom
+	// bevel of a character's R6 limbs reads 183 182 181 181 177 165 151 138 going down where normalised it drew 183 182 182 176 161 150
+	// 142 140, and read this way 183 182 181 181 176 165 151 138 (studio-automation board/sim-53d9d2c characters/R6-plain)
+	let light_grid_sky_sample = light_grid_sky(input.world_position, input.world_normal * select(-1.0, 1.0, front_facing));
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
 	let shadow = sun_shade(input.world_position, geometric_normal) * cloud_sun(input.world_position);
