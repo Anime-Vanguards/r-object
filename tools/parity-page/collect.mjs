@@ -34,7 +34,7 @@ const SRC = 'crates/r-object/src';
 const HERE = 'tools/parity-page';
 
 // What the first page says below its rows
-const NOTICE = "Since 23 December 2026, cases that aren't measured count in the total, so the shares here are lower than before.";
+const NOTICE = "Since 23 December 2026, cases that aren't measured count in the total.";
 
 // A test module joins the page by a marker in the comments at the top of its own file, so that lanes adding modules at the same
 // time never edit one shared line (README.md "Adding a test module"):
