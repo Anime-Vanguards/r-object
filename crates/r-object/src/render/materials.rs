@@ -21,6 +21,8 @@ pub const SHADING_FACING: u32 = 7;
 
 /// `Enum.Material` values.
 pub const PLASTIC: u32 = 256;
+/// `Enum.Material.SmoothPlastic`.
+pub const SMOOTH_PLASTIC: u32 = 272;
 pub const NEON: u32 = 288;
 pub const GLASS: u32 = 1568;
 
