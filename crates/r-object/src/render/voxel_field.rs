@@ -548,6 +548,98 @@ mod tests {
 		}
 	}
 
+	/// One Rock draw. Closing and reopening the middle column changes neither its size nor its transform.
+	#[test]
+	fn a_lamp_shines_between_terrain_islands_in_one_draw() {
+		use crate::scene::terrain::{Cell, Voxels};
+		use crate::scene::{Scene, live::Live, typed_delta::TypedDeltaFrame};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let check = |scene: &Scene, closed: bool| {
+			assert_eq!(scene.parts.len(), 1);
+			let grid = LocalFillers::new(scene);
+			let lamp = Vec3::new(-34.0, 22.0, 6.0);
+			let seen = visibility(&grid, std::iter::once(Some((lamp, 32.0)))).unwrap();
+			let [x, y, z, first, nx, ny, nz, _] = seen.table[0];
+			let below = first + (-9 - x) + nx * (1 - z + nz * (-2 - y));
+			assert_eq!(seen.bytes[below as usize], if closed { 0 } else { 255 });
+			let candidates = grid.query(IVec3::new(x, y, z).as_vec3() * 4.0, [nx as usize, ny as usize, nz as usize]);
+			assert_eq!(candidates.len(), if closed { 3 } else { 2 });
+			grid.light_key(&candidates, lamp, 32.0)
+		};
+		let mut live = Live::new().without_screen();
+		let mut keys = Vec::new();
+		for (frame, closed) in [false, true, false].into_iter().enumerate() {
+			let mut cells = Voxels::default();
+			for start in [-13, -4].into_iter().chain(closed.then_some(-9)) {
+				for x in start..=start + 1 {
+					for y in 1..=2 {
+						for z in 1..=2 {
+							cells.set(IVec3::new(x, y, z), Cell { slot: 8, solid: 255, liquid: 0 });
+						}
+					}
+				}
+			}
+			let bytes = cells.encode();
+			let key = check(&terrain_scene(bytes.clone()), closed);
+			let time = frame as f64;
+			let mut take = TypedDeltaFrame { frame: frame as u32, time, frames: vec![time], terrain: Some(bytes), ..Default::default() };
+			if frame == 0 {
+				take.file_roots.push(InstanceBuilder::new("Terrain").with_name("Terrain"));
+			}
+			live.push_typed(take).unwrap();
+			let scene = live.frame().unwrap();
+			if frame != 0 && let Some(edits) = &scene.live_edits.0 {
+				assert!(edits.resized || edits.parts.iter().any(|(_, edit)| edit.local_filler_dirty));
+			}
+			assert_eq!(check(scene, closed), key);
+			keys.push(key);
+		}
+		assert_ne!(keys[0], keys[1]);
+		assert_eq!(keys[0], keys[2]);
+	}
+
+	#[test]
+	fn fragmented_terrain_bounds_the_grid_work_without_dropping_the_last_island() {
+		use crate::scene::terrain::{CHUNK, Cell, MAX_CELL, Voxels};
+
+		let mut cells = Voxels::default();
+		let origin = IVec3::new(-MAX_CELL, 0, MAX_CELL - CHUNK);
+		for x in [1, 6, 11] {
+			for y in [1, 6, 11] {
+				for z in [1, 6, 11] {
+					cells.set(origin + IVec3::new(x, y, z), Cell { slot: 8, solid: 255, liquid: 0 });
+				}
+			}
+		}
+		let grid = LocalFillers::new(&terrain_scene(cells.encode()));
+		assert_eq!(grid.query(origin.as_vec3() * 4.0, [CHUNK as usize; 3]).len(), 1);
+		for end in [1, 11] {
+			let min = (origin + IVec3::splat(end)).as_vec3() * 4.0;
+			assert_eq!(grid.query(min, [1; 3]).len(), 1);
+		}
+	}
+
+	#[test]
+	fn partially_filled_terrain_layers_block_light_but_the_cave_between_them_stays_open() {
+		use crate::scene::terrain::{CHUNK, Cell, Voxels};
+
+		// A halo keeps the layers flat. The bottom face of row zero belongs to the
+		// chunk below. The thicker layers have both faces in the same draw.
+		let mut cells = Voxels::default();
+		for x in -1..=CHUNK {
+			for z in -1..=CHUNK {
+				for y in [0, 3, 4, 5, 8, 9] {
+					cells.set(IVec3::new(x, y, z), Cell { slot: 8, solid: 192, liquid: 0 });
+				}
+			}
+		}
+		let grid = LocalFillers::new(&terrain_scene(cells.encode()));
+		let lamp = Vec3::new(22.0, 26.0, 22.0);
+		let column = grid.transmission(Vec3::new(20.0, -4.0, 20.0), [1, 12, 1], lamp, 32.0);
+		assert_eq!(column, [1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
+	}
+
 	#[test]
 	fn terrain_flat_faces_close_the_solid_layer_but_leave_water_and_air_open() {
 		use crate::scene::terrain::{CHUNK, Cell, Voxels, WATER_SLOT};

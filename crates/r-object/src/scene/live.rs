@@ -3523,6 +3523,75 @@ mod tests {
 	}
 
 	#[test]
+	fn a_swept_exit_still_clears_the_raw_calls_when_the_emitter_returns() {
+		let bytes = captioned_arm();
+		let first = br#"{"frames":[0,0.015625,0.03125,0.046875],"actions":[
+			{"at":0,"target":"Arm.Dust","emit":2},
+			{"at":0.015625,"target":"Arm.Dust","parent":""},
+			{"at":0.03125,"target":"Arm.Dust","parent":"Arm"}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			assert!(before.particles[0].births.as_ref().unwrap().is_empty());
+			assert!(live.forget_before_all(0.046875).actions > 0);
+			let queued = br#"{"actions":[{"at":0.0625,"target":"Arm.Dust","emit":1}]}"#;
+			live.push(LiveFrame { playback: queued, ..Default::default() }).unwrap();
+			assert!(live.frame().unwrap().particles[0].births.as_ref().unwrap().is_empty());
+			live.push(LiveFrame { playback: br#"{"frames":[0.0625]}"#, ..Default::default() }).unwrap();
+			let frame = live.frame().unwrap();
+			assert_eq!(frame.particles[0].seed, before.particles[0].seed);
+			let births = frame.particles[0].births.as_ref().unwrap();
+			assert_eq!(births.len(), 1);
+			assert_eq!((births[0].index, births[0].stream), (2, (1 << 40) + (1 << 20)));
+			assert!(before.particles[0].births.as_ref().unwrap().is_empty());
+		}
+	}
+
+	#[test]
+	fn a_new_path_after_a_sweep_counts_the_switches_before_the_last_clear() {
+		let part = |name: &str, x| InstanceBuilder::new("Part").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Rate", 128.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0));
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32);
+		let bytes = model(vec![part("Arm", 1.0).with_child(jet), part("Pad", 9.0).with_child(dust)]);
+		let first = br#"{"frames":[0,0.015625,0.03125,0.046875,0.0625],"actions":[
+			{"at":0,"target":"Pad.Dust","emit":1},
+			{"at":0,"target":"Arm.Jet","enabled":false},
+			{"at":0.015625,"target":"Arm.Jet","enabled":true},
+			{"at":0.03125,"target":"Arm.Jet","emit":2},
+			{"at":0.046875,"target":"Arm.Jet","clear":true}
+		]}"#;
+		let queued = br#"{"actions":[
+			{"at":0.078125,"target":"Arm.Jet","parent":"Pad"},
+			{"at":0.078125,"target":"Arm.Jet","emit":1}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new(), String::new()], playback: first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			let original = before.particles.iter().find(|e| e.path == "Arm.Jet").unwrap();
+			assert_eq!(original.births.as_ref().unwrap().front().unwrap().stream, 2);
+			assert!(live.forget_before_all(0.0625).actions > 0);
+			live.push(LiveFrame { playback: queued, ..Default::default() }).unwrap();
+			live.frame().unwrap();
+			live.push(LiveFrame { playback: br#"{"frames":[0.078125]}"#, ..Default::default() }).unwrap();
+			let frame = live.frame().unwrap();
+			let jet = frame.particles.iter().find(|e| e.path == "Pad.Jet").unwrap();
+			assert_eq!(jet.seed, original.seed);
+			let births = jet.births.as_ref().unwrap();
+			// Five Rate spawns and the cleared pair precede this frame's burst.
+			assert_eq!(births.iter().map(|b| (b.index, b.stream, b.cframe.translation.x)).collect::<Vec<_>>(), [
+				(7, (1 << 40) + (1 << 20), 9.0),
+				(3, 2, 1.0), (4, 3, 1.0), (5, 4, 1.0), (6, 5, 1.0),
+				(8, 6, 9.0), (9, 7, 9.0),
+			]);
+		}
+	}
+
+	#[test]
 	fn an_emitter_grafted_after_a_move_keeps_its_file_seed_through_a_sweep_and_rebuild() {
 		let root = model(vec![InstanceBuilder::new("Model").with_name("Fx")
 			.with_child(mover()).with_child(InstanceBuilder::new("Folder").with_name("Rack"))]);
