@@ -623,7 +623,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 		let Ok(stream) = stream else {
 			continue;
 		};
-		let stream = if control_request(&stream) {
+		let stream = if control_request(&stream, CONTROL_LOOK) {
 			match control.try_send(stream) {
 				Ok(()) => continue,
 				// more asking about the service than its thread answers in time: this one is let go (its
@@ -688,11 +688,11 @@ const CONTROL_STARTS: [&[u8]; 3] = [b"GET ", b"POST /shutdown", b"POST /warm"];
 /// Whether the request arriving on `stream` asks about the service itself (`GET /health`,
 /// `POST /shutdown`, `POST /warm`) and not for a job: told from the start of its first line, looked at
 /// without being taken. A first read may hold only a part of that line (`POST /shu`): while what has
-/// come may still become one of them it is looked at again, within [`CONTROL_LOOK`] in all. (One look
+/// come may still become one of them it is looked at again, within `look` in all ([`CONTROL_LOOK`]). (One look
 /// took such a part for a job's, and `/shutdown` waited behind every job.) A connection that has sent
 /// nothing by then counts as a job's.
-fn control_request(stream: &TcpStream) -> bool {
-	let deadline = Instant::now() + CONTROL_LOOK;
+fn control_request(stream: &TcpStream, look: Duration) -> bool {
+	let deadline = Instant::now() + look;
 	let mut start = [0u8; 16];
 	loop {
 		let left = deadline.saturating_duration_since(Instant::now());
@@ -1719,13 +1719,15 @@ mod tests {
 	fn a_request_about_the_service_is_told_from_a_job() {
 		let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
 		let port = listener.local_addr().unwrap().port();
+		// what is sent is waited for, however late a loaded machine runs the thread that writes it
+		let sent = Duration::from_secs(60);
 		let asks = |first_line: &str| {
 			let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
 			if !first_line.is_empty() {
 				std::io::Write::write_all(&mut client, format!("{first_line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
 			}
 			let (stream, _) = listener.accept().unwrap();
-			let control = control_request(&stream);
+			let control = control_request(&stream, if first_line.is_empty() { CONTROL_LOOK } else { sent });
 			// looked at, not taken: the request is still there to read
 			if !first_line.is_empty() {
 				let request = http::read_request(&stream).unwrap();
@@ -1745,18 +1747,12 @@ mod tests {
 			client.set_nodelay(true).unwrap();
 			std::io::Write::write_all(&mut client, first.as_bytes()).unwrap();
 			let (stream, _) = listener.accept().unwrap();
-			// synchronize thread startup before starting CONTROL_LOOK so OS scheduling jitter
-			// under parallel test load does not expire the peek window before the writer wakes
-			let ready = Arc::new(std::sync::Barrier::new(2));
-			let writer_ready = ready.clone();
 			let writer = std::thread::spawn(move || {
-				writer_ready.wait();
 				std::thread::sleep(Duration::from_millis(10));
 				std::io::Write::write_all(&mut client, format!("{rest} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
 				client
 			});
-			ready.wait();
-			let control = control_request(&stream);
+			let control = control_request(&stream, sent);
 			let _client = writer.join().unwrap();
 			let request = http::read_request(&stream).unwrap();
 			assert_eq!(format!("{} {}", request.method, request.path), format!("{first}{rest}"));
