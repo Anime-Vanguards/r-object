@@ -99,8 +99,15 @@ fn sample_place(i: u32, count: u32) -> vec2<f32> {
 	return select(place, vec2<f32>(0.0), count == 1u);
 }
 
+// The darkest a channel of a GUI's colour is drawn: a client's black is not nothing, its light is 1e-4 at Brightness 1. The picture
+// shows both as 0, but not where black covers a part of a pixel (0.751 client, scene board gui frame-zindex-sibling, frame-uistroke-2
+// and canvasgroup-transparency: a quarter of a white channel over black is 48 of 255 and a half 130, where none of black's light
+// left 46 and 129; 0.9 of one is 40 and not 38). An AlwaysOnTop GUI, drawn past the scene's light, has its own colours.
+var<private> darkest: f32 = 0.0072;
+
 // The texels under a pixel's samples, added up, and the samples whose texel holds anything (a bit each)
 struct GuiRead {
+	// (none darker than `darkest`)
 	sum: vec4<f32>,
 	covered: u32,
 }
@@ -115,7 +122,7 @@ fn gui_read(uv: vec2<f32>, count: u32) -> GuiRead {
 		let offset = sample_place(i, count);
 		let at = uv + (dx * offset.x + dy * offset.y) / 16.0;
 		let texel = textureLoad(gui_texture, clamp(vec2<i32>(floor(at * size)), vec2<i32>(0), last), 0);
-		read.sum += texel;
+		read.sum += vec4<f32>(max(texel.rgb, vec3<f32>(darkest * texel.a)), texel.a);
 		read.covered |= select(0u, 1u << i, texel.a > 0.0);
 	}
 	return read;
@@ -325,7 +332,7 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 		}
 	}
 	let coverage = filled + stroked;
-	let shape = gui_window.tint.rgb * filled + gui_window.colors[0].yzw * stroked;
+	let shape = max(gui_window.tint.rgb, vec3<f32>(darkest)) * filled + max(gui_window.colors[0].yzw, vec3<f32>(darkest)) * stroked;
 	return vec4<f32>(texel.rgb * coverage + shape * (1.0 - texel.a), coverage);
 }
 
@@ -449,7 +456,7 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 	if (texel.a <= 0.0) {
 		discard;
 	}
-	let c = texel.rgb / texel.a;
+	let c = max(texel.rgb / texel.a, vec3<f32>(darkest));
 	// LightInfluence mixes the unlit and the lit colour by its square root, like a beam's (gui-light:
 	// the unlit share at LightInfluence 0.25 / 0.5 / 0.75 is 0.50 / 0.29 / 0.13 with no light)
 	let weight = sqrt(saturate(input.params.x));
@@ -473,6 +480,7 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 @fragment
 fn fs_gui_overlay(input: GuiOutput) -> @location(0) vec4<f32> {
 	edge_samples = 1u;
+	darkest = 0.0;
 	let read = gui_read(input.uv, edge_samples).sum;
 	let texel = gui_letters(input, read, read.a == 1.0);
 	let opacity = 1.0 - saturate(input.params.z);
