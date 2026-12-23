@@ -106,7 +106,7 @@ struct State {
 	shadow_sigs: Vec<ShadowSig>,
 	/// Each of those parts' frames unchanged (by its place among them)
 	ages: Vec<u32>,
-	/// Their draws' parts (by draw): the lights' faces kept apart name their casters by draw while it holds
+	/// Their draws' parts (by draw), which the lights' faces kept apart name their casters by ([`Slots`])
 	draw_parts: Vec<u32>,
 	lights: Option<Lights>,
 	sun: Option<Sun>,
@@ -166,9 +166,8 @@ pub(super) struct Frame<'a> {
 	gone: HashSet<u64>,
 	/// The draws of this frame's parts not in the last one (in the casters' geometry)
 	fresh: Vec<usize>,
-	/// Its parts' draws lie where the last frame's did (each draw's part the same place): what the faces kept apart
-	/// hold by draw holds
-	stable: bool,
+	/// Where the last frame's draws lie in this one: what the faces kept apart hold by draw follows them
+	slots: Slots,
 	/// Its parts are as many as the last frame's: a part kept lies where it did (`fresh_parts` the places of those that
 	/// are not)
 	positional: bool,
@@ -186,6 +185,54 @@ pub(super) struct Frame<'a> {
 	/// The lights drawn again of those shadowed, the cascades drawn again of the sun's, and with the casters kept apart
 	/// the faces drawn again and their draws (R_OBJECT_PROFILE's note)
 	drawn: Mutex<[usize; 8]>,
+}
+
+/// Where the last frame's draws lie in this frame's geometry.
+enum Slots {
+	/// Where they lay (each draw's part the same place)
+	Same,
+	/// The parts have as many draws each, laid out in another order (one crossed into another world cell:
+	/// prepared::draw_order): this frame's draw by the last one's
+	Moved(Vec<u32>),
+	/// Parts came or went, or draw another number of times: the lights are drawn whole
+	New,
+}
+
+impl Slots {
+	/// For the draws' parts by draw, the last frame's (`then`) and this one's, of `parts` parts in the same places.
+	fn between(then: &[u32], now: &[u32], parts: usize) -> Self {
+		if then == now {
+			return Self::Same;
+		}
+		if then.len() != now.len() {
+			return Self::New;
+		}
+		// this frame's draws by part, each part's in their order
+		let mut ends = vec![0usize; parts + 1];
+		for &part in now {
+			ends[part as usize + 1] += 1;
+		}
+		for part in 0..parts {
+			ends[part + 1] += ends[part];
+		}
+		let mut next = ends[..parts].to_vec();
+		let mut by_part = vec![0u32; now.len()];
+		for (draw, &part) in now.iter().enumerate() {
+			by_part[next[part as usize]] = draw as u32;
+			next[part as usize] += 1;
+		}
+		next.copy_from_slice(&ends[..parts]);
+		let mut slots = Vec::with_capacity(then.len());
+		for &part in then {
+			let at = next[part as usize];
+			if at == ends[part as usize + 1] {
+				return Self::New;
+			}
+			slots.push(by_part[at]);
+			next[part as usize] += 1;
+		}
+		Self::Moved(slots)
+	}
 }
 
 /// The lights a frame draws again and the maps it draws them into ([`Frame::lights`]).
@@ -286,8 +333,8 @@ impl KeptShadows {
 			}
 			state.shadow_sigs = geometry.parts.iter().map(|part| ShadowSig::of(part)).collect();
 		}
-		let stable = state.parts.len() == ids.len() && state.draw_parts == geometry.draw_parts;
-		if !stable {
+		let slots = if state.parts.len() == ids.len() { Slots::between(&state.draw_parts, &geometry.draw_parts, ids.len()) } else { Slots::New };
+		if !matches!(slots, Slots::Same) {
 			state.draw_parts.clone_from(&geometry.draw_parts);
 		}
 		state.ages.clone_from(&ages);
@@ -300,7 +347,7 @@ impl KeptShadows {
 			kept: self,
 			gone,
 			fresh,
-			stable,
+			slots,
 			positional,
 			fresh_parts,
 			shadow_draws: Default::default(),
@@ -455,8 +502,9 @@ impl Frame<'_> {
 	}
 
 	/// The local lights' maps as [`Frame::lights`] gives them, with the static casters' depth beside, and what each
-	/// light's faces hold where they are kept as they were drawn: the parts' draws lying where they did, the light where
-	/// it was and its cut-out casters' colour maps at the levels they held ([`SplitLight`]; else it is drawn whole).
+	/// light's faces hold where they are kept as they were drawn: as many draws of each part, wherever they lie now
+	/// ([`Slots`]), the light where it was and its cut-out casters' colour maps at the levels they held ([`SplitLight`];
+	/// else it is drawn whole).
 	#[allow(clippy::too_many_arguments)]
 	pub fn split_lights(&self, device: &wgpu::Device, lights: &[ShadowLight], size: u32, layers: u32, moments: (u32, wgpu::TextureFormat), points: (u32, u32), depth_format: wgpu::TextureFormat) -> SplitUse {
 		let shape = [size, layers, moments.0, points.0, points.1];
@@ -470,7 +518,15 @@ impl Frame<'_> {
 				let held = lights
 					.iter()
 					.enumerate()
-					.map(|(index, light)| split.get_mut(index).and_then(Option::take).filter(|held| self.stable && held.light == light_bits(light) && held.cuts_hold()))
+					.map(|(index, light)| split.get_mut(index).and_then(Option::take).filter(|held| held.light == light_bits(light) && held.cuts_hold()))
+					.map(|held| match (&self.slots, held) {
+						(Slots::Moved(slots), Some(mut held)) => {
+							held.move_draws(slots);
+							Some(held)
+						}
+						(Slots::New, _) => None,
+						(_, held) => held,
+					})
 					.collect();
 				SplitUse { depth: kept.depth, statics: kept.statics.expect("kept apart"), moments: kept.moments, points: kept.points, held, shape, kinds }
 			}
@@ -931,6 +987,25 @@ impl SplitLight {
 			change.became_empty = was_drawn[face] && !kept.drawn();
 		}
 		changes
+	}
+
+	/// Names its casters by the draws they have now, `slots` by the ones they had.
+	fn move_draws(&mut self, slots: &[u32]) {
+		let mut masks = vec![0u8; slots.len()];
+		for (&slot, &mask) in slots.iter().zip(&self.masks) {
+			masks[slot as usize] = mask;
+		}
+		self.masks = masks;
+		for face in &mut self.faces {
+			for member in face.statics.iter_mut().chain(&mut face.dynamics) {
+				member.draw = slots[member.draw as usize];
+			}
+			// ([`SplitLight::update`] looks a static caster up by its draw)
+			face.statics.sort_unstable_by_key(|member| member.draw);
+		}
+		for (draw, ..) in &mut self.cuts {
+			*draw = slots[*draw as usize];
+		}
 	}
 
 	/// Whether the cut-out casters' colour maps hold the levels they held when drawn.
@@ -1681,6 +1756,18 @@ mod tests {
 				}
 			}
 		}
+	}
+
+	/// Parts laid out in another order keep each draw's place within its part; a part that draws another number of times
+	/// leaves nothing to follow.
+	#[test]
+	fn draws_are_followed_into_another_order() {
+		use super::Slots;
+		assert!(matches!(Slots::between(&[0, 1, 1, 2], &[0, 1, 1, 2], 3), Slots::Same));
+		let Slots::Moved(slots) = Slots::between(&[0, 1, 1, 2], &[2, 0, 1, 1], 3) else { panic!("the same draws in another order") };
+		assert_eq!(slots, [1, 2, 3, 0]);
+		assert!(matches!(Slots::between(&[0, 1, 1, 2], &[0, 0, 1, 2], 3), Slots::New));
+		assert!(matches!(Slots::between(&[0, 1], &[0, 1, 1], 2), Slots::New));
 	}
 
 	#[test]
