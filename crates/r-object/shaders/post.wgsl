@@ -82,11 +82,13 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 
-// How far what a pixel shows is from where the camera stands, studs; nothing drawn is far off
+// How far what a pixel shows is from the camera, studs; nothing drawn is far off. Before an orthographic camera Studio takes all
+// that is drawn to be 1 stud deep, so that only the way from the view's axis counts (render::post FieldView)
 fn dof_distance(pixel: vec2<i32>) -> f32 {
 	let depth_value = textureLoad(scene_depth, pixel, 0);
-	let place = (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0;
-	return select(1e9, post.lens.x / depth_value * length(vec3<f32>(place * post.view.xy, 1.0)) - post.lens.y, depth_value > 0.0);
+	let place = ((vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0) * post.view.xy;
+	let distance = select(post.lens.x / depth_value * length(vec3<f32>(place, 1.0)), length(vec3<f32>(place * post.lens.y, 1.0)), post.lens.y > 0.0);
+	return select(1e9, distance, depth_value > 0.0);
 }
 
 // The far blur goes by the distance from the camera, not the view depth

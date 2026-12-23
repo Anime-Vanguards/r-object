@@ -376,8 +376,16 @@ pub fn far_blur_share(focus: [f32; 4], distance: f32, height: u32) -> f32 {
 }
 
 /// What a DepthOfFieldEffect needs of the view: the camera's near plane, how far its eye is behind where it stands ([`super::camera::PULL`]
-/// for an orthographic one, whose distances count from there), the tangents of half its angles (across, up) and how many
+/// for an orthographic one), the tangents of half its angles (across, up) and how many
 /// render pixels a side make a pixel of the view.
+///
+/// Before an orthographic camera (Studio 0.752.400.7521760 with its beta feature Orthographic Camera, a view 1063 x 1189) the effect does not
+/// go by the depth of what is opaque: two-tone boards 4 to 400 studs off blur alike, by how far they are from the view's axis. At OrthographicSize
+/// 20 and FocusDistance 1 what is 6.7 studs from it takes the whole far blur, 4 studs less, 1.3 none; with the band's near edge 3 studs off the
+/// near blur has what is 1.3 studs from the axis and not what is 4. Taking all of it to be 1 stud deep draws that, and fits best of 0 to
+/// 2.5 studs in the scene board's scenes at OrthographicSize 8 and 45. What blends keeps its own distance: before the sky half-transparent boards 4 and 13
+/// studs off stay sharp behind a band that ends at 14, those 30 to 400 off do not; before a wall Studio blurs them as the wall, which is
+/// not drawn here.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldView {
 	pub near_plane: f32,
@@ -760,49 +768,46 @@ mod tests {
 		assert!(bare < 0.02 && (0.4..0.62).contains(&bordered), "11 rows out {bare} of the board's light, {bordered} with a board along the border (Studio: 0 and 0.51)");
 	}
 
-	/// The field counts from where the camera stands: a board blurs as much before an orthographic camera, whose eye is far behind that
-	/// (camera::PULL), as at the same distance before a perspective one. A board of two greys whose edge crosses the view's middle, opaque
-	/// and see-through, in focus, behind the focus and before it.
+	/// Before an orthographic camera the field goes by the way from the view's axis and not by the depth of what is opaque, as in Studio
+	/// ([`super::FieldView`]); what blends before nothing goes by its own distance. A board of two greys whose edge runs across the view.
 	#[test]
-	fn an_orthographic_camera_blurs_by_the_distance_from_where_it_stands() {
+	fn an_orthographic_view_blurs_by_the_way_from_its_axis() {
 		use crate::scene::camera::{CameraInstance, FieldOfViewMode, OrthographicMode, ProjectionType};
 		let state = FixtureState::new("dof-orthographic");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
-		let (width, height) = (48usize, 600usize);
-		let components = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-		let cameras = [
-			CameraSpec::CFrame { components, fov: 50.0, near: None },
-			CameraSpec::Instance(CameraInstance { components, field_of_view: 70.0, field_of_view_mode: FieldOfViewMode::Vertical, projection_type: ProjectionType::Orthographic, orthographic_mode: OrthographicMode::Vertical, orthographic_size: 20.0, focus: None }),
-		];
-		// the rows round the edge, under each camera
-		let rows = |distance: f32, transparency: f32, field: Option<[f32; 4]>| {
-			cameras.clone().map(|camera| {
-				// (the edge a third of a pixel up, off the rows' border)
-				let across = if matches!(camera, CameraSpec::Instance(_)) { 20.0 } else { 2.0 * distance * 25f32.to_radians().tan() };
-				let edge = across / height as f32 / 3.0;
-				let mut model = ModelBuilder::new("Halves");
-				for (name, y, grey) in [("Light", 200.0, 178), ("Dark", -200.0, 51)] {
-					model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, y + edge, -distance - 0.025)), size: Vec3::new(400.0, 400.0, 0.05), color: [grey; 3], transparency, material: 288, cast_shadow: false, ..Default::default() });
-				}
-				let mut scene = crate::scene::extract::extract(&model.into_document());
-				scene.environment.effects = field.map(|[focus_distance, in_focus_radius, far_intensity, near_intensity]| PostEffect::DepthOfField { far_intensity, focus_distance, in_focus_radius, near_intensity }).into_iter().collect();
-				let request = ViewRequest { width: width as u32, height: height as u32, camera, background: crate::render::Background::Color([0.0; 3]), bloom: false, ..Default::default() };
-				let sky = renderer.prepare_environment(&scene);
-				let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
-				let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
-				(height / 2 - 14..height / 2 + 14).map(|row| rgba[(row * width + width / 2) * 4 + 1]).collect::<Vec<u8>>()
+		let size = 600usize;
+		let camera = CameraSpec::Instance(CameraInstance { components: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], field_of_view: 70.0, field_of_view_mode: FieldOfViewMode::Vertical, projection_type: ProjectionType::Orthographic, orthographic_mode: OrthographicMode::Vertical, orthographic_size: 20.0, focus: None });
+		// the rows the edge is blurred over 1.33, 4 and 6.67 studs right of the axis
+		let blurred = |distance: f32, transparency: f32, [focus_distance, in_focus_radius, near_intensity, far_intensity]: [f32; 4]| {
+			let mut model = ModelBuilder::new("Halves");
+			for (name, y, grey) in [("Light", 200.01, 178), ("Dark", -199.99, 51)] {
+				model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, y, -distance - 0.025)), size: Vec3::new(400.0, 400.0, 0.05), color: [grey; 3], transparency, material: 288, cast_shadow: false, ..Default::default() });
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity, focus_distance, in_focus_radius, near_intensity }];
+			let request = ViewRequest { width: size as u32, height: size as u32, camera: camera.clone(), background: crate::render::Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
+			[4.0f32 / 3.0, 4.0, 20.0 / 3.0].map(|across| {
+				let light = |row: usize| (rgba[(row * size + size / 2 + (across * size as f32 / 20.0) as usize) * 4 + 1] as f32).powi(2);
+				let [above, below] = [size / 2 - 31, size / 2 + 31].map(light);
+				assert!(above > below + 1000.0, "{distance} studs off, Transparency {transparency}: {above} above the edge, {below} below");
+				(size / 2 - 30..size / 2 + 30).filter(|&row| (0.03..0.97).contains(&((light(row) - below) / (above - below)))).count()
 			})
 		};
-		let (far, near) = ([12.0, 2.0, 1.0, 0.0], [40.0, 5.0, 0.0, 1.0]);
-		// (distance, Transparency, the field, whether it blurs the board; the near ones near enough to blur whole at the view's corners as well,
-		// which are further from a perspective camera and which the near blur's width goes by)
-		for (distance, transparency, field, blurs) in [(13.0, 0.0, far, false), (20.0, 0.0, far, true), (45.0, 0.0, far, true), (200.0, 0.0, far, true), (13.0, 0.5, far, false), (45.0, 0.5, far, true), (8.0, 0.0, near, true), (16.0, 0.0, near, true), (38.0, 0.0, near, false)] {
-			let [perspective, orthographic] = rows(distance, transparency, Some(field));
-			let [_, sharp] = rows(distance, transparency, None);
-			let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-			assert!(off(&perspective, &orthographic) <= 3, "{distance} studs off, Transparency {transparency}: {orthographic:?} orthographic, {perspective:?} perspective");
-			assert_eq!(off(&orthographic, &sharp) > 3, blurs, "{distance} studs off, Transparency {transparency}: {orthographic:?}, {sharp:?} without the field");
+		for distance in [4.0, 30.0, 400.0] {
+			let far = blurred(distance, 0.0, [1.0, 0.0, 0.0, 1.0]);
+			assert!(far[0] <= 1 && far[1] > 6 && far[2] > far[1], "{distance} studs off, FocusDistance 1: {far:?} rows, Studio [1, 16, 21] in a view 1189 tall");
+			let near = blurred(distance, 0.0, [5.0, 2.0, 1.0, 0.0]);
+			assert!(near[0] > 12 && near[1] <= 1 && near[2] <= 1, "{distance} studs off, before a band from 3: {near:?} rows, Studio [21, 1, 1]");
+			let none = blurred(distance, 0.0, [12.0, 2.0, 0.0, 1.0]);
+			assert!(none.iter().all(|&rows| rows <= 1), "{distance} studs off, a band to 14: {none:?} rows, Studio [1, 1, 1]");
+		}
+		for (distance, blurs) in [(4.0, false), (13.0, false), (60.0, true), (400.0, true)] {
+			let rows = blurred(distance, 0.5, [12.0, 2.0, 0.0, 1.0]);
+			assert!(rows.iter().all(|&rows| (rows > 1) == blurs), "see-through, {distance} studs off, a band to 14: {rows:?} rows");
 		}
 	}
 
@@ -962,6 +967,7 @@ mod tests {
 			rows.iter().map(|row| row - wall).collect::<Vec<f32>>()
 		};
 		let whole: f32 = line(None).iter().sum();
+		assert!(whole.is_finite() && whole > 0.1, "the line is drawn without the field: {whole} of light");
 		let studio: [(f32, [f32; 21]); 4] = [
 			(1.0, [50.0, 50.0, 50.0, 48.5, 47.0, 45.0, 42.5, 39.0, 35.0, 30.5, 25.0, 19.5, 14.5, 10.0, 6.0, 3.5, 2.0, 1.0, 0.0, 0.0, 0.0]),
 			(0.5, [90.0, 88.0, 82.0, 73.0, 61.5, 49.5, 36.5, 25.5, 16.5, 9.5, 5.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
@@ -971,6 +977,8 @@ mod tests {
 		for (far, shares) in studio {
 			let rows = line(Some(far));
 			let drawn: Vec<f32> = (0..21).map(|row| (rows[24 - row] + rows[24 + row]) * 0.5 / whole * 1000.0).collect();
+			// (f32::max passes over NaN)
+			assert!(drawn.iter().all(|share| share.is_finite()), "FarIntensity {far}: {drawn:?}");
 			let off = drawn.iter().zip(shares).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < if far < 0.2 { 25.0 } else { 4.0 }, "FarIntensity {far}: {off} thousandths off, drawn {drawn:.1?}");
 		}
@@ -987,7 +995,9 @@ mod tests {
 		for (far, studio) in [(1.0, [10.6, 7.7, 6.1, 5.2, 4.4, 4.0, 3.5, 3.1, 2.7, 2.1, 1.7, 1.2, 0.7, 0.4]), (0.25, [17.9, 12.7, 8.5, 5.1, 2.7, 1.2, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])] {
 			let rows = view.rows(&view.draw(&renderer, Some(far)), 1, -12..40, 0.0);
 			let (board, wall) = (rows[0], rows[46..].iter().sum::<f32>() / 6.0);
+			assert!((board - wall).is_finite() && board - wall > 0.05, "FarIntensity {far}: the board's light {board}, the wall's {wall}");
 			let drawn: Vec<f32> = rows[13..27].iter().map(|row| (row - wall) / (board - wall) * 100.0).collect();
+			assert!(drawn.iter().all(|share| share.is_finite()), "FarIntensity {far}: {drawn:?}");
 			let off = drawn.iter().zip(studio).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < 3.5, "FarIntensity {far}: {off} percent off, drawn {drawn:.1?}");
 		}
