@@ -1252,8 +1252,10 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let v = normalize(frame.camera_position.xyz - input.world_position);
 	// the geometric normal of the side drawn (double-sided meshes show both)
 	let geometric_normal = normalize(input.world_normal) * select(-1.0, 1.0, front_facing);
+	// what the light grid is read along: the vertices' normals mixed over the triangle, not made a unit again
+	let grid_normal = input.world_normal * select(-1.0, 1.0, front_facing);
 	// OutdoorAmbient only as far as the light grid sees the sky (Ambient everywhere: lightgrid)
-	let light_grid_sky_sample = light_grid_sky(input.world_position, geometric_normal);
+	let light_grid_sky_sample = light_grid_sky(input.world_position, grid_normal);
 	let sky_open = light_grid_sky_sample.x;
 	// past the sun's shadow maps the sun reaches as far as the grid lets it through
 	let shadow = sun_shade(input.world_position, geometric_normal) * cloud_sun(input.world_position);
@@ -1636,7 +1638,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	surface.glossy = 1.0;
 
 	let v = normalize(frame.camera_position.xyz - input.world_position);
-	let lg = light_grid_sky(input.world_position, gn);
+	let lg = light_grid_sky(input.world_position, input.world_normal * select(-1.0, 1.0, front_facing));
 	let sky_open = lg.x;
 	let shadow = sun_shade(input.world_position, gn) * cloud_sun(input.world_position);
 	// shade's sun: a part with no textures takes the one highlight law (`highlight_lobe`), a textured one its own lobe
