@@ -315,7 +315,8 @@ impl Resolved<'_> {
 			};
 			// Both runs are in frame order: bursts first, then Rate births.
 			let Some(&first) = worked.frames.front() else { continue };
-			let oldest = worked.frames.get(worked.bursts).map_or(first, |&rate| rate.min(first)) - NEED_MARGIN;
+			let earliest = worked.frames.get(worked.bursts).map_or(first, |&rate| rate.min(first));
+			let oldest = earliest - NEED_MARGIN;
 			if let Some(track) = worked.track {
 				let at = needs.tracks.entry(track).or_insert(oldest);
 				*at = at.min(oldest);
@@ -336,14 +337,19 @@ impl Resolved<'_> {
 					}
 				};
 				let mut previous = None;
-				let mut moved = self.parent_by_ref.contains_key(&id);
+				// A mount parented once at creation has the same chain for all
+				// retained births. Only later parent changes require another walk.
+				let changes_after_birth = |at: Ref| self.parent_by_ref.get(&at)
+					.and_then(|&index| self.parents[index].1.last())
+					.is_some_and(|&(at, _)| at > earliest);
+				let mut moved = changes_after_birth(id);
 				for &frame in &worked.frames {
 					if previous == Some(frame) {
 						continue;
 					}
 					previous = Some(frame);
 					for at in self.birth_chain(document, id, frame) {
-						moved |= self.parent_by_ref.contains_key(&at);
+						moved |= changes_after_birth(at);
 						retain(at);
 						let Some(instance) = document.dom.get_by_ref(at) else { continue };
 						if !super::props::is_a(instance, "Model") || super::props::is_a(instance, "WorldRoot") || (moved && !models.insert(at)) {

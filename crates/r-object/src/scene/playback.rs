@@ -4606,6 +4606,11 @@ impl Resolved<'_> {
 					self.channel(at, "CFrame").is_some() || self.changing_mount(at)
 						|| self.channel(at, "WorldPivotData").is_some()
 						|| document.dom.get_by_ref(at).is_some_and(|instance| {
+							// A moving folder carries parts below it, but supplies no
+							// frame to an attachment between it and a part above it.
+							if instance.class == "Folder" && self.track_by_ref.contains_key(&at) {
+								return true;
+							}
 							props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot")
 								&& match self.birth_primary(document, at, self.time) {
 									Some(part) => self.birth_track(part).is_some() || track.is_some() || self.channel(part, "PivotOffset").is_some(),
@@ -4653,6 +4658,8 @@ impl Resolved<'_> {
 		let pushed = |t: f32| self.pushed(track, t);
 		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
 		// out of the viewer's view the emitter's clock stands still: it neither emits nor ages
+		// In a live slot the view owns the previous mask. Elsewhere the scan carries it.
+		let had_view = kept.as_ref().is_some_and(|slot| slot.view.is_some());
 		let watched_tl = match kept.as_deref_mut() {
 			Some(kept) if !self.playback.viewer.is_empty() => {
 				let live = self.live.as_deref().expect("a kept emitter is a live scene's");
@@ -4760,11 +4767,18 @@ impl Resolved<'_> {
 				};
 				scan.filter(|scan| {
 					!scan.capped
+						&& (had_view || scan.mask.is_some()) == watched_tl.is_some()
 						&& scan.mask.as_ref().is_none_or(|old| old.same_clocks_before(timeline, scan.time))
 						&& scan.time <= time
 						&& scan.rate.to_bits() == emitter.rate.to_bits()
 						&& scan.longest.to_bits() == longest.to_bits()
 						&& scan.index <= self.frames.len()
+						// A switch on the last frame affects the next step. A newly
+						// arrived burst must precede Rate births on its own frame.
+						&& scan.previous.is_none_or(|frame| timeline.enabled_at(frame) == scan.on)
+						&& scan.live.back().is_none_or(|last| {
+							timeline.emits.get(scan.burst_rates.len()).is_none_or(|burst| burst.at > last.frame + 1e-6)
+						})
 				})
 			} else {
 				None
@@ -6896,6 +6910,51 @@ mod tests {
 	}
 
 	#[test]
+	fn a_folder_track_does_not_replace_the_part_framing_an_attachment() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let key = |at, x| MotionKey { at, cframe: transform_cframe(&pose(x)).to_vec(), ..Default::default() };
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let folder = model.child(arm, InstanceBuilder::new("Folder").with_name("Holder"));
+		let tip = model.child(folder, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(2.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let mut playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02]),
+			actions: [0.01, 0.02].into_iter().map(|at| Action {
+				at, target: "Fx.Arm.Holder.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default()
+			}).collect(),
+			motion: vec![
+				Motion { target: "Fx.Arm".into(), keys: vec![key(0.0, 0.0)], ..Default::default() },
+				Motion { target: "Fx.Arm.Holder".into(), keys: vec![key(0.01, 0.0), key(0.02, 100.0)], ..Default::default() },
+			],
+			..Default::default()
+		};
+		let read = |r: &Resolved<'_>, document: &Document| {
+			let mut scene = crate::scene::extract::extract(document);
+			r.apply_history(document, &mut scene);
+			scene.particles[0].births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x.round() as i32).collect::<Vec<_>>()
+		};
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.02, true, true).unwrap();
+		assert_eq!(read(live.resolved(), &document), [2, 2]);
+		playback.frames.as_mut().unwrap().push(0.03);
+		playback.motion[0].keys.push(key(0.03, 30.0));
+		overlay.switch_to_file(&mut document);
+		let grown = live.grow(&playback, &document, &[], &[], &[0]).unwrap();
+		assert_eq!(grown.anew, None);
+		let fresh = playback.resolve_at(&document, 0.03).unwrap();
+		let undo = fresh.apply_state(&mut document).unwrap();
+		assert_eq!(read(&fresh, &document), [12, 22]);
+		undo.restore(&mut document);
+		overlay.switch_to_applied(&mut document);
+		live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+		assert_eq!(read(live.resolved(), &document), [12, 22]);
+	}
+
+	#[test]
 	fn particle_births_cross_folders_during_a_reversing_tween() {
 		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 		use rbx_dom_weak::InstanceBuilder;
@@ -7352,6 +7411,52 @@ mod tests {
 	}
 
 	#[test]
+	fn a_late_camera_key_changes_an_already_scanned_interval() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let eye = |at, x: f32| ViewerKey {
+			at, cframe: transform_cframe(&Affine3A::from_translation(Vec3::new(x, 0.0, 10.0))), fov: 70.0, aspect: 1.0,
+		};
+		let read = |r: &Resolved<'_>, document: &Document| {
+			let mut scene = crate::scene::extract::extract(document);
+			r.apply_history(document, &mut scene);
+			let dust = &scene.particles[0];
+			(dust.clocks, dust.births.as_ref().unwrap().iter().map(|b| (b.stream, b.born, b.spawned)).collect::<Vec<_>>())
+		};
+		for fast in [false, true] {
+			for first in [false, true] {
+				let mut model = ModelBuilder::new("Fx");
+				let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+				model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 125.0f32));
+				let mut document = model.into_document();
+				let mut playback = Playback {
+					frames: Some(vec![0.0, 0.01, 0.02]),
+					viewer: if first { Vec::new() } else { vec![eye(0.0, 0.0), eye(0.02, 0.0)] },
+					actions: vec![Action { at: 0.02, target: "Fx.Arm.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() }],
+					..Default::default()
+				};
+				let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.02, true, fast).unwrap();
+				assert_eq!(read(live.resolved(), &document).1.len(), 3);
+				// The camera at 20 ms sees nothing. A first key also covers the preceding frames.
+				playback.frames.as_mut().unwrap().push(0.03);
+				playback.viewer.extend([eye(0.02, 1000.0), eye(0.03, 0.0)]);
+				overlay.switch_to_file(&mut document);
+				let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+				assert_eq!(grown.anew, None);
+				let fresh = playback.resolve_at(&document, 0.03).unwrap();
+				let undo = fresh.apply_state(&mut document).unwrap();
+				let expected = read(&fresh, &document);
+				undo.restore(&mut document);
+				assert_eq!(expected.1.len(), if first { 2 } else { 3 });
+				overlay.switch_to_applied(&mut document);
+				live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+				assert_eq!(read(live.resolved(), &document), expected, "fast={fast}, first={first}");
+			}
+		}
+	}
+
+	#[test]
 	fn a_corrected_mount_revises_particle_clocks_and_rate_births() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
@@ -7424,6 +7529,56 @@ mod tests {
 			let undo = remade.apply_state(&mut document).unwrap();
 			assert_eq!(read(&remade, &document).len(), 3);
 			undo.restore(&mut document);
+		}
+	}
+
+	#[test]
+	fn an_emit_or_switch_at_the_last_scanned_frame_precedes_the_next_rate_step() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let read = |r: &Resolved<'_>, document: &Document| {
+			let mut scene = crate::scene::extract::extract(document);
+			r.apply_history(document, &mut scene);
+			scene.particles[0].births.as_ref().unwrap().iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>()
+		};
+		for fast in [false, true] {
+			for emit in [false, true] {
+				let mut model = ModelBuilder::new("Fx");
+				let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+				model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 125.0f32));
+				let mut document = model.into_document();
+				let mut playback = Playback { frames: Some(vec![0.0, 0.01, 0.02]), ..Default::default() };
+				let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.02, true, fast).unwrap();
+				assert_eq!(read(live.resolved(), &document), [(0, 0.0), (1, 0.0)]);
+				playback.frames.as_mut().unwrap().push(0.03);
+				playback.actions.extend([
+					Action {
+						at: 0.02, target: "Fx.Arm.Dust".into(),
+						emit: emit.then_some(Emit::Count(1)), enabled: (!emit).then_some(false), ..Default::default()
+					},
+					Action {
+						at: 0.02, target: "Fx.Arm".into(),
+						set: [("CFrame".into(), cframe_json(Affine3A::from_translation(Vec3::X)))].into(), ..Default::default()
+					},
+				]);
+				overlay.switch_to_file(&mut document);
+				let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+				assert_eq!(grown.anew, None);
+				let fresh = playback.resolve_at(&document, 0.03).unwrap();
+				let undo = fresh.apply_state(&mut document).unwrap();
+				let expected = read(&fresh, &document);
+				undo.restore(&mut document);
+				if emit {
+					// The burst precedes the second Rate birth even though it arrived later.
+					assert_eq!(expected, [(1, 1.0), (0, 0.0), (2, 1.0), (3, 1.0)]);
+				} else {
+					assert_eq!(expected, [(0, 0.0), (1, 1.0)]);
+				}
+				overlay.switch_to_applied(&mut document);
+				live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+				assert_eq!(read(live.resolved(), &document), expected, "fast={fast}, emit={emit}");
+			}
 		}
 	}
 

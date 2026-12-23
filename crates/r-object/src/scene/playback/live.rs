@@ -2507,6 +2507,13 @@ impl ViewScan {
 		let scan = self;
 		// from where its frames are to be scanned again
 		let mut from = scan.frames;
+		// A key appended at the last drawn timestamp replaces the camera for
+		// that frame, including the interval that led to it.
+		if from > 0 && let Some(next) = viewer.get(scan.viewer + 1)
+			&& next.at <= r.grid[from - 1] + 1e-4
+		{
+			from = r.grid[..from].partition_point(|&frame| frame + 1e-4 < next.at);
+		}
 		// Only the latest take carries its correction times. After an absence
 		// the view may have missed an earlier change, even at the same pose.
 		if live.take.saturating_sub(scan.take) > 1 {
@@ -2541,8 +2548,8 @@ impl ViewScan {
 			let cur_cf_scale = mat3a_frob(inv.matrix3) * Vec3::from(cframe.translation).length() + Vec3::from(inv.translation).length();
 			let static_radius = emitter.size.length() * 0.5 + emitter.spawn_spill(emitter.size) + reach_a + reach_b + reach_c;
 			let effective_from = match live.track_from.get(&track) {
-				Some(&moved) => scan.frames.min(r.grid.partition_point(|&frame| frame <= moved)),
-				None => scan.frames,
+				Some(&moved) => from.min(r.grid.partition_point(|&frame| frame <= moved)),
+				None => from,
 			};
 			let mut reused = false;
 			if let Some(dyn_state) = scan.dynamic.as_mut()
