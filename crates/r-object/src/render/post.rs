@@ -126,7 +126,7 @@ struct PostUniform {
 
 /// shaders/sun_rays.wgsl's uniform: `sun.w` g at its Spread ([`SUN_RAYS_G`]), `place.xy` the sun's place on the view (clip space, past ±1
 /// outside it), `place.z` [`sun_rays_steps`], `place.w` SUN_RAYS_COVER_STEPS, `color` times the Intensity and the cosine of the sun's angle from
-/// the view's axis.
+/// the view's axis in `color.rgb`, and the supersample factor in `color.w`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct SunRaysUniform {
@@ -287,7 +287,7 @@ fn sun_rays_color(elevation: f32) -> glam::Vec3 {
 
 /// SunRaysEffect's uniform for a view `height` pixels tall, None when it adds nothing (the sun down or behind the camera).
 /// `view_proj` is the camera's, `rays` its [`crate::render::camera::Camera::ray_unprojection`].
-pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_proj: glam::Mat4, rays: glam::Mat4, height: u32) -> Option<SunRaysUniform> {
+pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_proj: glam::Mat4, rays: glam::Mat4, height: u32, supersample: u32) -> Option<SunRaysUniform> {
 	let color = sun_rays_color(sun.y.clamp(-1.0, 1.0).asin().to_degrees()) * intensity;
 	let clip = view_proj * sun.extend(0.0);
 	if color.max_element() <= 0.0 || clip.w <= 1e-6 {
@@ -298,7 +298,7 @@ pub fn sun_rays_uniform((intensity, spread): (f32, f32), sun: glam::Vec3, view_p
 		sun: sun.extend(SUN_RAYS_G + (SUN_RAYS_G_WIDE - SUN_RAYS_G) * spread).to_array(),
 		place: [clip.x / clip.w, clip.y / clip.w, sun_rays_steps(height) as f32, SUN_RAYS_COVER_STEPS],
 		// clip.w is the sun's share along the view's axis: the cosine of its angle from it
-		color: (color * clip.w.min(1.0)).extend(0.0).to_array(),
+		color: (color * clip.w.min(1.0)).extend(supersample as f32).to_array(),
 	})
 }
 

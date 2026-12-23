@@ -133,11 +133,44 @@ fn sun_rays_fade_by_the_sun_s_angle_from_the_view_s_axis() {
 		let ahead = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: (sun * 10.0).into(), fov }.place(None, 1644, 1116);
 		// the colour's green, after the 16 floats of the rays, the 4 of the sun and the 4 of its place
 		let green = |placed: &crate::render::camera::Camera| {
-			let uniform = super::post::sun_rays_uniform((0.05, 1.0), sun, placed.view_projection(aspect), placed.ray_unprojection(aspect), 1116).expect("rays");
+			let uniform = super::post::sun_rays_uniform((0.05, 1.0), sun, placed.view_projection(aspect), placed.ray_unprojection(aspect), 1116, 1).expect("rays");
 			bytemuck::cast_slice::<u8, f32>(bytemuck::bytes_of(&uniform))[25]
 		};
 		let fade = green(&placed) / green(&ahead);
 		assert!((fade - 0.869).abs() < 0.005, "the sun 30 degrees off a {fov} degree view's axis: fade {fade}, Studio 0.866-0.872");
+	}
+}
+
+fn black_sky(post: &Post) -> Environment {
+	let image = post.state.path().join("black.png");
+	crate::output::write_png(&image, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
+	let face = file_uri(&image);
+	let sky = crate::scene::environment::Sky { skybox: std::array::from_fn(|_| face.clone()), celestial_bodies_shown: false, star_count: 0, ..Default::default() };
+	// the sun 40 degrees up at noon
+	Environment { clock_time: 12.0, geographic_latitude: -26.5, sky: Some(sky), ..flat(0.0) }
+}
+
+// The right half of the sky is blocked all the way to the sun. At 2x and above, sampling only
+// the upper left of the depth buffer used to leave both sides equally bright.
+#[test]
+fn supersampling_keeps_the_wall_in_the_way_of_sun_rays() {
+	let post = Post::new();
+	let mut model = ModelBuilder::new("Rays");
+	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(50.0, 0.0, -10.0)), size: Vec3::new(100.0, 100.0, 0.2), color: [0; 3], material: 272, cast_shadow: false, ..Default::default() });
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment = Environment { effects: vec![PostEffect::SunRays { intensity: 0.1, spread: 1.0 }], ..black_sky(&post) };
+	let target = super::environment::sun_direction(scene.environment.clock_time, scene.environment.geographic_latitude).to_array();
+	let green = |supersample| {
+		let camera = CameraSpec::LookAt { eye: [0.0; 3], target, fov: 60.0 };
+		let view = ViewRequest { width: 192, height: 108, supersample, camera, background: Background::Sky, bloom: false, ..Default::default() };
+		let image = post.renderer.render(&scene, &[view]).expect("a render").0.remove(0).rgba;
+		[48usize, 144].map(|x| image[(54 * 192 + x) * 4 + 1])
+	};
+	let [sky, wall] = green(1);
+	assert!(sky.saturating_sub(wall) > 50, "sky {sky}, wall {wall}");
+	for scale in 2..=4 {
+		let [open, blocked] = green(scale);
+		assert!(open.abs_diff(sky) <= 2 && blocked.abs_diff(wall) <= 2, "{scale}x: {open}, {blocked} vs {sky}, {wall}");
 	}
 }
 
@@ -148,12 +181,7 @@ fn sun_rays_fade_by_the_sun_s_angle_from_the_view_s_axis() {
 #[test]
 fn the_rays_of_a_sun_past_the_view_s_edge_are_as_strong_as_studio_s() {
 	let post = Post::new();
-	let image = post.state.path().join("black.png");
-	crate::output::write_png(&image, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
-	let face = file_uri(&image);
-	let sky = crate::scene::environment::Sky { skybox: std::array::from_fn(|_| face.clone()), celestial_bodies_shown: false, star_count: 0, ..Default::default() };
-	// the sun 40 degrees up at noon
-	let black = Environment { clock_time: 12.0, geographic_latitude: -26.5, sky: Some(sky), ..flat(0.0) };
+	let black = black_sky(&post);
 	let mut scene = crate::scene::extract::extract(&ModelBuilder::new("Rays").into_document());
 	// (target, field of view, Spread, Studio's level across and down the view)
 	type View = ([f32; 3], f32, f32, [(f32, f32, f32); 5]);
