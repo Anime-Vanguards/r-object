@@ -148,6 +148,69 @@ fn a_surface_light_on_the_front_face_lights_what_is_before_it() {
 	lights_only("SurfaceLight", "Front");
 }
 
+/// The outer attachment turns a quarter turn about Y, the inner a quarter turn about local Z.
+/// The inner origin is four studs along the outer attachment's -X, hence four along world +Z.
+fn attached_light(class: &str, face: u32, angle: f32, range: f32, walls: &[PartSpec]) -> Scene {
+	use std::f32::consts::FRAC_PI_2;
+
+	use crate::scene::build::cframe;
+
+	let lamp = light(class, &[("Face", Enum::from_u32(face).into()), ("Angle", angle.into()), ("Range", range.into()), ("Brightness", 10.0f32.into())]);
+	let mount = |frame| InstanceBuilder::new("Attachment").with_property("CFrame", cframe(frame));
+	let outer = mount(Affine3A::from_rotation_y(FRAC_PI_2));
+	let inner = mount(Affine3A::from_translation(Vec3::NEG_X * 4.0) * Affine3A::from_rotation_z(FRAC_PI_2));
+	lit_by(outer.with_child(inner.with_child(lamp)), Vec3::splat(2.0), walls)
+}
+
+/// Attachment.WorldCFrame multiplies the parent's frame by Attachment.CFrame. SpotLight.Face "determines the axis of the
+/// attachment from which light emanates". SurfaceLight.Face follows the same rule on an attachment.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/Attachment#WorldCFrame
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SpotLight
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SurfaceLight
+#[test]
+fn attached_lights_follow_the_inner_attachments_axes() {
+	// Right, Top, Back, Left, Bottom, Front after both turns.
+	let axes = [Vec3::Y, Vec3::Z, Vec3::X, Vec3::NEG_Y, Vec3::NEG_Z, Vec3::NEG_X];
+	for class in ["SpotLight", "SurfaceLight"] {
+		for (face, axis) in axes.into_iter().enumerate() {
+			let scene = attached_light(class, face as u32, 30.0, 12.0, &[]);
+			let [lamp] = scene.lights.as_slice() else {
+				panic!("expected one {class}");
+			};
+			let data = light_data(lamp);
+			let xyz = |[x, y, z, _]: [f32; 4]| Vec3::new(x, y, z);
+			assert!(xyz(data.position).distance(Vec3::Z * 4.0) < 1e-5, "{class} at {:?}", data.position);
+			assert!(xyz(data.direction).distance(axis) < 1e-5, "{class} on {} points along {:?}", FACES[face].0, data.direction);
+		}
+	}
+}
+
+/// SpotLight.Angle and SpotLight.Range define a "cone with a spherical base". For SurfaceLight.Angle and
+/// SurfaceLight.Range, "If parented to an attachment SurfaceLight is equivalent to a `Class.SpotLight`."
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SpotLight
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/SurfaceLight
+#[test]
+fn attached_lights_open_and_reach_from_the_inner_attachment() {
+	let views = Views::new();
+	let walls = [wall(Vec3::Z, 12.0)];
+	for class in ["SpotLight", "SurfaceLight"] {
+		let level = |face, angle, range, aside: f32| {
+			let scene = attached_light(class, face, angle, range, &walls);
+			wall_level(&views, &scene, Vec3::Z, 12.0, Vec3::X * aside)[0]
+		};
+		// Top points at the wall eight studs away. Bottom shines away from it.
+		assert!(level(1, 30.0, 12.0, 0.0) > 40.0, "{class} on axis");
+		assert_eq!(level(4, 30.0, 12.0, 0.0), 0.0, "{class} reversed");
+		// Four studs aside is 26.6 degrees off axis, between the two half angles.
+		assert_eq!(level(1, 30.0, 12.0, 4.0), 0.0, "{class} outside the narrow cone");
+		assert!(level(1, 90.0, 12.0, 4.0) > 0.0, "{class} inside the wider cone");
+		// Six studs aside is still in the wide cone, ten studs from the light at the same axial depth.
+		assert!(level(1, 90.0, 9.0, 0.0) > 0.0, "{class} eight studs away");
+		assert_eq!(level(1, 90.0, 9.0, 6.0), 0.0, "{class} ten studs away");
+		assert!(level(1, 90.0, 12.0, 6.0) > 0.0, "{class} with a longer range");
+	}
+}
+
 /// Light.Enabled: "If set to true, light will be emitted from the source object."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/Light
 #[test]
