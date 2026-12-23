@@ -83,6 +83,17 @@ pub struct ItemLod {
 fn distance_band(distance: f32) -> usize {
 	DISTANCE_BANDS.iter().filter(|edge| distance >= **edge).count()
 }
+
+/// The segments Roblox draws a Beam with from `eye`: all of them while its farther end is within 200 studs, then fewer,
+/// falling to a tenth at 920 studs, at least one (Studio 0.751 Scene Analysis, two triangles a segment: a 40-segment
+/// beam at 150, 200, 450, 600, 750, 825, 900 and 1,000 studs read 80, 78, 54, 38, 24, 16, 8 and 8 triangles, a
+/// 10-segment one at 300, 600 and 900 read 16, 8 and 2, zoom made no difference, and a beam running 600 studs off
+/// to the side took its far end's count).
+fn beam_segments(beam: &crate::scene::beams::Beam, eye: Vec3) -> u32 {
+	let far = eye.distance(Vec3::from(beam.attachment0.translation)).max(eye.distance(Vec3::from(beam.attachment1.translation)));
+	let share = ((1000.0 - far) / 800.0).clamp(0.1, 1.0);
+	((beam.segments.max(1) as f32 * share).floor() as u32).max(1)
+}
 /// Skinned meshes outside a Humanoid's model batch per cube of this many studs (cost-probes k2).
 const SKINNED_CELL: f32 = 128.0;
 /// Bones a FastCluster holds: a part takes one, each Bone under it one more (cost-probes m11, m12).
@@ -388,6 +399,8 @@ pub struct Analysis {
 	pub technology: u32,
 	pub quality: u32,
 	pub clouds: bool,
+	/// Whether Lighting holds an Atmosphere, which takes the sky's place: no Sky pass is counted.
+	pub atmosphere: bool,
 	pub sun: Vec3,
 	pub moon: Vec3,
 	/// The sun's and moon's angular sizes in degrees (0: not shown).
@@ -876,7 +889,11 @@ impl Analysis {
 				high = high.max(particle.position + Vec3::splat(particle.size));
 			}
 			let invisible = emitter.transparency.iter().all(|key| key.1 - key.2.abs() >= 1.0);
-			items.push(effect(Kind::Emitter, Pass::Transparent, 1, particles.len() as u32 * 2, ItemBase { bounds: (low, high), center: (low + high) * 0.5, path: emitter.path.clone() }, invisible, f32::INFINITY, false));
+			// sorted among the see-through things by where its parent (part or attachment) stands, not by its
+			// cloud (Studio 0.751: an emitter whose cloud drifted between two see-through sheets while its part
+			// stood behind them left them one draw, and one under an Attachment between them split them)
+			let center = Vec3::from(emitter.cframe.translation);
+			items.push(effect(Kind::Emitter, Pass::Transparent, 1, particles.len() as u32 * 2, ItemBase { bounds: (low, high), center, path: emitter.path.clone() }, invisible, f32::INFINITY, false));
 			emitter_items.insert(items.len() - 1, EmitterItem { emitter: emitter.clone(), particles, follow: emitter.follow.filter(|_| emitter.births.is_none()) });
 		}
 		for beam in &scene.beams {
@@ -1011,6 +1028,7 @@ impl Analysis {
 			technology,
 			quality,
 			clouds: environment.clouds.is_some(),
+			atmosphere: environment.atmosphere.is_some(),
 			sun: crate::render::environment::sun_direction(environment.clock_time, environment.geographic_latitude),
 			moon: crate::render::environment::moon_direction(environment.clock_time, environment.geographic_latitude),
 			// a place without a Sky draws Roblox's default one: sun 21 degrees, moon 11
@@ -1600,10 +1618,22 @@ impl Analysis {
 				culled.frustum += 1;
 				continue;
 			}
+			// Roblox draws only the particles whose middle is in front of the camera (Studio 0.751: emitters
+			// behind the camera whose particles drift forward counted those past its plane, 266 and 184 of
+			// 400 as their spread predicts; one 50 studs back with 56-stud particles none; to the sides of
+			// the view an emitter is kept or culled whole)
+			let in_front = (item.kind == Kind::Emitter)
+				.then(|| self.emitters.get(&index))
+				.flatten()
+				.map(|emitter| 2 * emitter.particles.iter().filter(|particle| (particle.position + offset - camera.eye).dot(look) > 0.0).count() as u64);
+			if in_front == Some(0) {
+				culled.frustum += 1;
+				continue;
+			}
 			// the particle pass takes every emitter in view, hidden or not (o1: emitters behind
 			// a wall lose their own draws, not the pass's)
 			if item.kind == Kind::Emitter {
-				particles_pass += item.triangles[0] as u64;
+				particles_pass += in_front.unwrap_or(item.triangles[0] as u64);
 			}
 			let distance = item.center.distance(camera.eye);
 			if distance > item.max_distance {
@@ -1626,6 +1656,8 @@ impl Analysis {
 				}
 			}
 			let (level, triangles) = item_level(item, camera.eye, camera.fov);
+			let beam = (item.kind == Kind::Beam).then(|| self.beams.get(&index)).flatten().map(|beam| 2 * u64::from(beam_segments(beam, camera.eye)));
+			let triangles = in_front.or(beam).unwrap_or(triangles);
 			if tested && !options.no_occlusion {
 				let group = tested_groups.entry(self.tested_groups[index].get_or_init(|| tested_group(&item.path)).as_str()).or_default();
 				group.0 += 1;
@@ -1796,9 +1828,13 @@ impl Analysis {
 		if particles_pass > 0 {
 			passes.entry(Pass::Particles).or_default().add(1, particles_pass);
 		}
-		let sky = sky(camera, aspect, self.sun, self.moon, self.celestial);
-		if sky.draws > 0 {
-			passes.entry(Pass::Sky).or_default().add(sky.draws, sky.triangles);
+		// (Studio 0.751 Scene Analysis: with any Atmosphere in Lighting no Sky pass, whatever its Density or
+		// Haze; without one, a skybox's three draws and a fourth looking up, with a Sky object or without)
+		if !self.atmosphere {
+			let sky = sky(camera, aspect, self.sun, self.moon, self.celestial);
+			if sky.draws > 0 {
+				passes.entry(Pass::Sky).or_default().add(sky.draws, sky.triangles);
+			}
 		}
 		// Terrain's Clouds: five cloud draws and a transparent one (x1)
 		if self.clouds {
@@ -2350,6 +2386,95 @@ mod tests {
 			model.child(holder, beam);
 			let view = view(&analyze(model).0);
 			assert_eq!(view.passes.get(&Pass::Transparent).copied().unwrap_or_default().draws, drawn, "CurveSize {curve}");
+		}
+	}
+
+	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.
+	fn along(ahead: f32, aside: f32) -> Vec3 {
+		let eye = Vec3::new(0.0, 60.0, 80.0);
+		eye - eye.normalize() * ahead + Vec3::X * aside
+	}
+
+	/// An emitter of `rate` particles a second living 2 s under `holder`, sent out its back face (+Z) at `speed`
+	/// (0: they stay where they appear).
+	fn particle_emitter(model: &mut ModelBuilder, holder: Ref, rate: f32, speed: f32) {
+		let emitter = InstanceBuilder::new("ParticleEmitter")
+			.with_property("Rate", rate)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0))
+			.with_property("Speed", rbx_dom_weak::types::NumberRange::new(speed, speed))
+			.with_property("EmissionDirection", Enum::from_u32(2));
+		model.child(holder, emitter);
+	}
+
+	#[test]
+	fn an_atmosphere_takes_the_skys_place() {
+		for (atmosphere, sky_draws) in [(false, true), (true, false)] {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			dom.insert(root, InstanceBuilder::new("Workspace").with_child(InstanceBuilder::new("Part")));
+			let lighting = dom.insert(root, InstanceBuilder::new("Lighting"));
+			if atmosphere {
+				dom.insert(lighting, InstanceBuilder::new("Atmosphere").with_property("Density", 0.0f32));
+			}
+			let document = crate::scene::load::Document::new(dom);
+			let scene = crate::scene::extract::extract(&document);
+			let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+			let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+			let view = view(&Analysis::new(&scene, &document, &assets, &CostOptions::default()));
+			assert_eq!(view.passes.get(&Pass::Sky).is_some_and(|sky| sky.draws > 0), sky_draws, "atmosphere {atmosphere}");
+		}
+	}
+
+	#[test]
+	fn particles_behind_the_camera_are_not_counted() {
+		// the particle pass of one emitter in a 40-stud box around a point `ahead` of the camera
+		let particles = |ahead: f32| {
+			let mut model = ModelBuilder::new("Cloud");
+			let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(along(ahead, 0.0)), transparency: 1.0, size: Vec3::splat(40.0), ..Default::default() });
+			particle_emitter(&mut model, holder, 100.0, 0.0);
+			let view = view(&analyze(model).0);
+			view.passes.get(&Pass::Particles).copied().unwrap_or_default().triangles
+		};
+		// all 200 particles in front; about half of them with the box centred on the camera; none behind it
+		assert_eq!(particles(60.0), 400);
+		let around = particles(0.0);
+		assert!((120..=280).contains(&around), "{around}");
+		assert_eq!(particles(-60.0), 0);
+	}
+
+	#[test]
+	fn a_beam_draws_fewer_segments_far_off() {
+		let mut model = ModelBuilder::new("Beams");
+		for distance in [100.0, 300.0, 600.0, 1500.0] {
+			let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(along(distance, 0.0)), transparency: 1.0, size: Vec3::ONE, ..Default::default() });
+			let a = model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(-Vec3::X))));
+			let b = model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::X))));
+			model.child(holder, InstanceBuilder::new("Beam").with_property("Attachment0", a).with_property("Attachment1", b).with_property("Segments", 10i32));
+		}
+		let view = view(&analyze(model).0);
+		// 10, 8, 4 and 1 segments of two triangles
+		assert_eq!(view.passes.get(&Pass::Transparent).copied().unwrap_or_default(), Count { draws: 4, triangles: 46 });
+	}
+
+	#[test]
+	fn an_emitter_sorts_by_its_parent() {
+		// two see-through sheets 40 and 80 studs ahead, an emitter's part 100 ahead whose particles drift back between
+		// the sheets: the emitter sorts behind both, and between them only when it hangs from an Attachment 60 ahead
+		for (attached, speed, sheet_draws) in [(false, 30.0, 1), (true, 0.0, 2)] {
+			let mut model = ModelBuilder::new("Sheets");
+			for (ahead, aside) in [(40.0, -3.0), (80.0, 3.0)] {
+				model.part(&PartSpec { cframe: Affine3A::from_translation(along(ahead, aside)), transparency: 0.5, size: Vec3::new(4.0, 4.0, 0.2), ..Default::default() });
+			}
+			let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(along(100.0, 0.0)), transparency: 1.0, size: Vec3::ONE, ..Default::default() });
+			let parent = if attached {
+				let offset = along(60.0, 0.0) - along(100.0, 0.0);
+				model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(offset))))
+			} else {
+				holder
+			};
+			particle_emitter(&mut model, parent, 40.0, speed);
+			let view = view(&analyze(model).0);
+			assert_eq!(opaque(&view).draws, sheet_draws, "attached {attached}");
 		}
 	}
 
