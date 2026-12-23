@@ -221,7 +221,7 @@ impl Scene {
 	/// "vp-metal-ladder" in a 0.747 client: a place without a MaterialService, Metal and DiamondPlate in a frame as
 	/// the pre-2022 set draws them, the world's alike).
 	pub fn take_materials(&mut self, materials: &Materials) {
-		for viewport in self.guis.iter_mut().flat_map(|gui| gui.viewports.iter_mut()) {
+		for viewport in self.guis.iter_mut().flat_map(|gui| gui.viewports.iter_mut()).filter(|viewport| viewport.has_world()) {
 			if viewport.scene.materials != *materials {
 				std::sync::Arc::make_mut(&mut viewport.scene).materials = materials.clone();
 			}

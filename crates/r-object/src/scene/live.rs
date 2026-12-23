@@ -529,7 +529,7 @@ impl Live {
 		}
 		if scene.guis.iter().any(|gui| {
 			!gui.local_files.is_empty()
-				|| gui.viewports.iter().any(|viewport| matches!(&viewport.kind, super::guis::ViewportKind::Framed(framed) if !framed.over_local_files.is_empty()))
+				|| gui.viewports.iter().any(|viewport| !viewport.over_local_files().is_empty())
 		}) {
 			return false;
 		}

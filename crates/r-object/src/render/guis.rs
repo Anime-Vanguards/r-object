@@ -467,6 +467,8 @@ struct WindowUniform {
 	colors: [[f32; 4]; GRADIENT_KEYS],
 	transparency: [[f32; 4]; GRADIENT_KEYS],
 	corner: [f32; 4],
+	/// An image's coordinates at its rect's corners (scene::guis::ImagePlace::uv).
+	image: [f32; 4],
 }
 
 /// The GUI pipelines: in the scene (per MSAA sample count) and over the finished image, each made the
@@ -478,6 +480,8 @@ pub struct GuiPipelines {
 	/// A window's world as the view sees it (group 2), and the group for a GUI without one.
 	window_layout: wgpu::BindGroupLayout,
 	window_sampler: wgpu::Sampler,
+	/// What an image is read with (scene::guis::Pictured): smooth and pixelated, each cut at its edge or repeated.
+	image_samplers: [wgpu::Sampler; 4],
 	no_window: wgpu::BindGroup,
 	/// A GUI texture of nothing (group 1): what draws over a framed ViewportFrame when nothing does
 	no_texture: wgpu::BindGroup,
@@ -536,6 +540,11 @@ impl GuiPipelines {
 		});
 		// the world is drawn at the view's size and read pixel for pixel: no mips, no anisotropy
 		let window_sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("gui window"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+		let image_samplers = [(false, false), (false, true), (true, false), (true, true)].map(|(pixelated, repeated)| {
+			let filter = if pixelated { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
+			let address = if repeated { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+			device.create_sampler(&wgpu::SamplerDescriptor { label: Some("gui image"), mag_filter: filter, min_filter: filter, mipmap_filter: filter, address_mode_u: address, address_mode_v: address, ..Default::default() })
+		});
 		// wgpu clears a new texture to zero: transparent, nothing opaque (a window drawn without its share)
 		let blank = device
 			.create_texture(&wgpu::TextureDescriptor {
@@ -597,7 +606,7 @@ impl GuiPipelines {
 				},
 			],
 		});
-		Self { layout, sampler, window_layout, window_sampler, no_window, no_texture, blank, module, pipeline_layout, scene: Default::default(), overlay: std::sync::OnceLock::new(), composite_layout, composite: std::sync::OnceLock::new(), premultiply: std::sync::OnceLock::new(), maker }
+		Self { layout, sampler, window_layout, window_sampler, image_samplers, no_window, no_texture, blank, module, pipeline_layout, scene: Default::default(), overlay: std::sync::OnceLock::new(), composite_layout, composite: std::sync::OnceLock::new(), premultiply: std::sync::OnceLock::new(), maker }
 	}
 
 	fn pipeline(&self, label: &str, entry: &str, samples: u32, format: wgpu::TextureFormat, depth: Option<wgpu::DepthStencilState>) -> wgpu::RenderPipeline {
@@ -917,6 +926,8 @@ struct FramedPlace {
 	plane: [f32; 3],
 	/// Its corners' radius in canvas fractions (scene::guis::Viewport::corner).
 	corner: [f32; 2],
+	/// The picture's coordinates at its rect's corners.
+	uv: [f32; 4],
 }
 
 impl FramedDraw {
@@ -937,11 +948,26 @@ impl FramedDraw {
 		let fit = (MAX_TEXTURE / shown.max(shown * width / tall)).min(1.0);
 		let rows = (shown * fit).round().clamp(FRAMED_MIN, MAX_TEXTURE);
 		let columns = (rows * width / tall).round().clamp(FRAMED_MIN, MAX_TEXTURE);
-		let plane = match &viewport.kind {
-			ViewportKind::Framed(crate::scene::guis::Framed { gradient: Some(gradient), .. }) => gradient.plane([width, tall]),
-			_ => [0.0; 3],
-		};
-		Some(FramedPlace { rect, size: (columns as u32, rows as u32), plane, corner: viewport.corner(placed, canvas) })
+		let plane = viewport.gradient().map_or([0.0; 3], |gradient| gradient.plane([width, tall]));
+		Some(FramedPlace { rect, size: (columns as u32, rows as u32), plane, corner: viewport.corner(placed, canvas), uv: [0.0, 0.0, 1.0, 1.0] })
+	}
+
+	/// Where its image, `size` pixels large, is drawn over the GUI's image `texture`: as [`FramedDraw::place`], in what of the
+	/// object's rect the image fills (scene::guis::Pictured::place).
+	fn place_image(&self, draw: &GuiDraw, viewport: &crate::scene::guis::Viewport, image: &crate::scene::guis::Pictured, texture: &GuiTexture, size: [f32; 2]) -> Option<FramedPlace> {
+		let canvas = draw.key.canvas();
+		let placed = viewport.placed(draw.key.inner(), draw.number(self.viewport).and_then(|number| laid(Some(texture), number)));
+		// (a client puts an unturned object's edges on the pixels of the scale it lays the GUI out at)
+		let grid = (viewport.rotation == 0.0).then(|| draw.key.glyph_scale().unwrap_or(texture.fit.scale));
+		let crate::scene::guis::ImagePlace { rect: drawn, uv } = image.place(placed.rect, placed.scale, size, grid)?;
+		let [x, y, width, height] = placed.rect;
+		// the gradient runs over the object, whatever of it the image fills
+		let plane = viewport.gradient().map_or([0.0; 3], |gradient| {
+			let [a, b, c] = gradient.plane([width, height]);
+			[a * drawn[2] / width, b * drawn[3] / height, c + a * (drawn[0] - x) / width + b * (drawn[1] - y) / height]
+		});
+		let rect = crate::scene::guis::Laid { rect: drawn, scale: placed.scale }.fractions(canvas);
+		Some(FramedPlace { rect, size: (size[0] as u32, size[1] as u32), plane, corner: viewport.corner(placed, canvas), uv })
 	}
 }
 
@@ -1034,12 +1060,12 @@ fn plan_framed(gui: &Gui, key: &GuiKey, shown: Shown) -> Vec<FramedDraw> {
 		.iter()
 		.enumerate()
 		.filter_map(|(index, viewport)| {
-			let ViewportKind::Framed(framed) = &viewport.kind else {
+			if viewport.kind == ViewportKind::Window {
 				return None;
-			};
-			let (over, over_snaps) = match framed.over.as_ref() {
+			}
+			let (over, over_snaps) = match viewport.over() {
 				Some((_, base_hash)) => {
-					let (stamped, snaps) = crate::scene::guis::stamp_gui_hash(*base_hash, &framed.over_local_files);
+					let (stamped, snaps) = crate::scene::guis::stamp_gui_hash(*base_hash, viewport.over_local_files());
 					(Some(GuiKey { content: stamped, ..*key }), Arc::from(snaps))
 				}
 				None => (None, Arc::from([])),
@@ -1516,9 +1542,11 @@ pub(super) struct Window {
 /// A framed ViewportFrame's picture, drawn by its own camera (given back once the view is drawn), and
 /// which of its draw's framed ViewportFrames it is.
 pub(super) struct Picture {
-	pub texture: wgpu::Texture,
+	pub texture: Option<wgpu::Texture>,
 	view: wgpu::TextureView,
 	framed: usize,
+	/// An image's own texture (scene::guis::Pictured), which stays loaded.
+	image: Option<Arc<super::resources::GpuTexture>>,
 }
 
 /// The worlds a GUI draw shows: its window's, and its framed ViewportFrames' pictures.
@@ -1550,7 +1578,7 @@ fn wanted<'a>(scene: &'a Scene, draws: &[&'a GuiDraw]) -> Members<'a> {
 		};
 		wanted.push((draw.key, gui, content, &draw.local_snaps));
 		for framed in &draw.framed {
-			if let (Some(key), Some(ViewportKind::Framed(crate::scene::guis::Framed { over: Some((content, _)), .. }))) = (framed.over, gui.viewports.get(framed.viewport).map(|viewport| &viewport.kind)) {
+			if let (Some(key), Some((content, _))) = (framed.over, gui.viewports.get(framed.viewport).and_then(crate::scene::guis::Viewport::over)) {
 				wanted.push((key, gui, content, &framed.over_snaps));
 			}
 		}
@@ -3008,8 +3036,18 @@ impl Renderer {
 				let Some(viewport) = gui.viewports.get(framed.viewport) else {
 					continue;
 				};
-				let ViewportKind::Framed(frame) = &viewport.kind else {
-					continue;
+				let frame = match &viewport.kind {
+					ViewportKind::Window => continue,
+					ViewportKind::Framed(frame) => frame,
+					ViewportKind::Image(image) => {
+						match self.effect_image(&image.image, super::TextureUse::Color) {
+							Ok(image) => worlds.entry(index).or_default().pictures.push(Picture { texture: None, view: image.view(), framed: at, image: Some(image) }),
+							// (one a window is still loading comes with a later frame)
+							Err(error) if error.is::<super::streaming::Pending>() => {}
+							Err(error) => warnings.push(format!("{}: an image not drawn ({error:#})", gui.path)),
+						}
+						continue;
+					}
 				};
 				let Some(place) = framed.place(draw, viewport, texture) else {
 					continue;
@@ -3039,7 +3077,7 @@ impl Renderer {
 						warnings.extend(stats.warnings);
 						if let Some(texture) = images.pop().and_then(|image| image.texture) {
 							let view = texture.create_view(&Default::default());
-							worlds.entry(index).or_default().pictures.push(Picture { texture, view, framed: at });
+							worlds.entry(index).or_default().pictures.push(Picture { texture: Some(texture), view, framed: at, image: None });
 						}
 					}
 					Err(error) => warnings.push(format!("{}: a ViewportFrame's world not drawn ({error:#})", gui.path)),
@@ -3143,14 +3181,14 @@ impl Renderer {
 			};
 			let own = quad(texture);
 			let place = QuadPlace::of(draw, texture);
-			let world_group = |label: &str, uniform: &WindowUniform, view: &wgpu::TextureView, share: Option<&wgpu::TextureView>| {
+			let world_group = |label: &str, uniform: &WindowUniform, view: &wgpu::TextureView, share: Option<&wgpu::TextureView>, sampler: &wgpu::Sampler| {
 				let buffer = lease.buffer("gui window", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(uniform));
 				self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
 					label: Some(label),
 					layout: &self.guis.window_layout,
 					entries: &[
 						wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-						wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.guis.window_sampler) },
+						wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
 						wgpu::BindGroupEntry { binding: 2, resource: buffer.as_entire_binding() },
 						wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(share.unwrap_or(&self.guis.blank)) },
 					],
@@ -3159,7 +3197,7 @@ impl Renderer {
 			let shown = worlds.get(&index);
 			let window = shown.and_then(|worlds| worlds.window.as_ref()).map(|window| {
 				let uniform = WindowUniform { rect: place.rect(window.rect), tint: window.tint, corner: place.corner(window.corner), ..Default::default() };
-				world_group("gui window", &uniform, &window.view, window.share_view.as_ref())
+				world_group("gui window", &uniform, &window.view, window.share_view.as_ref(), &self.guis.window_sampler)
 			});
 			// each framed ViewportFrame's picture with what draws over it, in the order the GUI draws them
 			let mut layers = Vec::new();
@@ -3169,7 +3207,14 @@ impl Renderer {
 					continue;
 				};
 				// (where render_worlds drew its picture for: the rect of its background in the GUI's image)
-				let Some(placed) = framed.place(draw, viewport, Some(texture.as_ref())) else {
+				let (placed, mode, sampler) = match (&viewport.kind, &picture.image) {
+					(ViewportKind::Image(image), Some(own)) => {
+						let repeated = matches!(image.fit, crate::scene::guis::ImageFit::Tile(_)) && image.part.is_none();
+						(framed.place_image(draw, viewport, image, texture, [own.width as f32, own.height as f32]), 2.0, &self.guis.image_samplers[usize::from(image.pixelated) * 2 + usize::from(repeated)])
+					}
+					_ => (framed.place(draw, viewport, Some(texture.as_ref())), 1.0, &self.guis.window_sampler),
+				};
+				let Some(placed) = placed else {
 					continue;
 				};
 				// what draws over it: its own image (a missing one, r-interface having failed, as nothing), on a quad of its own when
@@ -3183,9 +3228,9 @@ impl Renderer {
 				// its Rotation, and the quad's pixels per uv across over down (it turns in the canvas's pixels)
 				corner[2] = viewport.rotation.to_radians();
 				corner[3] = place.pixels_across_over_down(draw.key.canvas());
-				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [1.0, 0.0, 0.0, 0.0], corner, ..Default::default() };
-				if let ViewportKind::Framed(crate::scene::guis::Framed { gradient: Some(gradient), .. }) = &viewport.kind {
-					uniform.mode = [1.0, gradient.colors.len() as f32, gradient.transparency.len() as f32, 0.0];
+				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [mode, 0.0, 0.0, 0.0], corner, image: placed.uv, ..Default::default() };
+				if let Some(gradient) = viewport.gradient() {
+					uniform.mode = [mode, gradient.colors.len() as f32, gradient.transparency.len() as f32, 0.0];
 					for (slot, (time, color)) in uniform.colors.iter_mut().zip(&gradient.colors) {
 						*slot = [*time, color[0], color[1], color[2]];
 					}
@@ -3193,7 +3238,7 @@ impl Renderer {
 						*slot = [*time, *value, 0.0, 0.0];
 					}
 				}
-				layers.push((over, world_group("gui framed", &uniform, &picture.view, None), range));
+				layers.push((over, world_group("gui framed", &uniform, &picture.view, None, sampler), range));
 			}
 			out.push(ViewGui { texture: texture.clone(), window, layers, vertices: own, center: draw.center, sort_offset: draw.sort_offset, overlay: draw.overlay, screen: draw.screen });
 		}

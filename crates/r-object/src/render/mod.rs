@@ -5480,8 +5480,8 @@ impl Renderer {
 						self.give_back(share);
 					}
 				}
-				for picture in worlds.pictures {
-					self.give_back(picture.texture);
+				for texture in worlds.pictures.into_iter().filter_map(|picture| picture.texture) {
+					self.give_back(texture);
 				}
 			}
 			drop(view_lease);

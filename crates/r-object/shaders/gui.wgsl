@@ -16,7 +16,7 @@
 // this view's camera draws it, the view's size, with the share of each pixel an opaque surface of it
 // covers; a framed one's as its own camera draws it, the frame's proportions (mode.x 1). The frame's
 // rect in the quad's uv and the image's tint (ImageColor3, its opacity in w: 0 for a GUI that shows no
-// world); a framed one's UIGradient: t = plane.x · x + plane.y · y + plane.z over the frame (x, y its
+// world); an ImageLabel's image from its own texture (mode.x 2) is laid in as a framed one's picture; a framed one's UIGradient: t = plane.x · x + plane.y · y + plane.z over the frame (x, y its
 // fractions), mode.y colour keypoints (t, r, g, b) and mode.z transparency ones (t, value); corner.xy
 // its UICorner's radius in the quad's uv (0: square corners), corner.z a framed one's Rotation (radians,
 // clockwise) and corner.w the quad's pixels per uv across over those down
@@ -28,6 +28,8 @@ struct GuiWindow {
 	colors: array<vec4<f32>, 20>,
 	transparency: array<vec4<f32>, 20>,
 	corner: vec4<f32>,
+	// an image's coordinates at the rect's corners (mode.x 2)
+	image: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
 @group(2) @binding(1) var window_sampler: sampler;
@@ -228,6 +230,26 @@ fn inside_window(uv: vec2<f32>) -> bool {
 	return all(uv >= gui_window.rect.xy) && all(uv <= gui_window.rect.zw);
 }
 
+// An ImageLabel's image from its own texture (scene::guis::Pictured) under `texel`, what the GUI draws over it, at `place` in
+// the image's rect: a client reads it once, at the pixel's centre, with its mips (the level by the longer of the two steps
+// from pixel to pixel), its colour not weighted by its alpha, over those of the four samples the rect covers.
+fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
+	let dx = dpdx(place);
+	let dy = dpdy(place);
+	let samples = array<vec2<f32>, 4>(vec2<f32>(-2.0, -6.0), vec2<f32>(6.0, -2.0), vec2<f32>(-6.0, 2.0), vec2<f32>(2.0, 6.0));
+	var covered = 0.0;
+	for (var i = 0u; i < 4u; i++) {
+		let at = place + (dx * samples[i].x + dy * samples[i].y) / 16.0;
+		covered += select(0.0, 0.25, all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
+	}
+	let span = gui_window.image.zw - gui_window.image.xy;
+	let read = textureSampleGrad(window_texture, window_sampler, gui_window.image.xy + place * span, dx * span, dy * span);
+	let t = dot(gui_window.plane.xy, place) + gui_window.plane.z;
+	let coverage = read.a * gui_window.tint.a * gradient_opacity(t) * rounded * covered;
+	let picture = read.rgb * gui_window.tint.rgb * gradient_colour(t) * coverage;
+	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
+}
+
 // What the GUI draw shows at this pixel (premultiplied display colour, c · a), its image `texel` with
 // the world of its ViewportFrame, if it shows one.
 fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
@@ -253,6 +275,9 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		// UIGradient as an image (r-interface's ImageLabel)
 		let size = max(gui_window.rect.zw - gui_window.rect.xy, vec2<f32>(1e-6));
 		let place = (at - gui_window.rect.xy) / size;
+		if (gui_window.mode.x > 1.5) {
+			return gui_image(texel, place, rounded);
+		}
 		let inside = all(place >= vec2<f32>(0.0)) && all(place <= vec2<f32>(1.0));
 		let world = textureSampleLevel(window_texture, window_sampler, clamp(place, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 		let t = dot(gui_window.plane.xy, place) + gui_window.plane.z;
