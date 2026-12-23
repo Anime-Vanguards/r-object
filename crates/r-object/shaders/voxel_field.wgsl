@@ -2,13 +2,13 @@
 // each voxel of the field holds Σ over the lights of voxel_color · its 27 neighbours' fade / 27, the
 // blurred voxel `voxel_light` reads four of along each axis. Read trilinearly between two of them
 // (voxel_read.wgsl) it gives what `voxel_light`'s 64 voxels give, in one filtered sample a pixel
-// whatever the lights. Under LightingStyle Soft a SurfaceLight's voxels behind its face's plane hold
-// none of it, and a shadowed light's neighbours each keep their share of it past the parts round it
+// whatever the lights. Under LightingStyle Soft the chunks behind a SurfaceLight's face hold
+// none of it (`chunk_behind_face`), and a shadowed light's neighbours each keep their share of it past the parts round it
 // (render::voxel_field::visibility) before the blur.
 
 struct FieldInfo {
 	// the first voxel's index (voxel i's centre at 4i + 2 studs), w bit 1 with the lights' visibility, bit 2
-	// LightingStyle Soft (a SurfaceLight's voxels end at its face)
+	// LightingStyle Soft (the chunks behind a SurfaceLight's face hold none of it)
 	origin: vec4<i32>,
 	// voxels along x, y and z, w the lights
 	size: vec4<u32>,
@@ -44,9 +44,8 @@ fn kept(box: Seen, voxel: vec3<i32>) -> f32 {
 // border across X, one across Y and one across X and Z: the light lost on the floor off by 0.0028 to 0.0035 of the lamp's,
 // as away from the borders; 0.0044 with the neighbour's share past an upper side and a second one.)
 fn shares_of(voxel: vec3<i32>, at: vec3<i32>) -> vec3<i32> {
-	const CHUNK = vec3<u32>(5u, 4u, 5u);
-	let own = voxel >> CHUNK;
-	let other = (voxel + at) >> CHUNK;
+	let own = voxel >> VOXEL_CHUNK;
+	let other = (voxel + at) >> VOXEL_CHUNK;
 	let crossed = vec3<i32>(own != other);
 	let several = crossed.x + crossed.y + crossed.z > 1;
 	return voxel + select(at, vec3<i32>(0), (other < own) | ((other > own) & vec3<bool>(several)));
@@ -68,11 +67,7 @@ fn bake(@builtin(global_invocation_id) id: vec3<u32>) {
 		var nearest = light.position.xyz;
 		if (kind == 2u) {
 			let offset = centre - light.position.xyz;
-			// under Soft behind the face's plane none, though the voxels in front of it hold some
-			// (fixtures/lighting-style.luau "faces": faces of Angle 30 to 180 on a voxel's boundary leave the
-			// voxels behind them dark in a Roblox client, a face through voxels' centres the voxels it passes
-			// through lit; Studio's Realistic particles behind a face, light-particle-cones, take the blur)
-			if ((info.origin.w & 2) != 0 && dot(offset, light.direction.xyz) < 0.0) {
+			if ((info.origin.w & 2) != 0 && chunk_behind_face(light, voxel)) {
 				continue;
 			}
 			nearest += light.right.xyz * clamp(dot(offset, light.right.xyz), -light.right.w, light.right.w);

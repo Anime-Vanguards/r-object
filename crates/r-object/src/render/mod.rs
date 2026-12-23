@@ -13800,11 +13800,12 @@ mod lighting_style_tests {
 
 	/// Under Soft, a shadowed PointLight (Brightness 0.5, Range 16) at the centre of the voxel (0..4, 8..12, 0..4), a
 	/// 4-stud block filling the next voxel along -X or +X, a floor that casts nothing; and an unshadowed SurfaceLight
-	/// facing +X from a face on the voxels' boundary x = 0. fixtures/lighting-style.luau "visibility" and "faces" in a
+	/// facing +X from a face on the border x = 0 of the voxels' chunks. fixtures/lighting-style.luau "visibility" and "faces" in a
 	/// Roblox client: the floor behind the -X block keeps about half the light (0.50-0.59), behind the +X block all of
-	/// it; behind the face's plane the floor is dark (0 of 255 4 studs behind it, where the voxels' blur gave 92).
+	/// it; behind the face's plane the floor is dark (0 of 255 4 studs behind it, where the voxels' blur gave 92). Behind a face
+	/// in the middle of a chunk the blur's light is on the floor (studio-automation 3d-light/lane-voxel-faces, face4-180).
 	#[test]
-	fn soft_lighting_style_dims_shadowed_voxels_and_cuts_them_at_a_face() {
+	fn soft_lighting_style_dims_shadowed_voxels_and_ends_them_at_a_chunk_behind_a_face() {
 		let state = FixtureState::new("soft-visibility");
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
@@ -13850,6 +13851,16 @@ mod lighting_style_tests {
 		let (images, _) = renderer.render(&soft(model), &[view(-4.0, 0.0), view(2.0, 0.0)]).unwrap();
 		let (back, front) = (level(&images[0]), level(&images[1]));
 		assert!(front > 150.0 && back < 3.0, "behind the face's plane dark ({back}), in front lit ({front})");
+		// another in the middle of a chunk, 6 studs over a grey floor: 6 studs behind its plane, 2 behind and 2 in front
+		let mut model = ModelBuilder::new("Middle");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(34.0, 27.0, 34.0)), size: Vec3::new(60.0, 2.0, 60.0), color: [77; 3], material: 272, cast_shadow: false, ..Default::default() });
+		let carrier = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(35.9, 34.0, 34.0)), size: Vec3::new(0.2, 4.0, 4.0), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		model.child(carrier, rbx_dom_weak::InstanceBuilder::new("SurfaceLight").with_property("Face", rbx_dom_weak::types::Enum::from_u32(0)).with_property("Angle", 180.0f32).with_property("Range", 16.0f32).with_property("Brightness", 4.5f32));
+		let over = |x: f32| ViewRequest { camera: CameraSpec::LookAt { eye: [x, 68.0, 33.95], target: [x, 28.0, 34.0], fov: 0.5 }, ..view(0.0, 0.0) };
+		let (images, _) = renderer.render(&soft(model), &[over(30.0), over(34.0), over(38.0)]).unwrap();
+		let levels: Vec<f32> = images.iter().map(level).collect();
+		// (the recording's darkest level is 2; its lamps are 3 % weaker than r-object's, up to 3 levels)
+		assert!(levels.iter().zip([2.0f32, 61.7, 117.0]).all(|(level, recorded)| (level - recorded).abs() < 4.0), "6 and 2 studs behind a face in the middle of a chunk and 2 in front: {levels:?}");
 		drop(renderer);
 	}
 

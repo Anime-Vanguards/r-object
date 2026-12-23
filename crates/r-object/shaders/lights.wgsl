@@ -156,7 +156,7 @@ fn lights_from_voxels() -> bool {
 	return (frame.counts.w & 1u) != 0u;
 }
 
-// Whether the view's LightingStyle is Soft (frame.counts.w bit 2): a SurfaceLight's voxels behind its face's plane hold
+// Whether the view's LightingStyle is Soft (frame.counts.w bit 2): the chunks of voxels behind a SurfaceLight's face hold
 // none of it (`voxel_light`)
 fn soft_style() -> bool {
 	return (frame.counts.w & 2u) != 0u;

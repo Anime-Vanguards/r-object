@@ -259,7 +259,7 @@ impl Baker {
 	}
 
 	/// Records the bake of `extent` from the view's `lights` (`count` of them; what of each its voxels keep:
-	/// [`visibility`]; `soft`: LightingStyle Soft, a SurfaceLight's voxels end at its face) into a texture of this
+	/// [`visibility`]; `soft`: LightingStyle Soft, the chunks behind a SurfaceLight's face hold none of it) into a texture of this
 	/// render's.
 	#[allow(clippy::too_many_arguments)]
 	pub fn bake(&self, encoder: &mut wgpu::CommandEncoder, lease: &Lease, lights: &wgpu::Buffer, count: u32, visibility: Option<&Visibility>, soft: bool, extent: Extent, profile: &Profile) -> wgpu::TextureView {

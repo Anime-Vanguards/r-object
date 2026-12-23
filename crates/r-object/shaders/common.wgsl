@@ -243,8 +243,21 @@ fn voxel_weight(k: i32, t: f32) -> f32 {
 	return select(select(1.0, t, k == 3), 1.0 - t, k == 0);
 }
 
-// The light a local light's voxels give at `position` (scaled by the reader: VOXEL_LIGHT_*); `faces`: a
-// SurfaceLight's voxels behind its face's plane hold none of it (LightingStyle Soft: voxel_field.wgsl)
+// The voxels lie in chunks of 32 x 16 x 32 (as shifts)
+const VOXEL_CHUNK = vec3<u32>(5u, 4u, 5u);
+
+// Whether the whole chunk of `voxel` lies behind a SurfaceLight's face. Under LightingStyle Soft such a chunk takes nothing of the
+// light, and any other takes what the blur carries past the face: by faces in the middle of a chunk the voxels up to 4 studs behind
+// are lit as the blur has them (studio-automation 3d-light/lane-voxel-faces, 19 SurfaceLights of Angle 30 to 180, three of them
+// turned or facing down), by faces on a chunk's border they are dark (fixtures/lighting-style.luau "faces", in a Roblox client).
+fn chunk_behind_face(light: Light, voxel: vec3<i32>) -> bool {
+	let direction = light.direction.xyz;
+	let nearest = (voxel >> VOXEL_CHUNK) + select(vec3<i32>(0), vec3<i32>(1), direction > vec3<f32>(0.0));
+	return dot(vec3<f32>(nearest << VOXEL_CHUNK) * 4.0 - light.position.xyz, direction) < 0.02;
+}
+
+// The light a local light's voxels give at `position` (scaled by the reader: VOXEL_LIGHT_*); `faces`: the chunks
+// behind a SurfaceLight's face hold none of it (LightingStyle Soft, `chunk_behind_face`)
 fn voxel_light(light: Light, position: vec3<f32>, faces: bool) -> vec3<f32> {
 	let kind = u32(light.position.w);
 	var nearest = light.position.xyz;
@@ -259,13 +272,13 @@ fn voxel_light(light: Light, position: vec3<f32>, faces: bool) -> vec3<f32> {
 	let grid = (position - 2.0) * 0.25;
 	let base = floor(grid);
 	let t = grid - base;
-	// under Soft (`faces`) a SurfaceLight's blurred voxels behind its face's plane hold none of it
-	// (voxel_field.wgsl): of the eight read, bit c of `kept` the c-th (x, then y, then z)
+	// under Soft (`faces`) the chunks behind a SurfaceLight's face hold none of it: of the eight blurred voxels read, bit c of
+	// `kept` the c-th (x, then y, then z)
 	var kept = 255u;
 	if (kind == 2u && faces) {
 		for (var c = 0u; c < 8u; c++) {
-			let corner = vec3<f32>(f32(c & 1u), f32((c >> 1u) & 1u), f32(c >> 2u));
-			if (dot((base + corner) * 4.0 + 2.0 - light.position.xyz, light.direction.xyz) < 0.0) {
+			let corner = vec3<i32>(i32(c & 1u), i32((c >> 1u) & 1u), i32(c >> 2u));
+			if (chunk_behind_face(light, vec3<i32>(base) + corner)) {
 				kept &= ~(1u << c);
 			}
 		}
