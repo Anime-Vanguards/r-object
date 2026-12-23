@@ -3306,6 +3306,27 @@ mod tests {
 	}
 
 	#[test]
+	fn lifetime_ends_at_the_age_boundary_but_keeps_the_freezing_step() {
+		let visible = |lifetime: f32, age, lived| {
+			let e = ParticleEmitter { lifetime: (lifetime, lifetime), ..emitter() };
+			particle(&e, &e.cframe, e.size, Vec3::ZERO, age, lived, 0, &mut Rng::new(e.seed, 0)).is_some()
+		};
+
+		// fixtures/playback-timing.luau: a 60 Hz clock reaches a whole-frame Lifetime on the frame itself.
+		for (seconds, count) in [(2.4 / 60.0, 3), (3.0 / 60.0, 3), (0.0667, 4), (4.5 / 60.0, 5), (6.0 / 60.0, 6), (7.5 / 60.0, 8)] {
+			for index in 0..=count {
+				let age = index as f32 / 60.0;
+				assert_eq!(visible(seconds, age, age), index < count, "step {index}, lifetime {seconds}");
+			}
+		}
+		for step in [3.0f32, 6.0] {
+			let (age, lived) = ((step - 1.0) / 60.0, step / 60.0);
+			assert!(visible(lived, age, lived.next_up()));
+			assert!(!visible(lived, age, lived + 1.0 / 60.0));
+		}
+	}
+
+	#[test]
 	fn steady_state_holds_rate_times_lifetime() {
 		let emitter = ParticleEmitter { rate: 40.0, lifetime: (1.5, 1.5), ..emitter() };
 		let count = simulate(&emitter).len();
