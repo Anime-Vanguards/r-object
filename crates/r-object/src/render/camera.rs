@@ -319,8 +319,8 @@ impl CameraSpec {
 			CameraSpec::Orbit { yaw, pitch, distance, padding, target, fov } => {
 				let bounds = bounds.unwrap_or((Vec3::splat(-1.0), Vec3::splat(1.0)));
 				let center = target.map(Vec3::from).unwrap_or((bounds.0 + bounds.1) * 0.5);
-				let (direction, fitted) = orbit_fit(bounds, center, yaw, pitch, fov, padding, aspect);
-				let distance = distance.unwrap_or(fitted);
+				let direction = orbit_direction(yaw, pitch);
+				let distance = distance.unwrap_or_else(|| orbit_fit(bounds, center, direction, fov, padding, aspect));
 				look_at(center + direction * distance, center, fov, near_for(distance))
 			}
 		}
@@ -333,8 +333,8 @@ impl CameraSpec {
 		match *self {
 			CameraSpec::Orbit { yaw, pitch, distance, padding, target, fov } => {
 				let center = target.map(Vec3::from).unwrap_or((bounds.0 + bounds.1) * 0.5);
-				let (_, fitted) = orbit_fit(bounds, center, yaw, pitch, fov, padding, width as f32 / height.max(1) as f32);
-				CameraSpec::Orbit { yaw, pitch, distance: Some(distance.unwrap_or(fitted)), padding, target: Some(center.into()), fov }
+				let distance = distance.unwrap_or_else(|| orbit_fit(bounds, center, orbit_direction(yaw, pitch), fov, padding, width as f32 / height.max(1) as f32));
+				CameraSpec::Orbit { yaw, pitch, distance: Some(distance), padding, target: Some(center.into()), fov }
 			}
 			ref other => other.clone(),
 		}
@@ -346,25 +346,54 @@ fn world_of(c: &[f32; 12]) -> Affine3A {
 	Affine3A::from_cols(glam::Vec3A::new(c[3], c[6], c[9]), glam::Vec3A::new(c[4], c[7], c[10]), glam::Vec3A::new(c[5], c[8], c[11]), glam::Vec3A::new(c[0], c[1], c[2]))
 }
 
-/// An orbit's direction from its centre, and the distance that fits every corner of `(min, max)`
-/// into a view of `aspect`, keeping `padding` of the view free at the tightest edge.
-fn orbit_fit((min, max): (Vec3, Vec3), center: Vec3, yaw: f32, pitch: f32, fov: f32, padding: f32, aspect: f32) -> (Vec3, f32) {
+fn orbit_direction(yaw: f32, pitch: f32) -> Vec3 {
 	let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
-	let direction = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()).normalize();
-	let probe = look_at(center + direction, center, fov, 0.1);
+	Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()).normalize()
+}
+
+/// Fit at the origin first. Adding a one-stud offset to a distant centre can lose the yaw.
+fn orbit_fit((min, max): (Vec3, Vec3), center: Vec3, direction: Vec3, fov: f32, padding: f32, aspect: f32) -> f32 {
+	let probe = look_at(direction, Vec3::ZERO, fov, 0.1);
 	let right = Vec3::from(probe.world.matrix3.x_axis);
 	let up = Vec3::from(probe.world.matrix3.y_axis);
-	let tan_y = (fov.to_radians() * 0.5).tan() * (1.0 - padding.clamp(0.0, 0.9));
+	let limit = 1.0 - padding.clamp(0.0, 0.9);
+	let tan_y = (fov.to_radians() * 0.5).tan() * limit;
 	let tan_x = tan_y * aspect;
+	let point = |index: u32| Vec3::new(if index & 1 == 0 { min.x } else { max.x }, if index & 2 == 0 { min.y } else { max.y }, if index & 4 == 0 { min.z } else { max.z });
 	let mut needed: f32 = 0.0;
 	for index in 0..8 {
-		let corner = Vec3::new(if index & 1 == 0 { min.x } else { max.x }, if index & 2 == 0 { min.y } else { max.y }, if index & 4 == 0 { min.z } else { max.z }) - center;
+		let corner = point(index) - center;
 		let along = corner.dot(direction);
 		needed = needed.max(corner.dot(right).abs() / tan_x + along).max(corner.dot(up).abs() / tan_y + along);
 	}
 	// at least a twentieth of a stud off (the near plane is a hundredth): an effect a fifth of a stud
 	// across fills the view (an effect's black hole, which half a stud's floor left a dot)
-	(direction, needed.max(0.05))
+	let mut distance = needed.max(0.05);
+	// Check the rounded pose if the horizontal offset spans fewer than 256 world
+	// coordinate steps. Even losing just one axis changes roll.
+	let step = center.abs().max_element() * f32::EPSILON;
+	if step * 256.0 <= direction.x.abs().max(direction.z.abs()) * distance {
+		return distance;
+	}
+
+	// Moving the eye to fit a rounded pose can change the pose again. Keep a distance
+	// that actually fits and refine towards it. Check both the rendered matrix and the
+	// eye-relative rays, since large world translations can cancel in the matrix.
+	let mut low = 0.05;
+	let mut high = f32::INFINITY;
+	for _ in 0..10 {
+		let eye = center + direction * distance;
+		let camera = look_at(eye, center, fov, near_for(distance));
+		let clip = camera.view_projection(aspect);
+		let fits = |p: glam::Vec4| p.w >= camera.near && p.x.abs().max(p.y.abs()) <= limit * p.w;
+		if eye != center && (0..8).all(|i| fits(clip * point(i).extend(1.0)) && fits(clip * (point(i) - eye).extend(0.0))) {
+			high = distance;
+		} else {
+			low = distance;
+		}
+		distance = if high.is_finite() { low.midpoint(high) } else { (distance * 2.0).max(step) };
+	}
+	if high.is_finite() { high } else { distance }
 }
 
 fn near_for(distance: f32) -> f32 {
@@ -391,6 +420,82 @@ mod tests {
 		// framed once, it stands where it would for that box whatever the scene's own bounds
 		let framed = orbit.framing(bounds, 800, 600).place(Some((Vec3::splat(-100.0), Vec3::splat(100.0))), 800, 600);
 		assert!(fitted.eye.distance(framed.eye) < 1e-4, "{:?} against {:?}", fitted.eye, framed.eye);
+	}
+
+	#[test]
+	fn an_orbit_fits_the_box_even_when_a_one_stud_step_loses_its_yaw() {
+		for pitch in [89.9, -89.9] {
+			let orbit = CameraSpec::Orbit { yaw: 0.0, pitch, distance: None, padding: 0.125, target: None, fov: 90.0 };
+			for center in [Vec3::ZERO, Vec3::Z * 100_000.0] {
+				// Long in each direction, then small enough for the final eye to round to the vertical.
+				for half in [Vec3::new(1.0, 1.0, 16.0), Vec3::new(16.0, 1.0, 1.0), Vec3::new(0.5, 0.125, 0.125), Vec3::new(0.125, 0.125, 0.5)] {
+					let bounds = (center - half, center + half);
+					let camera = orbit.place(Some(bounds), 800, 400);
+					let clip = camera.view_projection(2.0);
+					let mut extent = 0.0f32;
+					for x in [-half.x, half.x] {
+						for y in [-half.y, half.y] {
+							for z in [-half.z, half.z] {
+								let point = clip.project_point3(center + Vec3::new(x, y, z));
+								extent = extent.max(point.x.abs()).max(point.y.abs());
+							}
+						}
+					}
+					assert!((extent - 0.875).abs() < 0.01, "{center:?} {half:?} at {pitch}: {extent}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn an_orbit_checks_the_placed_eye_when_rounding_changes_its_yaw() {
+		for (yaw, pitch, z, half, width) in [
+			(120.0, 89.99, 10_000.0, Vec3::new(16.0, 1.0, 1.0), 200),
+			(15.0, 89.9, 1_000_000.0, Vec3::new(8.0, 1.0, 0.125), 800),
+			(45.0, 89.9, 100_000.0, Vec3::new(8.0, 1.0, 0.125), 400),
+			(60.0, -89.9, 100_000.0, Vec3::new(8.0, 1.0, 0.125), 200),
+		] {
+			let center = Vec3::Z * z;
+			let bounds = (center - half, center + half);
+			let orbit = CameraSpec::Orbit { yaw, pitch, distance: None, padding: 0.08, target: None, fov: 70.0 };
+			let camera = orbit.place(Some(bounds), width, 400);
+			let framed = orbit.framing(bounds, width, 400).place(None, width, 400);
+			assert_eq!(camera.cframe_components(), framed.cframe_components());
+			let clip = camera.view_projection(width as f32 / 400.0);
+			let mut extent = 0.0f32;
+			for x in [-half.x, half.x] {
+				for y in [-half.y, half.y] {
+					for z in [-half.z, half.z] {
+						let p = clip * (center + Vec3::new(x, y, z)).extend(1.0);
+						assert!(p.w >= camera.near);
+						extent = extent.max(p.x.abs().max(p.y.abs()) / p.w);
+					}
+				}
+			}
+			assert!((extent - 0.92).abs() < 0.01, "{center:?} at {yaw}: {extent}");
+		}
+	}
+
+	#[test]
+	fn a_refit_that_restores_yaw_uses_the_closer_fitting_eye() {
+		let center = Vec3::Z * 100_000.0;
+		let half = Vec3::new(2.5, 0.125, 0.125);
+		let orbit = CameraSpec::Orbit { yaw: 0.0, pitch: 89.9, distance: None, padding: 0.08, target: None, fov: 70.0 };
+		let camera = orbit.place(Some((center - half, center + half)), 800, 400);
+		// At 2.3 studs the Z offset survives and the whole box fits. A vertical refit alone backs up to 4.
+		assert!(camera.eye.distance(center) <= 2.3);
+		let point = camera.view_projection(2.0).project_point3(center + half);
+		assert!(point.x.abs().max(point.y.abs()) <= 0.92);
+	}
+
+	#[test]
+	fn a_distant_fitted_orbit_moves_off_its_target() {
+		let center = Vec3::splat(1_000_000.0);
+		let bounds = Some((center, center));
+		let orbit = |distance| CameraSpec::Orbit { yaw: 45.0, pitch: 35.264, distance, padding: 0.08, target: None, fov: 70.0 };
+		let camera = orbit(None).place(bounds, 800, 400);
+		assert!(camera.depth(center) >= camera.near);
+		assert_eq!(orbit(Some(0.05)).place(bounds, 800, 400).eye, center);
 	}
 
 	fn components(spec: CameraSpec) -> [f32; 12] {
