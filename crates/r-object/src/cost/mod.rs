@@ -945,8 +945,12 @@ impl Analysis {
 			}
 		}
 
-		// Highlights: each draws its opaque parts again, a draw per batch at each depth (x1, v2)
+		// Highlights: each draws its opaque parts again, a draw per batch at each depth (x1, v2), one with neither
+		// a fill nor an outline nothing (Studio 0.751)
 		for (number, highlight) in scene.highlights.iter().enumerate() {
+			if highlight.fill_transparency >= 1.0 && highlight.outline_transparency >= 1.0 {
+				continue;
+			}
 			for &index in &highlight.parts {
 				let part = &scene.parts[index];
 				let base = part_labels[index].map(|label| labels.names[label as usize].clone()).unwrap_or_else(|| geometry_label(part));
@@ -2877,5 +2881,16 @@ mod tests {
 			warn_analysis.warnings
 		);
 		let _ = std::fs::remove_dir_all(&temp);
+	}
+
+	#[test]
+	fn a_highlight_with_neither_fill_nor_outline_draws_nothing() {
+		let drawn = |transparency: f32| {
+			let mut model = ModelBuilder::new("Highlights");
+			let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Highlight").with_property("FillTransparency", transparency).with_property("OutlineTransparency", transparency));
+			opaque(&view(&analyze(model).0))
+		};
+		assert_eq!((drawn(1.0), drawn(0.5)), (Count { draws: 1, triangles: 12 }, Count { draws: 2, triangles: 24 }));
 	}
 }
