@@ -438,7 +438,9 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		}
 		"SelectionSphere" => {
 			let radius = SPHERE_PER_SIDE * size.min_element() + SPHERE_ADDS;
-			let at = Affine3A::from_translation(frame.translation.into());
+			// (the mesh turns with the adornee: about highlight/selectionsphere's cube, 25 degrees round, the surface's pole shows round
+			// where it pokes out of the face it points at)
+			let at = frame;
 			// the surface, unlit: the sphere handle's mesh at half the adornee's smallest side, without what the outline adds. The outline writes no
 			// depth (render's `transparent`), so a see-through surface, drawn after it, shows over it though it lies behind, and an
 			// opaque one, drawn before, under it. About a 1.5-stud ball (the scene board's tricks/selsphere-*; an unmodified
