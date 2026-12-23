@@ -9998,6 +9998,20 @@ impl Renderer {
 				view_formats: &[],
 			})
 		});
+		// the depth the depth of field blurs by, where a pixel has more than one sample, and the one its near blur goes by
+		// (field_depth.wgsl)
+		let [field_depth, field_near_depth] = [depth_of_field.is_some(), depth_of_field.is_some_and(post::has_near_layer)].map(|wanted| {
+			(wanted && samples > 1).then(|| lease.scratch_view(&wgpu::TextureDescriptor {
+				label: Some("field depth"),
+				size: wgpu::Extent3d { width: render_width, height: render_height, depth_or_array_layers: 1 },
+				mip_level_count: 1,
+				sample_count: 1,
+				dimension: wgpu::TextureDimension::D2,
+				format: DEPTH_FORMAT,
+				usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+				view_formats: &[],
+			}))
+		});
 		let ao_targets = ao_on.then(|| ao::AoTargets::new(lease, render_width, render_height, ao_history, self.ao_keeps.load(std::sync::atomic::Ordering::Relaxed), self.mobile_fast));
 		// the opaque parts' depth taken from the occlusion's prepass where it draws them 4 samples a pixel at
 		// the view's size: each pixel's first sample, a part of a pixel off the middle the depth pass draws, so an edge can
@@ -10214,6 +10228,7 @@ impl Renderer {
 				if scene_depth_first.is_some() {
 					wanted.keys.push(Key::AoFirstSample);
 				}
+				wanted.keys.extend([(&field_depth, false), (&field_near_depth, true)].into_iter().filter_map(|(target, nearest)| target.as_ref().map(|_| Key::FieldDepth(nearest))));
 				wanted
 			};
 			// once the device has made every pipeline the scene's parts can draw with (all its parts' kinds, kept
@@ -10415,7 +10430,7 @@ impl Renderer {
 						Blended::Particles(draw) | Blended::Legacy(draw) => draw.center,
 						Blended::Gui(draw) => draw.center,
 					};
-					(post::far_blur_share(focus, camera.depth(center)) * post::FAR_STEPS as f32).round() as u8
+					(post::far_blur_share(focus, camera.depth(center) - camera.pull, height) * post::FAR_STEPS as f32).round() as u8
 				}).collect()
 			}
 			_ => Vec::new(),
@@ -10443,7 +10458,9 @@ impl Renderer {
 		let scene_view = match (depth_of_field, &scene_depth) {
 			(Some(focus), Some(scene_depth)) => {
 				let late: Vec<(f32, &wgpu::TextureView)> = late_layers.iter().map(|(step, _, layer)| (*step as f32 / post::FAR_STEPS as f32, layer)).collect();
-				let index = dof_passes.depth_of_field(lease, &lit_view, scene_depth, (render_width, render_height), focus, camera.near, &self.defaults.no_bloom, &late);
+				let up = (camera.fov.to_radians() * 0.5).tan();
+				let view = post::FieldView { near_plane: camera.near, pull: camera.pull, tangents: [up * width as f32 / height as f32, up], supersample };
+				let index = dof_passes.depth_of_field(lease, &lit_view, field_depth.as_ref().unwrap_or(scene_depth), field_near_depth.as_ref().unwrap_or(scene_depth), (render_width, render_height), focus, view, &self.defaults.no_bloom, &late);
 				dof_passes.view(index).clone()
 			}
 			_ => lit_view.clone(),
@@ -11158,6 +11175,26 @@ impl Renderer {
 			}
 		}
 		spans.mark("main pass");
+		// (the depth of field always has a layer of what blends, so the main pass kept its depth, before any Glass)
+		for (target, nearest) in [(&field_depth, false), (&field_near_depth, true)] {
+			let (Some(target), Some(single)) = (target, &scene_depth) else { continue };
+			let (layout, pipeline) = self.pipelines.field_depth(nearest);
+			let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("field depth"),
+				layout,
+				entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth_view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(single) }],
+			});
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("field depth"),
+				color_attachments: &[],
+				depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: target, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+				timestamp_writes: profile.pass("field depth"),
+				occlusion_query_set: None,
+			});
+			pass.set_pipeline(pipeline);
+			pass.set_bind_group(0, &group, &[]);
+			pass.draw(0..3, 0..1);
+		}
 		// a window's world: the share of each pixel's samples its opaque parts cover (opaque_share.wgsl),
 		// kept with the image
 		let share_texture = opaque_share.then(|| {

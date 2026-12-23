@@ -511,7 +511,7 @@ fn recorded_bloomeffect_enabled_false() {
 /// studs away, 2 % of its depth into the white side; board 110 studs away, 0.6 % of its depth into the white side; board
 /// 110 studs away, 0.6 % of its depth into the dark side; board 110 studs away, 2 % of its depth into the dark side.
 /// Recording: 3d-light/audit-depthoffieldeffect-depthoffieldeffect-focusdistance-10/2026-12-17-233306-5c5bac (repeat 1).
-#[ignore = "known failing: 3 of 24 points differ: [-1.792, 0, -28]: [45.0, 45.0, 45.0], Studio [42.2, 42.2, 42.2]; [3.04, 0, -40]: [61.0, 61.0, 61.0], Studio [46.0, 46.0, 46.0]; [12.96, 0, -60]: [81.2, 81.2, 81.2], Studio [65.5, 65.5, 65.5]"]
+#[ignore = "known failing: 1 of 24 points differ: [12.96, 0, -60]: [62.5, 62.5, 62.5], Studio [65.5, 65.5, 65.5]"]
 #[test]
 fn recorded_depthoffieldeffect_focusdistance_10() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", Color3::new(1.0, 1.0, 1.0).into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];

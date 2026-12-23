@@ -34,6 +34,7 @@ const RESOLVE: &str = include_str!("../../shaders/resolve.wgsl");
 const BLOOM: &str = include_str!("../../shaders/bloom.wgsl");
 const AO: &str = include_str!("../../shaders/ao.wgsl");
 const OPAQUE_SHARE: &str = include_str!("../../shaders/opaque_share.wgsl");
+const FIELD_DEPTH: &str = include_str!("../../shaders/field_depth.wgsl");
 /// A window's world's opaque share (`ViewImage::opaque_share`)
 pub const OPAQUE_SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
@@ -140,6 +141,9 @@ pub enum Key {
 	/// A window's world (ViewRequest::opaque_share): the share of each pixel's samples an opaque
 	/// surface covers, from its depth (a multisampled depth's?)
 	OpaqueShare(bool),
+	/// The depth DepthOfFieldEffect blurs each pixel by: the farthest of its samples, or for the near blur the nearest
+	/// (field_depth.wgsl)
+	FieldDepth(bool),
 	/// The parts, per MSAA sample count: (samples, double-sided parts'?)
 	Opaque(u32, bool),
 	/// Lean opaque PBR + Neon pipeline for mobile GPUs (`fs_opaque_simple`).
@@ -167,7 +171,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 97;
+	const COUNT: usize = 99;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -247,6 +251,7 @@ impl Key {
 			Key::BloomExtractFast => 93,
 			Key::BloomDownFast => 94,
 			Key::SunMomentsArray => 96,
+			Key::FieldDepth(nearest) => 97 + nearest as usize,
 		}
 	}
 
@@ -280,7 +285,7 @@ impl Key {
 			Key::ResolveOpaque,
 		];
 		for flag in [false, true] {
-			keys.extend([Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
+			keys.extend([Key::FieldDepth(flag), Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
 			for samples in SAMPLE_COUNTS {
 				keys.extend([Key::Opaque(samples, flag), Key::OpaqueSimple(samples, flag), Key::Transparent(samples, flag), Key::OnTop(samples, flag), Key::Glass(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
 			}
@@ -303,6 +308,7 @@ enum Module {
 	Ao,
 	SunBlur,
 	OpaqueShare,
+	FieldDepth,
 }
 
 /// What a view is about to draw with, for [`Pipelines::ensure`].
@@ -414,6 +420,8 @@ pub struct Pipelines {
 	pub residency_layout: wgpu::BindGroupLayout,
 	/// A window's world's opaque share (`Key::OpaqueShare`): its depth, single-sampled and multisampled
 	opaque_share_layouts: [wgpu::BindGroupLayout; 2],
+	/// The depth of field's depth (`Key::FieldDepth`): the samples' and the single-sampled one
+	field_depth_layout: wgpu::BindGroupLayout,
 	/// The frame's bind group alone (the shadow passes' layout)
 	shadow_pipeline_layout: wgpu::PipelineLayout,
 	/// The frame's and a material's bind groups
@@ -430,7 +438,7 @@ pub struct Pipelines {
 	bloom_fast_pipeline_layout: wgpu::PipelineLayout,
 	ao_resolve_pipeline_layout: wgpu::PipelineLayout,
 	ao_pipeline_layout: wgpu::PipelineLayout,
-	modules: [OnceLock<wgpu::ShaderModule>; 8],
+	modules: [OnceLock<wgpu::ShaderModule>; 9],
 	pipelines: [OnceLock<wgpu::RenderPipeline>; Key::COUNT],
 	/// Lazy bindless mesh pipelines (indexed by `sample_index * 2 + double_sided`).
 	opaque_bindless: [OnceLock<wgpu::RenderPipeline>; SAMPLE_COUNTS.len() * 2],
@@ -740,6 +748,15 @@ impl Pipelines {
 				}],
 			})
 		});
+		let field_depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+			label: Some("field depth"),
+			entries: &[(unfiltered, true), (wgpu::TextureSampleType::Depth, false)].map(|(sample_type, multisampled)| wgpu::BindGroupLayoutEntry {
+				binding: !multisampled as u32,
+				visibility: wgpu::ShaderStages::FRAGMENT,
+				ty: wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled },
+				count: None,
+			}),
+		});
 		let bloom_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
 			label: Some("bloom"),
 			bind_group_layouts: &[&bloom_layout],
@@ -776,6 +793,7 @@ impl Pipelines {
 			residency_material_layout,
 			residency_layout,
 			opaque_share_layouts,
+			field_depth_layout,
 			shadow_pipeline_layout: shadow_layout,
 			mesh_pipeline_layout: mesh_layout,
 			bindless_material_layout,
@@ -844,6 +862,7 @@ impl Pipelines {
 				Module::Ao => ("ao", format!("{}\n{}\n{}", common(), fullscreen(), shader_source("ao.wgsl", AO))),
 				Module::SunBlur => ("sun blur", format!("{}\n{}", fullscreen(), shader_source("shadow_blur.wgsl", SHADOW_BLUR))),
 				Module::OpaqueShare => ("opaque share", format!("{}\n{}", fullscreen(), shader_source("opaque_share.wgsl", OPAQUE_SHARE))),
+				Module::FieldDepth => ("field depth", format!("{}\n{}", fullscreen(), shader_source("field_depth.wgsl", FIELD_DEPTH))),
 			};
 			self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
 		})
@@ -951,6 +970,7 @@ impl Pipelines {
 			Key::AoPrepassSamples(double_sided) => self.ao_prepass_pipeline(cull(double_sided), &self.shadow_pipeline_layout, "fs_ao_prepass_samples", AO_SAMPLES),
 			Key::AoPrepassCoverageSamples(double_sided) => self.ao_prepass_pipeline(cull(double_sided), &self.mesh_pipeline_layout, "fs_ao_prepass_coverage_samples", AO_SAMPLES),
 			Key::OpaqueShare(multisampled) => self.opaque_share_pipeline(multisampled),
+			Key::FieldDepth(nearest) => self.field_depth_pipeline(nearest),
 			Key::Opaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque", cull(double_sided), None, true, all),
 			Key::OpaqueSimple(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque_simple", cull(double_sided), None, true, all),
 			Key::OnTop(samples, double_sided) => self.mesh_pipeline(samples, ON_TOP, cull(double_sided), Some(premultiplied), false, all),
@@ -1261,12 +1281,20 @@ impl Pipelines {
 		})
 	}
 
-	/// Depth alone, every pixel written whatever it held (`fs_ao_first_sample` over the resolve's bindings)
+	/// Depth alone, every pixel written whatever it held (`fs_ao_first_sample` over the resolve's bindings, `fs_field_depth`)
 	fn ao_first_sample_pipeline(&self) -> wgpu::RenderPipeline {
-		let module = self.module(Module::Ao);
+		self.depth_copy_pipeline(self.module(Module::Ao), "fs_ao_first_sample", &self.ao_resolve_pipeline_layout)
+	}
+
+	fn field_depth_pipeline(&self, nearest: bool) -> wgpu::RenderPipeline {
+		let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("field depth"), bind_group_layouts: &[&self.field_depth_layout], push_constant_ranges: &[] });
+		self.depth_copy_pipeline(self.module(Module::FieldDepth), if nearest { "fs_field_near_depth" } else { "fs_field_depth" }, &layout)
+	}
+
+	fn depth_copy_pipeline(&self, module: &wgpu::ShaderModule, entry: &str, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-			label: Some("fs_ao_first_sample"),
-			layout: Some(&self.ao_resolve_pipeline_layout),
+			label: Some(entry),
+			layout: Some(layout),
 			vertex: wgpu::VertexState { module, entry_point: Some("vs_fullscreen"), buffers: &[], compilation_options: Default::default() },
 			primitive: Default::default(),
 			depth_stencil: Some(wgpu::DepthStencilState {
@@ -1277,7 +1305,7 @@ impl Pipelines {
 				bias: Default::default(),
 			}),
 			multisample: Default::default(),
-			fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_ao_first_sample"), targets: &[], compilation_options: Default::default() }),
+			fragment: Some(wgpu::FragmentState { module, entry_point: Some(entry), targets: &[], compilation_options: Default::default() }),
 			multiview: None,
 			cache: self.cache.as_ref(),
 		})
@@ -1301,6 +1329,11 @@ impl Pipelines {
 			multiview: None,
 			cache: self.cache.as_ref(),
 		})
+	}
+
+	/// The depth of field's depth, or its near blur's: its bindings' layout and its pipeline.
+	pub fn field_depth(&self, nearest: bool) -> (&wgpu::BindGroupLayout, &wgpu::RenderPipeline) {
+		(&self.field_depth_layout, self.get(Key::FieldDepth(nearest)))
 	}
 
 	/// A window's world's opaque share: its depth's layout and its pipeline, for a single-sampled depth

@@ -20,6 +20,7 @@ pub const SHADERS: &[(&str, &str)] = &[
 	("common.wgsl", include_str!("../../shaders/common.wgsl")),
 	("cull_indirect.wgsl", include_str!("../../shaders/cull_indirect.wgsl")),
 	("effect_occlude.wgsl", include_str!("../../shaders/effect_occlude.wgsl")),
+	("field_depth.wgsl", include_str!("../../shaders/field_depth.wgsl")),
 	("fullscreen.wgsl", include_str!("../../shaders/fullscreen.wgsl")),
 	("gui.wgsl", include_str!("../../shaders/gui.wgsl")),
 	("gui_composite.wgsl", include_str!("../../shaders/gui_composite.wgsl")),

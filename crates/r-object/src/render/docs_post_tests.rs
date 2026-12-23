@@ -530,7 +530,8 @@ fn defocus(views: &Views, height: u32, distance: f32, near: f32, far: f32) -> f3
 #[test]
 fn far_intensity_blurs_past_the_focus() {
 	let views = Views::new();
-	let far = [0.0, 0.4, 1.0].map(|intensity| defocus(&views, 180, 400.0, 0.0, intensity));
+	// tall enough that what the intensity adds spreads past the blur that every intensity over 0.21 has
+	let far = [0.0, 0.4, 1.0].map(|intensity| defocus(&views, 558, 400.0, 0.0, intensity));
 	assert!(far[0] <= 1.0 && far[1] > 3.0 && far[2] > far[1] + 3.0, "400 studs off: {far:?}");
 	assert!(defocus(&views, 180, 8.0, 0.0, 1.0) <= 1.0, "nothing nearer than the focus: {}", defocus(&views, 180, 8.0, 0.0, 1.0));
 	assert!(defocus(&views, 180, 60.0, 0.0, 1.0) <= 1.0, "nor in it");
