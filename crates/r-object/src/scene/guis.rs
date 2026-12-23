@@ -189,13 +189,13 @@ pub enum ViewportKind {
 	/// BillboardGui behind them, eyes and smoke over it; a ScreenGui's frame over the whole screen whose
 	/// camera follows the player's).
 	Framed(Framed),
-	/// An ImageLabel's or ImageButton's image on a SurfaceGui, drawn from its own texture ([`Pictured`]).
+	/// An ImageLabel's or ImageButton's image on a SurfaceGui or BillboardGui, drawn from its own texture ([`Pictured`]).
 	Image(Pictured),
-	/// A Frame's or TextLabel's background on a SurfaceGui, with its border's UIStroke ([`Shaped`]).
+	/// A Frame's or TextLabel's background on a SurfaceGui or BillboardGui, with its border's UIStroke ([`Shaped`]).
 	Shape(Shaped),
 }
 
-/// A background on a SurfaceGui that is drawn as the shape it is and not read out of an image of the GUI: its colour and opacity
+/// A background on a SurfaceGui or BillboardGui that is drawn as the shape it is and not read out of an image of the GUI: its colour and opacity
 /// are the [`Viewport::tint`], its corners and turn the Viewport's. A Roblox client draws a GUI in the world by the rules it draws
 /// one on the screen by, with the scene's four samples a pixel for what is geometry there and one reading at the pixel's centre for
 /// what is shaded: the rect (or a stroke's box and hole) covers samples, and a UICorner's soft edge is one opacity a pixel
@@ -223,7 +223,7 @@ pub struct Stroke {
 	pub thickness: f32,
 }
 
-/// The image of an ImageLabel or ImageButton on a SurfaceGui. A Roblox client draws it as geometry with the image's own
+/// The image of an ImageLabel or ImageButton on a SurfaceGui or BillboardGui. A Roblox client draws it as geometry with the image's own
 /// texture, read once at each pixel's centre with its mips (trilinear, the level by the axis that shrinks most, no
 /// anisotropy): on the scene board's head-on panels a client's pixels are that read within one level of 255 (0.751 client,
 /// sim/refs-gui image-color-tint, 0.07 rms), where an image of the whole GUI, read again as the view shows it, was up to 20 off.
@@ -2550,7 +2550,7 @@ const PICTURES_UNDER_CONTENT: usize = 4;
 /// How many images and shapes of one SurfaceGui are drawn apart, each a quad over the GUI's.
 const PICTURES: usize = 64;
 
-/// The images of a SurfaceGui without ViewportFrames that are drawn from their own textures ([`Pictured`]) and its backgrounds that
+/// The images of a SurfaceGui or BillboardGui without ViewportFrames that are drawn from their own textures ([`Pictured`]) and its backgrounds that
 /// are drawn as shapes ([`Shaped`]), in the order the GUI draws them. r-interface keeps the ones whose shape is not a rect of the
 /// canvas or not theirs alone: 9-slices, and what a CanvasGroup, a ScrollingFrame, a clipping or a turned object holds.
 /// With `strokes_apart` what lies over them is without its TextStroke ([`text_stroke`]). Also how many of the first have everything
@@ -2652,7 +2652,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 
 /// A Frame's or TextLabel's background when it is drawn as a shape of its own, with its colour and opacity: a rounded or a turned
 /// one, one with a stroke round it, and with `plain` a square one. `None` when it draws none or r-interface draws it: one with a
-/// gradient, a shadow, a BorderSizePixel, corners of more than one radius, or a stroke of another kind than Roblox's default round
+/// gradient of another kind than a plain linear one or with a stroke, a shadow, a BorderSizePixel, corners of more than one radius, or a stroke of another kind than Roblox's default round
 /// a square one.
 fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, [f32; 4])> {
 	if !matches!(item.class.as_str(), "Frame" | "TextLabel") || props::enum_value(item, "Style", 0) != 0 || props::bool(item, "ClipsDescendants", false) {
@@ -3206,10 +3206,16 @@ fn read_inner(
 	// through the frame's own camera (a portal arm drawn over the screen by a camera that follows the
 	// player's)
 	let (mut viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
-	let panel = frames.reached.is_empty() && matches!(kind, GuiKind::Surface(_));
+	// (a BillboardGui whose image is kept as it changes size, [`Gui::scale_invariant`], stays one image)
+	let panel = frames.reached.is_empty()
+		&& match &kind {
+			GuiKind::Surface(_) => true,
+			GuiKind::Billboard(billboard) => !(clips && billboard.size[1] == 0.0 && billboard.size[3] == 0.0 && analyze_gui_2d(&document.dom, referent, false, true).1),
+			_ => false,
+		};
 	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
 	let mut under = 0;
-	let mut text_stroke = panel.then(|| text_stroke(&document.dom, referent, z_index_behavior == 0)).flatten();
+	let mut text_stroke = (panel && matches!(kind, GuiKind::Surface(_))).then(|| text_stroke(&document.dom, referent, z_index_behavior == 0)).flatten();
 	let read = loop {
 		if panel {
 			(viewports, under) = pictures(document, referent, z_index_behavior == 0, text_stroke.is_some(), warnings);
@@ -3366,8 +3372,8 @@ mod tests {
 		assert_eq!(found.len(), 1);
 		assert_eq!((found[0].image.as_str(), found[0].fit, found[0].part, found[0].pixelated), ("rbxasset://textures/a.png", super::ImageFit::Stretch, None, false));
 		assert!(found[0].over.is_none());
-		// what r-interface keeps: a billboard's, a 9-slice, no image, one that shows nothing
-		assert!(one("BillboardGui", a()).is_empty());
+		assert_eq!(one("BillboardGui", a()).len(), 1);
+		// what r-interface keeps: a 9-slice, no image, one that shows nothing
 		assert!(one("SurfaceGui", a().with_property("ScaleType", Enum::from_u32(1))).is_empty());
 		assert!(one("SurfaceGui", InstanceBuilder::new("ImageLabel")).is_empty());
 		assert!(one("SurfaceGui", a().with_property("ImageTransparency", 1.0f32)).is_empty());
@@ -3441,6 +3447,25 @@ mod tests {
 		(scene.guis[0].under, scene.guis[0].viewports.iter().map(|viewport| viewport.over().map(|over| over.1)).collect())
 	}
 
+	#[test]
+	fn a_billboard_guis_images_are_drawn_from_their_own_textures_unless_it_keeps_one_image_at_any_size() {
+		let read = |clips: bool, size: UDim2, label: InstanceBuilder| {
+			let mut model = ModelBuilder::new("Sign");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("BillboardGui").with_property("Size", size).with_property("ClipsDescendants", clips));
+			let label = label.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0))).with_property("BackgroundTransparency", 1.0f32);
+			model.child(gui, label);
+			let scene = extract(model);
+			(scene.guis[0].viewports.len(), scene.guis[0].scale_invariant)
+		};
+		let studs = UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0));
+		let a = || image_label("rbxasset://textures/a.png");
+		assert_eq!(read(false, studs, a()), (1, false));
+		// clipped and sized in studs alone, its image is reused as it comes nearer
+		assert_eq!(read(true, studs, a()), (0, true));
+		assert_eq!(read(true, UDim2::new(UDim::new(4.0, 10), UDim::new(2.0, 0)), a()), (1, false));
+	}
+
 	/// The shapes of a SurfaceGui that `fill` puts its objects in ([`super::Shaped`]), with the text its own image holds.
 	fn shapes(fill: impl FnOnce(&mut ModelBuilder, rbx_dom_weak::types::Ref)) -> (Vec<(super::Shaped, [f32; 4])>, Option<TextPanel>) {
 		let mut model = ModelBuilder::new("Sign");
@@ -3477,6 +3502,7 @@ mod tests {
 		let gradient = || InstanceBuilder::new("UIGradient");
 		let (shape, _) = one(frame(), vec![gradient()]).unwrap();
 		assert!(shape.gradient.is_some());
+		assert!(one(frame(), vec![corner(), gradient()]).is_some_and(|(shape, _)| shape.gradient.is_some()));
 		assert!(one(frame(), vec![gradient().with_property("TileMode", Enum::from_u32(1))]).is_none());
 		assert!(one(frame(), vec![gradient(), stroke()]).is_none());
 		let (shape, _) = one(frame().with_property("BackgroundTransparency", 1.0f32), vec![stroke()]).unwrap();
@@ -3485,7 +3511,6 @@ mod tests {
 		assert!(one(frame().with_property("Rotation", 90.0f32), vec![]).is_none());
 		assert!(one(frame().with_property("BackgroundTransparency", 1.0f32), vec![corner()]).is_none());
 		assert!(one(frame().with_property("BorderSizePixel", 1i32), vec![corner()]).is_none());
-		assert!(one(frame(), vec![corner(), InstanceBuilder::new("UIGradient")]).is_none());
 		assert!(one(frame(), vec![corner(), stroke()]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("LineJoinMode", Enum::from_u32(2))]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("Enabled", false)]).is_none());
