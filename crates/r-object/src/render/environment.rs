@@ -578,6 +578,12 @@ const SUN_STRENGTH: [(f32, [f32; 3]); 31] = [
 	(18.7, [0.020, 0.020, 0.020]),
 	(18.75, [0.020, 0.020, 0.020]),
 ];
+/// The sun's light by day on a white surface facing it, over Brightness: [`SUN_STRENGTH`] counts in it. Measured on the open sunlit
+/// SmoothPlastic floors of 299 scenes of the scene board (Studio 0.751, quality 21; floors in full shadow need none of it, and with
+/// it the median scene is within 0.0002 of Studio's light in every colour); 131 scenes from 6.6 to 17.5 o'clock ask for the same
+/// share of their sun's light at every hour, and the hinge and motor pins of surfaces/*-front-close, which show the sun alone, for
+/// 1.0065 and 1.0047 in red and green.
+const SUN_BY_DAY: Vec3 = Vec3::new(1.0075, 1.004, 1.0025);
 /// The moon's strength by ClockTime from 19.375 to 4.625 (hours past 19.375; 24 + the morning
 /// hours): it follows the time, not the moon's height, the evening a little brighter than the
 /// morning (light-night, light-night-twilight: white floors and walls over r-object's; at midnight
@@ -641,7 +647,7 @@ pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) 
 	let sun = sun_direction(clock_time, latitude_degrees);
 	let direction = if sun.y < SUN_LIGHTS_DOWN_TO { moon_direction(clock_time, latitude_degrees) } else { sun };
 	if (5.25..18.75).contains(&hours) {
-		return DirectLight { direction, strength: table3(&SUN_STRENGTH, hours).max(night_sky) };
+		return DirectLight { direction, strength: (table3(&SUN_STRENGTH, hours) * SUN_BY_DAY).max(night_sky) };
 	}
 	let since = if hours < 12.0 { hours + 24.0 } else { hours };
 	if MOON_HOURS.contains(&since) {
@@ -1348,7 +1354,7 @@ mod tests {
 		for (clock, latitude) in [(12.0, -90.0), (10.0, -90.0)] {
 			let light = light(clock, latitude);
 			assert_eq!(light.direction, moon_direction(clock, latitude), "{clock} o'clock, {latitude}");
-			assert!(light.direction.y > 0.3 && light.strength == Vec3::ONE, "{clock} o'clock, {latitude}: {light:?}");
+			assert!(light.direction.y > 0.3 && light.strength == SUN_BY_DAY, "{clock} o'clock, {latitude}: {light:?}");
 		}
 		for (clock, latitude) in [(8.0, -90.0), (17.0, -90.0), (12.0, -60.0), (12.0, 90.0), (12.0, 0.0)] {
 			assert_eq!(light(clock, latitude).direction, sun_direction(clock, latitude), "{clock} o'clock, {latitude}");
