@@ -106,7 +106,9 @@ const FRAME_REACHED: f32 = 1e-4;
 /// of the surface behind it (particle-soft, particle-soft-size: linear, exactly one Size).
 const SOFT_DEPTH: f32 = 1.0;
 
-/// A flat quad (VelocityPerpendicular, VelocityParallel) does not fade that way, or only within this many studs: an attack's
+/// Only a quad facing the camera fades that way. One of any other Orientation (FacingCameraWorldUp, VelocityParallel,
+/// VelocityPerpendicular) does not, or only within this many studs: squares of Size 0.5 to 3 standing 0.05 to 3.6 studs before a wall
+/// show all of their light at every gap, still or moving, where FacingCamera ones show gap / Size of it. An attack's
 /// ground ring or scorch mark a fraction of a stud over the floor draws plainly in the engine, where fading over its Size
 /// left almost nothing (notes/render.md).
 const FLAT_SOFT_DEPTH: f32 = 1e-3;
@@ -2543,7 +2545,7 @@ impl super::Renderer {
 						any_lit = true;
 					}
 
-					let soft_depth = if is_flat { FLAT_SOFT_DEPTH } else { size * SOFT_DEPTH };
+					let soft_depth = if orient != 0 { FLAT_SOFT_DEPTH } else { size * SOFT_DEPTH };
 					let (frame, next, blend) = particle.frames;
 					cross_fades |= blend != 0.0;
 					let (a, b) = (cell(frame, grid), cell(next, grid));
@@ -3012,7 +3014,7 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 			},
 			color: [particle.color.x, particle.color.y, particle.color.z, particle.opacity * fade],
 			// its Size before ZOffset's scaling (particle-soft zoffset-gap0.5 fades like gap0.5)
-			soft_depth: if matches!(emitter.orientation, 2 | 3) { FLAT_SOFT_DEPTH } else { particle.size * SOFT_DEPTH },
+			soft_depth: if emitter.orientation != 0 { FLAT_SOFT_DEPTH } else { particle.size * SOFT_DEPTH },
 			params: [params3[0], params3[1], params3[2], blend],
 			extra: [emitter.cap, emitter.white_share, emitter.alpha_ramp.1, emitter.alpha_ramp.0],
 			z_offset,
@@ -4145,7 +4147,7 @@ mod tests {
 	}
 
 	#[test]
-	fn flat_quads_do_not_fade_by_depth() {
+	fn only_quads_facing_the_camera_fade_by_depth() {
 		let camera = super::super::camera::CameraSpec::LookAt { eye: [0.0, 20.0, -40.0], target: [0.0, 0.0, 0.0], fov: 20.0 }.place(None, 100, 100);
 		let fade_depth = |orientation| {
 			let emitter = ParticleEmitter { orientation, speed: (1.0, 1.0), size_keys: vec![(0.0, 4.0, 0.0), (1.0, 4.0, 0.0)], bursts: vec![(0.0, 1)], ..emitter() };
@@ -4156,9 +4158,9 @@ mod tests {
 		};
 		// camera-facing quads fade in over their Size in front of what is behind them
 		assert_eq!(fade_depth(0), 4.0 * SOFT_DEPTH);
-		// flat ones, velocity-perpendicular and -parallel, do not: at Size 4 and a fraction of a stud off the floor
+		// those of the other three orientations do not: at Size 4 and a fraction of a stud off the floor
 		// that fade would leave almost nothing of a ground ring, and the engine draws it plainly
-		for orientation in [2, 3] {
+		for orientation in [1, 2, 3] {
 			assert!(fade_depth(orientation) < 0.01, "orientation {orientation}");
 		}
 	}
