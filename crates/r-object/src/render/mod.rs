@@ -2127,8 +2127,8 @@ struct PartMaterial {
 	normal_falloff: (f32, f32),
 	/// A lobe widening with the view depth (built-in packs: render::materials::BuiltInTextures::lobe)
 	lobe: (f32, f32),
-	/// The part colour's level (render::materials::untextured_level: 2022 DiamondPlate's and Foil's, drawn without a
-	/// colour map); 1 elsewhere.
+	/// The part colour's level (render::materials::color_level: 2022 DiamondPlate's, drawn without its colour map, and 2022
+	/// Metal's); 1 elsewhere.
 	albedo: f32,
 	/// Material textures: the colour map's far tiling (far tiles per tile, 0: none; negative: the normal map's) and 1 / the
 	/// view depth where it has taken over (render::materials::FarTiling).
@@ -12055,9 +12055,7 @@ impl Renderer {
 				if textures.skip_color {
 					maps[0] = None;
 				}
-				if maps[0].is_none() {
-					material.albedo = materials::untextured_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
-				}
+				material.albedo = materials::color_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
 				// tinted all over.

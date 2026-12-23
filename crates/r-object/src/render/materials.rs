@@ -328,7 +328,7 @@ pub struct BuiltInTextures {
 	pub random_offset: bool,
 	/// Studio draws the pack without its colour map (DiamondPlate: its flat-lit swatch is uniform,
 	/// std 0.0, and its sun-lit one is a white albedo's, while the pack's normal map matches), the
-	/// part colour at [`untextured_level`].
+	/// part colour at [`color_level`].
 	pub skip_color: bool,
 	/// How strongly the pack's normal map tilts the surface (1: as stored), from `normal_falloff`'s view depth on.
 	pub normal_strength: f32,
@@ -646,11 +646,17 @@ fn tune_detail_normal() -> Option<[f32; 1]> {
 	})
 }
 
-/// The part colour's level where a material is drawn without its colour map ([`BuiltInTextures::skip_color`], 2022
-/// DiamondPlate): [`SKIPPED_COLOR_LEVEL`], else 1.
-pub fn untextured_level(material: u32, use_2022: bool) -> f32 {
+/// 2022 Metal's colour against its colour map's times the part's: a floor and a wall of it in 13 scenes of the scene board
+/// (Studio 0.751, two takes each) are 1.010 to 1.017 times as light as r-object drew them, near and far, whatever they mirror;
+/// at 1.015 the 13 come to 0.994 to 1.002. The other 2022 colour maps scatter from 0.98 to 1.04 with no level in common.
+pub const METAL_COLOR_LEVEL: f32 = 1.015;
+
+/// The part colour's level: [`SKIPPED_COLOR_LEVEL`] where a material is drawn without its colour map
+/// ([`BuiltInTextures::skip_color`], 2022 DiamondPlate), [`METAL_COLOR_LEVEL`] on 2022 Metal, else 1.
+pub fn color_level(material: u32, use_2022: bool) -> f32 {
 	match (material, use_2022) {
 		(1056, true) => SKIPPED_COLOR_LEVEL,
+		(1088, true) => METAL_COLOR_LEVEL,
 		_ => 1.0,
 	}
 }
@@ -804,13 +810,14 @@ mod tests {
 		assert_eq!(built_in_textures(1056, false).map(|textures| textures.skip_color), Some(false));
 	}
 
-	/// 2022 DiamondPlate draws without its colour map, its part colour a little darker; every other material keeps its
-	/// colour map, or the part's colour, at full level.
+	/// 2022 DiamondPlate draws without its colour map, its part colour a little darker, and 2022 Metal a little lighter
+	/// than its map; every other material keeps its colour map, or the part's colour, at full level.
 	#[test]
-	fn diamondplate_draws_its_part_colour_a_little_darker() {
-		assert_eq!(untextured_level(1056, true), SKIPPED_COLOR_LEVEL);
-		for (material, generation) in [(1056, false), (1088, true), (1072, true), (848, true), (256, true)] {
-			assert_eq!(untextured_level(material, generation), 1.0, "{material} {generation}");
+	fn only_2022_diamondplate_and_metal_change_the_part_colours_level() {
+		assert_eq!(color_level(1056, true), SKIPPED_COLOR_LEVEL);
+		assert_eq!(color_level(1088, true), METAL_COLOR_LEVEL);
+		for (material, generation) in [(1056, false), (1088, false), (1072, true), (848, true), (256, true)] {
+			assert_eq!(color_level(material, generation), 1.0, "{material} {generation}");
 		}
 	}
 
