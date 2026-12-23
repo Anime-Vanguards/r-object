@@ -18,7 +18,8 @@ const REFERENCE_HEIGHT: f32 = 1116.0;
 
 /// BlurEffect: the picture boxed down to a quarter of the view each way (whole texels, a leftover pixel dropped), blurred there by
 /// a Gaussian and read back bilinearly. Its sigma is Size pixels in a view of 3840 x 2160 pixels and goes with the square root of the view's
-/// area. The Gaussian has 6, 10 or 14 texels to either side, the fewest that hold two sigmas ([`BLUR_REACHES`]). Colours are blurred as the scene target
+/// area. The Gaussian has 6, 10 or 14 texels to either side, the fewest that hold two sigmas, and 14 where none does ([`BLUR_REACHES`]:
+/// Size 56 in a view of 2880 x 1620 has a sigma of 10.5 and ends at 14). Colours are blurred as the scene target
 /// has them (√x). Under Size 12 the blurred picture is mixed with the sharp one, as light, by a share of Size / 12, and under
 /// Size 8 its width stands still.
 ///

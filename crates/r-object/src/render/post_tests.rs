@@ -62,6 +62,7 @@ fn a_blur_is_as_wide_as_its_size_and_the_view_s_area_say() {
 		assert_eq!(drawn.level, (view.0 / 4, view.1 / 4));
 	};
 	let small = (1063, 1189);
+	near(small, 1.0, 0.78, 6.0, 1.0 / 12.0);
 	near(small, 4.0, 0.78, 6.0, 1.0 / 3.0);
 	near(small, 8.0, 0.78, 6.0, 2.0 / 3.0);
 	near(small, 12.0, 1.16, 6.0, 1.0);
@@ -77,6 +78,9 @@ fn a_blur_is_as_wide_as_its_size_and_the_view_s_area_say() {
 	near(large, 12.0, 2.25, 6.0, 1.0);
 	near(large, 24.0, 4.5, 10.0, 1.0);
 	near(large, 56.0, 10.5, 14.0, 1.0);
+	// the smallest Sizes blur as wide as Size 8, less of it showing
+	let [one, eight] = [1.0, 8.0].map(|size| blur(&[size], small).expect("a blur"));
+	assert_eq!(one, super::post::Blur { share: 1.0 / 12.0, ..eight });
 	assert_eq!(blur(&[8.0, 24.0], small), blur(&[24.0], small));
 	assert_eq!(blur(&[0.0], small), None);
 }
