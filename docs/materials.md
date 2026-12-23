@@ -65,6 +65,8 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 - Feeds into the bloom pass ([rendering.md](rendering.md#post-effects-and-bloom)).
 - A `Neon` `MeshPart` with a texture of its own (`TextureID` / `TextureContent`) does not glow: it is lit and shines as `Plastic` with that texture, also when the texture cannot be loaded.
   - *Verification:* Measured in a Roblox 0.751 client on textured quads and balls beside `SmoothPlastic` ones, in the dark, under a flat `Ambient` and under the sun, at `Transparency` 0, 0.3 and 0.7.
+- A `Part` drawn by a `SpecialMesh` of `MeshType` `FileMesh` or `Head` does not glow either: without a texture it shows none of its `Material` and draws as `SmoothPlastic`, whichever material it has. With a `TextureId`, a `Neon` `FileMesh` is lit as `Plastic`. The other `MeshType`s show the part's material and glow. A character's body parts keep their material in `r-object`.
+  - *Verification:* Measured in a Roblox 0.751 client under the sun on a `FileMesh` ball and a `Head` in ten materials, all within 2 of 255 of each other, and on `Neon` ones in the dark.
 
 ## Glass
 

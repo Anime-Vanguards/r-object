@@ -57,6 +57,8 @@ const MAX_HIGHLIGHTS: usize = 255;
 
 /// `Enum.Material` values
 const SMOOTH_PLASTIC: u32 = 272;
+const PLASTIC: u32 = 256;
+const NEON: u32 = 288;
 pub(crate) const GLASS: u32 = 1568;
 const FORCEFIELD: u32 = 1584;
 
@@ -1021,6 +1023,26 @@ fn r6_limb_mesh(name: &str) -> Option<(&'static str, Vec3)> {
 	}
 }
 
+/// The material `part` is drawn as: its own, but for a Part drawn by a FileMesh or a MeshType Head, whose Material shows nowhere.
+/// Without a texture every material draws as SmoothPlastic there, Neon without its glow: recorded with our own automation tool
+/// (studio-automation ro-issues-1223/neon3, two takes) on a FileMesh ball and a Head under the sun as Neon, Plastic, SmoothPlastic, Wood,
+/// Metal, Foil, DiamondPlate, Glass, Ice and Slate, all within 2 of 255 of each other, and black in the dark. ForceField does so on a
+/// FileMesh (forcefield-specialmesh plain, vc); on a Head it is not recorded and stays one. The other MeshTypes glow as Neon and keep
+/// their material. Under a texture a FileMesh's Neon shines as Plastic does, as a MeshPart's own texture makes it (sun-smball-Neon-face).
+/// A character's body parts were not recorded and keep theirs, but for that ForceField.
+fn mesh_material(part: &Part, textured: bool, body_part: bool) -> u32 {
+	let Geometry::Special { mesh_type: kind @ (mesh_type::FILE_MESH | mesh_type::HEAD), .. } = part.geometry else {
+		return part.material;
+	};
+	match part.material {
+		FORCEFIELD if kind == mesh_type::FILE_MESH && !textured => SMOOTH_PLASTIC,
+		FORCEFIELD => FORCEFIELD,
+		_ if !textured && !body_part => SMOOTH_PLASTIC,
+		NEON if textured && !body_part && kind == mesh_type::FILE_MESH => PLASTIC,
+		material => material,
+	}
+}
+
 /// Whether an R6 character's Head hides its Decals and Textures: its SpecialMesh is a FileMesh tagged NoFace (CollectionService),
 /// and its model has a Humanoid. Studio in Edit shows neither a Decal, whatever its name, nor a Texture on it; untagged, without
 /// the Humanoid, with the tag on the Head or the Decal, or with a MeshType Head under the tag it shows them (the scene board's
@@ -1393,15 +1415,7 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			_ => {}
 		}
 	}
-	// a ForceField part drawn by a FileMesh without a texture is not a ForceField: Studio draws it lit,
-	// as SmoothPlastic (forcefield-specialmesh plain, vc: black in the dark, glossy under the sun; a
-	// MeshType Sphere without a texture stays a ForceField)
-	if part.material == FORCEFIELD
-		&& texture.is_none()
-		&& matches!(part.geometry, Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. })
-	{
-		part.material = SMOOTH_PLASTIC;
-	}
+	part.material = mesh_material(&part, texture.is_some(), character.is_some());
 	if no_face_head(no_face_mesh, character.as_deref(), instance.name.as_str()) {
 		part.decals.clear();
 	}

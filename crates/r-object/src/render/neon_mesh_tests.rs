@@ -192,8 +192,42 @@ fn only_a_neon_meshparts_own_texture_replaces_the_material() {
 	assert_eq!(appearance.flags[0], materials::SHADING_STANDARD);
 	assert_eq!(appearance.params[0], materials::SA_DEFAULT_ROUGHNESS);
 	assert_ne!(appearance.flags[1] & TEX_SRGB, 0);
-	assert_eq!(prepare(Kind::SpecialMesh, materials::NEON, Some(&map), false).flags[0], materials::SHADING_NEON);
 	assert_eq!(textured(1088).params[1], 1.0, "Metal keeps its metalness");
+}
+
+/// studio-automation ro-issues-1223/neon2 and neon3: a Part drawn by a FileMesh or a MeshType Head shows none of its Material, so Neon does
+/// not glow there; the other MeshTypes show it. Neon glowed on every one, and Metal or Wood shone as such.
+#[test]
+fn a_file_mesh_or_head_shows_no_material() {
+	let kit = Kit::new("mesh-material");
+	let map = kit.map(255, 255);
+	// (MeshType: Head 0, Torso 1, Wedge 2, Sphere 3, Cylinder 4, FileMesh 5, Brick 6)
+	let drawn = |mesh_type: u32, material: u32, texture: Option<&str>| {
+		let mut model = ModelBuilder::new("Model");
+		let card = model.part(&PartSpec { size: Vec3::splat(4.0), material, ..Default::default() });
+		let mut mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type));
+		if mesh_type == 5 {
+			mesh = mesh.with_property("MeshContent", Content::from_uri(kit.mesh.as_str()));
+		}
+		if let Some(texture) = texture {
+			mesh = mesh.with_property("TextureContent", Content::from_uri(texture));
+		}
+		model.child(card, mesh);
+		crate::scene::extract::extract(&model.into_document()).parts[0].material
+	};
+	let (smooth, metal, wood, glass, forcefield) = (272, 1088, 512, 1568, 1584);
+	for material in [materials::NEON, materials::PLASTIC, smooth, metal, wood, glass] {
+		assert_eq!(drawn(5, material, None), smooth, "a FileMesh of material {material}");
+		assert_eq!(drawn(0, material, None), smooth, "a Head of material {material}");
+		for mesh_type in [1, 2, 3, 4, 6] {
+			assert_eq!(drawn(mesh_type, material, None), material, "MeshType {mesh_type} of material {material}");
+		}
+	}
+	assert_eq!(drawn(5, forcefield, None), smooth);
+	assert_eq!(drawn(0, forcefield, None), forcefield);
+	assert_eq!(drawn(5, forcefield, Some(&map)), forcefield);
+	assert_eq!(drawn(5, materials::NEON, Some(&map)), materials::PLASTIC, "a textured Neon FileMesh is lit");
+	assert_eq!(drawn(5, metal, Some(&map)), metal);
 }
 
 /// A ball of 4 studs across as a mesh file, the picture's points on it all of one colour.
