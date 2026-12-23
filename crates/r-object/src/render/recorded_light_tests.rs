@@ -423,3 +423,72 @@ fn the_third_map_stops_casting_from_distant_cubes_as_recorded() {
 		([547, 203], [176.625, 175.5625, 178.0]),
 	]);
 }
+
+/// The brighter side of both objects switches at dusk. Studio 0.751.0.7511587, level 21, studio-automation
+/// light-measure (lm-07 and lm-11, 2026-12-21). Both takes gave the same +X minus -X mean RGB levels
+/// on the box and ball respectively: -42.93 and -36.56 at 19.14, +38.65 and +38.84 at 19.32.
+/// With the offline sky check only the side, using the recording's three-level minimum contrast.
+#[test]
+fn the_box_and_ball_change_lit_sides_at_dusk() {
+	let parts = [
+		PartSpec { shape: Some(0), cframe: Affine3A::from_translation(Vec3::Y * 4.0), size: Vec3::splat(6.0), color: [204; 3], ..Default::default() },
+		PartSpec { cframe: Affine3A::from_rotation_translation(glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_4), -Vec3::Y * 4.0), size: Vec3::new(5.0, 4.0, 5.0), color: [204; 3], ..Default::default() },
+	];
+	// The client kept the centre 640 x 360 of a 644 x 404 view, with 45 degrees across the kept height.
+	let focal = 180.0 / std::f64::consts::FRAC_PI_8.tan();
+	let fov = (2.0 * (202.0 / focal).atan()).to_degrees() as f32;
+	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 24.0], target: [0.0; 3], fov };
+	let view = ViewRequest { width: 644, height: 404, camera, quality: Some(21), gui_scale: Some(1.5), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	for (clock, sign) in [(19.14f32, -1.0), (19.32, 1.0)] {
+		let properties: [(&str, Variant); 9] = [
+			("ClockTime", clock.into()),
+			("GeographicLatitude", 38.0f32.into()),
+			("Brightness", 2.0f32.into()),
+			("Ambient", Color3::new(0.25, 0.25, 0.25).into()),
+			("OutdoorAmbient", Color3::new(0.5, 0.5, 0.5).into()),
+			("EnvironmentDiffuseScale", 1.0f32.into()),
+			("EnvironmentSpecularScale", 1.0f32.into()),
+			("GlobalShadows", true.into()),
+			("ShadowSoftness", 0.2f32.into()),
+		];
+		let scene = super::docs_light_tests::scene(&parts, &properties, vec![]);
+		let pixels = views.draw(&scene, &view);
+		let level = |x: usize, y: usize| f64::from(pixels[y * 644 + x].iter().sum::<f32>()) / 3.0;
+		let mut sums = [0.0f64; 2];
+		let mut counts = [0; 2];
+		// From +Z, the right half looks towards +X. Pair each pixel centre with its reflection about x = 322.
+		for y in 22..382 {
+			let v = (202.0 - (y as f64 + 0.5)) / focal;
+			for x in 322..642 {
+				let u = (x as f64 + 0.5 - 322.0) / focal;
+				let delta = || level(x, y) - level(643 - x, y);
+				// Ray (u,v,-1) meets the turned box at x + z = 2.5 sqrt(2). Stay inside the face.
+				let depth = (24.0 - 2.5 * std::f64::consts::SQRT_2) / (1.0 - u);
+				if u * depth > 0.5 && u * depth < 2.8 && (v * depth + 4.0).abs() < 1.4 {
+					sums[0] += delta();
+					counts[0] += 1;
+				}
+				// Near intersection with the ball. Read the same band of normals on either side.
+				let a = 1.0 + u * u + v * v;
+				let b = 24.0 + 4.0 * v;
+				let disc = b * b - a * (24.0 * 24.0 + 4.0 * 4.0 - 3.0 * 3.0);
+				if disc > 0.0 {
+					let depth = (b - disc.sqrt()) / a;
+					let nx = u * depth / 3.0;
+					let ny = (v * depth - 4.0) / 3.0;
+					if nx > 0.4 && nx < 0.75 && ny.abs() < 0.25 {
+						sums[1] += delta();
+						counts[1] += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(counts, [2320, 584]);
+		for (i, object) in ["box", "ball"].iter().enumerate() {
+			let contrast = sums[i] / f64::from(counts[i]);
+			assert!(sign * contrast >= 3.0, "{clock} o'clock, {object}: +X minus -X was {contrast}, expected sign {sign}");
+		}
+	}
+}
