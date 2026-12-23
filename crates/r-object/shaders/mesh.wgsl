@@ -24,6 +24,13 @@
 // binding 15, the light grid: shadow.wgsl
 // the screen-space ambient occlusion of the opaque surfaces (render::ao; 1 x 1 white without)
 @group(0) @binding(16) var ambient_occlusion: texture_2d<f32>;
+
+// the share of the flat ambient and the sky's light that the ambient occlusion leaves a pixel: the square of what its texture holds
+fn kept_light(pixel: vec2<f32>) -> f32 {
+	let held = textureSampleLevel(ambient_occlusion, linear_sampler, pixel * frame.viewport.zw, 0.0).r;
+	return held * held;
+}
+
 // the opaque scene (√x) before the transparent parts, single-sampled: what Glass shows through it
 // (1 x 1 black without Glass)
 @group(0) @binding(17) var scene_color: texture_2d<f32>;
@@ -1252,7 +1259,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// under LightingStyle Soft (frame.counts.w bit 2) the occlusion takes its glow as any light (soft_occlusion)
 		var glow = surface.albedo * surface.albedo * instance.params.w;
 		if (occluded && !adorn && (frame.counts.w & 2u) != 0u) {
-			let seen = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+			let seen = kept_light(input.clip.xy);
 			glow *= mix(vec3<f32>(1.0), soft_occlusion(seen, glow), frame.outdoor_ambient.w);
 		}
 		return vec4<f32>(glow + frame.ambient.w, alpha);
@@ -1374,7 +1381,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// (under LightingStyle Soft, frame.counts.w bit 2, on Glass and on Decals and Textures as on any surface: the same block's foot in Studio with each on its front)
 	let soft = (frame.counts.w & 2u) != 0u;
 	if ((occluded || (is_decal && soft)) && (soft || shading != SHADING_GLASS) && !adorn) {
-		occlusion = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+		occlusion = kept_light(input.clip.xy);
 		sky_occlusion = occlusion;
 		// (frame.counts.w bit 2: LightingStyle Soft, soft_occlusion)
 		if ((frame.counts.w & 2u) != 0u) {
@@ -1623,7 +1630,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		// (under LightingStyle Soft the occlusion takes its glow as any light, as shade_surface's: soft_occlusion)
 		var glow = base * base * instance.params.w;
 		if ((frame.counts.w & 2u) != 0u) {
-			let seen = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+			let seen = kept_light(input.clip.xy);
 			glow *= mix(vec3<f32>(1.0), soft_occlusion(seen, glow), frame.outdoor_ambient.w);
 		}
 		var c = glow + frame.ambient.w;
@@ -1713,7 +1720,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	}
 	let n_dot_v = max(dot(n, v), 1e-4);
 	let flat_amb = flat_ambient_light(lg);
-	var occ = textureSampleLevel(ambient_occlusion, linear_sampler, input.clip.xy * frame.viewport.zw, 0.0).r;
+	var occ = kept_light(input.clip.xy);
 	// under LightingStyle Soft the occlusion acts on all the light at the end instead (soft_occlusion, as shade_surface's)
 	let soft_seen = occ;
 	let soft = (frame.counts.w & 2u) != 0u;

@@ -56,9 +56,8 @@ pub(crate) fn shader_source(name: &str, embedded: &'static str) -> std::borrow::
 /// from it) and normal.
 pub const AO_SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const AO_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The occlusion, its results at half resolution included (their depth is an AO_SURFACE_FORMAT)
 pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-/// The half-resolution depth and results of the occlusion (render::ao)
-pub const AO_HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The ambient occlusion's multisampled prepass (render::ao, `samples` in R_OBJECT_TUNE_AO)
 pub const AO_SAMPLES: u32 = 4;
 
@@ -415,6 +414,8 @@ pub struct Pipelines {
 	/// The ambient occlusion: its inputs drawn from the opaque parts, the occlusion and its blur
 	/// (render::ao)
 	pub ao_layout: wgpu::BindGroupLayout,
+	/// Nearest, clamped to the edge (the occlusion's gathers of the half-resolution depth)
+	pub nearest: wgpu::Sampler,
 	pub ao_resolve_layout: wgpu::BindGroupLayout,
 	/// How the disk reads the half-resolution depth: between its texels
 	pub sun_moments_layout: wgpu::BindGroupLayout,
@@ -641,6 +642,7 @@ impl Pipelines {
 				buffer_entry(2, wgpu::BufferBindingType::Uniform),
 				texture_entry(3, wgpu::TextureViewDimension::D2, unfiltered),
 				texture_entry(7, wgpu::TextureViewDimension::D2, unfiltered),
+				sampler_entry(8, wgpu::SamplerBindingType::NonFiltering),
 			],
 		});
 		let multisampled = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
@@ -792,6 +794,7 @@ impl Pipelines {
 			bloom_pair_layout,
 			bloom_fast_layout,
 			ao_layout,
+			nearest: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
 			ao_resolve_layout,
 			sun_moments_layout,
 			sun_blur_layout,
@@ -954,9 +957,9 @@ impl Pipelines {
 			Key::SurfaceShadowCols => self.sun_pass("surface shadow cols", &self.sun_blur_layout, "fs_surface_shadow_cols"),
 			Key::AoResolve => self.ao_resolve_pipeline(),
 			Key::AoFirstSample => self.ao_first_sample_pipeline(),
-			Key::AoHalf => self.ao_pipeline("fs_ao_half", &[ao_target(AO_HALF_FORMAT), ao_target(AO_NORMAL_FORMAT)]),
-			Key::Ao => self.ao_pipeline("fs_ao", &[ao_target(AO_HALF_FORMAT)]),
-			Key::AoBlur => self.ao_pipeline("fs_ao_blur", &[ao_target(AO_HALF_FORMAT)]),
+			Key::AoHalf => self.ao_pipeline("fs_ao_half", &[ao_target(AO_SURFACE_FORMAT), ao_target(AO_NORMAL_FORMAT)]),
+			Key::Ao => self.ao_pipeline("fs_ao", &[ao_target(AO_FORMAT)]),
+			Key::AoBlur => self.ao_pipeline("fs_ao_blur", &[ao_target(AO_FORMAT)]),
 			Key::AoUp => self.ao_pipeline("fs_ao_up", &[ao_target(AO_FORMAT)]),
 			Key::BloomExtract => self.bloom_pipeline("fs_extract", &self.bloom_pipeline_layout),
 			Key::BloomExtractFast => self.bloom_pipeline("fs_extract_fast", &self.bloom_pipeline_layout),
@@ -1866,6 +1869,7 @@ impl AoHistoryPipelines {
 				uniform(2, wgpu::ShaderStages::VERTEX | fragment),
 				texture(3, fragment),
 				texture(7, fragment),
+				sampler_entry(8, wgpu::SamplerBindingType::NonFiltering),
 				uniform(12, wgpu::ShaderStages::VERTEX),
 			],
 		);
@@ -1894,8 +1898,8 @@ impl AoHistoryPipelines {
 			changed: compute_pipeline("cs_ao_changed", &changed_layout),
 			keep: compute_pipeline("cs_ao_keep", &keep_layout),
 			tiles: compute_pipeline("cs_ao_tiles", &tiles_layout),
-			disk: tile_pipeline("vs_ao_tile_half", "fs_ao", &[target(AO_HALF_FORMAT)]),
-			blur: tile_pipeline("vs_ao_tile_half", "fs_ao_blur", &[target(AO_HALF_FORMAT)]),
+			disk: tile_pipeline("vs_ao_tile_half", "fs_ao", &[target(AO_FORMAT)]),
+			blur: tile_pipeline("vs_ao_tile_half", "fs_ao_blur", &[target(AO_FORMAT)]),
 			up: tile_pipeline("vs_ao_tile", "fs_ao_up", &[target(AO_FORMAT)]),
 			changed_layout,
 			keep_layout,

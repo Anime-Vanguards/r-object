@@ -1,72 +1,54 @@
-//! Screen-space ambient occlusion (experiments ao-distance, ao-gap, ao-scale, ao-corner, ao-fade, ao-depth, ao-dolly,
-//! ao-size, ao-layers, ao-relief, ao-thin, ao-sees): the opaque parts' depths and face normals taken with 4 samples a
-//! pixel and resolved to the farthest, halved, the occlusion of each half-resolution pixel by what its 16 disk samples
-//! see in front of it, held a depth tolerance below the pixel's plane, eased past a quarter so that the deepest crease
-//! keeps 0.32 of its light, and faded with the view depth, a blur among
-//! neighbours near its view depth, then each pixel's of the four results round it by their distance and depth; the
-//! forward pass multiplies the flat ambient and the sky's diffuse light by it. The passes are the open literature's, the
-//! figures fitted to Studio's pictures (tools/analysis/ao_fit.py).
+//! Screen-space ambient occlusion: the opaque parts' depths taken with 4 samples a pixel and resolved to the farthest, halved
+//! to the farthest of 2 x 2 pixels, the occlusion of each half-resolution pixel by what the 64 samples of a turned spiral see in
+//! front of it, held a little below the pixel's plane and faded with the view depth, a blur among neighbours near its depth, then
+//! each pixel's of the four results round it by their distance and depth; the forward pass multiplies the flat ambient and the
+//! sky's diffuse light by its square. The passes are the open literature's, the figures measured on Roblox's pictures: 33 of a
+//! square plate, turned by 1 in 40, 0.1 to 9 studs before a flat wall 5, 12 and 36 studs from the camera under flat white light
+//! (its edges cross every place in a pixel), and the scene board's bars and balls before a wall and views of other sizes and
+//! fields of view. The figures keep the digits their search ended on: each pass cuts its result to 8 bits, so a grey wall beside a bar
+//! can lie right on a step, and rounding them to three digits moves a hundred such pixels of the board's bars.
 
 use bytemuck::{Pod, Zeroable};
 use parking_lot::Mutex;
 use wgpu::util::DeviceExt;
 
 use super::camera::Camera;
-use super::pipelines::{AO_FORMAT, AO_HALF_FORMAT, AO_NORMAL_FORMAT, AO_SURFACE_FORMAT, AO_SAMPLES, DEPTH_FORMAT, Key, Pipelines, Wanted};
+use super::pipelines::{AO_FORMAT, AO_NORMAL_FORMAT, AO_SURFACE_FORMAT, AO_SAMPLES, DEPTH_FORMAT, Key, Pipelines, Wanted};
 use super::reuse::Lease;
 
-/// The disk's radius in pixels of the render, whatever its size: the same in pixels at every distance and field of view
-/// (ao-distance from 12.5 to 100 studs, ao-depth through 88 to 3.3 degrees, ao-relief's strips from 15 to 80 studs).
-///
-/// The disk grows a little with the picture and levels off: RADIUS in a picture RADIUS_HEIGHT pixels tall or less, and up to
-/// RADIUS_GROWTH more in a taller one ([`disk_radius`]): the same flat-lit scenes recorded at 360, 720 and 1,080 rows (cut from
-/// views 44 taller) want disks 1 / 1.09 / 1.11 times as wide. Taller pictures go by the same curve, 1.12 times at 1,664.
-const RADIUS: f32 = 37.75;
-const RADIUS_HEIGHT: f32 = 404.0;
-const RADIUS_GROWTH: f32 = 4.72;
+/// The disk's radius in pixels of the render, the same at every distance, field of view and picture height.
+const RADIUS: f32 = 38.177;
+/// The power of its place along the spiral that a sample's distance from the pixel goes by: a little closer in than evenly.
+const SPREAD: f32 = 1.1276;
 /// The AO runs at about this many pixels tall (an integer fraction of the render), whatever the
 /// render's size: every pixel of the capture's view; the disk keeps its size in the render's pixels.
 const WORKING_HEIGHT: f32 = 1116.0;
 /// The same on the mobile path (render::mobile_fast_from_env): a quarter of the pixels of a 720p view, its contact
 /// shading still soft (a Galaxy A30's 1280 x 720 turntable, SSIM 0.999 against the full path's)
 pub const MOBILE_HEIGHT: f32 = 360.0;
-/// A = max(0, 1 - STRENGTH mean(max(0, c - BIAS) near (1 - SLOPE d) + far)), near = 1 / (1 + (d / RANGE)^12),
-/// far = TAIL u (1 - u / TAIL_DISK) (1 - (d / TAIL_RANGE)^4) max(0, c - 0.018) (1 - near): d how far a sample's point P is from
-/// the pixel's C in studs, c the cosine of v = P - n t - C with the normal n, t the depth tolerance, u the sample's distance from the
-/// pixel in the disk over the disk's radius. A sample with c <= 0 counts nothing and each bracket is at least 0.
+/// A = max(0, 1 - STRENGTH mean(max(0, c) max(0, 1 - (|v| / REACH)^2))): v = P - n t - C from the pixel's point C to a sample's
+/// P held t lower along the normal n, c the cosine of v with n. The light kept is A^2.
 ///
-/// Solved from recordings: in flat-lit scenes made of boxes every point's place is known, so the light a Roblox client leaves, over
-/// the light drawn without the occlusion, is linear in what each sample counts, and the least-squares weights by d, c and r are
-/// these curves. The samples lie evenly along the radius, not over the area; one under about 5 degrees over the surface counts
-/// nothing (a crease's two sides see much of each other at low angles); an occluder counts almost in full to 2.5 studs, for 0.8 of
-/// that at 3 and 0.1 at 4.
-const STRENGTH: f32 = 2.242;
-const BIAS: f32 = 0.087;
-const RANGE: f32 = 3.394;
-const SLOPE: f32 = 0.095;
-/// What a sample past RANGE still counts. A Roblox client darkens a wall 10 studs behind a ball by ~4 % beside the ball's edge, 40
-/// studs behind by under 1 %, 160 studs not at all (the scene board's silhouette-ball-d1 to d64, the same picture at four sizes,
-/// gaps of 2.5 to 160 studs), and a wall 30 studs behind a thin bar by 1-3 %, the bar's own edge pixels with it (the edges group's
-/// bars). It falls off from the occluder's edge (2.2-2.4 % to 7 pixels of a 0.3-stud bar at 45 degrees, 1.2 % at 10-15, under
-/// 0.3 % past 15), so it fades to nothing at TAIL_DISK of the disk's radius. The factor u makes the samples, even along the radius,
-/// count evenly over the disk's area here: on average this is the halo r-object had with samples spread over the area.
-const TAIL: f32 = 0.3782;
-const TAIL_DISK: f32 = 0.9086;
-const TAIL_RANGE: f32 = 42.0;
-/// The depth tolerance: a sample counts as t = TOLERANCE 50^(2 - POWER) depth^POWER studs lower than it is over the
-/// pixel's plane (0.11 studs at 50 studs of view depth, 0.23 at 100, 1.1 at 400), so that a crease's occlusion goes with
-/// distance and in narrow fields of view (the scene board's coplanar panels, one size in the picture from 6 to 600 studs).
-const TOLERANCE: f32 = 4.39e-5;
-const POWER: f32 = 1.091;
-/// The fade with the view depth, 1 / (1 + e^((depth - FADE_DEPTH) / FADE_WIDTH)): a Roblox client keeps a crease's band out to
-/// 400 studs (the scene board's coplanar-d400).
-const FADE_DEPTH: f32 = 600.0;
+/// Solved from the plates with each sample's place known: the light Roblox leaves is linear in what a sample counts, and the
+/// free weights by distance (least squares on knots from 0 to 13 studs) follow this curve and are nothing past 4 studs.
+const STRENGTH: f32 = 1.2615;
+const REACH: f32 = 3.916;
+/// How much lower a sample counts than it is over the pixel's plane, in heights of a half-resolution pixel at its depth: a
+/// crease's occlusion goes with distance and comes back in a narrow field of view.
+const LIFT: f32 = 2.473;
+/// The fade with the view depth, 1 / (1 + e^((depth - FADE_DEPTH) / FADE_WIDTH)): a Roblox client keeps it whole at 538 studs (the
+/// scene board's camera/fov-1) and has none at 600 (coplanar/gap-0.0005-d600, gap-0.003-d600). Nothing measured lies between: 570 is the middle.
+const FADE_DEPTH: f32 = 570.0;
 const FADE_WIDTH: f32 = 4.1;
-/// The half-resolution results are blurred with those whose view depth is within BLUR_TOLERANCE (depth / 50)^2 studs
-/// (ao-relief, ao-thin). A pixel takes the four round it by their distance over OWN of its depth and the difference in
-/// depth.
-const BLUR_TOLERANCE: f32 = 6.0;
-const OWN: f32 = 2e-3;
+/// The half-resolution results are blurred with those whose inverse view depth is within EDGE of their own (1 / stud): 0.2 but
+/// not 0.3 studs apart at 12 studs, 2.5 but not 4 at 36.
+const EDGE: f32 = 2.2e-3;
+/// A pixel takes the four round it by their distance over OWN studs and the difference in depth.
+const OWN: f32 = 2.7e-3;
+/// A pixel with none of the four on its side takes theirs, over 1 + ACROSS times the step in depth.
+const ACROSS: f32 = 1.94;
+/// The quarter turns each of the 16 places along the spiral is seen in; one on the mobile path.
+const TURNS: f32 = 4.0;
 /// How far the last pass and the blur reach: a result round the pixel's, two more round that.
 const GATHER: f32 = 3.0;
 /// The tiles a clip's kept occlusion is compared and made again in (ao.wgsl `HISTORY_TILE`)
@@ -74,28 +56,21 @@ const HISTORY_TILE: u32 = 16;
 /// Where the disk's and the blur's list of tiles starts in a kept occlusion's lists (ao.wgsl `DISK_LIST`, words)
 const DISK_LIST: u64 = 64;
 
-/// The disk's radius in a picture `height` pixels tall, from `radius`, its size up to RADIUS_HEIGHT.
-fn disk_radius(radius: f32, height: u32) -> f32 {
-	let below = (RADIUS_HEIGHT / height as f32).min(1.0);
-	radius + RADIUS_GROWTH * (1.0 - below * below)
-}
-
-/// The model's parameters: `R_OBJECT_TUNE_AO="radius=37.75,strength=2.242,..."` (keys radius, strength, bias, range,
-/// slope, tail, tail_range, depth, power, fade, fade_width, blur, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// The model's parameters: `R_OBJECT_TUNE_AO="radius=38,strength=1.26,..."` (keys radius, spread, strength, reach, lift, edge,
+/// own, across, turns, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: f32,
+	spread: f32,
 	strength: f32,
-	bias: f32,
-	range: f32,
-	slope: f32,
-	tail: f32,
-	tail_range: f32,
-	tolerance: f32,
-	power: f32,
+	reach: f32,
+	lift: f32,
+	edge: f32,
+	own: f32,
+	across: f32,
+	turns: Option<f32>,
 	fade_depth: f32,
 	fade_width: f32,
-	blur: f32,
 	/// the prepass's samples per pixel, AO_SAMPLES resolved to the farthest or 1, when tuned ([`multisampled`])
 	samples: Option<f32>,
 }
@@ -116,17 +91,16 @@ fn tune() -> Tune {
 	*TUNE.get_or_init(|| {
 		let mut tune = Tune {
 			radius: RADIUS,
+			spread: SPREAD,
 			strength: STRENGTH,
-			bias: BIAS,
-			range: RANGE,
-			slope: SLOPE,
-			tail: TAIL,
-			tail_range: TAIL_RANGE,
-			tolerance: TOLERANCE,
-			power: POWER,
+			reach: REACH,
+			lift: LIFT,
+			edge: EDGE,
+			own: OWN,
+			across: ACROSS,
+			turns: None,
 			fade_depth: FADE_DEPTH,
 			fade_width: FADE_WIDTH,
-			blur: BLUR_TOLERANCE,
 			samples: None,
 		};
 		for pair in std::env::var("R_OBJECT_TUNE_AO").unwrap_or_default().split(',') {
@@ -138,17 +112,16 @@ fn tune() -> Tune {
 			};
 			match key.trim() {
 				"radius" => tune.radius = value,
+				"spread" => tune.spread = value,
 				"strength" => tune.strength = value,
-				"bias" => tune.bias = value,
-				"range" => tune.range = value,
-				"slope" => tune.slope = value,
-				"tail" => tune.tail = value,
-				"tail_range" => tune.tail_range = value,
-				"depth" => tune.tolerance = value,
-				"power" => tune.power = value,
+				"reach" => tune.reach = value,
+				"lift" => tune.lift = value,
+				"edge" => tune.edge = value,
+				"own" => tune.own = value,
+				"across" => tune.across = value,
+				"turns" => tune.turns = Some(value.max(1.0)),
 				"fade" => tune.fade_depth = value,
 				"fade_width" => tune.fade_width = value,
-				"blur" => tune.blur = value,
 				"samples" => tune.samples = Some(value),
 				_ => {}
 			}
@@ -166,18 +139,18 @@ struct AoUniform {
 	right: [f32; 4],
 	/// xyz what a unit of ndc y adds, w the strength
 	up: [f32; 4],
-	/// x the depth tolerance's factor, y its power of the view depth, z the range, w the bias
+	/// x how much lower a sample counts than it is (studs a stud of view depth), y the reach, z the spread, w the quarter turns
 	params: [f32; 4],
-	/// x the blur's tolerance, y the difference in depth that counts as none, z the fade's depth, w its width
+	/// x the blur's edge, y the difference in depth that counts as none, z the fade's depth, w its width
 	extra: [f32; 4],
-	/// x what a far sample counts (TAIL), y the square of its reach (studs²), z what a near one loses a stud (SLOPE), w where in the disk
-	/// the far ones end, as 1 over the share of its radius (TAIL_DISK)
-	tail: [f32; 4],
+	/// x how fast a result fades with the step in depth it comes across
+	across: [f32; 4],
 }
 
 impl AoUniform {
-	/// The parameters for a view of `camera` at `aspect` whose disk is `radius` half-resolution pixels wide.
-	fn new(camera: &Camera, aspect: f32, radius: f32) -> Self {
+	/// The parameters for a view of `camera` at `aspect` whose disk is `radius` half-resolution pixels wide and that is `height` of
+	/// them tall; `mobile`: the mobile path's.
+	fn new(camera: &Camera, aspect: f32, radius: f32, height: u32, mobile: bool) -> Self {
 		let tune = tune();
 		let matrix = camera.world.matrix3;
 		let tan = (camera.fov.to_radians() * 0.5).tan();
@@ -186,9 +159,9 @@ impl AoUniform {
 			forward: axis(-matrix.z_axis, camera.near),
 			right: axis(matrix.x_axis * (tan * aspect), radius),
 			up: axis(matrix.y_axis * tan, tune.strength),
-			params: [tune.tolerance * 50f32.powf(2.0 - tune.power), tune.power, tune.range, tune.bias],
-			extra: [tune.blur, OWN, tune.fade_depth, tune.fade_width],
-			tail: [tune.tail, tune.tail_range * tune.tail_range, tune.slope, 1.0 / TAIL_DISK],
+			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.spread, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
+			extra: [tune.edge, tune.own, tune.fade_depth, tune.fade_width],
+			across: [tune.across, 0.0, 0.0, 0.0],
 		}
 	}
 }
@@ -261,8 +234,7 @@ pub struct AoTargets<'a> {
 	normals: wgpu::TextureView,
 	/// The single-sampled prepass's depth (without `samples`)
 	depth: Option<wgpu::TextureView>,
-	/// The half-resolution depth (as a client's depth buffer holds it) and normals the disk reads, and its
-	/// results
+	/// 1 over the half-resolution depth and the normals the disk reads, and its results
 	half_depths: wgpu::TextureView,
 	half_normals: wgpu::TextureView,
 	settled: wgpu::TextureView,
@@ -276,7 +248,8 @@ pub struct AoTargets<'a> {
 	samples_depth: Option<wgpu::Texture>,
 	/// Every texture but the occlusion's: no pass after [`AoTargets::encode`] reads them
 	textures: Vec<wgpu::Texture>,
-	/// The disk's radius in half-resolution pixels, the view's aspect
+	/// The disk's radius and the picture's height in half-resolution pixels, the view's aspect
+	half_height: u32,
 	radius: f32,
 	aspect: f32,
 	/// The clip's kept occlusion, `occlusion` its texture
@@ -339,10 +312,11 @@ fn fullscreen(encoder: &mut wgpu::CommandEncoder, profile: &super::profile::Prof
 	pass.draw(0..3, 0..1);
 }
 
-/// How far a pixel's occlusion reaches in AO pixels: a disk of `radius` half-resolution pixels and the 2 x 2 pixels
-/// those stand for, then the results round the pixel.
+/// How far a pixel's occlusion reaches in AO pixels: a disk of `radius` half-resolution pixels (its last places lie up to 1.04
+/// of it out), the pixel round each sample and the 2 x 2 pixels those stand for with their normals' neighbours, then the results
+/// round the pixel.
 fn reach(radius: f32) -> (f32, f32) {
-	((radius + 1.0).ceil() * 2.0 + 2.0, (GATHER + 1.0) * 2.0)
+	((radius * 1.04 + 1.0).ceil() * 2.0 + 4.0, (GATHER + 1.0) * 2.0 + 2.0)
 }
 
 /// Whether a clip drawn on an adapter of `kind` keeps its occlusion between frames ([`AoHistory`]): on one
@@ -382,18 +356,18 @@ impl<'a> AoTargets<'a> {
 		let normals = target(lease, &mut textures, "ao normals", width, height, AO_NORMAL_FORMAT, 1);
 		let depth = samples.is_none().then(|| target(lease, &mut textures, "ao depth", width, height, DEPTH_FORMAT, 1));
 		let (half_width, half_height) = half((width, height));
-		let half_depths = target(lease, &mut textures, "ao half depths", half_width, half_height, AO_HALF_FORMAT, 1);
+		let half_depths = target(lease, &mut textures, "ao half depths", half_width, half_height, AO_SURFACE_FORMAT, 1);
 		let half_normals = target(lease, &mut textures, "ao half normals", half_width, half_height, AO_NORMAL_FORMAT, 1);
-		let settled = target(lease, &mut textures, "ao settled", half_width, half_height, AO_HALF_FORMAT, 1);
-		let blurred = target(lease, &mut textures, "ao blurred", half_width, half_height, AO_HALF_FORMAT, 1);
-		let radius = disk_radius(tune.radius, render_height) * 0.5 / factor;
+		let settled = target(lease, &mut textures, "ao settled", half_width, half_height, AO_FORMAT, 1);
+		let blurred = target(lease, &mut textures, "ao blurred", half_width, half_height, AO_FORMAT, 1);
+		let radius = tune.radius * 0.5 / factor;
 		// read by the main pass: not released; a clip's kept one when it keeps its occlusion
 		let history = history.filter(|_| keeps && AoHistory::enabled());
 		let occlusion = match history {
 			Some(HistoryUse { history, .. }) => history.occlusion(lease.device(), (width, height), radius),
 			None => target(lease, &mut Vec::new(), "ao", width, height, AO_FORMAT, 1),
 		};
-		Self { surfaces, normals, depth, half_depths, half_normals, settled, blurred, occlusion, samples, samples_depth, textures, radius, aspect: render_width as f32 / render_height as f32, history, mobile }
+		Self { surfaces, normals, depth, half_depths, half_normals, settled, blurred, occlusion, samples, samples_depth, textures, radius, half_height, aspect: render_width as f32 / render_height as f32, history, mobile }
 	}
 
 	/// The multisampled prepass's depth once [`AoTargets::encode`] drew it: each sample's frontmost
@@ -473,7 +447,7 @@ impl<'a> AoTargets<'a> {
 		profile: &super::profile::Profile,
 	) {
 		let device = lease.device();
-		let uniform = AoUniform::new(camera, self.aspect, self.radius);
+		let uniform = AoUniform::new(camera, self.aspect, self.radius, self.half_height, self.mobile);
 		let buffer = lease.buffer("ao params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 		let resolve_group = self.samples.as_ref().map(|(normals, depth)| {
 			device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -567,7 +541,7 @@ impl<'a> AoTargets<'a> {
 		profile: &super::profile::Profile,
 	) {
 		let device = lease.device();
-		let uniform = AoUniform::new(camera, self.aspect, self.radius);
+		let uniform = AoUniform::new(camera, self.aspect, self.radius, self.half_height, self.mobile);
 		let buffer = lease.buffer("ao params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 		let resolve_group = self.samples.as_ref().map(|(normals, depth)| {
 			device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -740,13 +714,14 @@ impl<'a> AoTargets<'a> {
 	/// The bind group of the passes over the AO's textures: `normals` at the pass's resolution, `results` what
 	/// it reads as binding 3, `half_depths` the half-resolution depth (a stand-in for the pass that makes it).
 	#[allow(clippy::too_many_arguments)]
-	fn group(&self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer, normals: &wgpu::TextureView, results: &wgpu::TextureView, half_depths: &wgpu::TextureView, history: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
+	fn group(&self, device: &wgpu::Device, pipelines: &Pipelines, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer, normals: &wgpu::TextureView, results: &wgpu::TextureView, half_depths: &wgpu::TextureView, history: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
 		let mut entries = vec![
 			texture(0, &self.surfaces),
 			texture(1, normals),
 			wgpu::BindGroupEntry { binding: 2, resource: buffer.as_entire_binding() },
 			texture(3, results),
 			texture(7, half_depths),
+			wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&pipelines.nearest) },
 		];
 		entries.extend(history.map(|params| wgpu::BindGroupEntry { binding: 12, resource: params.as_entire_binding() }));
 		device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao"), layout, entries: &entries })
@@ -755,14 +730,14 @@ impl<'a> AoTargets<'a> {
 	/// The half-resolution depth and normals of every pixel.
 	fn encode_half(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, buffer: &wgpu::Buffer, profile: &super::profile::Profile) {
 		// it reads the surfaces and their normals alone: the occlusion stands in for what it makes
-		let group = self.group(device, &pipelines.ao_layout, buffer, &self.normals, &self.occlusion, &self.occlusion, None);
+		let group = self.group(device, pipelines, &pipelines.ao_layout, buffer, &self.normals, &self.occlusion, &self.occlusion, None);
 		fullscreen(encoder, profile, "ao half", pipelines.get(Key::AoHalf), &group, &[Some(color(&self.half_depths)), Some(color(&self.half_normals))]);
 	}
 
 	/// The occlusion of every pixel.
 	fn encode_whole(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, buffer: &wgpu::Buffer, profile: &super::profile::Profile) {
 		self.encode_half(device, encoder, pipelines, buffer, profile);
-		let group = |normals: &wgpu::TextureView, results: &wgpu::TextureView| self.group(device, &pipelines.ao_layout, buffer, normals, results, &self.half_depths, None);
+		let group = |normals: &wgpu::TextureView, results: &wgpu::TextureView| self.group(device, pipelines, &pipelines.ao_layout, buffer, normals, results, &self.half_depths, None);
 		// the disk reads no results (it writes them): the occlusion stands in for binding 3
 		fullscreen(encoder, profile, "ao disk", pipelines.get(Key::Ao), &group(&self.half_normals, &self.occlusion), &[white(&self.settled)]);
 		fullscreen(encoder, profile, "ao blur", pipelines.get(Key::AoBlur), &group(&self.half_normals, &self.settled), &[white(&self.blurred)]);
@@ -824,7 +799,7 @@ impl<'a> AoTargets<'a> {
 			("ao blur", &history.blur, &self.settled, white(&self.blurred), near, 0),
 			("ao up", &history.up, &self.blurred, keeping(), up, 16),
 		] {
-			let group = self.group(device, &history.tile_layout, buffer, &self.half_normals, results, &self.half_depths, Some(&kept.params));
+			let group = self.group(device, pipelines, &history.tile_layout, buffer, &self.half_normals, results, &self.half_depths, Some(&kept.params));
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some(label),
 				color_attachments: &[attachment],
@@ -1036,10 +1011,12 @@ mod tests {
 		drop(renderer);
 	}
 
-	/// A wall far behind a part still darkens beside the part's edge, less the farther it is, and not at all 160 studs
-	/// behind (TAIL: the scene board's silhouette-ball-d4, -d16 and -d64 read 0.957, 0.994 and 1.000 of the open wall there
-	/// in a Roblox client): a black block before a white wall under the flat ambient alone, the wall 1 to 3 pixels off the
-	/// block's edge against the open wall.
+	/// A wall well behind a part still darkens a little beside the part's edge, less the farther it is: between the part's depth and
+	/// the wall's lie the points the samples on the edge itself give. Roblox's own (the plates of this module's head, 12 studs from
+	/// the camera): 219 of 224 beside the edge 4 studs before the wall, 222 at 9. At 160 next to none of those points lie within the
+	/// reach of the wall.
+	/// A black block before a white wall under the flat ambient alone, the wall 1 to 3 pixels off the block's edge against the
+	/// open wall.
 	#[test]
 	fn a_wall_far_behind_a_part_darkens_beside_its_edge_less_with_the_gap() {
 		let state = FixtureState::new("ao-tail");
@@ -1065,15 +1042,15 @@ mod tests {
 			let beside = (edge + 1..edge + 4).map(|x| at(x, row)).sum::<f32>() / 3.0;
 			at(edge + 60, row) - beside
 		};
-		let (near, far, beyond) = (darkening(10.0), darkening(40.0), darkening(160.0));
-		assert!(near > 2.0, "a wall 10 studs behind darkens beside the block ({near} of 255)");
-		assert!(far < near, "less 40 studs behind ({far} against {near})");
+		let (near, far, beyond) = (darkening(4.0), darkening(9.0), darkening(160.0));
+		assert!(near > 4.0, "a wall 4 studs behind darkens beside the block ({near} of 255)");
+		assert!(far > 1.0 && far < near, "less 9 studs behind ({far} against {near})");
 		assert!(beyond.abs() < 0.5, "none 160 studs behind ({beyond})");
 		drop(renderer);
 	}
 
-	/// The deepest crease keeps some of its ambient light (ao.wgsl `KNEE`): the darkest pixel at the bottom of a slot 3 studs
-	/// wide and 6 deep, in white under the flat ambient alone, against the open face beside it.
+	/// The deepest crease keeps some of its ambient light (what a sample counts falls off with its distance): the darkest
+	/// pixel at the bottom of a slot 3 studs wide and 6 deep, in white under the flat ambient alone, against the open face beside it.
 	#[test]
 	fn the_deepest_crease_keeps_some_of_its_light() {
 		let state = FixtureState::new("ao-knee");
@@ -1093,7 +1070,7 @@ mod tests {
 		let at = |x: u32| images[0].rgba[((height / 2 * width + x) * 4) as usize] as f32;
 		let (open, darkest) = (at(20), (width / 2 - 40..width / 2 + 40).map(at).fold(255.0, f32::min));
 		assert!(darkest < 0.9 * open, "the slot darkens ({darkest} against {open})");
-		assert!(darkest > 0.52 * open, "and keeps at least 0.32 of its light ({darkest} against {open})");
+		assert!(darkest > 0.52 * open, "and keeps some of its light ({darkest} against {open})");
 		drop(renderer);
 	}
 
