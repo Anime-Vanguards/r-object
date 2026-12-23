@@ -1499,6 +1499,27 @@ fn head_mesh(part: &Part, scale: Vec3) -> (std::borrow::Cow<'static, str>, Vec3)
 	(HEAD_MESH.into(), Vec3::new(width, height, width) * HEAD_SCALE)
 }
 
+/// A Texture's tiles as the shader takes them, `(position + tiling.zw) / tiling.xy`: in studs, and on a classic head's mesh in its uv
+/// (`mesh_uv`). A head's uv spans the head as it is drawn, [`HEAD_SCALE`] of its part's smaller horizontal extent and height times the
+/// mesh's Scale. StudsPerTileU sizes the tiles along X and StudsPerTileV along Y where the Texture's Face spans that axis; along the
+/// other axis (U of Right and Left, V of Top and Bottom) a tile is one stud. The offsets move the image by their share of a tile on
+/// every face. Recorded with our own automation tool (studio-automation ro-issues-1223/heads, two takes in fresh sessions): 12
+/// sizes and four Scales, nine tilings on each of the six faces, seen from the front, side, above and below; the head's extents fit
+/// 0.80 and 0.79 studs on a 1-stud head, 1.60 and 0.785 at 4 x 1 x 2, 1.00 and 0.99 at Scale 1.25.
+fn decal_tiling(part: &Part, face: u32, tiles: &crate::scene::Tiling, mesh_uv: bool) -> [f32; 4] {
+	let studs = [tiles.studs_per_tile_u, tiles.studs_per_tile_v];
+	let offset = [tiles.offset_studs_u, tiles.offset_studs_v];
+	if !mesh_uv {
+		return [studs[0], studs[1], offset[0], offset[1]];
+	}
+	let scale = if let Geometry::Special { scale, .. } = &part.geometry { scale.abs() } else { Vec3::ONE };
+	let size = part.size * scale * HEAD_SCALE;
+	let extent = [size.x.min(size.z).max(1e-4), size.y.max(1e-4)];
+	let one_stud = [matches!(face, 0 | 3), matches!(face, 1 | 4)];
+	let period = std::array::from_fn::<f32, 2, _>(|axis| if one_stud[axis] { 1.0 } else { studs[axis] } / extent[axis]);
+	[period[0], period[1], offset[0] / studs[0].max(1e-3) * period[0], offset[1] / studs[1].max(1e-3) * period[1]]
+}
+
 /// Keep the same source, cache key and geometry in cold and prewarmed draws.
 enum MeshVariant {
 	Original,
@@ -7602,19 +7623,14 @@ impl Renderer {
 				if mesh.bind.is_some() {
 					decal_flags |= TEX_DECAL_BIND;
 				}
-				// a Texture tiles in studs from the face's centre on a MeshPart, not at all on a file mesh, and
-				// on a classic head across the head's own studs through its uv: the uv times the part's
-				// smaller horizontal extent and its height, as the head mesh is sized (decal-meshes measured
-				// 1-stud-tall heads, where that is the uv itself; a model scaled down with ScaleTo shrinks
-				// StudsPerTile and the head together and keeps its one face: a character at 0.43, whose
-				// 0.43-stud tiles r-object drew twice across his face)
+				// a Texture tiles in studs from the face's centre on a MeshPart, not at all on a file mesh, and on a classic head
+				// through its uv (decal_tiling)
 				if let Some(t) = decal.tiling.filter(|_| special_mesh != Some(mesh_type::FILE_MESH)) {
 					decal_flags |= TEX_DECAL_TILED;
 					if matches!(part.geometry, Geometry::MeshPart { .. }) {
 						decal_flags |= TEX_DECAL_CENTERED;
 					}
-					let head = if mesh_uv { glam::Vec2::new(part.size.x.min(part.size.z), part.size.y).max(glam::Vec2::splat(1e-4)) } else { glam::Vec2::ONE };
-					tiling = [t.studs_per_tile_u / head.x, t.studs_per_tile_v / head.y, t.offset_studs_u / head.x, t.offset_studs_v / head.y];
+					tiling = decal_tiling(part, decal.face, &t, mesh_uv);
 				} else if decal.uv_offset != [0.0; 2] || decal.uv_scale != [1.0; 2] {
 					// a Decal's UVOffset and UVScale: its image at uv * scale + offset (notes/render.md
 					// "Decals": 4-stud blocks with one Front decal, the image at half size in the face's

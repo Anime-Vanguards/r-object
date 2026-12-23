@@ -94,6 +94,8 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 - **`Decal.Rotation`:** Turns the UV coordinates clockwise about the image's middle, after `UVScale` and `UVOffset`.
 - **`ResampleMode` `Pixelated`** (`Decal`, `Texture`, `SurfaceAppearance`): every map is read at the colour map's nearest pixel, the edges between pixels smoothed over one pixel of the view; mipmaps take over where a pixel of the view holds more than one.
 - A `TrussPart` takes no decals; a union's face takes those of the one side it points most nearly to.
+- **On a `Head` `SpecialMesh`** a `Texture` on any `Face` shows on the front of the head, sized by the head as drawn: 0.8 times the part's smaller horizontal size and its height, times `Scale`. `StudsPerTileU` sizes the tiles across except on `Right` and `Left`, and `StudsPerTileV` sizes them down except on `Top` and `Bottom`; there a tile is one stud. Offsets move the image by their share of a tile on every face.
+  - *Verification:* Measured in a Roblox 0.751 client on heads of 12 sizes and four `Scale`s, nine tilings on each face.
 - On `MeshPart`s and `SpecialMesh`es, decals follow per-mesh projection rules implemented in `fs_decal` (`shaders/mesh.wgsl`) and `render/mod.rs`.
 
 ## Characters and skinned meshes

@@ -117,6 +117,71 @@ fn a_classic_head_is_0_8_of_its_mesh() {
 	assert!((tall - 1.2025 * stud(19.5)).abs() <= 2.5, "{tall} pixels tall, {} expected", 1.2025 * stud(19.5));
 }
 
+/// A Texture on a classic head tiles by the head as it is drawn, 0.8 of its part, and by StudsPerTileU only along X, StudsPerTileV only
+/// along Y: over 1.6 studs of a 2-stud head, 0.5-stud tiles end twice across its front and three times down it, once across on the Right
+/// and Left faces and once down on the Top and Bottom ones, whose tiles are a stud there (our automation tool, studio-automation
+/// ro-issues-1223/heads head-2-2-2, two takes in fresh sessions). They ended three times each way on every face by the part's own 2 studs.
+#[test]
+fn a_heads_texture_tiles_by_the_drawn_head_along_its_faces_own_axes() {
+	let rules = Rules::new("head-tiles");
+	let ramp = |name: &str, down: bool| {
+		let path = rules.state.path().join(name);
+		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [(if down { index / 64 } else { index % 64 } * 4) as u8, 0, 0, 255]).collect();
+		crate::output::write_png(&path, 64, 64, &rgba, false).unwrap();
+		file_uri(&path)
+	};
+	let images = [ramp("across.png", false), ramp("down.png", true)];
+	// the tiles' ends along the picture's middle row or column, inside the silhouette's rim
+	let ends = |face: u32, down: bool, tiled: bool| {
+		let mut model = ModelBuilder::new("Head");
+		let part = model.part(&PartSpec { name: "Head".into(), size: Vec3::splat(2.0), color: [0; 3], ..Default::default() });
+		model.child(part, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(0)));
+		let mut texture = InstanceBuilder::new(if tiled { "Texture" } else { "Decal" }).with_property("Texture", ContentId::from(images[down as usize].as_str())).with_property("Face", Enum::from_u32(face));
+		if tiled {
+			texture = texture.with_property("StudsPerTileU", 0.5f32).with_property("StudsPerTileV", 0.5f32);
+		}
+		model.child(part, texture);
+		let picture = rules.flat(model, [0.0, 0.0, -20.0], [0.0; 3], 6.0);
+		// (0.8 x 1.198 x 2 studs across at 180 / (2 x tan(3 degrees) x 20) pixels a stud)
+		let reach = (0.94 * 0.958 * 180.0 / (2.0 * 3f32.to_radians().tan() * 20.0)) as usize;
+		let line: Vec<i32> = (0..=2 * reach).map(|step| if down { at(&picture, 160, 90 - reach + step) } else { at(&picture, 160 - reach + step, 90) }).collect();
+		let (mut count, mut from) = (0, 0);
+		while from + 3 < line.len() {
+			let end = (line[from + 3] - line[from]).abs() > 45;
+			count += end as i32;
+			from += if end { 6 } else { 1 };
+		}
+		count
+	};
+	for (face, across, down) in [(5, 2, 3), (2, 2, 3), (0, 1, 3), (3, 1, 3), (1, 2, 1), (4, 2, 1)] {
+		assert_eq!((ends(face, false, true), ends(face, true, true)), (across, down), "tiles ending across and down on face {face}");
+		// (the one end is the right edge of the Decal's image, just inside the silhouette)
+		assert_eq!(ends(face, false, false), 1, "a Decal shows its image once on face {face}");
+	}
+}
+
+/// The offsets count in tiles of the Texture's own size on every face, those of the axis whose tiles are a stud too, and a head's
+/// extents follow Scale: the smaller of X and Z times each one's, and Y.
+#[test]
+fn a_heads_texture_offsets_count_in_its_own_tiles() {
+	let mut model = ModelBuilder::new("Head");
+	let part = model.part(&PartSpec { name: "Head".into(), size: Vec3::new(4.0, 1.5, 2.0), ..Default::default() });
+	model.child(part, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(0)).with_property("Scale", Vector3::new(1.0, 2.0, 1.5)));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let tiles = crate::scene::Tiling { studs_per_tile_u: 0.5, studs_per_tile_v: 0.8, offset_studs_u: 0.2, offset_studs_v: 0.3 };
+	// the drawn head is 0.8 x min(4, 3) across and 0.8 x 3 tall
+	let (across, tall) = (2.4, 2.4);
+	for (face, studs) in [(5, [0.5, 0.8]), (2, [0.5, 0.8]), (0, [1.0, 0.8]), (3, [1.0, 0.8]), (1, [0.5, 1.0]), (4, [0.5, 1.0])] {
+		let tiling = decal_tiling(&scene.parts[0], face, &tiles, true);
+		for uv in [[0.0f32, 0.0f32], [0.25, 0.75], [1.0, 1.0]] {
+			let drawn = [(uv[0] + tiling[2]) / tiling[0], (uv[1] + tiling[3]) / tiling[1]];
+			let recorded = [uv[0] * across / studs[0] + 0.2 / 0.5, uv[1] * tall / studs[1] + 0.3 / 0.8];
+			assert!((drawn[0] - recorded[0]).abs() < 1e-4 && (drawn[1] - recorded[1]).abs() < 1e-4, "face {face} at {uv:?}: {drawn:?}, {recorded:?} recorded");
+		}
+	}
+	assert_eq!(decal_tiling(&scene.parts[0], 0, &tiles, false), [0.5, 0.8, 0.2, 0.3], "a box face's in studs");
+}
+
 /// Not measured: no allowed source makes a texture whose mip levels we choose (an EditableImage has none of its own).
 #[test]
 fn a_footprint_is_its_ellipse_and_a_part_s_own_texture_reads_its_long_axis() {

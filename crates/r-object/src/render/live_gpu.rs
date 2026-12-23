@@ -1135,10 +1135,10 @@ fn patch_part_transform_in_place(
 			let Some(decal) = decal_iter.next() else {
 				break;
 			};
-			if let Some(t) = &decal.tiling {
+			// (a file mesh's Texture does not tile)
+			if let Some(t) = decal.tiling.as_ref().filter(|_| inst.flags[1] & TEX_DECAL_TILED != 0) {
 				let mesh_uv = (inst.flags[1] & TEX_DECAL_MESH_UV != 0) && (inst.flags[1] & TEX_DECAL_FACE_ONLY == 0);
-				let head = if mesh_uv { glam::Vec2::new(part.size.x.min(part.size.z), part.size.y).max(glam::Vec2::splat(1e-4)) } else { glam::Vec2::ONE };
-				let tiling = [t.studs_per_tile_u / head.x, t.studs_per_tile_v / head.y, t.offset_studs_u / head.x, t.offset_studs_v / head.y];
+				let tiling = super::decal_tiling(part, decal.face, t, mesh_uv);
 				inst.tiling = tiling;
 				let global_i = first_inst + local_i;
 				instances[global_i].tiling = tiling;
