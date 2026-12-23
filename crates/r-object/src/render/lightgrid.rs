@@ -3625,9 +3625,16 @@ const SUN_SHARE_POWER: f32 = 1.5;
 /// light passes a third of it there: [`SHEET`]).
 const SUN_SHEET: f32 = 1.0;
 
+/// What leaves a voxel of the sun's light `entering` it, a share of the open sun's: [`pass`] in fractions, as the sun's light was
+/// recorded (studio-automation ro-issues-1223/unions3); the cover itself isn't cut to whole steps here.
+#[inline(always)]
+fn pass_sun(entering: f32, through: f32) -> f32 {
+	(entering - (1.0 - through)).max(0.0)
+}
+
 /// The sun's light per voxel (0..255 linear, X fastest, then Y, then Z): the light entering each voxel from its three
-/// neighbours towards the sun, one along each axis, as each passed it on (its own light times its transmission; 1 outside
-/// the grid), weighted by the sun's components' magnitudes to the power SUN_SHARE_POWER (normalised): from the top layer
+/// neighbours towards the sun, one along each axis, as each passed it on (its own light less what fills it, as the sky's:
+/// [`pass_sun`]; 1 outside the grid), weighted by the sun's components' magnitudes to the power SUN_SHARE_POWER (normalised): from the top layer
 /// down, each layer's rows from the sun's side. Surfaces read it 6 studs along their normal, as the sky's
 /// (shaders/shadow.wgsl `light_grid_sun`), within the Roblox client's chunks round Camera.Focus.
 ///
@@ -3642,6 +3649,10 @@ const SUN_SHEET: f32 = 1.0;
 /// (0.021); a numpy model of it with the weights' power 1 0.037, 2 0.042, with the light leaving each voxel stored instead
 /// of the light entering it 0.051. The `sunfield` floors 0.058 -> 0.017 and the faces turned from the sun 0.226 -> 0.043
 /// of their light without the grid.
+///
+/// That a voxel takes a fixed amount off, and not a share of what enters it: our own automation tool (studio-automation
+/// ro-issues-1223/unions3 sun-far, two takes, Roblox 0.751), the floor 640 studs down beside a block 24 x 8 x 24 that fills
+/// its outer voxels by halves and quarters 3.6 levels of 255 off the client's (rms; a share 10.7), beside one 8 a side 1.3 (3.5).
 fn propagate_sun(transmission: &[f32], dims: [usize; 3], sun: Vec3, mut kept: Option<&mut [f32]>) -> Vec<u8> {
 	let [nx, ny, nz] = dims;
 	if nx * ny * nz >= SUN_LAYERS_FROM && ny > 1 {
@@ -3653,7 +3664,7 @@ fn propagate_sun(transmission: &[f32], dims: [usize; 3], sun: Vec3, mut kept: Op
 		return values;
 	}
 	let Sweep { w, step_x, step_z, zs, ys, .. } = sweep(dims, sun);
-	// the light the layer before passed on (its light times its transmission), 1 before the first
+	// the light the layer before passed on ([`pass_sun`]), 1 before the first
 	let mut passed = vec![1.0f32; size];
 	// the light the previous row along Z passed on
 	let mut row_z = vec![1.0f32; nx];
@@ -3676,9 +3687,9 @@ fn propagate_sun(transmission: &[f32], dims: [usize; 3], sun: Vec3, mut kept: Op
 				($x:expr, $inside_z:expr) => {{
 					let x = $x;
 					let along_z = if $inside_z { row_z[x] } else { 1.0 };
-					let here = w.x * from_x_light * from_x_through + w.y * pass_row[x] + w.z * along_z;
+					let here = w.x * pass_sun(from_x_light, from_x_through) + w.y * pass_row[x] + w.z * along_z;
 					let t = lay_row[x];
-					let pt = here * t;
+					let pt = pass_sun(here, t);
 					pass_row[x] = pt;
 					row_z[x] = pt;
 					val_row[x] = sun_value(here);
@@ -3729,7 +3740,7 @@ unsafe impl<T> Sync for Shared<T> {}
 /// [`propagate_sun`] across several threads at once (optionally filling `kept` with each voxel's light):
 /// a layer's row reads the row before it in its own layer and the same row of the layer before (towards the sun), so a
 /// thread takes each row of its layers once the thread before has published that row of the layer before. When `kept` is
-/// `None`, a compact ring buffer of `threads.max(2)` layers holds each voxel's passed light (`here * transmission`),
+/// `None`, a compact ring buffer of `threads.max(2)` layers holds each voxel's passed light ([`pass_sun`]),
 /// avoiding both the full-grid `light` allocation and previous-layer transmission reloads. Every voxel is computed from
 /// the same values by the same operations as [`propagate_sun`]: the light and the values are its, bit for bit.
 fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, kept: Option<&mut [f32]>) -> Vec<u8> {
@@ -3809,14 +3820,14 @@ fn propagate_sun_layers(transmission: &[f32], dims: [usize; 3], sun: Vec3, kept:
 										if $passed_mode {
 											*prev_ptr.unwrap().add(x)
 										} else {
-											*prev_ptr.unwrap().add(x) * prev_lay_row.unwrap()[x]
+											pass_sun(*prev_ptr.unwrap().add(x), prev_lay_row.unwrap()[x])
 										}
 									} else {
 										1.0
 									};
-									let here = w.x * from_x_light * from_x_through + w.y * passed + w.z * along_z;
+									let here = w.x * pass_sun(from_x_light, from_x_through) + w.y * passed + w.z * along_z;
 									let t = lay_row[x];
-									let pt = here * t;
+									let pt = pass_sun(here, t);
 									row_z[x] = pt;
 									*cur_ptr.add(x) = if $passed_mode { pt } else { here };
 									*val_ptr.add(x) = sun_value(here);
@@ -3941,14 +3952,14 @@ fn propagate_sun_again(transmission: &[f32], through: &[u32], light: &mut [f32],
 					(light[base + from], transmission[base + from])
 				};
 				let along_z = match neighbour {
-					Some(neighbour) => light[base + neighbour] * transmission[base + neighbour],
+					Some(neighbour) => pass_sun(light[base + neighbour], transmission[base + neighbour]),
 					None => 1.0,
 				};
 				let passed = match previous {
-					Some(previous) => light[previous + index] * transmission[previous + index],
+					Some(previous) => pass_sun(light[previous + index], transmission[previous + index]),
 					None => 1.0,
 				};
-				let here = w.x * from_x_light * from_x_through + w.y * passed + w.z * along_z;
+				let here = w.x * pass_sun(from_x_light, from_x_through) + w.y * passed + w.z * along_z;
 				let differs = here.to_bits() != light[base + index].to_bits();
 				if differs {
 					light[base + index] = here;
@@ -4569,6 +4580,26 @@ pub(super) mod tests {
 		let grid = build(&scene).unwrap();
 		let (under, beside) = (sun_read(&grid, Vec3::new(2.0, 8.0, 0.0)), sun_read(&grid, Vec3::new(6.0, 8.0, 0.0)));
 		assert!(under < 0.1 && beside > 0.95, "the sun 60 degrees up: under the bar {under}, a stud past its side {beside}");
+	}
+
+	/// What fills a voxel comes off the sun's light as a fixed amount, as off the sky's: two roofs that let half of it by each,
+	/// one under the other, let none by, where a share of a share left a quarter. One alone lets its half by.
+	#[test]
+	fn two_half_open_roofs_let_no_sun_by() {
+		let roof = |bottom: f32| {
+			let mut roof = block(Vec3::new(-32.0, bottom, -32.0), Vec3::new(32.0, bottom + 4.0, 32.0));
+			roof.transparency = 0.5;
+			roof
+		};
+		let under = |roofs: Vec<Part>| {
+			let mut scene = Scene { parts: roofs.into_iter().map(Arc::new).collect(), ..Default::default() };
+			(scene.environment.clock_time, scene.environment.geographic_latitude) = (12.0, 23.5);
+			assert!(grid_sun(&scene).unwrap().y > 0.99, "the sun overhead");
+			sun_read(&build(&scene).unwrap(), Vec3::new(2.0, 10.0, 2.0))
+		};
+		let (one, two) = (under(vec![roof(24.0)]), under(vec![roof(24.0), roof(16.0)]));
+		assert!((one - 0.5).abs() < 0.02, "one roof: {one}");
+		assert!(two < 0.02, "two roofs: {two}");
 	}
 
 	/// An upright sheet fills the voxel its top edge stands in by its whole share for the sun (`sunfield`, `sunslice`: walls
