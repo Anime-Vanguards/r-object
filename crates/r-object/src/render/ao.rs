@@ -1,7 +1,8 @@
 //! Screen-space ambient occlusion (experiments ao-distance, ao-gap, ao-scale, ao-corner, ao-fade, ao-depth, ao-dolly,
 //! ao-size, ao-layers, ao-relief, ao-thin, ao-sees): the opaque parts' depths and face normals taken with 4 samples a
 //! pixel and resolved to the farthest, halved, the occlusion of each half-resolution pixel by what its 16 disk samples
-//! see in front of it, held a depth tolerance below the pixel's plane and faded with the view depth, a blur among
+//! see in front of it, held a depth tolerance below the pixel's plane, eased past a quarter so that the deepest crease
+//! keeps 0.32 of its light, and faded with the view depth, a blur among
 //! neighbours near its view depth, then each pixel's of the four results round it by their distance and depth; the
 //! forward pass multiplies the flat ambient and the sky's diffuse light by it. The passes are the open literature's, the
 //! figures fitted to Studio's pictures (tools/analysis/ao_fit.py).
@@ -64,7 +65,7 @@ const FADE_WIDTH: f32 = 4.1;
 /// The half-resolution results are blurred with those whose view depth is within BLUR_TOLERANCE (depth / 50)^2 studs
 /// (ao-relief, ao-thin). A pixel takes the four round it by their distance over OWN of its depth and the difference in
 /// depth.
-const BLUR_TOLERANCE: f32 = 3.38;
+const BLUR_TOLERANCE: f32 = 6.0;
 const OWN: f32 = 2e-3;
 /// How far the last pass and the blur reach: a result round the pixel's, two more round that.
 const GATHER: f32 = 3.0;
@@ -1032,6 +1033,31 @@ mod tests {
 		assert!(near > 2.0, "a wall 10 studs behind darkens beside the block ({near} of 255)");
 		assert!(far < near, "less 40 studs behind ({far} against {near})");
 		assert!(beyond.abs() < 0.5, "none 160 studs behind ({beyond})");
+		drop(renderer);
+	}
+
+	/// The deepest crease keeps some of its ambient light (ao.wgsl `KNEE`): the darkest pixel at the bottom of a slot 3 studs
+	/// wide and 6 deep, in white under the flat ambient alone, against the open face beside it.
+	#[test]
+	fn the_deepest_crease_keeps_some_of_its_light() {
+		let state = FixtureState::new("ao-knee");
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let (width, height) = (320u32, 200u32);
+		let mut model = crate::scene::build::ModelBuilder::new("Slot");
+		let part = |name: &str, at: Vec3, size: Vec3| crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [255, 255, 255], cast_shadow: false, ..Default::default() };
+		model.part(&part("Left", Vec3::new(-11.5, 0.0, -3.0), Vec3::new(20.0, 40.0, 6.0)));
+		model.part(&part("Right", Vec3::new(11.5, 0.0, -3.0), Vec3::new(20.0, 40.0, 6.0)));
+		model.part(&part("Bottom", Vec3::new(0.0, 0.0, -6.5), Vec3::new(43.0, 40.0, 1.0)));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.5), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+		let request = ViewRequest { width, height, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0, 0.0, 0.0], fov: 40.0 }, bloom: false, ..Default::default() };
+		let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+		let at = |x: u32| images[0].rgba[((height / 2 * width + x) * 4) as usize] as f32;
+		let (open, darkest) = (at(20), (width / 2 - 40..width / 2 + 40).map(at).fold(255.0, f32::min));
+		assert!(darkest < 0.9 * open, "the slot darkens ({darkest} against {open})");
+		assert!(darkest > 0.52 * open, "and keeps at least 0.32 of its light ({darkest} against {open})");
 		drop(renderer);
 	}
 

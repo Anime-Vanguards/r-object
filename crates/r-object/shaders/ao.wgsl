@@ -79,6 +79,10 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 const SAMPLES: i32 = 16;
 // the cosine with the normal from which a sample past the range counts (render::ao TAIL)
 const TAIL_BIAS: f32 = 0.018;
+// Occlusion past KNEE eases toward KNEE + KNEE_RANGE, so a whole one leaves 0.32 of the ambient light. A range of 0.3 fits the
+// deepest creases of the scene board's lights and leaks scenes better, but leaves the shadow under a part near the floor too bright
+const KNEE: f32 = 0.25;
+const KNEE_RANGE: f32 = 0.6;
 
 // the point a half-resolution pixel shows, the eye at the origin
 fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -140,7 +144,8 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let past = ao.tail.x * share * max(0.0, 1.0 - share * ao.tail.w) * max(0.0, 1.0 - reach * reach) * max(0.0, c - TAIL_BIAS);
 		sum += max(0.0, c - ao.params.w) * near * max(0.0, 1.0 - ao.tail.z * sqrt(d2)) + past * (1.0 - near);
 	}
-	let a = max(0.0, 1.0 - ao.up.w * sum / f32(SAMPLES));
+	let x = ao.up.w * sum / f32(SAMPLES);
+	let a = 1.0 - select(x, KNEE + KNEE_RANGE * (1.0 - exp(-(x - KNEE) / KNEE_RANGE)), x > KNEE);
 	return vec4<f32>(1.0 - fade * (1.0 - a), 0.0, 0.0, 1.0);
 }
 
