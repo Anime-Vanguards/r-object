@@ -791,8 +791,13 @@ fn whole_255ths(emitter: &ParticleEmitter, opacity: f32) -> f32 {
 	if emitter.mount.is_some() {
 		return opacity;
 	}
-	// (a hair over, so that an exact 255th computed in floats keeps itself)
-	(opacity * 255.0 + 1e-3).floor() / 255.0
+	cut_to_255ths(opacity)
+}
+
+/// What a vertex keeps of a beam's colour or of an opacity: whole 255ths, cut down
+/// (a hair over, so that an exact 255th computed in floats keeps itself).
+pub(super) fn cut_to_255ths(value: f32) -> f32 {
+	(value * 255.0 + 1e-3).floor() / 255.0
 }
 
 /// Every emitter's particles (`simulate`): each on its own core (each seeded by itself: the same

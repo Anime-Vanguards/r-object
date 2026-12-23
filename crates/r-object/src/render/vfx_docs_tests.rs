@@ -522,7 +522,8 @@ fn a_beam_has_10_segments_unless_told() {
 fn a_segment_goes_from_one_transparency_to_the_next() {
 	let rows = beam_rows(&beam(new_beam().with_property("Segments", 1i32).with_property("Transparency", numbers(&[(0.0, 0.2), (0.5, 1.0), (1.0, 0.4)]))));
 	assert_eq!(rows.len(), 2);
-	assert!((rows[0][0].color[3] - 0.8).abs() < 1e-5 && (rows[1][0].color[3] - 0.6).abs() < 1e-5);
+	// a vertex holds whole 255ths, cut down
+	assert!((rows[0][0].color[3] - 0.8).abs() < 1.01 / 255.0 && (rows[1][0].color[3] - 0.6).abs() < 1.01 / 255.0);
 }
 
 /// Beam.Segments: "a Beam requires at least `n-1` segments to display correctly, where `n` is the number of keypoint associated with the
@@ -594,7 +595,8 @@ fn a_beams_transparency_can_fade_over_time() {
 	let fade = |at: f32, value: f32| Action { set: [("Transparency".to_string(), serde_json::json!([[0.0, value, 0.0], [1.0, value, 0.0]]))].into(), ..on_beam(at) };
 	let opacity = |time: f32| beam_rows(&beam_at(new_beam().with_property("Transparency", constant(0.0)), (1..=10).map(|step| fade(step as f32 * 0.1, step as f32 * 0.1)).collect(), time))[0][0].color[3];
 	let seen: Vec<f32> = [0.05, 0.35, 0.65, 0.95].iter().map(|&time| opacity(time)).collect();
-	assert!((seen[0] - 1.0).abs() < 1e-3 && (seen[1] - 0.7).abs() < 1e-3 && (seen[2] - 0.4).abs() < 1e-3 && (seen[3] - 0.1).abs() < 1e-3, "{seen:?}");
+	// a vertex holds whole 255ths, cut down
+	assert!(seen.iter().zip([1.0, 0.7, 0.4, 0.1]).all(|(seen, set)| (seen - set).abs() < 1.01 / 255.0), "{seen:?}");
 }
 
 /// Beam.Width0: "The width of the beam at its origin (Attachment0), in studs."

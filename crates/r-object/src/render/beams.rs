@@ -527,10 +527,10 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 			0 => f * beam.texture_length,
 			_ => along[index] / texture_length,
 		};
-		let color = resampled(&colors, f, |a, b, w| a.lerp(b, w));
+		let color = resampled(&colors, f, |a, b, w| a + (b - a) * w);
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
 		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
-		let col = [color.x, color.y, color.z, opacity];
+		let col = vertex_color(color, opacity);
 		if !beam.face_camera {
 			let uq = u_base * q;
 			base_verts.push(BeamVertex { position: pos_a_base.into(), uvq: [uq, 0.0, q], color: col, params });
@@ -651,12 +651,26 @@ fn row_tangent(p: [Vec3; 4], index: usize, segments: usize) -> Vec3 {
 	(local(first + 1) - local(first)).normalize_or(glam::DVec3::X).as_vec3()
 }
 
+/// A vertex reads the beam's sequences this far (of the beam's length) before its place: a channel rising through a whole
+/// 255th shows the one below it, a falling one keeps it, and the last vertex of a channel that ends at 1 shows 254
+/// (beams/color-gradient on the board, red to green to blue over ten segments: its vertices ask for 0, 50, 101, 152, 203 on
+/// the way up, 255, 204, 153, 102, 51 on the way down and 254 at the end, each within 0.15).
+const READ_BEFORE: f32 = 1e-5;
+
+/// A beam's vertex holds its colour and opacity (1 - Transparency) in whole 255ths, cut down, as a particle does
+/// ([`super::particles::cut_to_255ths`]): seven flat beams on the board of colours and transparencies between them (fuzz-00, -03,
+/// -06, -08, -18, -19, -22) are 0.39 levels of 255 off Roblox's with both cut, 0.55 with neither, 0.64 rounded.
+fn vertex_color(color: Vec3, opacity: f32) -> [f32; 4] {
+	let cut = super::particles::cut_to_255ths;
+	[cut(color.x), cut(color.y), cut(color.z), cut(opacity)]
+}
+
 /// How many evenly spaced values a beam's Color and Transparency sequences are sampled into.
 const SEQUENCE_SAMPLES: usize = 32;
 
 /// A resampled sequence at `f` (0..1), linear between its samples.
 fn resampled<T: Copy>(samples: &[T], f: f32, lerp: impl Fn(T, T, f32) -> T) -> T {
-	let position = f.clamp(0.0, 1.0) * (samples.len() - 1) as f32;
+	let position = (f - READ_BEFORE).clamp(0.0, 1.0) * (samples.len() - 1) as f32;
 	let index = (position.floor() as usize).min(samples.len() - 2);
 	lerp(samples[index], samples[index + 1], position - index as f32)
 }
@@ -738,10 +752,10 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 			0 => f * beam.texture_length,
 			_ => along[index] / texture_length,
 		} - beam.texture_offset;
-		let color = resampled(&colors, f, |a, b, w| a.lerp(b, w));
+		let color = resampled(&colors, f, |a, b, w| a + (b - a) * w);
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
 		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
-		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], params };
+		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: vertex_color(color, opacity), params };
 		rows.push((vertex(point + side * half_width, 0.0), vertex(point - side * half_width, 1.0)));
 	}
 	for pair in rows.windows(2) {
@@ -933,6 +947,26 @@ mod tests {
 		assert!((tip - 0.3226).abs() < 1e-3, "{tip}");
 		assert_eq!(resampled(&samples, 0.0, lerp), 1.0);
 		assert_eq!(resampled(&samples, 1.0, lerp), 1.0);
+	}
+
+	/// beams/color-gradient on the board: red to green to blue over ten segments. What Roblox's pixels ask of each vertex, in 255ths.
+	#[test]
+	fn a_beams_colours_are_cut_to_whole_255ths() {
+		let color = vec![(0.0, Vec3::X), (0.5, Vec3::Y), (1.0, Vec3::Z)];
+		let levels = |beam: &Beam| -> Vec<[u32; 4]> {
+			let curve = build_cached_beam_curve(beam, 10);
+			curve.rows.iter().map(|row| row.color.map(|channel| (channel * 255.0).round() as u32)).collect()
+		};
+		let shown = levels(&Beam { color, transparency: vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], curve_size0: 0.0, curve_size1: 0.0, ..curved_beam() });
+		let red = [255, 204, 153, 102, 51, 4, 0, 0, 0, 0, 0];
+		let green = [0, 50, 101, 152, 203, 246, 204, 153, 102, 51, 0];
+		let blue = [0, 0, 0, 0, 0, 4, 50, 101, 152, 203, 254];
+		for (index, vertex) in shown.iter().enumerate() {
+			assert_eq!(*vertex, [red[index], green[index], blue[index], 255], "vertex {index}");
+		}
+		// one colour all along keeps itself where it is a whole 255th
+		let flat = Beam { color: vec![(0.0, Vec3::new(0.2, 0.6, 128.0 / 255.0)), (1.0, Vec3::new(0.2, 0.6, 128.0 / 255.0))], transparency: vec![(0.0, 0.52, 0.0), (1.0, 0.52, 0.0)], curve_size0: 0.0, curve_size1: 0.0, ..curved_beam() };
+		assert!(levels(&flat).iter().all(|vertex| *vertex == [51, 153, 128, 122]), "{:?}", levels(&flat));
 	}
 
 	/// A Roblox client tests a beam against the view where it stands, before its ZOffset (`fixtures/draw-order.luau`
