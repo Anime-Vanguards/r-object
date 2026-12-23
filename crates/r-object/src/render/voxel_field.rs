@@ -476,6 +476,51 @@ mod tests {
 		assert_eq!(view_extent(spread, visible, frustum, lights), Some(extent));
 	}
 
+	/// Two opaque roofs one voxel thick. Only CastShadow changes between frames. The sky, the
+	/// overhead sun beyond the shadow maps and a shadowed Soft lamp should all reach the floor
+	/// under the non-caster, while the other roof still blocks all three.
+	#[test]
+	fn cast_shadow_controls_each_roof_in_the_sky_sun_and_lamp_grids() {
+		use crate::render::lightgrid;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use glam::Affine3A;
+
+		let roofs = [0.0, -256.0];
+		let mut previous = None;
+		for casts in [[true, false], [false, true], [true, false]] {
+			let mut model = ModelBuilder::new("Roofs");
+			let at = |x, y, z| Affine3A::from_translation(Vec3::new(x, y, z));
+			model.part(&PartSpec { name: "Floor".into(), cframe: at(0.0, -2.0, -128.0), size: Vec3::new(64.0, 4.0, 320.0), ..Default::default() });
+			for (i, z) in roofs.into_iter().enumerate() {
+				model.part(&PartSpec { name: format!("Roof{i}"), cframe: at(0.0, 10.0, z), size: Vec3::new(48.0, 4.0, 48.0), cast_shadow: casts[i], ..Default::default() });
+			}
+			let scene = crate::scene::extract::extract(&model.into_document());
+			assert_eq!(scene.parts.len(), 3);
+			let grid = lightgrid::build_from(&scene, previous, true, Some(Vec3::Y)).unwrap();
+			let lamps = roofs.into_iter().map(|z| Some((Vec3::new(2.0, 14.0, z + 2.0), 16.0)));
+			let seen = visibility(&LocalFillers::new(&scene), lamps).unwrap();
+			for (i, z) in roofs.into_iter().enumerate() {
+				// The floor reads six studs up, one voxel below the roof. Check all four
+				// columns directly under the lamp's source voxels.
+				let [x0, y0, z0, start, width, _, depth, _] = seen.table[i];
+				let [nx, ny, _] = grid.dims;
+				let expected = if casts[i] { 0 } else { 255 };
+				for x in [2.0, 6.0] {
+					for dz in [2.0, 6.0] {
+						let point = Vec3::new(x, 6.0, z + dz);
+						let cell = ((point - grid.origin) / lightgrid::VOXEL).floor().as_uvec3();
+						let index = cell.x as usize + nx * (cell.y as usize + ny * cell.z as usize);
+						let local = (point / lightgrid::VOXEL).floor().as_ivec3() - IVec3::new(x0, y0, z0);
+						let lamp = start + local.x + width * (local.z + depth * local.y);
+						let levels = [grid.values[index], grid.sun.as_ref().unwrap()[index], seen.bytes[lamp as usize]];
+						assert_eq!(levels, [expected; 3], "sky, sun, lamp at {point:?} with CastShadow {casts:?}");
+					}
+				}
+			}
+			previous = Some(grid);
+		}
+	}
+
 	/// A shadowed light at the centre of the voxel (0..4, 8..12, 0..4) with one part round it (fixtures/lighting-style.luau
 	/// "visibility" in a Roblox client): a block in the next voxel along -X takes the light off the voxels behind it, one
 	/// along +X (with the light's voxel the light's source) nothing; a voxel stays as open as the parts covering less than
