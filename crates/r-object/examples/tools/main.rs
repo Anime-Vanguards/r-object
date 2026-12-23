@@ -2,12 +2,73 @@
 
 use std::process::{Command, ExitCode, Termination};
 
-// Each tool is a module written like a standalone example: `pub fn main`, its arguments from std::env::args();
-// a #[cfg] before a name leaves the tool out where its modules don't build
+// Each tool is a module written like a standalone example: `pub fn main`, its arguments from std::env::args().
+// A new one goes in both lists, here and in the table below: a name without a module doesn't compile, and a module
+// that isn't in the table is reported as unused. A #[cfg] leaves the tool out where its modules don't build.
+mod bench_scene;
+mod bones_scan;
+mod capture_place;
+mod characters_scan;
+mod class_counts;
+mod class_defaults;
+mod composite_atlas;
+mod dds_info;
+mod decode_image;
+mod dump_scripts;
+mod exposure_groups;
+mod extract_model;
+mod fetch_asset;
+mod fetch_image;
+mod filter_model;
+mod gpu_probe;
+mod gpu_start;
+mod grep_model;
+mod gui_scan;
+mod image_levels;
+mod instance_props;
+mod light_census;
+mod lighting_copy;
+mod lighting_dump;
+mod lighting_variant;
+mod mesh_bounds;
+mod mesh_colors;
+mod mesh_dump;
+mod mesh_info;
+mod part_surfaces;
+mod particle_solo;
+mod place_tree;
+mod reflect;
+mod rerender;
+#[cfg(windows)] // the Studio capture harness is Windows only
+mod resize_capture;
+mod scene_dump;
+mod scene_parts;
+mod scene_reuse;
+mod sky_cube_mips;
+mod still_beams;
+mod strip_class;
+mod strip_classes;
+mod texture_pack;
+mod tile_models;
+mod union_data;
+mod unions_scan;
+mod variant_parts;
+mod vertex_color_scan;
+#[cfg(windows)]
+mod vfx_big;
+mod vfx_census;
+mod vfx_dump;
+mod vfx_fuzz;
+mod vfx_groups;
+#[cfg(windows)]
+mod vfx_order;
+mod vfx_solo;
+mod vram_probe;
+mod warm_check;
+mod wrap_place;
+
 macro_rules! tools {
 	($($(#[$attribute:meta])* $name:ident),+ $(,)?) => {
-		$($(#[$attribute])* mod $name;)+
-
 		const TOOLS: &[(&str, fn() -> ExitCode)] = &[$($(#[$attribute])* (stringify!($name), || $name::main().report())),+];
 	};
 }
