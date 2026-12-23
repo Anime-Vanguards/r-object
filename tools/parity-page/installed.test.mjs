@@ -9,8 +9,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { modules, named as unplayed, records, toRun } from './check-installed.mjs';
 import { NEEDS_SKY, docTests, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
-import { INSTALLED_FILE, NEEDS, installedGroup, loadInstalled, readInstalled, withInstalled } from './installed.mjs';
+import { INSTALLED_FILE, NEEDS, OUT_OF_DATE, installedGroup, loadInstalled, readInstalled, withInstalled } from './installed.mjs';
 import { SOURCES, groupId, sourcesOf } from './installed-sources.mjs';
+import { reasonText } from './states.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FILE = `//! Recorded scenes.
@@ -90,9 +91,10 @@ test('without a comparison a passing test is not run, never a match; with one it
 	assert.deepEqual([seen.ok, seen.needs, seen.not_run, seen.numbers], [true, NEEDS, undefined, { largest_difference: 1.25 }]);
 	const off = installCase(named(SUNLIT_A), SUNLIT_A, 'failed', [at(SUNLIT_A, false, 9)]);
 	assert.deepEqual([off.ok, off.not_run, off.numbers], [false, undefined, { largest_difference: 9 }]);
+	assert.equal(off.note, "Some of its pixels are up to 9 of 255 from Roblox's.");
 	// a test that fails where nothing was compared (CI: a crash) is a failure, which no record answers
 	const crashed = installCase(named(SUNLIT_A), SUNLIT_A, 'failed', null);
-	assert.deepEqual([crashed.ok, crashed.not_run, crashed.note], [false, undefined, 'fails']);
+	assert.deepEqual([crashed.ok, crashed.not_run, crashed.note], [false, undefined, undefined]);
 });
 
 test('the comparisons a run wrote are read as written, and anything else is refused', () => {
@@ -120,7 +122,7 @@ function checkout(body) {
 		put('crates/r-object/src/render/mesh.rs', 'fn draw() {}\n');
 		put('fixtures/recorded/scene.rbxl', 'a scene\n');
 		const id = groupId('materials');
-		const ran = { passing: [{ name: 'sunlit a', needs: NEEDS, numbers: { largest_difference: 1.25 } }], failing: [{ name: 'sunlit b', needs: NEEDS, note: 'fails', numbers: { largest_difference: 9 } }] };
+		const ran = { passing: [{ name: 'sunlit a', needs: NEEDS, numbers: { largest_difference: 1.25 } }], failing: [{ name: 'sunlit b', needs: NEEDS, note: 'Some of its pixels are up to 9 of 255 from Roblox\'s.', numbers: { largest_difference: 9 } }] };
 		const group = installedGroup(id, ran, { root, commit: 'b'.repeat(40), pins: {}, studio: '0.751.630.7511057', date: '2026-12-18', sources: SOURCES });
 		put(INSTALLED_FILE, JSON.stringify({ schema: 1, repo: 'r-object', groups: { [id]: group } }));
 		body(root, id, put);
@@ -134,16 +136,16 @@ test('a recorded run counts its cases, each with its numbers, where CI could not
 	checkout((root, id) => {
 		const installed = load(root);
 		assert.deepEqual([Object.keys(installed.groups), installed.stale], [[id], []]);
-		assert.deepEqual(installed.groups[id].cases, { 'sunlit a': { result: 'pass', numbers: { largest_difference: 1.25 } }, 'sunlit b': { result: 'fail', note: 'fails', numbers: { largest_difference: 9 } } });
+		assert.deepEqual(installed.groups[id].cases, { 'sunlit a': { result: 'pass', numbers: { largest_difference: 1.25 } }, 'sunlit b': { result: 'fail', note: 'Some of its pixels are up to 9 of 255 from Roblox\'s.', numbers: { largest_difference: 9 } } });
 		const ci = { name: 'Materials', total: 3, match: 1, passing: [{ name: 'lamplit c' }], failing: [installCase(named(SUNLIT_A), SUNLIT_A, 'ok', null), installCase(named(SUNLIT_B), SUNLIT_B, 'ok', null)].map(({ ok, ...c }) => c) };
 		const page = withInstalled(ci, id, installed);
 		assert.deepEqual([page.total, page.match, page.passing.map((c) => c.name), page.failing.map((c) => c.name)], [3, 2, ['lamplit c', 'sunlit a'], ['sunlit b']]);
 		assert.deepEqual(page.passing[1].installed, { studio: '0.751.630.7511057', date: '2026-12-18', commit: 'b'.repeat(40) });
-		assert.match(page.failing[0].note, /^in the maintainers' run: fails/);
+		assert.equal(page.failing[0].note, 'Some of its pixels are up to 9 of 255 from Roblox\'s.');
 		assert.deepEqual(page.failing[0].installed, page.passing[1].installed);
 		// a test that failed in CI keeps its failure, whatever the record says
 		const crashed = withInstalled({ ...ci, failing: [{ ...installCase(named(SUNLIT_A), SUNLIT_A, 'failed', null) }] }, id, installed);
-		assert.deepEqual([crashed.match, crashed.failing[0].note], [1, 'fails']);
+		assert.deepEqual([crashed.match, crashed.failing[0].note], [1, undefined]);
 	});
 });
 
@@ -155,11 +157,11 @@ test('a change to the code a case runs through, or to a recorded scene, puts the
 			const { groups, stale } = load(root);
 			assert.deepEqual([Object.keys(groups), stale.map((s) => s.group), stale[0].cases], [[], [id], ['sunlit a', 'sunlit b']], path);
 			assert.match(stale[0].why, new RegExp(`^${SOURCES.find((s) => path.startsWith(s.path)).path} changed$`), path);
-			// (and its cases are not run here again, a match nor a miss, saying why)
-			const ci = { name: 'Materials', total: 1, match: 0, passing: [], failing: [{ name: 'sunlit a', needs: NEEDS, not_run: true, note: 'not run here' }] };
+			// (and its cases aren't measured again: in the total, no match and no miss, saying why)
+			const ci = { name: 'Materials', total: 1, match: 0, passing: [], failing: [{ name: 'sunlit a', needs: NEEDS, not_run: true, note: reasonText('notMeasured', 'needs-roblox') }] };
 			const page = withInstalled(ci, id, { groups, stale });
-			assert.deepEqual([page.match, page.total, page.failing], [0, 0, []]);
-			assert.deepEqual(page.notRun.map((c) => [c.name, c.reason]), [['sunlit a', `not run here; the maintainers' run is out of date (${stale[0].why})`]]);
+			assert.deepEqual([page.match, page.total, page.failing], [0, 1, []]);
+			assert.deepEqual(page.notMeasured, [{ name: 'sunlit a', reason: 'needs-roblox', note: OUT_OF_DATE }]);
 		});
 	}
 	// what no case runs through changes nothing

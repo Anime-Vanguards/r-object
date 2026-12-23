@@ -8,7 +8,7 @@ it names: `board.py score --write` holds r-object's frames to recorded Roblox fr
 the board is recorded and judged, with their scores before and after, are in `CHANGES.md`.
 
 A scene changed since then no longer matches its pictures. `board.json` marks it `"status": "stale"` with the reason and
-without pictures or scores, and it counts as a miss until it is recorded again.
+without pictures or scores, and the page lists it under Not measured until it is recorded again.
 
 ## The rule
 
@@ -41,7 +41,7 @@ A scene matches when r-object differs from the client no more than the client di
 view, drawn with the wider field of view that puts the case's frame there; its `.json` says so (`view`, `centre_of_view`).
 `render` then draws that same view with r-object and cuts its frame the same way, so whatever follows the view's size is
 drawn for the same view on both sides. Takes cut from views of different sizes do not stand for one another. A frame whose last two pictures, 30 frames apart, differ on more than 0.1 % of their pixels is marked
-unsettled and not scored. A recording session draws the same check scene at its start and after every 20 scenes; takes
+unsettled and isn't measured. A recording session draws the same check scene at its start and after every 20 scenes; takes
 between two check pictures that differ on more than 0.2 % of their pixels are rejected and recorded again. The check scene
 clears everything a case's own reset clears, the camera's children and the board's FogColor included: a ColorCorrectionEffect
 left on the camera, or a case's fog colour, otherwise changed it and rejected every take after that case.
@@ -69,10 +69,10 @@ A scene that draws a downloaded texture is scored from the recorder's takes only
 scene draws loaded: a material's, 2022 or older and whether the case's settings or its scene script set it, its MaterialVariants' images and its terrain's (`score --checked-takes`: each such scene with the
 takes that qualify, `CHECKED_TAKES`). Its other takes never score it, whichever materials the recorder can load by then, and
 two kinds of take are never put together to make a pair. With fewer than two checked takes the scene is `unchecked`: the page
-lists it as "not recorded with checked textures" and counts it as not matching, like any case not run, so it can't raise the
+lists it under Not measured, in the total and not as a match, so it can't raise the
 share. This is decided per scene. The files of the pre-2022 materials are not listed yet, so no take's log can show them loaded
-and every scene that draws one waits. Where a waiting scene was scored before, its row says what its older takes gave
-(`score --unchecked-notes`, `older` in board.json), in no count. Takes from an ordinary Studio count as they are. A scene whose takes are checked skips the
+and every scene that draws one waits. Where a waiting scene was scored before, board.json says what its older takes gave
+(`score --unchecked-notes`, `older`), in no count. Takes from an ordinary Studio count as they are. A scene whose takes are checked skips the
 untextured floor below, which only guesses at what their logs show.
 
 ### Takes recorded before their textures loaded
@@ -84,8 +84,8 @@ The recorder's asset wait covered only some material packs (2026-12-19), so a ta
 mid-load: the same scene sharp in one take and blurred or flat in the other (Concrete 7.04 against 3.18 at close range). Such
 takes do not stand for the client. A scene whose own parts use a textured material (`places_textures`) has its takes' fine
 detail compared first: the spread of each take's grey minus its 5 x 5 box blur (`fine_detail`). When the highest is more than
-`TAKES_DETAIL_AGREE` (1.25) times the lowest, the scene is listed apart, "takes disagree", and recorded again; with one take,
-"one take, load not confirmed". It is not counted as a miss either way.
+`TAKES_DETAIL_AGREE` (1.25) times the lowest, the scene isn't measured, "takes disagree", and is recorded again; with one take,
+"one take, load not confirmed".
 
 Two takes can also agree by both being flat. So agreeing takes count as loaded only when the lower shows at least
 `TAKES_ABOVE_FLAT` (1.5) times the fine detail of r-object's untextured render of the same scene: `flat_case` makes every
@@ -93,14 +93,14 @@ part drawn with maps (any material but `FLAT_FREE`: SmoothPlastic, Neon, Glass, 
 MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scenes marked texture load unverified
 (`score --unverified`: the recorder's per-take rule, `unverifiedForTake`, over each scene's own takes) are gated the same way.
 A scene that draws a MaterialVariant (`score --variants-unverified`, or a take's `material_variants_unverified`) may not
-match at all until the recorder checks a variant's own images: a match is listed apart, a miss stays a miss, marked. A miss
+match at all until the recorder checks a variant's own images: a match isn't measured, a miss stays a miss, marked. A miss
 in a material whose texture files the recorder's map does not hold yet (`score --texture-pending`) is marked "texture pending":
-it stays in the count, and the page says how many may be the reference's misses rather than r-object's. The floor
+it stays under Differs, and the page says how many may be the reference's misses rather than r-object's. The floor
 holds the takes to flatness, not to r-object's own textures. A scene below it, or whose floor was not drawn, may not match:
-a match is listed apart as "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
+a match isn't measured, "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
 since the floor cannot tell loaded takes from flat ones well enough to move a miss out of the count (on 88 scenes whose takes
-disagree it caught 56 of the unloaded takes). Only takes that disagree list a miss apart. The page gives the share both
-ways: the headline counts the marked misses, a line beside it leaves them out. The same check gates a scene whose take's `.json` lists
+disagree it caught 56 of the unloaded takes). Only takes that disagree take a miss out of Differs. The page says how
+many of the scenes that differ are marked. The same check gates a scene whose take's `.json` lists
 `materials_unverified` (materials with no verified 2022 pack, written by the recorder), even one whose textured material
 `places_textures` cannot see.
 
@@ -119,7 +119,7 @@ materials measure 5.8-96 %, everything else at most 3.9 %) is decided window by 
   when at most `FIT_FAILING` (10 %) of its windows fail, r-object's median fit over the client's own is at most `FIT_MEDIAN`
   (1.2), and its tiles pass. Inside a judged window the fit decides, not the count of pixels: two takes can agree there
   by chance.
-- A scene whose takes do not fit each other at any shift (median own fit past `FIT_OWN_MAX`) still `varies`: not scored.
+- A scene whose takes do not fit each other at any shift (median own fit past `FIT_OWN_MAX`) still `varies`: it isn't measured.
   Takes that show different things measure 87-111; a texture placed anew, on a
   ball or per tile, at most 54.
 - The window fit is for that one cause (2026-12-19). A scene whose takes vary that much is window-fitted only when its own
@@ -138,11 +138,14 @@ The page shows a decided scene's windows over the difference: brighter where r-o
 At `FIT_K` 1.5 the client's own third take failed the windows of 18 varying scenes (grazing views of Cobblestone,
 Slate and Sand, the legacy Brick and WoodPlanks, explosions at age 9); the fit set it to 3.
 
-### Not scored
+### Not measured
 
-A scene the client's frames cannot decide is not scored: `unsettled`, `varies`, or `uncaptured` (fewer than two
-takes). The page lists it apart, in its group below the scored scenes and with its reason, and counts it in no bar: the
-board's share is of the scenes that are scored, and the Scenes page says how many are not and why (`page.mjs`).
+A scene the client's frames cannot decide isn't measured: `unsettled`, `varies`, `uncaptured` (fewer than two takes), `unchecked`,
+`stale` or `excluded` (set apart with a reason of its own). It counts in the total and not as a match. `board.json` keeps `board.py`'s
+words for whoever records the scenes again. The page takes its reason from the list in `tools/parity-page/states.mjs`: `REASONS` in
+`page.mjs` turns each of `board.py`'s texts into one of them, `DIFFERS` does the same for a scene that differs for a reason of its own,
+and `COLUMNS` names the page's other categories. A status, text or column they don't know stops the collect, so a change to
+`board.py`'s words comes with its row there.
 
 ### Tried on the client
 
@@ -150,7 +153,7 @@ board's share is of the scenes that are scored, and the Scenes page says how man
 measures how often the rule fails the client itself. Kept with `score --write --client-check <that scores file>`, it is
 in `board.json` as `clientCheck` (the take, how many scenes it scored, how many match and how many more are near the
 floor, over all of them and as `heldOut` over the half held out of that fit), and the Scenes page's "How it's
-measured" states it beside the rule as the rule's check: it is the most r-object could expect to match, and a scene that fails it there is one
+measured" gives its result: it is the most r-object could expect to match, and a scene that fails it there is one
 where the rule is too strict rather than r-object wrong.
 
 ### Where the constants come from

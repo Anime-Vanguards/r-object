@@ -2,243 +2,215 @@
 	"cases": [
 		{
 			"name": "Beam.LocalTransparencyModifier: It does not replicate from client to server and is useful for when a beam should not render for a specific client.",
-			"kind": "networking",
-			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+			"reason": "networking"
 		},
 		{
 			"name": "Trail.LocalTransparencyModifier: It does not replicate from client to server and is useful for when a trail should not render for a specific client.",
-			"kind": "networking",
-			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+			"reason": "networking"
 		},
 		{
 			"name": "ParticleEmitter.LocalTransparencyModifier: It does not replicate from client to server and is useful for when particles should not render for a specific client.",
-			"kind": "networking",
-			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+			"reason": "networking"
 		},
 		{
 			"name": "Beam: The beam's appearance can be customized using the range of properties outlined below.",
-			"kind": "page text",
-			"reason": "it introduces the list of properties below it, each of which is a case of its own"
+			"reason": "page-text",
+			"note": "Each property it introduces is a case of its own."
 		},
 		{
 			"name": "effects/beams: Repeat for the other part.",
-			"kind": "page text",
-			"reason": "a step of the guide's instructions for Studio"
+			"reason": "page-text"
 		},
 		{
 			"name": "effects/particle-emitters: The more pixels particles occupy on a player's screen, the more costly it is on the GPU.",
-			"kind": "performance advice",
-			"reason": "what particles cost the GPU, with no effect on the picture"
+			"reason": "performance-advice"
 		},
 		{
 			"name": "effects/particle-emitters: Features with custom textures such as flipbooks cost memory to render.",
-			"kind": "performance advice",
-			"reason": "what a texture costs in memory, with no effect on the picture"
+			"reason": "performance-advice"
 		},
 		{
 			"name": "Explosion.BlastRadius: This property determines the radius of the Explosion, in studs.",
-			"kind": "physics",
-			"reason": "how far an explosion pushes parts; the same page says \"The size of the Explosion's visual effect is the same regardless of BlastRadius\", which a test checks"
+			"reason": "physics",
+			"note": "The radius decides which parts are pushed. The picture of an explosion has the same size whatever it is."
 		},
 		{
 			"name": "Explosion.Position: BaseParts will be influenced by the Explosion if they are within Explosion.BlastRadius studs of the explosion's position.",
-			"kind": "physics",
-			"reason": "which parts an explosion pushes, which the physics engine decides"
+			"reason": "physics"
 		},
 		{
 			"name": "Sky.SkyboxOrientation: See here for further info and limitations.",
-			"kind": "page text",
-			"reason": "a link to another page of the docs; what SkyboxOrientation does is a case of its own"
+			"reason": "page-text",
+			"note": "What SkyboxOrientation does is a case of its own."
 		},
 		{
 			"name": "PostEffect: By default, these quality settings are set to Automatic, so if you aren't seeing post-processing effects you should check Roblox's settings under the...",
-			"kind": "page text",
-			"reason": "where a player finds Roblox's own graphics settings; that an effect may draw differently by quality level is a case of each effect"
+			"reason": "page-text",
+			"note": "It says where a player finds the graphics settings."
 		},
 		{
 			"name": "environment/post-processing-effects: If you wish to recreate a full pre‑2019 Roblox look for your game, experiment with Enum.TonemapperPreset.Retro and set the brightness of all lights to a...",
-			"kind": "page text",
-			"reason": "advice on what to set for an older look; what Enum.TonemapperPreset.Retro draws is a case of its own, which a test checks"
+			"reason": "page-text",
+			"note": "What the Retro tonemapper draws is a case of its own."
 		},
 		{
 			"name": "ParticleEmitter.LightInfluence: By default, this value is 1 if inserted with Studio tools.",
-			"kind": "Studio editor behaviour",
-			"reason": "what Studio's tools set on an emitter they insert, not what a renderer draws"
+			"reason": "editor"
 		},
 		{
 			"name": "MaterialVariant.CustomPhysicalProperties: The default value is a PhysicalProperties constructed without explicit values, so an unmodified variant inherits its base material's physical properties.",
-			"kind": "physics",
-			"reason": "the density, friction and elasticity a part takes from its variant, which the physics engine uses and no picture shows"
+			"reason": "physics"
 		},
 		{
 			"name": "parts/materials: For each face you enable, expand the arrow to access and edit details such as its name, texture maps, studs per tile, and pattern.",
-			"kind": "Studio editor behaviour",
-			"reason": "where Studio's own window shows a custom material's settings"
+			"reason": "editor"
 		},
 		{
 			"name": "effects/highlighting: The first Highlight rendered on the screen incurs most of the performance cost (up to 1 millisecond of GPU time on mobile devices).",
-			"kind": "performance advice",
-			"reason": "what a Highlight costs the GPU, with no effect on the picture"
+			"reason": "performance-advice"
 		},
 		{
 			"name": "effects/highlighting: On all platforms, highlights that are not visible on the screen (whether disabled or fully transparent) incur no performance cost.",
-			"kind": "performance advice",
-			"reason": "what a Highlight that does not show costs; that it does not show is a case of its own"
+			"reason": "performance-advice",
+			"note": "That such a Highlight doesn't show is a case of its own."
 		},
 		{
 			"name": "SurfaceGui.PixelsPerStud: Also be mindful that a large pixel density could negatively affect performance if the face of the adorned part is large enough.",
-			"kind": "performance advice",
-			"reason": "what a SurfaceGui's pixels cost; how many there are is a case of its own"
+			"reason": "performance-advice",
+			"note": "How many pixels a SurfaceGui has is a case of its own."
 		},
 		{
 			"name": "parts/terrain: Brighter areas of a heightmap result in higher terrain, like mountains, while darker areas result in lower regions, like valleys.",
-			"kind": "Studio editor behaviour",
-			"reason": "what Studio's heightmap importer makes of an image; what it makes is terrain like any other"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: Studio stretches a heightmap to fill the selection region, so for the most detail, size the region so that each pixel covers one voxel (4 studs).",
-			"kind": "Studio editor behaviour",
-			"reason": "how Studio's importer fits an image to the region selected in its editor"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: Studio warns you if each pixel has to cover more than two voxels.",
-			"kind": "Studio editor behaviour",
-			"reason": "a warning Studio's importer shows"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: Studio supports a maximum of 4096×4096 pixels in either .jpg or .png format.",
-			"kind": "Studio editor behaviour",
-			"reason": "the image files Studio's importer takes"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: Colors on the image should match the following RGB/hex values and use hard edges, since anti‑aliasing or edge smoothing may create pixel colors outside the...",
-			"kind": "Studio editor behaviour",
-			"reason": "which colours Studio's importer reads as which material"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: In places with Expanded Terrain enabled, Studio instead matches each pixel to the nearest current color among the place's terrain materials, including...",
-			"kind": "Studio editor behaviour",
-			"reason": "which colours Studio's importer reads as which material"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: Minimum and maximum terrain heights depend on the darkest and lightest areas of the heightmap image in relation to the Y size (height) of the selection region.",
-			"kind": "Studio editor behaviour",
-			"reason": "how high Studio's importer makes the terrain of an image"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: For instance, if you choose a height of 128, pure black areas are 64 studs below the center position and pure white areas are 64 studs above the center...",
-			"kind": "Studio editor behaviour",
-			"reason": "how high Studio's importer makes the terrain of an image"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: By default, this tool uses Live Edit mode to constantly update terrain as you transform it.",
-			"kind": "Studio editor behaviour",
-			"reason": "when Studio's Transform tool applies an edit"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: Each tool lets you choose from a sphere, box, or cylinder brush shape and a base size between 1–64 studs.",
-			"kind": "Studio editor behaviour",
-			"reason": "the brushes of Studio's Terrain Editor"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/terrain: By default, the tool lowers terrain above the plane and raises terrain below to the plane, but you can opt to selectively lower or raise through the tool's...",
-			"kind": "Studio editor behaviour",
-			"reason": "what the Flatten tool of Studio's Terrain Editor edits"
+			"reason": "editor"
 		},
 		{
 			"name": "parts/custom-terrain-materials: With default colors, solid materials match the color key, but changing or adding materials changes which pixels map to them.",
-			"kind": "Studio editor behaviour",
-			"reason": "which colours Studio's importer reads as which material"
+			"reason": "editor"
 		},
 		{
 			"name": "Decal.LocalTransparencyModifier: The effects are only visible to the local player.",
-			"kind": "networking",
-			"reason": "which clients see a value, which a picture of one client does not show"
+			"reason": "networking"
 		},
 		{
 			"name": "Decal.LocalTransparencyModifier: The effect is only visible to the LocalPlayer and will not replicate to the server.",
-			"kind": "networking",
-			"reason": "whether a value set on one client reaches the server, which a picture of one client does not show"
+			"reason": "networking"
 		},
 		{
 			"name": "parts/solid-modeling: It's possible to call these methods on the client, but with some limitations.",
-			"kind": "networking",
-			"reason": "where a script may call the solid modeling methods; r-object draws the mesh an operation stored and runs none"
+			"reason": "networking",
+			"note": "r-object draws the mesh that the operation left in the place."
 		},
 		{
 			"name": "parts/index: By default, parts are rigid bodies that follow real-world physical mechanics, including gravity, collision, and momentum.",
-			"kind": "physics",
-			"reason": "how parts move and collide, which a picture of a place at rest does not show"
+			"reason": "physics"
 		},
 		{
 			"name": "parts/textures-decals: Pixelated textures are stored uncompressed and stay fully loaded instead of streaming in at lower resolution, so they use more memory per pixel.",
-			"kind": "performance advice",
-			"reason": "what a pixelated texture costs in memory, with no effect on the picture"
+			"reason": "performance-advice"
 		},
 		{
 			"name": "parts/solid-modeling: Solid modeling operations can only work with watertight geometry.",
-			"kind": "Studio editor behaviour",
-			"reason": "which parts Studio's Union, Intersect and Negate tools accept; r-object draws the mesh an operation stored and runs none"
+			"reason": "editor",
+			"note": "r-object draws the mesh that the operation left in the place."
 		},
 		{
 			"name": "Decal.AutoLocalize: This property only applies to non-PBR decals.",
-			"kind": "localization",
-			"reason": "which decals the localization service may capture for translation, done before a place is drawn"
+			"reason": "localization"
 		},
 		{
 			"name": "SurfaceGuiBase.Active",
-			"kind": "input",
-			"reason": "whether the SurfaceGui's buttons take clicks and taps (\"Determines whether the SurfaceGui sinks user input\"); nothing in the picture changes with it. r-interface has no case for it yet"
+			"reason": "input",
+			"note": "It decides whether the SurfaceGui takes clicks. r-interface has no case for it yet."
 		},
 		{
 			"name": "SurfaceGuiBase.Active: Determines whether the SurfaceGui sinks user input; true by default.",
-			"kind": "input",
-			"reason": "whether a click or tap on the SurfaceGui stops there or reaches the world behind it; nothing in the picture changes with it. r-interface has no case for it yet"
+			"reason": "input",
+			"note": "It decides whether the SurfaceGui takes clicks. r-interface has no case for it yet."
 		},
 		{
 			"name": "BillboardGui.Active",
-			"kind": "input",
-			"reason": "whether the BillboardGui's buttons take clicks (\"Controls whether the descendants will receive input events\"); nothing in the picture changes with it. r-interface counts it: GUI API \"BillboardGui.Active\" and GUI as documented \"BillboardGui.Active: If the BillboardGui contains a GuiButton, that button will become clickable only if Active is set to true on both the BillboardGui and the button\""
+			"reason": "input",
+			"note": "It decides whether the BillboardGui's buttons take clicks. r-interface's page has the case."
 		},
 		{
 			"name": "SurfaceGui.ToolPunchThroughDistance",
-			"kind": "input",
-			"reason": "how far from the SurfaceGui a Tool's clicks pass through it to the world; nothing in the picture changes with it. r-interface has no case for it yet"
+			"reason": "input",
+			"note": "It decides how far away a Tool's clicks pass through the SurfaceGui. r-interface has no case for it yet."
 		},
 		{
 			"name": "BillboardGui.CurrentDistance",
-			"kind": "script value",
-			"reason": "a value scripts read: the distance from the camera, which r-object already sizes a billboard by its depth from; it could change the picture only through the distance limits, and an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI API \"BillboardGui.CurrentDistance\""
+			"reason": "script-value",
+			"note": "r-object works out the distance itself when it sizes a BillboardGui."
 		},
 		{
 			"name": "BillboardGui.CurrentDistance: The current distance in studs that the BillboardGui is from the player's camera.",
-			"kind": "script value",
-			"reason": "what a script reads from the property; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.CurrentDistance: The current distance in studs that the BillboardGui is from the player's camera\""
+			"reason": "script-value",
+			"note": "r-object works out the distance itself when it sizes a BillboardGui."
 		},
 		{
 			"name": "BillboardGui.DistanceStep",
-			"kind": "script value",
-			"reason": "it rounds CurrentDistance, a value scripts read; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI API \"BillboardGui.DistanceStep\""
+			"reason": "script-value",
+			"note": "It only rounds CurrentDistance. In Roblox Studio the picture is the same with and without it."
 		},
 		{
 			"name": "BillboardGui.DistanceStep: Determines the size CurrentDistance increments and decrements in studs as the player's camera moves closer and further from the BillboardGui.",
-			"kind": "script value",
-			"reason": "how CurrentDistance, a value scripts read, is rounded; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.DistanceStep: Determines the size CurrentDistance increments and decrements in studs ...\""
+			"reason": "script-value",
+			"note": "It only rounds CurrentDistance. In Roblox Studio the picture is the same with and without it."
 		},
 		{
 			"name": "BillboardGui.DistanceStep: The property defaults to 0.",
-			"kind": "script value",
-			"reason": "the default of a value that only rounds what scripts read; an unmodified Studio's Edit view and play test client draw 2-stud billboards at one depth alike with and without DistanceLowerLimit, DistanceUpperLimit and DistanceStep (3d-draw/world-billboard-distance). r-interface counts it: GUI as documented \"BillboardGui.DistanceStep (default): The property defaults to 0\""
+			"reason": "script-value",
+			"note": "It only rounds CurrentDistance. In Roblox Studio the picture is the same with and without it."
 		},
 		{
 			"name": "BillboardGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
-			"kind": "drawn by r-interface",
-			"reason": "r-object cuts a BillboardGui's GuiObjects at its canvas when ClipsDescendants is true; one wholly outside the canvas is left out by r-interface's drawing, which r-object's tests stand in for with plain frames that draw whatever they are handed. r-interface counts it: GUI containers API (docs-gui_containers_api) \"BillboardGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render\""
+			"reason": "interface",
+			"note": "r-interface leaves such an object out, and its page has the case."
 		},
 		{
 			"name": "SurfaceGui.ClipsDescendants: Even when this property is false, GuiObjects that are completely outside of the canvas will not render.",
-			"kind": "drawn by r-interface",
-			"reason": "r-object clips an overhanging GuiObject at the canvas when ClipsDescendants is true. r-interface leaves out a GuiObject wholly outside the canvas even when clipping is off. Its GUI containers API test (docs-gui_containers_api) counts this rule under SurfaceGui.ClipsDescendants."
+			"reason": "interface",
+			"note": "r-interface leaves such an object out, and its page has the case."
 		}
 	]
 }

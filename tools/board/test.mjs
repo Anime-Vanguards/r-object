@@ -1,11 +1,11 @@
 // Tests of the scene board's page data (page.mjs) and its place in r-object's parity data: node --test tools/board/test.mjs
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { collect, docTests, measuredModules, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
-import { notRun, renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
+import { renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
 import { ALLOWED_SOURCES, boardCategory, caseResults, percent } from './page.mjs';
 
 const frame = (group, name, side) => ({ src: `${group}/${name}.${side}.webp`, caption: side, width: 640, height: 360 });
@@ -33,28 +33,28 @@ function board(cases) {
 }
 
 test('a share reads as a percentage with two significant digits', () => {
-	assert.equal(percent(0), '0 %');
-	assert.equal(percent(0.001636), '0.16 %');
-	assert.equal(percent(0.31806), '32 %');
-	assert.equal(percent(0.000004), '0.0004 %');
-	assert.equal(percent(1), '100 %');
+	assert.equal(percent(0), '0%');
+	assert.equal(percent(0.001636), '0.16%');
+	assert.equal(percent(0.31806), '32%');
+	assert.equal(percent(0.000004), '0.0004%');
+	assert.equal(percent(1), '100%');
 });
 
 test('a matching scene has three results and no differing ones', () => {
 	const r = caseResults(scene('shapes', 'block', { clientShare: 0.0012 }));
 	assert.equal(r.lines.length, 3);
 	assert.deepEqual(r.differ, []);
-	assert.match(r.lines[0], /640x360/);
-	assert.match(r.lines[1], /in every 64 px tile: at most 3 for each pixel whose takes differ around it, plus 16/);
-	assert.match(r.lines[2], /at most 1\.5x the client's own, plus 2\/255/);
+	assert.match(r.lines[0], /640 x 360/);
+	assert.match(r.lines[1], /in every 64 px square: at most 16, plus 3 for each pixel around it that differs between Roblox's recordings/);
+	assert.match(r.lines[2], /at most 2 of 255, plus 1\.5 times the distance between Roblox's recordings/);
 	assert.equal(r.frames.length, 1);
 });
 
 test('a scene that differs shows r-object\'s figure in place of each check it fails', () => {
 	const count = caseResults(scene('shapes', 'a', { status: 'differs', tiles: crowded }));
-	assert.deepEqual(count.differ, [[1, '3 of 66 tiles hold more: up to 212 pixels past the floor where the client allows 37']]);
+	assert.deepEqual(count.differ, [[1, 'Too many in 3 of 66 squares: up to 212, where 37 may be off']]);
 	const distance = caseResults(scene('shapes', 'b', { status: 'differs', tiles: far }));
-	assert.deepEqual(distance.differ, [[2, '2 of 66 tiles are further: up to 6.4/255 where the client allows 3.1/255']]);
+	assert.deepEqual(distance.differ, [[2, 'Too far in 2 of 66 squares: up to 6.4 of 255, where 3.1 is allowed']]);
 	assert.deepEqual(caseResults(scene('shapes', 'c', { status: 'differs', tiles: both })).differ.map((d) => d[0]), [1, 2]);
 });
 
@@ -63,9 +63,9 @@ test('a scene where the client varies is also judged by its windows\' fit, a fou
 	const fits = caseResults(scene('materials', 'a', { ...varying, fit: { windows: 112, failing: 5, median: 0.9, worst: 1.4, own: 4 } }));
 	assert.deepEqual(fits.differ, []);
 	assert.equal(fits.lines.length, 4);
-	assert.match(fits.lines[3], /of 112 windows past 3x their fit \+ 2\/255/);
+	assert.match(fits.lines[3], /at most 10% of 112 fit worse than 3 times the recordings' own fit plus 2 of 255/);
 	const turned = caseResults(scene('materials', 'b', { ...varying, status: 'differs', fit: { windows: 112, failing: 2, median: 1.3, worst: 2, own: 4 } }));
-	assert.deepEqual(turned.differ, [[3, 'Where the client varies: 2 of 112 windows past their limit, median 1.3x the client\'s own fit']]);
+	assert.deepEqual(turned.differ, [[3, '2 of 112 windows fit worse than that, and the middle one fits 1.3 times as badly as the recordings do']]);
 	const local = caseResults(scene('materials', 'c', { ...varying, status: 'differs', fit: { windows: 112, failing: 12, median: 1, worst: 3, own: 4 } }));
 	assert.deepEqual(local.differ.map((d) => d[0]), [3]);
 	const tiles = caseResults(scene('materials', 'e', { ...varying, status: 'differs', tiles: far, fit: { windows: 112, failing: 0, median: 1, worst: 1, own: 4 } }));
@@ -73,9 +73,16 @@ test('a scene where the client varies is also judged by its windows\' fit, a fou
 	assert.throws(() => caseResults(scene('materials', 'd', { ...varying, fit: { windows: 112, failing: 12, median: 1, worst: 3, own: 4 } })), /checks say otherwise/);
 });
 
-test('a scene r-object drew no frame for fails all three checks, with the reason', () => {
-	const r = caseResults(scene('shapes', 'a', { status: 'differs', reason: 'r-object drew nothing (render failed)', pastShare: undefined }));
-	assert.deepEqual(r.differ, [[0, 'r-object drew nothing (render failed)'], [1, null], [2, null]]);
+test('a scene that differs for a reason of its own fails all three checks, with a sentence of the page\'s list', () => {
+	const why = (reason) => caseResults(scene('shapes', 'a', { status: 'differs', reason, pastShare: undefined })).differ;
+	assert.deepEqual(why('r-object drew nothing (render failed)'), [[0, 'r-object drew no picture'], [1, null], [2, null]]);
+	assert.equal(why('r-object drew 640x360, the client 1280x720')[0][1], "r-object's picture has another size");
+	assert.equal(why("untextured render: r-object's script stopped before the scene was finished: line 3")[0][1], 'r-object stopped before the scene was finished');
+	assert.match(why("texture pending: the recorder's texture files for Wood are not mapped yet, so this miss may be the reference's, not r-object's")[0][1], /recordings may lack some textures/);
+	const many = "the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object ";
+	assert.match(why(`${many}differs from them outside those pixels too`)[0][1], /differs where Roblox's recordings agree/);
+	assert.match(why(`${many}shows less fine detail than any take where the pictures differ`)[0][1], /^r-object draws less fine detail than/);
+	assert.throws(() => why('something new'), /no sentence for: add it to DIFFERS/);
 });
 
 test('a verdict its checks do not bear out is refused', () => {
@@ -94,75 +101,83 @@ test('the Scenes category counts each group and lists its scenes, and says how m
 	assert.deepEqual(category.groups[0].failing, [{ name: 'wedge', path: 'tools/board/groups/shapes.py', match: 2, total: 3 }]);
 	assert.deepEqual(category.groups[1].failing[0].path, 'tools/board/groups/mesh_parts.py');
 	assert.equal(category.match, 'Scenes r-object draws the same as Roblox.');
-	assert.equal(category.roblox, undefined);
-	assert.equal(category.how[0], 'The rule.');
-	assert.match(category.how[1], /^Measured on r-object 0123456 against Roblox Studio 0\.747\.0\.7471481, at graphics quality 21\.$/);
-	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are near the floor/);
+	assert.equal(category.roblox, 'Roblox Studio 0.747');
+	assert.match(category.how[0], /at quality level 21, and the two pictures are compared pixel by pixel\.$/);
+	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are close: /);
 	assert.deepEqual(Object.keys(results), ['Part shapes', 'Mesh parts']);
 });
 
-test('misses whose reference texture load is unverified stay in the count, with the share without them beside it', () => {
+test('scenes that differ from a recording that may lack textures stay in the count, and the page says how many', () => {
 	const { category } = boardCategory(board([
 		scene('shapes', 'block'),
 		scene('shapes', 'wedge', { status: 'differs', pastShare: 0.3, tiles: both, near: false, referenceTextureLoad: 'unverified' }),
-		scene('mesh-parts', 'tetra', { status: 'differs', pastShare: 0.3, tiles: both, near: false }),
+		scene('mesh-parts', 'tetra', { status: 'differs', pastShare: 0.3, tiles: both, near: false, texturePending: ['Wood'] }),
+		scene('mesh-parts', 'cube', { status: 'differs', pastShare: 0.3, tiles: both, near: false }),
 	]));
-	assert.deepEqual(category.groups.map((g) => [g.match, g.total]), [[1, 2], [0, 1]]);
-	assert.match(category.how.at(-1), /^1 of the 2 scenes that differ are scored against takes whose textures may not have loaded .* without them, 1 of 2 scenes match \(50 %\)\.$/);
-	const pending = boardCategory(board([scene('shapes', 'wedge', { status: 'differs', pastShare: 0.3, tiles: both, near: false, texturePending: ['Wood'] })])).category;
-	assert.match(pending.how.at(-1), /^1 of the 1 scenes that differ draw a material whose texture files the recorder does not map yet \(texture pending\)/);
+	assert.deepEqual(category.groups.map((g) => [g.match, g.total]), [[1, 2], [0, 2]]);
+	assert.match(category.how.at(-1), /^For 2 of the scenes that differ, some textures may be missing from Roblox's recordings/);
 });
 
-test('a scene without checked textures counts as not matching, as a case not run, so it never raises the share', () => {
+test('a scene whose textures no recording confirms is not measured: in the total and no match, so it never raises the share', () => {
 	const scored = [scene('shapes', 'block'), scene('shapes', 'wedge', { status: 'differs', pastShare: 0.2, tiles: far })];
 	const wood = { status: 'unchecked', reason: 'not recorded with checked textures', tiles: undefined, pastShare: undefined };
-	const waiting = { ...board([...scored, scene('shapes', 'wood', wood), scene('mesh-parts', 'slate', wood)]) };
-	waiting.columns = [{ id: 'night', name: 'Night', match: 'M.', how: ['H.'], cases: [{ group: 'shapes', name: 'block', status: 'matches' }, { group: 'shapes', name: 'wood', status: 'unchecked' }] }];
+	const waiting = board([...scored, scene('shapes', 'wood', wood), scene('mesh-parts', 'slate', wood)]);
+	waiting.columns = [{ id: 'scenes-stars', cases: [{ group: 'shapes', name: 'block', status: 'matches' }, { group: 'shapes', name: 'wood', status: 'unchecked' }] }];
 	const { category, results, extra } = boardCategory(waiting);
-	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total, g.notRun.map((c) => [c.name, c.reason])]), [
-		['Part shapes', 1, 2, [['wood', 'not recorded with checked textures']]],
-		['Mesh parts', 0, 0, [['slate', 'not recorded with checked textures']]],
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total, g.notMeasured.map((c) => [c.name, c.reason])]), [
+		['Part shapes', 1, 3, [['wood', 'textures-unconfirmed']]],
+		['Mesh parts', 0, 1, [['slate', 'textures-unconfirmed']]],
 	]);
-	assert.ok(category.groups.every((g) => !g.unscored), 'not listed apart, where it would leave the share');
+	assert.ok(category.groups.every((g) => !g.notApplicable), 'not outside the total, where it would leave the share');
 	assert.deepEqual(Object.keys(results['Part shapes']), ['block', 'wedge']);
-	assert.match(category.how.at(-1), /^The share fell when this rule began, .* r-object draws them as it did before\.$/);
-	assert.match(category.how.at(-2), /^1 scenes match, 1 differ and 2 wait for checked textures: .* counts as not matching\.$/);
-	assert.deepEqual(extra[0].groups.map((g) => [g.match, g.total, g.notRun.length, g.unscored]), [[1, 1, 1, undefined]]);
-	// (the page's own share: matches over the scored scenes and the waiting ones together)
-	const page = (cat) => { const all = cat.groups.reduce((n, g) => n + g.total + notRun(g), 0); return cat.groups.reduce((n, g) => n + g.match, 0) / all; };
-	assert.equal(page(category), 1 / 4);
-	assert.ok(page(category) < page(boardCategory(board(scored)).category));
-	assert.doesNotMatch(boardCategory(board(scored)).category.how.join(' '), /checked textures/);
+	assert.deepEqual(extra[0].groups.map((g) => [g.match, g.total, g.notMeasured.length]), [[1, 2, 1]]);
+	const share = (cat) => cat.groups.reduce((n, g) => n + g.match, 0) / cat.groups.reduce((n, g) => n + g.total, 0);
+	assert.equal(share(category), 1 / 4);
+	assert.ok(share(category) < share(boardCategory(board(scored)).category));
 });
 
-test('the rule\'s check on the client itself is stated beside it, on the scenes held out of its calibration', () => {
+test('the page says how often Roblox itself passes the rule, on the scenes held out of its calibration', () => {
 	const tried = board([scene('shapes', 'block')]);
 	tried.clientCheck = { take: 3, scored: 1037, matches: 1005, near: 9, heldOut: { scored: 512, matches: 493, near: 5 } };
-	assert.equal(boardCategory(tried).category.how[2], "The rule's check, on the client itself: its take 3, scored against its other takes as r-object is, matches 493 of the 512 scenes held out of the calibration (96.3 %), and 1005 of all 1037 scenes that have one (96.9 %); 9 more of them sit near the floor.");
+	const said = (b) => boardCategory(b).category.how.find((p) => p.startsWith('We tried the rule on Roblox itself'));
+	assert.match(said(tried), /matches in 493 of 512 scenes\.$/);
 	delete tried.clientCheck.heldOut;
-	assert.match(boardCategory(tried).category.how[2], /matches 1005 of all 1037 scenes that have one \(96\.9 %\);/);
+	assert.match(said(tried), /matches in 1,005 of 1,037 scenes\.$/);
+	assert.equal(said(board([scene('shapes', 'block')])), undefined);
 });
 
-test('a scene the client\'s frames cannot decide is listed apart with its reason, and the share is of the rest', () => {
+test('a scene the recordings cannot settle is not measured: in the total, with a reason of the list', () => {
 	const { category, results } = boardCategory(board([
 		scene('shapes', 'block'),
 		scene('shapes', 'wedge', { status: 'differs', pastShare: 0.2, tiles: far }),
-		scene('shapes', 'ball', { status: 'uncaptured' }),
+		scene('shapes', 'ball', { status: 'uncaptured', takes: 0 }),
+		scene('shapes', 'cone', { status: 'uncaptured', takes: 1, reason: 'its second take is still to be recorded' }),
 		scene('shapes', 'spin', { status: 'unsettled' }),
 		scene('mesh-parts', 'slate', { status: 'varies', reason: 'the client\'s takes do not fit each other at any shift' }),
 	]));
-	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2], ['Mesh parts', 0, 0]]);
-	assert.deepEqual(category.groups[0].unscored, [
-		{ name: 'ball', path: 'tools/board/groups/shapes.py', reason: 'fewer than two client takes of it yet' },
-		{ name: 'spin', path: 'tools/board/groups/shapes.py', reason: 'the client was still changing when its frames were taken' },
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.failing.length, g.total]), [['Part shapes', 1, 1, 5], ['Mesh parts', 0, 0, 1]]);
+	assert.deepEqual(category.groups[0].notMeasured, [
+		{ name: 'ball', path: 'tools/board/groups/shapes.py', reason: 'no-recording' },
+		{ name: 'cone', path: 'tools/board/groups/shapes.py', reason: 'one-recording' },
+		{ name: 'spin', path: 'tools/board/groups/shapes.py', reason: 'recording-unclear' },
 	]);
-	assert.deepEqual(category.groups[1].unscored.map((u) => u.reason), ['the client\'s takes do not fit each other at any shift']);
-	assert.match(category.how.at(-2), /^0 of the 1 scenes that differ are near the floor/);
-	assert.match(category.how.at(-1), /^3 scenes are not scored and are listed apart: 1 where the client's own takes differ too widely for pixels to decide them, 1 where the client was still changing when its frames were taken, 1 with fewer than two client takes yet\.$/);
+	assert.deepEqual(category.groups[1].notMeasured.map((u) => u.reason), ['recordings-disagree']);
 	assert.deepEqual(Object.keys(results['Part shapes']), ['block', 'wedge']);
 	assert.deepEqual(results['Mesh parts'], {});
-	assert.doesNotMatch(boardCategory(board([scene('shapes', 'block')])).category.match, /not scored/);
+	// (a status or a text the list doesn't have stops the collect: no other wording reaches the page)
 	assert.throws(() => boardCategory(board([scene('shapes', 'block', { status: 'odd' })])), /status odd/);
+	assert.throws(() => boardCategory(board([scene('shapes', 'block', { status: 'excluded', reason: 'waits for a better idea' })])), /has no reason for: add it to REASONS/);
+});
+
+test('every scene and reason of the board in this checkout has its words on the page', () => {
+	const file = new URL('./board.json', import.meta.url);
+	const real = JSON.parse(readFileSync(file, 'utf8'));
+	const { category, extra } = boardCategory(real);
+	assert.equal(category.groups.reduce((n, g) => n + g.total, 0), real.cases.length);
+	assert.deepEqual(extra.map((c) => c.groups.reduce((n, g) => n + g.total, 0)), (real.columns ?? []).map((c) => c.cases.length));
+	// (each scene of a column is one of the board's: the page says so)
+	const names = new Set(real.cases.map((c) => `${c.group}/${c.name}`));
+	for (const column of real.columns ?? []) assert.ok(column.cases.every((c) => names.has(`${c.group}/${c.name}`)), column.id);
 });
 
 // every test of the measured-rule and documented modules, passing
@@ -171,15 +186,12 @@ const allLogs = () => new Map([
 	...docTests().map(([module]) => [`${module}::some_test`, 'ok']),
 ]);
 
-test('a board whose client is not an allowed source scores nothing: every scene is listed apart as not measured on this page', () => {
+test('a board whose client is not an allowed source measures nothing: every scene stays in the total as not measured', () => {
 	const old = board([scene('shapes', 'block'), scene('shapes', 'wedge', { status: 'differs', pastShare: 0.2, tiles: far }), scene('shapes', 'spin', { status: 'unsettled' })]);
 	delete old.client.source;
 	const { category, results } = boardCategory(old);
-	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 0, 0]]);
-	assert.deepEqual(category.groups[0].failing, []);
-	assert.equal(category.groups[0].unscored.length, 3);
-	assert.ok(category.groups[0].unscored.every((c) => /^not measured on this page: /.test(c.reason)));
-	assert.match(category.how[0], /^Not measured on this page: these 3 scenes/);
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total, g.failing.length]), [['Part shapes', 0, 3, 0]]);
+	assert.deepEqual(category.groups[0].notMeasured.map((c) => c.reason), ['old-source', 'old-source', 'old-source']);
 	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: old });
 	assert.deepEqual(validate(data), []);
 	assert.deepEqual(results, {});
@@ -189,49 +201,51 @@ test('a board whose client is not an allowed source scores nothing: every scene 
 	old.client.source = 'studio-automation';
 	const tool = boardCategory(old).category;
 	assert.equal(tool.groups[0].match, 1);
-	assert.ok(tool.how.some((p) => p.startsWith('Maintainers recorded the Roblox frames with our own automation tool, which injects code')));
+	assert.ok(tool.how.some((p) => /our own automation tool/.test(p) && /injects code/.test(p)));
 	old.client.source = 'studio-public-api';
 	assert.ok(!boardCategory(old).category.how.some((p) => /automation/.test(p)));
+	// (and of a board with two recorders it says it for the scenes the tool recorded alone)
+	const two = board([scene('shapes', 'block'), scene('shapes', 'wedge', { client: 'tool' })]);
+	two.otherClients = [{ id: 'tool', source: 'studio-automation' }];
+	assert.ok(boardCategory(two).category.how.some((p) => /our own automation tool/.test(p)));
 });
 
-test('a scene set apart for a reason of its own is listed apart with it, and other rulings\' columns are categories of their own beside Scenes', () => {
+test('other rulings\' columns are categories of their own beside Scenes, with their own names and reasons', () => {
 	const b = board([scene('shapes', 'block'), { group: 'shapes', name: 'lit-soft', key: 'k2', size: [640, 360], quality: 21, status: 'excluded', reason: 'lit Soft: waiting on a Studio play-test take of Soft sky light' },
 		{ group: 'shapes', name: 'one-take', key: 'k3', size: [640, 360], quality: 21, takes: 1, status: 'uncaptured', reason: 'its second take is still to be recorded' }]);
 	b.columns = [{ id: 'scenes-stars', name: 'Scenes: night sky, star statistics', match: 'Night scenes.', how: ['How.'], cases: [
 		{ group: 'shapes', name: 'block', key: 'k1', status: 'matches' },
 		{ group: 'shapes', name: 'night', key: 'k4', status: 'differs', reason: 'the takes\' stars disagree' },
-		{ group: 'mesh-parts', name: 'sky', key: 'k5', status: 'excluded', reason: 'not decidable' }] }];
+		{ group: 'mesh-parts', name: 'sky', key: 'k5', status: 'excluded', reason: 'its takes\' stars disagree' }] }];
 	// (a withdrawn ruling's column stays in board.json with its results and is no category of the page)
 	b.retiredColumns = [{ id: 'scenes-faces', name: 'Scenes: texture placement, face rule', match: 'Textured scenes.', how: ['How.'], retired: { date: '2026-12-18', reason: 'It overstated.' },
 		cases: [{ group: 'shapes', name: 'block', key: 'k1', status: 'matches' }] }];
 	const { category, extra } = boardCategory(b);
-	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 1]]);
-	assert.deepEqual(category.groups[0].unscored.map((u) => u.reason), ['lit Soft: waiting on a Studio play-test take of Soft sky light', 'its second take is still to be recorded']);
-	assert.equal(extra.length, 1);
-	assert.deepEqual(extra[0].groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2], ['Mesh parts', 0, 0]]);
-	assert.equal(extra[0].groups[0].failing[0].note, 'the takes\' stars disagree');
-	assert.equal(extra[0].groups[1].unscored[0].reason, 'not decidable');
+	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 3]]);
+	assert.deepEqual(category.groups[0].notMeasured.map((u) => u.reason), ['no-recording', 'one-recording']);
+	assert.deepEqual(extra.map((c) => c.name), ['Night skies']);
+	assert.deepEqual(extra[0].groups.map((g) => [g.name, g.match, g.failing.length, g.total]), [['Part shapes', 1, 1, 2], ['Mesh parts', 0, 0, 1]]);
+	assert.equal(extra[0].groups[1].notMeasured[0].reason, 'recordings-disagree');
+	assert.throws(() => boardCategory({ ...b, columns: [{ id: 'new', cases: [] }] }), /no name for the column new/);
 	const { data, results } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: b });
 	assert.deepEqual(data.categories.map((c) => c.id), ['documented', 'scenes', 'scenes-stars', 'rendering']);
 	assert.deepEqual(validate(data), []);
 	assert.deepEqual(validateResults(data, results), []);
 });
 
-test('a scene changed after it was recorded is a miss with its reason and no pictures, whatever the board\'s client', () => {
+test('a scene changed after it was recorded is not measured and has no pictures, whatever the board\'s client', () => {
 	const changed = { group: 'shapes', name: 'wedge', size: [640, 360], quality: 21, status: 'stale', reason: 'stale: its maps were replaced' };
-	const miss = { name: 'wedge', path: 'tools/board/groups/shapes.py', note: 'stale: its maps were replaced' };
 	const measured = board([scene('shapes', 'block'), changed]);
 	const { category } = boardCategory(measured);
 	assert.deepEqual(category.groups.map((g) => [g.name, g.match, g.total]), [['Part shapes', 1, 2]]);
-	assert.deepEqual(category.groups[0].failing, [miss]);
+	assert.deepEqual(category.groups[0].notMeasured, [{ name: 'wedge', path: 'tools/board/groups/shapes.py', reason: 'test-changed' }]);
 	const { data, results } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: measured });
 	assert.deepEqual(validate(data), []);
 	assert.deepEqual(validateResults(data, results), []);
 	delete measured.client.source;
 	const unmeasured = boardCategory(measured).category.groups[0];
-	assert.deepEqual([unmeasured.match, unmeasured.total], [0, 0]);
-	assert.deepEqual(unmeasured.unscored.map((c) => c.name), ['block', 'wedge']);
-	assert.ok(unmeasured.unscored.every((c) => /^not measured on this page: /.test(c.reason)));
+	assert.deepEqual([unmeasured.match, unmeasured.total], [0, 2]);
+	assert.deepEqual(unmeasured.notMeasured.map((c) => [c.name, c.reason]), [['block', 'old-source'], ['wedge', 'old-source']]);
 });
 
 test('r-object\'s parity data puts the documented behaviour first, then the scenes, and passes the page\'s own checks', () => {
@@ -247,28 +261,27 @@ test('r-object\'s parity data puts the documented behaviour first, then the scen
 	assert.equal(results.categories.scenes['Part shapes'].wedge.frames.length, 2);
 });
 
-test('a measured rule held to frames from a source that is not allowed is a miss, not measured, whatever its test says: never left out of the total', () => {
+test('a rule held to a recording from a source that is not allowed is not measured, whatever its test says: never left out of the total', () => {
 	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
 	const rules = data.categories.find((c) => c.id === 'rendering');
-	// (each module's one test passes in these logs: it matches where the module names an accepted recording, else it is a miss)
-	assert.ok(rules.groups.every((g) => g.unscored === undefined && g.total === 1 && g.match + g.failing.length === 1));
-	assert.ok(rules.groups.every((g) => g.failing.every((c) => /^not measured: /.test(c.note))));
+	// (each module's one test passes in these logs: it matches where the module names an accepted recording, else it isn't measured)
+	assert.ok(rules.groups.every((g) => g.notApplicable === undefined && g.total === 1 && g.match + (g.notMeasured?.length ?? 0) === 1));
+	assert.ok(rules.groups.some((g) => g.notMeasured) && rules.groups.every((g) => (g.notMeasured ?? []).every((c) => c.reason === 'old-source')));
 	assert.deepEqual(validate(data), []);
 });
 
-test('a category that scores nothing because its source is not allowed reads "not measured on this page" with its count, never 0%', () => {
-	const old = board([scene('shapes', 'block'), scene('shapes', 'wedge')]);
-	delete old.client.source;
-	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: old });
-	const svg = renderSummarySvg(data);
-	assert.match(svg, /Scenes 2 not measured on this page/);
-	assert.doesNotMatch(svg, /Scenes 0%/);
-	// (a measured rule without an accepted recording is a miss: its row reads as a share, never as "not measured on this page")
-	assert.doesNotMatch(svg, /Measured rules \d+ not measured on this page/);
-	assert.match(svg, /Measured rules \d+(\.\d+)?%/);
+test('every total is the matches, the ones that differ and the ones not measured, and the first page says since when', () => {
+	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567', board: board([scene('shapes', 'block'), scene('shapes', 'ball', { status: 'uncaptured', takes: 0 })]) });
+	for (const g of data.categories.flatMap((c) => c.groups)) assert.equal(g.total, g.match + g.failing.length + (g.notMeasured?.length ?? 0), g.name);
+	const outside = data.categories.flatMap((c) => c.groups).flatMap((g) => g.notApplicable ?? []);
+	assert.equal(outside.length, JSON.parse(readFileSync(new URL('../parity-page/not-rendered.json', import.meta.url), 'utf8')).cases.length);
+	const wrong = structuredClone(data);
+	wrong.categories[1].groups[0].total--;
+	assert.notDeepEqual(validate(wrong), []);
 	const site = renderSite(data);
 	const index = (Array.isArray(site) ? site : site.pages ?? []).find((p) => p.dir === '')?.html ?? '';
-	assert.match(index, /2 not measured on this page/);
+	assert.match(index, /Since 23 December 2026, cases that aren(?:'|&#39;)t measured count in the total/);
+	assert.match(renderSummarySvg(data), /Scenes 50(?:\.0)?% \(Matches 1, Differs 0, Not measured 1\)/);
 });
 
 test('without a board, r-object\'s parity data is the documented behaviour and the measured rules, with no results', () => {

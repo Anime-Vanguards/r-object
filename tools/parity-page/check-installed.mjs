@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { docTests, documentedCategory, readLogs, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, SCHEMA, installedGroup, installedProblems, loadInstalled, readInstalled } from './installed.mjs';
 import { SOURCES, exportedText, groupId, sourcesOf } from './installed-sources.mjs';
+import { reasonText } from './states.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = 'crates/r-object/src';
@@ -35,9 +36,9 @@ export function records(results, scored) {
 	const read = (file) => JSON.parse(readFileSync(join(ROOT, HERE, file), 'utf8'));
 	const documented = read('documented.json');
 	const category = documentedCategory(results, documented, read('probes.json'), read('not-rendered.json'), { scored, installRun: true });
-	// (a case that did not run is in the group's `notRun` (installed.mjs withInstalled), no longer among its misses: it needs an install
-	// like the ones that ran)
-	const unrun = (g) => (g.notRun ?? []).map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reason }));
+	// (a case that did not run is in the group's `notMeasured` (installed.mjs withInstalled), no longer among its misses: it needs an
+	// install like the ones that ran)
+	const unrun = (g) => (g.notMeasured ?? []).filter((c) => c.reason === 'needs-roblox').map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reasonText('notMeasured', reason) }));
 	const needing = (g) => ({ failing: [...g.failing.filter((c) => c.needs === NEEDS), ...unrun(g)], passing: g.passing.filter((c) => c.needs === NEEDS) });
 	return Object.fromEntries(documented.areas.map((area, at) => [groupId(area.id), needing(category.groups[at])]).filter(([, g]) => g.failing.length + g.passing.length));
 }
