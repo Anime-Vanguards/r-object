@@ -117,7 +117,7 @@ pub const REFERENCE_HEIGHT: f32 = 744.0;
 /// The largest GUI texture side (device pixels, margins included); bigger canvases are drawn at a
 /// smaller scale.
 const MAX_TEXTURE: f32 = 2048.0;
-/// A ScreenGui's: a whole 4K view at its own pixels, as a client draws it (fixtures/screen-guis.luau
+/// A ScreenGui's, and a SurfaceGui's drawn no finer than its glyph scale ([`GuiKey::largest`]): a whole 4K view at its own pixels, as a client draws it (fixtures/screen-guis.luau
 /// "fine" at 3840 x 2160 in a Roblox client: one-pixel lines whole; drawn at 2048 and magnified they
 /// were 27 % within 2 of 255), within one of r-interface's atlases (render::r_interface, 4096 a side).
 const MAX_SCREEN_TEXTURE: f32 = 4088.0;
@@ -231,6 +231,25 @@ impl GuiKey {
 		key
 	}
 
+	/// The key of a SurfaceGui whose image is drawn at `scale`, its text rasterised at `glyph_scale`
+	/// ([`GuiKey::with_glyph_scale`]).
+	fn surface(content: u64, canvas: [f32; 2], scale: f32, glyph_scale: f32, clips: bool) -> Self {
+		Self::within(content, canvas, scale, clips, Self::largest_at(scale, glyph_scale)).with_glyph_scale(glyph_scale)
+	}
+
+	/// The largest side of a SurfaceGui's texture at `scale`: past MAX_TEXTURE while it holds no more than the texels a
+	/// client draws its letters from. At half of them it shows other letters, since a client filters the nearest four texels
+	/// however small the panel is on screen (r-object board "world-text/fixed-canvas-1600": 1600 x 900, 2400 texels wide at
+	/// 1.5, drawn at 0.75 with 1,017 pixels of its letters more than 2 off).
+	fn largest_at(scale: f32, glyph_scale: f32) -> f32 {
+		if scale <= glyph_scale { MAX_SCREEN_TEXTURE } else { MAX_TEXTURE }
+	}
+
+	/// The largest side of its texture, margins included.
+	fn largest(&self) -> f32 {
+		self.glyph_scale().map_or(MAX_TEXTURE, |glyph_scale| Self::largest_at(self.scale(), glyph_scale))
+	}
+
 	/// The scale the GUI is laid out and its text rasterised at, when not its image's ([`GuiKey::with_glyph_scale`]).
 	fn glyph_scale(&self) -> Option<f32> {
 		(self.glyphs != 0).then(|| self.glyphs as f32 / 1024.0)
@@ -279,7 +298,7 @@ impl GuiKey {
 			let margin = ((size * 0.25 + 8.0) * self.scale()).ceil() as u32;
 			let aligned = margin.div_ceil(align) * align;
 			let drawn = r_interface::image_size([size, size], self.scale(), [aligned, aligned]).0;
-			if drawn as f32 <= MAX_TEXTURE { aligned } else { margin }
+			if drawn as f32 <= self.largest() { aligned } else { margin }
 		})
 	}
 
@@ -291,7 +310,7 @@ impl GuiKey {
 
 	/// The fit of its image with content reaching `reach` GUI pixels past the canvas (left, top, right, bottom).
 	fn fit_reaching(&self, reach: [f32; 4]) -> Fit {
-		if self.clips { self.fit() } else { self.fit().reaching(self.canvas(), self.glyph_scale().unwrap_or(self.scale()), reach, MAX_TEXTURE as u32) }
+		if self.clips { self.fit() } else { self.fit().reaching(self.canvas(), self.glyph_scale().unwrap_or(self.scale()), reach, self.largest() as u32) }
 	}
 
 	/// The scales r-interface draws `fit` at: the image's, and the one its text is laid out at when another.
@@ -1265,7 +1284,7 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 				// (letters alone, or on a panel that fills the canvas, need no finer image: the view filters their texels
 				// as it magnifies them)
 				let scale = if gui.text.is_some() { glyph_scale } else { surface_scale(surface.canvas, corners, glyph_scale) };
-				let key = GuiKey::new(content_hash, surface.canvas, scale, gui.clips).with_glyph_scale(glyph_scale);
+				let key = GuiKey::surface(content_hash, surface.canvas, scale, glyph_scale, gui.clips);
 				let [left, top, right, bottom] = key.extent();
 				// a framed ViewportFrame's picture as tall as the view shows the frame (its sides projected),
 				// else as tall as the GUI's image draws it
@@ -3910,6 +3929,16 @@ mod tests {
 		assert_eq!(key.scale(), 1.0);
 		let (width, height) = r_interface::image_size(key.canvas(), key.scale(), key.margin());
 		assert!(width as f32 <= MAX_SCREEN_TEXTURE && height == 2160, "{width} x {height}");
+		// a SurfaceGui keeps every texel of its letters as far as an atlas holds them, and no more than MAX_TEXTURE of a finer image
+		assert_eq!(GuiKey::surface(7, [1600.0, 900.0], 1.5, 1.5, true).scale(), 1.5);
+		assert_eq!(GuiKey::surface(7, [3200.0, 1800.0], 1.5, 1.5, true).scale(), 0.75);
+		let finer = GuiKey::surface(7, [1000.0, 600.0], 3.0, 1.5, true);
+		assert!(finer.scale() > 1.5 && r_interface::image_size(finer.canvas(), finer.scale(), finer.margin()).0 as f32 <= MAX_TEXTURE, "{}", finer.scale());
+		for (canvas, scale) in [([1600.0, 900.0], 1.5), ([2000.0, 2000.0], 1.5), ([700.0, 400.0], 3.0)] {
+			let key = GuiKey::surface(7, canvas, scale, 1.5, false);
+			let (width, height) = r_interface::image_size(key.canvas(), key.scale(), key.margin());
+			assert!(width.max(height) as f32 <= key.largest(), "{canvas:?}: {width} x {height}");
+		}
 	}
 
 	#[test]
