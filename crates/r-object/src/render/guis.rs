@@ -34,7 +34,7 @@ use super::gui_fit::Fit;
 use super::resources::{GpuTexture, Weighed};
 use super::{Prepared, Renderer, ViewRequest, r_interface};
 use crate::scene::Scene;
-use crate::scene::guis::{GRADIENT_KEYS, Gui, GuiKind, ScreenArea, ViewportKind};
+use crate::scene::guis::{GRADIENT_KEYS, Gui, GuiKind, ScreenArea, TextPanel, ViewportKind};
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
 const GUI: &str = include_str!("../../shaders/gui.wgsl");
@@ -160,7 +160,8 @@ struct GuiVertex {
 	position: [f32; 3],
 	uv: [f32; 2],
 	normal: [f32; 3],
-	/// x LightInfluence, y Brightness, z overlay transparency (a name tag's fade), w filter glyphs at the pixel centre
+	/// x LightInfluence, y Brightness, z overlay transparency (a name tag's fade), w how its letters are read (gui.wgsl
+	/// `gui_letters`: 1 on an opaque panel, 2 on nothing, 0 with the rest of the image)
 	params: [f32; 4],
 }
 
@@ -1172,7 +1173,10 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					continue;
 				}
 				let glyph_scale = surface_glyph_scale(view_gui_scale);
-				let key = GuiKey::new(content_hash, surface.canvas, surface_scale(surface.canvas, corners, glyph_scale), gui.clips).with_glyph_scale(glyph_scale);
+				// (letters alone, or on a panel that fills the canvas, need no finer image: the view filters their texels
+				// as it magnifies them)
+				let scale = if gui.text.is_some() { glyph_scale } else { surface_scale(surface.canvas, corners, glyph_scale) };
+				let key = GuiKey::new(content_hash, surface.canvas, scale, gui.clips).with_glyph_scale(glyph_scale);
 				let [left, top, right, bottom] = key.extent();
 				// a framed ViewportFrame's picture as tall as the view shows the frame (its sides projected),
 				// else as tall as the GUI's image draws it
@@ -3118,13 +3122,15 @@ impl Renderer {
 			// Only an image at the glyph scale still holds the original glyph texels.
 			// A window can be showing a previous image while today's panel is drawn.
 			let mut params = draw.params;
-			if !draw.overlay
-				&& draw.key.glyph_scale() == Some(texture.fit.scale)
+			if draw.key.glyph_scale() == Some(texture.fit.scale)
 				&& let Some(gui) = scene.guis.get(draw.gui)
 				&& draw.key.content == gui.content_hash
-				&& gui.text_on_solid_background()
 			{
-				params[3] = 1.0;
+				params[3] = match gui.text {
+					Some(TextPanel::Solid) => 1.0,
+					Some(TextPanel::Clear) => 2.0,
+					None => 0.0,
+				};
 			}
 			let mut quad = |texture: &GuiTexture| {
 				let [u, v] = texture.uv;
@@ -3762,6 +3768,7 @@ mod tests {
 			viewports: Vec::new(),
 			solid: None,
 			scale_invariant: false,
+			text: None,
 		};
 		let guis: Vec<Gui> = (0..9).map(|index| gui(&format!("Gui{index}"))).collect();
 		let content = Arc::new(Vec::new());
@@ -3818,6 +3825,7 @@ mod tests {
 			viewports: vec![Viewport { placement: vec![frame], tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, rotation: 0.0, frame: rbx_dom_weak::types::Ref::none() }],
 			solid: None,
 			scale_invariant: false,
+			text: None,
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
 		let request = ViewRequest { width: 1280, height: 720, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -20.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() };
@@ -3873,6 +3881,7 @@ mod tests {
 			viewports: vec![framed([1.0, 0.0, 1.0, 0.0], [0.0; 4]), framed([0.5, 0.0, 1.0, 0.0], [0.5, 0.0, 0.0, 0.0])],
 			solid: None,
 			scale_invariant: false,
+			text: None,
 		};
 		// (744 GUI pixels tall: 1440 device pixels are 1.93 a GUI pixel, 112 of them the top bar's in play)
 		for (width, height, inset, whole, half) in [(2560, 1440, false, (1323, 744), (661, 744)), (2560, 1440, true, (1323, 686), (661, 686)), (5120, 1440, false, (2048, 576), (1323, 744))] {
@@ -4644,6 +4653,7 @@ mod tests {
 			viewports: Vec::new(),
 			solid: None,
 			scale_invariant: false,
+			text: None,
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
 		let request = ViewRequest { width: 1644, height: 1116, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
@@ -4686,6 +4696,7 @@ mod tests {
 			viewports: Vec::new(),
 			solid: None,
 			scale_invariant: false,
+			text: None,
 		};
 		let request = ViewRequest { width: 1572, height: 862, supersample: 2, camera: CameraSpec::LookAt { eye: [2040.0, 2050.0, 2000.0], target: [2048.0; 3], fov: 70.0 }, ..Default::default() };
 		let camera = request.camera.place(None, request.width, request.height);

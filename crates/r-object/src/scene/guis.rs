@@ -133,6 +133,19 @@ pub struct Gui {
 	/// borders, strokes or rotations) so its texture is scale-invariant and can be bucketed in
 	/// resolution instead of re-rasterised on every single camera step.
 	pub scale_invariant: bool,
+	/// Whether a SurfaceGui shows text and nothing else with an edge inside its canvas, and on what.
+	pub text: Option<TextPanel>,
+}
+
+/// What a SurfaceGui that shows only text shows it on ([`text_panel`]). A Roblox client reads a letter's texture
+/// filtered at each pixel's centre and draws frames as geometry, so an image of such a GUI can be read as the
+/// client reads its letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPanel {
+	/// Opaque frames that fill the canvas: their edges are the canvas's own.
+	Solid,
+	/// Nothing: the letters lie on the part itself.
+	Clear,
 }
 
 /// A GUI's ViewportFrame that draws a world.
@@ -874,6 +887,7 @@ pub fn name_tag(document: &Document, referent: Ref, instance: &Instance, warning
 		viewports: Vec::new(),
 		solid: None,
 		scale_invariant: false,
+		text: None,
 	})
 }
 
@@ -900,6 +914,7 @@ pub fn chrome(chrome: super::chrome::Chrome) -> Gui {
 		viewports: Vec::new(),
 		solid: None,
 		scale_invariant: false,
+		text: None,
 	}
 }
 
@@ -1202,33 +1217,26 @@ fn fills_parent(inst: &Instance) -> bool {
 		&& props::enum_value(inst, "AutomaticSize", 0) == 0
 }
 
-impl Gui {
-	/// On a flat background, filtering the composed colour is the same as filtering
-	/// the glyph over that colour. Keep geometry sampling for any other edges.
-	pub(crate) fn text_on_solid_background(&self) -> bool {
-		let Some(tree) = &self.dom else {
-			return false;
-		};
-		if !self.viewports.is_empty() || !matches!(self.kind, GuiKind::Surface(_)) {
-			return false;
+/// What a SurfaceGui's text lies on, when it shows nothing else ([`TextPanel`]). On a flat background, filtering the
+/// composed colour is the same as filtering the letter over that colour. None as soon as anything else could have an
+/// edge inside the canvas.
+fn text_panel(dom: &WeakDom, root: Ref) -> Option<TextPanel> {
+	let (mut solid, mut text) = (false, false);
+	for inst in dom.descendants_of(root) {
+		if inst.referent() == root {
+			continue;
 		}
-		let (mut background, mut text) = (false, false);
-		for inst in tree.dom.descendants_of(tree.root) {
-			if inst.referent() == tree.root {
-				continue;
-			}
-			if !props::bool(inst, "Visible", true) {
-				return false;
-			}
-			let transparency = props::f32(inst, "BackgroundTransparency", 0.0);
-			match inst.class.as_str() {
-				"Frame" if transparency == 0.0 && fills_parent(inst) && props::enum_value(inst, "SizeConstraint", 0) == 0 => background = true,
-				"TextLabel" if transparency == 1.0 && inst.children().is_empty() => text = true,
-				_ => return false,
-			}
+		let letters = |id: Ref| dom.get_by_ref(id).is_some_and(|parent| parent.class == "TextLabel");
+		match inst.class.as_str() {
+			// (a TextLabel's UIStroke in its Contextual mode outlines the letters, and is a letter texture as they are)
+			"UIStroke" if letters(inst.parent()) && props::enum_value(inst, "ApplyStrokeMode", 0) == 0 => {}
+			_ if !props::bool(inst, "Visible", true) => return None,
+			"Frame" if props::f32(inst, "BackgroundTransparency", 0.0) == 0.0 && fills_parent(inst) && props::enum_value(inst, "SizeConstraint", 0) == 0 => solid = true,
+			"TextLabel" if props::f32(inst, "BackgroundTransparency", 0.0) == 1.0 => text = true,
+			_ => return None,
 		}
-		background && text
 	}
+	text.then_some(if solid { TextPanel::Solid } else { TextPanel::Clear })
 }
 
 /// Inspects a stripped 2D GUI subtree (`subtree_gui_only`, where ViewportFrames are plain Frames
@@ -1344,6 +1352,7 @@ pub(crate) struct GuiPatchCache {
 	prefix_hashes: Vec<u64>,
 	allow_solid_fill: bool,
 	allow_scale_invariant: bool,
+	allow_text: bool,
 }
 
 #[inline]
@@ -1367,6 +1376,7 @@ fn prop_affects_analyze_2d(name: &str) -> bool {
 			| "AutomaticSize"
 			| "SizeConstraint"
 			| "ScaleType"
+			| "ApplyStrokeMode"
 	)
 }
 
@@ -1655,6 +1665,7 @@ impl GuiPatchCache {
 				return false;
 			}
 			gui.scale_invariant = scale_invariant;
+			gui.text = self.allow_text.then(|| text_panel(dom, gui_dom.root)).flatten();
 		}
 		let mut h = self.prefix_hashes[min_dirty];
 		let mut props_buf: Vec<(&str, &Variant)> = Vec::with_capacity(32);
@@ -1734,6 +1745,7 @@ struct GuiContent {
 	local_files: Vec<PathBuf>,
 	solid: Option<[u8; 4]>,
 	scale_invariant: bool,
+	text: Option<TextPanel>,
 	patch: Option<GuiPatchCache>,
 }
 
@@ -1751,6 +1763,7 @@ fn content(
 	drawn: &[Ref],
 	allow_solid_fill: bool,
 	allow_scale_invariant: bool,
+	allow_text: bool,
 	direct_dom_only: bool,
 	build_patch: bool,
 ) -> Result<GuiContent, rbx_binary::EncodeError> {
@@ -1765,6 +1778,7 @@ fn content(
 		}
 	}
 	let (solid, scale_invariant) = analyze_gui_2d(&dom, clone, allow_solid_fill, allow_scale_invariant);
+	let text = allow_text.then(|| text_panel(&dom, clone)).flatten();
 	let want_patch = build_patch && direct_dom_only && solid.is_none() && patch_safe_tree;
 	let (bytes, base_hash, local_files, patch) = if direct_dom_only {
 		let (hash, local_files, order, ordinals, prefix_hashes) = hash_gui_dom_full(&dom, clone, want_patch);
@@ -1775,7 +1789,7 @@ fn content(
 					doc_to_order.insert(doc_ref, (clone_ref, (ord - 1) as usize));
 				}
 			}
-			Some(GuiPatchCache { doc_to_order, order, ordinals, prefix_hashes, allow_solid_fill, allow_scale_invariant })
+			Some(GuiPatchCache { doc_to_order, order, ordinals, prefix_hashes, allow_solid_fill, allow_scale_invariant, allow_text })
 		} else {
 			None
 		};
@@ -1788,7 +1802,7 @@ fn content(
 		(bytes, hash, local_files, None)
 	};
 	let gui_dom = solid.is_none().then(|| GuiDom { dom: Arc::new(dom), root: clone });
-	Ok(GuiContent { bytes, base_hash, dom: gui_dom, local_files, solid, scale_invariant, patch })
+	Ok(GuiContent { bytes, base_hash, dom: gui_dom, local_files, solid, scale_invariant, text, patch })
 }
 
 /// A world GUI in the form a kept scene holds it, for comparing a kept scene with one read anew: a SurfaceGui or
@@ -2651,9 +2665,10 @@ fn read_inner(
 	let drawn = frames.drawn.clone();
 	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
 	let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
+	let allow_text = viewports.is_empty() && matches!(kind, GuiKind::Surface(_));
 	let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
-	let GuiContent { bytes: content, base_hash: base_content_hash, dom, local_files, solid, scale_invariant, patch } =
-		match content(document, referent, &drawn, allow_solid_fill, allow_scale_invariant, direct_dom_only, keep && direct_world) {
+	let GuiContent { bytes: content, base_hash: base_content_hash, dom, local_files, solid, scale_invariant, text, patch } =
+		match content(document, referent, &drawn, allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, keep && direct_world) {
 		Ok(result) => result,
 		Err(error) => {
 			warnings.push(format!("{path}: could not serialise the GUI (not drawn): {error}"));
@@ -2681,6 +2696,7 @@ fn read_inner(
 			z_index_behavior,
 			solid,
 			scale_invariant,
+			text,
 		},
 		patch,
 		worlds,
@@ -2693,7 +2709,7 @@ mod tests {
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::{Enum, UDim, UDim2, Vector2, Vector3};
 
-	use super::{GuiKind, NAME_EDGE_LIGHT, NAME_STROKE_GREY, Occlusion, Side, Viewer, name_edge};
+	use super::{GuiKind, NAME_EDGE_LIGHT, NAME_STROKE_GREY, Occlusion, Side, TextPanel, Viewer, name_edge};
 	use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 	use std::sync::Arc;
 
@@ -2702,7 +2718,7 @@ mod tests {
 	}
 
 	#[test]
-	fn only_text_on_a_solid_background_can_be_filtered_as_one_image() {
+	fn only_text_on_a_solid_background_or_none_can_be_filtered_as_one_image() {
 		let panel = |kind: &str, width: f32, extra: Option<&str>| {
 			let mut model = ModelBuilder::new("Sign");
 			let part = model.part(&PartSpec::default());
@@ -2713,14 +2729,29 @@ mod tests {
 			if let Some(class) = extra {
 				model.child(back, InstanceBuilder::new(class));
 			}
-			extract(model).guis[0].text_on_solid_background()
+			extract(model).guis[0].text
 		};
-		assert!(panel("SurfaceGui", 1.0, None));
-		assert!(!panel("SurfaceGui", 0.5, None));
-		assert!(!panel("BillboardGui", 1.0, None));
+		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Solid));
+		assert_eq!(panel("SurfaceGui", 0.5, None), None);
+		assert_eq!(panel("BillboardGui", 1.0, None), None);
 		for class in ["Frame", "ImageLabel", "UIStroke", "UICorner", "UIListLayout"] {
-			assert!(!panel("SurfaceGui", 1.0, Some(class)), "{class}");
+			assert_eq!(panel("SurfaceGui", 1.0, Some(class)), None, "{class}");
 		}
+		// a label straight on the part, with a stroke round its letters, one round its box, and with a background
+		let label = |background: f32, mode: Option<u32>| {
+			let mut model = ModelBuilder::new("Sign");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let label = model.child(gui, InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", background));
+			if let Some(mode) = mode {
+				model.child(label, InstanceBuilder::new("UIStroke").with_property("ApplyStrokeMode", Enum::from_u32(mode)));
+			}
+			extract(model).guis[0].text
+		};
+		assert_eq!(label(1.0, None), Some(TextPanel::Clear));
+		assert_eq!(label(1.0, Some(0)), Some(TextPanel::Clear));
+		assert_eq!(label(1.0, Some(1)), None);
+		assert_eq!(label(0.0, None), None);
 	}
 
 	#[test]

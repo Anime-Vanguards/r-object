@@ -38,7 +38,7 @@ struct GuiInput {
 	@location(0) position: vec3<f32>,
 	@location(1) uv: vec2<f32>,
 	@location(2) normal: vec3<f32>,
-	// x LightInfluence, y Brightness, z overlay transparency, w filter glyphs at the pixel centre
+	// x LightInfluence, y Brightness, z overlay transparency, w how its letters are read (gui_letters)
 	@location(3) params: vec4<f32>,
 }
 
@@ -279,7 +279,8 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_gui(input: GuiOutput) -> @location(0) vec4<f32> {
-	return gui_in_scene(input, gui_texel(input, gui_sample(input.uv)));
+	let read = gui_sample(input.uv);
+	return gui_in_scene(input, gui_texel(input, gui_letters(input, read, read.a == 1.0)));
 }
 
 struct GuiCovered {
@@ -298,17 +299,17 @@ fn gui_covered(input: GuiOutput, count: u32) -> GuiCovered {
 	// test their own rotated coordinates in gui_texel.
 	let world = gui_window.tint.a > 0.0 && (gui_window.mode.x > 0.5 || inside_window(input.uv));
 	let covered = select(read.covered, select(15u, 3u, count == 2u), world || read.covered == 0u);
-	var texel = read.sum / f32(countOneBits(covered));
-	// On a solid text panel the letters are read once at the pixel centre. Keep the
-	// individual samples at the panel's edge, including where the filter reaches its clear margin.
-	if (input.params.w > 0.0 && read.sum.a == f32(count)) {
-		let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
-		if (centre.a == 1.0) {
-			texel = centre;
-		}
-	}
+	let texel = gui_letters(input, read.sum / f32(countOneBits(covered)), read.sum.a == f32(count));
 	let color = gui_in_scene(input, gui_texel(input, texel));
-	return GuiCovered(color, covered);
+	return GuiCovered(color, select(covered, select(15u, 3u, count == 2u), input.params.w > 1.5));
+}
+
+// A client filters a letter's texture once, at the pixel's centre, where a frame is geometry. `texel` is the image read
+// as geometry, `whole` when it is opaque under every sample. On an opaque panel (params.w 1) the samples stay at the
+// panel's edge, including where the filter reaches its clear margin; letters on nothing (2) have no such edge.
+fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
+	let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
+	return select(texel, centre, input.params.w > 1.5 || (input.params.w > 0.5 && whole && centre.a == 1.0));
 }
 
 @fragment
@@ -349,7 +350,8 @@ fn gui_in_scene(input: GuiOutput, texel: vec4<f32>) -> vec4<f32> {
 // 255 behind a wall), at 1 - params.z of its opacity (a name over a head fading out near its distance)
 @fragment
 fn fs_gui_overlay(input: GuiOutput) -> @location(0) vec4<f32> {
-	let texel = gui_sample(input.uv);
+	let read = gui_sample(input.uv);
+	let texel = gui_letters(input, read, read.a == 1.0);
 	let opacity = 1.0 - saturate(input.params.z);
 	// a framed ViewportFrame's picture laid in (gui_texel); no window draws here
 	if (gui_window.mode.x > 0.5) {
