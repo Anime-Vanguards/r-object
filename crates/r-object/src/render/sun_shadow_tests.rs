@@ -201,7 +201,7 @@ fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
 	}
 }
 
-/// A map's blur widens with ShadowSoftness and stops at the filter's widest, as the client's edges do: the 10-90 % width
+/// A map's blur widens with ShadowSoftness and stops at SUN_BLUR's most, as the client's edges do: the 10-90 % width
 /// of the edge of a 20-stud plate's shadow, the plate 3 studs up, seen straight down from 40 studs, is 0.45, 0.60, 0.825 and
 /// 0.85 studs at ShadowSoftness 0.1, 0.2, 0.4 and 0.8 in the client (views edge-soft-*).
 #[test]
@@ -227,7 +227,7 @@ fn the_blur_widens_past_softness_0_2_as_studios_edges_do() {
 	assert!(widths.iter().all(|&(_, ours, client)| (ours - client).abs() <= 0.1), "the edge's 10-90 % width by ShadowSoftness (softness, ours, the client's): {widths:?}");
 }
 
-/// The client draws the sun's first map one sample a texel along the world's Z here (SUN_FIRST_SQUARE), so a shadow's edge steps
+/// The client draws the sun's first map one sample a texel along the world's Z here (SUN_SQUARE), so a shadow's edge steps
 /// over the floor as that grid's texels fall: 6 x 0.2 x 6 plates 6 studs over a floor, turned 0, 30 and 45 degrees, ClockTime
 /// 14.5, Brightness 2, the sun alone. (turn, x, z, the client's level) at 1/4, 1/2 and 3/4 along each edge of the shadow, 0.1
 /// studs inside and outside where the geometry puts it, the mean of 3 x 3 pixels; the points were set by that rule alone.

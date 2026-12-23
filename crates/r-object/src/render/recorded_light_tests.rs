@@ -879,3 +879,77 @@ fn a_smooth_plastic_ball_indoors_mirrors_a_room_as_recorded() {
 		],
 	);
 }
+
+/// The shadows of 0.6-stud poles 38 to 170 studs from the camera are as deep as the second and third of the client's sun shadow
+/// maps leave them, texel by texel (SUN_SQUARE, SUN_BLUR). The scene board's leaks/cascade-poles-above, -low and -hard (our own
+/// automation tool, both takes): how many levels of 255 darker the floor is within 1.5 studs of the middle of a pole's shadow
+/// than 2 to 2.5 studs from it, a quarter, half and three quarters along the shadow. Where another pole or its shadow is in the
+/// way there is no number.
+#[test]
+fn far_poles_shadows_are_as_deep_as_recorded() {
+	const HIDDEN: f32 = f32::NAN;
+	// (the camera, what it looks at, ShadowSoftness, each pole's place with its shadow's depths)
+	type Row = ([f32; 2], [f32; 3]);
+	const FAR: [f32; 3] = [0.0, 0.0, -150.0];
+	const ABOVE: [Row; 5] = [
+		([3.0, -25.0], [8.8, 9.1, 9.3]),
+		([-3.0, -50.0], [9.2, 8.9, 9.8]),
+		([3.0, -75.0], [8.6, 8.5, 9.2]),
+		([-3.0, -100.0], [7.1, 9.6, 9.9]),
+		([3.0, -125.0], [4.3, 8.2, 8.5]),
+	];
+	const LOW: [Row; 2] = [([3.0, -25.0], [9.3, HIDDEN, 11.0]), ([-3.0, -50.0], [7.3, 7.8, HIDDEN])];
+	const HARD: [Row; 2] = [([3.0, -25.0], [11.3, HIDDEN, 12.7]), ([-3.0, -50.0], [3.6, 3.6, HIDDEN])];
+	let grey = |share: f32| Variant::from(Color3::new(share, share, share));
+	let views = Views::new();
+	let mut off = Vec::new();
+	for (eye, target, softness, poles) in [([40.0, 60.0, 40.0], FAR, 0.2f32, &ABOVE[..]), ([0.0, 3.0, 12.0], [0.0, 1.0, -150.0], 0.2, &LOW[..]), ([0.0, 3.0, 12.0], [0.0, 1.0, -150.0], 0.0, &HARD[..])] {
+		let mut model = ModelBuilder::new("Recorded");
+		model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(300.0, 1.0, 300.0), color: [204; 3], material: 272, ..Default::default() });
+		for pole in 0..17 {
+			let at = Vec3::new(if pole % 2 == 0 { -3.0 } else { 3.0 }, 3.0, -25.0 * pole as f32);
+			model.part(&PartSpec { cframe: Affine3A::from_translation(at), size: Vec3::new(0.6, 6.0, 0.6), color: [191; 3], material: 272, ..Default::default() });
+		}
+		let root = model.dom.root_ref();
+		// (what the board sets before every scene, then these scenes' own two)
+		let evening: [(&str, Variant); 9] = [
+			("Ambient", grey(0.25)),
+			("OutdoorAmbient", grey(0.5)),
+			("Brightness", 2.0f32.into()),
+			("GeographicLatitude", 38.0f32.into()),
+			("EnvironmentDiffuseScale", 1.0f32.into()),
+			("EnvironmentSpecularScale", 1.0f32.into()),
+			("GlobalShadows", true.into()),
+			("ClockTime", 16.5f32.into()),
+			("ShadowSoftness", softness.into()),
+		];
+		model.child(root, lighting(&evening, vec![]));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		// the board's picture is the middle 640 x 360 of this one, 50 degrees high
+		let camera = CameraSpec::LookAt { eye, target, fov: 55.2462 };
+		let view = ViewRequest { width: 644, height: 404, camera, quality: Some(21), ..Default::default() };
+		let one = one_at_a_time();
+		let pixels = views.draw(&scene, &view);
+		drop(one);
+		let matrix = view.camera.place(None, view.width, view.height).view_projection(644.0 / 404.0);
+		let level = |at: Vec2| {
+			let clip = matrix * Vec4::new(at.x, 0.0, at.y, 1.0);
+			let (x, y) = ((clip.x / clip.w * 0.5 + 0.5) * 644.0, (0.5 - clip.y / clip.w * 0.5) * 404.0);
+			pixels[y as usize * 644 + x as usize].iter().take(3).sum::<f32>() / 3.0
+		};
+		for &(pole, depths) in poles {
+			// where the poles' shadows end in the recordings
+			let shadow = Vec2::new(2.2436, -0.6198) * 6.0;
+			let across = shadow.perp().normalize() * 0.05;
+			for (part, depth) in [0.25, 0.5, 0.75].into_iter().zip(depths).filter(|(_, depth)| !depth.is_nan()) {
+				let middle = Vec2::from(pole) + shadow * part;
+				let inside = (-30..=30).map(|step| level(middle + across * step as f32)).sum::<f32>() / 61.0;
+				let beside = (40..=50).flat_map(|step| [step, -step]).map(|step| level(middle + across * step as f32)).sum::<f32>() / 22.0;
+				off.push((softness, eye[1], pole[1], part, beside - inside - depth));
+			}
+		}
+	}
+	let mean = off.iter().map(|spot| spot.4.abs()).sum::<f32>() / off.len() as f32;
+	let worst: Vec<_> = off.iter().filter(|spot| spot.4.abs() > 1.2).collect();
+	assert!(off.len() == 23 && mean <= 0.4 && worst.is_empty(), "{mean:.2} levels off the recordings on average; over 1.2 (ShadowSoftness, the camera's height, the pole's z, how far along, levels): {worst:?}; all: {off:.2?}");
+}
