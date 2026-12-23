@@ -97,10 +97,7 @@ pub enum Key {
 	BloomExtract,
 	BloomExtractFast,
 	BloomDown,
-	BloomDownFast,
-	BloomBlur,
 	BloomUp,
-	BloomBlurAdd,
 	Resolve,
 	ResolveOpaque,
 	/// The opaque parts' depth from the camera, single-sampled, for ForceField's contact glow and soft
@@ -158,7 +155,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 98;
+	const COUNT: usize = 95;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -224,8 +221,6 @@ impl Key {
 				index => 54 + index,
 			},
 			Key::AoHalf => 56,
-			Key::BloomBlur => 59,
-			Key::BloomBlurAdd => 60,
 			Key::AoFirstSample => 75,
 			Key::DecalOnTop(samples) => match sample(samples) {
 				2 => 61,
@@ -234,9 +229,8 @@ impl Key {
 			Key::OpaqueSimple(samples, double_sided) => 84 + sample(samples) * 2 + double_sided as usize,
 			Key::SkySimple(samples) => 90 + sample(samples),
 			Key::BloomExtractFast => 93,
-			Key::BloomDownFast => 94,
 			Key::SunMomentsArray => 57,
-			Key::BallOutline(samples) => 95 + sample(samples),
+			Key::BallOutline(samples) => [59, 60, 94][sample(samples)],
 		}
 	}
 
@@ -258,10 +252,7 @@ impl Key {
 			Key::BloomExtract,
 			Key::BloomExtractFast,
 			Key::BloomDown,
-			Key::BloomDownFast,
-			Key::BloomBlur,
 			Key::BloomUp,
-			Key::BloomBlurAdd,
 			Key::Resolve,
 			Key::ResolveOpaque,
 		];
@@ -384,10 +375,6 @@ pub struct Pipelines {
 	pub sky_layout: wgpu::BindGroupLayout,
 	pub resolve_layout: wgpu::BindGroupLayout,
 	pub bloom_layout: wgpu::BindGroupLayout,
-	/// fs_blur_add: the input and the level it is added to
-	pub bloom_pair_layout: wgpu::BindGroupLayout,
-	/// fs_down_fast: filterable input, uniform, and linear clamp sampler
-	pub bloom_fast_layout: wgpu::BindGroupLayout,
 	/// The ambient occlusion: its inputs drawn from the opaque parts, the occlusion and its blur
 	/// (render::ao)
 	pub ao_layout: wgpu::BindGroupLayout,
@@ -419,8 +406,6 @@ pub struct Pipelines {
 	residency_pipeline_layout: wgpu::PipelineLayout,
 	resolve_pipeline_layout: wgpu::PipelineLayout,
 	bloom_pipeline_layout: wgpu::PipelineLayout,
-	bloom_pair_pipeline_layout: wgpu::PipelineLayout,
-	bloom_fast_pipeline_layout: wgpu::PipelineLayout,
 	ao_resolve_pipeline_layout: wgpu::PipelineLayout,
 	ao_pipeline_layout: wgpu::PipelineLayout,
 	modules: [OnceLock<wgpu::ShaderModule>; 9],
@@ -578,7 +563,7 @@ impl Pipelines {
 			entries: &[
 				texture_entry(0, wgpu::TextureViewDimension::D2, unfiltered),
 				buffer_entry(1, wgpu::BufferBindingType::Uniform),
-				// the bloom at half the working resolution, sampled bilinearly
+				// the bloom at half the picture's resolution, sampled bilinearly
 				texture_entry(2, wgpu::TextureViewDimension::D2, float),
 				sampler_entry(4, wgpu::SamplerBindingType::Filtering),
 				// SunRaysEffect's rays, a quarter of the resolution
@@ -587,21 +572,11 @@ impl Pipelines {
 		});
 		let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("bloom"),
-			entries: &[texture_entry(0, wgpu::TextureViewDimension::D2, unfiltered), buffer_entry(1, wgpu::BufferBindingType::Uniform)],
-		});
-		let bloom_pair_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-			label: Some("bloom pair"),
-			entries: &[
-				texture_entry(0, wgpu::TextureViewDimension::D2, unfiltered),
-				buffer_entry(1, wgpu::BufferBindingType::Uniform),
-				texture_entry(2, wgpu::TextureViewDimension::D2, unfiltered),
-			],
-		});
-		let bloom_fast_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-			label: Some("bloom fast"),
 			entries: &[
 				texture_entry(0, wgpu::TextureViewDimension::D2, float),
 				buffer_entry(1, wgpu::BufferBindingType::Uniform),
+				// fs_up: the level the coarser one is added to
+				texture_entry(2, wgpu::TextureViewDimension::D2, unfiltered),
 				sampler_entry(3, wgpu::SamplerBindingType::Filtering),
 			],
 		});
@@ -742,16 +717,6 @@ impl Pipelines {
 			bind_group_layouts: &[&bloom_layout],
 			push_constant_ranges: &[],
 		});
-		let bloom_pair_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-			label: Some("bloom pair"),
-			bind_group_layouts: &[&bloom_pair_layout],
-			push_constant_ranges: &[],
-		});
-		let bloom_fast_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-			label: Some("bloom fast"),
-			bind_group_layouts: &[&bloom_fast_layout],
-			push_constant_ranges: &[],
-		});
 		let ao_resolve_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao resolve"), bind_group_layouts: &[&ao_resolve_layout], push_constant_ranges: &[] });
 		let ao_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao"), bind_group_layouts: &[&ao_layout], push_constant_ranges: &[] });
 		Self {
@@ -763,8 +728,6 @@ impl Pipelines {
 			sky_layout,
 			resolve_layout,
 			bloom_layout,
-			bloom_pair_layout,
-			bloom_fast_layout,
 			ao_layout,
 			nearest: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
 			ao_resolve_layout,
@@ -783,8 +746,6 @@ impl Pipelines {
 			residency_pipeline_layout,
 			resolve_pipeline_layout,
 			bloom_pipeline_layout,
-			bloom_pair_pipeline_layout,
-			bloom_fast_pipeline_layout,
 			ao_resolve_pipeline_layout,
 			ao_pipeline_layout,
 			modules: Default::default(),
@@ -931,10 +892,7 @@ impl Pipelines {
 			Key::BloomExtract => self.bloom_pipeline("fs_extract", &self.bloom_pipeline_layout),
 			Key::BloomExtractFast => self.bloom_pipeline("fs_extract_fast", &self.bloom_pipeline_layout),
 			Key::BloomDown => self.bloom_pipeline("fs_down", &self.bloom_pipeline_layout),
-			Key::BloomDownFast => self.bloom_pipeline("fs_down_fast", &self.bloom_fast_pipeline_layout),
-			Key::BloomBlur => self.bloom_pipeline("fs_blur", &self.bloom_pipeline_layout),
 			Key::BloomUp => self.bloom_pipeline("fs_up", &self.bloom_pipeline_layout),
-			Key::BloomBlurAdd => self.bloom_pipeline("fs_blur_add", &self.bloom_pair_pipeline_layout),
 			Key::Resolve => self.resolve_pipeline("fs_resolve"),
 			Key::ResolveOpaque => self.resolve_pipeline("fs_resolve_opaque"),
 			Key::SceneDepth(double_sided) => self.scene_depth_pipeline(cull(double_sided)),

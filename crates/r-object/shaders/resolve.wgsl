@@ -6,11 +6,9 @@ struct ResolveParams {
 	// colour correction: x brightness, y contrast, z saturation, w enabled
 	correction: vec4<f32>,
 	tint: vec4<f32>,
-	// the bloom: x its weight, y render pixels per texel of its first level, z 1 with the bloom on, w the most light
-	// it takes
+	// the bloom: x its weight, y and w the picture's share a pixel is across and down, z 1 with the bloom on
 	bloom: vec4<f32>,
-	// x 1 with SunRaysEffect's rays to add, y 1 to show non-finite light in magenta (R_OBJECT_NAN_CHECK),
-	// z the intensity of a bloom of Size 0 (0 without) and w its threshold
+	// x 1 with SunRaysEffect's rays to add, y 1 to show non-finite light in magenta (R_OBJECT_NAN_CHECK)
 	rays: vec4<f32>,
 }
 
@@ -89,14 +87,6 @@ fn tonemap(color: vec3<f32>, mode: f32) -> vec3<f32> {
 	return select(rational, shoulder, over);
 }
 
-// What a bloom of Size 0 adds to a pixel: its own light over the threshold, as bloom.wgsl's first level takes it, with no bleed.
-// Our own choice: the documentation says the colour adjustment stays at Size 0, not how much light it adds.
-fn own_glow(light: vec3<f32>) -> vec3<f32> {
-	let taken = min(light, vec3<f32>(resolve.bloom.w));
-	let peak = max(taken.r, max(taken.g, taken.b));
-	return taken * (max(peak - resolve.rays.w, 0.0) / (peak + 0.001)) * resolve.rays.z;
-}
-
 @fragment
 fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let factor = i32(resolve.params.z);
@@ -110,13 +100,7 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let premultiplied = sum / f32(factor * factor);
 	var glow = vec3<f32>(0.0);
 	if (resolve.bloom.z > 0.5) {
-		// the output pixel's centre in render pixels, on the bloom's grid
-		let position = input.clip.xy * f32(factor);
-		let uv = position / (vec2<f32>(textureDimensions(bloom_texture)) * resolve.bloom.y);
-		glow = textureSampleLevel(bloom_texture, bloom_sampler, uv, 0.0).rgb * resolve.bloom.x;
-	}
-	if (resolve.rays.z > 0.0) {
-		glow += own_glow(premultiplied.rgb * premultiplied.rgb * resolve.params.x);
+		glow = textureSampleLevel(bloom_texture, bloom_sampler, input.clip.xy * resolve.bloom.yw, 0.0).rgb * resolve.bloom.x;
 	}
 	// SunRaysEffect adds to the radiance, under the exposure (post-sunrays-sky ev-2: a quarter at -2 EV)
 	var rays = vec3<f32>(0.0);
@@ -158,8 +142,7 @@ fn fs_resolve_opaque(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let straight = select(vec3<f32>(0.0), p.rgb / p.a, p.a > 1e-5);
 	var light = straight * straight * p.a * resolve.params.x;
 	if resolve.bloom.z > 0.5 {
-		let uv = input.clip.xy / (vec2<f32>(textureDimensions(bloom_texture)) * resolve.bloom.y);
-		light += textureSampleLevel(bloom_texture, bloom_sampler, uv, 0.0).rgb * resolve.bloom.x;
+		light += textureSampleLevel(bloom_texture, bloom_sampler, input.clip.xy * resolve.bloom.yw, 0.0).rgb * resolve.bloom.x;
 	}
 	return vec4<f32>(sqrt(tonemap(light, 1.0)), 1.0);
 }

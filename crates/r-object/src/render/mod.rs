@@ -748,7 +748,7 @@ struct InstanceData {
 }
 
 /// `R_OBJECT_MOBILE_FAST=1`, and always on Android: lean shaders where they cover what a view draws (mesh.wgsl
-/// `fs_opaque_simple`, sky.wgsl `fs_sky_simple`, bloom.wgsl `fs_extract_fast` and `fs_down_fast`, resolve.wgsl
+/// `fs_opaque_simple`, sky.wgsl `fs_sky_simple`, bloom.wgsl `fs_extract_fast`, resolve.wgsl
 /// `fs_resolve_opaque`), the occlusion at [`ao::MOBILE_HEIGHT`] with one sample, and the legacy path. A phone's GPU
 /// spills registers on the full shaders (Mali-G71: 154 ms a frame for 8 parts, 30 ms lean). It draws differently from
 /// Studio (docs/rendering.md "Choices of our own"), so a service started with it serves only clients that set it
@@ -805,7 +805,6 @@ struct LeanView {
 	sky: bool,
 	/// the bloom's extract from a view without supersampling: one load, nothing to average
 	bloom_extract: bool,
-	bloom_down: bool,
 	/// the display transform without supersampling or effects past the bloom ([`ResolveUniform::pipeline`])
 	resolve: bool,
 }
@@ -926,7 +925,7 @@ impl ResolveUniform {
 struct BloomUniform {
 	source: [f32; 4],
 	footprint: [f32; 4],
-	blur: [f32; 4],
+	chain: [f32; 4],
 }
 
 /// Roblox holds Lighting.FogEnd to 100000: a client draws FogEnd 200000, 500000, 10⁶, 10⁷ and 10⁸ as
@@ -10087,7 +10086,6 @@ impl Renderer {
 			None if environment.viewport.is_some() => (frame.environment[2], 0.0),
 			None => (frame.environment[2], tone_curve(environment)),
 		};
-		let own_glow = if request.bloom && request.linear_scale.is_none() && environment.viewport.is_none() { bloom.own } else { 0.0 };
 		// (the bloom's weight and texel once its levels are set up)
 		let mut resolve_uniform = ResolveUniform {
 			params: [exposure, tonemapper, supersample as f32, match request.background {
@@ -10097,14 +10095,13 @@ impl Renderer {
 			}],
 			correction,
 			tint,
-			bloom: [1.0, 1.0, if bloom_on { 1.0 } else { 0.0 }, bloom.cap],
-			rays: [if sun_rays.is_some() && scene_depth.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, own_glow, bloom.threshold],
+			bloom: [1.0, 1.0 / width as f32, if bloom_on { 1.0 } else { 0.0 }, 1.0 / height as f32],
+			rays: [if sun_rays.is_some() && scene_depth.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, 0.0, 0.0],
 		};
 		let lean = LeanView {
 			opaque: self.mobile_fast && lean_opaque_view(&frame, visible_draws.iter().filter(|draw| draw.simple_opaque && !draw.transparent && !draw.decal).map(|draw| draw.bound)),
 			sky: self.mobile_fast && sky_uniform.stars[0] < 0.5 && !drawn_clouds && sky_uniform.haze[3] < 0.5,
 			bloom_extract: self.mobile_fast && supersample == 1,
-			bloom_down: self.mobile_fast,
 			resolve: resolve_uniform.pipeline(self.mobile_fast) == Key::ResolveOpaque,
 		};
 		// the pipelines the passes from here on draw with, made side by side where this view is the first
@@ -10117,9 +10114,9 @@ impl Renderer {
 				families.keys(samples, scene_depth.is_some(), lean.opaque, &mut wanted.keys);
 				wanted.keys.extend([if lean.sky { Key::SkySimple(samples) } else { Key::Sky(samples) }, if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }]);
 				if bloom_on {
-					wanted.keys.extend([if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }, if lean.bloom_down { Key::BloomDownFast } else { Key::BloomDown }]);
+					wanted.keys.extend([if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }, Key::BloomDown]);
 					if bloom_count > 1 {
-						wanted.keys.extend([Key::BloomUp, Key::BloomBlur, Key::BloomBlurAdd]);
+						wanted.keys.push(Key::BloomUp);
 					}
 				}
 				if let Some(targets) = &ao_targets {
@@ -10426,96 +10423,74 @@ impl Renderer {
 		};
 		let step = |input: &wgpu::TextureView, addend: Option<&wgpu::TextureView>, uniform: BloomUniform| {
 			let buffer = lease.buffer("bloom params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
-			let mut entries = vec![
-				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(input) },
-				wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
-			];
-			if let Some(addend) = addend {
-				entries.push(wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(addend) });
-			}
-			let layout = if addend.is_some() { &self.pipelines.bloom_pair_layout } else { &self.pipelines.bloom_layout };
-			device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("bloom"), layout, entries: &entries })
+			device.create_bind_group(&wgpu::BindGroupDescriptor {
+				label: Some("bloom"),
+				layout: &self.pipelines.bloom_layout,
+				entries: &[
+					wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(input) },
+					wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
+					wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(addend.unwrap_or(&self.defaults.no_bloom)) },
+					wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
+				],
+			})
 		};
 		// the exposed scene clamped and averaged onto the working grid (the picture's own pixels), the chain
 		// of half-resolution levels down (the first keeping the excess over the threshold), then back up:
-		// each level adds the coarser one, upsampled and blurred by a tent, to its own texels; the
-		// resolve samples the first level
+		// each level adds the coarser one, blurred and enlarged, to its own texels; the resolve samples the
+		// first level (shaders/bloom.wgsl)
 		let mut bloom_views: Vec<wgpu::TextureView> = Vec::new();
 		let mut bloom_steps: Vec<(wgpu::BindGroup, &wgpu::RenderPipeline, usize, &str)> = Vec::new();
 		let mut bloom_output = usize::MAX;
-		// render pixels per texel of the first level, and the weight the resolve gives it (the first
-		// level's own when it is the only one)
-		let mut bloom_texel = 1.0f32;
+		// the weight the resolve gives the first level (its own when it is the only one)
 		let mut bloom_weight = 1.0f32;
 		if bloom_on {
 			// (a supersampled render's pixels are averaged onto the picture's: the glow is the picture's, not the render's)
 			let footprint = supersample as f32;
 			let working = (width, height);
-			bloom_texel = 2.0 * footprint;
 			// (source.w past 1: how much of the threshold's peak reads the luminance; footprint.z how much of the
 			// weighting does)
-			let uniform = |threshold: bool, blur: [f32; 4]| BloomUniform {
+			let uniform = |threshold: bool, chain: [f32; 4]| BloomUniform {
 				source: [frame.environment[2], bloom.threshold, bloom.cap, if threshold { 1.0 + bloom.luminance[1] } else { 0.0 }],
 				footprint: [footprint, footprint, bloom.luminance[0], bloom.weighting[if threshold { 0 } else { 1 }]],
-				blur,
+				chain,
 			};
-			// the textures: the working grid, each level's texels, then for each level below the last
-			// two more of its size: the coarser one upsampled, and its horizontal blur; the level's sum
-			// (that blur along the columns plus the level's own texels) goes back into the first of the
-			// two, which nothing reads once it is blurred (a third texture per level held the sum before:
-			// 5.8 MB more at 1080p with the built-in bloom's four levels: 4.4 MB at the first, a quarter of that at each below)
+			// texels of `from` per texel of `to`
+			let scale = |from: (u32, u32), to: (u32, u32)| [from.0 as f32 / to.0 as f32, from.1 as f32 / to.1 as f32];
+			// the textures: the working grid, each level's texels, then for each level below the last its sum with the
+			// coarser one. A level is half the finer one's size, rounded down: 644 x 404 has 322 x 202, 161 x 101, 80 x 50
 			bloom_views.push(bloom_target("bloom source", working));
 			let mut size = working;
 			let mut levels = Vec::new();
 			for _ in 0..bloom_count {
-				size = (size.0.div_ceil(2), size.1.div_ceil(2));
+				size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
 				bloom_views.push(bloom_target("bloom level", size));
 				levels.push((bloom_views.len() - 1, size));
 			}
 			let mut sums = Vec::new();
 			for &(_, size) in &levels[..levels.len() - 1] {
-				for label in ["bloom up", "bloom pass"] {
-					bloom_views.push(bloom_target(label, size));
-				}
-				sums.push(bloom_views.len() - 2);
+				bloom_views.push(bloom_target("bloom up", size));
+				sums.push(bloom_views.len() - 1);
 			}
 			bloom_steps.push((step(&bloom_source, None, uniform(false, [0.0; 4])), self.pipelines.get(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }), 0, "bloom extract"));
-			let mut previous = 0;
-			for (index, &(level, _)) in levels.iter().enumerate() {
-				let down = uniform(index == 0, [0.0, 0.0, 0.0, bloom.taps[index]]);
-				if lean.bloom_down {
-					let buffer = lease.buffer("bloom", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&down));
-					let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-						label: Some("bloom fast"),
-						layout: &self.pipelines.bloom_fast_layout,
-						entries: &[
-							wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bloom_views[previous]) },
-							wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
-							wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.defaults.linear_sampler) },
-						],
-					});
-					bloom_steps.push((group, self.pipelines.get(Key::BloomDownFast), level, "bloom down"));
-				} else {
-					bloom_steps.push((step(&bloom_views[previous], None, down), self.pipelines.get(Key::BloomDown), level, "bloom down"));
-				}
-				previous = level;
+			let (mut previous, mut finer) = (0, working);
+			for (index, &(level, size)) in levels.iter().enumerate() {
+				let [across, down] = scale(finer, size);
+				bloom_steps.push((step(&bloom_views[previous], None, uniform(index == 0, [across, down, 0.0, 0.0])), self.pipelines.get(Key::BloomDown), level, "bloom down"));
+				(previous, finer) = (level, size);
 			}
 			// the last level enters with its weight
 			let (mut upper, mut weight) = (previous, bloom.levels[levels.len() - 1]);
 			for index in (0..levels.len() - 1).rev() {
-				let up = sums[index];
-				let tent = bloom.tents[index];
-				bloom_steps.push((step(&bloom_views[upper], None, uniform(false, [0.0, 0.0, weight, 0.0])), self.pipelines.get(Key::BloomUp), up, "bloom up"));
-				bloom_steps.push((step(&bloom_views[up], None, uniform(false, [tent, 0.0, 0.0, 0.0])), self.pipelines.get(Key::BloomBlur), up + 1, "bloom blur"));
-				let addend = Some(&bloom_views[levels[index].0]);
-				bloom_steps.push((step(&bloom_views[up + 1], addend, uniform(false, [tent, 1.0, bloom.levels[index], 0.0])), self.pipelines.get(Key::BloomBlurAdd), up, "bloom add"));
+				let (up, (level, size)) = (sums[index], levels[index]);
+				let [across, down] = scale(levels[index + 1].1, size);
+				let sum = uniform(false, [across, down, bloom.levels[index], weight]);
+				bloom_steps.push((step(&bloom_views[upper], Some(&bloom_views[level]), sum), self.pipelines.get(Key::BloomUp), up, "bloom up"));
 				(upper, weight) = (up, 1.0);
 			}
 			(bloom_output, bloom_weight) = (upper, weight);
 		}
 		spans.mark("post setup");
 		resolve_uniform.bloom[0] = bloom_weight;
-		resolve_uniform.bloom[1] = bloom_texel;
 		debug_assert_eq!(resolve_uniform.rays[0] == 1.0, rays_view.is_some());
 		let resolve_buffer = lease.buffer("resolve params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&resolve_uniform));
 		let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

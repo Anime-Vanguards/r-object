@@ -464,8 +464,10 @@ fn a_bloom_of_size_0_brightens_without_bleeding() {
 	let shown = |intensity: f32, size: f32| {
 		let bloom = InstanceBuilder::new("BloomEffect").with_property("Intensity", intensity).with_property("Size", size).with_property("Threshold", 0.0f32);
 		let pixels = views.draw(&scene(std::slice::from_ref(&board), &[("Ambient", grey(0.4))], vec![bloom]), &ViewRequest { width: SIDE as u32, height: SIDE as u32, bloom: true, ..view(Vec3::new(0.0, 0.0, 40.0), Vec3::ZERO) });
-		// the board's middle, and the black 3 pixels beside it (the board is 10 of the 29.1 studs across the picture)
-		let edge = SIDE / 2 + (10.0f32 / 2.0 / (39.5 * 20f32.to_radians().tan()) * (SIDE / 2) as f32).ceil() as usize + 3;
+		// the board's middle, and the black 5 pixels beside it (the board is 10 of the 29.1 studs across the picture): Studio
+		// draws Size 0 as it draws Size 8, one level of half the picture's size, which itself reaches 4 pixels (render/bloom.rs
+		// bloom_levels)
+		let edge = SIDE / 2 + (10.0f32 / 2.0 / (39.5 * 20f32.to_radians().tan()) * (SIDE / 2) as f32).ceil() as usize + 5;
 		[pixels[SIDE * SIDE / 2 + SIDE / 2][0], pixels[SIDE * SIDE / 2 + edge][0]]
 	};
 	let without = shown(0.0, 0.0);
