@@ -1632,6 +1632,18 @@ fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
+/// Whether a Plastic part shows a file's mesh through a SpecialMesh with no texture on it: it shines as SmoothPlastic does. The hats
+/// of the scene board's characters (studio-automation sim-53d9d2c) are 14.4 and 9.9 levels of 255 off (RMS) with Plastic's roughness
+/// and 0.9 and 0.8 with SmoothPlastic's (1.7 and 1.5 at 0.38, 1.5 and 1.2 at 0.42). In the same pictures the blocks a character wears,
+/// its limbs, its head and a hat with a TextureId keep Plastic's. Every one of these meshes is worn; one on a part alone is not recorded.
+fn plain_file_mesh(part: &Part) -> bool {
+	part.material == materials::PLASTIC
+		&& part.material_variant.is_empty()
+		&& part.texture.is_none()
+		&& part.surface_appearance.is_none()
+		&& matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::FILE_MESH, .. })
+}
+
 /// A single plain face can use the head's own UVs and colour map slot. Keep projected, layered and
 /// independently mapped decals on their usual path.
 fn composite_face(part: &Part, decal: &crate::scene::Decal) -> bool {
@@ -11757,7 +11769,13 @@ impl Renderer {
 		// as a lit gray; r-object drew them at 4-5 times that light)
 		// and so is Glass: it neither bends nor tints what is behind it, its Transparency and its mesh's vertex alpha
 		// fade it as Plastic's do (DrawItem::with_glass: the one thing of Glass it keeps is its place in the order)
-		let shading_material = if matches!(part.material, materials::NEON | materials::GLASS) && part.surface_appearance.is_some() { materials::PLASTIC } else { part.material };
+		let shading_material = if matches!(part.material, materials::NEON | materials::GLASS) && part.surface_appearance.is_some() {
+			materials::PLASTIC
+		} else if plain_file_mesh(part) {
+			materials::SMOOTH_PLASTIC
+		} else {
+			part.material
+		};
 		let params = materials::params(shading_material);
 		let mut material = PartMaterial {
 			streaming: false,

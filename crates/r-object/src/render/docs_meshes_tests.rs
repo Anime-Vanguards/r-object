@@ -1029,3 +1029,33 @@ fn a_character_mesh_leaves_r15_characters_alone() {
 	assert!(plain.drawn(0.0, 0.5) && plain.drawn(-1.5, 0.5));
 	assert_eq!(shown(true).furthest(&plain), 0);
 }
+
+/// A SpecialMesh's file with no texture on a Plastic part shines as SmoothPlastic; with a texture, and on a block, Plastic keeps its
+/// own shine.
+/// Source: studio-automation board/sim-53d9d2c characters, avatars (R6-hat, R6-acc-hat-mesh, R6-acc-hat-textured, R6-acc-many)
+#[test]
+fn a_plain_file_mesh_on_plastic_shines_as_smooth_plastic() {
+	const SMOOTH_PLASTIC: u32 = 272;
+	let studio = Studio::without_an_install("file-mesh-shine");
+	let card = studio.file("card.mesh", &mesh_file(&[vec![square(WHITE)]], false));
+	let gray = studio.flat("gray.dds", [90, 90, 90, 255]);
+	let shown = |material: u32, mesh: Option<bool>| {
+		let mut model = one(|part| {
+			part.material = material;
+			part.color = [40; 3];
+			// its front face up, toward the noon sun and the camera
+			part.cframe = Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2);
+		});
+		let part = body(&model);
+		if let Some(textured) = mesh {
+			let file = special(5).with_property("MeshId", card.clone());
+			model.child(part, if textured { file.with_property("TextureId", gray.clone()) } else { file });
+		}
+		let noon = |environment: &mut crate::scene::Environment| (environment.brightness, environment.clock_time, environment.geographic_latitude) = (1.0, 12.0, 0.0);
+		shoot(&studio, &lit(model, noon), &view(Vec3::Y, 0.0))
+	};
+	let apart = |mesh: Option<bool>| shown(super::materials::PLASTIC, mesh).furthest(&shown(SMOOTH_PLASTIC, mesh));
+	assert_eq!(apart(Some(false)), 0, "the plain file");
+	assert!(apart(Some(true)) > 0, "the textured one");
+	assert!(apart(None) > 0, "a block");
+}
