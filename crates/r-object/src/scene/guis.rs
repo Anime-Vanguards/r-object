@@ -1861,6 +1861,9 @@ fn subtree_gui_only_mapped(
 			builder = builder.with_property(k, v.clone());
 		}
 		let cloned = dst.insert(parent, builder);
+		if viewport && let Some(color) = viewport_background(inst) && let Some(copy) = dst.get_by_ref_mut(cloned) {
+			copy.properties.insert(rbx_dom_weak::ustr("BackgroundColor3"), color);
+		}
 		map.insert(id, cloned);
 		for &child in inst.children() {
 			if viewport && src.get_by_ref(child).is_some_and(|c| !is_gui(c)) {
@@ -1904,6 +1907,19 @@ fn subtree(document: &Document, referent: Ref) -> (WeakDom, Ref) {
 /// What only a ViewportFrame has: its world's light and camera, and its image's tint.
 const VIEWPORT_ONLY: [&str; 8] = ["Ambient", "LightColor", "LightDirection", "ImageColor3", "ImageTransparency", "CurrentCamera", "CameraCFrame", "CameraFieldOfView"];
 
+/// ImageColor3 tints the background in the rendered image as well as the world. The shader
+/// tints the world, so apply the same colour to the fill we hand off to r-interface.
+fn viewport_background(frame: &Instance) -> Option<Variant> {
+	let [r, g, b, opacity] = frame_tint(frame);
+	let tint = Vec3::new(r, g, b);
+	if tint == Vec3::ONE || opacity == 0.0 || props::f32(frame, "BackgroundTransparency", 0.0) >= 1.0 {
+		return None;
+	}
+	props::get(frame, "BackgroundColor3")?;
+	let color = props::color(frame, "BackgroundColor3", Vec3::ZERO) * tint;
+	Some(Variant::Color3(rbx_dom_weak::types::Color3::new(color.x, color.y, color.z)))
+}
+
 /// [`subtree`]'s model as rbx_binary writes it, its ViewportFrames as plain Frames without their
 /// worlds: what r-interface draws of them is their background (and what they hold of GUI), the same pixels as
 /// a ViewportFrame's, and render::guis draws their worlds. Given a ViewportFrame, r-interface can ask an r-object
@@ -1933,6 +1949,9 @@ fn encode(mut dom: WeakDom, clone: Ref) -> Result<(Vec<u8>, Vec<PathBuf>), rbx_b
 	}
 	for frame in frames {
 		if let Some(instance) = dom.get_by_ref_mut(frame) {
+			if let Some(color) = viewport_background(instance) {
+				instance.properties.insert(rbx_dom_weak::ustr("BackgroundColor3"), color);
+			}
 			instance.class = rbx_dom_weak::ustr("Frame");
 			for name in VIEWPORT_ONLY {
 				instance.properties.remove(&rbx_dom_weak::ustr(name));
@@ -3107,6 +3126,60 @@ mod tests {
 		let over = names(over);
 		assert!(over.iter().any(|(_, name, background)| name == "Backdrop" && *background == Some(1.0)), "{over:?}");
 		assert!(over.iter().any(|(class, name, _)| class == "ImageLabel" && name == "Eye"));
+	}
+
+	#[test]
+	fn viewport_image_color_tints_the_fill_in_both_gui_layers() {
+		// Studio ui-draw/viewportframe-basic, TintOrange and Default. The same grey behind
+		// the models is orange in the first. Keep the border and the world's own tint separate.
+		use rbx_dom_weak::types::Color3;
+		let grey = Color3::new(40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0);
+		let orange = Color3::new(1.0, 160.0 / 255.0, 0.0);
+		let read = |class: &str, paired: bool| {
+			let mut model = ModelBuilder::new("Preview");
+			let holder = model.part(&PartSpec::default());
+			let gui = model.child(holder, InstanceBuilder::new(class).with_property("ClipsDescendants", true).with_property("ZIndexBehavior", Enum::from_u32(1)));
+			if class == "BillboardGui" {
+				model.set(gui, "Size", UDim2::new(UDim::new(0.0, 180), UDim::new(0.0, 140)));
+			}
+			let names: &[&str] = if paired { &["Default", "TintOrange"] } else { &["TintOrange"] };
+			for &name in names {
+				let frame = model.child(
+					gui,
+					InstanceBuilder::new("ViewportFrame")
+						.with_name(name)
+						.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))
+						.with_property("BackgroundColor3", grey)
+						.with_property("BackgroundTransparency", 0.0f32)
+						.with_property("BorderSizePixel", 0i32)
+						.with_property("BorderColor3", grey)
+						.with_property("CameraCFrame", cframe(Affine3A::from_translation(Vec3::Z * 8.0))),
+				);
+				if name == "TintOrange" {
+					model.set(frame, "ImageColor3", orange);
+				}
+				model.child(frame, InstanceBuilder::new("Part").with_property("Size", Vector3::new(2.0, 2.0, 2.0)));
+			}
+			extract(model).guis[0].clone()
+		};
+		let rgb = |value: Vec3| value.to_array().map(|channel| (channel * 255.0).round() as u8);
+		for class in ["SurfaceGui", "BillboardGui"] {
+			assert_eq!(read(class, false).solid, Some([40, 25, 0, 255]), "{class}");
+			let gui = read(class, true);
+			assert_eq!(gui.viewports[1].tint, [1.0, 160.0 / 255.0, 0.0, 1.0]);
+			let super::ViewportKind::Framed(first) = &gui.viewports[0].kind else {
+				panic!("expected own camera");
+			};
+			let (over, _) = first.over.as_ref().unwrap();
+			for bytes in [gui.content.as_slice(), over.as_slice()] {
+				let dom = rbx_binary::from_reader(bytes).unwrap();
+				let frame = dom.descendants().find(|item| item.name == "TintOrange").unwrap();
+				assert_eq!(rgb(super::props::color(frame, "BackgroundColor3", Vec3::ZERO)), [40, 25, 0]);
+				assert_eq!(rgb(super::props::color(frame, "BorderColor3", Vec3::ZERO)), [40; 3]);
+				let plain = dom.descendants().find(|item| item.name == "Default").unwrap();
+				assert_eq!(rgb(super::props::color(plain, "BackgroundColor3", Vec3::ZERO)), [40; 3]);
+			}
+		}
 	}
 
 	#[test]

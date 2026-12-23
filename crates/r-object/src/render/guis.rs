@@ -3892,6 +3892,95 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn a_screen_viewport_tints_its_fill_and_world_once_when_the_tint_changes() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use crate::scene::extract::kept::KeptWalk;
+		use crate::scene::playback::Changes;
+		use rbx_dom_weak::types::{Color3, Enum, UDim, UDim2, Variant};
+		use rbx_dom_weak::{InstanceBuilder, ustr};
+
+		// ui-draw/viewportframe-basic, Default and TintOrange. A single full-screen frame
+		// takes the solid path, so the renderer needs no external GUI process or seeded atlas.
+		let state = FixtureState::new("screen-viewport-tint");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let (width, height) = (128u32, 96u32);
+		let request = ViewRequest {
+			width,
+			height,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 40.0 },
+			background: super::super::Background::Color([0.0, 0.0, 1.0]),
+			bloom: false,
+			gui_scale: Some(1.0),
+			..Default::default()
+		};
+		let white = Color3::new(1.0, 1.0, 1.0);
+		let orange = Color3::new(1.0, 160.0 / 255.0, 0.0);
+		let mut model = ModelBuilder::new("View");
+		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player, InstanceBuilder::new("ScreenGui").with_property("ScreenInsets", Enum::from_u32(1)));
+		let frame = model.child(
+			gui,
+			InstanceBuilder::new("ViewportFrame")
+				.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))
+				.with_property("BackgroundColor3", Color3::new(40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0))
+				.with_property("BorderSizePixel", 0i32)
+				.with_property("BackgroundTransparency", 0.0f32)
+				.with_property("ImageColor3", white)
+				.with_property("Ambient", white)
+				.with_property("LightColor", Color3::new(0.0, 0.0, 0.0))
+				.with_property("CameraCFrame", cframe(glam::Affine3A::from_translation(glam::Vec3::Z * 10.0)))
+				.with_property("CameraFieldOfView", 40.0f32),
+		);
+		let part = model.part(&PartSpec { size: glam::Vec3::new(4.0, 4.0, 0.2), color: [160, 190, 210], material: 272, cast_shadow: false, ..Default::default() });
+		model.dom.transfer_within(part, frame);
+		let mut doc = model.into_document();
+		let mut kept = KeptWalk::new(&doc, false);
+		let mut draw = |tint, background: f32, fade: f32| {
+			let mut changes = Changes::default();
+			for (name, value) in [
+				("ImageColor3", Variant::Color3(tint)),
+				("BackgroundTransparency", Variant::Float32(background)),
+				("ImageTransparency", Variant::Float32(fade)),
+			] {
+				let properties = &mut doc.dom.get_by_ref_mut(frame).unwrap().properties;
+				if properties.get(&ustr(name)) != Some(&value) {
+					properties.insert(ustr(name), value);
+					changes.props.push((frame, ustr(name)));
+				}
+			}
+			kept.update_seen(&doc, &changes, None);
+			let scene = kept.scene();
+			assert_eq!(scene.guis.len(), 1);
+			assert_eq!(scene.guis[0].viewports.len(), 1);
+			let (images, stats) = renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+			assert!(stats.warnings.iter().all(|w| w.starts_with("nothing to frame")), "{:?}", stats.warnings);
+			let rgb = |x: u32, y: u32| -> [u8; 3] {
+				let i = ((y * width + x) * 4) as usize;
+				images[0].rgba[i..i + 3].try_into().unwrap()
+			};
+			(rgb(8, 8), rgb(width / 2, height / 2), scene.guis[0].content_hash)
+		};
+		let plain = draw(white, 0.0, 0.0);
+		let tinted = draw(orange, 0.0, 0.0);
+		assert_eq!(plain.0, [40; 3]);
+		assert_eq!(tinted.0, [40, 25, 0]);
+		assert_ne!(plain.2, tinted.2);
+		assert!(plain.1.iter().all(|&c| c > 80), "missing plate: {plain:?}");
+		let green = (f32::from(plain.1[1]) * 160.0 / 255.0).round() as u8;
+		assert!(tinted.1[0].abs_diff(plain.1[0]) <= 1 && tinted.1[1].abs_diff(green) <= 1 && tinted.1[2] == 0, "{plain:?} {tinted:?}");
+		assert_eq!(draw(white, 0.0, 0.0), plain);
+		let clear = draw(orange, 1.0, 0.0);
+		let half = draw(orange, 1.0, 0.5);
+		assert_eq!(half.0, clear.0);
+		assert_eq!(half.2, clear.2);
+		for ((a, b), c) in clear.1.into_iter().zip(clear.0).zip(half.1) {
+			assert!((i32::from(a) + i32::from(b) - 2 * i32::from(c)).abs() <= 4, "{clear:?} {half:?}");
+		}
+	}
+
 	/// A ScreenGui's ViewportFrame over the whole screen, as a portal arm is drawn: its world through its
 	/// own camera, laid over the finished image at its ScreenGui's place among the others by DisplayOrder;
 	/// a mesh at vertex alpha 0 hides what lies behind it in that world and is a hole through the picture
