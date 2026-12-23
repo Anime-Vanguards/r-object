@@ -287,49 +287,51 @@ fn sparkle_color(color: Vec3) -> Vec3 {
 	color * Vec3::new(1.0, 0.947, 0.912)
 }
 
-/// Smoke's puffs at RiseVelocity 1 for `size` and `opacity`: white (Color tints them), lit, blending
-/// as ParticleEmitters do (legacy-smoke-cover: the √-space blend, inverted per pixel, gives the same
-/// coverage for white puffs over a dark wall and black ones over a lit panel; in linear light a black
-/// puff would hide 1.9 stud² where it hides 16). In a Roblox client (0.747 on its exact frame clock,
-/// smoke_main.dds swapped for a ring-coded texture, three emitters at RiseVelocity 0, 1, 5 and 10 and Size
-/// 1 and 5 followed puff by puff): a puff leaves at about RiseVelocity studs a second (0.9-1.0 of it)
-/// spread about the emitter's up axis (sideways up to 0.4 of its rise at RiseVelocity 5, 0.69 at 10: the
-/// plume's width) with no rise, turning at up to 10 degrees a second; its spread and slowing are fitted
-/// to the client's steady plumes (solid puffs at RiseVelocity 1 and 5, 8 frames 8 s in: 20 degrees,
-/// Drag 0.2 and 0.95 RiseVelocity give their light 1.04 and 0.99, width 1.01 and 0.96, centre within
-/// 3 and 8 px of 1280 x 720; with r-object's former still puffs rising by Drag 0.79 and 0.86, and 35 degrees
-/// without slowing 1.06 and 1.31 as wide, a stud too high); single puffs at RiseVelocity 1 slow less
-/// than that Drag gives (0.95 studs a second for 4 s);
-/// it starts 2 Size - 0.64 studs across and grows 4.1 studs a second, a little less as it ages (0.05 t²),
-/// whatever its Size and RiseVelocity; its texel's colour times its alpha gives its light, its cover
-/// Opacity times its alpha. Its coverage over life (legacy-smoke-single): 0.52 of its peak at 0.145
-/// s, 0.88 at 0.445 s and all of it from 0.85 to 3.35 s, then fading linearly to none at 5.3 s (0.78,
-/// 0.51 and 0.24 at 3.85, 4.35 and 4.85 s; the client's ring texture 0.43 at 0.12 s, 0.77 at 3.9 s).
-/// Seven a second (legacy-smoke-late: the cover built up over 2 to 6 s within 5 %).
-/// The size a Smoke's puff of this Size starts at; its growth over its life is the same for every Size.
-pub(crate) fn smoke_start(size: f32) -> f32 {
-	(size - 0.32).max(0.5 * size)
-}
-
+/// Smoke's puffs at RiseVelocity 1 for `size` and `opacity`: white (Color tints them), lit, blending as ParticleEmitters do
+/// (legacy-smoke-cover: the √-space blend, inverted per pixel, gives the same coverage for white puffs over a dark wall and black ones
+/// over a lit panel; in linear light a black puff would hide 1.9 stud² where it hides 16). Read off the first puffs of 40 Smokes at a time
+/// (simulator recordings, Roblox Studio 0.751: black before a gray wall, RiseVelocity -4 to 25, Size 0.1 to 5, frozen 0.05 to 5.2 s
+/// after they left), each of them the texture itself:
+/// - A puff leaves within a stud of the emitter each way, evenly, in a box that turns with it: from a point-sized part, an 8 x 2 x 8 and
+///   a 2 x 8 x 2 one and from an Attachment alike.
+/// - It keeps its speed, 0.775 (0.715 to 0.835) of RiseVelocity, spread up to 30 degrees either way: it rises by the same share in its
+///   first second as in four.
+/// - It starts 2 Size - 0.64 studs across and grows 4 studs a second (a straight line up to 3.4 s, at Sizes 0.1 to 5).
+/// - Its cover is Opacity times the texel's alpha times 0.21, 0.44, 0.84 and 0.98 at 0.15, 0.3, 0.5 and 1 s, 1 from there to 3.4 s, then
+///   0.84, 0.73, 0.51 and 0.25 at 3.8, 4, 4.4 and 4.9 s, and none is left at 5.2 s.
+/// - It is turned by up to about 120 degrees either way.
+/// - Seven leave a second, the first at once: always-on Smokes cover 1.04, 5.9 and 16.2 after 1, 2 and 3 s, and seven a second give 1.04,
+///   6.0 and 17.4.
 fn smoke_system(size: f32, opacity: f32) -> System {
-	let alpha = (1.04 * opacity).min(1.0);
-	let fade = |share: f32| 1.0 - alpha * share;
-	// half its side over its 5.3 s: Size - 0.32 + 2.05 t - 0.025 t² (Size 1: 1.36 studs across at birth)
-	let start = smoke_start(size);
-	let grown = |u: f32| start + 2.05 * 5.3 * u - 0.025 * 5.3 * 5.3 * u * u;
+	let fade = |share: f32| 1.0 - opacity * share;
+	let (start, grown) = (smoke_start(size), 2.0 * SMOKE_LIFE);
+	let mut sides = vec![(0.0, start.max(0.0)), (1.0, start + grown)];
+	if start < 0.0 {
+		sides.insert(1, (-start / grown, 0.0));
+	}
 	System {
 		rate: 7.0,
-		lifetime: (5.3, 5.3),
-		speed: (0.95, 0.95),
-		spread: 20.0,
-		drag: 0.2,
-		size: [0.0, 0.25, 0.5, 0.75, 1.0].iter().map(|&u| (u, grown(u))).collect(),
-		transparency: vec![(0.0, 1.0), (0.0274, fade(0.61)), (0.084, fade(0.91)), (0.1594, fade(1.0)), (0.649, fade(1.0)), (1.0, 1.0)],
+		lifetime: (SMOKE_LIFE, SMOKE_LIFE),
+		speed: (0.715, 0.835),
+		spread: 30.0,
+		radius: 1.0,
+		size: sides,
+		transparency: vec![(0.0, 1.0), (0.005, 1.0), (0.1, fade(0.83)), (0.21, fade(1.0)), (0.7, fade(1.0)), (1.0, fade(0.2))],
+		rotation: (-120.0, 120.0),
 		rot_speed: (-10.0, 10.0),
 		light_influence: 1.0,
 		linear: false,
 		..System::new("puffs", "rbxasset://textures/particles/smoke_main.dds")
 	}
+}
+
+/// How long a puff of a Smoke lives, in seconds.
+pub(crate) const SMOKE_LIFE: f32 = 5.0;
+
+/// Half the side a puff of a Smoke of this Size starts at. Below 0.32 it is negative: such a puff shows nothing until it has grown past 0.
+/// Every Size grows alike.
+pub(crate) fn smoke_start(size: f32) -> f32 {
+	size - 0.32
 }
 
 /// The ForceField's systems (legacy-forcefield-mean, Studio's mean over 24 frames of a shield around

@@ -1836,9 +1836,9 @@ fn a_smokes_opacity_is_no_transparency() {
 }
 
 /// Smoke.Opacity: "The texture that Roblox uses for Smoke particles is partially transparent, so setting this property to 1 still yields
-/// transparency in rendered smoke.": one black puff at Opacity 1 darkens a white background and lets some of it through everywhere.
+/// transparency in rendered smoke.": one black puff at Opacity 1 darkens a white background and lets some of it through everywhere (the
+/// first puffs of 40 Smokes hide at most a third of the wall behind them: simulator recordings, Roblox Studio 0.751).
 #[test]
-#[ignore = "pending Studio recording smoke-first-puff: one puff lets light through by the docs alone; the recorded clouds overlap to black"]
 fn smoke_at_an_opacity_of_1_still_lets_light_through() {
 	let studio = Studio::new("smoke-opaque");
 	let mut scene = lit(held(Affine3A::IDENTITY, None, InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32).with_property("RiseVelocity", 0.0f32).with_property("Color", Color3::new(0.0, 0.0, 0.0))), dark);

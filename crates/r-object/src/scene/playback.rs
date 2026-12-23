@@ -3184,7 +3184,7 @@ impl Playback {
 								},
 								"Trail" => props::f32(instance, "Lifetime", 2.0),
 								"Fire" => 1.5,
-								"Smoke" => 4.0,
+								"Smoke" => super::legacy::SMOKE_LIFE,
 								"Sparkles" => 1.5,
 								"Explosion" => 1.0,
 								_ => continue,
@@ -3360,7 +3360,7 @@ impl Playback {
 					_ => 10.0,
 				},
 				"Fire" => 1.5,
-				"Smoke" => 4.0,
+				"Smoke" => super::legacy::SMOKE_LIFE,
 				"Sparkles" => 1.5,
 				_ => 0.0,
 			};
