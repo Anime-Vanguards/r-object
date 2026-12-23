@@ -744,33 +744,88 @@ class Loop(unittest.TestCase):
 					self.assertEqual(loop.scene_job({"key": "other"}), (job, None))
 				self.assertEqual(run.call_count, 2)
 
-	def test_a_run_in_parts_goes_on_after_its_last_finished_part(self):
+	def test_a_run_that_was_stopped_goes_on_with_what_it_found(self):
 		import loop
-		began, broken = [], {"b"}
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			first = loop.Kept("check", {"x": 1})
+			first.add("a", {"past": 3, "mean": [0.125, 1.5]})
+			first.file.write(b'["b", {"past": 4')  # (stopped in the middle of a line)
+			first.file.close()
+			again = loop.Kept("check", {"x": 1})
+			self.assertEqual(again.found, {"a": {"past": 3, "mean": [0.125, 1.5]}})
+			again.add("b", {"past": 5})
+			again.file.close()
+			self.assertEqual(loop.Kept("check", {"x": 1}).found["b"], {"past": 5})
+			self.assertEqual(loop.Kept("check", {"x": 2}).found, {})  # (about something else)
+			done = loop.Kept("check", {"x": 1})
+			done.end()
+			self.assertEqual(loop.Kept("check", {"x": 1}).found, {})  # (finished: the next one begins anew)
 
-		def child(line, **_):
-			asked, found = map(Path, line[-2:])
-			kind, about, part = json.loads(asked.read_text())
-			began.append(part["keys"])
-			if broken & set(part["keys"]):
-				return mock.Mock(returncode=1)
-			loop.cmd_part(mock.Mock(asked=str(asked), found=str(found)))
-			return mock.Mock(returncode=0)
-		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop.subprocess, "run", child), \
-				mock.patch.dict(loop.PARTS, {"check": lambda about, part: {"sum": [about["x"], *part["keys"]]}}):
-			parts = loop.split_up(["a", "g", "b", "c"], lambda k: k == "g", 1)
-			self.assertEqual([(p["gui"], p["keys"]) for p in parts], [(False, ["a"]), (False, ["b"]), (False, ["c"]), (True, ["g"])])
-			with self.assertRaises(SystemExit):
-				list(loop.in_parts("check", {"x": 1}, parts))
-			broken.clear()
-			self.assertEqual([got["sum"] for got in loop.in_parts("check", {"x": 1}, parts)], [[1, "a"], [1, "b"], [1, "c"], [1, "g"]])
-			self.assertEqual(began, [["a"], ["b"], ["b"], ["c"], ["g"]])
-			# (finished: the next one begins anew, and so does one about something else)
-			self.assertEqual(len(list(loop.in_parts("check", {"x": 2}, parts))), 4)
-			self.assertEqual(len(began), 9)
-			self.assertEqual(list((Path(folder) / "parts").iterdir()), [])
-			self.assertEqual(list(loop.in_parts("check", {"x": 3}, parts[:1])), [{"sum": [3, "a"]}])
-			self.assertEqual(len(began), 9)
+	def test_every_run_starts_from_the_state_the_baselines_had(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			kept = Path(folder) / "bases" / "b" / "state"
+			files = {"guis/r/a.gui": b"as main drew it", "textures/t": b"texels", "assets/x/y": b"asset", "gpu.json": b"{}"}
+			for name, held in {**files, "services/s.json": b"another process", "guis/r/work/w": b"scratch"}.items():
+				(kept / name).parent.mkdir(parents=True, exist_ok=True)
+				(kept / name).write_bytes(held)
+
+			def there(root):
+				return {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob("*") if f.is_file()}
+			whole = there(kept)
+			for _ in range(2):  # (the second run finds what the first found, whatever that one left)
+				with loop.state_of(kept) as mine:
+					self.assertEqual(loop.STATE[0], mine)
+					self.assertEqual(there(mine), files)
+					(mine / "guis/r/a.gui").write_bytes(b"drawn anew")
+					(mine / "guis/r/b.gui").write_bytes(b"another")
+					(mine / "gpu.json").write_bytes(b"[]")
+				self.assertFalse(mine.exists())
+				self.assertIsNone(loop.STATE[0])
+			self.assertEqual(there(kept), whole)
+			left = Path(folder) / "states" / "999999999-1"  # (of a process that was killed)
+			left.mkdir(parents=True)
+			with loop.state_of(kept):
+				self.assertFalse(left.exists())
+
+	def test_drawing_gives_its_place_back_between_groups_and_starts_anew_when_memory_is_short(self):
+		import loop
+		drawn, held = [], [100]
+
+		class Fake:
+			def __init__(self, *_):
+				self.process = mock.Mock(poll=lambda: None)
+				drawn.append("start")
+
+			def draw(self, jobs):
+				drawn.append(len(jobs))
+				return [{"views": []} for _ in jobs]
+
+			def stop(self):
+				drawn.append("stop")
+		jobs = {str(n): {"views": [{}]} for n in range(2 * loop.GROUP + 1)}
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Fake), \
+				mock.patch.object(loop, "turn", lambda: __import__("contextlib").nullcontext(0.0)), mock.patch.object(loop, "owner_away", lambda: True), \
+				mock.patch.object(loop, "holds", lambda _: (held[0], held[0])), mock.patch.object(loop, "PAUSE", str(Path(folder) / "wanted")):
+			found = []
+			loop.draw_each("exe", jobs, {}, lambda k, _: found.append(k))
+			self.assertEqual(drawn, ["start", loop.GROUP, loop.GROUP, 1, "stop"])
+			self.assertEqual(sorted(found), sorted(jobs))
+			drawn.clear()
+			held[0] = loop.NEAR + 1
+			loop.draw_each("exe", jobs, {}, lambda k, _: None)
+			self.assertEqual(drawn[:5], ["start", "stop", "start", loop.GROUP, "stop"])
+			drawn.clear()
+			found.clear()
+
+			def use(k, _):
+				found.append(k)
+				Path(folder, "wanted").write_text("")
+			with self.assertRaises(SystemExit) as end:
+				loop.draw_each("exe", jobs, {}, use)
+			self.assertEqual(end.exception.code, 75)
+			self.assertEqual(drawn[-1], "stop")
+			self.assertTrue(loop.GROUP <= len(found) < len(jobs))  # (what was drawn is held before it ends)
 
 	def test_verdicts_and_pixels_are_the_boards(self):
 		import numpy as np
@@ -880,7 +935,7 @@ class Loop(unittest.TestCase):
 			def stop(self):
 				pass
 		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Drawer), \
-				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
+				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "holds", lambda _: (0, 0)), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
 			jobs = {k: {"views": [{}]} for k in wanted}
 			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=time.monotonic() + 0.12)[:2]
 			self.assertTrue(10 <= len(done) < 60)
