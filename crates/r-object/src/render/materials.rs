@@ -85,58 +85,52 @@ pub const TEXTURE_ALBEDO: f32 = 0.977;
 pub const MAP_ALBEDO: f32 = 0.971;
 
 /// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the place has the 2022
-/// materials: (roughness, reflectance at normal incidence). Not simply the part's own: over SmoothPlastic the layer shines
-/// sharper than the part's 0.4, and inside a decal Studio shows none of the part's grain, so each is one value.
+/// materials: (roughness, reflectance at normal incidence), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). Not simply
+/// the part's own: over SmoothPlastic the layer shines sharper than the part's 0.4, and inside a decal Studio shows none of the part's
+/// grain, so each is one value.
 ///
-/// Glass, Sand, Fabric and Metal are fitted on Studio recordings through the public API (0.751.0.7511587), of a black decal on a
-/// 12-stud plate of each, seen at the sun's mirror angle and from the other side: studio-harness
-/// `3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e` and
-/// `3d-surface/decal-shine-realistic-off/2026-12-19-192332-515462` with the pre-2022 materials,
-/// `3d-surface/decal-shine-2022-mirror/2026-12-19-202413-35056e` and `3d-surface/decal-shine-2022-off/2026-12-19-203402-cc22fa` with
-/// the 2022 ones, where SmoothPlastic, Plastic and Glass read the same to the level. Centre at the mirror angle, Studio / here /
-/// at 0.45, green of 255: Glass 126 / 126 / 148; pre-2022 Sand 108 / 106 / 175, Fabric 41 / 41 / 175, Metal 115 / 116 / 165; 2022
-/// Sand 58 / 58 / 175, Fabric 44 / 42 / 175. Over the whole decal, both views, at most 4 levels off. How the glint falls across
-/// the decal sets Metal's and Glass's roughness (Studio's Glass goes from 153 to 102 from side to side, which only 0.15-0.21
-/// gives). 2022 Metal's is fitted on two sun heights at once, those two recordings and
-/// `3d-surface/decal-shine-late-2022-mirror/2026-12-19-213901-1c9e13` and
-/// `3d-surface/decal-shine-late-2022-off/2026-12-19-220738-559145` (ClockTime 16), as one sun height alone had given a value (0.26,
-/// 0.0075) that was further off at the other: over the decal 17.5 -> 3.8 levels rms, and at two sun heights no value was fitted
-/// on, ClockTime 15.25 and 16.75, 21.3 -> 6.7 and 51.9 -> 4.8 at the mirror angle, 11.1 -> 0.1 and 15.0 -> 1.2 from the other
-/// side (notes/render.md). Materials not recorded keep [`DECAL_ROUGHNESS`].
+/// SmoothPlastic, Plastic and Glass, and Sand, Fabric and Metal of the 2022 set, are fitted in linear light on the scene board's
+/// decals/decal-shine-mirror and -off from our own automation tool (studio-automation sim-53d9d2c): a black decal on a 12-stud plate of each,
+/// seen at the sun's mirror angle and from the other side, over r-object's own picture drawn with no highlight. Held at the usual reflectance,
+/// Plastic comes out at 0.598, its own 0.6, and Glass at 0.117, about its own 0.11. Pre-2022 Sand, Fabric and Metal, which the board doesn't
+/// have, are the values that give there what the ones fitted on Studio recordings through the public API gave under the narrower highlight
+/// decals had before, within 0.1 levels of 255 in both views (3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e and
+/// 3d-surface/decal-shine-realistic-off/2026-12-19-192332-515462).
+///
+/// Checked at a sun height nothing here was fitted on (ClockTime 16 at the mirror angle, 3d-surface/decal-shine-late-*, notes/render.md): the
+/// narrower highlight left SmoothPlastic 5.7 levels too dark, Plastic 7.7 and Glass 10.5 too bright, pre-2022 Sand 10.3 too bright and
+/// Fabric 10.6 too dark, 2022 Fabric 10.2 too dark; this one moves them by +6.2, -8.6, -12.5, -10.5, +8.4 and +8.9.
+/// Materials not recorded keep [`DECAL_ROUGHNESS`].
 pub const fn decal_shine(part_material: u32, use_2022: bool) -> (f32, f32) {
 	match (part_material, use_2022) {
 		(272, _) => (DECAL_ROUGHNESS_SMOOTH, F0),
 		(256, _) => (DECAL_ROUGHNESS_PLASTIC, F0),
 		// Glass
-		(1568, _) => (0.18, 0.045),
+		(1568, _) => (0.117, F0),
 		// Sand, Fabric and Metal of the pre-2022 set, then of the 2022 set
-		(1296, false) => (0.57, F0),
-		(1312, false) => (0.91, 0.055),
-		(1088, false) => (0.45, 0.02),
-		(1296, true) => (0.74, 0.045),
-		(1312, true) => (0.88, 0.0525),
-		(1088, true) => (0.21, 0.0076),
+		(1296, false) => (0.528, 0.038),
+		(1312, false) => (0.905, 0.033),
+		(1088, false) => (0.397, 0.021),
+		(1296, true) => (0.734, 0.0385),
+		(1312, true) => (0.872, 0.0359),
+		(1088, true) => (0.168, 0.0082),
 		_ => (DECAL_ROUGHNESS, F0),
 	}
 }
 
 /// A Decal's or Texture's roughness over most materials: a plain middle value of our own. The scene board's
-/// studio-automation takes (sim-53d9d2c) don't move it over Wood (0.45, 0.6 and 0.7 alike) and lean only slightly rougher
+/// studio-automation takes (sim-53d9d2c) don't move it over Wood (0.4, 0.57 and 0.67 alike) and lean only slightly rougher
 /// over Metal (decals/fuzz-26).
-pub const DECAL_ROUGHNESS: f32 = 0.45;
+pub const DECAL_ROUGHNESS: f32 = 0.4;
 
-/// A Decal's or Texture's roughness over SmoothPlastic, fitted on the scene board's studio-automation takes (sim-53d9d2c):
-/// a Texture over a SmoothPlastic floor seen low read darker toward the horizon at 0.45 while the bare floor matched; at
-/// 0.25 the grazing group's textured floors fall from 6.79 to 0.71 summed shares of pixels past the floor (fuzz-06 0.49
-/// -> 0.06), and the decals group's scenes over SmoothPlastic from 2.92 to 2.58; 0.2 and 0.3 do less.
-pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.25;
+/// A Decal's or Texture's roughness over SmoothPlastic: 0.236 by its highlight (see [`decal_shine`]), and by the sky's reflection
+/// 0.25 (the scene board's studio-automation takes, sim-53d9d2c: a Texture over a SmoothPlastic floor seen low read darker toward the
+/// horizon at 0.45 while the bare floor matched; at 0.25 the grazing group's textured floors fall from 6.79 to 0.71 summed shares of pixels
+/// past the floor, and 0.2 and 0.3 do less).
+pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.24;
 
-/// A Decal's or Texture's roughness over Plastic, a little over Plastic's own 0.6 (see [`params`]): fitted on Studio recordings
-/// through the public API of a black decal on a Plastic plate (the four `3d-surface/decal-shine-*` takes named at [`decal_shine`],
-/// the same with the pre-2022 and the 2022 materials). At the sun's mirror angle the decal goes from 6.3 levels of 255 off at 0.6
-/// to 1.1, from the other side from 1.7 to 0.8; at a later sun no value was fitted on, from 17 to 7.7 at the mirror angle
-/// and 0.5 from the other side with either.
-pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.62;
+/// A Decal's or Texture's roughness over Plastic: Plastic's own (see [`params`] and [`decal_shine`]).
+pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.6;
 
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
@@ -153,43 +147,36 @@ pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
 	if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own }
 }
 
-/// One law for the highlight of every light: of a PointLight, SpotLight and SurfaceLight, and of the sun on a part with no textures
-/// (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next two). D V F: GGX at √(r² + HIGHLIGHT_WIDEN), so that
-/// SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1, (n·l + n·v) / 2); Schlick's Fresnel term
-/// with its whole rise; [`HIGHLIGHT_STRENGTH`] times that. n·l is the angle's, not the one a SurfaceLight's size raises
-/// (shaders/lights.wgsl `LightShare::wrap`).
+/// One law for the highlight of every light, the sun's and a PointLight's, SpotLight's and SurfaceLight's, on every surface, textured or
+/// not and Glass too (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next three). D V F: GGX at r' =
+/// mix(HIGHLIGHT_LEAST, 1, r), so that SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1, (n·l +
+/// n·v) / 2); Schlick's Fresnel term with its whole rise; [`HIGHLIGHT_STRENGTH`] (1 + [`HIGHLIGHT_ROUGH`] r'⁴) times that. n·l is the
+/// angle's, not the one a SurfaceLight's size raises (shaders/lights.wgsl `LightShare::wrap`).
 ///
-/// Fitted on the scene board's frames from our own automation tool (studio-automation sim-53d9d2c), in linear light, from what each
-/// pixel shows over r-object's own picture drawn with no highlight, at its own angles and down to a quarter of a level: 143 sunlit
-/// surfaces of SmoothPlastic in 83 scenes (ClockTime 7 to 17.6, EnvironmentSpecularScale 1) and 148 lit by one PointLight in 56. The
-/// sun's are 0.93 of 255 off (rms) and the lamps' 0.67, for 1.53 and 0.68 with the laws before: the sun's own lobe with a lowered peak,
-/// a quarter of a wider one's shoulders and a levelled-off rise, and the lamps' at √(r² + 0.0457) with Schlick's masking at k = 0.5.
-/// Fitted apart the two kinds of light give the same width, masking and strength, and F0 comes out as 0.0403. The masking goes by the
-/// sum of n·l and n·v: a product term gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and
-/// Torrance's and one over v·h fit worse. A roughness other than SmoothPlastic's was not fitted, nor a surface drawn from textures,
-/// which keeps its own lobe in the sun (`direct_lobe`).
+/// The masking, and the width and strength at SmoothPlastic's roughness: fitted on the scene board's frames from our own automation tool
+/// (studio-automation sim-53d9d2c), in linear light, from what each pixel shows over r-object's own picture drawn with no highlight, at its
+/// own angles and down to a quarter of a level: 143 sunlit surfaces of SmoothPlastic in 83 scenes (ClockTime 7 to 17.6,
+/// EnvironmentSpecularScale 1) and 148 lit by one PointLight in 56. The sun's are 0.93 of 255 off (rms) and the lamps' 0.67. Fitted apart
+/// the two kinds of light give the same width, masking and strength, and F0 comes out as 0.0403. The masking goes by the sum of n·l and
+/// n·v: a product term gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and Torrance's and one
+/// over v·h fit worse. At other EnvironmentSpecularScales it was not fitted, and holds: over the 63 recorded Lighting and Atmosphere scenes,
+/// most of them at scale 0, 3.68 -> 3.56 % of the pixels were more than 2 of 255 off with it.
 ///
-/// At other EnvironmentSpecularScales it was not fitted, and holds: over the 63 recorded Lighting and Atmosphere scenes, most of them
-/// at scale 0, 3.68 -> 3.56 % of the pixels are more than 2 of 255 off, 16 scenes closer and 2 further (Brightness 10, 1.68 -> 1.95 %,
-/// and Glare 10, 42.59 -> 42.72); the sunlit floor of the case Density 0, which the sun's law before was fitted on, 2.29 -> 1.76 %.
-pub const HIGHLIGHT_WIDEN: f32 = 0.0453;
-/// See [`HIGHLIGHT_WIDEN`].
+/// The width at other roughnesses is the straight line through SmoothPlastic's 0.4 -> 0.453 and Glass's 0.11 -> 0.18 (the highlight of
+/// six recordings of a Glass ball), and gives 1 at 1. On the scene board's red balls of the other materials (materials/*-ball-red, not in the
+/// line) the highlight's width, by the angle from the half vector, is Studio's within 0.3 % on Plastic, Cardboard, Plaster, Rubber, Salt and
+/// ClayRoofTiles and within 4 % on Metal. The strength grows with the roughness there: 1.00 times SmoothPlastic's on Metal, 1.10 on Plastic,
+/// 1.19 on Concrete, 1.21 on Cardboard, 1.33 on RoofShingles and 1.71 on Plaster (r' 0.21, 0.60, 0.74, 0.71, 0.82 and 0.96), which the term in
+/// r'⁴ gives within 5 %. Checked on the same materials' floors seen at a grazing angle, in no fit: 0.98 to 1.15 times the law's.
+/// Before, a surface drawn from textures had a narrower and weaker highlight of its own in the sun, Glass a width of its own, and
+/// the 2022 materials kept all of the sun's diffuse light to make up for it.
+pub const HIGHLIGHT_LEAST: f32 = 0.0884;
+/// See [`HIGHLIGHT_LEAST`].
 pub const HIGHLIGHT_MASK: f32 = 0.145;
-/// See [`HIGHLIGHT_WIDEN`].
-pub const HIGHLIGHT_STRENGTH: f32 = 1.167;
-
-/// How much wider the sun's highlight on Glass is than Glass's own roughness (its texture's, about 0.11) makes it, as an
-/// addition to the lobe's width α = roughness² (shaders/mesh.wgsl, where the sun's light is drawn): it shines as if at
-/// √(0.11² + 0.02) = 0.18. Glass draws its normal map at GLASS_NORMAL_STRENGTH, next to none of it, and relief too fine to
-/// see widens a highlight. Fitted on six recordings by our own automation tool (studio-automation session mxvbntk9-c33b) of a
-/// 2-stud Glass ball at Transparency 0.3, 0.6 and 0.9, the highlight's mean level by distance from its middle out to 16
-/// pixels: 10.0 to 13.9 of 255 off (RMS) without it, 0.4 to 3.3 at 0.016, 0.5 to 2.0 at 0.02, 0.8 to 2.9 at 0.024. Checked on
-/// the 168 scene board cases with Glass in them whose two recordings agree to 0.5 of 255 on average (studio-automation
-/// sim-53d9d2c): 16 % less error in all on the pixels it moves, 7 cases closer and 3 further by more than 0.05 % of their
-/// pixels, none starting or ceasing to match. The sky's reflection keeps the texture's roughness: widened too, it darkens the
-/// sides of a Glass block by 4.5 (pairs/single-material-glass), which are within 1 without it. The one law of the other highlights
-/// ([`HIGHLIGHT_WIDEN`]) leaves it: the sun on Glass shines with Glass's own lobe at this width, as on a surface drawn from textures.
-pub const GLASS_SUN_WIDEN: f32 = 0.02;
+/// See [`HIGHLIGHT_LEAST`].
+pub const HIGHLIGHT_STRENGTH: f32 = 1.128;
+/// See [`HIGHLIGHT_LEAST`].
+pub const HIGHLIGHT_ROUGH: f32 = 0.82;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
 const F0: f32 = 0.04;
