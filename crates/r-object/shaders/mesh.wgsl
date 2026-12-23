@@ -792,7 +792,9 @@ fn material_coordinates(input: VertexOutput, instance: Instance, is_decal: bool)
 	let face = min(instance.flags.z, 5u);
 	let bind_pose = (flags & TEX_DECAL_BIND) != 0u;
 	let decal_point = select(input.world_position, (instance.model * vec4<f32>(input.object_position, 1.0)).xyz, bind_pose);
-	let box_position = (instance.part_inverse * vec4<f32>(decal_point, 1.0)).xyz;
+	// Preserve sub-stud detail far from the origin when the box and object transforms coincide.
+	let projected_position = (instance.part_inverse * vec4<f32>(decal_point, 1.0)).xyz;
+	let box_position = select(projected_position, input.object_position, instance.flags.w == UV_DECAL_LOCAL);
 	let face_u = dot(box_position, FACE_RIGHT[face]) + 0.5;
 	let face_v = dot(box_position, FACE_DOWN[face]) + 0.5;
 	let mesh_uv_decal = (flags & TEX_DECAL_MESH_UV) != 0u;

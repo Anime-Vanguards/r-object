@@ -392,6 +392,8 @@ const UV_BALL: u32 = 2u;
 const UV_BOX: u32 = 3u;
 // Terrain: each chunk and slot shares the same world-space projection
 const UV_TERRAIN: u32 = 4u;
+// The decal's normalized box is the mesh's object space, including the bind pose on a skinned mesh.
+const UV_DECAL_LOCAL: u32 = 5u;
 // a Ball's texture is 1 / 0.9575 larger than its cube's face coordinates (material-mapping)
 const BALL_UV_SCALE: f32 = 0.9575;
 

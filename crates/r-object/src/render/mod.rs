@@ -1940,6 +1940,13 @@ const UV_PLANAR: u32 = 1;
 const UV_BALL: u32 = 2;
 const UV_BOX: u32 = 3;
 const UV_TERRAIN: u32 = 4;
+const UV_DECAL_LOCAL: u32 = 5;
+
+fn decal_uv_mode(flags: u32, local: &Affine3A, box_local: &Affine3A) -> u32 {
+	// Compare before the part's CFrame. A recentered mesh can have large object coordinates
+	// even when its projected face is near the world origin.
+	if flags & TEX_DECAL_MESH_UV == 0 && local == box_local { UV_DECAL_LOCAL } else { UV_MESH }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Primitive {
@@ -7580,7 +7587,7 @@ impl Renderer {
 					color: [color.x, color.y, color.z, 1.0 - decal.transparency.min(1.0)],
 					params: [shine, 0.0, 0.0, 0.0],
 					size: [box_size.x, box_size.y, box_size.z, 4.0],
-					flags: [materials::SHADING_STANDARD, decal_flags, decal.face.min(5), 0],
+					flags: [materials::SHADING_STANDARD, decal_flags, decal.face.min(5), decal_uv_mode(decal_flags, &local, &box_local)],
 					tiling,
 					part_inverse: part_inverse.to_cols_array_2d(),
 					specular: [reflectance, 0.0, 0.0, 0.0],
@@ -12436,6 +12443,67 @@ mod gate_tests {
 mod decal_uv_tests {
 	use super::*;
 	use crate::render::fixture_state::FixtureState;
+
+	#[test]
+	fn only_an_exact_projection_box_uses_the_decal_object_position() {
+		let scale = Affine3A::from_scale(Vec3::new(0.25, 2.0, 0.5));
+		let offset = Affine3A::from_translation(Vec3::X * 65536.0) * scale;
+		assert_eq!(decal_uv_mode(TEX_DECAL, &offset, &offset), UV_DECAL_LOCAL);
+		assert_eq!(decal_uv_mode(TEX_DECAL | TEX_DECAL_BIND | TEX_DECAL_DOMINANT, &scale, &scale), UV_DECAL_LOCAL);
+		for flags in [TEX_DECAL_MESH_UV, TEX_DECAL_MESH_UV | TEX_DECAL_FACE_ONLY] {
+			assert_eq!(decal_uv_mode(TEX_DECAL | flags, &scale, &scale), UV_MESH);
+		}
+		// A union centered by part_mesh. Its object coordinates lose detail between vertices
+		// that the world-space varying keeps, so projecting them after interpolation is unsafe.
+		let center = Vec3::X * 65536.0;
+		let local = scale * Affine3A::from_translation(-center);
+		let bounds = transformed_bounds(&local, (center - Vec3::splat(0.5), center + Vec3::splat(0.5)));
+		assert_eq!(bounds, (Vec3::new(-0.125, -1.0, -0.25), Vec3::new(0.125, 1.0, 0.25)));
+		assert_eq!(decal_uv_mode(TEX_DECAL | TEX_DECAL_DOMINANT, &local, &scale), UV_MESH);
+		let rotated = scale * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2);
+		assert_eq!(decal_uv_mode(TEX_DECAL, &rotated, &scale), UV_MESH);
+	}
+
+	// A quarter-stud face spans 128 pixels. Both ends are represented exactly at either
+	// translation, but a world-space f32 in between can lose several pixels of phase.
+	#[test]
+	fn translating_the_camera_and_part_together_preserves_the_face_image() {
+		use crate::render::fixture_state::file_uri;
+
+		let state = FixtureState::new("decal-local");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let path = state.path().join("stripes.png");
+		let row: Vec<u8> = (0..64).flat_map(|x| if x % 16 < 8 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+		crate::output::write_png(&path, 64, 64, &row.repeat(64), false).unwrap();
+		let draw = |x: f32, tiled: bool| {
+			let mut model = crate::scene::build::ModelBuilder::new("Plate");
+			model.part(&crate::scene::build::PartSpec { cframe: Affine3A::from_translation(Vec3::X * x), size: Vec3::splat(0.25), cast_shadow: false, ..Default::default() });
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let tiling = tiled.then_some(crate::scene::Tiling { studs_per_tile_u: 0.125, studs_per_tile_v: 0.25, offset_studs_u: 0.03125, offset_studs_v: 0.0 });
+			Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal {
+				surface: Default::default(),
+				face: 2,
+				texture: file_uri(&path),
+				color: Vec3::ONE,
+				transparency: 0.0,
+				z_index: 1,
+				tiling,
+				uv_offset: [0.0; 2],
+				uv_scale: [1.0; 2],
+			});
+			let view = ViewRequest { width: 256, height: 256, camera: CameraSpec::CFrame { components: [x, 0.0, 0.375, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 90.0, near: Some(0.1) }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+			let (images, _) = renderer.render(&scene, &[view]).unwrap();
+			(72..184).map(|i| images[0].rgba[(128 * 256 + i) * 4]).collect::<Vec<_>>()
+		};
+		for tiled in [false, true] {
+			let near = draw(0.0, tiled);
+			let far = draw(65536.0, tiled);
+			assert!(near.iter().max().unwrap() - near.iter().min().unwrap() > 100, "missing stripes");
+			assert!(near.iter().zip(&far).all(|(a, b)| a.abs_diff(*b) <= 3), "tiled {tiled}, near {near:?}, far {far:?}");
+		}
+	}
 
 	/// A Decal's UVOffset and UVScale map the face's uv to its image's as uv * UVScale + UVOffset (Studio,
 	/// 4-stud blocks with one Front decal at these five pairs): a red square over the middle of an
