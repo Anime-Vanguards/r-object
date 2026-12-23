@@ -310,6 +310,7 @@ pub(crate) mod live_gpu;
 pub mod guis;
 mod gui_files;
 mod gui_fit;
+mod gui_letters;
 mod highlights;
 mod kept_shadows;
 mod ids;

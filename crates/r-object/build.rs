@@ -178,11 +178,11 @@ fn main() {
 	println!("cargo:rustc-env=R_OBJECT_TEXTURE_SOURCES={}", making.join(";"));
 	let hashed: BTreeSet<&str> = image_crates.keys().filter_map(|key| key.split(' ').next()).collect();
 	println!("cargo:rustc-env=R_OBJECT_TEXTURE_CRATES={}", hashed.into_iter().collect::<Vec<_>>().join(";"));
-	// a GUI image file: its pixels' premultiplying (gui_files.rs, r-object-image's) and its pieces'
-	// compression (zstd)
+	// a GUI image file: its pixels' premultiplying (gui_files.rs, r-object-image's), its letters taken apart (gui_letters.rs) and its
+	// pieces' compression (zstd)
 	let mut gui_crates = image_crates.clone();
 	gui_crates.extend(closure(&packages, "r-object", &BTreeSet::from(["zstd".to_string()])));
-	let gui = code(&root, &[&image[..], &[root.join("src/render/gui_files.rs"), root.join("src/render/gui_fit.rs")]].concat(), &gui_crates, &manifests);
+	let gui = code(&root, &[&image[..], &["gui_files.rs", "gui_fit.rs", "gui_letters.rs"].map(|file| root.join("src/render").join(file))].concat(), &gui_crates, &manifests);
 	println!("cargo:rustc-env=R_OBJECT_GUI_CODE={gui:016x}");
 
 	println!("cargo::rustc-check-cfg=cfg(r_object_x264)");

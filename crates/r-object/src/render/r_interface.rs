@@ -496,6 +496,9 @@ pub struct Request {
 	/// ([`crate::scene::guis::VIEWPORT_ATTRIBUTE`]): the GUI's own content's, its [`crate::scene::guis::Gui::viewports`]; 0 for
 	/// other content (what draws over a frame, a name tag's).
 	pub frames: usize,
+	/// Whether its content is letters and nothing else, which are drawn one by one where r-interface says what they are
+	/// ([`Image::letters`]).
+	pub letters: bool,
 }
 
 /// The attribute of an atlas ScreenGui naming the world GUI whose content it holds: r-interface (R11b on) draws a Path2D there
@@ -546,6 +549,8 @@ pub struct Image {
 	pub stable: bool,
 	/// Where r-interface laid out the ViewportFrames its request numbers ([`Report::frames`]).
 	pub frames: Option<super::gui_files::Frames>,
+	/// The letters it is made of, of a request that asked for them ([`Request::letters`]).
+	pub letters: Option<super::gui_letters::Sheet>,
 }
 
 impl Image {
@@ -559,6 +564,10 @@ impl Image {
 				let bytes = |pixels: u32| pixels as usize * 4;
 				let rows = self.rgba.chunks_exact(bytes(self.width)).skip(top as usize).take(height as usize);
 				self.rgba = rows.flat_map(|row| row[bytes(left)..bytes(left + width)].iter().copied()).collect();
+				if let Some(sheet) = &mut self.letters {
+					sheet.letters.image = [width, height];
+					sheet.letters.letters.iter_mut().for_each(|letter| letter.at = [letter.at[0] - left as i32, letter.at[1] - top as i32]);
+				}
 			}
 		}
 		Image { width, height, ..self }
@@ -1322,7 +1331,7 @@ fn atlas_cells(texture: Arc<wgpu::Texture>, sizes: &[(u32, u32)], cells: &[(u32,
 		.iter()
 		.zip(cells)
 		.zip(stable)
-		.map(|((&(w, h), &(cell_x, cell_y)), &stable)| Image { width: w, height: h, rgba: Vec::new(), texture: Some(AtlasCell { atlas: texture.clone(), at: [cell_x, cell_y] }), stable, frames: None })
+		.map(|((&(w, h), &(cell_x, cell_y)), &stable)| Image { width: w, height: h, rgba: Vec::new(), texture: Some(AtlasCell { atlas: texture.clone(), at: [cell_x, cell_y] }), stable, frames: None, letters: None })
 		.collect();
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
 	Ok((images, report))
@@ -1395,7 +1404,7 @@ fn render_atlas_with<T>(
 	let wrote = Instant::now();
 	let out = work.join("out");
 	// the directory is kept between calls: an earlier atlas's image must never be read as this one's
-	for stale in ["render.png", "scene.json", "manifest.json"] {
+	for stale in ["render.png", "scene.json", "manifest.json", "glyphs.json", "glyphs.png"] {
 		let _ = std::fs::remove_file(out.join(stale));
 	}
 	let empty = empty_project()?;
@@ -1464,6 +1473,7 @@ fn render_atlas_with<T>(
 	if (atlas_width, atlas_height) != (width, height) {
 		bail!("r-interface drew the GUI atlas at {atlas_width}x{atlas_height}, expected {width}x{height}");
 	}
+	let page = requests.iter().any(|request| request.letters).then(|| super::gui_letters::Page::read(&out)).flatten();
 	let mut images = Vec::with_capacity(requests.len());
 	for (index, &(w, h)) in sizes.iter().enumerate() {
 		let (cell_x, cell_y) = cells[index];
@@ -1473,7 +1483,8 @@ fn render_atlas_with<T>(
 			let start = ((row * width + cell_x) * 4) as usize;
 			rgba.extend_from_slice(&pixels[start..start + (w * 4) as usize]);
 		}
-		images.push(Image { width: w, height: h, rgba, texture: None, stable: stable[index], frames: None });
+		let letters = page.as_ref().filter(|_| requests[index].letters).and_then(|page| page.sheet(index, [cell_x, cell_y], [w, h], &rgba));
+		images.push(Image { width: w, height: h, rgba, texture: None, stable: stable[index], frames: None, letters });
 	}
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
 	if profile {
@@ -1671,7 +1682,7 @@ pub fn render_chrome(r_interface: &Installation, chrome: &Chrome, base: &Path, o
 		bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 	}
 	report.milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary), frames: None }, report))
+	Ok((Image { width, height, rgba, texture: None, stable: keepable(&summary), frames: None, letters: None }, report))
 }
 
 /// Several states of Roblox's own GUI for r-interface to draw in one run ([`render_chrome_run`]): the fixture that goes through them
@@ -1740,7 +1751,7 @@ pub(crate) fn render_chrome_run(r_interface: &Installation, chrome: &ChromeRun, 
 			if (drawn_width, drawn_height) != (width, height) {
 				bail!("r-interface drew Roblox's own GUI at {drawn_width}x{drawn_height}, expected {width}x{height}");
 			}
-			Ok(Image { width, height, rgba, texture: None, stable, frames: None })
+			Ok(Image { width, height, rgba, texture: None, stable, frames: None, letters: None })
 		})
 		.collect();
 	let _ = std::fs::remove_dir_all(&out);
@@ -2468,7 +2479,7 @@ mod tests {
 		let gui = dom.insert(dom.root_ref(), InstanceBuilder::new("BillboardGui"));
 		let mut content = Vec::new();
 		rbx_binary::to_writer(&mut content, &dom, &[gui]).unwrap();
-		let request = |margins: [u32; 4], world| Request { content: Arc::new(content.clone()), dom: None, canvas: [40.0, 20.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world, frames: 0 };
+		let request = |margins: [u32; 4], world| Request { content: Arc::new(content.clone()), dom: None, canvas: [40.0, 20.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world, frames: 0, letters: false };
 		let requests = [request([8, 4, 100, 0], Some("BillboardGui")), request([0; 4], Some("BillboardGui")), request([8, 8, 8, 8], None)];
 		assert_eq!(cell_size([40.0, 20.0], 2.0, requests[0].margins), (80 + 108, 40 + 4));
 		let (atlas, roots) = atlas_dom(&requests, &[(2, 2), (2, 60), (2, 110)], (256, 256), 2.0, &HashMap::new(), false).unwrap();
@@ -2500,7 +2511,7 @@ mod tests {
 	/// nothing of them.
 	#[test]
 	fn where_r_interface_laid_out_the_viewport_frames_comes_back_for_each_gui() {
-		let request = |margins: [u32; 4], frames| Request { content: Arc::new(Vec::new()), dom: None, canvas: [400.0, 300.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world: None, frames };
+		let request = |margins: [u32; 4], frames| Request { content: Arc::new(Vec::new()), dom: None, canvas: [400.0, 300.0], margins, z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world: None, frames, letters: false };
 		let requests = [request([0; 4], 2), request([0; 4], 0), request([8, 4, 8, 4], 3)];
 		let cells = [(2, 2), (2, 700), (900, 2)];
 		let laid = |x: f32, y: f32, width: f32, height: f32, scale: f32| Some(crate::scene::guis::Laid { rect: [x, y, width, height], scale });
@@ -2528,7 +2539,7 @@ mod tests {
 		let canvas = [2.0, 1.0];
 		let (width, height) = from.size(canvas);
 		let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 0, 255])).collect();
-		let cut = Image { width, height, rgba, texture: None, stable: true, frames: None }.cut(&from, &to, canvas);
+		let cut = Image { width, height, rgba, texture: None, stable: true, frames: None, letters: None }.cut(&from, &to, canvas);
 		assert_eq!((cut.width, cut.height, cut.stable), (5, 2, true));
 		let expected: Vec<u8> = (1..3u8).flat_map(|y| (2..7u8).flat_map(move |x| [x, y, 0, 255])).collect();
 		assert_eq!(cut.rgba, expected);
@@ -2607,6 +2618,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			local_snaps: Arc::from(Vec::new()),
 			world: Some("BillboardGui"),
 			frames: 0,
+			letters: false,
 		};
 		let kept = |r_interface: &Path| {
 			let (images, report) = render(&Installation::checkout(r_interface.to_path_buf()), std::slice::from_ref(&request), 1.0, None, &root.join("base"), true).unwrap();
@@ -2762,7 +2774,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 		};
 		let request = |class: &str, world: Option<&'static str>, keep_dom: bool| {
 			let (bytes, gui_dom) = content(class);
-			Request { content: bytes, dom: keep_dom.then_some(gui_dom), canvas: [40.0, 20.0], margins: [0; 4], z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world, frames: 0 }
+			Request { content: bytes, dom: keep_dom.then_some(gui_dom), canvas: [40.0, 20.0], margins: [0; 4], z_index_behavior: 1, local_snaps: Arc::from(Vec::new()), world, frames: 0, letters: false }
 		};
 		let requests_from_bytes = [request("BillboardGui", Some("BillboardGui"), false), request("SurfaceGui", Some("SurfaceGui"), false), request("ScreenGui", None, false)];
 		let requests_from_dom = [request("BillboardGui", Some("BillboardGui"), true), request("SurfaceGui", Some("SurfaceGui"), true), request("ScreenGui", None, true)];

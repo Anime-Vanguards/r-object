@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use super::gui_fit::Fit;
+use super::gui_letters::{Letter, Letters};
 use crate::scene::guis::Laid;
 
 /// Where r-interface laid out the ViewportFrames whose worlds render::guis draws over a GUI's image, by their place in
@@ -50,6 +51,8 @@ pub struct GuiImage {
 	/// Where r-interface laid out the GUI's ViewportFrames in it ([`Frames`]); None from an r-interface that does not say, and
 	/// for an image of nothing that marks them (what draws over a frame, a solid fill)
 	pub(super) frames: Option<Frames>,
+	/// Its text's letters when it is a sheet of them ([`super::gui_letters::Sheet`]) and not the GUI's picture.
+	pub(super) letters: Option<Arc<Letters>>,
 }
 
 /// A `.gui` file: this, then width, height, levels and the number of pieces (u32, little-endian),
@@ -68,6 +71,11 @@ const GUI_FRAMES_MAGIC: &[u8; 8] = b"RORGUI5\0";
 const GUI_FIT_FRAMES_MAGIC: &[u8; 8] = b"RORGUI6\0";
 /// The words of one frame in a file.
 const FRAME_WORDS: usize = 6;
+/// The last byte of the magic of a file that holds a sheet of letters: after the header (the fit and the frames) the size of the
+/// GUI's image and how many letters (u32), then each one's seven words (its place in the image as i32, its size, its place in the
+/// sheet, 1 when it is solid).
+const LETTERS_MAGIC: u8 = 1;
+const LETTER_WORDS: usize = 7;
 /// The decompressed bytes of a piece: a big image's pieces spread over the cores (one zstd frame each
 /// left a frame's upload waiting 3-4 ms on its largest image).
 pub(super) const GUI_CHUNK: usize = 512 << 10;
@@ -88,6 +96,11 @@ impl GuiImage {
 			offset += row as u64 * h as u64;
 		}
 		(out, offset)
+	}
+
+	/// The size of the GUI's image: its own, unless it is a sheet of that image's letters.
+	pub(super) fn image_size(&self) -> (u32, u32) {
+		self.letters.as_deref().map_or((self.width, self.height), |letters| (letters.image[0], letters.image[1]))
 	}
 
 	/// Its decompressed size.
@@ -117,16 +130,21 @@ impl GuiImage {
 			compressed.extend_from_slice(&compressor.compress(piece)?);
 			ends.push(compressed.len() as u32);
 		}
-		Ok(Self { width, height, levels, ends, compressed, fit: None, frames: None })
+		Ok(Self { width, height, levels, ends, compressed, fit: None, frames: None, letters: None })
 	}
 
 	/// A `.gui` file's bytes, if it is one this build reads.
 	pub(super) fn from_file(bytes: &[u8]) -> Option<Self> {
-		let (own_fit, laid) = match bytes.get(..8)? {
-			magic if magic == GUI_FILE_MAGIC => (false, false),
-			magic if magic == GUI_FIT_MAGIC => (true, false),
-			magic if magic == GUI_FRAMES_MAGIC => (false, true),
-			magic if magic == GUI_FIT_FRAMES_MAGIC => (true, true),
+		let mut magic: [u8; 8] = bytes.get(..8)?.try_into().ok()?;
+		let lettered = magic[7] == LETTERS_MAGIC;
+		if lettered {
+			magic[7] = 0;
+		}
+		let (own_fit, laid) = match &magic {
+			GUI_FILE_MAGIC => (false, false),
+			GUI_FIT_MAGIC => (true, false),
+			GUI_FRAMES_MAGIC => (false, true),
+			GUI_FIT_FRAMES_MAGIC => (true, true),
 			_ => return None,
 		};
 		let mut header = if own_fit { GUI_FIT_HEADER } else { GUI_FILE_HEADER };
@@ -155,6 +173,21 @@ impl GuiImage {
 		} else {
 			None
 		};
+		let letters = if lettered {
+			let (image, count) = ([word(header)?, word(header + 4)?], word(header + 8)? as usize);
+			let start = header + 12;
+			header = start.checked_add(count.checked_mul(LETTER_WORDS * 4)?)?;
+			if bytes.len() < header || image.contains(&0) {
+				return None;
+			}
+			let letter = |index: usize| {
+				let value = |slot: usize| word(start + (index * LETTER_WORDS + slot) * 4);
+				Some(Letter { at: [value(0)? as i32, value(1)? as i32], size: [value(2)?, value(3)?], from: [value(4)?, value(5)?], solid: value(6)? == 1 })
+			};
+			Some(Arc::new(Letters { image, letters: (0..count).map(letter).collect::<Option<_>>()? }))
+		} else {
+			None
+		};
 		let (width, height, levels, pieces) = (word(8)?, word(12)?, word(16)?, word(20)? as usize);
 		if width == 0 || height == 0 || levels == 0 || levels > 32 {
 			return None;
@@ -179,19 +212,23 @@ impl GuiImage {
 			return None;
 		}
 		let compressed = bytes[data..].to_vec();
-		Some(Self { width, height, levels, ends, compressed, fit, frames })
+		Some(Self { width, height, levels, ends, compressed, fit, frames, letters })
 	}
 
 	/// What a `.gui` file holds.
 	pub(super) fn file_bytes(&self) -> Vec<u8> {
 		let frames = self.frames.as_deref().map_or(0, |frames| 4 + frames.len() * FRAME_WORDS * 4);
-		let mut bytes = Vec::with_capacity(GUI_FIT_HEADER + frames + self.ends.len() * 4 + self.compressed.len());
+		let letters = self.letters.as_deref().map_or(0, |letters| 12 + letters.letters.len() * LETTER_WORDS * 4);
+		let mut bytes = Vec::with_capacity(GUI_FIT_HEADER + frames + letters + self.ends.len() * 4 + self.compressed.len());
 		bytes.extend_from_slice(match (self.fit.is_some(), self.frames.is_some()) {
 			(false, false) => GUI_FILE_MAGIC,
 			(true, false) => GUI_FIT_MAGIC,
 			(false, true) => GUI_FRAMES_MAGIC,
 			(true, true) => GUI_FIT_FRAMES_MAGIC,
 		});
+		if self.letters.is_some() {
+			bytes[7] = LETTERS_MAGIC;
+		}
 		for word in [self.width, self.height, self.levels, self.ends.len() as u32] {
 			bytes.extend_from_slice(&word.to_le_bytes());
 		}
@@ -210,6 +247,12 @@ impl GuiImage {
 				for word in words {
 					bytes.extend_from_slice(&word.to_le_bytes());
 				}
+			}
+		}
+		if let Some(Letters { image, letters }) = self.letters.as_deref() {
+			let words = letters.iter().flat_map(|letter| [letter.at[0] as u32, letter.at[1] as u32, letter.size[0], letter.size[1], letter.from[0], letter.from[1], u32::from(letter.solid)]);
+			for word in image.iter().copied().chain([letters.len() as u32]).chain(words) {
+				bytes.extend_from_slice(&word.to_le_bytes());
 			}
 		}
 		let mut start = 0;
@@ -290,6 +333,20 @@ mod tests {
 			assert_eq!((read.fit, read.frames.as_deref(), read.file_bytes() == bytes), (fit, image.frames.as_deref(), true));
 			assert_eq!((&read.ends, &read.compressed), (&image.ends, &image.compressed));
 			assert!((0..bytes.len()).all(|length| GuiImage::from_file(&bytes[..length]).is_none()));
+		}
+		// a sheet of the GUI's letters: they and the size of its image, beside whatever else it keeps
+		let letter = |x: i32, from: u32| Letter { at: [x, 7], size: [3, 4], from: [from, 3], solid: x < 0 };
+		for fit in [None, image.fit] {
+			let laid = image.frames.clone();
+			for frames in [None, laid.clone()] {
+				(image.fit, image.frames, image.letters) = (fit, frames, Some(Arc::new(Letters { image: [40, 30], letters: vec![letter(-2, 3), letter(5, 12)] })));
+				let bytes = image.file_bytes();
+				let read = GuiImage::from_file(&bytes).unwrap();
+				assert_eq!((read.fit, read.frames.as_deref(), read.letters.as_deref(), read.image_size()), (fit, image.frames.as_deref(), image.letters.as_deref(), (40, 30)));
+				assert_eq!((&read.ends, &read.compressed), (&image.ends, &image.compressed));
+				assert!((0..bytes.len()).all(|length| GuiImage::from_file(&bytes[..length]).is_none()));
+			}
+			(image.frames, image.letters) = (laid, None);
 		}
 		// none of its frames laid out: still an image that says so
 		image.frames = Some(Frames::from(vec![None]));

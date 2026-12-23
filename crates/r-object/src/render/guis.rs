@@ -349,6 +349,8 @@ pub struct GuiTexture {
 	/// Where r-interface laid out the GUI's ViewportFrames in it (gui_files::Frames): where their worlds are drawn over it
 	/// ([`FramedDraw::place`]).
 	frames: Option<super::gui_files::Frames>,
+	/// Its letters, when its texture is a sheet of them and not the GUI's picture (gui_letters::Sheet).
+	letters: Option<Arc<super::gui_letters::Letters>>,
 }
 
 /// Where r-interface laid out the ViewportFrame of `index` in a GUI's image (its texture's [`GuiTexture::frames`]).
@@ -769,7 +771,7 @@ impl GuiPipelines {
 
 /// The share of a GUI's texture of `width` x `height` texels its canvas and margins cover (u, v), from its top-left
 /// corner: the texture is whole device pixels, rounded up.
-fn texture_uv(key: &GuiKey, fit: &Fit, width: u32, height: u32) -> [f32; 2] {
+fn texture_uv(key: &GuiKey, fit: &Fit, (width, height): (u32, u32)) -> [f32; 2] {
 	let [left, top, right, bottom] = fit.margins;
 	let [canvas_width, canvas_height] = key.canvas().map(|size| size * fit.scale);
 	[((canvas_width + (left + right) as f32) / width as f32).min(1.0), ((canvas_height + (top + bottom) as f32) / height as f32).min(1.0)]
@@ -1044,6 +1046,42 @@ impl ShapeEdges {
 	fn past(&self) -> f32 {
 		if self.reach > 0.0 { self.reach + self.margin } else { self.rim }
 	}
+}
+
+/// Whether a GUI's own image, drawn with `fit`, is letters that are drawn one by one (gui_letters): a SurfaceGui's text at the scale
+/// its glyphs are drawn at, where nothing else reads that image (a world shown through it, or the letters' TextStroke).
+fn letters_apart(gui: &Gui, key: &GuiKey, fit: &Fit) -> bool {
+	matches!(gui.kind, GuiKind::Surface(_)) && gui.text == Some(TextPanel::Clear) && gui.text_stroke.is_none() && key.glyph_scale() == Some(fit.scale) && !gui.viewports.iter().any(crate::scene::guis::Viewport::has_world)
+}
+
+/// A quad for each of a GUI's `letters`, their bitmaps and the clear texel round them, or a rect of one colour, cut where the GUI
+/// clips.
+fn letter_quads(draw: &GuiDraw, texture: &GuiTexture, letters: &super::gui_letters::Letters, params: [f32; 4], vertices: &mut Vec<GuiVertex>) -> std::ops::Range<u32> {
+	let start = vertices.len() as u32;
+	let ([left, top, right, bottom], [u, v]) = (texture.fit.extent(draw.key.canvas()), texture.uv);
+	// (canvas fractions per texel of the GUI's image)
+	let step = [(right - left) / (u * letters.image[0] as f32), (bottom - top) / (v * letters.image[1] as f32)];
+	let sheet = [texture.texture.width as f32, texture.texture.height as f32];
+	for letter in &letters.letters {
+		// (a solid one ends where its rect does, and reads its one texel)
+		let pad = if letter.solid { 0.0 } else { super::gui_letters::PAD as f32 };
+		let edge = |far: bool, axis: usize| {
+			let (origin, along) = ([left, top][axis], if far { letter.size[axis] as f32 + pad } else { -pad });
+			let place = origin + (letter.at[axis] as f32 + along) * step[axis];
+			let cut = if draw.key.clips { place.clamp(0.0, 1.0) } else { place };
+			let texel = if letter.solid { 0.5 } else { along + (cut - place) / step[axis] };
+			(cut, (letter.from[axis] as f32 + texel) / sheet[axis])
+		};
+		let ((x0, u0), (y0, v0), (x1, u1), (y1, v1)) = (edge(false, 0), edge(false, 1), edge(true, 0), edge(true, 1));
+		if x0 >= x1 || y0 >= y1 {
+			continue;
+		}
+		let corners = draw.corners_in([x0, y0, x1, y1]);
+		let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+		let vertex = |index: usize| GuiVertex { position: corners[index].into(), uv: uvs[index], normal: draw.normal.into(), params: [params[0], params[1], params[2], 2.0] };
+		vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
+	}
+	start..vertices.len() as u32
 }
 
 /// Where canvas fractions lie in the uv of a GUI's quad: it spans its texture's extent, margins included, over 0..u and 0..v.
@@ -2170,7 +2208,7 @@ impl Renderer {
 			}
 		};
 		let fit = image.fit.unwrap_or_else(|| key.fit());
-		Ok(GuiTexture { texture, group, uv: texture_uv(key, &fit, width, height), fit, recycle: recycle.cloned(), frames: image.frames.clone() })
+		Ok(GuiTexture { texture, group, uv: texture_uv(key, &fit, image.image_size()), fit, recycle: recycle.cloned(), frames: image.frames.clone(), letters: image.letters.clone() })
 	}
 
 	/// Encodes premultiply passes directly from `atlas` into one [`GuiTexture`] per `(key, (w, h), origin)` cell
@@ -2299,7 +2337,7 @@ impl Renderer {
 			}
 			let texture = GpuTexture::whole(raw, view, width, height, [true, false, false], u64::from(width) * u64::from(height) * 4);
 			// (where r-interface laid out its frames: said with its atlas's report, render_with)
-			made.push(GuiTexture { texture, group, uv: texture_uv(key, &fit, width, height), fit, recycle: recycle.clone(), frames: None });
+			made.push(GuiTexture { texture, group, uv: texture_uv(key, &fit, (width, height)), fit, recycle: recycle.clone(), frames: None, letters: None });
 		}
 		Ok(made)
 	}
@@ -2544,12 +2582,16 @@ impl Renderer {
 				.filter_map(|(key, fit, gui, piece)| {
 					let stable = piece.stable;
 					let making = Instant::now();
-					let made = GuiImage::from_rgba(piece.width, piece.height, piece.rgba);
+					let (made, letters) = match piece.letters {
+						Some(sheet) => (GuiImage::from_rgba(sheet.width, sheet.height, sheet.rgba), Some(Arc::new(sheet.letters))),
+						None => (GuiImage::from_rgba(piece.width, piece.height, piece.rgba), None),
+					};
 					made_ns.fetch_add(making.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 					match made {
 						Ok(mut image) => {
 							image.fit = (fit != key.fit()).then_some(fit);
 							image.frames = piece.frames;
+							image.letters = letters;
 							let writing = Instant::now();
 							let file = directory.join(key.file_name());
 							let bytes = image.file_bytes();
@@ -2639,7 +2681,7 @@ impl Renderer {
 					let dom = (key.inset().is_none() && Arc::ptr_eq(content, &gui.content)).then(|| gui.dom.clone()).flatten();
 					// (the GUI's own content numbers its frames; what draws over one numbers none)
 					let frames = if Arc::ptr_eq(content, &gui.content) { gui.viewports.len() } else { 0 };
-					r_interface::Request { content: laid_out(key, content), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui), frames }
+					r_interface::Request { content: laid_out(key, content), dom, canvas: key.canvas(), margins: fit.margins, z_index_behavior: gui.z_index_behavior, local_snaps: (*snaps).clone(), world: world_kind(gui), frames, letters: Arc::ptr_eq(content, &gui.content) && letters_apart(gui, key, fit) }
 				})
 				.collect();
 			let (pieces, report) = r_interface::render_with(&r_interface, &requests, scales.0, scales.1, &directory, offline, |encoder, atlas, offset, sizes, cells| {
@@ -2905,7 +2947,7 @@ impl Renderer {
 					}
 				};
 				let fit = image.fit.unwrap_or_else(|| key.fit());
-				made.push((key, cached, GuiTexture { texture, group, uv: texture_uv(&key, &fit, width, height), fit, recycle: recycle.cloned(), frames: image.frames.clone() }));
+				made.push((key, cached, GuiTexture { texture, group, uv: texture_uv(&key, &fit, image.image_size()), fit, recycle: recycle.cloned(), frames: image.frames.clone(), letters: image.letters.clone() }));
 			}
 			for (key, cached, texture) in made {
 				let texture = if cached { self.gui_textures.get_or_load(&key, || Ok(texture)) } else { Ok(Arc::new(texture)) };
@@ -3280,7 +3322,10 @@ impl Renderer {
 				vertices.extend_from_slice(&[vertex(0), vertex(2), vertex(1), vertex(1), vertex(2), vertex(3)]);
 				start..vertices.len() as u32
 			};
-			let own = quad(texture, &mut vertices);
+			let own = match &texture.letters {
+				Some(letters) => letter_quads(draw, texture, letters, params, &mut vertices),
+				None => quad(texture, &mut vertices),
+			};
 			// a quad for an image or a shape drawn apart: over `extent` of the canvas (canvas fractions), what draws over it read as
 			// `letters` says (gui.wgsl `gui_letters`)
 			let layer = |place: &QuadPlace, extent: [f32; 4], letters: f32, vertices: &mut Vec<GuiVertex>| {
@@ -3705,6 +3750,96 @@ mod tests {
 		drop(renderer);
 	}
 
+	/// Text drawn letter by letter: each one's rect of the GUI's image shows its piece of the sheet, a later one over an earlier one,
+	/// nothing between them, and nothing past the canvas of a GUI that clips.
+	#[test]
+	fn a_surface_guis_letters_are_drawn_one_over_the_other() {
+		use super::super::gui_letters::{Letter, Letters};
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Enum, UDim, UDim2, Vector2};
+
+		let state = FixtureState::new("gui-letters");
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		// a board of 10 by 4 studs whose canvas is 100 by 40 px
+		let scene = |clips: bool| {
+			let mut model = ModelBuilder::new("Letters");
+			let plate = model.part(&PartSpec { name: "Plate".into(), size: Vec3::new(10.0, 4.0, 0.002), transparency: 1.0, cast_shadow: false, ..Default::default() });
+			let gui = InstanceBuilder::new("SurfaceGui")
+				.with_property("Face", Enum::from_u32(5))
+				.with_property("CanvasSize", Vector2::new(100.0, 40.0))
+				.with_property("LightInfluence", 0.0f32)
+				.with_property("Brightness", 1.0f32)
+				.with_property("ClipsDescendants", clips)
+				.with_child(
+					InstanceBuilder::new("TextLabel")
+						.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))
+						.with_property("BackgroundTransparency", 1.0f32)
+						.with_property("TextColor3", Color3::new(1.0, 1.0, 1.0))
+						.with_property("Text", "AB"),
+				);
+			model.child(plate, gui);
+			crate::scene::extract::extract(&model.into_document())
+		};
+		// (12.6 studs across at the board)
+		let request = ViewRequest { width: 288, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0, 0.0, 0.0], fov: 6.0 }, background: super::super::Background::Color([0.0, 0.0, 0.0]), bloom: false, ..Default::default() };
+		// the colour at a place of the canvas (in its pixels)
+		let look = |clips: bool, places: &[[f32; 2]]| -> Vec<[u8; 3]> {
+			let scene = scene(clips);
+			let camera = request.camera.place(None, request.width, request.height);
+			let mut images = Vec::new();
+			for draw in plan(&scene, &camera, &request) {
+				let (columns, rows) = r_interface::image_size(draw.key.canvas(), draw.key.scale(), draw.key.margin());
+				let margin = draw.key.margin().map(|side| side as i32);
+				let at = |pixels: f32| (pixels * draw.key.scale()).round();
+				// a sheet of a red texel among red ones, and a half-clear blue square with room round it
+				let (side, blue) = (at(20.0) as u32, at(20.0) as u32 + 4);
+				let (width, height) = (8 + blue, blue);
+				let mut rgba = vec![0u8; (width * height * 4) as usize];
+				for y in 0..height {
+					for x in 0..width {
+						let texel = &mut rgba[((y * width + x) * 4) as usize..][..4];
+						if x < 8 {
+							texel.copy_from_slice(&[255, 0, 0, 255]);
+						} else if (10..10 + side).contains(&x) && (2..2 + side).contains(&y) {
+							texel.copy_from_slice(&[0, 0, 255, 128]);
+						}
+					}
+				}
+				let square = |x: f32, solid: bool| Letter { at: [margin[0] + at(x) as i32, margin[1] + at(10.0) as i32], size: [side, side], from: if solid { [3, 3] } else { [10, 2] }, solid };
+				let mut image = GuiImage::from_rgba(width, height, rgba).unwrap();
+				// red from 10 to 30, blue from 20 to 40, another red over the canvas's right edge
+				image.letters = Some(Arc::new(Letters { image: [columns, rows], letters: vec![square(10.0, true), square(20.0, false), square(90.0, true)] }));
+				images.push((draw.key, Arc::new(image), false));
+			}
+			assert_eq!(images.len(), 1, "the GUI is planned");
+			let (mut textures, mut warnings, mut skipped) = (HashMap::new(), Vec::new(), HashMap::new());
+			renderer.upload_guis(images, &mut textures, &mut warnings, &mut skipped);
+			assert!(warnings.is_empty(), "{warnings:?}");
+			let (pending, mut stats) = renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
+			let image = pending.into_iter().next().unwrap().finish(&mut stats).unwrap();
+			let project = camera.view_projection(request.width as f32 / request.height as f32);
+			places
+				.iter()
+				.map(|[x, y]| {
+					// (the Front face's canvas runs from +X to -X for the part, left to right for who looks at it)
+					let clip = project * Vec3::new(5.0 - x / 10.0, 2.0 - y / 10.0, 0.0).extend(1.0);
+					let (x, y) = (((clip.x / clip.w * 0.5 + 0.5) * request.width as f32) as usize, ((0.5 - clip.y / clip.w * 0.5) * request.height as f32) as usize);
+					image.rgba[(y * request.width as usize + x) * 4..][..3].try_into().unwrap()
+				})
+				.collect()
+		};
+		let [red, both, blue, bare, above, inside, past] = look(true, &[[15.0, 20.0], [25.0, 20.0], [35.0, 20.0], [60.0, 20.0], [25.0, 5.0], [95.0, 20.0], [105.0, 20.0]])[..] else { unreachable!() };
+		assert!(red[0] > 200 && red[2] < 40, "red alone ({red:?})");
+		assert!(both[2] > 60 && both[0] > 60 && both[0] < red[0], "half-clear blue over red ({both:?})");
+		assert!(blue[2] > 60 && blue[0] < 40, "blue alone ({blue:?})");
+		assert_eq!((bare, above, inside), ([0; 3], [0; 3], red), "nothing between the letters or over them, red up to the canvas's edge");
+		assert_eq!((past, look(false, &[[105.0, 20.0]])[0]), ([0; 3], red), "past the edge only where the GUI doesn't clip");
+	}
+
 	/// A see-through part sorts a tenth of a stud further than its centre (render::PART_SORT_BACK): in a
 	/// Roblox client (part-sort-back) half-transparent Neon plates 3.01 studs in front of a half-clear
 	/// blue SurfaceGui of ZOffset 3 draw under it and 3.03 in front over it, where particle squares
@@ -3834,7 +3969,7 @@ mod tests {
 		let atlas = Arc::new(atlas);
 		let cells: [([u32; 2], (u32, u32)); 3] = [([0, 0], (256, 256)), ([13, 201], (40, 59)), ([255, 0], (1, 260))];
 		let keys: Vec<GuiKey> = cells.iter().enumerate().map(|(index, (_, (w, h)))| GuiKey::new(index as u64, [*w as f32, *h as f32], 1.0, true)).collect();
-		let images: Vec<r_interface::Image> = cells.iter().map(|(at, (w, h))| r_interface::Image { width: *w, height: *h, rgba: Vec::new(), texture: Some(r_interface::AtlasCell { atlas: atlas.clone(), at: *at }), stable: true, frames: None }).collect();
+		let images: Vec<r_interface::Image> = cells.iter().map(|(at, (w, h))| r_interface::Image { width: *w, height: *h, rgba: Vec::new(), texture: Some(r_interface::AtlasCell { atlas: atlas.clone(), at: *at }), stable: true, frames: None, letters: None }).collect();
 		let textures = renderer.gui_textures_on_gpu(keys.iter().map(|key| (key, key.fit())).zip(&images)).expect("textures made");
 		let direct_spec: Vec<AtlasCellSpec> = keys.iter().zip(&cells).map(|(key, (at, size))| ((key, key.fit()), *size, *at)).collect();
 		let direct_textures = renderer.gui_textures_from_atlas(atlas.as_ref(), &direct_spec).expect("direct textures made");
@@ -3864,7 +3999,7 @@ mod tests {
 				let made = read_rgba(&gpu, &held.texture);
 				let first = made.iter().zip(&expected).position(|(made, expected)| made != expected);
 				assert!(first.is_none(), "{label} cell at {at:?}: texel {} differs: {:?} on the GPU, {:?} on the CPU", first.unwrap_or(0) / 4, &made[first.unwrap_or(0) / 4 * 4..][..4], &expected[first.unwrap_or(0) / 4 * 4..][..4]);
-				assert_eq!(candidate.uv, texture_uv(key, &key.fit(), *w, *h), "{label} cell at {at:?}");
+				assert_eq!(candidate.uv, texture_uv(key, &key.fit(), (*w, *h)), "{label} cell at {at:?}");
 			}
 		}
 		// Single-cell origin (0, 0) from an oversized atlas reuses the cached bind group and recycles its output texture.
@@ -4722,7 +4857,7 @@ mod tests {
 				}
 				// the texture's share of the canvas is the quad's
 				let (width, height) = fit.size(key.canvas());
-				let [u, v] = texture_uv(&key, &fit, width, height);
+				let [u, v] = texture_uv(&key, &fit, (width, height));
 				let across = (corners[1] - corners[0]).length() / 12.0 * key.canvas()[0] * fit.scale;
 				let down = (corners[2] - corners[0]).length() / 4.0 * key.canvas()[1] * fit.scale;
 				assert!((across - u * width as f32).abs() < 1e-2 && (down - v * height as f32).abs() < 1e-2);
@@ -5059,7 +5194,7 @@ mod tests {
 		let work = dir.join("work");
 		let reqs: Vec<r_interface::Request> = draws_for_race
 			.iter()
-			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]), frames: 0 })
+			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]), frames: 0, letters: false })
 			.collect();
 		let (staged_race, stable_race) = r_interface::stage_local_files(&reqs, &work);
 		assert_eq!(stable_race, vec![false, false], "moving file between plan() and r-interface staging must be marked unstable");
@@ -5069,7 +5204,7 @@ mod tests {
 		let draws_settled = plan(&scene, &camera, &request);
 		let reqs_settled: Vec<r_interface::Request> = draws_settled
 			.iter()
-			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]), frames: 0 })
+			.map(|d| r_interface::Request { content: scene.guis[d.gui].content.clone(), dom: None, canvas: d.key.canvas(), margins: d.key.fit().margins, z_index_behavior: scene.guis[d.gui].z_index_behavior, local_snaps: d.local_snaps.clone(), world: world_kind(&scene.guis[d.gui]), frames: 0, letters: false })
 			.collect();
 		let (staged_a, stable_a) = r_interface::stage_local_files(&reqs_settled, &work);
 		assert_eq!(stable_a, vec![true, true], "unchanged file must be marked stable");
