@@ -453,8 +453,7 @@ fn path_hash(path: &str) -> u64 {
 /// fire is three copies of one emitter on one attachment, three times the flames in Studio where r-object drew
 /// the copies on top of each other (an auto run's Dragon, only Fire, still and
 /// bare: 0.65 / 0.57 / 0.41 of Studio's light at 0.1 / 0.3 / 0.6 s; a copy alone, 1.24).
-fn seed(document: &Document, referent: Ref) -> u64 {
-	let path = document.path_of(referent);
+pub(super) fn seed(document: &Document, referent: Ref) -> u64 {
 	let instance = document.dom.get_by_ref(referent);
 	let siblings = instance.and_then(|instance| document.dom.get_by_ref(instance.parent())).map(|parent| parent.children()).unwrap_or_default();
 	let copy = siblings
@@ -462,6 +461,11 @@ fn seed(document: &Document, referent: Ref) -> u64 {
 		.take_while(|&&sibling| sibling != referent)
 		.filter(|&&sibling| document.dom.get_by_ref(sibling).zip(instance).is_some_and(|(sibling, instance)| sibling.class == instance.class && sibling.name == instance.name))
 		.count();
+	seed_for_copy(document, referent, copy)
+}
+
+pub(super) fn seed_for_copy(document: &Document, referent: Ref, copy: usize) -> u64 {
+	let path = document.path_of(referent);
 	// a playback's salt draws every emitter again (how far one draw strays from another: notes/render.md "Particles")
 	let salt = &document.salt;
 	if copy == 0 { path_hash(&format!("{path}{salt}")) } else { path_hash(&format!("{path}#{copy}{salt}")) }

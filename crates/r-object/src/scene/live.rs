@@ -3523,6 +3523,50 @@ mod tests {
 	}
 
 	#[test]
+	fn an_emitter_grafted_after_a_move_keeps_its_file_seed_through_a_sweep_and_rebuild() {
+		let root = model(vec![InstanceBuilder::new("Model").with_name("Fx")
+			.with_child(mover()).with_child(InstanceBuilder::new("Folder").with_name("Rack"))]);
+		let dust = |rate: f32| model(vec![InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", rate)]);
+		let seeds = |scene: &Scene| {
+			let mut rows: Vec<_> = scene.particles.iter().map(|e| (e.rate as u32, e.seed)).collect();
+			rows.sort_unstable();
+			rows
+		};
+		let parents = ["Fx.Mover".to_string()];
+		let first = br#"{"frames":[0,0.01,0.02],"actions":[
+			{"at":0,"target":"Fx.Mover.Sparks","set":{"Name":"Old"}},
+			{"at":0.01,"target":"Fx.Mover.Sparks","set":{"Name":"Dust"}}
+		]}"#;
+		for single in [true, false] {
+			for fast in [true, false] {
+				let mut file = load::read_bytes(&root).unwrap();
+				let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+				live.push(LiveFrame { scene: Some(&root), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let original = seeds(&crate::scene::extract::extract(&file));
+				assert_eq!(seeds(live.frame().unwrap()), original);
+				let moved = br#"{"frames":[0.03],"actions":[{"at":0.03,"target":"Fx.Mover","parent":"Fx.Rack"}]}"#;
+				live.push(LiveFrame { playback: moved, ..Default::default() }).unwrap();
+				assert_eq!(seeds(live.frame().unwrap()), original);
+				assert_eq!(live.forget_before_all(0.03).actions, 1);
+				// The first graft extends the resolution. A same-named sibling forces a rebuild.
+				for (rate, at, remade) in [(20.0, 0.04, 0), (40.0, 0.05, 1)] {
+					let bytes = dust(rate);
+					file.graft(load::read_bytes(&bytes).unwrap(), &parents).unwrap();
+					let expected = seeds(&crate::scene::extract::extract(&file));
+					let playback = serde_json::to_vec(&serde_json::json!({"frames":[at]})).unwrap();
+					live.push(LiveFrame { scene: Some(&bytes), parents: &parents, playback: &playback, ..Default::default() }).unwrap();
+					let frame = live.frame().unwrap();
+					assert!(frame.particles.iter().any(|e| e.path == "Fx.Rack.Mover.Dust"));
+					assert_eq!(seeds(frame), expected);
+					assert_eq!(live.remade(), remade);
+					live.shed_walk();
+					assert_eq!(seeds(live.frame().unwrap()), expected);
+				}
+			}
+		}
+	}
+
+	#[test]
 	fn queued_class_sets_on_a_graft_share_the_next_frame_in_recording_order() {
 		let root = model(vec![InstanceBuilder::new("Folder").with_name("Rack")]);
 		let pad = model(vec![InstanceBuilder::new("Part").with_name("Pad")

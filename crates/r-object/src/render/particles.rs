@@ -4806,6 +4806,102 @@ mod tests {
 	}
 
 	#[test]
+	fn reparenting_keeps_the_random_draws_of_rate_and_burst_particles() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::live::{Live, LiveFrame};
+		use rbx_dom_weak::{InstanceBuilder, types::NumberRange};
+		use serde_json::json;
+
+		// Equal part transforms and bounds isolate the random draws. Rates identify
+		// the two same-named copies and the one already at their destination.
+		let mut model = ModelBuilder::new("Fx");
+		let a = model.part(&PartSpec { name: "A".into(), ..Default::default() });
+		let b = model.part(&PartSpec { name: "B".into(), ..Default::default() });
+		model.child(model.model, InstanceBuilder::new("Folder").with_name("Group"));
+		for (parent, rate) in [(a, 128.0f32), (a, 192.0), (b, 256.0)] {
+			model.child(parent, InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", rate)
+				.with_property("Speed", NumberRange::new(1.0, 9.0))
+				.with_property("Lifetime", NumberRange::new(0.03125, 0.125))
+				.with_property("Rotation", NumberRange::new(0.0, 360.0))
+				.with_property("RotSpeed", NumberRange::new(-45.0, 45.0)));
+		}
+		let bytes = model.to_rbxm().unwrap();
+		let mut file = model.into_document();
+		let dt = 1.0f32 / 64.0;
+		let packets = [
+			vec![json!({"at": dt, "target": "Fx", "emit": 4})],
+			vec![json!({"at": 2.0 * dt, "target": "Fx.A", "parent": "Fx.Group"})],
+			vec![json!({"at": 3.0 * dt, "target": "Fx.A.Dust", "parent": "Fx.B"})],
+			vec![json!({"at": 4.0 * dt, "target": "Fx.A.Dust", "emit": 2})],
+			vec![json!({"at": 5.0 * dt, "target": "Fx.A.Dust", "parent": "Fx.A"})],
+			vec![json!({"at": 6.0 * dt, "target": "Fx.A", "parent": "Fx"})],
+		];
+		let draws = |scene: &Scene, cache: &mut LiveParticleSimCache| {
+			let cached = cache.simulate_filtered(&scene.particles, |_, _| true);
+			let mut draws = Vec::new();
+			for (emitter, particles) in scene.particles.iter().zip(cached) {
+				let sample = |p: &Particle| (p.stream, p.position, p.velocity, p.rotation);
+				let direct: Vec<_> = simulate(emitter).iter().map(sample).collect();
+				assert_eq!(particles.iter().map(sample).collect::<Vec<_>>(), direct);
+				draws.push((emitter.rate as u32, emitter.seed, direct));
+			}
+			draws.sort_by_key(|row| row.0);
+			assert_eq!(draws.len(), 3);
+			assert_ne!(draws[0].1, draws[1].1);
+			draws
+		};
+		let mut live = Live::new().without_screen();
+		let mut cache = LiveParticleSimCache::default();
+		let mut control = Live::new().without_screen();
+		let mut expected = Vec::new();
+		for (index, actions) in packets.into_iter().enumerate() {
+			let at = (index + 1) as f32 * dt;
+			let frames = if index == 0 { vec![0.0, at] } else { vec![at] };
+			let scene = (index == 0).then_some(bytes.as_slice());
+			let push = |run: &mut Live, actions: &[serde_json::Value]| {
+				let playback = serde_json::to_vec(&json!({"frames": frames, "actions": actions})).unwrap();
+				run.push(LiveFrame { scene, parents: &[String::new()], playback: &playback, ..Default::default() }).unwrap();
+			};
+			push(&mut live, &actions);
+			push(&mut control, if actions[0].get("parent").is_some() { &[] } else { &actions });
+			let want = draws(control.frame().unwrap(), &mut LiveParticleSimCache::default());
+			let frame = live.frame().unwrap();
+			if index == 1 {
+				assert!(want.iter().all(|row| row.2.iter().any(|p| p.0 == 1) && row.2.iter().any(|p| p.0 == 1 << 40)));
+				assert!(frame.particles.iter().any(|e| e.path == "Fx.Group.A.Dust"));
+			}
+			assert_eq!(draws(frame, &mut cache), want, "live step {index}");
+			expected.push(want);
+		}
+		let mut replay = live.recording().1.resolve(&file).unwrap();
+		for index in [3, 0, 5, 2, 4, 1] {
+			assert!(replay.at((index + 1) as f32 * dt));
+			let undo = replay.apply_state(&mut file).unwrap();
+			let mut scene = crate::scene::extract::extract(&file);
+			replay.apply_history(&file, &mut scene);
+			undo.restore(&mut file);
+			assert_eq!(draws(&scene, &mut cache), expected[index], "archive step {index}");
+		}
+		// Resolve another cast with its own salt from the same file. Each copy
+		// must still agree with its unmoved twin and differ from the first cast.
+		file.salt = "second".into();
+		let mut cast = |run: &Live| {
+			let mut playback = run.recording().1.clone();
+			playback.salt.clone_from(&file.salt);
+			let resolved = playback.resolve_at(&file, 3.0 * dt).unwrap();
+			let undo = resolved.apply_state(&mut file).unwrap();
+			let mut scene = crate::scene::extract::extract(&file);
+			resolved.apply_history(&file, &mut scene);
+			undo.restore(&mut file);
+			draws(&scene, &mut cache)
+		};
+		let second = cast(&live);
+		assert_eq!(second, cast(&control));
+		assert!(second.iter().zip(&expected[2]).all(|(a, b)| a.1 != b.1));
+	}
+
+	#[test]
 	fn live_particle_sim_cache_matches_simulate_bit_for_bit() {
 		use crate::scene::playback::Birth;
 		let assert_particles_bits_eq = |got: &[Particle], want: &[Particle], ctx: &str| {

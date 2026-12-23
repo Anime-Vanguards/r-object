@@ -579,6 +579,41 @@ impl<'d> Paths<'d> {
 	}
 }
 
+/// Read the seed before parent actions can change an emitter's path or its place
+/// among same-named children. A live recording can gain either the emitter or
+/// the action after it starts.
+fn keep_emitter_seeds(file: &Document, parents: &std::collections::HashMap<Ref, usize>, effects: impl Iterator<Item = Ref>, seeds: &mut std::collections::HashMap<Ref, u64>) {
+	if parents.is_empty() {
+		return;
+	}
+	for id in effects {
+		let Some(instance) = file.dom.get_by_ref(id).filter(|instance| instance.class == "ParticleEmitter") else { continue };
+		if seeds.contains_key(&id) {
+			continue;
+		}
+		let Some(parent) = file.dom.get_by_ref(instance.parent()) else { continue };
+		let together = std::iter::successors(Some(parent), |ancestor| file.dom.get_by_ref(ancestor.parent()))
+			.any(|ancestor| parents.contains_key(&ancestor.referent()));
+		if !together && !parents.contains_key(&id) {
+			continue;
+		}
+		if parent.children().len() == 1 || (!together && parents.len() == 1) {
+			seeds.insert(id, super::particles::seed(file, id));
+			continue;
+		}
+		// Count in file order once for a whole group, even when separate actions move its members.
+		let mut copies = std::collections::HashMap::new();
+		for &child in parent.children() {
+			let Some(sibling) = file.dom.get_by_ref(child).filter(|sibling| sibling.class == "ParticleEmitter") else { continue };
+			let copy = copies.entry(sibling.name.as_str()).or_insert(0);
+			if together || parents.contains_key(&child) {
+				seeds.entry(child).or_insert_with(|| super::particles::seed_for_copy(file, child, *copy));
+			}
+			*copy += 1;
+		}
+	}
+}
+
 /// When each of `instances` is in the world while the playback parents things elsewhere (`parents`, each
 /// instance's (time, new parent; none out of the world) in time order): (time, in the world) from `start`,
 /// a change at every parenting that moves it in or out, for those whose own or an ancestor's parent the
@@ -2557,6 +2592,8 @@ pub struct Resolved<'a> {
 	/// left it (what a moment's history then reads, as when each moment walked)
 	movers: std::sync::OnceLock<Movers>,
 	timelines: std::collections::HashMap<Ref, Timeline>,
+	/// Original seeds for emitters affected by parent actions.
+	emitter_seeds: std::collections::HashMap<Ref, u64>,
 	/// The effects the playback takes out of the world and back: their timelines before that, and when each is in the
 	/// world ([`Timeline::in_world`])
 	out_of_world: OutOfWorld,
@@ -3655,6 +3692,8 @@ impl Playback {
 		for (_, _, events) in &mut refs {
 			events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		}
+		let mut emitter_seeds = std::collections::HashMap::new();
+		keep_emitter_seeds(document, &parent_by_ref, timelines.keys().copied(), &mut emitter_seeds);
 		let homes = parents.iter().map(|(referent, _)| document.dom.get_by_ref(*referent).map_or(Ref::none(), |instance| instance.parent())).collect();
 		let named = refs.iter().map(|(referent, property, _)| document.dom.get_by_ref(*referent).and_then(|instance| props::reference(instance, property)).unwrap_or(Ref::none())).collect();
 		let mut track_by_ref = std::collections::HashMap::with_capacity(tracks.len());
@@ -3675,6 +3714,7 @@ impl Playback {
 			moving_base: Default::default(),
 			movers: Default::default(),
 			out_of_world,
+			emitter_seeds,
 			timelines,
 			frames,
 			channels,
@@ -5337,6 +5377,14 @@ impl Resolved<'_> {
 					let kept = self.trails.lock().get(&trail.referent).cloned();
 					let scan = self.trail_history(trail, anchor0, anchor1, kept, next_frame);
 					self.trails.lock().insert(trail.referent, scan);
+				}
+			}
+		}
+		// Both history paths key their caches by seed. Set it before live slots are aligned.
+		if !self.emitter_seeds.is_empty() {
+			for emitter in &mut scene.particles {
+				if let Some(&seed) = emitter.referent.and_then(|id| self.emitter_seeds.get(&id)) {
+					emitter.seed = seed;
 				}
 			}
 		}

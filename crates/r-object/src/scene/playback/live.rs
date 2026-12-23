@@ -1707,6 +1707,7 @@ impl LiveState {
 				.into_iter()
 				.filter(|effect| (early || !self.world.contains_key(effect)) && self.resolved.timelines.contains_key(effect) && file.dom.get_by_ref(*effect).is_some_and(|instance| world_runs(instance.class.as_str())))
 				.collect();
+			super::keep_emitter_seeds(file, &self.resolved.parent_by_ref, effects.iter().copied(), &mut self.resolved.emitter_seeds);
 			for effect in effects {
 				if early {
 					whole.push(effect);
@@ -1917,6 +1918,7 @@ impl LiveState {
 			grown.grafted.push(top);
 		}
 		let fresh: Vec<Ref> = all.iter().copied().filter(|&referent| file.dom.get_by_ref(referent).and_then(|instance| file_timeline(instance, self.resolved.playback.prewarm)).is_some()).collect();
+		super::keep_emitter_seeds(file, &self.resolved.parent_by_ref, fresh.iter().copied(), &mut self.resolved.emitter_seeds);
 		for &referent in &fresh {
 			if let Some(timeline) = file.dom.get_by_ref(referent).and_then(|instance| file_timeline(instance, self.resolved.playback.prewarm)) {
 				self.resolved.timelines.insert(referent, timeline);
