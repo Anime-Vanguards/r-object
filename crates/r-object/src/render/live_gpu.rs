@@ -2720,6 +2720,8 @@ mod tests {
 			let mut scene = panels.clone();
 			let mut fixed_id = None;
 			let kept = ClipKept::live();
+			let captures = ClipKept::live();
+			let mut pending = Vec::new();
 			if recorded {
 				scene.live_edits.0 = Some(LiveSceneEdits { walk_id: 1, resized: true, part_uids: vec![1, 2], ..Default::default() });
 			}
@@ -2740,6 +2742,10 @@ mod tests {
 					}
 				}
 				let (images, _) = renderer.render_kept(&scene, &views, &kept).unwrap();
+				if frame < 2 {
+					let (read, _) = renderer.capture_kept(&scene, views[0].clone(), &captures).unwrap();
+					pending.push((frame, read, images[0].rgba.clone()));
+				}
 				let cache = kept.live_cache.lock();
 				let cache = cache.as_ref().expect("live layout");
 				assert_eq!(cache.walk_id, recorded.then_some(1));
@@ -2762,6 +2768,11 @@ mod tests {
 				let rgb = &images[0].rgba[(32 * 64 + 32) * 4..][..3];
 				let delta = i16::from(rgb[0]) - i16::from(rgb[2]);
 				assert!(if x >= 128.0 { delta > 40 } else { delta < -40 }, "recorded {recorded}, x {x}: {rgb:?}");
+			}
+			// Read the blue frame first. The earlier capture must still show the red panel.
+			for (frame, read, expected) in pending.into_iter().rev() {
+				let captured = read().unwrap();
+				assert!(captured.rgba == expected, "recorded {recorded}, frame {frame}: delayed capture differs");
 			}
 		}
 	}

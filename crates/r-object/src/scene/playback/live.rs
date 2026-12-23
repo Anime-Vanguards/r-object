@@ -576,6 +576,22 @@ impl AttachmentFrames {
 	}
 }
 
+fn changes_place(name: &str) -> bool {
+	matches!(name, "CFrame" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")
+}
+
+fn birth_property(name: &str) -> bool {
+	changes_place(name) || matches!(name, "Enabled" | "TimeScale" | "Rate" | "Lifetime" | "Speed" | "Rotation" | "RotSpeed")
+}
+
+/// A write already resolved beyond the last recorded frame. Indices stay valid
+/// when old actions are forgotten, since channels and references are append-only.
+enum Pending {
+	Channel(usize),
+	Reference(usize),
+	Resolve,
+}
+
 /// A recording's resolution a live scene extends take by take (module docs).
 pub(crate) struct LiveState {
 	resolved: Resolved<'static>,
@@ -601,6 +617,8 @@ pub(crate) struct LiveState {
 	/// The latest action's frame, and the latest parenting's
 	last_action: f32,
 	last_parent: f32,
+	/// Latest first, so the next frame takes its writes from the end.
+	pending: Vec<(f32, Pending)>,
 	/// Each parented instance's parent at the latest frame (by its index in [`Resolved::parents`])
 	targets: Vec<Ref>,
 	/// The instances under each parent that are not its in the file, by their index in [`Resolved::parents`]
@@ -683,6 +701,7 @@ impl LiveState {
 			world: HashMap::new(),
 			last_action: f32::NEG_INFINITY,
 			last_parent: f32::NEG_INFINITY,
+			pending: Vec::new(),
 			targets: Vec::new(),
 			moved_in: HashMap::new(),
 			mover_index: HashMap::new(),
@@ -702,6 +721,19 @@ impl LiveState {
 		state.actions = playback.actions.len();
 		state.paths = paths.into_cache();
 		let r = &state.resolved;
+		if state.last_action > r.time {
+			for (i, channel) in r.channels.iter().enumerate() {
+				for &(at, _) in channel.events.iter().rev().take_while(|(at, _)| *at > r.time) {
+					state.pending.push((at, Pending::Channel(i)));
+				}
+			}
+			for (i, (_, _, events)) in r.refs.iter().enumerate() {
+				for &(at, _) in events.iter().rev().take_while(|(at, _)| *at > r.time) {
+					state.pending.push((at, Pending::Reference(i)));
+				}
+			}
+			state.pending.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+		}
 		for (&referent, timeline) in &r.timelines {
 			if file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Explosion") && !state.emitted.contains(&referent) && !timeline.emits.is_empty() {
 				state.explosions_at_start.insert(referent);
@@ -819,6 +851,57 @@ impl LiveState {
 	/// How many of the playback's actions it took in.
 	pub(crate) fn actions_taken(&self) -> usize {
 		self.actions
+	}
+
+	/// A sweep can run between push and grow. Only the drawn grid can be checkpointed.
+	pub(crate) fn begin_sweep(&mut self, document: &Document, cut: f32) -> f32 {
+		let r = &mut self.resolved;
+		if !r.fast && let Some(live) = r.live.as_mut() {
+			// Slow history has no per-mount Needs. Preserve the earliest uncleared
+			// burst and the half-frame before it sampled for velocity.
+			live.needs.get_mut().all = r.timelines.iter().filter_map(|(&id, timeline)| {
+				if timeline.emits.is_empty() || document.dom.get_by_ref(id).is_none_or(|instance| instance.class != "ParticleEmitter") {
+					return None;
+				}
+				let clear = timeline.last_clear(r.time).unwrap_or(f32::NEG_INFINITY);
+				let first = timeline.emits.partition_point(|burst| burst.at < clear);
+				timeline.emits.get(first).filter(|burst| burst.at <= r.time).map(|burst| burst.at - 1.0 / 120.0)
+			}).reduce(f32::min);
+		}
+		cut.min(r.time)
+	}
+
+	/// Latest eligible frame. A raw time before the cut can land on a retained frame.
+	pub(crate) fn last_frame_before(&self, cut: f32) -> Option<f32> {
+		let frames = &self.resolved.frames;
+		let end = frames.partition_point(|&frame| frame < cut - FORGET_MARGIN);
+		frames[..end].last().copied()
+	}
+
+	/// A delayed event may require replay. Preserve burst order (even a cleared
+	/// burst contributes to stream indices) and the poses read by live births.
+	pub(crate) fn particle_history(&self, playback: &Playback) -> impl Fn(&Action) -> bool + use<> {
+		let r = &self.resolved;
+		let end = playback.frames.as_ref().and_then(|frames| frames.last()).copied().unwrap_or(0.0);
+		let pending = !self.pending.is_empty() || playback.actions[self.actions.min(playback.actions.len())..].iter().any(|action| action.at - 1e-5 > end);
+		let oldest = r.live.as_ref().and_then(|live| {
+			let needs = live.needs.lock();
+			needs.refs.values().copied().chain(needs.all).reduce(f32::min)
+		});
+		let last = oldest.and_then(|at| self.last_frame_before(at)).unwrap_or(f32::NEG_INFINITY);
+		move |action: &Action| {
+			let call = action.emit.is_some() || action.clear;
+			if call && pending {
+				return true;
+			}
+			if oldest.is_none() || action.at - 1e-5 <= last {
+				return false;
+			}
+			// A sweep can still checkpoint beam speed and offsets. Keep an entire
+			// mixed action if it also supplies a birth pose, clock or initial value.
+			call || action.parent.is_some() || action.enabled.is_some() || action.time_scale.is_some()
+				|| action.set.keys().any(|name| birth_property(name))
+		}
 	}
 
 	/// The playback's motion `index` forgot its first `count` keys ([`crate::scene::live::Live::forget_before`]): its tracks
@@ -950,7 +1033,7 @@ impl LiveState {
 
 	pub(crate) fn forget_channel_mode(&mut self, document: &Document, index: usize, cut: f32, eager: bool) -> usize {
 		let floor = match (self.resolved.live.as_ref(), self.resolved.channels.get(index)) {
-			(Some(live), Some(channel)) => live.needs.lock().floor(cut, None, Some(channel.referent)),
+			(Some(live), Some(channel)) if self.resolved.fast || birth_property(channel.property) => live.needs.lock().floor(cut, None, Some(channel.referent)),
 			_ => cut,
 		};
 		let Some(channel) = self.resolved.channels.get(index) else { return 0 };
@@ -996,7 +1079,8 @@ impl LiveState {
 		if wild(&action.target) || action.parent.as_deref().is_some_and(|path| path.contains('*')) || action.set.values().any(|value| value.as_str().is_some_and(|text| text.contains('*'))) {
 			self.wildcards = true;
 		}
-		let reaches = action.enabled.is_some() || action.time_scale.is_some() || action.emit.is_some() || action.texture_offset.is_some() || action.clear || (action.class.is_some() && (!action.set.is_empty() || action.parent.is_some()));
+		let effect = action.enabled.is_some() || action.time_scale.is_some() || action.emit.is_some() || action.texture_offset.is_some() || action.clear;
+		let reaches = effect || (action.class.is_some() && (!action.set.is_empty() || action.parent.is_some()));
 		if reaches || action.emit.is_some() {
 			let targets = paths.get(&action.target)?;
 			if reaches {
@@ -1014,7 +1098,11 @@ impl LiveState {
 				}
 			}
 		}
-		self.last_action = self.last_action.max(quantize(&self.resolved.grid, action.at));
+		let at = quantize(&self.resolved.grid, action.at);
+		self.last_action = self.last_action.max(at);
+		if at > self.resolved.time && (effect || action.parent.is_some() || action.set.contains_key("Enabled") || action.set.contains_key("TimeScale")) {
+			self.pending.push((at, Pending::Resolve));
+		}
 		Ok(())
 	}
 
@@ -1148,14 +1236,39 @@ impl LiveState {
 		} else {
 			f32::INFINITY
 		};
+		// Exact-frame sets only need settling, even on a take with no new actions.
+		// Re-quantizing can coalesce writes in a different order. Parenting and
+		// effects also need their spans and step clocks worked out again.
+		let ahead = |at: f32| at - 1e-5 > grid_end;
+		while self.pending.last().is_some_and(|&(at, _)| !ahead(at)) {
+			let (at, pending) = self.pending.pop().unwrap();
+			let exact = quantize(&self.resolved.grid, at) == at;
+			let property = match pending {
+				Pending::Channel(i) if exact => {
+					grown.channels.push(i);
+					self.resolved.channels[i].property
+				}
+				Pending::Reference(i) if exact => {
+					grown.refs.push(i);
+					self.resolved.refs[i].1
+				}
+				_ => {
+					grown.anew = Some("a frame reached an earlier take's action");
+					return Ok(grown);
+				}
+			};
+			if changes_place(property) {
+				written_from = written_from.min(at);
+			}
+		}
 		for (offset, action) in new_actions.iter().enumerate() {
 			// (an action ahead of the frames: the frame it waits for is not known yet)
-			if action.at - 1e-5 > grid_end {
+			if ahead(action.at) {
 				grown.anew = Some("an action ahead of its frame");
 				return Ok(grown);
 			}
 			let at = quantize(&self.resolved.grid, action.at);
-			if action.parent.is_some() || action.set.keys().any(|name| matches!(name.as_str(), "CFrame" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")) {
+			if action.parent.is_some() || action.set.keys().any(|name| changes_place(name)) {
 				written_from = written_from.min(at);
 			}
 			if at < self.last_action {
@@ -1714,6 +1827,10 @@ impl LiveState {
 				self.alias_of.insert((channel.referent, alias), index);
 			}
 			channel.finalize(&self.resolved.grid);
+			if channel.events.last().is_some_and(|(at, _)| *at > self.resolved.time) {
+				grown.anew = Some("a new instance under a pending set");
+				return Ok(());
+			}
 			grown.channels.push(index);
 		}
 		// the new effects: an Explosion nothing emits goes off at 0, then their events in time order, then out of the world

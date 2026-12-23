@@ -862,6 +862,7 @@ impl Live {
 		if state.unsupported() {
 			return forgot;
 		}
+		let cut = state.begin_sweep(&self.document, cut);
 		let motions = self.playback.motion.len();
 		for _ in 0..motions.div_ceil(FORGET_SWEEP) {
 			let index = self.forgetting.motion % motions;
@@ -907,6 +908,7 @@ impl Live {
 		if state.unsupported() {
 			return forgot;
 		}
+		let cut = state.begin_sweep(&self.document, cut);
 		for index in 0..self.playback.motion.len() {
 			let Some(taken) = state.keys_taken(index) else { continue };
 			let keys = &mut self.playback.motion[index].keys;
@@ -936,15 +938,17 @@ impl Live {
 		};
 		let taken = state.actions_taken().min(self.playback.actions.len());
 		let actions = &self.playback.actions[..taken];
+		let Some(last) = state.last_frame_before(cut) else { return 0 };
+		let before_cut = |action: &Action| action.at - 1e-5 <= last;
 		// After a correction the recording can be in arrival order. Match the channels' stable
 		// frame order without moving actions (the live resolution holds their original indices).
 		let order = (!actions.is_sorted_by(|a, b| a.at <= b.at)).then(|| {
-			let mut entries: Vec<_> = actions.iter().enumerate().filter(|(_, action)| action.at < cut - 1e-3)
+			let mut entries: Vec<_> = actions.iter().enumerate().filter(|(_, action)| before_cut(action))
 				.map(|(i, action)| (state.action_frame(action.at), i)).collect();
 			entries.sort_unstable_by(|(a, i), (b, j)| a.total_cmp(b).then(i.cmp(j)));
 			entries
 		});
-		let before = order.as_ref().map_or_else(|| actions.partition_point(|action| action.at < cut - 1e-3), Vec::len);
+		let before = order.as_ref().map_or_else(|| actions.partition_point(before_cut), Vec::len);
 		let index_at = |i: usize| order.as_ref().map_or(i, |entries| entries[i].1);
 		if before == 0 {
 			return 0;
@@ -961,11 +965,16 @@ impl Live {
 				}
 			}
 		}
+		let needed = state.particle_history(&self.playback);
 		let mut kept = vec![true; self.playback.actions.len()];
 		let mut forgotten = 0;
 		for i in (0..before).rev() {
 			let index = index_at(i);
 			let action = &actions[index];
+			// A protected write must not shadow the last pose before the oldest birth.
+			if needed(action) {
+				continue;
+			}
 			let (target, class) = (action.target.as_str(), action.class.as_deref());
 			let mut holds = action.force;
 			for property in action.set.keys() {
@@ -1331,6 +1340,54 @@ mod tests {
 	}
 
 	#[test]
+	fn a_live_frame_reaches_decal_actions_received_in_advance() {
+		use rbx_dom_weak::types::Content;
+		let badge = InstanceBuilder::new("Decal").with_name("Badge").with_property("TextureContent", Content::from_uri("rbxassetid://1")).with_property("ZIndex", 2i32);
+		let grid = InstanceBuilder::new("Texture").with_name("Grid").with_property("TextureContent", Content::from_uri("rbxassetid://2")).with_property("ZIndex", -2i32);
+		let plate = InstanceBuilder::new("Part")
+			.with_name("Plate")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_children([badge, grid]);
+		let panels = InstanceBuilder::new("Folder").with_name("Panels").with_child(plate);
+		let scene = model(vec![InstanceBuilder::new("Model").with_name("Rack").with_child(panels)]);
+		let first = br#"{"frames":[0.0],"actions":[
+			{"at":0.03,"target":"Rack","class":"Decal","set":{"Transparency":0.25}},
+			{"at":0.03,"target":"Rack.Panels","class":"Texture","set":{"ZIndex":4,"Transparency":0}},
+			{"at":0.05,"target":"Rack.Panels.Plate.Grid","set":{"Transparency":1}},
+			{"at":0.07,"target":"Rack.Panels.Plate.Grid","parent":"Rack.Panels","set":{"Transparency":0}},
+			{"at":0.09,"target":"Rack.Panels.Plate.Grid","parent":"Rack.Panels.Plate"}
+		]}"#;
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&scene), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			// Only the frame times arrive now. On the shared face the higher visible ZIndex wins.
+			for (time, expected_grid, top) in [
+				(0.0, Some((-2, 0.0)), 2),
+				(0.02, Some((-2, 0.0)), 2),
+				(0.04, Some((4, 0.0)), 4),
+				(0.06, Some((4, 1.0)), 2),
+				(0.08, None, 2),
+				(0.10, Some((4, 0.0)), 4),
+				(0.12, Some((4, 0.0)), 4),
+			] {
+				if time > 0.0 {
+					let playback = serde_json::to_vec(&serde_json::json!({"frames": [time]})).unwrap();
+					live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				}
+				let decals = &live.frame().unwrap().parts[0].decals;
+				let grid = decals.iter().find(|d| d.tiling.is_some());
+				assert_eq!(grid.map(|d| (d.z_index, d.transparency)), expected_grid, "single={single} at {time}");
+				let badge = decals.iter().find(|d| d.tiling.is_none()).unwrap();
+				assert_eq!(badge.transparency, if time < 0.03 { 0.0 } else { 0.25 });
+				assert_eq!(decals.iter().filter(|d| d.transparency < 1.0).map(|d| d.z_index).max(), Some(top));
+			}
+			assert_eq!(live.documents_differed(), 0);
+			assert_eq!(live.differed(), 0);
+			assert!(live.remade() <= 4, "keep the frames between and after the actions incremental");
+		}
+	}
+
+	#[test]
 	fn a_live_scene_is_the_written_recording_at_each_frame() {
 		const FRAMES: u32 = 40;
 		let mut live = Live::new();
@@ -1366,6 +1423,152 @@ mod tests {
 				drawn.parts.retain(|part| part.transparency < 1.0);
 				assert_eq!(text(drawn), text(whole), "frame {frame}");
 			}
+		}
+	}
+
+	#[test]
+	fn a_late_emit_moves_the_new_quads_but_preserves_the_previous_snapshot() {
+		use crate::render::{camera::CameraSpec, particles};
+		use rbx_dom_weak::types::NumberRange;
+
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", 125.0f32)
+			.with_property("Speed", NumberRange::new(0.0, 0.0))
+			.with_property("Lifetime", NumberRange::new(1.0, 1.0))
+			.with_property("LockedToPart", false);
+		let arm = InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("Transparency", 1.0f32)
+			.with_property("CFrame", CFrame::new(Vector3::new(-3.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_child(dust));
+		let bytes = model(vec![arm]);
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 16.0], target: [0.0; 3], fov: 60.0 }.place(None, 64, 64);
+		let view = camera.view_projection(1.0);
+		let corners = |scene: &Scene| {
+			let emitter = &scene.particles[0];
+			let mut vertices = Vec::new();
+			particles::quads(emitter, &particles::simulate(emitter), &camera, 1.0, Some(&view), &mut vertices);
+			vertices.into_iter().map(|v| {
+				let at = view.project_point3(glam::Vec3::from(v.position));
+				assert!(at.x.abs() < 1.0 && at.y.abs() < 1.0 && (0.0..1.0).contains(&at.z) && v.color[3] > 0.0);
+				at.x
+			}).collect::<Vec<_>>()
+		};
+		let mut live = Live::new().without_screen().with_mode(super::Mode::Check).with_single_doc(true).with_history_fast(true);
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: br#"{"frames":[0,0.01,0.02]}"#, ..Default::default() }).unwrap();
+		let before = live.scene().unwrap();
+		let left = corners(&before);
+		assert_eq!(left.len(), 12);
+		assert!(left.iter().all(|&x| x < 0.0));
+
+		// The edit and burst arrive one take late, at the same time as the second Rate birth.
+		let playback = br#"{"frames":[0.03],"actions":[
+			{"at":0.02,"target":"Arm.Tip.Dust","class":"ParticleEmitter","emit":1},
+			{"at":0.02,"target":"Arm","set":{"CFrame":[3,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		live.push(LiveFrame { playback, ..Default::default() }).unwrap();
+		let after = live.frame().unwrap();
+		let births = after.particles[0].births.as_ref().unwrap();
+		assert_eq!(births.iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>(), [(1, 3.0), (0, -3.0), (2, 3.0), (3, 3.0)]);
+		let moved = corners(after);
+		assert_eq!(moved.len(), 24);
+		assert!(moved[..6].iter().all(|&x| x < 0.0));
+		assert!(moved[6..].iter().all(|&x| x > 0.0));
+		assert_eq!(corners(&before), left);
+		assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
+	}
+
+	#[test]
+	fn a_queued_burst_keeps_the_older_live_birth_across_a_sweep() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 0.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0)))]);
+		let first = br#"{"frames":[0,0.01,0.02],"actions":[
+			{"at":0.01,"target":"Arm.Dust","emit":1},
+			{"at":0.035,"target":"Arm.Dust","emit":1},
+			{"at":0.035,"target":"Arm","set":{"CFrame":[4,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		let positions = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x).collect::<Vec<_>>();
+		for fast in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Kept).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			assert_eq!(positions(&before), [0.0]);
+			live.push(LiveFrame { playback: br#"{"frames":[0.03]}"#, ..Default::default() }).unwrap();
+			assert_eq!(positions(live.frame().unwrap()), [0.0]);
+			live.push(LiveFrame { playback: br#"{"frames":[0.04]}"#, ..Default::default() }).unwrap();
+			live.forget_before_all(0.04);
+			assert_eq!(positions(live.frame().unwrap()), [0.0, 4.0]);
+			assert_eq!(positions(&before), [0.0]);
+			assert_eq!(live.remade(), 1);
+		}
+	}
+
+
+	#[test]
+	fn queued_endpoints_survive_a_sweep_and_a_later_file_reference() {
+		let end = |name: &str, x| InstanceBuilder::new("Attachment").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_children([end("A", 1.0), end("B", 2.0), end("C", 3.0), InstanceBuilder::new("Beam").with_name("Ray")])]);
+		let reference = |name: &str, target: &str| ("Arm.Ray".to_string(), name.to_string(), target.to_string());
+		for single in [true, false] {
+			for mode in [super::Mode::Check, super::Mode::Kept] {
+				let mut live = Live::new().with_mode(mode).with_single_doc(single);
+				let first = br#"{"frames":[0,0.02],"actions":[
+					{"at":0.055,"target":"Arm.Ray","set":{"Attachment0":"Arm.B"}},
+					{"at":0,"target":"Arm.Ray","set":{"Attachment0":"Arm.A"}},
+					{"at":0.095,"target":"Arm.Ray","set":{"Attachment0":null}},
+					{"at":0.12,"target":"Arm.Ray","set":{"Attachment0":"Arm.B"}},
+					{"at":0.14,"target":"Arm.Ray","set":{"Attachment0":null}}
+				]}"#;
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &[reference("Attachment1", "Arm.C")], playback: first, ..Default::default() }).unwrap();
+				let x = |scene: &Scene| scene.beams.first().map(|beam| beam.attachment0.translation.x);
+				let before = live.scene().unwrap();
+				assert_eq!(x(&before), Some(1.0));
+				live.forget_before_all(0.02);
+				live.push(LiveFrame { refs: &[reference("Attachment0", "Arm.C")], playback: br#"{"frames":[0.04]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), Some(1.0));
+				live.push(LiveFrame { playback: br#"{"frames":[0.06,0.08]}"#, ..Default::default() }).unwrap();
+				let middle = live.scene().unwrap();
+				assert_eq!(x(&middle), Some(2.0));
+				let swept = live.forget_before_all(0.08);
+				assert_eq!(swept.actions, usize::from(mode == super::Mode::Kept));
+				// Both calls land in the same frame. The later call wins despite its earlier raw time.
+				live.push(LiveFrame { playback: br#"{"actions":[{"at":0.09,"target":"Arm.Ray","set":{"Attachment0":"Arm.A"}}]}"#, ..Default::default() }).unwrap();
+				live.push(LiveFrame { playback: br#"{"frames":[0.10]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), Some(1.0));
+				assert_eq!(x(live.frame().unwrap()), Some(1.0));
+				live.push(LiveFrame { playback: br#"{"frames":[0.12]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), Some(2.0));
+				live.push(LiveFrame { playback: br#"{"frames":[0.14]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), None);
+				assert_eq!(x(&middle), Some(2.0));
+				assert_eq!(x(&before), Some(1.0));
+				assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 2));
+			}
+		}
+	}
+
+	#[test]
+	fn exact_frame_sets_already_received_stay_incremental() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Pad")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))]);
+		let actions: Vec<_> = (1..=12).rev().map(|i| serde_json::json!({"at": at(i), "target":"Pad", "set":{"Transparency": i as f32 / 16.0}})).collect();
+		let first = serde_json::to_vec(&serde_json::json!({"frames":[0], "actions":actions})).unwrap();
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: &first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			for i in 1..=14 {
+				let playback = serde_json::to_vec(&serde_json::json!({"frames":[at(i)]})).unwrap();
+				live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				assert_eq!(live.frame().unwrap().parts[0].transparency, i.min(12) as f32 / 16.0);
+			}
+			assert_eq!(before.parts[0].transparency, 0.0);
+			assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
 		}
 	}
 
@@ -3025,6 +3228,132 @@ mod tests {
 	fn ray_phase(live: &mut Live, playback: &[u8]) -> Option<f32> {
 		live.push(LiveFrame { playback, ..Default::default() }).unwrap();
 		live.frame().unwrap().beams.first().map(|beam| beam.texture_offset)
+	}
+
+	#[test]
+	fn queued_beam_steps_cross_a_rolling_sweep_then_resume_from_the_checkpoint() {
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = ray_stream(Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+			let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.875,"target":"World.Ray","set":{"TextureSpeed":0}},
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.25,"target":"World.Ray","textureOffset":0.25},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":3}},
+				{"at":0.375,"target":"World.Ray","textureOffset":0.5},
+				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":1}},
+				{"at":0.5,"target":"World.Ray","textureOffset":0.125},
+				{"at":0.75,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.79,"target":"World.Ray","set":{"TextureSpeed":3}},
+				{"at":0.9,"target":"World.Ray","textureOffset":0.25}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, first), Some(0.875));
+			let mut dropped = 0;
+			for i in 1..=super::FORGET_SWEEP {
+				let t = 0.5 + i as f32 / 1024.0;
+				let playback = serde_json::to_vec(&serde_json::json!({"frames":[t]})).unwrap();
+				live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				dropped += live.forget_before(t - 0.03125).actions;
+				assert!(!live.is_still_since_draw());
+				assert_eq!(live.frame().unwrap().beams[0].texture_offset, (0.875 + (t - 0.5)) % 1.0);
+			}
+			assert_eq!(dropped, 5);
+			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.75]}"#), Some(0.140625));
+			assert_eq!(live.remade(), 1);
+			live.shed_walk();
+			live.push(LiveFrame { playback: br#"{"frames":[0.8125,0.875]}"#, ..Default::default() }).unwrap();
+			live.forget_before_all(0.875);
+			// Rebuild on the off-grid speed. The checkpoint must still include the old offset.
+			assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.328125);
+			assert_eq!(live.remade(), 2);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[1]}"#), Some(0.75));
+			assert_eq!(live.remade(), 3);
+		}
+	}
+
+	#[test]
+	fn delayed_bursts_and_clear_keep_recording_order_after_a_beam_cut() {
+		let arm = InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 0.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0)));
+		let bytes = model(vec![arm]);
+		let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+			{"at":0.25,"target":"Arm","set":{"CFrame":[1,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.25,"target":"Arm.Dust","emit":1},
+			{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.5},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":1}},
+			{"at":0.375,"target":"Arm","set":{"CFrame":[2,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		let later = br#"{"actions":[
+			{"at":0.6,"target":"Arm.Dust","emit":1},
+			{"at":0.72,"target":"Arm.Dust","emit":3},
+			{"at":0.7,"target":"Arm.Dust","clear":true},
+			{"at":0.68,"target":"Arm.Dust","emit":1},
+			{"at":0.925,"target":"Arm.Dust","emit":1},
+			{"at":0.7,"target":"Arm","set":{"CFrame":[4,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>();
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for cut_first in [true, false] {
+				let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let before = live.scene().unwrap();
+				assert_eq!(births(&before), [(0, 1.0)]);
+				if !cut_first {
+					live.push(LiveFrame { playback: later, ..Default::default() }).unwrap();
+				}
+				let swept = live.forget_before_all(0.5);
+				assert_eq!((swept.states, swept.actions), (1, 2));
+				assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+				if cut_first {
+					live.push(LiveFrame { playback: later, ..Default::default() }).unwrap();
+				}
+				assert_eq!(births(live.frame().unwrap()), [(0, 1.0)]);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.875));
+				assert_eq!(births(live.frame().unwrap()), [(0, 1.0), (1, 2.0)]);
+				live.push(LiveFrame { playback: br#"{"frames":[0.75]}"#, ..Default::default() }).unwrap();
+				live.forget_before_all(0.75);
+				// The three calls share a frame. Clear cancels the first, despite its later raw time.
+				assert_eq!(births(live.frame().unwrap()), [(2, 4.0)]);
+				assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[0.875]}"#), Some(0.125));
+				// The old poses can now go. The cleared bursts still number the next one.
+				assert_eq!(live.forget_before_all(0.875).actions, 1);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[1]}"#), Some(0.25));
+				assert_eq!(births(live.frame().unwrap()), [(2, 4.0), (3, 4.0)]);
+				assert_eq!(births(&before), [(0, 1.0)]);
+			}
+		}
+	}
+
+	#[test]
+	fn queued_class_sets_on_a_graft_share_the_next_frame_in_recording_order() {
+		let root = model(vec![InstanceBuilder::new("Folder").with_name("Rack")]);
+		let pad = model(vec![InstanceBuilder::new("Part").with_name("Pad")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))]);
+		let first = br#"{"frames":[0],"actions":[
+			{"at":0.055,"target":"Rack","class":"Part","set":{"Transparency":0.75}},
+			{"at":0.035,"target":"Rack","class":"Part","set":{"Transparency":0.25}},
+			{"at":0.08,"target":"Rack","class":"Part","set":{"Transparency":0.5}}
+		]}"#;
+		for single in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&root), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			assert!(live.frame().unwrap().parts.is_empty());
+			live.push(LiveFrame { scene: Some(&pad), parents: &["Rack".to_string()], playback: br#"{"frames":[0.02]}"#, ..Default::default() }).unwrap();
+			assert_eq!(live.frame().unwrap().parts[0].transparency, 0.0);
+			live.push(LiveFrame { playback: br#"{"frames":[0.06]}"#, ..Default::default() }).unwrap();
+			// The take has arrived but the grid used by the sweep still ends at 0.02.
+			assert_eq!(live.forget_before_all(0.06).actions, 0);
+			assert_eq!(live.frame().unwrap().parts[0].transparency, 0.25);
+			live.push(LiveFrame { playback: br#"{"frames":[0.08]}"#, ..Default::default() }).unwrap();
+			assert!(!live.is_still_since_draw());
+			assert_eq!(live.frame().unwrap().parts[0].transparency, 0.5);
+			assert_eq!(live.forget_before_all(0.08).actions, 1);
+		}
 	}
 
 	#[test]
