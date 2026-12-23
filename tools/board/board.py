@@ -1073,6 +1073,29 @@ def fit_windows(frames, r, varying):
 	return out
 
 
+# rest_tests: the client's own pixels further apart than this many levels are left out, with those within REST_REACH px of them
+REST_LEVELS = 2
+REST_REACH = 8
+
+
+def rest_tests(frames, r, spread, d):
+	"""The tile tests on the part of a picture the client draws the same in every session: (share left out, crowded, far). Left out are
+	the pixels where the takes are more than REST_LEVELS apart and, as r-object places such content anew too, every pixel where r-object is
+	that far from all of them. So only r-object's small misses are left to find: a failure is one no placement explains, and a pass says nothing."""
+	import numpy as np
+	anew = grow_max((np.maximum(spread, d) > REST_LEVELS).astype(np.uint8), REST_REACH) > 0
+	kept = [np.where(anew[..., None], frames[0], f) for f in frames]
+	mine = np.where(anew[..., None], frames[0], r)
+	apart = np.zeros_like(spread)
+	for i in range(len(kept)):
+		for j in range(i + 1, len(kept)):
+			apart = np.maximum(apart, np.abs(kept[i] - kept[j]).max(axis=2))
+	floor = np.maximum(grow_max(apart, FLOOR_REACH), 1)
+	dists = [np.abs(mine - f).max(axis=2) for f in kept]
+	_, crowded, far = tile_tests(kept, dists, np.min(np.stack(dists), axis=0) > floor, apart)
+	return float(anew.mean()), crowded, far
+
+
 def score_case(c, run, held=None):
 	"""One case's verdict (_score_case), with its loaded check applied (coordinator 12-19): a scene whose takes did not clear
 	their untextured floor may not match, so a match is listed apart as texture load unverified, but a miss stays a miss, marked
@@ -1116,6 +1139,17 @@ def loaded_floor(frames, drawn, flat_frame):
 	return {"flatDetail": round(flat, 2), "texturedDetail": [round(d, 2) for d in on], "texturedPixels": int(textured.sum())}, why
 
 
+def stars_of(frames, tk):
+	"""The stars of a night scene's takes `tk` (stars.py Night), None for any other scene."""
+	import stars
+	return stars.night(frames, sessions_of(tk))
+
+
+def sessions_of(tk):
+	"""The recording session of each take, by the name its .json gives; a take without one is a session of its own."""
+	return [str(json.loads(t.with_suffix(".json").read_text(encoding="utf-8")).get("session") or t.name) for t in tk]
+
+
 def _score_case(c, run, held=None):
 	import numpy as np
 	tk, png = sides(c, run, held)
@@ -1153,6 +1187,11 @@ def _score_case(c, run, held=None):
 		out.update(status="differs", reason="r-object drew nothing (render failed)")
 		return out
 	frames = [load_frame(c, p) for p in tk]
+	r = drawn = load_frame(c, png)
+	# (a night scene's stars leave the pixel rule, and are judged by themselves where the rest passes: stars.py)
+	night = stars_of(frames, tk)
+	if night and drawn.shape == frames[0].shape:
+		frames, r, out["_stars"] = night.left_out(frames, drawn)  # (_stars: for frame_images; not written out)
 	# (a textured scene whose takes disagree on fine detail had one captured before its textures loaded: set apart, not a miss;
 	# 12-19, OBJ-SURF-2 and the coordinator: the recorder's asset wait covered only Metal, Glass and Foil)
 	if held is None and needs_loaded_check(c, tk):
@@ -1164,12 +1203,11 @@ def _score_case(c, run, held=None):
 		# (the floor: what it finds goes in _floor, applied to the verdict by score_case)
 		out["takesDetail"] = [round(d, 2) for d in fine]
 		flat_png = run / c["group"] / f"{c['key']}-flat.png"
-		figures, why = loaded_floor(frames, load_frame(c, png), load_frame(c, flat_png) if flat_png.exists() else None)
+		figures, why = loaded_floor(frames, drawn, load_frame(c, flat_png) if flat_png.exists() else None)
 		out.update(figures)
 		if why:
 			out["_floor"] = why
 	h, w, _ = frames[0].shape
-	r = load_frame(c, png)
 	if r.shape != frames[0].shape:
 		out.update(status="differs", reason=f"r-object drew {r.shape[1]}x{r.shape[0]}, the client {w}x{h}")
 		return out
@@ -1204,6 +1242,22 @@ def _score_case(c, run, held=None):
 	fit_fails = False
 	if client_share > VARIES_SHARE:
 		if not places_textures(c):
+			# (what the client draws anew each session cannot decide the scene, but the rest of the picture can fail it)
+			left_out, crowded, far = rest_tests(frames, r, spread, d)
+			out["rest"] = {"leftOut": round(left_out, 6), "crowded": len(crowded), "far": len(far)}
+			# (and where any two of the pictures differ, r-object's among them, it shows as much fine detail as the client's, by the limits
+			# of a scene whose textures vary: over the takes' own differences alone, what it places elsewhere would count as left out)
+			anew = np.maximum(spread, np.max(np.stack(dists), axis=0)) > 1
+			takes_detail, r_detail = [detail(f, anew) for f in frames], detail(r, anew)
+			out["rest"]["detail"] = {"r_object": round(r_detail, 2), "takes": [round(t, 2) for t in takes_detail]}
+			misses = ["differs from them outside those pixels too"] if crowded or far else []
+			if not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail):
+				out["rest"]["detail"]["outside"] = True
+				misses.append(f"shows {'less' if r_detail < min(takes_detail) else 'more'} fine detail than any take where the pictures differ")
+			if misses:
+				out.update(status="differs", reason="the client's takes differ on many pixels for a reason other than texture placement "
+					f"(moving content, or content that differs between sessions), and r-object {' and '.join(misses)}")
+				return out
 			out.update(status="differs", reason="the client's takes differ on most pixels for a reason other than texture placement "
 				"(moving content, or content that differs between sessions): it cannot be decided window by window, and counts as "
 				"not matching until it can be scored strictly")
@@ -1265,6 +1319,12 @@ def _score_case(c, run, held=None):
 			d = out["fit"]["detail"]
 			out["reason"] = (f"r-object draws {'less' if d['r_object'] < min(d['takes']) else 'more'} fine detail where the client's takes "
 				f"vary ({d['r_object']} against the takes' {min(d['takes'])}-{max(d['takes'])}) than the window fit allows")
+	if night:
+		out["stars"] = {"takes": [len(t) for t in night.takes]}
+		if out["status"] in ("matches", "tolerated"):
+			out.update(night.judge(drawn))
+			if out["status"] == "differs":
+				out["near"] = False
 	return out
 
 
@@ -1313,8 +1373,12 @@ def frame_images(c, run, res, folder, held=None):
 			d = np.min(np.stack([np.abs(r - f).max(axis=2) for f in frames]), axis=0)
 			past = res.get("_bad")
 			past = np.zeros((h, w), dtype=bool) if past is None else past.copy()
-			level = np.clip(d * 4, 0, 255).astype(np.uint8)
 			caption = "Difference (x4; red: past the client's noise floor, in the tiles that fail)"
+			if res.get("stars", {}).get("outside"):
+				past, caption = res["_stars"], "Difference (x4; red: the client's stars and r-object's, compared as a whole and not each at its place)"
+			elif "_stars" in res:
+				d, caption = np.where(res["_stars"], 0, d), caption[:-1] + "; the stars left out)"
+			level = np.clip(d * 4, 0, 255).astype(np.uint8)
 			if "_windows" in res:
 				# (a varying scene: each judged window grey by r-object's fit over its limit, red where it fails)
 				for x, y, fit, own in res["_windows"]:
@@ -1382,6 +1446,7 @@ def score_board(a, stage):
 		with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
 			list(pool.map(lambda item: check_render_settings(item[1], run), items))
 	folder = stage(HERE) if a.frames or a.write else None
+	nights = night_scenes()
 
 	def one(item):
 		title, c = item
@@ -1405,6 +1470,8 @@ def score_board(a, stage):
 		if res["status"] == "unchecked" and c["key"] in was:
 			res["older"] = {k: was[c["key"]][k] for k in ("status", "passedOlderTest")}
 			res["reason"] = f"{UNCHECKED}; {was[c['key']]['note']}"
+		if "stars" in res:
+			nights.add((c["group"], c["name"]))
 		if c["key"] in apart:
 			res = {k: res[k] for k in ("group", "name", "key", "takes", "size", "quality") if k in res}
 			res.update(status="excluded", reason=apart[c["key"]])
@@ -1413,8 +1480,8 @@ def score_board(a, stage):
 		res["title"] = title
 		if a.frames and res["status"] not in UNSCORED:
 			res["frames"] = frame_images(c, run, res, folder / "frames", a.client_take)
-		res.pop("_windows", None)
-		res.pop("_bad", None)
+		for kept in ("_windows", "_bad", "_stars"):
+			res.pop(kept, None)
 		return res
 
 	# (on threads: a varying scene's window search is FFTs, which numpy runs without the GIL)
@@ -1446,12 +1513,12 @@ def score_board(a, stage):
 			board["otherClients"] = [{**{k: e["client"][k] for k in ("id", "build", "studio", "source")},
 				"cases": sum(r.get("client") == e["client"]["id"] for r in results)} for e in others]
 		# (other rulings' columns, each its own category on the page, never merged into this rule's count: --columns)
-		if a.columns:
-			cols = json.loads(Path(a.columns).read_text(encoding="utf-8"))
-			board["columns"] = [c for c in cols if not c.get("retired")]
-			# (a withdrawn ruling's column, {retired: {date, reason}}: kept with its results, never on the page)
-			if any(c.get("retired") for c in cols):
-				board["retiredColumns"] = [c for c in cols if c.get("retired")]
+		cols = json.loads(Path(a.columns).read_text(encoding="utf-8")) if a.columns else []
+		night = night_column(results, nights)
+		board["columns"] = [*([night] if night["cases"] else []), *(c for c in cols if not c.get("retired") and c["id"] != night["id"])]
+		# (a withdrawn ruling's column, {retired: {date, reason}}: kept with its results, never on the page)
+		if any(c.get("retired") for c in cols):
+			board["retiredColumns"] = [c for c in cols if c.get("retired")]
 		(folder / "board.json").write_text(json.dumps(board, indent=0, separators=(",", ":")) + "\n", encoding="utf-8")
 	if a.frames:
 		named = [f["src"] for r in results for f in r.get("frames", [])]
@@ -1476,6 +1543,47 @@ def score_board(a, stage):
 	log(f"board: scores in {out}")
 
 
+NIGHT_SCENES = HERE / "night-scenes.json"
+
+
+def night_scenes():
+	"""The scenes of the night column, (group, name), of night-scenes.json: some of them have no two takes to find stars in yet.
+	score adds every other scene whose takes hold stars."""
+	listed = json.loads(NIGHT_SCENES.read_text(encoding="utf-8"))
+	return {(group, name) for group, names in listed.items() for name in names}
+
+
+def night_column(results, nights):
+	"""The night scenes once more, as a category of their own. A night scene has one verdict, on its ordinary pixels and its
+	stars together, so every status and reason here is copied from the scene (night_disagreements)."""
+	return {"id": "scenes-stars", "name": "Night skies", "match": NIGHT_MATCH, "how": NIGHT_HOW,
+		"cases": [{k: r[k] for k in ("group", "name", "key", "status", "reason") if k in r} for r in results if (r["group"], r["name"]) in nights]}
+
+
+def night_disagreements(board):
+	"""The scenes of the night column whose status or reason is not the one they have among the scenes."""
+	verdicts = {(r["group"], r["name"]): (r["status"], r.get("reason")) for r in board["cases"]}
+	return [f"{r['group']}/{r['name']}" for col in board.get("columns", []) if col["id"] == "scenes-stars" for r in col["cases"]
+		if verdicts.get((r["group"], r["name"])) != (r["status"], r.get("reason"))]
+
+
+NIGHT_MATCH = ("Night scenes r-object draws the same as Roblox, its stars held to how many there are, how bright, how large and how "
+	"spread out, not to their exact places.")
+NIGHT_HOW = [
+	"Roblox places a night sky's stars anew in every session, so the stars (each one's peak and its 3 x 3 px, in any take or in r-object) "
+	"leave the pixel rule; everything between them stays under it. A scene whose other pixels miss differs, whatever its stars.",
+	"Where those pixels pass, r-object's stars are held to Roblox's own takes of the scene, one per session, in nine ways: their number, "
+	"their number in each of four bands of brightness, their share left of and above the takes' middle star, their number in nine parts of "
+	"the sky, and the pixels a star covers. All nine must hold. The limits were set on 216 of Roblox's takes, from half of the recording "
+	"sessions. Of 175 takes from the other half, 168 pass them (96 %).",
+	"A scene is decided only if its takes hold 30 stars or more on average, and only if eight wrong skies made from one take all fail: no "
+	"stars, twice the stars, every star at one brightness, every star in the left, right, upper or lower half, and every star at twice its "
+	"size. The others are listed apart. A bright point at the same pixel in every take, such as a neon pixel, is no star and stays under the "
+	"pixel rule.",
+	"Every one of these scenes is among the scenes too, with this same verdict.",
+]
+
+
 RULE = ("A scene matches when r-object differs from the Roblox client no more than the client differs from itself. Each "
 	"scene is captured in fresh client sessions, the second running the scenes in reverse order. A pixel's noise floor "
 	f"is the largest channel difference between the client's takes within {FLOOR_REACH} px of it, at least 1/255. In "
@@ -1496,7 +1604,9 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified. A scene that draws a MaterialVariant may not match "
 	"either, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, "
 	"2022 or older) is scored from the recorder's takes only when each take's own log shows it loaded; with fewer than two such takes it is listed as "
-	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are.")
+	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are. "
+	"The client places a night sky's stars anew in every session: where every take shows them, they leave these pixel tests, and the "
+	"scene matches only when r-object's stars pass the night column's tests as well.")
 
 
 def client_check(path, results):
@@ -1534,6 +1644,9 @@ def cmd_check(a):
 	bad = [f["src"] for r in board["cases"] for f in r.get("frames", []) if not FRAME_SRC.fullmatch(f["src"])]
 	if bad:
 		raise SystemExit(f"board: {len(bad)} frame paths the parity page refuses: {bad[:5]}")
+	apart = night_disagreements(board)
+	if apart:
+		raise SystemExit(f"board: {len(apart)} night scenes have another verdict in the night column than among the scenes: {apart[:5]}")
 	stale = [r for r in board["cases"] if r["status"] == "stale"]
 	wrong = [f"{r['group']}/{r['name']}" for r in stale if r.get("frames") or not r.get("reason")]
 	if wrong:
@@ -1577,7 +1690,7 @@ def main():
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
-			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category; one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
+			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category (score writes the night column itself); one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")
 	a = p.parse_args()
 	{"list": cmd_list, "render": cmd_render, "score": cmd_score, "check": cmd_check}[a.cmd](a)
 

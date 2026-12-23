@@ -2,6 +2,49 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-23: a night scene has one verdict, on a newer r-object, and 31 more scenes are scored
+
+Scenes: 382 match, 2,464 differ, 887 wait → 405 match, 2,470 differ, 860 wait. 222 scenes are set apart, down from 224. The share goes from
+10.23 % to 10.84 % (405 of 3,735). Three things changed, and each is counted apart from the others:
+
+| | match | differ | wait | set apart |
+|---|---|---|---|---|
+| before | 382 | 2,464 | 887 | 224 |
+| drawn with the newer r-object | 419 | 2,427 | 887 | 224 |
+| more scenes with usable takes | 419 | 2,458 | 860 | 220 |
+| one verdict for a night scene | 405 | 2,470 | 860 | 222 |
+
+- **A newer r-object.** Every scene is drawn with r-object c446bbfb (was e3455a0f). On the same takes and by the same rules 37 more match and none
+  stops: lights/point-brightness-0.1, lights/point-color-1-0-0, -0-1-0.5 and -1-0.8-0.4, lights/surface-shadows-False, lights/spot-angle-0, -10 and -120,
+  lights/surface-angle-0, -45 and -90, lights/spot-face-Back, -Right, -Top and -Bottom, lights/surface-face-Top, post/fuzz-08, -10, -14, -32 and -39,
+  beams/fuzz-00, -12, -22, -26 and -28, animated-textures/beam-wrap-speed-1.7, beam-stretch-speed-0.5, beam-wrap-slowed-speed-1 and beam-curved,
+  leaks/leak-spot-wall-0.05, leak-spot-wall-1, seam-corner-point and seam-corner-gap-0.02, highlight/adorn-sphere-front and adorn-line-4-far, and
+  edges/zoo-q17. Over the 2,846 scenes scored both times, the pixels past the floor fall from 5.15 % to 5.03 % on average: 38 scenes are better by a point
+  or more, and 5 are worse (post/fuzz-23, post/fuzz-33, post/bloom-0.5-56-0.5, tricks/glass-before-neon-t-0 and -t-0.5).
+- **More scenes are scored.** 31 scenes have takes now that can judge them, and all 31 differ. 27 waited for takes with checked textures: 9 in
+  sorting, 11 in technology (ShadowMap-*) and 7 in lighting-style (shiny-*). Four were set apart: shadows/Cylinder-floating-0 and -1, where
+  Studio's current takes agree with the simulator's, and animated-textures/flipbook-Grid2x2-OneShot and flipbook-Grid8x8-Loop.
+- **One verdict for a night scene: a change of scoring.** The page listed 371 night scenes twice, and 73 of them had one result under Scenes and another
+  under Night skies. Now a scene's ordinary pixels and its stars both have to pass, and both lists show that one result. On one and the same drawing this
+  takes Scenes from 419 matches to 405. No scene starts matching by it.
+  - Three differ by their stars: sky/default-17.9 and sky/sky-object-17.9 (too many to the left) and crowds/lights-16 (too few bright ones).
+  - Nine differ by their ordinary pixels: lights/spot-angle-180, lights/surface-face-Top, sky/moon-size-1, sky/fuzz-15, sky/fuzz-17,
+    particles/lightemission-0.5-lightinfluence-0.5, particles/lightemission-1-lightinfluence-0, particles/fuzz-00 and crowds/lights-256. The recordings'
+    stars moved between takes, and the old rule allowed r-object that many more wrong pixels anywhere in the tile.
+  - Two are set apart, leaks/leak-closed-box and leaks/leak-light-in-solid. Their takes show 13 to 31 stars, too few to tell a wrong sky from chance.
+- **One rule for stars: a change of scoring.** Two rules decided the stars before, one for scenes whose two takes happened to agree and one for the
+  rest. One rule replaces both. Its limits come from half of Roblox's recording sessions and were fixed before the other half was looked at, where
+  168 of 175 recordings pass (96.0 %). Eight wrong skies all fail it. On this drawing Night skies goes from 33 matches to 68:
+  - 37 start matching: beams/lightemission-0-lightinfluence-0, -0-lightinfluence-1, -1-lightinfluence-0 and -1-lightinfluence-1, neon/cyan-far, dim-far,
+    red-far and white-far, banding/near-black-neon-night, lights/point-brightness-0.1, point-color-0-1-0.5, point-color-1-0-0, point-inside-part,
+    point-range-8, -16 and -60, point-shadows-False, spot-face-Back, -Bottom, -Right and -Top, and surface-angle-45, particles/fuzz-06, -09, -11,
+    -16 and -21, particles/lightemission-0.5-lightinfluence-0 and -1-lightinfluence-0.5, sky/default-0, -5.8 and -21, sky/sky-object-0, -5.8 and -21,
+    and sky/stars-500 and -5000. All 37 match under Scenes by the old rule and by the new one, so they add nothing to its count.
+  - Two stop: sky/default-17.9 and sky/sky-object-17.9.
+- **The list of night scenes** holds 423, up from 371. The 52 new ones had been scored under Scenes only.
+- **Scenes whose recordings differ on most pixels.** They count as differing, as before, because nothing can show that they match. Their reason now
+  says so when r-object also misses where the recordings agree, or draws more or less fine detail than any of them: 55 of the 113.
+
 ## 2026-12-23: 12 textured scenes whose texture holds still are scored
 
 Scenes: 382 match, 2,452 differ, 887 wait → 382 match, 2,464 differ, 887 wait. 224 scenes are set apart, down from 236. The share goes from

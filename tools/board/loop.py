@@ -43,6 +43,7 @@ os.environ["BOARD_RUNS"] = str(HOME / "runs")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board  # noqa: E402
 import classes  # noqa: E402
+import stars  # noqa: E402
 
 # A run stays under 2 GB with everything it starts: r-object's share is in SMALL, and this is Python's. numpy's OpenBLAS takes 1.5 GB for its
 # threads in every process that loads it (with 32 logical processors), and nothing here multiplies matrices.
@@ -520,10 +521,25 @@ def tile_limits(frames, spread):
 
 def reference(c):
 	"""What the rule needs of a scene that r-object has no part in: takes, floor, tile limits, and how its verdict is reached (`how`: by
-	tiles; by windows too, where the takes vary (board.fit_windows); or never, where board.py lets no frame match)."""
+	tiles; by windows too, where the takes vary (board.fit_windows); by its stars too, for a night scene (night_held); or never, where
+	board.py lets no frame match)."""
 	import numpy as np
 	tk = board.takes(c)
 	frames = [board.load_frame(c, t) for t in tk]
+	if c.get("tolerance"):
+		raise SystemExit(f"loop: {c['group']}/{c['name']} has a tolerance, which loop.py does not hold a frame to")
+	# (a match that board.score_case may still refuse, for textures its takes may lack: settle)
+	ask = not board.checked_only(c) and (board.variants_unverified(c) or board.needs_loaded_check(c, tk) and not board.takes_proven(tk))
+	textured = board.places_textures(c)
+	ref = {"takes": np.stack([planes(f) for f in frames]), "ask": np.array(ask), **limits(frames, textured)}
+	if board.stars_of(frames, tk):
+		ref.update(how=np.array("night"), textured=np.array(textured), sessions=np.array(board.sessions_of(tk)))
+	return ref
+
+
+def limits(frames, textured):
+	"""The part of a reference that comes from the takes' pixels: floor, tiles and their limits, and how the verdict is reached."""
+	import numpy as np
 	spread = np.zeros(frames[0].shape[:2], dtype=np.int16)
 	for i in range(len(frames)):
 		for j in range(i + 1, len(frames)):
@@ -531,13 +547,8 @@ def reference(c):
 	floor = np.maximum(board.grow_max(spread, board.FLOOR_REACH), 1)
 	apart = float((spread > 1).mean())
 	tiles, count, dist = tile_limits(frames, spread)
-	how = "tiles" if apart <= board.VARIES_SHARE else "windows" if board.places_textures(c) else "never"
-	if c.get("tolerance"):
-		raise SystemExit(f"loop: {c['group']}/{c['name']} has a tolerance, which loop.py does not hold a frame to")
-	# (a match that board.score_case may still refuse, for textures its takes may lack: settle)
-	ask = not board.checked_only(c) and (board.variants_unverified(c) or board.needs_loaded_check(c, tk) and not board.takes_proven(tk))
-	return {"takes": np.stack([planes(f) for f in frames]), "floor": floor.astype(np.uint8), "varies": spread > 1, "tiles": tiles, "count": count,
-		"dist": dist, "how": np.array(how), "ask": np.array(ask), "apart": np.array(apart)}
+	how = "tiles" if apart <= board.VARIES_SHARE else "windows" if textured else "never"
+	return {"floor": floor.astype(np.uint8), "varies": spread > 1, "tiles": tiles, "count": count, "dist": dist, "how": np.array(how), "apart": np.array(apart)}
 
 
 def tile_sums(a, tiles):
@@ -601,10 +612,27 @@ def window_fit(ref, frame, kept=None):
 def held(ref, frame, kept=None):
 	"""(A frame's row in the tables, its pixels past the floor, its window fits or None)."""
 	how = str(ref["how"])
+	if how == "night":
+		return night_held(ref, frame)
 	passes, judged, fits = window_fit(ref, frame, kept) if how == "windows" else (how == "tiles", None, None)
 	past, row = hold(ref, frame, judged)
 	row.update(how=how, apart=round(float(ref["apart"]), 4), status="matches" if passes and not row["crowded"] and not row["far"] else "differs")
 	return row, past, fits
+
+
+def night_held(ref, frame):
+	"""`held` for a night scene, as _score_case decides it: the stars leave its pixels, so the tiles' limits depend on where r-object draws
+	its own; where the rest passes, the stars decide (stars.py)."""
+	import numpy as np
+	takes, drawn = [t.transpose(1, 2, 0).astype(np.int16) for t in ref["takes"]], frame.transpose(1, 2, 0).astype(np.int16)
+	night = stars.night(takes, ref["sessions"].tolist())
+	frames, r, _ = night.left_out(takes, drawn)
+	row, past, _ = held({"takes": np.stack([planes(f) for f in frames]), **limits(frames, bool(ref["textured"]))}, planes(r))
+	row["how"] = "night"
+	if row["status"] == "matches":
+		verdict = night.judge(drawn)
+		row.update({name: verdict[of] for name, of in (("status", "status"), ("why", "reason")) if of in verdict})
+	return row, past, None
 
 
 # Beside its class, where a pixel is: on a part or the floor, and in the sun or in its shadow
@@ -700,10 +728,10 @@ def board_cases():
 
 
 def rule_mark():
-	"""What the kept references and baselines were made with: the source of board.py, of classes.py and of the functions here that make
+	"""What the kept references and baselines were made with: the source of board.py, of classes.py, of stars.py and of the functions here that make
 	and hold them."""
-	files = [Path(f).read_text(encoding="utf-8") for f in (board.__file__, classes.__file__)]
-	return hashlib.sha256("".join(files + [inspect.getsource(f) for f in (job_of, planes, tile_limits, reference, hold, window_fit, held)]).encode()).hexdigest()[:16]
+	files = [Path(f).read_text(encoding="utf-8") for f in (board.__file__, classes.__file__, stars.__file__)]
+	return hashlib.sha256("".join(files + [inspect.getsource(f) for f in (job_of, planes, tile_limits, limits, reference, hold, window_fit, held, night_held)]).encode()).hexdigest()[:16]
 
 
 RULE = rule_mark()

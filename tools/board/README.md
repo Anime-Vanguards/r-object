@@ -127,6 +127,13 @@ materials measure 5.8-96 %, everything else at most 3.9 %) is decided window by 
   One whose takes vary for another reason (moving content, content that differs between sessions) differs, with that reason,
   until it can be scored strictly. A material that a scene's script sets (on a mesh it builds, or terrain) is not seen, so
   such a scene counts as varying for another reason.
+- Such a scene can still be shown to differ (2026-12-23, `rest_tests`). The pixels where the takes are more than 2 levels apart are left
+  out, and those where r-object is that far from every take, as it places such content anew too, each with the 8 px around it. If the tiles'
+  tests fail on what is left, the scene differs there and its reason says so. It also differs when its fine detail is outside the limits
+  of the next point, over every pixel where any two of the pictures differ: it leaves out what the client shows somewhere in every session,
+  such as the clothes of an R15 body built from Parts. If both pass, nothing is shown: the scene still cannot be decided. Lying inside the
+  range of the takes shows nothing either: with four sessions of those bodies, a client take held out lies outside the other three's range
+  on 48 % of the pixels that vary (the median of 20), and inside the detail limits every time (63 of 63).
 - On top of the fit, r-object's fine detail over the varying pixels (the mean absolute Laplacian of grey) must lie within
   `DETAIL_LOW` (0.5) times the takes' lowest and `DETAIL_HIGH` (1.5) times their highest: a flat window fits a flat patch
   anywhere, so a frame missing a texture, or over-detailing one, could pass the fit alone. These two bounds were set after a
@@ -137,6 +144,31 @@ The page shows a decided scene's windows over the difference: brighter where r-o
 
 At `FIT_K` 1.5 the client's own third take failed the windows of 18 varying scenes (grazing views of Cobblestone,
 Slate and Sand, the legacy Brick and WoodPlanks, explosions at age 9); the fit set it to 3.
+
+### Night skies
+
+The client places a night sky's stars anew in every session: two sessions share about 3 of 316. A scene whose takes each
+hold `NIGHT` (10) stars or more (`stars.py`) is therefore decided in two parts, and has one verdict (2026-12-23):
+
+- Its ordinary pixels come first. The stars of every take and of r-object, each its peak and its 3 x 3 px, leave the rule
+  above, which decides everything between them. A miss here is a miss, whatever the stars. A bright point that every take
+  has at the same pixel (within 3 levels) is part of the scene, so r-object must draw it where it is.
+- Then its stars, by nine checks of the whole sky against one take per session (`distance`): how many there are; how many
+  in each of four bands of brightness; the share left of the takes' middle star and the share above it; how many in nine
+  parts of the sky; and how many pixels a star covers. If one fails, the scene differs, and its reason names the check.
+- The scene is listed apart, "too few stars in view to tell a wrong sky from chance", when its takes hold fewer than
+  `ENOUGH` (30) stars on average, or when one of eight wrong skies made from its first take passes the checks (`wrong_skies`):
+  no stars, twice the stars, one brightness, all stars in the left, right, upper or lower half, twice the size.
+
+`LIMITS` came from the client alone. The recording sessions were split in half; on one half each of 216 takes was held to
+the scene's other takes, and the limits are the 99 % point of each check times one factor for all nine, the smallest with
+which 98 % of those takes pass every check. The other half stayed closed until the limits were fixed: 168 of its 175 takes
+pass (96.0 %). The limits are not to be retuned on r-object's results.
+
+`score --write` lists these scenes once more in `board.json`'s column `scenes-stars`, copied from their own verdicts, so
+the column and the scenes cannot differ; `board.py check` and `test.mjs` refuse a board where they do. The quick loop judges
+night scenes the same way (`night_held`). `night-scenes.json` names the night scenes known so far, because one without two
+takes shows no stars to find it by; `score` adds any other it finds.
 
 ### Not measured
 

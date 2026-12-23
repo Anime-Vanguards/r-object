@@ -457,6 +457,23 @@ class Recordings(unittest.TestCase):
 		self.assertEqual(board.sides(self.case, self.root, held=3), (checked, third))
 
 
+def night_sky(seed, stars=120, height=None, wide=False, where=lambda y, x: True):
+	"""A dark sky over a grey floor, with `stars` stars at places of its own, `height` levels over it (any from 20 to 199 without one),
+	`wide` when each fills its 3 x 3 px, only at the places `where` allows."""
+	import numpy as np
+	rng = np.random.default_rng(seed)
+	img = np.full((180, 320, 3), 10, dtype=np.uint8)
+	img[140:] = 120
+	cells = [(y, x) for y in range(8, 130, 7) for x in range(8, 312, 7) if where(y, x)]
+	for i in rng.permutation(len(cells))[:stars]:
+		y, x = cells[i]
+		up = height or int(rng.integers(20, 200))
+		if wide:
+			img[y - 1:y + 2, x - 1:x + 2] = 10 + up * 3 // 4
+		img[y, x] = 10 + up
+	return img
+
+
 class Score(unittest.TestCase):
 	"""score_case on made-up takes: a grey frame with a lighter square, and what is done to r-object's."""
 
@@ -510,6 +527,101 @@ class Score(unittest.TestCase):
 		import numpy as np
 		noise = np.random.default_rng(1).integers(0, 256, (180, 320, 3), dtype=np.uint8)
 		self.assertEqual(self.score(other=lambda frame: noise)["status"], "differs")
+
+	def test_a_varying_scene_that_also_differs_elsewhere_says_so(self):
+		def moved(frame):
+			frame[60:120, 100:200] = 120
+			frame[60:120, 180:280] = 200
+			return frame
+
+		def elsewhere(shade):
+			def change(frame):
+				frame[60:120, 100:200] = 120
+				frame[60:120, 20:90] = 200
+				frame[130:, :] += shade
+				return frame
+			return change
+		# r-object puts the square at a third place: that alone proves nothing, one level more on the ground below does
+		placed = self.score(change=elsewhere(0), other=moved)
+		self.assertEqual((placed["status"], placed["rest"]["crowded"], placed["rest"]["far"]), ("differs", 0, 0))
+		self.assertIn("cannot be decided", placed["reason"])
+		shaded = self.score(change=elsewhere(2), other=moved)
+		self.assertEqual(shaded["status"], "differs")
+		self.assertGreater(shaded["rest"]["crowded"] + shaded["rest"]["far"], 0)
+		self.assertIn("outside those pixels too", shaded["reason"])
+
+	def test_a_varying_scene_drawn_without_what_varies_says_so(self):
+		def stripes(at):
+			def change(frame):
+				frame[60:120, 100:220] = 120
+				frame[60:120, at:at + 60:4] = 220
+				frame[60:120, at + 1:at + 60:4] = 220
+				return frame
+			return change
+
+		def bare(frame):
+			frame[60:120, 100:220] = 120
+			return frame
+		# the client puts the stripes at a new place in each session: r-object may put them at a third, but not leave them out
+		placed = self.score(scene=stripes(100), change=stripes(130), other=stripes(160))
+		self.assertNotIn("outside", placed["rest"]["detail"])
+		self.assertIn("cannot be decided", placed["reason"])
+		without = self.score(scene=stripes(100), change=bare, other=stripes(160))
+		self.assertEqual((without["status"], without["rest"]["detail"]["outside"]), ("differs", True))
+		self.assertIn("less fine detail than any take", without["reason"])
+
+	def night(self, *skies, sessions=None, change=None):
+		"""The verdict of a night scene: `skies` the client's takes and then r-object's frame, each a frame or what night_sky makes one of."""
+		from PIL import Image
+		case = {"group": "sky", "name": "night", "key": "n" * 24, "size": [320, 180], "quality": 21}
+		frames = [night_sky(**s) if isinstance(s, dict) else s for s in skies]
+		if change:
+			frames[-1] = change(frames[-1])
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			refs = root / "refs" / "made-up" / case["key"]
+			refs.mkdir(parents=True)
+			(root / "run" / "sky").mkdir(parents=True)
+			for n, img in enumerate(frames[:-1], 1):
+				Image.fromarray(img).save(refs / f"take-{n}.webp", lossless=True)
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": True, "session": sessions[n - 1] if sessions else f"s{n}"}))
+			Image.fromarray(frames[-1]).save(root / "run" / "sky" / f"{case['key']}.png")
+			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+				return board.score_case(case, root / "run")
+
+	def test_a_night_scene_with_its_stars_elsewhere_matches(self):
+		got = self.night({"seed": 1}, {"seed": 2}, {"seed": 3})
+		self.assertEqual(got["status"], "matches", got)
+		self.assertEqual((got["stars"]["r_object"], got["stars"]["takes"]), (120, [120, 120]))
+
+	def test_a_night_scene_with_other_stars_differs_and_says_how(self):
+		for other, how in (({"stars": 0}, "how many there are"), ({"stars": 260}, "how many there are"), ({"height": 40}, "how many are dim"),
+				({"where": lambda y, x: x < 160}, "how many lie to the left"), ({"where": lambda y, x: y > 60}, "how many lie at the top"),
+				({"wide": True}, "how large they are")):
+			got = self.night({"seed": 1}, {"seed": 2}, {"seed": 3, **other})
+			self.assertEqual((got["status"], got.get("near")), ("differs", False), (other, got))
+			self.assertRegex(got["reason"], f"^r-object's stars differ from the client's in .*{how}")
+
+	def test_a_night_scene_that_misses_between_its_stars_differs_whatever_they_are(self):
+		def floor(frame):
+			frame[150:170, 100:200] = 90
+			return frame
+		got = self.night({"seed": 1}, {"seed": 2}, {"seed": 3}, change=floor)
+		self.assertEqual(got["status"], "differs")
+		self.assertGreater(got["tiles"]["crowded"], 0)
+		self.assertNotIn("reason", got)
+
+	def test_a_night_scene_with_few_stars_or_one_session_is_listed_apart(self):
+		few = self.night(*({"seed": n, "stars": 14} for n in (1, 2, 3)))
+		self.assertEqual((few["status"], few["reason"]), ("excluded", "too few stars in view to tell a wrong sky from chance"))
+		self.assertEqual(self.night({"seed": 1}, {"seed": 2}, {"seed": 3}, sessions=["s1", "s1"])["status"], "excluded")
+
+	def test_a_point_every_take_has_at_one_pixel_is_no_star(self):
+		import numpy as np
+		lamps = np.full((180, 320, 3), 10, dtype=np.uint8)
+		lamps[20:140:12, 20:300:12] = 90
+		self.assertEqual(self.night(lamps, lamps, lamps)["status"], "matches")
+		self.assertEqual(self.night(lamps, lamps, np.roll(lamps, 5, axis=1))["status"], "differs")
 
 	def test_a_material_variant_with_its_own_texture_places_textures(self):
 		variant = {"class": "MaterialVariant", "props": [["Name", "V"], ["ColorMap", "rbxassetid://1"]]}
@@ -628,6 +740,41 @@ class Score(unittest.TestCase):
 		self.assertFalse(board.places_textures(flat))
 
 
+class NightColumn(unittest.TestCase):
+	"""A night scene has one verdict: the night column repeats what the scenes say, and a board where it does not is refused."""
+	RESULTS = [{"group": "sky", "name": n, "key": n, "status": s, **({"reason": r} if r else {})} for n, s, r in (
+		("a", "matches", None), ("b", "differs", "r-object's stars differ from the client's in how large they are"),
+		("c", "excluded", "too few stars in view to tell a wrong sky from chance"), ("d", "unchecked", board.UNCHECKED), ("day", "matches", None))]
+
+	def board(self):
+		column = board.night_column(self.RESULTS, {("sky", n) for n in "abcd"})
+		return {"measured": "2026-12-23T00:00:00Z", "cases": [dict(r) for r in self.RESULTS], "columns": [column]}
+
+	def test_it_holds_the_night_scenes_with_their_own_verdicts(self):
+		got = self.board()
+		self.assertEqual([(c["name"], c["status"]) for c in got["columns"][0]["cases"]], [("a", "matches"), ("b", "differs"), ("c", "excluded"), ("d", "unchecked")])
+		self.assertEqual(board.night_disagreements(got), [])
+
+	def test_a_second_verdict_is_found(self):
+		for change in ({"status": "differs"}, {"reason": "another"}):
+			got = self.board()
+			got["columns"][0]["cases"][0].update(change)
+			self.assertEqual(board.night_disagreements(got), ["sky/a"])
+		got = self.board()
+		got["cases"] = got["cases"][1:]
+		self.assertEqual(board.night_disagreements(got), ["sky/a"])
+
+	def test_the_check_ci_runs_refuses_it(self):
+		got = self.board()
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(board, "HERE", Path(folder)), contextlib.redirect_stdout(io.StringIO()):
+			(Path(folder) / "board.json").write_text(json.dumps(got))
+			board.cmd_check(None)
+			got["columns"][0]["cases"][1]["status"] = "matches"
+			(Path(folder) / "board.json").write_text(json.dumps(got))
+			with self.assertRaisesRegex(SystemExit, "sky/b"):
+				board.cmd_check(None)
+
+
 class Classes(unittest.TestCase):
 	"""classes.py on a made-up frame: sky above a floor (part 1) with a block (part 2) on it, each class wrong in a patch."""
 
@@ -720,6 +867,18 @@ class Loop(unittest.TestCase):
 					theirs = board.score_case(case, root / "run")
 		self.assertEqual(int(past.sum()), row["past"])
 		return row, theirs
+
+	def test_a_night_scene_is_held_as_on_the_board(self):
+		takes = [night_sky(1), night_sky(2)]
+		floor = night_sky(3)
+		floor[150:170, 100:200] = 90
+		for frame, status in ((night_sky(3), "matches"), (night_sky(3, stars=260), "differs"), (night_sky(3, wide=True), "differs"), (floor, "differs")):
+			row, theirs = self.scene(takes, frame)
+			self.assertEqual((row["how"], row["status"], row["past"]), ("night", status, theirs["pastPixels"]))
+			self.assertEqual((theirs["status"], theirs.get("reason")), (status, row.get("why")))
+		few = [night_sky(n, stars=14) for n in (1, 2, 3)]
+		row, theirs = self.scene(few[:2], few[2])
+		self.assertEqual((row["status"], row["why"]), ("excluded", theirs["reason"]))
 
 	def test_a_scene_whose_script_stopped_is_an_error_as_on_the_board(self):
 		import loop

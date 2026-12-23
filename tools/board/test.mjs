@@ -233,6 +233,38 @@ test('other rulings\' columns are categories of their own beside Scenes, with th
 	assert.deepEqual(validateResults(data, results), []);
 });
 
+test('a night scene has a check of its stars once its pixels pass, and says how they differ', () => {
+	const checks = { 'how many there are': [0.4, 3.42], 'how large they are': [6.1, 5.54] };
+	const night = (extra) => scene('shapes', 'block', { stars: { takes: [120, 118], r_object: 121, checks }, ...extra });
+	const same = caseResults(night({}));
+	assert.equal(same.lines.length, 4);
+	assert.match(same.lines[3], /^The stars as a whole: /);
+	assert.deepEqual(same.differ, []);
+	const other = caseResults(night({ status: 'differs', near: false, reason: "r-object's stars differ from the client's in how large they are",
+		stars: { takes: [120, 118], r_object: 121, checks, outside: ['how large they are'] } }));
+	assert.deepEqual(other.differ, [[3, 'They differ in how large they are']]);
+	// (a miss between the stars is one whatever they are: they were not compared)
+	const rest = caseResults(scene('shapes', 'block', { status: 'differs', pastShare: 0.2, tiles: far, stars: { takes: [120, 118] } }));
+	assert.equal(rest.lines.length, 3);
+	assert.ok(rest.differ.length);
+	const { category } = boardCategory(board([night({})]));
+	assert.ok(category.how.some((p) => /A night scene matches when its stars and the rest of the picture both do\.$/.test(p)));
+});
+
+test('a night scene has one verdict: Night skies says of every scene what Scenes says', () => {
+	const real = JSON.parse(readFileSync(new URL('./board.json', import.meta.url), 'utf8'));
+	const { category, extra } = boardCategory(real);
+	const said = (cat) => new Map(cat.groups.flatMap((g) => [...g.passing.map((c) => [c, 'matches']), ...g.failing.map((c) => [c, 'differs']), ...(g.notMeasured ?? []).map((c) => [c, c.reason])]
+		.map(([c, verdict]) => [`${g.name}/${c.name}`, verdict])));
+	const scenes = said(category);
+	const nights = said(extra.find((c) => c.id === 'scenes-stars'));
+	assert.ok(nights.size > 400);
+	assert.deepEqual([...nights].filter(([name, verdict]) => scenes.get(name) !== verdict), []);
+	// (and every scene judged by its stars is among them)
+	const titles = new Map(real.groups.map((g) => [g.id, g.title]));
+	assert.deepEqual(real.cases.filter((c) => c.stars && !nights.has(`${titles.get(c.group)}/${c.name}`)).map((c) => c.name), []);
+});
+
 test('a scene changed after it was recorded is not measured and has no pictures, whatever the board\'s client', () => {
 	const changed = { group: 'shapes', name: 'wedge', size: [640, 360], quality: 21, status: 'stale', reason: 'stale: its maps were replaced' };
 	const measured = board([scene('shapes', 'block'), changed]);

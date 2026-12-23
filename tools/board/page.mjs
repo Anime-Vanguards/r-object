@@ -2,7 +2,8 @@
 // parity.json and the scenes' results, for tools/parity-page/collect.mjs. Each scene's results are the checks of the board's rule:
 // r-object draws a picture of Roblox's size, and in every tile it has no more pixels past the recordings' noise floor than
 // the recordings' own differences allow there and is no further from the recordings than they are from each other;
-// a scene where the recordings vary has a fourth, its windows' fit. Its frames are the page's pictures of it.
+// a scene where the recordings vary has a fourth, its windows' fit, and a night scene whose other checks pass has one of its stars.
+// Its frames are the page's pictures of it.
 //
 // board.json holds board.py's own words. A scene it can't compare gets a reason of the page's list here (REASONS), and a text this
 // file doesn't know stops the collect, so that no other wording reaches the page.
@@ -40,7 +41,12 @@ export function caseResults(c) {
 		// (a scene where the recordings vary, its windows fitted at any shift: README.md "When the client varies")
 		lines.push(`Where Roblox's recordings differ from each other, small windows compared where they fit best: at most ${percent(FIT_FAILING)} of ${fit.windows} fit worse than ${FIT_K} times the recordings' own fit plus ${FIT_A} of 255, and the middle one at most ${FIT_MEDIAN} times`);
 	}
-	if (c.reason) {
+	// (a night scene's stars, which leave the pixels' checks: README.md "Night skies". They are compared once the rest of the picture passes)
+	const stars = c.stars?.checks;
+	if (stars) lines.push("The stars as a whole: how many there are, how bright and how large they are and how they are spread over the sky, as close as Roblox's recordings are to each other");
+	const wrong = c.stars?.outside;
+	if (wrong) differ.push([lines.length - 1, `They differ in ${wrong.join(', ')}`]);
+	else if (c.reason) {
 		differ.push(...lines.map((_, i) => [i, i === 0 ? differsText(c.reason, `${c.group}/${c.name}`) : null]));
 	} else {
 		const s = c.tiles;
@@ -171,6 +177,7 @@ export function boardCategory(board) {
 			how: [
 				`Each scene is built by a script. Roblox and r-object draw it from the same camera${quality.has(21) ? `, at quality level 21${quality.size > 1 ? ' except in the scenes about quality levels' : ''}` : ''}, and the two pictures are compared pixel by pixel.`,
 				"Roblox doesn't draw a scene exactly alike each time, so every scene is recorded at least twice. It matches when, in every part of the picture, r-object is about as close to the recordings as they are to each other.",
+				...(board.cases.some((c) => c.stars) ? ["Roblox places the stars of a night sky anew each time, so they are left out of that and compared as a whole: how many there are, how bright, how large and how spread out. A night scene matches when its stars and the rest of the picture both do."] : []),
 				...(automation ? [automationNote(automation, compared.length, 'compared scenes')] : []),
 				...(tried ? [`We tried the rule on Roblox itself: a further recording, compared with the others in the same way, matches in ${count(tried.matches)} of ${count(tried.scored)} scenes.`] : []),
 				...(near ? [`${count(near)} of the ${count(differs.length)} scenes that differ are close: fewer than 0.1% of their pixels are off, or none by more than 3 of 255.`] : []),
@@ -182,16 +189,16 @@ export function boardCategory(board) {
 	};
 }
 
-// Other rulings' columns (board.json `columns`): each its own category beside Scenes, never merged into its count, with the name and
-// the sentences the page gives it. A column this list doesn't have stops the collect.
+// The board's columns (board.json `columns`): each its own category beside Scenes, never merged into its count, with the name and
+// the sentences the page gives it. The night skies are scenes of the board, each with the verdict it has there (board.py night_column). A column this list doesn't have stops the collect.
 const COLUMNS = {
 	'scenes-stars': {
 		name: 'Night skies',
-		match: 'Night scenes with as many stars, as bright, as in Roblox.',
+		match: 'Night scenes r-object draws the same as Roblox, stars included.',
 		how: [
-			'Roblox places the stars anew each time, so no two recordings have them in the same spots. These cases compare how many stars there are, how bright they are and how high in the sky they stand. The rest of the picture is compared pixel by pixel, as in Scenes.',
-			"A case matches when the rest of the picture matches and r-object's stars lie within what Roblox's recordings show.",
-			'Every one of these scenes is in Scenes too, where the stars must be in the same spots.',
+			'Roblox places the stars anew each time, so no two recordings have them in the same spots. These scenes compare how many stars there are, how bright and how large they are, and how they are spread over the sky. The rest of the picture is compared pixel by pixel, as in Scenes.',
+			"A scene matches when both parts do: the rest of the picture, and r-object's stars, which must be as close to Roblox's recordings as those are to each other. We tried the star rule on Roblox itself: 168 of 175 further recordings pass it.",
+			'Every one of these scenes is in Scenes too, with the same result.',
 		],
 	},
 };
