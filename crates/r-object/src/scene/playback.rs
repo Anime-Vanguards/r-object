@@ -2590,6 +2590,8 @@ pub struct Resolved<'a> {
 	trails: parking_lot::Mutex<std::collections::HashMap<Ref, TrailScan>>,
 	/// Each Beam's incremental grid scroll offset up to the last frame drawn.
 	beams: parking_lot::Mutex<std::collections::HashMap<Ref, BeamScan>>,
+	/// Scroll through the frames a live recording has forgotten. A correction replays only the retained suffix.
+	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 	/// Each emitter's viewer-masked timeline (with precomputed [`ScaleCurve`]s) over the grid
 	/// ([`Resolved::watched_timeline`]), worked out once per grid.
 	views: parking_lot::Mutex<std::collections::HashMap<(Ref, u64, u64), std::sync::Arc<Timeline>>>,
@@ -3677,6 +3679,7 @@ impl Playback {
 			scans: Default::default(),
 			trails: Default::default(),
 			beams: Default::default(),
+			beam_prefixes: Default::default(),
 			views: Default::default(),
 			chrome: Default::default(),
 			live: None,
@@ -3742,26 +3745,25 @@ impl Playback {
 }
 
 /// What a moment's history keeps for a later moment of a playback that only grows at its end (a recording drawn as it is
-/// made: [`super::live`]): the emitters' Rate scans and the trails' and beams' scans through the frames drawn. A later
+/// made: [`super::live`]): the emitters' Rate scans, the trails' scans and the beams' forgotten prefixes. A later
 /// moment resolved anew takes them up ([`Resolved::resume`]) where its frames begin with the ones they covered, as
 /// [`Resolved::at`] keeps them for a moment of the same resolution.
 pub(crate) struct Scans {
 	grid: Vec<f32>,
 	scans: std::collections::HashMap<(Ref, u64, u64), RateScan>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
-	beams: std::collections::HashMap<Ref, BeamScan>,
+	beam_prefixes: std::collections::HashMap<Ref, BeamScan>,
 }
 
 impl Resolved<'_> {
 	/// What this moment's history keeps for a later one ([`Scans`]).
 	pub(crate) fn into_scans(self) -> Scans {
 		let mut scans = self.scans.into_inner();
-		let mut beams = self.beams.into_inner();
 		let mut trails = self.trails.into_inner();
 		if let Some(live) = self.live {
-			live.emitters.into_inner().into_scans(&mut scans, &mut beams, &mut trails);
+			live.emitters.into_inner().into_scans(&mut scans, &mut trails);
 		}
-		Scans { grid: self.frames, scans, trails, beams }
+		Scans { grid: self.frames, scans, trails, beam_prefixes: self.beam_prefixes }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
@@ -3771,15 +3773,18 @@ impl Resolved<'_> {
 	}
 
 	/// Takes up what an earlier moment's history kept, when this one's frames begin with the frames it covered (as
-	/// [`Resolved::at`] keeps a resolution's scans while its grid only grows); none of it otherwise.
+	/// [`Resolved::at`] keeps a resolution's scans while its grid only grows).
 	pub(crate) fn resume(&mut self, kept: Scans) {
-		let prefix = kept.grid.len() <= self.frames.len() && kept.grid.iter().zip(&self.frames).all(|(a, b)| a.to_bits() == b.to_bits());
-		if !prefix {
+		// Matching frame times alone cannot validate a beam's speed, switches or offsets. Only the
+		// forgotten prefix is immutable, even when a failed grow already appended more frames.
+		let common = kept.grid.iter().zip(&self.frames).take_while(|(a, b)| a.to_bits() == b.to_bits()).count();
+		self.beam_prefixes = kept.beam_prefixes;
+		self.beam_prefixes.retain(|_, scan| scan.index <= common);
+		if common < kept.grid.len() {
 			return;
 		}
 		*self.scans.get_mut() = kept.scans;
 		*self.trails.get_mut() = kept.trails;
-		*self.beams.get_mut() = kept.beams;
 	}
 }
 
@@ -3835,6 +3840,7 @@ impl Resolved<'_> {
 			if !extends_prefix {
 				self.trails.get_mut().clear();
 				self.beams.get_mut().clear();
+				self.beam_prefixes.clear();
 			}
 		}
 		let (end, moment) = drawn_through(&self.grid, self.playback.frames.is_some(), time);
@@ -5214,24 +5220,37 @@ impl Resolved<'_> {
 	/// scroll it built up, as a Roblox client's does (the scene board's animated-textures beams, held and slowed to
 	/// 0.0001 alike). Before, that speed was the one drawn, 0, and every held beam drew unscrolled.
 	fn beam_scroll(&self, beam: &super::beams::Beam, kept: Option<BeamScan>) -> (BeamScan, f32) {
-		let time = self.time;
+		self.scan_beam(beam.referent, beam.texture_speed, beam.texture.is_some(), kept, &self.frames, self.time)
+	}
+
+	/// Also used before trimming a live recording, including beams with no drawable endpoints.
+	fn scan_beam(&self, referent: Ref, speed: f32, textured: bool, kept: Option<BeamScan>, frames: &[f32], time: f32) -> (BeamScan, f32) {
 		let empty_timeline = Timeline::default();
-		let timeline = self.timelines.get(&beam.referent).unwrap_or(&empty_timeline);
-		let speed_channel = self.channel(beam.referent, "TextureSpeed");
-		let speed = beam.texture_speed;
+		let timeline = self.timelines.get(&referent).unwrap_or(&empty_timeline);
+		let speed_channel = self.channel(referent, "TextureSpeed");
 		let initial = speed_channel.filter(|_| beam_scroll_kept()).and_then(|channel| channel.initial.as_ref()).and_then(|value| value.as_f64()).map(|value| value as f32);
 		let speed_at = |t: f32| -> f32 { speed_channel.and_then(|channel| channel.at_f32(t)).or(initial).unwrap_or(speed) };
-		let (mut offset, mut previous, first) = match kept {
-			Some(scan) if scan.time <= time && scan.index <= self.frames.len() && scan.speed.to_bits() == speed.to_bits() => (scan.offset, scan.previous, scan.index),
-			_ => (0.0f64, None, 0usize),
+		// With the file speed known, a later change does not affect the steps already taken.
+		// A parked scan can be older than the prefix that now stands in for discarded channel states.
+		let valid = |scan: &BeamScan| scan.time <= time && scan.index <= frames.len() && (initial.is_some() || scan.speed.to_bits() == speed.to_bits());
+		let prefix = self.beam_prefixes.get(&referent).copied().filter(valid);
+		let scan = kept.filter(valid).filter(|scan| prefix.is_none_or(|old| scan.index >= old.index)).or(prefix);
+		let (mut offset, mut previous, first) = scan.map_or((0.0f64, None, 0usize), |scan| (scan.offset, scan.previous, scan.index));
+		// SetTextureOffset does nothing without a texture at the call's frame. Both texture names share one channel.
+		let textured_at = |frame| {
+			let Some(channel) = self.channel(referent, "TextureContent") else {
+				return textured;
+			};
+			let value = channel.at(frame);
+			value.as_ref().or(channel.initial.as_ref()).and_then(|value| value.as_str()).is_some_and(|uri| !uri.trim().is_empty())
 		};
-		// SetTextureOffset puts the cycle where it says, the image moved against a positive TextureSpeed's way; a beam without
-		// a texture keeps its own
-		let offsets: &[(f32, f32)] = if beam.texture.is_some() { &timeline.offsets } else { &[] };
-		let mut scanned = if first == 0 { f32::NEG_INFINITY } else { self.frames[first - 1] };
-		for &frame in &self.frames[first..] {
-			let put = offsets.iter().rev().find(|(at, _)| *at <= frame + 1e-6).filter(|(at, _)| *at > scanned + 1e-6);
-			scanned = frame;
+		let mut next = if first == 0 { 0 } else { timeline.offsets.partition_point(|(at, _)| *at <= frames[first - 1] + 1e-6) };
+		for &frame in &frames[first..] {
+			let from = next;
+			while next < timeline.offsets.len() && timeline.offsets[next].0 <= frame + 1e-6 {
+				next += 1;
+			}
+			let put = timeline.offsets[from..next].last().filter(|_| textured_at(frame));
 			if !self.drawn_frame(frame) {
 				// (set while the world was built: the cycle the first frame drawn starts from)
 				if let Some(&(_, put)) = put {
@@ -5254,7 +5273,7 @@ impl Resolved<'_> {
 			}
 			previous = Some(frame);
 		}
-		let scan = BeamScan { time, index: self.frames.len(), speed, offset, previous };
+		let scan = BeamScan { time, index: frames.len(), speed, offset, previous };
 		// Fractional trailing step from the last grid frame to `time` (not cached in BeamScan).
 		let mut final_offset = offset;
 		if !timeline.enabled_at(time) {
@@ -7060,7 +7079,7 @@ mod tests {
 				assert_eq!(birth.velocity, Vec3::ZERO);
 			}
 			for index in 0..live.channel_count() {
-				forgotten += live.forget_channel_mode(index, time, true);
+				forgotten += live.forget_channel_mode(&document, index, time, true);
 			}
 		}
 		assert!(kept > 240 && forgotten > 220, "{kept} kept, {forgotten} forgotten");
@@ -8200,6 +8219,70 @@ mod tests {
 		let oldest = |name: &str| scene.particles.iter().filter(|emitter| emitter.path.contains(name)).flat_map(|emitter| emitter.births.iter().flat_map(|births| births.iter()).map(move |birth| emitter.age(birth))).fold(0.0f32, f32::max);
 		assert!(oldest("RefFire") > frame(60), "twin: {}", oldest("RefFire"));
 		assert!(oldest("OutFire") <= frame(50) + 1e-3 && oldest("OutFire") > 0.0, "taken out: {}", oldest("OutFire"));
+	}
+
+	/// Beam:SetTextureOffset does nothing without a texture, even when a later frame supplies one.
+	#[test]
+	fn a_beam_offset_uses_the_texture_at_the_call_across_edits_and_rewinds() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec::default());
+		let mut end = |name: &str, x: f32| model.child(part, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x))));
+		let (a, b) = (end("A", 0.0), end("B", 8.0));
+		end("C", 12.0);
+		model.child(part, InstanceBuilder::new("Beam").with_name("Ray").with_property("Attachment0", Variant::Ref(a)).with_property("Attachment1", Variant::Ref(b))
+			.with_property("TextureSpeed", 0.0f32).with_property("Segments", 2i32).with_property("FaceCamera", false)
+			.with_property("TextureMode", rbx_dom_weak::types::Enum::from_u32(0)).with_property("Width0", 1.0f32));
+		let mut document = model.into_document();
+		let action = |at| Action { at, target: "Fx.Part.Ray".into(), ..Default::default() };
+		let actions = vec![
+			Action { texture_offset: Some(0.25), ..action(0.125) },
+			Action { set: [("Texture".into(), json!("rbxassetid://1")), ("TextureMode".into(), json!(1)), ("TextureLength".into(), json!(2)), ("Width1".into(), json!(3))].into(), ..action(0.25) },
+			Action { set: [("TextureContent".into(), json!(""))].into(), ..action(0.375) },
+			Action { texture_offset: Some(0.5), ..action(0.5) },
+			Action { set: [("TextureContent".into(), json!("rbxassetid://2")), ("TextureMode".into(), json!(0)), ("TextureLength".into(), json!(3))].into(), ..action(0.625) },
+			Action { texture_offset: Some(0.125), ..action(0.75) },
+			Action { texture_offset: Some(0.75), ..action(0.75) },
+			Action { set: [("Attachment1".into(), json!(null))].into(), ..action(0.875) },
+			Action { set: [("Attachment1".into(), json!("Fx.Part.C")), ("TextureMode".into(), json!(2)), ("Width0".into(), json!(2))].into(), ..action(1.0) },
+		];
+		let playback = Playback { actions, frames: Some((0..=8).map(|i| i as f32 / 8.0).collect()), ..Default::default() };
+		let mut kept = playback.resolve_at(&document, 0.0).unwrap();
+		for t in [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 0.25, 0.625, 1.0] {
+			assert!(kept.at(t));
+			let fresh = playback.resolve_at(&document, t).unwrap();
+			for resolved in [&kept, &fresh] {
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let mut scene = crate::scene::extract::extract(&document);
+				resolved.apply_history(&document, &mut scene);
+				undo.restore(&mut document);
+				if t == 0.875 {
+					assert!(scene.beams.is_empty());
+					continue;
+				}
+				let beam = &scene.beams[0];
+				let phase = if t < 0.75 { 0.0 } else { 0.25 };
+				assert_eq!(beam.texture_offset, phase, "at {t}");
+				assert_eq!(beam.texture.is_some(), t == 0.25 || t >= 0.625);
+				if beam.texture.is_none() {
+					continue;
+				}
+				let mut vertices = Vec::new();
+				crate::render::beams::triangles(beam, Vec3::Z * 10.0, Vec3::Z, &mut vertices);
+				assert_eq!(vertices.len(), 12);
+				let (length, width, repeats) = if t == 1.0 { (12.0, 2.0, 4.0) } else { (8.0, 1.0, if t == 0.25 { 4.0 } else { 3.0 }) };
+				for (i, vertex) in vertices.iter().enumerate() {
+					let (end, v) = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (1.0, 0.0)][i % 6];
+					let f = ((i / 6) as f32 + end) * 0.5;
+					let q = width + (3.0 - width) * f;
+					assert_eq!(vertex.position, [length * f, q * (0.5 - v), 0.0]);
+					assert_eq!(vertex.uvq, [(repeats * f - phase) * q, v * q, q]);
+				}
+			}
+		}
 	}
 
 	/// A beam held at TextureSpeed 0 keeps the scroll it built up (a Roblox client 0.747, the scene board's

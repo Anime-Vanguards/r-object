@@ -884,7 +884,7 @@ impl Live {
 		for _ in 0..channels.div_ceil(FORGET_SWEEP) {
 			let index = self.forgetting.channel % channels;
 			self.forgetting.channel = index + 1;
-			forgot.states += state.forget_channel(index, cut);
+			forgot.states += state.forget_channel(&self.document, index, cut);
 		}
 		self.forgetting.calls += 1;
 		if self.forgetting.calls.is_multiple_of(FORGET_SWEEP as u64) {
@@ -923,7 +923,7 @@ impl Live {
 			forgot.track_keys += state.forget_motion_mode(index, if cut_keys { count } else { 0 }, cut, true);
 		}
 		for index in 0..state.channel_count() {
-			forgot.states += state.forget_channel_mode(index, cut, true);
+			forgot.states += state.forget_channel_mode(&self.document, index, cut, true);
 		}
 		forgot.actions = self.forget_actions_mode(cut, true);
 		forgot
@@ -931,18 +931,29 @@ impl Live {
 
 	/// The actions before `cut` that hold the latest of nothing they set, forgotten ([`Live::forget_before`]). Returns how many.
 	fn forget_actions_mode(&mut self, cut: f32, eager: bool) -> usize {
-		let Some((state, _, _)) = self.kept.as_mut() else {
+		let Some((state, doc, _)) = self.kept.as_mut() else {
 			return 0;
 		};
 		let taken = state.actions_taken().min(self.playback.actions.len());
-		let before = self.playback.actions[..taken].partition_point(|action| action.at < cut - 1e-3);
+		let actions = &self.playback.actions[..taken];
+		// After a correction the recording can be in arrival order. Match the channels' stable
+		// frame order without moving actions (the live resolution holds their original indices).
+		let order = (!actions.is_sorted_by(|a, b| a.at <= b.at)).then(|| {
+			let mut entries: Vec<_> = actions.iter().enumerate().filter(|(_, action)| action.at < cut - 1e-3)
+				.map(|(i, action)| (state.action_frame(action.at), i)).collect();
+			entries.sort_unstable_by(|(a, i), (b, j)| a.total_cmp(b).then(i.cmp(j)));
+			entries
+		});
+		let before = order.as_ref().map_or_else(|| actions.partition_point(|action| action.at < cut - 1e-3), Vec::len);
+		let index_at = |i: usize| order.as_ref().map_or(i, |entries| entries[i].1);
 		if before == 0 {
 			return 0;
 		}
 		// what each action sets, latest first: (what, its target, its class, the property)
 		let mut latest: std::collections::HashSet<(u8, &str, Option<&str>, &str)> = std::collections::HashSet::new();
 		let mut relative: std::collections::HashSet<(&str, Option<&str>, &str)> = std::collections::HashSet::new();
-		for action in &self.playback.actions[..before] {
+		for i in 0..before {
+			let action = &actions[index_at(i)];
 			for (property, value) in &action.set {
 				// (a value relative to the one before: `{"add": ..}`, `{"initial": true}`; its property keeps every action)
 				if value.as_object().is_some_and(|map| map.contains_key("add") || map.contains_key("initial")) {
@@ -952,7 +963,9 @@ impl Live {
 		}
 		let mut kept = vec![true; self.playback.actions.len()];
 		let mut forgotten = 0;
-		for (index, action) in self.playback.actions[..before].iter().enumerate().rev() {
+		for i in (0..before).rev() {
+			let index = index_at(i);
+			let action = &actions[index];
 			let (target, class) = (action.target.as_str(), action.class.as_deref());
 			let mut holds = action.force;
 			for property in action.set.keys() {
@@ -967,18 +980,27 @@ impl Live {
 			if action.parent.is_some() {
 				holds |= latest.insert((3, target, class, ""));
 			}
-			if !holds {
+			if !holds && action.texture_offset.is_none_or(|_| state.offset_before_cut(action.at, cut)) {
 				kept[index] = false;
 				forgotten += 1;
 			}
 		}
 		drop(latest);
 		drop(relative);
+		drop(order);
 		// (a few, against the actions kept: once their dropping would move as much as it frees)
 		if !eager && forgotten * 2 < self.playback.actions.len() - forgotten {
 			return 0;
 		}
 		if forgotten == 0 {
+			return 0;
+		}
+		let overlay = match doc {
+			KeptDoc::Single(overlay) => Some(&*overlay),
+			KeptDoc::Dual(_) => None,
+		};
+		let dropped = actions.iter().zip(&kept).filter_map(|(action, &keep)| (!keep).then_some(action));
+		if !state.checkpoint_beams(&self.document, overlay, dropped, cut) {
 			return 0;
 		}
 		let mut index = 0;
@@ -2898,6 +2920,62 @@ mod tests {
 	}
 
 	#[test]
+	fn a_live_beam_keeps_its_scroll_when_held_after_forgetting_speed_edits() {
+		use glam::Vec3;
+		use serde_json::json;
+
+		let panels = |beam: &crate::scene::Beam| {
+			let mut vertices = Vec::new();
+			crate::render::beams::triangles(beam, Vec3::Z * 10.0, Vec3::Z, &mut vertices);
+			assert!(!vertices.is_empty());
+			vertices.into_iter().map(|vertex| (vertex.position, vertex.uvq)).collect::<Vec<_>>()
+		};
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+			let mut whole = ray_stream(Live::new().with_mode(super::Mode::Anew));
+			// First draw at 1/8. The next take revises the first step from three cycles/s to two.
+			for (t, speed, phase) in [(0.25, 3.0, 0.375), (0.375, -0.5, 0.1875), (0.5, -0.5, 0.125), (0.625, 0.0, 0.125), (0.75, -2.0, 0.875)] {
+				let set = if t == 0.625 {
+					json!({"TextureSpeed": speed, "Width1": 3, "TextureLength": 2, "TextureMode": 1})
+				} else if t == 0.75 {
+					json!({"TextureSpeed": speed, "Width0": 2, "TextureLength": 3, "TextureMode": 0})
+				} else {
+					json!({"TextureSpeed": speed})
+				};
+				let mut actions = Vec::new();
+				if t == 0.375 {
+					actions.push(json!({"at": 0.25, "target": "World.Ray", "set": {"TextureSpeed": 2}}));
+				}
+				actions.push(json!({"at": t, "target": "World.Ray", "set": set}));
+				let playback = serde_json::to_vec(&json!({"frames": [t], "actions": actions})).unwrap();
+				let frame = LiveFrame { playback: &playback, camera: b"[]", ..Default::default() };
+				live.push(frame).unwrap();
+				whole.push(frame).unwrap();
+				whole.scans = None;
+				let fresh = &whole.frame().unwrap().beams[0];
+				let beam = &live.frame().unwrap().beams[0];
+				assert_eq!(beam.texture_speed, fresh.texture_speed);
+				assert_eq!(beam.texture_offset, fresh.texture_offset, "time {t}, single {single}, fast {fast}");
+				assert_eq!(beam.texture_offset, phase);
+				assert_eq!(panels(beam), panels(fresh));
+				if t == 0.5 {
+					assert_eq!(live.forget_before_all(0.45).states, 1);
+				}
+			}
+			// A missing endpoint skips a draw. Reattaching and holding still includes the skipped step.
+			for stream in [&mut live, &mut whole] {
+				let hide = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.Ray","set":{"Attachment1":null}}]}"#;
+				stream.push(LiveFrame { playback: hide, ..Default::default() }).unwrap();
+				assert!(stream.frame().unwrap().beams.is_empty());
+				let show = br#"{"frames":[1],"actions":[{"at":1,"target":"World.Ray","set":{"Attachment1":"World.End","TextureSpeed":0}}]}"#;
+				stream.push(LiveFrame { playback: show, ..Default::default() }).unwrap();
+				assert_eq!(stream.frame().unwrap().beams[0].texture_offset, 0.625);
+			}
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
+	#[test]
 	fn a_kept_beam_gains_and_switches_an_endpoint_on_a_reference_only_frame() {
 		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
 		let world = InstanceBuilder::new("Folder").with_name("World").with_children([
@@ -2924,6 +3002,310 @@ mod tests {
 			assert_eq!(live.documents_differed(), 0);
 			assert_eq!(live.remade(), 0);
 		}
+	}
+
+	fn scrolling_ray(fast: bool) -> Live {
+		ray_stream(Live::new().with_mode(super::Mode::Kept).with_history_fast(fast))
+	}
+
+	fn ray_stream(mut live: Live) -> Live {
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
+			end("Start", 0.0),
+			end("End", 8.0),
+			InstanceBuilder::new("Beam").with_name("Ray").with_property("TextureSpeed", 1.0f32)
+				.with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")),
+		])]);
+		let refs = [("Attachment0", "Start"), ("Attachment1", "End")].map(|(property, name)| ("World.Ray".to_string(), property.to_string(), format!("World.{name}")));
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback: br#"{"frames":[0,0.125]}"#, camera: b"[]" }).unwrap();
+		assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
+		live
+	}
+
+	fn ray_phase(live: &mut Live, playback: &[u8]) -> Option<f32> {
+		live.push(LiveFrame { playback, ..Default::default() }).unwrap();
+		live.frame().unwrap().beams.first().map(|beam| beam.texture_offset)
+	}
+
+	#[test]
+	fn a_typed_beam_keeps_the_latest_hold_after_a_late_correction_and_rebuild() {
+		use crate::scene::typed_delta::{TypedDeltaAction, TypedDeltaFrame, TypedDeltaInstance, TypedDeltaTarget, TypedDeltaValue};
+		use rbx_dom_weak::{types::Variant, ustr};
+
+		let set = |at, property: &str, value| TypedDeltaAction::Set {
+			at, target: TypedDeltaTarget::Record(3), property: ustr(property), value: TypedDeltaValue::Float(value),
+		};
+		let instance = |record_id, class: &str, name: &str| TypedDeltaInstance {
+			record_id, parent_record: (record_id != 0).then_some(0), parent_folder: None, create_folder: None,
+			class_name: class.into(), name: name.into(), path: if record_id == 0 { name.into() } else { format!("World.{name}") },
+			properties: Vec::new(), inline_refs: Vec::new(),
+		};
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			let mut end = instance(2, "Attachment", "End");
+			end.properties.push((ustr("CFrame"), Variant::CFrame(CFrame::new(Vector3::new(8.0, 0.0, 0.0), Matrix3::identity()))));
+			let mut ray = instance(3, "Beam", "Ray");
+			ray.properties.push((ustr("TextureSpeed"), Variant::Float32(1.0)));
+			ray.properties.push((ustr("Texture"), Variant::ContentId(rbx_dom_weak::types::ContentId::from("rbxassetid://1"))));
+			ray.inline_refs = vec![(ustr("Attachment0"), 1), (ustr("Attachment1"), 2)];
+			let mut frame = TypedDeltaFrame {
+				instances: vec![instance(0, "Folder", "World"), instance(1, "Attachment", "Start"), end, ray],
+				frames: vec![0.0, 0.125], time: 0.125, ..Default::default()
+			};
+			live.push_typed_reuse(&mut frame).unwrap();
+			assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
+			for (i, (time, actions, expected)) in [
+				(0.25, vec![set(0.25, "TextureSpeed", 3.0)], 0.375),
+				(0.25, vec![set(0.25, "TextureSpeed", 2.0)], 0.25),
+				(0.375, vec![], 0.5),
+				(0.5, vec![set(0.5, "TextureSpeed", 0.0)], 0.5),
+				(0.625, vec![set(0.375, "TextureSpeed", 1.0), set(0.625, "Width1", 2.0)], 0.375),
+				(0.75, vec![set(0.5, "Width0", 3.0)], 0.375),
+				(0.875, vec![], 0.375),
+			].into_iter().enumerate() {
+				let mut frame = TypedDeltaFrame { frame: i as u32 + 1, time, frames: vec![time], actions, ..Default::default() };
+				live.push_typed_reuse(&mut frame).unwrap();
+				let beam = &live.frame().unwrap().beams[0];
+				assert_eq!(beam.texture_offset, expected, "frame {i}, fast {fast}");
+				if time >= 0.5 {
+					assert_eq!(beam.texture_speed, 0.0);
+				}
+				if time == 0.625 {
+					assert_eq!(live.forget_before_all(0.55).actions, 3);
+				}
+				assert_eq!(live.remade(), u64::from(i >= 4) + u64::from(i >= 5));
+			}
+		}
+	}
+
+	#[test]
+	fn a_beam_checkpoint_follows_the_removed_actions_file_targets() {
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
+			end("Start", 0.0), end("End", 8.0),
+			InstanceBuilder::new("Folder").with_name("Holder").with_child(InstanceBuilder::new("Beam").with_name("Ray")
+				.with_property("TextureSpeed", 1.0f32).with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1"))),
+			InstanceBuilder::new("Beam").with_name("Idle"),
+			InstanceBuilder::new("PointLight").with_name("Lamp"),
+		])]);
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Kept).with_single_doc(single);
+			let playback = br#"{"frames":[0,0.125,0.25,0.375],"actions":[
+				{"at":0.125,"target":"World.Lamp","enabled":false},
+				{"at":0.25,"target":"World.Lamp","enabled":true}
+			]}"#;
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			assert!(live.frame().unwrap().beams.is_empty());
+			assert_eq!(live.forget_before_all(0.3).actions, 1);
+			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 0);
+			let park = br#"{"frames":[0.5,0.5625,0.625],"actions":[
+				{"at":0.5,"target":"World.Holder","class":"Beam","textureOffset":0.25},
+				{"at":0.625,"target":"World.Holder.Ray","parent":"World"}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, park), None);
+			assert_eq!(live.forget_before_all(0.55).actions, 1);
+			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+			let show = br#"{"frames":[0.75],"actions":[
+				{"at":0.5625,"target":"World.Holder.Ray","set":{"Width0":2}},
+				{"at":0.75,"target":"World.Holder.Ray","set":{"Attachment0":"World.Start","Attachment1":"World.End"}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, show), Some(0.0));
+			assert_eq!(live.remade(), 1);
+		}
+	}
+
+	#[test]
+	fn a_beam_skipped_by_a_sliced_cut_needs_no_checkpoint() {
+		let mut live = scrolling_ray(true);
+		let steps = br#"{"frames":[0.25,0.375,0.5,0.625],"actions":[
+			{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":1}},
+			{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":0}}
+		]}"#;
+		assert_eq!(ray_phase(&mut live, steps), Some(0.625));
+		assert_eq!(live.forget_before(0.45).states, 0);
+		assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 0);
+		assert_eq!(live.forget_before(0.55).states, 2);
+		assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+	}
+
+	#[test]
+	fn a_beam_replays_the_waiting_step_after_a_take_ends_on_an_earlier_frame() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let rewind = br#"{"frames":[0.375,0.25],"actions":[{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}}]}"#;
+			assert_eq!(ray_phase(&mut live, rewind), Some(0.25));
+			let hold = br#"{"frames":[0.5],"actions":[{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":0}}]}"#;
+			assert_eq!(ray_phase(&mut live, hold), Some(0.5));
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.5));
+			assert_eq!(live.remade(), 2);
+		}
+	}
+
+	#[test]
+	fn a_beam_revision_can_end_at_the_same_speed() {
+		// Anew takes scans from the preceding resolution even when frame times have not changed.
+		for mut live in [scrolling_ray(true), scrolling_ray(false), ray_stream(Live::new().with_mode(super::Mode::Anew))] {
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.25],"actions":[{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":3}}]}"#), Some(0.375));
+			let revised = ray_phase(&mut live, br#"{"frames":[0.375],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":3}}
+			]}"#);
+			let held = ray_phase(&mut live, br#"{"frames":[0.5],"actions":[{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":0}}]}"#);
+			// Two eighth-second steps at 2 and 3 cycles/s. The hold contributes zero.
+			assert_eq!((revised, held), (Some(0.625), Some(0.625)));
+		}
+	}
+
+	#[test]
+	fn a_beam_width_edit_cannot_erase_trimmed_scroll() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let steps = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, steps), Some(0.125));
+			live.forget_before_all(0.45);
+			let hold = br#"{"frames":[0.625],"actions":[
+				{"at":0.5,"target":"World.Ray","set":{"Width0":2}},
+				{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":0}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, hold), Some(0.125), "fast {fast}");
+		}
+	}
+
+	#[test]
+	fn a_beam_without_an_endpoint_keeps_the_texture_at_an_offset_through_trimming() {
+		for fast in [true, false] {
+			for trim in [false, true] {
+				let mut live = scrolling_ray(fast);
+				let gap = br#"{"frames":[0.25,0.375,0.5],"actions":[
+					{"at":0.25,"target":"World.Ray","set":{"Attachment1":null,"TextureSpeed":0,"Texture":""}},
+					{"at":0.375,"target":"World.Ray","textureOffset":0.25},
+					{"at":0.5,"target":"World.Ray","set":{"TextureContent":"rbxassetid://2"}}
+				]}"#;
+				assert_eq!(ray_phase(&mut live, gap), None);
+				let next = br#"{"frames":[0.625]}"#;
+				assert_eq!(ray_phase(&mut live, next), None);
+				if trim {
+					live.forget_before_all(0.55);
+				}
+				let show = br#"{"frames":[0.75],"actions":[{"at":0.75,"target":"World.Ray","set":{"Attachment1":"World.End"}}]}"#;
+				assert_eq!(ray_phase(&mut live, show), Some(0.0), "fast {fast}, trim {trim}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_beam_offset_added_at_the_last_draw_replaces_its_phase() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.25]}"#), Some(0.125));
+			let revised = br#"{"frames":[0.375],"actions":[{"at":0.25,"target":"World.Ray","textureOffset":0.25}]}"#;
+			assert_eq!(ray_phase(&mut live, revised), Some(0.875), "fast {fast}");
+		}
+	}
+
+	#[test]
+	fn a_beam_replays_only_the_retained_steps_after_a_speed_correction() {
+		for fast in [true, false] {
+			for rebuild in [true, false] {
+				let mut live = scrolling_ray(fast);
+				let steps = br#"{"frames":[0.25,0.375,0.5],"actions":[
+					{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+					{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}},
+					{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":3}}
+				]}"#;
+				assert_eq!(ray_phase(&mut live, steps), Some(0.5625));
+				if rebuild {
+					// An unrelated later edit forces the correction below through resume.
+					let width = br#"{"frames":[0.625],"actions":[{"at":0.625,"target":"World.Ray","set":{"Width0":2}}]}"#;
+					assert_eq!(ray_phase(&mut live, width), Some(0.9375));
+					assert_eq!(live.forget_before_all(0.45).actions, 1);
+				} else {
+					// One sliced sweep cuts the speed channel before the actions are cut.
+					assert_eq!(live.forget_before(0.45).states, 1);
+				}
+				let fix = br#"{"frames":[0.75],"actions":[
+					{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":1}},
+					{"at":0.75,"target":"World.Ray","set":{"TextureSpeed":0}}
+				]}"#;
+				// The longer recording has one extra eighth at the corrected speed.
+				assert_eq!(ray_phase(&mut live, fix), Some(if rebuild { 0.4375 } else { 0.3125 }));
+				assert_eq!(live.remade(), u64::from(rebuild));
+			}
+		}
+	}
+
+	#[test]
+	fn a_parked_beam_integrates_speed_changes_across_successive_cuts() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let leave = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"Attachment1":null,"TextureSpeed":2}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}},
+				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":3}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, leave), None);
+			assert_eq!(live.forget_before_all(0.45).states, 1);
+			let revise = br#"{"frames":[0.625,0.75],"actions":[
+				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":1}},
+				{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":-2}},
+				{"at":0.75,"target":"World.Ray","set":{"TextureSpeed":0}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, revise), None);
+			assert_eq!(live.forget_before_all(0.7).states, 2);
+			let show = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.Ray","set":{"Attachment1":"World.End"}}]}"#;
+			// (2 - 0.5 + 1 - 2) / 8, held through reattachment.
+			assert_eq!(ray_phase(&mut live, show), Some(0.0625));
+		}
+	}
+
+	#[test]
+	fn a_beam_offset_survives_action_only_trimming_and_resume() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let set = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.25,"target":"World.Ray","textureOffset":0.5},
+				{"at":0.5,"target":"World.Ray","set":{"Width1":2}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, set), Some(0.75));
+			let gone = live.forget_before_all(0.35);
+			assert_eq!((gone.states, gone.actions), (0, 1));
+			let fix = br#"{"frames":[0.625],"actions":[{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":0}}]}"#;
+			assert_eq!(ray_phase(&mut live, fix), Some(0.5));
+			assert_eq!(live.remade(), 1);
+		}
+	}
+
+	#[test]
+	fn a_beam_texture_correction_can_cancel_a_scanned_offset() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let set = br#"{"frames":[0.25],"actions":[{"at":0.25,"target":"World.Ray","textureOffset":0.25}]}"#;
+			assert_eq!(ray_phase(&mut live, set), Some(0.75));
+			let fix = br#"{"frames":[0.375],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"Texture":""}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureContent":"rbxassetid://2"}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, fix), Some(0.25));
+		}
+	}
+
+	#[test]
+	fn a_beam_offset_waiting_for_a_retained_frame_survives_resume() {
+		let mut live = scrolling_ray(true);
+		let set = br#"{"frames":[0.25,0.5],"actions":[
+			{"at":0.3,"target":"World.Ray","textureOffset":0.25},
+			{"at":0.5,"target":"World.Ray","set":{"Width0":2}}
+		]}"#;
+		assert_eq!(ray_phase(&mut live, set), Some(0.75));
+		assert_eq!(live.forget_before_all(0.4).actions, 0);
+		live.anew = true;
+		assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.875));
+		assert_eq!(live.remade(), 1);
 	}
 
 	/// Single-document overlay mode (`R_OBJECT_LIVE_SINGLE_DOC`) must produce bit-identical

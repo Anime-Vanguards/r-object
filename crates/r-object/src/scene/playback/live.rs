@@ -862,17 +862,103 @@ impl LiveState {
 		self.resolved.channels.len()
 	}
 
-	/// Channel `index` forgets its states before `cut` ([`forget_channel`]). Returns the states forgotten.
-	pub(crate) fn forget_channel(&mut self, index: usize, cut: f32) -> usize {
-		self.forget_channel_mode(index, cut, false)
+	pub(crate) fn action_frame(&self, at: f32) -> f32 {
+		quantize(&self.resolved.grid, at)
 	}
 
-	pub(crate) fn forget_channel_mode(&mut self, index: usize, cut: f32, eager: bool) -> usize {
+	/// An offset between frames belongs to the next grid frame. A raw timestamp before
+	/// the cut can still be waiting for a frame outside the checkpoint.
+	pub(crate) fn offset_before_cut(&self, at: f32, cut: f32) -> bool {
+		let frame = self.action_frame(at);
+		frame < cut - FORGET_MARGIN && frame + 1e-6 < self.resolved.time
+	}
+
+	/// Compact the scroll independently of extraction. A beam can spend the entire window
+	/// without an endpoint, including before its first draw. Keep the latest frame revisable.
+	fn checkpoint_beam(&mut self, document: &Document, referent: Ref, cut: f32) {
+		let r = &mut self.resolved;
+		let Some(instance) = document.dom.get_by_ref(referent).filter(|instance| instance.class == "Beam") else { return };
+		let end = r.frames.partition_point(|&frame| frame < cut - FORGET_MARGIN && frame + 1e-6 < r.time);
+		if end == 0 || r.beam_prefixes.get(&referent).is_some_and(|scan| scan.index >= end) {
+			return;
+		}
+		// In single-document mode these may be the applied values. A channel supplies its
+		// own file value before its first event, so the fallback matters only without one.
+		let speed = props::f32(instance, "TextureSpeed", 1.0);
+		let textured = props::content(instance, &["TextureContent", "Texture"]).is_some();
+		let (prefix, _) = r.scan_beam(referent, speed, textured, None, &r.frames[..end], r.frames[end - 1]);
+		r.beam_prefixes.insert(referent, prefix);
+	}
+
+	/// A rebuild can lose offsets and switch events with the actions, even when no channel was cut.
+	pub(crate) fn checkpoint_beams<'a>(&mut self, document: &Document, overlay: Option<&FileOverlay>, dropped: impl Iterator<Item = &'a Action>, cut: f32) -> bool {
+		let mut scopes = HashSet::new();
+		let mut parents = false;
+		for action in dropped {
+			parents |= action.parent.is_some();
+			let subtree = action.texture_offset.is_some() || action.enabled.is_some();
+			if subtree || action.set.keys().any(|name| matches!(name.as_str(), "TextureSpeed" | "Texture" | "TextureContent" | "Enabled")) {
+				scopes.insert((action.target.as_str(), action.class.as_deref(), subtree || action.class.is_some()));
+			}
+		}
+		let mut beams = HashSet::new();
+		// A moved ancestor can have acquired children through earlier parent actions.
+		// Only effects with a parent track in their line can have changed world membership.
+		if parents {
+			beams.extend(self.world.keys().copied());
+		}
+		let mut stack = Vec::new();
+		for (path, class, subtree) in scopes {
+			// StateEvents::add already resolved these paths on the file, before any overlay.
+			if path.trim().is_empty() {
+				stack.extend_from_slice(&document.roots);
+			} else if let Some(targets) = self.paths.found.get(path) {
+				stack.extend_from_slice(targets);
+			} else {
+				// Retain the actions if a target is ever evicted from the file's path cache.
+				return false;
+			}
+			while let Some(referent) = stack.pop() {
+				let Some(instance) = document.dom.get_by_ref(referent) else { continue };
+				if instance.class == "Beam" && class.is_none_or(|class| props::is_a(instance, class)) {
+					beams.insert(referent);
+				}
+				if subtree {
+					let children = match overlay {
+						Some(overlay) if overlay.in_applied => overlay.file_children(document, referent),
+						_ => instance.children(),
+					};
+					stack.extend_from_slice(children);
+				}
+			}
+		}
+		for referent in beams {
+			self.checkpoint_beam(document, referent, cut);
+		}
+		true
+	}
+
+	#[cfg(test)]
+	pub(crate) fn beam_prefix_count(&self) -> usize {
+		self.resolved.beam_prefixes.len()
+	}
+
+	/// Channel `index` forgets its states before `cut` ([`forget_channel`]). Returns the states forgotten.
+	pub(crate) fn forget_channel(&mut self, document: &Document, index: usize, cut: f32) -> usize {
+		self.forget_channel_mode(document, index, cut, false)
+	}
+
+	pub(crate) fn forget_channel_mode(&mut self, document: &Document, index: usize, cut: f32, eager: bool) -> usize {
 		let floor = match (self.resolved.live.as_ref(), self.resolved.channels.get(index)) {
 			(Some(live), Some(channel)) => live.needs.lock().floor(cut, None, Some(channel.referent)),
 			_ => cut,
 		};
-		self.resolved.channels.get_mut(index).map_or(0, |channel| forget_channel(channel, floor, eager))
+		let Some(channel) = self.resolved.channels.get(index) else { return 0 };
+		let Some((forgotten, through)) = channel_cut(channel, floor, eager) else { return 0 };
+		if matches!(channel.property, "TextureSpeed" | "TextureContent") {
+			self.checkpoint_beam(document, channel.referent, floor);
+		}
+		forget_channel(&mut self.resolved.channels[index], forgotten, through, eager)
 	}
 
 	/// The playback's actions were kept as `kept` says (by their index before; [`crate::scene::live::Live::forget_before`]): the
@@ -1023,11 +1109,19 @@ impl LiveState {
 		}
 		{
 			let r = &mut self.resolved;
+			// A rewind can leave later frames on the sorted grid but outside the drawn prefix.
+			// Resolve once more to bring those frames back before taking new incremental steps.
+			let mut previous = r.grid.last().copied().unwrap_or(0.0).max(0.0);
+			if r.frames.len() != r.grid.len() || r.grid.len() < self.frames {
+				grown.anew = Some("frames beyond the last draw");
+				return Ok(grown);
+			}
 			for &frame in &frames[self.frames..] {
-				if !frame.is_finite() || frame < 0.0 || r.grid.last().is_some_and(|&last| frame < last) {
+				if !frame.is_finite() || frame < previous {
 					grown.anew = Some("a frame out of order");
 					return Ok(grown);
 				}
+				previous = frame;
 			}
 			r.grid.extend_from_slice(&frames[self.frames..]);
 			r.frames.extend_from_slice(&frames[self.frames..]);
@@ -1076,7 +1170,7 @@ impl LiveState {
 		}
 		let channels_before = self.resolved.channels.len();
 		let mut paths = Paths::with(file, std::mem::take(&mut self.paths));
-		let result = self.grow_with(playback, file, &mut paths, new_actions, &early, grafted, file_refs, touched_motion, start, &mut grown);
+		let result = self.grow_with(playback, file, &mut paths, new_actions, prev_time, &early, grafted, file_refs, touched_motion, start, &mut grown);
 		self.paths = paths.into_cache();
 		result?;
 		if grown.anew.is_some() {
@@ -1142,6 +1236,7 @@ impl LiveState {
 		file: &Document,
 		paths: &mut Paths<'_>,
 		new_actions: &[Action],
+		prev_time: f32,
 		early: &[(usize, &'static str)],
 		grafted: &[Ref],
 		file_refs: &[(Ref, &'static str)],
@@ -1215,8 +1310,25 @@ impl LiveState {
 			grown.anew = Some("an Explosion's first emit");
 			return Ok(());
 		}
-		// the timelines given events: the new ones in time order after the old ones
+		// Inspect the new events before merging. The final speed can equal the old one even
+		// when the first event in this take changes an already integrated step.
+		let mut revised: HashMap<Ref, f32> = HashMap::new();
+		let mut revise = |referent, at: f32| {
+			if at <= prev_time + 1e-6 && file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Beam") {
+				let first = revised.entry(referent).or_insert(at);
+				*first = first.min(at);
+			}
+		};
 		for (&referent, lens) in &lens {
+			let r = &self.resolved;
+			if let Some(raw) = r.out_of_world.get(&referent).map(|(raw, _)| raw).or_else(|| r.timelines.get(&referent)) {
+				for &(at, _) in &raw.enabled[lens[0]..] {
+					revise(referent, at);
+				}
+				for &(at, _) in &raw.offsets[lens[5]..] {
+					revise(referent, at);
+				}
+			}
 			self.settle_timeline(file, referent, Some(*lens), start);
 		}
 		// the channels given events: their states on from the last
@@ -1229,6 +1341,11 @@ impl LiveState {
 			let channel = &mut self.resolved.channels[index];
 			if let Some(alias) = channel.alias {
 				self.alias_of.insert((channel.referent, alias), index);
+			}
+			if matches!(channel.property, "TextureSpeed" | "TextureContent") {
+				for &(at, _) in &channel.events[channel.done..] {
+					revise(channel.referent, at);
+				}
 			}
 			extend(channel, &self.resolved.grid, fast);
 		}
@@ -1258,8 +1375,19 @@ impl LiveState {
 		grown.refs.extend(refs);
 		// what the new parentings take out of the world and back
 		if !parents.is_empty() {
-			self.parented(file, &parents, old_parents, start, !early.is_empty());
+			self.parented(file, &parents, old_parents, start, !early.is_empty(), &mut revise);
 			grown.parents.extend(parents);
+		}
+		if !revised.is_empty() {
+			if let Some(live) = self.resolved.live.as_mut() {
+				live.emitters.get_mut().revise_beams(&revised);
+			}
+			let parked = self.resolved.beams.get_mut();
+			for (referent, at) in revised {
+				if parked.get(&referent).is_some_and(|scan| at <= scan.time + 1e-6) {
+					parked.remove(&referent);
+				}
+			}
 		}
 		// the motion's new keys and new moving targets
 		self.motion(playback, file, paths, touched_motion, grown)?;
@@ -1308,7 +1436,7 @@ impl LiveState {
 	/// came in or went out ([`world_spans`]). `early`: some of them came before the last parenting's frame (of what came
 	/// in this take, [`parents_only`]): the effects under the new ones are looked at every parenting moment, as resolving
 	/// looks at them.
-	fn parented(&mut self, file: &Document, parents: &[usize], old: usize, start: f32, early: bool) {
+	fn parented(&mut self, file: &Document, parents: &[usize], old: usize, start: f32, early: bool, revise: &mut impl FnMut(Ref, f32)) {
 		// the effects under what the playback parents for the first time
 		let mut whole: Vec<Ref> = Vec::new();
 		for index in old..self.resolved.parents.len() {
@@ -1352,6 +1480,7 @@ impl LiveState {
 			self.last_parent = self.last_parent.max(last);
 		}
 		for (effect, changes) in changed {
+			revise(effect, changes[0].0);
 			self.world.insert(effect, changes.last().is_some_and(|&(_, inside)| inside));
 			let r = &mut self.resolved;
 			match r.out_of_world.get_mut(&effect) {
@@ -1371,6 +1500,7 @@ impl LiveState {
 		let mut seen: HashSet<Ref> = HashSet::new();
 		whole.retain(|&effect| seen.insert(effect));
 		for effect in whole {
+			revise(effect, start);
 			let r = &mut self.resolved;
 			let raw = match r.out_of_world.remove(&effect) {
 				Some((raw, _)) => raw,
@@ -2338,31 +2468,38 @@ pub(super) fn forget_track(track: &mut Track, cut: f32, eager: bool) -> usize {
 	forgotten
 }
 
-/// Forgets a channel's states before its last one before `cut` ([`FORGET_MARGIN`]), and its events up to that state's made
+/// Plans the cut of a channel's states before its last one before `cut` ([`FORGET_MARGIN`]), and its events up to that state's made
 /// one set of its value at its moment (what [`Channel::finalize`] works out again on from there), when they are at least half
 /// as many as those kept: its value at `cut` and after is what it was. A keyframe tween's channel, or one a tween plays,
-/// keeps all. Returns the states forgotten.
-pub(super) fn forget_channel(channel: &mut Channel, cut: f32, eager: bool) -> usize {
+/// keeps all. Returns the counts of states and events to replace.
+fn channel_cut(channel: &Channel, cut: f32, eager: bool) -> Option<(usize, usize)> {
 	if channel.keyframes.is_some() || channel.tweens {
-		return 0;
+		return None;
 	}
 	let before = channel.states.partition_point(|(at, _)| *at < cut - FORGET_MARGIN);
 	if before < 2 {
-		return 0;
+		return None;
 	}
 	let forgotten = before - 1;
 	if !eager && forgotten * 2 < channel.states.len() - forgotten {
-		return 0;
+		return None;
 	}
-	let (at, ChannelState::Value { json: Some(value), .. }) = &channel.states[forgotten] else {
-		return 0;
+	let (at, ChannelState::Value { json: Some(_), .. }) = &channel.states[forgotten] else {
+		return None;
 	};
-	let (at, value) = (*at, value.clone());
+	let at = *at;
 	let done = channel.done.min(channel.events.len());
 	let through = channel.events[..done].partition_point(|(time, _)| *time <= at + 1e-6);
 	if through == 0 || !channel.events[..through].windows(2).all(|pair| pair[0].0 <= pair[1].0) || channel.events[..through].iter().any(|(_, event)| matches!(event, Event::Tween(_))) {
-		return 0;
+		return None;
 	}
+	Some((forgotten, through))
+}
+
+fn forget_channel(channel: &mut Channel, forgotten: usize, through: usize, eager: bool) -> usize {
+	let (at, ChannelState::Value { json: Some(value), .. }) = &channel.states[forgotten] else { unreachable!() };
+	let (at, value) = (*at, value.clone());
+	let done = channel.done.min(channel.events.len());
 	channel.states.drain(..forgotten);
 	channel.events.splice(..through, [(at, Event::Set(value))]).for_each(drop);
 	channel.done = done - through + 1;

@@ -223,17 +223,24 @@ impl LiveEmitters {
 		}
 	}
 
-	/// Its emitters' Rate scans and its beams' scans, for a resolution made anew ([`super::Scans`]).
-	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64, u64), RateScan>, beams: &mut HashMap<Ref, BeamScan>, trails: &mut HashMap<Ref, TrailScan>) {
+	/// Drop revised scans before alignment can park one or the steady path can consume one.
+	pub(super) fn revise_beams(&mut self, revised: &HashMap<Ref, f32>) {
+		for slot in &mut self.beams {
+			if let Some(&at) = revised.get(&slot.referent)
+				&& slot.scan.is_some_and(|scan| at <= scan.time + 1e-6)
+			{
+				slot.scan = None;
+				slot.steady = None;
+			}
+		}
+	}
+
+	/// Its emitters' Rate scans and its trails' scans, for a resolution made anew ([`super::Scans`]).
+	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64, u64), RateScan>, trails: &mut HashMap<Ref, TrailScan>) {
 		for slot in self.slots {
 			if let (Some(referent), Some(mut rate)) = (slot.referent, slot.kept.rate) {
 				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
 				scans.insert((referent, slot.seed, path_key(&slot.path)), rate);
-			}
-		}
-		for slot in self.beams {
-			if let Some(scan) = slot.scan {
-				beams.insert(slot.referent, scan);
 			}
 		}
 		for slot in self.trails {
