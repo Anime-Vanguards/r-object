@@ -601,11 +601,15 @@ fn world_spans(document: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], start: f
 	let in_world = |referent: Ref, time: f32| -> bool {
 		let mut current = referent;
 		for _ in 0..4096 {
-			if document.roots.contains(&current) {
+			if document.roots.contains(&current) && document.root_stands(current, |referent| parent_at(referent, time)) {
 				return true;
 			}
 			current = parent_at(current, time);
-			if current.is_none() {
+			// (nil, or a GUI above: nothing in the world)
+			let Some(holder) = document.dom.get_by_ref(current) else {
+				return false;
+			};
+			if super::extract::walk_stops(document, current, holder.class.as_str()) {
 				return false;
 			}
 		}

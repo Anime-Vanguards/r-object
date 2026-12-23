@@ -45,7 +45,7 @@ use super::super::load::Document;
 use super::super::particles::{NumberKeys, ParticleEmitter};
 use super::super::playback::Changes;
 use super::super::{Light, LivePartEdit, LiveSceneEdits, MaterialVariant, Part, Scene, SceneLiveEdits, props};
-use super::{FastMap, FastSet, MAX_HIGHLIGHTS, UNFITTED, adorned_parts, environment, read_highlight, read_material_service, walk_one, without_material_service};
+use super::{FastMap, FastSet, MAX_HIGHLIGHTS, UNFITTED, adorned_parts, environment, read_highlight, read_material_service, walk_one, walk_stops, without_material_service};
 
 fn next_walk_id() -> u64 {
 	static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -351,7 +351,7 @@ impl KeptWalk {
 		walk.bases[WARNINGS] = document.notes.len() as u32;
 		let mut context = Context::new();
 		let mut order = Vec::new();
-		for &root in &document.roots {
+		for &root in &document.held_roots() {
 			walk_order(document, root, 0, &mut order);
 		}
 		let mut block = Vec::with_capacity(order.len());
@@ -2029,13 +2029,15 @@ impl KeptWalk {
 	/// that the walk holds, else after its parent; `None` when the walk does not meet it (out of the roots, or in a GUI).
 	fn place(&self, document: &Document, referent: Ref) -> Option<(usize, u32)> {
 		let instance = document.dom.get_by_ref(referent)?;
-		if let Some(position) = document.roots.iter().position(|&root| root == referent) {
-			let before = document.roots[..position].iter().rev().find_map(|&root| self.index(root));
+		if let Some(position) = document.roots.iter().position(|&root| root == referent)
+			&& document.holds_root(referent)
+		{
+			let before = document.roots[..position].iter().rev().filter(|&&root| document.holds_root(root)).find_map(|&root| self.index(root));
 			return Some((before.map_or(0, |index| self.block_end(index)), 0));
 		}
 		let parent = instance.parent();
 		let parent_index = self.index(parent)?;
-		if document.dom.get_by_ref(parent).is_some_and(|parent| props::class_is_a(parent.class.as_str(), "LayerCollector")) {
+		if document.dom.get_by_ref(parent).is_some_and(|holder| walk_stops(document, parent, holder.class.as_str())) {
 			return None;
 		}
 		let siblings = document.dom.get_by_ref(parent)?.children();
@@ -2639,7 +2641,7 @@ impl KeptWalk {
 }
 
 /// The instances at and under `referent` in the walk's order, each with its depth (`depth` its own), not into a GUI
-/// ([`super::walk_order`]).
+/// or a ViewportFrame ([`super::walk_order`]).
 fn walk_order(document: &Document, referent: Ref, depth: u32, order: &mut Vec<(Ref, u32)>) {
 	let mut stack = vec![(referent, depth)];
 	while let Some((referent, depth)) = stack.pop() {
@@ -2647,7 +2649,7 @@ fn walk_order(document: &Document, referent: Ref, depth: u32, order: &mut Vec<(R
 			continue;
 		};
 		order.push((referent, depth));
-		if props::class_is_a(instance.class.as_str(), "LayerCollector") {
+		if walk_stops(document, referent, instance.class.as_str()) {
 			continue;
 		}
 		stack.extend(instance.children().iter().rev().map(|&child| (child, depth + 1)));

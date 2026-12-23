@@ -911,7 +911,7 @@ impl Analysis {
 				_ => None,
 			})
 			.collect();
-		let mut stack: Vec<rbx_dom_weak::types::Ref> = document.roots.clone();
+		let mut stack: Vec<rbx_dom_weak::types::Ref> = document.held_roots();
 		while let Some(referent) = stack.pop() {
 			let Some(instance) = document.dom.get_by_ref(referent) else { continue };
 			stack.extend(instance.children().iter().copied());

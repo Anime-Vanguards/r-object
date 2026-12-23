@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use rbx_dom_weak::types::{ContentType, Ref, Variant, VariantType};
@@ -19,6 +19,9 @@ pub struct Document {
 	/// The instances whose subtrees are drawn: a model's top-level instances, a place's Workspace
 	/// children (without Terrain and the Camera), or the `select`ed instance.
 	pub roots: Vec<Ref>,
+	/// Where each root not at the file's root stood when read or selected (a place's Workspace children and
+	/// adornments, a selection), for [`Document::holds_root`].
+	homes: Arc<HashMap<Ref, Ref>>,
 	/// A place's StarterGui LayerCollectors, which a client copies into its player's PlayerGui once its
 	/// character spawns and draws as its ScreenGuis ([`Document::starter_guis`]); none for a model, a
 	/// `select`ed instance, or a place whose Players do not load characters.
@@ -460,6 +463,7 @@ impl Document {
 			None => root.children().to_vec(),
 		};
 		let mut roots: Vec<Ref> = roots;
+		let mut homes: HashMap<Ref, Ref> = workspace.map(|workspace| roots.iter().map(|&root| (root, workspace)).collect()).unwrap_or_default();
 		if is_place {
 			let services = dom.root().children().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|service| ADORNING_SERVICES.contains(&service.class.as_str())));
 			let mut stack: Vec<Ref> = services.collect();
@@ -467,12 +471,13 @@ impl Document {
 				let adorns = instance.class == "Highlight" || super::adornments::is_drawn_class(instance.class.as_str()) && drawn_from_gui(&dom, instance);
 				if adorns && super::props::reference(instance, "Adornee").is_some() {
 					roots.push(instance.referent());
+					homes.insert(instance.referent(), instance.parent());
 				} else {
 					stack.extend(instance.children().iter().rev().copied());
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), play: false, scripted: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), play: false, scripted: false, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -612,7 +617,7 @@ impl Document {
 				queue.extend(instance.children().iter().copied());
 			}
 		}
-		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, scripted: self.scripted, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom, salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), play: self.play, scripted: self.scripted, relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Gives the document a Lighting for a playback to change, in place of its own: a copy of
@@ -729,6 +734,46 @@ impl Document {
 		}
 	}
 
+	/// Whether root `referent` is walked from the roots where it stands now. A playback can take a root out of
+	/// the world (a place's Workspace child parented away, any root parented to nil), park it under a GUI, which
+	/// draws nothing in the world (a game hides its map in a ViewportFrame), or move it under another root, whose
+	/// walk then meets it.
+	pub(crate) fn holds_root(&self, referent: Ref) -> bool {
+		self.root_stands(referent, |referent| self.dom.get_by_ref(referent).map_or_else(Ref::none, |instance| instance.parent()))
+	}
+
+	/// [`Document::holds_root`], with each instance's parent from `parent_of` (a moment of a playback).
+	pub(crate) fn root_stands(&self, referent: Ref, parent_of: impl Fn(Ref) -> Ref) -> bool {
+		let home = self.homes.get(&referent).copied().unwrap_or_else(|| self.dom.root_ref());
+		let mut current = parent_of(referent);
+		if current == home {
+			return true;
+		}
+		let workspace_child = self.is_place && self.dom.get_by_ref(home).is_some_and(|home| home.class == "Workspace");
+		for _ in 0..4096 {
+			// (nil: out of the world)
+			let Some(holder) = self.dom.get_by_ref(current) else {
+				return false;
+			};
+			if current == home {
+				return true;
+			}
+			if current == self.dom.root_ref() {
+				return !workspace_child;
+			}
+			if self.roots.contains(&current) || super::extract::walk_stops(self, current, holder.class.as_str()) {
+				return false;
+			}
+			current = parent_of(current);
+		}
+		false
+	}
+
+	/// The roots walked now ([`Document::holds_root`]).
+	pub(crate) fn held_roots(&self) -> Vec<Ref> {
+		self.roots.iter().copied().filter(|&root| self.holds_root(root)).collect()
+	}
+
 	/// Restricts drawing to one instance, found by a dotted path of names from the file's root
 	/// (`Workspace.Map.House`, or `House.Door` in a model). A segment holding dots can be quoted:
 	/// `Folder["Item.Name"]`.
@@ -747,6 +792,8 @@ impl Document {
 			}
 		}
 		self.roots = vec![current];
+		let parent = self.dom.get_by_ref(current).map_or_else(Ref::none, |instance| instance.parent());
+		self.homes = Arc::new(HashMap::from([(current, parent)]));
 		self.starter_guis.clear();
 		Ok(())
 	}

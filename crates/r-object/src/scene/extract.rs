@@ -64,7 +64,7 @@ const FORCEFIELD: u32 = 1584;
 const UNFITTED: &str = " (layered clothing item, unfitted)";
 
 pub fn extract(document: &Document) -> Scene {
-	noted(document, extract_roots(document, &document.roots))
+	noted(document, extract_roots(document, &document.held_roots()))
 }
 
 /// A scene of the whole document with what reading its file left out ([`Document::notes`]) ahead of
@@ -100,7 +100,7 @@ fn noted(document: &Document, mut scene: Scene) -> Scene {
 	// what can hide a name tag: the parts a ray hits, read once for all of them; and whom the tags are
 	// drawn for: the local player a recording names, its character as the document holds it at this moment
 	if scene.guis.iter().any(|gui| matches!(gui.kind, super::guis::GuiKind::NameTag(_))) {
-		let occluders = Arc::new(super::guis::occluders(document, &document.roots));
+		let occluders = Arc::new(super::guis::occluders(document, &document.held_roots()));
 		let viewer = super::guis::viewer(document).map(Arc::new);
 		for gui in &mut scene.guis {
 			super::guis::tag_team(document, gui, &mut scene.warnings);
@@ -165,6 +165,8 @@ struct FrameChanges {
 	leaves: FastMap<Ref, Signature>,
 	/// Containers whose Name or Parent changed this frame (invalidates cached ancestor paths).
 	dirty_ancestors: FastSet<Ref>,
+	/// The moment reparents something.
+	reparented: bool,
 	/// Parents that gained or lost a Humanoid this frame.
 	extra_humanoid_parents: FastSet<Ref>,
 	/// Leaf parts that had a child reparented into them this frame (must walk children normally).
@@ -295,6 +297,7 @@ impl RootReuse {
 			dirty_ancestors: Default::default(),
 			extra_humanoid_parents: Default::default(),
 			non_leaf: Default::default(),
+			reparented: false,
 			joints_hold: self.joints.hold(undo.changes()),
 		};
 		for change in undo.changes() {
@@ -315,6 +318,7 @@ impl RootReuse {
 					}
 				}
 				super::playback::Change::Parent(referent, old) => {
+					out.reparented = true;
 					let new = document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
 					if self.unit_of.contains_key(&referent) || self.unit_of.contains_key(&old) || self.unit_of.contains_key(&new) {
 						let entry = (referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new)));
@@ -443,8 +447,7 @@ fn expand(document: &Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &F
 			units.push(Unit::Tree { root: referent, kept: false });
 			return;
 		}
-	} else if props::class_is_a(class, "LayerCollector") {
-		// (a GUI's walk stops at it)
+	} else if walk_stops(document, referent, class) {
 		units.push(Unit::Tree { root: referent, kept: false });
 		return;
 	}
@@ -511,7 +514,7 @@ fn walk_order_skipping_leaves(document: &Document, root: Ref, leaf_parts: &FastM
 			continue;
 		};
 		out.push(referent);
-		if props::class_is_a(instance.class.as_str(), "LayerCollector") {
+		if walk_stops(document, referent, instance.class.as_str()) {
 			continue;
 		}
 		if leaf_parts.contains_key(&referent) && !non_leaf.contains(&referent) {
@@ -572,7 +575,22 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let mut order = Vec::new();
 	let mut spans: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
 	let units: &[Unit] = reuse.as_deref().map_or(&fallback_units, |reuse| &reuse.units);
+	// (a stretch is where the file has it: once the moment reparents anything, one now out of the world is left
+	// out, and one that a whole stretch above it now walks through)
+	let moved: Option<(FastSet<Ref>, FastSet<Ref>)> = changes.as_ref().is_some_and(|changes| changes.reparented).then(|| {
+		let trees = units.iter().filter_map(|unit| match *unit {
+			Unit::Tree { root, .. } => Some(root),
+			Unit::One(_) => None,
+		});
+		(document.roots.iter().copied().collect(), trees.collect())
+	});
 	for (index, &unit) in units.iter().enumerate() {
+		if let Some((roots, trees)) = &moved
+			&& let Unit::One(referent) | Unit::Tree { root: referent, .. } = unit
+			&& !stands(document, referent, roots, trees)
+		{
+			continue;
+		}
 		// a kept stretch's entries as its last walk left them, while the moment changes in it what that
 		// walk's did
 		let kept = reuse
@@ -878,8 +896,38 @@ fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap
 	scene.lineage = if crate::par::spread(named.len(), 1024) { named.into_par_iter().map(lineage).collect() } else { named.into_iter().map(lineage).collect() };
 }
 
+/// Whether the world's walk goes no further into `referent`: a GUI holds no world geometry. Parts and emitters under a
+/// ScreenGui, a Frame or a ViewportFrame that stands in Workspace draw nothing in the world (Studio 0.751 play test,
+/// Scene Analysis passes); only a ViewportFrame draws its content, into its own frame. A game parks its map under one
+/// to take it out of the world. A model file that is only a GUI object still shows what is in it.
+pub(crate) fn walk_stops(document: &Document, referent: Ref, class: &str) -> bool {
+	props::class_is_a(class, "LayerCollector") || (props::class_is_a(class, "GuiObject") && (document.is_place || document.roots != [referent]))
+}
+
+/// Whether a stretch at `referent` is walked now that the moment moved instances: it stands in the world, under
+/// a root walked from where it is ([`Document::holds_root`]) and no GUI, and no whole stretch above it (`trees`,
+/// their roots) walks through it.
+fn stands(document: &Document, referent: Ref, roots: &FastSet<Ref>, trees: &FastSet<Ref>) -> bool {
+	let mut current = referent;
+	let mut held = false;
+	for _ in 0..4096 {
+		held = held || roots.contains(&current) && document.holds_root(current);
+		let Some(parent) = document.dom.get_by_ref(current).map(|instance| instance.parent()) else {
+			return false;
+		};
+		let Some(holder) = document.dom.get_by_ref(parent) else {
+			break;
+		};
+		if trees.contains(&parent) || walk_stops(document, parent, holder.class.as_str()) {
+			return false;
+		}
+		current = parent;
+	}
+	held
+}
+
 /// The instances at or under `roots` in the order a walk through them meets them: depth first, each
-/// instance before its children in their order, a GUI tree's root without what is under it.
+/// instance before its children in their order, a GUI's root without what is under it ([`walk_stops`]).
 fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
 	let mut order = Vec::new();
 	let mut stack: Vec<Ref> = roots.iter().rev().copied().collect();
@@ -888,7 +936,7 @@ fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
 			continue;
 		};
 		order.push(referent);
-		if props::class_is_a(instance.class.as_str(), "LayerCollector") {
+		if walk_stops(document, referent, instance.class.as_str()) {
 			continue;
 		}
 		stack.extend(instance.children().iter().rev().copied());
@@ -1592,6 +1640,86 @@ mod tests {
 		dom.insert(root, InstanceBuilder::new("Part"));
 		let model = super::super::load::Document::new(dom);
 		assert!(!model.is_place && super::extract(&model).materials.use_2022 && super::materials(&model).use_2022, "a model keeps the 2022 materials");
+	}
+
+	/// Only a ViewportFrame draws what it holds: a GUI object in the world (a game parks its map under a ViewportFrame
+	/// in Workspace to take it out of the world) adds nothing to the world, whether it starts that way or a playback
+	/// moves the map there, while a model file that is just a ViewportFrame shows what is in it.
+	#[test]
+	fn a_viewport_frames_content_is_not_in_the_world() {
+		let names = |scene: &super::Scene| scene.parts.iter().map(|part| part.path.clone()).collect::<Vec<_>>();
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name);
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		dom.insert(workspace, part("Shown"));
+		let frame = InstanceBuilder::new("ViewportFrame").with_child(part("Held")).with_child(InstanceBuilder::new("Folder").with_child(part("Deeper")));
+		dom.insert(workspace, frame);
+		dom.insert(workspace, InstanceBuilder::new("Frame").with_child(part("InAFrame")));
+		assert_eq!(names(&super::extract(&super::super::load::Document::new(dom))), ["Workspace.Shown"]);
+
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		dom.insert(root, InstanceBuilder::new("ViewportFrame").with_child(part("Held")));
+		assert_eq!(names(&super::extract(&super::super::load::Document::new(dom))), ["ViewportFrame.Held"]);
+
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		dom.insert(root, part("Map"));
+		dom.insert(root, InstanceBuilder::new("ViewportFrame").with_name("Stash"));
+		let mut document = super::super::load::Document::new(dom);
+		let json = serde_json::json!({"time": 1.0, "actions": [{"at": 0.5, "parent": "Stash", "target": "Map"}]});
+		let playback: super::super::playback::Playback = serde_json::from_value(json).expect("a playback");
+		assert_eq!(names(&super::extract(&document)), ["Map"]);
+		let undo = playback.resolve(&document).expect("resolved").apply_state(&mut document).expect("its state");
+		assert_eq!(names(&super::extract(&document)), Vec::<String>::new());
+		undo.restore(&mut document);
+		assert_eq!(names(&super::extract(&document)), ["Map"]);
+	}
+
+	/// A place's Workspace children a playback takes away (to ReplicatedStorage, to nil) or parks under a GUI draw
+	/// nothing, and one moved into another stays drawn once; in frames that keep a walk's stretches too.
+	#[test]
+	fn a_playback_takes_a_places_roots_out_of_the_world() {
+		use super::{RootReuse, extract_reusing};
+		let names = |scene: &super::Scene| {
+			let mut names: Vec<_> = scene.parts.iter().map(|part| part.path.clone()).collect();
+			names.sort();
+			names
+		};
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name);
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		for name in ["Stored", "Nilled", "Parked", "Moved", "Still", "Carrier", "Riding"] {
+			dom.insert(workspace, part(name));
+		}
+		dom.insert(workspace, InstanceBuilder::new("Folder").with_name("Holder"));
+		dom.insert(workspace, InstanceBuilder::new("ViewportFrame").with_name("Stash"));
+		dom.insert(root, InstanceBuilder::new("ReplicatedStorage"));
+		let mut document = super::super::load::Document::new(dom);
+		let json = serde_json::json!({"time": 1.0, "actions": [
+			{"at": 0.5, "parent": "ReplicatedStorage", "target": "Workspace.Stored"},
+			{"at": 0.5, "parent": "", "target": "Workspace.Nilled"},
+			{"at": 0.5, "parent": "Workspace.Stash", "target": "Workspace.Parked"},
+			{"at": 0.5, "parent": "Workspace.Holder", "target": "Workspace.Moved"},
+			{"at": 0.5, "parent": "Workspace.Carrier", "target": "Workspace.Riding"},
+		]});
+		let playback: super::super::playback::Playback = serde_json::from_value(json).expect("a playback");
+		let resolved = playback.resolve(&document).expect("resolved");
+		let before = ["Workspace.Carrier", "Workspace.Moved", "Workspace.Nilled", "Workspace.Parked", "Workspace.Riding", "Workspace.Still", "Workspace.Stored"];
+		assert_eq!(names(&super::extract(&document)), before);
+		let mut reuse = RootReuse::new(&document, &resolved.touched());
+		let undo = resolved.apply_state(&mut document).expect("its state");
+		let after = ["Workspace.Carrier", "Workspace.Carrier.Riding", "Workspace.Holder.Moved", "Workspace.Still"];
+		assert_eq!(names(&super::extract(&document)), after);
+		assert_eq!(names(&extract_reusing(&document, &mut reuse, &undo)), after);
+		undo.restore(&mut document);
+		assert_eq!(names(&super::extract(&document)), before);
+		// a second frame takes the kept stretches
+		let undo = resolved.apply_state(&mut document).expect("its state");
+		assert_eq!(names(&extract_reusing(&document, &mut reuse, &undo)), after);
+		undo.restore(&mut document);
 	}
 
 	#[test]
