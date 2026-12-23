@@ -758,10 +758,14 @@ fn shaded(class: &str) {
 			wall(&mut model, 0.0);
 		}
 		// (a little off the axis: a cone and a pyramid show their sides there)
-		bright(view(&studio, &lit(model, |environment| environment.ambient = Vec3::splat(light)), FRONT).studs(0.3, 0.3))
+		view(&studio, &lit(model, |environment| environment.ambient = Vec3::splat(light)), FRONT).studs(0.3, 0.3)
 	};
 	// (in the dark, in the light, behind a wall in the light)
-	let drawn = |shading: Option<u32>, on_top: bool| (shown(shading, on_top, false, 0.0), shown(shading, on_top, false, 0.5), shown(shading, on_top, true, 0.5));
+	let samples = |shading: Option<u32>, on_top: bool| [shown(shading, on_top, false, 0.0), shown(shading, on_top, false, 0.5), shown(shading, on_top, true, 0.5)];
+	let drawn = |shading, on_top| {
+		let [dark, light, behind] = samples(shading, on_top).map(bright);
+		(dark, light, behind)
+	};
 	assert_eq!(drawn(None, false), (true, true, false), "the default: unlit and occluded");
 	assert_eq!(drawn(Some(0), false), (true, true, false), "Default");
 	assert_eq!(drawn(Some(1), false), (false, true, false), "Shaded: lit and occluded");
@@ -770,7 +774,8 @@ fn shaded(class: &str) {
 	assert_eq!(drawn(Some(4), false), (true, true, true), "AlwaysOnTop: unlit, on top");
 	assert_eq!(drawn(Some(0), true), (true, true, true), "the legacy property on a Default one");
 	for shading in 1..=4 {
-		assert_eq!(drawn(Some(shading), true), drawn(Some(shading), false), "the legacy property does nothing with Shading {shading}");
+		// A brighter XRay or AlwaysOnTop pixel can still clear the same visibility threshold.
+		assert_eq!(samples(Some(shading), true), samples(Some(shading), false), "the legacy property does nothing with Shading {shading}");
 	}
 }
 

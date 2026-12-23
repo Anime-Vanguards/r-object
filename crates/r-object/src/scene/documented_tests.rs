@@ -385,6 +385,31 @@ fn shading_and_always_on_top_pick_how_a_handle_is_drawn() {
 	assert!(drawn(false, 0, 2).1 < drawn(false, 0, 4).1, "XRay under AlwaysOnTop");
 }
 
+/// BoxHandleAdornment.Shading: "The legacy HandleAdornment.AlwaysOnTop property only takes effect while Shading is Default".
+/// The same rule applies to SphereHandleAdornment.Shading, ConeHandleAdornment.Shading, CylinderHandleAdornment.Shading
+/// and PyramidHandleAdornment.Shading. Check the colour sent to the renderer even when both handles show through a wall.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BoxHandleAdornment#Shading (998990ac)
+#[test]
+fn legacy_always_on_top_only_brightens_handles_with_default_shading() {
+	use rbx_dom_weak::types::Color3;
+
+	for class in ["BoxHandleAdornment", "SphereHandleAdornment", "ConeHandleAdornment", "CylinderHandleAdornment", "PyramidHandleAdornment"] {
+		let color = |shading: u32, on_top: bool| {
+			let handle = InstanceBuilder::new(class)
+				.with_property("Color3", Color3::new(0.25, 0.125, 0.375))
+				.with_property("Shading", Enum::from_u32(shading))
+				.with_property("AlwaysOnTop", on_top)
+				.with_property("ZIndex", 3i32);
+			adorning(handle)[0].color
+		};
+		// The default gets brighter in both Studio takes of 3d-draw/audit-adornments/2026-12-18-212044-2ad372.
+		assert!(color(0, true).x > color(0, false).x, "{class} Default");
+		for shading in 1..=4 {
+			assert_eq!(color(shading, true), color(shading, false), "{class} Shading {shading}");
+		}
+	}
+}
+
 /// WireframeHandleAdornment: AddLine "adds a line to the wireframe adornment from a starting point to an ending point, both defined as
 /// a Vector3 relative to the center of the Adornee"; Thickness: "the thickness of the wireframe adornment's lines in pixels"; Color3,
 /// Thickness and Transparency "only affect subsequent draws and do not update lines already drawn"; Scale: "a scale of

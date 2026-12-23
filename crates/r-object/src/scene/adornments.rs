@@ -37,7 +37,7 @@ const DRAWN: [&str; 15] = [
 	"WireframeHandleAdornment",
 ];
 
-/// An AlwaysOnTop handle adornment, and a SelectionSphere's outline, draw four times as bright (they bloom). A SelectionSphere of the
+/// A Default handle with AlwaysOnTop and a SelectionSphere's outline draw four times as bright (they bloom). A SelectionSphere of the
 /// default Color3 (13, 105, 172) reads 9 / 202 / 243, green and blue 3.94 and 4.0 times the unlit level through the tone curve,
 /// and drawn at 4 times the radiance the AlwaysOnTop handles' cores and the glow they cast on their blocks match too: of the
 /// 19 adornment cases of the recording (3d-draw/audit-adornments/2026-12-18-144153-efd1e4, and an unmodified Studio's Edit takes
@@ -132,16 +132,20 @@ pub struct Adorned {
 /// The order of what XRay and XRayShaded draw: over the world, below every AlwaysOnTop.
 const XRAY: i32 = -1;
 
-/// The piece's ZIndex, Shading and AlwaysOnTop as the docs of HandleAdornment and AdornShading have them.
-fn shown(instance: &Instance) -> Adorned {
+/// The draw pass and colour multiplier. Only Default shading honours the legacy AlwaysOnTop flag.
+/// ZIndex -1 cancels its draw order but leaves its brightness alone.
+fn shown(instance: &Instance) -> (Adorned, f32) {
 	let z_index = props::i32(instance, "ZIndex", -1).min(10);
-	match props::enum_value(instance, "Shading", 0) {
-		0 => Adorned { on_top: (props::bool(instance, "AlwaysOnTop", false) && z_index >= 0).then_some(z_index), ..Default::default() },
+	let shading = props::enum_value(instance, "Shading", 0);
+	let legacy_on_top = shading == 0 && props::bool(instance, "AlwaysOnTop", false);
+	let adorned = match shading {
+		0 => Adorned { on_top: (legacy_on_top && z_index >= 0).then_some(z_index), ..Default::default() },
 		1 => Adorned { lit: true, ..Default::default() },
 		2 => Adorned { on_top: Some(XRAY), ..Default::default() },
 		3 => Adorned { lit: true, on_top: Some(XRAY), ..Default::default() },
 		_ => Adorned { on_top: Some(z_index.max(0)), ..Default::default() },
-	}
+	};
+	(adorned, if legacy_on_top { BRIGHT } else { 1.0 })
 }
 
 /// GuiBase3d.Visible hides an adornment and those below it.
@@ -483,9 +487,8 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		_ => {
 			let shift = props::vec3(instance, "SizeRelativeOffset", Vec3::ZERO) * size * 0.5;
 			let at = frame * Affine3A::from_translation(shift) * props::cframe(instance, "CFrame").unwrap_or(Affine3A::IDENTITY);
-			let bright = if props::bool(instance, "AlwaysOnTop", false) { BRIGHT } else { 1.0 };
-			pieces.adorned = shown(instance);
-			let bright = if pieces.adorned.lit { 1.0 } else { bright };
+			let (adorned, bright) = shown(instance);
+			pieces.adorned = adorned;
 			match class {
 				"BoxHandleAdornment" => pieces.piece(at, props::vec3(instance, "Size", Vec3::ONE), Geometry::Block, color, transparency, bright),
 				"SphereHandleAdornment" => {
