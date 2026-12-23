@@ -1438,13 +1438,21 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 /// tools/parity/probes/loopback/material_variant_twins_place.luau).
 fn add_material_variant(document: &Document, instance: &Instance, materials: &mut Materials) {
 	let variant = read_material_variant(instance);
+	let same = |other: &MaterialVariant| other.name == variant.name && other.base_material == variant.base_material;
+	let mut earlier = materials.variants.iter().position(same);
+	if earlier.is_some() {
+		// The winning variant owns all three faces, including those without a detail.
+		let details = [0, 1, 2].map(|face| super::terrain::detail_name(&variant.name, face));
+		materials.variants.retain(|other| other.base_material != variant.base_material || !details.contains(&other.name));
+		earlier = materials.variants.iter().position(same);
+	}
 	for detail in instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "TerrainDetail") {
 		let name = super::terrain::detail_name(&variant.name, props::enum_value(detail, "Face", 1));
 		if !materials.variants.iter().any(|other| other.name == name && other.base_material == variant.base_material) {
 			materials.variants.push(MaterialVariant { name, base_material: variant.base_material, ..read_material_variant(detail) });
 		}
 	}
-	match materials.variants.iter().position(|other| other.name == variant.name && other.base_material == variant.base_material) {
+	match earlier {
 		Some(earlier) => materials.variants[earlier] = variant,
 		None => materials.variants.push(variant),
 	}

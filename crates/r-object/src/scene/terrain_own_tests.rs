@@ -171,6 +171,37 @@ fn default_slots_show_their_materials() {
 	assert!(solid(&scene).iter().all(|(p, color)| near(*color, if p.x < 20.0 { [102, 108, 111] } else { [190, 90, 60] })));
 }
 
+/// Each variant brings its own face details. An earlier variant cannot supply a missing face,
+/// even if both have the same name and base material.
+#[test]
+fn replacing_a_variant_replaces_its_terrain_details() {
+	use rbx_dom_weak::types::Enum;
+
+	let variant = |base| InstanceBuilder::new("MaterialVariant").with_name("Stone").with_property("BaseMaterial", Enum::from_u32(base));
+	let detail = |face, tile: f32| InstanceBuilder::new("TerrainDetail").with_property("Face", Enum::from_u32(face)).with_property("StudsPerTile", tile);
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::splat(2), IVec3::splat(5), full(40));
+	voxels.slots.push(SlotEntry { slot: 40, base: 896, color: [90, 110, 150], cleared: false, variant: "Stone".into() });
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	dom.insert(root, InstanceBuilder::new("Terrain").with_name("Terrain").with_property(VOXELS, Variant::BinaryString(voxels.encode().into())));
+	let service = dom.insert(root, InstanceBuilder::new("MaterialService"));
+	dom.insert(service, variant(896).with_child(detail(0, 2.0)).with_child(detail(1, 3.0)));
+	dom.insert(service, variant(1296).with_child(detail(1, 7.0)));
+	dom.insert(service, variant(896).with_child(detail(0, 5.0)).with_child(detail(0, 6.0)));
+	let document = Document::new(dom);
+	let scene = extract(&document);
+	let top = detail_name("Stone", 0);
+	let side = detail_name("Stone", 1);
+	for materials in [&scene.materials, &crate::scene::extract::materials(&document)] {
+		assert_eq!(materials.variant(896, &top).unwrap().studs_per_tile, 5.0);
+		assert!(materials.variant(896, &side).is_none());
+		assert_eq!(materials.variant(1296, &side).unwrap().studs_per_tile, 7.0);
+	}
+	let parts: Vec<_> = terrain_parts(&scene, "Terrain").map(|part| part.material_variant.as_str()).collect();
+	assert_eq!(parts, [top.as_str(), "Stone"]);
+}
+
 /// Two adjacent slots with the same base retain separate tints, even after one loses its variant or is cleared.
 #[test]
 fn adjacent_slots_keep_their_own_tints() {
