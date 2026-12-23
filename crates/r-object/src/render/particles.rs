@@ -2006,7 +2006,7 @@ fn precompute_emitter(emitter: &ParticleEmitter, list: &[Particle]) -> (Vec<Prec
 		pos_max = pos_max.max(p.position);
 		moved_sum += p.moved;
 		max_size = max_size.max(sz);
-		let stretch: f32 = if p.squash >= 0.0 { 1.0 + p.squash } else { 1.0 / (1.0 - p.squash) };
+		let stretch = squash_stretch(p.squash);
 		corner_reach = corner_reach.max(sz * stretch.max(1.0 / stretch) * std::f32::consts::SQRT_2);
 		has_non_rate |= !p.rate;
 		let pre_p = if p.opacity <= 0.0 || p.size <= 0.0 {
@@ -2206,7 +2206,7 @@ impl super::Renderer {
 		for (index, (emitter, particles)) in emitters().enumerate() {
 			let start = vertices.len() as u32;
 			let layer_start = layer_vertices.len() as u32;
-			quads_at(emitter, particles, camera, rate, keep, Some(&view_proj), &mut vertices, emitter.layers.is_some().then_some((&mut layer_vertices, prepared.groups[index].layers)));
+			quads_at(emitter, particles, camera, rate, keep, Some(&view_proj), true, &mut vertices, emitter.layers.is_some().then_some((&mut layer_vertices, prepared.groups[index].layers)));
 			if vertices.len() as u32 > start {
 				let moved = particles.iter().map(|particle| particle.moved.dot(forward)).sum::<f32>() / particles.len().max(1) as f32;
 				let cross_fades = vertices[start as usize..].iter().any(|vertex| vertex.params[3] != 0.0);
@@ -2294,10 +2294,17 @@ impl super::Renderer {
 			let min_depth = (near_c - camera.eye).dot(forward);
 			let max_depth = (far_c - camera.eye).dot(forward);
 
-			if summary.max_size > 0.0 && max_depth > -2.0 * summary.max_size && (emitter.orientation != 0 || max_depth >= camera.near) {
-				let near = min_depth.max(camera.near);
-				let ratio = summary.max_size / (near * tan).max(1e-6);
-				let per_p = (ratio * ratio / aspect_safe).min(1.0);
+			if summary.max_size > 0.0 && max_depth > -2.0 * summary.max_size
+				&& let Some(near) = coverage_depth(emitter, camera, min_depth, max_depth)
+			{
+				// A box crossing the eye can contain a visible square arbitrarily close to it.
+				let per_p = if near > 0.0 {
+					let height = near * tan;
+					let ratio = summary.max_size / if offset_billboard(emitter) { height } else { height.max(1e-6) };
+					(ratio * ratio / aspect_safe).min(1.0)
+				} else {
+					1.0
+				};
 				upper_cov += list.len() as f32 * per_p;
 			}
 
@@ -2315,7 +2322,11 @@ impl super::Renderer {
 				}
 			}
 			if !outside {
-				est_particles += list.len();
+				// An arbitrarily large offset burst may clip in full. Grow retained scratch
+				// for those quads only as they are written.
+				if !offset_billboard(emitter) {
+					est_particles += list.len();
+				}
 				visible.push((index, follow_off, rate_share));
 			}
 		}
@@ -2326,11 +2337,8 @@ impl super::Renderer {
 				.iter()
 				.zip(&prepared.particles)
 				.map(|(emitter, list)| {
-					if let Some((em, moved)) = followed(emitter, list, camera) {
-						coverage(&em, &moved, camera, aspect, rate)
-					} else {
-						coverage(emitter, list, camera, aspect, rate)
-					}
+					let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.eye, forward));
+					coverage_at(emitter, list, camera, aspect, rate, follow_off)
 				})
 				.sum();
 			if covered > MAX_OVERDRAW {
@@ -2372,9 +2380,9 @@ impl super::Renderer {
 				if (emitter.mount.is_some() && list.len() > 1) || emitter.layers.is_some() {
 					let layers = emitter.layers.is_some().then_some((&mut layer_vertices, prepared.groups[index].layers));
 					if let Some((em, moved_list)) = followed(emitter, list, camera) {
-						quads_at(&em, &moved_list, camera, rate, keep, Some(&view_proj), vertices, layers);
+						quads_at(&em, &moved_list, camera, rate, keep, Some(&view_proj), true, vertices, layers);
 					} else {
-						quads_at(emitter, list, camera, rate, keep, Some(&view_proj), vertices, layers);
+						quads_at(emitter, list, camera, rate, keep, Some(&view_proj), true, vertices, layers);
 					}
 					if vertices.len() as u32 > start {
 						let slice = &vertices[start as usize..];
@@ -2479,11 +2487,7 @@ impl super::Renderer {
 						_ => (camera_right, camera_up),
 					};
 					let (sin, cos) = (pre.sin_r, pre.cos_r);
-					let (right, up) = if spin_texture { (right, up) } else { (right * cos + up * sin, up * cos - right * sin) };
-					let stretch = pre.stretch;
-					let (width, height) = (2.0 * size / stretch, 2.0 * size * stretch);
-					let (half_right, half_up) = (right * (width * 0.5), up * (height * 0.5));
-					let corners = [center - half_right + half_up, center + half_right + half_up, center - half_right - half_up, center + half_right - half_up];
+					let (corners, _) = quad_corners(center, (right, up), size, pre.stretch, (sin, cos), spin_texture);
 
 					// Single projection shared by off_view cull and clip_box!
 					let clips = [
@@ -2506,11 +2510,7 @@ impl super::Renderer {
 					if all_px || all_nx || all_py || all_ny {
 						continue;
 					}
-					let d0 = (corners[0] - camera.eye).dot(forward);
-					let d1 = (corners[1] - camera.eye).dot(forward);
-					let d2 = (corners[2] - camera.eye).dot(forward);
-					let d3 = (corners[3] - camera.eye).dot(forward);
-					if (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0) || (d0 - z_offset <= 0.0 && d1 - z_offset <= 0.0 && d2 - z_offset <= 0.0 && d3 - z_offset <= 0.0) {
+					if depth_clipped(camera, emitter, Some(&view_proj), &corners) {
 						continue;
 					}
 
@@ -2660,6 +2660,71 @@ fn cell(frame: u32, (columns, rows): (u32, u32)) -> [f32; 4] {
 	[column as f32 / columns as f32, row as f32 / rows as f32, (column + 1) as f32 / columns as f32, (row + 1) as f32 / rows as f32]
 }
 
+fn offset_billboard(emitter: &ParticleEmitter) -> bool {
+	emitter.orientation == 0 && emitter.z_offset != 0.0
+}
+
+/// Only the rounded world corners can settle shifted clipping. The box counts every possible
+/// front-facing centre at its original projection depth, even inside the near plane.
+fn coverage_depth(emitter: &ParticleEmitter, camera: &Camera, min_depth: f32, max_depth: f32) -> Option<f32> {
+	if emitter.orientation != 0 {
+		return Some(min_depth.max(camera.near));
+	}
+	if emitter.z_offset == 0.0 {
+		return (max_depth >= camera.near).then_some(min_depth.max(camera.near));
+	}
+	(max_depth > 0.0).then_some(min_depth.max(0.0))
+}
+
+/// Both builders and the budget must project exactly the same four rounded positions.
+fn quad_corners(center: Vec3, axes: (Vec3, Vec3), size: f32, stretch: f32, turn: (f32, f32), spin_texture: bool) -> ([Vec3; 4], (f32, f32)) {
+	let (right, up) = axes;
+	let (sin, cos) = turn;
+	// A legacy effect can spin the texture within the upright quad instead.
+	let (right, up) = if spin_texture { axes } else { (right * cos + up * sin, up * cos - right * sin) };
+	let (width, height) = (2.0 * size / stretch, 2.0 * size * stretch);
+	let (half_right, half_up) = (right * (width * 0.5), up * (height * 0.5));
+	let corners = [center - half_right + half_up, center + half_right + half_up, center - half_right - half_up, center + half_right - half_up];
+	(corners, (width, height))
+}
+
+/// particle_vertex produces z = near * w / (w - ZOffset), substituting a negative divisor
+/// around zero. Reject only beyond a shared homogeneous plane. Opposite signs of the
+/// divisor can leave a visible strip between corners which individually all fail.
+fn offset_clipped(view: &Mat4, z_offset: f32, corners: &[Vec3; 4]) -> bool {
+	let row = view.row(3);
+	let near = view.w_axis.z;
+	// Keep exceptional ranges. Within these bounds the product and division stay normal,
+	// and flushing subnormal inputs to zero is negligible compared with the margin.
+	if view.row(2) != glam::Vec4::W * near || !(1e-6..=1e12).contains(&near) || row.abs().max_element() > 1e12 {
+		return false;
+	}
+	// A signed coordinate needs no arithmetic. In particular w == ZOffset then
+	// gives the negative substitute exactly, even for a large burst at the eye.
+	let axis = row.abs();
+	let exact = axis == glam::Vec4::X || axis == glam::Vec4::Y || axis == glam::Vec4::Z;
+	let mut below = true;
+	let mut above = true;
+	for corner in corners {
+		let p = corner.extend(1.0);
+		let w = row.dot(p);
+		// Bound dot-product cancellation by the sum of absolute terms, allowing for
+		// different evaluation orders, subtraction and the shader's multiply/divide.
+		let scale = row.abs().dot(p.abs()) + z_offset.abs() + near;
+		let margin = 16.0 * f32::EPSILON * scale;
+		if !(scale <= 1e12 && p.abs().max_element() <= 1e12 && w > margin) {
+			return false;
+		}
+		let moved = w - z_offset;
+		below &= (exact && w <= z_offset) || moved + margin < 1e-6; // z < 0
+		above &= moved - margin > 1e-6 && moved + margin < near; // z > w
+		if !below && !above {
+			return false;
+		}
+	}
+	true
+}
+
 /// How many viewports' worth of pixels an emitter's `particles` cover seen from `camera` (each quad at
 /// most one): the size of the blended work they make. A quad counts the part of it on screen (a map's
 /// mist, beside and behind a first-person camera as much as before it, counted 160-345 views where
@@ -2667,27 +2732,36 @@ fn cell(frame: u32, (columns, rows): (u32, u32)) -> [f32; 4] {
 /// The emitter makes `rate` of what its Rate emits (a graphics quality level's share,
 /// crate::quality::Quality::particle_rate).
 pub(crate) fn coverage(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, aspect: f32, rate: f32) -> f32 {
+	coverage_at(emitter, particles, camera, aspect, rate, Vec3::ZERO)
+}
+
+// Apply camera following in place during the full scan, without copying an entire burst.
+fn coverage_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, aspect: f32, rate: f32, follow_off: Vec3) -> f32 {
+	let view = offset_billboard(emitter).then(|| camera.view_projection(aspect));
 	let m = camera.world.matrix3;
 	let (right, up, forward) = (Vec3::from(m.x_axis), Vec3::from(m.y_axis), -Vec3::from(m.z_axis));
 	let tan = (camera.fov.to_radians() * 0.5).tan();
 	let aspect = aspect.max(1e-3);
-	let rate_share = super::distance_lod(camera.distance(Vec3::from(emitter.cframe.translation))) * rate;
+	let rate_share = super::distance_lod(camera.distance(Vec3::from(emitter.cframe.translation) + follow_off)) * rate;
 	particles
 		.iter()
 		.map(|particle| {
 			let drawn = if particle.rate { thinned(rate_share, draw(emitter, RATE_SEED, particle)) } else { 1.0 };
-			// ZOffset and Squash keep the area on screen
-			let offset = particle.position - camera.eye;
+			let center = particle.position + follow_off;
+			let offset = center - camera.eye;
 			let depth = offset.dot(forward);
 			let size = particle.size;
 			if drawn <= 0.0 || depth <= -2.0 * size {
 				return 0.0;
 			}
-			// a quad facing the camera lies at one depth: behind the near plane none of it shows
-			if emitter.orientation == 0 && depth < camera.near {
-				return 0.0;
+			let Some(near) = coverage_depth(emitter, camera, depth, depth) else { return 0.0 };
+			if let Some(view) = &view {
+				let turn = particle.rotation.to_radians().sin_cos();
+				let (corners, _) = quad_corners(center, (right, up), size, squash_stretch(particle.squash), turn, emitter.spin_texture);
+				if offset_clipped(view, emitter.z_offset, &corners) {
+					return 0.0;
+				}
 			}
-			let near = depth.max(camera.near);
 			// turned otherwise, a quad reaching past the eye may cover the view from beside it
 			if emitter.orientation != 0 && depth < size {
 				let view_height = 2.0 * near * tan;
@@ -2785,7 +2859,8 @@ fn thinned(share: f32, draw: f32) -> f32 {
 /// The particles' quads seen from `camera`, as two triangles each, in their order; with `view` (the
 /// frame's view-projection) leaving out those no pixel of the view can show ([`off_view`]).
 pub fn quads(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, keep: f32, view: Option<&Mat4>, out: &mut Vec<ParticleVertex>) {
-	quads_at(emitter, particles, camera, 1.0, keep, view, out, None);
+	// Cost and inspection callers retain their original unshifted triangles.
+	quads_at(emitter, particles, camera, 1.0, keep, view, false, out, None);
 }
 
 /// [`quads`] where the emitter makes `rate` of what its Rate emits: a graphics quality level's share
@@ -2795,7 +2870,7 @@ pub fn quads(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera,
 /// with layers, each particle also writes its vertices' [`LayerVertex`] there, one for one with `out`'s, but for
 /// a layer that did not load ([`particle_layers`]).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, rate: f32, keep: f32, view: Option<&Mat4>, out: &mut Vec<ParticleVertex>, mut layers: Option<(&mut Vec<LayerVertex>, LayersLoaded)>) {
+pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera: &Camera, rate: f32, keep: f32, view: Option<&Mat4>, clip_offset: bool, out: &mut Vec<ParticleVertex>, mut layers: Option<(&mut Vec<LayerVertex>, LayersLoaded)>) {
 	let m = camera.world.matrix3;
 	let (camera_right, camera_up, camera_back) = (Vec3::from(m.x_axis), Vec3::from(m.y_axis), Vec3::from(m.z_axis));
 	let grid = emitter.flipbook_grid();
@@ -2919,14 +2994,8 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 		};
 		// anticlockwise on the screen ([`turned`])
 		let (sin, cos) = particle.rotation.to_radians().sin_cos();
-		// the quad's axes before its turn: what its layers lie along
-		let (upright_right, upright_up) = (right, up);
-		// a legacy effect's spin turns the texture within the upright quad instead
-		let (right, up) = if emitter.spin_texture { (right, up) } else { (right * cos + up * sin, up * cos - right * sin) };
-		// the quad spans twice Size (particle-basic: square, Size 4 is 8 studs across), stretched by its Squash
-		let stretch = squash_stretch(particle.squash);
-		let (width, height) = (2.0 * size / stretch, 2.0 * size * stretch);
-		let (half_right, half_up) = (right * (width * 0.5), up * (height * 0.5));
+		// Keep the upright axes for the layers.
+		let (corners, dimensions) = quad_corners(center, (right, up), size, squash_stretch(particle.squash), (sin, cos), emitter.spin_texture);
 		let normal = (camera.eye - center).normalize_or(camera_back);
 		let (frame, next, blend) = particle.frames;
 		let (a, b) = (cell(frame, grid), cell(next, grid));
@@ -2943,8 +3012,10 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 			extra: [emitter.cap, emitter.white_share, emitter.alpha_ramp.1, emitter.alpha_ramp.0],
 			z_offset,
 		};
-		let corners = [center - half_right + half_up, center + half_right + half_up, center - half_right - half_up, center + half_right - half_up];
-		if view.is_some_and(|view| off_view(view, &corners)) || behind(camera, z_offset, &corners) {
+		if view.is_some_and(|view| off_view(view, &corners)) {
+			continue;
+		}
+		if depth_clipped(camera, emitter, view.filter(|_| clip_offset), &corners) {
 			continue;
 		}
 		let top_left = corner(corners[0], 0.0, 0.0);
@@ -2954,7 +3025,7 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 		out.extend_from_slice(&[top_left, bottom_left, bottom_right, top_left, bottom_right, top_right]);
 		if let (Some((layers, loaded)), Some(spec)) = (layers.as_mut(), emitter.layers.as_deref()) {
 			let pose = particle_layers(emitter, spec, particle, *loaded);
-			let quad = quad_layers(&pose, &corners, center, (upright_right, upright_up), (width, height), [a[2] - a[0], a[3] - a[1]]);
+			let quad = quad_layers(&pose, &corners, center, (right, up), dimensions, [a[2] - a[0], a[3] - a[1]]);
 			let corner = |index: usize, u: f32, v: f32| quad.vertex(corners[index], u, v);
 			let (top_left, top_right, bottom_left, bottom_right) = (corner(0, 0.0, 0.0), corner(1, 1.0, 0.0), corner(2, 0.0, 1.0), corner(3, 1.0, 1.0));
 			layers.extend_from_slice(&[top_left, bottom_left, bottom_right, top_left, bottom_right, top_right]);
@@ -3024,11 +3095,15 @@ fn quad_layers(layers: &ParticleLayers, corners: &[Vec3; 4], center: Vec3, axes:
 	quad
 }
 
-/// Whether no pixel of a quad can show for its corners' depths (along `camera`'s axis): all of them at or
-/// behind the eye, or all of them brought to it or past it by `z_offset` (`vs_particle` then clips the
-/// whole quad). A quad some of whose corners reach in front draws the share the GPU's clipping leaves
-/// (particle ZOffset in a Roblox client, `fixtures/draw-order.luau` "zcut", "zcut2").
-fn behind(camera: &Camera, z_offset: f32, corners: &[Vec3; 4]) -> bool {
+/// Only rendering with a known projection changes how we reject offset billboards.
+/// Otherwise keep the original eye-plane checks, including for tilted quads.
+fn depth_clipped(camera: &Camera, emitter: &ParticleEmitter, view: Option<&Mat4>, corners: &[Vec3; 4]) -> bool {
+	if let Some(view) = view
+		&& offset_billboard(emitter)
+	{
+		return offset_clipped(view, emitter.z_offset, corners);
+	}
+	let z_offset = emitter.z_offset;
 	let forward = -Vec3::from(camera.world.matrix3.z_axis);
 	let depths = corners.map(|corner| (corner - camera.eye).dot(forward));
 	depths.iter().all(|&depth| depth <= 0.0) || depths.iter().all(|&depth| depth - z_offset <= 0.0)
@@ -4129,6 +4204,125 @@ mod tests {
 		let drawn = vertices.iter().map(|vertex| vertex.color[3]).sum::<f32>() / 6.0;
 		assert!((drawn - MAX_OVERDRAW).abs() < MAX_OVERDRAW * 0.05, "{drawn}");
 		assert!(vertices.len() / 6 <= (MAX_OVERDRAW * 1.12) as usize, "{}", vertices.len() / 6);
+	}
+
+	#[test]
+	fn zoffset_clips_overdraw_without_resizing_the_particle() {
+		let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.25);
+		let at = |depth: f32, z_offset: f32, orientation: u32| {
+			let emitter = ParticleEmitter { z_offset, orientation, bursts: vec![(0.0, 1)], ..emitter() };
+			let mut particles = simulate(&emitter);
+			particles[0].position = Vec3::NEG_Z * depth;
+			particles[0].size = depth.abs() * 0.5;
+			particles[0].velocity = Vec3::new(1.0, 0.0, 1.0);
+			coverage(&emitter, &particles, &camera, 1.0, 1.0)
+		};
+		// Half the view across, even when pushed out from inside the near plane.
+		for (depth, offset) in [(1.0, 0.0), (1.0, 0.75), (0.125, -0.5)] {
+			assert!((at(depth, offset, 0) - 0.25).abs() < 1e-5);
+		}
+		assert_eq!(at(1.0, 0.875, 0), 0.0);
+		assert_eq!(at(0.125, 0.0, 0), 0.0);
+		assert_eq!(at(-0.125, -0.5, 0), 0.0);
+		assert!(at(1.0, 0.875, 2) > 0.0);
+	}
+
+	#[test]
+	fn near_plane_rounding_keeps_offset_corners_in_the_budget() {
+		let eye = Vec3::new(64.0, 0.0, 64.0);
+		let axes = glam::Mat3::from_cols(Vec3::new(0.8, 0.0, -0.6), Vec3::Y, Vec3::new(0.6, 0.0, 0.8));
+		let world = glam::Affine3A::from_mat3_translation(axes, eye);
+		let camera = Camera::perspective(eye, world, 90.0, 0.1);
+		let mut burst = ParticleEmitter { z_offset: 4.900002, bursts: vec![(0.0, 1)], ..emitter() };
+		let mut particle = simulate(&burst)[0];
+		particle.position = eye - Vec3::new(3.0, 0.0, 4.0);
+		particle.size = 7.0;
+		let depth = camera.depth(particle.position);
+		assert!(depth - burst.z_offset < camera.near);
+		assert_eq!(coverage_depth(&burst, &camera, depth, depth), Some(depth));
+		assert_eq!(coverage(&burst, &[particle], &camera, 1.0, 1.0), 1.0);
+		let view = camera.view_projection(1.0);
+		let mut vertices = Vec::new();
+		quads_at(&burst, &[particle], &camera, 1.0, 1.0, Some(&view), true, &mut vertices, None);
+		assert_eq!(vertices.len(), 6);
+		burst.z_offset = 4.95;
+		assert_eq!(coverage(&burst, &[particle], &camera, 1.0, 1.0), 0.0);
+		burst.z_offset = 0.0;
+		assert_eq!(coverage_depth(&burst, &camera, -1.0, depth), Some(camera.near));
+	}
+
+	#[test]
+	fn offset_bursts_on_opposite_sides_of_the_near_plane() {
+		let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.1);
+		let count = 2 * MAX_OVERDRAW as usize;
+		let mut burst = ParticleEmitter { bursts: vec![(0.0, 1)], ..emitter() };
+		let mut particle = simulate(&burst)[0];
+		let mut covered = |depth: f32, offset: f32| {
+			burst.z_offset = offset;
+			particle.position = Vec3::NEG_Z * depth;
+			particle.size = 2.0;
+			coverage(&burst, &vec![particle; count], &camera, 1.0, 1.0)
+		};
+		assert_eq!(covered(1.0, 0.95), 0.0);
+		assert_eq!(covered(0.05, -1.0), count as f32);
+		// The fast path must not skip the full sum when even the farthest centre is inside the near plane.
+		assert_eq!(coverage_depth(&burst, &camera, 0.025, 0.05), Some(0.025));
+		assert_eq!(coverage_depth(&burst, &camera, -0.05, 0.05), Some(0.0));
+	}
+
+	#[test]
+	fn clipped_offset_burst_neither_writes_vertices_nor_thins_a_visible_particle() {
+		let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.1);
+		let view = camera.view_projection(1.0);
+		let burst = ParticleEmitter { z_offset: 0.95, bursts: vec![(0.0, 1)], ..emitter() };
+		let mut particle = simulate(&burst)[0];
+		particle.position = Vec3::NEG_Z;
+		particle.size = 2.0;
+		let hidden = vec![particle; 65_536];
+		let mut vertices = Vec::new();
+		let covered = coverage(&burst, &hidden, &camera, 1.0, 1.0);
+		assert_eq!(covered, 0.0);
+		quads_at(&burst, &hidden, &camera, 1.0, 1.0, Some(&view), true, &mut vertices, None);
+		assert_eq!(vertices.capacity(), 0);
+
+		// The fast builder uses precomputed rotation and stretch and the same depth check.
+		let (pre, _, _) = precompute_emitter(&burst, &[particle]);
+		let (corners, _) = quad_corners(particle.position, (Vec3::X, Vec3::Y), particle.size, pre[0].stretch, (pre[0].sin_r, pre[0].cos_r), false);
+		assert!(depth_clipped(&camera, &burst, Some(&view), &corners));
+		for orientation in 1..=3 {
+			let tilted = ParticleEmitter { orientation, z_offset: burst.z_offset, ..emitter() };
+			assert!(!depth_clipped(&camera, &tilted, Some(&view), &corners));
+		}
+		// Moving the same cloud back in front of the plane must restore coverage.
+		assert_eq!(coverage_at(&burst, &[particle], &camera, 1.0, 1.0, Vec3::NEG_Z * 0.25), 1.0);
+		let visible = emitter();
+		particle.opacity = 0.001;
+		let total = covered + coverage(&visible, &[particle], &camera, 1.0, 1.0);
+		assert_eq!(total, 1.0);
+		quads_at(&visible, &[particle], &camera, 1.0, 1.0, Some(&view), true, &mut vertices, None);
+		assert_eq!(vertices.len(), 6);
+		assert_eq!(vertices[0].color[3], particle.opacity * huge_fade(particle.size));
+		// The cost estimator still receives the unshifted triangles.
+		quads(&burst, &[particle], &camera, 1.0, Some(&view), &mut vertices);
+		assert_eq!(vertices.len(), 12);
+	}
+
+	#[test]
+	fn opposite_clip_planes_do_not_reject_a_quad() {
+		let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.1);
+		let view = camera.view_projection(1.0);
+		let edge = |x, w: f32| Vec3::new(x, 0.25, -w);
+		let left = edge(-0.25, 0.96);
+		let right = edge(0.25, 1.04);
+		let corners = [left, right, left - Vec3::Y * 0.5, right - Vec3::Y * 0.5];
+		// Two z < 0 and two z > w. The middle of each horizontal edge passes both planes.
+		assert!(!offset_clipped(&view, 1.0, &corners));
+		assert!(offset_clipped(&view, 1.1, &corners));
+		assert!(offset_clipped(&view, 0.95, &corners));
+		assert!(!offset_clipped(&view, 0.94, &corners));
+		assert!(offset_clipped(&view, 1.0, &[Vec3::NEG_Z; 4]));
+		assert!(!offset_clipped(&view, 0.95, &[Vec3::ZERO; 4]));
+		assert!(!offset_clipped(&Mat4::IDENTITY, 0.95, &corners));
 	}
 
 	#[test]
