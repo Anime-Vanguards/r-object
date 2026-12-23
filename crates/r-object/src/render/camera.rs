@@ -361,18 +361,29 @@ fn orbit_fit((min, max): (Vec3, Vec3), center: Vec3, direction: Vec3, fov: f32, 
 	let tan_x = tan_y * aspect;
 	let point = |index: u32| Vec3::new(if index & 1 == 0 { min.x } else { max.x }, if index & 2 == 0 { min.y } else { max.y }, if index & 4 == 0 { min.z } else { max.z });
 	let mut needed: f32 = 0.0;
+	let mut front: f32 = 0.0;
 	for index in 0..8 {
 		let corner = point(index) - center;
 		let along = corner.dot(direction);
+		front = front.max(along);
 		needed = needed.max(corner.dot(right).abs() / tan_x + along).max(corner.dot(up).abs() / tan_y + along);
 	}
 	// at least a twentieth of a stud off (the near plane is a hundredth): an effect a fifth of a stud
 	// across fills the view (an effect's black hole, which half a stud's floor left a dot)
-	let mut distance = needed.max(0.05);
+	// A narrow end facing the eye can fit between the sides yet be nearer than the near plane.
+	// Solve distance - front >= near_for(distance), including both clamps, rounding away from the face.
+	let clearance = near_for(front / (1.0 - NEAR_RATE));
+	let mut distance = needed.max(0.05).max((front + clearance).next_up());
 	// Check the rounded pose if the horizontal offset spans fewer than 256 world
 	// coordinate steps. Even losing just one axis changes roll.
 	let step = center.abs().max_element() * f32::EPSILON;
-	if step * 256.0 <= direction.x.abs().max(direction.z.abs()) * distance {
+	// Even at the origin the eye can be far away. Rounding its depth can eat the side padding.
+	let depth_step = step.max(distance * f32::EPSILON);
+	let stable_yaw = step * 256.0 <= direction.x.abs().max(direction.z.abs()) * distance;
+	// A narrow field of view can magnify cancellation of the world translation past the padding.
+	let depth = distance - front;
+	let side_margin = depth * tan_x.min(tan_y) * (1.0 - limit);
+	if stable_yaw && depth_step * 256.0 <= depth && depth >= near_for(distance) + depth_step && step * 2.0 <= side_margin {
 		return distance;
 	}
 
@@ -381,7 +392,7 @@ fn orbit_fit((min, max): (Vec3, Vec3), center: Vec3, direction: Vec3, fov: f32, 
 	// eye-relative rays, since large world translations can cancel in the matrix.
 	let mut low = 0.05;
 	let mut high = f32::INFINITY;
-	for _ in 0..10 {
+	for attempt in 0..10 {
 		let eye = center + direction * distance;
 		let camera = look_at(eye, center, fov, near_for(distance));
 		let clip = camera.view_projection(aspect);
@@ -391,13 +402,22 @@ fn orbit_fit((min, max): (Vec3, Vec3), center: Vec3, direction: Vec3, fov: f32, 
 		} else {
 			low = distance;
 		}
-		distance = if high.is_finite() { low.midpoint(high) } else { (distance * 2.0).max(step) };
+		distance = if high.is_finite() {
+			low.midpoint(high)
+		} else if stable_yaw && attempt < 3 {
+			// Try nearby representable eyes before doubling a long distance.
+			distance + depth_step * (1 << attempt) as f32
+		} else {
+			(distance * 2.0).max(step)
+		};
 	}
 	if high.is_finite() { high } else { distance }
 }
 
+const NEAR_RATE: f32 = 0.002;
+
 fn near_for(distance: f32) -> f32 {
-	(distance * 0.002).clamp(0.01, 0.1)
+	(distance * NEAR_RATE).clamp(0.01, 0.1)
 }
 
 #[cfg(test)]
@@ -464,6 +484,49 @@ mod tests {
 		// framed once, it stands where it would for that box whatever the scene's own bounds
 		let framed = orbit.framing(bounds, 800, 600).place(Some((Vec3::splat(-100.0), Vec3::splat(100.0))), 800, 600);
 		assert!(fitted.eye.distance(framed.eye) < 1e-4, "{:?} against {:?}", fitted.eye, framed.eye);
+	}
+
+	#[test]
+	fn an_end_on_orbit_keeps_the_front_face_past_the_near_plane() {
+		let orbit = |distance| CameraSpec::Orbit { yaw: 0.0, pitch: 0.0, distance, padding: 0.08, target: None, fov: 90.0 };
+		for (depth, width) in [(1.0, 0.004), (20.0, 0.025), (60.0, 0.05)] {
+			let half = Vec3::new(width, width * 0.5, depth);
+			let bounds = (-half, half);
+			let camera = orbit(None).place(Some(bounds), 400, 400);
+			let frozen = orbit(None).framing(bounds, 400, 400).place(None, 400, 400);
+			assert_eq!(camera.cframe_components(), frozen.cframe_components());
+			let depth_at_face = camera.depth(Vec3::NEG_Z * depth);
+			assert!((camera.near..camera.near + 1e-4).contains(&depth_at_face));
+			for x in [-width, width] {
+				for y in [-half.y, half.y] {
+					let p = camera.view_projection(1.0) * Vec3::new(x, y, -depth).extend(1.0);
+					assert!(p.z <= p.w && p.x.abs().max(p.y.abs()) <= 0.92 * p.w);
+				}
+			}
+			// A caller can still place the eye inside the clipping distance.
+			let fixed = orbit(Some(depth + width)).place(Some(bounds), 400, 400);
+			assert!(fixed.depth(Vec3::NEG_Z * depth) < fixed.near);
+		}
+	}
+
+	#[test]
+	fn an_end_on_orbit_checks_the_sides_at_the_nearest_face() {
+		// A distant target rounds the eye, as does a distant eye about a target at the origin.
+		for (center, half, padding, fov, width) in [
+			(Vec3::Z * 100_000.0, Vec3::new(0.049, 0.02, 20.0), 0.02, 90.0, 400),
+			(Vec3::ZERO, Vec3::new(0.195, 0.1, 1_000_000.0), 0.08, 90.0, 400),
+			(Vec3::X * 100_000.0, Vec3::new(0.015625, 0.25, 20.0), 0.08, 5.0, 20),
+		] {
+			let orbit = CameraSpec::Orbit { yaw: 0.0, pitch: 0.0, distance: None, padding, target: None, fov };
+			let camera = orbit.place(Some((center - half, center + half)), width, 400);
+			let clip = camera.view_projection(width as f32 / 400.0);
+			for corner in [center - half, center + half, center + Vec3::new(half.x, half.y, -half.z)] {
+				for p in [clip * corner.extend(1.0), clip * (corner - camera.eye).extend(0.0)] {
+					assert!(p.z >= 0.0 && p.z <= p.w && p.w >= camera.near);
+					assert!(p.x.abs().max(p.y.abs()) <= (1.0 - padding) * p.w);
+				}
+			}
+		}
 	}
 
 	#[test]

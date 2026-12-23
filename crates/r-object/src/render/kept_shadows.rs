@@ -384,7 +384,7 @@ impl Frame<'_> {
 		let kinds: Vec<u8> = lights.iter().map(|light| if light.face <= 0.0 { 0 } else if light.aim.w > 0.0 { 1 } else { 2 }).collect();
 		let mut state = self.kept.state.lock();
 		let kept = state.lights.take().filter(|kept| kept.shape == shape && kept.kinds == kinds);
-		let reaches = |light: &ShadowLight, draw: &DrawItem| draw.casts_light_shadow && draw.bound.0.distance(light.origin) <= light.reach + draw.bound.1 * 2.0;
+		let reaches = |light: &ShadowLight, draw: &DrawItem| draw.shadows_light(light.origin, light.reach);
 		let dirty: Vec<bool> = lights
 			.iter()
 			.enumerate()
@@ -1054,7 +1054,7 @@ impl super::Renderer {
 			let farthest_sq = (farthest as f64) * (farthest as f64);
 			// a caster of the light's faces as render_light_shadow_maps takes them, with the texels it can cover in each
 			let face_of = |draw_idx: usize, draw: &DrawItem| -> Option<[Option<Rect>; 6]> {
-				if !(draw.casts_light_shadow && draw.bound.0.distance(origin) <= reach + draw.bound.1 * 2.0) {
+				if !draw.shadows_light(origin, reach) {
 					return None;
 				}
 				// one whose triangles all lie past the farthest any face keeps (a shell round the light) draws nothing

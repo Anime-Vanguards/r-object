@@ -1139,10 +1139,10 @@ impl SunCascade {
 		(SUN_WARP * leak / self.radius).powi(2)
 	}
 
-	/// Whether a caster's sphere reaches its square, from beyond the sun side of its sphere (twice the
-	/// sphere: a posed skinned mesh keeps its bind pose's bounds): what its depth pass draws.
+	/// Whether the caster's doubled sphere reaches the cascade's square from the sun side.
 	fn reaches(&self, draw: &DrawItem, sun: Vec3) -> bool {
-		let (center, radius) = (draw.bound.0, draw.bound.1 * 2.0);
+		let (center, radius) = draw.shadow_bound();
+		let radius = radius * 2.0;
 		let offset = center - self.center;
 		let along = offset.dot(sun);
 		along >= -(self.radius + radius) && (offset - sun * along).length() <= self.half * std::f32::consts::SQRT_2 + radius
@@ -2882,6 +2882,19 @@ impl DrawItem {
 		}
 	}
 
+	/// Bones can move a caster entirely outside the bind pose, even with its sphere doubled.
+	fn shadow_bound(&self) -> (Vec3, f32) {
+		if self.mesh.bind.is_some() { self.drawn_bounds.sphere() } else { self.bound }
+	}
+
+	fn shadows_light(&self, origin: Vec3, reach: f32) -> bool {
+		if !self.casts_light_shadow {
+			return false;
+		}
+		let (center, radius) = self.shadow_bound();
+		center.distance(origin) <= reach + radius * 2.0
+	}
+
 	fn in_frustum(&self, frustum: &culling::Frustum) -> bool {
 		// a part a view's levels of detail leave out (render::levels) draws nothing anywhere
 		if self.indices.is_empty() && self.mesh.lods.first().is_some_and(|indices| !indices.is_empty()) {
@@ -3652,12 +3665,13 @@ fn light_face_cone() -> (f32, f32) {
 }
 
 /// Whether a caster may reach the face of the light at `origin` along `axis` (`cone`: [`light_face_cone`]): its
-/// bounding sphere taken twice as wide (a posed skinned mesh keeps its bind pose's), the angle to its centre less its
+/// bounding sphere taken twice as wide, the angle to its centre less its
 /// half angle inside the face's. An aimed light's one face takes every caster.
 fn light_face_holds(origin: Vec3, aimed: bool, axis: Vec3, (face_cos, face_sin): (f32, f32), draw: &DrawItem) -> bool {
-	let offset = draw.bound.0 - origin;
+	let (center, radius) = draw.shadow_bound();
+	let offset = center - origin;
 	let distance = offset.length();
-	let radius = draw.bound.1 * 2.0;
+	let radius = radius * 2.0;
 	if distance <= radius || aimed {
 		return true;
 	}
@@ -8123,7 +8137,7 @@ impl Renderer {
 				.casters()
 				.draws
 				.iter()
-				.filter(|draw| draw.casts_light_shadow && draw.bound.0.distance(origin) <= reach + draw.bound.1 * 2.0)
+				.filter(|draw| draw.shadows_light(origin, reach))
 				.collect();
 			let cutouts = self.shadow_cutouts(groups, casters.iter().copied());
 			// (decals of parts that cast no shadow of their own: `draw_decal_shadows`)

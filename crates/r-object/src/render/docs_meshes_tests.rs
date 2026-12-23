@@ -846,6 +846,56 @@ fn varied(studio: &Studio, appearance: bool) -> Shot {
 	look(studio, model, FRONT)
 }
 
+#[test]
+fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
+	let studio = Studio::without_an_install("posed-shadow");
+	let mut face = square(WHITE);
+	// Translate all four corners with Tip. Both sides cast into a point light six studs away.
+	for corner in &mut face.corners {
+		corner.y += 3.0;
+	}
+	let mesh = studio.file("caster.mesh", &mesh_file(&[vec![face]], true));
+	let mut model = with(with(mesh_part(&mesh), "HasSkinnedMesh", true), "Size", Vector3::new(4.0, 2.0, 0.2));
+	model = with(model, "DoubleSided", true);
+	let part = body(&model);
+	let root = model.child(part, Made::new("Bone").with_name("Root"));
+	model.child(root, Made::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * 24.0))));
+	let scene = lit(model, daylight);
+	let ahead = studio.renderer.prepare_views(&scene, &[view(FRONT, 0.0)], None, None, None).unwrap();
+	let draw = &ahead.prepared.casters().draws[0];
+	let center = Vec3::new(24.0, 1.5, 0.0);
+	assert!(draw.mesh.bind.is_some() && draw.drawn_bounds.contains(center));
+	assert!(draw.casts_shadow && draw.double_sided);
+	for (axis, layer) in [(Vec3::Z, 4), (Vec3::NEG_Z, 5)] {
+		let origin = center - axis * 6.0;
+		let light = super::ShadowLight { origin, reach: 8.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 8.0, blur: 0.0 };
+		let faces = super::light_shadow_matrices_at(&light);
+		assert!(draw.shadows_light(origin, light.reach));
+		assert!(super::light_face_holds(origin, false, axis, super::light_face_cone(), draw));
+		assert!(!super::light_face_holds(origin, false, -axis, super::light_face_cone(), draw));
+		for (index, matrix) in faces.into_iter().enumerate() {
+			assert_eq!(draw.in_frustum(&super::culling::Frustum::new(matrix)), index == layer);
+		}
+	}
+	let origin = center - Vec3::Z * 4.0;
+	let light_view = glam::Mat4::look_at_rh(origin, center, Vec3::Y);
+	let projection = glam::Mat4::orthographic_rh(-4.0, 4.0, -4.0, 4.0, 0.0, 8.0);
+	let cascade = super::SunCascade {
+		index: 0,
+		center,
+		radius: 4.0,
+		texels: 128,
+		view_proj: projection * light_view,
+		far: 8.0,
+		reach: 4.0,
+		sigma: 0.0,
+		half: 4.0,
+	};
+	assert!(draw.in_frustum(&super::culling::Frustum::new(cascade.view_proj)));
+	assert!(cascade.reaches(draw, Vec3::NEG_Z));
+	assert!(!draw.shadows_light(origin + Vec3::X * 100.0, 8.0));
+}
+
 /// G:parts/meshes: "Skinning a rigged mesh allows the rigged mesh object to deform, stretch, and bend in a more realistic manner." A
 /// strip whose upper half belongs to a bone: turning the bone swings that half aside, moving it away stretches the strip.
 #[test]
