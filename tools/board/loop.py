@@ -290,9 +290,11 @@ def turn(wait=3600):
 			mine.unlink()
 
 
-# r-object in little memory: under its cap it draws fewer scenes at once and lets its caches go (docs/service.md). A process that still holds
-# NEAR MB after a group of scenes is ended, and the next group gets a new one.
-SMALL = {"R_OBJECT_MAX_MEMORY_GB": "1.5", "RAYON_NUM_THREADS": "4", "R_OBJECT_SERVICE_JOBS": "4", "R_OBJECT_TEXTURE_CACHE_MB": "96", "R_OBJECT_MESH_CACHE_MB": "48",
+# r-object in little memory. Two scenes at once: it sets at least 200 MB aside for each (budget.rs, still_need), and once what it holds and has
+# set aside passes 85 % of its cap, every new scene has it drop all caches and parsed scenes. With four at once under 1.5 GB that is nearly
+# always so: 240 scenes took 58 to 67 processor seconds, with two 13. A process that still holds NEAR MB after a group of scenes is ended, and
+# the next group gets a new one.
+SMALL = {"R_OBJECT_MAX_MEMORY_GB": "1.5", "RAYON_NUM_THREADS": "4", "R_OBJECT_SERVICE_JOBS": "2", "R_OBJECT_TEXTURE_CACHE_MB": "96", "R_OBJECT_MESH_CACHE_MB": "48",
 	"R_OBJECT_PREPARED_CACHE_MB": "48", "R_OBJECT_SHADOW_CACHE_MB": "48", "R_OBJECT_SKY_CACHE_MB": "32", "R_OBJECT_ENVIRONMENT_CACHE_MB": "32"}
 NEAR = 1200
 MOST, STARTED = [0], [0]  # (the most memory an r-object process of this run has held, in MB, and how many there were)
@@ -794,10 +796,11 @@ def make_reference(c):
 	reference_kept(c)
 
 
-def hold_base(c, out):
-	"""A scene's row in a new baseline, its window fits, and whether settle is to look at it."""
+def hold_base(c, out, had=None):
+	"""A scene's row in a new baseline, its window fits, whether settle is to look at it, and the mark of its reference. `had`: another baseline's
+	frame file and window fits of the scene; a window whose pixels are the same there keeps its fit."""
 	ref, frame, sorted_ = reference_kept(c), load(out / "frames" / f"{c['key']}.bin")["frame"], out / "classes" / f"{c['key']}.bin"
-	row, past, fit = held(ref, frame)
+	row, past, fit = held(ref, frame, (load(had[0])["frame"], had[1]) if had else None)
 	if sorted_.exists():
 		row["split"], row["darker"] = split(load(sorted_), past, frame, ref["takes"][0])
 	return row, fit, bool(ref["ask"]), mark_of(ref)
@@ -827,14 +830,23 @@ def cmd_prepare(a):
 		times[what] = round(time.monotonic() - start, 1)
 		board.log(f"loop: {what}: {times[what]} s")
 		start = time.monotonic()
-	wanted = list(cases.values()) + [board.flat_case(c) for c in cases.values() if board.needs_flat(c)]
-	with futures.ThreadPoolExecutor(PROCESSES) as pool:
-		for c, (job, error) in zip(wanted, pool.map(scene_job, wanted)):
-			k = c.get("draw_key", c["key"])
-			if error:
-				errors[k] = error
-			else:
-				(flats if "draw_key" in c else jobs)[k] = job
+	about, there = [run, RULE, board.MACHINE], out / "jobs.json"  # (for a run that goes on: asking board.py for every scene takes half a minute)
+	try:
+		had, jobs, flats, errors = json.loads(there.read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		had = None
+	if had != json.loads(json.dumps(about)):
+		jobs, flats, errors = {}, {}, {}
+		wanted = list(cases.values()) + [board.flat_case(c) for c in cases.values() if board.needs_flat(c)]
+		with futures.ThreadPoolExecutor(PROCESSES) as pool:
+			for c, (job, error) in zip(wanted, pool.map(scene_job, wanted)):
+				k = c.get("draw_key", c["key"])
+				if error:
+					errors[k] = error
+				else:
+					(flats if "draw_key" in c else jobs)[k] = job
+		there.with_suffix(".tmp").write_text(json.dumps([about, jobs, flats, errors]), encoding="utf-8")
+		os.replace(there.with_suffix(".tmp"), there)
 	lap("scripts recorded")
 	kept = Kept("prepare", {"out": str(out), "published": run, "jobs": jobs})
 	with state(out / "state"), contextlib.closing(kept.file):
@@ -857,6 +869,7 @@ def cmd_prepare(a):
 	os.replace(temporary, out / "base.json")
 	(HOME / "bases" / "latest.txt").write_text(name, encoding="utf-8")
 	kept.end()
+	there.unlink()
 	board.log(f"loop: r-object held {MOST[0]} MB at most, {STARTED[0]} processes")
 	print_base(base)
 	for old in sorted((HOME / "bases").glob("*/base.json"), key=os.path.getmtime)[:-KEEP]:
@@ -881,8 +894,10 @@ def make_base(out, exe, cases, jobs, flats, kept, errors, lap):
 		for folder in (frames, sorted_, out / "state"):
 			shutil.rmtree(folder, ignore_errors=True)
 		(making / "begun").write_text("")
-	with pool_of() as pool:
-		list(pool.map(make_reference, cases.values(), chunksize=16))
+	if not (making / "references").exists():
+		with pool_of() as pool:
+			list(pool.map(make_reference, cases.values(), chunksize=16))
+		(making / "references").write_text("")
 	lap("references")
 
 	# (GUIs twice: first to have every one kept, then the frames from the kept ones, as every check draws them. What a process drew before may show
@@ -928,9 +943,17 @@ def make_base(out, exe, cases, jobs, flats, kept, errors, lap):
 		errors.update({f"{k} ({variant})": e for k, e in step([k for k in plain if k in drawn], there, change, use)[1].items()})
 	lap("pixels sorted into classes")
 
+	# (the window fits are a third of a baseline's processor time: the newest one held to the same references lends its own)
+	had = {}
+	for path in sorted((HOME / "bases").glob("*/base.json"), key=os.path.getmtime, reverse=True):
+		other = json.loads(path.read_text(encoding="utf-8"))
+		if other["rule"] == RULE and path.parent != out:
+			had = {k: (path.parent / "frames" / f"{k}.bin", fit) for k, fit in other["fits"].items()
+				if k in cases and other["refs"].get(k) == mark_of(reference_kept(cases[k])) and (path.parent / "frames" / f"{k}.bin").exists()}
+			break
 	left = [k for k in jobs if k in drawn and k not in kept.found]
 	with pool_of() as pool:
-		waiting = {pool.submit(hold_base, cases[k], out): k for k in left}
+		waiting = {pool.submit(hold_base, cases[k], out, had.get(k)): k for k in left}
 		for f in futures.as_completed(waiting):
 			row, fit, asked, mark = f.result()
 			kept.add(waiting[f], [{"ask": asked, **row}, fit, mark])
