@@ -8,29 +8,39 @@ use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Content, Enum};
 
+fn card_view(background: Background) -> ViewRequest {
+	ViewRequest {
+		width: 128,
+		height: 128,
+		camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 2.0 * 0.4f32.atan().to_degrees() },
+		background,
+		bloom: true,
+		..Default::default()
+	}
+}
+
+fn card_scene(kit: &Kit, material: u32, texture: Option<&str>, transparency: f32, ambient: f32, wall: bool) -> Scene {
+	let mut model = ModelBuilder::new("Model");
+	kit.card(&mut model, Kind::MeshPart, texture, transparency, Affine3A::IDENTITY, false);
+	if wall {
+		Kit::wall(&mut model);
+	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	let card = scene.parts.iter().position(|part| part.path.ends_with("Card")).unwrap();
+	Arc::make_mut(&mut scene.parts[card]).material = material;
+	let env = &mut scene.environment;
+	(env.brightness, env.ambient, env.outdoor_ambient) = (0.0, Vec3::splat(ambient), Vec3::ZERO);
+	(env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (0.0, 0.0, false);
+	scene
+}
+
 /// Compare the whole picture, including the glow outside the middle 64 x 64 card.
 #[test]
 fn a_neon_meshparts_own_texture_lights_and_blooms_like_textured_smooth_plastic() {
 	let kit = Kit::new("neon-texture");
-	let request = ViewRequest {
-		width: 128,
-		height: 128,
-		camera: CameraSpec::LookAt { eye: [0.0, 0.0, -10.0], target: [0.0; 3], fov: 2.0 * 0.4f32.atan().to_degrees() },
-		background: Background::Color([0.0; 3]),
-		bloom: true,
-		..Default::default()
-	};
+	let request = card_view(Background::Color([0.0; 3]));
 	let draw = |material, texture: Option<&str>, transparency, ambient| {
-		let mut model = ModelBuilder::new("Model");
-		kit.card(&mut model, Kind::MeshPart, texture, transparency, Affine3A::IDENTITY, false);
-		// Compare coverage against the same opaque wall as the recorded SmoothPlastic cards.
-		Kit::wall(&mut model);
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		let card = scene.parts.iter().position(|part| part.path.ends_with("Card")).unwrap();
-		Arc::make_mut(&mut scene.parts[card]).material = material;
-		let env = &mut scene.environment;
-		(env.brightness, env.ambient, env.outdoor_ambient) = (0.0, Vec3::splat(ambient), Vec3::ZERO);
-		(env.environment_diffuse_scale, env.environment_specular_scale, env.global_shadows) = (0.0, 0.0, false);
+		let scene = card_scene(&kit, material, texture, transparency, ambient, true);
 		kit.render(&scene, &request)
 	};
 	let opaque = kit.map(255, 255);
@@ -54,6 +64,51 @@ fn a_neon_meshparts_own_texture_lights_and_blooms_like_textured_smooth_plastic()
 			let half = red(&equivalent, 48);
 			assert!(half > wall + 20.0, "the image needs contrast against the wall: {half}, {wall}");
 			assert!((a - half).abs() <= 2.0 && (b - wall).abs() <= 2.0, "Transparency {transparency}: {a}, {b}, expected {half}, {wall}");
+		}
+	}
+}
+
+/// Both cards can agree over a wall even if the same face blends twice. Check the
+/// coverage itself, and distinguish emitted light outside the card from coverage.
+#[test]
+fn a_textured_neon_card_covers_once_and_leaves_no_halo_on_transparent_output() {
+	let kit = Kit::new("neon-coverage");
+	let views = [card_view(Background::Color([0.0; 3])), card_view(Background::Transparent)];
+	let draw = |material, texture: Option<&str>, transparency, ambient| {
+		let scene = card_scene(&kit, material, texture, transparency, ambient, false);
+		let (images, stats) = kit.renderer.render(&scene, &views).unwrap();
+		assert!(stats.missing.iter().all(|reason| reason.contains("rbxasset://")), "missing {:?}", stats.missing);
+		images
+	};
+	let pixel = |image: &ViewImage, x: usize| -> [u8; 4] {
+		let i = (64 * 128 + x) * 4;
+		image.rgba[i..i + 4].try_into().unwrap()
+	};
+	let bare = draw(materials::NEON, None, 0.0, 0.0);
+	let halo = pixel(&bare[1], 96);
+	assert!(halo[0] == 255 && halo[3] > 2 && halo[3].abs_diff(pixel(&bare[0], 96)[0]) <= 1, "bare halo {halo:?}");
+
+	// Looking down +Z reverses the quad's U direction. At x=48 the alpha is
+	// 128 times the part opacity past the cutoff. At x=80 it is then zero.
+	let split = kit.map(0, 128);
+	for (transparency, left, right) in [(0.01, 255, 255), (0.0101, 127, 0), (0.5, 64, 0)] {
+		let neon = draw(materials::NEON, Some(&split), transparency, 0.7);
+		let smooth = draw(272, Some(&split), transparency, 0.7);
+		for (i, (image, control)) in neon.iter().zip(&smooth).enumerate() {
+			let error = image.rgba.iter().zip(&control.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+			assert!(error <= 1, "Transparency {transparency}, view {i}: largest RGBA difference {error}");
+		}
+		for (x, alpha) in [(31, 0), (48, left), (80, right), (96, 0)] {
+			let rgba = pixel(&neon[1], x);
+			assert!(rgba[3].abs_diff(alpha) <= 1, "Transparency {transparency}, x={x}: {rgba:?}, expected alpha {alpha}");
+			if alpha == 0 {
+				assert_eq!(pixel(&neon[0], x), [0, 0, 0, 255]);
+			}
+		}
+		if transparency == 0.5 {
+			// The resolve squares the premultiplied value before tone mapping.
+			let black = pixel(&neon[0], 48);
+			assert!(black[0].abs_diff(16) <= 2 && black[3] == 255, "quarter coverage over black {black:?}");
 		}
 	}
 }
