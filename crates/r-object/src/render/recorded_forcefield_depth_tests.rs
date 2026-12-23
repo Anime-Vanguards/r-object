@@ -41,14 +41,11 @@ fn a_forcefields_contact_glow_reads_the_depth_behind_in_steps_and_ends_at_499_st
 		let (near, far) = (green(498.8, 0.0, perspective(near_plane)), green(499.0, 0.0, perspective(near_plane)));
 		assert!(near < 16 && far > 250, "flush with Neon 498.8 and 499 studs off, near plane {near_plane:?}: {near} and {far}, Studio 8 and 255");
 	}
-	// an orthographic camera's distances count from where it stands, not from its eye far behind (render::camera PULL). Not recorded: only that
-	// what is near glows and what is past the end does not
+	// before an orthographic camera the glow is whole, whatever the gap and the distance (Studio's beta feature Orthographic Camera)
 	let orthographic = |studs: f32| CameraSpec::Instance(CameraInstance { components: looking, field_of_view: 70.0, field_of_view_mode: FieldOfViewMode::Vertical, projection_type: ProjectionType::Orthographic, orthographic_mode: OrthographicMode::Vertical, orthographic_size: studs, focus: None });
-	for distance in [8.0, 100.0, 490.0] {
-		let shown = green(distance, 0.0, orthographic(distance * 0.05));
-		assert!(shown < 60, "flush with Neon {distance} studs from an orthographic camera: {shown}");
+	for (distance, gap) in [(8.0, 0.0), (8.0, 0.02), (100.0, 0.02), (510.0, 0.0), (510.0, 0.02), (10.02, 0.02), (10.27, 0.27), (15.0, 5.0), (110.0, 100.0), (310.0, 300.0)] {
+		let shown = green(distance, gap, orthographic(distance * 0.05));
+		assert!(shown < 16, "{gap} studs before Neon {distance} studs from an orthographic camera: {shown}, Studio 3 to 9");
 	}
-	let shown = green(510.0, 0.0, orthographic(25.0));
-	assert!(shown > 250, "flush with Neon 510 studs from an orthographic camera: {shown}");
 	drop(renderer);
 }
