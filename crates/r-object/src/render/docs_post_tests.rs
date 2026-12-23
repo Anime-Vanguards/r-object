@@ -278,42 +278,85 @@ fn blooms_size_is_how_far_it_reaches() {
 	assert!(radii[0] < radii[1] && radii[1] < radii[2], "{radii:?}");
 }
 
-/// The glow of a bar as Studio draws it: a SurfaceGui 16 pixels wide, white at Brightness 3, on black, recorded in a 644 x 404
-/// picture (simulator recordings, Roblox Studio 0.751; the levels of 255 left of the bar from its edge out) under the built-in glow and two Sizes.
+/// The row through the middle of a 644 x 404 picture of a SurfaceGui 16 pixels wide, white at Brightness 3, on black, its pixels
+/// 320 to 336, with `effects` in the Lighting.
+fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32> {
+	super::plain_frames::draw();
+	// 8 pixels a stud
+	let away = 404.0 / 16.0 / 20f32.to_radians().tan();
+	let request = ViewRequest { width: 644, height: 404, background: Background::Color([0.0; 3]), bloom: true, ..view(Vec3::new(0.0, 0.0, -away), Vec3::ZERO) };
+	let mut model = ModelBuilder::new("Docs");
+	let bar = model.part(&board("Bar", Vec3::new(-0.75, 0.0, 0.5), Vec3::new(2.0, 60.0, 1.0), [0; 3]));
+	let sheet = InstanceBuilder::new("Frame")
+		.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))
+		.with_property("BackgroundColor3", Color3::new(1.0, 1.0, 1.0))
+		.with_property("BorderSizePixel", 0i32);
+	model.child(bar, InstanceBuilder::new("SurfaceGui").with_property("Brightness", 3.0f32).with_property("LightInfluence", 0.0f32).with_child(sheet));
+	let root = model.dom.root_ref();
+	model.child(root, lighting(&[], effects));
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment.sky = None;
+	views.draw(&scene, &request)[644 * 202..644 * 203].iter().map(|pixel| pixel[1]).collect()
+}
+
+/// Whether the pixels left of the bar's edge and from the edge in are within 2 levels of 255 of the `recorded` ones.
+fn shows_as_recorded(what: &str, row: &[f32], outside: &[f32], inside: &[f32]) {
+	for (by, level) in outside.iter().enumerate() {
+		let got = row[319 - by];
+		assert!((got - level).abs() <= 2.0, "{what}, {} pixels beside the bar: {got} against {level}", by + 1);
+	}
+	for (by, level) in inside.iter().enumerate() {
+		let got = row[320 + by];
+		assert!((got - level).abs() <= 2.0, "{what}, {by} pixels inside the bar: {got} against {level}");
+	}
+}
+
+/// The glow of a bar as Studio draws it (simulator recordings, Roblox Studio 0.751), under the built-in glow and two Sizes.
 /// Source: studio-automation, the recordings render/bloom.rs names
 #[test]
 fn a_bars_glow_is_the_one_studio_draws() {
-	super::plain_frames::draw();
 	const RECORDED: [(Option<f32>, [f32; 20]); 3] = [
 		(None, [156.0, 135.0, 113.0, 91.0, 72.0, 55.0, 40.0, 30.0, 25.0, 21.0, 17.0, 14.0, 11.0, 9.0, 7.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
 		(Some(16.0), [107.0, 83.0, 61.0, 41.0, 26.0, 14.0, 6.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
 		(Some(56.0), [204.0, 193.0, 182.0, 169.0, 157.0, 145.0, 133.0, 122.0, 113.0, 104.0, 95.0, 87.0, 80.0, 72.0, 65.0, 59.0, 54.0, 49.0, 44.0, 40.0]),
 	];
 	let views = Views::new();
-	// 8 pixels a stud, the bar from pixel 320 to 336
-	let away = 404.0 / 16.0 / 20f32.to_radians().tan();
-	let request = ViewRequest { width: 644, height: 404, background: Background::Color([0.0; 3]), bloom: true, ..view(Vec3::new(0.0, 0.0, -away), Vec3::ZERO) };
 	for (size, recorded) in RECORDED {
-		let mut model = ModelBuilder::new("Docs");
-		let bar = model.part(&board("Bar", Vec3::new(-0.75, 0.0, 0.5), Vec3::new(2.0, 60.0, 1.0), [0; 3]));
-		let sheet = InstanceBuilder::new("Frame")
-			.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))
-			.with_property("BackgroundColor3", Color3::new(1.0, 1.0, 1.0))
-			.with_property("BorderSizePixel", 0i32);
-		model.child(bar, InstanceBuilder::new("SurfaceGui").with_property("Brightness", 3.0f32).with_property("LightInfluence", 0.0f32).with_child(sheet));
 		let effects = size.map(|size| effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", size.into()), ("Threshold", 2.0f32.into())]));
-		let root = model.dom.root_ref();
-		model.child(root, lighting(&[], effects.into_iter().collect()));
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.environment.sky = None;
-		let drawn = views.draw(&scene, &request);
-		let row = &drawn[644 * 202..644 * 203];
-		assert!(row[320][0] > 250.0 && row[335][0] > 250.0, "{size:?}: the bar shows from pixel 320 to 336");
-		for (by, level) in recorded.into_iter().enumerate() {
-			let got = row[319 - by][1];
-			assert!((got - level).abs() <= 2.0, "Size {size:?}, {} pixels beside the bar: {got} against {level}", by + 1);
-		}
+		let row = across_a_bright_bar(&views, effects.into_iter().collect());
+		shows_as_recorded(&format!("Size {size:?}"), &row, &recorded, &[]);
+		assert!(row[320] > 250.0 && row[335] > 250.0, "Size {size:?}: the bar shows from pixel 320 to 336");
 	}
+}
+
+/// A BlurEffect blurs the bloom along with the scene that glows (render::post Lit), and nothing it wholly blurs is brighter than the
+/// scene target holds: 253.
+/// Source: studio-automation, the recordings render/post.rs Lit names
+#[test]
+fn a_blur_takes_the_glow_along() {
+	let views = Views::new();
+	let blur = |size: f32| effect("BlurEffect", &[("Size", size.into())]);
+	let no_glow = || effect("BloomEffect", &[("Intensity", 0.0f32.into())]);
+	let glowing = across_a_bright_bar(&views, vec![blur(24.0)]);
+	shows_as_recorded(
+		"Size 24",
+		&glowing,
+		&[232.0, 219.0, 202.0, 181.0, 153.0, 117.0, 88.0, 71.0, 53.0, 37.0, 27.0, 22.0, 17.0, 13.0, 10.0, 8.0, 6.0, 5.0, 4.0, 3.0],
+		&[240.0, 246.0, 248.0, 250.0, 251.0, 252.0, 253.0, 253.0],
+	);
+	shows_as_recorded(
+		"Size 24 without a glow",
+		&across_a_bright_bar(&views, vec![blur(24.0), no_glow()]),
+		&[199.0, 168.0, 133.0, 100.0, 65.0, 32.0, 16.0, 11.0, 6.0, 3.0, 2.0, 1.0],
+		&[219.0, 232.0, 239.0, 243.0, 246.0, 248.0, 249.0, 249.0],
+	);
+	// under Size 12 part of the sharp picture shows, brighter than 253
+	shows_as_recorded(
+		"Size 6",
+		&across_a_bright_bar(&views, vec![blur(6.0)]),
+		&[207.0, 161.0, 118.0, 97.0, 77.0, 57.0, 43.0, 34.0, 28.0, 23.0, 18.0, 15.0, 12.0, 10.0, 8.0, 6.0],
+		&[250.0, 253.0, 254.0, 254.0, 254.0, 254.0, 254.0, 254.0],
+	);
 }
 
 /// BloomEffect.Threshold: "Threshold determines how bright a color can be before it blooms. If set to 1, only pure white colors will

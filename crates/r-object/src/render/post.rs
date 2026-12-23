@@ -1,6 +1,6 @@
 //! Image-space post effects (shaders/post.wgsl, sun_rays.wgsl; notes/render.md "Post effects"):
-//! DepthOfFieldEffect and BlurEffect blur the scene's radiance before the bloom, SunRaysEffect adds
-//! to it from a quarter of the resolution. Every blur runs on a level boxed down
+//! DepthOfFieldEffect blurs the scene's radiance before the bloom, SunRaysEffect adds to it from a quarter of the
+//! resolution, and BlurEffect blurs the sum of all three ([`Lit`]). Every blur runs on a level boxed down
 //! (DepthOfFieldEffect's until its sigma is at most [`MAX_SIGMA`] texels, BlurEffect's to a quarter of the view) and is read
 //! back bilinearly, so no pass takes many taps a pixel however large the render (long passes can reset the driver).
 
@@ -165,7 +165,9 @@ pub struct SunRaysUniform {
 #[derive(Clone, Copy, Debug)]
 enum Pass {
 	Down,
-	/// BlurEffect: the scene boxed down to its level
+	/// BlurEffect: the scene with the bloom and the rays on it
+	Lit,
+	/// BlurEffect: that boxed down to its level
 	BlurDown,
 	Blur,
 	/// The far blur's level, then a disc over it
@@ -198,7 +200,7 @@ pub struct PostPipelines {
 	/// pass of its is made
 	modules: [std::sync::OnceLock<wgpu::ShaderModule>; 2],
 	/// Each [`Pass`]'s pipeline, made the first time an effect draws with it
-	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 15],
+	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 16],
 	sampler: wgpu::Sampler,
 }
 
@@ -242,7 +244,7 @@ impl PostPipelines {
 
 	/// Pre-compiles the blur pipelines commonly needed on the first live frame.
 	pub(super) fn prewarm_live(&self) {
-		for pass in [Pass::BlurDown, Pass::Blur, Pass::BlurOut] {
+		for pass in [Pass::Lit, Pass::BlurDown, Pass::Blur, Pass::BlurOut] {
 			let _ = self.pipeline(pass);
 		}
 	}
@@ -261,6 +263,7 @@ impl PostPipelines {
 			});
 			let entry = match pass {
 				Pass::Down => "fs_post_down",
+				Pass::Lit => "fs_post_lit",
 				Pass::BlurDown => "fs_post_blur_down",
 				Pass::Blur => "fs_post_blur",
 				Pass::Far => "fs_post_far",
@@ -431,6 +434,22 @@ pub fn has_near_layer(focus: [f32; 4]) -> bool {
 }
 
 /// Render targets and passes of the post effects, encoded in order.
+/// What a BlurEffect finds on the scene. Roblox adds the bloom (of the scene the depth of field has blurred) and the sun's rays to the
+/// scene first, stores that as its scene target holds light, at most `cap`, and blurs what is stored; the share of the sharp picture a
+/// Size under 12 keeps ([`BLUR_WHOLE_SIZE`]) is the sum before it is capped. Read off a bright bar's profile under BlurEffects of Size 6,
+/// 12, 24 and 56 with the built-in bloom, with a BloomEffect of Intensity 0 and of 4 and with a DepthOfFieldEffect (18 views,
+/// simulator recordings, Roblox Studio 0.751, `studio-automation`): drawn so, it is within 0.7 of a level of 255 (rms); with the bloom laid over the
+/// blurred scene 2 to 12 off, up to 45 beside the bar, and with a bloom of the blurred scene 3 to 23. That the rays go with the
+/// bloom is read off two scenes of the board (post/fuzz-29 and fuzz-02), white at 253 where the sun's glow is blurred.
+pub struct Lit<'v> {
+	/// The bloom's first level (exposed light) and its weight
+	pub glow: Option<(&'v wgpu::TextureView, f32)>,
+	pub rays: Option<&'v wgpu::TextureView>,
+	pub exposure: f32,
+	/// The most exposed light a channel of the scene target holds
+	pub cap: f32,
+}
+
 pub struct PostPasses<'a> {
 	/// Made by the first effect a view draws ([`Lazy`])
 	pipelines: &'a Lazy<PostPipelines>,
@@ -514,11 +533,21 @@ impl<'a> PostPasses<'a> {
 		vertical
 	}
 
-	/// BlurEffect on `color` (the scene's premultiplied √x, `size` render pixels), into a new target of the same kind; returns
-	/// its index.
-	pub fn blur(&mut self, lease: &Lease, color: &wgpu::TextureView, size: (u32, u32), blur: Blur, filler: &wgpu::TextureView, depth: &wgpu::TextureView) -> usize {
+	/// BlurEffect on `color` (the scene's premultiplied √x, `size` render pixels) with `lit` on it, into a new target of the same
+	/// kind; returns its index.
+	#[allow(clippy::too_many_arguments)]
+	pub fn blur(&mut self, lease: &Lease, color: &wgpu::TextureView, size: (u32, u32), blur: Blur, lit: &Lit, filler: &wgpu::TextureView, depth: &wgpu::TextureView) -> usize {
+		let sum = (lit.glow.is_some() || lit.rays.is_some()).then(|| {
+			let (glow, weight) = lit.glow.unwrap_or((filler, 0.0));
+			let target = self.target(lease, "blur scene", size, HDR_FORMAT);
+			let uniform = PostUniform { blur: [weight, lit.exposure, f32::from(lit.rays.is_some()), 0.0], ..Default::default() };
+			self.pass(lease, self.pipelines.pipeline(Pass::Lit), color, uniform, glow, lit.rays.unwrap_or(filler), depth, target);
+			self.views[target].clone()
+		});
+		let color = sum.as_ref().unwrap_or(color);
+		let most = (lit.cap / lit.exposure).sqrt();
 		let boxed = self.target(lease, "blur level", blur.level, HDR_FORMAT);
-		self.pass(lease, self.pipelines.pipeline(Pass::BlurDown), color, PostUniform { texels: [size.0 as f32 / blur.level.0 as f32, size.1 as f32 / blur.level.1 as f32, 0.0, 0.0], ..Default::default() }, filler, filler, depth, boxed);
+		self.pass(lease, self.pipelines.pipeline(Pass::BlurDown), color, PostUniform { texels: [size.0 as f32 / blur.level.0 as f32, size.1 as f32 / blur.level.1 as f32, most, 0.0], ..Default::default() }, filler, filler, depth, boxed);
 		let boxed = self.views[boxed].clone();
 		let blurred = self.gaussian_passes(lease, &boxed, blur.level, blur.sigma, blur.reach, filler, depth, "blur level");
 		let level = self.views[blurred].clone();

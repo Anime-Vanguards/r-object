@@ -1,17 +1,17 @@
 // Image-space post effects (notes/render.md "Post effects"): DepthOfFieldEffect and BlurEffect on the
-// scene's radiance before the bloom. Their blurs run at reduced resolution with few taps a pixel and are
+// scene's radiance, the first before the bloom and the second with the bloom and SunRaysEffect's light on it. Their blurs run at reduced resolution with few taps a pixel and are
 // sampled back bilinearly, so no pass grows long on large renders.
 
 struct PostParams {
 	// x Gaussian sigma in input texels, y direction (0 horizontal, 1 vertical), z the taps to either side;
-	// fs_post_blur_out: x the blurred level's share
+	// fs_post_blur_out: x the blurred level's share; fs_post_lit: x the bloom's weight, y the exposure, z the rays' share (0 or 1)
 	blur: vec4<f32>,
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
 	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y how far its eye is behind where it stands (an
 	// orthographic one's, render::camera PULL)
 	lens: vec4<f32>,
-	// x the blurred level's texel size in render pixels in fs_post_over; x, y what a texel of fs_post_blur_down covers; fs_post_far has
+	// x the blurred level's texel size in render pixels in fs_post_over; x, y what a texel of fs_post_blur_down covers and z the most √x it takes of one; fs_post_far has
 	// its own
 	texels: vec4<f32>,
 	// depth of field: x, y the tangents of half the view's angles (a pixel's view depth → its distance), z the near
@@ -40,8 +40,19 @@ fn fs_post_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return sum * 0.25;
 }
 
+// What a BlurEffect blurs: the scene with the bloom (`level_mid`, exposed light) and SunRaysEffect's rays (`level_near`) on it, as
+// premultiplied √x
+@fragment
+fn fs_post_lit(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let scene = textureLoad(source, vec2<i32>(input.clip.xy), 0);
+	let uv = input.clip.xy / vec2<f32>(textureDimensions(source));
+	let glow = textureSampleLevel(level_mid, post_sampler, uv, 0.0).rgb * (post.blur.x / post.blur.y);
+	let rays = textureSampleLevel(level_near, post_sampler, uv, 0.0).rgb * post.blur.z;
+	return vec4<f32>(sqrt(scene.rgb * scene.rgb + glow + rays), scene.a);
+}
+
 // BlurEffect's level: each texel the mean of the texels.x by texels.y render pixels it covers, read bilinearly where those are
-// not whole
+// not whole, each at most what the scene target holds
 @fragment
 fn fs_post_blur_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let covered = post.texels.xy;
@@ -52,7 +63,8 @@ fn fs_post_blur_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	for (var y = 0; y < taps.y; y++) {
 		for (var x = 0; x < taps.x; x++) {
 			let at = origin + (vec2<f32>(vec2<i32>(x, y)) + 0.5) * covered / vec2<f32>(taps);
-			sum += textureSampleLevel(source, post_sampler, at / size, 0.0);
+			let texel = textureSampleLevel(source, post_sampler, at / size, 0.0);
+			sum += vec4<f32>(min(texel.rgb, vec3<f32>(post.texels.z)), texel.a);
 		}
 	}
 	return sum / f32(taps.x * taps.y);

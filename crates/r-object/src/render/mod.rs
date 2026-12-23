@@ -10362,17 +10362,6 @@ impl Renderer {
 			}
 			_ => lit_view.clone(),
 		};
-		// BlurEffect after the depth of field (both blur the radiance); the bloom reads the scene before the
-		// blur and its glow stays sharp (post-blur size8-bloom: 95.9 % within 2 of 255, 91.6 with the bloom
-		// of the blurred scene)
-		let bloom_source = scene_view.clone();
-		let scene_view = match blur {
-			Some(blur) => {
-				let index = dof_passes.blur(lease, &scene_view, (render_width, render_height), blur, &self.defaults.no_bloom, &self.defaults.empty_shadow);
-				dof_passes.view(index).clone()
-			}
-			None => scene_view,
-		};
 		let rays_view = match (&sun_rays, &scene_depth) {
 			(Some(uniform), Some(scene_depth)) => {
 				let index = dof_passes.sun_rays(lease, uniform, scene_depth, (width, height), &self.defaults.no_bloom);
@@ -10471,7 +10460,7 @@ impl Renderer {
 				bloom_views.push(bloom_target("bloom up", size));
 				sums.push(bloom_views.len() - 1);
 			}
-			bloom_steps.push((step(&bloom_source, None, uniform(false, [0.0; 4])), self.pipelines.get(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }), 0, "bloom extract"));
+			bloom_steps.push((step(&scene_view, None, uniform(false, [0.0; 4])), self.pipelines.get(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract }), 0, "bloom extract"));
 			let (mut previous, mut finer) = (0, working);
 			for (index, &(level, size)) in levels.iter().enumerate() {
 				let [across, down] = scale(finer, size);
@@ -10492,6 +10481,23 @@ impl Renderer {
 		spans.mark("post setup");
 		resolve_uniform.bloom[0] = bloom_weight;
 		debug_assert_eq!(resolve_uniform.rays[0] == 1.0, rays_view.is_some());
+		// BlurEffect after the depth of field, over the scene with the bloom and the rays on it (post::Lit), which leaves the resolve
+		// neither. Over a transparent background, which Roblox has not, light can lie where nothing covers and the blur of a
+		// premultiplied picture would drop it: there the scene alone is blurred, and the resolve adds both.
+		let mut blur_passes = post::PostPasses::new(&self.post);
+		let scene_view = match blur {
+			Some(blur) => {
+				let mut lit = post::Lit { glow: None, rays: None, exposure: frame.environment[2], cap: bloom.cap };
+				if resolve_uniform.params[3] == 0.0 {
+					lit.glow = bloom_views.get(bloom_output).map(|glow| (glow, bloom_weight));
+					lit.rays = rays_view.as_ref();
+					(resolve_uniform.bloom[2], resolve_uniform.rays[0]) = (0.0, 0.0);
+				}
+				let index = blur_passes.blur(lease, &scene_view, (render_width, render_height), blur, &lit, &self.defaults.no_bloom, &self.defaults.empty_shadow);
+				blur_passes.view(index).clone()
+			}
+			None => scene_view,
+		};
 		let resolve_buffer = lease.buffer("resolve params", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&resolve_uniform));
 		let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("resolve"),
@@ -11296,6 +11302,7 @@ impl Renderer {
 			pass.set_bind_group(0, group, &[]);
 			pass.draw(0..3, 0..1);
 		}
+		blur_passes.encode(&mut encoder, &profile);
 		{
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("resolve"),
