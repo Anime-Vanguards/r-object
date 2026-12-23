@@ -6,7 +6,7 @@
 //! them ([`pass`]), 1 above everything and outside the grid; it stores 1 - (1 - L)^4. A part fills a
 //! voxel by the share of the voxel's horizontal cross-section it covers inside the voxel's layer
 //! for blocks (times the share of the block's height inside the layer, a voxel's height of it counting in full:
-//! [`Filler::deep`]), by volume for balls, cylinders and wedges, times 1 - Transparency; an
+//! [`Filler::deep`]), balls, cylinders and wedges by how near its middle lies to theirs ([`Filler::shape_share`]), times 1 - Transparency; an
 //! upright sheet by the share of the voxel's side it covers (`Filler::sheet_share`), a leaning one by the larger of that and
 //! the share of the cross-section it covers seen from above, by area ([`Slant`]); a SpecialMesh as
 //! the shape it draws in its mesh's box. Parts side by side add up (their union, kept per stud of the
@@ -41,9 +41,6 @@ const MAX_Y: usize = 96;
 /// per cell (lg-occupancy "slats": bars 1 stud wide every 2 studs fill half of each voxel, as one
 /// part covering half would).
 const CELLS: usize = 4;
-/// The volume shares of balls, cylinders and wedges sample each cell this many times finer along
-/// each axis.
-const SPLIT: usize = 2;
 /// What an upright sheet across a whole voxel's side fills of every voxel it stands in, for the sky's light
 /// ([`Filler::sheet_share`]).
 const SHEET: f32 = 0.70;
@@ -73,11 +70,8 @@ pub struct LightGrid {
 enum Fill {
 	/// Horizontal coverage of the part's box inside the voxel's layer.
 	Box,
-	/// Volume share inside the shape, times a factor fitted per shape (lg-shapes).
-	Volume(Shape, f32),
-	/// Horizontal coverage of the disc a cylinder standing along Y covers (a SpecialMesh head), any thickness inside
-	/// the voxel's layer counting in full.
-	Disc,
+	/// A ball, cylinder or wedge by how near a voxel lies to it ([`Filler::shape_share`]).
+	Shape(Shape),
 	/// A MeshPart's or union's collision shape: each convex piece by its box ([`Hull`]).
 	Hulls,
 }
@@ -90,7 +84,7 @@ enum Shape {
 	Cylinder,
 	Wedge,
 	CornerWedge,
-	/// A CylinderMesh: the cylinder standing along Y, round at the smaller of X and Z.
+	/// A CylinderMesh or SpecialMesh head: the cylinder standing along Y, round at the smaller of X and Z.
 	Upright,
 }
 
@@ -118,11 +112,8 @@ fn fill(part: &Part) -> Option<Fill> {
 	if !part.cframe.is_finite() || !part.size.is_finite() || crate::scene::adornments::is_piece(part) {
 		return None;
 	}
-	// lg-shapes: a 20-stud ball, a cylinder 12 across and a 24 x 12 x 24 wedge darken the floor
-	// under them as 0.79, 0.93 and 1 of their volume share would (the wedge's fit 0.98 puts 18 % fewer
-	// of its pixels within 2 of 255; corner wedges taken as wedges); a block turned 45 degrees by its
-	// horizontal coverage; a head MeshPart 24 x 4 x 24 from a file with neither a collision shape nor a
-	// CollisionFidelity not at all (nor do a character's MeshParts darken a character, too small: ao-model)
+	// (a block turned 45 degrees by its horizontal coverage; a head MeshPart 24 x 4 x 24 from a file with neither a collision
+	// shape nor a CollisionFidelity not at all, nor do a character's MeshParts darken a character, too small: ao-model)
 	match &part.geometry {
 		// lg-shapes: a 24 x 4 x 24 block drawn as the head FileMesh leaves the floor open
 		Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. } => None,
@@ -130,21 +121,19 @@ fn fill(part: &Part) -> Option<Fill> {
 		geometry if mesh_type::draws_nothing(geometry) => None,
 		// (a SpecialMesh fills the mesh's box, the part's size times Scale moved by Offset: those must be numbers too)
 		Geometry::Special { scale, offset, .. } if !scale.is_finite() || !offset.is_finite() => None,
-		// lg-shapes: a SpecialMesh sphere closes the floor as 0.89 of its ellipsoid's volume share would; the light-grid
-		// fixture's "shapes" in the engine (0.747): a Wedge, Cylinder and Head SpecialMesh as the shape they draw, a
-		// Brick by its mesh's box (Scale 0.5 leaves the floor under a 24-stud part nearly open), Torso and the other
-		// types as their box
-		Geometry::Special { mesh_type: mesh_type::SPHERE, .. } => Some(Fill::Volume(Shape::Ellipsoid, 0.89)),
-		Geometry::Special { mesh_type: mesh_type::WEDGE, .. } => Some(Fill::Volume(Shape::Wedge, 1.0)),
-		Geometry::Special { mesh_type: mesh_type::CYLINDER, .. } => Some(Fill::Volume(Shape::Cylinder, 0.93)),
-		// a CylinderMesh stands along Y (board meshes/cylindermesh); the Part Cylinder's fit, not measured on its own
-		Geometry::Special { mesh_type: mesh_type::CYLINDER_MESH, .. } => Some(Fill::Volume(Shape::Upright, 0.93)),
-		Geometry::Special { mesh_type: mesh_type::HEAD, .. } => Some(Fill::Disc),
+		// the light-grid fixture's "shapes" in the engine (0.747): a Wedge, Cylinder and Head SpecialMesh as the shape they
+		// draw, a Brick by its mesh's box (Scale 0.5 leaves the floor under a 24-stud part nearly open), Torso and the other
+		// types as their box; spheres, cylinders, heads and wedges as the Parts of those shapes (ro-issues-1223/shapes2 mesh-shapes)
+		Geometry::Special { mesh_type: mesh_type::SPHERE, .. } => Some(Fill::Shape(Shape::Ellipsoid)),
+		Geometry::Special { mesh_type: mesh_type::WEDGE, .. } => Some(Fill::Shape(Shape::Wedge)),
+		Geometry::Special { mesh_type: mesh_type::CYLINDER, .. } => Some(Fill::Shape(Shape::Cylinder)),
+		// a CylinderMesh stands along Y (board meshes/cylindermesh); as the Part Cylinder, not measured on its own
+		Geometry::Special { mesh_type: mesh_type::CYLINDER_MESH | mesh_type::HEAD, .. } => Some(Fill::Shape(Shape::Upright)),
 		Geometry::Block | Geometry::Truss { .. } | Geometry::Special { .. } => Some(Fill::Box),
-		Geometry::Ball => Some(Fill::Volume(Shape::Ball, 0.79)),
-		Geometry::Cylinder => Some(Fill::Volume(Shape::Cylinder, 0.93)),
-		Geometry::Wedge => Some(Fill::Volume(Shape::Wedge, 1.0)),
-		Geometry::CornerWedge => Some(Fill::Volume(Shape::CornerWedge, 1.0)),
+		Geometry::Ball => Some(Fill::Shape(Shape::Ball)),
+		Geometry::Cylinder => Some(Fill::Shape(Shape::Cylinder)),
+		Geometry::Wedge => Some(Fill::Shape(Shape::Wedge)),
+		Geometry::CornerWedge => Some(Fill::Shape(Shape::CornerWedge)),
 		// (a NegateOperation cuts, it is not solid)
 		Geometry::MeshPart { .. } | Geometry::Union { .. } if part.class != "NegateOperation" => part.collision.as_ref().filter(|collision| collision.is_solid()).map(|_| Fill::Hulls),
 		Geometry::MeshPart { .. } | Geometry::Union { .. } | Geometry::Collision { .. } | Geometry::Cone => None,
@@ -156,8 +145,10 @@ fn fill(part: &Part) -> Option<Fill> {
 const HULL_LEAST: f32 = 1.0 / 256.0;
 /// How far from a hull's middle it fills a voxel by that, in half extents of its box ([`Hull::share`]): 2 - 2 HULL_LEAST^(1/3).
 const HULL_REACH: f32 = 1.6851;
-/// The steps a voxel's fill by hulls is kept in: whole 32nds.
+/// The steps a voxel's fill by hulls and shapes is kept in: whole 32nds.
 const HULL_STEPS: f32 = 32.0;
+/// How far short of a whole 32nd a shape's share still counts as it ([`Filler::shape_share`]): 14.93 reads as 15, 13.86 as 13.
+const SHAPE_SHORT: f32 = 0.1;
 /// How much of each side of a hull's box fills nothing, in studs.
 const HULL_SKIN: f32 = 0.05;
 /// Half the least thickness a hull fills by: a plate thinner than its two skins, down to 0.001 studs, still closes a voxel whose middle it
@@ -237,36 +228,6 @@ fn filled_bounds(part: &Part, fill: Fill, hulls: &[Hull]) -> (Vec3A, Vec3A) {
 	around.map_or((part.cframe.translation, Vec3A::ZERO), |(low, high)| ((low + high) * 0.5, (high - low) * 0.5))
 }
 
-/// Inside a shape, in its normalized local frame (each coordinate in -1..1 spans the part).
-fn inside(shape: Shape, u: Vec3A, size: Vec3) -> bool {
-	if u.abs().max_element() > 1.0 {
-		return false;
-	}
-	match shape {
-		Shape::Ball => {
-			let radius = size.min_element() * 0.5;
-			(u * Vec3A::from(size) * 0.5).length_squared() <= radius * radius
-		}
-		Shape::Ellipsoid => u.length_squared() <= 1.0,
-		Shape::Cylinder => {
-			let radius = size.y.min(size.z) * 0.5;
-			let y = u.y * size.y * 0.5;
-			let z = u.z * size.z * 0.5;
-			y * y + z * z <= radius * radius
-		}
-		Shape::Upright => {
-			let radius = size.x.min(size.z) * 0.5;
-			let x = u.x * size.x * 0.5;
-			let z = u.z * size.z * 0.5;
-			x * x + z * z <= radius * radius
-		}
-		// full height at +Z, the slope down to the front (-Z) edge
-		Shape::Wedge => u.y <= u.z,
-		// the apex above the +X, -Z corner
-		Shape::CornerWedge => u.y <= u.x && u.y <= -u.z,
-	}
-}
-
 /// A part as the grid sees it.
 #[derive(Clone)]
 struct Filler {
@@ -279,8 +240,6 @@ struct Filler {
 	inverse: Mat3A,
 	/// Half the world box's extent.
 	extent: Vec3A,
-	/// How far a voxel's corners lie from its middle, in the part's frame.
-	voxel_reach: f32,
 	/// A box whose axes lie along the world's: its world box is exact.
 	aligned: bool,
 	/// A box standing as an upright sheet: thinner than a voxel across one horizontal axis and taller than it is
@@ -953,21 +912,94 @@ impl Filler {
 		filler
 	}
 
+	/// What a ball, cylinder or wedge fills of the voxel at `corner`, in whole 32nds: its footprint times, along each of its own
+	/// axes, how much of its length lies in the voxel (up to a voxel's 4 studs of it, the voxel taken as a cube along those axes). A
+	/// round side counts that of the voxel's distance from the middle, once for each axis it is round across, so a ball cubed and a
+	/// cylinder squared; a slope counts for both axes it lies across, where it leaves less of them. The footprint is the area seen
+	/// from above, or [`SHEET`] of the area seen from the side where that is more (each side counting up to 4 studs of it).
+	///
+	/// Recorded with our own automation tool (studio-automation ro-issues-1223/dense, parts and shapes2, Roblox 0.751): a ceiling of
+	/// blocks open at ten voxels, each holding a ball, cylinder, wedge or corner wedge 1 to 8 studs long, moved and turned, or a
+	/// SpecialMesh, whose fill the floor below shows in 32nds. 284 of 290 openings read as this gives them, the other six the 32nd
+	/// above where it gives half of one more.
+	fn shape_share(&self, shape: Shape, corner: Vec3A) -> f32 {
+		let at = self.inverse * (corner + Vec3A::splat(VOXEL * 0.5) - self.center);
+		let size = self.size.max(Vec3::splat(1e-3));
+		// how much of a length `long` lies in the voxel, whose middle is `under` studs inside its end
+		let lies = |under: f32, long: f32| ((VOXEL * 0.5 + under) / long.min(VOXEL)).clamp(0.0, 1.0);
+		let along = |axis: usize| lies(size[axis] * 0.5 - at[axis].abs(), size[axis]);
+		let round = |away: f32, across: f32| lies(across * 0.5 - away, across);
+		// how far each of its axes points up, and each side up to a voxel's length
+		let (up, side) = (self.inverse.y_axis.abs(), size.min(Vec3::splat(VOXEL)));
+		let footprint = |top: f32| {
+			let standing = if up.x >= up.y && up.x >= up.z { 0 } else if up.y >= up.z { 1 } else { 2 };
+			let beside = side[standing] * side[(standing + 1) % 3].max(side[(standing + 2) % 3]) * up[standing];
+			(top.max(SHEET * beside) / (VOXEL * VOXEL)).min(1.0)
+		};
+		// (round across two of its axes: the same area seen from above however it is rolled)
+		let cylinder = |axis: usize| {
+			let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+			let across = size[a].min(size[b]);
+			let wide = across.min(VOXEL);
+			footprint(wide * (wide * up[axis] + side[axis] * up[a].hypot(up[b]))) * along(axis) * round(at[a].hypot(at[b]), across).powi(2)
+		};
+		let share = match shape {
+			Shape::Ball | Shape::Ellipsoid => {
+				// (an ellipsoid as the ball that reaches as far as it does towards the voxel's middle)
+				let half = if matches!(shape, Shape::Ball) { Vec3A::splat(size.min_element() * 0.5) } else { Vec3A::from(size * 0.5) };
+				let away = at.length();
+				let across = if away > 1e-3 { 2.0 * away / (at / half).length() } else { 2.0 * half.min_element() };
+				let wide = |row: Vec3A| (2.0 * (row * half).length()).min(VOXEL);
+				wide(self.inverse.x_axis) * wide(self.inverse.z_axis) / (VOXEL * VOXEL) * round(away, across).powi(3)
+			}
+			Shape::Cylinder => cylinder(0),
+			Shape::Upright => cylinder(1),
+			Shape::Wedge | Shape::CornerWedge => {
+				let mut least = [along(0), along(1), along(2)];
+				// full height at one end of `axis`, down to nothing at the other
+				let mut slope = |axis: usize, towards: f32| {
+					let under = towards * at[axis] * size.y / size[axis] - at.y;
+					least[1] = least[1].min(lies(under, size.y));
+					least[axis] = least[axis].min(lies(under * size[axis] / size.y, size[axis]));
+				};
+				if matches!(shape, Shape::Wedge) {
+					slope(2, 1.0);
+				} else {
+					// (the apex above the +X, -Z corner)
+					slope(0, 1.0);
+					slope(2, -1.0);
+				}
+				footprint(side.y * side.z * up.x + side.x * side.z * up.y + side.x * side.y * up.z) * least.iter().product::<f32>()
+			}
+		};
+		(share * HULL_STEPS + SHAPE_SHORT).floor() / HULL_STEPS
+	}
+
+	/// What it fills of the voxel at `corner` where that adds to what others fill of it: the pieces of a collision shape together, or
+	/// a shape's share. None for a block, whose cover of the voxel's cross-section overlaps the others'.
+	fn added(&self, corner: Vec3A) -> Option<f32> {
+		match self.fill {
+			Fill::Hulls => Some(self.hull_cover(corner)),
+			Fill::Shape(shape) => Some(self.shape_share(shape, corner)),
+			Fill::Box => None,
+		}
+	}
+
 	/// What the pieces of its collision shape fill of the voxel at `corner` together.
 	fn hull_cover(&self, corner: Vec3A) -> f32 {
 		let at = corner + Vec3A::splat(VOXEL * 0.5);
 		self.hulls.iter().fold(0.0, |sum, hull| sum + hull.share(at))
 	}
 
-	/// Whether it closes a voxel it covers by `share` by its opacity alone, whatever else is there (hulls add up instead).
+	/// Whether it closes a voxel it covers by `share` by its opacity alone, whatever else is there (hulls and shapes add up instead).
 	fn closes(&self, share: f32) -> bool {
-		share >= 1.0 - 1e-6 && !matches!(self.fill, Fill::Hulls)
+		share >= 1.0 - 1e-6 && matches!(self.fill, Fill::Box)
 	}
 
 	/// What a voxel it covers by `share` lets through of the `left` that parts covering it whole leave, with nothing else in it.
 	fn alone(&self, share: f32, left: f32) -> f32 {
 		let taken = (share * self.opacity).min(1.0);
-		if matches!(self.fill, Fill::Hulls) { (left - hull_steps(taken)).max(0.0) } else { left * (1.0 - taken) }
+		if matches!(self.fill, Fill::Box) { left * (1.0 - taken) } else { (left - hull_steps(taken)).max(0.0) }
 	}
 
 	/// What `part` fills in the box of this size and centre, turned as the part is.
@@ -989,7 +1021,6 @@ impl Filler {
 			.or_else(|| matches!(fill, Fill::Box).then(|| Self::leaning(rotation, size, center, half)).flatten());
 		let slant = sheet.and_then(|sheet| (sheet.lean != [0.0; 2]).then(|| Slant::new(rotation, size, center)).flatten());
 		let inverse = rotation.transpose();
-		let corner = |y: f32, z: f32| (inverse * (Vec3A::new(1.0, y, z) * (VOXEL * 0.5))).length();
 		Filler {
 			fill,
 			sheet,
@@ -1001,7 +1032,6 @@ impl Filler {
 			half,
 			inverse,
 			extent: rotation.abs() * half,
-			voxel_reach: corner(1.0, 1.0).max(corner(1.0, -1.0)).max(corner(-1.0, 1.0)).max(corner(-1.0, -1.0)),
 			aligned: matches!(fill, Fill::Box) && (0..3).all(|column| rotation.col(column).abs().max_element() > 0.9999),
 		}
 	}
@@ -1034,6 +1064,7 @@ impl Filler {
 
 	/// The share of each stud cell of the voxel at `corner` (its minimum) the part fills, cell
 	/// (i, k) at i + CELLS k; an upright sheet fills `top` of its share.
+	#[cfg(test)]
 	fn cells(&self, corner: Vec3A, top: f32) -> [f32; CELLS * CELLS] {
 		let cells = self.footprint(corner);
 		// an upright sheet's share where it is more than its coverage, over the whole cross-section
@@ -1100,38 +1131,7 @@ impl Filler {
 					}
 				}
 			}
-			Fill::Disc => {
-				// the head's height inside the layer, then points half a stud apart across each cell
-				let reach = self.extent.y;
-				if (self.center.y + reach).min(corner.y + VOXEL) - (self.center.y - reach).max(corner.y) <= 1e-3 {
-					return cells;
-				}
-				let step = VOXEL / (CELLS * SPLIT) as f32;
-				for k in 0..CELLS {
-					for i in 0..CELLS {
-						let mut count = 0;
-						for b in 0..SPLIT {
-							for a in 0..SPLIT {
-								let offset = Vec3A::new((i * SPLIT + a) as f32 + 0.5, 0.0, (k * SPLIT + b) as f32 + 0.5) * step;
-								let mut u = self.inverse * (corner + offset - self.center) / self.half;
-								u.y = 0.0;
-								if u.x * u.x + u.z * u.z <= 1.0 {
-									count += 1;
-								}
-							}
-						}
-						cells[i + CELLS * k] = count as f32 / (SPLIT * SPLIT) as f32;
-					}
-				}
-			}
-			// a voxel wholly inside the shape counts every point (each cell `factor`), one wholly outside it none:
-			// its middle or its corners say so without the 512 points between them ([`Filler::whole`])
-			Fill::Volume(shape, factor) => match self.whole(shape, corner) {
-				Some(true) => cells = [factor; CELLS * CELLS],
-				Some(false) => {}
-				None => cells = self.sampled(shape, factor, corner),
-			},
-			Fill::Hulls => cells = [self.hull_cover(corner).min(1.0); CELLS * CELLS],
+			Fill::Hulls | Fill::Shape(_) => cells = [self.added(corner).unwrap_or(0.0).min(1.0); CELLS * CELLS],
 		}
 		cells
 	}
@@ -1148,91 +1148,6 @@ impl Filler {
 	/// 142, 128, 107, 89 and 75).
 	fn deep(&self, inside: f32, through: f32) -> f32 {
 		(inside / through.min(VOXEL)).min(1.0)
-	}
-
-	/// A volume shape's share of each cell of the voxel at `corner`, counted on points half a stud apart
-	/// through each cell (the factors' fit samples so).
-	fn sampled(&self, shape: Shape, factor: f32, corner: Vec3A) -> [f32; CELLS * CELLS] {
-		let mut cells = [0.0f32; CELLS * CELLS];
-		let step = VOXEL / (CELLS * SPLIT) as f32;
-		for k in 0..CELLS {
-			for i in 0..CELLS {
-				let mut count = 0;
-				for b in 0..SPLIT {
-					for a in 0..SPLIT {
-						for j in 0..CELLS * SPLIT {
-							let offset = Vec3A::new((i * SPLIT + a) as f32 + 0.5, j as f32 + 0.5, (k * SPLIT + b) as f32 + 0.5) * step;
-							if inside(shape, self.inverse * (corner + offset - self.center) / self.half, self.size) {
-								count += 1;
-							}
-						}
-					}
-				}
-				cells[i + CELLS * k] = count as f32 / (SPLIT * SPLIT * CELLS * SPLIT) as f32 * factor;
-			}
-		}
-		cells
-	}
-
-	/// Whether every point [`Filler::sampled`] counts in the voxel at `corner` is inside the shape (`Some(true)`:
-	/// all eight of the voxel's corners are, and the shapes bulge nowhere inwards) or outside it (`Some(false)`:
-	/// the corners all lie past one face of the shape's box or past its slope, or the voxel's middle lies farther from
-	/// its round side than the corners from the middle). `None` where they do not say, and far
-	/// from the origin, where a float's steps are too coarse to speak for the points between the corners (those
-	/// lie a quarter stud inside the voxel, the corners' rounding here under a hundredth).
-	///
-	/// A ball fills half of its box: with the box's faces alone to tell by, each voxel between the two was sampled, and
-	/// a 400-stud ball turning took over a second of every frame.
-	fn whole(&self, shape: Shape, corner: Vec3A) -> Option<bool> {
-		const FAR: f32 = 1e4;
-		const PAST: f32 = 0.05;
-		if !(corner.abs().max_element() < FAR && self.center.abs().max_element() < FAR) {
-			return None;
-		}
-		let middle = self.inverse * (corner + Vec3A::splat(VOXEL * 0.5) - self.center);
-		// how far the voxel's middle lies outside the shape's round side, in studs (inside it, below 0)
-		let outside = match shape {
-			Shape::Ball => middle.length() - self.size.min_element() * 0.5,
-			// (at least: a step in the ellipsoid's own coordinates is no shorter than one along its shortest axis)
-			Shape::Ellipsoid => ((middle / self.half).length() - 1.0) * self.half.min_element(),
-			Shape::Cylinder => middle.y.hypot(middle.z) - self.size.y.min(self.size.z) * 0.5,
-			Shape::Upright => middle.x.hypot(middle.z) - self.size.x.min(self.size.z) * 0.5,
-			Shape::Wedge | Shape::CornerWedge => f32::NEG_INFINITY,
-		};
-		if outside > self.voxel_reach + PAST {
-			return Some(false);
-		}
-		if matches!(shape, Shape::Ball) && outside < -(self.voxel_reach + PAST) {
-			return Some(true);
-		}
-		let mut all = true;
-		// the least the corners rise over each slope, in the shape's coordinates
-		let mut over = [f32::MAX; 2];
-		let (mut low, mut high) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
-		for index in 0..8 {
-			let offset = Vec3A::new(if index & 1 == 0 { 0.0 } else { VOXEL }, if index & 2 == 0 { 0.0 } else { VOXEL }, if index & 4 == 0 { 0.0 } else { VOXEL });
-			let local = self.inverse * (corner + offset - self.center);
-			let u = local / self.half;
-			all &= inside(shape, u, self.size);
-			match shape {
-				Shape::Wedge => over[0] = over[0].min(u.y - u.z),
-				Shape::CornerWedge => over = [over[0].min(u.y - u.x), over[1].min(u.y + u.z)],
-				_ => {}
-			}
-			low = low.min(local);
-			high = high.max(local);
-		}
-		if all {
-			return Some(true);
-		}
-		let past = PAST / self.half.min_element();
-		let sloped = match shape {
-			Shape::Wedge => over[0] > past,
-			Shape::CornerWedge => over[0] > past || over[1] > past,
-			_ => false,
-		};
-		// (in studs along the shape's axes: every corner more than PAST beyond the same face)
-		(sloped || (low - self.half).max_element() > PAST || (high + self.half).min_element() < -PAST).then_some(false)
 	}
 
 	/// The share of each stud cell of the voxel at `corner` for a turned box (`Fill::Box`, `!self.aligned`),
@@ -1383,14 +1298,13 @@ fn tune() -> &'static Tune {
 /// SpecialMesh's type, Scale and Offset.
 fn encode(part: &Part, fill: Fill, key: &mut Vec<u8>) {
 	let floats = |key: &mut Vec<u8>, values: &[f32]| key.extend_from_slice(bytemuck::cast_slice(values));
-	let (tag, factor) = match fill {
-		Fill::Box => (0u8, 0.0),
-		Fill::Disc => (1, 0.0),
-		Fill::Volume(shape, factor) => (2 + shape as u8, factor),
-		Fill::Hulls => (u8::MAX, 0.0),
+	let tag = match fill {
+		Fill::Box => 0u8,
+		Fill::Shape(shape) => 1 + shape as u8,
+		Fill::Hulls => u8::MAX,
 	};
 	key.push(tag);
-	floats(key, &[factor, part.transparency]);
+	floats(key, &[part.transparency]);
 	floats(key, &part.size.to_array());
 	floats(key, &part.cframe.to_cols_array());
 	if let Geometry::Special { mesh_type, scale, offset, .. } = &part.geometry {
@@ -1467,6 +1381,17 @@ const WEDGE_COVER: f32 = 0.3;
 const COLUMNS: usize = 89;
 const COLUMN_STEP: usize = 55;
 
+/// Whether `u`, in a part's box (each coordinate in -1..1 spans the part), lies under the slope of a wedge.
+fn under_slope(shape: Shape, u: Vec3A) -> bool {
+	match shape {
+		// full height at +Z, the slope down to the front (-Z) edge
+		Shape::Wedge => u.y <= u.z,
+		// the apex above the +X, -Z corner
+		Shape::CornerWedge => u.y <= u.x && u.y <= -u.z,
+		_ => true,
+	}
+}
+
 impl LocalFiller {
 	/// Per axis, the share of the voxel from `at` (its least corner) the part covers across it ([`LocalFiller`]), opaque;
 	/// None where it does not reach into the voxel.
@@ -1482,7 +1407,7 @@ impl LocalFiller {
 			.filter(|corner| {
 				let corner = at + INSET + Vec3A::new((corner & 1) as f32, (corner >> 1 & 1) as f32, (corner >> 2) as f32) * (VOXEL - 2.0 * INSET);
 				let local = (self.filler.inverse * (corner - self.filler.center) / self.filler.half).clamp(Vec3A::NEG_ONE, Vec3A::ONE);
-				inside(shape, local, self.filler.size)
+				under_slope(shape, local)
 			})
 			.count();
 		match under {
@@ -2491,7 +2416,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 				sky.push(((x + first[0] + nx * (z + first[2] + nz * (y + first[1]))) as u32, share));
 			}
 		}
-		Fill::Disc | Fill::Volume(_, _) => {
+		Fill::Shape(shape) => {
 			let layer = |y: usize| {
 				let mut layer = Vec::new();
 				let y_off = nz * y;
@@ -2499,7 +2424,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 					let row_off = nx * (z + y_off);
 					for x in first[0]..=last[0] {
 						let voxel = x + row_off;
-						let share = filler.cells(corner(voxel, min, dims), sky_top).iter().sum::<f32>() / (CELLS * CELLS) as f32;
+						let share = filler.shape_share(shape, corner(voxel, min, dims));
 						if share > 0.0 {
 							layer.push((voxel as u32, share));
 						}
@@ -2546,7 +2471,7 @@ fn partial_cover(voxel: usize, left: f32, group: impl Iterator<Item = usize>, fi
 struct Cover {
 	cells: [f32; CELLS * CELLS],
 	side: f32,
-	/// What the pieces of MeshParts and unions fill of it, added up ([`Hull::share`]): on top of what the others cover seen from above, beside what
+	/// What the pieces of MeshParts and unions, balls, cylinders and wedges fill of it, added up ([`Filler::added`]): on top of what the others cover seen from above, beside what
 	/// they cover of its side (studio-automation ro-issues-1223/dense3 with-blocks: half a voxel of block and 13 of 32 of a MeshPart
 	/// take 29 of 32, a quarter and 13 the 0.70 of the block's side).
 	hulls: f32,
@@ -2564,8 +2489,8 @@ impl Cover {
 	}
 
 	fn part(&mut self, filler: &Filler, corner: Vec3A, top: f32) {
-		if matches!(filler.fill, Fill::Hulls) {
-			self.hulls += filler.hull_cover(corner) * filler.opacity;
+		if let Some(share) = filler.added(corner) {
+			self.hulls += share * filler.opacity;
 			return;
 		}
 		let footprint = filler.footprint(corner);
@@ -5120,80 +5045,93 @@ pub(super) mod tests {
 		assert!(moved.values == anew.values && moved.sun == anew.sun);
 	}
 
-	/// The volume shapes' whole voxels ([`Filler::whole`]) are what the points count ([`Filler::sampled`]):
-	/// every voxel of random balls, ellipsoids, cylinders lying and standing, wedges and corner wedges, turned and not.
+	/// What balls, cylinders, wedges, corner wedges and SpecialMeshes fill of the voxel they stand in, in 32nds as a Roblox client shows
+	/// them (studio-automation ro-issues-1223/parts and shapes2, Roblox 0.751): each one's size, how far its middle stands from the
+	/// voxel's and its turn about X, Y and Z in degrees ([`Filler::shape_share`]).
 	#[test]
-	fn whole_voxels_of_volume_shapes_match_the_sampled_ones() {
-		let mut seed = 0x7f4a_7c15u32;
-		let mut random = move || {
-			seed ^= seed << 13;
-			seed ^= seed >> 17;
-			seed ^= seed << 5;
-			seed as f32 / u32::MAX as f32
-		};
-		let (mut inside_count, mut outside_count, mut mixed) = (0, 0, 0);
-		for index in 0..400 {
-			let (shape, factor) = [(Shape::Ball, 0.79), (Shape::Ellipsoid, 0.89), (Shape::Cylinder, 0.93), (Shape::Wedge, 1.0), (Shape::CornerWedge, 1.0), (Shape::Upright, 0.93)][index % 6];
-			let size = Vec3::new(1.0 + random() * 40.0, 1.0 + random() * 40.0, 1.0 + random() * 40.0);
-			let position = Vec3::new(random() * 400.0 - 200.0, random() * 100.0, random() * 400.0 - 200.0);
-			let mut part = block(position - size * 0.5, position + size * 0.5);
-			match index % 4 {
-				// (unturned, and by quarter turns: faces and slopes through the voxels' corners; then any turn)
-				0 => part.cframe.translation = ((position / VOXEL).round() * VOXEL).into(),
-				1 => part.cframe.matrix3 = glam::Mat3A::from_rotation_y(std::f32::consts::FRAC_PI_2 * (index / 4 % 4) as f32),
-				_ => part.cframe.matrix3 = glam::Mat3A::from_quat(glam::Quat::from_euler(glam::EulerRot::YXZ, random() * 6.0, random() * 3.0, random() * 3.0)),
-			}
-			if index % 4 == 0 {
-				part.size = (size / VOXEL).ceil() * VOXEL * 2.0;
-			}
-			// (a script's frame need not be a rotation: some stretched and skewed)
-			if index % 13 == 5 {
-				part.cframe.matrix3 *= glam::Mat3A::from_cols(Vec3A::new(1.2, 0.1, 0.0), Vec3A::new(0.0, 0.8, 0.3), Vec3A::new(0.2, 0.0, 1.1));
-			}
-			let filler = Filler::new(&part, Fill::Volume(shape, factor));
-			let low = ((Vec3::from(filler.center - filler.extent) / VOXEL).floor() - Vec3::ONE) * VOXEL;
-			let high = ((Vec3::from(filler.center + filler.extent) / VOXEL).ceil() + Vec3::ONE) * VOXEL;
-			let mut y = low.y;
-			while y < high.y {
-				let mut z = low.z;
-				while z < high.z {
-					let mut x = low.x;
-					while x < high.x {
-						let corner = Vec3A::new(x, y, z);
-						let sampled = filler.sampled(shape, factor, corner);
-						match filler.whole(shape, corner) {
-							Some(true) => {
-								inside_count += 1;
-								assert!(sampled.iter().all(|cell| cell.to_bits() == factor.to_bits()), "part {index}: a whole voxel at {corner} sampled {sampled:?}");
-							}
-							Some(false) => {
-								outside_count += 1;
-								assert!(sampled.iter().all(|cell| *cell == 0.0), "part {index}: a voxel outside at {corner} sampled {sampled:?}");
-							}
-							None => mixed += 1,
-						}
-						assert!(filler.cells(corner, SHEET).iter().map(|cell| cell.to_bits()).eq(sampled.iter().map(|cell| cell.to_bits())), "part {index}: the voxel at {corner}");
-						x += VOXEL;
-					}
-					z += VOXEL;
-				}
-				y += VOXEL;
+	fn a_shape_fills_a_voxel_by_how_near_its_middle_lies() {
+		let special = |mesh_type: u32| Geometry::Special { mesh_type, mesh: None, scale: Vec3::ONE, offset: Vec3::ZERO };
+		let still = [0.0; 3];
+		type Row = ([f32; 3], [f32; 3], [f32; 3], u32);
+		let shapes: [(&str, Geometry, Vec<Row>); 7] = [
+			("ball", Geometry::Ball, vec![
+				([5.0; 3], [-0.5, 0.0, 0.0], still, 32),
+				([5.0; 3], [-1.0, 0.0, 0.0], still, 21),
+				([5.0; 3], [-1.0, 0.0, 0.0], [30.0, 45.0, 60.0], 21),
+				([5.0; 3], [2.0, 0.0, 0.0], still, 7),
+				([6.0; 3], [-2.0, 0.0, 0.0], still, 13),
+				([6.0; 3], [4.0, 0.0, 0.0], still, 0),
+				([3.0; 3], [0.75, 0.0, 0.0], still, 13),
+			]),
+			("cylinder", Geometry::Cylinder, vec![
+				([4.0, 2.0, 2.0], [0.0; 3], [0.0, 0.0, 30.0], 17),
+				([4.0, 2.0, 2.0], [0.0; 3], [0.0, 0.0, 60.0], 15),
+				([4.0, 2.0, 2.0], [0.0; 3], [0.0, 45.0, 0.0], 16),
+				([2.0, 2.0, 2.0], [0.0; 3], [0.0, 0.0, 45.0], 11),
+				([4.0, 1.0, 1.0], [0.0; 3], [0.0, 0.0, 45.0], 7),
+				([4.0, 3.0, 3.0], [0.0; 3], [0.0, 0.0, 90.0], 18),
+				([2.0, 2.0, 2.0], [-1.25, 0.0, 0.0], still, 7),
+				// (standing on its rim, seen from the side: what an upright sheet fills)
+				([2.0, 4.0, 4.0], [0.0; 3], [0.0, 45.0, 0.0], 22),
+				([2.0, 4.0, 4.0], [-1.25, 0.0, 0.0], still, 19),
+				([2.0, 4.0, 4.0], [2.0, 0.0, 0.0], still, 11),
+				([1.0, 4.0, 4.0], [0.0; 3], [0.0, 0.0, 90.0], 32),
+			]),
+			("wedge", Geometry::Wedge, vec![
+				([4.0; 3], [0.0; 3], still, 8),
+				([4.0; 3], [0.0, 0.5, 0.0], still, 12),
+				([4.0; 3], [0.0, 1.0, 0.0], still, 18),
+				([4.0; 3], [0.0, 1.5, 0.0], still, 17),
+				([4.0; 3], [0.0, 3.0, 0.0], still, 8),
+				([4.0; 3], [0.0, -1.0, 0.0], still, 2),
+				([4.0; 3], [0.0, 1.5, -1.5], still, 12),
+				([4.0; 3], [0.0, 2.0, 2.0], still, 8),
+				([1.5; 3], [0.0; 3], still, 4),
+				([2.0; 3], [0.0, 0.0, 1.25], still, 1),
+				([3.5; 3], [0.0; 3], still, 8),
+				([4.0, 2.5, 4.0], [0.0; 3], still, 12),
+				([4.0, 4.0, 2.0], [0.0; 3], still, 11),
+				([8.0, 4.0, 8.0], [0.0, 0.0, -3.0], still, 21),
+				([8.0, 4.0, 8.0], [0.0, 0.0, -1.0], still, 15),
+				([8.0, 4.0, 8.0], [0.0, 0.0, 1.0], still, 3),
+			]),
+			("corner wedge", Geometry::CornerWedge, vec![
+				([4.0; 3], [0.0; 3], still, 4),
+				([4.0; 3], [0.0, 1.0, 0.0], still, 13),
+				([4.0; 3], [0.0, 2.0, 0.0], still, 16),
+				([4.0; 3], [0.0, 0.0, 1.0], still, 6),
+				([4.0; 3], [0.0, 0.0, -0.5], still, 2),
+				([4.0; 3], [-1.0, 0.0, 0.0], still, 6),
+				([2.5; 3], [0.0; 3], still, 6),
+				([4.0, 1.0, 4.0], [0.0; 3], still, 8),
+				([1.0, 4.0, 4.0], [0.0; 3], still, 5),
+			]),
+			("sphere mesh", special(mesh_type::SPHERE), vec![([4.0; 3], [0.0; 3], still, 32), ([3.0; 3], [0.0; 3], still, 18), ([4.0; 3], [1.0, 0.0, 0.0], still, 13)]),
+			("head mesh", special(mesh_type::HEAD), vec![([4.0; 3], [0.0; 3], still, 32), ([2.0; 3], [0.0; 3], still, 8)]),
+			("wedge mesh", special(mesh_type::WEDGE), vec![([4.0; 3], [0.0; 3], still, 8)]),
+		];
+		for (name, geometry, rows) in shapes {
+			for (size, shift, turn, reads) in rows {
+				let mut part = block(-Vec3::from(size) * 0.5, Vec3::from(size) * 0.5);
+				part.geometry = geometry.clone();
+				let [x, y, z] = turn.map(f32::to_radians);
+				part.cframe = Affine3A::from_rotation_translation(glam::Quat::from_euler(glam::EulerRot::XYZ, x, y, z), Vec3::splat(2.0) + Vec3::from(shift));
+				let filler = Filler::new(&part, fill(&part).expect("it fills the grid"));
+				let share = filler.added(Vec3A::ZERO).expect("a shape's share");
+				assert_eq!((share * HULL_STEPS).round() as u32, reads, "a {name} {size:?} moved by {shift:?} and turned {turn:?}");
 			}
 		}
-		assert!(inside_count > 2000 && outside_count > 2000 && mixed > 2000, "{inside_count} whole voxels, {outside_count} outside, {mixed} sampled");
 	}
 
-	/// Of a large round or sloped part only the voxels at its surface are sampled at their 512 points: a tenth of its box at
-	/// most, where every one between a ball and its box was (half of it).
+	/// A ball's fill reaches no voxel its box doesn't, and one far larger than a voxel closes those well inside it and leaves
+	/// those at its box's corners open.
 	#[test]
-	fn a_large_shape_is_sampled_at_its_surface_alone() {
-		let part = block(Vec3::splat(-200.0), Vec3::splat(200.0));
-		for shape in [Shape::Ball, Shape::Ellipsoid, Shape::Cylinder, Shape::Upright, Shape::Wedge, Shape::CornerWedge] {
-			let filler = Filler::new(&part, Fill::Volume(shape, 1.0));
-			let corners = (0..100 * 100 * 100).map(|index| Vec3A::new((index % 100) as f32, (index / 100 % 100) as f32, (index / 10_000) as f32) * VOXEL - 200.0);
-			let sampled = corners.filter(|&corner| filler.whole(shape, corner).is_none()).count();
-			assert!(sampled > 1000 && sampled < 100_000, "{sampled} of 1,000,000 voxels sampled");
-		}
+	fn a_large_ball_closes_its_middle_and_not_its_corners() {
+		let mut part = block(Vec3::splat(-20.0), Vec3::splat(20.0));
+		part.geometry = Geometry::Ball;
+		let grid = build(&Scene { parts: vec![Arc::new(part)], ..Default::default() }).unwrap();
+		assert_eq!(at(&grid, Vec3::new(2.0, -22.0, 2.0)), 0.0, "the sky under its middle");
+		assert!(at(&grid, Vec3::new(18.0, -22.0, 18.0)) > 0.9, "the sky under its box's corner: {}", at(&grid, Vec3::new(18.0, -22.0, 18.0)));
 	}
 
 	/// A sparse update's cost on a place of many blocks: `cargo test --release lightgrid_update_cost -- --ignored --nocapture`
