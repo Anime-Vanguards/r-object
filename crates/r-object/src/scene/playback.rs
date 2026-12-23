@@ -1116,6 +1116,13 @@ pub(super) fn authored(instance: &Instance, property: &str) -> Option<serde_json
 	let number = |value: f32| nonfinite::json(value as f64);
 	let numbers = |values: &[f32]| serde_json::Value::Array(values.iter().map(|&value| number(value)).collect());
 	let value = props::get(instance, property)?;
+	if nonfinite::is_field_of_view(property) {
+		match value {
+			Variant::Float32(fov) => return Some(number(nonfinite::instance_field_of_view(*fov))),
+			Variant::Float64(fov) => return Some(number(nonfinite::instance_field_of_view(*fov as f32))),
+			_ => {}
+		}
+	}
 	if nonfinite::holds(value) {
 		match value {
 			Variant::Float32(value) => return Some(number(*value)),
@@ -1180,7 +1187,7 @@ fn tweened(channel: &Channel, tween: &Tween, from: &serde_json::Value, elapsed: 
 	let duration = tween.duration.max(0.0);
 	let cycle = tween_cycle(tween);
 	if duration <= 0.0 || elapsed >= cycle {
-		return if tween.reverses { from.clone() } else { to };
+		return channel.written(if tween.reverses { from.clone() } else { to });
 	}
 	let elapsed = elapsed.max(0.0);
 	// reversing, time carries through the turn: the way back is the same curve traced backwards
@@ -1277,6 +1284,16 @@ fn character_mesh_id(value: &serde_json::Value) -> Option<i64> {
 }
 
 impl Channel {
+	/// Limit each written sample, leaving the tween's target alone. Later changes start from what was written.
+	fn written(&self, value: serde_json::Value) -> serde_json::Value {
+		if nonfinite::is_field_of_view(self.property)
+			&& let Some(fov) = nonfinite::number(&value)
+		{
+			return nonfinite::json(nonfinite::instance_field_of_view(fov as f32) as f64);
+		}
+		value
+	}
+
 	/// Check the spelling used by the recording before the two names share one timeline.
 	fn check_asset(&self, name: &str, value: &serde_json::Value) -> Result<()> {
 		if self.integer_id && !value.is_object() {
@@ -1295,7 +1312,7 @@ impl Channel {
 		if self.integer_id {
 			return if alpha < 1.0 { from.clone() } else { to.clone() };
 		}
-		lerp_value(from, to, alpha)
+		self.written(lerp_value(from, to, alpha))
 	}
 
 	fn primary_variant(&self, value: &serde_json::Value, existing: Option<&Variant>) -> Result<Variant> {
@@ -1389,13 +1406,7 @@ impl Channel {
 				match event {
 					Event::Set(set) => {
 						if !writes {
-							value = resolved_value(set, current(&value).as_ref(), initial).or(value);
-							// Clamp after resolving a relative set so the next set starts at the limit.
-							if set.is_object() && nonfinite::is_field_of_view(self.property)
-								&& let Some(fov) = value.as_ref().and_then(nonfinite::number)
-							{
-								value = Some(nonfinite::json(nonfinite::instance_field_of_view(fov as f32) as f64));
-							}
+							value = resolved_value(set, current(&value).as_ref(), initial).map(|v| self.written(v)).or(value);
 						}
 					}
 					Event::Tween(tween) => running = Some(Running { tween: tween.clone(), from: None, origin: previous_frame(time), delaying: tween.delay > 0.0, done: 0 }),
@@ -1421,7 +1432,7 @@ impl Channel {
 					match run.from.clone() {
 						// nothing to go from (a value r-object cannot read): the end at once
 						None => {
-							value = tween.to.as_ref().and_then(|to| resolved_value(to, None, initial));
+							value = tween.to.as_ref().and_then(|to| resolved_value(to, None, initial)).map(|v| self.written(v));
 							running = None;
 						}
 						Some(from) => {
@@ -1466,11 +1477,11 @@ impl Channel {
 		if self.keyframes.is_some() {
 			let first = self.sorted_keyframes.first()?;
 			if t <= first.0 {
-				return Some(first.1.clone());
+				return Some(self.written(first.1.clone()));
 			}
 			let index = self.sorted_keyframes.partition_point(|key| key.0 < t);
 			if index >= self.sorted_keyframes.len() {
-				return Some(self.sorted_keyframes[self.sorted_keyframes.len() - 1].1.clone());
+				return Some(self.written(self.sorted_keyframes[self.sorted_keyframes.len() - 1].1.clone()));
 			}
 			let (t0, v0, _, _) = &self.sorted_keyframes[index - 1];
 			let (t1, v1, easing, direction) = &self.sorted_keyframes[index];
@@ -5454,6 +5465,45 @@ mod tests {
 			let playback = Playback { actions, ..Default::default() };
 			for (i, expected) in [120.0, 119.0, 1.0, 70.0, 70.0, 120.0, 1.0].into_iter().enumerate() {
 				let time = i as f32;
+				let undo = state_at(&playback, &mut document, time);
+				assert_eq!(number(&document, "Scene.View", property), expected);
+				undo.restore(&mut document);
+			}
+		}
+	}
+
+	#[test]
+	fn zoom_changes_start_at_the_last_written_field_of_view() {
+		use crate::scene::build::ModelBuilder;
+		use rbx_dom_weak::InstanceBuilder;
+
+		for (class, property) in [("Camera", "FieldOfView"), ("ViewportFrame", "CameraFieldOfView")] {
+			let mut model = ModelBuilder::new("Scene");
+			model.child(model.model, InstanceBuilder::new(class).with_name("View").with_property(property, 130.0f32));
+			let mut document = model.into_document();
+			let mut playback: Playback = serde_json::from_value(serde_json::json!({
+				"actions": [
+					{"target":"Scene.View", "set":{(property):{"add":-20}}},
+					{"target":"Scene.View", "at":2, "set":{(property):{"add":-1}}},
+					{"target":"Scene.View", "at":4, "set":{(property):{"add":1}}}
+				],
+				"tweens": [
+					{"target":"Scene.View", "property":property, "at":1, "to":130, "easing":"Linear", "duration":0.5},
+					{"target":"Scene.View", "property":property, "at":3, "to":-10, "duration":0.5}
+				]
+			})).unwrap();
+			for (time, expected) in [(0.0, 100.0), (1.0 + 14.0 / 60.0, 115.0), (1.4, 120.0), (2.0, 119.0), (3.5, 1.0), (4.0, 2.0)] {
+				let undo = state_at(&playback, &mut document, time);
+				assert!((number(&document, "Scene.View", property) - expected).abs() < 1e-3, "{property} at {time}");
+				undo.restore(&mut document);
+			}
+			playback.actions.clear();
+			playback.tweens = vec![Tween {
+				target: "Scene.View".into(), property: property.into(),
+				keys: vec![TweenKey { at: 0.0, value: 130.into(), ..Default::default() }, TweenKey { at: 1.0, value: (-10).into(), ..Default::default() }],
+				..Default::default()
+			}];
+			for (time, expected) in [(0.0, 120.0), (0.5, 60.0), (1.0, 1.0)] {
 				let undo = state_at(&playback, &mut document, time);
 				assert_eq!(number(&document, "Scene.View", property), expected);
 				undo.restore(&mut document);

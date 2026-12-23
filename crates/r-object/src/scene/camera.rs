@@ -118,7 +118,7 @@ impl CameraInstance {
 	/// The vertical field of view in a viewport of this shape, degrees.
 	pub fn vertical_field_of_view(&self, width: f32, height: f32) -> f32 {
 		match self.field_of_view_mode {
-			FieldOfViewMode::Vertical => self.field_of_view,
+			FieldOfViewMode::Vertical => super::nonfinite::instance_field_of_view(self.field_of_view),
 			mode => angle_over(self.field_of_view, height / held(mode, width, height)),
 		}
 	}

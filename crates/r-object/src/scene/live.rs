@@ -1741,6 +1741,59 @@ mod tests {
 	}
 
 	#[test]
+	fn live_viewport_zoom_starts_from_the_limit_when_the_camera_returns() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::guis::ViewportKind;
+		use glam::{Vec3, Vec4};
+		use serde_json::json;
+
+		let view = "PlayerGui.Menu.View";
+		let lens = "PlayerGui.Menu.View.Lens";
+		let other = "PlayerGui.Menu.View.Other";
+		let yaw = Matrix3::new(Vector3::new(0.0, 0.0, 1.0), Vector3::new(0.0, 1.0, 0.0), Vector3::new(-1.0, 0.0, 0.0));
+		let camera = |name: &str, fov: f32| InstanceBuilder::new("Camera").with_name(name).with_property("FieldOfView", fov)
+			.with_property("CFrame", CFrame::new(Vector3::new(10.0, 0.0, 0.0), yaw));
+		let frame = InstanceBuilder::new("ViewportFrame").with_name("View")
+			.with_child(camera("Lens", 70.0)).with_child(camera("Other", 40.0))
+			.with_child(InstanceBuilder::new("WorldModel").with_child(InstanceBuilder::new("Part")));
+		let menu = InstanceBuilder::new("ScreenGui").with_name("Menu").with_child(frame);
+		let bytes = model(vec![InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(menu)]);
+		let mut live = Live::new().with_mode(super::Mode::Kept);
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &[(view.into(), "CurrentCamera".into(), lens.into())], ..Default::default() }).unwrap();
+		let steps = [
+			(lens, json!({"FieldOfView":70}), 70.0f32),
+			(lens, json!({"FieldOfView":{"add":60}}), 120.0),
+			(view, json!({"CurrentCamera":other}), 40.0),
+			(lens, json!({"FieldOfView":{"add":-1}}), 40.0),
+			(view, json!({"CurrentCamera":lens}), 119.0),
+			(lens, json!({"FieldOfView":{"add":-130}}), 1.0),
+			(lens, json!({"FieldOfView":{"add":1}}), 2.0),
+		];
+		for (i, (target, set, expected)) in steps.into_iter().enumerate() {
+			let t = at(i as u32);
+			let playback = serde_json::to_vec(&json!({"frames":[t], "actions":[{"at":t, "target":target, "set":set}]})).unwrap();
+			live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+			let scene = live.frame().unwrap();
+			let viewport = scene.guis.iter().flat_map(|gui| &gui.viewports).next().unwrap();
+			let ViewportKind::Framed(camera) = &viewport.kind else { panic!("expected a framed world") };
+			assert_eq!(camera.fov, expected, "frame {i}");
+			let spec = CameraSpec::CFrame { components: camera.camera, fov: camera.fov, near: None };
+			for (w, h) in [(400, 200), (200, 400)] {
+				let placed = spec.place(None, w, h);
+				let aspect = w as f32 / h as f32;
+				let up = (expected.to_radians() * 0.5).tan();
+				// Looking down -X with -Z to the right.
+				let point = Vec3::new(0.0, 2.5 * up, -5.0 * aspect * up);
+				let ndc = placed.view_projection(aspect).project_point3(point);
+				assert!((ndc.x - 0.5).abs() < 1e-5 && (ndc.y - 0.25).abs() < 1e-5);
+				let ray = placed.ray_unprojection(aspect) * Vec4::new(0.5, 0.25, 1.0, 1.0);
+				assert!(ray.truncate().normalize().distance((point - placed.eye).normalize()) < 1e-5);
+			}
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
+	#[test]
 	fn live_is_still_since_draw_tracks_camera_actions_and_effects() {
 		let mut live = Live::new().without_screen();
 		assert!(!live.is_still_since_draw(), "not still before the first draw");

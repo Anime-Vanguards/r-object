@@ -405,6 +405,50 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn an_instance_limits_the_vertical_property_but_keeps_the_angle_held_on_resize() {
+		use rbx_dom_weak::types::{CFrame, Enum, Matrix3, Vector2, Vector3};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+		let instance = |mode: &str, angle: f32| {
+			serde_json::from_value::<CameraSpec>(serde_json::json!({
+				"mode": "instance", "components": [0,0,0,1,0,0,0,1,0,0,0,1],
+				"fieldOfViewMode": mode, "fieldOfView": angle
+			})).unwrap()
+		};
+		for (given, expected) in [(0.5, 1.0), (70.0, 70.0), (130.0, 120.0)] {
+			for (w, h) in [(400, 200), (200, 400)] {
+				assert_eq!(instance("vertical", given).place(None, w, h).fov, expected);
+			}
+		}
+
+		// 100 degrees vertically at 2:1 spans over 120 degrees on either held axis.
+		let tangent = 50f32.to_radians().tan();
+		for (mode, index, extent) in [("diagonal", 1, 5f32.sqrt()), ("maxAxis", 2, 2.0)] {
+			// A 60 degree vertical view at 2:1, resized to square and portrait.
+			let portrait = instance(mode, 2.0 * (30f32.to_radians().tan() * extent).atan().to_degrees());
+			for (w, h) in [(200, 200), (100, 300)] {
+				let axis = if mode == "diagonal" { (w as f32).hypot(h as f32) } else { h as f32 };
+				let focal = h as f32 / (2.0 * (portrait.place(None, w, h).fov.to_radians() * 0.5).tan());
+				assert!((axis / focal - 2.0 * 30f32.to_radians().tan() * extent).abs() < 1e-5);
+			}
+			let spec = instance(mode, 2.0 * (tangent * extent).atan().to_degrees());
+			let dom = WeakDom::new(InstanceBuilder::new("Camera")
+				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+				.with_property("FieldOfView", 100.0f32)
+				.with_property("FieldOfViewMode", Enum::from_u32(index))
+				.with_property("ViewportSize", Vector2::new(400.0, 200.0)));
+			let saved = CameraSpec::Instance(CameraInstance::read(dom.root()).unwrap());
+			for (w, h) in [(400, 200), (300, 200), (800, 400)] {
+				let aspect = w as f32 / h as f32;
+				let axis = if mode == "diagonal" { aspect.hypot(1.0) } else { aspect };
+				let placed = spec.place(None, w, h);
+				assert!((saved.place(None, w, h).fov - placed.fov).abs() < 1e-4);
+				assert!(((placed.fov.to_radians() * 0.5).tan() * axis - tangent * extent).abs() < 1e-5, "{mode} {w}x{h}");
+			}
+		}
+	}
+
+	#[test]
 	fn a_direct_camera_keeps_its_field_of_view() {
 		for fov in [0.5, 70.0, 130.0] {
 			let spec = CameraSpec::LookAt { eye: [0.0, 0.0, 1.0], target: [0.0; 3], fov };
