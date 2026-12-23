@@ -1201,8 +1201,10 @@ impl IndirectScene {
 			&& st.instance_materials_buf.is_some()
 			&& st.cutout_instance_materials_buf.is_some();
 
-		if fast_same_shape {
-			let mut changed_list: Vec<usize> = Vec::new();
+		// A cell crossing can exchange draw ranges without changing the part count.
+		// Forget superseded records while the previous ranges are still available.
+		let mut changed_list = Vec::new();
+		if st.part_ids.len() == prepared.parts.len() {
 			let forget = forget_replaced_ids();
 			for (i, part) in prepared.parts.iter().enumerate() {
 				if st.part_ids[i] != part.id {
@@ -1215,9 +1217,17 @@ impl IndirectScene {
 						}
 					}
 					st.part_ids[i] = part.id;
-					changed_list.push(i);
+					if fast_same_shape {
+						changed_list.push(i);
+					}
 				}
 			}
+		} else {
+			st.part_ids.clear();
+			st.part_ids.extend(prepared.parts.iter().map(|p| p.id));
+		}
+
+		if fast_same_shape {
 			let has_lod_swap = prepared.casters.is_some();
 			if !changed_list.is_empty() || has_lod_swap {
 				let mut dirty_draws = std::mem::take(&mut st.dirty_ranges);
@@ -1396,8 +1406,6 @@ impl IndirectScene {
 			// Layout or counts changed: reuse `st.draw_cache` in-place (zero HashMap reallocation!)
 			// for the ~98% of parts whose ID didn't change, and rebuild `part_draw_ranges`.
 			st.coverage = coverage;
-			st.part_ids.clear();
-			st.part_ids.extend(prepared.parts.iter().map(|p| p.id));
 			st.part_draw_ranges.clear();
 			st.part_draw_ranges.resize(prepared.parts.len(), (0, 0));
 

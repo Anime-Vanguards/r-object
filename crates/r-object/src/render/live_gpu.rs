@@ -1864,9 +1864,13 @@ impl Renderer {
 			resized_parts = Some(new_prepared);
 		}
 
+		// Adjacent parts may cross a cell together. Check only changed keys, once all
+		// poses are final, so temporary inversions do not rebuild the whole layout.
+		let mut crossings = Vec::new();
 		// 1. Apply transform-only, decal-tiling, and in-bucket transparency fast patches in place in O(dirty).
 		for &(pos, cframe_changed, tiling_changed, transparency_changed) in &fast_patches {
 			let (first_inst, first_draw) = cache.offsets[pos];
+			let old_group = cframe_changed.then(|| prepared::draw_group(&parts[pos]));
 			patch_part_transform_in_place(
 				&scene.parts[pos],
 				&mut parts[pos],
@@ -1880,6 +1884,11 @@ impl Renderer {
 				&mut cache.gpu_scene,
 				&mut dirty_inst_indices,
 			);
+			if let Some(group) = old_group
+				&& prepared::draw_group(&parts[pos]) != group
+			{
+				crossings.push((pos, group));
+			}
 			if live_edits.is_none() {
 				cache.prev_parts[pos] = scene.parts[pos].clone();
 			}
@@ -1946,7 +1955,7 @@ impl Renderer {
 
 			// Helper to commit a posed mesh back onto `parts[pos]`, `draws[fd]`, and `cache.gpu_scene`.
 			let keep_prev_parts = live_edits.is_none();
-			let commit_skinned = |pos: usize,
+			let mut commit_skinned = |pos: usize,
 			                      cframe_changed: bool,
 			                      new_mesh: Arc<super::GpuMesh>,
 			                      local: Affine3A,
@@ -1973,6 +1982,7 @@ impl Renderer {
 					sort_point(part)
 				};
 				let prep = Arc::make_mut(&mut parts[pos]);
+				let old_group = prepared::draw_group(prep);
 				prep.id = prepared::PreparedPart::next_id();
 				prep.drawn = Some(drawn_box);
 				cache_drawn[pos] = Some(drawn_box);
@@ -2005,6 +2015,10 @@ impl Renderer {
 				draws[fd].hollow = hollow;
 				let (slot, sbounds) = slot_from_draw(&draws[fd], &cache_instances[fi], true);
 				cache_gpu_scene.write_slot(fd, slot, sbounds);
+				// The pose can move the drawn centre even when the pivot stays put.
+				if prepared::draw_group(prep) != old_group {
+					crossings.push((pos, old_group));
+				}
 				cache_reusable[pos] = stable;
 				if keep_prev_parts {
 					cache_prev_parts[pos] = scene.parts[pos].clone();
@@ -2276,8 +2290,7 @@ impl Renderer {
 					let old_part = &parts[pos];
 					let same_counts = new_part.instances.len() == old_part.instances.len() && new_part.draws.len() == old_part.draws.len();
 					// (nor may it keep its slots when it comes to lie under the others or over them: one that became Neon shows over
-					// SmoothPlastic. One that only moves into another cell keeps them: laying a live scene out anew at every such step
-					// would draw its kept shadows again too)
+					// SmoothPlastic. One that only moves into another cell is checked against its neighbours below)
 					if !same_counts || prepared::lies_under(&new_part) != prepared::lies_under(old_part) {
 						layout_changed = true;
 					}
@@ -2317,7 +2330,10 @@ impl Renderer {
 				if let Some(resized) = resized_parts.as_mut() {
 					resized[pos] = Some(new_part);
 				} else {
-					parts[pos] = new_part;
+					let old = std::mem::replace(&mut parts[pos], new_part);
+					if !layout_changed && prepared::draw_group(&old) != prepared::draw_group(&parts[pos]) {
+						crossings.push((pos, prepared::draw_group(&old)));
+					}
 					if live_edits.is_none() {
 						cache.prev_parts[pos] = scene.parts[pos].clone();
 					}
@@ -2363,7 +2379,8 @@ impl Renderer {
 		cache.has_flags = has_flags_now;
 		let parts_at = Instant::now();
 
-		// 3. If part count, any draw/instance count or which parts lie under the others changed, rebuild flat layout cleanly.
+		// 3. Rebuild the flat layout when counts or draw order changed.
+		layout_changed = layout_changed || crossings.into_iter().any(|(pos, old)| !prepared::fits_draw_slot(&parts, &draw_parts, pos, cache.offsets[pos].1, old));
 		if layout_changed {
 			let laid = prepared::Layout::of(&parts);
 			cache.instances = laid.instances;
@@ -2619,6 +2636,76 @@ mod tests {
 			let got = cache.update_dirty(&scene, &drawn, &dirty);
 			let want = scene.framing_bounds_drawn(&drawn);
 			assert_eq_bounds(got, want, step);
+		}
+	}
+
+	#[test]
+	fn live_panels_crossing_a_draw_cell_match_fresh_offsets() {
+		use crate::render::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::{LivePartEdit, LiveSceneEdits};
+
+		if !gpu_scene::enabled() {
+			return;
+		}
+		let state = FixtureState::new("live-cell-order");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let views = [ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [128.0, 0.0, 12.0], target: [128.0, 0.0, 0.0], fov: 30.0 }, bloom: false, ..Default::default() }];
+		let mut model = ModelBuilder::new("Panels");
+		for (name, x, color) in [("Fixed", 129.0, [25, 75, 240]), ("Moving", 128.5, [230, 40, 25])] {
+			model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, -0.2)), size: Vec3::new(4.0, 4.0, 0.4), color, cast_shadow: false, ..Default::default() });
+		}
+		let mut panels = crate::scene::extract::extract(&model.into_document());
+		panels.live = true;
+		panels.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+		for recorded in [false, true] {
+			let mut scene = panels.clone();
+			let mut fixed_id = None;
+			let kept = ClipKept::live();
+			if recorded {
+				scene.live_edits.0 = Some(LiveSceneEdits { walk_id: 1, resized: true, part_uids: vec![1, 2], ..Default::default() });
+			}
+			// Transform across the edge, move within a cell, then force a full preparation on return.
+			for (frame, x) in [128.5, 127.5, 127.0, 128.0].into_iter().enumerate() {
+				if frame != 0 {
+					let moving = Arc::make_mut(&mut scene.parts[1]);
+					moving.cframe.translation.x = x;
+					let full = frame == 3;
+					if full {
+						moving.color = Vec3::new(0.8, 0.1, 0.1);
+					}
+					if let Some(edits) = &mut scene.live_edits.0 {
+						edits.generation += 1;
+						edits.resized = false;
+						edits.part_uids.clear();
+						edits.parts = vec![(1, LivePartEdit { cframe: !full, full, new_uid: 2 + edits.generation, ..Default::default() })];
+					}
+				}
+				let (images, _) = renderer.render_kept(&scene, &views, &kept).unwrap();
+				let cache = kept.live_cache.lock();
+				let cache = cache.as_ref().expect("live layout");
+				assert_eq!(cache.walk_id, recorded.then_some(1));
+				if recorded {
+					assert_eq!(cache.walk_generation, frame as u64);
+					assert_eq!(cache.prev_part_uids, [1, 2 + frame as u64]);
+				}
+				let id = cache.geometry.parts[0].id;
+				assert_eq!(*fixed_id.get_or_insert(id), id, "the fixed panel must stay prepared");
+				assert!(cache.geometry.parts[1].transform_only_ok);
+				let fresh = prepared::Layout::of(&cache.geometry.parts);
+				assert_eq!(cache.offsets, fresh.offsets);
+				assert_eq!(cache.geometry.draw_parts, fresh.draw_parts);
+				assert_eq!(cache.geometry.part_draws, fresh.part_draws);
+				for (i, draw) in fresh.draws.iter().enumerate() {
+					let (slot, bounds) = slot_from_draw(draw, &fresh.instances[draw.instance as usize], false);
+					assert_eq!(cache.gpu_scene.slots[i], slot);
+					assert_eq!(cache.gpu_scene.bounds[i], bounds);
+				}
+				let rgb = &images[0].rgba[(32 * 64 + 32) * 4..][..3];
+				let delta = i16::from(rgb[0]) - i16::from(rgb[2]);
+				assert!(if x >= 128.0 { delta > 40 } else { delta < -40 }, "recorded {recorded}, x {x}: {rgb:?}");
+			}
 		}
 	}
 
@@ -3080,7 +3167,9 @@ mod tests {
 			let mut most = 0;
 			for frame in 0..frames {
 				for (i, mover) in scene.parts.iter_mut().enumerate().skip(1) {
-					Arc::make_mut(mover).cframe = Affine3A::from_translation(Vec3::new(i as f32 * 2.0 - 8.0, 2.0 + frame as f32 * 0.05, 0.0));
+					// Exercise both unchanged ranges and swaps across the floor's cell boundary.
+					let shift = if frame % 4 < 2 { 0.0 } else { 8.0 };
+					Arc::make_mut(mover).cframe = Affine3A::from_translation(Vec3::new(i as f32 * 2.0 - 8.0 + shift, 2.0 + frame as f32 * 0.05, 0.0));
 				}
 				renderer.render_kept(&scene, &views, &kept).expect("a frame");
 				most = most.max(kept.indirect.cache_lens().0);

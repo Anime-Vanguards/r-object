@@ -964,8 +964,28 @@ pub(super) fn lies_under(part: &PreparedPart) -> bool {
 
 /// What decides a part's place in [`draw_order`] before the order the parts were made in: whether it lies under the others, then its
 /// cell along X.
-fn draw_group(part: &PreparedPart) -> (bool, i64) {
+pub(super) fn draw_group(part: &PreparedPart) -> (bool, i64) {
 	(!lies_under(part), draw_cell(part))
+}
+
+/// With unchanged counts, a move preserves the layout if the new key still fits between
+/// the two adjacent owners. Check each changed key against the final positions of its neighbors.
+/// Empty parts have no slots to check, so rebuild on entering or leaving their sentinel cell.
+pub(super) fn fits_draw_slot(parts: &[Arc<PreparedPart>], owners: &[u32], pos: usize, first: u32, old: (bool, i64)) -> bool {
+	let group = draw_group(&parts[pos]);
+	if group == old {
+		return true;
+	}
+	if group.1 == i64::MIN || old.1 == i64::MIN {
+		return false;
+	}
+	let start = first as usize;
+	let end = start + parts[pos].draws.len();
+	let key = |slot: usize| {
+		let index = owners[slot] as usize;
+		(draw_group(&parts[index]), index)
+	};
+	(start == 0 || key(start - 1) < (group, pos)) && (end == owners.len() || (group, pos) < key(end))
 }
 
 /// A part's draw placed after the instances and draws before its part.
