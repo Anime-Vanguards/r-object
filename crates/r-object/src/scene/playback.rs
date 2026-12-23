@@ -6363,13 +6363,13 @@ mod tests {
 		for (path, property, id) in swaps {
 			assert_eq!(drawn(&document, path, property), Some(format!("rbxassetid://{id}")), "{path}.{property}");
 		}
-		// and what the scene takes from them: the emitter's, beam's and trail's textures, the GUI r-interface draws
+		// and what the scene takes from them: the emitter's, beam's and trail's textures, the GUI's image, drawn from its own
 		let scene = crate::scene::extract::extract(&document);
 		assert_eq!(scene.particles.iter().find(|emitter| emitter.path.ends_with("Embers")).unwrap().texture.as_deref(), Some("rbxassetid://13"));
 		assert_eq!(scene.beams[0].texture.as_deref(), Some("rbxassetid://14"));
 		assert_eq!(scene.trails[0].texture.as_deref(), Some("rbxassetid://15"));
-		let gui = crate::scene::load::read_bytes(&scene.guis[0].content).unwrap();
-		assert_eq!(drawn(&gui, "Sign.Icon", "Image").as_deref(), Some("rbxassetid://18"));
+		let crate::scene::guis::ViewportKind::Image(icon) = &scene.guis[0].viewports[0].kind else { panic!("the Sign's image is drawn from its own texture") };
+		assert_eq!(icon.image, "rbxassetid://18");
 		// the old names stay out of the file's instances, and everything goes back
 		let legacy = ["Texture", "TextureID", "MeshId", "Image"].map(rbx_dom_weak::ustr);
 		assert!(document.dom.descendants().all(|instance| legacy.iter().all(|name| !instance.properties.contains_key(name))));
@@ -6723,19 +6723,28 @@ mod tests {
 		};
 		let label = |gui: &Document, name: &str| {
 			let instance = gui.dom.get_by_ref(resolve(gui, &format!("FloorRings.{name}")).unwrap()[0]).unwrap();
-			(props::bool(instance, "Visible", true), props::udim2(instance, "Size").unwrap(), props::f32(instance, "ImageTransparency", f32::NAN), props::f32(instance, "Rotation", f32::NAN))
+			(props::bool(instance, "Visible", true), props::udim2(instance, "Size").unwrap(), props::f32(instance, "Rotation", f32::NAN))
+		};
+		// the colour and the opacity of each image it shows, drawn from their own textures
+		let tints = |document: &mut Document, time: f32| -> Vec<[f32; 4]> {
+			let undo = state_at(&recording, document, time);
+			let scene = crate::scene::extract::extract(document);
+			undo.restore(document);
+			scene.guis[0].viewports.iter().map(|viewport| viewport.tint).collect()
 		};
 		let as_authored = crate::scene::extract::extract(&document).guis[0].content_hash;
 		let (before, hash_before, _) = drawn(&recording, &mut document, 0.5);
-		assert_eq!(label(&before, "Ring1"), (false, [0.0; 4], 0.0, 0.0), "hidden before 0.88 s");
+		assert_eq!(label(&before, "Ring1"), (false, [0.0; 4], 0.0), "hidden before 0.88 s");
+		assert_eq!(tints(&mut document, 0.5), [[1.0; 4]], "the Pool alone");
 		assert!(label(&before, "Pool").0);
 		assert_eq!(drawn(&recording, &mut document, 0.2).1, hash_before, "one image while nothing changes");
 		let (after, hash_after, warnings) = drawn(&recording, &mut document, 1.2);
-		let (visible, size, transparency, rotation) = label(&after, "Ring1");
+		let (visible, size, rotation) = label(&after, "Ring1");
 		assert!(visible && rotation == 345.0, "shown and turned at 1.2 s");
-		// 0.04 of the way from 0.17 to 0.33767 (4.6 studs of the 26-stud plate), from 0.15 to 0.56402
+		// 0.04 of the way from 0.17 to 0.33767 (4.6 studs of the 26-stud plate)
 		assert!((size[0] - 0.176707).abs() < 1e-4 && size[0] == size[2] && size[1] == 0.0 && size[3] == 0.0, "{size:?}");
-		assert!((transparency - 0.267406).abs() < 1e-4, "{transparency}");
+		// 0.29 of the way from white, 0.28 from 0.15 to 0.56402 see-through, each in 8 bits
+		assert_eq!(tints(&mut document, 1.2), [[1.0, 231.0 / 255.0, 204.0 / 255.0, 187.0 / 255.0], [1.0; 4]]);
 		assert_ne!(hash_after, hash_before, "a new image for r-interface");
 		assert!(warnings.is_empty(), "{warnings:?}");
 		assert_eq!(crate::scene::extract::extract(&document).guis[0].content_hash, as_authored, "put back");

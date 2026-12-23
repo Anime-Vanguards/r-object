@@ -35,6 +35,8 @@ struct GuiWindow {
 	image: vec4<f32>,
 	// the TextStroke of the letters the image holds (colour, opacity in w: 0 without one)
 	text_stroke: vec4<f32>,
+	// what the frames that hold an image or a shape leave of the canvas for it (left, top, right, bottom in the quad's uv)
+	clip: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
 @group(2) @binding(1) var window_sampler: sampler;
@@ -288,6 +290,14 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	return vec4<f32>(texel.rgb * coverage + picture * (1.0 - texel.a), coverage);
 }
 
+// The share of this pixel that lies in what the frames holding an image or a shape leave for it (scene::guis::Viewport::clip)
+fn clip_share(uv: vec2<f32>) -> f32 {
+	let pixel = max(fwidth(uv), vec2<f32>(1e-9));
+	let past_start = clamp((uv - gui_window.clip.xy) / pixel + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+	let before_end = clamp((gui_window.clip.zw - uv) / pixel + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+	return past_start.x * past_start.y * before_end.x * before_end.y;
+}
+
 // The signed distance from `p` to a box of half size `half` with corners of `radius`, centred on the origin: below 0 inside
 fn box_distance(p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
 	let q = abs(p) - half + radius;
@@ -351,7 +361,7 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 	var texel = texel_in;
 	if (gui_window.mode.x > 2.5) {
-		return gui_shape(texel, input.uv);
+		return gui_shape(texel, input.uv) * clip_share(input.uv);
 	}
 	if (gui_window.mode.x > 0.5) {
 		// a turned frame turns its picture about its centre with its background (r-interface turns that): read
@@ -375,7 +385,7 @@ fn gui_texel(input: GuiOutput, texel_in: vec4<f32>) -> vec4<f32> {
 		let size = max(gui_window.rect.zw - gui_window.rect.xy, vec2<f32>(1e-6));
 		let place = (at - gui_window.rect.xy) / size;
 		if (gui_window.mode.x > 1.5) {
-			return gui_image(texel, place, rounded);
+			return gui_image(texel, place, rounded) * clip_share(input.uv);
 		}
 		let inside = all(place >= vec2<f32>(0.0)) && all(place <= vec2<f32>(1.0));
 		let world = textureSampleLevel(window_texture, window_sampler, clamp(place, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);

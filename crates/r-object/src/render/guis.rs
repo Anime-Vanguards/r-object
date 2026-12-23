@@ -491,6 +491,8 @@ struct WindowUniform {
 	image: [f32; 4],
 	/// The TextStroke of the letters this quad shows (scene::guis::Gui::text_stroke), opacity 0 without one.
 	text_stroke: [f32; 4],
+	/// What the frames that hold an image or a shape leave of the canvas for it (scene::guis::Viewport::clip), in the quad's uv.
+	clip: [f32; 4],
 }
 
 /// The GUI pipelines: in the scene (per MSAA sample count) and over the finished image, each made the
@@ -3372,6 +3374,8 @@ impl Renderer {
 				corner[3] = place.pixels_across_over_down(draw.key.canvas());
 				let mut uniform = WindowUniform { rect: place.rect(placed.rect), tint: viewport.tint, plane: [placed.plane[0], placed.plane[1], placed.plane[2], 0.0], mode: [mode, 0.0, 0.0, 0.0], corner, image: placed.uv, ..Default::default() };
 				uniform.mode[3] = f32::from(u8::from(whole));
+				let grid = draw.key.glyph_scale().unwrap_or(texture.fit.scale);
+				uniform.clip = place.rect(viewport.clip(draw.key.inner(), draw.key.canvas(), grid));
 				if let Some((gradient, steps)) = viewport.gradient().map(crate::scene::guis::Gradient::drawn) {
 					(uniform.mode[1], uniform.mode[2]) = (gradient.colors.len() as f32, gradient.transparency.len() as f32);
 					uniform.plane[3] = steps;
@@ -4036,7 +4040,7 @@ mod tests {
 			max_distance: 0.0,
 			clips: false,
 			z_index_behavior: 1,
-			viewports: vec![Viewport { placement: vec![frame], tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, rotation: 0.0, frame: rbx_dom_weak::types::Ref::none() }],
+			viewports: vec![Viewport { placement: vec![frame], tint: [1.0; 4], scene: Arc::new(Scene::default()), kind: ViewportKind::Framed(framed), corner_radius: None, clips: Vec::new(), rotation: 0.0, frame: rbx_dom_weak::types::Ref::none() }],
 			solid: None,
 			scale_invariant: false,
 			text: None,
@@ -4076,6 +4080,7 @@ mod tests {
 			scene: Arc::new(Scene::default()),
 			kind: ViewportKind::Framed(Framed { camera: [0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 40.0, instance: None, over: None, over_local_files: Vec::new(), gradient: None }),
 			corner_radius: None,
+			clips: Vec::new(),
 			rotation: 0.0,
 			frame: rbx_dom_weak::types::Ref::none(),
 		};
@@ -5356,6 +5361,7 @@ mod tests {
 			scene: Arc::new(crate::scene::extract::extract(&world.into_document())),
 			kind: ViewportKind::Window,
 			corner_radius: None,
+			clips: Vec::new(),
 			rotation: 0.0,
 			frame: rbx_dom_weak::types::Ref::new(),
 		});
@@ -5845,6 +5851,7 @@ mod tests {
 					tint: [1.0; 4],
 					scene: Arc::new(Scene::default()),
 					corner_radius: None,
+					clips: Vec::new(),
 					rotation: 0.0,
 					frame: ids[index as usize],
 				})

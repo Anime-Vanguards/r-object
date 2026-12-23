@@ -169,6 +169,8 @@ pub struct Viewport {
 	/// Its UICorner's CornerRadius (scale, offset), which rounds its world's corners as it rounds its
 	/// background; `None` without one.
 	pub corner_radius: Option<[f32; 2]>,
+	/// The frames that cut it (`ClipsDescendants`), each by how many of `placement` lead to it ([`Viewport::clip`]).
+	pub clips: Vec<usize>,
 	/// Its Rotation (degrees, clockwise): a Roblox client turns its picture with its background, as one
 	/// layer, about the frame's centre (fixtures/screen-guis.luau "vp-rotation").
 	pub rotation: f32,
@@ -499,6 +501,19 @@ impl Viewport {
 	/// [`Viewport::placed`] on a canvas of `canvas` GUI pixels laid out whole, in canvas fractions: left, top, right, bottom.
 	pub fn rect(&self, canvas: [f32; 2], laid: Option<Laid>) -> [f32; 4] {
 		self.placed([0.0, 0.0, canvas[0], canvas[1]], laid).fractions(canvas)
+	}
+
+	/// What the frames that hold it leave of the canvas for it, as [`Viewport::rect`], where the GUI is laid out in `layout`, with
+	/// their edges on a grid of `grid` pixels a GUI pixel as any frame's; the whole of it and more when none cuts it.
+	/// A Roblox client cuts with a soft edge: what a frame holds shows by the share of a pixel that lies in the frame, over what the
+	/// frame's own background left there (0.751 client, scene board gui frame-clips-True: 0.53 and 0.77 of two edges' pixels, which
+	/// the frame covers by 0.53 and 0.77).
+	pub fn clip(&self, layout: [f32; 4], canvas: [f32; 2], grid: f32) -> [f32; 4] {
+		self.clips.iter().fold([-1e6, -1e6, 1e6, 1e6], |[left, top, right, bottom], &depth| {
+			let [x, y, width, height] = self.placement.iter().take(depth).fold(layout, |rect, placement| placement.layout(rect));
+			let on = |edge: f32, side: f32| (edge * grid + 0.5).floor() / grid / side;
+			[left.max(on(x, canvas[0])), top.max(on(y, canvas[1])), right.min(on(x + width, canvas[0])), bottom.min(on(y + height, canvas[1]))]
+		})
 	}
 
 	/// Its corners' radius in canvas fractions (across, down) where it is `placed`, as r-interface rounds the background: the
@@ -2516,7 +2531,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 			let corner_radius = corner_radius(document, item);
 			let rotation = props::f32(item, "Rotation", 0.0);
 			let Some((camera, fov, instance)) = camera else {
-				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, rotation, frame: child });
+				found.push(Viewport { placement, tint, scene, kind: ViewportKind::Window, corner_radius, clips: Vec::new(), rotation, frame: child });
 				frames.drawn.push(child);
 				continue;
 			};
@@ -2529,7 +2544,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				None => (None, Vec::new()),
 			};
 			let kind = ViewportKind::Framed(Framed { camera, fov, instance, over, over_local_files, gradient: gradient(document, item) });
-			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, rotation, frame: child }));
+			framed.push((child, Viewport { placement, tint, scene, kind, corner_radius, clips: Vec::new(), rotation, frame: child }));
 		}
 	}
 	if !framed.is_empty() {
@@ -2552,7 +2567,8 @@ const PICTURES: usize = 64;
 
 /// The images of a SurfaceGui or BillboardGui without ViewportFrames that are drawn from their own textures ([`Pictured`]) and its backgrounds that
 /// are drawn as shapes ([`Shaped`]), in the order the GUI draws them. r-interface keeps the ones whose shape is not a rect of the
-/// canvas or not theirs alone: 9-slices, and what a CanvasGroup, a ScrollingFrame, a clipping or a turned object holds.
+/// canvas or not theirs alone: 9-slices, and what a CanvasGroup, a ScrollingFrame or a turned object holds, or beside
+/// text or a layout object a clipping one.
 /// With `strokes_apart` what lies over them is without its TextStroke ([`text_stroke`]). Also how many of the first have everything
 /// else the GUI draws over them, which its own image holds ([`Gui::under`]).
 fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, warnings: &mut Vec<String>) -> (Vec<Viewport>, usize) {
@@ -2563,15 +2579,23 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 	// ([`text_panel`]), those past the canvas too. A client also caps the light of each thing it draws before it blends it: an image
 	// holding both caps their mix, and the edges of letters at a Brightness past the cap glow too much (scene board brightness-5).
 	let letters = order.iter().any(|referent| class(referent) == "TextLabel") && order.iter().all(|referent| matches!(class(referent), "Frame" | "TextLabel" | "ImageLabel" | "ImageButton"));
+	// What a frame cuts is drawn as it is where its own Size and Position say where that frame lies: with no layout object in the GUI,
+	// and no text, which is read best on its panel. The frame is then a shape too, for the cut's edge lies over the frame's.
+	let clipping = |instance: &Instance| instance.class == "Frame" && props::bool(instance, "ClipsDescendants", false);
+	let cut = order.iter().any(|&referent| document.dom.get_by_ref(referent).is_some_and(clipping))
+		&& document.dom.descendants_of(gui).filter(|instance| instance.referent() != gui).all(|instance| match instance.class.as_str() {
+			"Frame" | "ImageLabel" | "ImageButton" => props::enum_value(instance, "AutomaticSize", 0) == 0 && props::enum_value(instance, "SizeConstraint", 0) == 0,
+			class => matches!(class, "Folder" | "UICorner" | "UIStroke" | "UIGradient"),
+		});
 	let mut found = Vec::new();
-	let mut stack = vec![(gui, Vec::new())];
-	while let Some((referent, placement)) = stack.pop() {
+	let mut stack = vec![(gui, Vec::new(), Vec::new())];
+	while let Some((referent, placement, clips)) = stack.pop() {
 		for &child in document.dom.get_by_ref(referent).map(Instance::children).unwrap_or_default() {
 			let Some(item) = document.dom.get_by_ref(child) else {
 				continue;
 			};
 			if item.class == "Folder" {
-				stack.push((child, placement.clone()));
+				stack.push((child, placement.clone(), clips.clone()));
 				continue;
 			}
 			if !props::class_is_a(item.class.as_str(), "GuiObject") || !props::bool(item, "Visible", true) {
@@ -2586,23 +2610,28 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 					scene: NO_WORLD.clone(),
 					kind: ViewportKind::Image(picture),
 					corner_radius: corner_radius(document, item),
+					clips: clips.clone(),
 					rotation: props::f32(item, "Rotation", 0.0),
 					frame: child,
 				});
-			} else if let Some((shape, tint)) = shaped(document, item, letters) {
+			} else if let Some((shape, tint)) = shaped(document, item, letters || cut, cut) {
 				found.push(Viewport {
 					placement: own.clone(),
 					tint,
 					scene: NO_WORLD.clone(),
 					kind: ViewportKind::Shape(shape),
 					corner_radius: corner_radius(document, item),
+					clips: clips.clone(),
 					rotation: props::f32(item, "Rotation", 0.0),
 					frame: child,
 				});
 			}
-			let plain = !matches!(item.class.as_str(), "CanvasGroup" | "ScrollingFrame") && !props::bool(item, "ClipsDescendants", false) && props::f32(item, "Rotation", 0.0) == 0.0;
+			let clips_own = props::bool(item, "ClipsDescendants", false);
+			let plain = !matches!(item.class.as_str(), "CanvasGroup" | "ScrollingFrame") && (!clips_own || cut && clipping(item)) && props::f32(item, "Rotation", 0.0) == 0.0;
 			if plain {
-				stack.push((child, own));
+				let mut clips = clips.clone();
+				clips.extend(clips_own.then_some(own.len()));
+				stack.push((child, own, clips));
 			}
 		}
 	}
@@ -2651,11 +2680,12 @@ fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, wa
 }
 
 /// A Frame's or TextLabel's background when it is drawn as a shape of its own, with its colour and opacity: a rounded or a turned
-/// one, one with a stroke round it, and with `plain` a square one. `None` when it draws none or r-interface draws it: one with a
+/// one, one with a stroke round it, and with `plain` a square one; one that clips what it holds only with
+/// `clipping`. `None` when it draws none or r-interface draws it: one with a
 /// gradient of another kind than a plain linear one or with a stroke, a shadow, a BorderSizePixel, corners of more than one radius, or a stroke of another kind than Roblox's default round
 /// a square one.
-fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, [f32; 4])> {
-	if !matches!(item.class.as_str(), "Frame" | "TextLabel") || props::enum_value(item, "Style", 0) != 0 || props::bool(item, "ClipsDescendants", false) {
+fn shaped(document: &Document, item: &Instance, plain: bool, clipping: bool) -> Option<(Shaped, [f32; 4])> {
+	if !matches!(item.class.as_str(), "Frame" | "TextLabel") || props::enum_value(item, "Style", 0) != 0 || props::bool(item, "ClipsDescendants", false) && !clipping {
 		return None;
 	}
 	let opacity = 1.0 - props::f32(item, "BackgroundTransparency", 0.0).clamp(0.0, 1.0);
@@ -3378,7 +3408,7 @@ mod tests {
 		assert!(one("SurfaceGui", InstanceBuilder::new("ImageLabel")).is_empty());
 		assert!(one("SurfaceGui", a().with_property("ImageTransparency", 1.0f32)).is_empty());
 		assert!(one("SurfaceGui", a().with_property("Visible", false)).is_empty());
-		// and one inside an object that clips, turns or fades what it holds
+		// and one inside an object that turns or fades what it holds (one in a frame that clips is cut at its edges)
 		let held = |holder: InstanceBuilder| {
 			pictured("SurfaceGui", |model, gui| {
 				let holder = model.child(gui, holder);
@@ -3387,7 +3417,7 @@ mod tests {
 			.len()
 		};
 		assert_eq!(held(InstanceBuilder::new("Frame")), 1);
-		assert_eq!(held(InstanceBuilder::new("Frame").with_property("ClipsDescendants", true)), 0);
+		assert_eq!(held(InstanceBuilder::new("Frame").with_property("ClipsDescendants", true)), 1);
 		assert_eq!(held(InstanceBuilder::new("Frame").with_property("Rotation", 10.0f32)), 0);
 		assert_eq!(held(InstanceBuilder::new("CanvasGroup")), 0);
 	}
@@ -3514,6 +3544,35 @@ mod tests {
 		assert!(one(frame(), vec![corner(), stroke()]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("LineJoinMode", Enum::from_u32(2))]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("Enabled", false)]).is_none());
+	}
+
+	#[test]
+	fn what_a_frame_clips_is_cut_at_its_edges_when_that_frame_places_itself() {
+		let square = |scale: f32, at: f32| {
+			let sides = |scale: f32| UDim2::new(UDim::new(scale, 0), UDim::new(scale, 0));
+			InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", sides(scale)).with_property("Position", sides(at))
+		};
+		let read = |more: Option<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("Sign");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+			let holder = model.child(gui, square(0.5, 0.25).with_property("ClipsDescendants", true));
+			model.child(holder, square(1.0, 0.5));
+			if let Some(more) = more {
+				model.child(gui, more);
+			}
+			extract(model).guis[0].viewports.clone()
+		};
+		let found = read(None);
+		assert_eq!(found.iter().map(|viewport| viewport.clips.clone()).collect::<Vec<_>>(), [vec![], vec![1]]);
+		let whole = [0.0, 0.0, 400.0, 200.0];
+		assert_eq!(found[1].clip(whole, [400.0, 200.0], 1.5), [0.25, 0.25, 0.75, 0.75]);
+		assert!(found[0].clip(whole, [400.0, 200.0], 1.5)[0] < -1.0);
+		// (its edges on the device's pixels: 25.25 of 101 GUI pixels)
+		assert_eq!(found[1].clip([0.0, 0.0, 101.0, 101.0], [101.0, 101.0], 1.0)[0], 25.0 / 101.0);
+		// a layout object or text beside it: r-interface draws them
+		assert!(read(Some(InstanceBuilder::new("UIPadding"))).is_empty());
+		assert!(read(Some(InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32))).iter().all(|viewport| viewport.clips.is_empty()));
 	}
 
 	#[test]
