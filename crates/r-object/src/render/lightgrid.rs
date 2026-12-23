@@ -736,6 +736,33 @@ fn filled_box(part: &Part) -> (Vec3, Vec3A) {
 			};
 			(size, part.cframe.translation + part.cframe.matrix3 * Vec3A::from(*offset))
 		}
+		// Terrain centres each material on a whole tile for its UVs. That padding casts no shadow.
+		// A missing slot also shares the chunk's vertices with faces drawn by other materials.
+		Geometry::Collision { mesh, .. } if part.class == "Terrain" => {
+			let points = mesh.indices.iter().map(|&index| Vec3::from(mesh.positions[index as usize]));
+			let Some((mut low, mut high)) = super::voxel_field::bounds(points, 0.0) else {
+				return (part.size, part.cframe.translation);
+			};
+			// A chunk can draw just one flat face of a solid. At a cell boundary, give it
+			// depth up to the inside sample, leaving the neighbouring air cell open.
+			let cell = crate::scene::terrain::CELL;
+			if let Some(axis) = (0..3).find(|&axis| low[axis] == high[axis] && (low[axis] + part.cframe.translation[axis]) % cell == 0.0) {
+				for triangle in mesh.indices.as_chunks::<3>().0 {
+					let [a, b, c] = triangle.map(|index| Vec3::from(mesh.positions[index as usize]));
+					let outward = (b - a).cross(c - a)[axis];
+					if outward > 0.0 {
+						low[axis] -= cell * 0.5;
+						break;
+					}
+					if outward < 0.0 {
+						high[axis] += cell * 0.5;
+						break;
+					}
+				}
+			}
+			let center = part.cframe.transform_point3((low + high) * 0.5);
+			((high - low).max(Vec3::splat(0.01)), center.into())
+		}
 		_ => (part.size, part.cframe.translation),
 	}
 }

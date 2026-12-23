@@ -476,6 +476,142 @@ mod tests {
 		assert_eq!(view_extent(spread, visible, frustum, lights), Some(extent));
 	}
 
+	fn terrain_scene(bytes: Vec<u8>) -> crate::scene::Scene {
+		use crate::scene::{extract, load::Document, terrain::VOXELS};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom, types::Variant};
+
+		let terrain = InstanceBuilder::new("Terrain").with_name("Terrain").with_property(VOXELS, Variant::BinaryString(bytes.into()));
+		let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(terrain));
+		extract::extract(&Document::new(dom))
+	}
+
+	/// From the lamp at X = -34, the voxel at -18 is in front of the solid at -16..-8 and
+	/// the one at -6 behind it. Neither tile alignment nor a slot change moves the surface.
+	#[test]
+	fn terrain_materials_do_not_extend_a_shadow_into_empty_voxels() {
+		use crate::scene::terrain::{Cell, SlotEntry, Voxels};
+		use crate::scene::{Scene, live::Live, typed_delta::TypedDeltaFrame};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let samples = |scene: &Scene| {
+			let lamp = Vec3::new(-34.0, 6.0, 6.0);
+			let seen = visibility(&LocalFillers::new(scene), std::iter::once(Some((lamp, 40.0)))).unwrap();
+			let [x, y, z, first, nx, _, nz, _] = seen.table[0];
+			[-5, -2].map(|cell| seen.bytes[(first + cell - x + nx * (1 - z + nz * (1 - y))) as usize])
+		};
+		let root = || InstanceBuilder::new("Terrain").with_name("Terrain");
+		let mut live = Live::new().without_screen();
+		let mut cells = Voxels::default();
+		for (frame, (left, tint, expected)) in [
+			(Some(-4), Some([10, 20, 30]), [255, 0]),
+			(Some(-4), Some([30, 20, 10]), [255, 0]),
+			(Some(-4), None, [255, 0]),
+			(Some(-6), None, [0, 0]),
+			(Some(-1), Some([10, 20, 30]), [255, 255]),
+			(None, None, [255, 255]),
+		].into_iter().enumerate() {
+			// Keep emptied chunks as Air in the live take. The other island shares the
+			// negative chunk with the custom slot, but lies behind the lamp.
+			for chunk in cells.chunks.values_mut() {
+				chunk.fill(Cell::default());
+			}
+			cells.slots.clear();
+			if let Some(color) = tint {
+				cells.slots.push(SlotEntry { slot: 40, base: 896, color, cleared: false, variant: String::new() });
+			}
+			// A third surface off the ray fixes the far end of the plain part's draw box
+			// across frames 2 and 3. Only its referenced bounds reveal the move.
+			for (start, slot, depth) in [(Some(-13), 8, 1), (left, 40, 1), (Some(-3), 9, 8)] {
+				let Some(start) = start else { continue };
+				for x in start..=start + 1 {
+					for y in 1..=2 {
+						for z in depth..=depth + 1 {
+							cells.set(IVec3::new(x, y, z), Cell { slot, solid: 255, liquid: 0 });
+						}
+					}
+				}
+			}
+			let bytes = cells.encode();
+			assert_eq!(samples(&terrain_scene(bytes.clone())), expected, "file frame {frame}");
+			let time = frame as f64;
+			let delta = if matches!(frame, 1 | 2) { Voxels { slots: cells.slots.clone(), ..Default::default() }.encode() } else { bytes };
+			let mut take = TypedDeltaFrame { frame: frame as u32, time, frames: vec![time], terrain: Some(delta), ..Default::default() };
+			if frame == 0 {
+				take.file_roots.push(root());
+			}
+			live.push_typed(take).unwrap();
+			let scene = live.frame().unwrap();
+			if frame == 3 && let Some(edits) = &scene.live_edits.0 {
+				assert!(edits.resized || edits.parts.iter().any(|(_, edit)| edit.local_filler_dirty));
+			}
+			assert_eq!(samples(scene), expected, "live frame {frame}");
+		}
+	}
+
+	#[test]
+	fn terrain_flat_faces_close_the_solid_layer_but_leave_water_and_air_open() {
+		use crate::scene::terrain::{CHUNK, Cell, Voxels, WATER_SLOT};
+
+		let mut cells = Voxels::default();
+		// A full halo leaves two planar draws in the middle, one owned by the
+		// chunk below Y = 0 and one above. Their normals point opposite ways.
+		for solid in [false, true] {
+			for x in -1..=CHUNK {
+				for z in -1..=CHUNK {
+					cells.set(IVec3::new(x, 1, z), Cell { slot: WATER_SLOT, solid: 0, liquid: 255 });
+					if solid {
+						cells.set(IVec3::new(x, 0, z), Cell { slot: 8, solid: 255, liquid: 0 });
+					}
+				}
+			}
+			let grid = LocalFillers::new(&terrain_scene(cells.encode()));
+			if !solid {
+				assert!(grid.is_empty());
+				continue;
+			}
+			let lamp = Vec3::new(22.0, 22.0, 22.0);
+			let min = Vec3::new(20.0, -4.0, 20.0);
+			assert_eq!(grid.transmission(min, [1, 4, 1], lamp, 32.0), [1.0, 0.0, 1.0, 1.0]);
+			let seen = visibility(&grid, std::iter::once(Some((lamp, 32.0)))).unwrap();
+			let [x, y, z, first, nx, _, nz, _] = seen.table[0];
+			let sample = |row| seen.bytes[(first + 5 - x + nx * (5 - z + nz * (row - y))) as usize];
+			assert_eq!([sample(1), sample(-2)], [255, 0]);
+		}
+	}
+
+	#[test]
+	fn distant_terrain_keeps_the_same_lamp_key_at_negative_coordinates() {
+		use crate::scene::terrain::{Cell, Voxels};
+
+		let mut cells = Voxels::default();
+		for x in -4..=-3 {
+			for y in 1..=2 {
+				for z in 1..=2 {
+					cells.set(IVec3::new(x, y, z), Cell { slot: 8, solid: 255, liquid: 0 });
+				}
+			}
+		}
+		let mut scene = terrain_scene(cells.encode());
+		let key = |scene: &crate::scene::Scene| {
+			let grid = LocalFillers::new(scene);
+			// A 20-stud lamp at (-34, 6, 6), including its injection margin and one voxel.
+			let candidates = grid.query(Vec3::new(-60.0, -20.0, -20.0), [13, 13, 13]);
+			assert_eq!(candidates.len(), 1);
+			assert!(grid.query(Vec3::new(-24.0, 4.0, 4.0), [1, 1, 1]).is_empty());
+			grid.light_key(&candidates, Vec3::new(-34.0, 6.0, 6.0), 20.0)
+		};
+		let one = key(&scene);
+		// Move copies one chunk apart. Cross the index threshold and its clamped span.
+		for chunk in 1..=65 {
+			let mut part = (*scene.parts[0]).clone();
+			part.cframe.translation.x -= 64.0 * chunk as f32;
+			scene.parts.push(std::sync::Arc::new(part));
+			if matches!(chunk, 32 | 65) {
+				assert_eq!(key(&scene), one);
+			}
+		}
+	}
+
 	/// Two opaque roofs one voxel thick. Only CastShadow changes between frames. The sky, the
 	/// overhead sun beyond the shadow maps and a shadowed Soft lamp should all reach the floor
 	/// under the non-caster, while the other roof still blocks all three.
