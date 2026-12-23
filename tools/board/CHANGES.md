@@ -2,6 +2,23 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-23: 12 textured scenes whose texture holds still are scored
+
+Scenes: 382 match, 2,452 differ, 887 wait → 382 match, 2,464 differ, 887 wait. 224 scenes are set apart, down from 236. The share goes from
+10.27 % to 10.23 % (382 of 3,733), because the 12 count now.
+
+- **What was wrong.** All 182 textured scenes waited for a rule about where Roblox places a texture, which moves from take to take. In 14 of them it
+  doesn't move: Studio's two takes, from separate sessions, differ on 0.07 % of the pixels or less. The next scene is at 2.6 %. They had been listed as
+  moving because one of the simulator's two takes was captured before its textures had loaded.
+- **The rule.** None of its own. A scene whose two Studio takes differ on at most 0.1 % of the pixels is judged by the scene rule every other scene
+  has, against those takes. This was written down before r-object's pictures of them were looked at.
+- **Loaded textures.** For 12 of the 14, a take from a third session equals Studio's, so the textures had loaded in all three. The other two,
+  materials/RoofShingles-ball-red and materials/RoofShingles-low-sun, wait for a take that shows it.
+- **Results.** All 12 differ: WoodPlanks, ClayRoofTiles and Leather with their -ball-red, WoodPlanks-low-sun, ClayRoofTiles-low-sun,
+  CeramicTiles-ball-red, CeramicTiles-low-sun, RoofShingles and Rubber-low-sun. On blocks the pattern has the right place, size, direction and strength;
+  what is left is 1 to 3 levels of fine grain over the whole face. On balls the pattern also sits up to 0.03 studs off and blends across the
+  seams, where Roblox changes sharply from one side of the ball to the next.
+
 ## 2026-12-23: drawn again on r-object e3455a0f, and scenes that waited without need are scored
 
 Scenes: 261 match, 2,404 differ, 800 wait → 382 match, 2,452 differ, 887 wait. The share rises from 7.53 % to 10.27 % (382 of 3,721). 236
