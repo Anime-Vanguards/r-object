@@ -11,7 +11,9 @@
 //! the share of the cross-section it covers seen from above, by area ([`Slant`]); a SpecialMesh as
 //! the shape it draws in its mesh's box. Parts side by side add up (their union, kept per stud of the
 //! cross-section); beside a sheet the voxel fills by the larger of that union and the sheets' side share
-//! ([`Cover`]). MeshParts, FileMesh SpecialMeshes, unions and parts without CastShadow do not count.
+//! ([`Cover`]). A MeshPart or union counts by the shape it collides with, each convex piece of it by how near the voxel lies
+//! to the piece's middle ([`Hull`]), and not at all at CollisionFidelity Box. FileMesh SpecialMeshes and parts without CastShadow
+//! do not count.
 //! Surfaces read it trilinearly between voxel centres 6 studs along their normal (shaders/mesh.wgsl).
 //! A second channel carries the sun's light through the voxels from their neighbours towards the sun
 //! ([`propagate_sun`]; upright sheets fill it as a whole share where their top edge stands): what shades the sun where
@@ -25,7 +27,7 @@ use glam::{Mat3A, Vec3, Vec3A};
 use rayon::prelude::*;
 
 use super::light_box::LightBox;
-use crate::scene::collision::Triangles;
+use crate::scene::collision::{Solid, Triangles};
 use crate::scene::extract::mesh_type;
 use crate::scene::{Geometry, Part, Scene};
 
@@ -76,6 +78,8 @@ enum Fill {
 	/// Horizontal coverage of the disc a cylinder standing along Y covers (a SpecialMesh head), any thickness inside
 	/// the voxel's layer counting in full.
 	Disc,
+	/// A MeshPart's or union's collision shape: each convex piece by its box ([`Hull`]).
+	Hulls,
 }
 
 #[derive(Clone, Copy)]
@@ -117,8 +121,8 @@ fn fill(part: &Part) -> Option<Fill> {
 	// lg-shapes: a 20-stud ball, a cylinder 12 across and a 24 x 12 x 24 wedge darken the floor
 	// under them as 0.79, 0.93 and 1 of their volume share would (the wedge's fit 0.98 puts 18 % fewer
 	// of its pixels within 2 of 255; corner wedges taken as wedges); a block turned 45 degrees by its
-	// horizontal coverage; a head MeshPart 24 x 4 x 24 not at all (nor do a character's MeshParts darken
-	// a character: ao-model)
+	// horizontal coverage; a head MeshPart 24 x 4 x 24 from a file with neither a collision shape nor a
+	// CollisionFidelity not at all (nor do a character's MeshParts darken a character, too small: ao-model)
 	match &part.geometry {
 		// lg-shapes: a 24 x 4 x 24 block drawn as the head FileMesh leaves the floor open
 		Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. } => None,
@@ -141,8 +145,96 @@ fn fill(part: &Part) -> Option<Fill> {
 		Geometry::Cylinder => Some(Fill::Volume(Shape::Cylinder, 0.93)),
 		Geometry::Wedge => Some(Fill::Volume(Shape::Wedge, 1.0)),
 		Geometry::CornerWedge => Some(Fill::Volume(Shape::CornerWedge, 1.0)),
+		// (a NegateOperation cuts, it is not solid)
+		Geometry::MeshPart { .. } | Geometry::Union { .. } if part.class != "NegateOperation" => part.collision.as_ref().filter(|collision| collision.is_solid()).map(|_| Fill::Hulls),
 		Geometry::MeshPart { .. } | Geometry::Union { .. } | Geometry::Collision { .. } | Geometry::Cone => None,
 	}
+}
+
+/// The least share of a voxel a hull counts for: under a 32nd alone, but many small ones in a voxel add up (sixteen of 1 stud take 6 of
+/// 32: ro-issues-1223/dense3 crowd).
+const HULL_LEAST: f32 = 1.0 / 256.0;
+/// How far from a hull's middle it fills a voxel by that, in half extents of its box ([`Hull::share`]): 2 - 2 HULL_LEAST^(1/3).
+const HULL_REACH: f32 = 1.6851;
+/// The steps a voxel's fill by hulls is kept in: whole 32nds.
+const HULL_STEPS: f32 = 32.0;
+/// How much of each side of a hull's box fills nothing, in studs.
+const HULL_SKIN: f32 = 0.05;
+/// Half the least thickness a hull fills by: a plate thinner than its two skins, down to 0.001 studs, still closes a voxel whose middle it
+/// lies in (studio-automation ro-issues-1223/unions3 thin-standing and thin-lying). How far beside the middle one so thin fills anything
+/// is not measured.
+const HULL_THIN: f32 = 1e-3;
+
+/// A convex piece of a MeshPart's or union's collision shape as the grid sees it.
+#[derive(Clone, Copy)]
+struct Hull {
+	/// The middle of its box, in the world.
+	middle: Vec3A,
+	/// Half the size of the world's box round its box (turned as its part is), less [`HULL_SKIN`], [`HULL_THIN`] at least.
+	half: Vec3A,
+	/// Its longest side over a voxel's, whichever way it is turned: how near full it can fill one.
+	most: f32,
+}
+
+impl Hull {
+	fn new(middle: Vec3A, rotation: Mat3A, half: Vec3A) -> Self {
+		Self { middle, half: (rotation.abs() * half - HULL_SKIN).max(Vec3A::splat(HULL_THIN)), most: half.max_element() / (VOXEL * 0.5) }
+	}
+
+	/// The share it fills of the voxel whose middle is `at`: (1 - u / 2)^3, u the voxel's distance from the hull's middle in the half
+	/// extents of its box, and (its longest side / 4)^3 at most. So a wall 2 studs thick through a voxel's middle fills all of it,
+	/// half a stud aside 13 of 32.
+	/// Recorded with our own automation tool (studio-automation ro-issues-1223/grid, dense and dense3): a ceiling of blocks open at ten
+	/// voxels, each holding MeshParts of the install's own box and ball meshes at Hull fidelity, whose fills the floor below shows in
+	/// 32nds. 228 of 255 openings read as this gives them, the others a 32nd off. Over an open floor, which it was not fitted to, a plate
+	/// 40 studs wide reads within 6 of 255 levels of it, and balls 24 and 30 across within 9 and 17.
+	fn share(&self, at: Vec3A) -> f32 {
+		let share = (1.0 - 0.5 * ((at - self.middle) / self.half).length()).min(self.most).clamp(0.0, 1.0).powi(3);
+		if share >= HULL_LEAST { share } else { 0.0 }
+	}
+
+	/// The box within which it fills voxels.
+	fn reach(&self) -> (Vec3A, Vec3A) {
+		(self.middle - self.half * HULL_REACH, self.middle + self.half * HULL_REACH)
+	}
+}
+
+/// What hulls that fill `share` of a voxel together take of its light: whole 32nds.
+fn hull_steps(share: f32) -> f32 {
+	((share.min(1.0) * HULL_STEPS + 1e-3).floor() / HULL_STEPS).min(1.0)
+}
+
+/// Each convex piece `part` collides with that fills any voxel. A union whose data gives no pieces fills nothing: unions are mostly made
+/// to be cut into, and one piece the size of its box would close what was cut open.
+fn hulls(part: &Part) -> Vec<Hull> {
+	let (Geometry::MeshPart { initial_size, .. } | Geometry::Union { initial_size, .. }) = &part.geometry else {
+		return Vec::new();
+	};
+	let rotation = part.cframe.matrix3;
+	let hulls: Vec<Hull> = match part.collision.as_ref().map(|collision| collision.solid()) {
+		None | Some(Solid::Open) => Vec::new(),
+		Some(Solid::Pieces(pieces)) if initial_size.min_element() > 0.0 => {
+			let scale = part.size / *initial_size;
+			let boxed = |&(low, high): &(Vec3, Vec3)| {
+				let (middle, half) = (Vec3A::from((low + high) * 0.5 * scale), Vec3A::from((high - low) * 0.5 * scale));
+				Hull::new(part.cframe.translation + rotation * middle, rotation, half)
+			};
+			pieces.boxes.iter().map(boxed).collect()
+		}
+		Some(Solid::Whole) if matches!(part.geometry, Geometry::Union { .. }) => Vec::new(),
+		Some(Solid::Whole | Solid::Pieces(_)) => vec![Hull::new(part.cframe.translation, rotation, Vec3A::from(part.size * 0.5))],
+	};
+	hulls.into_iter().filter(|hull| hull.share(hull.middle) > 0.0).collect()
+}
+
+/// The middle and half extents of the world's box within which `part` fills voxels.
+fn filled_bounds(part: &Part, fill: Fill, hulls: &[Hull]) -> (Vec3A, Vec3A) {
+	if !matches!(fill, Fill::Hulls) {
+		let (size, center) = filled_box(part);
+		return (center, part.cframe.matrix3.abs() * Vec3A::from(size * 0.5));
+	}
+	let around = hulls.iter().map(Hull::reach).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+	around.map_or((part.cframe.translation, Vec3A::ZERO), |(low, high)| ((low + high) * 0.5, (high - low) * 0.5))
 }
 
 /// Inside a shape, in its normalized local frame (each coordinate in -1..1 spans the part).
@@ -196,6 +288,8 @@ struct Filler {
 	sheet: Option<Sheet>,
 	/// A sheet leaning off upright seen from above.
 	slant: Option<Slant>,
+	/// The pieces of a MeshPart's or union's collision shape ([`hulls`]); none for the others.
+	hulls: Vec<Hull>,
 	/// How deep inside a voxel's layer a block counts in full: 0 by the share of its height there (the sky's and the
 	/// sun's grid: [`Filler::deep`]), else that share of its depth there (a shadowed local light's voxels: [`LocalFillers`]).
 	depth: f32,
@@ -854,7 +948,29 @@ fn kept_terrain_boxes(key: u64, mesh: &Triangles, origin: Vec3) -> Arc<[(Vec3, V
 
 impl Filler {
 	fn new(part: &Part, fill: Fill) -> Self {
-		Self::filling(part, fill, filled_box(part))
+		let mut filler = Self::filling(part, fill, filled_box(part));
+		if matches!(fill, Fill::Hulls) {
+			filler.hulls = hulls(part);
+			(filler.center, filler.extent) = filled_bounds(part, fill, &filler.hulls);
+		}
+		filler
+	}
+
+	/// What the pieces of its collision shape fill of the voxel at `corner` together.
+	fn hull_cover(&self, corner: Vec3A) -> f32 {
+		let at = corner + Vec3A::splat(VOXEL * 0.5);
+		self.hulls.iter().fold(0.0, |sum, hull| sum + hull.share(at))
+	}
+
+	/// Whether it closes a voxel it covers by `share` by its opacity alone, whatever else is there (hulls add up instead).
+	fn closes(&self, share: f32) -> bool {
+		share >= 1.0 - 1e-6 && !matches!(self.fill, Fill::Hulls)
+	}
+
+	/// What a voxel it covers by `share` lets through of the `left` that parts covering it whole leave, with nothing else in it.
+	fn alone(&self, share: f32, left: f32) -> f32 {
+		let taken = (share * self.opacity).min(1.0);
+		if matches!(self.fill, Fill::Hulls) { (left - hull_steps(taken)).max(0.0) } else { left * (1.0 - taken) }
 	}
 
 	/// What `part` fills in the box of this size and centre, turned as the part is.
@@ -881,6 +997,7 @@ impl Filler {
 			fill,
 			sheet,
 			slant,
+			hulls: Vec::new(),
 			depth: 0.0,
 			opacity: 1.0 - part.transparency.clamp(0.0, 1.0),
 			size,
@@ -1018,6 +1135,7 @@ impl Filler {
 				Some(false) => {}
 				None => cells = self.sampled(shape, factor, corner),
 			},
+			Fill::Hulls => cells = [self.hull_cover(corner).min(1.0); CELLS * CELLS],
 		}
 		cells
 	}
@@ -1278,6 +1396,7 @@ fn encode(part: &Part, fill: Fill, key: &mut Vec<u8>) {
 		Fill::Box => (0u8, 0.0),
 		Fill::Disc => (1, 0.0),
 		Fill::Volume(shape, factor) => (2 + shape as u8, factor),
+		Fill::Hulls => (u8::MAX, 0.0),
 	};
 	key.push(tag);
 	floats(key, &[factor, part.transparency]);
@@ -1287,6 +1406,11 @@ fn encode(part: &Part, fill: Fill, key: &mut Vec<u8>) {
 		key.extend_from_slice(&mesh_type.to_le_bytes());
 		floats(key, &scale.abs().to_array());
 		floats(key, &offset.to_array());
+	}
+	if let (Fill::Hulls, Geometry::MeshPart { initial_size, .. } | Geometry::Union { initial_size, .. }, Some(collision)) = (fill, &part.geometry, &part.collision) {
+		key.push(matches!(part.geometry, Geometry::Union { .. }) as u8);
+		floats(key, &initial_size.to_array());
+		key.extend_from_slice(&collision.solid_key().to_le_bytes());
 	}
 }
 
@@ -2312,9 +2436,9 @@ pub fn size(dims: [usize; 3]) -> Vec3 {
 pub fn place_in(scene: &Scene, light_box: Option<LightBox>, sun: bool) -> Option<Place> {
 	// (gathered once: they are gone over for the box and for the sun's chunks)
 	let filled = |part: &Arc<Part>| {
-		fill(part)?;
-		let (size, center) = filled_box(part);
-		Some((center, part.cframe.matrix3.abs() * Vec3A::from(size * 0.5)))
+		let fill = fill(part)?;
+		let hulls = if matches!(fill, Fill::Hulls) { hulls(part) } else { Vec::new() };
+		(!matches!(fill, Fill::Hulls) || !hulls.is_empty()).then(|| filled_bounds(part, fill, &hulls))
 	};
 	place(scene.parts.iter().filter_map(filled).collect::<Vec<_>>().into_iter(), light_box, sun)
 }
@@ -2721,6 +2845,30 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 				}
 			}
 		}
+		Fill::Hulls => {
+			// (each piece over the voxels it reaches, added up over the box round them all)
+			let span: [usize; 3] = std::array::from_fn(|axis| last[axis] + 1 - first[axis]);
+			let mut shares = vec![0.0f32; span[0] * span[1] * span[2]];
+			for hull in &filler.hulls {
+				let (low, high) = hull.reach();
+				let (low, high) = ((Vec3::from(low) - min) / VOXEL - 0.5, (Vec3::from(high) - min) / VOXEL - 0.5);
+				let from: [usize; 3] = std::array::from_fn(|axis| (low[axis].floor().max(first[axis] as f32) as usize).min(last[axis] + 1));
+				let to: [usize; 3] = std::array::from_fn(|axis| if high[axis] < first[axis] as f32 { 0 } else { (high[axis].ceil() as usize).min(last[axis]) + 1 });
+				for y in from[1]..to[1] {
+					for z in from[2]..to[2] {
+						for x in from[0]..to[0] {
+							let at = Vec3A::from(min) + Vec3A::new(x as f32, y as f32, z as f32) * VOXEL + Vec3A::splat(VOXEL * 0.5);
+							shares[x - first[0] + span[0] * (z - first[2] + span[2] * (y - first[1]))] += hull.share(at);
+						}
+					}
+				}
+			}
+			for (index, share) in shares.into_iter().enumerate().filter(|&(_, share)| share > 0.0) {
+				let (x, rest) = (index % span[0], index / span[0]);
+				let (z, y) = (rest % span[2], rest / span[2]);
+				sky.push(((x + first[0] + nx * (z + first[2] + nz * (y + first[1]))) as u32, share));
+			}
+		}
 		Fill::Disc | Fill::Volume(_, _) => {
 			let layer = |y: usize| {
 				let mut layer = Vec::new();
@@ -2757,13 +2905,13 @@ fn voxels(filler: &Filler, min: Vec3, dims: [usize; 3], top: f32) -> Vec<(u32, f
 	build_filler(filler, min, dims, top, None, false).sky
 }
 
-/// Several parts covering a voxel in part, combined per cell: its transmission's factor.
-fn partial_cover(voxel: usize, group: impl Iterator<Item = usize>, fillers: &[Filler], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
+/// Several parts covering a voxel in part, combined per cell: what it lets through of the `left` that others covering it whole leave.
+fn partial_cover(voxel: usize, left: f32, group: impl Iterator<Item = usize>, fillers: &[Filler], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
 	let mut cover = Cover::OPEN;
 	for number in group {
 		cover.part(&fillers[number], corner(voxel, min, dims), top);
 	}
-	cover.through()
+	cover.through(left)
 }
 
 /// What the parts sharing a voxel let through so far: of each stud of its cross-section seen from above (their union), and past
@@ -2776,10 +2924,14 @@ fn partial_cover(voxel: usize, group: impl Iterator<Item = usize>, fillers: &[Fi
 struct Cover {
 	cells: [f32; CELLS * CELLS],
 	side: f32,
+	/// What the pieces of MeshParts and unions fill of it, added up ([`Hull::share`]): on top of what the others cover seen from above, beside what
+	/// they cover of its side (studio-automation ro-issues-1223/dense3 with-blocks: half a voxel of block and 13 of 32 of a MeshPart
+	/// take 29 of 32, a quarter and 13 the 0.70 of the block's side).
+	hulls: f32,
 }
 
 impl Cover {
-	const OPEN: Cover = Cover { cells: [1.0; CELLS * CELLS], side: 1.0 };
+	const OPEN: Cover = Cover { cells: [1.0; CELLS * CELLS], side: 1.0, hulls: 0.0 };
 
 	#[inline]
 	fn add(&mut self, footprint: &[f32; CELLS * CELLS], side: f32, opacity: f32) {
@@ -2790,13 +2942,20 @@ impl Cover {
 	}
 
 	fn part(&mut self, filler: &Filler, corner: Vec3A, top: f32) {
+		if matches!(filler.fill, Fill::Hulls) {
+			self.hulls += filler.hull_cover(corner) * filler.opacity;
+			return;
+		}
 		let footprint = filler.footprint(corner);
 		self.add(&footprint, filler.side(&footprint, corner, top), filler.opacity);
 	}
 
+	/// What the voxel lets through of the `left` that parts covering it whole leave (a half-transparent block and a half-transparent
+	/// MeshPart in one voxel take 31 of 32 in a Roblox client: ro-issues-1223/dense3 with-blocks).
 	#[inline]
-	fn through(&self) -> f32 {
-		(self.cells.iter().sum::<f32>() / (CELLS * CELLS) as f32).min(self.side)
+	fn through(&self, left: f32) -> f32 {
+		let seen = self.cells.iter().sum::<f32>() / (CELLS * CELLS) as f32;
+		if self.hulls > 0.0 { (left * seen - hull_steps(self.hulls)).max(0.0).min(left * self.side) } else { left * seen.min(self.side) }
 	}
 }
 
@@ -2810,22 +2969,22 @@ fn apply_cached(cover: &mut Cover, opacity: f32, cached: &CachedCells) {
 	}
 }
 
-fn partial_cover_cached(voxel: usize, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
+fn partial_cover_cached(voxel: usize, left: f32, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), top: f32) -> f32 {
 	let mut cover = Cover::OPEN;
 	for &(_, number, _, cache_idx) in group {
 		apply_partial_entry(&mut cover, voxel, number as usize, cache_idx, fillers, builds, min, dims, top);
 	}
-	cover.through()
+	cover.through(left)
 }
 
-fn partial_cover_sun(voxel: usize, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], sun_top: f32) -> f32 {
+fn partial_cover_sun(voxel: usize, left: f32, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), sun_top: f32) -> f32 {
 	let mut cover = Cover::OPEN;
 	for &(_, number, share, cache_idx) in group {
-		if share < 1.0 - 1e-6 {
+		if !fillers[number as usize].closes(share) {
 			apply_partial_sun_entry(&mut cover, voxel, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
 		}
 	}
-	cover.through()
+	cover.through(left)
 }
 
 /// A kept grid's propagated values and what made them, for a grid of its size built anew ([`full`]).
@@ -2959,13 +3118,13 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 		let mut multis: Vec<(u32, Cover)> = Vec::new();
 		let mut sun_dirty_entries: Vec<(u32, u32, f32, u32)> = Vec::new();
 		for (number, build) in builds.iter().enumerate() {
-			let opacity = fillers[number].opacity;
+			let filler = &fillers[number];
 			let has_cache = !build.sky_cache.is_empty();
 			let mut cache_cursor = 0u32;
 			let mut sun_cursor = 0usize;
 			let sun_changed = build.sun_changed.as_slice();
 			for &(voxel, share) in &build.sky {
-				let is_full = share >= 1.0 - 1e-6;
+				let is_full = filler.closes(share);
 				let cache_idx = if !is_full && has_cache {
 					let c = cache_cursor;
 					cache_cursor += 1;
@@ -2975,7 +3134,7 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 				};
 				let v = voxel as usize;
 				if is_full {
-					transmission[v] *= 1.0 - opacity;
+					transmission[v] *= 1.0 - filler.opacity;
 				} else {
 					let s = slot[v];
 					if s == u32::MAX {
@@ -3005,11 +3164,11 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 		drop(std::mem::take(&mut sun_dirty));
 		for &(voxel, number, share, _) in &singles {
 			if voxel != u32::MAX {
-				transmission[voxel as usize] *= 1.0 - (share * fillers[number as usize].opacity).min(1.0);
+				transmission[voxel as usize] = fillers[number as usize].alone(share, transmission[voxel as usize]);
 			}
 		}
 		for (voxel, cover) in &multis {
-			transmission[*voxel as usize] *= cover.through();
+			transmission[*voxel as usize] = cover.through(transmission[*voxel as usize]);
 		}
 		let sun_tx = if let Some(sun_top) = sun_top.filter(|_| any_sun_change) {
 			let mut sun_tx = transmission.clone();
@@ -3022,7 +3181,7 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 			multis.clear();
 			for &(voxel, number, sun_share, cache_idx) in &sun_dirty_entries {
 				let v = voxel as usize;
-				if sun_share >= 1.0 - 1e-6 {
+				if fillers[number as usize].closes(sun_share) {
 					sun_tx[v] *= 1.0 - fillers[number as usize].opacity;
 				} else {
 					let s = slot[v];
@@ -3044,11 +3203,11 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 			}
 			for &(voxel, number, share, _) in &singles {
 				if voxel != u32::MAX {
-					sun_tx[voxel as usize] *= 1.0 - (share * fillers[number as usize].opacity).min(1.0);
+					sun_tx[voxel as usize] = fillers[number as usize].alone(share, sun_tx[voxel as usize]);
 				}
 			}
 			for (voxel, cover) in &multis {
-				sun_tx[*voxel as usize] *= cover.through();
+				sun_tx[*voxel as usize] = cover.through(sun_tx[*voxel as usize]);
 			}
 			Some(sun_tx)
 		} else {
@@ -3059,13 +3218,13 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 	let mut partial: Vec<(u32, u32, f32, u32)> = Vec::new();
 	let mut sun_dirty_entries: Vec<(u32, u32, f32, u32)> = Vec::new();
 	for (number, build) in builds.iter().enumerate() {
-		let opacity = fillers[number].opacity;
+		let filler = &fillers[number];
 		let has_cache = !build.sky_cache.is_empty();
 		let mut cache_cursor = 0u32;
 		let mut sun_cursor = 0usize;
 		let sun_changed = build.sun_changed.as_slice();
 		for &(voxel, share) in &build.sky {
-			let is_full = share >= 1.0 - 1e-6;
+			let is_full = filler.closes(share);
 			let cache_idx = if !is_full && has_cache {
 				let c = cache_cursor;
 				cache_cursor += 1;
@@ -3074,7 +3233,7 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 				u32::MAX
 			};
 			if is_full {
-				transmission[voxel as usize] *= 1.0 - opacity;
+				transmission[voxel as usize] *= 1.0 - filler.opacity;
 			} else {
 				partial.push((voxel, number as u32, share, cache_idx));
 			}
@@ -3104,7 +3263,7 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 		}
 		if end - start == 1 {
 			let (_, number, share, _) = partial[start];
-			transmission[voxel as usize] *= 1.0 - (share * fillers[number as usize].opacity).min(1.0);
+			transmission[voxel as usize] = fillers[number as usize].alone(share, transmission[voxel as usize]);
 		} else {
 			multi.push((start, end));
 		}
@@ -3117,17 +3276,17 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 			.map(|&(s, e)| {
 				let group = &partial[s..e];
 				let voxel = group[0].0 as usize;
-				(voxel, partial_cover_cached(voxel, group, fillers, builds, min, dims, sky_top))
+				(voxel, partial_cover_cached(voxel, transmission[voxel], group, fillers, builds, (min, dims), sky_top))
 			})
 			.collect();
-		for (voxel, factor) in factors {
-			transmission[voxel] *= factor;
+		for (voxel, through) in factors {
+			transmission[voxel] = through;
 		}
 	} else {
 		for (s, e) in multi {
 			let group = &partial[s..e];
 			let voxel = group[0].0 as usize;
-			transmission[voxel] *= partial_cover_cached(voxel, group, fillers, builds, min, dims, sky_top);
+			transmission[voxel] = partial_cover_cached(voxel, transmission[voxel], group, fillers, builds, (min, dims), sky_top);
 		}
 	}
 	let sun_tx = if let Some(sun_top) = sun_top.filter(|_| any_sun_change) {
@@ -3154,7 +3313,7 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 			let mut partial_count = 0usize;
 			let mut last_partial = (0usize, 0.0f32);
 			for &(_, number, share, _) in group {
-				if share >= 1.0 - 1e-6 {
+				if fillers[number as usize].closes(share) {
 					t *= 1.0 - fillers[number as usize].opacity;
 				} else {
 					partial_count += 1;
@@ -3162,9 +3321,9 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 				}
 			}
 			if partial_count == 1 {
-				t *= 1.0 - (last_partial.1 * fillers[last_partial.0].opacity).min(1.0);
+				t = fillers[last_partial.0].alone(last_partial.1, t);
 			} else if partial_count > 1 {
-				t *= partial_cover_sun(voxel, group, fillers, builds, min, dims, sun_top);
+				t = partial_cover_sun(voxel, t, group, fillers, builds, (min, dims), sun_top);
 			}
 			(voxel, t)
 		};
@@ -3204,10 +3363,10 @@ fn combine<V: AsRef<[(u32, f32)]>>(fillers: &[Filler], filled: &[V], (min, dims)
 	let mut transmission = vec![1.0f32; nx * ny * nz];
 	let mut partial: Vec<(u32, u32, f32)> = Vec::new();
 	for (number, voxels) in filled.iter().enumerate() {
-		let opacity = fillers[number].opacity;
+		let filler = &fillers[number];
 		for &(voxel, share) in voxels.as_ref() {
-			if share >= 1.0 - 1e-6 {
-				transmission[voxel as usize] *= 1.0 - opacity;
+			if filler.closes(share) {
+				transmission[voxel as usize] *= 1.0 - filler.opacity;
 			} else {
 				partial.push((voxel, number as u32, share));
 			}
@@ -3217,10 +3376,10 @@ fn combine<V: AsRef<[(u32, f32)]>>(fillers: &[Filler], filled: &[V], (min, dims)
 	for group in partial.chunk_by(|a, b| a.0 == b.0) {
 		let voxel = group[0].0 as usize;
 		if let [(_, number, share)] = group {
-			transmission[voxel] *= 1.0 - (share * fillers[*number as usize].opacity).min(1.0);
+			transmission[voxel] = fillers[*number as usize].alone(*share, transmission[voxel]);
 			continue;
 		}
-		transmission[voxel] *= partial_cover(voxel, group.iter().map(|&(_, number, _)| number as usize), fillers, min, dims, top);
+		transmission[voxel] = partial_cover(voxel, transmission[voxel], group.iter().map(|&(_, number, _)| number as usize), fillers, min, dims, top);
 	}
 	transmission
 }
@@ -3281,7 +3440,7 @@ fn voxel_transmission<V: AsRef<[(u32, f32)]>>(voxel: u32, near: &[u32], fillers:
 		}
 		if let Ok(at) = voxels.binary_search_by_key(&voxel, |&(voxel, _)| voxel) {
 			let share = voxels[at].1;
-			if share >= 1.0 - 1e-6 {
+			if fillers[number].closes(share) {
 				transmission *= 1.0 - fillers[number].opacity;
 			} else {
 				partial.push((number, share));
@@ -3290,8 +3449,8 @@ fn voxel_transmission<V: AsRef<[(u32, f32)]>>(voxel: u32, near: &[u32], fillers:
 	}
 	match partial.as_slice() {
 		[] => {}
-		[(number, share)] => transmission *= 1.0 - (share * fillers[*number].opacity).min(1.0),
-		group => transmission *= partial_cover(voxel as usize, group.iter().map(|&(number, _)| number), fillers, min, dims, top),
+		[(number, share)] => transmission = fillers[*number].alone(*share, transmission),
+		group => transmission = partial_cover(voxel as usize, transmission, group.iter().map(|&(number, _)| number), fillers, min, dims, top),
 	}
 	transmission
 }
@@ -4310,6 +4469,90 @@ pub(super) mod tests {
 		let v = ((point - grid.origin) / VOXEL).floor();
 		let [nx, ny, _] = grid.dims;
 		grid.values[v.x as usize + nx * (v.y as usize + ny * v.z as usize)] as f32 / 255.0
+	}
+
+	/// A MeshPart as Studio's files hold one: `told` is a CollisionFidelity other than Box, without saved data.
+	fn mesh_part(size: Vec3, centre: Vec3, told: bool) -> Part {
+		let mut part = block(centre - size * 0.5, centre + size * 0.5);
+		part.class = "MeshPart".into();
+		part.geometry = Geometry::MeshPart { mesh: "rbxassetid://1".into(), initial_size: Vec3::ONE, fidelity: 0 };
+		part.collision = Some(Arc::new(crate::scene::collision::PartCollision {
+			data: None,
+			shape: None,
+			can_collide: true,
+			can_query: true,
+			can_touch: true,
+			box_fidelity: !told,
+			told_solid: told,
+		}));
+		part
+	}
+
+	/// How much of a voxel left open in a ceiling 4 studs thick (8 to 12) `parts` fill, in 32nds: read in the voxel under the ceiling beside
+	/// it, whose light is an eighth of what the opening lets through ([`propagate`]).
+	fn filled_opening(parts: Vec<Part>) -> f32 {
+		let ceiling = (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))).filter(|&at| at != (0, 0));
+		let ceiling = ceiling.map(|(x, z)| Vec3::new(x as f32, 2.0, z as f32) * VOXEL).map(|low| block(low, low + VOXEL));
+		let grid = build(&Scene { parts: ceiling.chain(parts).map(Arc::new).collect(), ..Default::default() }).unwrap();
+		32.0 * (1.0 - 8.0 * (1.0 - (1.0 - at(&grid, Vec3::new(2.0, 6.0, 6.0))).powf(0.25)))
+	}
+
+	/// studio-automation ro-issues-1223/dense and dense3 in a Roblox client: MeshParts at Hull fidelity, each in an opening of a ceiling,
+	/// take these 32nds of the sky's light from the floor under it: the less the farther their middle lies from the opening's, and by their
+	/// longest side where that is under 4 studs. At CollisionFidelity Box, or without CastShadow, they take none. Every MeshPart let all of
+	/// it by here. (The sizes are the hulls' own: that box mesh's is 1.033 of the part's size across and tall, 1.055 of it deep.)
+	#[test]
+	fn mesh_parts_darken_the_sky_by_the_shape_they_collide_with() {
+		let middle = Vec3::new(2.0, 10.0, 2.0);
+		// (the rule is a 32nd off the client in places, and the grid's bytes a fifth of one)
+		let reads = |parts: Vec<Part>, client: f32, what: &str| {
+			let fill = filled_opening(parts);
+			assert!((fill - client).abs() < 1.3, "{what}: {fill} of 32, {client} in the client");
+		};
+		let opens = |parts: Vec<Part>, what: &str| assert!(filled_opening(parts).abs() < 0.3, "{what}");
+		opens(Vec::new(), "nothing in it");
+		let wall = Vec3::new(2.0 * 1.033, 4.0 * 1.033, 4.0);
+		for (shift, client) in [(0.0, 32.0), (0.25, 21.0), (0.5, 13.0), (0.75, 7.0), (1.0, 4.0), (1.25, 1.0), (1.5, 0.0)] {
+			reads(vec![mesh_part(wall, middle + Vec3::X * shift, true)], client, &format!("{shift} studs aside"));
+		}
+		for (side, client) in [(2.5, 9.0), (3.0, 15.0), (3.25, 20.0), (3.5, 25.0)] {
+			reads(vec![mesh_part(Vec3::splat(side * 1.055), middle, true)], client, &format!("a cube {side} studs a side"));
+		}
+		opens(vec![mesh_part(wall, middle, false)], "CollisionFidelity Box");
+		let mut bright = mesh_part(wall, middle, true);
+		bright.cast_shadow = false;
+		opens(vec![bright], "CastShadow off");
+		let mut half = mesh_part(wall, middle, true);
+		half.transparency = 0.5;
+		reads(vec![half.clone()], 16.0, "Transparency 0.5");
+		// a half-transparent block that fills the voxel whole, and the same MeshPart in it
+		let mut pane = block(Vec3::new(0.0, 8.0, 0.0), Vec3::new(4.0, 12.0, 4.0));
+		pane.transparency = 0.5;
+		reads(vec![pane, half], 31.0, "a pane and a MeshPart, each half transparent");
+		// beside a block 2 studs thick (half the voxel) what the two cover adds up; beside one of 1 stud that is less than its side's 0.70
+		let cube = || mesh_part(Vec3::splat(4.0 * 1.033), middle + Vec3::X, true);
+		let block = |thick: f32| block(Vec3::new(4.0 - thick, 8.0, 0.0), Vec3::new(4.0, 12.0, 4.0));
+		reads(vec![block(2.0), cube()], 29.0, "beside 2 studs of block");
+		reads(vec![block(1.0), cube()], 22.0, "beside 1 stud of block");
+		// a plate thinner than the skins, through the opening's middle
+		for (thin, size) in [(0.001, Vec3::new(0.001, 4.0, 4.0)), (0.09, Vec3::new(4.0, 0.09, 4.0))] {
+			reads(vec![mesh_part(size, middle, true)], 32.0, &format!("a plate {thin} studs thick"));
+		}
+	}
+
+
+	/// A turned MeshPart fills by the world's box round its own turned box, and no more of a voxel for being wider so (studio-automation
+	/// ro-issues-1223/dense3 ball-yaw45: a ball's hull 3.9 studs across, 45 degrees round, 23, 17 and 12 of 32 at 0.5, 1 and 1.5 studs aside
+	/// where it takes 21, 13 and 7 unturned, and 29 through the middle either way).
+	#[test]
+	fn a_turned_mesh_part_fills_by_its_turned_box() {
+		let hull = |turn: f32| Hull::new(Vec3A::ZERO, Mat3A::from_rotation_y(turn.to_radians()), Vec3A::splat(4.0 * 0.974 * 0.5));
+		for (turn, fills) in [(0.0, [29.0, 21.0, 13.0, 7.0]), (45.0, [29.0, 23.0, 17.0, 12.0])] {
+			for (aside, fill) in fills.into_iter().enumerate() {
+				let share = hull(turn).share(Vec3A::X * aside as f32 * 0.5) * HULL_STEPS;
+				assert!((share.floor() - fill).abs() <= 1.0, "{turn} degrees round, {} aside: {share}, {fill} in the client", aside as f32 * 0.5);
+			}
+		}
 	}
 
 	#[test]

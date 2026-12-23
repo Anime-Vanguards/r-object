@@ -701,6 +701,8 @@ pub(crate) fn part_lightgrid_same(a: &Part, b: &Part) -> bool {
 		&& a.size == b.size
 		&& cframe_bits_eq(a.cframe, b.cframe)
 		&& a.geometry == b.geometry
+		// (a MeshPart or union fills the grid by its collision shape)
+		&& (!matches!(a.geometry, crate::scene::Geometry::MeshPart { .. } | crate::scene::Geometry::Union { .. }) || a.collision == b.collision)
 }
 
 #[inline]
