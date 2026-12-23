@@ -123,7 +123,7 @@ pub struct Adorned {
 	pub on_top: Option<i32>,
 	/// The width of a line in pixels of the view, or 0 for other pieces. A line starts one stud wide and is scaled as it is drawn.
 	pub pixels: f32,
-	/// A ball's outline ([`outline`]): the cosine of the angle round the way to the camera that is left out of it, 1 for none.
+	/// A ball's outline ([`outline`]): the hole in its middle, as a share of its radius, 0 for none.
 	pub outline: Option<f32>,
 	/// Darker the more a face turns from the camera (render::materials::SHADING_FACING).
 	pub facing: bool,
@@ -283,13 +283,11 @@ static SPHERE_HANDLE: LazyLock<Geometry> = LazyLock::new(|| {
 	shape.geometry()
 });
 
-/// How wide a SelectionSphere's outline is, in studs as the camera sees it: the ball's surface shows from its rim this far in, the
-/// middle left out, so a ball of a radius up to this one shows whole. About a 3-stud cube (radius 1.7) the ball shows where it pokes
-/// out of the faces, and the one in front lacks its upper part: the ball less a hole of radius 0.7 covers 0.954 of what the
-/// recording shows of it and adds nothing else (1.02 studs 0.959, 0.95 and 1.1 0.923 and 0.918; a whole ball 0.81, a ring in the plane
-/// through its middle 0.09; 3d-draw/audit-adornments/2026-12-18-144153-efd1e4, an unmodified Studio's 2026-12-18-212044-2ad372 the
-/// same). About a 1.5-stud ball (radius 0.95) an unmodified Studio's Edit takes show a whole disc, no hole (OBJ-TRICKS' side set
-/// `tricks`, selsphere-default and -fill-0.5).
+/// How wide a SelectionSphere's outline is, in studs: a pixel shows it where the ray through its centre passes the ball's middle no
+/// nearer than the radius less this, so a ball of a radius up to this one shows whole. About a 2-stud cube (radius 1.2) the takes of the
+/// scene board's highlight/adorn-selsphere-opaque and -alone show the hole for every ray up to 0.1994 studs from the middle and the
+/// outline for every one from 0.2006, and highlight/selectionsphere, seen from another side, agrees. About a 1.5-stud ball (radius
+/// 0.95) the disc is whole (tricks/selsphere-default and -fill-0.5).
 const OUTLINE_WIDTH: f32 = 1.0;
 
 /// What [`Adorned::outline`] says of a ball of `radius` studs. The outline is the sphere handle's mesh ([`SPHERE_HANDLE`]) with
@@ -298,8 +296,7 @@ const OUTLINE_WIDTH: f32 = 1.0;
 /// tricks/selsphere-default, a client's differ from that in 8, from the mesh alone in 118; the ball that fits best has the radius
 /// itself, to 0.05 %, there and in highlight/adorn-selsphere-wide, -opaque and -alone, which had no part in finding the rule.
 fn outline(radius: f32) -> f32 {
-	let hole = (radius - OUTLINE_WIDTH).max(0.0) / radius;
-	(1.0 - hole * hole).sqrt()
+	(radius - OUTLINE_WIDTH).max(0.0) / radius
 }
 
 /// The middles of a box's faces, by NormalId: the way out and its axis.
@@ -847,7 +844,7 @@ mod tests {
 		assert!((sphere[0].size - Vec3::splat(2.4)).abs().max_element() < 1e-5 && (sphere[0].color.y - super::BRIGHT).abs() < 1e-5);
 		// (its radius 1.2: the surface shows from the rim 1 stud in, a hole of 0.2 left in the middle)
 		let hole = sphere[0].adorned.and_then(|adorned| adorned.outline).unwrap();
-		assert!((hole - (0.2f32 / 1.2).asin().cos()).abs() < 1e-6, "the outline's hole: {hole}");
+		assert!((hole - 0.2f32 / 1.2).abs() < 1e-6, "the outline's hole: {hole}");
 		assert!(sphere[0].geometry == *super::SPHERE_HANDLE, "the sphere handle's mesh round it");
 
 		// its surface is a ball of the adornee's half side, and the outline of a ball up to 1 stud in radius has no hole
@@ -860,7 +857,7 @@ mod tests {
 		let (surface, outline): (Vec<_>, Vec<_>) = scene.parts.iter().filter(|part| super::is_piece(part)).partition(|part| part.adorned.is_some_and(|adorned| adorned.outline.is_none()));
 		assert!(surface.iter().chain(&outline).all(|part| part.geometry == *super::SPHERE_HANDLE));
 		assert!(surface.len() == 1 && outline.len() == 1 && (surface[0].size - Vec3::splat(1.5)).abs().max_element() < 1e-5 && (outline[0].size - Vec3::splat(1.9)).abs().max_element() < 1e-5);
-		assert_eq!(outline[0].adorned.and_then(|adorned| adorned.outline), Some(1.0), "the disc is whole");
+		assert_eq!(outline[0].adorned.and_then(|adorned| adorned.outline), Some(0.0), "the disc is whole");
 
 		// a SurfaceSelection's Transparency does nothing
 		for transparency in [0.0f32, 0.5, 1.0] {

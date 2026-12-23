@@ -1805,8 +1805,8 @@ struct BallOutline {
 }
 
 // A SelectionSphere's outline: its mesh covers a pixel's samples, and the ray through the pixel's centre decides whether it shows and
-// how deep, against the true ball inside the mesh, less what lies within an angle of cosine instance.texture.y round the way to the
-// camera (scene::adornments::outline, where the recordings are named)
+// how deep, against the true ball inside the mesh, less the rays that pass its middle nearer than instance.texture.y of its radius
+// (scene::adornments::outline, where the recordings are named)
 @fragment
 fn fs_ball_outline(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> BallOutline {
 	let instance = instances[input.instance];
@@ -1821,10 +1821,11 @@ fn fs_ball_outline(input: VertexOutput, @builtin(front_facing) front_facing: boo
 	let radius = 0.5 * length(instance.model[0].xyz);
 	let along = dot(ray, middle);
 	let aside = middle - ray * along;
-	let within = radius * radius - dot(aside, aside);
+	let near = dot(aside, aside);
+	let within = radius * radius - near;
 	let hit = ray * (along - sqrt(max(within, 0.0)));
-	let hole = instance.texture.y;
-	if (within <= 0.0 || dot(hit, ray) <= 0.0 || (hole < 1.0 && dot(hit - middle, -normalize(middle)) > hole * radius)) {
+	let hole = instance.texture.y * radius;
+	if (within <= 0.0 || dot(hit, ray) <= 0.0 || near < hole * hole) {
 		discard;
 	}
 	let shaded = shade(input, front_facing, false, false);
