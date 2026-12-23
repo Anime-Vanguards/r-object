@@ -519,11 +519,7 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 	for (index, &point) in points.iter().enumerate() {
 		let t = index as f32 / segments as f32;
 		let f = if length > 1e-6 { along[index] / length } else { t };
-		let mut tangent = bezier_tangent(ctrl, t);
-		if tangent.length_squared() < 1e-10 {
-			tangent = if index + 1 < points.len() { points[index + 1] - point } else { point - points[index - 1] };
-		}
-		let tangent = tangent.normalize_or(Vec3::X);
+		let tangent = row_tangent(ctrl, index, segments);
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
 		let (pos_a_base, pos_b_base, normal) = if beam.face_camera {
 			(Vec3::ZERO, Vec3::ZERO, Vec3::Y)
@@ -641,9 +637,24 @@ fn bezier(p: [Vec3; 4], t: f32) -> Vec3 {
 	p[0] * (u * u * u) + p[1] * (3.0 * u * u * t) + p[2] * (3.0 * u * t * t) + p[3] * (t * t * t)
 }
 
-fn bezier_tangent(p: [Vec3; 4], t: f32) -> Vec3 {
+fn row_tangent(p: [Vec3; 4], index: usize, segments: usize) -> Vec3 {
+	let t = index as f32 / segments as f32;
 	let u = 1.0 - t;
-	(p[1] - p[0]) * (3.0 * u * u) + (p[2] - p[1]) * (6.0 * u * t) + (p[3] - p[2]) * (3.0 * t * t)
+	let tangent = (p[1] - p[0]) * (3.0 * u * u) + (p[2] - p[1]) * (6.0 * u * t) + (p[3] - p[2]) * (3.0 * t * t);
+	if tangent.length_squared() >= 1e-10 {
+		return tangent.normalize_or(Vec3::X);
+	}
+
+	// At a fold or a zero CurveSize end, use the neighbouring segment. Subtracting two
+	// rounded world positions can tilt a very short segment even on a single axis.
+	let first = index.min(segments - 1);
+	let [_, a, b, c] = p.map(|v| v.as_dvec3() - p[0].as_dvec3());
+	let local = |row: usize| {
+		let t = row as f64 / segments as f64;
+		let u = 1.0 - t;
+		a * (3.0 * u * u * t) + b * (3.0 * u * t * t) + c * (t * t * t)
+	};
+	(local(first + 1) - local(first)).normalize_or(glam::DVec3::X).as_vec3()
 }
 
 /// How many evenly spaced values a beam's Color and Transparency sequences are sampled into.
@@ -718,12 +729,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		// width, twist, Color and Transparency follow the distance along the beam, not the curve's
 		// parameter (beam-shape: pitch's twist; beam-color: curve-gradient)
 		let f = if length > 1e-6 { along[index] / length } else { t };
-		let mut tangent = bezier_tangent(control, t);
-		if tangent.length_squared() < 1e-10 {
-			// a zero CurveSize at an end: the direction to the neighbouring point
-			tangent = if index + 1 < points.len() { points[index + 1] - point } else { point - points[index - 1] };
-		}
-		let tangent = tangent.normalize_or(Vec3::X);
+		let tangent = row_tangent(control, index, segments);
 		// Without FaceCamera the width follows the attachments' slerped Y axes (beam-shape: pitch, twist).
 		let side = if beam.face_camera { camera_side(point, tangent) } else { twist(rotation0, rotation1, f) };
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
@@ -867,6 +873,23 @@ mod tests {
 				assert!(across.distance(Vec3::NEG_X) < 1e-5);
 				assert_eq!(quad[0].uvq[1], 0.0);
 			}
+		}
+	}
+
+	#[test]
+	fn folded_and_stationary_beam_rows_keep_their_axis_after_translation() {
+		for start in [Vec3::new(-12.0, 8.2, 0.0), Vec3::splat(1_000_000.0)] {
+			let end = start + 3.0 * Vec3::Y;
+			let fold = [start, end, end, start];
+			let flat_ends = [start, start, end, end];
+			assert_eq!(row_tangent(fold, 10, 20), Vec3::NEG_Y);
+			assert_eq!(row_tangent(flat_ends, 0, 20), Vec3::Y);
+			assert_eq!(row_tangent(flat_ends, 20, 20), Vec3::Y);
+			let mut beam = curved_beam();
+			beam.attachment0.translation = start.into();
+			beam.attachment1 = beam.attachment0;
+			let cached = build_cached_beam_curve(&beam, 20);
+			assert_eq!(cached.rows[10].tangent, Vec3::NEG_X);
 		}
 	}
 
