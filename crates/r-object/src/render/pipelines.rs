@@ -141,8 +141,9 @@ pub enum Key {
 	/// A window's world (ViewRequest::opaque_share): the share of each pixel's samples an opaque
 	/// surface covers, from its depth (a multisampled depth's?)
 	OpaqueShare(bool),
-	/// The depth DepthOfFieldEffect blurs each pixel by: the farthest of its samples (field_depth.wgsl)
-	FieldDepth,
+	/// The depth DepthOfFieldEffect blurs each pixel by: the farthest of its samples, or for the near blur the nearest
+	/// (field_depth.wgsl)
+	FieldDepth(bool),
 	/// The parts, per MSAA sample count: (samples, double-sided parts'?)
 	Opaque(u32, bool),
 	/// Lean opaque PBR + Neon pipeline for mobile GPUs (`fs_opaque_simple`).
@@ -170,7 +171,7 @@ pub enum Key {
 
 impl Key {
 	/// How many there are ([`Key::index`]).
-	const COUNT: usize = 98;
+	const COUNT: usize = 99;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -250,7 +251,7 @@ impl Key {
 			Key::BloomExtractFast => 93,
 			Key::BloomDownFast => 94,
 			Key::SunMomentsArray => 96,
-			Key::FieldDepth => 97,
+			Key::FieldDepth(nearest) => 97 + nearest as usize,
 		}
 	}
 
@@ -282,10 +283,9 @@ impl Key {
 			Key::BloomBlurAdd,
 			Key::Resolve,
 			Key::ResolveOpaque,
-			Key::FieldDepth,
 		];
 		for flag in [false, true] {
-			keys.extend([Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
+			keys.extend([Key::FieldDepth(flag), Key::SceneDepth(flag), Key::SceneDepthCutout(flag), Key::SceneDepthCoverage(flag), Key::AoPrepass(flag), Key::AoPrepassCoverage(flag), Key::AoPrepassSamples(flag), Key::AoPrepassCoverageSamples(flag), Key::OpaqueShare(flag)]);
 			for samples in SAMPLE_COUNTS {
 				keys.extend([Key::Opaque(samples, flag), Key::OpaqueSimple(samples, flag), Key::Transparent(samples, flag), Key::OnTop(samples, flag), Key::Glass(samples, flag), Key::CutoutDepth(samples, flag), Key::Coverage(samples, flag), Key::Decal(samples, flag)]);
 			}
@@ -970,7 +970,7 @@ impl Pipelines {
 			Key::AoPrepassSamples(double_sided) => self.ao_prepass_pipeline(cull(double_sided), &self.shadow_pipeline_layout, "fs_ao_prepass_samples", AO_SAMPLES),
 			Key::AoPrepassCoverageSamples(double_sided) => self.ao_prepass_pipeline(cull(double_sided), &self.mesh_pipeline_layout, "fs_ao_prepass_coverage_samples", AO_SAMPLES),
 			Key::OpaqueShare(multisampled) => self.opaque_share_pipeline(multisampled),
-			Key::FieldDepth => self.field_depth_pipeline(),
+			Key::FieldDepth(nearest) => self.field_depth_pipeline(nearest),
 			Key::Opaque(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque", cull(double_sided), None, true, all),
 			Key::OpaqueSimple(samples, double_sided) => self.mesh_pipeline(samples, "fs_opaque_simple", cull(double_sided), None, true, all),
 			Key::OnTop(samples, double_sided) => self.mesh_pipeline(samples, ON_TOP, cull(double_sided), Some(premultiplied), false, all),
@@ -1281,9 +1281,9 @@ impl Pipelines {
 		self.depth_copy_pipeline(self.module(Module::Ao), "fs_ao_first_sample", &self.ao_resolve_pipeline_layout)
 	}
 
-	fn field_depth_pipeline(&self) -> wgpu::RenderPipeline {
+	fn field_depth_pipeline(&self, nearest: bool) -> wgpu::RenderPipeline {
 		let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("field depth"), bind_group_layouts: &[&self.field_depth_layout], push_constant_ranges: &[] });
-		self.depth_copy_pipeline(self.module(Module::FieldDepth), "fs_field_depth", &layout)
+		self.depth_copy_pipeline(self.module(Module::FieldDepth), if nearest { "fs_field_near_depth" } else { "fs_field_depth" }, &layout)
 	}
 
 	fn depth_copy_pipeline(&self, module: &wgpu::ShaderModule, entry: &str, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
@@ -1326,9 +1326,9 @@ impl Pipelines {
 		})
 	}
 
-	/// The depth of field's depth: its bindings' layout and its pipeline.
-	pub fn field_depth(&self) -> (&wgpu::BindGroupLayout, &wgpu::RenderPipeline) {
-		(&self.field_depth_layout, self.get(Key::FieldDepth))
+	/// The depth of field's depth, or its near blur's: its bindings' layout and its pipeline.
+	pub fn field_depth(&self, nearest: bool) -> (&wgpu::BindGroupLayout, &wgpu::RenderPipeline) {
+		(&self.field_depth_layout, self.get(Key::FieldDepth(nearest)))
 	}
 
 	/// A window's world's opaque share: its depth's layout and its pipeline, for a single-sampled depth

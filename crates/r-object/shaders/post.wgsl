@@ -8,21 +8,21 @@ struct PostParams {
 	blur: vec4<f32>,
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
-	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y the near blur's scale
-	// (render pixels)
+	// depth of field: x the camera's near plane (reversed-Z depth → view depth)
 	lens: vec4<f32>,
-	// w the near level's texel size in render pixels, x the blurred level's in fs_post_over and
-	// fs_post_blur_out; z the box factor of fs_post_radiance; fs_post_far has its own
+	// x the blurred level's texel size in render pixels in fs_post_over and fs_post_blur_out; fs_post_far has its own
 	texels: vec4<f32>,
+	// depth of field: x, y the tangents of half the view's angles (a pixel's view depth → its distance), z the near
+	// layer's level (1, 2 or 4 view pixels a texel), w render pixels a view pixel
+	view: vec4<f32>,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> post: PostParams;
 @group(0) @binding(2) var post_sampler: sampler;
 @group(0) @binding(3) var level_mid: texture_2d<f32>;
-@group(0) @binding(4) var level_wide: texture_2d<f32>;
+@group(0) @binding(4) var level_near: texture_2d<f32>;
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
-@group(0) @binding(6) var level_near: texture_2d<f32>;
 
 // A 2 x 2 box down to the next level, the frame's edge repeated
 @fragment
@@ -77,28 +77,33 @@ fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 
 // Depth of field (render::post DOF_FAR_REACH names what was measured). Behind the sharp band (FocusDistance +- InFocusRadius) every
 // pixel spreads over a disc: dof_far is its size, in shares of FarIntensity's largest over DOF_FAR_SLOPE squared, and up to 1
-// also how much of the blurred picture shows. Before the band, the picture itself blurred lies over the sharp one, by
-// (1.6 c)^2 up to all of it, c the share of the pixel's view depth that lies before the band: dof_near.
+// also how much of the blurred picture shows. Before the band the near layer (fs_dof_near_*) comes last, over it all.
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
-const DOF_NEAR_SLOPE: f32 = 1.6;
 
-// post.blur.xy: the tangents of half the view's angles. The far blur goes by the distance from the camera, not the view depth
+// The far blur goes by the distance from the camera, not the view depth
 fn dof_far(pixel: vec2<i32>) -> f32 {
 	let depth_value = textureLoad(scene_depth, pixel, 0);
-	let ray = (2.0 * (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) - 1.0) * post.blur.xy;
+	let ray = (2.0 * (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) - 1.0) * post.view.xy;
 	let distance = select(1e9, post.lens.x / depth_value * sqrt(1.0 + dot(ray, ray)), depth_value > 0.0);
 	let past = DOF_FAR_SLOPE * saturate(1.0 - (post.focus.x + post.focus.y + DOF_FAR_START) / distance);
 	return past * past;
 }
 
-fn dof_near(pixel: vec2<i32>) -> f32 {
-	let depth_value = textureLoad(scene_depth, pixel, 0);
-	let depth = select(1e9, post.lens.x / depth_value, depth_value > 0.0);
+// How near a pixel is: by how much of its distance (not of its view depth: a flat board blurs less towards the view's sides) it
+// falls short of the sharp band's near edge, 1 from half that edge's distance on. The distance counts from DOF_NEAR_FROM
+// studs before the camera.
+const DOF_NEAR_FROM: f32 = 0.6;
+
+fn dof_near_amount(pixel: vec2<i32>) -> f32 {
 	let near_edge = post.focus.x - post.focus.y;
-	let before = select(0.0, saturate((near_edge - depth) / max(depth, 1e-3)), near_edge > 0.0);
-	let near = min(DOF_NEAR_SLOPE * before, 1.0);
-	return select(0.0, near * near, post.focus.w > 0.0);
+	let depth_value = textureLoad(scene_depth, pixel, 0);
+	if (post.focus.w <= 0.0 || near_edge <= 0.0 || depth_value <= 0.0) {
+		return 0.0;
+	}
+	let place = (vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0;
+	let distance = max(post.lens.x / depth_value * length(vec3<f32>(place * post.view.xy, 1.0)) - DOF_NEAR_FROM, 1e-3);
+	return saturate((near_edge - distance) / distance);
 }
 
 fn premultiplied_radiance(texel: vec4<f32>) -> vec3<f32> {
@@ -166,23 +171,149 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(select(own.rgb, sum.rgb / sum.a, sum.a > 1e-4), own.a);
 }
 
-// The near image lies this far off in Studio, in shares of the widest blur (0.9 px right and 0.7 up in a view 1620 px tall),
-// and is this much brighter than the sharp one
-const DOF_NEAR_OFF: vec2<f32> = vec2<f32>(0.094, -0.073);
+// The near layer: the picture's radiance blurred, laid over the sharp one by how near each pixel is. It is drawn on a level of 1,
+// 2 or 4 pixels a texel by NearIntensity (render::post near_level): a small blur of the level's own (fs_dof_near_blur), then a
+// spread down the columns and along the rows as wide as NearIntensity says (fs_dof_near_spread), the coarsest level's rows
+// blurred once more between the two (fs_dof_near_rows). A spread takes the near texels, so the near picture reaches past its
+// outline by as much.
+//
+// Studio looks up how wide the spread is at another place than the pixel's: from the picture's top left corner so many times
+// as far to the right as the level is coarse, and that squared as far down, held at the border (dof_near_reach). On a coarse
+// level most of a view so goes by what stands along its bottom and right borders: a near board before a wall in focus is
+// blurred little while the wall shows there, and twice as wide once a near thing covers them, wherever the board is.
+// Where nothing is spread the picture is DOF_NEAR_GAIN brighter and lies DOF_NEAR_OFF of a texel to the right and up.
+const DOF_NEAR_COVER: f32 = 2.5;
+const DOF_NEAR_COVER_DOWN: f32 = 0.2;
+const DOF_NEAR_LEAST: f32 = 0.01;
 const DOF_NEAR_GAIN: f32 = 1.025;
+const DOF_NEAR_OFF: f32 = 0.25;
+
+// The spread's reach at a render pixel, as a share of the widest
+fn dof_near_reach(position: vec2<f32>) -> f32 {
+	let size = vec2<i32>(textureDimensions(scene_depth));
+	let level = post.view.z;
+	let amount = dof_near_amount(min(vec2<i32>(position * vec2<f32>(level, level * level)), size - 1));
+	return amount * amount;
+}
+
+// The picture boxed down to the near layer's level: rgb the radiance, a the nearest amount among every other row's and
+// column's pixels (the odd ones; on the level of 4 the odd rows' and the even columns'): which of a board's last rows and columns
+// of pixels count shows in where its outline's blur ends
+@fragment
+fn fs_dof_near_level(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let factor = i32(post.view.z * post.view.w);
+	let size = vec2<i32>(textureDimensions(source));
+	let origin = vec2<i32>(input.clip.xy) * factor;
+	var sum = vec3<f32>(0.0);
+	for (var y = 0; y < factor; y++) {
+		for (var x = 0; x < factor; x++) {
+			sum += premultiplied_radiance(textureLoad(source, min(origin + vec2<i32>(x, y), size - 1), 0));
+		}
+	}
+	let level = i32(post.view.z);
+	let supersample = i32(post.view.w);
+	var amount = 0.0;
+	for (var y = level / 2 % 2 + level / 4; y < level; y += 2) {
+		for (var x = level / 2 % 2; x < level; x += 2) {
+			amount = max(amount, dof_near_amount(min(origin + vec2<i32>(x, y) * supersample + supersample / 2, size - 1)));
+		}
+	}
+	return vec4<f32>(sum / f32(factor * factor), amount);
+}
+
+// How much of the picture the near layer hides where it is this near
+fn dof_near_cover(amount: f32) -> f32 {
+	return saturate(DOF_NEAR_COVER * amount * amount);
+}
+
+// The coarsest level's rows blurred once more: the mean of two texels to either side, as near as the nearest of them
+@fragment
+fn fs_dof_near_rows(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let center = vec2<i32>(input.clip.xy);
+	let size = vec2<i32>(textureDimensions(source));
+	var sum = vec3<f32>(0.0);
+	var amount = 0.0;
+	for (var i = -2; i <= 2; i++) {
+		let texel = textureLoad(source, clamp(center + vec2<i32>(i, 0), vec2<i32>(0), size - 1), 0);
+		sum += texel.rgb;
+		amount = max(amount, texel.a);
+	}
+	return vec4<f32>(sum / 5.0, amount);
+}
+
+// One direction of the near level's own blur: the radiance by a Gaussian of post.blur.x texels, how near it is by the mean of
+// three texels
+@fragment
+fn fs_dof_near_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let center = vec2<i32>(input.clip.xy);
+	let size = vec2<i32>(textureDimensions(source));
+	let sigma = post.blur.x;
+	let radius = i32(ceil(3.0 * sigma));
+	let step = select(vec2<i32>(1, 0), vec2<i32>(0, 1), post.blur.y > 0.5);
+	var sum = vec4<f32>(0.0);
+	var total = 0.0;
+	for (var i = -radius; i <= radius; i++) {
+		let texel = textureLoad(source, clamp(center + step * i, vec2<i32>(0), size - 1), 0);
+		let weight = exp(-f32(i * i) / (2.0 * sigma * sigma));
+		sum += vec4<f32>(texel.rgb * weight, select(0.0, texel.a, abs(i) <= 1));
+		total += weight;
+	}
+	return vec4<f32>(sum.rgb / total, sum.a / 3.0);
+}
+
+// One direction of the spread: nine even taps out to post.blur.x texels times dof_near_reach to either side, each counting by
+// its cover
+@fragment
+fn fs_dof_near_spread(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let size = vec2<f32>(textureDimensions(source));
+	let reach = post.blur.x * dof_near_reach(input.clip.xy * post.view.z * post.view.w);
+	if (reach < 0.01) {
+		return textureLoad(source, vec2<i32>(input.clip.xy), 0);
+	}
+	let step = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), post.blur.y > 0.5) * reach / 4.0;
+	var sum = vec4<f32>(0.0);
+	var total = 0.0;
+	for (var i = -4; i <= 4; i++) {
+		let texel = textureSampleLevel(source, post_sampler, (input.clip.xy + step * f32(i)) / size, 0.0);
+		let weight = max(dof_near_cover(texel.a), DOF_NEAR_LEAST);
+		sum += texel * weight;
+		total += weight;
+	}
+	return sum / total;
+}
+
+// The near layer over the radiance `below`: at its outline and past it by the blurred cover, within it by the pixel's own
+fn dof_near_over(below: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
+	let level = post.view.z;
+	let texel = level * post.view.w;
+	let still = 1.0 - dof_near_reach(position);
+	let size = vec2<f32>(textureDimensions(level_near)) * texel;
+	let near = textureSampleLevel(level_near, post_sampler, (position - vec2<f32>(1.0, -1.0) * DOF_NEAR_OFF * still * texel) / size, 0.0).rgb;
+	var amount = dof_near_amount(vec2<i32>(position));
+	if (level > 1.0) {
+		amount = max(amount, textureSampleLevel(level_near, post_sampler, (position - vec2<f32>(0.0, DOF_NEAR_COVER_DOWN) * texel) / size, 0.0).a);
+	}
+	let cover = dof_near_cover(amount);
+	if (cover <= 0.0) {
+		return below;
+	}
+	let gain = select(1.0, mix(1.0, DOF_NEAR_GAIN, still), level > 1.0);
+	return mix(below, near * gain, cover);
+}
 
 @fragment
 fn fs_post_dof(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
 	let sharp = premultiplied_radiance(textureLoad(source, pixel, 0));
 	let position = input.clip.xy;
-	let near = textureSampleLevel(level_near, post_sampler, (position - DOF_NEAR_OFF * post.lens.y) / (vec2<f32>(textureDimensions(level_near)) * post.texels.w), 0.0);
 	var color = sharp;
 	if (post.focus.z > 0.0) {
 		let far = textureSampleLevel(level_mid, post_sampler, position / vec2<f32>(textureDimensions(source)), 0.0);
 		color = mix(sharp, far.rgb, min(dof_far(pixel), 1.0));
 	}
-	color = mix(color, near.rgb * DOF_NEAR_GAIN, saturate(near.a * 2.0));
+	if (post.focus.w > 0.0) {
+		color = dof_near_over(color, position);
+	}
 	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))), 1.0);
 }
 
@@ -195,24 +326,4 @@ fn fs_post_over(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let below = textureLoad(source, pixel, 0);
 	let layer = textureSampleLevel(level_mid, post_sampler, input.clip.xy / (vec2<f32>(textureDimensions(level_mid)) * max(post.texels.x, 1.0)), 0.0);
 	return vec4<f32>(layer.rgb + below.rgb * (1.0 - layer.a), layer.a + below.a * (1.0 - layer.a));
-}
-
-// The scene's radiance boxed down by an integer factor (texels.z render pixels a side), and in the alpha each pixel's
-// membership of the near layer
-@fragment
-fn fs_post_radiance(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let factor = i32(post.texels.z);
-	let size = vec2<i32>(textureDimensions(source));
-	let origin = vec2<i32>(input.clip.xy) * factor;
-	var sum = vec4<f32>(0.0);
-	for (var y = 0; y < factor; y++) {
-		for (var x = 0; x < factor; x++) {
-			let pixel = min(origin + vec2<i32>(x, y), size - 1);
-			let near = dof_near(pixel);
-			// (fs_post_dof doubles it, so that a whole one reaches past its outline: this comes back as the share)
-			let weight = near * (0.5 + 0.5 * near);
-			sum += vec4<f32>(premultiplied_radiance(textureLoad(source, pixel, 0)), weight);
-		}
-	}
-	return sum / f32(factor * factor);
 }
