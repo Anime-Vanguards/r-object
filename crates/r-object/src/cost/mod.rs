@@ -412,7 +412,7 @@ pub struct Analysis {
 	/// The sun's and moon's angular sizes in degrees (0: not shown).
 	pub celestial: (f32, f32),
 	pub warnings: Vec<String>,
-	/// Workspace.MeshStreamingAndImprovedLoDs as the place sets it (Enabled ignores RenderFidelity).
+	/// Workspace.MeshStreamingAndImprovedLods as the place sets it (Enabled ignores RenderFidelity).
 	pub mesh_streaming: Option<u32>,
 	/// Each item's [`tested_group`], found once for every view that tests it
 	tested_groups: Vec<std::sync::OnceLock<String>>,
@@ -1225,7 +1225,7 @@ impl Analysis {
 			.iter()
 			.filter_map(|child| document.dom.get_by_ref(*child))
 			.find(|child| child.class == "Workspace")
-			.and_then(|workspace| match props::get(workspace, "MeshStreamingAndImprovedLoDs") {
+			.and_then(|workspace| match props::get(workspace, "MeshStreamingAndImprovedLods") {
 				Some(rbx_dom_weak::types::Variant::Enum(value)) => Some(value.to_u32()),
 				_ => None,
 			});
@@ -2234,7 +2234,7 @@ pub struct CostReport {
 	pub technology: u32,
 	pub quality: u32,
 	pub occlusion: bool,
-	/// Workspace.MeshStreamingAndImprovedLoDs as the file sets it (0 Default, 1 Disabled, 2 Enabled).
+	/// Workspace.MeshStreamingAndImprovedLods as the file sets it (0 Default, 1 Disabled, 2 Enabled).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub mesh_streaming: Option<u32>,
 	pub scene: SceneCounts,
@@ -3104,5 +3104,15 @@ mod tests {
 			opaque(&view(&analyze(model).0))
 		};
 		assert_eq!((drawn(1.0), drawn(0.5)), (Count { draws: 1, triangles: 12 }, Count { draws: 2, triangles: 24 }));
+	}
+
+	#[test]
+	fn the_places_mesh_lod_setting_is_read() {
+		let mut document = ModelBuilder::new("Lods").into_document();
+		let root = document.dom.root_ref();
+		document.dom.insert(root, InstanceBuilder::new("Workspace").with_property("MeshStreamingAndImprovedLods", Enum::from_u32(1)));
+		let scene = crate::scene::extract::extract(&document);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-lods")) });
+		assert_eq!(Analysis::new(&scene, &document, &assets, &CostOptions::default()).mesh_streaming, Some(1));
 	}
 }
