@@ -275,6 +275,15 @@ const SPECULAR_LOD_SCALE: f32 = 4.5;
 // the sky specular's Fresnel table is read 0.14 levels past the prefiltered level, at roughness
 // (lod + 0.14) / 5 = 0.1 + 0.9 roughness
 const SKY_FRESNEL_LOD_OFFSET: f32 = 0.14;
+// What a dielectric mirrors of the sky by view angle, over the table's Fresnel (the scene board's Studio 0.751 recordings, dark
+// SmoothPlastic faces the contact shading leaves alone; two halves of the scenes agree): less on a face seen at a low angle, by
+// about 2 % at n·v 0.04 to 0.06, 0.9 % at 0.08, 0.3 % at 0.1 and up to 0.5 % at 0.14, and about 1 % more at 0.25 to 0.45. With this,
+// the faces are within 0.3 % at 0.2 to 0.9. A 2022 Metal floor seen at a low angle fits without it, so metals don't get it. Still unsure:
+// where the rise comes from. It doesn't follow the sun, and a ball mirroring the same part of the sky at a steeper angle lacks it.
+fn sky_fresnel_by_angle(n_dot_v: f32) -> f32 {
+	let rise = saturate((n_dot_v - 0.2) / 0.12) - saturate((n_dot_v - 0.4) / 0.1);
+	return 1.0 - 0.3 * max(0.12 - n_dot_v, 0.0) + 0.011 * rise;
+}
 // The faint light a surface mirrors besides its sky, at every hour: F (sky + MIRROR_GLOW), F the share of the sky it mirrors
 // (`sky_fresnel`) and the sky as render::environment::CubeImage::mirrored dims it. Measured on a white Metal and a black
 // SmoothPlastic ball under a black skybox, recorded with our own automation tool (studio-automation,
@@ -1406,7 +1415,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// dielectric spheres by n·v)
 	let lod = min(SPECULAR_LOD_BIAS + SPECULAR_LOD_SCALE * surface.roughness, frame.environment.w);
 	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>((lod + SKY_FRESNEL_LOD_OFFSET) / frame.environment.w, n_dot_v), 0.0).rg;
-	let sky_fresnel = (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
+	let sky_fresnel = mix(sky_fresnel_by_angle(n_dot_v), 1.0, surface.metalness)
+		* (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
 	// sky light: the sky's ambient cube (common.wgsl `sky_light`), giving up what the sky specular
 	// reflects (sky-light; ibl-scale, per n·v); towards the closed grid's grey (shadow.wgsl `light_grid_sky_light`)
 	var sky_seen = sky_light(frame, n);
@@ -1731,7 +1741,8 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let sky_reach = LIGHT_GRID_SPECULAR_FLOOR + (1.0 - LIGHT_GRID_SPECULAR_FLOOR) * sky_open * frame.light_grid_scale.w;
 	let lod = min(SPECULAR_LOD_BIAS + SPECULAR_LOD_SCALE * roughness, frame.environment.w);
 	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>((lod + SKY_FRESNEL_LOD_OFFSET) / frame.environment.w, n_dot_v), 0.0).rg;
-	let sky_fresnel = (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
+	let sky_fresnel = mix(sky_fresnel_by_angle(n_dot_v), 1.0, eff_metal)
+		* (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
 	let sky_irr = light_grid_sky_light(n, sky_light(frame, n), sky_open);
 	let sky_kd = (1.0 - eff_metal) * (vec3<f32>(1.0) - sky_spec * sky_fresnel);
 	color += sky_kd * base * sky_irr * (frame.environment.x * sky_occ);
