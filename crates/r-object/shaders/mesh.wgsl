@@ -658,15 +658,12 @@ fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<
 	(*sum).blackout = max((*sum).blackout, share.blackout);
 }
 
-// How much of the lights' voxels a surface takes of its albedo: its diffuse's share, and a metal's metalness too, so a
-// metal takes them as a surface of its colour that is not metal does, where the diffuse alone left it black. The scene
-// board's technology group in a Roblox client (0.747, level 21; Technology Compatibility, Voxel, ShadowMap, Future and
-// Legacy alike): under LightingStyle Soft a red Metal ball (0.9, 0.3, 0.2) 2 studs from a PointLight of Brightness 3
-// reads (217, 44, 12) of 255 at night and at dusk where r-object's read (96, 14, 6), and (224, 67, 32) by day where
-// r-object's read (141, 41, 27); with this (211, 40, 11) and (219, 64, 31). Under Realistic, lit per pixel, the ball is
-// as before. The far surfaces and the lower levels' voxels take the same rule (not measured on a metal).
+// How much of the lights' voxels a surface takes of its albedo. Under LightingStyle Soft all of it, a metal too (common.wgsl
+// VOXEL_LIGHT_SURFACES_SOFT; the scene board's red Metal ball beside a PointLight, technology/Compatibility-*, takes 1.01 to
+// 1.03 times that on its sides). Else, for the far surfaces, its diffuse's share and a metal's metalness, so a metal takes them
+// as a surface of its colour that is not metal does (not measured on a metal)
 fn surface_voxel_weight(surface: Surface) -> vec3<f32> {
-	return surface.diffuse_weight + surface.metalness;
+	return select(surface.diffuse_weight + surface.metalness, vec3<f32>(1.0), soft_style());
 }
 
 // The local lights' light on a surface, and with `bare` their glint (`direct_light`: the lights' voxels give a

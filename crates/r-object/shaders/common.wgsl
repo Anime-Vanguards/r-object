@@ -197,13 +197,12 @@ const VOXEL_FADE_LENGTH: f32 = 4.35;
 // light-particle-field) and surfaces (light-far)
 const VOXEL_LIGHT_PARTICLES: f32 = 0.966;
 const VOXEL_LIGHT_SURFACES: f32 = 0.981;
-// what of them surfaces take under LightingStyle Soft, near and far: fitted on OBJ-TECH's soft-lamp recordings (a shadowed
-// PointLight at night over a floor, alone and beside a block, a turned block, a ball or a plate, from above and the side; 22
-// scenes, two takes each, the client's Soft by the place's Technology Voxel): the mean |difference| 1.58 at 0.981, 0.94 at 1.04,
-// 1.01 at 1.05, 1.41 at 1.08. Checked on the scene board's lighting-style night, dusk and room scenes under Voxel, ShadowMap and
-// Compatibility (9 scenes): pixels more than 4/255 off 39.7 % -> 28.9 %, the mean |difference| 3.14 -> 2.48
-// (render::recorded_light_tests::soft_lamp_pool_as_recorded)
-const VOXEL_LIGHT_SURFACES_SOFT: f32 = 1.04;
+// what of them surfaces take under LightingStyle Soft, near and far: all of it, whatever the environment scales, with no loss to
+// the surface's reflection. White and grey floors under single PointLights of Range 6 to 60 (studio-automation
+// 3d-light/lane-voxel-fade, -fade-far, -scales-01, -scales-10, -scales-11, -colors): 1.000 to 1.003 of the light at
+// EnvironmentDiffuseScale and EnvironmentSpecularScale 0 and 1 alike. (Until then 1.04, fitted together with the loss of 0.04 to
+// the reflection at EnvironmentSpecularScale 1: the same there, 4 % too bright at 0.)
+const VOXEL_LIGHT_SURFACES_SOFT: f32 = 1.0;
 
 // what one voxel centred at `centre` holds of `light` (its kind passed along)
 fn voxel_inject(light: Light, kind: u32, centre: vec3<f32>) -> f32 {

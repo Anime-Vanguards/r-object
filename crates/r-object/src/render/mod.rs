@@ -13859,9 +13859,42 @@ mod lighting_style_tests {
 		let over = |x: f32| ViewRequest { camera: CameraSpec::LookAt { eye: [x, 68.0, 33.95], target: [x, 28.0, 34.0], fov: 0.5 }, ..view(0.0, 0.0) };
 		let (images, _) = renderer.render(&soft(model), &[over(30.0), over(34.0), over(38.0)]).unwrap();
 		let levels: Vec<f32> = images.iter().map(level).collect();
-		// (the recording's darkest level is 2; its lamps are 3 % weaker than r-object's, up to 3 levels)
-		assert!(levels.iter().zip([2.0f32, 61.7, 117.0]).all(|(level, recorded)| (level - recorded).abs() < 4.0), "6 and 2 studs behind a face in the middle of a chunk and 2 in front: {levels:?}");
+		// (studio-automation 3d-light/lane-voxel-faces, "face4-180", read where these views look, 0.35 studs wide. At the first the
+		// light runs out, 4 levels to a stud)
+		assert!(levels.iter().zip([(3.7f32, 3.0f32), (66.9, 1.5), (121.2, 1.5)]).all(|(level, (recorded, within))| (level - recorded).abs() < within), "6 and 2 studs behind a face in the middle of a chunk and 2 in front: {levels:?}, recorded 3.7, 66.9 and 121.2");
 		drop(renderer);
+	}
+
+	/// Under LightingStyle Soft a floor takes the whole of a lamp's voxel light, whatever EnvironmentSpecularScale is (common.wgsl
+	/// VOXEL_LIGHT_SURFACES_SOFT): a grey SmoothPlastic floor 6 studs under a white PointLight (Range 16, Brightness 0.88) with no
+	/// other light, below it and 8 and 12 studs beside (studio-automation 3d-light/lane-voxel-colors, "grey1").
+	#[test]
+	fn a_soft_lamp_lights_a_floor_in_full_whatever_the_environment_scales() {
+		let state = FixtureState::new("soft-strength");
+		let gpu = crate::render::test_gpu();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(gpu, assets).expect("a renderer");
+		let scene = |color: u8, specular_scale: f32| {
+			let mut model = ModelBuilder::new("Strength");
+			model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(2.0, 27.0, 2.0)), size: Vec3::new(60.0, 2.0, 60.0), color: [color; 3], material: 272, cast_shadow: false, ..Default::default() });
+			let lamp = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(2.0, 34.0, 2.0)), size: Vec3::splat(0.2), transparency: 1.0, ..Default::default() });
+			model.child(lamp, rbx_dom_weak::InstanceBuilder::new("PointLight").with_property("Shadows", true).with_property("Range", 16.0f32).with_property("Brightness", 0.88f32));
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let environment = &mut scene.environment;
+			(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, specular_scale, 0.0);
+			environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+			scene
+		};
+		let views = |linear_scale: Option<f32>| [2.0f32, 10.0, 14.0].map(|x| ViewRequest { width: 16, height: 16, camera: CameraSpec::LookAt { eye: [x, 60.0, 1.95], target: [x, 28.0, 2.0], fov: 0.5 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, linear_scale, ..Default::default() });
+		let level = |image: &ViewImage| image.rgba.chunks(4).map(|pixel| pixel[1] as f32).sum::<f32>() / (image.rgba.len() / 4) as f32;
+		let draw = |color: u8, specular_scale: f32, linear_scale: Option<f32>| renderer.render(&scene(color, specular_scale), &views(linear_scale)).unwrap().0.iter().map(level).collect::<Vec<_>>();
+		for (found, recorded) in draw(163, 0.0, None).into_iter().zip([160.0f32, 150.9, 115.8]) {
+			assert!((found - recorded).abs() < 1.2, "{found}, recorded {recorded}");
+		}
+		// (without the tone curve a level's square goes with the light; the black floor's is its reflection of the sky alone)
+		let light = |specular_scale: f32| (draw(163, specular_scale, Some(1.0))[0].powi(2) - draw(0, specular_scale, Some(1.0))[0].powi(2)).max(0.0);
+		let (without, with) = (light(0.0), light(1.0));
+		assert!(without > 2500.0 && (with / without - 1.0).abs() < 0.02, "the light at EnvironmentSpecularScale 0 and 1: {without}, {with}");
 	}
 
 	/// Under Soft a metal takes the lights' voxels as a surface of its colour that is not metal does (mesh.wgsl
