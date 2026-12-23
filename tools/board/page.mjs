@@ -71,7 +71,7 @@ const REASONS = {
 	unsettled: [[ANY, 'recording-unclear']],
 	// (fewer than two takes of it; one with none at all has no recording: away)
 	uncaptured: [[ANY, 'one-recording']],
-	// (it draws a downloaded texture and has no two takes whose own log shows it loaded: README.md "Checked textures")
+	// (its takes may lack a texture: no two of them have a log that shows it loaded, README.md "Checked textures", or nothing shows it at all)
 	unchecked: [[ANY, 'textures-unconfirmed']],
 	// (it was changed after it was recorded, and has no pictures)
 	stale: [[ANY, 'test-changed']],
@@ -79,7 +79,7 @@ const REASONS = {
 		[/^a textured scene: it waits for a texture-placement rule\b/, 'random-textures'],
 		[/^lit Soft: waiting on\b/, 'no-recording'],
 		[/^its second take is still to be recorded\b/, 'one-recording'],
-		[/^texture load unverified\b/, 'textures-unconfirmed'],
+		[/^texture load unverified\b/, 'textures-unconfirmed'], // (set apart by hand: a take recorded without its textures)
 		[/^too few stars in view\b/, 'recording-unclear'],
 		[/\btakes( show|'? stars disagree|, so its takes| show it| disagree)\b|\bdiffers? between\b|\bthat the simulator does not\b|\bthan the simulator\b|\bagreement with Studio\b|\bclothing the client's two takes show\b/, 'recordings-disagree'],
 	],
@@ -96,9 +96,6 @@ const DIFFERS = [
 	[/^r-object drew \d+x\d+, the client\b/, "r-object's picture has another size"],
 	[/r-object's script stopped before the scene was finished\b/, 'r-object stopped before the scene was finished'],
 	[/^the client's takes differ on many pixels\b.*\br-object differs from them outside those pixels too\b/, "r-object's picture also differs where Roblox's recordings agree with each other"],
-	[/^the client's takes differ on many pixels\b.*\br-object shows (more|less) fine detail\b/, (m) => `r-object draws ${m[1]} fine detail than Roblox's recordings show`],
-	[/^the client's takes differ on most pixels\b/, "Roblox's recordings differ from each other on most pixels, so r-object's picture can't be shown to match"],
-	[/\btexture load unverified\b|^texture pending\b/, "Roblox's recordings may lack some textures, so r-object's picture can't be shown to match"],
 	[/^r-object draws (more|less) fine detail\b/, (m) => `r-object draws ${m[1]} fine detail than Roblox's recordings show`],
 ];
 function differsText(reason, name) {
@@ -164,7 +161,6 @@ export function boardCategory(board) {
 	const automation = compared.filter((c) => sources(c) === AUTOMATION).length;
 	const differs = compared.filter((c) => c.status === 'differs');
 	const near = differs.filter((c) => c.near).length;
-	const unsure = differs.filter((c) => c.referenceTextureLoad === 'unverified' || c.texturePending).length;
 	// (the rule's check, tried on Roblox itself: how often a fresh recording passes it, on the scenes held out of the rule's
 	// calibration where the board has them, else on all that have that take; the most r-object could expect)
 	const tried = board.clientCheck?.heldOut ?? board.clientCheck;
@@ -181,7 +177,6 @@ export function boardCategory(board) {
 				...(automation ? [automationNote(automation, compared.length, 'compared scenes')] : []),
 				...(tried ? [`We tried the rule on Roblox itself: a further recording, compared with the others in the same way, matches in ${count(tried.matches)} of ${count(tried.scored)} scenes.`] : []),
 				...(near ? [`${count(near)} of the ${count(differs.length)} scenes that differ are close: fewer than 0.1% of their pixels are off, or none by more than 3 of 255.`] : []),
-				...(unsure ? [`For ${count(unsure)} of the scenes that differ, some textures may be missing from Roblox's recordings, so a new recording may show that r-object matches there.`] : []),
 			],
 			groups,
 		},

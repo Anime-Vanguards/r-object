@@ -2,6 +2,32 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-23: a scene whose recordings can't judge it isn't measured
+
+405 match, 2,470 differ, 1,082 not measured → 405 match, 2,314 differ, 1,238 not measured. The share is 10.24 % before and after (405 of 3,957):
+the same 405 scenes match, no picture was drawn again, and no scene's count of wrong pixels changed. This is a change of labels only.
+
+The share counts every scene, as the page does. The entry below gives 10.84 %, which leaves out the 222 scenes that were set apart.
+
+156 scenes were listed as differing although their own reason said the recordings can't show it:
+
+- **91 whose recordings may lack a texture**: 83 in tricks, two each in surfaces, decals and lighting-style, materials/Leather-ball-red and edges/zoo-333x187.
+  They wait for recordings whose log shows the textures loaded.
+- **65 whose recordings differ from each other on most pixels**, for a reason other than where a texture is placed: 39 in effects, 17 in explosions,
+  7 in animated-textures and 2 in sky. Particles, explosions and clouds are drawn anew every time, so comparing pixels can't decide these. Seven of the
+  65 had been marked for drawing more or less fine detail than the recordings (effects/sparkles-from-above, forcefield-shield-visible and
+  forcefield-shield-in-model, explosions/age-18, age-24, exposure-minus-2-age-9 and quality-10-age-9). That was seen only in the pixels that vary, so
+  it doesn't count as a miss any more.
+- **48 more of that second kind still differ**, because r-object also misses where the recordings agree with each other: 19 in effects, 7 in explosions,
+  6 in animated-textures, 4 in materials, 3 each in mesh-parts, sky and avatars, 2 in coplanar and 1 in surfaces.
+
+Until now a miss with unproven textures stayed a miss, so that leaving it out couldn't raise the share. A scene that isn't measured counts in the total
+now, so that reason is gone. A match whose textures aren't proven was never counted, and still isn't. 20 scenes that matched that way were set apart and are
+listed with the other unproven textures now (19 in tricks and sky/horizon).
+
+Under Night skies 5 scenes that differed aren't measured: effects/fire-bloom-night, smoke-night-lamp and sparkles-night, explosions/night-age-6 and
+night-age-18. Its 68 matches are the same.
+
 ## 2026-12-23: a night scene has one verdict, on a newer r-object, and 31 more scenes are scored
 
 Scenes: 382 match, 2,464 differ, 887 wait → 405 match, 2,470 differ, 860 wait. 222 scenes are set apart, down from 224. The share goes from

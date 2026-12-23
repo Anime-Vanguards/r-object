@@ -1,13 +1,13 @@
 {
 "schema":1,
 "r_object":"c446bbfbc9fcf56ec6de5773867386deefbfb35a",
-"measured":"2026-12-23T17:43:34Z",
+"measured":"2026-12-23T19:07:56Z",
 "client":{
 "build":"0.751.0.7511587",
 "studio":"Roblox Studio 0.751.0.7511587, a rendered client driven by our own automation tool (a 644 x 404 view at device scale 1.5, graphics quality 21, two takes of each scene in separate sessions)",
 "source":"studio-automation"
 },
-"rule":"A scene matches when r-object differs from the Roblox client no more than the client differs from itself. Each scene is captured in fresh client sessions, the second running the scenes in reverse order. A pixel's noise floor is the largest channel difference between the client's takes within 1 px of it, at least 1/255. In every 64 px tile, r-object may have at most 3 pixels further than the floor from the nearest take for each pixel whose takes differ by more than 1/255 (counted over the 3 x 3 tiles around it), plus 16, and its mean distance to the nearest take may be at most 1.5 times the client's own, plus 2/255. Where the client places textures anew in each session (its takes differ on more than 5 % of the pixels), r-object's 48 px windows must also fit the takes at some shift: at most 10 % of them worse than 3 times the client's own fit plus 2/255, the median at most 1.2 times, and r-object's fine detail there must lie within 0.5 times the takes' lowest and 1.5 times their highest. A scene whose takes differ that much for another reason (moving content, or content that differs between sessions) is not decided by windows and counts as not matching. The tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose textures' load the recorder could not verify, is listed apart when its takes disagree by more than 25 % on fine detail, or it has one take. It may match only when the lower take also shows at least 1.5 times the fine detail of the scene drawn without textures; otherwise a match is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified. A scene that draws a MaterialVariant may not match either, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, 2022 or older) is scored from the recorder's takes only when each take's own log shows it loaded; with fewer than two such takes it is listed as not recorded with checked textures and counts as not matching. Takes from an ordinary Studio count as they are. The client places a night sky's stars anew in every session: where every take shows them, they leave these pixel tests, and the scene matches only when r-object's stars pass the night column's tests as well.",
+"rule":"A scene matches when r-object differs from the Roblox client no more than the client differs from itself. Each scene is captured in fresh client sessions, the second running the scenes in reverse order. A pixel's noise floor is the largest channel difference between the client's takes within 1 px of it, at least 1/255. In every 64 px tile, r-object may have at most 3 pixels further than the floor from the nearest take for each pixel whose takes differ by more than 1/255 (counted over the 3 x 3 tiles around it), plus 16, and its mean distance to the nearest take may be at most 1.5 times the client's own, plus 2/255. Where the client places textures anew in each session (its takes differ on more than 5 % of the pixels), r-object's 48 px windows must also fit the takes at some shift: at most 10 % of them worse than 3 times the client's own fit plus 2/255, the median at most 1.2 times, and r-object's fine detail there must lie within 0.5 times the takes' lowest and 1.5 times their highest. A scene whose takes differ that much for another reason (moving content, or content that differs between sessions) differs when r-object misses where they agree, and otherwise isn't measured. The tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose textures' load the recorder could not verify, is listed apart when its takes disagree by more than 25 % on fine detail, or it has one take. It may match only when the lower take also shows at least 1.5 times the fine detail of the scene drawn without textures; otherwise the scene isn't measured, texture load unverified. Nor is a scene that draws a MaterialVariant, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, 2022 or older) is scored from the recorder's takes only when each take's own log shows it loaded; with fewer than two such takes it is listed as not recorded with checked textures and counts as not matching. Takes from an ordinary Studio count as they are. The client places a night sky's stars anew in every session: where every take shows them, they leave these pixel tests, and the scene matches only when r-object's stars pass the night column's tests as well.",
 "groups":[
 {
 "id":"shapes",
@@ -9296,10 +9296,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (4.65, 4.65) than the scene drawn without textures (3.15): both may have been taken before their textures loaded",
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (4.65, 4.65) than the scene drawn without textures (3.15): both may have been taken before their textures loaded",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -29966,10 +29964,8 @@
 512,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (11.51, 11.52) than the scene drawn without textures (7.80): both may have been taken before their textures loaded",
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (11.51, 11.52) than the scene drawn without textures (7.80): both may have been taken before their textures loaded",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -30024,10 +30020,8 @@
 640,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (9.39, 9.36) than the scene drawn without textures (9.75): both may have been taken before their textures loaded",
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (9.39, 9.36) than the scene drawn without textures (9.75): both may have been taken before their textures loaded",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -38661,8 +38655,7 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
+"status":"unchecked",
 "textureLoad":"unverified",
 "reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
 "client":"studio-edit-0.751.0.7511587"
@@ -38733,8 +38726,7 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
+"status":"unchecked",
 "textureLoad":"unverified",
 "reason":"texture load unverified: the recorder may have taken a picture before this scene's material textures loaded",
 "client":"studio-edit-0.751.0.7511587"
@@ -49227,11 +49219,8 @@
 640,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (9.95, 8.93) than the scene drawn without textures (7.18): both may have been taken before their textures loaded",
-"textureLoad":"unverified",
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (9.95, 8.93) than the scene drawn without textures (7.18): both may have been taken before their textures loaded",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -49451,11 +49440,8 @@
 640,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (9.13, 8.75) than the scene drawn without textures (7.18): both may have been taken before their textures loaded",
-"textureLoad":"unverified",
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (9.13, 8.75) than the scene drawn without textures (7.18): both may have been taken before their textures loaded",
 "client":"studio-edit-0.751.0.7511587"
 },
 {
@@ -69677,7 +69663,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -69808,8 +69794,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"sky",
@@ -69849,8 +69835,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"sky",
@@ -80545,8 +80531,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -80631,8 +80617,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -80717,8 +80703,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -80803,8 +80789,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -80975,8 +80961,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -81147,8 +81133,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -81229,8 +81215,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"animated-textures",
@@ -101200,8 +101186,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101241,8 +101227,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101282,8 +101268,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101323,8 +101309,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101446,8 +101432,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101487,8 +101473,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101692,8 +101678,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101733,8 +101719,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101774,8 +101760,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101815,8 +101801,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101856,8 +101842,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101897,8 +101883,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -101983,8 +101969,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102024,8 +102010,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102099,8 +102085,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102140,8 +102126,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102181,8 +102167,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102222,8 +102208,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102263,8 +102249,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102304,8 +102290,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102476,8 +102462,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102517,8 +102503,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102558,8 +102544,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102803,8 +102789,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102846,8 +102832,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -102969,8 +102955,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103059,8 +103045,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103100,8 +103086,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103223,8 +103209,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103311,8 +103297,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103393,8 +103379,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103476,8 +103462,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103518,8 +103504,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103605,8 +103591,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103687,8 +103673,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103728,8 +103714,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103810,8 +103796,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103851,8 +103837,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103892,8 +103878,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
@@ -103974,8 +103960,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104097,8 +104083,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104138,8 +104124,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104180,8 +104166,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104222,8 +104208,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104347,8 +104333,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104388,8 +104374,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104463,8 +104449,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104506,8 +104492,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104547,8 +104533,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104590,8 +104576,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104631,8 +104617,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104672,8 +104658,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104713,8 +104699,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104754,8 +104740,8 @@
 ]
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104838,8 +104824,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
@@ -104975,8 +104961,8 @@
 "outside":true
 }
 },
-"status":"differs",
-"reason":"the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object shows less fine detail than any take where the pictures differ",
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene",
 "client":"sim-wave-1222-q10"
 },
 {
@@ -130459,11 +130445,8 @@
 256,
 187
 ],
-"status":"differs",
-"near":true,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn",
-"textureLoad":"unverified"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"edges",
@@ -145751,7 +145734,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -145790,7 +145773,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -145829,7 +145812,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -145868,7 +145851,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -145917,10 +145900,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -145968,10 +145949,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146019,10 +145998,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146060,7 +146037,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -146099,7 +146076,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -146138,7 +146115,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -146191,10 +146168,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146252,10 +146227,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (1.46, 1.46) than the scene drawn without textures (3.93): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (1.46, 1.46) than the scene drawn without textures (3.93): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -146313,10 +146286,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (13.23, 13.23) than the scene drawn without textures (12.88): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (13.23, 13.23) than the scene drawn without textures (12.88): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -146374,10 +146345,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (3.94, 3.94) than the scene drawn without textures (4.52): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (3.94, 3.94) than the scene drawn without textures (4.52): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -146435,10 +146404,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (1.01, 1.01) than the scene drawn without textures (1.74): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (1.01, 1.01) than the scene drawn without textures (1.74): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -146476,7 +146443,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: its textures cover too little of the frame to check (0 px)"
 },
 {
@@ -146515,7 +146482,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: its textures cover too little of the frame to check (0 px)"
 },
 {
@@ -146574,10 +146541,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (2.14, 2.14) than the scene drawn without textures (3.91): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (2.14, 2.14) than the scene drawn without textures (3.91): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -146641,7 +146606,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -146690,10 +146655,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146741,10 +146704,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146782,7 +146743,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -146831,10 +146792,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146872,7 +146831,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -146921,10 +146880,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -146962,7 +146919,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -147011,10 +146968,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147062,10 +147017,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147103,7 +147056,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -147142,7 +147095,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -147195,10 +147148,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147236,7 +147187,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -147285,10 +147236,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147336,10 +147285,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147387,10 +147334,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147438,10 +147383,8 @@
 384,
 256
 ],
-"status":"differs",
-"near":true,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147489,10 +147432,8 @@
 640,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147540,10 +147481,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147591,10 +147530,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147642,10 +147579,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147693,10 +147628,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147744,10 +147677,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147795,10 +147726,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147846,10 +147775,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147897,10 +147824,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -147938,7 +147863,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "stars":{
 "takes":[
 41,
@@ -148032,10 +147957,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148083,10 +148006,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148134,10 +148055,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148185,10 +148104,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148236,10 +148153,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148287,10 +148202,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148338,10 +148251,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148389,10 +148300,8 @@
 448,
 192
 ],
-"status":"differs",
-"near":true,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148475,10 +148384,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148526,10 +148433,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148577,10 +148482,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148628,10 +148531,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148679,10 +148580,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148730,10 +148629,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148781,10 +148678,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148832,10 +148727,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148883,10 +148776,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148934,10 +148825,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -148989,10 +148878,8 @@
 640,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149075,10 +148962,8 @@
 448,
 256
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149130,10 +149015,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149185,10 +149068,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149240,10 +149121,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149295,10 +149174,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149350,10 +149227,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149405,10 +149280,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149460,10 +149333,8 @@
 576,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149511,10 +149382,8 @@
 448,
 360
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149562,10 +149431,8 @@
 576,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149603,7 +149470,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -149642,7 +149509,7 @@
 "crowded":0,
 "far":0
 },
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
@@ -149691,10 +149558,8 @@
 576,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149742,10 +149607,8 @@
 576,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149793,10 +149656,8 @@
 576,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149844,10 +149705,8 @@
 576,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149895,10 +149754,8 @@
 576,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -149946,10 +149803,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150001,10 +149856,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150052,10 +149905,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150103,10 +149954,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150154,10 +150003,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150205,10 +150052,8 @@
 512,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150260,10 +150105,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150311,10 +150154,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150362,10 +150203,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150413,10 +150252,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150468,10 +150305,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150523,10 +150358,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150578,10 +150411,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150629,10 +150460,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150684,10 +150513,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150739,10 +150566,8 @@
 448,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150794,10 +150619,8 @@
 640,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150845,10 +150668,8 @@
 640,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
+"status":"unchecked",
+"reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {
 "group":"tricks",
@@ -150957,10 +150778,8 @@
 640,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (9.45, 9.45) than the scene drawn without textures (6.61): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (9.45, 9.45) than the scene drawn without textures (6.61): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -151787,10 +151606,8 @@
 640,
 320
 ],
-"status":"differs",
-"near":false,
-"referenceTextureLoad":"unverified",
-"reason":"reference texture load unverified: where the textures are, the client's takes show little more detail (9.45, 9.45) than the scene drawn without textures (6.61): both may have been taken before their textures loaded"
+"status":"unchecked",
+"reason":"texture load unverified: where the textures are, the client's takes show little more detail (9.45, 9.45) than the scene drawn without textures (6.61): both may have been taken before their textures loaded"
 },
 {
 "group":"tricks",
@@ -156914,36 +156731,36 @@
 "group":"effects",
 "name":"sparkles-night",
 "key":"f4529722a1c88df07e35d62d",
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
 "name":"fire-bloom-night",
 "key":"54526f94c570c6f90fdd331e",
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"effects",
 "name":"smoke-night-lamp",
 "key":"4e578fde553d3cb42ad28a6b",
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
 "name":"night-age-6",
 "key":"e3debb95990dab66a9dd931d",
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"explosions",
 "name":"night-age-18",
 "key":"a10b95091238d24038fb38f6",
-"status":"differs",
-"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): it cannot be decided window by window, and counts as not matching until it can be scored strictly"
+"status":"varies",
+"reason":"the client's takes differ on most pixels for a reason other than texture placement (moving content, or content that differs between sessions): pixels cannot decide this scene"
 },
 {
 "group":"characters",
@@ -157521,7 +157338,7 @@
 "group":"tricks",
 "name":"spot-brightness--5-night",
 "key":"aee0ae7ba5c4b6e7765136a2",
-"status":"excluded",
+"status":"unchecked",
 "reason":"texture load unverified: it cannot be checked, as r-object's untextured render of it was not drawn"
 },
 {

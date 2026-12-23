@@ -92,17 +92,19 @@ Two takes can also agree by both being flat. So agreeing takes count as loaded o
 part drawn with maps (any material but `FLAT_FREE`: SmoothPlastic, Neon, Glass, ForceField) SmoothPlastic and drops its
 MaterialVariant, and `render` draws it beside the case as `<key>-flat.png`. Scenes marked texture load unverified
 (`score --unverified`: the recorder's per-take rule, `unverifiedForTake`, over each scene's own takes) are gated the same way.
-A scene that draws a MaterialVariant (`score --variants-unverified`, or a take's `material_variants_unverified`) may not
-match at all until the recorder checks a variant's own images: a match isn't measured, a miss stays a miss, marked. A miss
-in a material whose texture files the recorder's map does not hold yet (`score --texture-pending`) is marked "texture pending":
-it stays under Differs, and the page says how many may be the reference's misses rather than r-object's. The floor
-holds the takes to flatness, not to r-object's own textures. A scene below it, or whose floor was not drawn, may not match:
-a match isn't measured, "texture load unverified", while a miss stays a miss, marked `referenceTextureLoad` unverified,
-since the floor cannot tell loaded takes from flat ones well enough to move a miss out of the count (on 88 scenes whose takes
-disagree it caught 56 of the unloaded takes). Only takes that disagree take a miss out of Differs. The page says how
-many of the scenes that differ are marked. The same check gates a scene whose take's `.json` lists
-`materials_unverified` (materials with no verified 2022 pack, written by the recorder), even one whose textured material
-`places_textures` cannot see.
+A scene that draws a MaterialVariant (`score --variants-unverified`, or a take's `material_variants_unverified`) isn't measured
+until the recorder checks a variant's own images. The floor holds the takes to flatness, not to r-object's own textures. A scene
+below it, or whose floor was not drawn, isn't measured either, "texture load unverified", whether r-object's picture agrees with
+its takes or not. The same check gates a scene whose take's `.json` lists `materials_unverified` (materials with no verified
+2022 pack, written by the recorder), even one whose textured material `places_textures` cannot see.
+
+Above the floor a take can still lack one texture of several. For a scene marked texture load unverified a match then stands,
+because r-object draws every texture and could not agree with such a take, but a miss may be the take's, so the scene isn't
+measured. The same holds for a miss in a material whose texture files the recorder's map does not hold yet (`score --texture-pending`).
+
+Until 2026-12-23 these misses stayed under Differs, because a scene that isn't measured was in no count and the floor misses some
+unloaded takes (56 of 88 caught). Now it counts in the total and not as a match, so nothing is gained by it. A miss that needs no
+textures to see stays a miss: r-object drew nothing, a picture of another size, or its script stopped.
 
 ### When the client varies
 
@@ -124,16 +126,15 @@ materials measure 5.8-96 %, everything else at most 3.9 %) is decided window by 
   ball or per tile, at most 54.
 - The window fit is for that one cause (2026-12-19). A scene whose takes vary that much is window-fitted only when its own
   parts use a textured material (`TEXTURED_MATERIALS`, `places_textures`) or a MaterialVariant with a texture map of its own.
-  One whose takes vary for another reason (moving content, content that differs between sessions) differs, with that reason,
-  until it can be scored strictly. A material that a scene's script sets (on a mesh it builds, or terrain) is not seen, so
+  One whose takes vary for another reason (moving content, content that differs between sessions) isn't measured (`varies`),
+  unless the next point shows a miss. A material that a scene's script sets (on a mesh it builds, or terrain) is not seen, so
   such a scene counts as varying for another reason.
 - Such a scene can still be shown to differ (2026-12-23, `rest_tests`). The pixels where the takes are more than 2 levels apart are left
   out, and those where r-object is that far from every take, as it places such content anew too, each with the 8 px around it. If the tiles'
-  tests fail on what is left, the scene differs there and its reason says so. It also differs when its fine detail is outside the limits
-  of the next point, over every pixel where any two of the pictures differ: it leaves out what the client shows somewhere in every session,
-  such as the clothes of an R15 body built from Parts. If both pass, nothing is shown: the scene still cannot be decided. Lying inside the
-  range of the takes shows nothing either: with four sessions of those bodies, a client take held out lies outside the other three's range
-  on 48 % of the pixels that vary (the median of 20), and inside the detail limits every time (63 of 63).
+  tests fail on what is left, the scene differs there and its reason says so. If they pass, nothing is shown and the scene isn't measured.
+  Its `rest.detail` also says whether its fine detail is outside the limits of the next point, over every pixel where any two of the pictures
+  differ. Lying inside the range of the takes shows nothing: with four sessions of R15 bodies built from Parts, a client take held out lies
+  outside the other three's range on 48 % of the pixels that vary (the median of 20).
 - On top of the fit, r-object's fine detail over the varying pixels (the mean absolute Laplacian of grey) must lie within
   `DETAIL_LOW` (0.5) times the takes' lowest and `DETAIL_HIGH` (1.5) times their highest: a flat window fits a flat patch
   anywhere, so a frame missing a texture, or over-detailing one, could pass the fit alone. These two bounds were set after a

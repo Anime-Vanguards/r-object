@@ -866,8 +866,8 @@ FIT_MEDIAN = 1.2
 FIT_OWN_MAX = 64.0
 # The window fit is for one cause only (coordinator 12-19, after a spot check of the window-fit matches): takes that differ because
 # the client places a textured material anew in every session. A scene whose takes vary for another reason (moving content,
-# content that differs between sessions) cannot be decided window by window and counts as not matching until it can be scored
-# strictly. A scene places textures anew when its own parts use one of these materials (2022 or legacy textures).
+# content that differs between sessions) cannot be decided window by window: it differs if r-object misses where they agree
+# (rest_tests), and otherwise isn't measured. A scene places textures anew when its own parts use one of these materials (2022 or legacy textures).
 TEXTURED_MATERIALS = {"Asphalt", "Basalt", "Brick", "Cardboard", "Carpet", "CeramicTiles", "ClayRoofTiles", "Cobblestone", "Concrete",
 	"CorrodedMetal", "CrackedLava", "DiamondPlate", "Fabric", "Foil", "Glacier", "Granite", "Grass", "Ground", "Ice", "LeafyGrass",
 	"Leather", "Limestone", "Marble", "Metal", "Mud", "Pavement", "Pebble", "Plaster", "Rock", "RoofShingles", "Rubber", "Salt",
@@ -1097,10 +1097,9 @@ def rest_tests(frames, r, spread, d):
 
 
 def score_case(c, run, held=None):
-	"""One case's verdict (_score_case), with its loaded check applied (coordinator 12-19): a scene whose takes did not clear
-	their untextured floor may not match, so a match is listed apart as texture load unverified, but a miss stays a miss, marked
-	referenceTextureLoad unverified. The floor cannot tell loaded takes from flat ones well enough to move a miss out of the
-	count; only takes that disagree (direct evidence the reference is unstable) list a miss apart."""
+	"""One case's verdict (_score_case), with its loaded check applied: a scene whose takes did not clear their untextured floor may show
+	the client without its textures, so it isn't measured, whether r-object's picture agrees with them or not (coordinator, 12-23). From
+	12-19 until then such a miss stayed a miss, because a scene that isn't measured was in no count; it is in the total now."""
 	out = _score_case(c, run, held)
 	floor = out.pop("_floor", None)
 	if checked_only(c):
@@ -1109,15 +1108,20 @@ def score_case(c, run, held=None):
 	if proven:
 		out["texturesProven"] = True
 		floor = None  # (the same, from an ordinary Studio's takes; a MaterialVariant's images are still not covered)
-	if held is None and out["status"] in ("matches", "differs") and variants_unverified(c):
+	# (only a verdict that compared pixels: r-object drawing nothing, or another size, is a miss whatever the takes show)
+	compared = "pastShare" in out and out["status"] in ("matches", "differs")
+	if held is None and compared and variants_unverified(c):
 		out["variantTextureLoad"] = "unverified"
 		floor = floor or "it draws a MaterialVariant, whose own images no check of the recorder covers yet"
-	if floor and out["status"] == "matches":
-		out.update(status="excluded", reason=f"texture load unverified: {floor}")
-	elif floor and out["status"] == "differs":
-		out["referenceTextureLoad"] = "unverified"
-		out["reason"] = out.get("reason") or f"reference texture load unverified: {floor}"
+	if floor and compared:
+		textures_unproven(out, floor)
 	return out
+
+
+def textures_unproven(out, why):
+	"""Turns a verdict into a scene that isn't measured, since its takes may lack its textures. What was measured of the picture stays."""
+	out.pop("near", None)
+	out.update(status="unchecked", reason=f"texture load unverified: {why}")
 
 
 def loaded_floor(frames, drawn, flat_frame):
@@ -1250,17 +1254,18 @@ def _score_case(c, run, held=None):
 			anew = np.maximum(spread, np.max(np.stack(dists), axis=0)) > 1
 			takes_detail, r_detail = [detail(f, anew) for f in frames], detail(r, anew)
 			out["rest"]["detail"] = {"r_object": round(r_detail, 2), "takes": [round(t, 2) for t in takes_detail]}
-			misses = ["differs from them outside those pixels too"] if crowded or far else []
-			if not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail):
+			outside = not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail)
+			if outside:
 				out["rest"]["detail"]["outside"] = True
-				misses.append(f"shows {'less' if r_detail < min(takes_detail) else 'more'} fine detail than any take where the pictures differ")
-			if misses:
+			# (coordinator, 12-23: only a miss where the takes agree decides such a scene; the others aren't measured)
+			if crowded or far:
+				more = f" and shows {'less' if r_detail < min(takes_detail) else 'more'} fine detail than any take where the pictures differ"
 				out.update(status="differs", reason="the client's takes differ on many pixels for a reason other than texture placement "
-					f"(moving content, or content that differs between sessions), and r-object {' and '.join(misses)}")
+					"(moving content, or content that differs between sessions), and r-object differs from them outside those pixels too"
+					+ (more if outside else ""))
 				return out
-			out.update(status="differs", reason="the client's takes differ on most pixels for a reason other than texture placement "
-				"(moving content, or content that differs between sessions): it cannot be decided window by window, and counts as "
-				"not matching until it can be scored strictly")
+			out.update(status="varies", reason="the client's takes differ on most pixels for a reason other than texture placement "
+				"(moving content, or content that differs between sessions): pixels cannot decide this scene")
 			return out
 		fits = fit_windows(frames, r, spread > 1)
 		if not fits:
@@ -1452,22 +1457,23 @@ def score_board(a, stage):
 		title, c = item
 		res = score_case(c, run, a.client_take)
 		# (a scene listed apart for a reason of its own: --unscored, key -> reason, read from the files its rulings name)
-		# (a scene whose textures may have been captured before they loaded: its verdict stands but is marked, score --unverified)
-		if c["key"] in unverified and not checked_only(c) and not res.get("texturesProven") and res.get("status") in ("matches", "differs"):
-			res["textureLoad"] = "unverified"
-			if res["status"] == "differs" and not res.get("reason") and c["key"] not in notes:
-				res["reason"] = "texture load unverified: the recorder may have taken a picture before this scene's material textures loaded"
-		# (a miss in a material whose texture files the recorder's map does not hold yet: texture pending, not a renderer miss;
-		# still counted, score --texture-pending)
-		if c["key"] in pending and not checked_only(c) and not res.get("texturesProven") and res.get("status") == "differs":
-			res["texturePending"] = pending[c["key"]]
-			if not res.get("reason") and c["key"] not in notes:
-				res["reason"] = f"texture pending: the recorder's texture files for {', '.join(pending[c['key']])} are not mapped yet, so this miss may be the reference's, not r-object's"
+		# (a scene whose textures may have been captured before they loaded, score --unverified, and whose takes cleared the untextured
+		# floor in score_case: a match shows that they had loaded, since r-object draws them loaded, but a miss may come from a take
+		# that lacks one of them, so it isn't measured. The same for a miss in a material whose texture files the recorder's map does
+		# not hold yet, score --texture-pending)
+		if not checked_only(c) and not res.get("texturesProven") and "pastShare" in res and res["status"] in ("matches", "differs"):
+			if c["key"] in unverified:
+				res["textureLoad"] = "unverified"
+				if res["status"] == "differs":
+					textures_unproven(res, "the recorder may have taken a picture before this scene's material textures loaded")
+			if c["key"] in pending and res["status"] == "differs":
+				res["texturePending"] = pending[c["key"]]
+				textures_unproven(res, f"the recorder's texture files for {', '.join(pending[c['key']])} are not mapped yet")
 		# (a known cause of a scene's difference, shown as its miss's note: score --notes)
 		if c["key"] in notes and res.get("status") == "differs" and not res.get("reason"):
 			res["reason"] = notes[c["key"]]
 		# (a waiting scene's result on its older takes, kept beside it and in no count: score --unchecked-notes)
-		if res["status"] == "unchecked" and c["key"] in was:
+		if res["status"] == "unchecked" and res["reason"] == UNCHECKED and c["key"] in was:
 			res["older"] = {k: was[c["key"]][k] for k in ("status", "passedOlderTest")}
 			res["reason"] = f"{UNCHECKED}; {was[c['key']]['note']}"
 		if "stars" in res:
@@ -1496,8 +1502,8 @@ def score_board(a, stage):
 		log(f"{gid:24s} {m:4d} / {len(scored):4d} match ({len(rs) - len(scored)} uncaptured, unsettled, varying or set apart)")
 	scored = [r for r in results if r["status"] not in UNSCORED]
 	m = sum(r["status"] == "matches" for r in scored)
-	waiting = sum(r["status"] == "unchecked" for r in results)
-	log(f"{'all':24s} {m:4d} / {len(scored):4d} match; {waiting} more wait for checked textures and count as not matching: {m} / {len(scored) + waiting}")
+	# (as the page counts them: a scene that isn't measured is in the total and not a match)
+	log(f"{'all':24s} {m:4d} / {len(results):4d} match, {len(scored) - m} differ, {len(results) - len(scored)} not measured: {m / max(len(results), 1):.2%}")
 	out = Path(a.out) if a.out else run / "scores.json"
 	doc = {"schema": SCHEMA, "run": a.run, "client": CLIENT, **({"heldTake": a.client_take} if a.client_take else {}), "cases": results}
 	scores = stage(out.parent) / "scores.json"
@@ -1595,14 +1601,13 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"most {FIT_FAILING * 100:g} % of them worse than {FIT_K:g} times the client's own fit plus {FIT_A:g}/255, the "
 	f"median at most {FIT_MEDIAN:g} times, and r-object's fine detail there must lie within {DETAIL_LOW:g} times the takes' "
 	f"lowest and {DETAIL_HIGH:g} times their highest. A scene whose takes differ that much for another reason (moving "
-	"content, or content that differs between sessions) is not decided by windows and counts as not matching. The "
+	"content, or content that differs between sessions) differs when r-object misses where they agree, and otherwise isn't measured. The "
 	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
 	"a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose "
 	"textures' load the recorder could not verify, is listed apart when its takes disagree by "
 	f"more than {round((TAKES_DETAIL_AGREE - 1) * 100)} % on fine detail, or it has one take. It may match only when the lower "
-	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise a match "
-	"is listed apart as texture load unverified, and a miss stays a miss, marked reference texture load unverified. A scene that draws a MaterialVariant may not match "
-	"either, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, "
+	f"take also shows at least {TAKES_ABOVE_FLAT:g} times the fine detail of the scene drawn without textures; otherwise the scene "
+	"isn't measured, texture load unverified. Nor is a scene that draws a MaterialVariant, until the recorder checks a variant's own images. A scene that draws a downloaded texture (a material's, "
 	"2022 or older) is scored from the recorder's takes only when each take's own log shows it loaded; with fewer than two such takes it is listed as "
 	f"{UNCHECKED} and counts as not matching. Takes from an ordinary Studio count as they are. "
 	"The client places a night sky's stars anew in every session: where every take shows them, they leave these pixel tests, and the "
@@ -1685,9 +1690,9 @@ def main():
 			s.add_argument("--client-take", type=int, help="score this client take against the others, as r-object would be")
 			s.add_argument("--client-check", help="with --write: a --client-take scores file, shown on the page as the rule tried on the client")
 			s.add_argument("--unchecked-notes", help="a JSON {scene key: {status, passedOlderTest, note}}: what a scene that now waits for checked textures scored on its older takes")
-			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: their misses are marked texture pending")
-			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them may match")
-			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: marked textureLoad unverified")
+			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: a miss there isn't measured")
+			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them is measured")
+			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: held to the untextured floor, and a miss isn't measured")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
 			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category (score writes the night column itself); one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")

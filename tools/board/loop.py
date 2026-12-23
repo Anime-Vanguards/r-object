@@ -522,7 +522,7 @@ def tile_limits(frames, spread):
 def reference(c):
 	"""What the rule needs of a scene that r-object has no part in: takes, floor, tile limits, and how its verdict is reached (`how`: by
 	tiles; by windows too, where the takes vary (board.fit_windows); by its stars too, for a night scene (night_held); or never, where
-	board.py lets no frame match)."""
+	board.py lets no frame match and only a miss outside the varying pixels counts as one, never_held)."""
 	import numpy as np
 	tk = board.takes(c)
 	frames = [board.load_frame(c, t) for t in tk]
@@ -617,7 +617,19 @@ def held(ref, frame, kept=None):
 	passes, judged, fits = window_fit(ref, frame, kept) if how == "windows" else (how == "tiles", None, None)
 	past, row = hold(ref, frame, judged)
 	row.update(how=how, apart=round(float(ref["apart"]), 4), status="matches" if passes and not row["crowded"] and not row["far"] else "differs")
+	if how == "never" and not never_held(ref, frame):
+		row.update(status="varies", why="the client's takes differ on most pixels, and r-object agrees with them on the others")
 	return row, past, fits
+
+
+def never_held(ref, frame):
+	"""Whether r-object misses where the takes of a scene that varies agree (board.rest_tests)."""
+	import numpy as np
+	takes, drawn = [t.transpose(1, 2, 0).astype(np.int16) for t in ref["takes"]], frame.transpose(1, 2, 0).astype(np.int16)
+	spread = np.max([np.abs(a - b).max(axis=2) for i, a in enumerate(takes) for b in takes[i + 1:]], axis=0)
+	d = np.min([np.abs(drawn - t).max(axis=2) for t in takes], axis=0)
+	_, crowded, far = board.rest_tests(takes, drawn, spread, d)
+	return bool(crowded or far)
 
 
 def night_held(ref, frame):
@@ -731,7 +743,7 @@ def rule_mark():
 	"""What the kept references and baselines were made with: the source of board.py, of classes.py, of stars.py and of the functions here that make
 	and hold them."""
 	files = [Path(f).read_text(encoding="utf-8") for f in (board.__file__, classes.__file__, stars.__file__)]
-	return hashlib.sha256("".join(files + [inspect.getsource(f) for f in (job_of, planes, tile_limits, limits, reference, hold, window_fit, held, night_held)]).encode()).hexdigest()[:16]
+	return hashlib.sha256("".join(files + [inspect.getsource(f) for f in (job_of, planes, tile_limits, limits, reference, hold, window_fit, held, never_held, night_held)]).encode()).hexdigest()[:16]
 
 
 RULE = rule_mark()

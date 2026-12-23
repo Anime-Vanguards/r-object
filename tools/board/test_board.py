@@ -523,10 +523,10 @@ class Score(unittest.TestCase):
 		self.assertEqual(self.score(takes=1)["status"], "uncaptured")
 		self.assertEqual(self.score(settled=False)["status"], "unsettled")
 
-	def test_untextured_takes_of_different_things_count_as_not_matching(self):
+	def test_untextured_takes_of_different_things_are_not_measured(self):
 		import numpy as np
 		noise = np.random.default_rng(1).integers(0, 256, (180, 320, 3), dtype=np.uint8)
-		self.assertEqual(self.score(other=lambda frame: noise)["status"], "differs")
+		self.assertEqual(self.score(other=lambda frame: noise)["status"], "varies")
 
 	def test_a_varying_scene_that_also_differs_elsewhere_says_so(self):
 		def moved(frame):
@@ -543,8 +543,7 @@ class Score(unittest.TestCase):
 			return change
 		# r-object puts the square at a third place: that alone proves nothing, one level more on the ground below does
 		placed = self.score(change=elsewhere(0), other=moved)
-		self.assertEqual((placed["status"], placed["rest"]["crowded"], placed["rest"]["far"]), ("differs", 0, 0))
-		self.assertIn("cannot be decided", placed["reason"])
+		self.assertEqual((placed["status"], placed["rest"]["crowded"], placed["rest"]["far"]), ("varies", 0, 0))
 		shaded = self.score(change=elsewhere(2), other=moved)
 		self.assertEqual(shaded["status"], "differs")
 		self.assertGreater(shaded["rest"]["crowded"] + shaded["rest"]["far"], 0)
@@ -565,10 +564,9 @@ class Score(unittest.TestCase):
 		# the client puts the stripes at a new place in each session: r-object may put them at a third, but not leave them out
 		placed = self.score(scene=stripes(100), change=stripes(130), other=stripes(160))
 		self.assertNotIn("outside", placed["rest"]["detail"])
-		self.assertIn("cannot be decided", placed["reason"])
+		self.assertEqual(placed["status"], "varies")
 		without = self.score(scene=stripes(100), change=bare, other=stripes(160))
-		self.assertEqual((without["status"], without["rest"]["detail"]["outside"]), ("differs", True))
-		self.assertIn("less fine detail than any take", without["reason"])
+		self.assertEqual((without["status"], without["rest"]["detail"]["outside"]), ("varies", True), "kept beside it: it is no miss where the takes agree")
 
 	def night(self, *skies, sessions=None, change=None):
 		"""The verdict of a night scene: `skies` the client's takes and then r-object's frame, each a frame or what night_sky makes one of."""
@@ -651,11 +649,12 @@ class Score(unittest.TestCase):
 			plain[60:120, 100:200] = 206  # (as flat as the takes, a shade off)
 			return plain
 
-		# (takes as flat as the untextured render: a match is listed apart, a miss stays a miss, marked)
+		# (takes as flat as the untextured render may lack its textures: the scene isn't measured, matching or not)
 		flat_match = self.score(material="Concrete", flat=duller)
-		self.assertEqual((flat_match["status"], "little more" in flat_match["reason"]), ("excluded", True))
+		self.assertEqual((flat_match["status"], "little more" in flat_match["reason"]), ("unchecked", True))
 		flat_miss = self.score(change=textured, material="Concrete", flat=untextured)
-		self.assertEqual((flat_miss["status"], flat_miss["referenceTextureLoad"]), ("differs", "unverified"))
+		self.assertEqual((flat_miss["status"], "little more" in flat_miss["reason"], "near" in flat_miss), ("unchecked", True, False))
+		self.assertGreater(flat_miss["pastShare"], 0, "what was measured of the picture stays")
 		self.assertIn("too little", self.score(material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
 		self.assertIn("cannot be checked", self.score(material="Concrete")["reason"], "no floor drawn: a match may not stand")
 
@@ -665,11 +664,13 @@ class Score(unittest.TestCase):
 		self.assertIn("script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle'", stopped["reason"])
 		self.assertNotIn("reason", self.score(lambda frame: frame + 3), "a plain picture miss has no such reason")
 
-	def test_a_scene_drawing_an_unchecked_material_variant_may_not_match(self):
+	def test_a_scene_drawing_an_unchecked_material_variant_is_not_measured(self):
 		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):
-			self.assertEqual(self.score()["status"], "excluded")
+			self.assertEqual(self.score()["status"], "unchecked")
 			miss = self.score(lambda frame: frame + 3)
-			self.assertEqual((miss["status"], miss["variantTextureLoad"], miss["referenceTextureLoad"]), ("differs", "unverified", "unverified"))
+			self.assertEqual((miss["status"], miss["variantTextureLoad"]), ("unchecked", "unverified"))
+			stopped = self.score(lambda frame: frame + 3, errors=["no such member"])
+			self.assertEqual(stopped["status"], "differs", "a miss of r-object's own, whatever the takes show")
 		self.assertEqual(self.score()["status"], "matches")
 
 	def test_a_texture_pack_scene_is_scored_from_its_checked_takes_only(self):
@@ -686,7 +687,7 @@ class Score(unittest.TestCase):
 			for where, n, frame in ((old, 1, flat), (checked, 1, textured), (checked, 2, textured), (studio, 1, other), (studio, 2, other)):
 				where.mkdir(parents=True, exist_ok=True)
 				Image.fromarray(frame).save(where / f"take-{n}.webp", lossless=True)
-				(where / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+				(where / f"take-{n}.json").write_text(json.dumps({"settled": True, **({"materials_unverified": []} if where == studio else {})}))
 			(root / "run" / "shapes").mkdir(parents=True)
 
 			def score(drawn, listed, refs=None):
@@ -706,25 +707,23 @@ class Score(unittest.TestCase):
 			self.assertEqual(score(textured, two)["status"], "matches")
 			miss = score(flat, two)
 			self.assertEqual((miss["status"], miss["takes"]), ("differs", 2))
-			self.assertNotIn("referenceTextureLoad", miss)
-			# (an ordinary Studio's takes count as they did: never unchecked, and not the recorder's checked ones)
+			# (an ordinary Studio's takes, whose own record shows the textures loaded, count without the recorder's checked ones)
 			studio_refs = {case["key"]: {"id": "studio-edit"}}
 			self.assertEqual(score(textured, [], studio_refs)["status"], "differs")
 			self.assertEqual(score(textured, two, studio_refs)["status"], "differs")
 
 	def test_takes_whose_own_record_shows_their_textures_loaded_need_no_floor(self):
-		# (an empty list is proof; a missing one, or one take without it, is not: no floor is drawn here, so those may not match)
+		# (an empty list is proof; a missing one, or one take without it, is not: no floor is drawn here, so those aren't measured)
 		self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "matches")
 		miss = self.score(lambda frame: frame + 30, material="Wood", proof=[[], []])
 		self.assertEqual((miss["status"], miss["texturesProven"]), ("differs", True))
-		self.assertNotIn("referenceTextureLoad", miss)
 		for proof in ([[], None], [None, None], [[], ["Wood"]]):
-			self.assertEqual(self.score(material="Wood", proof=proof)["status"], "excluded", proof)
+			self.assertEqual(self.score(material="Wood", proof=proof)["status"], "unchecked", proof)
 		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):
-			self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "excluded", "a variant's images are not covered")
+			self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "unchecked", "a variant's images are not covered")
 
 	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
-		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")
+		self.assertEqual(self.score(unverified=["Wood"])["status"], "unchecked", "a material the recorder could not verify, no floor")
 		self.assertEqual(self.score()["status"], "matches")
 
 	def test_the_untextured_floor_keeps_the_scene_but_its_textures(self):
@@ -1010,7 +1009,7 @@ class Loop(unittest.TestCase):
 			row, theirs = self.scene(takes, np.clip(frame, 0, 255).astype(np.uint8), "Grass" if textured else None)
 			self.assertEqual((row["status"], row["past"]), (theirs["status"], theirs["pastPixels"]), n)
 			seen.add((row["how"], row["status"]))
-		self.assertLessEqual({("tiles", "matches"), ("tiles", "differs"), ("windows", "matches"), ("windows", "differs"), ("never", "differs")}, seen)
+		self.assertLessEqual({("tiles", "matches"), ("tiles", "differs"), ("windows", "matches"), ("windows", "differs"), ("never", "varies")}, seen)
 
 	def test_scenes_built_alike_are_on_one_side(self):
 		import loop

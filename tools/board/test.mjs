@@ -78,10 +78,11 @@ test('a scene that differs for a reason of its own fails all three checks, with 
 	assert.deepEqual(why('r-object drew nothing (render failed)'), [[0, 'r-object drew no picture'], [1, null], [2, null]]);
 	assert.equal(why('r-object drew 640x360, the client 1280x720')[0][1], "r-object's picture has another size");
 	assert.equal(why("untextured render: r-object's script stopped before the scene was finished: line 3")[0][1], 'r-object stopped before the scene was finished');
-	assert.match(why("texture pending: the recorder's texture files for Wood are not mapped yet, so this miss may be the reference's, not r-object's")[0][1], /recordings may lack some textures/);
 	const many = "the client's takes differ on many pixels for a reason other than texture placement (moving content, or content that differs between sessions), and r-object ";
 	assert.match(why(`${many}differs from them outside those pixels too`)[0][1], /differs where Roblox's recordings agree/);
-	assert.match(why(`${many}shows less fine detail than any take where the pictures differ`)[0][1], /^r-object draws less fine detail than/);
+	// (a text that says the recordings can't judge it is no reason to differ: such a scene isn't measured)
+	assert.throws(() => why("the client's takes differ on most pixels for a reason other than texture placement"), /no sentence for/);
+	assert.throws(() => why('texture load unverified: nothing shows that its textures had loaded'), /no sentence for/);
 	assert.throws(() => why('something new'), /no sentence for: add it to DIFFERS/);
 });
 
@@ -107,15 +108,16 @@ test('the Scenes category counts each group and lists its scenes, and says how m
 	assert.deepEqual(Object.keys(results), ['Part shapes', 'Mesh parts']);
 });
 
-test('scenes that differ from a recording that may lack textures stay in the count, and the page says how many', () => {
+test('a scene whose recordings can\'t judge it is not measured, though its picture was compared', () => {
+	const compared = { pastShare: 0.3, tiles: both };
 	const { category } = boardCategory(board([
 		scene('shapes', 'block'),
-		scene('shapes', 'wedge', { status: 'differs', pastShare: 0.3, tiles: both, near: false, referenceTextureLoad: 'unverified' }),
-		scene('mesh-parts', 'tetra', { status: 'differs', pastShare: 0.3, tiles: both, near: false, texturePending: ['Wood'] }),
-		scene('mesh-parts', 'cube', { status: 'differs', pastShare: 0.3, tiles: both, near: false }),
+		scene('shapes', 'wedge', { ...compared, status: 'unchecked', reason: 'texture load unverified: it draws a MaterialVariant' }),
+		scene('mesh-parts', 'tetra', { ...compared, status: 'varies', reason: "the client's takes differ on most pixels for a reason other than texture placement" }),
+		scene('mesh-parts', 'cube', { ...compared, status: 'differs', near: false }),
 	]));
-	assert.deepEqual(category.groups.map((g) => [g.match, g.total]), [[1, 2], [0, 2]]);
-	assert.match(category.how.at(-1), /^For 2 of the scenes that differ, some textures may be missing from Roblox's recordings/);
+	assert.deepEqual(category.groups.map((g) => [g.match, g.failing.length, g.total]), [[1, 0, 2], [0, 1, 2]]);
+	assert.deepEqual(category.groups.flatMap((g) => g.notMeasured.map((c) => [c.name, c.reason])), [['wedge', 'textures-unconfirmed'], ['tetra', 'recordings-disagree']]);
 });
 
 test('a scene whose textures no recording confirms is not measured: in the total and no match, so it never raises the share', () => {
@@ -167,6 +169,12 @@ test('a scene the recordings cannot settle is not measured: in the total, with a
 	// (a status or a text the list doesn't have stops the collect: no other wording reaches the page)
 	assert.throws(() => boardCategory(board([scene('shapes', 'block', { status: 'odd' })])), /status odd/);
 	assert.throws(() => boardCategory(board([scene('shapes', 'block', { status: 'excluded', reason: 'waits for a better idea' })])), /has no reason for: add it to REASONS/);
+});
+
+test('no scene of this board differs by a recording that can\'t judge it', () => {
+	const real = JSON.parse(readFileSync(new URL('./board.json', import.meta.url), 'utf8'));
+	const wrong = real.cases.filter((c) => c.status === 'differs' && /texture load unverified|texture pending|differ on most pixels/.test(c.reason ?? ''));
+	assert.deepEqual(wrong.map((c) => `${c.group}/${c.name}`), []);
 });
 
 test('every scene and reason of the board in this checkout has its words on the page', () => {
