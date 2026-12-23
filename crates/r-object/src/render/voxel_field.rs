@@ -79,19 +79,14 @@ impl Extent {
 }
 
 /// Under LightingStyle Soft, what a shadowed Point- or SpotLight's voxels keep of it past the parts round it, before
-/// they are blurred (notes/render.md "Lighting style"; fixtures/lighting-style.luau "visibility" in a Roblox client,
-/// 2026-12-01): the light starts whole in the voxel holding it and the seven next to that one along +X, +Y and +Z (a
-/// block in one of those shadows nothing, one on the other side of the light a long way), and every other voxel takes
-/// it from its neighbours one voxel nearer to those along each axis it lies outside them on, each by how far the
-/// voxel is from their middle along that axis, and passes on each neighbour's times what the voxel's parts let through
-/// along that axis ([`LocalFillers`], [`axis_visibility`]). A voxel keeps the light reaching it on the share of it its parts leave lit, across X and Z,
-/// and what they let through on the rest: what lies on the light's side of a part or beside it, and half the part's own
-/// room, the least any one of its parts leaves (lightgrid's `lit_share`; a block filling the voxel keeps half). Keeping
-/// only what passed its parts, the voxels holding a lamp's ceiling, the floor under it and a shelf beside it left a room
-/// lit by a lamp 16-33 and lamps at dusk 11 levels of 255 darker than the client (the scene board's Soft cases, mean
-/// |d| 21.3 and 10.8; 11.3 and 7.8 now); keeping half of each wherever the part stood, a 1-stud wall at the near side
-/// of its voxel lit the floor behind it (fixtures/lighting-style.luau "visibility" i-wall1 in Studio 0.750, mean |d|
-/// 1.59 with no share kept, 2.84 with half, 1.84 now). Per light a box of voxels round it, one byte each.
+/// they are blurred: the light starts whole in the voxel holding it and the seven next to that one along +X, +Y and +Z
+/// (a block in one of those shadows nothing), and every other voxel takes it from its neighbours one voxel nearer to
+/// those along each axis it lies outside them on, weighted by a squared distance ([`propagate`]), each less the share
+/// of the voxel's cross-section the parts in it cover along that axis ([`LocalFillers::cover`]), down to none.
+/// studio-automation 3d-light/lane-voxel-spread (Technology Voxel, quality 21): 15 cells of one or two 4-stud blocks and
+/// 4 places of the lamp in its voxel, the light lost on the floor beside them off by 0.0022 to 0.0035 of the lamp's, as
+/// the cells without a part are. The plain distance instead of its square leaves up to 0.0084, multiplying what two
+/// blocks of Transparency 0.5 let through 0.0065 there. Per light a box of voxels round it, one byte each.
 pub(super) struct Visibility {
 	/// Per light: its box's first voxel and the first byte of its values in `bytes` (-1: the light keeps all of it),
 	/// then its voxels along X, Y and Z.
@@ -147,16 +142,9 @@ pub(super) fn visibility(fillers: &LocalFillers, lights: impl Iterator<Item = Op
 		kept.or_else(|| {
 			let dims = [q.size.x as usize, q.size.y as usize, q.size.z as usize];
 			// (a voxel past the injection's reach takes no light, and the voxels nearer the light take nothing from it)
-			let bytes = if q.candidates.is_empty() {
-				vec![255u8; dims[0] * dims[1] * dims[2]]
-			} else {
-				let (through, lit, any_blocked) = fillers.transmission_candidates(&q.candidates, q.first.as_vec3() * 4.0, dims, q.position, 1.007 * q.range.max(0.0) + 2.0 * 3f32.sqrt());
-				if any_blocked {
-					let axes = axis_visibility().then(|| fillers.axis_transmission(&q.candidates, q.first.as_vec3() * 4.0, dims, &through));
-					propagate(&through, axes.as_ref(), &lit, q.first, dims, (q.position * 0.25).floor().as_ivec3())
-				} else {
-					vec![255u8; dims[0] * dims[1] * dims[2]]
-				}
+			let bytes = match fillers.cover(&q.candidates, q.first.as_vec3() * 4.0, dims, q.position, 1.007 * q.range.max(0.0) + 2.0 * 3f32.sqrt()) {
+				Some(cover) => propagate(&cover, q.first, dims, q.position),
+				None => vec![255u8; dims[0] * dims[1] * dims[2]],
 			};
 			Some(std::sync::Arc::new(Seen { first: q.first, size: q.size, bytes }))
 		})
@@ -200,34 +188,28 @@ pub(super) fn visibility(fillers: &LocalFillers, lights: impl Iterator<Item = Op
 	Some(Visibility { table, bytes })
 }
 
-/// A light's visibility through the voxels from `first` (`dims` along X, Y, Z, index x + nx (z + nz y)) whose parts let
-/// `through` of it pass (or `axes`, per axis: [`axis_visibility`]) and leave `lit` of them lit, from the voxel at `source`
-/// and its seven neighbours along +X, +Y and +Z, in bytes: what each voxel keeps of the light reaching it ([`Visibility`]).
-/// The light a voxel takes from its neighbour along an axis passes what the voxel lets through along that axis. (Taking
-/// the less of the two axes' where the light turns, so that a plate a light reaches along its layer passes none of it on
-/// down, also held back the light under a room's ceiling going down to the floor, and drew the board's Soft room further
-/// from the client: 85-97 % of its pixels past the board's floor against 79-90 %.)
-fn propagate(through: &[f32], axes: Option<&[Vec<f32>; 3]>, lit: &[f32], first: IVec3, [nx, ny, nz]: [usize; 3], source: IVec3) -> Vec<u8> {
-	let count = nx * ny * nz;
-	let pass = |axis: usize, v: usize| axes.map_or(through[v], |axes| axes[axis][v]);
-	// what each voxel passes on, and what it keeps
-	let mut seen = vec![1.0f32; count];
-	let mut kept = vec![1.0f32; count];
+/// What each of the voxels from `first` (`dims` along X, Y, Z, index x + nx (z + nz y)) keeps of the light at `light`, in
+/// bytes, past parts covering `cover` of it along each axis ([`Visibility`]). A voxel's neighbours nearer the light count
+/// by the square of a distance along their axis from the light's own place: on its lower side to the voxel's lower face,
+/// on its upper side to the lower face of the voxel before it.
+fn propagate(cover: &[Vec<f32>; 3], first: IVec3, [nx, ny, nz]: [usize; 3], light: Vec3) -> Vec<u8> {
 	let size = [nx, ny, nz];
-	let first = [first.x, first.y, first.z];
-	let source = [source.x, source.y, source.z];
+	let first = first.to_array();
+	let light = (light * 0.25).to_array();
+	let source = light.map(|at| at.floor() as i32);
 	let lo: [usize; 3] = std::array::from_fn(|axis| (source[axis] - first[axis]).clamp(0, size[axis] as i32) as usize);
 	let hi: [usize; 3] = std::array::from_fn(|axis| (source[axis] + 2 - first[axis]).clamp(0, size[axis] as i32) as usize);
 	// Every stepped neighbour must stay inside [0..n): holds whenever the 2x2x2 source box overlaps the grid.
 	assert!((0..3).all(|axis| lo[axis] < hi[axis]), "source {source:?} outside grid {first:?}..+{size:?}");
 	// each axis's voxels outward from the source's: its band, then up, then down, each with the step to its nearer
-	// neighbour and its weight (how far it is from the source box's middle along the axis)
+	// neighbour and that one's weight (never none, for a light on a voxel's upper face)
 	let order = |axis: usize| -> Vec<(usize, isize, f32)> {
-		let weight = |at: usize| ((first[axis] + at as i32) as f32 - (source[axis] as f32 + 0.5)).abs();
-		(lo[axis]..hi[axis]).map(|at| (at, 0, 0.0)).chain((hi[axis]..size[axis]).map(|at| (at, -1, weight(at)))).chain((0..lo[axis]).rev().map(|at| (at, 1, weight(at)))).collect()
+		let weight = |face: usize| ((first[axis] + face as i32) as f32 - light[axis]).powi(2).max(1e-6);
+		(lo[axis]..hi[axis]).map(|at| (at, 0, 0.0)).chain((hi[axis]..size[axis]).map(|at| (at, -1, weight(at - 1)))).chain((0..lo[axis]).rev().map(|at| (at, 1, weight(at)))).collect()
 	};
 	let (xs, ys, zs) = (order(0), order(1), order(2));
 	let stride = [1isize, (nx * nz) as isize, nx as isize];
+	let mut kept = vec![1.0f32; nx * ny * nz];
 	for &(y, step_y, wy) in &ys {
 		for &(z, step_z, wz) in &zs {
 			for &(x, step_x, wx) in &xs {
@@ -235,34 +217,18 @@ fn propagate(through: &[f32], axes: Option<&[Vec<f32>; 3]>, lit: &[f32], first: 
 					continue;
 				}
 				let v = x + nx * (z + nz * y);
-				let (mut keep, mut passed, mut total) = (0.0f32, 0.0f32, 0.0f32);
+				let (mut light, mut total) = (0.0f32, 0.0f32);
 				for (axis, step, weight) in [(0, step_x, wx), (1, step_y, wy), (2, step_z, wz)] {
-					if step == 0 {
-						continue;
+					if step != 0 {
+						light += weight * (kept[(v as isize + step * stride[axis]) as usize] - cover[axis][v]).max(0.0);
+						total += weight;
 					}
-					let arriving = weight * seen[(v as isize + step * stride[axis]) as usize];
-					let through = pass(axis, v);
-					keep += arriving * (lit[v] + (1.0 - lit[v]) * through);
-					passed += arriving * through;
-					total += weight;
 				}
-				seen[v] = passed / total;
-				kept[v] = keep / total;
+				kept[v] = light / total;
 			}
 		}
 	}
-	kept.iter().map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
-}
-
-/// Whether a shadowed light's voxels take the light from each neighbour by what the voxel lets through along that
-/// neighbour's axis (lightgrid::LocalFillers::axis_transmission): a plate across a layer closes it to light going up or
-/// down, not to light going along it under the plate. With one transmission for every axis, the ceiling of a room lit by
-/// a lamp under it closed the whole layer the floor reads, and the room's floor and walls came out 6-7 levels of 255
-/// darker than the client's under Soft (the scene board's lighting-style room, Voxel and ShadowMap; 98-100 % of the
-/// pixels past the board's floor against 79-84 % now). `R_OBJECT_ISOTROPIC_VISIBILITY` goes back to the one.
-fn axis_visibility() -> bool {
-	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	*ON.get_or_init(|| std::env::var_os("R_OBJECT_ISOTROPIC_VISIBILITY").is_none())
+	kept.iter().map(|value| (value * 255.0).round() as u8).collect()
 }
 
 /// The bake's pipeline.
@@ -476,6 +442,12 @@ mod tests {
 		assert_eq!(view_extent(spread, visible, frustum, lights), Some(extent));
 	}
 
+	/// What each voxel of a column from `min` lets past going up or down, for a lamp at `lamp` reaching 32 studs.
+	fn open_column(grid: &LocalFillers, min: Vec3, voxels: usize, lamp: Vec3) -> Vec<f32> {
+		let dims = [1, voxels, 1];
+		grid.cover(&grid.query(min, dims), min, dims, lamp, 32.0).map_or(vec![1.0; voxels], |cover| cover[1].iter().map(|cover| 1.0 - cover).collect())
+	}
+
 	fn terrain_scene(bytes: Vec<u8>) -> crate::scene::Scene {
 		use crate::scene::{extract, load::Document, terrain::VOXELS};
 		use rbx_dom_weak::{InstanceBuilder, WeakDom, types::Variant};
@@ -636,8 +608,13 @@ mod tests {
 		}
 		let grid = LocalFillers::new(&terrain_scene(cells.encode()));
 		let lamp = Vec3::new(22.0, 26.0, 22.0);
-		let column = grid.transmission(Vec3::new(20.0, -4.0, 20.0), [1, 12, 1], lamp, 32.0);
-		assert_eq!(column, [1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
+		// The layers reach from 0.67 to 3.33, from 12.67 to 23.33 and from 32.67 to 39.33: one thinner than a voxel closes the voxel it is
+		// in, and a thicker one covers those at its faces by the 3.33 of their 4 studs it fills, as a part does (`LocalFiller`).
+		let face = 4.0 / 6.0 / 4.0;
+		let expected = [1.0, 0.0, 1.0, 1.0, face, 0.0, face, 1.0, 1.0, face, face, 1.0];
+		let column = open_column(&grid, Vec3::new(20.0, -4.0, 20.0), 12, lamp);
+		// (terrain keeps how full a cell is in 256ths)
+		assert!(column.iter().zip(expected).all(|(open, expected)| (open - expected).abs() < 1.0 / 256.0), "{column:?}, {expected:?} expected");
 	}
 
 	#[test]
@@ -662,8 +639,7 @@ mod tests {
 				continue;
 			}
 			let lamp = Vec3::new(22.0, 22.0, 22.0);
-			let min = Vec3::new(20.0, -4.0, 20.0);
-			assert_eq!(grid.transmission(min, [1, 4, 1], lamp, 32.0), [1.0, 0.0, 1.0, 1.0]);
+			assert_eq!(open_column(&grid, Vec3::new(20.0, -4.0, 20.0), 4, lamp), [1.0, 0.0, 1.0, 1.0]);
 			let seen = visibility(&grid, std::iter::once(Some((lamp, 32.0)))).unwrap();
 			let [x, y, z, first, nx, _, nz, _] = seen.table[0];
 			let sample = |row| seen.bytes[(first + 5 - x + nx * (5 - z + nz * (row - y))) as usize];
@@ -749,10 +725,10 @@ mod tests {
 		}
 	}
 
-	/// A shadowed light at the centre of the voxel (0..4, 8..12, 0..4) with one part round it (fixtures/lighting-style.luau
-	/// "visibility" in a Roblox client): a block in the next voxel along -X takes the light off the voxels behind it, one
-	/// along +X (with the light's voxel the light's source) nothing; a voxel stays as open as the parts covering less than
-	/// half its cross-section leave it, a thin plate across it closes it, Transparency lets its share through.
+	/// A shadowed light at the centre of the voxel (0..4, 8..12, 0..4) with one part round it (studio-automation
+	/// 3d-light/lane-voxel-spread and lane-voxel-parts): a block in the next voxel along -X takes the light off the voxels
+	/// behind it, one along +X (with the light's voxel the light's source) nothing; a part takes off the share of the voxel's
+	/// cross-section it covers, however thin it is, by 1 - Transparency.
 	#[test]
 	fn a_shadowed_lights_voxels_keep_what_the_parts_let_past() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -776,19 +752,19 @@ mod tests {
 		assert!(under(IVec3::new(0, 0, 0)) < 0.05);
 		let beside = under(IVec3::new(-1, 0, 0));
 		assert!(beside > 0.2 && beside < 0.8, "{beside}");
-		// a plate 0.4 thick across the voxel closes it; a 1-stud cube, a sixteenth of its cross-section, dims it by
-		// (1/16 / 0.5)^2.5 and a 2-stud one, a quarter of it, by (1/4 / 0.5)^2.5 (lightgrid::covered_through); Transparency 0.5 half of it
+		// a plate 0.4 thick across the voxel closes it; a 1-stud cube takes a sixteenth of its cross-section and a 2-stud one a
+		// quarter; Transparency 0.5 half of it
 		assert!(kept(Vec3::new(2.0, 6.0, 2.0), Vec3::new(4.0, 0.4, 4.0), 0.0, IVec3::new(0, 0, 0)) < 0.05);
 		let cube = kept(Vec3::new(2.0, 6.0, 2.0), Vec3::ONE, 0.0, IVec3::new(0, 0, 0));
-		assert!((cube - (1.0 - 0.125f32.powf(2.5))).abs() < 0.01, "{cube}");
+		assert!((cube - 15.0 / 16.0).abs() < 0.01, "{cube}");
 		let quarter = kept(Vec3::new(2.0, 6.0, 2.0), Vec3::splat(2.0), 0.0, IVec3::new(0, 0, 0));
-		assert!((quarter - (1.0 - 0.5f32.powf(2.5))).abs() < 0.01, "{quarter}");
+		assert!((quarter - 0.75).abs() < 0.01, "{quarter}");
 		let half = kept(Vec3::new(2.0, 6.0, 2.0), block, 0.5, IVec3::new(0, 0, 0));
 		assert!((half - 0.5).abs() < 0.01, "{half}");
 	}
 
-	/// A plate across the layer holding the light closes that layer to light going up or down through it, not to light going
-	/// along it ([`axis_visibility`]).
+	/// A plate across the layer holding the light closes that layer to light going up or down through it; light going along it
+	/// loses only what the plate's edge covers of each voxel.
 	#[test]
 	fn a_plate_closes_its_layer_only_across() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -802,47 +778,47 @@ mod tests {
 			let p = at - IVec3::new(x, y, z);
 			seen.bytes[first as usize + (p.x + nx * (p.z + nz * p.y)) as usize] as f32 / 255.0
 		};
-		// a ceiling plate in the light's own layer (8..12): three voxels along -X under it, the light all there
-		let along = kept(11.6, IVec3::new(-3, 2, 0));
-		assert!(along > 0.9, "{along}");
+		// a ceiling plate in the light's own layer (8..12): along -X under it a tenth goes in each voxel
+		for (voxel, share) in [(-1, 0.9), (-2, 0.8), (-3, 0.7)] {
+			let along = kept(11.6, IVec3::new(voxel, 2, 0));
+			assert!((along - share).abs() < 0.01, "{voxel}: {along}");
+		}
 		// a floor plate in the layer under the light's (4..8): nothing under it, below the light or three voxels off
 		assert!(kept(6.0, IVec3::new(0, 0, 0)) < 0.05);
 		assert!(kept(6.0, IVec3::new(-3, 0, 0)) < 0.05);
 	}
 
-	/// The voxel a block fills keeps half the light reaching it and half what the block lets past, the voxels behind
-	/// only what it lets past: a block level with the light along -X (the scene board's Soft cases: a lamp in a room
-	/// under its ceiling, a shelf beside a lamp, which left their voxels dark).
+	/// The voxel a block fills keeps what the block lets past, as the voxels behind it do: a block level with the light along
+	/// -X (studio-automation 3d-light/lane-voxel-spread: two blocks of Transparency 0.5 in a row let nothing past, each taking
+	/// half of the lamp's light off, not half of what reaches it).
 	#[test]
-	fn a_parts_own_voxel_keeps_half_the_light_reaching_it() {
+	fn a_parts_own_voxel_keeps_what_the_part_lets_past() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		let light = Vec3::new(2.0, 10.0, 2.0);
-		let kept = |transparency: f32, at: IVec3| -> f32 {
+		let kept = |blocks: i32, transparency: f32, at: IVec3| -> f32 {
 			let mut model = ModelBuilder::new("Visibility");
-			model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(-2.0, 10.0, 2.0)), size: Vec3::splat(4.0), transparency, ..Default::default() });
+			for block in 0..blocks {
+				let centre = Vec3::new(-2.0 - 4.0 * block as f32, 10.0, 2.0);
+				model.part(&PartSpec { cframe: glam::Affine3A::from_translation(centre), size: Vec3::splat(4.0), transparency, ..Default::default() });
+			}
 			let scene = crate::scene::extract::extract(&model.into_document());
 			let seen = visibility(&LocalFillers::new(&scene), std::iter::once(Some((light, 16.0)))).expect("one light");
 			let [x, y, z, first, nx, _, nz, _] = seen.table[0];
 			let p = at - IVec3::new(x, y, z);
 			seen.bytes[first as usize + (p.x + nx * (p.z + nz * p.y)) as usize] as f32 / 255.0
 		};
-		// the block's voxel: half of the whole light that reaches it; the one behind it dark
-		let own = kept(0.0, IVec3::new(-1, 2, 0));
-		assert!((own - 0.5).abs() < 0.01, "{own}");
-		assert!(kept(0.0, IVec3::new(-2, 2, 0)) < 0.05);
-		// at Transparency 0.5 its voxel keeps three quarters, the one behind half
-		let own = kept(0.5, IVec3::new(-1, 2, 0));
-		assert!((own - 0.75).abs() < 0.01, "{own}");
-		let behind = kept(0.5, IVec3::new(-2, 2, 0));
-		assert!((behind - 0.5).abs() < 0.01, "{behind}");
+		for (blocks, transparency, own, next, behind) in [(1, 0.0, 0.0, 0.0, 0.0), (1, 0.5, 0.5, 0.5, 0.5), (2, 0.5, 0.5, 0.0, 0.0), (2, 0.75, 0.75, 0.5, 0.5)] {
+			for (voxel, share) in [(-1, own), (-2, next), (-3, behind)] {
+				let kept = kept(blocks, transparency, IVec3::new(voxel, 2, 0));
+				assert!((kept - share).abs() < 0.01, "{blocks} of Transparency {transparency}, voxel {voxel}: {kept}");
+			}
+		}
 	}
 
-	/// The voxel holding a 1-stud wall keeps the light reaching it on what lies before the wall and half the wall's own
-	/// room, the rest behind it dark: at the near side of its voxel an eighth, at the far side seven eighths; a part level
-	/// with the light along Z keeps its voxel's share beside it (fixtures/lighting-style.luau "visibility" i-wall1 in
-	/// Studio 0.750: the floor behind a 1-stud wall at the near side of its voxel lit when the voxel kept half).
+	/// The voxel holding a wall keeps none of the light going through it wherever in the voxel the wall stands (studio-automation
+	/// 3d-light/lane-voxel-parts: 0.6-stud walls at four places in theirs), and a part beside the light's way its share.
 	#[test]
-	fn a_walls_voxel_keeps_the_light_before_it() {
+	fn a_wall_closes_its_voxel_wherever_it_stands_in_it() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		let light = Vec3::new(2.0, 10.0, 2.0);
 		let kept = |centre: Vec3, size: Vec3, at: IVec3| -> f32 {
@@ -856,23 +832,21 @@ mod tests {
 		};
 		let wall = Vec3::new(1.0, 16.0, 40.0);
 		// in the voxel (8..12, 8..12, 0..4) two along +X from the light's, whole light reaching it
-		let near = kept(Vec3::new(8.5, 8.0, 2.0), wall, IVec3::new(2, 2, 0));
-		assert!((near - 0.125).abs() < 0.01, "{near}");
-		let far = kept(Vec3::new(11.5, 8.0, 2.0), wall, IVec3::new(2, 2, 0));
-		assert!((far - 0.875).abs() < 0.01, "{far}");
-		// the voxels past it dark
-		assert!(kept(Vec3::new(8.5, 8.0, 2.0), wall, IVec3::new(3, 2, 0)) < 0.05);
-		// a block filling the voxel along X but 2 studs of it along Z, the light level with it there: the half of the
-		// voxel beside it lit and half its own room
+		for x in [8.5, 9.4, 10.6, 11.5] {
+			for voxel in [2, 3] {
+				let kept = kept(Vec3::new(x, 8.0, 2.0), wall, IVec3::new(voxel, 2, 0));
+				assert_eq!(kept, 0.0, "wall at {x}, voxel {voxel}");
+			}
+		}
+		// a block filling the voxel along X but 2 studs of it along Z: half the light goes past beside it
 		let beside = kept(Vec3::new(10.0, 8.0, 2.0), Vec3::new(4.0, 16.0, 2.0), IVec3::new(2, 2, 0));
-		assert!((beside - 0.75).abs() < 0.01, "{beside}");
+		assert!((beside - 0.5).abs() < 0.01, "{beside}");
 	}
 
-	/// A second part in a voxel gives back none of the light another one shades there, and the parts' order changes
-	/// nothing: a 1-stud wall at the near side of its voxel keeps an eighth with a small block behind it or a floor
-	/// reaching into its layer, and a block filling the voxel keeps half with a small block in it, whichever comes first.
+	/// What the parts in a voxel cover adds up, to all of it at most, though one stands behind the other (studio-automation
+	/// 3d-light/lane-voxel-parts: pairs of half blocks), and the parts' order changes nothing.
 	#[test]
-	fn a_second_part_gives_back_no_light_whatever_the_order() {
+	fn two_parts_in_a_voxel_add_up_whatever_the_order() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		let light = Vec3::new(2.0, 10.0, 2.0);
 		let kept = |parts: &[(Vec3, Vec3)]| -> f32 {
@@ -890,8 +864,8 @@ mod tests {
 		let wall = (Vec3::new(8.5, 8.0, 2.0), Vec3::new(1.0, 16.0, 40.0));
 		let behind = (Vec3::new(11.5, 10.0, 0.5), Vec3::ONE);
 		let floor = (Vec3::new(10.0, 8.5, 2.0), Vec3::new(40.0, 1.0, 40.0));
-		let block = (Vec3::new(10.0, 10.0, 2.0), Vec3::splat(4.0));
-		for (parts, share, name) in [([wall, behind], 0.125, "a wall and a block behind it"), ([wall, floor], 0.125, "a wall and a floor"), ([block, behind], 0.5, "a filling block and a small one"), ([block, wall], 0.125, "a filling block and a wall")] {
+		let half = (Vec3::new(9.0, 10.0, 1.0), Vec3::new(2.0, 4.0, 2.0));
+		for (parts, share, name) in [([wall, behind], 0.0, "a wall and a block behind it"), ([half, behind], 0.4375, "half a block and a small one behind it"), ([half, floor], 0.25, "half a block and a floor"), ([wall, floor], 0.0, "a wall and a floor")] {
 			let [a, b] = parts;
 			let (one, other) = (kept(&[a, b]), kept(&[b, a]));
 			assert!((one - share).abs() < 0.01, "{name}: {one}");
@@ -905,51 +879,48 @@ mod tests {
 	}
 
 	/// Outward band-ordered [`propagate`] must match the sorted-order reference byte-for-byte over varied box
-	/// sizes, source placements (interior, corners, faces) and transmission edge cases.
+	/// sizes, lights in the box, on a voxel's faces and outside it, and voxels covered in part, in full and not at all.
 	#[test]
 	fn propagate_outward_matches_sorted_reference_exact() {
-		fn reference_propagate(through: &[f32], axes: Option<&[Vec<f32>; 3]>, lit: &[f32], first: IVec3, [nx, ny, nz]: [usize; 3], source: IVec3) -> Vec<u8> {
+		fn reference_propagate(cover: &[Vec<f32>; 3], first: IVec3, [nx, ny, nz]: [usize; 3], light: Vec3) -> Vec<u8> {
 			let index = |p: IVec3| (p.x - first.x) as usize + nx * ((p.z - first.z) as usize + nz * (p.y - first.y) as usize);
-			let pass = |axis: usize, v: usize| axes.map_or(through[v], |axes| axes[axis][v]);
-			let middle = source.as_vec3() + 0.5;
-			let outside = |p: IVec3| (source - p).max(IVec3::ZERO) + (p - source - 1).max(IVec3::ZERO);
-			let mut order: Vec<(u32, u32)> = Vec::with_capacity(nx * ny * nz);
-			for y in 0..ny {
-				for z in 0..nz {
-					for x in 0..nx {
-						let p = first + IVec3::new(x as i32, y as i32, z as i32);
-						let o = outside(p);
-						order.push(((o.x + o.y + o.z) as u32, index(p) as u32));
+			let light = light * 0.25;
+			let source = light.floor().as_ivec3();
+			let mut order: Vec<(i32, IVec3)> = Vec::with_capacity(nx * ny * nz);
+			for y in 0..ny as i32 {
+				for z in 0..nz as i32 {
+					for x in 0..nx as i32 {
+						let p = first + IVec3::new(x, y, z);
+						let outside = (source - p).max(IVec3::ZERO) + (p - source - 1).max(IVec3::ZERO);
+						order.push((outside.element_sum(), p));
 					}
 				}
 			}
-			order.sort_unstable();
-			let mut seen = vec![1.0f32; nx * ny * nz];
+			order.sort_by_key(|&(steps, _)| steps);
 			let mut kept = vec![1.0f32; nx * ny * nz];
-			for &(steps, voxel) in &order {
+			for &(steps, p) in &order {
 				if steps == 0 {
 					continue;
 				}
-				let voxel = voxel as usize;
-				let p = first + IVec3::new((voxel % nx) as i32, (voxel / (nx * nz)) as i32, ((voxel / nx) % nz) as i32);
-				let step = IVec3::select(p.cmpgt(source + 1), IVec3::splat(-1), IVec3::select(p.cmplt(source), IVec3::ONE, IVec3::ZERO));
-				let (mut keep, mut passed, mut total) = (0.0f32, 0.0f32, 0.0f32);
+				let (mut sum, mut total) = (0.0f32, 0.0f32);
 				for axis in 0..3 {
-					if step[axis] != 0 {
-						let weight = (p[axis] as f32 - middle[axis]).abs();
-						let mut nearer = p;
-						nearer[axis] += step[axis];
-						let arriving = weight * seen[index(nearer)];
-						let through = pass(axis, voxel);
-						keep += arriving * (lit[voxel] + (1.0 - lit[voxel]) * through);
-						passed += arriving * through;
-						total += weight;
-					}
+					// the neighbour one nearer along the axis, and the face its light is weighed at
+					let (step, face) = if p[axis] < source[axis] {
+						(1, p[axis])
+					} else if p[axis] > source[axis] + 1 {
+						(-1, p[axis] - 1)
+					} else {
+						continue;
+					};
+					let weight = (face as f32 - light[axis]).powi(2).max(1e-6);
+					let mut nearer = p;
+					nearer[axis] += step;
+					sum += weight * (kept[index(nearer)] - cover[axis][index(p)]).max(0.0);
+					total += weight;
 				}
-				seen[voxel] = passed / total;
-				kept[voxel] = keep / total;
+				kept[index(p)] = sum / total;
 			}
-			kept.iter().map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
+			kept.iter().map(|value| (value * 255.0).round() as u8).collect()
 		}
 
 		let mut seed = 0x517c_c1b7u32;
@@ -959,31 +930,28 @@ mod tests {
 			seed ^= seed << 5;
 			seed as f32 / u32::MAX as f32
 		};
-		for &(first, dims, source) in &[
-			(IVec3::new(-6, -4, -5), [13, 11, 12], IVec3::new(0, 1, -1)),
-			(IVec3::new(100, -50, 200), [8, 6, 9], IVec3::new(100, -50, 200)),
-			(IVec3::new(10, 20, 30), [7, 5, 6], IVec3::new(15, 23, 34)),
-			(IVec3::new(0, 0, 0), [2, 2, 2], IVec3::new(0, 0, 0)),
-			(IVec3::new(-3, -3, -3), [1, 1, 1], IVec3::new(-3, -3, -3)),
-			(IVec3::new(-2, -2, -2), [5, 5, 5], IVec3::new(-3, -2, 2)),
+		for &(first, dims, light) in &[
+			(IVec3::new(-6, -4, -5), [13, 11, 12], Vec3::new(2.0, 5.0, -3.5)),
+			(IVec3::new(100, -50, 200), [8, 6, 9], Vec3::new(400.0, -200.0, 800.0)),
+			(IVec3::new(10, 20, 30), [7, 5, 6], Vec3::new(63.9, 94.0, 136.1)),
+			(IVec3::new(0, 0, 0), [2, 2, 2], Vec3::splat(1.0)),
+			(IVec3::new(-3, -3, -3), [1, 1, 1], Vec3::splat(-10.0)),
+			(IVec3::new(-2, -2, -2), [5, 5, 5], Vec3::new(-11.0, -7.0, 9.0)),
 		] {
 			let count = dims[0] * dims[1] * dims[2];
-			let through: Vec<f32> = (0..count)
-				.map(|i| match i % 7 {
-					0 => 1.0,
-					1 => 0.0,
-					2 => f32::MIN_POSITIVE,
-					_ => rand(),
-				})
-				.collect();
-			let lit: Vec<f32> = (0..count).map(|i| if i % 3 == 0 { 0.5 } else { rand() }).collect();
-			let fast = propagate(&through, None, &lit, first, dims, source);
-			let expected = reference_propagate(&through, None, &lit, first, dims, source);
-			assert_eq!(fast, expected, "first={first} dims={dims:?} source={source}");
-			let axes: [Vec<f32>; 3] = std::array::from_fn(|_| (0..count).map(|_| rand()).collect());
-			let fast = propagate(&through, Some(&axes), &lit, first, dims, source);
-			let expected = reference_propagate(&through, Some(&axes), &lit, first, dims, source);
-			assert_eq!(fast, expected, "per axis: first={first} dims={dims:?} source={source}");
+			for thin in [false, true] {
+				let cover: [Vec<f32>; 3] = std::array::from_fn(|axis| {
+					(0..count)
+						.map(|i| match (i + axis) % 7 {
+							0 => 1.0,
+							1 | 2 => 0.0,
+							_ => rand() * if thin { 0.1 } else { 1.0 },
+						})
+						.collect()
+				});
+				let fast = propagate(&cover, first, dims, light);
+				assert_eq!(fast, reference_propagate(&cover, first, dims, light), "first={first} dims={dims:?} light={light}");
+			}
 		}
 	}
 }
