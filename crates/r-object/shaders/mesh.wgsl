@@ -886,7 +886,9 @@ fn decal_left_out(input: VertexOutput, instance: Instance, coordinates: Material
 	}
 	if (!coordinates.mesh_uv_decal) {
 		let part_normal = normalize((instance.part_inverse * vec4<f32>(normalize(input.world_normal), 0.0)).xyz);
-		let outside = (flags & TEX_DECAL_TILED) == 0u && (any(coordinates.decal_uv < vec2<f32>(0.0)) || any(coordinates.decal_uv > vec2<f32>(1.0)));
+		// The part's own box face ends the decal itself: a pixel its edge crosses still takes the image where its middle lies
+		// past the face, as the client's does (decals/decal-grazing: the slanted sides of a face seen 0.5 studs above it)
+		let outside = (flags & TEX_DECAL_TILED) == 0u && instance.flags.w != UV_DECAL_LOCAL && (any(coordinates.decal_uv < vec2<f32>(0.0)) || any(coordinates.decal_uv > vec2<f32>(1.0)));
 		var turned_away = dot(part_normal, FACE_NORMAL[face]) <= 1e-3;
 		if ((flags & TEX_DECAL_DOMINANT) != 0u) {
 			let surface_normal = select(normalize(input.world_normal), (instance.normal_matrix * vec4<f32>(input.object_normal, 0.0)).xyz, coordinates.bind_pose);
