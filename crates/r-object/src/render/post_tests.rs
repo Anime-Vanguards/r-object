@@ -160,17 +160,21 @@ fn supersampling_keeps_the_wall_in_the_way_of_sun_rays() {
 	let mut scene = crate::scene::extract::extract(&model.into_document());
 	scene.environment = Environment { effects: vec![PostEffect::SunRays { intensity: 0.1, spread: 1.0 }], ..black_sky(&post) };
 	let target = super::environment::sun_direction(scene.environment.clock_time, scene.environment.geographic_latitude).to_array();
-	let green = |supersample| {
+	let green = |width, height, supersample| {
 		let camera = CameraSpec::LookAt { eye: [0.0; 3], target, fov: 60.0 };
-		let view = ViewRequest { width: 192, height: 108, supersample, camera, background: Background::Sky, bloom: false, ..Default::default() };
+		let view = ViewRequest { width, height, supersample, camera, background: Background::Sky, bloom: false, ..Default::default() };
 		let image = post.renderer.render(&scene, &[view]).expect("a render").0.remove(0).rgba;
-		[48usize, 144].map(|x| image[(54 * 192 + x) * 4 + 1])
+		[width / 4, 3 * width / 4].map(|x| image[((height / 2 * width + x) * 4 + 1) as usize])
 	};
-	let [sky, wall] = green(1);
-	assert!(sky.saturating_sub(wall) > 50, "sky {sky}, wall {wall}");
-	for scale in 2..=4 {
-		let [open, blocked] = green(scale);
-		assert!(open.abs_diff(sky) <= 2 && blocked.abs_diff(wall) <= 2, "{scale}x: {open}, {blocked} vs {sky}, {wall}");
+	// The odd view at 2x and 4x can reuse the 190 x 110 view's depth at 1x and 2x.
+	// Its split column shares a mask texel with a fully open column.
+	for (width, height) in [(192, 108), (190, 110), (95, 55)] {
+		let [sky, wall] = green(width, height, 1);
+		assert!(sky.saturating_sub(wall) > 50, "{width}x{height}: sky {sky}, wall {wall}");
+		for scale in 2..=4 {
+			let [open, blocked] = green(width, height, scale);
+			assert!(open.abs_diff(sky) <= 2 && blocked.abs_diff(wall) <= 2, "{width}x{height} at {scale}x: {open}, {blocked} vs {sky}, {wall}");
+		}
 	}
 }
 
