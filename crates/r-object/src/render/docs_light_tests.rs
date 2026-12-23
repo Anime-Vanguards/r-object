@@ -448,7 +448,7 @@ fn the_greatest_blur_takes_priority() {
 	// reference/engine/classes/BlurEffect: "Only one **BlurEffect** can be applied at once (the instance with the greatest
 	// `Class.BlurEffect.Size|Size` takes priority)."
 	use crate::scene::environment::PostEffect::Blur;
-	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), 720);
+	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), (1280, 720));
 	assert_eq!(of(&[8.0, 30.0, 12.0]), of(&[30.0]));
 	assert_ne!(of(&[8.0, 30.0, 12.0]), of(&[12.0]));
 }

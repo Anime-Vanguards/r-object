@@ -242,6 +242,8 @@ mod recorded_mirror_tests;
 #[cfg(test)]
 mod recorded_mixed_lights_tests;
 #[cfg(test)]
+mod recorded_blur_tests;
+#[cfg(test)]
 mod recorded_post_tests;
 #[cfg(test)]
 mod recorded_sky_tests;
@@ -9792,7 +9794,7 @@ impl Renderer {
 		// SunRays added to the radiance (over the sky only: not on flat or transparent backgrounds); a
 		// graphics quality level below 16 draws no DepthOfField and no SunRays, Blur at every level
 		let depth_of_field = post::depth_of_field(&environment.effects).filter(|_| quality.sun_rays_depth_of_field);
-		let blur = post::blur(&environment.effects, height).map(|blur| post::Blur { sigma: blur.sigma * render_height as f32 / height as f32, reach: blur.reach * render_height as f32 / height as f32, ..blur });
+		let blur = post::blur(&environment.effects, (width, height));
 		let sun_rays = post::sun_rays(&environment.effects).filter(|_| request.background == Background::Sky && quality.sun_rays_depth_of_field).and_then(|rays| {
 			let view_proj = camera.view_projection(width as f32 / height as f32);
 			let sun = environment::sun_direction(environment.clock_time, environment.geographic_latitude);
