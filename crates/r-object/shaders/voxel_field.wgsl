@@ -37,6 +37,21 @@ fn kept(box: Seen, voxel: vec3<i32>) -> f32 {
 	return f32((visibility[byte / 4u] >> ((byte % 4u) * 8u)) & 255u) / 255.0;
 }
 
+// The voxel whose kept share the blur of `voxel` takes for the neighbour `at` cells from it (the light itself is the
+// neighbour's own). Roblox keeps the voxels in chunks of 32 x 16 x 32: past the lower side of its chunk a voxel takes the
+// share it has itself in the neighbour's place along that axis, past the upper side the neighbour's, and past more than one
+// side at once its own along each of them. (studio-automation 3d-light/lane-voxel-spread, lamps and 4-stud blocks at a
+// border across X, one across Y and one across X and Z: the light lost on the floor off by 0.0028 to 0.0035 of the lamp's,
+// as away from the borders; 0.0044 with the neighbour's share past an upper side and a second one.)
+fn shares_of(voxel: vec3<i32>, at: vec3<i32>) -> vec3<i32> {
+	const CHUNK = vec3<u32>(5u, 4u, 5u);
+	let own = voxel >> CHUNK;
+	let other = (voxel + at) >> CHUNK;
+	let crossed = vec3<i32>(own != other);
+	let several = crossed.x + crossed.y + crossed.z > 1;
+	return voxel + select(at, vec3<i32>(0), (other < own) | ((other > own) & vec3<bool>(several)));
+}
+
 @compute @workgroup_size(64)
 fn bake(@builtin(global_invocation_id) id: vec3<u32>) {
 	let index = id.x;
@@ -77,7 +92,7 @@ fn bake(@builtin(global_invocation_id) id: vec3<u32>) {
 				for (var i = -1; i <= 1; i++) {
 					let value = voxel_inject(light, kind, centre + vec3<f32>(f32(i), f32(j), f32(k)) * 4.0);
 					if (box.origin.w >= 0 && value > 0.0) {
-						sum += value * kept(box, voxel + vec3<i32>(i, j, k));
+						sum += value * kept(box, shares_of(voxel, vec3<i32>(i, j, k)));
 					} else {
 						sum += value;
 					}
