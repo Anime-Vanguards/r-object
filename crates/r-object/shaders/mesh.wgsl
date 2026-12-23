@@ -1836,24 +1836,16 @@ fn fs_ball_outline(input: VertexOutput, @builtin(front_facing) front_facing: boo
 	return output;
 }
 
-// Glass shows the opaque scene through it, moved against its normal: sampled at P - k cos^p(θ) n⊥,
-// n⊥ the shading normal's part across the view's axis and θ its angle to that axis, at the glass's
-// depth (glass-refraction-law: Balls 3, 6 and 12 studs across magnify what is behind them alike
-// whatever their size, distance and how far behind the background is; p = 0.25). The push grows
-// with opacity and levels off: k = 0.9 (1 - T)^0.72 (GLASS_REFRACTION, GLASS_REFRACTION_POWER), from
-// the scene board's Glass balls before red and blue stripes, recorded with our own automation tool
-// (Studio 0.751.0.7511587, two takes each): a fixed k matches each best at 0.7 (T 0.3), 0.5 (T 0.6) and
-// 0.1-0.2 (T 0.9), where k = 1.7 (1 - T), fitted before on balls at T 0.6-0.8 from captures no
-// longer an allowed source, gave 1.19, 0.68 and 0.17. Checked on the board's 30 glass fuzz scenes (balls,
-// blocks and cylinders turned and at other sizes): pixels past the board's floor 2.76 -> 2.34 %, 18
-// better and 1 worse, fuzz-11 matching. Panes turned 15, 35 and 55 degrees shift it by that times the sine of the
-// turn; an inside-out sphere mesh draws its far half, whose inward normals shrink it). Off the view's
-// axis GLASS_OFF_AXIS of what taking n⊥ across the direction to the camera adds on the screen is added,
-// each screen coordinate times 1 - |x|³ of the pixel's own place x on that axis (glass-client "offaxis":
-// 3-stud panes facing the camera 5-15 studs aside and 4.5-9 up or down from 30 studs move the stripes
-// behind them outward, 4.4 / 6.3 / 2.4 px at 0.31 / 0.62 / 0.94 of the screen's half-width at T 0.6,
-// 3.9 / 3.3 px at 0.41 / 0.83 of its half-height, as (1 - T); glass-refraction-law pane-offaxis 4.4 px in
-// Studio, r-object 0 before, 4.75 now). Below graphics quality level 16 nothing moves. Past
+// Glass shows the opaque scene through it, bent. Up to Transparency 1 the pixel shows what lies GLASS_DEPTH studs past the
+// surface along the view's ray, the ray first turned against the normal: the point P + GLASS_DEPTH (v - b (n + (n·v) v)), v the ray's
+// direction from the camera and n + (n·v) v the shading normal's part across it, projected onto the screen. How far it turns goes by the
+// Transparency, b = GLASS_BEND (1 - T'²), and the Glass clears towards its silhouette: T' = mix(T, 1, GLASS_RIM (1 - n·v)²). Each screen
+// coordinate of the move is then taken times 1 - |x|³ of the pixel's own place x (-1 to 1) on that axis (glass-client "offaxis": 3-stud panes
+// facing the camera 5 to 15 studs aside). The depth being fixed, a near pane moves more on the screen than a far one, in the measure the
+// recordings show from 7 to 23 studs. (Studio-automation, sim-53d9d2c: the four numbers are the closest of a scan over 38 scene board cases with
+// Glass at T 0.19 to 0.99, Balls, Blocks and Cylinders. Against the law before it, a push of 0.81 (1 - T²) (z / 10)^0.35 cos^0.25 studs at the
+// Glass's own depth z, 50 of the 58 board pictures it changes come closer and 7 go further, their mean error 12.1 -> 7.5 levels where the two
+// differ; among the 47 cases the scan did not use, 20 closer and 4 further, 10.9 -> 7.1.) Below graphics quality level 16 nothing moves. Past
 // Transparency 1 (a Highlight keeps such Glass drawn, scene::extract) it pushes what is behind
 // outward, k = -2.36 (T - 1) min(1 + 0.32 (T - 1), sqrt(1 + 0.95 (T - 1))), p = 0.3 + 0.3 (T - 1)
 // up to T 4 and 0.15 more per unit of T beyond, at most 3.5, θ then the normal's angle to the
@@ -1876,14 +1868,9 @@ fn fs_ball_outline(input: VertexOutput, @builtin(front_facing) front_facing: boo
 // nearer than the far half where its samples pushed down land). Transparent parts, particles, beams
 // and other Glass behind it do not show (glass-compose: each hidden on the half behind the pane, an
 // opaque Neon block seen whole), so it replaces what is behind it.
-// Up to Transparency 1 the push is now k = 0.81 (1 - T²) (z / 10)^0.35, z the view depth of the Glass in studs, in place of the
-// 0.9 (1 - T)^0.72 above, and GLASS_OFF_AXIS 0.97 in place of 0.82. What is seen through flat panes 12 to 14 studs off sat up to 1.5 px
-// too near the middle and the push was too strong at 5 to 8. Fitted on 11 scene board cases (glass/Glass-Block-* and -Ball-*, cross/neon-behind-
-// glass-t*, composite/shop-day and room-outside-day, color/Glass-transparency-0.5; studio-automation sim-53d9d2c): 0.855 of the mean error,
-// none over 1.011 times. With a power of 1 - T in place of 1 - T² no setting kept all of them within 5 %. Checked on 123 other cases: 38
-// closer, 8 further.
-const GLASS_REFRACTION: f32 = 0.81;
-const GLASS_REFRACTION_DEPTH: f32 = 0.35;
+const GLASS_DEPTH: f32 = 4.5;
+const GLASS_BEND: f32 = 0.25;
+const GLASS_RIM: f32 = 0.8;
 // What is close behind the Glass moves less: the push grows with the gap between the Glass and what it samples there, whole from this many
 // studs on (coplanar/decal-under-flush-Glass, a block 0.2 studs behind a pane's face, shows about a quarter of it, and a Neon block 1 stud inside a
 // Glass ball most of it). The gap at the pixel's own place is the wrong one: the floor a pane stands on would hold back the push above it.
@@ -1891,7 +1878,6 @@ const GLASS_REFRACTION_DEPTH: f32 = 0.35;
 // Studio in Edit mode), 0.85 and 0.94 at 0.85 (cross/neon-behind-glass-t0.3, -t0.7), all of it from 1.2. Of ramps to 0.8, 1.0, 1.1 and 1.2 studs the one to
 // 1.0 is the closest on six scene board cases (studio-automation sim-53d9d2c): 17.5, 15.2, 15.4 and 16.1 % of their pixels past the recordings' spread, summed.
 const GLASS_REFRACTION_GAP: f32 = 1.0;
-const GLASS_REFRACTION_FALLOFF: f32 = 0.25;
 const GLASS_PAST: f32 = 2.36;
 const GLASS_PAST_LOW_GROWTH: f32 = 0.32;
 const GLASS_PAST_GROWTH: f32 = 0.95;
@@ -1902,7 +1888,6 @@ const GLASS_PAST_FALLOFF: f32 = 0.15;
 const GLASS_PAST_FALLOFF_MAX: f32 = 3.5;
 const GLASS_REACH: f32 = 0.18;
 const GLASS_REACH_CENTRE: f32 = 0.25;
-const GLASS_OFF_AXIS: f32 = 0.97;
 
 // From T = 0.5 up Glass multiplies the radiance behind by mix(c, 1, 2T - 1) per channel, c its
 // colour (0..1 as stored), and adds no surface (material-glass: 5-stud panes over coloured stripes,
@@ -1996,35 +1981,31 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	let surface = shade_surface(input, front_facing, false, false);
 	// the view's axis: the w row of the view-projection
 	let forward = normalize(vec3<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w));
-	let across = glass_normal - forward * dot(glass_normal, forward);
 	let past = max(t - 1.0, 0.0);
 	// (frame.fog.w: how far behind its place an orthographic camera is drawn from)
 	let depth = max(abs(dot(input.world_position - frame.camera_position.xyz, forward)) - frame.fog.w, 0.1);
-	var strength = GLASS_REFRACTION * max(1.0 - t * t, 0.0) * pow(depth / 10.0, GLASS_REFRACTION_DEPTH);
-	var falloff = GLASS_REFRACTION_FALLOFF;
-	if (t > 1.0) {
-		// glass-highlight's law up to T 4, where the bubbles' meets it
-		strength = -GLASS_PAST * past * min(1.0 + GLASS_PAST_LOW_GROWTH * past, sqrt(1.0 + GLASS_PAST_GROWTH * past));
-		let low = GLASS_PAST_FALLOFF_FROM + GLASS_PAST_LOW_FALLOFF * min(past, GLASS_PAST_JOIN);
-		falloff = min(low + GLASS_PAST_FALLOFF * max(past - GLASS_PAST_JOIN, 0.0), GLASS_PAST_FALLOFF_MAX);
-	}
-	// past Transparency 1 the falloff follows n·v, the normal against the direction to the camera
-	let facing = select(abs(dot(glass_normal, forward)), glass_facing, t > 1.0);
-	let moved = frame.view_proj * vec4<f32>(input.world_position - across * (strength * pow(max(facing, 1e-4), falloff)), 1.0);
 	let size = vec2<f32>(textureDimensions(scene_color));
 	let own = input.clip.xy / size;
-	var uv = vec2<f32>(0.5, -0.5) * (moved.xy / max(moved.w, 1e-6)) + vec2<f32>(0.5);
+	// what the pixel shows, a point of the world, and how much of the way to it each screen coordinate goes
+	var seen = input.world_position;
+	var share = vec2<f32>(1.0);
 	if (t <= 1.0) {
-		// off the view's axis the push is partly across the direction to the camera: GLASS_OFF_AXIS of what
-		// that adds on the screen, each coordinate less towards the screen's edges by 1 - |x|³ of the pixel's
-		// own place x on that axis (-1 to 1)
-		let to_camera = normalize(frame.camera_position.xyz - input.world_position);
-		let across_view = glass_normal - to_camera * glass_facing;
-		let moved_view = frame.view_proj * vec4<f32>(input.world_position - across_view * (strength * pow(max(glass_facing, 1e-4), falloff)), 1.0);
-		let uv_view = vec2<f32>(0.5, -0.5) * (moved_view.xy / max(moved_view.w, 1e-6)) + vec2<f32>(0.5);
+		let ray = normalize(input.world_position - frame.camera_position.xyz);
+		let rim = 1.0 - saturate(glass_facing);
+		let clear = mix(t, 1.0, GLASS_RIM * rim * rim);
+		seen += GLASS_DEPTH * (ray - GLASS_BEND * (1.0 - clear * clear) * (glass_normal + ray * glass_facing));
 		let place = abs(own * 2.0 - vec2<f32>(1.0));
-		uv += (uv_view - uv) * GLASS_OFF_AXIS * (vec2<f32>(1.0) - place * place * place);
+		share -= place * place * place;
+	} else {
+		// glass-highlight's law up to T 4, where the bubbles' meets it; the falloff follows n·v, the normal against the direction to
+		// the camera
+		let strength = GLASS_PAST * past * min(1.0 + GLASS_PAST_LOW_GROWTH * past, sqrt(1.0 + GLASS_PAST_GROWTH * past));
+		let low = GLASS_PAST_FALLOFF_FROM + GLASS_PAST_LOW_FALLOFF * min(past, GLASS_PAST_JOIN);
+		let falloff = min(low + GLASS_PAST_FALLOFF * max(past - GLASS_PAST_JOIN, 0.0), GLASS_PAST_FALLOFF_MAX);
+		seen += (glass_normal - forward * dot(glass_normal, forward)) * (strength * pow(max(glass_facing, 1e-4), falloff));
 	}
+	let moved = frame.view_proj * vec4<f32>(seen, 1.0);
+	var uv = own + share * (vec2<f32>(0.5, -0.5) * (moved.xy / max(moved.w, 1e-6)) + vec2<f32>(0.5) - own);
 	// each screen coordinate that leaves the screen takes the pixel's own, the other kept; under the
 	// bubbles' law (past T 4) one on it is held within GLASS_REACH of the point a quarter of the way
 	// from the screen's centre to the pixel

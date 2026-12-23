@@ -70,7 +70,7 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 
 ## Glass
 
-- **Refraction:** Samples only the opaque scene buffer, offset by `P - k * cos^p(θ) * n⊥` (where `n⊥` is the view-plane component of the shading normal and `θ` is the angle to the view axis; `k` decreases as `Transparency` rises). Transparent parts, particles, and beams behind Glass do not refract through it.
+- **Refraction:** Samples only the opaque scene buffer, at the point 4.5 studs past the surface along the view ray, which is first turned against the shading normal by `0.25 * (1 - Transparency²)`. The turn fades towards the glass's silhouette, for what is less than 1 stud behind it, and towards the screen's edges. Transparent parts, particles, and beams behind Glass do not refract through it.
 - **Surface:** Composites tint, Fresnel sky reflection, and sun specular glint over the refracted background.
 - **Vertex colors and alpha:** A `MeshPart`'s vertex alpha scales its `Glass`'s opacity: at `Transparency` `T` and alpha `a` it draws as at `1 - (1 - T) * a`, and at alpha 0 the opaque scene behind it shows unchanged. Its vertex colors multiply the tint of what shows through, as stored.
   - At `Transparency` 0 such `Glass` is drawn with the opaque parts and has only its own last picture behind it. Studio settles near black where the color absorbs some of it, and otherwise keeps a level that depends on what was there before, which a still cannot know; `r-object` shows the sky at alpha 0.

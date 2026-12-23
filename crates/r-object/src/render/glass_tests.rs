@@ -196,27 +196,38 @@ fn glass_fades_into_the_fog() {
 	}
 }
 
-/// The farther a Glass pane, the more it pushes what is behind it: a pane turned 30 degrees before a black and white wall, drawn equally large
-/// from 8 and from 30 studs, moves the wall's edge (30 / 8)^0.35 = 1.59 times as far from 30. Before, as far from either.
-#[test]
-fn glass_pushes_what_is_behind_it_farther_from_afar() {
-	let bench = Bench::new("push-depth");
-	let size = 512u32;
+/// How far, in studs at the pane, a Glass pane turned by `turn` degrees moves the edge of a black and white wall behind it, seen from `distance`
+/// studs off so that 8 studs at the pane fill the picture's 1,024 pixels.
+fn pushed(bench: &Bench, turn: f32, transparency: f32, distance: f32) -> f32 {
+	let size = 1024u32;
 	let mut model = ModelBuilder::new("Pane");
 	for (side, color) in [(-1.0f32, [0u8; 3]), (1.0, [255; 3])] {
 		model.part(&PartSpec { name: "Half".into(), cframe: Affine3A::from_translation(Vec3::new(side * 20.0, 0.0, 6.0)), size: Vec3::new(40.0, 40.0, 0.5), color, material: SMOOTH_PLASTIC, cast_shadow: false, ..Default::default() });
 	}
-	model.part(&PartSpec { name: "Pane".into(), cframe: Affine3A::from_rotation_y(30f32.to_radians()), size: Vec3::new(6.0, 6.0, 0.2), color: [255, 255, 255], material: GLASS, transparency: 0.5, cast_shadow: false, ..Default::default() });
+	model.part(&PartSpec { name: "Pane".into(), cframe: Affine3A::from_rotation_y(turn.to_radians()), size: Vec3::new(6.0, 6.0, 0.2), color: [255, 255, 255], material: GLASS, transparency, cast_shadow: false, ..Default::default() });
 	let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
-	// the picture is 8 studs across at the pane, 64 px a stud; how far the edge is from the middle, where the wall has it
-	let pushed = |distance: f32| {
-		let image = bench.image(&scene, [0.0, 0.0, -distance], [0.0; 3], 2.0 * (4.0 / distance).atan().to_degrees(), size, size, None);
-		let white = (size / 2 - 96..size / 2 + 96).filter(|x| pixel(&image, size, *x, size / 2)[0] > 90.0).count();
-		(white as f32 - 96.0).abs()
-	};
-	let (near, far) = (pushed(8.0), pushed(30.0));
-	assert!(near > 8.0, "the pane moves the edge from 8 studs: {near} px");
-	assert!((1.4..1.8).contains(&(far / near)), "from 30 studs {far} px against {near} from 8");
+	let image = bench.image(&scene, [0.0, 0.0, -distance], [0.0; 3], 2.0 * (4.0 / distance).atan().to_degrees(), size, size, None);
+	let half = size / 8;
+	let white = (size / 2 - half..size / 2 + half).filter(|x| pixel(&image, size, *x, size / 2)[0] > 90.0).count();
+	(white as f32 - half as f32).abs() / (size / 8) as f32
+}
+
+/// Glass shows what lies 4.5 studs past it on the turned ray, so that a pane drawn equally large moves what is behind it by d / (d + 4.5) of a
+/// share from d studs off: 1.36 times as far from 30 studs as from 8. Before, (30 / 8)^0.35 = 1.59 times.
+#[test]
+fn glass_pushes_what_is_behind_it_farther_from_afar() {
+	let bench = Bench::new("push-depth");
+	let (near, far) = (pushed(&bench, 30.0, 0.5, 8.0), pushed(&bench, 30.0, 0.5, 30.0));
+	assert!((0.2..0.35).contains(&near), "the pane moves the edge from 8 studs: {near} studs");
+	assert!((1.28..1.44).contains(&(far / near)), "from 30 studs {far} studs against {near} from 8");
+}
+
+/// Glass clears towards its silhouette: a pane turned 75 degrees moves what is behind it less than one turned 45. Before, more.
+#[test]
+fn glass_clears_towards_its_rim() {
+	let bench = Bench::new("push-rim");
+	let (turned, steep) = (pushed(&bench, 45.0, 0.8, 20.0), pushed(&bench, 75.0, 0.8, 20.0));
+	assert!(steep > 0.1 && steep < 0.93 * turned, "turned 75 degrees {steep} studs, turned 45 {turned}");
 }
 
 /// What is close behind Glass moves less: a pane turned 30 degrees moves the edge of a black and white wall less the closer the wall, a wall
