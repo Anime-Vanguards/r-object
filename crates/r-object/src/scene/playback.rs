@@ -34,6 +34,9 @@ const EMISSION_STEP: f32 = 1.0 / 60.0;
 /// after a moment drawn a frame may come and still be drawn ([`drawn_through`]).
 const FRAME_SLACK: f32 = 1e-4;
 
+/// One unit in the last decimal place of a recorded event or key time.
+const KEY_SLACK: f32 = 1e-5;
+
 /// How far a Rate emitter's count must pass a whole particle before it emits one. A Roblox client
 /// emits a particle once its count is past a whole one, not on reaching it: on the sim's exact
 /// 60-frames-a-second clock Rate 60 emits from the second frame after it is switched on and Rate 30
@@ -740,7 +743,7 @@ pub fn between(a: &Affine3A, b: &Affine3A, alpha: f32) -> Affine3A {
 /// `time` itself when there is none. A recorded key at `time` held its value up to this update.
 pub fn update_before(frames: Option<&[f32]>, time: f32) -> f32 {
 	match frames {
-		Some(frames) => match frames.partition_point(|&frame| frame < time - 1e-5) {
+		Some(frames) => match frames.partition_point(|&frame| frame < time - KEY_SLACK) {
 			0 => time,
 			index => frames[index - 1],
 		},
@@ -749,69 +752,76 @@ pub fn update_before(frames: Option<&[f32]>, time: f32) -> f32 {
 	}
 }
 
+type Key<T> = (f32, T, Option<String>, Option<String>);
+
+enum KeySample<'a, T> {
+	Key(&'a T),
+	Between(&'a T, &'a T, f32),
+}
+
+/// A recording rounds times to five decimals. As in [`quantize`], a frame within one such unit
+/// of a key is that key, on either side. Use its value directly: even a tiny blend from a distant
+/// position can put a burst out of view. Leave the frame clock and the rest of each curve alone.
+fn sample_keys<'a, T>(keys: &'a [Key<T>], t: f32, cursor: Option<&mut usize>) -> Option<KeySample<'a, T>> {
+	let last = keys.last()?;
+	if t > last.0 {
+		return Some(KeySample::Key(&last.1));
+	}
+	let index = if let Some(cursor) = cursor {
+		while *cursor < keys.len() && keys[*cursor].0 < t {
+			*cursor += 1;
+		}
+		*cursor
+	} else if keys.len() >= 2 && keys[keys.len() - 2].0 < t {
+		keys.len() - 1
+	} else {
+		keys.partition_point(|key| key.0 < t)
+	};
+	if index == 0 {
+		return Some(KeySample::Key(&keys[0].1));
+	}
+	let (t0, a, ..) = &keys[index - 1];
+	let Some((t1, b, easing, direction)) = keys.get(index) else {
+		return Some(KeySample::Key(&last.1));
+	};
+	if t - t0 <= KEY_SLACK && t - t0 < t1 - t {
+		return Some(KeySample::Key(a));
+	}
+	if t1 - t <= KEY_SLACK {
+		return Some(KeySample::Key(b));
+	}
+	Some(KeySample::Between(a, b, ease((t - t0) / (t1 - t0), easing.as_deref(), direction.as_deref())))
+}
+
 /// A target's resolved motion: its keys as world transforms and its pose at rest.
 #[derive(Clone, Debug, PartialEq)]
 struct Track {
 	referent: Ref,
 	rest: Affine3A,
-	keys: Vec<(f32, Affine3A, Option<String>, Option<String>)>,
+	keys: Vec<Key<Affine3A>>,
 	/// [`Motion::physics_from`]
 	physics_from: Option<f32>,
 }
 
 impl Track {
-	/// The target's world CFrame at `t`: its first key before the first, its last after the last,
-	/// position lerped and rotation slerped between, eased by the later key; between equal keys
-	/// exactly that key.
 	fn pose(&self, t: f32) -> Affine3A {
-		let Some(first) = self.keys.first() else {
-			return self.rest;
-		};
-		if t <= first.0 {
-			return first.1;
-		}
-		let len = self.keys.len();
-		if t > self.keys[len - 1].0 {
-			return self.keys[len - 1].1;
-		}
-		let index = if len >= 2 && self.keys[len - 2].0 < t {
-			len - 1
-		} else {
-			self.keys.partition_point(|key| key.0 < t)
-		};
-		let ((t0, a, ..), (t1, b, easing, direction)) = (&self.keys[index - 1], &self.keys[index]);
-		// a key held (a recording leaves out the frames a part stood still in) stays put: a lerp of
-		// a key with itself lands a last bit off it at some moments, and the rotation rebuilt from
-		// its quaternion a little off the key's own (rock unions held still for a second shaded a
-		// few hundred pixels 1-6 levels differently from frame to frame, an edge pixel 171)
-		if a == b {
-			return *a;
-		}
-		let alpha = if t1 - t0 > 1e-6 { ease((t - t0) / (t1 - t0), easing.as_deref(), direction.as_deref()) } else { 1.0 };
-		between(a, b, alpha)
+		self.sample(t, None)
 	}
 
 	/// Like [`Track::pose`], advancing a monotonic key cursor in O(1) amortized across sorted `t`.
 	fn pose_cursor(&self, t: f32, cursor: &mut usize) -> Affine3A {
-		let Some(first) = self.keys.first() else {
-			return self.rest;
-		};
-		if t <= first.0 {
-			return first.1;
+		self.sample(t, Some(cursor))
+	}
+
+	fn sample(&self, t: f32, cursor: Option<&mut usize>) -> Affine3A {
+		match sample_keys(&self.keys, t, cursor) {
+			None => self.rest,
+			Some(KeySample::Key(pose)) => *pose,
+			// A held pose stays exact: even a lerp with itself or rebuilding the rotation from
+			// its quaternion can shift a still part enough to change its shading.
+			Some(KeySample::Between(a, b, _)) if a == b => *a,
+			Some(KeySample::Between(a, b, alpha)) => between(a, b, alpha),
 		}
-		while *cursor < self.keys.len() && self.keys[*cursor].0 < t {
-			*cursor += 1;
-		}
-		let index = *cursor;
-		if index >= self.keys.len() {
-			return self.keys[self.keys.len() - 1].1;
-		}
-		let ((t0, a, ..), (t1, b, easing, direction)) = (&self.keys[index - 1], &self.keys[index]);
-		if a == b {
-			return *a;
-		}
-		let alpha = if t1 - t0 > 1e-6 { ease((t - t0) / (t1 - t0), easing.as_deref(), direction.as_deref()) } else { 1.0 };
-		between(a, b, alpha)
 	}
 
 	/// What the motion does to everything under the target at `t` (its pose over its rest).
@@ -870,7 +880,7 @@ fn frame_times(frames: Option<&[f32]>, end: f32, prewarm: f32) -> Vec<f32> {
 /// The time an event happens: the first frame at or after it (events between frames wait for the
 /// next one, as a script's do). `frames` is sorted in ascending time order.
 fn quantize(frames: &[f32], time: f32) -> f32 {
-	let target = time - 1e-5;
+	let target = time - KEY_SLACK;
 	if let Some(&last) = frames.last() {
 		if last < target {
 			return time;
@@ -899,7 +909,7 @@ fn drawn_through(grid: &[f32], recorded: bool, time: f32) -> (usize, f32) {
 /// step it already governs (particle-emission emit-times, timescale-change: frozen particles are a
 /// frame younger than the frame they were frozen in).
 fn quantize_step(frames: &[f32], time: f32) -> f32 {
-	let index = frames.partition_point(|&frame| frame < time - 1e-5);
+	let index = frames.partition_point(|&frame| frame < time - KEY_SLACK);
 	if index < frames.len() { frames[index.saturating_sub(1)] } else { time }
 }
 
@@ -1273,7 +1283,7 @@ struct Channel {
 	events: Vec<(f32, Event)>,
 	keyframes: Option<std::sync::Arc<Tween>>,
 	/// Pre-sorted and pre-resolved keyframe entries (populated in [`Channel::finalize`]).
-	sorted_keyframes: Vec<(f32, serde_json::Value, Option<String>, Option<String>)>,
+	sorted_keyframes: Vec<Key<serde_json::Value>>,
 	/// Precomputed state immediately after each event in `events` (populated in [`Channel::finalize`]),
 	/// so [`Channel::at`] runs in O(log E) with bit-for-bit identical results.
 	states: Vec<(f32, ChannelState)>,
@@ -1397,7 +1407,7 @@ impl Channel {
 		self.events.sort_by(|a, b| a.0.total_cmp(&b.0));
 		let events = &self.events;
 		let current = |value: &Option<serde_json::Value>| value.clone().or_else(|| self.initial.clone());
-		let previous_frame = |t: f32| match grid.partition_point(|&frame| frame < t - 1e-5) {
+		let previous_frame = |t: f32| match grid.partition_point(|&frame| frame < t - KEY_SLACK) {
 			0 => t - EMISSION_STEP,
 			index => grid[index - 1],
 		};
@@ -1510,19 +1520,10 @@ impl Channel {
 	/// The property at `t`; None while nothing has changed it.
 	fn at(&self, t: f32) -> Option<serde_json::Value> {
 		if self.keyframes.is_some() {
-			let first = self.sorted_keyframes.first()?;
-			if t <= first.0 {
-				return Some(self.written(first.1.clone()));
-			}
-			let index = self.sorted_keyframes.partition_point(|key| key.0 < t);
-			if index >= self.sorted_keyframes.len() {
-				return Some(self.written(self.sorted_keyframes[self.sorted_keyframes.len() - 1].1.clone()));
-			}
-			let (t0, v0, _, _) = &self.sorted_keyframes[index - 1];
-			let (t1, v1, easing, direction) = &self.sorted_keyframes[index];
-			let span = t1 - t0;
-			let alpha = if span > 1e-6 { ease((t - t0) / span, easing.as_deref(), direction.as_deref()) } else { 1.0 };
-			return Some(self.interpolate(v0, v1, alpha));
+			return Some(match sample_keys(&self.sorted_keyframes, t, None)? {
+				KeySample::Key(value) => self.written(value.clone()),
+				KeySample::Between(a, b, alpha) => self.interpolate(a, b, alpha),
+			});
 		}
 		let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 		if index == 0 {
@@ -2195,7 +2196,7 @@ fn interned(name: &str) -> &'static str {
 }
 
 /// A motion key as its track holds it: its moment, the target's world CFrame then, its easing.
-fn track_key(motion: &Motion, rest: Affine3A, key: &MotionKey) -> Result<(f32, Affine3A, Option<String>, Option<String>)> {
+fn track_key(motion: &Motion, rest: Affine3A, key: &MotionKey) -> Result<Key<Affine3A>> {
 	let pose = if motion.relative { rest * affine(&key.cframe, Affine3A::IDENTITY)? } else { affine(&key.cframe, rest)? };
 	Ok((key.at, pose, key.easing.clone(), key.direction.clone()))
 }
@@ -4256,12 +4257,7 @@ impl Resolved<'_> {
 		let further = (1..).map(|index| last + index as f32 / FRAME_RATE).take_while(|&frame| frame <= end + 1.0 / FRAME_RATE);
 		let mut steps: Vec<(f32, serde_json::Value)> = Vec::new();
 		for frame in self.grid.iter().copied().filter(|&frame| frame >= 0.0).chain(further) {
-			let at = keyed.partition_point(|key| key.0 < frame - 2e-5);
-			let value = match keyed.get(at).filter(|key| key.0 <= frame + 2e-5) {
-				Some(key) => Some(key.1.clone()),
-				None => channel.at(frame),
-			};
-			if let Some(value) = value
+			if let Some(value) = channel.at(frame)
 				&& steps.last().is_none_or(|(_, before)| *before != value)
 			{
 				steps.push((frame, value));
@@ -6953,6 +6949,70 @@ mod tests {
 		resolved.apply_history(&document, &mut scene);
 		let alive = crate::render::particles::simulate(&scene.particles[0]).len();
 		assert!((390..=410).contains(&alive), "{alive}");
+	}
+
+	#[test]
+	fn bursts_sample_rounded_motion_and_size_keys_on_their_frame() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let plate = model.part(&PartSpec { name: "Plate".into(), ..Default::default() });
+		let base = model.part(&PartSpec { name: "Base".into(), ..Default::default() });
+		let tip = model.child(base, InstanceBuilder::new("Attachment").with_name("Tip"));
+		for parent in [plate, tip] {
+			model.child(parent, InstanceBuilder::new("ParticleEmitter").with_name("Burst").with_property("Rate", 0.0f32));
+		}
+		let mut document = model.into_document();
+		// Frames 7, 8 and 9 round up, down and exactly. Large jumps on either side expose even a small blend.
+		let times = [0.1, 0.11667, 0.13333, 0.15];
+		let positions = [250_000.0, 3.0, 7.0, 125_000.0];
+		let mut playback = Playback::default();
+		for target in ["Fx.Plate", "Fx.Base.Tip"] {
+			let keys = times.into_iter().zip(positions).map(|(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() }).collect();
+			playback.motion.push(Motion { target: target.into(), keys, ..Default::default() });
+			for &at in &times[1..] {
+				playback.actions.push(Action { at, target: format!("{target}.Burst"), emit: Some(Emit::Count(1)), ..Default::default() });
+			}
+		}
+		let keys = times.into_iter().zip([16, 2, 4, 32]).map(|(at, x)| TweenKey { at, value: serde_json::json!([x, 1, 1]), ..Default::default() }).collect();
+		playback.tweens.push(Tween { target: "Fx.Plate".into(), property: "Size".into(), keys, ..Default::default() });
+		let mut resolved = playback.resolve(&document).unwrap();
+		for count in 1..=3 {
+			assert!(resolved.at((6 + count) as f32 / 60.0));
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			undo.restore(&mut document);
+			for path in [".Plate.Burst", ".Tip.Burst"] {
+				let emitter = scene.particles.iter().find(|e| e.path.ends_with(path)).unwrap();
+				let births = emitter.births.as_ref().unwrap();
+				assert_eq!(births.iter().map(|b| b.cframe.translation.x).collect::<Vec<_>>(), positions[1..=count], "{}", emitter.path);
+				if path == ".Plate.Burst" {
+					assert_eq!(births.iter().map(|b| b.size.x).collect::<Vec<_>>(), [2.0, 4.0, 32.0][..count]);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn adjacent_fast_frames_keep_their_keys_and_interpolate_between_them() {
+		for fps in [120.0_f32, 240.0] {
+			let rounded = |frame: f32| (frame / fps * 1e5_f32).round() / 1e5;
+			let key = |frame, x: f32| (rounded(frame), Affine3A::from_translation(Vec3::X * x), None, None);
+			let track = Track { referent: Ref::none(), rest: Affine3A::IDENTITY, keys: vec![key(1.0, 1.0), key(2.0, 2.0), key(3.0, 3.0)], physics_from: None };
+			let mut cursor = 0;
+			for frame in [1.0_f32, 1.5, 2.0, 2.5, 3.0] {
+				let t = frame / fps;
+				let pose = track.pose(t);
+				assert_eq!(track.pose_cursor(t, &mut cursor), pose);
+				if frame.fract() == 0.0 {
+					assert_eq!(pose.translation.x, frame);
+				} else {
+					assert!((pose.translation.x - frame).abs() < 0.001);
+				}
+			}
+		}
 	}
 
 	/// A frame's bursts leave from where their emitter is at the frame's particle step, whatever `cframe`
