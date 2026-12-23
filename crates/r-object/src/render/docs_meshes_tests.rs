@@ -15,7 +15,7 @@ use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 /// A flat four-cornered face of a mesh file: its corners counterclockwise seen from where `normal` points.
 #[derive(Clone)]
 pub(super) struct Face {
-	corners: [Vec3; 4],
+	pub(super) corners: [Vec3; 4],
 	normal: Vec3,
 	color: [u8; 4],
 }
@@ -89,7 +89,7 @@ pub(super) fn mesh_file(levels: &[Vec<Face>], tip: bool) -> Vec<u8> {
 }
 
 /// Solid modeled mesh data (CSGMDL version 5) with these levels of detail, the finest first.
-fn union_data(levels: &[Vec<Face>]) -> BinaryString {
+pub(super) fn union_data(levels: &[Vec<Face>]) -> BinaryString {
 	let faces: Vec<&Face> = levels.iter().flatten().collect();
 	let vertices = faces.len() * 4;
 	let mut bytes = b"CSGMDL".to_vec();
@@ -125,7 +125,7 @@ fn union_data(levels: &[Vec<Face>]) -> BinaryString {
 }
 
 /// A UnionOperation of this mesh data, `size` studs large, drawn in its faces' own colours.
-fn union(levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
+pub(super) fn union(levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
 	operation("UnionOperation", levels, size)
 }
 

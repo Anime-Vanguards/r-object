@@ -1239,7 +1239,7 @@ fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environm
 	};
 	// Camera framing can discard the floor as an outlier when most parts are parked far away. Every drawn
 	// surface can receive a shadow, including those that do not cast one.
-	let receivers = prepared.casters().draws.iter().map(|draw| draw.drawn_bounds);
+	let receivers = prepared.draws.iter().map(|draw| draw.drawn_bounds);
 	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &tuned_sun_shadows().0);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
@@ -2903,11 +2903,16 @@ impl DrawItem {
 		!self.bounded() || frustum.intersects(self.drawn_bounds)
 	}
 
-	/// Whether `drawn_bounds` holds everything it draws. Posed bounds describe LOD0, whose vertices the
-	/// chain's lower levels draw a subset of (a view's levels of detail, render::levels; `R_OBJECT_TUNE_LOD`).
-	/// Anything else stays conservative.
+	/// View-selected lower levels can reach beyond the finest level (render::levels).
+	/// A manually forced lower level has no such adjustment.
 	fn bounded(&self) -> bool {
-		!self.line_handle && self.mesh.lods.contains(&self.indices)
+		if self.line_handle {
+			return false;
+		}
+		self.mesh.lods.first() == Some(&self.indices)
+			|| (self.mesh.bind.is_none()
+				&& self.mesh.lods.contains(&self.indices)
+				&& (self.mesh.lod_bounds.is_none() || self.indices != draw_lod(&self.mesh)))
 	}
 }
 

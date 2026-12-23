@@ -2089,6 +2089,7 @@ impl Renderer {
 								high_quality: bind.high_quality,
 								bounds: bind.bounds,
 								drawn: drawn.unwrap_or(bind.drawn),
+								lod_bounds: None,
 								hollow: (Vec3::ZERO, 0.0),
 								shadow_clusters: Arc::from([]),
 								bind: Some(bind.vertex_buffer.clone()),

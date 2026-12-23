@@ -96,6 +96,20 @@ const SHADOW_CLUSTER_LEAF_TRIANGLES: usize = 4;
 const SHADOW_CLUSTER_MAX_DEPTH: u8 = 6;
 
 impl CpuMesh {
+	/// A view and its full-detail sun caster share one clip box on the GPU. Keep the finest
+	/// level's placement box intact and widen the clip box only if another level needs it.
+	pub(super) fn lod_bounds(&self) -> Option<(Vec3, Vec3)> {
+		if self.lods.len() < 2 {
+			return None;
+		}
+		let mut bounds = self.bounds;
+		for range in self.lods.iter().skip(1).filter(|range| !range.is_empty()) {
+			let (low, high) = bounds_of(&self.vertices, &self.indices[range.start as usize..range.end as usize]);
+			bounds = (bounds.0.min(low), bounds.1.max(high));
+		}
+		(bounds != self.bounds).then_some(bounds)
+	}
+
 	/// The largest ball about the middle of its box that none of its triangles (of any level) enters: that middle and
 	/// the ball's radius, in mesh space. The radius is 0 where a triangle passes within a fiftieth of the box's half
 	/// diagonal of the middle (no room worth keeping), where the mesh has more than [`HOLLOW_MOST_TRIANGLES`] triangles,

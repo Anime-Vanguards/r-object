@@ -119,6 +119,25 @@ pub struct GpuDrawMeta {
 	pub flags_buckets: [u32; 4],
 }
 
+// Both a culled draw and a visible fallback have zero indirect indices. Bit 5 makes a
+// change in fallback membership invalidate the side lists. The shader reads bits 0–3.
+const VIEW_FALLBACK: u32 = 1 << 5;
+
+impl GpuDrawMeta {
+	/// For an unchanged part the full-detail caster anchors the mesh's index offset.
+	fn matches_view(&self, indices: &Range<u32>, runs: bool, caster_start: u32) -> bool {
+		let count = if runs { 0 } else { indices.end.saturating_sub(indices.start) };
+		if self.mesh_args[0] != count {
+			return false;
+		}
+		if count == 0 {
+			return self.flags_buckets[1] & VIEW_FALLBACK == 0;
+		}
+		self.caster_args[0] != 0
+			&& self.mesh_args[1].wrapping_sub(indices.start) == self.caster_args[1].wrapping_sub(caster_start)
+	}
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct OccludeUniforms {
@@ -473,10 +492,30 @@ pub struct IndirectScene {
 	inner: Mutex<IndirectSceneInner>,
 }
 
+/// Only shared preparations have a reusable address. Temporary view copies can be allocated
+/// at the same address for different selections of ranges.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum UploadedDraws {
+	#[default]
+	Incomplete,
+	Shared(usize),
+	View,
+}
+
+impl UploadedDraws {
+	/// Until all writes have been issued an early return must force a full upload next time.
+	fn begin_update(&mut self) -> bool {
+		std::mem::take(self) != Self::Incomplete
+	}
+
+	fn check_ranges(self, next: Self) -> bool {
+		self == Self::View || next == Self::View
+	}
+}
+
 #[derive(Default)]
 struct IndirectSceneInner {
-	last_prepared_ptr: usize,
-	last_casters_ptr: usize,
+	uploaded: UploadedDraws,
 	last_levels_version: u64,
 	part_ids: Vec<u64>,
 	/// `[start, end)` draw range per part index (monotone within a shape).
@@ -1077,8 +1116,7 @@ impl IndirectScene {
 			return None;
 		}
 		let inst_count = prepared.instance_count.max(1);
-		let draws_ptr = draws.as_ptr() as usize;
-		let casters_ptr = casters.as_ptr() as usize;
+		let next = if prepared.casters.is_some() { UploadedDraws::View } else { UploadedDraws::Shared(draws.as_ptr() as usize) };
 		let levels_ver = super::resources::levels_version();
 
 		let mut st = self.inner.lock();
@@ -1091,8 +1129,6 @@ impl IndirectScene {
 		}
 		if maps_changed || st.coverage != coverage {
 			st.draw_cache.clear();
-			st.last_prepared_ptr = 0;
-			st.last_casters_ptr = 0;
 		}
 
 		// A fresh layout sorts by X. Even with the same counts, a moving part can
@@ -1105,11 +1141,12 @@ impl IndirectScene {
 				(start..end).contains(&(slot as u32))
 			});
 
-		// Reuse an identical preparation (e.g. `reused=true` still scene).
-		if !maps_changed
+		// Also compare ranges on the first frame back at full detail.
+		let check_lods = st.uploaded.check_ranges(next);
+		if !check_lods
+			&& !maps_changed
 			&& st.coverage == coverage
-			&& st.last_prepared_ptr == draws_ptr
-			&& st.last_casters_ptr == casters_ptr
+			&& st.uploaded == next
 			&& same_layout
 			&& st.part_ids.len() == prepared.parts.len()
 			&& st.draws_buf.is_some()
@@ -1173,7 +1210,8 @@ impl IndirectScene {
 			// bit 4, a decal casting the sun's shadow as a fallback caster (`build_side_lists`; cull_indirect.wgsl reads
 			// bits 0-3 alone): a change in it rebuilds the side lists as a change in the others does
 			let decal_caster = caster.decal && caster.casts_shadow;
-			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(decal_caster) << 4);
+			let fallback = if index_count == 0 && !draw.decal && !draw.indices.is_empty() { VIEW_FALLBACK } else { 0 };
+			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(decal_caster) << 4) | fallback;
 			let meta = GpuDrawMeta {
 				drawn_center_bound_r: [center.x, center.y, center.z, draw.bound.1],
 				drawn_extent_pad: [extent.x, extent.y, extent.z, 0.0],
@@ -1193,7 +1231,11 @@ impl IndirectScene {
 			})
 		};
 
-		let fast_same_shape = st.coverage == coverage
+		// Material registration can fail after earlier slots have changed on the CPU but before
+		// their upload. On retry rewrite all active slots, including zero material IDs.
+		let complete = st.uploaded.begin_update();
+		let fast_same_shape = complete
+			&& st.coverage == coverage
 			&& st.part_ids.len() == prepared.parts.len()
 			&& same_layout
 			&& st.instance_materials.len() == inst_count
@@ -1228,8 +1270,7 @@ impl IndirectScene {
 		}
 
 		if fast_same_shape {
-			let has_lod_swap = prepared.casters.is_some();
-			if !changed_list.is_empty() || has_lod_swap {
+			if !changed_list.is_empty() || check_lods {
 				let mut dirty_draws = std::mem::take(&mut st.dirty_ranges);
 				dirty_draws.clear();
 				let mut dirty_insts: Vec<Range<usize>> = Vec::new();
@@ -1270,7 +1311,7 @@ impl IndirectScene {
 				};
 				let cur_caster_bounds = st.side_lists.caster_bounds;
 
-				if !has_lod_swap {
+				if !check_lods {
 					// Pure O(changed): visit ONLY draws belonging to changed parts!
 					for &p_idx in &changed_list {
 						let (d_start, d_end) = st.part_draw_ranges[p_idx];
@@ -1328,15 +1369,8 @@ impl IndirectScene {
 							sub_idx = 0;
 						}
 						let part_changed = !changed_mask.is_empty() && changed_mask.get(p_idx).copied().unwrap_or(true);
-						if !part_changed {
-							let expected_count = if draw.runs.is_none() { draw.indices.end.saturating_sub(draw.indices.start) } else { 0 };
-							let prev_meta = st.draw_meta[d_idx];
-							if prev_meta.mesh_args[0] == expected_count
-								&& (expected_count == 0
-									|| prev_meta.mesh_args[1].wrapping_sub(draw.indices.start) == prev_meta.caster_args[1].wrapping_sub(caster.indices.start))
-							{
-								continue;
-							}
+						if !part_changed && st.draw_meta[d_idx].matches_view(&draw.indices, draw.runs.is_some(), caster.indices.start) {
+							continue;
 						}
 						let part_id = prepared.parts.get(p_idx).map_or(0, |p| p.id);
 						let entry = match st.draw_cache.get(&(part_id, sub_idx)).copied() {
@@ -1464,7 +1498,7 @@ impl IndirectScene {
 				entry.meta.mesh_args[3] = draw.instance;
 				entry.meta.caster_args[3] = caster.instance;
 
-				if !can_diff_draws || d_idx >= prev_len || st.draw_meta[d_idx] != entry.meta {
+				if !complete || !can_diff_draws || d_idx >= prev_len || st.draw_meta[d_idx] != entry.meta {
 					st.draw_meta[d_idx] = entry.meta;
 					if can_diff_draws {
 						push_dirty(&mut dirty_draws, d_idx);
@@ -1472,13 +1506,13 @@ impl IndirectScene {
 				}
 				let inst = draw.instance as usize;
 				if inst < inst_count {
-					if !can_diff_insts || st.instance_materials[inst] != entry.mat_id {
+					if !complete || !can_diff_insts || st.instance_materials[inst] != entry.mat_id {
 						st.instance_materials[inst] = entry.mat_id;
 						if can_diff_insts {
 							push_dirty(&mut dirty_insts, inst);
 						}
 					}
-					if !can_diff_insts || st.cutout_instance_materials[inst] != entry.cutout_mat_id {
+					if !complete || !can_diff_insts || st.cutout_instance_materials[inst] != entry.cutout_mat_id {
 						st.cutout_instance_materials[inst] = entry.cutout_mat_id;
 						if can_diff_insts {
 							push_dirty(&mut dirty_cutout_insts, inst);
@@ -1568,8 +1602,7 @@ impl IndirectScene {
 			st.indirect_cap = stride;
 		}
 
-		st.last_prepared_ptr = draws_ptr;
-		st.last_casters_ptr = casters_ptr;
+		st.uploaded = next;
 
 		Some(SyncedIndirect {
 			draw_count: draw_count as u32,
@@ -2308,6 +2341,103 @@ mod tests {
 		let cpu_vis: Vec<u32> = probes.iter().map(|&b| u32::from(cpu_culler.visible(b))).collect();
 		assert_eq!(gpu_vis, cpu_vis, "gpu vs cpu effect visibility mismatch");
 		assert_eq!(gpu_vis, vec![1, 0, 0, 1, 0]);
+	}
+
+	#[test]
+	fn an_interrupted_draw_update_requires_a_full_upload_on_retry() {
+		for mut state in [UploadedDraws::Shared(1), UploadedDraws::View] {
+			assert!(state.begin_update());
+			// A material failed before the upload and commit.
+			assert!(!state.begin_update());
+			state = UploadedDraws::Shared(2);
+			assert!(state.begin_update());
+		}
+	}
+
+	#[test]
+	fn kept_view_ranges_follow_both_frames_even_when_their_addresses_repeat() {
+		use UploadedDraws::{Shared, View};
+
+		let shared = Shared(1);
+		assert!(!shared.check_ranges(shared));
+		assert!(View.check_ranges(View));
+		assert!(shared.check_ranges(View));
+		assert!(View.check_ranges(shared));
+
+		let slice = MeshSlice { vertex_offset: 1, vertex_count: 8, index_offset: 100, index_count: 18, lod0_positions: 4 };
+		let args = |range| {
+			let (count, first, base) = slice.draw_args(&range);
+			[count, first, base as u32, 0]
+		};
+		let fine = 6..12;
+		let coarse = 12..18;
+		let mut meta = GpuDrawMeta { caster_args: args(fine.clone()), ..GpuDrawMeta::zeroed() };
+		let mut previous = shared;
+		meta.mesh_args = args(fine.clone());
+		for (next, range) in [(View, coarse.clone()), (View, 0..0), (shared, fine.clone()), (View, coarse), (shared, fine.clone())] {
+			assert!(previous.check_ranges(next));
+			assert!(!meta.matches_view(&range, false, fine.start));
+			meta.mesh_args = args(range.clone());
+			assert!(meta.matches_view(&range, false, fine.start));
+			previous = next;
+		}
+		assert_eq!(meta.caster_args, args(fine));
+	}
+
+	#[test]
+	fn kept_fallback_visibility_is_distinct_from_zero_indirect_indices() {
+		let mut meta = GpuDrawMeta::zeroed();
+		assert!(meta.matches_view(&(0..0), false, 0));
+		assert!(!meta.matches_view(&(0..6), false, 0));
+		meta.flags_buckets[1] = VIEW_FALLBACK;
+		assert!(!meta.matches_view(&(0..0), false, 0));
+		// A decal's runs have no indirect caster offset to compare against.
+		meta.flags_buckets[1] = 0;
+		meta.mesh_args = [6, 6, 0, 0];
+		assert!(!meta.matches_view(&(6..12), false, 0));
+	}
+
+	#[test]
+	fn a_kept_view_restores_a_distance_culled_draw_on_approach() {
+		use crate::render::docs_parts_tests::one;
+		use crate::render::documented_tests::{Studio, daylight, lit};
+		use crate::render::{Background, CameraSpec, ClipKept, ViewRequest};
+
+		let studio = Studio::without_an_install("lod-return");
+		if !studio.renderer.draws_gpu_driven() {
+			return;
+		}
+		let scene = lit(one(|part| part.size = Vec3::new(8.0, 4.0, 1.0)), daylight);
+		let request = |distance: f32| ViewRequest {
+			width: 96,
+			height: 96,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -distance], target: [0.0; 3], fov: 70.0 },
+			lod: Some(crate::lod::Lod { quality: 1, cull: true }),
+			background: Background::Color([0.0; 3]),
+			bloom: false,
+			..Default::default()
+		};
+		let clip = ClipKept::new();
+		let kept = |distance, culled| {
+			let view = studio.renderer.render_kept(&scene, &[request(distance)], &clip).unwrap().0.remove(0);
+			assert_eq!(view.lod.unwrap().culled, usize::from(culled));
+			let st = clip.indirect.inner.lock();
+			assert_eq!(st.draw_meta.len(), 1);
+			let meta = st.draw_meta[0];
+			assert_eq!(meta.caster_args[0], 36);
+			assert_eq!(meta.mesh_args[0], if culled { 0 } else { 36 });
+			assert_eq!(meta.flags_buckets[0] == 0, culled);
+			(view.rgba, st.part_ids[0])
+		};
+		let alone = studio.renderer.render(&scene, &[request(10.0)]).unwrap().0.remove(0).rgba;
+		assert!(alone[(48 * 96 + 48) * 4] > 30);
+		for _ in 0..2 {
+			let (far, old_id) = kept(400.0, true);
+			let (near, new_id) = kept(10.0, false);
+			assert_eq!(old_id, new_id, "the fixture must reuse the prepared block");
+			assert!(far[(48 * 96 + 48) * 4] < 10);
+			assert!(near == alone, "the camera came back but the draw did not");
+		}
 	}
 
 	/// On replay the cached first frame leaves the new clip without a layout to patch.

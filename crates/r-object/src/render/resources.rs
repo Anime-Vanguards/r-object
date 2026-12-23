@@ -66,6 +66,8 @@ pub struct GpuMesh {
 	/// The box of what it draws (mesh space): `bounds`, but a posed skinned copy's own (its `bounds`
 	/// stay the bind pose's, which the part's mesh transform and its decals follow).
 	pub drawn: (Vec3, Vec3),
+	/// A wider clip box for views drawing a lower level, if needed.
+	pub(super) lod_bounds: Option<(Vec3, Vec3)>,
 	/// The largest ball about its box's middle that none of its triangles enters (mesh space; radius 0: none):
 	/// [`super::geometry::CpuMesh::hollow`]. A posed skinned copy has none.
 	pub hollow: (Vec3, f32),
@@ -229,6 +231,7 @@ impl GpuMesh {
 			high_quality: mesh.high_quality,
 			bounds: mesh.bounds,
 			drawn: mesh.bounds,
+			lod_bounds: mesh.lod_bounds(),
 			hollow,
 			shadow_clusters,
 			bind: None,

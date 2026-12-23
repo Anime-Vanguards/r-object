@@ -534,6 +534,7 @@ impl Renderer {
 				// the bind pose's bounds: the part's mesh transform stays the bind mesh's
 				bounds: bind.bounds,
 				drawn: drawn.unwrap_or(bind.drawn),
+				lod_bounds: None,
 				hollow: (Vec3::ZERO, 0.0),
 				shadow_clusters: Arc::from([]),
 				bind: Some(bind.vertex_buffer.clone()),
@@ -619,6 +620,7 @@ impl Renderer {
 			high_quality: bind.high_quality,
 			bounds: bind.bounds,
 			drawn: drawn.unwrap_or(bind.drawn),
+			lod_bounds: None,
 			hollow: (Vec3::ZERO, 0.0),
 			shadow_clusters: Arc::from([]),
 			bind: Some(bind.vertex_buffer.clone()),
