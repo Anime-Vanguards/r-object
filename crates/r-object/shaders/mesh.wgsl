@@ -270,11 +270,11 @@ struct Surface {
 // its Fresnel times the prefiltered sky (whose levels lose what Studio's storage cuts,
 // render::environment::stored), metalness and the sky specular both fading with the view depth
 // (`specular_fade`), and the prefiltered sky's level for a roughness (ibl-spheres)
-const SPECULAR_LOD_BIAS: f32 = 0.375;
+const SPECULAR_LOD_BIAS: f32 = 0.36;
 const SPECULAR_LOD_SCALE: f32 = 4.5;
-// the sky specular's Fresnel table is read 0.125 levels past the prefiltered level, at roughness
-// (lod + 0.125) / 5 = 0.1 + 0.9 roughness
-const SKY_FRESNEL_LOD_OFFSET: f32 = 0.125;
+// the sky specular's Fresnel table is read 0.14 levels past the prefiltered level, at roughness
+// (lod + 0.14) / 5 = 0.1 + 0.9 roughness
+const SKY_FRESNEL_LOD_OFFSET: f32 = 0.14;
 // The faint light a surface mirrors besides its sky, at every hour: F (sky + MIRROR_GLOW), F the share of the sky it mirrors
 // (`sky_fresnel`) and the sky as render::environment::CubeImage::mirrored dims it. Measured on a white Metal and a black
 // SmoothPlastic ball under a black skybox, recorded with our own automation tool (studio-automation,

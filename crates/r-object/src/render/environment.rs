@@ -365,8 +365,9 @@ fn about(h: Vec3, normal: Vec3, tangent: Vec3, bitangent: Vec3) -> Vec3 {
 /// The specular mip chain: level 0 is the sky at 128 texels a side, each further level half the size and GGX-filtered
 /// (N = V = R) at roughness `i / (levels - 1)` from the level before it, so the blur accumulates down the chain: 6
 /// levels, looked up at lod 0.375 + 4.5 · roughness (shaders/mesh.wgsl), explain metal spheres of roughness 0..1 under
-/// Studio's sky (ibl-spheres). Every filtered level is kept as [`stored`] keeps it. Level 0 is the sky as it is: mirror
-/// reflections show none of that loss.
+/// Studio's sky (ibl-spheres; a quarter of a level less since the levels are kept as they are here). Level 0 is kept as
+/// [`stored`] keeps it; every other level is filtered from the half-size mip of the one before, and that mip and the level
+/// are kept at [`SKY_LEVEL_SCALE`] of their light.
 pub fn prefilter_specular(source: &CubeImage, levels: u32) -> Vec<CubeImage> {
 	let [chain] = prefilter_specular_all([source], levels);
 	chain
@@ -376,12 +377,17 @@ pub fn prefilter_specular(source: &CubeImage, levels: u32) -> Vec<CubeImage> {
 /// for all of them, and every level's rows are filtered in parallel (a clip whose Lighting changes
 /// filters a chain, and the haze's, each frame).
 pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: u32) -> [Vec<CubeImage>; N] {
-	let mut chains: [Vec<CubeImage>; N] = sources.map(|source| vec![source.clone()]);
+	let kept = |color: Vec3| stored(color * SKY_LEVEL_SCALE) / SKY_LEVEL_SCALE;
+	let map = |mut cube: CubeImage, keep: &(dyn Fn(Vec3) -> Vec3 + Sync)| {
+		cube.faces.par_iter_mut().flatten().for_each(|texel| *texel = keep(*texel));
+		cube
+	};
+	let mut chains: [Vec<CubeImage>; N] = sources.map(|source| vec![map(source.clone(), &stored)]);
 	let samples = 128u32;
 	for level in 1..levels as usize {
 		let roughness = level as f32 / (levels - 1) as f32;
-		let previous: [&CubeImage; N] = std::array::from_fn(|index| &chains[index][level - 1]);
-		let size = (previous.first().map_or(1, |cube| cube.size) / 2).max(1);
+		let mips: [CubeImage; N] = std::array::from_fn(|index| map(chains[index][level - 1].downsample(), &kept));
+		let size = mips.first().map_or(1, |mip| mip.size);
 		let halves: Vec<Vec3> = (0..samples).map(|index| ggx_half(hammersley(index, samples), roughness)).collect();
 		let rows: Vec<[Vec<Vec3>; N]> = (0..6 * size)
 			.into_par_iter()
@@ -398,14 +404,14 @@ pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: 
 						let l = 2.0 * normal.dot(h) * h - normal;
 						let n_dot_l = normal.dot(l);
 						if n_dot_l > 0.0 {
-							for (sum, cube) in sums.iter_mut().zip(previous) {
+							for (sum, cube) in sums.iter_mut().zip(&mips) {
 								*sum += cube.sample_bilinear(l) * n_dot_l;
 							}
 							weight += n_dot_l;
 						}
 					}
 					for (pixels, sum) in pixels.iter_mut().zip(sums) {
-						pixels.push(stored(if weight > 0.0 { sum / weight } else { Vec3::ZERO }));
+						pixels.push(kept(if weight > 0.0 { sum / weight } else { Vec3::ZERO }));
 					}
 				}
 				pixels
@@ -418,6 +424,15 @@ pub fn prefilter_specular_all<const N: usize>(sources: [&CubeImage; N], levels: 
 	}
 	chains
 }
+
+/// The share of their light the mirrored sky's filtered levels are stored at, which moves where an R11G11B10 texel's steps
+/// fall. Measured on a SmoothPlastic ball under the default sky (the scene board's recordings, Studio 0.751, quality 21)
+/// against the light it mirrors: of 45 ways to keep the chain, the best have level 0 as it is, the rest at 0.66 to 0.74 and
+/// each filtered from the stored mip, and need no colour correction on top (0.998). With the rest as they are too, blue
+/// comes out 2.6 % too bright. Within 0.66 to 0.74, 0.70 is best for blue on a 2022 Metal floor seen low (0.64 % off, 1.20 % at
+/// 0.72) and, held out, on 106 black SmoothPlastic faces of the board (1.07 levels rms against 1.22). Balls of
+/// Reflectance 0.5 to 1, which show level 0, fit a scale of 1 (0.99 to 1.08) best.
+const SKY_LEVEL_SCALE: f32 = 0.70;
 
 /// What an R11G11B10 float texel keeps of a colour: its mantissas cut to 6 bits (red, green) and 5
 /// (blue), rounded towards zero, a mean loss of 0.35 · 2⁻⁶ and 0.35 · 2⁻⁵ (as Studio's bloom levels
@@ -1242,14 +1257,16 @@ mod tests {
 	}
 
 	#[test]
-	fn the_chain_starts_from_the_sky_as_it_is() {
-		// mirror reflections keep the sky unrounded; the filtered levels are stored
+	fn every_level_of_the_chain_is_stored() {
+		// level 0 as it is, the filtered levels at SKY_LEVEL_SCALE of their light
 		let white = Vec3::splat(1.935);
 		let sky = cube_from(8, |_, _, _| white);
 		let chain = prefilter_specular(&sky, 3);
-		assert!(chain[0].faces.iter().flatten().all(|&texel| texel == white), "level 0: {:?}", chain[0].faces[0][0]);
-		let kept = stored(white);
-		assert!(kept.z < kept.x && kept.x < white.x);
+		let first = stored(white);
+		assert!(first.z < first.x && first.x < white.x);
+		assert!(chain[0].faces.iter().flatten().all(|&texel| texel == first), "level 0: {:?}", chain[0].faces[0][0]);
+		let once = |color: Vec3| stored(color * SKY_LEVEL_SCALE) / SKY_LEVEL_SCALE;
+		let kept = once(once(first));
 		assert!(chain[1].faces.iter().flatten().all(|&texel| (texel - kept).abs().max_element() < 1e-6), "level 1: {:?}", chain[1].faces[0][0]);
 	}
 
@@ -1257,11 +1274,13 @@ mod tests {
 	fn prefiltering_cubes_together_changes_no_texel() {
 		// the chain as it was filtered: face by face, one cube at a time, each sample turned anew
 		fn one_at_a_time(source: &CubeImage, levels: u32) -> Vec<CubeImage> {
-			let mut chain = vec![source.clone()];
+			let kept = |color: Vec3| stored(color * SKY_LEVEL_SCALE) / SKY_LEVEL_SCALE;
+			let mut chain = vec![cube_from(source.size, |face, index, _| stored(source.faces[face][index]))];
 			for level in 1..levels {
 				let roughness = level as f32 / (levels - 1) as f32;
-				let previous = &chain[level as usize - 1];
-				let size = (previous.size / 2).max(1);
+				let half = chain[level as usize - 1].downsample();
+				let previous = &cube_from(half.size, |face, index, _| kept(half.faces[face][index]));
+				let size = previous.size;
 				let faces: [Vec<Vec3>; 6] = std::array::from_fn(|face| {
 					let mut pixels = Vec::new();
 					for y in 0..size {
@@ -1277,7 +1296,7 @@ mod tests {
 									weight += n_dot_l;
 								}
 							}
-							pixels.push(stored(if weight > 0.0 { sum / weight } else { Vec3::ZERO }));
+							pixels.push(kept(if weight > 0.0 { sum / weight } else { Vec3::ZERO }));
 						}
 					}
 					pixels
