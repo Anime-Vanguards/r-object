@@ -95,7 +95,7 @@ fn law(plate: Plate, place: Place, scale: f32) -> f32 {
 	let (view, [x, y, normal]) = frame(place);
 	let fade = 1.0 - DISTANCE / materials::SPECULAR_FADE[0];
 	let (albedo, metalness, roughness) = match plate.maps {
-		Some((color, metalness, roughness)) => (materials::TEXTURE_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
+		Some((color, metalness, roughness)) => (materials::MAP_ALBEDO * color as f32 / 255.0, metalness as f32 / 255.0, roughness as f32 / 255.0),
 		None if plate.decal => (0.0, 0.0, materials::decal_shine(plate.material, plate.use_2022).0),
 		None if plate.material == 1568 => ((plate.color as f32 / 255.0).powi(2), 0.0, ((GLASS_ROUGHNESS as f32 / 255.0).powi(2) + materials::GLASS_SUN_WIDEN).sqrt()),
 		None => ((plate.color as f32 / 255.0).powi(2), 0.0, 0.4),

@@ -1043,15 +1043,15 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	}
 	// colour textures are stored raw; Roblox decodes them with a square (gamma 2.0), material colour
 	// maps with the sRGB curve (material-swatches: flat-lit swatches against their packs)
-	// and every colour texture lands 2.9 % darker than its decode (texture-decode: Decal, TextureID
-	// and SpecialMesh textures 0.968 / 0.974 / 0.973 of r-object's radiance per channel, constant over the
-	// range; material-swatches: material maps 0.966-0.972)
+	// and every colour texture lands 2.3 % darker than its decode, a map 2.9 % (common.wgsl)
 	// (the sRGB curve's powers only for a map that takes it)
 	var decoded = raw_texel.rgb * raw_texel.rgb;
+	var albedo_scale = TEXTURE_ALBEDO_SCALE;
 	if ((flags & TEX_SRGB) != 0u) {
 		decoded = srgb_to_linear(raw_texel.rgb);
+		albedo_scale = MAP_ALBEDO_SCALE;
 	}
-	let texel = vec4<f32>(decoded * TEXTURE_ALBEDO_SCALE, raw_texel.a);
+	let texel = vec4<f32>(decoded * albedo_scale, raw_texel.a);
 	var normal_sample = vec4<f32>(0.5, 0.5, 1.0, 1.0);
 	if ((flags & TEX_NORMAL) != 0u) {
 		normal_sample = mixed_texel(input.instance, MAT_NORMAL, uv, organic, wang, instance.specular.z > 0.5);
@@ -1112,9 +1112,9 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	if ((flags & TEX_VERTEX_COLOR) != 0u) {
 		base = input.color.rgb * input.color.rgb;
 	}
-	// the colour map as decoded, before the textures' 2.9 % loss; under a SurfaceAppearance's TintMask
+	// the colour map as decoded, before the textures' loss; under a SurfaceAppearance's TintMask
 	// with its Color mixed in (the glow takes it)
-	var colour_map = texel.rgb / TEXTURE_ALBEDO_SCALE;
+	var colour_map = texel.rgb / albedo_scale;
 	if (has_colour_map && shading != SHADING_FORCEFIELD) {
 		if ((flags & TEX_ALPHA_OVERLAY) != 0u) {
 			// a SurfaceAppearance in AlphaMode Overlay (and a body part's composite): the part colour and
@@ -1144,12 +1144,12 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 			if ((flags & TEX_SRGB) != 0u) {
 				colour_map = srgb_to_linear(stored);
 			}
-			base = colour_map * TEXTURE_ALBEDO_SCALE;
+			base = colour_map * albedo_scale;
 		} else {
 			// a MeshPart's or SpecialMesh's own texture replaces its colour (a MeshPart's vertex colours tint
 			// it as they tint the colour: fixtures/vertex-colour-maps.luau in a Roblox 0.747 client, quads of
 			// four vertex colours under white and (204, 153, 102) EditableImages and a white built-in
-			// TextureID within 1 of 255 of texel² x 0.971 x colour², whatever the part's Color); a
+			// TextureID within 1 of 255 of texel² x 0.97 to 0.98 x colour², whatever the part's Color); a
 			// SurfaceAppearance's map in AlphaMode Transparency multiplies the appearance's Color
 			base *= texel.rgb;
 			// a built-in pack's alpha is never coverage (Glass's colour map is 0.002 on average, and
@@ -1538,7 +1538,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	color += surface.albedo * instance.params.w;
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		// an emissive mask glows in the part colour (instance.material, with the strength) times the
-		// colour map (as decoded, before the textures' 2.9 % loss) times the mask as stored
+		// colour map (as decoded, before the textures' loss) times the mask as stored
 		// (variant-emission: uniform masks of 76, 130 and 255 emit 0.299, 0.506 and 1 of the full mask; a
 		// colour map of 130 cuts it to 0.223; CrackedLava's glow in material-glass); in AlphaMode
 		// Transparency the map's alpha fades it with the surface (sa-emission-sweep); in TintMask it takes
@@ -1678,11 +1678,10 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		let dy = dpdy(uv);
 		if ((flags & TEX_COLOR) != 0u) {
 			let raw = mat_sample_grad(input.instance, MAT_COLOR, uv, dx, dy);
-			var dec = raw.rgb * raw.rgb;
+			var tex = raw.rgb * raw.rgb * TEXTURE_ALBEDO_SCALE;
 			if ((flags & TEX_SRGB) != 0u) {
-				dec = srgb_to_linear(raw.rgb);
+				tex = srgb_to_linear(raw.rgb) * MAP_ALBEDO_SCALE;
 			}
-			let tex = dec * TEXTURE_ALBEDO_SCALE;
 			base *= tex;
 		}
 		if ((flags & TEX_ROUGHNESS) != 0u) {

@@ -38,7 +38,7 @@ How `Part.Color`, mesh vertex colors (`FileMesh` or `EditableMesh` `AddColor`/`S
 | Setup | Resulting albedo |
 |---|---|
 | Untextured `MeshPart` | `Color² * v²` per channel (vertex colors multiply `Color` before gamma-2 decode) |
-| `TextureID` or `TextureContent` | `texel² * 0.971 * v²` (`0.971` is a color texture's level against a part's own color). `Part.Color` shows nowhere, under any texture alpha; a white texture reveals vertex colors directly. |
+| `TextureID` or `TextureContent` | `texel² * 0.977 * v²` (`0.977` is a color texture's level against a part's own color). `Part.Color` shows nowhere, under any texture alpha; a white texture reveals vertex colors directly. |
 | `SurfaceAppearance` (`Overlay`) | Vertex colors multiply `Part.Color` in areas revealed by `ColorMap` alpha (or everywhere if `ColorMap` is empty), never the `ColorMap` itself. |
 | `SurfaceAppearance` (`Transparency` or `TintMask`) | Vertex colors have no effect. |
 

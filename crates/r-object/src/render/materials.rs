@@ -78,8 +78,11 @@ pub const SKY_SPECULAR_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
 /// from 12, 48 and 200 studs reads 0.97-0.98 of a white albedo's (fixtures/sky-specular.luau).
 pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 
-/// What a colour texture's white reflects, of a white part's (shaders/common.wgsl TEXTURE_ALBEDO_SCALE).
-pub const TEXTURE_ALBEDO: f32 = 0.971;
+/// What an image's white reflects, of a white part's (shaders/common.wgsl TEXTURE_ALBEDO_SCALE).
+pub const TEXTURE_ALBEDO: f32 = 0.977;
+/// The same of a material's or SurfaceAppearance's colour map (shaders/common.wgsl MAP_ALBEDO_SCALE).
+#[cfg(test)]
+pub const MAP_ALBEDO: f32 = 0.971;
 
 /// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the place has the 2022
 /// materials: (roughness, reflectance at normal incidence). Not simply the part's own: over SmoothPlastic the layer shines
