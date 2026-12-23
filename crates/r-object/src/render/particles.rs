@@ -461,7 +461,10 @@ fn spawn(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
 		2 if rng.unit() < 0.5 => -1.0,
 		_ => 1.0,
 	};
-	if emitter.attachment {
+	// A recorded emitter can change parents. Its birth size is zero on an attachment,
+	// while a part has positive dimensions. Legacy systems supply their own shape.
+	let point = if emitter.mount.is_none() && emitter.births.is_some() { size == Vec3::ZERO } else { emitter.attachment };
+	if point {
 		return (Vec3::ZERO, normal * sign);
 	}
 	let surface = emitter.shape_style == 1;
@@ -4549,6 +4552,80 @@ mod tests {
 		assert!((39..=41).contains(&count), "{count}");
 	}
 
+	#[test]
+	fn parking_a_moving_part_keeps_earlier_particle_sites() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use crate::scene::load::Document;
+		use crate::scene::playback::{Action, Changes, Emit, LiveState, Motion, MotionKey, Playback, Resolved};
+		use glam::Affine3A;
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, NumberRange};
+
+		let dt = 1.0 / 64.0;
+		let far = 134_217_728.0;
+		let pose = |y: f32| Affine3A::from_translation(Vec3::Y * y);
+		let key = |at, y| MotionKey { at, cframe: vec![0.0, y, 0.0], ..Default::default() };
+		for depth in 0..=2 {
+			let mut model = ModelBuilder::new("Fx");
+			let mut parent = model.part(&PartSpec { name: "Arm".into(), cframe: pose(1.0), size: Vec3::splat(8.0), ..Default::default() });
+			let mut target = String::from("Fx.Arm");
+			for (name, y) in [("Tip", 2.0), ("End", 4.0)].into_iter().take(depth) {
+				parent = model.child(parent, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(pose(y))));
+				target.push('.');
+				target.push_str(name);
+			}
+			target.push_str(".Dust");
+			model.child(parent, InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 0.0f32).with_property("Speed", NumberRange::new(0.0, 0.0))
+				.with_property("ShapeStyle", Enum::from_u32(1)).with_property("LockedToPart", false));
+			let mut file = model.into_document();
+			let mut applied = file.copy();
+			let burst = |at| Action { at, target: target.clone(), emit: Some(Emit::Count(1)), ..Default::default() };
+			let mut playback = Playback { frames: Some(vec![0.0, dt]), actions: vec![burst(dt * 0.5)], ..Default::default() };
+			let mut live = LiveState::new(&playback, &file, dt, true, true, &mut applied).unwrap();
+			let first = [5.0f32, 3.0, 7.0][depth];
+			let mut cache = LiveParticleSimCache::default();
+			let mut check = |r: &Resolved<'_>, doc: &Document, step| {
+				let mut scene = crate::scene::extract::extract(doc);
+				let stats = r.apply_history_timed(doc, &mut scene);
+				let mut expected = vec![first];
+				if step == 4 {
+					expected.push(first + 31.0);
+				}
+				let cached = cache.simulate_filtered(&scene.particles, |_, _| true);
+				for particles in [&simulate(&scene.particles[0]), &cached[0]] {
+					assert_eq!(particles.iter().map(|p| p.position.y).collect::<Vec<_>>(), expected, "{target} step {step}");
+				}
+				stats.emitters_kept
+			};
+			check(live.resolved(), &applied, 1);
+			// The first packet had no track. Its new keys hold the birth pose through dt.
+			playback.motion.push(Motion { target: "Fx.Arm".into(), keys: vec![key(0.0, 1.0), key(dt, 1.0)], ..Default::default() });
+			for (step, y) in [(2, far), (3, far * 2.0), (4, 32.0)] {
+				let at = step as f32 * dt;
+				playback.frames.as_mut().unwrap().push(at);
+				playback.motion[0].keys.push(key(at, y));
+				if step == 4 {
+					playback.actions.push(burst(at));
+				}
+				let grown = live.grow(&playback, &file, &[], &[], &[0]).unwrap();
+				assert_eq!(grown.anew, None);
+				live.apply(&file, &mut applied, &grown, &mut Changes::default()).unwrap();
+				let kept = check(live.resolved(), &applied, step);
+				if step == 3 {
+					assert_eq!(kept, 1);
+				}
+			}
+			let mut replay = playback.resolve(&file).unwrap();
+			for step in [4, 1, 3, 2] {
+				assert!(replay.at(step as f32 * dt));
+				let undo = replay.apply_state(&mut file).unwrap();
+				check(&replay, &file, step);
+				undo.restore(&mut file);
+			}
+		}
+	}
+
 	/// The same mount poses at every update, once as a motion track and once as a property write.
 	/// Compare the same emitter and random streams so that a part's local spawn points match.
 	#[test]
@@ -4640,6 +4717,92 @@ mod tests {
 			}
 		}
 		assert!(differences.is_empty(), "(attached, moved tip, locked, path, stream, track, write): {differences:?}");
+	}
+
+	#[test]
+	fn delayed_bursts_use_the_mount_at_the_particle_step() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use crate::scene::live::{Live, LiveFrame};
+		use crate::scene::playback::transform_cframe;
+		use glam::Affine3A;
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Attributes, Enum, NumberRange, Variant};
+		use serde_json::json;
+
+		let dt = 1.0f32 / 64.0;
+		let pose = |y: f32| Affine3A::from_translation(Vec3::Y * y);
+		let cf = |y| transform_cframe(&pose(y));
+		let mut model = ModelBuilder::new("Fx");
+		let plate = model.part(&PartSpec { name: "Plate".into(), cframe: pose(2.0), size: Vec3::splat(8.0), ..Default::default() });
+		let tip = model.child(plate, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(10.0))));
+		let attributes = Attributes::new().with("EmitCount", Variant::Float64(1.0)).with("EmitDelay", Variant::Float64(f64::from(dt * 0.5)));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", 0.0f32).with_property("Speed", NumberRange::new(0.0, 0.0))
+			.with_property("ShapeStyle", Enum::from_u32(1)).with_property("LockedToPart", false).with_property("Attributes", attributes));
+		let bytes = model.to_rbxm().unwrap();
+		let mut file = model.into_document();
+		let dust = "Fx.Plate.Tip.Dust";
+		let expected: [&[f32]; 5] = [
+			&[12.0],
+			&[12.0, 6.0, 6.0, 6.0],
+			&[12.0, 6.0, 6.0, 6.0, 26.0],
+			&[12.0, 6.0, 6.0, 6.0, 26.0, 30.0],
+			&[12.0, 6.0, 6.0, 6.0, 26.0, 30.0],
+		];
+		// An off-grid count and a scheduled burst both wait for step two. The two
+		// calls bracketing its parent write see that same settled part.
+		for delayed in [false, true] {
+			let mut first = vec![json!({"at": dt, "target": dust, "emit": 1})];
+			let mut second = Vec::new();
+			if delayed {
+				first.push(json!({"at": dt, "target": dust, "emit": "delayed"}));
+			} else {
+				second.push(json!({"at": 1.5 * dt, "target": dust, "emit": 1}));
+			}
+			second.extend([
+				json!({"at": 2.0 * dt, "target": dust, "emit": 1, "cframe": cf(12.0)}),
+				json!({"at": 2.0 * dt, "target": dust, "parent": "Fx.Plate"}),
+				json!({"at": 2.0 * dt, "target": dust, "emit": 1, "cframe": cf(2.0), "partSize": [8,8,8]}),
+			]);
+			let packets = [
+				first, second,
+				vec![
+					json!({"at": 3.0 * dt, "target": dust, "emit": 1, "cframe": cf(2.0), "partSize": [8,8,8]}),
+					json!({"at": 3.0 * dt, "target": "Fx.Plate", "set": {"CFrame": cf(20.0), "Size": [12,12,12]}}),
+				],
+				vec![
+					json!({"at": 4.0 * dt, "target": dust, "emit": 1, "cframe": cf(20.0), "partSize": [12,12,12]}),
+					json!({"at": 4.0 * dt, "target": dust, "parent": "Fx.Plate.Tip"}),
+				],
+				vec![json!({"at": 5.0 * dt, "target": "Fx.Plate", "set": {"CFrame": cf(-4.0), "Size": [4,4,4]}})],
+			];
+			let mut live = Live::new().without_screen();
+			let mut cache = LiveParticleSimCache::default();
+			let mut check = |scene: &Scene, index: usize| {
+				assert_eq!(scene.particles.len(), 1);
+				let cached = cache.simulate_filtered(&scene.particles, |_, _| true);
+				for particles in [&simulate(&scene.particles[0]), &cached[0]] {
+					assert_eq!(particles.iter().map(|p| p.position.y).collect::<Vec<_>>(), expected[index], "delayed={delayed} index={index}");
+				}
+			};
+			for (index, actions) in packets.into_iter().enumerate() {
+				let at = (index + 1) as f32 * dt;
+				let frames = if index == 0 { vec![0.0, at] } else { vec![at] };
+				let playback = serde_json::to_vec(&json!({"frames": frames, "actions": actions})).unwrap();
+				let scene = (index == 0).then_some(bytes.as_slice());
+				live.push(LiveFrame { scene, parents: &[String::new()], playback: &playback, ..Default::default() }).unwrap();
+				check(live.frame().unwrap(), index);
+			}
+			let mut replay = live.recording().1.resolve(&file).unwrap();
+			for index in [4, 0, 3, 1, 2] {
+				assert!(replay.at((index + 1) as f32 * dt));
+				let undo = replay.apply_state(&mut file).unwrap();
+				let mut scene = crate::scene::extract::extract(&file);
+				replay.apply_history(&file, &mut scene);
+				undo.restore(&mut file);
+				check(&scene, index);
+			}
+		}
 	}
 
 	#[test]

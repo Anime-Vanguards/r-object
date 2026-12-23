@@ -2706,7 +2706,7 @@ impl ViewScan {
 						let center = Vec3::from(((r.tracks[track].pose(frame) * inv) * cframe).translation);
 						let radius = match size_channel {
 							Some(channel) => {
-								let size = channel.at_vec3(frame).unwrap_or(emitter.size);
+								let size = channel.part_size_at(frame).unwrap_or(emitter.size);
 								size.length() * 0.5 + emitter.spawn_spill(size) + reach_a + reach_b + reach_c
 							}
 							None => static_radius,
@@ -2823,7 +2823,7 @@ impl ViewScan {
 				let center = Vec3::from(((p * inv) * cframe).translation);
 				let radius = match size_channel {
 					Some(channel) => {
-						let size = channel.at_vec3(frame).unwrap_or(emitter.size);
+						let size = channel.part_size_at(frame).unwrap_or(emitter.size);
 						size.length() * 0.5 + emitter.spawn_spill(size) + reach_a + reach_b + reach_c
 					}
 					None => static_radius,
@@ -2842,7 +2842,7 @@ impl ViewScan {
 					TrailAnchor::Static { .. } => static_center,
 					moving => Vec3::from(moving.sample_cursor(&r.tracks, frame, &mut track_cursor).translation),
 				};
-				let size = size_channel.and_then(|channel| channel.at_vec3(frame)).unwrap_or(emitter.size);
+				let size = mount.size_at(r, emitter, size_channel, frame);
 				let radius = size.length() * 0.5 + emitter.spawn_spill(size) + reach_a + reach_b + reach_c;
 				let visible = match prepared_viewer.get(scan.viewer) {
 					Some(prepared) => prepared.sees(center, radius),

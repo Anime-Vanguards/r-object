@@ -536,7 +536,7 @@ impl Resolved<'_> {
 			let parent_now = if worked.fixed { emitter.cframe } else { super::rest_cframe(document, worked.parent)? };
 			let anchor = TrailAnchor::Dynamic { track, inv: self.tracks[track].pose(time).inverse(), cframe: parent_now };
 			(parent_now, anchor)
-		} else if worked.fixed || !read_anew {
+		} else if worked.fixed || (!read_anew && matches!(worked.anchor, TrailAnchor::Static { .. })) {
 			// (one the walk kept holds the frame set last frame: the walk reads it again when anything that frame is
 			// worked out from changes, its attachment's chain up to the part or its Model's parts: extract::kept)
 			(emitter.cframe, worked.anchor)
@@ -604,7 +604,7 @@ impl Resolved<'_> {
 		let mover = worked.track;
 		let pushed = |t: f32| self.pushed(mover, t);
 		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
-		let size_at = |t: f32| -> Vec3 { size_channel.and_then(|channel| channel.at_vec3(t)).unwrap_or(emitter.size) };
+		let size_at = |t: f32| -> Vec3 { mount.size_at(self, emitter, size_channel, t) };
 		let sample_birth = |t: f32| -> (Affine3A, Vec3, Option<[Affine3A; 3]>) {
 			if !historical && let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
 				let p0 = self.tracks[track].pose(t);
@@ -763,6 +763,9 @@ impl Resolved<'_> {
 					}
 					births[index].cframe = frame_at(frame);
 					births[index].velocity = velocity_at(frame);
+					if self.parent_by_ref.contains_key(&referent) {
+						births[index].size = size_at(frame);
+					}
 				}
 			}
 		}

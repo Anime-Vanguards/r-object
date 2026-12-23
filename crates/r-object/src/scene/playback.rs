@@ -398,7 +398,7 @@ pub struct Birth {
 	/// Its place among the emitter's spawns, from 0: Emit's and Rate's alike in time order, a frame's
 	/// bursts before its Rate spawns (a Random flipbook's frames follow it: render::particles::flipbook).
 	pub index: u64,
-	/// The emitting part's size then (its shape's volume; a tweened Size changes it).
+	/// The emitting part's size then, or zero for an attachment, even after reparenting.
 	pub size: Vec3,
 	/// A LockedToPart particle's frame now when not the emitter's: where the emitter was as physics
 	/// took its part over ([`Motion::physics_from`]), or where it was born after that.
@@ -1499,9 +1499,9 @@ impl Channel {
 		}
 	}
 
-	/// Reads a 3-number vector property at `t` without cloning `serde_json::Value` on the common
+	/// Reads the part's size (the file's before its first write) at `t` without cloning `serde_json::Value` on the common
 	/// non-tweened path.
-	fn at_vec3(&self, t: f32) -> Option<Vec3> {
+	fn part_size_at(&self, t: f32) -> Option<Vec3> {
 		let to_vec3 = |value: &serde_json::Value| -> Option<Vec3> {
 			let values = value.as_array().filter(|values| values.len() == 3)?;
 			Some(Vec3::new(values[0].as_f64().unwrap_or_default() as f32, values[1].as_f64().unwrap_or_default() as f32, values[2].as_f64().unwrap_or_default() as f32))
@@ -1509,10 +1509,10 @@ impl Channel {
 		if self.keyframes.is_none() {
 			let index = self.states.partition_point(|(time, _)| *time <= t + 1e-6);
 			if index == 0 {
-				return None;
+				return self.initial.as_ref().and_then(to_vec3);
 			}
 			if let ChannelState::Value { json, .. } = &self.states[index - 1].1 {
-				return json.as_ref().and_then(to_vec3);
+				return json.as_ref().or(self.initial.as_ref()).and_then(to_vec3);
 			}
 		}
 		self.at(t).as_ref().and_then(to_vec3)
@@ -2837,8 +2837,7 @@ struct EmitterPlace {
 	fixed: bool,
 }
 
-/// Births and the viewer must sample the same mount. With no property or parent
-/// changes keep the ordinary track calculation, including its rounding.
+/// Births and the viewer must sample the same mount, including its rounding.
 #[derive(Clone, Copy)]
 struct EmitterFrames<'a> {
 	anchor: &'a TrailAnchor,
@@ -2846,6 +2845,19 @@ struct EmitterFrames<'a> {
 }
 
 impl EmitterFrames<'_> {
+	/// The bounds at the particle step belong to the same parent as its frame.
+	fn size_at(self, r: &Resolved<'_>, emitter: &super::particles::ParticleEmitter, size_channel: Option<&Channel>, time: f32) -> Vec3 {
+		if let Some((document, id)) = self.source && r.parent_by_ref.contains_key(&id) {
+			let parent = r.birth_parent(document, id, time);
+			let Some(part) = document.dom.get_by_ref(parent).filter(|instance| props::is_a(instance, "BasePart")) else {
+				return Vec3::ZERO;
+			};
+			return r.channel(parent, "Size").and_then(|channel| channel.part_size_at(time))
+				.unwrap_or_else(|| props::vec3(part, "Size", Vec3::new(4.0, 1.0, 2.0)));
+		}
+		size_channel.and_then(|channel| channel.part_size_at(time)).unwrap_or(emitter.size)
+	}
+
 	/// A property override on a tracked attachment can expose the track of a
 	/// supporting part. An unrelated track's first key must not restart this scan.
 	fn changed_from(self, r: &Resolved<'_>, live: &live::Extra) -> f32 {
@@ -3947,7 +3959,7 @@ impl Resolved<'_> {
 				last_seen
 			} else {
 				let center = Vec3::from(mount.sample(self, frame).translation);
-				let size = size_channel.and_then(|channel| channel.at_vec3(frame)).unwrap_or(emitter.size);
+				let size = mount.size_at(self, emitter, size_channel, frame);
 				let radius = size.length() * 0.5 + emitter.spawn_spill(size) + reach_a + reach_b + reach_c;
 				if viewer[viewer_idx].sees(center, radius) { 1.0 } else { 0.0 }
 			};
@@ -4524,10 +4536,7 @@ impl Resolved<'_> {
 			let Some(frame) = self.birth_pose(document, part, "CFrame", time) else { continue };
 			let default = Vec3::new(4.0, 1.0, 2.0);
 			let size = match self.channel(part, "Size") {
-				Some(channel) => channel.at_vec3(time).or_else(|| {
-					let Variant::Vector3(v) = channel.primary_variant(channel.initial.as_ref()?, None).ok()? else { return None };
-					Some(Vec3::new(v.x, v.y, v.z))
-				}).unwrap_or(default),
+				Some(channel) => channel.part_size_at(time).unwrap_or(default),
 				None => document.dom.get_by_ref(part).map_or(default, |instance| props::vec3(instance, "Size", default)),
 			};
 			bounds.add(frame, size);
@@ -4555,37 +4564,42 @@ impl Resolved<'_> {
 	/// A property channel overrides Motion only once it has a value. A part's CFrame is
 	/// absolute, an attachment's is local, and an attachment's Motion is already in world space.
 	fn birth_frame(&self, document: &Document, emitter: Ref, time: f32) -> Option<Affine3A> {
-		let mut offset = Affine3A::IDENTITY;
+		// Match beams::parent_frame: settle each parent's world pose before applying its
+		// child. Combining a small tip with a large local offset first can erase the tip.
+		let mut inner = [None, None];
+		let mut above = Vec::new();
 		let mut chain = self.birth_chain(document, emitter, time).peekable();
-		while let Some(current) = chain.next() {
+		let base = loop {
+			let current = chain.next()?;
 			let instance = document.dom.get_by_ref(current)?;
 			if instance.class == "Terrain" || props::is_a(instance, "WorldRoot") {
-				return Some(offset);
+				break Affine3A::IDENTITY;
 			}
-			let attached = props::is_a(instance, "Attachment");
-			if !attached && !props::is_a(instance, "BasePart") {
-				if !props::is_a(instance, "Model") {
-					if self.birth_parent(document, current, time).is_none() {
-						return Some(offset);
-					}
-					continue;
+			let local = if props::is_a(instance, "Model") {
+				let Some(&primary) = chain.peek() else {
+					break self.birth_pose(document, current, "WorldPivotData", time)
+						.unwrap_or_else(|| self.birth_box_center(document, current, time));
+				};
+				self.birth_pose(document, primary, "PivotOffset", time).unwrap_or(Affine3A::IDENTITY)
+			} else if props::is_a(instance, "Attachment") || props::is_a(instance, "BasePart") {
+				let frame = self.birth_pose(document, current, "CFrame", time).unwrap_or(Affine3A::IDENTITY);
+				if props::is_a(instance, "BasePart") || (self.track_by_ref.contains_key(&current) && self.changed_value(current, "CFrame", time).is_none()) {
+					break frame;
 				}
-				if let Some(&primary) = chain.peek() {
-					let pivot = self.birth_pose(document, primary, "PivotOffset", time).unwrap_or(Affine3A::IDENTITY);
-					offset = pivot * offset;
-					continue;
+				frame
+			} else {
+				if self.birth_parent(document, current, time).is_none() {
+					break Affine3A::IDENTITY;
 				}
-				let pivot = self.birth_pose(document, current, "WorldPivotData", time)
-					.unwrap_or_else(|| self.birth_box_center(document, current, time));
-				return Some(pivot * offset);
+				continue;
+			};
+			if let Some(slot) = inner.iter_mut().find(|slot| slot.is_none()) {
+				*slot = Some(local);
+			} else {
+				above.push(local);
 			}
-			let frame = self.birth_pose(document, current, "CFrame", time).unwrap_or(Affine3A::IDENTITY);
-			offset = frame * offset;
-			if !attached || (self.track_by_ref.contains_key(&current) && self.changed_value(current, "CFrame", time).is_none()) {
-				return Some(offset);
-			}
-		}
-		None
+		};
+		Some(above.into_iter().rev().chain(inner.into_iter().rev().flatten()).fold(base, |world, local| world * local))
 	}
 
 	/// Where an emitter emits from at the moment drawn ([`EmitterPlace`]); None where its part has no frame.
@@ -4605,8 +4619,7 @@ impl Resolved<'_> {
 			if emitter.mount.is_some() { emitter.cframe } else { frame }
 		};
 		let track = if fixed { None } else { self.track_of(document, parent) };
-		let anchor = self.emitter_anchor(track, parent_now, self.time);
-		let historical = emitter.mount.is_none() && !fixed
+		let mut historical = emitter.mount.is_none() && !fixed
 			&& (self.parent_by_ref.contains_key(&referent)
 				|| self.birth_chain(document, referent, self.time).any(|at| {
 					self.channel(at, "CFrame").is_some() || self.changing_mount(at)
@@ -4626,6 +4639,21 @@ impl Resolved<'_> {
 								}
 						})
 				}));
+		// Inverting today's pose loses small birth coordinates when a moving part parks
+		// far away. Use the track directly, or its one fixed attachment offset. Longer
+		// chains need birth_frame to compose their offsets in parent order.
+		let target = track.filter(|_| !historical && emitter.mount.is_none()).map(|index| self.tracks[index].referent);
+		let anchor = match target {
+			Some(id) if parent == id || (emitter.attachment && document.dom.get_by_ref(parent)?.parent() == id) => {
+				self.trail_anchor(document, parent, parent_now, track, self.time)
+			}
+			_ => {
+				if emitter.attachment && let Some(instance) = target.and_then(|id| document.dom.get_by_ref(id)) {
+					historical = props::is_a(instance, "BasePart") || props::is_a(instance, "Attachment");
+				}
+				self.emitter_anchor(track, parent_now, self.time)
+			}
+		};
 		Some(EmitterPlace { parent, parent_now, track, anchor, historical, fixed })
 	}
 
@@ -4660,7 +4688,7 @@ impl Resolved<'_> {
 		// parts tweened from 0.001 to 20 studs leaves from their centre); a legacy effect's own size
 		let size_index = if emitter.mount.is_none() { self.channel_by_key.get(&(parent, "Size")).copied() } else { None };
 		let size_channel = size_index.map(|index| &self.channels[index]);
-		let size_at = |t: f32| -> Vec3 { size_channel.and_then(|channel| channel.at_vec3(t)).unwrap_or(emitter.size) };
+		let size_at = |t: f32| -> Vec3 { mount.size_at(self, emitter, size_channel, t) };
 		let pushed = |t: f32| self.pushed(track, t);
 		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
 		// out of the viewer's view the emitter's clock stands still: it neither emits nor ages
@@ -6974,6 +7002,74 @@ mod tests {
 	}
 
 	#[test]
+	fn a_later_parent_keeps_the_tip_offset_at_birth() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let pose = |x: f32, degrees: f32| Affine3A::from_rotation_translation(Quat::from_rotation_z(degrees.to_radians()), Vec3::X * x);
+		let far = 134_217_728.0;
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), cframe: pose(far, 0.0), ..Default::default() });
+		model.child(model.model, InstanceBuilder::new("Model").with_name("Rig")
+			.with_property("WorldPivotData", Variant::OptionalCFrame(Some(cframe(pose(far + 16.0, 0.0))))));
+		let folder = model.child(arm, InstanceBuilder::new("Folder").with_name("Holder"));
+		let base = model.child(folder, InstanceBuilder::new("Attachment").with_name("Base").with_property("CFrame", cframe(pose(-far, 0.0))));
+		let tip = model.child(base, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(1.0, 0.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+			.with_property("Speed", NumberRange::new(0.0, 0.0)).with_property("LockedToPart", false));
+		let mut file = model.into_document();
+		let dt = 1.0 / 64.0;
+		let burst = |at| Action { at, target: "Fx.Arm.Holder.Base.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() };
+		let parent = |at, path: &str| Action { at, target: "Fx.Arm.Holder".into(), parent: Some(path.into()), ..Default::default() };
+		let tween = |at, duration, to| Tween {
+			at, duration, target: "Fx.Arm.Holder.Base.Tip".into(), property: "CFrame".into(),
+			to: Some(cframe_json(to)), easing: Some("Linear".into()), ..Default::default()
+		};
+		let mut playback = Playback { frames: Some(vec![0.0, dt]), actions: vec![burst(dt)], ..Default::default() };
+		let expected = [(1.0, 0.0), (17.0, 0.0), (18.0, 22.5), (3.0, 67.5), (3.0, 67.5), (4.0, 112.5)];
+		let check = |r: &Resolved<'_>, document: &Document, count: usize| {
+			let mut scene = crate::scene::extract::extract(document);
+			r.apply_history(document, &mut scene);
+			let dust = &scene.particles[0];
+			let births = dust.births.as_ref().unwrap();
+			let particles = crate::render::particles::simulate(dust);
+			assert_eq!((births.len(), particles.len()), (count, count));
+			for ((birth, particle), &(x, angle)) in births.iter().zip(&particles).zip(&expected) {
+				let world = pose(x, angle);
+				assert!(particle.position.distance(Vec3::X * x) < 1e-4);
+				assert!(birth.cframe.abs_diff_eq(world, 1e-4));
+			}
+			assert!(dust.cframe.abs_diff_eq(births[count - 1].cframe, 1e-4));
+		};
+
+		let mut applied = file.copy();
+		let mut live = LiveState::new(&playback, &file, dt, true, true, &mut applied).unwrap();
+		check(live.resolved(), &applied, 1);
+		playback.frames.as_mut().unwrap().push(2.0 * dt);
+		playback.actions.extend([burst(2.0 * dt), parent(2.0 * dt, "Fx.Rig")]);
+		let grown = live.grow(&playback, &file, &[], &[], &[]).unwrap();
+		assert_eq!(grown.anew, None);
+		live.apply(&file, &mut applied, &grown, &mut Changes::default()).unwrap();
+		check(live.resolved(), &applied, 2);
+
+		playback.frames.as_mut().unwrap().extend([3.0 * dt, 4.0 * dt, 5.0 * dt]);
+		playback.tweens.extend([tween(3.0 * dt, 4.0 * dt, pose(5.0, 90.0)), tween(4.0 * dt, 2.0 * dt, pose(4.0, 112.5))]);
+		playback.actions.extend([burst(3.0 * dt), burst(4.0 * dt), parent(4.0 * dt, "Fx.Arm"), burst(4.0 * dt), burst(5.0 * dt)]);
+		assert_eq!(live.grow(&playback, &file, &[], &[], &[]).unwrap().anew, Some("tweens"));
+		let (live, mut overlay) = LiveState::new_in_place(&playback, &mut file, 5.0 * dt, true, true).unwrap();
+		check(live.resolved(), &file, 6);
+		overlay.switch_to_file(&mut file);
+		let mut archived = playback.resolve(&file).unwrap();
+		for (step, count) in [(5, 6), (1, 1), (4, 5), (3, 3), (2, 2)] {
+			assert!(archived.at(step as f32 * dt));
+			let undo = archived.apply_state(&mut file).unwrap();
+			check(&archived, &file, count);
+			undo.restore(&mut file);
+		}
+	}
+
+	#[test]
 	fn particle_births_cross_folders_during_a_reversing_tween() {
 		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 		use rbx_dom_weak::InstanceBuilder;
@@ -7005,6 +7101,52 @@ mod tests {
 		let xs = births.iter().map(|b| b.cframe.translation.x.round() as i32).collect::<Vec<_>>();
 		assert_eq!(xs, [6, 10, 6, 2, 6, 10, 6, 2, 2]);
 		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn a_burst_keeps_its_point_or_part_bounds_after_reparenting() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, NumberRange};
+
+		let mut model = ModelBuilder::new("Fx");
+		let plate = model.part(&PartSpec { name: "Plate".into(), size: Vec3::splat(8.0), ..Default::default() });
+		let tip = model.child(plate, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y * 10.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", 0.0f32).with_property("Speed", NumberRange::new(0.0, 0.0))
+			.with_property("ShapeStyle", Enum::from_u32(1)).with_property("LockedToPart", false));
+		let mut document = model.into_document();
+		let target = "Fx.Plate.Tip.Dust";
+		let burst = |at| Action { at, target: target.into(), emit: Some(Emit::Count(1)), ..Default::default() };
+		let parent = |at, path: &str| Action { at, target: target.into(), parent: Some(path.into()), ..Default::default() };
+		let mut playback = Playback { frames: Some(vec![0.0, 0.01]), actions: vec![burst(0.01)], ..Default::default() };
+		let check = |r: &Resolved<'_>, document: &Document, expected: &[f32]| {
+			let mut scene = crate::scene::extract::extract(document);
+			r.apply_history(document, &mut scene);
+			let particles = crate::render::particles::simulate(&scene.particles[0]);
+			let ys = particles.iter().map(|p| p.position.y).collect::<Vec<_>>();
+			assert_eq!(ys, expected);
+		};
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.01, true, true).unwrap();
+		check(live.resolved(), &document, &[10.0]);
+		for (at, actions, expected) in [
+			(0.02, vec![parent(0.02, "Fx.Plate"), burst(0.02)], &[10.0, 4.0][..]),
+			(0.03, vec![Action { at: 0.03, target: "Fx.Plate".into(), set: [("Size".into(), serde_json::json!([12, 12, 12]))].into(), ..Default::default() }, burst(0.03)], &[10.0, 4.0, 6.0]),
+			(0.04, vec![parent(0.04, "Fx.Plate.Tip"), burst(0.04)], &[10.0, 4.0, 6.0, 10.0]),
+		] {
+			playback.frames.as_mut().unwrap().push(at);
+			playback.actions.extend(actions);
+			overlay.switch_to_file(&mut document);
+			let fresh = playback.resolve_at(&document, at).unwrap();
+			let undo = fresh.apply_state(&mut document).unwrap();
+			check(&fresh, &document, expected);
+			undo.restore(&mut document);
+			let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			check(live.resolved(), &document, expected);
+		}
 	}
 
 	#[test]

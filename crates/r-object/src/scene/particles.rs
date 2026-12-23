@@ -317,7 +317,7 @@ impl ParticleEmitter {
 	/// goes; 0 for every other emitter.
 	pub fn spawn_spill(&self, size: glam::Vec3) -> f32 {
 		let partial = self.shape_partial;
-		if self.attachment || self.shape != 2 || (0.0..=1.0).contains(&partial) {
+		if size == Vec3::ZERO || self.shape != 2 || (0.0..=1.0).contains(&partial) {
 			return 0.0;
 		}
 		// the Cylinder's axis by EmissionDirection (render::particles' SHAPE_FRAMES: Right and Left run
