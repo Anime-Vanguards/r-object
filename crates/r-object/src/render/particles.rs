@@ -1027,7 +1027,7 @@ struct CachedBirth {
 impl CachedBirth {
 	fn build(emitter: &ParticleEmitter, sim: &EmitterSim, birth: &crate::scene::playback::Birth) -> Self {
 		let mut rng = Rng::new(emitter.seed, birth.stream);
-		let with = emitter.born_with(birth.born);
+		let with = emitter.born_with(birth.at);
 		let lifetime = rng.range(with.lifetime).min(LONGEST_LIFE);
 		if lifetime <= 0.0 {
 			return Self {
@@ -1502,7 +1502,7 @@ pub fn simulate(emitter: &ParticleEmitter) -> Vec<Particle> {
 			let Some(mut particle) = particle_with(
 				emitter,
 				&sim,
-				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with: emitter.born_with(birth.born) },
+				SpawnSample { frame: &birth.cframe, size: birth.size, inherited: inherited(emitter, birth), age: emitter.age(birth), lived: emitter.lived(birth), index: birth.index, with: emitter.born_with(birth.at) },
 				&mut rng,
 			) else {
 				continue;
@@ -3896,6 +3896,7 @@ mod tests {
 		use crate::scene::playback::Birth;
 
 		let birth = Birth {
+			at: 0.0,
 			born: 0.0,
 			spawned: 0.0,
 			cframe: glam::Affine3A::IDENTITY,
@@ -4960,6 +4961,7 @@ mod tests {
 				// Include bursts (stream >= 1<<40) and rate spawns (including index >= 256 for Random flipbook rng draw)
 				for b in 0..3u64 {
 					q.push_back(Birth {
+						at: 0.0,
 						born: 0.0,
 						spawned: 0.0,
 						cframe: glam::Affine3A::from_rotation_translation(Quat::from_rotation_y(0.2 * b as f32), Vec3::new(b as f32, 1.0, 0.0)),
@@ -4972,6 +4974,7 @@ mod tests {
 				}
 				for r in 1..=6u64 {
 					q.push_back(Birth {
+						at: r as f32 * 0.05,
 						born: r as f32 * 0.05,
 						spawned: r as f32 * 0.05,
 						cframe: glam::Affine3A::from_translation(Vec3::new(0.0, r as f32 * 0.1, 0.0)),
@@ -5001,6 +5004,7 @@ mod tests {
 				}
 				let next_stream = 6 + step as u64;
 				q.push_back(Birth {
+					at: t - 0.01,
 					born: t - 0.01,
 					spawned: t - 0.01,
 					cframe: e.cframe,

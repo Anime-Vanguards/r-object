@@ -280,8 +280,8 @@ impl Resolved<'_> {
 			substeps += match self.go_on(live, document, slot, emitter, read_anew) {
 				Some((taken, clocks)) => {
 					emitter.births = Some(slot.births.clone());
-					emitter.born_with = self.born_with(document, emitter);
 					emitter.clocks = clocks;
+					emitter.born_with = self.born_with(document, emitter);
 					kept += 1;
 					taken
 				}
@@ -629,7 +629,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			for index in 0..count * emitter.emit_count.unwrap_or(1) {
 				let index_in = worked.bursts;
-				births.insert(index_in, Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: worked.bursts_before[burst] + index as u64, size, follow: None });
+				births.insert(index_in, Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: worked.bursts_before[burst] + index as u64, size, follow: None });
 				frames.insert(index_in, at);
 				if let Some(p) = birth_poses {
 					poses.insert(index_in, p);
@@ -666,6 +666,7 @@ impl Resolved<'_> {
 			for birth in scan.live.range(have.min(want)..want) {
 				let (cframe, velocity, birth_poses) = sample_birth(birth.frame);
 				births.push_back(Birth {
+					at: birth.frame,
 					born: birth.pt,
 					spawned: birth.cur_s,
 					cframe,

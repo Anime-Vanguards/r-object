@@ -3394,6 +3394,70 @@ mod tests {
 		}
 	}
 
+	/// As scene::playback's an_emitter_brought_into_view_emits_with_what_it_has_then, one frame at a time.
+	#[test]
+	fn a_live_emitter_brought_into_view_emits_with_what_it_has_then() {
+		let range = |value: f32| rbx_dom_weak::types::NumberRange::new(value, value);
+		let at = |x: f32| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let jet = || {
+			InstanceBuilder::new("ParticleEmitter")
+				.with_name("Jet")
+				.with_property("Enabled", false)
+				.with_property("Rate", 20.0f32)
+				.with_property("Lifetime", range(4.0))
+				.with_property("Speed", range(5.0))
+				.with_property("Rotation", range(10.0))
+				.with_property("RotSpeed", range(5.0))
+		};
+		let part = |name: &str, x: f32| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", at(x));
+		let names = ["Still", "Moved", "Board", "Stream"];
+		let bytes = model(vec![
+			part("Still", 0.0).with_child(jet()),
+			part("Moved", 10_000.0).with_child(jet()),
+			part("Board", 0.0).with_child(InstanceBuilder::new("Attachment").with_name("At").with_property("CFrame", at(10_000.0)).with_child(jet())),
+			part("Stream", 10_000.0).with_child(jet()),
+		]);
+		let mut actions = Vec::new();
+		for (mover, target, starts) in [("", "Still.Jet", r#""emit":1"#), ("Moved", "Moved.Jet", r#""emit":1"#), ("Board.At", "Board.At.Jet", r#""emit":1"#), ("Stream", "Stream.Jet", r#""enabled":true"#)] {
+			if !mover.is_empty() {
+				actions.push(format!(r#"{{"at":0.5,"target":"{mover}","set":{{"CFrame":[0,0,0,1,0,0,0,1,0,0,0,1]}}}}"#));
+			}
+			actions.push(format!(r#"{{"at":0.5,"target":"{target}","set":{{"Lifetime":[2,2],"Speed":[1,1],"Rotation":[70,70],"RotSpeed":[50,50]}}}}"#));
+			actions.push(format!(r#"{{"at":0.5,"target":"{target}",{starts}}}"#));
+		}
+		let actions = actions.join(",");
+		let roots = names.map(|_| String::new());
+		let mut wrong = Vec::new();
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			for step in 0..=20 {
+				let playback = format!(r#"{{"frames":[{}],"actions":[{}]}}"#, step as f32 * 0.0625, if step == 8 { actions.as_str() } else { "" });
+				let first = step == 0;
+				live.push(LiveFrame {
+					scene: first.then_some(&bytes[..]),
+					parents: if first { &roots } else { &[] },
+					playback: playback.as_bytes(),
+					camera: if first { br#"[{"at":0,"cframe":[0,0,30,1,0,0,0,1,0,0,0,1],"fov":70}]"# } else { b"" },
+					..Default::default()
+				})
+				.unwrap();
+				let scene = live.frame().unwrap();
+				for name in names {
+					let emitter = scene.particles.iter().find(|emitter| emitter.path.starts_with(name)).unwrap();
+					let particles = crate::render::particles::simulate(emitter);
+					assert!(step < 10 || !particles.is_empty(), "{name}, fast={fast}, step {step}: no particles");
+					for particle in particles {
+						let turned = 70.0 + 50.0 * (2.0 - particle.age);
+						if (particle.velocity.length() - 1.0).abs() > 1e-3 || (particle.rotation - turned).abs() > 0.1 {
+							wrong.push(format!("{name}, fast={fast}, step {step}: moves at {}, not 1; turned {}, not {turned}", particle.velocity.length(), particle.rotation));
+						}
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
 	#[test]
 	fn an_unapplied_correction_excludes_its_whole_frame_from_the_beam_checkpoint() {
 		let bytes = captioned_arm();

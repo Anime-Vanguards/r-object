@@ -390,6 +390,9 @@ pub struct MotionKey {
 /// emitter was then, its velocity (VelocityInheritance) and the particle's random stream.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Birth {
+	/// The recording's time it was emitted at: what its emitter was set to then is its own from there on
+	/// ([`ParticleEmitter::born_with`](super::particles::ParticleEmitter::born_with))
+	pub at: f32,
 	/// The emitter's particle time it was born at
 	pub born: f32,
 	/// The emitter's spawning clock then (its death test reads its age by that clock:
@@ -4781,7 +4784,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			for index in 0..count * emitter.emit_count.unwrap_or(1) {
 				burst_births.push((births.len(), burst));
-				births.push(Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: bursts_before[burst] + index as u64, size, follow: follow_of(at) });
+				births.push(Birth { at, born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: bursts_before[burst] + index as u64, size, follow: follow_of(at) });
 				if keeping {
 					birth_frames.push(at);
 					if let Some(p) = poses {
@@ -4847,6 +4850,7 @@ impl Resolved<'_> {
 			let substeps = scan.step(&self.frames, timeline, start, now, cleared, longest, f64::from(emitter.rate), monotonic, |frame, pt, cur_s, stream| {
 				if births.len() < 4096 {
 					births.push(Birth {
+						at: frame,
 						born: pt,
 						spawned: cur_s,
 						cframe: frame_at(frame),
@@ -4866,6 +4870,7 @@ impl Resolved<'_> {
 					}
 					let (cframe, velocity, poses) = sample_birth(birth.frame);
 					births.push(Birth {
+						at: birth.frame,
 						born: birth.pt,
 						spawned: birth.cur_s,
 						cframe,
@@ -4964,7 +4969,8 @@ impl Resolved<'_> {
 	}
 
 	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation or RotSpeed changed while any still out
-	/// was: these go for "newly emitted particles" only.
+	/// was: these go for "newly emitted particles" only. By the recording's time: the emitter's clock stands still out of the view and at
+	/// TimeScale 0, where what it was set to before a particle and after it would share one moment.
 	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
 		let referent = emitter.referent?;
 		// a Smoke's puffs keep the Size they were emitted at; of the other legacy effects nothing is kept
@@ -4977,10 +4983,9 @@ impl Resolved<'_> {
 		if channels.iter().all(Option::is_none) {
 			return None;
 		}
-		let start = -self.playback.prewarm;
-		let empty = Timeline::default();
-		let timeline = self.timelines.get(&referent).unwrap_or(&empty);
-		let since = timeline.particle_time(start, self.time) - crate::render::particles::LONGEST_LIFE;
+		// (a burst's births stay when they are gone)
+		let out = |birth: &&Birth| emitter.age(birth) <= crate::render::particles::LONGEST_LIFE;
+		let oldest = emitter.births.as_ref()?.iter().filter(out).map(|birth| birth.at).reduce(f32::min)?;
 		// the moments any of them may have changed: a set's own, and each frame of a tween
 		let mut moments = vec![f32::NEG_INFINITY];
 		for channel in channels.iter().flatten() {
@@ -5010,15 +5015,13 @@ impl Resolved<'_> {
 		let smoke_start = |t: f32| super::legacy::smoke_start(range(4, t, (1.0, 1.0)).0.clamp(0.1, 100.0));
 		let now = smoke_start(self.time);
 		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
-		for t in moments {
-			let from = if t.is_finite() { timeline.particle_time(start, t) } else { t };
+		// from what the oldest particle out was emitted with on
+		let first = moments.partition_point(|t| *t <= oldest + 1e-6).max(1) - 1;
+		for &t in &moments[first..] {
 			let size_add = if smoke { smoke_start(t) - now } else { 0.0 };
 			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed), size_add };
-			if from <= since {
-				changes.clear();
-			}
 			if changes.last().is_none_or(|(_, last)| *last != with) {
-				changes.push((from, with));
+				changes.push((t, with));
 			}
 		}
 		(changes.len() > 1).then(|| changes.into())
@@ -6917,6 +6920,109 @@ mod tests {
 		assert!((14..=16).contains(&stream) && (burst - 1.3).abs() < 0.02, "watched: {stream} particles, the burst {burst} s old");
 		// a ball reaches into the view by its radius
 		assert!(!away.sees(Vec3::ZERO, 1.0) && away.sees(Vec3::ZERO, 31.0));
+	}
+
+	/// ParticleEmitter.Speed: "Each particle's velocity is chosen upon emission"; Lifetime, Rotation and RotSpeed are for "newly emitted
+	/// particles" too. Emitters 10,000 studs off, so out of the view with their clocks standing still, are brought into it at 0.5 s and
+	/// emit with what they were given in that frame, as those in view all along do.
+	#[test]
+	fn an_emitter_brought_into_view_emits_with_what_it_has_then() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Fx");
+		let far = Affine3A::from_translation(Vec3::X * 10_000.0);
+		let mut actions = Vec::new();
+		let mut paths = Vec::new();
+		for case in 0..8 {
+			let (moved, on_part, rate) = (case & 4 != 0, case & 2 != 0, case & 1 != 0);
+			let name = format!("{}{}{}", if moved { "Moved" } else { "Still" }, if on_part { "Part" } else { "Attachment" }, if rate { "Rate" } else { "Emit" });
+			let part = model.part(&PartSpec { name: name.clone(), size: Vec3::splat(0.2), cframe: if moved && on_part { far } else { Affine3A::IDENTITY }, ..PartSpec::default() });
+			let (parent, mover) = if on_part {
+				(part, format!("Fx.{name}"))
+			} else {
+				let rest = crate::scene::build::cframe(if moved { far } else { Affine3A::IDENTITY });
+				(model.child(part, InstanceBuilder::new("Attachment").with_name("At").with_property("CFrame", rest)), format!("Fx.{name}.At"))
+			};
+			let range = |value: f32| NumberRange::new(value, value);
+			model.child(
+				parent,
+				InstanceBuilder::new("ParticleEmitter")
+					.with_name("Jet")
+					.with_property("Enabled", false)
+					.with_property("Rate", 20.0f32)
+					.with_property("Lifetime", range(4.0))
+					.with_property("Speed", range(5.0))
+					.with_property("Rotation", range(10.0))
+					.with_property("RotSpeed", range(5.0)),
+			);
+			let path = format!("{mover}.Jet");
+			if moved {
+				actions.push(Action { at: 0.5, target: mover, set: [("CFrame".into(), cframe_json(Affine3A::IDENTITY))].into(), ..Default::default() });
+			}
+			let change = |property: &str, value: f32| (property.to_string(), serde_json::json!([value, value]));
+			actions.push(Action { at: 0.5, target: path.clone(), set: [change("Lifetime", 2.0), change("Speed", 1.0), change("Rotation", 70.0), change("RotSpeed", 50.0)].into(), ..Default::default() });
+			actions.push(if rate { Action { at: 0.5, target: path.clone(), enabled: Some(true), ..Default::default() } } else { Action { at: 0.5, target: path.clone(), emit: Some(Emit::Count(1)), ..Default::default() } });
+			paths.push((path, rate));
+		}
+		let mut document = model.into_document();
+		let viewer = vec![ViewerKey { at: 0.0, cframe: transform_cframe(&Affine3A::from_translation(Vec3::Z * 30.0)), fov: 70.0, aspect: 1.0 }];
+		let playback = Playback { time: 1.1, actions, viewer, ..Default::default() };
+		let resolved = playback.resolve(&document).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		undo.restore(&mut document);
+		let mut wrong = Vec::new();
+		for (path, rate) in paths {
+			let emitter = scene.particles.iter().find(|emitter| emitter.path == path).unwrap();
+			let particles = crate::render::particles::simulate(emitter);
+			assert!(if rate { (10..=12).contains(&particles.len()) } else { particles.len() == 1 }, "{path}: {} particles", particles.len());
+			for particle in particles {
+				// turned by the life it has left, of the 2 s it was given
+				let turned = 70.0 + 50.0 * (2.0 - particle.age);
+				if (particle.velocity.length() - 1.0).abs() > 1e-3 || (particle.rotation - turned).abs() > 0.1 {
+					wrong.push(format!("{path}: moves at {}, not 1; turned {}, not {turned}", particle.velocity.length(), particle.rotation));
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// ParticleEmitter.Speed: "changing Speed does not affect active particles and they retain whatever speed they already have", also
+	/// where the emitter's clock stands still in between: TimeScale 0 from the frame it emitted in, a new Speed, then TimeScale 1.
+	#[test]
+	fn a_particle_keeps_its_speed_when_its_frozen_emitter_gets_another() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..PartSpec::default() });
+		model.child(
+			arm,
+			InstanceBuilder::new("ParticleEmitter")
+				.with_name("Jet")
+				.with_property("Rate", 0.0f32)
+				.with_property("Lifetime", NumberRange::new(4.0, 4.0))
+				.with_property("Speed", NumberRange::new(5.0, 5.0)),
+		);
+		let mut document = model.into_document();
+		let action = |at: f32| Action { at, target: "Fx.Arm.Jet".into(), ..Default::default() };
+		let actions = vec![
+			Action { emit: Some(Emit::Count(1)), ..action(0.5) },
+			Action { time_scale: Some(0.0), ..action(0.5) },
+			Action { set: [("Speed".into(), serde_json::json!([9.0, 9.0]))].into(), ..action(0.8) },
+			Action { time_scale: Some(1.0), ..action(1.0) },
+			Action { emit: Some(Emit::Count(1)), ..action(1.25) },
+		];
+		let playback = Playback { time: 1.5, actions, ..Default::default() };
+		let resolved = playback.resolve(&document).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		undo.restore(&mut document);
+		let speeds: Vec<i32> = crate::render::particles::simulate(&scene.particles[0]).iter().map(|particle| (particle.velocity.length() * 100.0).round() as i32).collect();
+		assert_eq!(speeds, [500, 900]);
 	}
 
 	#[test]

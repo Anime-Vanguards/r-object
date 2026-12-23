@@ -2922,6 +2922,7 @@ mod tests {
 				bursts: Vec::new(),
 				referent: None,
 				births: Some(std::sync::Arc::new(std::collections::VecDeque::from([Birth {
+					at: 0.0,
 					born: 0.0,
 					spawned: 0.0,
 					cframe: Affine3A::from_translation(pos),
