@@ -324,6 +324,7 @@ out of the rankings: their pixels cannot be closed one by one.
 
 ```
 python tools/board/loop.py prepare --r-object <r-object.exe of main> --commit <sha>             # once per main build: minutes
+python tools/board/loop.py check --small --class AO --shaders crates/r-object/shaders            # a first answer in 20 seconds
 python tools/board/loop.py check --class AO --shaders crates/r-object/shaders                    # edited shaders, no build
 python tools/board/loop.py check --class AO --set R_OBJECT_TUNE_AO=strength=2.0                  # a constant set at run time
 python tools/board/loop.py check --class AO --r-object target/release/r-object.exe --all         # a build, every scored scene
@@ -336,6 +337,15 @@ scene what the rule needs that is not r-object's: the takes, the floor, every ti
 (`r-object serve`, its `/batch`) and holds each frame against that. It takes 300 scenes that show the class best, at most three
 of a kind, and every scene that matches on main as a guard; the matching scenes whose textures the client places anew and the
 scenes with GUI are only in `--all`, which draws every scored scene but those judged by figures ("Textures that move").
+
+`check --small` gives a first answer in about 20 seconds, from some 200 scenes: 100 spread evenly over the whole board, half of
+them of each half and the same for every change; the 60 matching scenes whose fullest tile is nearest its limit, which a change would
+lose first; and up to 60 that set what the changed code names. For those it reads the source around a `--set` constant, or the edited
+shader functions with their comments, and takes the scenes that set a property, class or material named there, if at most 15% of the
+scenes set it. `--with ShadowSoftness` names them by hand. Its last lines say of each class "better", "worse", "nothing moved", or
+"can't tell" when the scenes' steps come to less than 0.1% or less than their own standard error; the even sample goes first, the named
+scenes speak where it has nothing to say. They also say in how many scenes the change shows, and warn when that is fewer than ten: a
+change to a few scenes can miss them all. The scenes of `WHOLE` are left out. A landing needs `--all`.
 
 What it prints: the pixels past the floor by class, before and after, on the fit half and on the check half. The half is decided
 by the scene's group and the first word of its name, so near-duplicates are on one side, the same in every run. Fit on the fit half

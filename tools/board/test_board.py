@@ -2010,6 +2010,79 @@ class Loop(unittest.TestCase):
 			self.assertEqual((set(done), errors), (set(wanted[:len(done)]), {}))
 			self.assertEqual(len(loop.draw_each("r-object", jobs, {}, lambda k, f: k)[0]), 60)
 
+	def test_a_small_check_has_every_kind_and_the_scenes_nearest_their_limit(self):
+		import loop
+		row = {"apart": 0.0, "whole": None, "gui": False, "how": "tiles", "status": "differs", "split": [[1, 0, 0, 0]] + [[0] * 4] * 5}
+		rows = {f"{half}{g}-{n}": {**row, "scene": f"{g}/kind{n}", "half": half, "tile": [n, 16.0]} for half in ("fit", "check") for g in ("a", "b", "c", "d", "e") for n in range(40)}
+		for k in [k for k in rows if k.startswith("fita-")][:12]:
+			rows[k]["status"] = "matches"
+		rows["window"], rows["far"], rows["apart"] = ({**rows["fita-9"], **x} for x in ({"how": "windows", "status": "matches", "tile": [15, 16.0]}, {"whole": "cameras far out"}, {"apart": 1.0}))
+		sample, near, named = loop.even(rows, 100, 5)
+		wanted = sample + near
+		self.assertEqual((len(wanted), len(set(wanted)), named), (105, 105, []))
+		self.assertEqual(sum(rows[k]["half"] == "fit" for k in sample), 50)
+		for g in "abcde":
+			self.assertEqual(sum(rows[k]["scene"][0] == g for k in sample), 20, g)
+		self.assertFalse({"window", "far", "apart"} & set(sample) | {"window"} & set(wanted))
+		guard = [k for k in rows if rows[k]["status"] == "matches" and rows[k]["how"] == "tiles" and k not in sample]
+		self.assertEqual(near, sorted(guard, key=lambda k: (-rows[k]["tile"][0], k))[:5])
+		self.assertEqual(loop.even(dict(reversed(rows.items())), 100, 5), (sample, near, []))
+		self.assertEqual([len(some) for some in loop.even({k: rows[k] for k in list(rows)[:6]}, 100, 5)], [6, 0, 0])
+		steady = sorted((k for k in rows if k not in ("window", "far", "apart")), key=lambda k: (int(k.split("-")[1]), k))
+		of = loop.even(rows, 100, 5, {"Block": steady[:200], "ForceField": steady[190:240]})[2]
+		self.assertEqual((len(of), len(set(of))), (loop.NAMED, loop.NAMED))
+		self.assertGreaterEqual(len(set(of) & set(steady[190:240])), loop.NAMED // 2)
+
+	def test_the_changed_code_names_the_scenes_it_acts_on(self):
+		import loop
+		rust = "/// How the blur widens with ShadowSoftness\nconst POWER: f32 = 0.45;\nfn power() -> Option<f32> {\n\tvar(\"R_OBJECT_TUNE_X\")\n}\n" + "\n" * 20 + "// ForceField\n"
+		self.assertEqual(loop.words_near(rust, "R_OBJECT_TUNE_X"), {"ShadowSoftness", "Option"})
+		self.assertEqual(loop.words_near(rust, "R_OBJECT_TUNE_Y"), set())
+		was = "// Neon glows\nconst GLOW: f32 = 1.0;\n// Glass, behind it\nfn glass() -> f32 {\n\tlet a = 1.0;\n\treturn a;\n}\n\n// a ForceField\n@fragment\nfn field() -> f32 {\n\treturn 2.0;\n}\n"
+		self.assertEqual(loop.edited_words(was, was), set())
+		self.assertEqual(loop.edited_words(was, was.replace("return a;", "return a * 2.0;")), {"Glass"})
+		self.assertEqual(loop.edited_words(was, was.replace("\treturn 2.0;\n", "")), {"ForceField"})
+		self.assertEqual(loop.edited_words(was, was.replace("f32 = 1.0", "f32 = 1.5")), {"Neon"})
+		row = {"apart": 0.0, "whole": None, "split": []}
+		rows = {str(n): dict(row) for n in range(20)}
+		cases = {str(n): {"key": "Glass", "name": "Neon", "scene": [["ShadowSoftness", 0.4]] if n < 2 else [["Material", "Glass"]]} for n in range(20)}
+		with mock.patch.object(loop, "board_cases", lambda: cases):
+			self.assertEqual(loop.scenes_that_set(rows, {"ShadowSoftness", "Glass", "Neon"}), {"ShadowSoftness": ["0", "1"]})
+		self.assertEqual(loop.first_answer("can't tell", "worse"), "worse")
+		self.assertEqual(loop.first_answer("better", "worse"), "better")
+		self.assertEqual(loop.first_answer("nothing moved", "nothing moved"), "nothing moved")
+		self.assertEqual(loop.first_answer("nothing moved", "can't tell"), "can't tell")
+
+	def test_a_small_check_says_so_when_it_cant_tell(self):
+		import loop
+		self.assertEqual(loop.word_of([-5] * 20, 1000), "better")
+		self.assertEqual(loop.word_of([5] * 20, 1000), "worse")
+		self.assertEqual(loop.word_of([-5] * 20, 200000), "can't tell")  # too little of the class
+		self.assertEqual(loop.word_of([100, -99, 0, 0], 100), "can't tell")  # one scene against another
+		self.assertEqual(loop.word_of([5], 10), "can't tell")
+		self.assertEqual(loop.word_of([0] * 20, 100), "nothing moved")
+		self.assertEqual(loop.word_of([], 0), "nothing moved")
+		flat = {"split": [[0, 50, 0, 0]] + [[0] * 4] * 5, "darker": [[0] * 4] * 6}
+		row = {"status": "differs", "past": 50, "steps": 2, "tile": [30, 16.0], "mean": [0.1, 2.0], "crowded": 1, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "whole": None, **flat}
+		was = {k: {**row, "scene": f"shapes/{k}", "half": half} for k, half in (("a", "fit"), ("b", "check"), ("c", "fit"))}
+		was["c"]["status"] = "matches"
+		now = {**{k: {**was[k], "past": 40, "split": [[0, 40, 0, 0]] + [[0] * 4] * 5} for k in "ab"}, "c": {**was["c"], "status": "differs", "past": 900}}
+		out = io.StringIO()
+		with contextlib.redirect_stdout(out):
+			loop.report(was, now, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
+		said = out.getvalue()
+		self.assertRegex(said, r"(?m)^> sun shadow +50 -> 40 +-20\.0% +50 -> 40 +-20\.0% +better$")
+		self.assertRegex(said, r"(?m)^  sky .* nothing moved$")
+		self.assertRegex(said, r"(?m)^  all classes +50 -> 40 .*better$")  # (the guard scene is in no sum)
+		self.assertIn("1 lost", said)
+		self.assertRegex(said, r"FIRST ANSWER: sun shadow: better, AO: nothing moved, .*all classes: better\n  the change shows in 2 of 2 scenes")
+		self.assertIn("TOO FEW to go by", said)
+		out = io.StringIO()
+		with contextlib.redirect_stdout(out):
+			loop.report(was, {**was, "c": now["c"] | {"split": [[0, 900, 0, 0]] + [[0] * 4] * 5}}, {}, [], None, None, 5, None, ({"a", "b"}, {"b", "c"}, "Glass"))
+		self.assertRegex(out.getvalue(), r"that set Glass +fit half, 1 scenes")
+		self.assertIn("the change shows in 0 of 2 scenes spread over the board and in 1 of 2 that set Glass", out.getvalue())
+
 	def test_a_scene_not_drawn_is_in_no_count(self):
 		import loop
 		names = {"a": "shapes/one", "b": "shapes/two", "c": "shapes/three"}
@@ -2042,6 +2115,7 @@ class Loop(unittest.TestCase):
 
 	def test_checks_take_turns_and_a_dead_one_holds_nobody_up(self):
 		import os
+		import time
 		import loop
 		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "owner_away", lambda: True), \
 				mock.patch.object(loop, "alive", lambda pid: pid == os.getpid()):
@@ -2050,6 +2124,7 @@ class Loop(unittest.TestCase):
 			with loop.turn(wait=60) as waited:
 				self.assertLess(waited, 60)  # (it gave up otherwise)
 				self.assertEqual(len(list((Path(folder) / "turns").iterdir())), 1)
+				time.sleep(0.05)  # (a ticket is named by the clock, which may stand still for 16 ms, the process and the thread: only a test takes two in one thread)
 				with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
 					with loop.turn(wait=0.3):
 						pass

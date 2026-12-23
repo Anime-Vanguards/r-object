@@ -19,6 +19,7 @@ import argparse
 import collections
 import concurrent.futures as futures
 import contextlib
+import difflib
 import functools
 import hashlib
 import hmac
@@ -26,6 +27,7 @@ import http.client
 import inspect
 import itertools
 import json
+import math
 import os
 import pickle
 import re
@@ -1324,10 +1326,85 @@ def chosen(rows, count, weights, group=None):
 	return [k for pair in itertools.zip_longest(*sides) for k in pair if k]
 
 
-def shader_folder(folder, exe):
-	"""(The folder to draw with, the shaders in it that differ from the build's.) `folder` is one made by `r-object shaders`, or a checkout's
-	crates/r-object/shaders: the build's own shaders are written out then, with the checkout's edits over them."""
-	folder = Path(folder).resolve()
+# The small check (--small): so many scenes from the whole board, and so many of the matching ones that are nearest to not matching
+SMALL_CHECK = 100, 60
+LEAST = 0.001  # a class that moves by a smaller share than this has not moved
+FEW = 10  # a change that shows in fewer scenes of the sample than this is one for other scenes
+
+
+def even(rows, count, near, named=None):
+	"""The scenes of a small check: three lists. An even sample, the same for every change held to one baseline: each half of the board in the order of
+	group and recipe, every so-manieth scene, so that each kind has its share. The matching scenes whose fullest tile is nearest its limit, which a
+	change would lose first. And NAMED scenes of `named`, the ones that set what the changed code names: an even sample of each name's, the rarest first."""
+	def spread(count, of):
+		some = []
+		for side in ("fit", "check"):
+			order = sorted((k for k in of if rows[k]["half"] == side and "split" in rows[k] and steady(rows[k]) and not rows[k]["whole"]), key=lambda k: (recipe(rows[k]["scene"]), hashlib.sha1(k.encode()).hexdigest()))
+			each = min(count // 2, len(order))
+			some.append([order[int((i + 0.5) * len(order) / each)] for i in range(each)])
+		return [k for pair in itertools.zip_longest(*some) for k in pair if k]
+	some = spread(count, rows)
+	guard = sorted((k for k, r in rows.items() if r["status"] == "matches" and r["how"] == "tiles" and not r["gui"] and k not in some), key=lambda k: (-rows[k]["tile"][0] / rows[k]["tile"][1], k))
+	besides, names = [], sorted(named or {}, key=lambda w: (len(named[w]), w))
+	for n, w in enumerate(names):
+		besides += spread(max(2, (NAMED - len(besides)) // (len(names) - n)), set(named[w]) - set(besides))
+	return some, guard[:near], besides[:NAMED]
+
+
+# What the small check looks at besides: up to NAMED scenes that set what the changed code names (a property, a class, a material), if few scenes set it
+NAMED, RARE = 60, 0.15
+WORD = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][A-Za-z0-9]*)+\b|\b[A-Z][a-z]{3,}\b")
+
+
+def words_near(text, name, before=16, after=5):
+	"""The names in a source around each line with `name`."""
+	text = text.splitlines()
+	return {w for n, line in enumerate(text) if name in line for w in WORD.findall("\n".join(text[max(0, n - before):n + after + 1]))}
+
+
+def edited_words(was, now):
+	"""The names in the functions and constants of a shader that an edit touches, with the comments over them."""
+	was, now, found = was.splitlines(), now.splitlines(), set()
+	heads = [i for i, line in enumerate(now) if re.match(r"(?:@|fn |const |override |struct |var)", line) and not (i and now[i - 1].startswith("@"))]
+	for tag, _, _, start, end in difflib.SequenceMatcher(None, was, now, autojunk=False).get_opcodes():
+		if tag == "equal":
+			continue
+		for n in range(start, max(end, start + 1)):
+			first, last = max((i for i in heads if i <= n), default=n), min((i for i in heads if i > n), default=len(now))
+			while first and now[first - 1].startswith("//"):
+				first -= 1
+			while last > n + 1 and now[last - 1].startswith("//"):
+				last -= 1
+			found.update(WORD.findall("\n".join(now[first:last])))
+	return found
+
+
+def words_of(a, exe):
+	"""The names in the code that a change changes: around the constants of --set, and in the functions edited in --shaders."""
+	found, names = set(), [text.partition("=")[0] for text in a.set or []]
+	for f in (board.ROOT / "crates").rglob("*.rs") if names else ():
+		text = f.read_text(encoding="utf-8")
+		for name in names:
+			if name in text:
+				found |= words_near(text, name)
+	if a.shaders:
+		folder, edits = shader_folder(a.shaders, exe)
+		for name in edits:
+			found |= edited_words(*((of / name).read_text(encoding="utf-8") for of in (build_shaders(exe), Path(folder))))
+	return found - {"None"}
+
+
+def scenes_that_set(rows, words):
+	"""The scenes that set each of these names, for the names that at most RARE of the scenes set."""
+	mine, of = [k for k, r in rows.items() if "split" in r and steady(r) and not r["whole"] and k in board_cases()], {}
+	for k in mine if words else ():
+		for w in words.intersection(WORD.findall(json.dumps({x: v for x, v in board_cases()[k].items() if x not in ("key", "name", "group")}, default=str))):
+			of.setdefault(w, []).append(k)
+	return {w: some for w, some in sorted(of.items()) if len(some) <= RARE * len(mine)}
+
+
+def build_shaders(exe):
+	"""The folder with a build's own shaders."""
 	made = HOME / "shaders" / f"{hashlib.sha1(f'{exe}|{Path(exe).stat().st_mtime_ns}'.encode()).hexdigest()[:12]}"
 	if not (made / "base.txt").exists():
 		made.parent.mkdir(parents=True, exist_ok=True)
@@ -1335,6 +1412,14 @@ def shader_folder(folder, exe):
 		subprocess.run([str(exe), "shaders", str(part)], check=True, capture_output=True)
 		with contextlib.suppress(OSError):
 			os.replace(part, made)
+	return made
+
+
+def shader_folder(folder, exe):
+	"""(The folder to draw with, the shaders in it that differ from the build's.) `folder` is one made by `r-object shaders`, or a checkout's
+	crates/r-object/shaders: the build's own shaders are written out then, with the checkout's edits over them."""
+	folder = Path(folder).resolve()
+	made = build_shaders(exe)
 
 	def texts(of):
 		return {f.name: f.read_bytes().replace(b"\r\n", b"\n") for f in sorted(of.glob("*.wgsl"))}
@@ -1378,13 +1463,18 @@ def change_of(a, exe):
 def cmd_check(a):
 	start = time.monotonic()
 	folder, base = base_kept(a.base)
-	was, left = base["scenes"], 0
+	was, left, sample = base["scenes"], 0, None
+	exe = Path(a.r_object or base["exe"]).resolve()
 	if a.keys:
 		named = {r["scene"]: k for k, r in was.items()}
 		wanted = [named.get(k, k) for k in a.keys.split(",")]
 		unknown = [k for k in wanted if k not in was]
 		if unknown:
 			raise SystemExit(f"loop: not in the baseline: {', '.join(unknown[:5])}")
+	elif a.small:
+		sets = scenes_that_set(was, set(a.named.split(",")) if a.named else words_of(a, exe))
+		spread, guard, named = even(was, *SMALL_CHECK, sets)
+		wanted, sample = list(dict.fromkeys(spread + guard + named)), (set(spread), set(named), ", ".join(sets))
 	elif a.all or a.gui:
 		wanted = [k for k, r in was.items() if a.all or r["gui"]]
 	else:
@@ -1392,7 +1482,6 @@ def cmd_check(a):
 		guard = [k for k in was if was[k]["status"] == "matches" and k not in set(wanted)]
 		wanted += [k for k in guard if was[k]["how"] == "tiles"]
 		left = len(guard) - sum(was[k]["how"] == "tiles" for k in guard)
-	exe = Path(a.r_object or base["exe"]).resolve()
 	change, said = change_of(a, exe)
 	gone = [was[k]["scene"] for k in wanted if k not in board_cases()]
 	if gone:
@@ -1407,7 +1496,7 @@ def cmd_check(a):
 	finally:
 		kept.end(done)
 	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
-	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole)
+	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole, sample)
 	late = len(wanted) - len(rows) - len(errors)
 	if late:
 		print(f"CUT SHORT after {SECONDS:g} s of drawing: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first. The same command goes on with them")
@@ -1513,9 +1602,28 @@ def moved_text(before, now):
 	return f"{before:>9d} -> {now:<9d}" + (f"{(now - before) / before * 100:+6.1f}%" if before else " " * 7)
 
 
-def report(was, rows, errors, again, cls, term, top, group=None):
+def word_of(steps, before):
+	"""What a sample of scenes says of a class, from each scene's step in pixels and the pixels before: "better", "worse", "nothing moved", or
+	"can't tell" when the steps come to less than LEAST of the pixels or to less than their own standard error."""
+	count, sum_ = len(steps), sum(steps)
+	if not any(steps):
+		return "nothing moved"
+	if count < 2 or abs(sum_) < LEAST * before:
+		return "can't tell"
+	error = math.sqrt(sum((s - sum_ / count) ** 2 for s in steps) / (count - 1) * count)
+	return "can't tell" if abs(sum_) < error else "worse" if sum_ > 0 else "better"
+
+
+def first_answer(*words):
+	"""One word from the even sample's and the named scenes': the first that says better or worse, for the even sample speaks for the whole board and the
+	named scenes for themselves alone."""
+	return next((w for w in words if w in ("better", "worse")), "nothing moved" if set(words) == {"nothing moved"} else "can't tell")
+
+
+def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 	"""The table: pixels past the floor by class on the two halves, the verdicts that changed, the scenes a change moved most. With a
-	group of WHOLE the first table is of its scenes, and the other scenes have a second one."""
+	group of WHOLE the first table is of its scenes, and the other scenes have a second one. With a `sample` (a small check's
+	even scenes, the named ones, and the names) the first table is of the even scenes, a second one of the named ones, and the first answer follows."""
 	def total(some, of, weight):
 		return sum(weight(of[k]) for k in some)
 
@@ -1531,12 +1639,24 @@ def report(was, rows, errors, again, cls, term, top, group=None):
 			mine = bool(cls and name and name.lower() == cls.lower())
 			for title, weight in [(name or "all classes", weigher(name)), *(places + terms if mine else [])]:
 				cells = [moved_text(total(side, was, weight), total(side, rows, weight)) for side in sides]
-				print(f"{'>' if mine and title.strip() == (term or name) else ' '} {title:24s}  {cells[0]:31s}  {cells[1]}")
+				word = word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight)) if sample else ""
+				print(f"{'>' if mine and title.strip() == (term or name) else ' '} {title:24s}  {cells[0]:31s}  {cells[1]:31s}  {word}".rstrip())
 
 	classed = [k for k, r in rows.items() if "split" in r]
 	steadily = [k for k in classed if steady(was[k])]
-	still = [k for k in steadily if was[k]["whole"] == group]
+	still = [k for k in steadily if was[k]["whole"] == group and (sample is None or k in sample[0])]
 	table(group or "pixels past the floor", still)
+	if sample:
+		both = [some for some in (still, [k for k in steadily if k in sample[1]]) if some]
+		for some in both[1:]:
+			table(f"that set {sample[2]}", some)
+		def answer(weight):
+			return first_answer(*(word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight)) for some in both))
+		shown = [sum(rows[k]["split"] != was[k]["split"] for k in some) for some in both]
+		print("FIRST ANSWER: " + ", ".join(f"{name}: {answer(w)}" for name, w in [*((name or "all classes", weigher(name)) for name in [*classes.CLASSES, None]), *([(f"{cls} ({term})", weigher(cls, term))] if term else [])]))
+		print(f"  the change shows in {shown[0]} of {len(still)} scenes spread over the board" + "".join(f" and in {n} of {len(some)} that set {sample[2]}" for n, some in zip(shown[1:], both[1:])) + "; --all has the last word")
+		if sum(shown) < FEW:
+			print("  TOO FEW to go by: it may show in scenes that are not here. --with <a property, class or material it acts on> takes those that set it")
 	if group:
 		table("the other scenes", [k for k in steadily if not was[k]["whole"]])
 	weight, what = weigher(cls, term), group or (cls or "all classes") + (f" ({term})" if term else "")
@@ -1697,6 +1817,8 @@ def main():
 	s = sub.add_parser("check", help="what a change does")
 	s.add_argument("--scenes", type=int, default=300, help="how many scenes that show the class (default 300); every scene that matches is drawn beside them")
 	s.add_argument("--all", action="store_true", help="every scored scene, those with GUI too")
+	s.add_argument("--small", action="store_true", help="a first answer: an even sample of the whole board and the matching scenes nearest their limit")
+	s.add_argument("--with", dest="named", help="with --small: scenes that set these properties, classes or materials too, instead of those that the changed code names")
 	s.add_argument("--gui", action="store_true", help="the scenes with GUI alone")
 	s.add_argument("--keys", help="these scenes alone, as group/name or key")
 	s.add_argument("--judge", action="store_true", help="board.score_case judges every frame as well")
@@ -1724,6 +1846,8 @@ def main():
 	a = p.parse_args()
 	if getattr(a, "whole", None) and a.cls:
 		p.error("--whole goes without --class")
+	if getattr(a, "whole", None) and getattr(a, "small", False):
+		p.error("--small has no scenes of --whole's groups")
 	sign("speaks", True)
 	{"prepare": cmd_prepare, "check": cmd_check, "scenes": cmd_scenes, "show": cmd_show}[a.cmd](a)
 
