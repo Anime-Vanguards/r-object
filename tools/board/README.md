@@ -244,6 +244,10 @@ any verdict or pixel count that differs, and `test_board.py` compares the two on
 picture or the rule has changed (`check` refuses a baseline made with another rule). Everything it keeps is in `BOARD_LOOP`
 (about 1.2 GB), and can be deleted.
 
+A run holds less than 2 GB with everything it starts. `prepare` and `check --all` go in parts, each a new process, and what a part
+found is kept in `BOARD_LOOP/parts` until the run is done: one that was stopped goes on after its last finished part when the same
+command is given again. r-object draws under a cap of its own (`SMALL` in `loop.py`), and a run says how much it held at most.
+
 ## Writing cases
 
 A group is a module in `groups/` with `TITLE`, `ORDER` and `cases()`; `kit.py` has the helpers (`case`, `part`,

@@ -744,6 +744,34 @@ class Loop(unittest.TestCase):
 					self.assertEqual(loop.scene_job({"key": "other"}), (job, None))
 				self.assertEqual(run.call_count, 2)
 
+	def test_a_run_in_parts_goes_on_after_its_last_finished_part(self):
+		import loop
+		began, broken = [], {"b"}
+
+		def child(line, **_):
+			asked, found = map(Path, line[-2:])
+			kind, about, part = json.loads(asked.read_text())
+			began.append(part["keys"])
+			if broken & set(part["keys"]):
+				return mock.Mock(returncode=1)
+			loop.cmd_part(mock.Mock(asked=str(asked), found=str(found)))
+			return mock.Mock(returncode=0)
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop.subprocess, "run", child), \
+				mock.patch.dict(loop.PARTS, {"check": lambda about, part: {"sum": [about["x"], *part["keys"]]}}):
+			parts = loop.split_up(["a", "g", "b", "c"], lambda k: k == "g", 1)
+			self.assertEqual([(p["gui"], p["keys"]) for p in parts], [(False, ["a"]), (False, ["b"]), (False, ["c"]), (True, ["g"])])
+			with self.assertRaises(SystemExit):
+				list(loop.in_parts("check", {"x": 1}, parts))
+			broken.clear()
+			self.assertEqual([got["sum"] for got in loop.in_parts("check", {"x": 1}, parts)], [[1, "a"], [1, "b"], [1, "c"], [1, "g"]])
+			self.assertEqual(began, [["a"], ["b"], ["b"], ["c"], ["g"]])
+			# (finished: the next one begins anew, and so does one about something else)
+			self.assertEqual(len(list(loop.in_parts("check", {"x": 2}, parts))), 4)
+			self.assertEqual(len(began), 9)
+			self.assertEqual(list((Path(folder) / "parts").iterdir()), [])
+			self.assertEqual(list(loop.in_parts("check", {"x": 3}, parts[:1])), [{"sum": [3, "a"]}])
+			self.assertEqual(len(began), 9)
+
 	def test_verdicts_and_pixels_are_the_boards(self):
 		import numpy as np
 		rng = np.random.default_rng(1)

@@ -19,6 +19,7 @@ import argparse
 import collections
 import concurrent.futures as futures
 import contextlib
+import functools
 import hashlib
 import hmac
 import http.client
@@ -43,7 +44,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board  # noqa: E402
 import classes  # noqa: E402
 
-THREADS = min(8, os.cpu_count() or 1)
+# A run stays under 2 GB with everything it starts: r-object's share is in SMALL, and this is Python's. numpy's OpenBLAS takes 1.5 GB for its
+# threads in every process that loads it (with 32 logical processors), and nothing here multiplies matrices.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+THREADS, PROCESSES = min(4, os.cpu_count() or 1), min(3, os.cpu_count() or 1)
+# Scenes that one process draws and holds. A baseline and a check of every scene go in parts, each in a new process after the last one's end,
+# and what a part found is on disk: a run that was stopped goes on after its last finished part when it is started again.
+PART = 120
 # Scenes in one request to the drawing process: the next group is drawn while this one is held to the rule
 GROUP = 48
 SECONDS = float(os.environ.get("BOARD_LOOP_SECONDS", 0))  # after so long a check begins no more scenes (0: it draws them all)
@@ -283,6 +290,28 @@ def turn(wait=3600):
 			mine.unlink()
 
 
+# r-object in little memory: under its cap it draws fewer scenes at once and lets its caches go (docs/service.md)
+SMALL = {"R_OBJECT_MAX_MEMORY_GB": "1.5", "RAYON_NUM_THREADS": "4", "R_OBJECT_SERVICE_JOBS": "4", "R_OBJECT_TEXTURE_CACHE_MB": "96", "R_OBJECT_MESH_CACHE_MB": "48",
+	"R_OBJECT_PREPARED_CACHE_MB": "48", "R_OBJECT_SHADOW_CACHE_MB": "48", "R_OBJECT_SKY_CACHE_MB": "32", "R_OBJECT_ENVIRONMENT_CACHE_MB": "32"}
+
+
+MOST = [0]  # (the most memory an r-object process of this part has held, in MB)
+
+
+def most_held(process):
+	"""The most memory a process has held, in MB, also after its end; 0 where the system doesn't say."""
+	if os.name != "nt":
+		return 0
+	import ctypes
+	from ctypes import wintypes
+
+	class Counters(ctypes.Structure):
+		_fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD)] + [(name, ctypes.c_size_t) for name in ("peak_set", "set", "peak_paged", "paged", "peak_nonpaged", "nonpaged", "commit", "peak_commit")]
+	ask, held = ctypes.WinDLL("kernel32").K32GetProcessMemoryInfo, Counters(size=ctypes.sizeof(Counters))
+	ask.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+	return round(held.peak_commit / 2**20) if ask(int(process._handle), ctypes.byref(held), ctypes.sizeof(held)) else 0
+
+
 class Drawer:
 	"""One r-object process that draws lists of jobs (docs/service.md, `serve` and `/batch`), in a change's environment."""
 
@@ -291,7 +320,7 @@ class Drawer:
 		(self.state / "services").mkdir(parents=True, exist_ok=True)
 		env = {k: v for k, v in os.environ.items() if not k.startswith("R_OBJECT_") and k not in ("R_INTERFACE_HOME", "R_INTERFACE_BIN")}
 		env.update(R_OBJECT_STATE_DIR=str(self.state), R_OBJECT_STORE="0", R_OBJECT_SERVICE_HANDOVER="0", R_OBJECT_QUIET_RELEASE="600",
-			R_OBJECT_SERVICE_SUCCESSOR="0", R_OBJECT_R_INTERFACE=str(HOME / "no-r-interface"))
+			R_OBJECT_SERVICE_SUCCESSOR="0", R_OBJECT_R_INTERFACE=str(HOME / "no-r-interface"), **SMALL)
 		if gui:
 			env.update(R_OBJECT_R_INTERFACE=board.MACHINE["rInterface"], R_INTERFACE_BIN=board.MACHINE["rInterfaceBin"])
 		env.update(change or {})
@@ -336,6 +365,7 @@ class Drawer:
 			return [f"the drawing process failed ({error}): {self.said()[-400:]}"] * len(jobs)
 
 	def stop(self):
+		MOST[0] = max(MOST[0], most_held(self.process))
 		if self.process.poll() is None:
 			if self.record is not None:
 				with contextlib.suppress(OSError, ValueError, http.client.HTTPException):
@@ -599,6 +629,7 @@ def load(path):
 	return out
 
 
+@functools.lru_cache(1)
 def board_cases():
 	"""Every scene of this checkout's board by its key. board.py builds them in three seconds; they are kept by the sources they come from."""
 	here = Path(board.__file__).parent
@@ -660,7 +691,12 @@ def base_kept(name=None):
 	bases = HOME / "bases"
 	if not name and not (bases / "latest.txt").exists():
 		raise SystemExit("loop: no main build is prepared here: run `loop.py prepare` first")
-	folder = bases / (name or (bases / "latest.txt").read_text(encoding="utf-8").strip())
+	return base_read(name or (bases / "latest.txt").read_text(encoding="utf-8").strip())
+
+
+@functools.lru_cache(1)
+def base_read(name):
+	folder = HOME / "bases" / name
 	base = json.loads((folder / "base.json").read_text(encoding="utf-8"))
 	if base["rule"] != RULE or "refs" not in base:  # (without: kept in another format)
 		raise SystemExit(f"loop: the baseline {base['name']} was made with another board.py, classes.py or rule in loop.py than this checkout's: run `loop.py prepare` with this one")
@@ -673,7 +709,7 @@ def base_kept(name=None):
 
 def pool_of():
 	"""Processes for what holds the interpreter (the window fits above all)."""
-	return futures.ProcessPoolExecutor(THREADS, initializer=published)
+	return futures.ProcessPoolExecutor(PROCESSES, initializer=published)
 
 
 def make_reference(c):
@@ -693,8 +729,50 @@ def hold_again(c, frame, kept):
 	return held(reference_kept(c), frame, kept)
 
 
+def in_parts(kind, about, parts):
+	"""What each part of a run found, in order. `about` says all of what the run is: one that was stopped goes on with the parts it has when
+	another is started about the same. A run of one part is done in this process."""
+	if len(parts) == 1:
+		yield PARTS[kind](about, parts[0])
+		return
+	folder = HOME / "parts" / hashlib.sha256(json.dumps([kind, RULE, about, parts]).encode()).hexdigest()[:16]
+	for old in (HOME / "parts").glob("*"):
+		if time.time() - old.stat().st_mtime > 2 * 86400:
+			shutil.rmtree(old, ignore_errors=True)
+	folder.mkdir(parents=True, exist_ok=True)
+	had, most = sum((folder / f"{n}.json").exists() for n in range(len(parts))), (0, 0)
+	if had:
+		board.log(f"loop: {had} of {len(parts)} parts are there from a run that was stopped")
+	for n, part in enumerate(parts):
+		found = folder / f"{n}.json"
+		if not found.exists():
+			start, asked = time.monotonic(), folder / f"{n}.asked"
+			asked.write_text(json.dumps([kind, about, part]), encoding="utf-8")
+			code = subprocess.run([sys.executable, str(Path(__file__).resolve()), "part", str(asked), str(found)]).returncode
+			if code or not found.exists():
+				raise SystemExit(f"loop: part {n + 1} of {len(parts)} ended with {code}; the parts before it are kept for the next run")
+			board.log(f"loop: part {n + 1} of {len(parts)}, {len(part['keys'])} scenes, {time.monotonic() - start:.0f} s")
+		got = json.loads(found.read_text(encoding="utf-8"))
+		most = max(most, (got.get("held", 0), n + 1))
+		yield got
+	board.log(f"loop: r-object held {most[0]} MB at most, in part {most[1]}")
+	shutil.rmtree(folder, ignore_errors=True)
+
+
+def cmd_part(a):
+	kind, about, part = json.loads(Path(a.asked).read_text(encoding="utf-8"))
+	temporary = Path(a.found).with_suffix(".tmp")
+	temporary.write_text(json.dumps({**PARTS[kind](about, part), "held": MOST[0]}), encoding="utf-8")
+	os.replace(temporary, a.found)
+
+
+def split_up(keys, gui, size=PART):
+	"""Scenes in parts, in the order given, the ones with GUI after the others (another r-object process draws them)."""
+	sides = [k for k in keys if not gui(k)], [k for k in keys if gui(k)]
+	return [{"gui": bool(n), "keys": side[i:i + size]} for n, side in enumerate(sides) for i in range(0, len(side), size)]
+
+
 def cmd_prepare(a):
-	import numpy as np
 	run, cases, was = scored_cases()
 	build = Path(a.r_object).read_bytes()
 	name = f"{a.commit[:10]}-{hashlib.sha256(build).hexdigest()[:8]}"
@@ -706,84 +784,34 @@ def cmd_prepare(a):
 		part.write_bytes(build)
 		part.chmod(0o755)
 		os.replace(part, exe)
-	times, start = {}, time.monotonic()
-
-	def lap(what):
-		nonlocal start
-		times[what] = round(time.monotonic() - start, 1)
-		board.log(f"loop: {what}: {times[what]} s")
-		start = time.monotonic()
-
-	jobs, errors, flats = {}, {}, {}
+	del build
+	start, jobs, errors, flats = time.monotonic(), {}, {}, {}
 	wanted = list(cases.values()) + [board.flat_case(c) for c in cases.values() if board.needs_flat(c)]
-	with futures.ThreadPoolExecutor(THREADS) as pool:
+	with futures.ThreadPoolExecutor(PROCESSES) as pool:
 		for c, (job, error) in zip(wanted, pool.map(scene_job, wanted)):
 			k = c.get("draw_key", c["key"])
 			if error:
 				errors[k] = error
 			else:
 				(flats if "draw_key" in c else jobs)[k] = job
-	lap("scripts recorded")
-	with pool_of() as pool:
-		list(pool.map(make_reference, cases.values(), chunksize=16))
-	lap("references")
-
-	frames, sorted_ = out / "frames", out / "classes"
-	drawn, again = [], []
-
-	def keep(k, folder):
-		save(frames / f"{k}.bin", frame=frame_from(cases[k], folder))
-	for gui in (False, True):
-		got, bad, twice, _, _ = draw_each(exe, {k: j for k, j in jobs.items() if bool(cases[k].get("gui")) == gui}, {}, keep, gui=gui)
-		drawn += got
-		again += twice
-		errors.update(bad)
-		lap("GUI scenes drawn" if gui else "scenes drawn")
-
-	def frame_of(k):
-		return load(frames / f"{k}.bin")["frame"]
-
-	# The class of every pixel, from this build's own frames (classes.classify): drawn without the sun's shadow, without AO and with ids
-	sunless = classes.sunless_shaders(HOME / "sunless", exe)
-	parts, keys = {}, [k for k in drawn if not cases[k].get("gui")]
-	for i in range(0, len(keys), 120):
-		some = {k: jobs[k] for k in keys[i:i + 120]}
-		for variant, change in (("noshadow", {"R_OBJECT_SHADER_DIR": str(sunless)}), ("noao", classes.VARIANTS["noao"][1]), ("ids", {})):
-			def keep_variant(k, folder, variant=variant):
-				return classes.load_ids(cases[k], folder) if variant == "ids" else read_view(cases[k], folder).astype(np.int16)
-			got, bad, _, _, _ = draw_each(exe, some, change, keep_variant, ids=variant == "ids")
-			errors.update({f"{k} ({variant})": e for k, e in bad.items()})
-			for k, made in got.items():
-				parts.setdefault(k, {})[variant] = made
-
-		def sort_pixels(k):
-			got = parts.pop(k)
-			if len(got) == 3:
-				frame = frame_of(k).transpose(1, 2, 0).astype(np.int16)
-				ids, floor = got["ids"]
-				places = np.isin(ids, list(floor)) + 2 * (np.abs(frame - got["noshadow"]).max(axis=2) > 1)
-				save(sorted_ / f"{k}.bin", classes=classes.classify(frame, got["noshadow"], got["noao"], ids, floor), places=places.astype(np.int8))
-		with futures.ThreadPoolExecutor(THREADS) as pool:
-			list(pool.map(sort_pixels, list(parts)))
-	lap("pixels sorted into classes")
-
-	rows, fits, ask = {}, {}, {}
-	with pool_of() as pool:
-		for k, (row, fit, asked) in zip(drawn, pool.map(hold_base, [cases[k] for k in drawn], [out] * len(drawn), chunksize=4)):
-			c = cases[k]
-			scene = f"{c['group']}/{c['name']}"
-			rows[k] = {"scene": scene, "half": half(scene), "gui": bool(c.get("gui")), "published": was[k], "ask": asked, **row}
-			if fit is not None:
-				fits[k] = fit
-			if asked and row["status"] == "matches":
-				ask[k] = frame_of(k)
-	lap("held to the rule")
-	settle(rows, ask, cases, exe, {}, flats)
-	lap("matches with textures judged")
-	with futures.ThreadPoolExecutor(THREADS) as pool:
-		refs = dict(zip(rows, pool.map(lambda k: mark_of(load(HOME / "refs" / f"{k}.bin")), rows)))
+	times = collections.Counter({"scripts recorded": time.monotonic() - start})
+	board.log(f"loop: scripts recorded: {times['scripts recorded']:.1f} s")
+	classes.sunless_shaders(HOME / "sunless", exe)
+	parts = [{**p, "jobs": {k: jobs[k] for k in p["keys"]}, "flats": {f"{k}-flat": flats[f"{k}-flat"] for k in p["keys"] if f"{k}-flat" in flats}}
+		for p in split_up(jobs, lambda k: bool(cases[k].get("gui")))]
+	rows, fits, refs, again = {}, {}, {}, []
+	for got in in_parts("prepare", {"out": str(out), "exe": str(exe), "published": run}, parts):
+		for k, row in got["rows"].items():
+			scene = f"{cases[k]['group']}/{cases[k]['name']}"
+			rows[k] = {"scene": scene, "half": half(scene), "gui": bool(cases[k].get("gui")), "published": was[k], **row}
+		fits.update(got["fits"])
+		refs.update(got["refs"])
+		errors.update(got["errors"])
+		again += got["again"]
+		times.update(got["seconds"])
 	base = {"name": name, "commit": a.commit, "refs": refs, "exe": str(exe), "published": run, "made": time.strftime("%Y-%m-%d %H:%M"), "rule": RULE,
-		"engine": board.MACHINE.get("rEngineSha"), "seconds": times, "errors": errors, "again": again, "jobs": jobs, "flats": flats, "fits": fits, "scenes": rows}
+		"engine": board.MACHINE.get("rEngineSha"), "seconds": {k: round(v, 1) for k, v in times.items()}, "errors": errors, "again": again, "jobs": jobs, "flats": flats,
+		"fits": fits, "scenes": rows}
 	temporary = out / f"base.{os.getpid()}.tmp"
 	temporary.write_text(json.dumps(base), encoding="utf-8")
 	os.replace(temporary, out / "base.json")
@@ -792,6 +820,62 @@ def cmd_prepare(a):
 	for old in sorted((HOME / "bases").glob("*/base.json"), key=os.path.getmtime)[:-KEEP]:
 		if time.time() - old.stat().st_mtime > 86400:
 			shutil.rmtree(old.parent, ignore_errors=True)
+
+
+def prepare_part(about, part):
+	"""Some scenes of a baseline: their references, their frames, the class of every pixel, and their rows."""
+	import numpy as np
+	out, exe, keys = Path(about["out"]), Path(about["exe"]), part["keys"]
+	if published()[0] != about["published"]:
+		raise SystemExit(f"loop: {about['published']} is not the newest published score any more: run `loop.py prepare` again")
+	cases, times, start = {k: board_cases()[k] for k in keys}, {}, time.monotonic()
+
+	def lap(what):
+		nonlocal start
+		times[what] = time.monotonic() - start
+		start = time.monotonic()
+	with pool_of() as pool:
+		list(pool.map(make_reference, cases.values(), chunksize=4))
+	lap("references")
+	frames, sorted_ = out / "frames", out / "classes"
+
+	def frame_of(k):
+		return load(frames / f"{k}.bin")["frame"]
+	drawn, errors, again, _, _ = draw_each(exe, part["jobs"], {}, lambda k, folder: save(frames / f"{k}.bin", frame=frame_from(cases[k], folder)), gui=part["gui"])
+	lap("scenes drawn")
+
+	# The class of every pixel, from this build's own frames (classes.classify): drawn without the sun's shadow, without AO and with ids
+	if not part["gui"]:
+		without = {"noshadow": {}, "noao": {}}
+
+		def sort_pixels(k, folder):
+			if any(k not in kept for kept in without.values()):
+				return
+			noshadow, noao = (without[variant].pop(k).astype(np.int16) for variant in ("noshadow", "noao"))
+			frame, (ids, floor) = frame_of(k).transpose(1, 2, 0).astype(np.int16), classes.load_ids(cases[k], folder)
+			places = np.isin(ids, list(floor)) + 2 * (np.abs(frame - noshadow).max(axis=2) > 1)
+			save(sorted_ / f"{k}.bin", classes=classes.classify(frame, noshadow, noao, ids, floor), places=places.astype(np.int8))
+		for k in drawn:  # (of a run that was stopped)
+			(sorted_ / f"{k}.bin").unlink(missing_ok=True)
+		for variant, change in (("noshadow", {"R_OBJECT_SHADER_DIR": str(classes.sunless_shaders(HOME / "sunless", exe))}), ("noao", classes.VARIANTS["noao"][1]), ("ids", {})):
+			def keep(k, folder, variant=variant):
+				without[variant][k] = read_view(cases[k], folder)
+			bad = draw_each(exe, {k: part["jobs"][k] for k in drawn}, change, sort_pixels if variant == "ids" else keep, ids=variant == "ids")[1]
+			errors.update({f"{k} ({variant})": e for k, e in bad.items()})
+		lap("pixels sorted into classes")
+
+	rows, fits, ask = {}, {}, {}
+	with pool_of() as pool:
+		for k, (row, fit, asked) in zip(drawn, pool.map(hold_base, [cases[k] for k in drawn], [out] * len(drawn), chunksize=4)):
+			rows[k] = {"ask": asked, **row}
+			if fit is not None:
+				fits[k] = fit
+			if asked and row["status"] == "matches":
+				ask[k] = frame_of(k)
+	lap("held to the rule")
+	settle(rows, ask, cases, exe, {}, part["flats"])
+	lap("matches with textures judged")
+	return {"rows": rows, "fits": fits, "errors": errors, "again": again, "seconds": times, "refs": {k: mark_of(load(HOME / "refs" / f"{k}.bin")) for k in rows}}
 
 
 def print_base(base):
@@ -950,15 +1034,47 @@ def cmd_check(a):
 		left = len(guard) - sum(was[k]["how"] == "tiles" for k in guard)
 	exe = Path(a.r_object or base["exe"]).resolve()
 	change, said = change_of(a, exe)
-	published()
-	some = set(wanted)
-	cases = {k: c for k, c in board_cases().items() if k in some}
-	gone = [was[k]["scene"] for k in wanted if k not in cases]
+	gone = [was[k]["scene"] for k in wanted if k not in board_cases()]
 	if gone:
 		raise SystemExit(f"loop: this checkout's board builds {gone[0]} otherwise than the baseline's: run `loop.py prepare` with this one")
-	ready = time.monotonic()
-	board.log(f"loop: the board is read, {ready - start:.1f} s")
-	frames = {}
+	board.log(f"loop: the board is read, {time.monotonic() - start:.1f} s")
+	edited = change.get("R_OBJECT_SHADER_DIR")
+	about = {"base": base["name"], "exe": str(exe), "built": exe.stat().st_mtime_ns, "change": change, "judge": a.judge, "frames": a.frames and str(Path(a.frames).resolve()),
+		"shaders": edited and hashlib.sha256(b"".join(f.name.encode() + f.read_bytes() for f in sorted(Path(edited).glob("*.wgsl")))).hexdigest(),
+		"until": time.time() + SECONDS - (time.monotonic() - start) if SECONDS else None}
+	rows, errors, again, waited, drew, differ = {}, {}, [], 0.0, 0.0, []
+	for got in in_parts("check", about, split_up(wanted, lambda k: was[k]["gui"], PART if a.judge else 2 * PART if a.all else len(wanted))):
+		rows.update(got["rows"])
+		errors.update(got["errors"])
+		again += got["again"]
+		waited, drew = waited + got["waited"], drew + got["drew"]
+		differ += got["differ"]
+	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
+	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole)
+	late = len(wanted) - len(rows) - len(errors)
+	if late:
+		print(f"CUT SHORT after {SECONDS:g} s: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first")
+	if left:
+		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and the scenes with GUI: --all has them")
+	board.log(f"loop: {len(rows)} scenes in {time.monotonic() - start - waited:.1f} s ({drew:.1f} s drawing), after {waited:.1f} s of waiting for the graphics card")
+	if a.json:
+		Path(a.json).write_text(json.dumps({"base": base["name"], "change": change, "exe": str(exe), "errors": errors, "again": again, "scenes": rows}, indent=1), encoding="utf-8")
+	if a.judge:
+		print(f"judged by board.score_case too: {len(rows)} scenes, {len(differ)} verdicts or pixel counts differ")
+		for line in differ[:20]:
+			print("  " + line)
+	if differ:
+		sys.exit(5)
+	if errors:
+		sys.exit(3)
+
+
+def check_part(about, part):
+	"""Some scenes drawn with a change and held to the rule."""
+	folder, base = base_kept(about["base"])
+	was, change, exe = base["scenes"], about["change"], Path(about["exe"])
+	published()
+	cases, frames = {k: board_cases()[k] for k in part["keys"]}, {}
 
 	def use(k, pictures):
 		c, ref = cases[k], reference_of(base, k)
@@ -969,40 +1085,26 @@ def cmd_check(a):
 		if "split" in was[k]:
 			row["split"], row["darker"] = split(load(folder / "classes" / f"{k}.bin"), past, frame, ref["takes"][0])
 		row.update({f: was[k][f] for f in ("scene", "half", "gui")})
-		if a.judge or was[k]["ask"] and row["status"] == "matches":
+		if about["judge"] or was[k]["ask"] and row["status"] == "matches":
 			frames[k] = frame
-		if a.frames:
-			save(Path(a.frames).resolve() / f"{k}.bin", frame=frame)
+		if about["frames"]:
+			save(Path(about["frames"]) / f"{k}.bin", frame=frame)
 		return row
-
-	rows, errors, again, waited, drew = {}, {}, [], 0.0, 0.0
-	with pool_of() if any(k in base["fits"] for k in wanted) else contextlib.nullcontext() as pool:
-		for gui in (False, True):
-			got, bad, twice, w, d = draw_each(exe, {k: base["jobs"][k] for k in wanted if was[k]["gui"] == gui}, change, use, gui=gui, until=start + SECONDS if SECONDS else None)
-			rows.update(got)
-			errors.update(bad)
-			again += twice
-			waited, drew = waited + w, drew + d
+	with pool_of() if any(k in base["fits"] for k in part["keys"]) else contextlib.nullcontext() as pool:
+		until = about["until"] and time.monotonic() + about["until"] - time.time()
+		rows, errors, again, waited, drew = draw_each(exe, {k: base["jobs"][k] for k in part["keys"]}, change, use, gui=part["gui"], until=until)
 	settle(rows, {k: f for k, f in frames.items() if was[k]["ask"]}, cases, exe, change, base["flats"])
-	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
-	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole)
-	late = len(wanted) - len(rows) - len(errors)
-	if late:
-		print(f"CUT SHORT after {SECONDS:g} s: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first")
-	if left:
-		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and the scenes with GUI: --all has them")
-	board.log(f"loop: {len(rows)} scenes in {time.monotonic() - start - waited:.1f} s ({ready - start:.1f} s reading the board, {drew:.1f} s drawing), after {waited:.1f} s of waiting for the graphics card")
-	if a.json:
-		Path(a.json).write_text(json.dumps({"base": base["name"], "change": change, "exe": str(exe), "errors": errors, "again": again, "scenes": rows}, indent=1), encoding="utf-8")
-	if a.judge:
-		judge(rows, frames, cases, exe, change, base["flats"])
-	if errors:
-		sys.exit(3)
+	differ = judge(rows, frames, cases, exe, change, base["flats"]) if about["judge"] else []
+	return {"rows": rows, "errors": errors, "again": again, "waited": waited, "drew": drew, "differ": differ}
+
+
+PARTS = {"prepare": prepare_part, "check": check_part}
 
 
 def judge(rows, frames, cases, exe, change, flats):
-	"""Holds every verdict given here to board.score_case's on the same frame, with the frames without textures it wants drawn beside them."""
-	start, differ = time.monotonic(), []
+	"""Holds every verdict given here to board.score_case's on the same frame, with the frames without textures it wants drawn beside them.
+	Returns a line for each that differs."""
+	differ = []
 	with tempfile.TemporaryDirectory(dir=HOME / "pictures", ignore_cleanup_errors=True) as run:
 		for k in rows:
 			write_picture(Path(run), cases[k], frames[k])
@@ -1017,11 +1119,7 @@ def judge(rows, frames, cases, exe, change, flats):
 		mine = rows[k]
 		if mine["status"] != theirs["status"] or mine["past"] != theirs.get("pastPixels", mine["past"]):
 			differ.append(f"{mine['scene']}: {mine['status']} with {mine['past']} px here, {theirs['status']} with {theirs.get('pastPixels')} px by board.py")
-	print(f"judged by board.score_case too: {len(results)} scenes, {len(differ)} verdicts or pixel counts differ ({time.monotonic() - start:.0f} s)")
-	for line in differ[:20]:
-		print("  " + line)
-	if differ:
-		sys.exit(5)
+	return differ
 
 
 def moved_text(before, now):
@@ -1205,6 +1303,9 @@ def main():
 	s = sub.add_parser("prepare", help="draw every scored scene with main's build: what check compares with")
 	s.add_argument("--r-object", required=True)
 	s.add_argument("--commit", required=True)
+	s = sub.add_parser("part", help="(what prepare and check start for each part of their scenes)")
+	s.add_argument("asked")
+	s.add_argument("found")
 	s = sub.add_parser("check", help="what a change does")
 	s.add_argument("--scenes", type=int, default=300, help="how many scenes that show the class (default 300); every scene that matches is drawn beside them")
 	s.add_argument("--all", action="store_true", help="every scored scene, those with GUI too")
@@ -1233,7 +1334,7 @@ def main():
 	a = p.parse_args()
 	if getattr(a, "whole", None) and a.cls:
 		p.error("--whole goes without --class")
-	{"prepare": cmd_prepare, "check": cmd_check, "scenes": cmd_scenes, "show": cmd_show}[a.cmd](a)
+	{"prepare": cmd_prepare, "part": cmd_part, "check": cmd_check, "scenes": cmd_scenes, "show": cmd_show}[a.cmd](a)
 
 
 if __name__ == "__main__":
