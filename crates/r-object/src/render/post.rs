@@ -632,4 +632,48 @@ mod tests {
 		assert!(near.abs_diff(sharp) <= 1, "a near-only field leaves it sharp before the far backdrop: {near} ramp pixels against {sharp}");
 		drop(renderer);
 	}
+
+	/// A board in focus 12 studs off, its edge a little aslant, before a dark backdrop 200 off: a pixel the edge crosses takes
+	/// the far blur of the backdrop, however much of it the board covers (field_depth.wgsl). In Studio 0.752 (a grey board
+	/// of 172 over one of 74, FocusDistance 12, InFocusRadius 2, FarIntensity 1, a view 1189 px tall) a pixel 0.7 covered
+	/// carries 0.27 of the board's light before a backdrop 200 studs off and 0.30 before one 45 off, where the sharp picture's
+	/// pixel carries 0.72.
+	#[test]
+	fn a_pixel_an_outline_crosses_blurs_as_what_lies_behind_it() {
+		let state = FixtureState::new("dof-outline");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut model = ModelBuilder::new("Outline");
+		model.part(&PartSpec { name: "Backdrop".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 200.5)), size: Vec3::new(600.0, 600.0, 1.0), color: [0, 0, 0], material: 288, ..Default::default() });
+		let aslant = Affine3A::from_rotation_z(0.05) * Affine3A::from_translation(Vec3::new(10.0, 0.0, 12.5));
+		model.part(&PartSpec { name: "Board".into(), cframe: aslant, size: Vec3::new(20.0, 40.0, 1.0), color: [150, 150, 150], cast_shadow: false, ..Default::default() });
+		let document = model.into_document();
+		let (width, height) = (240usize, 360usize);
+		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 10.0], fov: 50.0 }, ..Default::default() };
+		let draw = |effects: Vec<PostEffect>| {
+			let mut scene = crate::scene::extract::extract(&document);
+			scene.environment.effects = effects;
+			let sky = renderer.prepare_environment(&scene);
+			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+			views.pop().unwrap().finish(&mut stats).unwrap().rgba
+		};
+		let sharp = draw(Vec::new());
+		let field = draw(vec![PostEffect::DepthOfField { far_intensity: 1.0, focus_distance: 12.0, in_focus_radius: 2.0, near_intensity: 0.0 }]);
+		// the board's share of a pixel's light, over the pixels of the middle rows its edge half covers or more
+		let light = |rgba: &[u8], pixel: usize| (rgba[pixel * 4 + 1] as f32).powi(2);
+		let mut shares = Vec::new();
+		for row in height / 6..height * 5 / 6 {
+			let [left, right] = [10, width - 10].map(|x| light(&sharp, row * width + x));
+			let (dark, board) = (left.min(right), left.max(right));
+			for x in 10..width - 10 {
+				let [before, after] = [&sharp, &field].map(|picture| (light(picture, row * width + x) - dark) / (board - dark));
+				if (0.4..0.9).contains(&before) {
+					shares.push([before, after]);
+				}
+			}
+		}
+		let mean = |index: usize| shares.iter().map(|share| share[index]).sum::<f32>() / shares.len() as f32;
+		assert!(shares.len() > 30, "{} pixels on the edge", shares.len());
+		assert!(mean(1) < 0.4, "the edge's pixels keep {} of the board's light, {} without the field", mean(1), mean(0));
+	}
 }
