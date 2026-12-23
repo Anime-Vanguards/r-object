@@ -1948,6 +1948,23 @@ fn decal_uv_mode(flags: u32, local: &Affine3A, box_local: &Affine3A) -> u32 {
 	if flags & TEX_DECAL_MESH_UV == 0 && local == box_local { UV_DECAL_LOCAL } else { UV_MESH }
 }
 
+// For projection box B, the shader takes normals through B^-1 B^-T (up to positive
+// per-axis input scales). Skew mixes axes and can turn a zero component towards a face.
+// Bound each cross term of B^T B relative to both diagonals, leaving room for f32
+// error below decal_left_out's 1e-3 cutoff. Reflections also keep perpendicular axes.
+fn decal_box_preserves_normal_signs(projection_box: &Affine3A) -> bool {
+	let m = projection_box.matrix3;
+	let (x, y, z) = (m.x_axis, m.y_axis, m.z_axis);
+	let lengths = Vec3::new(x.length_squared(), y.length_squared(), z.length_squared());
+	lengths.is_finite()
+		&& lengths.min_element() > 0.0
+		// Keep the 30:1 limit in world space too, allowing for rounding a rotation.
+		&& lengths.max_element() <= 30.0 * 30.0 * (1.0 + 16.0 * f32::EPSILON) * lengths.min_element()
+		&& x.dot(y).abs() <= 1e-4 * lengths.x.min(lengths.y)
+		&& y.dot(z).abs() <= 1e-4 * lengths.y.min(lengths.z)
+		&& z.dot(x).abs() <= 1e-4 * lengths.z.min(lengths.x)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Primitive {
 	Block,
@@ -7598,7 +7615,7 @@ impl Renderer {
 					cluster_low: [0.0; 4],
 					cluster_high: [0.0; 4],
 				});
-				let runs = self.decal_runs(&mesh, &local, box_size, decal.face.min(5), decal_flags);
+				let runs = Self::decal_runs(&mesh, &local, &projection_box, &instances[instance_index as usize]).cloned();
 				// A part that casts no shadow of its own (Transparency past scene::SHADOW_CUT_TRANSPARENCY) still casts the sun's
 				// and the shadowed local lights' through its Decals and Textures, where their image's alpha times 1 - Transparency is over the cut
 				// (`fs_decal_shadow`). Two Studio Edit takes (tricks board, caster-t-1-with-*): a floating block at Transparency 1
@@ -9316,17 +9333,15 @@ impl Renderer {
 	/// mesh says and the part's transform keeps that exact: `None` (every triangle) for a decal
 	/// projected from a posed skinned mesh's bind pose, wrapped by the mesh's uv, or drawn at another
 	/// level (`R_OBJECT_TUNE_LOD`); for one through the part's box only where the mesh's transform `local`
-	/// is a positive scale (the part's space then turns each normal's components by a positive factor
-	/// each) and the box is no more than 30 times longer one way than another (in f32 the part's
-	/// inverse box, its error growing as the square of that, then leaves a face with no vertex normal
-	/// towards it under the shader's 1e-3 by more than tenfold).
-	fn decal_runs(&self, mesh: &GpuMesh, local: &Affine3A, box_size: Vec3, face: u32, flags: u32) -> Option<Arc<[Range<u32>]>> {
+	/// is a positive scale and the projection box keeps normal signs, with aspect at most 30:1.
+	fn decal_runs<'a>(mesh: &'a GpuMesh, local: &Affine3A, projection_box: &Affine3A, instance: &InstanceData) -> Option<&'a Arc<[Range<u32>]>> {
 		let faces = mesh.decal_faces.as_ref()?;
 		if mesh.bind.is_some() || mesh.lods.first() != Some(&draw_lod(mesh)) {
 			return None;
 		}
+		let [_, flags, face, _] = instance.flags;
 		if flags & TEX_DECAL_FACE_ONLY != 0 {
-			return Some(faces.code[face as usize].clone());
+			return Some(&faces.code[face as usize]);
 		}
 		if flags & TEX_DECAL_MESH_UV != 0 {
 			return None;
@@ -9335,7 +9350,9 @@ impl Renderer {
 		let diagonal = Vec3::new(m.x_axis.x, m.y_axis.y, m.z_axis.z);
 		let off = [m.x_axis.y, m.x_axis.z, m.y_axis.x, m.y_axis.z, m.z_axis.x, m.z_axis.y];
 		let scaled = off.iter().all(|&value| value == 0.0) && diagonal.min_element() > 0.0;
-		(scaled && box_size.min_element() > 0.0 && box_size.max_element() <= 30.0 * box_size.min_element()).then(|| faces.normal[face as usize].clone())
+		let box_size = Vec3::from_slice(&instance.size);
+		(scaled && box_size.min_element() > 0.0 && box_size.max_element() <= 30.0 * box_size.min_element() && decal_box_preserves_normal_signs(projection_box))
+			.then_some(&faces.normal[face as usize])
 	}
 
 	#[allow(clippy::too_many_arguments)]
@@ -12443,6 +12460,28 @@ mod gate_tests {
 mod decal_uv_tests {
 	use super::*;
 	use crate::render::fixture_state::FixtureState;
+
+	#[test]
+	fn decal_normal_signs_require_perpendicular_box_axes() {
+		let turn = Affine3A::from_rotation_y(0.7) * Affine3A::from_rotation_x(0.4);
+		for scale in [Vec3::ONE, Vec3::new(-1.0, 2.0, 30.0), Vec3::new(0.5, 2.0, 1.0)] {
+			assert!(decal_box_preserves_normal_signs(&(turn * Affine3A::from_scale(scale))));
+		}
+		assert!(!decal_box_preserves_normal_signs(&Affine3A::from_scale(Vec3::new(1.0, 31.0, 1.0))));
+		assert!(!decal_box_preserves_normal_signs(&Affine3A::from_scale(Vec3::new(0.0, 1.0, 1.0))));
+		for shear in [-0.5, -2.0] {
+			let mut frame = Affine3A::IDENTITY;
+			frame.matrix3.z_axis.x = shear;
+			// A +Z triangle has no +X vertex normal, yet Right passes the facing
+			// test, and at the larger shear wins the dominant axis test too.
+			let inverse = Mat4::from(frame).inverse();
+			let world = inverse.transpose().transform_vector3(Vec3::Z).normalize();
+			let normal = inverse.transform_vector3(world).normalize();
+			assert!(normal.x > 1e-3);
+			assert_eq!(normal.x > normal.z, shear == -2.0);
+			assert!(!decal_box_preserves_normal_signs(&frame));
+		}
+	}
 
 	#[test]
 	fn only_an_exact_projection_box_uses_the_decal_object_position() {

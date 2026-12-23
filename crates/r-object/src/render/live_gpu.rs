@@ -1112,6 +1112,15 @@ fn patch_part_transform_in_place(
 			gdraw.bound = bound;
 			gdraw.drawn_bounds = drawn_bounds;
 			gdraw.hollow = hollow;
+			if draw.decal {
+				let inst = &prev.instances[draw.instance as usize];
+				let runs = Renderer::decal_runs(&draw.mesh, &prev.local, &projection_box, inst);
+				// Only eligibility can change on a transform-only update.
+				if runs.is_some() != draw.runs.is_some() {
+					draw.runs = runs.cloned();
+					gdraw.runs.clone_from(&draw.runs);
+				}
+			}
 			let (slot, sbounds) = slot_from_draw(gdraw, &instances[gdraw.instance as usize], false);
 			gpu_scene.write_slot(global_d, slot, sbounds);
 		}
@@ -2636,6 +2645,53 @@ mod tests {
 			let got = cache.update_dirty(&scene, &drawn, &dirty);
 			let want = scene.framing_bounds_drawn(&drawn);
 			assert_eq_bounds(got, want, step);
+		}
+	}
+
+	#[test]
+	fn live_decal_runs_follow_the_projection_box() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		if !gpu_scene::enabled() {
+			return;
+		}
+		let state = FixtureState::new("live-decal-runs");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		let kept = ClipKept::live();
+		let views = [ViewRequest { width: 32, height: 32, bloom: false, ..Default::default() }];
+		let mut skew = Affine3A::IDENTITY;
+		skew.matrix3.z_axis.x = -0.5;
+		let mut slight = Affine3A::IDENTITY;
+		slight.matrix3.z_axis.x = -0.00005;
+		let mut model = ModelBuilder::new("Plate");
+		model.part(&PartSpec { cframe: skew, size: Vec3::new(1.0, 1.0, 24.0), cast_shadow: false, ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.live = true;
+		assert_eq!(scene.parts[0].cframe, skew);
+		Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal {
+			face: 0,
+			texture: String::new(),
+			color: Vec3::ONE,
+			transparency: 0.0,
+			z_index: 0,
+			tiling: None,
+			uv_offset: [0.0; 2],
+			uv_scale: [1.0; 2],
+			surface: Default::default(),
+		});
+		// Right also reaches the block's Back under this shear. Check fresh preparation
+		// and both transitions. Even the slight shear contributes 0.0012 towards
+		// Right after the box inverse divides Z by 24.
+		for (frame, filtered) in [(skew, false), (Affine3A::IDENTITY, true), (slight, false), (Affine3A::from_rotation_y(0.7), true)] {
+			Arc::make_mut(&mut scene.parts[0]).cframe = frame;
+			renderer.render_kept(&scene, &views, &kept).unwrap();
+			let cache = kept.live_cache.lock();
+			let geometry = &cache.as_ref().unwrap().geometry;
+			for draws in [&geometry.parts[0].draws, &geometry.draws] {
+				let decal = draws.iter().find(|draw| draw.decal).unwrap();
+				assert_eq!(decal.runs.is_some(), filtered, "{frame:?}");
+			}
 		}
 	}
 
