@@ -147,14 +147,15 @@ fn fs_surface_shadow_cols(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): a Roblox client's shadow of a point
 // or spot light is a variance shadow map of the negatively warped depth, w = -e^(-c z), z the face's planar
 // depth over the light's Range (1 where the map holds nothing), and of the positively warped one, v = e^(c (z - 1)):
-// w, w², v and v², each moment texel's depth texels averaged, then blurred with a Gaussian
-// (render::point_shadow_blur) along rows, then along columns, the moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:
-//   params = (near, far, Range, layer), depth = (the Gaussian's sigma in moment texels, 0, 0, 0), region = (map size, moment size, 0, 0)
+// w, w², v and v² of one depth a moment texel, blurred with a Gaussian
+// (render::ShadowLight `sigma`) along rows, then along columns, the moment texels past the face's edge taken as its last ones. Reuses `SunBlur`:
+//   params = (near, far, Range, layer), depth = (the Gaussian's sigma in moment texels, 0, 0, 0), region = (map size, moment size, 0, 0):
+// the moments lie in the depth map's middle, texel on texel
 // (point_shadow_moments.wgsl's compute pass does the same in one)
 const POINT_SHADOW_WARP: f32 = 10.6;
 
 fn point_shadow_reach(sigma: f32) -> i32 {
-	return i32(ceil(2.4 * sigma));
+	return i32(round(2.4 * sigma));
 }
 
 fn point_shadow_gauss(offset: i32, sigma: f32) -> f32 {
@@ -171,19 +172,10 @@ fn point_shadow_warp(stored: f32) -> vec4<f32> {
 	return vec4<f32>(w, w * w, v, v * v);
 }
 
-// The warped moments averaged over the depth texels moment texel `texel` covers
+// The warped moments of the depth at moment texel `texel`
 fn point_shadow_texel(texel: vec2<i32>) -> vec4<f32> {
-	let scale = i32(blur.region.x) / i32(blur.region.y);
-	let last = i32(blur.region.x) - 1;
-	let layer = i32(blur.params.w);
-	var sum = vec4<f32>(0.0);
-	for (var y = 0; y < scale; y++) {
-		for (var x = 0; x < scale; x++) {
-			let at = clamp(texel * scale + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(last));
-			sum += point_shadow_warp(textureLoad(light_depth_array, at, layer, 0));
-		}
-	}
-	return sum / f32(scale * scale);
+	let margin = (i32(blur.region.x) - i32(blur.region.y)) / 2;
+	return point_shadow_warp(textureLoad(light_depth_array, texel + margin, i32(blur.params.w), 0));
 }
 
 // A moment texel's row blurred (a target of the moments' size)

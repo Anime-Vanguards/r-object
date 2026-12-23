@@ -868,7 +868,7 @@ fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
 	assert!(draw.casts_shadow && draw.double_sided);
 	for (axis, layer) in [(Vec3::Z, 4), (Vec3::NEG_Z, 5)] {
 		let origin = center - axis * 6.0;
-		let light = super::ShadowLight { origin, reach: 8.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 8.0, blur: 0.0 };
+		let light = super::ShadowLight { origin, reach: 8.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 8.0, side: 384, blur: 1.0, across: 1.05 };
 		let faces = super::light_shadow_matrices_at(&light);
 		assert!(draw.shadows_light(origin, light.reach));
 		assert!(super::light_face_holds(origin, false, axis, super::light_face_cone(), draw));

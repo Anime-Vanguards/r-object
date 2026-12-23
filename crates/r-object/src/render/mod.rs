@@ -3646,7 +3646,7 @@ fn voxel_reach(range: f32) -> f32 {
 /// Shadow maps of local lights with Shadows: six faces around the light (its position, behind a
 /// SurfaceLight's face) for every shadowed light a view reaches, up to MAX_SHADOW_LIGHTS (each costs
 /// a pixel it reaches 16 compares). Studio shadows all of them (light-many: 24 in view, each over
-/// its own slab), so the faces get fewer texels the more lights there are: 1024 for up to 4, 512 for
+/// its own slab), so a SurfaceLight's faces get fewer texels the more lights there are: 1024 for up to 4, 512 for
 /// up to 16, 256 beyond, the same memory (the filter keeps its width in the light's view).
 const MAX_SHADOW_LIGHTS: usize = 64;
 fn light_shadow_size(lights: usize) -> u32 {
@@ -3656,8 +3656,52 @@ fn light_shadow_size(lights: usize) -> u32 {
 		_ => 256,
 	}
 }
-/// Each face's field of view: wider than 90° so the filter taps around a face's edge stay on it.
-const LIGHT_SHADOW_FOV: f32 = 100.0;
+/// How far a SurfaceLight's six faces see from their middle to a side (the tangent of 50°): past the 45° where the next face
+/// begins, so the filter taps around a face's edge stay on it.
+const LIGHT_SHADOW_ACROSS: f32 = 1.191_753_6;
+
+/// How far a PointLight's six shadow faces see from their middle to a side: the tangent of 46.5°.
+///
+/// Measured with our own automation tool (studio-automation, Studio 0.751; 3d-light/lane-point-shadow-texels-020 and -035: 29 lamps before a
+/// wall, the shadows of 580 boards): its map is 128, 256 or 384 texels a side ([`light_shadow_side`]) of one depth each, and the light's place
+/// counts rounded to whole texels along the face's two axes, a texel as wide as it is 1 stud from the light ([`light_shadow_matrices_at`]).
+/// So all but 2 of the 105 rows of edges in the first fall on the right texel; with the texels 0.03 % wider or narrower a third of them do not. A
+/// SpotLight's one face of up to 120° sees exactly its Angle, with the same texels and rounding (lane-spot-shadow-texels-160, Angles 30, 60,
+/// 90 and 120).
+const POINT_SHADOW_ACROSS: f32 = 1.053_780_1;
+
+/// The texels a side of a PointLight's or SpotLight's map, by the light's size on the picture ([`light_shadow_side`])
+const POINT_SHADOW_SIDES: [u32; 3] = [384, 256, 128];
+
+/// The texels a side of a view's point and spot lights' moments, for `lights` shadowed lights: a map's most for up to 16, and past
+/// that the most of which as many lights take no more memory than 16 of those (226 MB).
+fn point_shadow_side(lights: usize) -> u32 {
+	let [most, .., least] = POINT_SHADOW_SIDES;
+	let texels = |lights: usize, side: u32| lights * (side * side) as usize;
+	POINT_SHADOW_SIDES.into_iter().find(|&side| texels(lights, side) <= texels(16, most)).unwrap_or(least)
+}
+
+/// Sets how far each of a view's shadowed lights' maps see ([`ShadowLight`] `across`) and returns the texels a side of them all. A
+/// point or spot light's maps are drawn at its own texel's width, a texel's edge on their middle, as wide as the array is: its moments lie
+/// in the middle [`point_shadow_side`] of them.
+fn lay_out_light_shadows(lights: &mut [ShadowLight]) -> u32 {
+	let count = lights.len();
+	let surfaces = if lights.iter().any(|light| !light.point()) { light_shadow_size(count) } else { 0 };
+	let points = if lights.iter().any(ShadowLight::point) { point_shadow_side(count) } else { 0 };
+	let size = surfaces.max(points);
+	for light in lights.iter_mut().filter(|light| light.point()) {
+		light.side = light.side.min(points);
+		light.across = 0.5 * size as f32 * light.texel();
+	}
+	size
+}
+
+/// The layers of a view's point and spot lights' moments: room for a power of two of lights of six faces, as the depth faces
+/// (render_light_shadow_maps).
+fn point_moment_layers(lights: &[ShadowLight]) -> u32 {
+	let faces: u32 = lights.iter().filter(|light| light.point()).map(ShadowLight::faces).sum();
+	6 * faces.div_ceil(6).next_power_of_two()
+}
 /// A SurfaceLight's six faces' near plane, of the way from its shadow's point to the face (shadow_light;
 /// lights.wgsl `surface_light_shadow` reads its depth with it): just short of 1 / √3.
 const SIX_FACES_NEAR: f32 = 0.99 / 1.732_050_8;
@@ -3719,8 +3763,8 @@ fn view_lights(lights: &[LightData], view_projection: Mat4, eye: Vec3) -> Vec<(u
 }
 
 /// Where a shadowed light's maps are drawn from: its origin (a SurfaceLight's apex behind its face),
-/// how far they reach, and for a SurfaceLight of Angle up to 120 the one face aimed down its normal:
-/// (direction, the frustum's half-angle tangent; 0 for six faces) and its near plane; `face`: how far
+/// how far they reach, and for a SpotLight or SurfaceLight of Angle up to 120 the one face aimed down its direction:
+/// (direction, the tangent of half its angle; 0 for six faces) and its near plane; `face`: how far
 /// along that direction a SurfaceLight's face lies from the origin (0 for other lights), behind which
 /// nothing casts its shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3733,12 +3777,42 @@ pub(crate) struct ShadowLight {
 	/// A point or spot light's: the Range its moments' depth goes over (LightData extra.y; 0 for a
 	/// SurfaceLight)
 	range: f32,
-	/// A point or spot light's: its moments' Gaussian, sigma in the tangent of its faces ([`point_shadow_blur`]; 0 for
-	/// a SurfaceLight)
+	/// A point or spot light's: the texels a side of its own map ([`light_shadow_side`]; 0 for a SurfaceLight)
+	side: u32,
+	/// and how much wider than a PointLight's its Gaussian is ([`point_shadow_blur`])
 	blur: f32,
+	/// How far its maps see from their middle to a side, in the tangent of its faces (a point or spot light's:
+	/// [`lay_out_light_shadows`])
+	across: f32,
 }
 
 impl ShadowLight {
+	/// The width of a point or spot light's texels, in the tangent of its faces
+	fn texel(&self) -> f32 {
+		2.0 * if self.aim.w > 0.0 { self.aim.w } else { POINT_SHADOW_ACROSS } / self.side as f32
+	}
+
+	/// The sigma of a point or spot light's Gaussian, in its texels: 1.6, 2.25 and 2.775 measured for PointLights' maps of 128, 256 and
+	/// 384 texels ([`POINT_SHADOW_ACROSS`]), the root of a fiftieth of them
+	fn sigma(&self) -> f32 {
+		self.blur * (self.side as f32 / 50.0).sqrt()
+	}
+
+	/// How far each way that Gaussian reaches, in its texels (shadow_blur.wgsl and point_shadow_moments.wgsl `point_shadow_reach`)
+	fn reach_texels(&self) -> u32 {
+		(2.4 * self.sigma()).round() as u32
+	}
+
+	/// Whether it is a point or spot light: its shadow is read from the moments of [`Renderer::point_light_moments`]
+	fn point(&self) -> bool {
+		self.face <= 0.0
+	}
+
+	/// The faces its maps have: one aimed, or six about it
+	fn faces(&self) -> u32 {
+		if self.aim.w > 0.0 { 1 } else { 6 }
+	}
+
 	/// The plane behind which nothing casts its shadow (xyz its normal, w its offset: what is behind
 	/// has dot(p, xyz) + w < 0), for a SurfaceLight drawn with six faces; its aimed face's near plane
 	/// lies on the face instead.
@@ -3760,12 +3834,12 @@ const LIGHT_FACE_AXES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, 
 
 /// The longest reach each way, in moment texels, of a light's Gaussian the fused compute pass takes
 /// (point_shadow_moments.wgsl `POINT_SHADOW_MAX_REACH`)
-const POINT_SHADOW_MAX_REACH: u32 = 16;
+const POINT_SHADOW_MAX_REACH: u32 = 8;
 
-/// A light shadow face sees the directions within 59.3 degrees of its axis (the corners of its 100-degree square): that
+/// What a light's shadow face is read for lies within 59.3 degrees of its axis (the corners of a 100-degree square): that
 /// angle's cosine and sine ([`light_face_holds`]).
 fn light_face_cone() -> (f32, f32) {
-	let face_cos = ((LIGHT_SHADOW_FOV * 0.5).to_radians().tan() * std::f32::consts::SQRT_2).atan().cos();
+	let face_cos = (LIGHT_SHADOW_ACROSS * std::f32::consts::SQRT_2).atan().cos();
 	(face_cos, (1.0 - face_cos * face_cos).max(0.0).sqrt())
 }
 
@@ -3792,16 +3866,50 @@ fn light_face_holds(origin: Vec3, aimed: bool, axis: Vec3, (face_cos, face_sin):
 /// shader picks them in by the major axis), or of its one aimed face (in each layer; the shader reads
 /// the first).
 fn light_shadow_matrices_at(light: &ShadowLight) -> [Mat4; 6] {
+	light_shadow_matrices(light, false)
+}
+
+/// [`light_shadow_matrices_at`] as far out as the maps are read, by which a light's casters are chosen: a point or spot light's maps are drawn
+/// as wide as the array is ([`lay_out_light_shadows`]), beside a SurfaceLight's 2.7 times their own width, of which only their own texels
+/// and those its Gaussian reaches past them count.
+fn light_shadow_matrices_read(light: &ShadowLight) -> [Mat4; 6] {
+	if !light.point() {
+		return light_shadow_matrices_at(light);
+	}
+	let read = (0.5 * light.side as f32 + light.reach_texels() as f32 + 1.0) * light.texel();
+	light_shadow_matrices_at(&ShadowLight { across: light.across.min(read), ..*light })
+}
+
+/// [`light_shadow_matrices_at`] for places given from the light's own origin, as mesh.wgsl `vs_point_shadow` draws a point or
+/// spot light's casters.
+fn light_shadow_matrices_about(light: &ShadowLight) -> [Mat4; 6] {
+	light_shadow_matrices(light, true)
+}
+
+/// A light's shadow faces' matrices, for places in the world or (`about`) given from the light's origin: the maps are drawn with the
+/// one and read with the other, so both take the light's place as rounded to the same texel.
+fn light_shadow_matrices(light: &ShadowLight, about: bool) -> [Mat4; 6] {
+	let projection = Mat4::perspective_rh(2.0 * light.across.atan(), 1.0, light.near, light.reach.max(light.near + 0.1));
+	let face = |direction: Vec3, up: Vec3| {
+		let placed = Mat4::look_at_rh(light.origin, light.origin + direction, up);
+		let mut view = if about { Mat4::look_at_rh(Vec3::ZERO, direction, up) } else { placed };
+		// a point or spot light's place counts rounded to its texels along the face's two axes, not along its depth (POINT_SHADOW_ACROSS)
+		if light.point() {
+			let texel = light.texel();
+			for axis in 0..2 {
+				let rounded = (placed.w_axis[axis] / texel).round() * texel;
+				view.w_axis[axis] = if about { rounded - placed.w_axis[axis] } else { rounded };
+			}
+		}
+		projection * view
+	};
 	if light.aim.w > 0.0 {
 		let direction = light.aim.truncate();
 		let up = if direction.y.abs() > 0.9 { Vec3::Z } else { Vec3::Y };
-		let projection = Mat4::perspective_rh(2.0 * light.aim.w.atan(), 1.0, light.near, light.reach.max(light.near + 0.1));
-		return [projection * Mat4::look_at_rh(light.origin, light.origin + direction, up); 6];
+		return [face(direction, up); 6];
 	}
-	let projection = Mat4::perspective_rh(LIGHT_SHADOW_FOV.to_radians(), 1.0, light.near, light.reach.max(light.near + 0.1));
 	let faces = [(Vec3::X, Vec3::Y), (Vec3::NEG_X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::Z), (Vec3::Z, Vec3::Y), (Vec3::NEG_Z, Vec3::Y)];
-	let position = light.origin;
-	faces.map(|(direction, up)| projection * Mat4::look_at_rh(position, position + direction, up))
+	faces.map(|(direction, up)| face(direction, up))
 }
 
 /// The Brightness a local light lights with at most. A client draws a SpotLight of Brightness 1e4, 1e8, 1e20, 1e38 and
@@ -3885,6 +3993,8 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 		if light.angle <= 120.0 {
 			aim = (angle * 0.5).to_radians().tan() * 1.1;
 		}
+	} else if light.kind == LightKind::Spot && light.angle <= 120.0 {
+		aim = (light.angle.max(1.0) * 0.5).to_radians().tan();
 	}
 	// Color decodes with a 2.2 power (light-range: (0.2, 0.5, 0.8) reads 0.028, 0.215, 0.613); Range
 	// is not clamped to 60 (light-range: Range 120 fades at 120)
@@ -3923,75 +4033,73 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 	// its depth there: six faces' near plane sits just short of that (a point light's at 0.05), where
 	// at 0.05 the depth of a board 75 studs out came back to within 0.007 studs alone, and the variance
 	// of its far side (lights.wgsl `surface_light_shadow`) flickered by 2 of 255
-	let near = if light.extra[2] > 0.0 { light.shadow[2].max(0.05) } else { (light.shadow[2] * SIX_FACES_NEAR).max(0.05) };
+	let aim = light.extra[2];
+	let near = if aim > 0.0 { light.shadow[2].max(0.05) } else { (light.shadow[2] * SIX_FACES_NEAR).max(0.05) };
 	let point = light.position[3] < 1.5;
 	ShadowLight {
 		origin,
 		reach: light.color[3] + light.shadow[2],
-		aim: Vec4::from((direction, light.extra[2])),
+		aim: Vec4::from((direction, aim)),
 		near,
 		face: light.shadow[2],
 		range: if point { light.extra[1].max(light.color[3]) } else { 0.0 },
+		side: if point { POINT_SHADOW_SIDES[0] } else { 0 },
 		blur: if point { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) } else { 0.0 },
+		across: if aim > 0.0 { aim } else { LIGHT_SHADOW_ACROSS },
 	}
 }
 
-/// How many times wider than up close ([`point_shadow_blur`]) the shadow of a PointLight or SpotLight is blurred, by the light's size on the
-/// picture. It goes in steps, at a quarter, at a half and past 1.1.
+/// The texels a side of a PointLight's or SpotLight's shadow map by the light's size on the picture: 128 up to a quarter, 256 up to a
+/// half, 384 from there on.
 ///
 /// The size is half the diagonal of the box round the lit volume over √3, so a PointLight's is its Range, against the half height the view
 /// spans at the light's distance: 1 for a PointLight whose Range reaches from the middle of the picture to its top. A SpotLight's box is its
 /// Range long and 2 sin(Angle / 2) Ranges wide both ways. `cos_half`: a SpotLight's cos(Angle / 2).
 ///
-/// Measured with our own automation tool (studio-automation, Studio 0.751): white walls facing the camera, a light before each or along it,
-/// with and without Shadows; the width each wall's grazed rim asks for under the warp of 10.6. PointLights (3d-light/lane-lamp-size-*), sizes 0.10
-/// to 0.22: 1.94 to 2.06 times as wide as up close; 0.27 to 0.45: 1.38 to 1.43; 0.5 to 1.1: 1.11 to 1.14. The same picture from twice as far through half
-/// the field of view, or with walls all 60 studs off and the Range making the size, or of one lamp alone, gives the same: neither the distance, the
-/// Range nor the other lamps count. SpotLights (lane-spot-size-*, lane-spot-angle-*, lane-spot-large-*, Angles 30, 60, 90 and 120, 26 lights along
-/// their walls) step at the same two sizes, which no other measure of them gives: by the Range alone Angle 30 has no step yet at 0.5 and by the
-/// sphere round the cone Angle 120 steps too late. Their widths are a PointLight's at Angles 90 and 120 (2.01, 1.42, 1.18 and 1.91, 1.31, 1.07); a
-/// narrower one's are wider, 2.67, 1.70 and 1.26 at 60 and 3.28 at 30, by `NARROW` for each 30 degrees under 90 (Angle 30 was seen small alone, and
-/// nothing narrower was measured). Where between 1.1 and 2 the last step lies is not known: single PointLights of 1.3 to 1.9 ask for 1.17, 1.07, 0.96
-/// and 0.87, each give or take 0.15; 1.5 stands in.
-fn light_shadow_spread(spot: bool, range: f32, cos_half: f32, distance: f32, fov: f32) -> f32 {
-	const WIDER: [f32; 4] = [2.0, 1.4, 1.13, 1.0];
-	const NARROW: [f32; 4] = [0.33, 0.21, 0.11, 0.0];
+/// Measured with our own automation tool (studio-automation, Studio 0.751): the maps' texels themselves in the recordings of
+/// [`POINT_SHADOW_ACROSS`], and before those the shadows' softness, which goes by the root of the texels ([`ShadowLight::sigma`]), on white walls
+/// facing the camera, a light before each or along it. PointLights (3d-light/lane-lamp-size-*) of sizes 0.10 to 0.22, 0.27 to 0.45 and 0.5 to
+/// 1.1 were alike each, and the same picture from twice as far through half the field of view, or with walls all 60 studs off and the
+/// Range making the size, or of one lamp alone, gave the same: neither the distance, the Range nor the other lamps count. SpotLights
+/// (lane-spot-size-*, lane-spot-angle-*, lane-spot-large-*, Angles 30, 60, 90 and 120, 26 lights along their walls) step at the same two
+/// sizes, which no other measure of them gives: by the Range alone Angle 30 has no step yet at 0.5 and by the sphere round the cone Angle
+/// 120 steps too late.
+fn light_shadow_side(spot: bool, range: f32, cos_half: f32, distance: f32, fov: f32) -> u32 {
+	let [most, middle, least] = POINT_SHADOW_SIDES;
 	let cos_half = cos_half.clamp(0.0, 1.0);
 	let reach = if spot { range * ((2.0 * (1.0 - cos_half * cos_half) + 0.25) / 3.0).sqrt() } else { range };
 	let size = reach / (distance * (fov.to_radians() * 0.5).tan()).max(1e-3);
-	let step = [0.25, 0.5, 1.5].iter().filter(|&&from| size >= from).count();
-	let narrower = if spot { ((90.0 - 2.0 * cos_half.acos().to_degrees()) / 30.0).clamp(0.0, 2.0) } else { 0.0 };
-	WIDER[step] * (1.0 + NARROW[step] * narrower)
+	if size < 0.25 {
+		least
+	} else if size < 0.5 {
+		middle
+	} else {
+		most
+	}
 }
 
-/// A point or spot light's shadow edge in Studio (0.750, quality 21; the light-knife-edge experiment: a board's edge
-/// 4 studs out from under the light, 8 studs over a floor): a variance shadow map blurred with a Gaussian
-/// (lights.wgsl `point_light_shadow`) whose sigma, in the tangent of the face, is this: 0.117 studs across the
-/// floor for a PointLight (0.243 16 studs down: it grows with the depth), and for a SpotLight 0.01727 tan(Angle
-/// / 2) up to Angle 90 (0.037, 0.080 and 0.138 studs at 30, 60 and 90: a blur of a frustum of its Angle), wider
-/// past it (0.162, 0.180 and 0.200 at 100, 110 and 120), and 0.146 past 120 (130-180 alike). The light's own Range,
-/// where the board lies between it and the floor and where the light lies over the floor do not change it. `cos_half`:
-/// a SpotLight's cos(Angle / 2).
+/// How much wider than a PointLight's the Gaussian of a SpotLight's shadow is, in the texels of its map ([`ShadowLight::sigma`]): 3.475
+/// texels of 384 against a PointLight's 2.775 at Angles 30, 60 and 90, 2.85 at 120 (3d-light/lane-spot-shadow-texels-160,
+/// studio-automation, Studio 0.751), between them as a board's edge 4 studs under the light, 8 studs over a floor, widened with the
+/// Angle (Studio 0.750, quality 21; the light-knife-edge experiment: 0.138, 0.162, 0.180 and 0.200 studs at 90, 100, 110 and 120), and past
+/// 120, where its faces are a PointLight's six, 1.25 times that light's there (0.146 studs at 130 to 180 alike, against 0.117). The light's
+/// own Range, where the board lies between it and the floor and where the light lies over the floor do not change it. `cos_half`: a
+/// SpotLight's cos(Angle / 2).
 fn point_shadow_blur(spot: bool, cos_half: f32) -> f32 {
-	const POINT: f32 = 0.01463;
-	const SPOT_PER_TANGENT: f32 = 0.01727;
-	// past Angle 90, at 90, 100, 110 and 120, and past 120
-	const SPOT_WIDE: [f32; 4] = [0.01727, 0.02025, 0.0225, 0.025];
-	const SPOT_WIDEST: f32 = 0.01825;
+	const NARROW: f32 = 1.254;
+	// at 90, 100, 110 and 120
+	const WIDE: [f32; 4] = [NARROW, 1.232, 1.133, 1.028];
 	if !spot {
-		return POINT;
+		return 1.0;
 	}
 	// (a hair over 120, as Angle 120's cosine comes back)
 	let angle = 2.0 * cos_half.clamp(-1.0, 1.0).acos().to_degrees();
-	if angle > 120.5 {
-		return SPOT_WIDEST;
-	}
-	if angle <= 90.0 {
-		return SPOT_PER_TANGENT * (angle * 0.5).to_radians().tan();
+	if angle <= 90.0 || angle > 120.5 {
+		return NARROW;
 	}
 	let at = (angle - 90.0) / 10.0;
 	let index = (at.floor() as usize).min(2);
-	SPOT_WIDE[index] + (SPOT_WIDE[index + 1] - SPOT_WIDE[index]) * (at - index as f32)
+	WIDE[index] + (WIDE[index + 1] - WIDE[index]) * (at - index as f32).min(1.0)
 }
 
 /// A shadowed light's grazing darkening (mesh.wgsl `light_graze`) goes by the longest Range of the
@@ -8180,6 +8288,7 @@ impl Renderer {
 		}
 		let keep = prepared.immutable && kept.is_none() && self.shadows.repeated(prepared.casters(), &key);
 		let matrices: Vec<Mat4> = lights.iter().flat_map(light_shadow_matrices_at).collect();
+		let read: Vec<Mat4> = lights.iter().flat_map(light_shadow_matrices_read).collect();
 		// room for a power of two of lights: a clip whose lights come and go draws into a few arrays
 		// kept between its frames, not one per count (a barrage clip kept nine, 567 MB; the faces past
 		// the lights drawn are never read)
@@ -8196,13 +8305,12 @@ impl Renderer {
 			view_formats: &[],
 		};
 		// maps the cache keeps are its alone; the rest are this frame's scratch. Point and spot lights read
-		// their moments alone (point_light_moments): without a SurfaceLight the cache keeps no depth (48 MB
-		// of moments for 3 or 4 lights at 1024 where it kept 96 of depth)
+		// their moments alone (point_light_moments): without a SurfaceLight the cache keeps no depth
 		let keep_depth = keep && lights.iter().any(|light| light.face > 0.0);
 		// a live frame's: the maps kept from the frame before, the lights whose casters and projection held not drawn
 		// again (kept_shadows)
 		let moment_layers: u32 = lights.iter().filter(|shadow| shadow.face > 0.0).map(|shadow| if shadow.aim.w > 0.0 { 1 } else { 6 }).sum();
-		let point_shape = (6 * (lights.iter().filter(|light| light.face <= 0.0).count() as u32).next_power_of_two(), (size / 2).max(1));
+		let point_shape = (point_moment_layers(lights), point_shadow_side(lights.len()));
 		let mut using = kept.map(|frame| frame.lights(&self.gpu.device, prepared.casters(), lights, size, layers, (moment_layers, SUN_MOMENTS_FORMAT), point_shape, SHADOW_FORMAT));
 		let texture = match &using {
 			Some(using) => using.depth.clone(),
@@ -8226,7 +8334,7 @@ impl Renderer {
 			let (origin, reach, aimed) = (shadow.origin, shadow.reach, shadow.aim.w > 0.0);
 			let point = shadow.face <= 0.0;
 			let clip_plane = shadow.clip_plane();
-			let origin_matrices = point.then(|| light_shadow_matrices_at(&ShadowLight { origin: Vec3::ZERO, ..*shadow }));
+			let origin_matrices = point.then(|| light_shadow_matrices_about(shadow));
 			let casters: Vec<&DrawItem> = prepared
 				.casters()
 				.draws
@@ -8246,7 +8354,7 @@ impl Renderer {
 				if aimed && face > 0 {
 					continue;
 				}
-				let frustum = culling::Frustum::new(face_matrices[face]);
+				let frustum = culling::Frustum::new(read[light_index * 6 + face]);
 				let in_face = |draw: &DrawItem| light_face_holds(origin, aimed, axis, (face_cos, face_sin), draw);
 				single.clear();
 				double.clear();
@@ -8486,11 +8594,11 @@ impl Renderer {
 		LightShadowMaps { depth: view, moments: moments_view, point_moments: point_view }
 	}
 
-	/// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): six layers each, for a power
-	/// of two of lights, at half their faces' texels (25 MB a light while there are 4 lights at most), each
-	/// light's blurred with its Gaussian ([`point_shadow_blur`]). Runs in one fused shared-memory compute pass
-	/// over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports `Rgba32Float` storage
-	/// textures and every Gaussian reaches at most POINT_SHADOW_MAX_REACH moment texels each way, falling back
+	/// Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`): a layer for each of their faces
+	/// ([`point_moment_layers`]), a texel for each of the middle [`point_shadow_side`] of the depth faces' (14 MB for six
+	/// while there are 16 lights at most), each light's blurred with its Gaussian ([`ShadowLight::sigma`]). Runs in one fused
+	/// shared-memory compute pass over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports
+	/// `Rgba32Float` storage textures and every Gaussian reaches at most POINT_SHADOW_MAX_REACH texels each way, falling back
 	/// to two Gaussian fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
 	/// `fs_point_shadow_empty`).
 	#[allow(clippy::too_many_arguments)]
@@ -8510,24 +8618,12 @@ impl Renderer {
 			layers: [u32; 4],
 			tile: [u32; 4],
 		}
-		let count = lights.iter().filter(|light| light.face <= 0.0).count() as u32;
-		if count == 0 {
+		if !lights.iter().any(ShadowLight::point) {
 			return (None, None, 0);
 		}
-		let moment_size = (size / 2).max(1);
-		// room for a power of two of lights, as the depth faces (render_light_shadow_maps)
-		let layers = 6 * count.next_power_of_two();
-		let span = 2.0 * (LIGHT_SHADOW_FOV * 0.5).to_radians().tan();
-		let scale = size as f32 / moment_size as f32;
-		// a light's Gaussian in moment texels, less what averaging a moment texel's depth texels (a box of one, 1/12)
-		// and the bilinear read (1/6) add to its variance, and how far it reaches each way (point_shadow_moments.wgsl)
-		let sigma = |light: &ShadowLight| {
-			let texels = light.blur * moment_size as f32 / span;
-			(texels * texels - 0.25).max(0.09).sqrt()
-		};
-		// (2.4 sigmas on faces of 1024: a PointLight's seen small reaches 16, a SpotLight's of Angle 90 seen small 20 and one of 120 30: those take the passes)
-		let reach = |light: &ShadowLight| (2.4 * sigma(light)).ceil() as u32;
-		let use_compute = self.gpu.supports_point_moments_storage() && size.is_multiple_of(moment_size) && lights.iter().filter(|light| light.face <= 0.0).all(|light| reach(light) <= POINT_SHADOW_MAX_REACH);
+		let moment_size = point_shadow_side(lights.len());
+		let layers = point_moment_layers(lights);
+		let use_compute = self.gpu.supports_point_moments_storage() && lights.iter().filter(|light| light.point()).all(|light| light.reach_texels() <= POINT_SHADOW_MAX_REACH);
 		let desc = |label, width, height, layers, usage| wgpu::TextureDescriptor {
 			label: Some(label),
 			size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
@@ -8554,9 +8650,7 @@ impl Renderer {
 				Some(kept_shadows::FaceMoments::Kept) => None,
 				Some(kept_shadows::FaceMoments::Whole) => Some(None),
 				Some(kept_shadows::FaceMoments::Texels(rects)) => {
-					// (the depth texels a moment texel's Gaussian spans, with the texel it averages)
-					let width = 2.0 * scale * (reach(&lights[light_index]) + 1) as f32;
-					let mut tiles: Vec<(u32, u32)> = rects.iter().flat_map(|rect| kept_shadows::moment_tiles(*rect, size, moment_size, width, (32, 64))).collect();
+					let mut tiles: Vec<(u32, u32)> = rects.iter().flat_map(|rect| kept_shadows::moment_tiles(*rect, size, moment_size, lights[light_index].reach_texels(), (32, 64))).collect();
 					tiles.sort_unstable();
 					tiles.dedup();
 					Some(Some(tiles))
@@ -8566,15 +8660,15 @@ impl Renderer {
 		let device = &self.gpu.device;
 		let view = moments.create_view(&wgpu::TextureViewDescriptor { label: Some("point shadow moments"), dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 		if use_compute {
-			let mut drawn_faces = Vec::with_capacity((count * 6) as usize);
+			let mut drawn_faces = Vec::with_capacity(layers as usize);
 			let mut empty_faces = Vec::new();
 			let mut tile_faces = Vec::new();
 			let mut layer = 0u32;
-			for (light_index, light) in lights.iter().enumerate().filter(|(_, light)| light.face <= 0.0) {
+			for (light_index, light) in lights.iter().enumerate().filter(|(_, light)| light.point()) {
 				let far = light.reach.max(light.near + 0.1);
-				for face in 0..6u32 {
+				for face in 0..light.faces() {
 					let entry = PointShadowFace {
-						params: [light.near, far, light.range, sigma(light)],
+						params: [light.near, far, light.range, light.sigma()],
 						layers: [size, moment_size, (light_index * 6) as u32 + face, layer],
 						tile: [0; 4],
 					};
@@ -8632,8 +8726,8 @@ impl Renderer {
 			let rows_view = rows.create_view(&Default::default());
 			let passes = self.pipelines.point_shadow_blur(device);
 			let mut layer = 0u32;
-			for (light_index, light) in lights.iter().enumerate().filter(|(_, light)| light.face <= 0.0) {
-				for face in 0..6u32 {
+			for (light_index, light) in lights.iter().enumerate().filter(|(_, light)| light.point()) {
+				for face in 0..light.faces() {
 					// (the tiles taken as the whole face: these passes draw faces whole)
 					if taken(light_index, face as usize).is_none() {
 						layer += 1;
@@ -8641,7 +8735,7 @@ impl Renderer {
 					}
 					let uniform = SunBlurUniform {
 						params: [light.near, light.reach.max(light.near + 0.1), light.range, (light_index * 6) as f32 + face as f32],
-						depth: [sigma(light), 0.0, 0.0, 0.0],
+						depth: [light.sigma(), 0.0, 0.0, 0.0],
 						region: [size as f32, moment_size as f32, 0.0, 0.0],
 						place: [0.0; 4],
 						weights: [[0.0; 4]; 4],
@@ -9560,7 +9654,6 @@ impl Renderer {
 		// six array layers a light: as many as the device holds (any GPU holds 42)
 		let most = MAX_SHADOW_LIGHTS.min(self.gpu.device.limits().max_texture_array_layers as usize / 6);
 		let mut shadowed: Vec<usize> = (0..lights.len()).filter(|&index| casts(&lights[index])).take(most).collect();
-		let shadow_size = light_shadow_size(shadowed.len());
 		// their maps' layers in the scene's order, not the camera's: a camera that moves draws with the
 		// maps kept for the last frame while the same lights cast (shadow_reuse::local_key); in its
 		// order, an orbit around a lit place drew every light's six faces again every frame
@@ -9570,21 +9663,24 @@ impl Renderer {
 		for index in shadowed {
 			let light = &mut lights[index];
 			light.shadow[0] = (shadow_lights.len() * 6) as f32;
-			light.shadow[3] = shadow_size as f32;
 			// from behind a SurfaceLight's face (light_data)
 			let mut sl = shadow_light(light);
 			if light.position[3] < 1.5 {
-				sl.blur *= light_shadow_spread(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(sl.origin), camera.fov);
+				sl.side = light_shadow_side(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(sl.origin), camera.fov);
 			}
 			if sl.face > 0.0 {
 				light.extra[3] = surface_moment_layer as f32;
-				surface_moment_layer += if sl.aim.w > 0.0 { 1 } else { 6 };
+				surface_moment_layer += sl.faces();
 			} else {
-				// render_light_shadow_maps' point light moments, six layers a light in this order
+				// render_light_shadow_maps' point light moments, a layer a face in this order
 				light.extra[3] = point_moment_layer as f32;
-				point_moment_layer += 6;
+				point_moment_layer += sl.faces();
 			}
 			shadow_lights.push(sl);
+		}
+		let shadow_size = lay_out_light_shadows(&mut shadow_lights);
+		for light in lights.iter_mut().filter(|light| light.shadow[0] >= 0.0) {
+			light.shadow[3] = shadow_size as f32;
 		}
 		let shadow_matrices: Vec<Mat4> = shadow_lights.iter().flat_map(light_shadow_matrices_at).collect();
 		let lights_buffer = (!lights.is_empty()).then(|| lease.buffer("lights", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&lights)));

@@ -71,6 +71,14 @@ fn light_shadow(light: Light, world_position: vec3<f32>, geometric_normal: vec3<
 		face = 2u + select(1u, 0u, from_light.y > 0.0);
 	}
 	if (u32(light.position.w) != 2u) {
+		// (a SpotLight's one face aimed down it, up to Angle 120: render::light_data)
+		if (light.extra.z > 0.0) {
+			let ahead = dot(from_light, light.direction.xyz);
+			if (ahead <= 1e-3) {
+				return 1.0;
+			}
+			return point_light_shadow(light, world_position, ahead, 0u);
+		}
 		return point_light_shadow(light, world_position, max(a.x, max(a.y, a.z)), face);
 	}
 	// a texel at this distance: 2 tan(50°) / size (the faces' 100° field of view), and one of 1024;
@@ -98,9 +106,9 @@ fn light_shadow(light: Light, world_position: vec3<f32>, geometric_normal: vec3<
 // whole where their mean lies at or past the point's own w, else Chebyshev's bound σ² / (σ² + (w - μ)²) less
 // POINT_SHADOW_BLEED of light bleeding. Across a knife edge (a board's shadow on a floor) that is the Gaussian's
 // share of the lit floor less the bleeding, from 0 a little inside the edge's shadow to a tail out over the lit
-// side (Studio 0.750, quality 21, the light-knife-edge experiment: fitted bleeding 0.177-0.187 for PointLights
-// and SpotLights of Angle 30-180, the board 0.5-7 studs over the floor, Range 30 and 60; a box filter with the
-// 0.043 fitted to the grazed floors alone gave a ramp 0.7 times as wide, ending 0.1 studs short of Studio's).
+// side. The bleeding, the least variance (POINT_SHADOW_FLOOR), the Gaussian and the map's texels are measured together from
+// boards' shadows on a wall (studio-automation, Studio 0.751; 3d-light/lane-point-shadow-edges, lane-point-shadow-texels-* and
+// lane-spot-shadow-texels-*, render::POINT_SHADOW_ACROSS): the light's share along 700 edges comes out within 0.006 rms.
 // The same darkens a floor the light grazes: across the Gaussian the floor's warped depth curves below its mean,
 // the more the more grazing and the shorter the Range, in squares round the light (by the face's planar depth,
 // alike along the diagonals), and only where the floor goes on in the map: near where it ends (a floor 80 across
@@ -114,23 +122,24 @@ fn light_shadow(light: Light, world_position: vec3<f32>, geometric_normal: vec3<
 // same c for both). The warp is fitted to those floors under that Gaussian and bleeding (light-graze-more,
 // Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
 // Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 10.6, and
-// a PointLight's blur by its size on the picture (render::light_shadow_spread) are fitted together to our own automation tool's
+// a PointLight's blur by its size on the picture (render::light_shadow_side) are fitted together to our own automation tool's
 // recordings (studio-automation, Studio 0.751): floors the scene board's lamps graze and 3d-light/lane-lamp-size-*. It was 15 while
 // every lamp had the blur of one seen large: lamps far from the camera, as point-light-variants and local-lights see theirs, seemed to
 // ask for a steeper warp than those near it.
 // point_shadow_moments.wgsl and shadow_blur.wgsl warp the map by the same constant.
 const POINT_SHADOW_WARP: f32 = 10.6;
-const POINT_SHADOW_BLEED: f32 = 0.18;
+const POINT_SHADOW_BLEED: f32 = 0.2;
 // The variance's floor, as this share of the Range in depth: behind a board 0.02 studs thick the light is gone
-const POINT_SHADOW_FLOOR: f32 = 0.0002;
+const POINT_SHADOW_FLOOR: f32 = 0.0045;
 
 fn point_light_shadow(light: Light, world_position: vec3<f32>, planar: f32, face: u32) -> f32 {
 	let clip = light_shadow_matrices[u32(light.shadow.x) + face] * vec4<f32>(world_position, 1.0);
 	let ndc = clip.xy / clip.w;
 	let z = min(planar / max(light.extra.y, 1e-3), 1.0);
 	let t = -exp(-POINT_SHADOW_WARP * z);
+	// (the moments' texels are the depth map's, `shadow.w` a side, round its middle)
 	let size = vec2<f32>(textureDimensions(light_point_moments).xy);
-	let at = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * size - 0.5;
+	let at = vec2<f32>(ndc.x, -ndc.y) * 0.5 * light.shadow.w + 0.5 * size - 0.5;
 	let first = floor(at);
 	let part = at - first;
 	let last = size - 1.0;

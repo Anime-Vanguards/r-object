@@ -1,7 +1,7 @@
 // Point and spot lights' shadow moments (lights.wgsl `point_light_shadow`), fused into one streaming
 // compute pass over all faces in parallel using workgroup shared memory: each workgroup walks down a
-// 32x64 moment tile four moment rows at a time, averaging each moment texel's depth texels' warped
-// moments once into a small row buffer, blurring the row with the face's Gaussian into a 40-row ring
+// 32x64 moment tile four moment rows at a time, warping each moment texel's depth
+// once into a small row buffer, blurring the row with the face's Gaussian into a 24-row ring
 // buffer, and blurring finished columns of the ring straight into the output array layer. Matches
 // shadow_blur.wgsl's `fs_point_shadow_rows` + `fs_point_shadow_cols` without intermediate row-target VRAM
 // traffic or per-face render-pass barriers.
@@ -13,14 +13,14 @@ const STEP_Y: u32 = 4u;
 // the Gaussian's reach each way in moment texels this pass takes (render::point_light_moments draws a face
 // whose reach is longer with the fragment passes), the row buffer's width TILE_W + 2 POINT_SHADOW_MAX_REACH
 // and the ring's rows, at least 2 POINT_SHADOW_MAX_REACH + 1 + STEP_Y
-const POINT_SHADOW_MAX_REACH: i32 = 16;
-const MAX_SRC_W: u32 = 64u;
-const RING_H: u32 = 40u;
+const POINT_SHADOW_MAX_REACH: i32 = 8;
+const MAX_SRC_W: u32 = 48u;
+const RING_H: u32 = 24u;
 
 struct PointShadowFace {
-	// near, far, range, the Gaussian's sigma in moment texels
+	// near, far, range, the Gaussian's sigma in moment texels (render::ShadowLight `sigma`)
 	params: vec4<f32>,
-	// map_size, moment_size, depth_layer, out_layer
+	// map_size, moment_size (the moments lie in the depth map's middle, texel on texel), depth_layer, out_layer
 	layers: vec4<u32>,
 	// xy the tile (TILE_W x TILE_H moment texels) the dispatch's first workgroup takes: a live view's kept face
 	// computes again only the tiles its changed depth reaches (render::kept_shadows), each texel as the whole
@@ -32,12 +32,12 @@ struct PointShadowFace {
 @group(0) @binding(1) var light_depth_array: texture_depth_2d_array;
 @group(0) @binding(2) var point_moments: texture_storage_2d_array<rgba32float, write>;
 
-var<workgroup> row_w: array<vec4<f32>, 256>;  // STEP_Y * MAX_SRC_W (4 KB)
-var<workgroup> ring: array<vec4<f32>, 1280>;  // RING_H * TILE_W (20 KB; both: gpu.rs POINT_MOMENTS_WORKGROUP_BYTES)
+var<workgroup> row_w: array<vec4<f32>, 192>;  // STEP_Y * MAX_SRC_W (3 KB)
+var<workgroup> ring: array<vec4<f32>, 768>;  // RING_H * TILE_W (12 KB; both: gpu.rs POINT_MOMENTS_WORKGROUP_BYTES)
 
 // The Gaussian's reach each way and its weight `offset` moment texels from the middle (shadow_blur.wgsl's alike)
 fn point_shadow_reach(sigma: f32) -> i32 {
-	return i32(ceil(2.4 * sigma));
+	return i32(round(2.4 * sigma));
 }
 
 fn point_shadow_gauss(offset: i32, sigma: f32) -> f32 {
@@ -45,25 +45,17 @@ fn point_shadow_gauss(offset: i32, sigma: f32) -> f32 {
 	return exp(-0.5 * d * d);
 }
 
-// The warped moments (w, w², v, v²; shadow_blur.wgsl `point_shadow_warp`) averaged over the depth texels moment texel `texel` covers
+// The warped moments (w, w², v, v²; shadow_blur.wgsl `point_shadow_warp`) of the depth at moment texel `texel`
 fn point_shadow_texel(texel: vec2<i32>, face: PointShadowFace) -> vec4<f32> {
-	let scale = i32(face.layers.x / face.layers.y);
-	let last = i32(face.layers.x) - 1;
+	let margin = (i32(face.layers.x) - i32(face.layers.y)) / 2;
 	let near = face.params.x;
 	let far = face.params.y;
 	let range = face.params.z;
-	var sum = vec4<f32>(0.0);
-	for (var y = 0; y < scale; y++) {
-		for (var x = 0; x < scale; x++) {
-			let at = clamp(texel * scale + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(last));
-			let stored = textureLoad(light_depth_array, at, i32(face.layers.z), 0);
-			let z = select(min(far * near / (far - stored * (far - near)) / range, 1.0), 1.0, stored >= 1.0);
-			let w = -exp(-POINT_SHADOW_WARP * z);
-			let v = exp(POINT_SHADOW_WARP * (z - 1.0));
-			sum += vec4<f32>(w, w * w, v, v * v);
-		}
-	}
-	return sum / f32(scale * scale);
+	let stored = textureLoad(light_depth_array, texel + margin, i32(face.layers.z), 0);
+	let z = select(min(far * near / (far - stored * (far - near)) / range, 1.0), 1.0, stored >= 1.0);
+	let w = -exp(-POINT_SHADOW_WARP * z);
+	let v = exp(POINT_SHADOW_WARP * (z - 1.0));
+	return vec4<f32>(w, w * w, v, v * v);
 }
 
 @compute @workgroup_size(32, 4, 1)

@@ -539,6 +539,167 @@ fn a_facet_takes_a_spot_light_where_it_covers_the_pixel_as_recorded() {
 	assert!(mean.abs() < 1.0 && most <= 2.0, "red is {mean} of 255 off on average and {most} at most: {off:?}");
 }
 
+/// A lamp before a grey wall at z = 0, with a row of four black boards between them, and the levels recorded along the row.
+struct EdgeRow {
+	/// The camera's distance from the wall, straight before its middle, and its vertical field of view.
+	camera: (f32, f32),
+	/// None for a PointLight.
+	angle: Option<f32>,
+	range: f32,
+	at: Vec3,
+	/// The boards' distance from the lamp.
+	near: f32,
+	/// Whether the row runs upwards, instead of to the right.
+	upright: bool,
+	/// The row's place and the boards' width across it: tangents seen from the lamp, as `boards` are along it.
+	row: f32,
+	width: f32,
+	boards: [[f32; 2]; 4],
+	/// The picture's column of an upright row, or the picture's row of a level one.
+	line: usize,
+	/// Pixels along the row, and the mean level of the eight pixels across the row there.
+	levels: &'static [(usize, f32)],
+}
+
+/// The shadow edges of lamps on a wall lie where the texels of their shadow maps put them, as wide as recorded: faces of 128, 256
+/// or 384 texels by the lamp's size on the picture, over 93 degrees of a PointLight's face or the whole Angle of a SpotLight, from
+/// a place rounded to whole texels, blurred by a Gaussian of a set number of texels (mod.rs `ShadowLight`). Recordings (our own
+/// automation tool): 3d-light/lane-point-shadow-texels-020/2026-12-23-144703-1625c3, lane-point-shadow-texels-035/
+/// 2026-12-23-150407-1c514a, lane-point-shadow-texels-080/2026-12-23-170430-e0ff29 and lane-spot-shadow-texels-160/
+/// 2026-12-23-145635-ffb235.
+#[test]
+fn a_lamps_shadow_edges_lie_on_its_maps_texels_as_recorded() {
+	let rows = [
+		// 128 texels
+		EdgeRow {
+			camera: (227.279, 45.0),
+			angle: None,
+			range: 18.0,
+			at: Vec3::new(80.0, 40.0, 10.0),
+			near: 2.0,
+			upright: true,
+			row: 0.0,
+			width: 0.34,
+			boards: [[-0.90249, -0.67146], [-0.47087, -0.25935], [0.25835, 0.45046], [0.66703, 0.8694]],
+			line: 2128,
+			levels: &[
+				(388, 134.0), (389, 117.5), (390, 93.0), (391, 56.0), (408, 60.0), (409, 101.2), (410, 129.0), (411, 148.0), (423, 157.4), (424, 144.8),
+				(425, 122.4), (426, 86.0), (442, 70.0), (443, 114.5), (444, 142.9), (445, 162.1), (484, 171.6), (485, 157.6), (486, 133.9), (487, 94.0),
+				(504, 52.9), (506, 132.1), (508, 163.6), (519, 158.5), (521, 127.1), (523, 52.2), (543, 70.0), (544, 102.5), (545, 122.2), (546, 134.0),
+			],
+		},
+		// 256 texels
+		EdgeRow {
+			camera: (134.16, 45.0),
+			angle: None,
+			range: 18.0,
+			at: Vec3::new(64.0, 24.0, 10.0),
+			near: 2.0,
+			upright: true,
+			row: 0.0,
+			width: 0.34,
+			boards: [[-0.85635, -0.66066], [-0.42534, -0.24268], [0.2598, 0.47731], [0.64461, 0.86908]],
+			line: 2372,
+			levels: &[
+				(329, 140.6), (331, 117.5), (333, 66.5), (365, 51.2), (367, 116.4), (369, 149.8), (387, 156.2), (389, 127.0), (391, 64.0), (420, 49.5),
+				(422, 124.0), (424, 160.1), (491, 171.2), (493, 146.6), (495, 87.4), (521, 58.0), (523, 126.4), (525, 159.1), (552, 157.4), (554, 135.0),
+				(556, 82.0), (584, 68.0), (586, 120.1), (588, 143.0),
+			],
+		},
+		// 384 texels
+		EdgeRow {
+			camera: (64.32, 45.0),
+			angle: None,
+			range: 18.0,
+			at: Vec3::new(19.0, 0.0, 10.0),
+			near: 2.0,
+			upright: true,
+			row: 0.0,
+			width: 0.34,
+			boards: [[-0.88446, -0.63876], [-0.43312, -0.28277], [0.28091, 0.43416], [0.64272, 0.90795]],
+			line: 2016,
+			levels: &[
+				(529, 134.4), (531, 121.0), (533, 98.5), (535, 64.1), (613, 65.1), (615, 105.4), (617, 133.0), (619, 149.9), (672, 163.0), (674, 150.1),
+				(676, 128.0), (678, 93.0), (723, 73.2), (725, 118.2), (727, 147.8), (729, 165.0), (889, 171.0), (891, 157.8), (893, 134.6), (895, 97.8),
+				(940, 70.0), (942, 112.8), (944, 140.6), (946, 157.0), (997, 157.1), (999, 146.0), (1001, 125.1), (1003, 93.4), (1077, 60.0), (1079, 95.9),
+				(1081, 120.9), (1083, 136.0),
+			],
+		},
+		// 384 texels of a wide cone
+		EdgeRow {
+			camera: (90.741, 20.0),
+			angle: Some(120.0),
+			range: 33.7583,
+			at: Vec3::new(-17.7778, 6.716, 4.7262),
+			near: 0.9452,
+			upright: false,
+			row: 0.34641,
+			width: 0.519_615,
+			boards: [[-1.329199, -0.931623], [-0.622403, -0.232318], [0.167904, 0.586108], [0.917157, 1.302356]],
+			line: 385,
+			levels: &[
+				(318, 13.9), (321, 25.1), (324, 35.8), (327, 44.0), (382, 79.5), (385, 72.8), (388, 58.4), (391, 37.8), (483, 43.5), (486, 85.8),
+				(489, 116.6), (492, 135.2), (572, 149.2), (575, 136.4), (578, 112.8), (581, 75.5), (677, 23.4), (680, 50.1), (683, 71.1), (686, 83.5),
+				(749, 47.2), (752, 39.9), (755, 29.2), (758, 16.6),
+			],
+		},
+		// 384 texels of a narrow one
+		EdgeRow {
+			camera: (90.741, 20.0),
+			angle: Some(30.0),
+			range: 59.5605,
+			at: Vec3::new(18.963, -8.6914, 19.655),
+			near: 3.931,
+			upright: true,
+			row: 0.05359,
+			width: 0.080_385,
+			boards: [[-0.201136, -0.148287], [-0.095316, -0.033691], [0.030661, 0.081181], [0.13966, 0.213604]],
+			line: 2453,
+			levels: &[
+				(1031, 27.9), (1034, 24.4), (1037, 16.2), (1109, 38.6), (1112, 83.8), (1115, 114.2), (1163, 154.8), (1166, 135.4), (1169, 94.2), (1217, 60.4),
+				(1220, 126.0), (1223, 160.4), (1277, 169.6), (1280, 147.5), (1283, 102.2), (1342, 47.8), (1345, 102.5), (1348, 133.4), (1391, 111.0),
+				(1394, 88.6), (1397, 52.4), (1447, 9.0), (1450, 24.5), (1453, 36.0), (1456, 40.5),
+			],
+		},
+	];
+	let views = Views::new();
+	for EdgeRow { camera: (eye, fov), angle, range, at, near, upright, row, width, boards, line, levels } in rows {
+		let mut model = ModelBuilder::new("Recorded");
+		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::Z * -0.5), size: Vec3::new(400.0, 240.0, 1.0), color: [204; 3], material: 272, ..Default::default() });
+		// from along and across the row to the wall's X and Y
+		let turn = |along: f32, across: f32, depth: f32| if upright { Vec3::new(across, along, depth) } else { Vec3::new(along, across, depth) };
+		for [from, to] in boards {
+			let size = turn((to - from) * near, width * near, 0.01);
+			let place = at + turn((from + to) / 2.0 * near, row * near, -near - 0.005);
+			model.part(&PartSpec { name: "Board".into(), cframe: Affine3A::from_translation(place), size, color: [0; 3], material: 272, ..Default::default() });
+		}
+		let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.05), transparency: 1.0, cast_shadow: false, ..Default::default() });
+		let mut light = InstanceBuilder::new(if angle.is_some() { "SpotLight" } else { "PointLight" }).with_property("Range", range).with_property("Brightness", 0.7f32).with_property("Shadows", true);
+		if let Some(angle) = angle {
+			// Enum.NormalId.Front
+			light = light.with_property("Angle", angle).with_property("Face", Enum::from_u32(5));
+		}
+		model.child(holder, light);
+		let root = model.dom.root_ref();
+		model.child(root, lighting(&[("ClockTime", 0.0f32.into()), ("GlobalShadows", true.into())], vec![]));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, eye], target: [0.0; 3], fov };
+		let view = ViewRequest { width: VIEW.0, height: VIEW.1, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+		let one = one_at_a_time();
+		let pixels = views.draw(&scene, &view);
+		drop(one);
+		let across = |along: usize| {
+			let pixel = |other: usize| if upright { along * VIEW.0 as usize + other } else { other * VIEW.0 as usize + along };
+			(line - 3..line + 5).map(|other| pixels[pixel(other)][0]).sum::<f32>() / 8.0
+		};
+		let off: Vec<f32> = levels.iter().map(|&(along, level)| across(along) - level).collect();
+		let mean = off.iter().map(|off| off.abs()).sum::<f32>() / off.len() as f32;
+		let most = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
+		// (an edge a tenth of a pixel off is 4 levels off)
+		assert!(mean <= 1.5 && most <= 4.0, "{angle:?}, {range}: {mean} of 255 off on average and {most} at most: {off:?}");
+	}
+}
+
 /// A wall the setting sun shines nearly along (ClockTime 18.2) shows no shadow of its own: the blur of its sun shadow map takes
 /// texels past the map's far side, and with those left empty a dark streak of up to 3.5 levels ran down the wall. The scene
 /// board's banding/fuzz-03 (our own automation tool, both takes): the wall's level, the mean of its three channels, is the same

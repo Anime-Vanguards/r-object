@@ -37,7 +37,7 @@ impl Views {
 	}
 
 	/// The mean level (0-255) of 3 x 3 pixels round each of `points`, read between pixels (from far off one is a third of a stud, over which a
-	/// light's rim falls by 12 levels), in a picture `fov` degrees high looking at `target`: how large a light is on it counts (render::light_shadow_spread)
+	/// light's rim falls by 12 levels), in a picture `fov` degrees high looking at `target`: how large a light is on it counts (render::light_shadow_side)
 	fn levels_in_view(&self, scene: &Scene, eye: Vec3, target: Vec3, fov: f32, points: &[Vec3]) -> Vec<f32> {
 		const SIZE: [u32; 2] = [960, 540];
 		let camera = CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov };
@@ -80,7 +80,7 @@ fn variants(views: &Views) -> Scene {
 	scene
 }
 
-/// A shadowed PointLight darkens the floor it grazes (lights.wgsl POINT_SHADOW_WARP, render::light_shadow_spread): in the recording, a
+/// A shadowed PointLight darkens the floor it grazes (lights.wgsl POINT_SHADOW_WARP, render::light_shadow_side): in the recording, a
 /// view 55 degrees high from 160 studs up, the floor 11, 12 and 13 studs from the shadowed light reads 183, 164 and 129 of 255, where the
 /// unshadowed light's floor reads 188, 171 and 135 at those distances, 6 of 255 darker on average. Read in that view, as the light's size on the
 /// picture sets how soft its shadow is. A known miss: 13 studs out r-object's floor is 9.0 darker, Studio's 6 (11 and 12 studs out within 0.6);
@@ -101,42 +101,42 @@ fn a_shadowed_point_light_darkens_the_floor_it_grazes_as_studio_does() {
 	assert!(darker >= 3.5, "the shadowed light's floor 11-13 studs out is {darker} of 255 darker than the unshadowed light's, Studio's 6 ({shadowed:?}, {open:?})");
 }
 
-/// How soft a shadowed PointLight's shadow is goes in steps by the light's size on the picture, whether its distance, the field of view or its
-/// Range makes the size (the recordings 3d-light/lane-lamp-size-*: render::light_shadow_spread).
+/// A PointLight's shadow map has more texels in steps by the light's size on the picture, whether its distance, the field of view or its Range
+/// makes the size (the recordings 3d-light/lane-lamp-size-*, lane-point-shadow-edges and lane-point-shadow-texels-*: render::light_shadow_side).
 #[test]
-fn a_point_light_s_shadow_softens_in_steps_as_it_is_seen_smaller() {
-	let spread = |size: f32, fov: f32, range: f32| light_shadow_spread(false, range, 0.0, range / (size * (fov.to_radians() * 0.5).tan()), fov);
-	let steps: [(&[f32], f32); 4] = [(&[0.1, 0.12, 0.15, 0.18, 0.2, 0.22], 2.0), (&[0.27, 0.3, 0.35, 0.4, 0.45], 1.4), (&[0.501, 0.6, 0.7, 0.9, 1.1], 1.13), (&[2.0, 2.9, 5.5], 1.0)];
+fn a_point_light_s_shadow_map_grows_in_steps_as_it_is_seen_larger() {
+	let side = |size: f32, fov: f32, range: f32| light_shadow_side(false, range, 0.0, range / (size * (fov.to_radians() * 0.5).tan()), fov);
+	let steps: [(&[f32], u32); 3] = [(&[0.1, 0.12, 0.15, 0.18, 0.2, 0.22], 128), (&[0.27, 0.3, 0.35, 0.4, 0.45], 256), (&[0.501, 0.6, 0.7, 0.9, 1.1, 2.0, 2.9, 5.5], 384)];
 	for (sizes, expected) in steps {
 		for &size in sizes {
 			for (fov, range) in [(55.0, 10.0), (29.2, 10.0), (55.0, 4.7), (55.0, 15.6)] {
-				assert_eq!(spread(size, fov, range), expected, "a light of size {size} and Range {range} at a field of view of {fov}");
+				assert_eq!(side(size, fov, range), expected, "a light of size {size} and Range {range} at a field of view of {fov}");
 			}
 		}
 	}
-	assert_eq!(light_shadow_spread(false, 16.0, 0.0, 0.0, 55.0), 1.0, "a light at the camera");
+	assert_eq!(light_shadow_side(false, 16.0, 0.0, 0.0, 55.0), 384, "a light at the camera");
 }
 
-/// A SpotLight's shadow softens in the same steps, by the box round its cone (the recordings 3d-light/lane-spot-size-*, lane-spot-angle-* and
-/// lane-spot-large-*; render::light_shadow_spread): for each Angle the sizes of its Range measured, and how wide each asks to be.
+/// A SpotLight's shadow map grows in the same steps, by the box round its cone (the recordings 3d-light/lane-spot-size-*, lane-spot-angle-*,
+/// lane-spot-large-* and lane-spot-shadow-texels-*; render::light_shadow_side): for each Angle the sizes of its Range measured.
 #[test]
-fn a_spot_light_s_shadow_softens_in_steps_by_the_box_round_its_cone() {
-	let measured: [(f32, &[f32], f32); 10] = [
-		(90.0, &[0.1, 0.12, 0.15, 0.18, 0.22, 0.3, 0.35], 2.01),
-		(90.0, &[0.4, 0.45, 0.5, 0.6], 1.42),
-		(90.0, &[1.1, 1.9], 1.18),
-		(60.0, &[0.15, 0.18, 0.35], 2.67),
-		(60.0, &[0.51], 1.70),
-		(60.0, &[1.1, 1.9], 1.26),
-		(30.0, &[0.1, 0.12, 0.15, 0.18, 0.35, 0.4, 0.45, 0.5], 3.28),
-		(120.0, &[0.2, 0.22, 0.27, 0.3], 1.91),
-		(120.0, &[0.6], 1.31),
-		(120.0, &[0.7], 1.07),
+fn a_spot_light_s_shadow_map_grows_in_steps_by_the_box_round_its_cone() {
+	let measured: [(f32, &[f32], u32); 10] = [
+		(90.0, &[0.1, 0.12, 0.15, 0.18, 0.22, 0.3, 0.35], 128),
+		(90.0, &[0.4, 0.45, 0.5, 0.6], 256),
+		(90.0, &[1.1, 1.9], 384),
+		(60.0, &[0.15, 0.18, 0.35], 128),
+		(60.0, &[0.51], 256),
+		(60.0, &[1.1, 1.9], 384),
+		(30.0, &[0.1, 0.12, 0.15, 0.18, 0.35, 0.4, 0.45, 0.5], 128),
+		(120.0, &[0.2, 0.22, 0.27, 0.3], 128),
+		(120.0, &[0.6], 256),
+		(120.0, &[0.7], 384),
 	];
 	for (angle, sizes, studio) in measured {
 		for &size in sizes {
-			let spread = light_shadow_spread(true, 10.0, (angle * 0.5).to_radians().cos(), 10.0 / (size * 27.5f32.to_radians().tan()), 55.0);
-			assert!((spread / studio - 1.0).abs() < 0.08, "Angle {angle} at {size}: {spread} times as wide as up close, Studio {studio}");
+			let side = light_shadow_side(true, 10.0, (angle * 0.5).to_radians().cos(), 10.0 / (size * 27.5f32.to_radians().tan()), 55.0);
+			assert_eq!(side, studio, "Angle {angle} at {size}");
 		}
 	}
 }

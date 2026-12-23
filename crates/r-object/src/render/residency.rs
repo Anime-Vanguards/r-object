@@ -325,8 +325,8 @@ impl Renderer {
 				for light in &lights {
 					let distance = center.distance(light.origin);
 					if distance <= light.reach + radius * 2.0 {
-						let half = if light.aim.w > 0.0 { light.aim.w } else { (super::LIGHT_SHADOW_FOV * 0.5).to_radians().tan() };
-						texel = texel.min(2.0 * (distance - radius).max(radius).max(light.near) * half / size);
+						let across = if light.point() { light.texel() } else { 2.0 * light.across / size };
+						texel = texel.min((distance - radius).max(radius).max(light.near) * across);
 					}
 				}
 			}

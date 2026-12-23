@@ -137,7 +137,7 @@ struct Lights {
 /// What drew a light's maps.
 #[derive(Clone)]
 pub(super) struct KeptLight {
-	light: [u32; 12],
+	light: LightBits,
 	casters: HashSet<u64>,
 	cuts: Vec<(Arc<GpuTexture>, Option<u32>)>,
 	pub drawn: [bool; 6],
@@ -370,8 +370,10 @@ impl KeptShadows {
 }
 
 /// What a light's maps are drawn and blurred by: a kept light whose bits differ is drawn again.
-fn light_bits(light: &ShadowLight) -> [u32; 12] {
-	[light.origin.x, light.origin.y, light.origin.z, light.reach, light.aim.x, light.aim.y, light.aim.z, light.aim.w, light.near, light.face, light.range, light.blur].map(f32::to_bits)
+type LightBits = [u32; 14];
+
+fn light_bits(light: &ShadowLight) -> LightBits {
+	[light.origin.x, light.origin.y, light.origin.z, light.reach, light.aim.x, light.aim.y, light.aim.z, light.aim.w, light.near, light.face, light.range, light.side as f32, light.blur, light.across].map(f32::to_bits)
 }
 
 fn cascade_bits(cascade: &SunCascade, sun: Vec3, whole: bool) -> Vec<u32> {
@@ -396,6 +398,12 @@ fn cuts_hold(cuts: &[(Arc<GpuTexture>, Option<u32>)]) -> bool {
 }
 
 /// The place of `draw` in `draws` (it is one of them).
+/// What each light's moments take of which array: a point or spot light's and a SurfaceLight's, one layer aimed or six, each after
+/// those of its array before it.
+fn kinds(lights: &[ShadowLight]) -> Vec<u8> {
+	lights.iter().map(|light| light.point() as u8 * 2 + (light.aim.w > 0.0) as u8).collect()
+}
+
 fn draw_index(draws: &[DrawItem], draw: &DrawItem) -> usize {
 	let index = (std::ptr::from_ref(draw) as usize).wrapping_sub(draws.as_ptr() as usize) / std::mem::size_of::<DrawItem>();
 	assert!(draws.get(index).is_some_and(|found| std::ptr::eq(found, draw)), "a caster is one of its geometry's draws");
@@ -428,9 +436,7 @@ impl Frame<'_> {
 	#[allow(clippy::too_many_arguments)]
 	pub fn lights(&self, device: &wgpu::Device, geometry: &PreparedGeometry, lights: &[ShadowLight], size: u32, layers: u32, moments: (u32, wgpu::TextureFormat), points: (u32, u32), depth_format: wgpu::TextureFormat) -> LightsUse {
 		let shape = [size, layers, moments.0, points.0, points.1];
-		// (a point or spot light's moments, six layers, and a SurfaceLight's, one aimed or six, each after those of its kind
-		// before it)
-		let kinds: Vec<u8> = lights.iter().map(|light| if light.face <= 0.0 { 0 } else if light.aim.w > 0.0 { 1 } else { 2 }).collect();
+		let kinds = kinds(lights);
 		let mut state = self.kept.state.lock();
 		let kept = state.lights.take().filter(|kept| kept.shape == shape && kept.kinds == kinds);
 		let reaches = |light: &ShadowLight, draw: &DrawItem| draw.shadows_light(light.origin, light.reach);
@@ -510,7 +516,7 @@ impl Frame<'_> {
 	#[allow(clippy::too_many_arguments)]
 	pub fn split_lights(&self, device: &wgpu::Device, lights: &[ShadowLight], size: u32, layers: u32, moments: (u32, wgpu::TextureFormat), points: (u32, u32), depth_format: wgpu::TextureFormat) -> SplitUse {
 		let shape = [size, layers, moments.0, points.0, points.1];
-		let kinds: Vec<u8> = lights.iter().map(|light| if light.face <= 0.0 { 0 } else if light.aim.w > 0.0 { 1 } else { 2 }).collect();
+		let kinds = kinds(lights);
 		let mut state = self.kept.state.lock();
 		let kept = state.lights.take().filter(|kept| kept.shape == shape && kept.kinds == kinds && kept.statics.is_some());
 		let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -867,7 +873,7 @@ impl Face {
 /// drawing every caster at once would. A static caster that changes is taken out of the static depth the same way
 /// (its texels cleared there and the static casters drawn again there).
 pub(super) struct SplitLight {
-	light: [u32; 12],
+	light: LightBits,
 	pub faces: [Face; 6],
 	/// By draw: the faces it is a caster of (bits 0-5) and whether it is static (bit 7)
 	masks: Vec<u8>,
@@ -1040,18 +1046,18 @@ pub(super) enum FaceMoments {
 }
 
 /// The tiles (`tile` moment texels a side, by their place in the grid of them) of a point or spot light's moments of
-/// `moment_size` whose blur, `width` depth texels across (point_shadow_moments.wgsl), reaches a texel of `rect` of a
-/// face of `size`: a moment texel's blur lies about its centre scaled to the face, and each tile's texels are the same
+/// `moment_size` whose blur, `reach` texels each way (point_shadow_moments.wgsl), takes a texel of `rect` of a
+/// face of `size`: the moments' texels are the middle ones of the face's, and each tile's texels are the same
 /// arithmetic whichever tiles a dispatch takes.
-pub(super) fn moment_tiles(rect: Rect, size: u32, moment_size: u32, width: f32, (tile_x, tile_y): (u32, u32)) -> Vec<(u32, u32)> {
-	if rect.is_empty() {
+pub(super) fn moment_tiles(rect: Rect, size: u32, moment_size: u32, reach: u32, (tile_x, tile_y): (u32, u32)) -> Vec<(u32, u32)> {
+	let margin = (size - moment_size) / 2;
+	let within = Rect { x0: margin, y0: margin, x1: margin + moment_size, y1: margin + moment_size };
+	// (what lies past the moments' side is read by none of them)
+	if rect.is_empty() || !rect.overlaps(&within) {
 		return Vec::new();
 	}
-	let scale = size as f32 / moment_size as f32;
-	let half = 0.5 * width;
-	// (a texel more each way than the box can reach)
-	let low = |from: u32| (((from as f32 - half - 1.0) / scale - 0.5).floor().max(0.0) as u32).min(moment_size);
-	let high = |to: u32| ((((to as f32 + half + 1.0) / scale).ceil().max(0.0)) as u32).min(moment_size);
+	let low = |from: u32| from.saturating_sub(margin + reach);
+	let high = |to: u32| (to + reach - margin).min(moment_size);
 	let (x0, x1, y0, y1) = (low(rect.x0), high(rect.x1), low(rect.y0), high(rect.y1));
 	if x0 >= x1 || y0 >= y1 {
 		return Vec::new();
@@ -1092,11 +1098,12 @@ impl super::Renderer {
 		let device = &self.gpu.device;
 		let geometry = prepared.casters();
 		let matrices: Vec<Mat4> = lights.iter().flat_map(super::light_shadow_matrices_at).collect();
+		let read: Vec<Mat4> = lights.iter().flat_map(super::light_shadow_matrices_read).collect();
 		// (as render_light_shadow_maps lays them out)
 		let most = device.limits().max_texture_array_layers / 6 * 6;
 		let layers = (6 * lights.len().next_power_of_two() as u32).min(most);
 		let moment_layers: u32 = lights.iter().filter(|shadow| shadow.face > 0.0).map(|shadow| if shadow.aim.w > 0.0 { 1 } else { 6 }).sum();
-		let point_shape = (6 * (lights.iter().filter(|light| light.face <= 0.0).count() as u32).next_power_of_two(), (size / 2).max(1));
+		let point_shape = (super::point_moment_layers(lights), super::point_shadow_side(lights.len()));
 		let mut using = frame.split_lights(device, lights, size, layers, (moment_layers, super::SUN_MOMENTS_FORMAT), point_shape, super::SHADOW_FORMAT);
 		let array = |texture: &wgpu::Texture, label: &str| texture.create_view(&wgpu::TextureViewDescriptor { label: Some(label), dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 		let layer_view = |texture: &wgpu::Texture, layer: u32| {
@@ -1126,8 +1133,9 @@ impl super::Renderer {
 			let passes = CasterPasses { point, clipped: clip_plane.is_some() };
 			// an aimed light's one face (the shader reads no other)
 			let face_count = if aimed { 1 } else { 6 };
-			let frustums: Vec<culling::Frustum> = face_matrices[..face_count].iter().map(|matrix| culling::Frustum::new(*matrix)).collect();
-			let farthest = face_matrices[..face_count].iter().map(|matrix| farthest_kept(matrix, origin)).fold(0.0f32, f32::max);
+			let read = &read[light_index * 6..light_index * 6 + face_count];
+			let frustums: Vec<culling::Frustum> = read.iter().map(|matrix| culling::Frustum::new(*matrix)).collect();
+			let farthest = read.iter().map(|matrix| farthest_kept(matrix, origin)).fold(0.0f32, f32::max);
 			let farthest_sq = (farthest as f64) * (farthest as f64);
 			// a caster of the light's faces as render_light_shadow_maps takes them, with the texels it can cover in each
 			let face_of = |draw_idx: usize, draw: &DrawItem| -> Option<[Option<Rect>; 6]> {
@@ -1214,7 +1222,7 @@ impl super::Renderer {
 			};
 			// the bind group a face's casters draw with: its projection (a point or spot light's about its origin, as
 			// mesh.wgsl vs_point_shadow draws them; a SurfaceLight's plane behind which nothing casts)
-			let origin_matrices = point.then(|| super::light_shadow_matrices_at(&ShadowLight { origin: Vec3::ZERO, ..*shadow }));
+			let origin_matrices = point.then(|| super::light_shadow_matrices_about(shadow));
 			let face_group = |face: usize| {
 				let mut uniform = self.frame_uniform(None, 1, 1, 0);
 				uniform.shadow_view_proj = face_matrices[face].to_cols_array_2d();
@@ -1598,6 +1606,34 @@ mod tests {
 		scene
 	}
 
+	/// A point or spot light's maps are drawn with places given from its origin and read with places in the world: both put a place on
+	/// the same spot of the map wherever between two texels the light stands (drawn from its own place and read from the rounded one,
+	/// a shadow's edge fell up to a texel off).
+	#[test]
+	fn a_lamps_maps_are_read_where_they_are_drawn() {
+		use super::super::{ShadowLight, light_shadow_matrices_about, light_shadow_matrices_at};
+		for side in [128, 256, 384] {
+			for (origin, aim) in [
+				(Vec3::new(-2.83, 1.16, -0.14), glam::Vec4::ZERO),
+				(Vec3::new(41.237, 9.519, -63.333), glam::Vec4::ZERO),
+				(Vec3::new(3.004, 0.991, -2.117), glam::Vec4::new(0.6, -0.8, 0.0, 1.2)),
+			] {
+				let light = ShadowLight { origin, reach: 20.0, aim, near: 0.05, face: 0.0, range: 20.0, side, blur: 1.0, across: 1.05 };
+				let texel = light.texel() / light.across;
+				for (drawn, read) in light_shadow_matrices_about(&light).iter().zip(&light_shadow_matrices_at(&light)) {
+					for from in [Vec3::new(4.0, 1.3, -0.7), Vec3::new(-5.0, 2.0, 3.0), Vec3::new(0.4, -6.0, 1.1), Vec3::new(1.7, 7.0, -2.0), Vec3::new(1.0, 2.0, 8.0), Vec3::new(-2.0, 0.5, -9.0)] {
+						let (drawn, read) = (*drawn * from.extend(1.0), *read * (origin + from).extend(1.0));
+						if read.w < 0.1 {
+							continue;
+						}
+						let apart = (drawn.truncate() / drawn.w - read.truncate() / read.w).truncate().abs().max_element();
+						assert!(apart < 0.02 * texel, "side {side}, light at {origin}: {from} is drawn {} texels from where it is read", apart / texel);
+					}
+				}
+			}
+		}
+	}
+
 	/// A live view's light shadows drawn with the static casters kept apart (each face drawn again only where a changed
 	/// part covered or covers it, from its static casters' depth) are the bytes of the frames drawing every shadow map
 	/// whole (the kept maps of whole lights, and a render keeping nothing), frame after frame of the room's parts moving,
@@ -1612,7 +1648,7 @@ mod tests {
 		use super::super::{ShadowLight, light_shadow_matrices_at};
 		use super::Rect;
 		let size = 512u32;
-		let light = ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, blur: 0.01463 };
+		let light = ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, side: 384, blur: 1.0, across: 1.191_753_6 };
 		let faces = light_shadow_matrices_at(&light);
 		let mut seed = 0x9e37_79b9u32;
 		let mut next = move || {
@@ -1670,9 +1706,9 @@ mod tests {
 			seed as f32 / u32::MAX as f32
 		};
 		let lights = [
-			ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, blur: 0.01463 },
-			ShadowLight { origin: Vec3::new(-50.0, 12.0, 8.0), reach: 25.0, aim: glam::Vec4::new(0.0, -1.0, 0.0, 40f32.to_radians().tan()), near: 0.05, face: 0.0, range: 25.0, blur: 0.01463 },
-			ShadowLight { origin: Vec3::new(0.0, 3.0, 90.0), reach: 12.0, aim: glam::Vec4::new(0.6, -0.8, 0.0, 1.2), near: 0.3, face: 0.0, range: 12.0, blur: 0.01463 },
+			ShadowLight { origin: Vec3::new(3.0, 7.0, -2.0), reach: 40.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 40.0, side: 384, blur: 1.0, across: 1.191_753_6 },
+			ShadowLight { origin: Vec3::new(-50.0, 12.0, 8.0), reach: 25.0, aim: glam::Vec4::new(0.0, -1.0, 0.0, 40f32.to_radians().tan()), near: 0.05, face: 0.0, range: 25.0, side: 384, blur: 1.25, across: 40f32.to_radians().tan() },
+			ShadowLight { origin: Vec3::new(0.0, 3.0, 90.0), reach: 12.0, aim: glam::Vec4::new(0.6, -0.8, 0.0, 1.2), near: 0.3, face: 0.0, range: 12.0, side: 384, blur: 1.03, across: 1.2 },
 		];
 		for light in &lights {
 			let faces = light_shadow_matrices_at(light);
