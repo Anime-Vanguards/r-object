@@ -467,6 +467,32 @@ fn own_texture(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
 	return mat_sample_own(inst, uv, dx, dy);
 }
 
+// The texels an R6 head takes of its character's composited texture (render::R6_FACE, which names the recordings).
+const R6_HEAD_TEXELS: vec2<f32> = vec2<f32>(116.0, 112.0);
+
+// A face on a head (TEX_ALPHA_OVERLAY with no colour map of the part's own), at its finest level however small it is on the
+// screen: a client keeps no smaller levels of a composited texture (render::composite `composite_texture_verified`). The scene
+// board's crowd-ten (studio-automation sim-53d9d2c) reads 31.4 of 255 off (RMS over the faces) with the levels its distance asks
+// for, 15.1 one finer and 4.5 three finer. An R6 face (TEX_DECAL_UV, `place` its image's place on the head) is first drawn into
+// the head's texels, each blended with the skin, and read from those.
+fn face_texel(inst: u32, uv: vec2<f32>, place: vec4<f32>, texels: bool) -> vec4<f32> {
+	if (!texels) {
+		return mat_sample_grad(inst, MAT_COLOR, uv, vec2<f32>(0.0), vec2<f32>(0.0));
+	}
+	let at = (uv - place.zw) / place.xy * R6_HEAD_TEXELS - 0.5;
+	let low = floor(at);
+	let f = at - low;
+	let step = place.xy / R6_HEAD_TEXELS;
+	var sum = vec4<f32>(0.0);
+	for (var i = 0; i < 4; i++) {
+		let corner = vec2<f32>(f32(i & 1), f32(i >> 1));
+		let share = mix(1.0 - f, f, corner);
+		let texel = studio_mips(inst, MAT_COLOR, (low + corner + 0.5) * step + place.zw, vec2<f32>(step.x, 0.0), vec2<f32>(0.0, step.y));
+		sum += share.x * share.y * vec4<f32>(texel.rgb * texel.a, texel.a);
+	}
+	return vec4<f32>(sum.rgb / max(sum.a, 1e-4), sum.a);
+}
+
 // A material map at `uv` (through the Wang atlas on Wang-tiled materials), or its two Organic layers
 // cross-faded, filtered with the gradients of the unshifted coordinate: the Organic shifts and the
 // Wang cells jump.
@@ -969,6 +995,8 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	var raw_texel = vec4<f32>(1.0);
 	if ((flags & TEX_ISOTROPIC) != 0u) {
 		raw_texel = own_texture(input.instance, uv, organic.dx, organic.dy);
+	} else if ((flags & (TEX_COLOR | TEX_ALPHA_OVERLAY)) == TEX_ALPHA_OVERLAY) {
+		raw_texel = face_texel(input.instance, uv, instance.tiling, (flags & TEX_DECAL_UV) != 0u);
 	} else if (has_colour_map) {
 		raw_texel = material_texel(input.instance, MAT_COLOR, uv, organic, wang);
 	}

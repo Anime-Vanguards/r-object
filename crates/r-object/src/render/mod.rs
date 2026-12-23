@@ -1632,6 +1632,13 @@ fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
+/// Where an R6 face's image lies on its head's own uv: [scale, scale, offset, offset]. The head is 116 x 112 texels of its
+/// character's composited texture (mesh.wgsl `R6_HEAD_TEXELS`) and the image is drawn over them from half a texel left of the first
+/// to one short of the last. Fitted on the scene board's R6-face-close (studio-automation sim-53d9d2c) by the face's 3,389 pixels:
+/// 0.72 of 255 off (RMS), where the image read straight is 6.9 off, and other grids at least 1.9 (116 x 108, 116 x 116, 120 x 112,
+/// 112 x 112) with their own best offsets and scales.
+const R6_FACE: [f32; 4] = [116.0 / 115.5, 1.0, 0.5 / 115.5, 0.0];
+
 /// Whether a Plastic part shows a file's mesh through a SpecialMesh with no texture on it: it shines as SmoothPlastic does. The hats
 /// of the scene board's characters (studio-automation sim-53d9d2c) are 14.4 and 9.9 levels of 255 off (RMS) with Plastic's roughness
 /// and 0.9 and 0.8 with SmoothPlastic's (1.7 and 1.5 at 0.38, 1.5 and 1.2 at 0.42). In the same pictures the blocks a character wears,
@@ -7873,11 +7880,10 @@ impl Renderer {
 				(None, Geometry::Special { .. }) if head_overlay => linear(part.vertex_color),
 				_ => face.map_or(Vec3::ONE, |decal| linear(decal.color)),
 			};
-			// Normally the material and Organic noise offsets. A composited R6 face samples slightly farther
-			// right than an R15 face (Studio Edit 0.751, R6-acc-face-visor).
+			// Normally the material and Organic noise offsets. An R6 face's place on the head's texels (R6_FACE).
 			let tiling = if face.is_some() && part.body_part == Some(0) {
 				flags |= TEX_DECAL_MESH_UV | TEX_DECAL_UV;
-				[1.0, 1.0, 0.0063, 0.0]
+				R6_FACE
 			} else {
 				[offset[0], offset[1], noise_offset[0], noise_offset[1]]
 			};
@@ -16202,8 +16208,9 @@ mod composited_body_part_tests {
 		assert_eq!(render(None, materials::NEON, true).1, 2);
 	}
 
-	// The observed R6 offset is about one texel on a 160-wide image. Use the same mesh and
-	// projection for both rigs so the test also works with the fallback head.
+	// An R6 face is drawn into its head's 116 x 112 texels first (R6_FACE), which moves an image 160 wide by about one of its texels
+	// and softens its edges to those texels; an R15 one is read as it is. Use the same mesh and projection for both rigs so the test
+	// also works with the fallback head.
 	#[test]
 	fn only_the_r6_composited_face_offsets_the_image() {
 		use crate::render::fixture_state::file_uri;
@@ -16226,7 +16233,16 @@ mod composited_body_part_tests {
 		let r15 = scan(1, 80);
 		let shifted = scan(1, 79);
 		assert!(r6.iter().zip(&r15).any(|(a, b)| a.abs_diff(*b) > 20), "the edge did not move");
-		assert!(r6.iter().zip(&shifted).all(|(a, b)| a.abs_diff(*b) <= 3), "R6 {r6:?}, shifted R15 {shifted:?}");
+		// How many pixels of the row the bright side takes, by their light (about the square of the level): where the edge lies.
+		let bright = |row: &[u8]| {
+			let light = |level: u8| f32::from(level).powi(2);
+			let (dark, full) = (light(row[0]), light(row[31]));
+			row.iter().map(|level| (light(*level) - dark) / (full - dark)).sum::<f32>()
+		};
+		let (moved, texel) = (bright(&r6) - bright(&r15), bright(&shifted) - bright(&r15));
+		assert!((moved - texel).abs() < 0.25, "R6 moves the edge by {moved} pixels, one texel is {texel}: R6 {r6:?}, shifted R15 {shifted:?}");
+		let soft = |row: &[u8]| row.iter().filter(|level| level.abs_diff(row[0]) > 3 && level.abs_diff(row[31]) > 3).count();
+		assert!((2..=4).contains(&soft(&r6)) && soft(&shifted) <= 1, "R6 {r6:?}, shifted R15 {shifted:?}");
 	}
 
 	#[test]

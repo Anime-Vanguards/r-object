@@ -409,7 +409,9 @@ impl Renderer {
 		}
 	}
 
-	/// The composited texture for a [`key`], with mips and local-layer stamp verification.
+	/// The composited texture for a [`key`], with local-layer stamp verification. It has its full size alone, as a client's: with
+	/// smaller levels 89 % of the clothing pixels that take them on the scene board's R6-shirt-and-pants (studio-automation
+	/// sim-53d9d2c) are past 1 level of 255, without them 27 %.
 	pub(super) fn composite_texture_verified(
 		&self,
 		key: &str,
@@ -420,8 +422,7 @@ impl Renderer {
 		let composite = from_key(key).context("malformed composite key").map_err(LoadError::Cached)?;
 		let has_local = has_local_file(key);
 		let (canvas, verified) = canvas_checked(&self.assets, &composite, snapshots)?;
-		let mut image = r_object_image::Image::from_rgba8(canvas.width, canvas.height, canvas.to_rgba8());
-		r_object_image::generate_mips_srgb(&mut image);
+		let image = r_object_image::Image::from_rgba8(canvas.width, canvas.height, canvas.to_rgba8());
 		let mut texture = GpuTexture::upload(&self.gpu, "composite", &image, TextureUse::Color).map_err(|err| if verified { LoadError::Cached(err) } else { LoadError::Uncached(err) })?;
 		texture.proof = if !has_local {
 			StampProof::Remote

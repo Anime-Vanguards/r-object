@@ -1059,3 +1059,58 @@ fn a_plain_file_mesh_on_plastic_shines_as_smooth_plastic() {
 	assert!(apart(Some(true)) > 0, "the textured one");
 	assert!(apart(None) > 0, "a block");
 }
+
+/// How far apart the darkest and the brightest pixel are inside the box round the picture's middle, of a model seen from so far that
+/// a stud is a pixel.
+fn contrast_from_afar(studio: &Studio, model: ModelBuilder, [across, tall]: [usize; 2]) -> i32 {
+	const SIDE: u32 = 48;
+	let fov = 2.0 * (SIDE as f32 * 0.5 / 400.0).atan().to_degrees();
+	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -400.0], target: [0.0; 3], fov };
+	let request = ViewRequest { width: SIDE, height: SIDE, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let (images, _) = studio.renderer.render(&lit(model, daylight), std::slice::from_ref(&request)).unwrap();
+	let middle = SIDE as usize / 2;
+	let levels: Vec<i32> = (middle - tall / 2..middle + tall / 2)
+		.flat_map(|y| (middle - across / 2..middle + across / 2).map(move |x| (y * SIDE as usize + x) * 4))
+		.map(|at| images[0].rgba[at] as i32)
+		.collect();
+	levels.iter().max().unwrap() - levels.iter().min().unwrap()
+}
+
+/// Bars of black and white, `wide` pixels each, 128 pixels across, a pixel further every 16 rows (so that no spacing of the screen's
+/// pixels meets them all at one place): gray from the level with both of a pair in a pixel on.
+fn bars(studio: &Studio, wide: usize) -> ContentId {
+	let pixels: Vec<[u8; 4]> = (0..128 * 128).map(|at| if ((at % 128 + at / 128 / 16) / wide).is_multiple_of(2) { [0, 0, 0, 255] } else { [255; 4] }).collect();
+	studio.image(&format!("bars-{wide}.dds"), 128, &pixels)
+}
+
+/// A character's clothing and its face are read at their finest level however small they are on the screen, where the same image on a
+/// block has blurred to gray.
+/// Source: studio-automation board/sim-53d9d2c avatars, characters (R6-shirt-and-pants, crowd-ten, R6-face-close)
+#[test]
+fn clothing_and_faces_keep_their_finest_level() {
+	let studio = Studio::without_an_install("composite-levels");
+	let image = bars(&studio, 4);
+	let decal = || Made::new("Decal").with_name("face").with_property("Face", Enum::from_u32(5)).with_property("Texture", image.clone());
+	let mut block = one(|part| part.size = Vec3::new(14.0, 14.0, 7.0));
+	let part = body(&block);
+	block.child(part, decal());
+	assert!(contrast_from_afar(&studio, block, [8, 8]) < 40, "a block's decal is gray");
+	for rig_type in [0, 1] {
+		let mut head = ModelBuilder::new("Rig");
+		let root = head.model;
+		head.child(root, Made::new("Humanoid").with_property("RigType", Enum::from_u32(rig_type)).with_property("DisplayDistanceType", Enum::from_u32(2)));
+		let part = head.part(&PartSpec { name: "Head".into(), size: Vec3::new(14.0, 14.0, 14.0), color: [255; 3], material: 256, ..Default::default() });
+		head.child(part, special(0));
+		head.child(part, decal());
+		let contrast = contrast_from_afar(&studio, head, [8, 8]);
+		assert!(contrast > 80, "rig type {rig_type}: the face keeps its bars: {contrast}");
+	}
+	let mut torso = ModelBuilder::new("Rig");
+	let root = torso.model;
+	torso.child(root, Made::new("Humanoid").with_property("DisplayDistanceType", Enum::from_u32(2)));
+	torso.child(root, Made::new("Shirt").with_property("ShirtTemplate", bars(&studio, 1)));
+	// a pixel is 2.2 of the template's
+	torso.part(&PartSpec { name: "Torso".into(), size: Vec3::new(13.0, 13.0, 7.0), color: [255; 3], ..Default::default() });
+	let contrast = contrast_from_afar(&studio, torso, [10, 10]);
+	assert!(contrast > 80, "the shirt keeps its bars: {contrast}");
+}
