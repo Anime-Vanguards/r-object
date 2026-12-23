@@ -100,6 +100,7 @@ pub(super) struct Worked {
 	pub(super) fixed: bool,
 	pub(super) track: Option<usize>,
 	pub(super) anchor: TrailAnchor,
+	pub(super) historical: bool,
 	/// The instances its place is worked out from: its parent and those up to its moving target ([`place_chain`])
 	pub(super) chain: Vec<Ref>,
 	pub(super) size_index: Option<usize>,
@@ -211,7 +212,9 @@ impl LiveEmitters {
 		for ((referent, seed, path), slot) in old {
 			let Some(referent) = referent else { continue };
 			let key = (referent, seed, path_key(&path));
-			if let Some(rate) = slot.kept.rate {
+			if let Some(mut rate) = slot.kept.rate {
+				// A fresh resolution takes up the Rate scan without the parked view.
+				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
 				r.scans.lock().insert(key, rate);
 			}
 			if let Some(view) = slot.kept.view {
@@ -223,7 +226,8 @@ impl LiveEmitters {
 	/// Its emitters' Rate scans and its beams' scans, for a resolution made anew ([`super::Scans`]).
 	pub(super) fn into_scans(self, scans: &mut HashMap<(Ref, u64, u64), RateScan>, beams: &mut HashMap<Ref, BeamScan>, trails: &mut HashMap<Ref, TrailScan>) {
 		for slot in self.slots {
-			if let (Some(referent), Some(rate)) = (slot.referent, slot.kept.rate) {
+			if let (Some(referent), Some(mut rate)) = (slot.referent, slot.kept.rate) {
+				rate.mask = slot.kept.view.as_ref().and_then(live::ViewScan::mask);
 				scans.insert((referent, slot.seed, path_key(&slot.path)), rate);
 			}
 		}
@@ -309,11 +313,63 @@ impl Resolved<'_> {
 				needs.all = Some(f32::NEG_INFINITY);
 				continue;
 			};
-			let Some(oldest) = worked.frames.iter().copied().reduce(f32::min) else { continue };
-			let oldest = oldest - NEED_MARGIN;
+			// Both runs are in frame order: bursts first, then Rate births.
+			let Some(&first) = worked.frames.front() else { continue };
+			let oldest = worked.frames.get(worked.bursts).map_or(first, |&rate| rate.min(first)) - NEED_MARGIN;
 			if let Some(track) = worked.track {
 				let at = needs.tracks.entry(track).or_insert(oldest);
 				*at = at.min(oldest);
+			}
+			// A local attachment depends on its supporting part even without Motion.
+			// After a move, the former mount can still supply an earlier birth pose.
+			if worked.historical && let Some(id) = emitter.referent {
+				let mut models = std::collections::HashSet::new();
+				let mut retain = |at: Ref| {
+					if at.is_none() {
+						return;
+					}
+					let first = needs.refs.entry(at).or_insert(oldest);
+					*first = first.min(oldest);
+					if let Some(track) = self.birth_track(at) {
+						let first = needs.tracks.entry(track).or_insert(oldest);
+						*first = first.min(oldest);
+					}
+				};
+				let mut previous = None;
+				let mut moved = self.parent_by_ref.contains_key(&id);
+				for &frame in &worked.frames {
+					if previous == Some(frame) {
+						continue;
+					}
+					previous = Some(frame);
+					for at in self.birth_chain(document, id, frame) {
+						moved |= self.parent_by_ref.contains_key(&at);
+						retain(at);
+						let Some(instance) = document.dom.get_by_ref(at) else { continue };
+						if !super::props::is_a(instance, "Model") || super::props::is_a(instance, "WorldRoot") || (moved && !models.insert(at)) {
+							continue;
+						}
+						let mut fallback = self.birth_primary(document, at, oldest).is_none();
+						if let Some((initial, changes)) = self.reference_steps(at, "PrimaryPart") {
+							// The primary at the floor and every later choice can
+							// support a retained birth or its velocity samples.
+							let end = changes.partition_point(|&(time, _)| time <= oldest);
+							retain(changes[..end].last().map_or(initial, |&(_, part)| part));
+							for &(_, part) in &changes[end..] {
+								retain(part);
+								fallback |= crate::scene::beams::primary_part(document, part).is_none();
+							}
+						}
+						if fallback && self.birth_pose(document, at, "WorldPivotData", oldest).is_none() {
+							for &(part, _) in &self.birth_bounds(document, at).parts {
+								retain(part);
+							}
+						}
+					}
+					if !moved {
+						break;
+					}
+				}
 			}
 			for &referent in worked.chain.iter().chain(emitter.referent.iter()).chain(std::iter::once(&worked.parent)) {
 				let at = needs.refs.entry(referent).or_insert(oldest);
@@ -448,10 +504,17 @@ impl Resolved<'_> {
 		// where it emits from now, as [`Resolved::emitter_place`] works it out (its parent's frame read again, not the
 		// one the scene read it with: an attachment's is worked out another way, an ulp apart), and set so as
 		// [`Resolved::emitter_history`] sets it
-		let (parent_now, anchor) = if live.places || (!live.place_refs.is_empty() && worked.chain.iter().any(|referent| live.place_refs.contains(referent))) {
-			let EmitterPlace { parent, parent_now, track, anchor, fixed } = self.emitter_place(document, emitter, referent)?;
+		let historical = worked.historical;
+		// The first CFrame write may be on an untracked ancestor outside the old chain.
+		let check_place = historical || live.places || (live.new_channels && live.written_from.is_finite())
+			|| (!live.place_refs.is_empty() && worked.chain.iter().any(|referent| live.place_refs.contains(referent)));
+		let (parent_now, anchor) = if check_place {
+			let EmitterPlace { parent, parent_now, track, anchor, historical: now_historical, fixed } = self.emitter_place(document, emitter, referent)?;
 			let size_index = self.channel_by_key.get(&(parent, "Size")).copied();
-			let anchor_ok = matches!((anchor, worked.anchor), (TrailAnchor::Dynamic { track: a, .. }, TrailAnchor::Dynamic { track: b, .. }) if a == b) || anchor.bits_eq(&worked.anchor);
+			if historical != now_historical || (historical && live.structure) {
+				return None;
+			}
+			let anchor_ok = historical || matches!((anchor, worked.anchor), (TrailAnchor::Dynamic { track: a, .. }, TrailAnchor::Dynamic { track: b, .. }) if a == b) || anchor.bits_eq(&worked.anchor);
 			if parent != worked.parent || fixed != worked.fixed || track != worked.track || !anchor_ok || size_index != worked.size_index {
 				return None;
 			}
@@ -468,7 +531,7 @@ impl Resolved<'_> {
 			(super::rest_cframe(document, worked.parent)?, worked.anchor)
 		};
 		// a frame that stands still: where it stood
-		if let TrailAnchor::Static { cframe } = worked.anchor
+		if !historical && let TrailAnchor::Static { cframe } = worked.anchor
 			&& !affine_bits_eq(&cframe, &parent_now)
 		{
 			return None;
@@ -486,11 +549,18 @@ impl Resolved<'_> {
 		}
 		let empty = Timeline::default();
 		let size_channel = worked.size_index.map(|index| &self.channels[index]);
+		let mount = super::EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)) };
 		let timeline: &Timeline = if self.playback.viewer.is_empty() {
 			self.timelines.get(&referent).unwrap_or(&empty)
 		} else {
 			let view = slot.kept.view.as_mut()?;
-			view.advance_ref(self, live, || self.timelines.get(&referent).unwrap_or(&empty), emitter, &anchor, size_channel, None, worked.version)
+			let (timeline, revised) = view.advance_ref(self, live, || self.timelines.get(&referent).unwrap_or(&empty), emitter, mount, size_channel, None, worked.version);
+			if revised {
+				// Old bursts also carry both clocks. Rebuild them and the Rate accumulator together.
+				slot.kept.rate = None;
+				return None;
+			}
+			timeline
 		};
 		let start = -self.playback.prewarm;
 		if !timeline.time_curve.valid_for(start) || !timeline.time_curve.monotonic {
@@ -517,13 +587,13 @@ impl Resolved<'_> {
 			rate.time = time;
 			scan = Some(&*rate);
 		}
-		let frame_at = |t: f32| anchor.sample(&self.tracks, t);
+		let frame_at = |t: f32| mount.sample(self, t);
 		let mover = worked.track;
 		let pushed = |t: f32| self.pushed(mover, t);
 		let velocity_at = |t: f32| if pushed(t) { (Vec3::from(frame_at(t + 1.0 / 120.0).translation) - Vec3::from(frame_at(t - 1.0 / 120.0).translation)) * 60.0 } else { Vec3::ZERO };
 		let size_at = |t: f32| -> Vec3 { size_channel.and_then(|channel| channel.at_vec3(t)).unwrap_or(emitter.size) };
 		let sample_birth = |t: f32| -> (Affine3A, Vec3, Option<[Affine3A; 3]>) {
-			if let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
+			if !historical && let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
 				let p0 = self.tracks[track].pose(t);
 				let p1 = self.tracks[track].pose(t + 1.0 / 120.0);
 				let p2 = self.tracks[track].pose(t - 1.0 / 120.0);
@@ -540,7 +610,7 @@ impl Resolved<'_> {
 				(frame_at(t), velocity_at(t), None)
 			}
 		};
-		let is_dynamic = matches!(anchor, TrailAnchor::Dynamic { .. });
+		let is_dynamic = !historical && matches!(anchor, TrailAnchor::Dynamic { .. });
 		let births = Arc::make_mut(&mut slot.births);
 		let frames = &mut worked.frames;
 		let poses = &mut worked.poses;
@@ -626,7 +696,7 @@ impl Resolved<'_> {
 		}
 		// where the take's new keys may have moved its part (and for Dynamic anchors, exact `(pose * inv) * cframe`
 		// refresh over all living births using cached per-birth track poses)
-		if let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
+		if is_dynamic && let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
 			let anchor_changed = !anchor.bits_eq(&worked.anchor);
 			worked.anchor = anchor;
 			if let Some(&from) = live.track_from.get(&track) {
@@ -667,9 +737,11 @@ impl Resolved<'_> {
 					};
 				}
 			}
-		} else if let Some(track) = worked.track
-			&& let Some(&from) = live.track_from.get(&track)
-		{
+		} else if historical || worked.track.is_some() {
+			// A new Motion key can change earlier interpolated poses. A discrete write
+			// only changes births from its own frame on. Both runs are in frame order.
+			worked.anchor = anchor;
+			let from = mount.changed_from(self, live) - 1e-6;
 			for range in [0..worked.bursts, worked.bursts..births.len()] {
 				for index in range.rev() {
 					let frame = frames[index];

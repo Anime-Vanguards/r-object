@@ -4528,6 +4528,99 @@ mod tests {
 		assert!((39..=41).contains(&count), "{count}");
 	}
 
+	/// The same mount poses at every update, once as a motion track and once as a property write.
+	/// Compare the same emitter and random streams so that a part's local spawn points match.
+	#[test]
+	fn particle_sites_match_across_cframe_writes_and_motion() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use crate::scene::playback::{Action, Emit, Motion, MotionKey, Playback, transform_cframe};
+		use glam::{Affine3A, Mat3};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let mut differences = Vec::new();
+		for (attached, move_tip) in [(false, false), (true, false), (true, true)] {
+			for locked in [true, false] {
+				let mut model = ModelBuilder::new("Fx");
+				let start = Affine3A::from_translation(Vec3::new(-13.0, -4.0, 0.0));
+				let offset = Affine3A::from_translation(Vec3::X * 2.0);
+				let turn = Mat3::from_cols(Vec3::Y, Vec3::NEG_X, Vec3::Z);
+				let end = Affine3A::from_mat3_translation(turn, Vec3::new(11.0, -6.0, 0.0));
+				let part = model.part(&PartSpec { name: "Arm".into(), cframe: start, size: Vec3::splat(2.0), ..Default::default() });
+				let parent = if attached { model.child(part, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(offset))) } else { part };
+				model.child(parent, InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+					.with_property("Enabled", false)
+					.with_property("Rate", 125.0f32)
+					.with_property("Speed", NumberRange::new(0.0, 0.0))
+					.with_property("Lifetime", NumberRange::new(5.0, 5.0))
+					.with_property("LockedToPart", locked));
+				let mut document = model.into_document();
+				let dust = |at| Action { at, target: (if attached { "Fx.Arm.Tip.Dust" } else { "Fx.Arm.Dust" }).into(), ..Default::default() };
+				let base = Playback {
+					frames: Some((0..=7).map(|i| i as f32 / 100.0).collect()),
+					actions: vec![
+						Action { emit: Some(Emit::Count(1)), ..dust(0.025) },
+						Action { enabled: Some(true), ..dust(0.031) },
+						Action { emit: Some(Emit::Count(1)), ..dust(0.045) },
+						Action { enabled: Some(false), ..dust(0.055) },
+						Action { emit: Some(Emit::Count(1)), ..dust(0.057) },
+					],
+					..Default::default()
+				};
+				let (target, a, b, local) = if move_tip {
+					("Fx.Arm.Tip", start * offset, end * offset, start.inverse() * end * offset)
+				} else {
+					("Fx.Arm", start, end, end)
+				};
+				let key = |at, pose| MotionKey { at, cframe: transform_cframe(&pose).to_vec(), ..Default::default() };
+				let mut tracked = base.clone();
+				tracked.motion.push(Motion { target: target.into(), keys: vec![key(0.05, a), key(0.06, b)], ..Default::default() });
+				let mut written = base;
+				written.actions.push(Action {
+					at: 0.055,
+					target: target.into(),
+					set: [("CFrame".into(), serde_json::json!(transform_cframe(&local)))].into_iter().collect(),
+					..Default::default()
+				});
+				let mut read = |playback: &Playback, time| {
+					let resolved = playback.resolve_at(&document, time).unwrap();
+					let undo = resolved.apply_state(&mut document).unwrap();
+					let mut scene = crate::scene::extract::extract(&document);
+					resolved.apply_history(&document, &mut scene);
+					undo.restore(&mut document);
+					scene.particles.remove(0)
+				};
+				let before = read(&written, 0.05);
+				let mut cache = CachedEmitterSlot::new(&before);
+				assert_eq!(cache.simulate_live(&before).len(), 3);
+				let reference = read(&tracked, 0.07);
+				let later = read(&written, 0.07);
+				assert!(Vec3::from(later.cframe.translation).distance(reference.cframe.translation.into()) < 1e-4);
+				let expected = simulate(&reference);
+				assert_eq!(expected.len(), 5);
+				assert_eq!(expected.iter().filter(|p| p.rate).count(), 2);
+				// At 70 ms the bursts from 30 and 50 ms and the first Rate birth predate the turn.
+				assert_eq!(expected.iter().filter(|p| p.age > 0.015).count(), 3);
+				if attached {
+					for p in &expected {
+						let x = if locked || p.age < 0.015 { 11.0 } else { -11.0 };
+						assert!(p.position.distance(Vec3::new(x, -4.0, 0.0)) < 1e-4);
+					}
+				}
+				for (path, actual) in [("direct", simulate(&later)), ("cached", cache.simulate_live(&later))] {
+					assert_eq!(actual.len(), expected.len());
+					for p in actual {
+						let want = expected.iter().find(|q| q.stream == p.stream).unwrap();
+						if !p.position.is_finite() || want.position.distance(p.position) > 1e-4 {
+							differences.push((attached, move_tip, locked, path, p.stream, want.position, p.position));
+						}
+					}
+				}
+			}
+		}
+		assert!(differences.is_empty(), "(attached, moved tip, locked, path, stream, track, write): {differences:?}");
+	}
+
 	#[test]
 	fn live_particle_sim_cache_matches_simulate_bit_for_bit() {
 		use crate::scene::playback::Birth;

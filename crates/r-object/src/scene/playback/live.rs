@@ -27,6 +27,7 @@ use super::{
 
 /// What a live scene's resolution keeps beside its own fields ([`Resolved::live`]).
 pub(super) struct Extra {
+	take: u64,
 	/// Roblox's own GUI is left out (a live scene without the screen: [`crate::scene::live::Live::without_screen`])
 	pub(super) no_chrome: bool,
 	/// Each emitter's view over the frames so far ([`Resolved::watched_live`])
@@ -37,6 +38,10 @@ pub(super) struct Extra {
 	versions: HashMap<Ref, u64>,
 	/// The tracks the last take gave keys, and the moment after which their poses may differ from before
 	pub(super) track_from: HashMap<usize, f32>,
+	/// First frame at which a new CFrame or parent assignment takes effect.
+	pub(super) written_from: f32,
+	/// Earliest change across tracks, for mounts that can have changed parents.
+	pub(super) motion_from: f32,
 	/// Each emitter's history from the frame before ([`super::live_emitters`])
 	pub(super) emitters: parking_lot::Mutex<super::live_emitters::LiveEmitters>,
 	/// What else the last take changed that an emitter's history is worked out from: the effects whose timelines it
@@ -128,6 +133,7 @@ fn mat3a_frob(m: glam::Mat3A) -> f32 {
 
 /// An emitter's view as [`Resolved::watched_timeline`] works it out, through the frames scanned so far.
 pub(super) struct ViewScan {
+	take: u64,
 	/// What it was worked out for: the emitter's reach and frame, bit for bit ([`view_key`])
 	key: Vec<u32>,
 	/// Cached `(reach_terms, static_center, static_radius)` valid while `key` holds.
@@ -503,7 +509,7 @@ impl AttachmentFrames {
 				if props::is_a(instance, "Model") {
 					readers.entry(current).or_default().push(index);
 					if let Some(primary) = props::reference(instance, "PrimaryPart")
-						&& document.dom.get_by_ref(primary).and_then(|part| props::cframe(part, "CFrame")).is_some()
+						&& crate::scene::beams::primary_part(document, primary).is_some()
 					{
 						readers.entry(primary).or_default().push(index);
 					} else if props::cframe(instance, "WorldPivotData").is_none() {
@@ -574,7 +580,6 @@ impl AttachmentFrames {
 pub(crate) struct LiveState {
 	resolved: Resolved<'static>,
 	paths: PathCache,
-	ref_by_key: HashMap<(Ref, &'static str), usize>,
 	/// Each channel by the content ID name it also sets ([`Channel::alias`])
 	alias_of: HashMap<(Ref, &'static str), usize>,
 	/// How much of the playback it holds: actions, each motion's keys, frames, camera keys
@@ -645,11 +650,14 @@ impl LiveState {
 		resolved.for_live(fast);
 		let prepared_viewer = resolved.playback.viewer.iter().map(PreparedViewer::of).collect();
 		resolved.live = Some(Box::new(Extra {
+			take: 0,
 			no_chrome,
 			views: Default::default(),
 			prepared_viewer,
 			versions: Default::default(),
 			track_from: Default::default(),
+			written_from: f32::INFINITY,
+			motion_from: f32::INFINITY,
 			emitters: Default::default(),
 			touched: Vec::new(),
 			structure: false,
@@ -659,12 +667,10 @@ impl LiveState {
 			new_channels: false,
 			needs: Default::default(),
 		}));
-		let ref_by_key = resolved.refs.iter().enumerate().map(|(index, (referent, property, _))| ((*referent, *property), index)).collect();
 		let alias_of = resolved.channels.iter().enumerate().filter_map(|(index, channel)| channel.alias.map(|alias| ((channel.referent, alias), index))).collect();
 		let mut state = Self {
 			resolved,
 			paths: PathCache::default(),
-			ref_by_key,
 			alias_of,
 			actions: 0,
 			keys: playback.motion.iter().map(|motion| motion.keys.len()).collect(),
@@ -954,14 +960,14 @@ impl LiveState {
 		let r = &mut self.resolved;
 		r.moving.get_mut().clear();
 		r.moving_base.clear();
-		let mut list = Vec::new();
-		let mut part_in_track = HashMap::new();
+		let mut movers = Movers::default();
 		if !r.tracks.is_empty() {
 			for instance in file.dom.descendants() {
-				add_mover(r, file, instance, &mut list, &mut part_in_track);
+				movers.add(r, file, instance);
 			}
 		}
 		r.moving_base = std::mem::take(r.moving.get_mut());
+		let list = &movers.list;
 		self.mover_index = list.iter().enumerate().map(|(index, mover)| (mover_ref(*mover), index)).collect();
 		self.track_movers = vec![Vec::new(); r.tracks.len()];
 		self.attachments = None;
@@ -975,7 +981,7 @@ impl LiveState {
 					let is_self = r.tracks[track].referent == referent;
 					let has_override = r.channel_by_key.contains_key(&(referent, "CFrame"))
 						|| self.alias_of.contains_key(&(referent, "CFrame"))
-						|| self.ref_by_key.contains_key(&(referent, "CFrame"));
+						|| r.ref_by_key.contains_key(&(referent, "CFrame"));
 					MoverCache { rest, is_self, has_override }
 				}
 				Mover::Model(referent, track) => {
@@ -984,13 +990,13 @@ impl LiveState {
 					let is_self = r.tracks[track].referent == referent;
 					let has_override = r.channel_by_key.contains_key(&(referent, "WorldPivotData"))
 						|| self.alias_of.contains_key(&(referent, "WorldPivotData"))
-						|| self.ref_by_key.contains_key(&(referent, "WorldPivotData"));
+						|| r.ref_by_key.contains_key(&(referent, "WorldPivotData"));
 					MoverCache { rest, is_self, has_override }
 				}
 			};
 			self.mover_cache.push(entry);
 		}
-		r.movers = std::sync::OnceLock::from(Movers { list, at_rest: HashMap::new(), part_in_track });
+		r.movers = std::sync::OnceLock::from(movers);
 	}
 
 	/// Extends the resolution by what the playback gained since the last take: its new frames, camera keys, actions and
@@ -1042,6 +1048,12 @@ impl LiveState {
 		// the actions before the last one, or parenting at the last parenting's frame: each taken up only when it parents
 		// what came in this take ([`parents_only`]), else why the take is made anew
 		let mut early: Vec<(usize, &'static str)> = Vec::new();
+		// A graft or completed file reference changes the file baseline, even before the first timed set.
+		let mut written_from = if !grafted.is_empty() || file_refs.iter().any(|&(_, name)| name == "PrimaryPart") {
+			f32::NEG_INFINITY
+		} else {
+			f32::INFINITY
+		};
 		for (offset, action) in new_actions.iter().enumerate() {
 			// (an action ahead of the frames: the frame it waits for is not known yet)
 			if action.at - 1e-5 > grid_end {
@@ -1049,6 +1061,9 @@ impl LiveState {
 				return Ok(grown);
 			}
 			let at = quantize(&self.resolved.grid, action.at);
+			if action.parent.is_some() || action.set.keys().any(|name| matches!(name.as_str(), "CFrame" | "PivotOffset" | "WorldPivotData" | "PrimaryPart" | "Size")) {
+				written_from = written_from.min(at);
+			}
 			if at < self.last_action {
 				early.push((offset, "an action before the last"));
 			} else if action.parent.is_some() && at <= self.last_parent {
@@ -1087,9 +1102,18 @@ impl LiveState {
 			self.unsettled_tracks.dedup();
 		}
 		if let Some(extra) = r.live.as_mut() {
+			extra.take += 1;
+			extra.written_from = written_from;
+			extra.motion_from = extra.track_from.values().copied().fold(f32::INFINITY, f32::min);
 			extra.structure = !grown.parents.is_empty() || !grown.grafted.is_empty() || grown.movers || grown.new_movers > 0;
 			extra.channels.clone_from(&grown.channels);
 			extra.new_channels = grown.channels.iter().any(|&index| index >= channels_before);
+			if !grown.parents.is_empty() {
+				let _ = r.birth_children.take();
+			}
+			if extra.structure || grown.channels.iter().any(|&index| index >= channels_before && matches!(r.channels[index].property, "CFrame" | "Size")) {
+				r.birth_boxes.get_mut().clear();
+			}
 			extra.places = extra.structure
 				|| grown.refs.iter().any(|&index| matches!(r.refs[index].1, "PrimaryPart" | "Attachment0" | "Attachment1"))
 				|| grown.file_refs.iter().any(|&(_, name)| matches!(name, "PrimaryPart" | "Attachment0" | "Attachment1"));
@@ -1142,7 +1166,7 @@ impl LiveState {
 			}
 		}
 		for &(referent, property) in file_refs {
-			if let Some(&index) = self.ref_by_key.get(&(referent, property)) {
+			if let Some(&index) = self.resolved.ref_by_key.get(&(referent, property)) {
 				self.resolved.named[index] = file.dom.get_by_ref(referent).and_then(|instance| props::reference(instance, property)).unwrap_or(Ref::none());
 			}
 			grown.file_refs.push((referent, property));
@@ -1168,7 +1192,7 @@ impl LiveState {
 				parents: std::mem::take(&mut r.parents),
 				parent_by_ref: std::mem::take(&mut r.parent_by_ref),
 				refs: std::mem::take(&mut r.refs),
-				ref_by_key: std::mem::take(&mut self.ref_by_key),
+				ref_by_key: std::mem::take(&mut r.ref_by_key),
 			};
 			let mut result = Ok(());
 			for action in new_actions {
@@ -1179,7 +1203,7 @@ impl LiveState {
 			}
 			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key } = state;
 			(r.channels, r.channel_by_key, r.parents, r.parent_by_ref, r.refs) = (channels, known, parents, parent_by_ref, refs);
-			self.ref_by_key = ref_by_key;
+			r.ref_by_key = ref_by_key;
 			result?;
 		}
 		let first = self.actions.min(playback.actions.len());
@@ -1540,12 +1564,12 @@ impl LiveState {
 				parents: std::mem::take(&mut r.parents),
 				parent_by_ref: std::mem::take(&mut r.parent_by_ref),
 				refs: std::mem::take(&mut r.refs),
-				ref_by_key: std::mem::take(&mut self.ref_by_key),
+				ref_by_key: std::mem::take(&mut r.ref_by_key),
 			};
 			let result = state.add(action, file, paths, &r.grid, Some(reach), Some(&mut touched));
 			let StateEvents { channels, known, parents, parent_by_ref, refs, ref_by_key } = state;
 			(r.channels, r.channel_by_key, r.parents, r.parent_by_ref, r.refs) = (channels, known, parents, parent_by_ref, refs);
-			self.ref_by_key = ref_by_key;
+			r.ref_by_key = ref_by_key;
 			result?;
 		}
 		if self.resolved.parents.len() != old_parents || touched.parents.iter().any(|&index| index < old_parents) || self.resolved.refs.len() != old_refs || touched.refs.iter().any(|&index| index < old_refs) {
@@ -1595,15 +1619,15 @@ impl LiveState {
 			let r = &mut self.resolved;
 			// (what the last frame's history found is not the file's)
 			r.moving.get_mut().clear();
-			let mut list = Vec::new();
-			let mut part_in_track = HashMap::new();
+			let mut movers = Movers::default();
 			for &referent in &all {
 				if let Some(instance) = file.dom.get_by_ref(referent) {
-					add_mover(r, file, instance, &mut list, &mut part_in_track);
+					movers.add(r, file, instance);
 				}
 			}
 			let found = std::mem::take(r.moving.get_mut());
 			r.moving_base.extend(found);
+			let Movers { list, part_in_track, model_rest, .. } = movers;
 			grown.new_movers = list.len();
 			if let Some(movers) = r.movers.get_mut() {
 				if self.track_movers.len() < r.tracks.len() {
@@ -1619,7 +1643,7 @@ impl LiveState {
 							let is_self = r.tracks[track].referent == referent;
 							let has_override = r.channel_by_key.contains_key(&(referent, "CFrame"))
 								|| self.alias_of.contains_key(&(referent, "CFrame"))
-								|| self.ref_by_key.contains_key(&(referent, "CFrame"));
+								|| r.ref_by_key.contains_key(&(referent, "CFrame"));
 							MoverCache { rest, is_self, has_override }
 						}
 						Mover::Model(referent, track) => {
@@ -1628,7 +1652,7 @@ impl LiveState {
 							let is_self = r.tracks[track].referent == referent;
 							let has_override = r.channel_by_key.contains_key(&(referent, "WorldPivotData"))
 								|| self.alias_of.contains_key(&(referent, "WorldPivotData"))
-								|| self.ref_by_key.contains_key(&(referent, "WorldPivotData"));
+								|| r.ref_by_key.contains_key(&(referent, "WorldPivotData"));
 							MoverCache { rest, is_self, has_override }
 						}
 					};
@@ -1636,6 +1660,7 @@ impl LiveState {
 					movers.list.push(mover);
 				}
 				movers.part_in_track.extend(part_in_track);
+				movers.model_rest.extend(model_rest);
 			}
 		}
 		Ok(())
@@ -1655,6 +1680,13 @@ impl LiveState {
 	}
 
 	fn apply_with(&mut self, mut file_view: FileView<'_>, applied: &mut Document, grown: &Grown, changes: &mut Changes) -> Result<()> {
+		if !grown.parents.is_empty() {
+			let document = match &file_view {
+				FileView::Dual(file) => *file,
+				FileView::Single(_) => &*applied,
+			};
+			self.resolved.check_parents(document, grown.parents.iter().map(|&index| self.resolved.parents[index].0))?;
+		}
 		// the new instances, under their parents where they are now
 		match &mut file_view {
 			FileView::Dual(file) => {
@@ -2001,7 +2033,7 @@ impl LiveState {
 				value_set = true;
 			}
 		}
-		if let Some(&index) = self.ref_by_key.get(&(referent, property)) {
+		if let Some(&index) = r.ref_by_key.get(&(referent, property)) {
 			let events = &r.refs[index].2;
 			let pos = if events.last().is_some_and(|(at, _)| *at <= time + 1e-6) {
 				events.len()
@@ -2059,7 +2091,7 @@ impl LiveState {
 
 /// What a channel sets its property to at `time` in a document whose value there is `existing` (None: it sets
 /// nothing then), converted as [`Resolved::apply_state`] converts it.
-fn channel_value(document: &Document, channel: &Channel, time: f32, existing: Option<&Variant>) -> Result<Option<Variant>> {
+pub(super) fn channel_value(document: &Document, channel: &Channel, time: f32, existing: Option<&Variant>) -> Result<Option<Variant>> {
 	if channel.keyframes.is_none() {
 		let index = if channel.states.last().is_some_and(|(at, _)| *at <= time + 1e-6) {
 			channel.states.len()
@@ -2124,23 +2156,6 @@ fn alias_value(document: &Document, channel: &Channel, time: f32, old: &Variant)
 	Ok(Some(document.local_content(channel.alias_variant(&value, old)?)))
 }
 
-/// Adds an instance's mover as [`Resolved::apply_state`] finds it, if it has one.
-fn add_mover(r: &Resolved<'_>, file: &Document, instance: &rbx_dom_weak::Instance, list: &mut Vec<Mover>, part_in_track: &mut HashMap<Ref, (usize, Affine3A)>) {
-	let referent = instance.referent();
-	if props::is_a(instance, "BasePart") {
-		if let Some(index) = r.track_of(file, referent) {
-			list.push(Mover::Part(referent, index));
-			if r.tracks[index].referent != referent
-				&& let Some(rest) = props::cframe(instance, "CFrame")
-			{
-				part_in_track.insert(referent, (index, r.tracks[index].rest.inverse() * rest));
-			}
-		}
-	} else if props::is_a(instance, "Model") {
-		list.extend(r.track_of(file, referent).map(|index| Mover::Model(referent, index)));
-	}
-}
-
 /// The instance a mover moves.
 fn mover_ref(mover: Mover) -> Ref {
 	match mover {
@@ -2175,8 +2190,8 @@ fn target_at(file: &Document, referent: Ref, events: &[(f32, Ref)], time: f32) -
 /// Whether an instance is in the world at `time` while the playback parents things elsewhere, as [`world_spans`] finds it.
 fn in_world(file: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], parent_by_ref: &HashMap<Ref, usize>, referent: Ref, time: f32) -> bool {
 	let parent_at = |referent: Ref| -> Ref {
-		match parent_by_ref.get(&referent).and_then(|&index| parents[index].1.iter().rev().find(|&&(at, _)| at <= time + 1e-6)) {
-			Some(&(_, parent)) => parent,
+		match parent_by_ref.get(&referent) {
+			Some(&index) => target_at(file, referent, &parents[index].1, time),
 			None => file.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()),
 		}
 	};
@@ -2386,11 +2401,12 @@ impl Paths<'_> {
 
 /// What an emitter's view is worked out for, bit for bit: whether it stands still, where (its anchor: its frame, or its
 /// track and its place on it), its size channel and how far its particles reach.
-pub(super) fn view_key(r: &Resolved<'_>, emitter: &crate::scene::particles::ParticleEmitter, anchor: &TrailAnchor, size_channel: Option<&Channel>) -> Vec<u32> {
+pub(super) fn view_key(r: &Resolved<'_>, emitter: &crate::scene::particles::ParticleEmitter, mount: super::EmitterFrames<'_>, size_channel: Option<&Channel>) -> Vec<u32> {
 	let (reach_a, reach_b, reach_c) = reach_terms(emitter);
 	let mut key: Vec<u32> = Vec::with_capacity(48);
-	key.push(u32::from(matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none()));
-	match *anchor {
+	key.push(u32::from(mount.source.is_none() && matches!(mount.anchor, TrailAnchor::Static { .. }) && size_channel.is_none()));
+	match *mount.anchor {
+		_ if mount.source.is_some() => key.extend([4, u32::MAX]),
 		TrailAnchor::Tracked { track, local } => {
 			key.extend([1, track as u32]);
 			key.extend(local.to_cols_array().map(f32::to_bits));
@@ -2416,25 +2432,30 @@ impl Resolved<'_> {
 	/// through the new frames (from where a track's new keys may have moved the emitter), the same as working it out over
 	/// the whole grid each frame.
 	#[allow(clippy::too_many_arguments)]
-	pub(super) fn watched_live(&self, live: &Extra, referent: Ref, base: &Timeline, emitter: &crate::scene::particles::ParticleEmitter, anchor: &TrailAnchor, size_channel: Option<&Channel>) -> Arc<Timeline> {
+	pub(super) fn watched_live(&self, live: &Extra, referent: Ref, base: &Timeline, emitter: &crate::scene::particles::ParticleEmitter, mount: super::EmitterFrames<'_>, size_channel: Option<&Channel>) -> Arc<Timeline> {
 		let view_key_of = (referent, emitter.seed, path_key(&emitter.path));
-		let key = view_key(self, emitter, anchor, size_channel);
+		let key = view_key(self, emitter, mount, size_channel);
 		let version = live.version(referent);
 		let mut views = live.views.lock();
 		let scan = views.entry(view_key_of).or_insert_with(ViewScan::new);
-		scan.advance(self, live, || base, emitter, anchor, size_channel, Some(key), version)
+		scan.advance(self, live, || base, emitter, mount, size_channel, Some(key), version).0
 	}
 }
 
 impl ViewScan {
+	pub(super) fn mask(&self) -> Option<Arc<Timeline>> {
+		self.masked.as_ref().map(|(timeline, _, _)| timeline.clone())
+	}
+
 	pub(super) fn new() -> Self {
-		ViewScan { key: Vec::new(), cached_reach: None, dynamic: None, frames: 0, viewer: 0, last_viewer: usize::MAX, last_seen: 0.0, view: Vec::new(), masked: None }
+		ViewScan { take: 0, key: Vec::new(), cached_reach: None, dynamic: None, frames: 0, viewer: 0, last_viewer: usize::MAX, last_seen: 0.0, view: Vec::new(), masked: None }
 	}
 
 	/// Scans the view on through the frames not scanned yet, from where a track's new keys may have moved the emitter
 	/// or from the first frame where it was worked out for another `key` ([`view_key`]; None: the caller knows it is the
 	/// same), and returns a borrowed reference to the masked timeline (`base`'s at `version`, masked again only when
-	/// either changed) with zero `Arc` refcount churn.
+	/// either changed) with zero `Arc` refcount churn. The flag says whether a
+	/// previously stepped interval needs its births and clocks rebuilt.
 	#[allow(clippy::too_many_arguments)]
 	pub(super) fn advance_ref<'a, 'b>(
 		&'a mut self,
@@ -2442,12 +2463,13 @@ impl ViewScan {
 		live: &Extra,
 		base: impl FnOnce() -> &'b Timeline,
 		emitter: &crate::scene::particles::ParticleEmitter,
-		anchor: &TrailAnchor,
+		mount: super::EmitterFrames<'_>,
 		size_channel: Option<&Channel>,
 		key: Option<Vec<u32>>,
 		version: u64,
-	) -> &'a Timeline {
-		self.advance_arc(r, live, base, emitter, anchor, size_channel, key, version).as_ref()
+	) -> (&'a Timeline, bool) {
+		let (timeline, revised) = self.advance_arc(r, live, base, emitter, mount, size_channel, key, version);
+		(timeline.as_ref(), revised)
 	}
 
 	/// Like [`ViewScan::advance_ref`], returning a cloned `Arc<Timeline>`.
@@ -2458,12 +2480,13 @@ impl ViewScan {
 		live: &Extra,
 		base: impl FnOnce() -> &'b Timeline,
 		emitter: &crate::scene::particles::ParticleEmitter,
-		anchor: &TrailAnchor,
+		mount: super::EmitterFrames<'_>,
 		size_channel: Option<&Channel>,
 		key: Option<Vec<u32>>,
 		version: u64,
-	) -> Arc<Timeline> {
-		self.advance_arc(r, live, base, emitter, anchor, size_channel, key, version).clone()
+	) -> (Arc<Timeline>, bool) {
+		let (timeline, revised) = self.advance_arc(r, live, base, emitter, mount, size_channel, key, version);
+		(timeline.clone(), revised)
 	}
 
 	#[allow(clippy::too_many_arguments)]
@@ -2473,17 +2496,26 @@ impl ViewScan {
 		live: &Extra,
 		base: impl FnOnce() -> &'b Timeline,
 		emitter: &crate::scene::particles::ParticleEmitter,
-		anchor: &TrailAnchor,
+		mount: super::EmitterFrames<'_>,
 		size_channel: Option<&Channel>,
 		key: Option<Vec<u32>>,
 		version: u64,
-	) -> &'a Arc<Timeline> {
+	) -> (&'a Arc<Timeline>, bool) {
+		let anchor = mount.anchor;
 		let viewer = &r.playback.viewer;
 		let prepared_viewer = &live.prepared_viewer;
 		let scan = self;
 		// from where its frames are to be scanned again
 		let mut from = scan.frames;
-		if let TrailAnchor::Dynamic { track, inv, cframe } = *anchor
+		// Only the latest take carries its correction times. After an absence
+		// the view may have missed an earlier change, even at the same pose.
+		if live.take.saturating_sub(scan.take) > 1 {
+			from = 0;
+			scan.cached_reach = None;
+			scan.dynamic = None;
+		}
+		scan.take = live.take;
+		if mount.source.is_none() && let TrailAnchor::Dynamic { track, inv, cframe } = *anchor
 			&& r.fast
 		{
 			let size_idx = size_channel.and_then(|channel| r.channel_by_key.get(&(channel.referent, channel.property)).copied());
@@ -2575,24 +2607,28 @@ impl ViewScan {
 			if key.as_ref().is_some_and(|key| *key != scan.key) {
 				from = 0;
 				scan.cached_reach = None;
+			} else if mount.source.is_some() {
+				let changed = mount.changed_from(r, live);
+				// Appending a key can change interpolation after the old key. A
+				// write can also change the frame at the write itself.
+				from = from.min(r.grid.partition_point(|&frame| frame <= changed && frame + 1e-6 < live.written_from));
 			} else if let TrailAnchor::Tracked { track: index, .. } | TrailAnchor::Dynamic { track: index, .. } = *anchor
 				&& let Some(&moved) = live.track_from.get(&index)
 			{
 				from = from.min(r.grid.partition_point(|&frame| frame <= moved));
 			}
 		}
+		let mut previous = None;
 		if from < scan.frames {
-			scan.view.retain(|&(_, _, start)| start < from);
+			previous = scan.masked.take().map(|(timeline, _, _)| (timeline, r.grid[scan.frames - 1]));
+			scan.view.truncate(scan.view.partition_point(|&(_, _, start)| start < from));
 			scan.frames = from;
 			scan.viewer = 0;
 			if from > 0 {
 				let frame = r.grid[from - 1];
-				while scan.viewer + 1 < viewer.len() && viewer[scan.viewer + 1].at <= frame + 1e-4 {
-					scan.viewer += 1;
-				}
+				scan.viewer = viewer.partition_point(|key| key.at <= frame + 1e-4).saturating_sub(1);
 			}
 			scan.last_viewer = usize::MAX;
-			scan.masked = None;
 		}
 		if let Some(key) = key {
 			scan.key = key;
@@ -2606,7 +2642,7 @@ impl ViewScan {
 			let radius = emitter.size.length() * 0.5 + emitter.spawn_spill(emitter.size) + reach.0 + reach.1 + reach.2;
 			(reach, center, radius)
 		});
-		let static_emitter = matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
+		let static_emitter = mount.source.is_none() && matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
 		let mut track_cursor = if scan.frames < r.grid.len() {
 			match *anchor {
 				TrailAnchor::Tracked { track, .. } | TrailAnchor::Dynamic { track, .. } => {
@@ -2658,6 +2694,7 @@ impl ViewScan {
 				if visible { 1.0 } else { 0.0 }
 			} else {
 				let center = match anchor {
+					_ if mount.source.is_some() => Vec3::from(mount.sample(r, frame).translation),
 					TrailAnchor::Static { .. } => static_center,
 					moving => Vec3::from(moving.sample_cursor(&r.tracks, frame, &mut track_cursor).translation),
 				};
@@ -2680,7 +2717,7 @@ impl ViewScan {
 			&& *at_len == scan.view.len()
 			&& view_before == scan.view.len()
 		{
-			return &scan.masked.as_ref().expect("checked above").0;
+			return (&scan.masked.as_ref().expect("checked above").0, false);
 		}
 		let base = base();
 		// the view went on: its new turns taken onto the timeline masked last, when they come after every time it holds
@@ -2694,7 +2731,7 @@ impl ViewScan {
 			if masked.masked_extends(base, &turns, start) {
 				Arc::make_mut(masked).extend_masked(base, &turns);
 				*at_len = scan.view.len();
-				return &scan.masked.as_ref().expect("checked above").0;
+				return (&scan.masked.as_ref().expect("checked above").0, false);
 			}
 		}
 		let view: Vec<(f32, f32)> = scan.view.iter().map(|&(from, seen, _)| (from, seen)).collect();
@@ -2711,7 +2748,8 @@ impl ViewScan {
 			}
 			.with_curves(-r.playback.prewarm),
 		);
+		let revised = previous.is_some_and(|(old, end)| !old.same_clocks_before(&masked_timeline, end));
 		scan.masked = Some((masked_timeline, version, scan.view.len()));
-		&scan.masked.as_ref().expect("populated above").0
+		(&scan.masked.as_ref().expect("populated above").0, revised)
 	}
 }

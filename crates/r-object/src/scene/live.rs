@@ -2757,6 +2757,17 @@ mod tests {
 					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": tcf}], "target": "World.TargetPart"}));
 				}
 
+				// After the motion keys stop, a discrete write must leave the preceding burst in place.
+				if frame == 13 {
+					typed.actions.push(TypedDeltaAction::Emit { at: t, record_id: 3, class: ustr("ParticleEmitter"), emit: 1, cframe: None, part_size: None });
+					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "emit": 1, "target": "World.Body.Sparks"}));
+				}
+				if frame == 14 {
+					let value = serde_json::json!([30.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+					rbxm_actions.push(serde_json::json!({"at": t, "set": {"CFrame": value}, "target": "World.Body"}));
+					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Record(1), property: ustr("CFrame"), value: TypedDeltaValue::Json(value) });
+				}
+
 				let parents: Vec<String> = rbxm_roots.iter().map(|(_, parent)| parent.clone()).collect();
 				let scene_bytes = (!rbxm_roots.is_empty()).then(|| model(rbxm_roots.into_iter().map(|(root, _)| root).collect()));
 				let playback_bytes = serde_json::to_vec(&serde_json::json!({"actions": rbxm_actions, "motion": rbxm_motion, "frames": [t]})).unwrap();
@@ -2774,6 +2785,13 @@ mod tests {
 				let a_scene = rbxm_live.frame().unwrap();
 				let b_scene = typed_live.frame().unwrap();
 				assert_eq!(history_hash(a_scene), history_hash(b_scene), "screen={screen} frame={frame}: history_hash mismatch: {}", history_difference(a_scene, b_scene));
+				if frame == 14 {
+					let sparks = &a_scene.particles[0];
+					assert_eq!(sparks.cframe.translation.x, 30.0);
+					let births = sparks.births.as_ref().unwrap();
+					let burst = births.iter().find(|birth| birth.stream >= 1 << 40).unwrap();
+					assert_eq!(burst.cframe.translation.x, 4.0);
+				}
 				let (a_txt, b_txt) = (without_referents(&super::compared(a_scene)), without_referents(&super::compared(b_scene)));
 				if a_txt != b_txt {
 					let at = a_txt.bytes().zip(b_txt.bytes()).take_while(|(x, y)| x == y).count();

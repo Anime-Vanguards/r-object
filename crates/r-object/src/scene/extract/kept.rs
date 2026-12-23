@@ -2628,7 +2628,7 @@ impl KeptWalk {
 		let mut current = referent;
 		while let Some(instance) = document.dom.get_by_ref(current) {
 			if self.pivot_models.contains(&current)
-				&& props::reference(instance, "PrimaryPart").and_then(|part| document.dom.get_by_ref(part)).and_then(|part| props::cframe(part, "CFrame")).is_none()
+				&& props::reference(instance, "PrimaryPart").and_then(|id| crate::scene::beams::primary_part(document, id)).is_none()
 				&& props::cframe(instance, "WorldPivotData").is_none()
 			{
 				self.read_by(current, marked);
@@ -2638,7 +2638,7 @@ impl KeptWalk {
 					None => true,
 					Some(moved_part) => {
 						if let Some(primary) = props::reference(instance, "PrimaryPart")
-							&& document.dom.get_by_ref(primary).and_then(|p| props::cframe(p, "CFrame")).is_some()
+							&& crate::scene::beams::primary_part(document, primary).is_some()
 						{
 							primary == moved_part
 						} else {

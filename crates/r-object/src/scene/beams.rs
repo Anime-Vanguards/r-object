@@ -199,15 +199,22 @@ pub(crate) fn parent_frame(document: &Document, parent: Ref) -> Option<Affine3A>
 	Some(above.into_iter().rev().chain(nearest).fold(frame, |world, holder| world * props::cframe(holder, "CFrame").unwrap_or(Affine3A::IDENTITY)))
 }
 
+/// Reject malformed links back to a model or its mounting attachment.
+pub(super) fn primary_part(document: &Document, primary: Ref) -> Option<(&Instance, Affine3A)> {
+	let part = document.dom.get_by_ref(primary)?;
+	if !props::is_a(part, "BasePart") {
+		return None;
+	}
+	Some((part, props::cframe(part, "CFrame")?))
+}
+
 /// A model's pivot, as a Roblox client reads it: its PrimaryPart's CFrame times that part's
 /// PivotOffset, else its WorldPivotData, else the centre of the box its parts fill (world axes).
 pub(crate) fn model_pivot(document: &Document, model: Ref) -> Affine3A {
 	let Some(instance) = document.dom.get_by_ref(model) else {
 		return Affine3A::IDENTITY;
 	};
-	if let Some(part) = props::reference(instance, "PrimaryPart").and_then(|part| document.dom.get_by_ref(part))
-		&& let Some(cframe) = props::cframe(part, "CFrame")
-	{
+	if let Some((part, cframe)) = props::reference(instance, "PrimaryPart").and_then(|id| primary_part(document, id)) {
 		return cframe * props::cframe(part, "PivotOffset").unwrap_or(Affine3A::IDENTITY);
 	}
 	props::cframe(instance, "WorldPivotData").unwrap_or_else(|| Affine3A::from_translation(parts_box_center(document, model)))
@@ -216,7 +223,7 @@ pub(crate) fn model_pivot(document: &Document, model: Ref) -> Affine3A {
 /// The centre of the world-aligned box the parts under an instance fill (their corners), the origin
 /// without parts.
 fn parts_box_center(document: &Document, referent: Ref) -> Vec3 {
-	let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+	let mut bounds = PartsBox::default();
 	let mut stack = vec![referent];
 	while let Some(current) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(current) else {
@@ -229,13 +236,36 @@ fn parts_box_center(document: &Document, referent: Ref) -> Vec3 {
 		let Some(cframe) = props::cframe(instance, "CFrame") else {
 			continue;
 		};
-		let half = props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)) * 0.5;
+		bounds.add(cframe, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)));
+	}
+	bounds.center()
+}
+
+/// World-aligned part bounds shared with playback's historical model pivots.
+#[derive(Clone, Copy)]
+pub(super) struct PartsBox {
+	low: Vec3,
+	high: Vec3,
+}
+
+impl Default for PartsBox {
+	fn default() -> Self {
+		Self { low: Vec3::splat(f32::INFINITY), high: Vec3::splat(f32::NEG_INFINITY) }
+	}
+}
+
+impl PartsBox {
+	pub(super) fn add(&mut self, cframe: Affine3A, size: Vec3) {
+		let half = size * 0.5;
 		for corner in 0..8 {
 			let sign = Vec3::new(if corner & 1 == 0 { -1.0 } else { 1.0 }, if corner & 2 == 0 { -1.0 } else { 1.0 }, if corner & 4 == 0 { -1.0 } else { 1.0 });
 			let point = cframe.transform_point3(half * sign);
-			low = low.min(point);
-			high = high.max(point);
+			self.low = self.low.min(point);
+			self.high = self.high.max(point);
 		}
 	}
-	if low.x > high.x { Vec3::ZERO } else { (low + high) * 0.5 }
+
+	pub(super) fn center(self) -> Vec3 {
+		if self.low.x > self.high.x { Vec3::ZERO } else { (self.low + self.high) * 0.5 }
+	}
 }

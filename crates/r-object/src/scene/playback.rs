@@ -593,7 +593,7 @@ fn world_spans(document: &Document, parents: &[(Ref, Vec<(f32, Ref)>)], start: f
 	times.dedup();
 	// the parent at `time`: the last one the playback gave at or before it, else the file's
 	let parent_at = |referent: Ref, time: f32| -> Ref {
-		match moved.get(&referent).and_then(|events| events.iter().rev().find(|&&(at, _)| at <= time + 1e-6)) {
+		match moved.get(&referent).and_then(|events| events[..events.partition_point(|(at, _)| *at <= time + 1e-6)].last()) {
 			Some(&(_, parent)) => parent,
 			None => document.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()),
 		}
@@ -799,7 +799,7 @@ pub fn rest_cframe(document: &Document, referent: Ref) -> Option<Affine3A> {
 		if let Some(pivot) = props::cframe(instance, "WorldPivotData") {
 			return Some(pivot);
 		}
-		if let Some(primary) = props::reference(instance, "PrimaryPart").and_then(|part| document.dom.get_by_ref(part)).and_then(|part| props::cframe(part, "CFrame")) {
+		if let Some((_, primary)) = props::reference(instance, "PrimaryPart").and_then(|id| super::beams::primary_part(document, id)) {
 			return Some(primary);
 		}
 		let centers: Vec<Vec3> = descendants(document, referent)
@@ -1816,6 +1816,17 @@ impl Timeline {
 		self.spawn_scale.extend(spawn_scale);
 	}
 
+	/// A corrected mount can change visibility for an interval already stepped. A
+	/// turn at the last stepped frame affects only the next interval.
+	fn same_clocks_before(&self, other: &Self, end: f32) -> bool {
+		if std::ptr::eq(self, other) {
+			return true;
+		}
+		let through = |scales: &[(f32, f32)]| scales.partition_point(|&(at, _)| at < end);
+		let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a[..through(a)] == b[..through(b)];
+		same(&self.time_scale, &other.time_scale) && same(&self.spawn_scale, &other.spawn_scale)
+	}
+
 	fn enabled_at(&self, t: f32) -> bool {
 		if let Some(&(last_t, on)) = self.enabled.last()
 			&& last_t <= t + 1e-6
@@ -2561,6 +2572,10 @@ pub struct Resolved<'a> {
 	/// Every instance reference set (a beam given its attachments after it appeared): (instance,
 	/// property, (time, the instance it names; none for null) in time order).
 	refs: Vec<RefKeys>,
+	ref_by_key: std::collections::HashMap<(Ref, &'static str), usize>,
+	/// Only implicit model pivots need their possible part contributors.
+	birth_boxes: parking_lot::Mutex<std::collections::HashMap<Ref, std::sync::Arc<BirthBox>>>,
+	birth_children: std::sync::OnceLock<std::collections::HashMap<Ref, Vec<Ref>>>,
 	/// Where the file has each of `parents`' instances, and what it has each of `refs`' references name.
 	homes: Vec<Ref>,
 	named: Vec<Ref>,
@@ -2597,12 +2612,40 @@ pub struct Resolved<'a> {
 /// The local player and its stats.
 type ChromePlaces = (Option<Ref>, Vec<Ref>);
 
+struct BirthBox {
+	fixed: super::beams::PartsBox,
+	/// Parts with a varying pose, size or ancestor, and whether to check membership.
+	parts: Vec<(Ref, bool)>,
+}
+
+#[derive(Default)]
 struct Movers {
 	list: Vec<Mover>,
 	at_rest: std::collections::HashMap<Ref, Option<usize>>,
 	/// Exact time-invariant `tracks[index].rest.inverse() * part_rest` for moving parts carried by
 	/// an ancestor track (`tracks[index].referent != part`), captured once on the rest document.
 	part_in_track: std::collections::HashMap<Ref, (usize, Affine3A)>,
+	/// A carried pivot cannot be recovered from today's pose after a large translation.
+	model_rest: std::collections::HashMap<Ref, Affine3A>,
+}
+
+impl Movers {
+	fn add(&mut self, r: &Resolved<'_>, file: &Document, instance: &Instance) {
+		let referent = instance.referent();
+		if props::is_a(instance, "BasePart") {
+			if let Some(index) = r.track_of(file, referent) {
+				self.list.push(Mover::Part(referent, index));
+				if r.tracks[index].referent != referent && let Some(rest) = props::cframe(instance, "CFrame") {
+					self.part_in_track.insert(referent, (index, r.tracks[index].rest.inverse() * rest));
+				}
+			}
+		} else if props::is_a(instance, "Model") && let Some(index) = r.track_of(file, referent) {
+			self.list.push(Mover::Model(referent, index));
+			if r.tracks[index].referent != referent && let Some(rest) = props::cframe(instance, "WorldPivotData") {
+				self.model_rest.insert(referent, rest);
+			}
+		}
+	}
 }
 
 /// Parts and model pivots move before local property overrides. World-keyed attachments follow afterwards.
@@ -2657,6 +2700,8 @@ struct RateBirth {
 /// only across newly-reached grid frames `index..frames.len()`.
 #[derive(Clone)]
 struct RateScan {
+	/// The previous view while a scan travels between resolutions or has no live slot.
+	mask: Option<std::sync::Arc<Timeline>>,
 	/// The Rate spawns before each burst (in the timeline's emits' order) the scan has passed.
 	burst_rates: Vec<u64>,
 	time: f32,
@@ -2675,7 +2720,11 @@ struct RateScan {
 impl RateScan {
 	/// A scan from the grid's first frame.
 	fn new(time: f32, rate: f32, longest: f32) -> Self {
-		Self { burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, deferred: 0.0, on: false, previous: None, stream: 0, live: std::collections::VecDeque::new(), capped: false }
+		Self {
+			mask: None,
+			burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, deferred: 0.0, on: false,
+			previous: None, stream: 0, live: std::collections::VecDeque::new(), capped: false,
+		}
 	}
 
 	/// Steps Rate's accumulator through `frames` from `index` on (the playback's frames through the moment drawn; module
@@ -2779,9 +2828,58 @@ struct EmitterPlace {
 	parent_now: Affine3A,
 	track: Option<usize>,
 	anchor: TrailAnchor,
+	/// Its parent or a local CFrame can differ between births.
+	historical: bool,
 	/// It stays where it is whatever moves (`parent_now` is its own frame): a legacy system with no mount, an emitter
 	/// outside a part or an attachment
 	fixed: bool,
+}
+
+/// Births and the viewer must sample the same mount. With no property or parent
+/// changes keep the ordinary track calculation, including its rounding.
+#[derive(Clone, Copy)]
+struct EmitterFrames<'a> {
+	anchor: &'a TrailAnchor,
+	source: Option<(&'a Document, Ref)>,
+}
+
+impl EmitterFrames<'_> {
+	/// A property override on a tracked attachment can expose the track of a
+	/// supporting part. An unrelated track's first key must not restart this scan.
+	fn changed_from(self, r: &Resolved<'_>, live: &live::Extra) -> f32 {
+		let mut from = match *self.anchor {
+			TrailAnchor::Dynamic { track, .. } | TrailAnchor::Tracked { track, .. } => live.track_from.get(&track).copied().unwrap_or(f32::INFINITY),
+			TrailAnchor::Static { .. } => f32::INFINITY,
+		};
+		let Some((document, emitter)) = self.source else { return from };
+		from = from.min(live.written_from);
+		if live.track_from.is_empty() {
+			return from;
+		}
+		if r.parent_by_ref.contains_key(&emitter) {
+			return from.min(live.motion_from);
+		}
+		for at in r.birth_chain(document, emitter, r.time) {
+			if r.changing_mount(at) || document.dom.get_by_ref(at).is_some_and(|instance| {
+				props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot") && r.birth_primary(document, at, r.time).is_none()
+					&& (r.channel(at, "WorldPivotData").is_some() || props::cframe(instance, "WorldPivotData").is_none())
+			}) {
+				return from.min(live.motion_from);
+			}
+			let track = r.birth_track(at);
+			if let Some(changed) = track.and_then(|track| live.track_from.get(&track)) {
+				from = from.min(*changed);
+			}
+		}
+		from
+	}
+
+	fn sample(self, r: &Resolved<'_>, time: f32) -> Affine3A {
+		if let Some((document, emitter)) = self.source && let Some(frame) = r.birth_frame(document, emitter, time) {
+			return frame;
+		}
+		self.anchor.sample(&r.tracks, time)
+	}
 }
 
 /// How one endpoint of a Trail is anchored over time so [`TrailScan`] keys on exact, time-invariant
@@ -3522,7 +3620,7 @@ impl Playback {
 				}
 			}
 		}
-		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key: _ } = state;
+		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key } = state;
 		for channel in &mut channels {
 			channel.finalize(&grid);
 		}
@@ -3570,6 +3668,9 @@ impl Playback {
 			parents,
 			parent_by_ref,
 			refs,
+			ref_by_key,
+			birth_boxes: Default::default(),
+			birth_children: Default::default(),
 			homes,
 			named,
 			forced,
@@ -3802,13 +3903,13 @@ impl Resolved<'_> {
 	/// frame could draw the emitter's particles (a ball about where it emits as far as they reach),
 	/// else 0, masked into `time_scale` and `spawn_scale` with precomputed [`ScaleCurve`]s. Worked
 	/// out once per grid.
-	fn watched_timeline(&self, referent: Ref, base: &Timeline, emitter: &super::particles::ParticleEmitter, anchor: &TrailAnchor, size_channel: Option<&Channel>) -> Option<std::sync::Arc<Timeline>> {
+	fn watched_timeline(&self, referent: Ref, base: &Timeline, emitter: &super::particles::ParticleEmitter, mount: EmitterFrames<'_>, size_channel: Option<&Channel>) -> Option<std::sync::Arc<Timeline>> {
 		let viewer = &self.playback.viewer;
 		if viewer.is_empty() {
 			return None;
 		}
 		if let Some(live) = &self.live {
-			return Some(self.watched_live(live, referent, base, emitter, anchor, size_channel));
+			return Some(self.watched_live(live, referent, base, emitter, mount, size_channel));
 		}
 		// a legacy effect's systems that share a random stream (Sparkles' stars and their white cores) share
 		// its seed, so the key tells them apart by path
@@ -3819,8 +3920,8 @@ impl Resolved<'_> {
 		let (reach_a, reach_b, reach_c) = reach_terms(emitter);
 		let mut view: Vec<(f32, f32)> = Vec::new();
 		let mut viewer_idx = 0usize;
-		let static_emitter = matches!(anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
-		let static_center = match anchor {
+		let static_emitter = mount.source.is_none() && matches!(mount.anchor, TrailAnchor::Static { .. }) && size_channel.is_none();
+		let static_center = match mount.anchor {
 			TrailAnchor::Static { cframe } => Vec3::from(cframe.translation),
 			_ => Vec3::ZERO,
 		};
@@ -3839,10 +3940,7 @@ impl Resolved<'_> {
 				}
 				last_seen
 			} else {
-				let center = match anchor {
-					TrailAnchor::Static { .. } => static_center,
-					moving => Vec3::from(moving.sample(&self.tracks, frame).translation),
-				};
+				let center = Vec3::from(mount.sample(self, frame).translation);
 				let size = size_channel.and_then(|channel| channel.at_vec3(frame)).unwrap_or(emitter.size);
 				let radius = size.length() * 0.5 + emitter.spawn_spill(size) + reach_a + reach_b + reach_c;
 				if viewer[viewer_idx].sees(center, radius) { 1.0 } else { 0.0 }
@@ -3890,6 +3988,9 @@ impl Resolved<'_> {
 	/// attachment's (relative to its parent), the actions' `set`s and Enabled, and the tweens. What it
 	/// changed comes back to undo.
 	pub fn apply_state(&self, document: &mut Document) -> Result<Undo> {
+		if self.parents.len() > 1 {
+			self.check_parents(document, self.parents.iter().map(|&(child, _)| child))?;
+		}
 		let mut undo = Undo::default();
 		let time = self.time;
 		// motion: parts follow their nearest moving target, moving attachments are placed, and models'
@@ -3901,24 +4002,12 @@ impl Resolved<'_> {
 			let mut first = false;
 			let Movers { list: movers, at_rest, .. } = self.movers.get_or_init(|| {
 				first = true;
-				let mut list = Vec::new();
-				let mut part_in_track = std::collections::HashMap::new();
+				let mut movers = Movers::default();
 				for instance in document.dom.descendants() {
-					let referent = instance.referent();
-					if props::is_a(instance, "BasePart") {
-						if let Some(index) = self.track_of(document, referent) {
-							list.push(Mover::Part(referent, index));
-							if self.tracks[index].referent != referent
-								&& let Some(rest) = props::cframe(instance, "CFrame")
-							{
-								part_in_track.insert(referent, (index, self.tracks[index].rest.inverse() * rest));
-							}
-						}
-					} else if props::is_a(instance, "Model") {
-						list.extend(self.track_of(document, referent).map(|index| Mover::Model(referent, index)));
-					}
+					movers.add(self, document, instance);
 				}
-				Movers { list, at_rest: self.moving.read().clone(), part_in_track }
+				movers.at_rest = self.moving.read().clone();
+				movers
 			});
 			// (a moment moved to with `at` starts from what the walk left, as the walk itself did)
 			if !first {
@@ -4134,7 +4223,7 @@ impl Resolved<'_> {
 	/// What the file has a reference of an instance's name, and what the playback sets it to (time, instance: none for
 	/// null), oldest first; `None` when it never sets it.
 	pub(super) fn reference_steps(&self, referent: Ref, property: &str) -> Option<(Ref, &[(f32, Ref)])> {
-		let index = self.refs.iter().position(|(of, name, _)| *of == referent && *name == property)?;
+		let &index = self.ref_by_key.get(&(referent, property))?;
 		Some((self.named[index], &self.refs[index].2))
 	}
 
@@ -4283,6 +4372,216 @@ impl Resolved<'_> {
 		TrailAnchor::Dynamic { track: index, inv: self.tracks[index].pose(time).inverse(), cframe }
 	}
 
+	/// The applied document holds today's parents. Before a first move use the file's parent,
+	/// including when the emitter itself moved between attachments.
+	fn birth_parent(&self, document: &Document, referent: Ref, time: f32) -> Ref {
+		if let Some(&index) = self.parent_by_ref.get(&referent) {
+			let changes = &self.parents[index].1;
+			let end = changes.partition_point(|(at, _)| *at <= time + 1e-6);
+			return changes[..end].last().map_or(self.homes[index], |&(_, parent)| parent);
+		}
+		document.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent())
+	}
+
+	/// Two individually legal parent writes can close a loop. Check the final
+	/// links together before applying them, without walking unrelated subtrees.
+	fn check_parents(&self, document: &Document, children: impl Iterator<Item = Ref>) -> Result<()> {
+		// Once a walk reaches a root, a later walk can stop as soon as it joins it.
+		let mut visited = std::collections::HashMap::new();
+		for (walk, mut current) in children.enumerate() {
+			while current.is_some() {
+				if let Some(previous) = visited.insert(current, walk) {
+					if previous == walk {
+						bail!("playback: cyclic parent assignment at {}", self.time);
+					}
+					break;
+				}
+				current = self.birth_parent(document, current, self.time);
+			}
+		}
+		Ok(())
+	}
+
+	fn changing_mount(&self, at: Ref) -> bool {
+		self.parent_by_ref.contains_key(&at) || self.ref_by_key.contains_key(&(at, "PrimaryPart"))
+	}
+
+	/// Use the file's mover assignment. The drawn parent may have changed.
+	fn birth_track(&self, at: Ref) -> Option<usize> {
+		self.track_by_ref.get(&at).copied()
+			.or_else(|| self.moving_base.get(&at).copied().flatten())
+			.or_else(|| self.movers.get()?.at_rest.get(&at).copied().flatten())
+	}
+
+	fn birth_primary(&self, document: &Document, model: Ref, time: f32) -> Option<Ref> {
+		let primary = match self.reference_steps(model, "PrimaryPart") {
+			Some((initial, changes)) => {
+				let end = changes.partition_point(|(at, _)| *at <= time + 1e-6);
+				changes[..end].last().map_or(initial, |&(_, part)| part)
+			}
+			None => props::reference(document.dom.get_by_ref(model)?, "PrimaryPart")?,
+		};
+		super::beams::primary_part(document, primary).map(|_| primary)
+	}
+
+	/// A property value takes precedence over Motion. Before the first set, use
+	/// the file value, never a later override in the posed document.
+	fn birth_pose(&self, document: &Document, at: Ref, property: &str, time: f32) -> Option<Affine3A> {
+		let instance = document.dom.get_by_ref(at)?;
+		let channel = self.channel(at, property);
+		let frame = |value| match value {
+			Variant::CFrame(frame) | Variant::OptionalCFrame(Some(frame)) => Some(props::to_affine(&frame)),
+			_ => None,
+		};
+		if let Some(channel) = channel
+			&& let Some(value) = live::channel_value(document, channel, time, props::get(instance, property)).ok()?
+		{
+			return frame(value);
+		}
+		if property == "CFrame" {
+			if let Some(&index) = self.track_by_ref.get(&at) {
+				return Some(self.tracks[index].pose(time));
+			}
+			if let Some(&(index, local)) = self.movers.get().and_then(|movers| movers.part_in_track.get(&at)) {
+				return Some(self.tracks[index].pose(time) * local);
+			}
+		}
+		let initial = match channel {
+			Some(channel) => frame(channel.primary_variant(channel.initial.as_ref()?, None).ok()?)?,
+			None => props::cframe(instance, property)?,
+		};
+		if property == "WorldPivotData" && let Some(index) = self.birth_track(at) {
+			let track = &self.tracks[index];
+			return Some(if track.referent == at {
+				track.pose(time)
+			} else {
+				track.delta(time) * *self.movers.get()?.model_rest.get(&at)?
+			});
+		}
+		Some(initial)
+	}
+
+	/// Visit the union of possible children once per implicit pivot. Include
+	/// moved-out parts too. The union can contain cycles even in a valid clip.
+	fn birth_box(&self, document: &Document, model: Ref) -> BirthBox {
+		let children = self.birth_children.get_or_init(|| {
+			let mut children = std::collections::HashMap::<Ref, Vec<Ref>>::new();
+			for ((child, changes), &home) in self.parents.iter().zip(&self.homes) {
+				for parent in std::iter::once(home).chain(changes.iter().map(|&(_, parent)| parent)) {
+					children.entry(parent).or_default().push(*child);
+				}
+			}
+			children
+		});
+		let mut bounds = BirthBox { fixed: Default::default(), parts: Vec::new() };
+		let mut seen = std::collections::HashSet::new();
+		let mut stack = vec![(model, false)];
+		while let Some((at, moved)) = stack.pop() {
+			if !seen.insert(at) {
+				continue;
+			}
+			let Some(instance) = document.dom.get_by_ref(at) else { continue };
+			let moved = moved || (at != model && self.parent_by_ref.contains_key(&at));
+			stack.extend(instance.children().iter().map(|&child| (child, moved)));
+			if let Some(extra) = children.get(&at) {
+				stack.extend(extra.iter().map(|&child| (child, true)));
+			}
+			if !props::is_a(instance, "BasePart") {
+				continue;
+			}
+			if moved || self.birth_track(at).is_some() || self.channel(at, "CFrame").is_some() || self.channel(at, "Size").is_some() {
+				bounds.parts.push((at, moved));
+			} else if let Some(frame) = props::cframe(instance, "CFrame") {
+				bounds.fixed.add(frame, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0)));
+			}
+		}
+		bounds
+	}
+
+	fn birth_bounds(&self, document: &Document, model: Ref) -> std::sync::Arc<BirthBox> {
+		self.birth_boxes.lock().entry(model).or_insert_with(|| std::sync::Arc::new(self.birth_box(document, model))).clone()
+	}
+
+	fn birth_box_center(&self, document: &Document, model: Ref, time: f32) -> Affine3A {
+		let cached = self.birth_bounds(document, model);
+		let mut bounds = cached.fixed;
+		for &(part, moved) in &cached.parts {
+			if moved {
+				let parents = std::iter::successors(Some(part), |&at| {
+					let parent = self.birth_parent(document, at, time);
+					parent.is_some().then_some(parent)
+				});
+				if !parents.take(4096).any(|at| at == model) {
+					continue;
+				}
+			}
+			let Some(frame) = self.birth_pose(document, part, "CFrame", time) else { continue };
+			let default = Vec3::new(4.0, 1.0, 2.0);
+			let size = match self.channel(part, "Size") {
+				Some(channel) => channel.at_vec3(time).or_else(|| {
+					let Variant::Vector3(v) = channel.primary_variant(channel.initial.as_ref()?, None).ok()? else { return None };
+					Some(Vec3::new(v.x, v.y, v.z))
+				}).unwrap_or(default),
+				None => document.dom.get_by_ref(part).map_or(default, |instance| props::vec3(instance, "Size", default)),
+			};
+			bounds.add(frame, size);
+		}
+		Affine3A::from_translation(bounds.center())
+	}
+
+	/// Follow the spatial ancestry through non-spatial containers as beams::parent_frame does. Bound the walk
+	/// even for a cyclic parent assignment at a frame the caller skipped.
+	fn birth_chain<'a>(&'a self, document: &'a Document, emitter: Ref, time: f32) -> impl Iterator<Item = Ref> + 'a {
+		let parent = self.birth_parent(document, emitter, time);
+		std::iter::successors(Some(parent), move |&current| {
+			let instance = document.dom.get_by_ref(current)?;
+			if props::is_a(instance, "BasePart") || props::is_a(instance, "WorldRoot") {
+				return None;
+			}
+			if props::is_a(instance, "Model") {
+				return self.birth_primary(document, current, time);
+			}
+			let next = self.birth_parent(document, current, time);
+			next.is_some().then_some(next)
+		}).take(4096)
+	}
+
+	/// A property channel overrides Motion only once it has a value. A part's CFrame is
+	/// absolute, an attachment's is local, and an attachment's Motion is already in world space.
+	fn birth_frame(&self, document: &Document, emitter: Ref, time: f32) -> Option<Affine3A> {
+		let mut offset = Affine3A::IDENTITY;
+		let mut chain = self.birth_chain(document, emitter, time).peekable();
+		while let Some(current) = chain.next() {
+			let instance = document.dom.get_by_ref(current)?;
+			if instance.class == "Terrain" || props::is_a(instance, "WorldRoot") {
+				return Some(offset);
+			}
+			let attached = props::is_a(instance, "Attachment");
+			if !attached && !props::is_a(instance, "BasePart") {
+				if !props::is_a(instance, "Model") {
+					if self.birth_parent(document, current, time).is_none() {
+						return Some(offset);
+					}
+					continue;
+				}
+				if let Some(&primary) = chain.peek() {
+					let pivot = self.birth_pose(document, primary, "PivotOffset", time).unwrap_or(Affine3A::IDENTITY);
+					offset = pivot * offset;
+					continue;
+				}
+				let pivot = self.birth_pose(document, current, "WorldPivotData", time)
+					.unwrap_or_else(|| self.birth_box_center(document, current, time));
+				return Some(pivot * offset);
+			}
+			let frame = self.birth_pose(document, current, "CFrame", time).unwrap_or(Affine3A::IDENTITY);
+			offset = frame * offset;
+			if !attached || (self.track_by_ref.contains_key(&current) && self.changed_value(current, "CFrame", time).is_none()) {
+				return Some(offset);
+			}
+		}
+		None
+	}
+
 	/// Where an emitter emits from at the moment drawn ([`EmitterPlace`]); None where its part has no frame.
 	fn emitter_place(&self, document: &Document, emitter: &super::particles::ParticleEmitter, referent: Ref) -> Option<EmitterPlace> {
 		// a legacy effect's system follows its mount (an Explosion's stays where it went off)
@@ -4301,7 +4600,22 @@ impl Resolved<'_> {
 		};
 		let track = if fixed { None } else { self.track_of(document, parent) };
 		let anchor = self.emitter_anchor(track, parent_now, self.time);
-		Some(EmitterPlace { parent, parent_now, track, anchor, fixed })
+		let historical = emitter.mount.is_none() && !fixed
+			&& (self.parent_by_ref.contains_key(&referent)
+				|| self.birth_chain(document, referent, self.time).any(|at| {
+					self.channel(at, "CFrame").is_some() || self.changing_mount(at)
+						|| self.channel(at, "WorldPivotData").is_some()
+						|| document.dom.get_by_ref(at).is_some_and(|instance| {
+							props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot")
+								&& match self.birth_primary(document, at, self.time) {
+									Some(part) => self.birth_track(part).is_some() || track.is_some() || self.channel(part, "PivotOffset").is_some(),
+									None => self.movers.get().is_some_and(|movers| movers.model_rest.contains_key(&at))
+										|| (props::cframe(instance, "WorldPivotData").is_none()
+											&& (!self.parents.is_empty() || !self.tracks.is_empty() || !self.channels.is_empty())),
+								}
+						})
+				}));
+		Some(EmitterPlace { parent, parent_now, track, anchor, historical, fixed })
 	}
 
 	/// One emitter's particles at the moment drawn ([`Resolved::apply_history_timed`]), and the substeps its Rate's
@@ -4323,10 +4637,11 @@ impl Resolved<'_> {
 			}
 		}
 		let base_timeline = self.timelines.get(&referent).unwrap_or(&empty_timeline);
-		let Some(EmitterPlace { parent, parent_now, track, anchor, fixed }) = self.emitter_place(document, emitter, referent) else {
+		let Some(EmitterPlace { parent, parent_now, track, anchor, historical, fixed }) = self.emitter_place(document, emitter, referent) else {
 			return 0;
 		};
-		let frame_at = |t: f32| anchor.sample(&self.tracks, t);
+		let mount = EmitterFrames { anchor: &anchor, source: historical.then_some((document, referent)) };
+		let frame_at = |t: f32| mount.sample(self, t);
 		// LockedToPart particles stay behind once physics moves the part (Motion::physics_from)
 		let physics = track.and_then(|index| self.tracks[index].physics_from).filter(|&from| emitter.locked_to_part && time > from);
 		let follow_of = |born: f32| physics.map(|from| frame_at(born.max(from)));
@@ -4342,12 +4657,17 @@ impl Resolved<'_> {
 			Some(kept) if !self.playback.viewer.is_empty() => {
 				let live = self.live.as_deref().expect("a kept emitter is a live scene's");
 				let version = live.version(referent);
-				let key = live::view_key(self, emitter, &anchor, size_channel);
+				let key = live::view_key(self, emitter, mount, size_channel);
 				// (one that left the scene and came back goes on from the scan it left: [`live_emitters::LiveEmitters::align`])
 				let view = kept.view.get_or_insert_with(|| live.views.lock().remove(&(referent, emitter.seed, path_key(&emitter.path))).unwrap_or_else(live::ViewScan::new));
-				Some(view.advance(self, live, || base_timeline, emitter, &anchor, size_channel, Some(key), version))
+				let (timeline, revised) = view.advance(self, live, || base_timeline, emitter, mount, size_channel, Some(key), version);
+				if revised {
+					kept.rate = None;
+					self.scans.lock().remove(&(referent, emitter.seed, path_key(&emitter.path)));
+				}
+				Some(timeline)
 			}
-			_ => self.watched_timeline(referent, base_timeline, emitter, &anchor, size_channel),
+			_ => self.watched_timeline(referent, base_timeline, emitter, mount, size_channel),
 		};
 		let timeline = watched_tl.as_deref().unwrap_or(base_timeline);
 		let start = -self.playback.prewarm;
@@ -4360,7 +4680,7 @@ impl Resolved<'_> {
 		let mut birth_frames: Vec<f32> = Vec::new();
 		let mut birth_poses: Vec<[Affine3A; 3]> = Vec::new();
 		let keeping = kept.is_some();
-		let keeping_dynamic = keeping && matches!(anchor, TrailAnchor::Dynamic { .. });
+		let keeping_dynamic = keeping && !historical && matches!(anchor, TrailAnchor::Dynamic { .. });
 		let sample_birth = |at: f32| -> (Affine3A, Vec3, Option<[Affine3A; 3]>) {
 			if keeping_dynamic && let TrailAnchor::Dynamic { track, inv, cframe } = anchor {
 				let p0 = self.tracks[track].pose(at);
@@ -4440,6 +4760,7 @@ impl Resolved<'_> {
 				};
 				scan.filter(|scan| {
 					!scan.capped
+						&& scan.mask.as_ref().is_none_or(|old| old.same_clocks_before(timeline, scan.time))
 						&& scan.time <= time
 						&& scan.rate.to_bits() == emitter.rate.to_bits()
 						&& scan.longest.to_bits() == longest.to_bits()
@@ -4496,6 +4817,7 @@ impl Resolved<'_> {
 			}
 			if monotonic {
 				(scan.time, scan.rate, scan.longest) = (time, emitter.rate, longest);
+				scan.mask = if kept.is_none() { watched_tl.clone() } else { None };
 				match kept.as_deref_mut() {
 					Some(kept) => kept.rate = Some(scan),
 					None => {
@@ -4523,6 +4845,7 @@ impl Resolved<'_> {
 				fixed,
 				track,
 				anchor,
+				historical,
 				chain: live_emitters::place_chain(document, parent, track.map(|index| self.tracks[index].referent)),
 				size_index,
 				version: self.live.as_deref().map_or(0, |live| live.version(referent)),
@@ -6570,6 +6893,599 @@ mod tests {
 		assert!(Playback { actions: vec![mode], ..Default::default() }.resolve(&document).is_err());
 		let short = Action { cframe: Some(vec![1.0, 2.0, 3.0]), ..burst(0.1, corners[0]) };
 		assert!(Playback { actions: vec![short], ..Default::default() }.resolve(&document).is_err());
+	}
+
+	#[test]
+	fn particle_births_cross_folders_during_a_reversing_tween() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let folder = model.child(arm, InstanceBuilder::new("Folder").with_name("Holder"));
+		let tip = model.child(folder, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(2.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let frames: Vec<_> = (0..=9).map(|i| i as f32 * 0.01).collect();
+		let playback = Playback {
+			actions: frames[1..].iter().map(|&at| Action {
+				at, target: "Fx.Arm.Holder.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default()
+			}).collect(),
+			frames: Some(frames),
+			tweens: vec![Tween {
+				at: 0.01, target: "Fx.Arm".into(), property: "CFrame".into(), to: Some(cframe_json(pose(8.0))),
+				duration: 0.02, easing: Some("Linear".into()), repeat_count: 1, reverses: true, ..Default::default()
+			}],
+			..Default::default()
+		};
+		let resolved = playback.resolve_at(&document, 0.09).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		let births = scene.particles[0].births.as_ref().unwrap();
+		let xs = births.iter().map(|b| b.cframe.translation.x.round() as i32).collect::<Vec<_>>();
+		assert_eq!(xs, [6, 10, 6, 2, 6, 10, 6, 2, 2]);
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn particle_births_use_the_parent_and_local_frame_at_each_step() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::NumberRange;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		model.part(&PartSpec { name: "Other".into(), cframe: pose(100.0), ..Default::default() });
+		let tip = model.child(arm, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(2.0))));
+		let end = model.child(tip, InstanceBuilder::new("Attachment").with_name("End").with_property("CFrame", cframe(pose(1.0))));
+		model.child(end, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 125.0f32)
+			.with_property("Lifetime", NumberRange::new(0.1, 0.1)).with_property("LockedToPart", false));
+		let mut document = model.into_document();
+		let eye = Affine3A::from_translation(Vec3::Z * 500.0);
+		let mut playback = Playback {
+			frames: Some(vec![0.0]),
+			viewer: vec![ViewerKey { at: 0.0, cframe: transform_cframe(&eye), fov: 90.0, aspect: 1.0 }],
+			..Default::default()
+		};
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.0, true, true).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		live.resolved().apply_history(&document, &mut scene);
+		let mut kept = 0;
+		let mut forgotten = 0;
+		for i in 1..=256 {
+			let time = i as f32 / 100.0;
+			playback.frames.as_mut().unwrap().push(time);
+			let write = |target: &str, x| Action { at: time, target: target.into(), set: [("CFrame".into(), cframe_json(pose(x)))].into(), ..Default::default() };
+			if i == 3 {
+				playback.actions.push(write("Fx.Arm.Tip", 9.0));
+				playback.actions.push(write("Fx.Arm.Tip", 4.0));
+			}
+			if i == 5 || i == 9 {
+				let parent = if i == 5 { "Fx.Other" } else { "Fx.Arm" };
+				playback.actions.push(Action { at: time, target: "Fx.Arm.Tip".into(), parent: Some(parent.into()), ..Default::default() });
+			}
+			if i == 12 {
+				// A correction for the previous frame arrives with a return to the
+				// same offset. Comparing the two drawn attachment poses misses it.
+				playback.actions.push(Action { at: 0.11, ..write("Fx.Arm.Tip", 7.0) });
+				playback.actions.push(write("Fx.Arm.Tip", 4.0));
+			}
+			if i >= 2 {
+				playback.actions.push(write("Fx.Arm", i as f32));
+			}
+			overlay.switch_to_file(&mut document);
+			let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			kept += live.resolved().apply_history_timed(&document, &mut scene).emitters_kept;
+			let births = scene.particles[0].births.as_ref().unwrap();
+			assert!(!births.is_empty());
+			for birth in births.iter() {
+				let step = (birth.born * 100.0).round() as i32;
+				let base = match step {
+					1 => 0.0,
+					5..=8 => 100.0,
+					_ => step as f32,
+				};
+				let expected = base + match step {
+					1 | 2 => 3.0,
+					11 if i >= 12 => 8.0,
+					_ => 5.0,
+				};
+				assert_eq!(birth.cframe.translation.x, expected, "at {i}, born at {step}");
+				assert_eq!(birth.velocity, Vec3::ZERO);
+			}
+			for index in 0..live.channel_count() {
+				forgotten += live.forget_channel_mode(index, time, true);
+			}
+		}
+		assert!(kept > 240 && forgotten > 220, "{kept} kept, {forgotten} forgotten");
+		assert!(live.held()[1] < 32);
+	}
+
+	#[test]
+	fn model_births_follow_primary_switches_and_pivot_fallbacks() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let mut model = ModelBuilder::new("Fx");
+		let a = model.part(&PartSpec { name: "A".into(), cframe: pose(3.0), ..Default::default() });
+		let b = model.part(&PartSpec { name: "B".into(), cframe: pose(30.0), ..Default::default() });
+		model.set(model.model, "PrimaryPart", Variant::Ref(a));
+		model.set(model.model, "WorldPivotData", Variant::OptionalCFrame(Some(cframe(pose(70.0)))));
+		model.set(a, "PivotOffset", cframe(pose(2.0)));
+		model.set(b, "PivotOffset", cframe(pose(4.0)));
+		let folder = model.child(model.model, InstanceBuilder::new("Folder").with_name("Holder"));
+		let tip = model.child(folder, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(1.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let burst = |at| Action { at, target: "Fx.Holder.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() };
+		let primary = |at, path: &str| Action {
+			at, target: "Fx".into(), set: [("PrimaryPart".into(), serde_json::json!(path))].into(), ..Default::default()
+		};
+		let playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06]),
+			actions: vec![
+				burst(0.01),
+				primary(0.02, ""), burst(0.02), primary(0.02, "Fx.B"),
+				primary(0.03, "nil"), burst(0.03),
+				Action { at: 0.04, target: "Fx".into(), set: [("WorldPivotData".into(), cframe_json(pose(80.0)))].into(), ..Default::default() },
+				burst(0.04),
+				Action { at: 0.05, target: "Fx.A".into(), set: [("CFrame".into(), cframe_json(pose(8.0))), ("PivotOffset".into(), cframe_json(pose(3.0)))].into(), ..Default::default() },
+				primary(0.05, "Fx.A"), burst(0.05),
+				// A back link to the mounting attachment isn't a part.
+				primary(0.06, "Fx.Holder.Tip"), burst(0.06),
+			],
+			..Default::default()
+		};
+		for (time, count) in [(0.06, 6), (0.03, 3), (0.05, 5)] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			let expected = [6.0, 35.0, 71.0, 81.0, 12.0, 81.0];
+			let dust = &scene.particles[0];
+			assert_eq!(dust.cframe.translation.x, expected[count - 1]);
+			let xs = dust.births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x).collect::<Vec<_>>();
+			assert_eq!(xs, &expected[..count]);
+			undo.restore(&mut document);
+		}
+	}
+
+	#[test]
+	fn clearing_a_primary_uses_the_parts_inside_at_birth() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let mut model = ModelBuilder::new("Fx");
+		let a = model.part(&PartSpec { name: "A".into(), size: Vec3::splat(2.0), ..Default::default() });
+		let b = model.part(&PartSpec { name: "B".into(), cframe: pose(10.0), size: Vec3::splat(2.0), ..Default::default() });
+		let group = model.child(model.model, InstanceBuilder::new("Folder").with_name("Group"));
+		model.dom.transfer_within(b, group);
+		model.set(model.model, "PrimaryPart", Variant::Ref(a));
+		let tip = model.child(model.model, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(1.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let burst = |at| Action { at, target: "Fx.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() };
+		let playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02, 0.03, 0.04]),
+			actions: vec![
+				burst(0.01),
+				Action { at: 0.02, target: "Fx".into(), set: [("PrimaryPart".into(), serde_json::Value::Null)].into(), ..Default::default() },
+				burst(0.02),
+				Action {
+					at: 0.03, target: "Fx.Group.B".into(),
+					set: [("Size".into(), serde_json::json!([6.0, 2.0, 2.0])), ("CFrame".into(), cframe_json(pose(20.0)))].into(),
+					..Default::default()
+				},
+				burst(0.03),
+				Action { at: 0.04, target: "Fx.Group".into(), parent: Some(String::new()), ..Default::default() },
+				burst(0.04),
+			],
+			..Default::default()
+		};
+		let resolved = playback.resolve_at(&document, 0.04).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		let xs = scene.particles[0].births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x).collect::<Vec<_>>();
+		// Bounds at the two middle steps are [-1, 11] and [-1, 23].
+		assert_eq!(xs, [1.0, 6.0, 12.0, 1.0]);
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn a_former_primary_follows_late_keys_on_its_ancestor() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let key = |at, x| MotionKey { at, cframe: transform_cframe(&pose(x)).to_vec(), ..Default::default() };
+		let mut model = ModelBuilder::new("Fx");
+		let carrier = model.child(model.model, InstanceBuilder::new("Model").with_name("Carrier")
+			.with_property("WorldPivotData", Variant::OptionalCFrame(Some(cframe(pose(0.0))))));
+		let a = model.part(&PartSpec { name: "A".into(), cframe: pose(3.0), ..Default::default() });
+		model.dom.transfer_within(a, carrier);
+		model.part(&PartSpec { name: "B".into(), cframe: pose(50.0), ..Default::default() });
+		model.set(model.model, "PrimaryPart", Variant::Ref(a));
+		let tip = model.child(model.model, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(1.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let burst = |at| Action { at, target: "Fx.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() };
+		let mut playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02, 0.03]),
+			actions: vec![burst(0.01), burst(0.02), Action {
+				at: 0.03, target: "Fx".into(), set: [("PrimaryPart".into(), serde_json::json!("Fx.B"))].into(), ..Default::default()
+			}, burst(0.03)],
+			motion: vec![Motion { target: "Fx.Carrier".into(), keys: vec![key(0.0, 0.0), key(0.01, 10.0)], ..Default::default() }],
+			..Default::default()
+		};
+		let read = |r: &Resolved<'_>, document: &Document| {
+			let mut scene = crate::scene::extract::extract(document);
+			let stats = r.apply_history_timed(document, &mut scene);
+			let xs = scene.particles[0].births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x.round() as i32).collect::<Vec<_>>();
+			(xs, stats.emitters_kept)
+		};
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.03, true, true).unwrap();
+		assert_eq!(read(live.resolved(), &document).0, [14, 14, 51]);
+		assert!(live.motion_floor(0, 0.03) < 0.01);
+		assert_eq!(live.forget_motion_mode(0, 0, 0.03, true), 0);
+		playback.frames.as_mut().unwrap().push(0.04);
+		playback.motion[0].keys.push(key(0.04, 40.0));
+		overlay.switch_to_file(&mut document);
+		let grown = live.grow(&playback, &document, &[], &[], &[0]).unwrap();
+		assert_eq!(grown.anew, None);
+		let fresh = playback.resolve_at(&document, 0.04).unwrap();
+		let undo = fresh.apply_state(&mut document).unwrap();
+		assert_eq!(read(&fresh, &document).0, [14, 24, 51]);
+		undo.restore(&mut document);
+		overlay.switch_to_applied(&mut document);
+		live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+		assert_eq!(read(live.resolved(), &document), (vec![14, 24, 51], 1));
+	}
+
+	#[test]
+	fn a_primary_correction_revises_the_view_even_when_the_pose_returns() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		for fast in [false, true] {
+			let mut model = ModelBuilder::new("Fx");
+			let a = model.part(&PartSpec { name: "A".into(), ..Default::default() });
+			model.part(&PartSpec { name: "B".into(), cframe: Affine3A::from_translation(Vec3::X * 1000.0), ..Default::default() });
+			model.set(model.model, "PrimaryPart", Variant::Ref(a));
+			let tip = model.child(model.model, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(Affine3A::IDENTITY)));
+			model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 125.0f32));
+			let mut document = model.into_document();
+			let eye = Affine3A::from_translation(Vec3::Z * 10.0);
+			let primary = |at, path: &str| Action {
+				at, target: "Fx".into(), set: [("PrimaryPart".into(), serde_json::json!(path))].into(), ..Default::default()
+			};
+			let mut playback = Playback {
+				frames: Some(vec![0.0, 0.01, 0.02]),
+				viewer: vec![ViewerKey { at: 0.0, cframe: transform_cframe(&eye), fov: 70.0, aspect: 1.0 }],
+				actions: vec![primary(0.01, "Fx.A")],
+				..Default::default()
+			};
+			let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.02, true, fast).unwrap();
+			let read = |r: &Resolved<'_>, document: &Document| {
+				let mut scene = crate::scene::extract::extract(document);
+				r.apply_history(document, &mut scene);
+				scene.particles[0].births.as_ref().unwrap().iter().map(|b| (b.born * 100.0).round() as i32).collect::<Vec<_>>()
+			};
+			assert_eq!(read(live.resolved(), &document), [1, 2]);
+			playback.frames.as_mut().unwrap().push(0.03);
+			playback.actions.extend([primary(0.02, "Fx.B"), primary(0.03, "Fx.A")]);
+			overlay.switch_to_file(&mut document);
+			let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			// Only the first and third steps advanced the particle clock.
+			assert_eq!(read(live.resolved(), &document), [1, 2]);
+		}
+	}
+
+	#[test]
+	fn carried_model_births_keep_the_file_pivot_without_primary_swaps() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let turn = Affine3A::from_mat3_translation(glam::Mat3::from_cols(Vec3::Y, Vec3::NEG_X, Vec3::Z), Vec3::new(10.0, 0.0, 0.0));
+		let key = |at, frame| MotionKey { at, cframe: transform_cframe(&frame).to_vec(), ..Default::default() };
+		for primary in [false, true] {
+			let mut model = ModelBuilder::new("Fx");
+			model.set(model.model, "WorldPivotData", Variant::OptionalCFrame(Some(cframe(Affine3A::IDENTITY))));
+			let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig")
+				.with_property("WorldPivotData", Variant::OptionalCFrame(Some(cframe(pose(3.0))))));
+			let arm = model.part(&PartSpec { name: "Arm".into(), cframe: pose(5.0), ..Default::default() });
+			model.dom.transfer_within(arm, rig);
+			model.set(arm, "PivotOffset", cframe(pose(2.0)));
+			let tip = model.child(rig, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(1.0))));
+			model.set(rig, "PrimaryPart", Variant::Ref(if primary { arm } else { tip }));
+			model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+			let mut document = model.into_document();
+			let playback = Playback {
+				frames: Some(vec![0.0, 0.01, 0.02]),
+				actions: vec![
+					Action { at: 0.01, target: "Fx.Rig.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() },
+				],
+				motion: vec![Motion { target: "Fx".into(), keys: vec![key(0.01, turn), key(0.02, pose(9e9))], ..Default::default() }],
+				..Default::default()
+			};
+			let check = |r: &Resolved<'_>, document: &Document| {
+				let mut scene = crate::scene::extract::extract(document);
+				r.apply_history(document, &mut scene);
+				let births = scene.particles[0].births.as_ref().unwrap();
+				assert_eq!(births.len(), 1);
+				let expected = Vec3::new(10.0, if primary { 8.0 } else { 4.0 }, 0.0);
+				assert!(Vec3::from(births[0].cframe.translation).distance(expected) < 1e-4);
+			};
+			let fresh = playback.resolve_at(&document, 0.02).unwrap();
+			let undo = fresh.apply_state(&mut document).unwrap();
+			check(&fresh, &document);
+			undo.restore(&mut document);
+			let (live, _) = LiveState::new_in_place(&playback, &mut document, 0.02, true, true).unwrap();
+			check(live.resolved(), &document);
+		}
+	}
+
+	#[test]
+	fn a_non_part_cannot_supply_a_motion_rest_frame() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let root = model.model;
+		let tip = model.child(root, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y))));
+		model.set(root, "PrimaryPart", Variant::Ref(tip));
+		model.part(&PartSpec { name: "Body".into(), cframe: Affine3A::from_translation(Vec3::X), ..Default::default() });
+		let document = model.into_document();
+		assert_eq!(Vec3::from(rest_cframe(&document, root).unwrap().translation), Vec3::X);
+	}
+
+	#[test]
+	fn cyclic_mount_parents_are_rejected_before_application() {
+		use crate::scene::build::ModelBuilder;
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let root = model.model;
+		let a = model.child(root, InstanceBuilder::new("Folder").with_name("A"));
+		let b = model.child(root, InstanceBuilder::new("Folder").with_name("B"));
+		let mut document = model.into_document();
+		let link = |child: &str, parent: &str| Action { at: 0.01, target: child.into(), parent: Some(parent.into()), ..Default::default() };
+		let mut playback = Playback {
+			frames: Some(vec![0.0, 0.01]),
+			actions: vec![link("Fx.A", "Fx.B"), link("Fx.B", "Fx.A")],
+			..Default::default()
+		};
+		let resolved = playback.resolve_at(&document, 0.01).unwrap();
+		assert!(resolved.apply_state(&mut document).is_err());
+		assert_eq!(document.dom.get_by_ref(a).unwrap().parent(), root);
+		assert_eq!(document.dom.get_by_ref(b).unwrap().parent(), root);
+		let start = Playback { frames: Some(vec![0.0]), ..Default::default() };
+		let (mut live, mut overlay) = LiveState::new_in_place(&start, &mut document, 0.0, true, true).unwrap();
+		overlay.switch_to_file(&mut document);
+		let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+		assert_eq!(grown.anew, None);
+		overlay.switch_to_applied(&mut document);
+		assert!(live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).is_err());
+		assert_eq!(document.dom.get_by_ref(a).unwrap().parent(), root);
+		assert_eq!(document.dom.get_by_ref(b).unwrap().parent(), root);
+
+		// The last write on the same step breaks the cycle.
+		playback.actions.push(link("Fx.B", "Fx"));
+		let resolved = playback.resolve_at(&document, 0.01).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		assert_eq!(document.dom.get_by_ref(a).unwrap().parent(), b);
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn model_mount_births_use_the_primary_at_the_step() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::{InstanceBuilder, ustr};
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), cframe: pose(3.0), ..Default::default() });
+		model.dom.get_by_ref_mut(model.model).unwrap().properties.insert(ustr("PrimaryPart"), Variant::Ref(arm));
+		model.dom.get_by_ref_mut(arm).unwrap().properties.insert(ustr("PivotOffset"), Variant::CFrame(cframe(pose(2.0))));
+		let tip = model.child(model.model, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(1.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let burst = |at| Action { at, target: "Fx.Tip.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default() };
+		let playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02]),
+			actions: vec![burst(0.01), Action {
+				at: 0.02, target: "Fx.Arm".into(),
+				set: [("CFrame".into(), cframe_json(pose(30.0))), ("PivotOffset".into(), cframe_json(pose(4.0)))].into(),
+				..Default::default()
+			}, burst(0.02)],
+			..Default::default()
+		};
+		let resolved = playback.resolve_at(&document, 0.02).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		let dust = &scene.particles[0];
+		assert_eq!(dust.cframe.translation.x, 35.0);
+		let xs = dust.births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x).collect::<Vec<_>>();
+		assert_eq!(xs, [6.0, 35.0]);
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn moving_a_mount_off_camera_does_not_hide_earlier_rate_births() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		model.child(arm, InstanceBuilder::new("ParticleEmitter").with_property("Rate", 125.0f32));
+		let mut document = model.into_document();
+		let eye = Affine3A::from_translation(Vec3::Z * 10.0);
+		let away = Affine3A::from_translation(Vec3::X * 1000.0);
+		let playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02, 0.03]),
+			viewer: vec![ViewerKey { at: 0.0, cframe: transform_cframe(&eye), fov: 70.0, aspect: 1.0 }],
+			actions: vec![Action { at: 0.02, target: "Fx.Arm".into(), set: [("CFrame".into(), cframe_json(away))].into(), ..Default::default() }],
+			..Default::default()
+		};
+		let resolved = playback.resolve_at(&document, 0.03).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = crate::scene::extract::extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		let births = scene.particles[0].births.as_ref().unwrap();
+		assert_eq!(births.len(), 1);
+		assert_eq!(births[0].cframe.translation.x, 0.0);
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn a_corrected_mount_revises_particle_clocks_and_rate_births() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		for (fast, absent) in [(false, false), (true, false), (false, true), (true, true)] {
+			let mut model = ModelBuilder::new("Fx");
+			let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+			model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 125.0f32));
+			let mut document = model.into_document();
+			let eye = Affine3A::from_translation(Vec3::Z * 10.0);
+			let write = |at, x| Action {
+				at, target: "Fx.Arm".into(),
+				set: [("CFrame".into(), cframe_json(Affine3A::from_translation(Vec3::X * x)))].into(),
+				..Default::default()
+			};
+			let mut playback = Playback {
+				frames: Some(vec![0.0, 0.01, 0.02]),
+				viewer: vec![ViewerKey { at: 0.0, cframe: transform_cframe(&eye), fov: 70.0, aspect: 1.0 }],
+				actions: vec![write(0.0, 0.0), Action {
+					at: 0.02, target: "Fx.Arm.Dust".into(), emit: Some(Emit::Count(1)), ..Default::default()
+				}],
+				..Default::default()
+			};
+			let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.02, true, fast).unwrap();
+			let read = |r: &Resolved<'_>, document: &Document| {
+				let mut scene = crate::scene::extract::extract(document);
+				r.apply_history(document, &mut scene);
+				let dust = &scene.particles[0];
+				dust.births.as_ref().unwrap().iter().map(|b| (b.stream, b.born, b.spawned, b.cframe.translation.x)).collect::<Vec<_>>()
+			};
+			assert_eq!(read(live.resolved(), &document).len(), 3);
+			// Only the already drawn 20 ms frame was out of view. The current pose did not change.
+			playback.frames.as_mut().unwrap().push(0.03);
+			playback.actions.extend([write(0.02, 1000.0), write(0.03, 0.0)]);
+			overlay.switch_to_file(&mut document);
+			let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			let fresh = playback.resolve_at(&document, 0.03).unwrap();
+			let undo = fresh.apply_state(&mut document).unwrap();
+			let expected = read(&fresh, &document);
+			undo.restore(&mut document);
+			assert_eq!(expected.len(), 3);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			if absent {
+				// The emitter misses the take carrying the correction, then returns unchanged.
+				let mut scene = crate::scene::extract::extract(&document);
+				scene.particles.clear();
+				live.resolved().apply_history(&document, &mut scene);
+				playback.frames.as_mut().unwrap().push(0.04);
+				overlay.switch_to_file(&mut document);
+				let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+				assert_eq!(grown.anew, None);
+				let fresh = playback.resolve_at(&document, 0.04).unwrap();
+				let undo = fresh.apply_state(&mut document).unwrap();
+				let expected = read(&fresh, &document);
+				undo.restore(&mut document);
+				overlay.switch_to_applied(&mut document);
+				live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+				assert_eq!(read(live.resolved(), &document), expected, "fast={fast}, after absence");
+				continue;
+			}
+			assert_eq!(read(live.resolved(), &document), expected, "fast={fast}");
+			let scans = live.into_scans();
+			overlay.switch_to_file(&mut document);
+			playback.frames.as_mut().unwrap().push(0.04);
+			playback.actions.extend([write(0.03, 1000.0), write(0.04, 0.0)]);
+			let mut remade = playback.resolve_at(&document, 0.04).unwrap();
+			remade.resume(scans);
+			let undo = remade.apply_state(&mut document).unwrap();
+			assert_eq!(read(&remade, &document).len(), 3);
+			undo.restore(&mut document);
+		}
+	}
+
+	#[test]
+	fn later_motion_keys_update_old_particle_frames_without_backdating_a_local_write() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let pose = |x: f32| Affine3A::from_translation(Vec3::X * x);
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let tip = model.child(arm, InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", cframe(pose(2.0))));
+		model.child(tip, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32));
+		let mut document = model.into_document();
+		let key = |at, x| MotionKey { at, cframe: transform_cframe(&pose(x)).to_vec(), ..Default::default() };
+		let burst = |at| Action { at, target: "Fx.Arm.Tip.Dust".into(), emit: Some(Emit::Count(1)), cframe: Some(transform_cframe(&pose(999.0)).to_vec()), ..Default::default() };
+		let mut playback = Playback {
+			frames: Some(vec![0.0, 0.01, 0.02, 0.03]),
+			actions: vec![
+				burst(0.01),
+				burst(0.02),
+				Action { at: 0.02, target: "Fx.Arm.Tip".into(), set: [("CFrame".into(), cframe_json(pose(5.0)))].into(), ..Default::default() },
+				burst(0.03),
+			],
+			motion: vec![Motion { target: "Fx.Arm".into(), keys: vec![key(0.0, 0.0), key(0.02, 20.0)], ..Default::default() }],
+			..Default::default()
+		};
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.03, true, true).unwrap();
+		let read = |r: &Resolved<'_>, document: &Document| {
+			let mut scene = crate::scene::extract::extract(document);
+			let stats = r.apply_history_timed(document, &mut scene);
+			let xs = scene.particles[0].births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x.round() as i32).collect::<Vec<_>>();
+			(xs, stats.emitters_kept)
+		};
+		assert_eq!(read(live.resolved(), &document).0, [12, 25, 25]);
+		playback.frames.as_mut().unwrap().push(0.04);
+		playback.motion[0].keys.push(key(0.04, 40.0));
+		overlay.switch_to_file(&mut document);
+		let grown = live.grow(&playback, &document, &[], &[], &[0]).unwrap();
+		assert_eq!(grown.anew, None);
+		overlay.switch_to_applied(&mut document);
+		live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+		assert_eq!(read(live.resolved(), &document), (vec![12, 25, 35], 1));
+
+		// An attachment's own track is absolute until a local property overrides it.
+		overlay.switch_to_file(&mut document);
+		playback.motion.push(Motion { target: "Fx.Arm.Tip".into(), keys: vec![key(0.0, 60.0), key(0.04, 100.0)], ..Default::default() });
+		let resolved = playback.resolve_at(&document, 0.04).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		assert_eq!(read(&resolved, &document).0, [70, 25, 35]);
+		undo.restore(&mut document);
+
+		// Property keys still interpolate between values. They are local even on a tracked part.
+		playback.motion.truncate(1);
+		playback.actions.retain(|action| action.emit.is_some());
+		let local = |at, x| TweenKey { at, value: cframe_json(pose(x)), ..Default::default() };
+		playback.tweens.push(Tween { target: "Fx.Arm.Tip".into(), property: "CFrame".into(),
+			keys: vec![local(0.0, 0.0), local(0.02, 6.0), local(0.04, 2.0)], ..Default::default() });
+		let resolved = playback.resolve_at(&document, 0.04).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		assert_eq!(read(&resolved, &document).0, [13, 26, 34]);
+		undo.restore(&mut document);
 	}
 
 	/// A moving Attachment stands where its track puts it whatever its parent: under a Model, whose
