@@ -402,6 +402,11 @@ fn lasso(pieces: &mut Pieces, document: &Document, instance: &Instance, color: V
 
 const LASSO_PIXELS: f32 = 2.0;
 
+/// How much larger than its adornee a SelectionBox's surface is, in studs along each axis (a Roblox client 0.751: of 0.006 to
+/// 0.014 and of 1.0005 times the size, 0.01 leaves the fewest edge pixels off on a 3 x 1 x 1.5 block and on a 2-stud cube, the
+/// scene board's tricks/selbox-line-transparent and highlight/adorn-selbox-transparent).
+const SELECTION_SURFACE_ADDS: f32 = 0.01;
+
 /// Every piece of the adornment `instance`.
 pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
 	let class = instance.class.as_str();
@@ -429,7 +434,7 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 			let thickness = props::f32(instance, "LineThickness", 0.15).max(0.0);
 			let surface = props::f32(instance, "SurfaceTransparency", 1.0);
 			if surface < 1.0 {
-				pieces.piece(frame, size * 1.0005, Geometry::Block, props::color(instance, "SurfaceColor3", color), surface, 1.0);
+				pieces.piece(frame, size + SELECTION_SURFACE_ADDS, Geometry::Block, props::color(instance, "SurfaceColor3", color), surface, 1.0);
 			}
 			if thickness > 0.0 {
 				let half = size * 0.5;
@@ -440,8 +445,13 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 						at[b] = half[b] * sb;
 						at[c] = half[c] * sc;
 						let mut bar = Vec3::splat(2.0 * thickness);
-						bar[axis] = size[axis] + 2.0 * thickness;
-						pieces.piece(frame * Affine3A::from_translation(at), bar, Geometry::Block, color, transparency, 1.0);
+						// the bars along X run past the corners and the others stop against them, which a see-through line shows:
+						// each corner is drawn once, with the ends of the bars it stops showing through (a Roblox client 0.751,
+						// the scene board's tricks/selbox-line-transparent and highlight/adorn-selbox-transparent)
+						bar[axis] = if axis == 0 { size[axis] + 2.0 * thickness } else { size[axis] - 2.0 * thickness };
+						if bar[axis] > 0.0 {
+							pieces.piece(frame * Affine3A::from_translation(at), bar, Geometry::Block, color, transparency, 1.0);
+						}
 					}
 				}
 			}
@@ -806,7 +816,8 @@ mod tests {
 	}
 
 	/// Each class's pieces as a client draws them about a 2-stud cube at (0, 1.5, 0): a SelectionBox's twelve edges
-	/// 2 x LineThickness square reaching past the corners, and its faces at SurfaceTransparency; a SelectionSphere's
+	/// 2 x LineThickness square, those along X reaching past the corners and the others stopping against them, and its faces at
+	/// SurfaceTransparency; a SelectionSphere's
 	/// outline, 1 stud wide; the handles in their CFrame (a cylinder along Z, a cone's base at its origin and its point along -Z, a line
 	/// along -Z), AlwaysOnTop ones and the sphere [`super::BRIGHT`] times as bright; nothing invisible or unadorned.
 	#[test]
@@ -834,13 +845,14 @@ mod tests {
 		let selection = pieces("Box");
 		assert_eq!(selection.len(), 13, "twelve edges and the faces");
 		let faces = selection.iter().find(|part| part.transparency == 0.5).expect("the faces");
-		assert!((faces.size - Vec3::splat(2.0)).abs().max_element() < 0.01);
+		assert!((faces.size - Vec3::splat(2.01)).abs().max_element() < 1e-5);
 		let edges: Vec<_> = selection.iter().filter(|part| part.transparency == 0.0).collect();
 		assert_eq!(edges.len(), 12);
 		assert!(edges.iter().all(|edge| {
-			let mut sorted = edge.size.to_array();
-			sorted.sort_by(f32::total_cmp);
-			(sorted[0] - 0.6).abs() < 1e-5 && (sorted[1] - 0.6).abs() < 1e-5 && (sorted[2] - 2.6).abs() < 1e-5
+			let along = (0..3).find(|&axis| (at(edge) - Vec3::new(0.0, 1.5, 0.0))[axis].abs() < 1e-5).expect("on an edge");
+			let mut size = Vec3::splat(0.6);
+			size[along] = if along == 0 { 2.6 } else { 1.4 };
+			(edge.size - size).abs().max_element() < 1e-5
 		}));
 		assert!(edges.iter().all(|edge| {
 			let mut off = (at(edge) - Vec3::new(0.0, 1.5, 0.0)).abs().to_array();
