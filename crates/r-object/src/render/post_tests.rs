@@ -51,23 +51,38 @@ fn sum(image: &[f32], rows: std::ops::Range<usize>, columns: std::ops::Range<usi
 	rows.flat_map(|y| columns.clone().map(move |x| (y, x))).map(|(y, x)| image[y * WIDTH + x]).sum()
 }
 
-/// BlurEffect's width, reach and share by Size in the view they were recorded in (post::BLUR_HEIGHT); the largest of two
-/// Sizes counts, and Size 0 is no blur.
+/// BlurEffect's width, reach (both in texels of a quarter of the view) and share by Size, in the two views they were read off
+/// (post::BLUR_WHOLE_VIEW); the largest of two Sizes counts, and Size 0 is no blur.
 #[test]
-fn a_blur_is_as_wide_as_its_size_says() {
-	let blur = |sizes: &[f32]| super::post::blur(&sizes.iter().map(|&size| PostEffect::Blur { size }).collect::<Vec<_>>(), 1620);
-	let near = |size: f32, sigma: f32, share: f32| {
-		let drawn = blur(&[size]).expect("a blur");
-		assert!((drawn.sigma - sigma).abs() < 0.01 && (drawn.share - share).abs() < 1e-3 && drawn.reach == 60.0, "Size {size}: {drawn:?}");
+fn a_blur_is_as_wide_as_its_size_and_the_view_s_area_say() {
+	let blur = |sizes: &[f32], view: (u32, u32)| super::post::blur(&sizes.iter().map(|&size| PostEffect::Blur { size }).collect::<Vec<_>>(), view);
+	let near = |view: (u32, u32), size: f32, sigma: f32, reach: f32, share: f32| {
+		let drawn = blur(&[size], view).expect("a blur");
+		assert!((drawn.sigma - sigma).abs() < 0.021 && drawn.reach == reach && (drawn.share - share).abs() < 1e-3, "Size {size} at {view:?}: {drawn:?}");
+		assert_eq!(drawn.level, (view.0 / 4, view.1 / 4));
 	};
-	near(1.0, 6.4, 1.0 / 12.0);
-	near(4.0, 6.4, 1.0 / 3.0);
-	near(8.0, 6.4, 2.0 / 3.0);
-	near(12.0, 9.0, 1.0);
-	near(24.0, 18.0, 1.0);
-	near(56.0, 42.0, 1.0);
-	assert_eq!(blur(&[8.0, 24.0]), blur(&[24.0]));
-	assert_eq!(blur(&[0.0]), None);
+	let small = (1063, 1189);
+	near(small, 1.0, 0.78, 6.0, 1.0 / 12.0);
+	near(small, 4.0, 0.78, 6.0, 1.0 / 3.0);
+	near(small, 8.0, 0.78, 6.0, 2.0 / 3.0);
+	near(small, 12.0, 1.16, 6.0, 1.0);
+	near(small, 24.0, 2.34, 6.0, 1.0);
+	near(small, 30.0, 2.92, 6.0, 1.0);
+	near(small, 31.0, 3.03, 10.0, 1.0);
+	near(small, 40.0, 3.9, 10.0, 1.0);
+	near(small, 51.0, 4.99, 10.0, 1.0);
+	near(small, 52.0, 5.08, 14.0, 1.0);
+	near(small, 56.0, 5.46, 14.0, 1.0);
+	// (0.75 pixels a Size, nothing past about 60 pixels)
+	let large = (2880, 1620);
+	near(large, 12.0, 2.25, 6.0, 1.0);
+	near(large, 24.0, 4.5, 10.0, 1.0);
+	near(large, 56.0, 10.5, 14.0, 1.0);
+	// the smallest Sizes blur as wide as Size 8, less of it showing
+	let [one, eight] = [1.0, 8.0].map(|size| blur(&[size], small).expect("a blur"));
+	assert_eq!(one, super::post::Blur { share: 1.0 / 12.0, ..eight });
+	assert_eq!(blur(&[8.0, 24.0], small), blur(&[24.0], small));
+	assert_eq!(blur(&[0.0], small), None);
 }
 
 /// In those recordings a white line 4 px wide keeps 0.605 of its shown light at Size 24 (view blur-24), and 3 px past a

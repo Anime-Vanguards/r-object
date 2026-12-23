@@ -3,7 +3,7 @@
 // sampled back bilinearly, so no pass grows long on large renders.
 
 struct PostParams {
-	// x Gaussian sigma in input texels, y direction (0 horizontal, 1 vertical), z where the kernel ends;
+	// x Gaussian sigma in input texels, y direction (0 horizontal, 1 vertical), z the taps to either side;
 	// fs_post_blur_out: x the blurred level's share
 	blur: vec4<f32>,
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
@@ -11,7 +11,8 @@ struct PostParams {
 	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y how far its eye is behind where it stands (an
 	// orthographic one's, render::camera PULL)
 	lens: vec4<f32>,
-	// x the blurred level's texel size in render pixels in fs_post_over and fs_post_blur_out; fs_post_far has its own
+	// x the blurred level's texel size in render pixels in fs_post_over; x, y what a texel of fs_post_blur_down covers; fs_post_far has
+	// its own
 	texels: vec4<f32>,
 	// depth of field: x, y the tangents of half the view's angles (a pixel's view depth → its distance), z the near
 	// layer's level (1, 2 or 4 view pixels a texel), w render pixels a view pixel
@@ -39,41 +40,51 @@ fn fs_post_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return sum * 0.25;
 }
 
-// One direction of a Gaussian that ends post.blur.z texels from its middle (the tap it ends in counts by the part within),
-// the frame's edge repeated
+// BlurEffect's level: each texel the mean of the texels.x by texels.y render pixels it covers, read bilinearly where those are
+// not whole
+@fragment
+fn fs_post_blur_down(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let covered = post.texels.xy;
+	let taps = max(vec2<i32>(round(covered)), vec2<i32>(1));
+	let size = vec2<f32>(textureDimensions(source));
+	let origin = floor(input.clip.xy) * covered;
+	var sum = vec4<f32>(0.0);
+	for (var y = 0; y < taps.y; y++) {
+		for (var x = 0; x < taps.x; x++) {
+			let at = origin + (vec2<f32>(vec2<i32>(x, y)) + 0.5) * covered / vec2<f32>(taps);
+			sum += textureSampleLevel(source, post_sampler, at / size, 0.0);
+		}
+	}
+	return sum / f32(taps.x * taps.y);
+}
+
+// One direction of a Gaussian with post.blur.z texels to either side of its middle, the frame's edge repeated
 @fragment
 fn fs_post_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let center = vec2<i32>(input.clip.xy);
 	let size = vec2<i32>(textureDimensions(source));
 	let sigma = post.blur.x;
-	let radius = i32(ceil(post.blur.z));
+	let radius = i32(post.blur.z);
 	let step = select(vec2<i32>(1, 0), vec2<i32>(0, 1), post.blur.y > 0.5);
 	var sum = vec4<f32>(0.0);
 	var total = 0.0;
 	for (var i = -radius; i <= radius; i++) {
-		let weight = exp(-f32(i * i) / (2.0 * sigma * sigma)) * saturate(post.blur.z + 0.5 - abs(f32(i)));
+		let weight = exp(-f32(i * i) / (2.0 * sigma * sigma));
 		sum += textureLoad(source, clamp(center + step * i, vec2<i32>(0), size - 1), 0) * weight;
 		total += weight;
 	}
 	return sum / total;
 }
 
-// A premultiplied texel of the scene target as light by the sRGB curve. (Colours are squared into radiance, so the target's
-// √x is a flat colour's own value: the light that curve encodes, which is what BlurEffect blurs, render::post::BLUR_HEIGHT.)
-fn target_light(texel: vec4<f32>) -> vec4<f32> {
-	let straight = select(vec3<f32>(0.0), texel.rgb / texel.a, texel.a > 1e-5);
-	return vec4<f32>(srgb_to_linear(max(straight, vec3<f32>(0.0))) * texel.a, texel.a);
-}
-
-// The blurred level (`level_mid`, its texels texels.x render pixels, read back bilinearly) mixed with the sharp scene by
-// its share (post.blur.x), as light, back to premultiplied √x
+// The blurred level (`level_mid`, over the whole picture, read back bilinearly) mixed with the sharp scene by its share
+// (post.blur.x), as light, back to premultiplied √x
 @fragment
 fn fs_post_blur_out(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let sharp = textureLoad(source, vec2<i32>(input.clip.xy), 0);
-	let level = textureSampleLevel(level_mid, post_sampler, input.clip.xy / (vec2<f32>(textureDimensions(level_mid)) * post.texels.x), 0.0);
-	let light = mix(target_light(sharp), target_light(level), post.blur.x);
+	let level = textureSampleLevel(level_mid, post_sampler, input.clip.xy / vec2<f32>(textureDimensions(source)), 0.0);
+	let light = mix(vec4<f32>(premultiplied_radiance(sharp), sharp.a), vec4<f32>(premultiplied_radiance(level), level.a), post.blur.x);
 	let straight = select(vec3<f32>(0.0), light.rgb / light.a, light.a > 1e-5);
-	return vec4<f32>(linear_to_srgb(straight) * light.a, light.a);
+	return vec4<f32>(sqrt(straight) * light.a, light.a);
 }
 
 // Depth of field (render::post DOF_FAR_REACH names what was measured). Behind the sharp band (FocusDistance +- InFocusRadius) every

@@ -44,6 +44,8 @@ pub(super) struct PreparedPart {
 	pub drawn: Option<(Vec3, Vec3)>,
 	/// Its material tiles with the Organic noise
 	pub organic: bool,
+	/// It shows built-in SmoothPlastic or Plastic, and so lies under every other material in one plane while it is opaque ([`draw_order`])
+	pub plain: bool,
 	/// What its material resolution could not load (replayed on clip-local reuse)
 	pub material_missing: Vec<String>,
 	/// What its draws could not load (its material's own are reported before them)
@@ -933,19 +935,34 @@ impl Layout {
 }
 
 /// The order parts' draws go down in, and so which of two opaque faces in one plane shows where they overlap: the later
-/// draw, as the depth test keeps the later of equal depths. A Roblox client draws the parts of one world cell
-/// ([`super::culling::CLUSTER_CELL`] along X: 128 studs from 0) in the order they were made and the cells along +X after
-/// those before them (the scene board's coplanar group, two sessions each: panels at X -1 and +1, either side of the cell
-/// edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21 and -19,
-/// each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
-/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides.
+/// draw, as the depth test keeps the later of equal depths. Opaque parts of SmoothPlastic and Plastic go down before all others,
+/// wherever they stand and whichever was made first: Studio 0.752.400 showed the other material over them in every
+/// pair tried in four sessions (22 materials over each in three of them), made first and last, and in one of the sessions from
+/// either side of the cell edge at X 0 too (the scene board's coplanar/twin-neon-plastic, Neon made first and SmoothPlastic after it, shows the
+/// Neon in 0.751). The other materials' order among themselves, and that of SmoothPlastic and Plastic, held through a
+/// session and changed in the next, so they are not told apart: a Roblox client draws the parts of
+/// one world cell ([`super::culling::CLUSTER_CELL`] along X: 128 studs from 0) in the order they were made and the cells
+/// along +X after those before them (the scene board's coplanar group, two sessions each: panels at X -1 and +1, either side
+/// of the cell edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21
+/// and -19, each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
+/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides. See-through parts keep their
+/// places among each other whatever their material: what blends is sorted by distance and size, and ties go by these places.
 pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
-	let cell = |part: &PreparedPart| {
-		part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite()).map_or(i64::MIN, |x| x.floor() as i64)
-	};
-	let mut order: Vec<(i64, usize)> = parts.iter().enumerate().map(|(index, part)| (cell(part), index)).collect();
+	let mut order: Vec<((bool, i64), usize)> = parts.iter().enumerate().map(|(index, part)| (draw_group(part), index)).collect();
 	order.sort_unstable();
 	order.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Whether a part goes down before all others in [`draw_order`]: an opaque one of SmoothPlastic or Plastic.
+pub(super) fn lies_under(part: &PreparedPart) -> bool {
+	part.plain && part.main.and_then(|(_, main)| part.draws.get(main)).is_some_and(|draw| !draw.transparent)
+}
+
+/// What decides a part's place in [`draw_order`] before the order the parts were made in: whether it lies under the others, then its
+/// cell along X.
+fn draw_group(part: &PreparedPart) -> (bool, i64) {
+	let cell = part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite());
+	(!lies_under(part), cell.map_or(i64::MIN, |x| x.floor() as i64))
 }
 
 /// A part's draw placed after the instances and draws before its part.
@@ -960,7 +977,8 @@ fn placed(item: &DrawItem, instance: u32, draw: usize) -> DrawItem {
 
 impl LastFrame {
 	/// This frame's layout, the last frame's with the parts not `reused` written over: `None` when
-	/// one of those draws a number of instances or draws other than the last frame's part there.
+	/// one of those draws a number of instances or draws other than the last frame's part there, or takes
+	/// another place in [`draw_order`].
 	pub fn patched(&self, parts: &[Arc<PreparedPart>], reused: &[bool]) -> Option<Layout> {
 		let last = &self.geometry.parts;
 		if last.len() != parts.len() || self.offsets.len() != parts.len() {
@@ -968,6 +986,10 @@ impl LastFrame {
 		}
 		let changed: Vec<usize> = (0..parts.len()).filter(|&position| !reused[position]).collect();
 		if changed.iter().any(|&position| parts[position].instances.len() != last[position].instances.len() || parts[position].draws.len() != last[position].draws.len()) {
+			return None;
+		}
+		// (a part that took another material or crossed into another cell may have another place in the order)
+		if changed.iter().any(|&position| draw_group(&parts[position]) != draw_group(&last[position])) {
 			return None;
 		}
 		let mut instances = self.instances.clone();

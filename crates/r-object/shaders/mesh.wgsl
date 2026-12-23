@@ -670,6 +670,16 @@ const FORCEFIELD_CONTACT_POWER: f32 = 1.7;
 // and the power as they were. It is always the row above, not the farther side: before slabs leaning back and forward 50
 // degrees (ff-slab-slopes) the glow read 4 to 5 high and 6 to 8 low without it, all within 0.7 with it.
 const FORCEFIELD_DEPTH_ROW: f32 = 0.4;
+// The depth behind, that far up the pixel, is read in steps of 1/65,535 of 500 studs (0.0076 studs), to the nearest, and from
+// 499 studs on nothing is. So a ForceField flush with a face stops a few of 255 short of solid, by its distance alone, and one
+// farther off has no contact glow. Studio 0.752.400, black ForceField blocks 0, 0.004 and 0.02 studs before white Neon at 32
+// distances from 4 to 240 studs: the gaps their glow stands for are within 0.0004 studs rms of these steps' (but for 50 studs,
+// half way between two), and 0.0021 from the true ones; flush blocks glow at 498.8 studs and not at 499. Half way between two
+// steps Studio takes the nearer one up to 0.05 of a step past the middle, which is not followed here.
+const FORCEFIELD_DEPTH_STEP: f32 = 500.0 / 65535.0;
+// (the step 499 studs fall on, 65,403.93 steps off: in whole steps, so that the rounding of the stored depth, which goes by the near
+// plane, does not decide on which side of the end a surface lies)
+const FORCEFIELD_DEPTH_END: f32 = 65404.0;
 // How long the band takes through a texture's values and how far to either side of its middle it reaches. The docs give
 // neither: both are r-object's own choice until a Studio recording shows them.
 const FORCEFIELD_SWEEP_SECONDS: f32 = 2.0;
@@ -692,6 +702,13 @@ fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap:
 	return vec4<f32>(albedo * radiance, max(alpha, 0.0));
 }
 
+// A distance along the view (studs) as ForceField's contact glow reads it (FORCEFIELD_DEPTH_STEP); past the last it reads, nothing
+// is behind
+fn stepped_depth(depth: f32) -> f32 {
+	let step = round(depth / FORCEFIELD_DEPTH_STEP);
+	return select(step * FORCEFIELD_DEPTH_STEP, 1e9, step >= FORCEFIELD_DEPTH_END);
+}
+
 // The view-depth distance (studs) from a fragment to the opaque surface behind it: the projection is
 // reversed-Z infinite, depth = near / view depth (camera_position.w is near; nothing behind reads 0)
 fn depth_gap(position: vec4<f32>) -> f32 {
@@ -701,7 +718,8 @@ fn depth_gap(position: vec4<f32>) -> f32 {
 	// (held to the glow's reach: at the edge of what is behind, the row above is another surface)
 	let above = near / max(textureLoad(scene_depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0), 1e-9);
 	let slope = clamp(above - behind, -FORCEFIELD_CONTACT_REACH, FORCEFIELD_CONTACT_REACH);
-	return behind + FORCEFIELD_DEPTH_ROW * slope - near / max(position.z, 1e-9);
+	// (from where the camera stands: an orthographic one's eye is frame.fog.w studs behind it, render::camera PULL)
+	return stepped_depth(behind - frame.fog.w + FORCEFIELD_DEPTH_ROW * slope) - (near / max(position.z, 1e-9) - frame.fog.w);
 }
 
 // Where a surface reads its material maps (shade_surface; the residency feedback, fs_residency): its
