@@ -284,6 +284,11 @@ impl ParticleEmitter {
 		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0 }, |(_, with)| *with)
 	}
 
+	/// The most studs per second any of its particles was emitted at, before a script changed its Speed as after.
+	pub fn fastest(&self) -> f32 {
+		self.born_with.as_deref().unwrap_or_default().iter().map(|(_, with)| with.speed).chain([self.speed]).fold(0.0, |most, (least, greatest)| most.max(least.abs()).max(greatest.abs()))
+	}
+
 	/// A birth's age by the spawning clock (its death test): as [`Self::age`] but for the frame a TimeScale changes in,
 	/// which still spawns and kills at the old TimeScale (particle-rate-edges front).
 	pub fn lived(&self, birth: &super::playback::Birth) -> f32 {
