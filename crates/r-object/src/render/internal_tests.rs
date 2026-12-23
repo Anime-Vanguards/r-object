@@ -185,6 +185,32 @@ fn parts_share_the_box_of_their_cell() {
 mod sun_shadow_tests {
 	use super::*;
 
+	/// A malformed Lighting can still turn on the sun maps at dusk through EnvironmentDiffuseScale alone.
+	#[test]
+	fn non_finite_lighting_angles_keep_the_shadow_matrices_finite() {
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 24.0], target: [0.0; 3], fov: 45.0 }.place(None, 640, 360);
+		let receiver = culling::Bounds::new((Vec3::splat(-2.0), Vec3::splat(2.0)), Affine3A::IDENTITY);
+		let fallback = crate::scene::Environment::default();
+		for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+			for (clock, latitude, time, lat) in [
+				(19.0, bad, 19.0, fallback.geographic_latitude),
+				(bad, 38.0, fallback.clock_time, 38.0),
+				(bad, bad, fallback.clock_time, fallback.geographic_latitude),
+			] {
+				let properties = [("ClockTime", clock.into()), ("GeographicLatitude", latitude.into()), ("EnvironmentDiffuseScale", 1.0f32.into()), ("GlobalShadows", true.into())];
+				let part = PartSpec { size: Vec3::splat(4.0), ..Default::default() };
+				let lighting = crate::render::docs_light_tests::scene(&[part], &properties, vec![]).environment;
+				let light = environment::direct_light(lighting.clock_time, lighting.geographic_latitude, lighting.environment_diffuse_scale);
+				assert!(lighting.global_shadows && lighting.sun_shadow_maps && light.strength.max_element() > 0.0);
+				let maps = sun_cascades(&camera, 640.0 / 360.0, light.direction, [receiver].into_iter(), lighting.shadow_softness, &SUN_SHADOWS);
+				assert!(!maps.is_empty() && maps.iter().all(|map| map.view_proj.is_finite()), "clock {clock}, latitude {latitude}");
+				let expected = environment::direct_light(time, lat, 1.0);
+				assert_eq!(light.direction, expected.direction);
+				assert_eq!(light.strength, expected.strength);
+			}
+		}
+	}
+
 	/// A 256-stud floor with a 4-stud block on it, `posts` 1-stud posts in a ring 40 studs round it, and `far` 1-stud parts
 	/// parked (count, height, CastShadow) 2 studs apart along x, as a game parks pooled parts out of sight
 	/// (the recorded far-parts places, under the sun alone).

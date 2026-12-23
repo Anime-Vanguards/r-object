@@ -633,6 +633,9 @@ const SUN_LIGHTS_DOWN_TO: f32 = -0.3;
 /// The sun's height selects the light's direction. Its strength follows the clock and EnvironmentDiffuseScale,
 /// even where the moon lights the scene by day or the sun lights it at night.
 pub fn direct_light(clock_time: f32, latitude_degrees: f32, diffuse_scale: f32) -> DirectLight {
+	// A non-finite angle would feed an invalid direction to the shadow maps even when only the sky lights the scene.
+	let clock_time = if clock_time.is_finite() { clock_time } else { crate::scene::Environment::default().clock_time };
+	let latitude_degrees = if latitude_degrees.is_finite() { latitude_degrees } else { crate::scene::Environment::default().geographic_latitude };
 	let hours = clock_time.rem_euclid(24.0);
 	let night_sky = Vec3::splat(NIGHT_SKY_LIGHT * diffuse_scale.clamp(0.0, 1.0).powi(2));
 	let sun = sun_direction(clock_time, latitude_degrees);
