@@ -774,6 +774,157 @@ class NightColumn(unittest.TestCase):
 				board.cmd_check(None)
 
 
+class MovingTextures(unittest.TestCase):
+	"""textures.py on a made-up client: a 3-stud block whose front shows a made-up texture, anew in every picture, and pictures that get it wrong."""
+
+	SIZE, CELLS, PLACES = (640, 360), 256, [.11, .235, .42, .61, .8, .93]
+
+	@classmethod
+	def setUpClass(cls):
+		import numpy as np
+		import textures
+		from PIL import Image
+		cls.np, cls.textures = np, textures
+		cls.folder = tempfile.TemporaryDirectory()
+		cls.addClassCleanup(cls.folder.cleanup)
+		rng = np.random.default_rng(5)
+		freq = np.hypot(*np.meshgrid(np.fft.fftfreq(cls.CELLS), np.fft.fftfreq(cls.CELLS))) * cls.CELLS
+
+		def noise():        # (runs on at its edges; detail at every size a picture of the block can show)
+			a = np.fft.ifft2(np.fft.fft2(rng.standard_normal((cls.CELLS, cls.CELLS))) * np.exp(-(freq / 60) ** 2) * (freq > 4)).real
+			return a / a.std()
+		cls.colour, cls.slope = noise(), noise()
+		files = {}
+		for name, a in (("1", np.stack([.5 + .1 * cls.colour] * 3, -1)), ("2", np.stack([.5 + .1 * cls.slope, .5 + .1 * noise(), np.ones_like(freq)], -1)),
+				("3", np.stack([.5 + .1 * noise()] * 3, -1))):
+			files[name] = Path(cls.folder.name) / f"{name}.png"
+			Image.fromarray((a.clip(0, 1) * 255).round().astype(np.uint8)).save(files[name])
+		cls.images = textures.Images({"2022": {"Granite": ["1", "2", "3"]}, "old": {}}, files)
+		cls.case = {"group": "shapes", "name": "block", "key": "t" * 24, "size": list(cls.SIZE), "quality": 21,
+			"camera": {"eye": [1.2, .9, -6], "target": [0, 0, 0], "fov": 50},
+			"context": {"world": [{"class": "Part", "props": [["Material", {"$e": "Material.Granite"}], ["Size", {"$v3": [3, 3, 3]}], ["CFrame", {"$cf": [0, 0, 0]}]]}]}}
+		cls.TABLE, table = textures.TABLE, mock.patch.object(textures, "TABLE", np.array(cls.PLACES) / 3)
+		table.start()
+		cls.addClassCleanup(table.stop)
+		cls.scene = textures.Scene(cls.case, cls.images)
+		cls.client = [cls.picture(rng.choice(cls.PLACES, 2), seed=n) for n in range(6)]
+		cls.spread = textures.spreads([cls.scene.numbers(p)[0] for p in cls.client])
+
+	@classmethod
+	def picture(cls, at, seed=9, wrong=None):
+		"""The block with its texture placed at `at` (tiles, from the front's top left corner), on grey."""
+		np = cls.np
+		w, h = cls.SIZE
+		eye = np.array(cls.case["camera"]["eye"], float)
+		ahead = -eye / np.linalg.norm(eye)
+		right = np.cross(ahead, [0, 1, 0])
+		right /= np.linalg.norm(right)
+		f = h / 2 / math.tan(math.radians(25))
+		ys, xs = np.mgrid[0:h, 0:w]
+		ray = ahead + ((xs + .5 - w / 2) / f)[..., None] * right - ((ys + .5 - h / 2) / f)[..., None] * np.cross(right, ahead)
+		out = np.full((h, w, 3), 110.)
+		# (the sides that show: the front at z -1.5, the right at x 1.5, the top at y 1.5; only the front has a pattern a small picture can judge)
+		for axis, to, light in ((0, 1.5, 90), (1, 1.5, 170), (2, -1.5, 140)):
+			p = eye + ray * ((to - eye[axis]) / ray[..., axis])[..., None]
+			on = np.delete(np.abs(p) <= 1.5, axis, -1).all(-1)
+			across, down = {0: (1.5 - p[..., 2], 1.5 - p[..., 1]), 1: (1.5 - p[..., 0], 1.5 - p[..., 2]), 2: (1.5 - p[..., 0], 1.5 - p[..., 1])}[axis]
+			if wrong == "turned":
+				across, down = down, 3 - across
+			elif wrong in ("larger", "smaller"):
+				k = {"larger": .8, "smaller": 1.25}[wrong]
+				across, down = across * k, down * k
+			u, v = across / 8 + at[0], down / 8 + at[1]
+			if wrong == "half shifted":
+				u = np.where(across > 1.5, u + .07, u)
+			pattern = 0 if wrong == "flat" else .1 * cls.read(cls.colour, u, v) + .04 * cls.read(cls.slope, u, v)
+			out[on] = (light * (1 + pattern))[on, None] if wrong != "flat" else light
+		return (out * (1 + .01 * np.random.default_rng(seed).uniform(-1, 1))).round().clip(0, 255).astype(np.uint8)
+
+	@classmethod
+	def read(cls, a, u, v):
+		np = cls.np
+		x, y = u * cls.CELLS - .5, v * cls.CELLS - .5
+		i, j = np.floor(x).astype(int), np.floor(y).astype(int)
+		s, t = x - i, y - j
+		g = lambda q, r: a[r % cls.CELLS, q % cls.CELLS]
+		return (g(i, j) * (1 - s) + g(i + 1, j) * s) * (1 - t) + (g(i, j + 1) * (1 - s) + g(i + 1, j + 1) * s) * t
+
+	def off(self, picture):
+		away = self.textures.away(self.spread, self.scene.numbers(picture)[0])
+		return {f for f, (z, _) in away.items() if z > self.textures.LIMITS[f]}
+
+	def test_the_texture_in_another_of_its_places_is_no_difference(self):
+		self.assertEqual(self.off(self.picture((.42, .11))), set())
+		figures, places = self.scene.numbers(self.client[0])
+		self.assertGreater(figures["0.5.share"], .8)
+		self.assertIn(places[0][0], self.PLACES)
+
+	def test_a_texture_shifted_turned_scaled_or_flat_differs(self):
+		for wrong in ("half shifted", "turned", "larger", "smaller", "flat"):
+			self.assertIn("share", self.off(self.picture((.42, .11), wrong=wrong)), wrong)
+		self.assertIn("share", self.off(self.picture((.47, .11))), "a place the client never uses")
+		self.assertIn("tone", self.off((self.picture((.42, .11)) * .6).astype("uint8")), "a much darker picture")
+		self.assertIn("light", self.off((self.picture((.42, .11)) * .95).astype("uint8")), "a slightly darker one")
+
+	def test_the_start_goes_by_the_mean_of_a_parts_sides(self):
+		thin = json.loads(json.dumps(self.case))
+		thin["context"]["world"][0]["props"][1:] = [["Size", {"$v3": [3, 3, 1.5]}], ["CFrame", {"$cf": [0, 0, -.75]}]]      # (the same front)
+		with mock.patch.object(self.textures, "TABLE", self.np.array(self.PLACES) / 2.5):
+			at = self.textures.Scene(thin, self.images).numbers(self.picture((.42, .11)))[1][0]
+		self.assertLess(max(abs(at[0] - .42), abs(at[1] - .11)), .002)
+
+	def test_a_part_is_turned_about_x_then_y(self):
+		at = self.textures._turn(90, 90, 0) @ [0, 0, 1]      # (its own Y first takes Z to X, which X leaves; the other way round it would end up down)
+		self.assertTrue(self.np.allclose(at, [1, 0, 0]), at)
+
+	def test_the_table_has_64_numbers_within_a_studs_and_a_half(self):
+		self.assertEqual(len(set(self.TABLE)), 64)
+		self.assertLess(abs(self.TABLE).max(), 1.5)
+
+	def test_the_listed_ids_are_the_materials_pages(self):
+		listed = self.textures.listed_images()
+		self.assertEqual(listed["2022"]["Wood"], ["9920625290", "9439641376", "9439648605"])
+		self.assertEqual((listed["old"]["Wood"][0], listed["old"]["Rubber"]), ("7547190453", listed["2022"]["Rubber"]))
+		self.assertNotIn("Glass", listed["2022"])
+
+	def test_the_board_judges_the_parts_by_their_figures_and_the_rest_by_the_pixels(self):
+		from PIL import Image
+		c = self.case
+		ground = lambda frame: self.np.where(self.np.arange(self.SIZE[1])[:, None, None] < 20, 150, frame).astype("uint8")
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			refs = root / "refs" / "made-up" / c["key"]
+			refs.mkdir(parents=True)
+			for n in (1, 2):
+				Image.fromarray(self.client[n]).save(refs / f"take-{n}.webp", lossless=True)
+				(refs / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+			(root / "run" / "shapes").mkdir(parents=True)
+
+			def score(frame):
+				Image.fromarray(frame).save(root / "run" / "shapes" / f"{c['key']}.png")
+				known = {"scenes": {c["key"]: {"pictures": 6, "spread": self.spread}}, "images": self.images}
+				with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}), mock.patch.object(board, "TEXTURES", known):
+					return board.score_case(c, root / "run")
+
+			right = score(self.picture((.61, .8)))
+			self.assertEqual((right["status"], right["textures"]["outside"]), ("matches", []))
+			with mock.patch.object(board, "stars_of", return_value=None) as stars_of:
+				score(self.picture((.61, .8)))
+			self.assertEqual([int(f[self.scene.mask].max()) for f in stars_of.call_args.args[0]], [0, 0], "a texture's flecks are not looked at as stars")
+			turned = score(self.picture((.61, .8), wrong="turned"))
+			self.assertEqual((turned["status"], turned["near"]), ("differs", False))
+			self.assertIn("on its textured parts, the pattern isn't the material's texture", turned["reason"])
+			sky = score(ground(self.picture((.61, .8))))
+			self.assertEqual((sky["status"], sky["textures"]["outside"]), ("differs", []), "a miss off the textured parts is the pixels' to find")
+			with mock.patch.object(self.textures, "FAINT", {("2022", c["name"])}):
+				proven = {c["key"]: [str(refs / f"take-{n}.webp") for n in (1, 2)]}
+				for checked in ({}, proven):      # (takes whose own logs show the textures loaded change nothing here)
+					with mock.patch.object(board, "CHECKED_TAKES", checked):
+						faint = score(self.picture((.61, .8)))
+					self.assertEqual((faint["status"], faint["reason"]), ("excluded", "its texture shows too faintly for the rule to tell a wrong one"))
+				self.assertEqual(score(self.picture((.61, .8), wrong="turned"))["status"], "differs")
+
+
 class Classes(unittest.TestCase):
 	"""classes.py on a made-up frame: sky above a floor (part 1) with a block (part 2) on it, each class wrong in a patch."""
 

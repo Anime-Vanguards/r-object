@@ -50,6 +50,10 @@ REFS_FROM = {}
 # Scenes that draw a downloaded texture, each with the recorder's takes whose own log shows every texture it draws loaded
 # (render and score --checked-takes): no other take of the recorder's may score them
 CHECKED_TAKES = {}
+# Scenes whose textures the client places anew every time a part is made (score --texture-spreads; textures.py, README.md "Textures that move"):
+# how far the client's own pictures lie apart on each of the figures their textured parts are judged by. `images` reads the material images
+# Roblox's Materials page lists (score --texture-images).
+TEXTURES = {"scenes": {}, "images": None}
 SCHEMA = 1
 
 
@@ -465,6 +469,17 @@ def load_recordings(a):
 	return others
 
 
+def load_textures(a):
+	"""The client's spreads and the listed images that the scenes whose textures move are judged by."""
+	TEXTURES.update(scenes={}, images=None)
+	if not a.texture_spreads:
+		return
+	import textures
+	doc = json.loads(Path(a.texture_spreads).read_text(encoding="utf-8"))
+	files = json.loads(Path(a.texture_images).read_text(encoding="utf-8"))
+	TEXTURES.update(scenes=doc["scenes"], images=textures.Images(textures.listed_images(), files))
+
+
 def ref_dir(c):
 	"""A case's recorded Roblox frames: take-<n>.webp (lossless), each with a .json saying how it was taken."""
 	if CLIENT is None:
@@ -785,16 +800,21 @@ def calibration_half(key):
 	return int(hashlib.sha1(key.encode()).hexdigest(), 16) % 2
 
 
-def tile_tests(frames, dists, past, spread):
+def tile_tests(frames, dists, past, spread, seen=None):
 	"""The rule's two tests in every tile (README.md "The rule"): `dists` are the frame's channel distances to each take,
-	`past` its pixels past the floor that count, `spread` the client's own. Returns the tiles as (x0, y0, x1, y1), the
-	ones that hold too many pixels past the floor and the ones too far from the takes, each as (tile, figure, limit)."""
+	`past` its pixels past the floor that count, `spread` the client's own, `seen` the pixels judged here (all of them, unless
+	told; the others are the same in every picture given). Returns the tiles as (x0, y0, x1, y1), the ones that hold too many
+	pixels past the floor and the ones too far from the takes, each as (tile, figure, limit)."""
 	import numpy as np
 	h, w = past.shape
 	ys, xs = tile_starts(h, TILE), tile_starts(w, TILE)
 	boxes = [[(x, y, min(x + TILE, w), min(y + TILE, h)) for x in xs] for y in ys]
 	pasts, noisy = integral(past), integral(spread > 1)
 	mine = [integral(d) for d in dists]
+	judged = integral(seen) if seen is not None else None
+
+	def area(y0, y1, x0, x1):
+		return (y1 - y0) * (x1 - x0) if judged is None else max(box_sum(judged, y0, y1, x0, x1), 1)
 	pair = {}
 	for i in range(len(frames)):
 		for j in range(i + 1, len(frames)):
@@ -802,18 +822,18 @@ def tile_tests(frames, dists, past, spread):
 	own = np.zeros((len(ys), len(xs)))
 	for a, row in enumerate(boxes):
 		for b, (x0, y0, x1, y1) in enumerate(row):
-			n = (y1 - y0) * (x1 - x0)
+			n = area(y0, y1, x0, x1)
 			own[a, b] = max(min(box_sum(pair[(i, j)], y0, y1, x0, x1) for j in range(len(frames)) if j != i)
 				for i in range(len(frames))) / n
 	own = grow_max(own, 1)
 	crowded, far = [], []
 	for a, row in enumerate(boxes):
 		for b, (x0, y0, x1, y1) in enumerate(row):
-			n = (y1 - y0) * (x1 - x0)
+			n = area(y0, y1, x0, x1)
 			count = box_sum(pasts, y0, y1, x0, x1)
 			if count:
 				X0, Y0, X1, Y1 = max(0, x0 - TILE), max(0, y0 - TILE), min(w, x1 + TILE), min(h, y1 + TILE)
-				allowed = COUNT_K * box_sum(noisy, Y0, Y1, X0, X1) * n / ((Y1 - Y0) * (X1 - X0)) + COUNT_C
+				allowed = COUNT_K * box_sum(noisy, Y0, Y1, X0, X1) * n / area(Y0, Y1, X0, X1) + COUNT_C
 				if count > allowed:
 					crowded.append(((x0, y0, x1, y1), count, allowed))
 			dist = min(box_sum(m, y0, y1, x0, x1) for m in mine) / n
@@ -1096,12 +1116,41 @@ def rest_tests(frames, r, spread, d):
 	return float(anew.mean()), crowded, far
 
 
+# What is said of a scene whose textured parts are outside a family of figures' limit (textures.py)
+TEXTURE_WORDS = {
+	"share": "the pattern isn't the material's texture at the size, direction and place Roblox shows it",
+	"whole": "the pattern isn't the material's texture at the size, direction and place Roblox shows it",
+	"left": "there is a pattern the material's texture doesn't have",
+	"mix": "the texture's colour, relief or shine shows too strongly or too weakly",
+	"fine": "there is too much or too little fine detail",
+	"mid": "there is too much or too little medium-sized detail",
+	"coarse": "there is too much or too little coarse detail",
+	"light": "the brightness or colour of a part is off",
+	"tone": "the brightness or colour of an area is off"}
+
+
+def texture_figures(c, r, out):
+	"""Judges frame `r`'s textured parts (textures.py) and notes the figures in `out`. Returns the pixels they don't cover, which the pixel
+	rule still judges, and the families of figures outside their limit."""
+	import textures
+	scene, known, limits = textures.Scene(c, TEXTURES["images"]), TEXTURES["scenes"][c["key"]], textures.LIMITS
+	figures, places = scene.numbers(r)
+	away = textures.away(known["spread"], figures)
+	off = [f for f, (z, _) in away.items() if z > limits[f]]
+	out["textures"] = {"pictures": known["pictures"], **({"faint": True} if (textures.generation(c), c["name"]) in textures.FAINT else {}), "share": round(float(scene.mask.mean()), 4), "places": places, "outside": off,
+		"figures": {f: {"off": round(z, 1), "limit": limits[f], "at": at, "r_object": round(figures[at], 4), "client": known["spread"][at]}
+			for f, (z, at) in away.items()}}
+	return ~scene.mask, off
+
+
 def score_case(c, run, held=None):
 	"""One case's verdict (_score_case), with its loaded check applied: a scene whose takes did not clear their untextured floor may show
 	the client without its textures, so it isn't measured, whether r-object's picture agrees with them or not (coordinator, 12-23). From
 	12-19 until then such a miss stayed a miss, because a scene that isn't measured was in no count; it is in the total now."""
 	out = _score_case(c, run, held)
 	floor = out.pop("_floor", None)
+	if out["status"] == "matches" and out.get("textures", {}).get("faint"):
+		out.update(status="excluded", reason="its texture shows too faintly for the rule to tell a wrong one")
 	if checked_only(c):
 		return out  # (its takes' own logs show the textures loaded, which is what the floor can only guess at)
 	proven = held is None and takes_proven(takes(c))
@@ -1192,13 +1241,21 @@ def _score_case(c, run, held=None):
 		return out
 	frames = [load_frame(c, p) for p in tk]
 	r = drawn = load_frame(c, png)
+	# (a scene whose textures move: its textured parts are judged by their figures and are black in everything below, or their flecks
+	# would pass for stars)
+	seen, off = None, []
+	if held is None and c["key"] in TEXTURES["scenes"] and drawn.shape == frames[0].shape:
+		seen, off = texture_figures(c, drawn, out)
+		frames, r = [f * seen[..., None] for f in frames], drawn * seen[..., None]
+		drawn = r
 	# (a night scene's stars leave the pixel rule, and are judged by themselves where the rest passes: stars.py)
 	night = stars_of(frames, tk)
 	if night and drawn.shape == frames[0].shape:
 		frames, r, out["_stars"] = night.left_out(frames, drawn)  # (_stars: for frame_images; not written out)
 	# (a textured scene whose takes disagree on fine detail had one captured before its textures loaded: set apart, not a miss;
 	# 12-19, OBJ-SURF-2 and the coordinator: the recorder's asset wait covered only Metal, Glass and Foil)
-	if held is None and needs_loaded_check(c, tk):
+	# (a scene whose textures move is judged by other pictures, each proven loaded, wherever a texture shows: no check needed here)
+	if held is None and needs_loaded_check(c, tk) and c["key"] not in TEXTURES["scenes"]:
 		fine = [fine_detail(f) for f in frames]
 		if min(fine) <= 0 or max(fine) / min(fine) > TAKES_DETAIL_AGREE:
 			out.update(status="excluded", reason=f"the client's takes disagree on texture detail ({', '.join(f'{d:.2f}' for d in fine)}): "
@@ -1244,7 +1301,7 @@ def _score_case(c, run, held=None):
 	# pixels, as two takes can agree there by chance)
 	judged = np.zeros((h, w), dtype=bool)
 	fit_fails = False
-	if client_share > VARIES_SHARE:
+	if client_share > VARIES_SHARE and seen is None:
 		if not places_textures(c):
 			# (what the client draws anew each session cannot decide the scene, but the rest of the picture can fail it)
 			left_out, crowded, far = rest_tests(frames, r, spread, d)
@@ -1291,7 +1348,7 @@ def _score_case(c, run, held=None):
 		if not DETAIL_LOW * min(takes_detail) <= r_detail <= DETAIL_HIGH * max(takes_detail):
 			fit_fails = True
 			out["fit"]["detail"]["outside"] = True
-	tiles, crowded, far = tile_tests(frames, dists, past & ~judged, spread)
+	tiles, crowded, far = tile_tests(frames, dists, past & ~judged, spread, seen)
 	out["tiles"] = {"size": TILE, "count": len(tiles), "crowded": len(crowded), "far": len(far)}
 	if crowded:
 		_, count, allowed = max(crowded, key=lambda t: t[1] - t[2])
@@ -1312,7 +1369,7 @@ def _score_case(c, run, held=None):
 		ys, xs = np.nonzero(bad)
 		out["region"] = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
 	tol = c.get("tolerance")
-	if not crowded and not far and not fit_fails:
+	if not crowded and not far and not fit_fails and not off:
 		out["status"] = "matches"
 	elif tol and "fit" not in out and past_share <= tol.get("share", 0) and out["maxPast"] <= tol.get("levels", 255):
 		out["status"] = "tolerated"
@@ -1320,6 +1377,9 @@ def _score_case(c, run, held=None):
 	else:
 		out["status"] = "differs"
 		out["near"] = "fit" not in out and (past_share < NEAR_SHARE or out["maxPast"] <= NEAR_LEVELS)
+		if off:
+			out["near"] = False
+			out["reason"] = "on its textured parts, " + "; ".join(TEXTURE_WORDS[f] for f in off)
 		if out.get("fit", {}).get("detail", {}).get("outside") and not crowded and not far:
 			d = out["fit"]["detail"]
 			out["reason"] = (f"r-object draws {'less' if d['r_object'] < min(d['takes']) else 'more'} fine detail where the client's takes "
@@ -1446,6 +1506,7 @@ def score_board(a, stage):
 	VARIANTS_UNVERIFIED.clear()
 	VARIANTS_UNVERIFIED.update(json.loads(Path(a.variants_unverified).read_text(encoding="utf-8")) if a.variants_unverified else [])
 	others = load_recordings(a)
+	load_textures(a)
 	items = [(title, c) for _, title, cases in groups for c in cases]
 	if a.client_take is None:
 		with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
@@ -1601,7 +1662,10 @@ RULE = ("A scene matches when r-object differs from the Roblox client no more th
 	f"most {FIT_FAILING * 100:g} % of them worse than {FIT_K:g} times the client's own fit plus {FIT_A:g}/255, the "
 	f"median at most {FIT_MEDIAN:g} times, and r-object's fine detail there must lie within {DETAIL_LOW:g} times the takes' "
 	f"lowest and {DETAIL_HIGH:g} times their highest. A scene whose takes differ that much for another reason (moving "
-	"content, or content that differs between sessions) differs when r-object misses where they agree, and otherwise isn't measured. The "
+	"content, or content that differs between sessions) differs when r-object misses where they agree, and otherwise isn't measured. In a "
+	"textured scene with measured spreads, the textured parts are left out of all that and judged by figures instead: how much of "
+	"their pattern the images on Roblox's Materials page explain at one placement, how strongly each image shows, the detail at three "
+	"sizes and the mean colour of the part and of every 32 px tile, each held to a set number of the client's own spreads over its pictures of the scene. The "
 	"tile and window constants were set on earlier recordings and have not changed; the detail bounds were added after "
 	"a spot check of the window-fit matches, and are tested on the next recordings. A scene that places textures, or whose "
 	"textures' load the recorder could not verify, is listed apart when its takes disagree by "
@@ -1693,6 +1757,8 @@ def main():
 			s.add_argument("--texture-pending", help="a JSON {scene key: [materials]} whose texture files the recorder's map does not hold yet: a miss there isn't measured")
 			s.add_argument("--variants-unverified", help="a JSON list of scene keys that draw a MaterialVariant no check covered: none of them is measured")
 			s.add_argument("--unverified", help="a JSON list of scene keys whose textures may have been captured before they loaded: held to the untextured floor, and a miss isn't measured")
+			s.add_argument("--texture-spreads", help="a JSON from textures.py: how far the client's own pictures of each scene whose textures move lie apart, and the limits")
+			s.add_argument("--texture-images", help="with --texture-spreads: a JSON {asset id: file} of the material images Roblox's Materials page lists")
 			s.add_argument("--notes", help="a JSON {scene key: note}: a known cause of that scene's difference, shown as its miss's note")
 			s.add_argument("--unscored", help="a JSON {scene key: reason} of scenes listed apart (excluded) with their reason")
 			s.add_argument("--columns", help="with --write: a JSON list of other columns ({id, name, match, how, cases}), each its own category (score writes the night column itself); one with retired: {date, reason} is kept in board.json as retiredColumns, not shown")

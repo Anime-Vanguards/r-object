@@ -175,6 +175,61 @@ the column and the scenes cannot differ; `board.py check` and `test.mjs` refuse 
 night scenes the same way (`night_held`). `night-scenes.json` names the night scenes known so far, because one without two
 takes shows no stars to find it by; `score` adds any other it finds.
 
+### Textures that move
+
+Roblox places many materials' textures anew every time a part is made, so no two pictures of such a scene agree and no window of one need
+appear in the other. The rule above can't tell a wrong texture from a moved one there. A scene listed in `score --texture-spreads` is
+judged in two halves instead (`textures.py`):
+
+- **Outside its textured parts** (their outline and a pixel around it) the tiles' tests hold as for any scene, and only there are a night sky's
+  stars looked for: bright flecks of a texture would pass for some.
+- **On its textured parts** r-object's picture is reduced to figures, and each figure must lie as close to the client's mean as the
+  client's own pictures do. Every side of a part is laid out flat, in studs, and the images that Roblox's
+  [Materials page](https://create.roblox.com/docs/parts/materials) lists for the material are laid over it at their size and
+  direction, all sides of a part in one placement. The figures:
+
+| Figure | What it is | What it catches |
+|---|---|---|
+| share | how much of the side's pattern the listed images explain | another texture, size, direction or place |
+| whole | the same, averaged over a part's sides | the same, where the texture is faint |
+| left | how strong the rest of the pattern is | a pattern the texture does not have |
+| mix | how strongly the colour, the relief and the shine show | relief or shine too weak or too strong |
+| fine, mid, coarse | the contrast of detail up to 0.8, 2 and 6 px wide | a flat, blurred or noisy surface |
+| light | the mean colour of the whole part | light or colour that is off by a few per cent |
+| tone | the mean colour of every 32 px tile | light or colour that is off in one place |
+
+The figures' means and spreads come from many pictures of each scene, the scene built anew for each, in two sessions, with every
+texture file's own load state read before and after. A limit is a number of spreads (`LIMITS`), the same for every scene.
+
+A placement isn't free. Every part made draws two numbers from a table of 64 (`TABLE`), all between -1.5 and 1.5: times the mean of the
+part's three sides, in studs, they say how many tiles right and down of each side's corner its texture starts. Read from the client's
+pictures: 98 % of 7,062 numbers from cubes of 2 and 3 studs lie within 0.0012 of a tile of it, where chance gives 14 %, each of the 64
+seen about as often as any other, and so do floors of 64 x 1 x 64, which the table was not made from (all 48 within 0.002). A placement
+off the table is a miss.
+
+One limit for each kind of figure holds in every scene, in spreads off the client's mean:
+
+| share | whole | left | mix | fine | mid | coarse | light | tone |
+|---|---|---|---|---|---|---|---|---|
+| 4.5 | 3.5 | 4.5 | 6 | 4.5 | 4 | 3.5 | 3.5 | 8.5 |
+
+They come from the client alone and were written down before r-object's pictures of these scenes were judged: every picture of one session was
+judged by the spread of the other session, in the 81 scenes that `calibration_half` puts first, and a limit is what 99.5 % of those 1,782 pictures
+keep to, rounded up to a half. With all nine on, 97.1 % of them pass, 96.2 % of the 2,112 pictures of the 96 scenes held out, and 326 of 328 pictures
+from other recorders, unmodified Studio's among them.
+
+Every scene was also given wrong pictures made from right ones: the texture flat, turned by 90 degrees, at 0.8 and 1.25 times its size, and moved
+0.6 studs right and 0.3 down (0.02 to 0.12 of a tile). 1,246 of the 1,265 are marked as different. The other 19 are all on two balls, below.
+
+What the rule can't see:
+
+- **Two faint textures** (`FAINT`): on the red balls of Glacier and Sand a wrong texture can stay within the limits. A match there isn't counted, a miss is.
+- **Half a side moved against the other half** by the same 0.6 studs, on Foil and on the red balls of Basalt, Glacier, Grass, Sand, Sandstone and
+  Slate. The other 170 scenes catch it.
+- **A small change of light.** Half the scenes catch a part that is 1.8 % darker or lighter all over, nine in ten catch 6 %, and the worst
+  (Foil-night-pointlight) 21 %.
+- **How often each place is drawn.** One picture shows one place, so r-object could draw the same one every time.
+
 ### Not measured
 
 A scene the client's frames cannot decide isn't measured: `unsettled`, `varies`, `uncaptured` (fewer than two takes), `unchecked`,
@@ -262,7 +317,7 @@ scene what the rule needs that is not r-object's: the takes, the floor, every ti
 (`classes.py`) and place (part or floor, sunlit or in shadow). `check` draws the scenes with the change in one r-object process
 (`r-object serve`, its `/batch`) and holds each frame against that. It takes 300 scenes that show the class best, at most three
 of a kind, and every scene that matches on main as a guard; the matching scenes whose textures the client places anew and the
-scenes with GUI are only in `--all`, which draws every scored scene.
+scenes with GUI are only in `--all`, which draws every scored scene but those judged by figures ("Textures that move").
 
 What it prints: the pixels past the floor by class, before and after, on the fit half and on the check half. The half is decided
 by the scene's group and the first word of its name, so near-duplicates are on one side, the same in every run. Fit on the fit half

@@ -58,6 +58,16 @@ test('a scene that differs shows r-object\'s figure in place of each check it fa
 	assert.deepEqual(caseResults(scene('shapes', 'c', { status: 'differs', tiles: both })).differ.map((d) => d[0]), [1, 2]);
 });
 
+test('a scene whose textures move is also judged by its textured parts\' figures, a fourth check', () => {
+	const textures = { pictures: 22, outside: [] };
+	const same = caseResults(scene('materials', 'a', { textures }));
+	assert.deepEqual([same.lines.length, same.differ], [4, []]);
+	assert.match(same.lines[3], /in 22 of Roblox's pictures/);
+	const turned = caseResults(scene('materials', 'b', { status: 'differs', reason: 'on its textured parts, there is too much or too little fine detail', textures: { ...textures, outside: ['fine'] } }));
+	assert.deepEqual(turned.differ, [[3, 'On its textured parts, it has too much or too little fine detail']]);
+	assert.throws(() => caseResults(scene('materials', 'c', { reason: 'on its textured parts, x', textures: { ...textures, outside: ['fine'] } })), /checks say otherwise/);
+});
+
 test('a scene where the client varies is also judged by its windows\' fit, a fourth check', () => {
 	const varying = { clientShare: 0.5, pastShare: 0.6 };
 	const fits = caseResults(scene('materials', 'a', { ...varying, fit: { windows: 112, failing: 5, median: 0.9, worst: 1.4, own: 4 } }));

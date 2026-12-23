@@ -2,8 +2,8 @@
 // parity.json and the scenes' results, for tools/parity-page/collect.mjs. Each scene's results are the checks of the board's rule:
 // r-object draws a picture of Roblox's size, and in every tile it has no more pixels past the recordings' noise floor than
 // the recordings' own differences allow there and is no further from the recordings than they are from each other;
-// a scene where the recordings vary has a fourth, its windows' fit, and a night scene whose other checks pass has one of its stars.
-// Its frames are the page's pictures of it.
+// a scene where the recordings vary has a fourth, its windows' fit, or its textured parts' figures where its textures move, and a night scene
+// whose other checks pass has one of its stars. Its frames are the page's pictures of it.
 //
 // board.json holds board.py's own words. A scene it can't compare gets a reason of the page's list here (REASONS), and a text this
 // file doesn't know stops the collect, so that no other wording reaches the page.
@@ -49,18 +49,24 @@ export function caseResults(c) {
 		// (a scene where the recordings vary, its windows fitted at any shift: README.md "When the client varies")
 		lines.push(`Where Roblox's recordings differ from each other, small windows compared where they fit best: at most ${percent(FIT_FAILING)} of ${fit.windows} fit worse than ${FIT_K} times the recordings' own fit plus ${FIT_A} of 255, and the middle one at most ${FIT_MEDIAN} times`);
 	}
+	const textures = c.textures, texturesAt = lines.length;
+	if (textures) {
+		// (a scene whose textures Roblox places anew every time: README.md "Textures that move"; the lines above are the rest of the picture)
+		lines.push(`On its textured parts, the material's texture in one placement, as strong, as detailed and as bright as in ${textures.pictures} of Roblox's pictures, by how much those differ`);
+	}
 	// (a night scene's stars, which leave the pixels' checks: README.md "Night skies". They are compared once the rest of the picture passes)
 	const stars = c.stars?.checks;
 	if (stars) lines.push("The stars as a whole: how many there are, how bright and how large they are and how they are spread over the sky, as close as Roblox's recordings are to each other");
 	const wrong = c.stars?.outside;
 	if (wrong) differ.push([lines.length - 1, `They differ in ${wrong.join(', ')}`]);
-	else if (c.reason) {
+	else if (c.reason && !textures?.outside.length) {
 		differ.push(...lines.map((_, i) => [i, i === 0 ? differsText(c.reason, `${c.group}/${c.name}`) : null]));
 	} else {
 		const s = c.tiles;
 		if (s.crowded) differ.push([1, `Too many in ${s.crowded} of ${s.count} squares: up to ${count(s.mostPast[0])}, where ${Math.floor(s.mostPast[1])} may be off`]);
 		if (s.far) differ.push([2, `Too far in ${s.far} of ${s.count} squares: up to ${s.furthest[0]} of 255, where ${s.furthest[1]} is allowed`]);
 		if (fit && (fit.failing > FIT_FAILING * fit.windows || fit.median > FIT_MEDIAN)) differ.push([3, `${fit.failing} of ${fit.windows} windows fit worse than that, and the middle one fits ${fit.median} times as badly as the recordings do`]);
+		if (textures?.outside.length) differ.push([texturesAt, texturesText(textures.outside, `${c.group}/${c.name}`)]);
 	}
 	if ((c.status === 'matches') !== (differ.length === 0)) {
 		throw new Error(`board: ${c.group}/${c.name} is scored ${c.status}, but its checks say otherwise: run the board again`);
@@ -84,7 +90,7 @@ const REASONS = {
 	// (it was changed after it was recorded, and has no pictures)
 	stale: [[ANY, 'test-changed']],
 	excluded: [
-		[/^a textured scene: it waits for a texture-placement rule\b/, 'random-textures'],
+		[/^a textured scene: it waits for a texture-placement rule\b|^its texture shows too faintly\b/, 'random-textures'],
 		[/^lit Soft: waiting on\b/, 'no-recording'],
 		[/^its second take is still to be recorded\b/, 'one-recording'],
 		[/^texture load unverified\b/, 'textures-unconfirmed'], // (set apart by hand: a take recorded without its textures)
@@ -112,6 +118,26 @@ function differsText(reason, name) {
 		if (m) return typeof say === 'string' ? say : say(m);
 	}
 	throw new Error(`board: ${name} differs with "${reason.slice(0, 80)}", which tools/board/page.mjs has no sentence for: add it to DIFFERS`);
+}
+
+// What the page says of textured parts whose figures lie outside Roblox's own spread (tools/board/textures.py), figure by figure
+const TEXTURE_FIGURES = {
+	share: "its pattern isn't the material's texture at Roblox's size, direction and place",
+	whole: "its pattern isn't the material's texture at Roblox's size, direction and place",
+	left: "it shows a pattern the material's texture doesn't have",
+	mix: 'its colour, relief or shine is too strong or too weak',
+	fine: 'it has too much or too little fine detail',
+	mid: 'it has too much or too little medium-sized detail',
+	coarse: 'it has too much or too little coarse detail',
+	light: 'its brightness or colour is off',
+	tone: 'the brightness or colour of an area is off',
+};
+function texturesText(outside, name) {
+	const said = outside.map((f) => {
+		if (!TEXTURE_FIGURES[f]) throw new Error(`board: ${name} is off in "${f}", which tools/board/page.mjs has no words for: add it to TEXTURE_FIGURES`);
+		return TEXTURE_FIGURES[f];
+	});
+	return `On its textured parts, ${[...new Set(said)].join('; ')}`;
 }
 
 // The sources whose frames may score a scene: an unmodified Roblox Studio recorded through its public API (r-interface's

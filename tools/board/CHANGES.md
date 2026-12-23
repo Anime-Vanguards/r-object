@@ -2,6 +2,30 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: 163 textured scenes that Roblox draws differently every time are scored
+
+428 match, 2,466 differ, 1,063 not measured → 428 match, 2,629 differ, 900 not measured. The share stays 10.82 % (428 of 3,957). 107 of the 163 are
+in Materials (2022) and 56 in Materials (pre-2022). No other scene's verdict, reason or count of wrong pixels changed.
+
+- **What was missing.** Roblox places these materials' textures anew every time a part is made, so two of its own pictures never agree, and the scenes waited
+  for a rule that allows for that. README.md "Textures that move" has it, and `textures.py` works it out.
+- **The rule.** The part's texture has to be the one on Roblox's Materials page, at Roblox's size and direction and in one of the places Roblox uses. How
+  strongly it shows, its detail at three sizes and its brightness have to lie as close to Roblox's average as Roblox's own pictures do. The rest of
+  the picture is judged by its pixels, as in any scene.
+- **Where the limits come from.** 3,894 of Roblox's own pictures of 177 scenes, built anew for each picture in two sessions. The limits were set on 81 of
+  the scenes and written down before r-object's pictures were scored. In the other 96 scenes 96.2 % of Roblox's own pictures pass.
+- **It can fail.** 1,246 of 1,265 pictures with a flat, turned, wrongly sized or shifted texture are marked as different. The other 19 are on the
+  red balls of Sand and Glacier, whose texture is too faint, so a match doesn't count there.
+- **Results.** All 163 differ. In 150 the pattern doesn't fit Roblox's texture in any of the places Roblox uses. In 75 of those only the place is wrong, as r-object
+  picks it by a rule of its own; in the other 75 the pattern wouldn't fit in any place. In 54 a part is too bright or
+  too dark, and in 139 the picture round the textured parts is off as well.
+- **Night skies.** Stars aren't looked for on textured parts any more, where bright flecks had passed for some. materials-legacy/colored-black and
+  materials-legacy/fuzz-05 are daylight scenes and leave the list, which holds 421 scenes now. 19 of the 163 are night scenes and differ there too. The 68 matches are the
+  same.
+- **Drawn again.** 107 of the 163 on the same r-object, c446bbfb, at the view the new recordings have.
+- **Still waiting.** 7 textured scenes wait for Studio's recordings: the four of CorrodedMetal and fuzz-26 in Materials (2022), RoofShingles-ball-red and
+  RoofShingles-low-sun.
+
 ## 2026-12-24: 175 scenes that waited for recordings with proven textures are scored
 
 405 match, 2,314 differ, 1,238 not measured → 428 match, 2,466 differ, 1,063 not measured. The share goes from 10.24 % to 10.82 % (428 of 3,957).
