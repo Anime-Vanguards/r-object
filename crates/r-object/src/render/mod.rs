@@ -1616,7 +1616,7 @@ fn drawn_composited(part: &Part) -> bool {
 fn composite_face(part: &Part, decal: &crate::scene::Decal) -> bool {
 	part.body_part.is_some()
 		&& part.path.rsplit('.').next() == Some("Head")
-		&& part.material == materials::PLASTIC
+		&& matches!(part.material, materials::PLASTIC | materials::NEON)
 		&& part.material_variant.is_empty()
 		&& part.transparency == 0.0
 		&& part.reflectance == 0.0
@@ -7758,13 +7758,17 @@ impl Renderer {
 			// a SurfaceAppearance's map, a material's pack or a body part's composite
 			// (a ForceField's is neither its colour nor its coverage)
 			let part_texture = !forcefield && part.surface_appearance.is_none() && flags & TEX_COLOR != 0 && flags & (TEX_MATERIAL | TEX_ALPHA_OVERLAY | TEX_ALPHA_TRANSPARENCY | TEX_ALPHA_TINTMASK) == 0;
-			// A MeshPart's own texture takes the lighting and shine of textured SmoothPlastic in place
-			// of Neon. Decide after missing and pending maps have lost TEX_COLOR.
-			let (texture_material, params) = if part_texture
+			// In Studio Edit 0.751, both parts-neon rigs keep the skin and eyes of their Plastic
+			// counterparts while their limbs glow. Only switch after the face has loaded.
+			let (texture_material, params) = if face.is_some() && part.material == materials::NEON {
+				(materials::PLASTIC, materials::params(materials::PLASTIC))
+			} else if part_texture
 				&& params.shading == materials::SHADING_NEON
 				&& part.class == "MeshPart"
 				&& matches!(part.geometry, Geometry::MeshPart { .. })
 			{
+				// A MeshPart's own texture takes the lighting and shine of textured SmoothPlastic
+				// in place of Neon. Decide after missing and pending maps have lost TEX_COLOR.
 				const SMOOTH_PLASTIC: u32 = 272;
 				(SMOOTH_PLASTIC, materials::params(SMOOTH_PLASTIC))
 			} else {
@@ -7829,7 +7833,7 @@ impl Renderer {
 				// 2.9 % darker (character-light: r-object / Studio 0.996-1.002 with it, 1.023-1.032 without,
 				// under flat Ambient, OutdoorAmbient and the sun alone; humanoid-parts: "Torso" flat-lit
 				// 143.8 against a Plastic block's 146.0)
-				_ if part.material == 256 && drawn_composited(part) => linear(part.color) * COMPOSITED_ALBEDO,
+				_ if texture_material == materials::PLASTIC && drawn_composited(part) => linear(part.color) * COMPOSITED_ALBEDO,
 				_ => linear(part.color) * albedo,
 			} * box_albedo;
 			// a MeshPart's own texture replaces its colour, its box's too (its vertex colours tint the texture:
@@ -16095,6 +16099,40 @@ mod composited_body_part_tests {
 		assert_eq!(render(None, true).1, 2, "outside a character the decal draws separately");
 	}
 
+	#[test]
+	fn a_composited_neon_head_keeps_the_lit_face() {
+		use crate::render::fixture_state::file_uri;
+
+		let state = FixtureState::new("face-neon");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let image = state.path().join("split.png");
+		let row: Vec<u8> = (0..32).flat_map(|x| [0, 0, 0, if x < 16 { 255 } else { 0 }]).collect();
+		crate::output::write_png(&image, 32, 32, &row.repeat(32), false).unwrap();
+		let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -3.0], target: [0.0; 3], fov: 24.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let render = |rig, material, face: bool| {
+			let mut scene = classic_head(rig, Vec3::splat(0.7), face.then(|| file_uri(&image)));
+			let part = Arc::make_mut(&mut scene.parts[0]);
+			part.material = material;
+			if face {
+				part.decals[0].transparency = 0.0;
+			}
+			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+			let (images, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+			([25, 39].map(|x: usize| images[0].rgba[(32 * 64 + x) * 4]), stats.draws)
+		};
+		for rig in [Some(0), Some(1)] {
+			let (lit, _) = render(rig, materials::PLASTIC, true);
+			assert!(lit[0].abs_diff(lit[1]) > 20, "expected ink and skin: {lit:?}");
+			let (neon, draws) = render(rig, materials::NEON, true);
+			assert_eq!(neon, lit, "{rig:?}");
+			assert_eq!(draws, 1);
+			let (bare, _) = render(rig, materials::NEON, false);
+			assert!(bare.iter().all(|v| *v > *lit.iter().max().unwrap()));
+		}
+		assert_eq!(render(None, materials::NEON, true).1, 2);
+	}
+
 	// The observed R6 offset is about one texel on a 160-wide image. Use the same mesh and
 	// projection for both rigs so the test also works with the fallback head.
 	#[test]
@@ -16157,6 +16195,54 @@ mod composited_body_part_tests {
 			assert!(bare.chunks_exact(4).any(|pixel| pixel[0] > 8), "rig {rig}: no sun highlight");
 			let difference = bare.iter().zip(&clear).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
 			assert!(difference <= 1, "rig {rig}: clear face changed the sun highlight by {difference} levels");
+		}
+	}
+
+	// Hold the referent and view fixed. Check the glow around the mesh as well as its shading.
+	#[test]
+	fn a_live_neon_head_recovers_its_glow_when_the_face_stops_compositing() {
+		use crate::render::fixture_state::file_uri;
+
+		let state = FixtureState::new("face-live-neon");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(test_gpu(), assets).unwrap();
+		let image = state.path().join("ink.png");
+		crate::output::write_png(&image, 8, 8, &[0, 0, 0, 128].repeat(64), false).unwrap();
+		let kept = ClipKept::live();
+		let mut scene = classic_head(Some(0), Vec3::splat(0.85), Some(file_uri(&image)));
+		scene.live = true;
+		scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.5), outdoor_ambient: Vec3::ZERO, environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
+		let mut draw = |rig: Option<u32>, material, transparency, texture, bloom, shading| {
+			let head = Arc::make_mut(&mut scene.parts[0]);
+			head.in_character = rig.is_some();
+			head.body_part = rig;
+			head.material = material;
+			head.texture = texture;
+			head.decals[0].color = Vec3::ONE;
+			head.decals[0].transparency = transparency;
+			let view = ViewRequest { width: 96, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -4.0], target: [0.0; 3], fov: 30.0 }, background: Background::Color([0.0; 3]), bloom, ..Default::default() };
+			let (mut images, stats) = renderer.render_kept(&scene, &[view], &kept).unwrap();
+			assert!(!stats.missing.iter().any(|message| message.contains("ink.png")), "{:?}", stats.missing);
+			let cache = kept.live_cache.lock();
+			let prepared = &cache.as_ref().unwrap().geometry.parts[0];
+			let skin = &prepared.instances[prepared.main.unwrap().0 as usize];
+			assert_eq!(skin.flags[0], shading, "{rig:?}, material {material}, transparency {transparency}");
+			images.remove(0).rgba
+		};
+		use materials::{NEON, PLASTIC, SHADING_NEON, SHADING_STANDARD};
+		for rig in [Some(0), Some(1)] {
+			let lit = draw(rig, PLASTIC, 0.0, None, true, SHADING_STANDARD);
+			let face = draw(rig, NEON, 0.0, None, true, SHADING_STANDARD);
+			assert!(lit.iter().zip(&face).all(|(a, b)| a.abs_diff(*b) <= 1));
+			let bare = draw(rig, NEON, 1.0, None, true, SHADING_NEON);
+			let off = draw(rig, NEON, 1.0, None, false, SHADING_NEON);
+			assert!(bare.chunks_exact(4).zip(off.chunks_exact(4)).any(|(on, off)| off[0] == 0 && on[0] > 2), "missing halo on {rig:?}");
+			draw(rig, NEON, 0.0, None, true, SHADING_STANDARD);
+			draw(rig, NEON, 0.0, Some(file_uri(&image)), true, SHADING_NEON);
+			draw(rig, NEON, 0.0, None, true, SHADING_STANDARD);
+			draw(None, NEON, 0.0, None, true, SHADING_NEON);
+			let restored = draw(rig, NEON, 0.0, None, true, SHADING_STANDARD);
+			assert!(lit.iter().zip(&restored).all(|(a, b)| a.abs_diff(*b) <= 1));
 		}
 	}
 
