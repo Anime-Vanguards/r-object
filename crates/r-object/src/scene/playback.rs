@@ -2594,13 +2594,11 @@ struct Movers {
 	part_in_track: std::collections::HashMap<Ref, (usize, Affine3A)>,
 }
 
-/// An instance a track moves ([`Resolved::apply_state`]): a part (its CFrame), a model (its pivot) or a
-/// moving attachment (placed under its parent), with its nearest moving target.
+/// Parts and model pivots move before local property overrides. World-keyed attachments follow afterwards.
 #[derive(Clone, Copy)]
 enum Mover {
 	Part(Ref, usize),
 	Model(Ref, usize),
-	Attachment(Ref, usize),
 }
 
 /// Whether a live scene's history takes its fast forms ([`Resolved::for_live`]); `R_OBJECT_LIVE_HISTORY_FAST=0` puts back the
@@ -3736,6 +3734,39 @@ impl Resolved<'_> {
 		true
 	}
 
+	/// A tracked attachment can itself frame another track, even through Folders. The file's
+	/// traversal order stops being useful once a parent action moves one under another.
+	fn ordered_attachments(&self, document: &Document) -> Vec<(Ref, usize)> {
+		let mut attachments: Vec<_> = self.track_by_ref.iter().filter_map(|(&referent, &track)| {
+			let instance = document.dom.get_by_ref(referent)?;
+			props::is_a(instance, "Attachment").then_some((referent, track))
+		}).collect();
+		attachments.sort_by_cached_key(|&(referent, track)| {
+			let mut depth = 0usize;
+			let mut current = referent;
+			while let Some(instance) = document.dom.get_by_ref(current) {
+				if props::is_a(instance, "BasePart") || props::is_a(instance, "Model") {
+					break;
+				}
+				depth += 1;
+				current = instance.parent();
+			}
+			(depth, track)
+		});
+		attachments
+	}
+
+	/// Read the same posed parent as extraction, after parts, pivots, references and parents
+	/// have settled. A local property set or tween still wins over world motion.
+	fn attachment_local(&self, document: &Document, referent: Ref, track: usize) -> Option<Variant> {
+		if self.changed_value(referent, "CFrame", self.time).is_some() {
+			return None;
+		}
+		let parent = document.dom.get_by_ref(referent)?.parent();
+		let frame = super::beams::parent_frame(document, parent).unwrap_or(Affine3A::IDENTITY);
+		Some(crate::scene::build::cframe(frame.inverse() * self.tracks[track].pose(self.time)).into())
+	}
+
 	/// The nearest moving target at or above an instance.
 	fn track_of(&self, document: &Document, referent: Ref) -> Option<usize> {
 		if let Some(known) = self.moving.read().get(&referent) {
@@ -3874,10 +3905,6 @@ impl Resolved<'_> {
 						}
 					} else if props::is_a(instance, "Model") {
 						list.extend(self.track_of(document, referent).map(|index| Mover::Model(referent, index)));
-					} else if props::is_a(instance, "Attachment")
-						&& let Some(&index) = self.track_by_ref.get(&referent)
-					{
-						list.push(Mover::Attachment(referent, index));
 					}
 				}
 				Movers { list, at_rest: self.moving.read().clone(), part_in_track }
@@ -3905,27 +3932,6 @@ impl Resolved<'_> {
 							let track = &self.tracks[index];
 							pivots.push((referent, if track.referent == referent { track.pose(time) } else { track.delta(time) * rest }));
 						}
-					}
-					Mover::Attachment(referent, index) => {
-						// placed relative to the parent it has by then (the playback may move it out of its
-						// model in this moment: the parents are set below), in the frame its world CFrame is
-						// read from there (beams::parent_frame: a part's CFrame, a model's pivot, the world's
-						// above a Folder), so it stands where its track puts it
-						let parent = self
-							.parent_by_ref
-							.get(&referent)
-							.and_then(|&pidx| {
-								let events = &self.parents[pidx].1;
-								let pos = events.partition_point(|(at, _)| *at <= time + 1e-6);
-								(pos > 0).then(|| events[pos - 1].1)
-							})
-							.unwrap_or_else(|| document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none));
-						let parent_now = match (super::beams::parent_frame(document, parent), self.track_of(document, parent)) {
-							(Some(rest), Some(moving)) => self.tracks[moving].delta(time) * rest,
-							(Some(rest), None) => rest,
-							_ => Affine3A::IDENTITY,
-						};
-						moves.push((referent, parent_now.inverse() * self.tracks[index].pose(time)));
 					}
 				}
 			}
@@ -4022,6 +4028,11 @@ impl Resolved<'_> {
 			let pos = events.partition_point(|(at, _)| *at <= time + 1e-6);
 			if pos > 0 {
 				undo.set(document, *referent, property, Variant::Ref(events[pos - 1].1));
+			}
+		}
+		for (referent, track) in self.ordered_attachments(document) {
+			if let Some(local) = self.attachment_local(document, referent, track) {
+				undo.set(document, referent, "CFrame", local);
 			}
 		}
 		// forced switches over whatever switched, set or tweened Enabled

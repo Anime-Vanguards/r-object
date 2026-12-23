@@ -1347,6 +1347,215 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn tracked_endpoints_follow_world_keys_across_folder_moves() {
+		let frame = |x| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let tip = InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", frame(2.0))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Child").with_property("CFrame", frame(1.0)));
+		let mount = InstanceBuilder::new("Folder").with_name("Mount").with_child(InstanceBuilder::new("Folder").with_name("Inner").with_child(tip));
+		let world = InstanceBuilder::new("Folder").with_name("World").with_children([
+			InstanceBuilder::new("Part").with_name("A").with_property("CFrame", frame(10.0)).with_child(mount),
+			InstanceBuilder::new("Part").with_name("B").with_property("CFrame", frame(30.0))
+				.with_child(InstanceBuilder::new("Attachment").with_name("Anchor").with_property("CFrame", frame(5.0))),
+			InstanceBuilder::new("Attachment").with_name("Fixed"),
+			InstanceBuilder::new("Beam").with_name("Ray").with_property("TextureSpeed", 1.0f32),
+			InstanceBuilder::new("Trail").with_name("Ribbon").with_property("MinLength", 0.0f32).with_property("Enabled", true),
+		]);
+		let bytes = model(vec![world]);
+		let tip = "World.A.Mount.Inner.Tip";
+		let anchor = "World.B.Anchor";
+		let pair = |name: &str, target: &str| ["World.Ray", "World.Ribbon"].map(|of| (of.to_string(), name.to_string(), target.to_string()));
+		let fixed = pair("Attachment1", "World.Fixed");
+		let ends = pair("Attachment0", tip);
+		let children = pair("Attachment0", &format!("{tip}.Child"));
+		let parents = [String::new()];
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single).with_history_fast(fast);
+			let mut offset = 0.0;
+			for i in 0..=13 {
+				let t = at(i);
+				let motion = |target: &str, x: f32| serde_json::json!({"target": target, "keys": [{"at": t, "cframe": [x, 0, 0]}]});
+				let parent = |target: &str| serde_json::json!({"at": t, "target": "World.A.Mount", "parent": target});
+				let local = |target: &str, x: f32| serde_json::json!({"at": t, "target": target, "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}});
+				let keys = match i {
+					0 => vec![motion(tip, 12.0), motion("World.B", 30.0), motion(anchor, 35.0)],
+					3 => vec![motion("World.B", 40.0)],
+					4 => vec![motion(tip, 14.0), motion(anchor, 46.0)],
+					5 => vec![motion(anchor, 60.0)],
+					9 => vec![motion(tip, 99.0)],
+					10 => vec![motion("World.B", 50.0)],
+					_ => vec![],
+				};
+				let actions = match i {
+					2 => vec![parent("World.B")],
+					4 | 7 => vec![parent(anchor)],
+					6 => vec![parent("")],
+					8 => vec![local(anchor, 3.0)],
+					9 => vec![local(tip, 4.0)],
+					12 => vec![serde_json::json!({"at": t, "target": tip, "parent": ""})],
+					13 => vec![serde_json::json!({"at": t, "target": tip, "parent": "World.A.Mount.Inner"})],
+					_ => vec![],
+				};
+				let refs: &[_] = match i {
+					0 => &fixed,
+					1 => &ends,
+					11 => &children,
+					_ => &[],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": keys, "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					refs,
+					playback: &playback,
+					camera: b"[]",
+				}).unwrap();
+				let scene = live.frame().unwrap();
+				if i == 0 || i == 12 {
+					assert!(scene.beams.is_empty() && scene.trails.is_empty(), "frame {i}");
+					continue;
+				}
+				let x = match i {
+					1..=3 => 12.0,
+					4..=8 => 14.0,
+					9 => 47.0,
+					10 => 57.0,
+					_ => 58.0,
+				};
+				let trail = &scene.trails[0];
+				assert_eq!(trail.cframe0.translation.x, x, "frame {i}");
+				if (4..=7).contains(&i) {
+					assert_eq!(trail.points.last().unwrap().position0.x, x);
+				}
+				if i == 6 {
+					// A detached Folder still supplies a frame for the Trail. The Beam needs a drawn endpoint.
+					assert!(scene.beams.is_empty());
+				} else {
+					let beam = &scene.beams[0];
+					assert_eq!(beam.attachment0.translation.x, x, "frame {i}");
+					assert!(i == 1 || beam.texture_offset > offset, "scroll stalled or restarted at frame {i}");
+					offset = beam.texture_offset;
+				}
+			}
+			assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0), "single={single} fast={fast}");
+		}
+	}
+
+	#[test]
+	fn tracked_endpoints_use_the_applied_model_pivot() {
+		let frame = |x| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let part = |name: &str, x: f32| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", frame(x));
+		let rig = InstanceBuilder::new("Model").with_name("Rig").with_property("WorldPivotData", rbx_dom_weak::types::Variant::OptionalCFrame(None)).with_children([
+			part("Left", 10.0),
+			part("Right", 30.0).with_property("PivotOffset", frame(2.0)),
+			InstanceBuilder::new("Folder").with_name("Mount").with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", frame(1.0))),
+			InstanceBuilder::new("Folder").with_name("Parts"),
+			InstanceBuilder::new("Attachment").with_name("Fixed"),
+			InstanceBuilder::new("Beam").with_name("Ray"),
+		]);
+		let bytes = model(vec![rig]);
+		let extra = model(vec![part("Extra", 90.0)]);
+		let refs = [
+			("Rig.Ray".to_string(), "Attachment0".to_string(), "Rig.Mount.Tip".to_string()),
+			("Rig.Ray".to_string(), "Attachment1".to_string(), "Rig.Fixed".to_string()),
+		];
+		let primary = [("Rig".to_string(), "PrimaryPart".to_string(), "Rig.Left".to_string())];
+		let root = [String::new()];
+		let parts = ["Rig.Parts".to_string()];
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			for (i, pivot) in [20.0, 50.0, 55.0, 20.0, 32.0, 42.0, 55.0, 65.0, 70.0, 70.0].into_iter().enumerate() {
+				let t = at(i as u32);
+				let key = |target: &str, x: f32| serde_json::json!({"target": target, "keys": [{"at": t, "cframe": [x, 0, 0]}]});
+				let motion = match i {
+					0 => vec![key("Rig.Mount.Tip", 21.0), key("Rig.Left", 10.0), key("Rig.Right", 30.0)],
+					2 => vec![key("Rig.Left", 20.0)],
+					5 => vec![key("Rig.Right", 40.0)],
+					7 => vec![key("Rig.Left", 30.0), key("Rig.Right", 100.0)],
+					_ => vec![],
+				};
+				let actions = match i {
+					4 => vec![serde_json::json!({"at": t, "target": "Rig", "set": {"PrimaryPart": "Rig.Right"}})],
+					6 => vec![serde_json::json!({"at": t, "target": "Rig", "set": {"PrimaryPart": null}})],
+					8 => vec![
+						serde_json::json!({"at": t, "target": "Rig", "set": {"PrimaryPart": "Rig.Right"}}),
+						serde_json::json!({"at": t, "target": "Rig.Right", "set": {"CFrame": [70, -2, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}}),
+					],
+					9 => vec![serde_json::json!({"at": t, "target": "Rig.Right", "set": {"PivotOffset": [5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})],
+					_ => vec![],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "actions": actions, "motion": motion})).unwrap();
+				live.push(LiveFrame {
+					scene: match i {
+						0 => Some(bytes.as_slice()),
+						1 => Some(extra.as_slice()),
+						_ => None,
+					},
+					parents: match i {
+						0 => &root,
+						1 => &parts,
+						_ => &[],
+					},
+					refs: match i {
+						0 => &refs,
+						3 => &primary,
+						_ => &[],
+					},
+					playback: &playback,
+					camera: b"[]",
+				}).unwrap();
+				let beam = &live.frame().unwrap().beams[0];
+				assert_eq!(beam.attachment0, glam::Affine3A::from_translation(glam::Vec3::X * 21.0), "frame {i}");
+				assert_eq!(beam.attachment1.translation.y, if i == 9 { 3.0 } else { 0.0 }, "frame {i}");
+				assert_eq!(beam.attachment1.translation.x, pivot, "frame {i}");
+			}
+			assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
+		}
+	}
+
+	#[test]
+	fn an_attachment_track_under_a_folder_does_not_repeat_the_primary_parts_motion() {
+		let frame = |x| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let scene = model(vec![
+			InstanceBuilder::new("Model").with_name("Rig").with_children([
+				InstanceBuilder::new("Part").with_name("Body").with_property("CFrame", frame(10.0)),
+				InstanceBuilder::new("Folder").with_name("Mount").with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", frame(2.0))),
+			]),
+			InstanceBuilder::new("Attachment").with_name("Fixed"),
+			InstanceBuilder::new("Beam").with_name("Ray"),
+		]);
+		let refs = [
+			("Rig".to_string(), "PrimaryPart".to_string(), "Rig.Body".to_string()),
+			("Ray".to_string(), "Attachment0".to_string(), "Rig.Mount.Tip".to_string()),
+			("Ray".to_string(), "Attachment1".to_string(), "Fixed".to_string()),
+		];
+		let parents = [String::new(), String::new(), String::new()];
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			for (i, body) in [10.0, 30.0, 40.0].into_iter().enumerate() {
+				let t = at(i as u32);
+				let tip = if i == 0 { 12.0 } else { 32.0 };
+				let motion = |target: &str, x: f32| serde_json::json!({"target": target, "keys": [{"at": t, "cframe": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}]});
+				let mut keys = vec![motion("Rig.Body", body)];
+				if i < 2 {
+					keys.push(motion("Rig.Mount.Tip", tip));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": keys})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(scene.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					refs: if i == 0 { &refs } else { &[] },
+					playback: &playback,
+					camera: b"[]",
+				}).unwrap();
+				assert_eq!(live.frame().unwrap().beams[0].attachment0.translation.x, tip);
+			}
+			assert_eq!(live.differed(), 0);
+			assert_eq!(live.documents_differed(), 0);
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
 	/// A small random stream, the same for a seed: a rig walking and holding still, a trail and an emitter on it, effects
 	/// switched under a model that new parts keep coming into, a model parented out of the world and back and into a
 	/// folder, parts parented into a folder in another order than they first moved, beams given their attachments later
@@ -2374,7 +2583,7 @@ mod tests {
 					typed.file_roots = vec![InstanceBuilder::new("StarterGui").with_name("~StarterGui").with_property("TopbarEnabled", true)];
 				}
 
-				// Frame 1+: move Body and its Attachment Tip; verify Mover::Attachment updates when either Body or Tip moves.
+				// Frame 1+: move Body and its Attachment Tip; verify the local pose updates when either Body or Tip moves.
 				if (1..=10).contains(&frame) {
 					let x = frame as f64 * 0.4;
 					let body_cf = [x, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -2468,7 +2677,7 @@ mod tests {
 	}
 
 	/// A track whose last key lands on frame `k` leaves `between(..., 1.0)` for its raw last key on frame `k + 1`
-	/// even when it receives no new keys: `Mover::Attachment` (including attachments under moving parents) must
+	/// even when it receives no new keys: tracked attachments (including those under moving parents) must
 	/// settle identically to a fresh `Resolved::apply_state`, and `fast=true` must match `fast=false` bit-for-bit
 	/// across both `BasePart` and `Attachment` movers.
 	#[test]
@@ -2560,6 +2769,35 @@ mod tests {
 		}
 		assert_eq!(att_check.documents_differed, 0, "attachment document drifted after track stopped receiving keys");
 		assert_eq!(att_check.differed, 0, "attachment scene drifted after track stopped receiving keys");
+	}
+
+	#[test]
+	fn a_kept_beam_gains_and_switches_an_endpoint_on_a_reference_only_frame() {
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let world = InstanceBuilder::new("Folder").with_name("World").with_children([
+			end("Start", 0.0),
+			end("Left", -5.0),
+			end("Right", 8.0),
+			InstanceBuilder::new("Beam").with_name("Ray"),
+		]);
+		let bytes = model(vec![world]);
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			let start = [("World.Ray".to_string(), "Attachment0".to_string(), "World.Start".to_string())];
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &start, playback: br#"{"frames":[0.0]}"#, camera: b"[]" }).unwrap();
+			assert!(live.frame().unwrap().beams.is_empty());
+			for (frame, (target, x)) in [("Left", -5.0), ("Right", 8.0)].into_iter().enumerate() {
+				let refs = [("World.Ray".to_string(), "Attachment1".to_string(), format!("World.{target}"))];
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [at(frame as u32 + 1)]})).unwrap();
+				live.push(LiveFrame { refs: &refs, playback: &playback, camera: b"[]", ..Default::default() }).unwrap();
+				let scene = live.frame().unwrap();
+				assert_eq!(scene.beams.len(), 1);
+				assert_eq!(scene.beams[0].attachment1.translation.x, x);
+			}
+			assert_eq!(live.differed(), 0);
+			assert_eq!(live.documents_differed(), 0);
+			assert_eq!(live.remade(), 0);
+		}
 	}
 
 	/// Single-document overlay mode (`R_OBJECT_LIVE_SINGLE_DOC`) must produce bit-identical

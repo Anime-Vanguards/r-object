@@ -166,45 +166,37 @@ pub(crate) fn world_cframe(document: &Document, referent: Ref) -> Option<Affine3
 	Some(parent_frame(document, attachment.parent())? * local)
 }
 
-/// The frame an Attachment's CFrame is relative to under `parent` ([`world_cframe`]): the world's
-/// under Terrain, a part's CFrame, an attachment's world CFrame, else [`frame_above`] (a Model's
-/// pivot, the world's above a Folder outside any model). `None` without
-/// the parent. A playback placing a moving attachment writes its CFrame in this same frame.
+/// The nearest part, model or attachment supplies the frame, even across Folders.
+/// A missing immediate parent leaves the endpoint unavailable. A Folder with no
+/// spatial ancestor uses the world. Playback converts recorded world poses in this same frame.
 pub(crate) fn parent_frame(document: &Document, parent: Ref) -> Option<Affine3A> {
-	let instance = document.dom.get_by_ref(parent)?;
-	if instance.class == "Terrain" {
-		Some(Affine3A::IDENTITY)
-	} else if props::is_a(instance, "BasePart") {
-		props::cframe(instance, "CFrame")
-	} else if props::is_a(instance, "Attachment") {
-		world_cframe(document, parent)
-	} else {
-		Some(frame_above(document, parent))
-	}
-}
-
-/// The frame of the nearest part or model at or above an instance (through Folders): a part's
-/// CFrame, a model's pivot ([`model_pivot`]), the world's above them all and in Workspace itself (a
-/// 0.747 client: an attachment in a Folder in Workspace at its CFrame in the world).
-fn frame_above(document: &Document, referent: Ref) -> Affine3A {
-	let mut current = referent;
-	while let Some(instance) = document.dom.get_by_ref(current) {
-		if props::is_a(instance, "BasePart") {
-			return props::cframe(instance, "CFrame").unwrap_or(Affine3A::IDENTITY);
+	let mut current = parent;
+	let mut nearest = None;
+	let mut above = Vec::new();
+	let frame = loop {
+		let instance = document.dom.get_by_ref(current)?;
+		if instance.class == "Terrain" || props::is_a(instance, "WorldRoot") {
+			break Affine3A::IDENTITY;
 		}
-		// Workspace is a Model by class, but a Folder in it holds its attachments in the world's frame
-		if instance.class == "Workspace" {
-			break;
+		if props::is_a(instance, "BasePart") {
+			break props::cframe(instance, "CFrame")?;
 		}
 		if props::is_a(instance, "Model") {
-			return model_pivot(document, current);
+			break model_pivot(document, current);
 		}
-		if current == document.dom.root_ref() {
-			break;
+		if props::is_a(instance, "Attachment") {
+			// A single parent attachment needs no allocation. Recorded Bones already carry their pose.
+			if nearest.is_none() {
+				nearest = Some(instance);
+			} else {
+				above.push(instance);
+			}
+		} else if instance.parent().is_none() {
+			break Affine3A::IDENTITY;
 		}
 		current = instance.parent();
-	}
-	Affine3A::IDENTITY
+	};
+	Some(above.into_iter().rev().chain(nearest).fold(frame, |world, holder| world * props::cframe(holder, "CFrame").unwrap_or(Affine3A::IDENTITY)))
 }
 
 /// A model's pivot, as a Roblox client reads it: its PrimaryPart's CFrame times that part's

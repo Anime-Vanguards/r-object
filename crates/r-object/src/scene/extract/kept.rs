@@ -233,6 +233,9 @@ pub(crate) struct KeptWalk {
 	/// Direct `Attachment`/`Bone`/`BillboardGui` children of non-`Workspace` `Model`s, so `models_above`
 	/// checks O(1) instead of scanning hundreds of children on every moving part.
 	model_framed: FastMap<Ref, Vec<Ref>>,
+	/// Models read through an attachment. Their implicit pivots depend on the current
+	/// bounds, including parts grafted below an unrelated Folder in a later frame.
+	pivot_models: FastSet<Ref>,
 	model_framed_parent_of: FastMap<Ref, Ref>,
 	/// Cached O(1) mapping from a leaf `Bone` (no children, no readers on chain, in slots, not in env)
 	/// to its plain skinned enclosing `MeshPart`, cleared on tree/reader/skinned-slot changes.
@@ -312,6 +315,7 @@ impl KeptWalk {
 			humanoid_parents: FastMap::default(),
 			humanoid_parent_of: FastMap::default(),
 			model_framed: FastMap::default(),
+			pivot_models: FastSet::default(),
 			model_framed_parent_of: FastMap::default(),
 			bone_host: FastMap::default(),
 			gui_patches: FastMap::default(),
@@ -598,6 +602,7 @@ impl KeptWalk {
 			}
 			// (an attachment that begins to show itself is stepped from then on, not its skeleton alone)
 			if name_str == "Visible" && matches!(inst.class.as_str(), "Attachment" | "Bone") {
+				refs_or_tree_changed = true;
 				self.bone_host.clear();
 			}
 			if matches!(inst.class.as_str(), "Humanoid" | "Player" | "Players" | "Team" | "Teams") {
@@ -1810,12 +1815,12 @@ impl KeptWalk {
 		let class = instance.class.as_str();
 		let gui = props::class_is_a(class, "LayerCollector");
 		// what it names (a GUI: anything in it names)
-		let named = |instance: &Instance, read: &mut Vec<Ref>| {
+		let mut named = |instance: &Instance, read: &mut Vec<Ref>| {
 			for value in instance.properties.values() {
 				if let Variant::Ref(target) = value
 					&& target.is_some()
 				{
-					frame_reads(document, *target, read);
+					frame_reads(document, *target, read, &mut self.pivot_models);
 				}
 			}
 		};
@@ -1828,11 +1833,13 @@ impl KeptWalk {
 			}
 		}
 		// the frame it hangs from
-		if gui
-			|| matches!(class, "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles" | "Explosion" | "ForceField" | "Attachment" | "Bone" | "Humanoid" | "Beam" | "Trail")
+		if matches!(class, "Attachment" | "Bone") {
+			frame_reads(document, referent, &mut read, &mut self.pivot_models);
+		} else if gui
+			|| matches!(class, "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles" | "Explosion" | "ForceField" | "Humanoid" | "Beam" | "Trail")
 			|| super::super::constraints::is_drawn_class(class)
 		{
-			frame_reads(document, instance.parent(), &mut read);
+			frame_reads(document, instance.parent(), &mut read, &mut self.pivot_models);
 		}
 		// a skeleton's: the parts joined to it, their Bones
 		if skinned && let Some(joints) = &self.joints {
@@ -1923,6 +1930,15 @@ impl KeptWalk {
 			}
 		}
 		// what read anything in it: whether it is drawn, its frame
+		if document.dom.get_by_ref(referent).is_none()
+			&& let Some(index) = self.index(referent)
+		{
+			// A removed subtree can still have readers outside its former slot range.
+			for slot in &self.slots[index..self.block_end(index)] {
+				self.read_by(slot.referent, marked);
+				self.lineage.remove(&slot.referent);
+			}
+		}
 		for inside in subtree(document, referent) {
 			self.read_by(inside, marked);
 			self.lineage.remove(&inside);
@@ -2606,11 +2622,17 @@ impl KeptWalk {
 		marked: &mut FastSet<Ref>,
 		mut gui_frame_only: Option<&mut FastSet<Ref>>,
 	) {
-		if self.model_framed.is_empty() {
+		if self.model_framed.is_empty() && self.pivot_models.is_empty() {
 			return;
 		}
 		let mut current = referent;
 		while let Some(instance) = document.dom.get_by_ref(current) {
+			if self.pivot_models.contains(&current)
+				&& props::reference(instance, "PrimaryPart").and_then(|part| document.dom.get_by_ref(part)).and_then(|part| props::cframe(part, "CFrame")).is_none()
+				&& props::cframe(instance, "WorldPivotData").is_none()
+			{
+				self.read_by(current, marked);
+			}
 			if let Some(children) = self.model_framed.get(&current) {
 				let pivot_affected = match cframe_only_part {
 					None => true,
@@ -2865,11 +2887,11 @@ fn holds_humanoid(document: &Document, instance: &Instance) -> bool {
 
 /// What a step reading `referent`'s frame reads: up its attachment chain to the part, or to a Model's pivot (its
 /// PrimaryPart, or every part in it). Stops at `Workspace` (which does not provide a Model frame).
-fn frame_reads(document: &Document, referent: Ref, read: &mut Vec<Ref>) {
+fn frame_reads(document: &Document, referent: Ref, read: &mut Vec<Ref>, pivot_models: &mut FastSet<Ref>) {
 	let mut current = referent;
 	while let Some(instance) = document.dom.get_by_ref(current) {
 		let class = instance.class.as_str();
-		if class == "Workspace" {
+		if class == "Workspace" || (current != referent && props::class_is_a(class, "WorldRoot")) {
 			return;
 		}
 		read.push(current);
@@ -2879,10 +2901,18 @@ fn frame_reads(document: &Document, referent: Ref, read: &mut Vec<Ref>) {
 			{
 				read.push(*primary);
 			}
+			// Direct Model adornees need the box even with a PrimaryPart. Attachment
+			// readers need only the pivot. Track changes to an implicit box in models_above.
+			if current != referent {
+				pivot_models.insert(current);
+				return;
+			}
 			read.extend(subtree(document, current).into_iter().skip(1).filter(|&inside| document.dom.get_by_ref(inside).is_some_and(|inside| props::is_a(inside, "BasePart"))));
 			return;
 		}
-		if !matches!(class, "Attachment" | "Bone") {
+		// Once on an attachment chain, its frame can come through Folders from a part or model
+		// (beams::parent_frame). A reference to a Folder itself still reads only that Folder.
+		if !matches!(class, "Attachment" | "Bone") && (current == referent || props::class_is_a(class, "BasePart")) {
 			return;
 		}
 		current = instance.parent();
@@ -2963,6 +2993,132 @@ mod fuzz_tests {
 
 	fn make_cframe(x: f32, y: f32, z: f32) -> Variant {
 		Variant::CFrame(CFrame::new(Vector3::new(x, y, z), Matrix3::identity()))
+	}
+
+	#[test]
+	fn a_beam_follows_attachments_across_folders_and_new_model_bounds() {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let ws = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace"));
+		let model = dom.insert(ws, InstanceBuilder::new("Model").with_property("WorldPivotData", Variant::OptionalCFrame(None)));
+		let group = dom.insert(model, InstanceBuilder::new("Folder"));
+		let mounts = dom.insert(model, InstanceBuilder::new("Folder"));
+		let part = |x| InstanceBuilder::new("Part").with_property("CFrame", make_cframe(x, 0.0, 0.0));
+		let first = dom.insert(group, part(10.0));
+		let rack = dom.insert(ws, InstanceBuilder::new("Folder"));
+		let support = dom.insert(rack, part(40.0));
+		let joint = dom.insert(support, InstanceBuilder::new("Bone").with_property("CFrame", make_cframe(1.0, 0.0, 0.0)));
+		let outer = dom.insert(mounts, InstanceBuilder::new("Attachment").with_property("CFrame", make_cframe(3.0, 0.0, 0.0)));
+		let gap = dom.insert(outer, InstanceBuilder::new("Folder"));
+		let tip = dom.insert(gap, InstanceBuilder::new("Attachment").with_property("CFrame", make_cframe(2.0, 0.0, 0.0)));
+		let fixed = dom.insert(ws, InstanceBuilder::new("Attachment"));
+		let beam = dom.insert(ws, InstanceBuilder::new("Beam").with_property("Attachment0", Variant::Ref(tip)).with_property("Attachment1", Variant::Ref(fixed)));
+		let mut doc = Document::new(dom);
+		let mut kept = KeptWalk::new(&doc, false);
+		let check = |doc: &Document, kept: &KeptWalk, x: f32| {
+			let fresh = super::super::extract(doc);
+			assert_eq!(fresh.beams[0].attachment0.translation.x, x);
+			assert_eq!(kept.scene().beams, fresh.beams);
+		};
+		check(&doc, &kept, 15.0);
+		let second = doc.dom.insert(group, part(30.0));
+		let mut changes = Changes::default();
+		changes.came.push(second);
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, &kept, 25.0);
+
+		let mut changes = Changes::default();
+		doc.dom.get_by_ref_mut(second).unwrap().properties.insert(ustr("CFrame"), make_cframe(50.0, 0.0, 0.0));
+		changes.props.push((second, ustr("CFrame")));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, &kept, 35.0);
+		assert!(!kept.readers.get(&second).is_some_and(|readers| readers.contains(&beam)));
+
+		let mut changes = Changes::default();
+		doc.dom.get_by_ref_mut(model).unwrap().properties.insert(ustr("PrimaryPart"), Variant::Ref(first));
+		changes.props.push((model, ustr("PrimaryPart")));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, &kept, 15.0);
+		let mut changes = Changes::default();
+		doc.dom.get_by_ref_mut(first).unwrap().properties.insert(ustr("PivotOffset"), make_cframe(7.0, 0.0, 0.0));
+		changes.props.push((first, ustr("PivotOffset")));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, &kept, 22.0);
+
+		let mut changes = Changes::default();
+		doc.dom.transfer_within(gap, joint);
+		changes.parents.push((gap, outer));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, &kept, 43.0);
+
+		let mut changes = Changes::default();
+		doc.dom.destroy(support);
+		changes.parents.push((support, rack));
+		kept.update_seen(&doc, &changes, None);
+		assert!(kept.scene().beams.is_empty());
+		assert_eq!(kept.scene().beams, super::super::extract(&doc).beams);
+	}
+
+	#[test]
+	fn external_readers_follow_attachment_frames_through_folders() {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let ws = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace"));
+		let model = dom.insert(ws, InstanceBuilder::new("Model"));
+		let part = |x| InstanceBuilder::new("Part").with_property("CFrame", make_cframe(x, 0.0, 0.0));
+		let primary = dom.insert(model, part(10.0));
+		dom.get_by_ref_mut(model).unwrap().properties.insert(ustr("PrimaryPart"), Variant::Ref(primary));
+		let other = dom.insert(ws, part(-8.0));
+		let outer = dom.insert(model, InstanceBuilder::new("Folder"));
+		let inner = dom.insert(outer, InstanceBuilder::new("Folder"));
+		let base = dom.insert(inner, InstanceBuilder::new("Attachment").with_property("Visible", true));
+		let middle = dom.insert(base, InstanceBuilder::new("Attachment").with_property("CFrame", make_cframe(1.0, 0.0, 0.0)));
+		let tip = dom.insert(middle, InstanceBuilder::new("Attachment").with_property("CFrame", make_cframe(2.0, 0.0, 0.0)));
+		let fixed = dom.insert(ws, InstanceBuilder::new("Attachment"));
+		for class in ["Beam", "Trail", "BallSocketConstraint"] {
+			let reader = InstanceBuilder::new(class).with_property("Attachment0", Variant::Ref(tip)).with_property("Attachment1", Variant::Ref(fixed));
+			dom.insert(ws, if class == "BallSocketConstraint" { reader.with_property("Visible", true) } else { reader });
+		}
+		dom.insert(ws, InstanceBuilder::new("BillboardGui").with_property("Adornee", Variant::Ref(tip)));
+		let mut doc = Document::new(dom);
+		let mut kept = KeptWalk::new(&doc, false);
+		let check = |doc: &Document, scene: &Scene, x: f32| {
+			let fresh = super::super::extract(doc);
+			assert_eq!(fresh.beams[0].attachment0.translation.x, x);
+			assert_eq!(scene.beams, fresh.beams);
+			assert_eq!(scene.trails[0].cframe0, fresh.trails[0].cframe0);
+			assert_eq!(scene.guis[0].kind, fresh.guis[0].kind);
+			assert_eq!(fresh.parts.iter().filter(|part| part.class == "BallSocketConstraint").count(), 2);
+			assert_eq!(scene.parts, fresh.parts);
+		};
+		check(&doc, kept.scene(), 13.0);
+
+		let mut changes = Changes::default();
+		doc.dom.get_by_ref_mut(primary).unwrap().properties.insert(ustr("CFrame"), make_cframe(30.0, 0.0, 0.0));
+		changes.props.push((primary, ustr("CFrame")));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, kept.scene(), 33.0);
+
+		// Reparent the whole chain, then move its new owner without touching either endpoint.
+		let mut changes = Changes::default();
+		doc.dom.transfer_within(outer, other);
+		changes.parents.push((outer, model));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, kept.scene(), -5.0);
+
+		let mut changes = Changes::default();
+		doc.dom.get_by_ref_mut(other).unwrap().properties.insert(ustr("CFrame"), make_cframe(-20.0, 0.0, 0.0));
+		changes.props.push((other, ustr("CFrame")));
+		kept.update_seen(&doc, &changes, None);
+		check(&doc, kept.scene(), -17.0);
+
+		// Detaching the endpoint itself leaves it without a parent frame.
+		let mut changes = Changes::default();
+		doc.dom.transfer_within(tip, Ref::none());
+		changes.parents.push((tip, middle));
+		kept.update_seen(&doc, &changes, None);
+		let fresh = super::super::extract(&doc);
+		assert!(fresh.beams.is_empty() && fresh.trails.is_empty() && fresh.guis.is_empty());
+		assert!(kept.scene().beams.is_empty() && kept.scene().trails.is_empty() && kept.scene().guis.is_empty());
+		assert_eq!(kept.scene().parts, fresh.parts);
 	}
 
 	#[test]

@@ -164,8 +164,6 @@ pub(crate) struct Grown {
 	refs: Vec<usize>,
 	file_refs: Vec<(Ref, &'static str)>,
 	grafted: Vec<Ref>,
-	/// Moving `Attachment` mover indices reparented in this take (parent-track cache updated during `grow`).
-	reparented_atts: Vec<usize>,
 }
 
 /// Sparse delta between the file [`Document`] and the latest applied frame state over a single
@@ -424,6 +422,42 @@ enum FileView<'a> {
 	Single(&'a mut FileOverlay),
 }
 
+impl FileView<'_> {
+	/// Record the original value once in single-document mode, and report only actual changes.
+	fn write_property(&mut self, applied: &mut Document, referent: Ref, name: rbx_dom_weak::Ustr, value: Option<Variant>, changes: &mut Changes) {
+		let Some(instance) = applied.dom.get_by_ref(referent) else {
+			return;
+		};
+		if instance.properties.get(&name) == value.as_ref() {
+			return;
+		}
+		// a part moved or resized keeps the random draws of where it was loaded (Part::seed)
+		if matches!(name.as_str(), "CFrame" | "Size") {
+			applied.keep_seed(referent);
+		}
+		if let Some(instance) = applied.dom.get_by_ref_mut(referent) {
+			if let FileView::Single(overlay) = self
+				&& !overlay.props.contains_key(&(referent, name))
+			{
+				overlay.record_prop(referent, name, instance.properties.get(&name).cloned());
+			}
+			match value {
+				Some(value) => {
+					if let Some(slot) = instance.properties.get_mut(&name) {
+						*slot = value;
+					} else {
+						instance.properties.insert(name, value);
+					}
+				}
+				None => {
+					instance.properties.remove(&name);
+				}
+			}
+		}
+		changes.props.push((referent, name));
+	}
+}
+
 /// What [`LiveState::apply`] changed in the document drawn.
 #[derive(Default, Debug)]
 pub(crate) struct Changes {
@@ -437,16 +471,103 @@ pub(crate) struct Changes {
 	pub(crate) came: Vec<Ref>,
 }
 
-/// Precomputed static/reparent-updated data parallel to [`Movers::list`] so `LiveState::apply`
-/// avoids per-frame DOM ancestor walks (`beams::parent_frame`, `track_of` RwLock) and redundant
-/// channel/ref/seed hash lookups for moving parts, models, and bones/attachments.
+/// File poses and overrides parallel to [`Movers::list`].
 #[derive(Clone, Copy)]
 struct MoverCache {
 	rest: Option<Affine3A>,
-	rest_inv: Option<Affine3A>,
 	is_self: bool,
-	att_parent_track: Option<usize>,
 	has_override: bool,
+}
+
+/// Readers of the posed frame, indexed only as far as the next tracked attachment.
+/// Marking that attachment in parent-first order propagates to the rest of the chain.
+struct AttachmentFrames {
+	order: Vec<(Ref, usize)>,
+	readers: HashMap<Ref, Vec<usize>>,
+	boxes: HashSet<Ref>,
+	dirty: Vec<bool>,
+}
+
+impl AttachmentFrames {
+	fn new(r: &Resolved<'_>, document: &Document) -> Self {
+		let order = r.ordered_attachments(document);
+		let mut readers: HashMap<Ref, Vec<usize>> = HashMap::new();
+		let mut boxes = HashSet::new();
+		for (index, &(referent, _)) in order.iter().enumerate() {
+			readers.entry(referent).or_default().push(index);
+			let mut current = document.dom.get_by_ref(referent).expect("tracked attachment").parent();
+			while let Some(instance) = document.dom.get_by_ref(current) {
+				if instance.class == "Terrain" || props::is_a(instance, "WorldRoot") {
+					break;
+				}
+				if props::is_a(instance, "Model") {
+					readers.entry(current).or_default().push(index);
+					if let Some(primary) = props::reference(instance, "PrimaryPart")
+						&& document.dom.get_by_ref(primary).and_then(|part| props::cframe(part, "CFrame")).is_some()
+					{
+						readers.entry(primary).or_default().push(index);
+					} else if props::cframe(instance, "WorldPivotData").is_none() {
+						boxes.insert(current);
+					}
+					break;
+				}
+				let part = props::is_a(instance, "BasePart");
+				if part || props::is_a(instance, "Attachment") {
+					readers.entry(current).or_default().push(index);
+					if part || r.track_by_ref.contains_key(&current) {
+						break;
+					}
+				}
+				current = instance.parent();
+			}
+		}
+		Self { dirty: vec![true; order.len()], order, readers, boxes }
+	}
+
+	fn mark(&mut self, referent: Ref) {
+		if let Some(indices) = self.readers.get(&referent) {
+			for &index in indices {
+				self.dirty[index] = true;
+			}
+		}
+	}
+
+	fn update(&mut self, r: &Resolved<'_>, document: &Document, grown: &Grown, changes: &Changes) {
+		if self.order.is_empty() {
+			return;
+		}
+		if !changes.parents.is_empty() || !changes.came.is_empty()
+			|| grown.refs.iter().any(|&index| r.refs[index].1 == "PrimaryPart")
+			|| grown.file_refs.iter().any(|&(_, name)| name == "PrimaryPart")
+			|| grown.channels.iter().any(|&index| r.channels[index].property == "WorldPivotData")
+		{
+			*self = Self::new(r, document);
+			return;
+		}
+		for &track in grown.tracks.iter().chain(&grown.settle_tracks) {
+			self.mark(r.tracks[track].referent);
+		}
+		for &index in &grown.channels {
+			let channel = &r.channels[index];
+			if channel.property == "CFrame" {
+				self.mark(channel.referent);
+			}
+		}
+		for &(referent, name) in &changes.props {
+			if matches!(name.as_str(), "CFrame" | "Size" | "PivotOffset" | "WorldPivotData") {
+				self.mark(referent);
+				if !self.boxes.is_empty() && document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, "BasePart")) {
+					let mut current = referent;
+					while let Some(instance) = document.dom.get_by_ref(current) {
+						if self.boxes.contains(&current) {
+							self.mark(current);
+						}
+						current = instance.parent();
+					}
+				}
+			}
+		}
+	}
 }
 
 /// A recording's resolution a live scene extends take by take (module docs).
@@ -481,12 +602,10 @@ pub(crate) struct LiveState {
 	moved_in: HashMap<Ref, BTreeMap<usize, Ref>>,
 	/// Each mover's index in [`Movers::list`], by its instance
 	mover_index: HashMap<Ref, usize>,
-	/// Mover indices in [`Movers::list`] driven by each track index (Part, Model, and Attachment own-track).
+	/// Part and model mover indices by track.
 	track_movers: Vec<Vec<usize>>,
-	/// Attachment mover indices whose current parent rides a different track (`parent_track -> Vec<mover_idx>`).
-	parent_track_atts: HashMap<usize, Vec<usize>>,
-	/// Each `Mover::Attachment` index's currently indexed `parent_track` in `parent_track_atts`.
-	att_parent_track: HashMap<usize, Option<usize>>,
+	/// Tracked attachments depend on the applied hierarchy, independent of file-space movers.
+	attachments: Option<AttachmentFrames>,
 	/// Precomputed per-mover data parallel to [`Movers::list`].
 	mover_cache: Vec<MoverCache>,
 	/// Frame-stamped cache of `tracks[i].delta(time)` so shared parent tracks compute `pose * rest^-1` once per frame.
@@ -562,8 +681,7 @@ impl LiveState {
 			moved_in: HashMap::new(),
 			mover_index: HashMap::new(),
 			track_movers: Vec::new(),
-			parent_track_atts: HashMap::new(),
-			att_parent_track: HashMap::new(),
+			attachments: None,
 			mover_cache: Vec::new(),
 			delta_cache: Vec::new(),
 			apply_epoch: 0,
@@ -846,11 +964,9 @@ impl LiveState {
 		r.moving_base = std::mem::take(r.moving.get_mut());
 		self.mover_index = list.iter().enumerate().map(|(index, mover)| (mover_ref(*mover), index)).collect();
 		self.track_movers = vec![Vec::new(); r.tracks.len()];
-		self.parent_track_atts.clear();
-		self.att_parent_track.clear();
+		self.attachments = None;
 		self.mover_cache.clear();
 		self.mover_cache.reserve(list.len());
-		let mut attachments: Vec<(usize, Ref, usize)> = Vec::new();
 		for (index, &mover) in list.iter().enumerate() {
 			let entry = match mover {
 				Mover::Part(referent, track) => {
@@ -860,7 +976,7 @@ impl LiveState {
 					let has_override = r.channel_by_key.contains_key(&(referent, "CFrame"))
 						|| self.alias_of.contains_key(&(referent, "CFrame"))
 						|| self.ref_by_key.contains_key(&(referent, "CFrame"));
-					MoverCache { rest, rest_inv: None, is_self, att_parent_track: None, has_override }
+					MoverCache { rest, is_self, has_override }
 				}
 				Mover::Model(referent, track) => {
 					self.track_movers[track].push(index);
@@ -869,59 +985,12 @@ impl LiveState {
 					let has_override = r.channel_by_key.contains_key(&(referent, "WorldPivotData"))
 						|| self.alias_of.contains_key(&(referent, "WorldPivotData"))
 						|| self.ref_by_key.contains_key(&(referent, "WorldPivotData"));
-					MoverCache { rest, rest_inv: None, is_self, att_parent_track: None, has_override }
-				}
-				Mover::Attachment(referent, track) => {
-					self.track_movers[track].push(index);
-					attachments.push((index, referent, track));
-					let has_override = r.channel_by_key.contains_key(&(referent, "CFrame"))
-						|| self.alias_of.contains_key(&(referent, "CFrame"))
-						|| self.ref_by_key.contains_key(&(referent, "CFrame"));
-					MoverCache { rest: None, rest_inv: None, is_self: false, att_parent_track: None, has_override }
+					MoverCache { rest, is_self, has_override }
 				}
 			};
 			self.mover_cache.push(entry);
 		}
 		r.movers = std::sync::OnceLock::from(Movers { list, at_rest: HashMap::new(), part_in_track });
-		for (index, referent, track) in attachments {
-			self.index_attachment_parent(file, index, referent, track);
-		}
-	}
-
-	/// Updates `parent_track_atts`, `att_parent_track`, and `mover_cache[mover_idx]` for one
-	/// `Mover::Attachment` so `LiveState::apply` evaluates it in O(1) without DOM walks.
-	fn index_attachment_parent(&mut self, file: &Document, mover_idx: usize, referent: Ref, own_track: usize) {
-		let parent = self
-			.resolved
-			.parent_by_ref
-			.get(&referent)
-			.map(|&pidx| self.targets[pidx])
-			.unwrap_or_else(|| file.dom.get_by_ref(referent).map_or(Ref::none(), |instance| instance.parent()));
-		let raw_pt = self.resolved.track_of(file, parent);
-		if let Some(mc) = self.mover_cache.get_mut(mover_idx) {
-			let rest = crate::scene::beams::parent_frame(file, parent);
-			mc.rest = rest;
-			mc.rest_inv = if raw_pt.is_none() { rest.map(|r| r.inverse()) } else { None };
-			mc.att_parent_track = raw_pt;
-		}
-		let new_pt = raw_pt.filter(|&pt| pt != own_track);
-		let old_pt = self.att_parent_track.insert(mover_idx, new_pt).flatten();
-		if old_pt == new_pt {
-			return;
-		}
-		if let Some(old) = old_pt
-			&& let Some(list) = self.parent_track_atts.get_mut(&old)
-		{
-			if let Some(pos) = list.iter().position(|&idx| idx == mover_idx) {
-				list.swap_remove(pos);
-			}
-			if list.is_empty() {
-				self.parent_track_atts.remove(&old);
-			}
-		}
-		if let Some(pt) = new_pt {
-			self.parent_track_atts.entry(pt).or_default().push(mover_idx);
-		}
 	}
 
 	/// Extends the resolution by what the playback gained since the last take: its new frames, camera keys, actions and
@@ -1021,31 +1090,15 @@ impl LiveState {
 			extra.structure = !grown.parents.is_empty() || !grown.grafted.is_empty() || grown.movers || grown.new_movers > 0;
 			extra.channels.clone_from(&grown.channels);
 			extra.new_channels = grown.channels.iter().any(|&index| index >= channels_before);
-			extra.places = extra.structure;
+			extra.places = extra.structure
+				|| grown.refs.iter().any(|&index| matches!(r.refs[index].1, "PrimaryPart" | "Attachment0" | "Attachment1"))
+				|| grown.file_refs.iter().any(|&(_, name)| matches!(name, "PrimaryPart" | "Attachment0" | "Attachment1"));
 			extra.place_refs.clear();
 			for &index in &grown.channels {
 				let referent = r.channels[index].referent;
 				if index >= channels_before || file.dom.get_by_ref(referent).is_none_or(|instance| props::is_a(instance, "Attachment")) {
 					extra.place_refs.push(referent);
 				}
-			}
-		}
-		if !grown.parents.is_empty() && !grown.movers {
-			self.resolved.moving.get_mut().clear();
-			let mut updates: Vec<(usize, Ref, usize)> = Vec::new();
-			if let Some(movers) = self.resolved.movers.get() {
-				for &pidx in &grown.parents {
-					let referent = self.resolved.parents[pidx].0;
-					if let Some(&mover_idx) = self.mover_index.get(&referent)
-						&& let Mover::Attachment(_, track) = movers.list[mover_idx]
-					{
-						updates.push((mover_idx, referent, track));
-						grown.reparented_atts.push(mover_idx);
-					}
-				}
-			}
-			for (mover_idx, referent, track) in updates {
-				self.index_attachment_parent(file, mover_idx, referent, track);
 			}
 		}
 		let r = &mut self.resolved;
@@ -1552,7 +1605,6 @@ impl LiveState {
 			let found = std::mem::take(r.moving.get_mut());
 			r.moving_base.extend(found);
 			grown.new_movers = list.len();
-			let mut new_attachments: Vec<(usize, Ref, usize)> = Vec::new();
 			if let Some(movers) = r.movers.get_mut() {
 				if self.track_movers.len() < r.tracks.len() {
 					self.track_movers.resize_with(r.tracks.len(), Vec::new);
@@ -1568,7 +1620,7 @@ impl LiveState {
 							let has_override = r.channel_by_key.contains_key(&(referent, "CFrame"))
 								|| self.alias_of.contains_key(&(referent, "CFrame"))
 								|| self.ref_by_key.contains_key(&(referent, "CFrame"));
-							MoverCache { rest, rest_inv: None, is_self, att_parent_track: None, has_override }
+							MoverCache { rest, is_self, has_override }
 						}
 						Mover::Model(referent, track) => {
 							self.track_movers[track].push(mover_idx);
@@ -1577,24 +1629,13 @@ impl LiveState {
 							let has_override = r.channel_by_key.contains_key(&(referent, "WorldPivotData"))
 								|| self.alias_of.contains_key(&(referent, "WorldPivotData"))
 								|| self.ref_by_key.contains_key(&(referent, "WorldPivotData"));
-							MoverCache { rest, rest_inv: None, is_self, att_parent_track: None, has_override }
-						}
-						Mover::Attachment(referent, track) => {
-							self.track_movers[track].push(mover_idx);
-							new_attachments.push((mover_idx, referent, track));
-							let has_override = r.channel_by_key.contains_key(&(referent, "CFrame"))
-								|| self.alias_of.contains_key(&(referent, "CFrame"))
-								|| self.ref_by_key.contains_key(&(referent, "CFrame"));
-							MoverCache { rest: None, rest_inv: None, is_self: false, att_parent_track: None, has_override }
+							MoverCache { rest, is_self, has_override }
 						}
 					};
 					self.mover_cache.push(entry);
 					movers.list.push(mover);
 				}
 				movers.part_in_track.extend(part_in_track);
-			}
-			for (mover_idx, referent, track) in new_attachments {
-				self.index_attachment_parent(file, mover_idx, referent, track);
 			}
 		}
 		Ok(())
@@ -1662,7 +1703,7 @@ impl LiveState {
 					&& let Some(&mover_idx) = self.mover_index.get(&channel.referent)
 				{
 					let want = match movers.list[mover_idx] {
-						Mover::Part(..) | Mover::Attachment(..) => "CFrame",
+						Mover::Part(..) => "CFrame",
 						Mover::Model(..) => "WorldPivotData",
 					};
 					if channel.property == want || channel.alias == Some(want) {
@@ -1676,7 +1717,7 @@ impl LiveState {
 					&& let Some(&mover_idx) = self.mover_index.get(&referent)
 				{
 					let want = match movers.list[mover_idx] {
-						Mover::Part(..) | Mover::Attachment(..) => "CFrame",
+						Mover::Part(..) => "CFrame",
 						Mover::Model(..) => "WorldPivotData",
 					};
 					if property == want {
@@ -1725,15 +1766,6 @@ impl LiveState {
 						let Some(rest) = mc.rest else { return };
 						let pivot = if mc.is_self { r.tracks[track].pose(time) } else { delta_of(delta_cache, track) * rest };
 						(referent, "WorldPivotData", pivot_ustr, Variant::OptionalCFrame(Some(crate::scene::build::cframe(pivot))), false)
-					}
-					Mover::Attachment(referent, track) => {
-						let parent_inv = match (mc.rest, mc.att_parent_track) {
-							(Some(rest), Some(moving)) => (delta_of(delta_cache, moving) * rest).inverse(),
-							(Some(_), None) => mc.rest_inv.expect("precomputed for static parent"),
-							_ => Affine3A::IDENTITY,
-						};
-						let local = parent_inv * r.tracks[track].pose(time);
-						(referent, "CFrame", cframe_ustr, Variant::from(crate::scene::build::cframe(local)), false)
 					}
 				};
 				if mc.has_override {
@@ -1794,27 +1826,8 @@ impl LiveState {
 					if let Some(list) = self.track_movers.get(track) {
 						dirty_movers.extend_from_slice(list);
 					}
-					if let Some(atts) = self.parent_track_atts.get(&track) {
-						dirty_movers.extend_from_slice(atts);
-					}
-				}
-				// Unsettled tracks (`last_key >= prev_time`) only need settling for `Mover::Attachment`
-				// (preserving a458aebf / 3167170f where `Mover::Part`/`Mover::Model` update only on `grown.tracks`
-				// while `Mover::Attachment` evaluates every frame).
-				for &track in &grown.settle_tracks {
-					if let Some(list) = self.track_movers.get(track) {
-						for &mover_idx in list {
-							if matches!(movers.list[mover_idx], Mover::Attachment(..)) {
-								dirty_movers.push(mover_idx);
-							}
-						}
-					}
-					if let Some(atts) = self.parent_track_atts.get(&track) {
-						dirty_movers.extend_from_slice(atts);
-					}
 				}
 				dirty_movers.extend(first_new..movers.list.len());
-				dirty_movers.extend_from_slice(&grown.reparented_atts);
 				dirty_movers.sort_unstable();
 				dirty_movers.dedup();
 				for &mover_idx in &dirty_movers {
@@ -1849,6 +1862,14 @@ impl LiveState {
 				if settled.insert((referent, property)) {
 					self.settle(&mut file_view, applied, referent, property, None, changes)?;
 				}
+				// With one document a completed reference is already in place before settle.
+				// Only overlaid properties have a previous applied value to compare against.
+				if let FileView::Single(overlay) = &file_view {
+					let key = (referent, rbx_dom_weak::ustr(property));
+					if !overlay.props.contains_key(&key) {
+						changes.props.push(key);
+					}
+				}
 			}
 		}
 		// the parents, in the order resolving keeps them
@@ -1879,6 +1900,28 @@ impl LiveState {
 		for parent in orders {
 			self.order_with(&file_view, applied, parent, changes);
 		}
+		// Read applied parents, including changes to ancestors, and the final model pivots.
+		let r = &self.resolved;
+		if !r.tracks.is_empty() {
+			let frames = match &mut self.attachments {
+				Some(frames) => {
+					frames.update(r, applied, grown, changes);
+					frames
+				}
+				None => self.attachments.insert(AttachmentFrames::new(r, applied)),
+			};
+			for index in 0..frames.order.len() {
+				if !frames.dirty[index] {
+					continue;
+				}
+				let (referent, track) = frames.order[index];
+				frames.mark(referent);
+				frames.dirty[index] = false;
+				if let Some(local) = r.attachment_local(applied, referent, track) {
+					file_view.write_property(applied, referent, cframe_ustr, Some(local), changes);
+				}
+			}
+		}
 		Ok(())
 	}
 
@@ -1903,14 +1946,6 @@ impl LiveState {
 				let rest = mc.rest?;
 				let moving = &r.tracks[track];
 				return Some(Variant::OptionalCFrame(Some(crate::scene::build::cframe(if mc.is_self { moving.pose(time) } else { moving.delta(time) * rest }))));
-			}
-			Mover::Attachment(of, track) if of == referent && property == "CFrame" => {
-				let parent_inv = match (mc.rest, mc.att_parent_track) {
-					(Some(rest), Some(moving)) => (r.tracks[moving].delta(time) * rest).inverse(),
-					(Some(_), None) => mc.rest_inv.expect("precomputed for static parent"),
-					_ => Affine3A::IDENTITY,
-				};
-				return Some(crate::scene::build::cframe(parent_inv * r.tracks[track].pose(time)).into());
 			}
 			_ => {}
 		}
@@ -1981,36 +2016,7 @@ impl LiveState {
 		if !value_set {
 			value = file_value_owned;
 		}
-		let Some(instance) = applied.dom.get_by_ref(referent) else {
-			return Ok(());
-		};
-		if instance.properties.get(&name) == value.as_ref() {
-			return Ok(());
-		}
-		// a part moved or resized keeps the random draws of where it was loaded (Part::seed)
-		if matches!(property, "CFrame" | "Size") {
-			applied.keep_seed(referent);
-		}
-		if let Some(instance) = applied.dom.get_by_ref_mut(referent) {
-			if let FileView::Single(overlay) = file_view
-				&& !overlay.props.contains_key(&(referent, name))
-			{
-				overlay.record_prop(referent, name, instance.properties.get(&name).cloned());
-			}
-			match value {
-				Some(value) => {
-					if let Some(slot) = instance.properties.get_mut(&name) {
-						*slot = value;
-					} else {
-						instance.properties.insert(name, value);
-					}
-				}
-				None => {
-					instance.properties.remove(&name);
-				}
-			}
-		}
-		changes.props.push((referent, name));
+		file_view.write_property(applied, referent, name, value, changes);
 		Ok(())
 	}
 
@@ -2132,17 +2138,13 @@ fn add_mover(r: &Resolved<'_>, file: &Document, instance: &rbx_dom_weak::Instanc
 		}
 	} else if props::is_a(instance, "Model") {
 		list.extend(r.track_of(file, referent).map(|index| Mover::Model(referent, index)));
-	} else if props::is_a(instance, "Attachment")
-		&& let Some(&index) = r.track_by_ref.get(&referent)
-	{
-		list.push(Mover::Attachment(referent, index));
 	}
 }
 
 /// The instance a mover moves.
 fn mover_ref(mover: Mover) -> Ref {
 	match mover {
-		Mover::Part(referent, _) | Mover::Model(referent, _) | Mover::Attachment(referent, _) => referent,
+		Mover::Part(referent, _) | Mover::Model(referent, _) => referent,
 	}
 }
 
