@@ -138,6 +138,9 @@ pub struct Gui {
 	/// The TextStroke of a GUI's letters (its colour, and its opacity in w) when the image holds them without it: a Roblox client
 	/// draws it as four copies of the letters, each read from their texture on its own (gui.wgsl `gui_letters`).
 	pub text_stroke: Option<[f32; 4]>,
+	/// How many of the first `viewports` lie under everything the GUI's own image holds: they are drawn before it, and have nothing
+	/// over them of their own ([`Viewport::over`]).
+	pub under: usize,
 }
 
 /// What a SurfaceGui that shows only text shows it on ([`text_panel`]). A Roblox client reads a letter's texture
@@ -1061,6 +1064,7 @@ pub fn name_tag(document: &Document, referent: Ref, instance: &Instance, warning
 		scale_invariant: false,
 		text: None,
 		text_stroke: None,
+		under: 0,
 	})
 }
 
@@ -1089,6 +1093,7 @@ pub fn chrome(chrome: super::chrome::Chrome) -> Gui {
 		scale_invariant: false,
 		text: None,
 		text_stroke: None,
+		under: 0,
 	}
 }
 
@@ -2195,6 +2200,12 @@ fn text_strokes_out(dom: &mut WeakDom, gui: Ref) {
 	}
 }
 
+/// A colour channel or an opacity of an object as a client draws it: 8 bits, `floor(256 x)` of them (r-interface's geometry.rs
+/// `quantize`, measured on ScreenGuis; scene board world-text brightness-5: a panel of 0.08, 0.1, 0.16 is 20, 25, 40 of 255).
+fn eight_bits(x: f32) -> f32 {
+	(x * 256.0).floor().clamp(0.0, 255.0) / 255.0
+}
+
 /// Whether `stroke` is a UIStroke round its parent's background, not round a TextLabel's letters.
 fn is_border(dom: &WeakDom, stroke: &Instance) -> bool {
 	let letters = dom.get_by_ref(stroke.parent()).is_some_and(|parent| parent.class == "TextLabel");
@@ -2490,14 +2501,15 @@ const PICTURES: usize = 64;
 /// The images of a SurfaceGui without ViewportFrames that are drawn from their own textures ([`Pictured`]) and its backgrounds that
 /// are drawn as shapes ([`Shaped`]), in the order the GUI draws them. r-interface keeps the ones whose shape is not a rect of the
 /// canvas or not theirs alone: 9-slices, and what a CanvasGroup, a ScrollingFrame, a clipping or a turned object holds.
-/// With `back_apart` the background of the whole canvas under letters is a shape as well. A client caps the light of each thing it
-/// draws before it blends it: a panel holding both caps their mix, and the edges of letters brighter than that glow too much. With
-/// `strokes_apart` what lies over them is without its TextStroke ([`text_stroke`]).
-fn pictures(document: &Document, gui: Ref, global: bool, back_apart: bool, strokes_apart: bool, warnings: &mut Vec<String>) -> Vec<Viewport> {
+/// With `strokes_apart` what lies over them is without its TextStroke ([`text_stroke`]). Also how many of the first have everything
+/// else the GUI draws over them, which its own image holds ([`Gui::under`]).
+fn pictures(document: &Document, gui: Ref, global: bool, strokes_apart: bool, warnings: &mut Vec<String>) -> (Vec<Viewport>, usize) {
 	static NO_WORLD: std::sync::LazyLock<Arc<Scene>> = std::sync::LazyLock::new(|| Arc::new(Scene::default()));
 	let order = draw_order(&document.dom, gui, global);
 	let class = |referent: &Ref| document.dom.get_by_ref(*referent).map_or("", |instance| instance.class.as_str());
-	// (beside letters a plain background is a shape too: with it gone the letters are read as a client's, [`text_panel`])
+	// Beside letters a plain background is a shape too, the whole canvas's as well: with it gone the letters are read as a client's
+	// ([`text_panel`]), those past the canvas too. A client also caps the light of each thing it draws before it blends it: an image
+	// holding both caps their mix, and the edges of letters at a Brightness past the cap glow too much (scene board brightness-5).
 	let letters = order.iter().any(|referent| class(referent) == "TextLabel") && order.iter().all(|referent| matches!(class(referent), "Frame" | "TextLabel" | "ImageLabel" | "ImageButton"));
 	let mut found = Vec::new();
 	let mut stack = vec![(gui, Vec::new())];
@@ -2518,14 +2530,14 @@ fn pictures(document: &Document, gui: Ref, global: bool, back_apart: bool, strok
 			if let Some(picture) = pictured(document, item) {
 				found.push(Viewport {
 					placement: own.clone(),
-					tint: frame_tint(item),
+					tint: frame_tint(item).map(eight_bits),
 					scene: NO_WORLD.clone(),
 					kind: ViewportKind::Image(picture),
 					corner_radius: corner_radius(document, item),
 					rotation: props::f32(item, "Rotation", 0.0),
 					frame: child,
 				});
-			} else if let Some((shape, tint)) = shaped(document, item, letters && (back_apart || !(own.len() == 1 && is_back(item)))) {
+			} else if let Some((shape, tint)) = shaped(document, item, letters) {
 				found.push(Viewport {
 					placement: own.clone(),
 					tint,
@@ -2543,24 +2555,26 @@ fn pictures(document: &Document, gui: Ref, global: bool, back_apart: bool, strok
 		}
 	}
 	if found.is_empty() || found.len() > PICTURES {
-		return Vec::new();
+		return (Vec::new(), 0);
 	}
 	let (images, shapes): (Vec<Viewport>, Vec<Viewport>) = found.iter().cloned().partition(|picture| matches!(picture.kind, ViewportKind::Image(_)));
 	let [images, shapes] = [images, shapes].map(|pictures| pictures.iter().map(|picture| picture.frame).collect::<Vec<Ref>>());
 	let at = |frame: Ref| order.iter().position(|&referent| referent == frame);
 	found.sort_by_key(|picture| at(picture.frame));
 	// how much the GUI draws after each besides the images and the shapes (after a background, its own object's text first)
-	let after = |frame: Ref| {
-		let under = at(frame).map_or(order.len(), |at| at + usize::from(!shapes.contains(&frame)));
-		order[under..].iter().filter(|&referent| if shapes.contains(referent) { class(referent) == "TextLabel" } else { draws_own(&document.dom, *referent, images.contains(referent)) }).count()
+	let others = |drawn: &[Ref]| {
+		drawn.iter().filter(|&referent| if shapes.contains(referent) { class(referent) == "TextLabel" } else { draws_own(&document.dom, *referent, images.contains(referent)) }).count()
 	};
+	let after = |frame: Ref| others(&order[at(frame).map_or(order.len(), |at| at + usize::from(!shapes.contains(&frame)))..]);
 	let mut contents: Vec<usize> = found.iter().map(|picture| after(picture.frame)).filter(|&count| count > 0).collect();
 	contents.sort_unstable();
 	contents.dedup();
 	if contents.len() > PICTURES_UNDER_CONTENT {
-		return Vec::new();
+		return (Vec::new(), 0);
 	}
-	for picture in &mut found {
+	let all = others(&order);
+	let under = if all > 0 { found.iter().take_while(|picture| after(picture.frame) == all).count() } else { 0 };
+	for picture in &mut found[under..] {
 		if after(picture.frame) == 0 {
 			continue;
 		}
@@ -2571,7 +2585,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, back_apart: bool, strok
 			}
 			Some(Err(error)) => {
 				warnings.push(format!("{}: could not serialise what draws over it (drawn with the GUI's own): {error}", document.path_of(picture.frame)));
-				return Vec::new();
+				return (Vec::new(), 0);
 			}
 			None => continue,
 		};
@@ -2581,12 +2595,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, back_apart: bool, strok
 			ViewportKind::Window | ViewportKind::Framed(_) => {}
 		}
 	}
-	found
-}
-
-/// Whether a GUI's child is a background of the whole canvas, which an image of the GUI holds as well as a shape would.
-fn is_back(item: &Instance) -> bool {
-	props::f32(item, "BackgroundTransparency", 0.0) == 0.0 && fills_parent(item) && props::enum_value(item, "SizeConstraint", 0) == 0
+	(found, under)
 }
 
 /// A Frame's or TextLabel's background when it is drawn as a shape of its own, with its colour and opacity: a rounded or a turned
@@ -2615,7 +2624,7 @@ fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, 
 					return None;
 				}
 				let color = props::color(child, "Color", Vec3::ZERO);
-				stroke = Some(Stroke { color: color.into(), opacity: 1.0 - props::f32(child, "Transparency", 0.0).max(0.0), thickness: props::f32(child, "Thickness", 1.0) });
+				stroke = Some(Stroke { color: color.to_array().map(eight_bits), opacity: eight_bits(1.0 - props::f32(child, "Transparency", 0.0).max(0.0)), thickness: props::f32(child, "Thickness", 1.0) });
 			}
 			class => holds |= props::class_is_a(class, "GuiObject") || class == "Folder",
 		}
@@ -2630,7 +2639,7 @@ fn shaped(document: &Document, item: &Instance, plain: bool) -> Option<(Shaped, 
 		return None;
 	}
 	let color = props::color(item, "BackgroundColor3", Vec3::new(163.0, 162.0, 165.0) / 255.0);
-	Some((Shaped { stroke, over: None, over_local_files: Vec::new(), over_text: false }, [color.x, color.y, color.z, opacity]))
+	Some((Shaped { stroke, over: None, over_local_files: Vec::new(), over_text: false }, [color.x, color.y, color.z, opacity].map(eight_bits)))
 }
 
 /// What an ImageLabel or ImageButton draws from its own texture; `None` when it draws no image or r-interface draws it
@@ -3143,11 +3152,11 @@ fn read_inner(
 	let (mut viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
 	let panel = frames.reached.is_empty() && matches!(kind, GuiKind::Surface(_));
 	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
-	let brightness = props::f32(instance, "Brightness", 1.0).max(0.0);
+	let mut under = 0;
 	let mut text_stroke = panel.then(|| text_stroke(&document.dom, referent, z_index_behavior == 0)).flatten();
 	let read = loop {
 		if panel {
-			viewports = pictures(document, referent, z_index_behavior == 0, text_stroke.is_some() || brightness > 1.0, text_stroke.is_some(), warnings);
+			(viewports, under) = pictures(document, referent, z_index_behavior == 0, text_stroke.is_some(), warnings);
 		}
 		// (the frames whose worlds or images are drawn, numbered in the content as in `viewports`)
 		let drawn: Vec<Ref> = viewports.iter().map(|viewport| viewport.frame).collect();
@@ -3195,7 +3204,7 @@ fn read_inner(
 			content: Arc::new(content),
 			dom,
 			light_influence: props::f32(instance, "LightInfluence", 0.0).clamp(0.0, 1.0),
-			brightness,
+			brightness: props::f32(instance, "Brightness", 1.0).max(0.0),
 			always_on_top: props::bool(instance, "AlwaysOnTop", false),
 			max_distance: props::f32(instance, "MaxDistance", 0.0),
 			clips,
@@ -3204,6 +3213,7 @@ fn read_inner(
 			scale_invariant,
 			text,
 			text_stroke,
+			under,
 		},
 		patch,
 		worlds,
@@ -3238,14 +3248,14 @@ mod tests {
 			}
 			extract(model).guis[0].text
 		};
-		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Solid));
-		// (a background of half the canvas is drawn apart, [`super::Shaped`], and leaves the letters alone)
+		// (a background is drawn apart, [`super::Shaped`], and leaves the letters alone)
+		assert_eq!(panel("SurfaceGui", 1.0, None), Some(TextPanel::Clear));
 		assert_eq!(panel("SurfaceGui", 0.5, None), Some(TextPanel::Clear));
 		assert_eq!(panel("BillboardGui", 1.0, None), None);
 		for class in ["Frame", "ImageLabel", "UIStroke", "UIGradient", "TextButton", "CanvasGroup"] {
 			assert_eq!(panel("SurfaceGui", 1.0, Some(class)), None, "{class}");
 		}
-		assert_eq!(panel("SurfaceGui", 1.0, Some("UIListLayout")), Some(TextPanel::Solid));
+		assert_eq!(panel("SurfaceGui", 1.0, Some("UIListLayout")), Some(TextPanel::Clear));
 		// a label straight on the part, with a stroke round its letters, one round its box (drawn apart), and with a background
 		let label = |background: f32, mode: Option<u32>| {
 			let mut model = ModelBuilder::new("Sign");
@@ -3321,19 +3331,27 @@ mod tests {
 	#[test]
 	fn what_a_surface_gui_draws_over_an_image_is_an_image_of_its_own() {
 		let clear = |label: InstanceBuilder| label.with_property("BackgroundTransparency", 1.0f32);
-		// two images with a label between them: the first has the label over it, the second nothing
-		let found = pictured("SurfaceGui", |model, gui| {
-			model.child(gui, clear(image_label("rbxasset://textures/a.png")));
-			model.child(gui, clear(InstanceBuilder::new("TextLabel")));
-			model.child(gui, clear(image_label("rbxasset://textures/b.png")));
+		let a = || clear(image_label("rbxasset://textures/a.png"));
+		let text = || clear(InstanceBuilder::new("TextLabel"));
+		// two images with a label between them: the first lies under it, the GUI's own image, and the second has nothing over it
+		let (under, over) = overs(|model, gui| {
+			for object in [a(), text(), a()] {
+				model.child(gui, object);
+			}
 		});
-		assert_eq!(found.iter().map(|image| (image.image.as_str(), image.over.is_some())).collect::<Vec<_>>(), [("rbxasset://textures/a.png", true), ("rbxasset://textures/b.png", false)]);
+		assert_eq!((under, over), (1, vec![None, None]));
 		// (the second one's background is over the first)
-		let found = pictured("SurfaceGui", |model, gui| {
-			model.child(gui, clear(image_label("rbxasset://textures/a.png")));
+		assert_eq!(overs(|model, gui| {
+			model.child(gui, a());
 			model.child(gui, image_label("rbxasset://textures/b.png"));
+		}), (1, vec![None, None]));
+		// one between two labels: the second label is drawn over it once more
+		let (under, over) = overs(|model, gui| {
+			for object in [text(), a(), text()] {
+				model.child(gui, object);
+			}
 		});
-		assert_eq!(found.iter().map(|image| image.over.is_some()).collect::<Vec<_>>(), [true, false]);
+		assert_eq!((under, over.len(), over[0].is_some()), (0, 1, true));
 		// ZIndex orders them
 		let found = pictured("SurfaceGui", |model, gui| {
 			model.child(gui, clear(image_label("rbxasset://textures/a.png")).with_property("ZIndex", 3i32));
@@ -3352,6 +3370,17 @@ mod tests {
 		};
 		assert_eq!(many(super::PICTURES_UNDER_CONTENT), super::PICTURES_UNDER_CONTENT);
 		assert_eq!(many(super::PICTURES_UNDER_CONTENT + 1), 0);
+	}
+
+	/// Of a SurfaceGui that `fill` puts its objects in: how many of what is drawn apart lie under its own image, and the content over
+	/// each ([`super::Viewport::over`]).
+	fn overs(fill: impl FnOnce(&mut ModelBuilder, rbx_dom_weak::types::Ref)) -> (usize, Vec<Option<u64>>) {
+		let mut model = ModelBuilder::new("Sign");
+		let part = model.part(&PartSpec::default());
+		let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
+		fill(&mut model, gui);
+		let scene = extract(model);
+		(scene.guis[0].under, scene.guis[0].viewports.iter().map(|viewport| viewport.over().map(|over| over.1)).collect())
 	}
 
 	/// The shapes of a SurfaceGui that `fill` puts its objects in ([`super::Shaped`]), with the text its own image holds.
@@ -3384,7 +3413,7 @@ mod tests {
 		let (corner, stroke) = (|| InstanceBuilder::new("UICorner"), || InstanceBuilder::new("UIStroke").with_property("Thickness", 3.0f32));
 		assert!(one(frame(), vec![]).is_none());
 		let (shape, tint) = one(frame(), vec![corner()]).unwrap();
-		assert_eq!((shape.stroke, shape.over.is_none(), tint[3]), (None, true, 0.75));
+		assert_eq!((shape.stroke, shape.over.is_none(), tint[3]), (None, true, 192.0 / 255.0));
 		assert!(one(frame().with_property("Rotation", 10.0f32), vec![]).is_some());
 		let (shape, _) = one(frame().with_property("BackgroundTransparency", 1.0f32), vec![stroke()]).unwrap();
 		assert_eq!(shape.stroke, Some(super::Stroke { color: [0.0; 3], opacity: 1.0, thickness: 3.0 }));
@@ -3399,13 +3428,14 @@ mod tests {
 	}
 
 	#[test]
-	fn a_text_stroke_and_a_bright_panel_are_drawn_apart_from_the_letters() {
-		let read = |brightness: f32, labels: Vec<InstanceBuilder>| {
+	fn a_text_stroke_is_drawn_apart_from_the_letters_it_goes_round() {
+		let read = |clips: bool, labels: Vec<InstanceBuilder>| {
 			let mut model = ModelBuilder::new("Sign");
 			let part = model.part(&PartSpec::default());
-			let gui = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Brightness", brightness));
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui"));
 			let whole = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
-			let back = model.child(gui, InstanceBuilder::new("Frame").with_property("Size", whole).with_property("BorderSizePixel", 0i32));
+			let back = InstanceBuilder::new("Frame").with_property("Size", whole).with_property("BorderSizePixel", 0i32);
+			let back = model.child(gui, back.with_property("ClipsDescendants", clips));
 			for label in labels {
 				model.child(back, label.with_property("BackgroundTransparency", 1.0f32));
 			}
@@ -3414,41 +3444,50 @@ mod tests {
 		};
 		let label = || InstanceBuilder::new("TextLabel");
 		let red = || label().with_property("TextStrokeTransparency", 0.5f32).with_property("TextStrokeColor3", rbx_dom_weak::types::Color3::new(1.0, 0.0, 0.0));
-		assert_eq!(read(1.0, vec![label()]), (None, Some(TextPanel::Solid), 0));
-		assert_eq!(read(5.0, vec![label()]), (None, Some(TextPanel::Clear), 1));
-		assert_eq!(read(1.0, vec![red(), red()]), (Some([1.0, 0.0, 0.0, 0.5]), Some(TextPanel::Clear), 1));
-		// (what r-interface keeps: letters with two strokes, or seen through)
-		assert_eq!(read(1.0, vec![red(), label()]), (None, Some(TextPanel::Solid), 0));
-		assert_eq!(read(1.0, vec![red().with_property("TextTransparency", 0.5f32)]), (None, Some(TextPanel::Solid), 0));
-		assert_eq!(read(1.0, vec![red(), InstanceBuilder::new("TextButton")]).0, None);
+		assert_eq!(read(false, vec![label()]), (None, Some(TextPanel::Clear), 1));
+		assert_eq!(read(false, vec![red(), red()]), (Some([1.0, 0.0, 0.0, 0.5]), Some(TextPanel::Clear), 1));
+		// (what r-interface keeps: letters with two strokes or seen through, and any on a panel that is not drawn apart)
+		assert_eq!(read(false, vec![red(), label()]), (None, Some(TextPanel::Clear), 1));
+		assert_eq!(read(false, vec![red().with_property("TextTransparency", 0.5f32)]), (None, Some(TextPanel::Clear), 1));
+		assert_eq!(read(true, vec![red()]), (None, Some(TextPanel::Solid), 0));
+		assert_eq!(read(false, vec![red(), InstanceBuilder::new("TextButton")]).0, None);
 	}
 
 	#[test]
 	fn the_backgrounds_beside_letters_are_shapes_and_leave_the_letters_alone() {
 		let label = || InstanceBuilder::new("TextLabel").with_property("BorderSizePixel", 0i32);
-		// a label's own background lies under its text
-		let (found, text) = shapes(|model, gui| {
+		// a label's own background lies under its text, which the GUI's own image holds
+		let one = |model: &mut ModelBuilder, gui| {
 			model.child(gui, label());
-		});
-		assert_eq!((found.len(), found[0].0.over.is_some(), found[0].0.over_text, text), (1, true, true, Some(TextPanel::Clear)));
+		};
+		let (found, text) = shapes(one);
+		assert_eq!((found.len(), text), (1, Some(TextPanel::Clear)));
+		assert_eq!(overs(one), (1, vec![None]));
 		// two rows of a list: the text of both is over the first, the second's over the second
-		let (found, text) = shapes(|model, gui| {
+		let rows = |model: &mut ModelBuilder, gui| {
 			model.child(gui, InstanceBuilder::new("UIListLayout"));
 			model.child(gui, label());
 			model.child(gui, label());
-		});
-		assert_eq!((found.len(), text), (2, Some(TextPanel::Clear)));
-		assert!(found.iter().all(|(shape, _)| shape.over_text));
-		assert_ne!(found[0].0.over.as_ref().unwrap().1, found[1].0.over.as_ref().unwrap().1);
-		// two frames under one label share what is over them
+		};
+		let (found, text) = shapes(rows);
+		assert_eq!((found.len(), found[1].0.over_text, text), (2, true, Some(TextPanel::Clear)));
+		let (under, over) = overs(rows);
+		assert_eq!((under, over[0].is_none(), over[1].is_some()), (1, true, true));
+		// two frames under one label are both under the GUI's own image; two over one label and under another share what is over them
 		let plain = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32);
-		let (found, _) = shapes(|model, gui| {
-			model.child(gui, plain());
-			model.child(gui, plain());
-			model.child(gui, label().with_property("BackgroundTransparency", 1.0f32));
+		let letters = || label().with_property("BackgroundTransparency", 1.0f32);
+		assert_eq!(overs(|model, gui| {
+			for object in [plain(), plain(), letters()] {
+				model.child(gui, object);
+			}
+		}), (2, vec![None, None]));
+		let (under, over) = overs(|model, gui| {
+			for object in [letters(), plain(), plain(), letters()] {
+				model.child(gui, object);
+			}
 		});
-		assert_eq!(found.len(), 2);
-		assert_eq!(found[0].0.over.as_ref().unwrap().1, found[1].0.over.as_ref().unwrap().1);
+		assert_eq!((under, over.len()), (0, 2));
+		assert!(over[0].is_some() && over[0] == over[1]);
 	}
 
 	#[test]

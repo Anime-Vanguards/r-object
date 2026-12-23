@@ -1575,13 +1575,20 @@ pub(super) struct ViewGuis {
 	pub draws: Vec<ViewGui>,
 }
 
+/// What a GUI draws over one of its framed ViewportFrames, images or shapes (group 1; none: nothing), its picture (group 2), and
+/// their quad.
+type GuiLayer = (Option<Arc<GuiTexture>>, wgpu::BindGroup, std::ops::Range<u32>);
+
 pub(super) struct ViewGui {
 	texture: Arc<GuiTexture>,
 	/// Its window's world as this view sees it (group 2), if it is one.
 	window: Option<wgpu::BindGroup>,
-	/// Its framed ViewportFrames, each drawn over the GUI's image in turn: what draws over the frame
-	/// (group 1; none: nothing), the frame's picture (group 2), and their quad.
-	layers: Vec<(Option<Arc<GuiTexture>>, wgpu::BindGroup, std::ops::Range<u32>)>,
+	/// Its framed ViewportFrames, images and shapes, each drawn over the GUI's image in turn.
+	layers: Vec<GuiLayer>,
+	/// How many of the first layers are drawn before the GUI's image instead (scene::guis::Gui::under). What a client draws one after
+	/// the other is capped one by one ([`gui.wgsl`'s `gui_in_scene`]): under a Brightness past the cap a panel mixed with its letters
+	/// before it lets their edges glow (scene board world-text brightness-5: 62 of 255 at an edge a client shows at 34).
+	under: usize,
 	vertices: std::ops::Range<u32>,
 	pub center: Vec3,
 	pub sort_offset: f32,
@@ -3284,10 +3291,10 @@ impl Renderer {
 				Some(world_group("gui letters", &uniform, &self.guis.blank, None, &self.guis.window_sampler))
 			});
 			// each framed ViewportFrame's picture with what draws over it, in the order the GUI draws them
-			let mut layers = Vec::new();
+			let (mut layers, mut under) = (Vec::new(), 0);
 			for picture in shown.map(|worlds| worlds.pictures.as_slice()).unwrap_or_default() {
 				let framed = &draw.framed[picture.framed];
-				let Some(viewport) = scene.guis.get(draw.gui).and_then(|gui| gui.viewports.get(framed.viewport)) else {
+				let Some((gui, viewport)) = scene.guis.get(draw.gui).and_then(|gui| Some((gui, gui.viewports.get(framed.viewport)?))) else {
 					continue;
 				};
 				// (where render_worlds drew its picture for: the rect of its background in the GUI's image)
@@ -3347,9 +3354,10 @@ impl Renderer {
 						uniform.colors[0] = [stroke.opacity, stroke.color[0], stroke.color[1], stroke.color[2]];
 					}
 				}
+				under += usize::from(framed.viewport < gui.under);
 				layers.push((over, world_group("gui framed", &uniform, &picture.view, None, sampler), range));
 			}
-			out.push(ViewGui { texture: texture.clone(), window, layers, vertices: own, center: draw.center, sort_offset: draw.sort_offset, overlay: draw.overlay, screen: draw.screen });
+			out.push(ViewGui { texture: texture.clone(), window, layers, under, vertices: own, center: draw.center, sort_offset: draw.sort_offset, overlay: draw.overlay, screen: draw.screen });
 		}
 		let buffer = (!vertices.is_empty()).then(|| lease.buffer("guis", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)));
 		ViewGuis { buffer, draws: out }
@@ -3362,15 +3370,16 @@ impl Renderer {
 		};
 		pass.set_pipeline(self.guis.scene(samples));
 		pass.set_vertex_buffer(0, buffer.slice(..));
+		self.draw_layers(pass, &draw.layers[..draw.under]);
 		pass.set_bind_group(1, &draw.texture.group, &[]);
 		pass.set_bind_group(2, draw.window.as_ref().unwrap_or(&self.guis.no_window), &[]);
 		pass.draw(draw.vertices.clone(), 0..1);
-		self.draw_layers(pass, draw);
+		self.draw_layers(pass, &draw.layers[draw.under..]);
 	}
 
-	/// A GUI draw's framed ViewportFrames, each over what is drawn of it so far.
-	fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, draw: &ViewGui) {
-		for (over, picture, vertices) in &draw.layers {
+	/// Layers of a GUI draw, each over what is drawn of it so far.
+	fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, layers: &[GuiLayer]) {
+		for (over, picture, vertices) in layers {
 			pass.set_bind_group(1, over.as_ref().map_or(&self.guis.no_texture, |over| &over.group), &[]);
 			pass.set_bind_group(2, picture, &[]);
 			pass.draw(vertices.clone(), 0..1);
@@ -3422,10 +3431,11 @@ impl Renderer {
 			pass.set_bind_group(2, &self.guis.no_window, &[]);
 			pass.set_vertex_buffer(0, buffer.slice(..));
 			for draw in overlays {
+				self.draw_layers(&mut pass, &draw.layers[..draw.under]);
 				pass.set_bind_group(1, &draw.texture.group, &[]);
-				pass.set_bind_group(2, &self.guis.no_window, &[]);
+				pass.set_bind_group(2, draw.window.as_ref().unwrap_or(&self.guis.no_window), &[]);
 				pass.draw(draw.vertices.clone(), 0..1);
-				self.draw_layers(&mut pass, draw);
+				self.draw_layers(&mut pass, &draw.layers[draw.under..]);
 			}
 		}
 		Some(texture)
@@ -3924,6 +3934,7 @@ mod tests {
 			scale_invariant: false,
 			text: None,
 			text_stroke: None,
+			under: 0,
 		};
 		let guis: Vec<Gui> = (0..9).map(|index| gui(&format!("Gui{index}"))).collect();
 		let content = Arc::new(Vec::new());
@@ -3982,6 +3993,7 @@ mod tests {
 			scale_invariant: false,
 			text: None,
 			text_stroke: None,
+			under: 0,
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
 		let request = ViewRequest { width: 1280, height: 720, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -20.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() };
@@ -4039,6 +4051,7 @@ mod tests {
 			scale_invariant: false,
 			text: None,
 			text_stroke: None,
+			under: 0,
 		};
 		// (744 GUI pixels tall: 1440 device pixels are 1.93 a GUI pixel, 112 of them the top bar's in play)
 		for (width, height, inset, whole, half) in [(2560, 1440, false, (1323, 744), (661, 744)), (2560, 1440, true, (1323, 686), (661, 686)), (5120, 1440, false, (2048, 576), (1323, 744))] {
@@ -4812,6 +4825,7 @@ mod tests {
 			scale_invariant: false,
 			text: None,
 			text_stroke: None,
+			under: 0,
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
 		let request = ViewRequest { width: 1644, height: 1116, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
@@ -4856,6 +4870,7 @@ mod tests {
 			scale_invariant: false,
 			text: None,
 			text_stroke: None,
+			under: 0,
 		};
 		let request = ViewRequest { width: 1572, height: 862, supersample: 2, camera: CameraSpec::LookAt { eye: [2040.0, 2050.0, 2000.0], target: [2048.0; 3], fov: 70.0 }, ..Default::default() };
 		let camera = request.camera.place(None, request.width, request.height);

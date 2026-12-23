@@ -81,6 +81,15 @@ fn gui_sample(uv: vec2<f32>) -> vec4<f32> {
 // finished picture, past the scene's MSAA. Its edges are hard there: a pixel is in or out (0.751 client, scene board world-text
 // alwaysontop-behind-pillar: no pixel of the panel's outline mixes with what is behind it).
 var<private> edge_samples: u32 = 4u;
+// Which of them the GUI's quad covers (a bit each). It ends at its canvas's edge when the GUI clips, and the GPU leaves out the samples
+// past it: a shape's own coverage is of those the quad has, or a pixel that edge halves would show a quarter of a panel.
+var<private> quad_samples: u32 = 15u;
+
+// The share of the quad's samples that sample `i` is: 0 for one it does not cover
+fn sample_share(i: u32) -> f32 {
+	let held = quad_samples & ((1u << edge_samples) - 1u);
+	return select(0.0, 1.0 / f32(max(countOneBits(held), 1u)), (held & (1u << i)) != 0u);
+}
 
 // Where sample `i` of `count` lies in a pixel, in sixteenths from its centre, in the order the GPU numbers the samples of 4x MSAA
 // (so that bit i of a sample mask is sample i). At 2x use the diagonal pair, assuming sample zero is at the lower right.
@@ -254,7 +263,7 @@ fn gui_image(texel: vec4<f32>, place: vec2<f32>, rounded: f32) -> vec4<f32> {
 	for (var i = 0u; i < edge_samples; i++) {
 		let offset = sample_place(i, edge_samples);
 		let at = place + (dx * offset.x + dy * offset.y) / 16.0;
-		covered += select(0.0, 1.0 / f32(edge_samples), all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
+		covered += select(0.0, sample_share(i), all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(1.0)));
 	}
 	let span = gui_window.image.zw - gui_window.image.xy;
 	let read = textureSampleGrad(window_texture, window_sampler, gui_window.image.xy + place * span, dx * span, dy * span);
@@ -301,12 +310,12 @@ fn gui_shape(texel: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 	let past = abs(p) - half;
 	let strip = clamp(gui_window.tint.a * (1.0 - max(past.x, past.y) / max(rim, 1e-9)), 0.0, 1.0);
 	let turned = gui_window.corner.z != 0.0 && radius <= 0.0;
-	let share = 1.0 / f32(edge_samples);
 	var filled = 0.0;
 	var stroked = 0.0;
 	for (var i = 0u; i < edge_samples; i++) {
 		let offset = sample_place(i, edge_samples);
 		let at = p + (dx * offset.x + dy * offset.y) / 16.0;
+		let share = sample_share(i);
 		if (all(at >= -half) && all(at < half)) {
 			filled += share * gui_window.tint.a * rounded;
 		} else if (turned) {
@@ -391,7 +400,9 @@ struct GuiCovered {
 // an unclipped SurfaceGui (whose image has a clear margin round its canvas) darkened the sky beside the board too (56 of 255 where
 // a client reads 99: the scene board's text panels, sim/refs-gui 6257e6165c0483d0d3f2ec1a, the edge at 108.49 pixels). Over one
 // background the two are the same.
-fn gui_covered(input: GuiOutput, count: u32) -> GuiCovered {
+fn gui_covered(input: GuiOutput, count: u32, quad: u32) -> GuiCovered {
+	edge_samples = count;
+	quad_samples = quad;
 	let read = gui_read(input.uv, count);
 	// Only the window's rect can show its world through clear texels. Framed pictures
 	// test their own rotated coordinates in gui_texel.
@@ -424,13 +435,13 @@ fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
 }
 
 @fragment
-fn fs_gui_covered(input: GuiOutput) -> GuiCovered {
-	return gui_covered(input, 4u);
+fn fs_gui_covered(input: GuiOutput, @builtin(sample_mask) quad: u32) -> GuiCovered {
+	return gui_covered(input, 4u, quad);
 }
 
 @fragment
-fn fs_gui_covered_two(input: GuiOutput) -> GuiCovered {
-	return gui_covered(input, 2u);
+fn fs_gui_covered_two(input: GuiOutput, @builtin(sample_mask) quad: u32) -> GuiCovered {
+	return gui_covered(input, 2u, quad);
 }
 
 // A GUI's `texel` (premultiplied display colour, c · a) as it is lit, fogged and blended in the scene
