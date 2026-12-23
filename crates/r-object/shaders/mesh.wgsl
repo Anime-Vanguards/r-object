@@ -1017,9 +1017,16 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// face's scale; blocks and cylinders unchanged)
 	let surface_group = select((instance.flags.z >> (4u * SURFACE_FACE[min(material.face, 8u)])) & 15u, 0u, (flags & TEX_DECAL) != 0u);
 	var surface_studs = material.studs;
+	var mark_tiles_per_face = vec2<f32>(0.0);
 	if (instance.flags.w == UV_BALL) {
 		let corner = 0.5 * vec2<f32>(abs(dot(instance.size.xyz, MATERIAL_FACE_U[material.face])), abs(dot(instance.size.xyz, MATERIAL_FACE_V[material.face])));
 		surface_studs = (material.studs - corner) * BALL_UV_SCALE + corner;
+		// Studs and Inlet follow the triangle's cube UVs (Studio Edit 0.751, surfaces/Studs-on-ball,
+		// Inlet-on-ball and audit-special-mesh). At an exact edge the projected face can differ
+		// from the triangle's face. Only use its UVs for the face they belong to.
+		if ((surface_group == 1u || surface_group == 3u) && material.face == u32(round(input.color.a * 255.0))) {
+			mark_tiles_per_face = corner;
+		}
 	} else if (surface_group != 0u && material.face >= 6u) {
 		// Studs and Inlet on slopes count the rise and run from the top edge, as Organic does.
 		// Studio Edit 0.751, surfaces/Inlet-on-cornerwedge and fuzz-17: 5.94 rows over
@@ -1027,11 +1034,15 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		let v_edge = MATERIAL_FACE_V[material.face] * instance.size.xyz;
 		surface_studs.y = input.uv.y * ORGANIC_SLOPE_SCALE * dot(abs(v_edge), vec3<f32>(1.0));
 	}
-	let surface_tiles = surface_studs * 0.5;
+	let projected_tiles = surface_studs * 0.5;
+	let ball_marks = mark_tiles_per_face.x > 0.0;
+	let surface_tiles = select(projected_tiles, input.uv * mark_tiles_per_face, ball_marks);
 	let surface_uv = vec2<f32>(fract(surface_tiles.x), (f32(max(surface_group, 1u) - 1u) * 4.0 + 1.0 + fract(surface_tiles.y)) / SURFACE_ATLAS_TILES);
 	let surface_scale = vec2<f32>(1.0, 1.0 / SURFACE_ATLAS_TILES);
-	let surface_dx = dpdx(surface_tiles) * surface_scale;
-	let surface_dy = dpdy(surface_tiles) * surface_scale;
+	// A helper across a cube edge can select another surface or another span. Differentiate
+	// each mapping before choosing, and use the shaded pixel's span on both axes.
+	let surface_dx = select(dpdx(projected_tiles), dpdx(input.uv) * mark_tiles_per_face, ball_marks) * surface_scale;
+	let surface_dy = select(dpdy(projected_tiles), dpdy(input.uv) * mark_tiles_per_face, ball_marks) * surface_scale;
 	var surface_albedo_texel = 1.0;
 	var surface_normal_texel = vec4<f32>(0.5);
 	if (surface_group != 0u) {

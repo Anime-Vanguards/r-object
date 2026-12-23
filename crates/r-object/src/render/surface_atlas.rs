@@ -115,3 +115,69 @@ fn surface_rows_on_wedge_slopes() {
 		}
 	}
 }
+
+/// Studio Edit 0.751.0.7511587, surfaces/Studs-on-ball and Inlet-on-ball. Enlarge the
+/// ball to separate the two mappings in our own atlas. In the Back face's cell (22, 22)
+/// the two pixels sample (0.35, 0.64) and (0.65, 0.92). Projecting per pixel instead
+/// gives (0.10, 0.38) and (0.39, 0.66), exchanging the mark and the gap.
+#[test]
+fn ball_marks_follow_the_cube_uvs_across_each_triangle() {
+	use super::docs_parts_tests::{body, look, one};
+	use super::documented_tests::Studio;
+	use glam::Vec3;
+	use rbx_dom_weak::types::Enum;
+
+	let studio = Studio::without_an_install("ball-surface-uv");
+	for (surface, sign) in [(3, 1), (4, -1)] {
+		let mut model = one(|part| {
+			part.shape = Some(0);
+			part.size = Vec3::splat(30.0);
+			part.material = 256;
+		});
+		let part = body(&model);
+		model.set(part, "BackSurface", Enum::from_u32(surface));
+		let shot = look(&studio, model, Vec3::new(1.0, -1.0, 2.0).normalize());
+		let mark = shot.pixel(42, 47)[1];
+		let gap = shot.pixel(46, 50)[1];
+		assert!(sign * (mark - gap) > 6, "surface {surface}: mark {mark}, gap {gap}");
+	}
+}
+
+/// The scaled Sphere in Studio Edit 0.751, audit-special-mesh, has two studs across its top
+/// and four along it. Enlarge it to separate the mappings. Both points fall in cell (11, 23)
+/// of a 15 by 30 top. Universal keeps its projected stud there. The image changes colour
+/// between the points, independently of the green channel used to see the marks.
+#[test]
+fn scaled_sphere_marks_use_the_drawn_top_face() {
+	use super::docs_parts_tests::{body, look, one};
+	use super::documented_tests::Studio;
+	use glam::Vec3;
+	use rbx_dom_weak::InstanceBuilder;
+	use rbx_dom_weak::types::{Enum, Vector3};
+
+	let studio = Studio::without_an_install("sphere-top-marks");
+	let mut pixels = vec![[255, 255, 0, 255]; 256 * 256];
+	pixels[201 * 256..].fill([0, 255, 255, 255]);
+	let image = studio.image("bands.dds", 256, &pixels);
+	for (surface, sign) in [(3, 1), (4, -1), (5, -1)] {
+		let mut model = one(|part| {
+			part.size = Vec3::splat(30.0);
+			part.material = 256;
+		});
+		let part = body(&model);
+		model.set(part, "TopSurface", Enum::from_u32(surface));
+		model.set(part, "BackSurface", Enum::from_u32(2));
+		let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(3)).with_property("Scale", Vector3::new(0.5, 2.0, 1.0));
+		if surface == 4 {
+			model.child(part, mesh);
+			model.child(part, InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", image.clone()));
+		} else {
+			model.child(part, mesh.with_property("TextureId", image.clone()));
+		}
+		let shot = look(&studio, model, Vec3::new(-1.0, 8.0, -2.0).normalize());
+		let a = shot.pixel(45, 57);
+		let b = shot.pixel(42, 66);
+		assert!(a[0] > a[2] + 40 && b[2] > b[0] + 40, "surface {surface}: image {a:?}, {b:?}");
+		assert!(sign * (a[1] - b[1]) > 6, "surface {surface}: marks {a:?}, {b:?}");
+	}
+}
