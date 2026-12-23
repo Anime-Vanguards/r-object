@@ -2412,6 +2412,7 @@ mod tests {
 		assert!(pipelines.bindless_material_layout().is_some());
 		let _ = pipelines.opaque_bindless(1, false);
 		let _ = pipelines.coverage_bindless(4, true);
+		let _ = pipelines.ao_prepass_coverage_bindless(false, false);
 		let _ = pipelines.ao_prepass_coverage_bindless(true, false);
 		let _ = pipelines.scene_depth_cutout_bindless(false, false);
 		let _ = pipelines.shadow_cutout_bindless(false);

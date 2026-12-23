@@ -12499,6 +12499,17 @@ mod decal_uv_tests {
 		let bounds = transformed_bounds(&local, (center - Vec3::splat(0.5), center + Vec3::splat(0.5)));
 		assert_eq!(bounds, (Vec3::new(-0.125, -1.0, -0.25), Vec3::new(0.125, 1.0, 0.25)));
 		assert_eq!(decal_uv_mode(TEX_DECAL | TEX_DECAL_DOMINANT, &local, &scale), UV_MESH);
+		let projected = TEX_DECAL | TEX_DECAL_DOMINANT | TEX_DECAL_TILED;
+		// Unit bounds work for centered MeshPart tiles and corner-anchored union tiles.
+		for flags in [projected, projected | TEX_DECAL_CENTERED] {
+			assert_eq!(decal_uv_mode(flags, &scale, &scale), UV_DECAL_LOCAL);
+			assert_eq!(decal_uv_mode(flags, &scale, &Affine3A::from_scale(Vec3::new(0.5, 2.0, 0.5))), UV_MESH);
+		}
+		let mirrored = Affine3A::from_scale(Vec3::new(-0.25, 2.0, 0.5));
+		assert_eq!(decal_uv_mode(TEX_DECAL, &mirrored, &scale), UV_MESH);
+		let mut skewed = scale;
+		skewed.matrix3.z_axis.x = 0.125;
+		assert_eq!(decal_uv_mode(TEX_DECAL, &skewed, &scale), UV_MESH);
 		let rotated = scale * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2);
 		assert_eq!(decal_uv_mode(TEX_DECAL, &rotated, &scale), UV_MESH);
 	}
@@ -12513,14 +12524,19 @@ mod decal_uv_tests {
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(test_gpu(), assets).unwrap();
 		let path = state.path().join("stripes.png");
-		let row: Vec<u8> = (0..64).flat_map(|x| if x % 16 < 8 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+		// An asymmetric sequence distinguishes reversal, and a half-stripe offset distinguishes
+		// a missing offset from the requested positive shift.
+		let row: Vec<u8> = (0..64).flat_map(|x| if b"rbrbbrrb"[x / 8] == b'r' { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
 		crate::output::write_png(&path, 64, 64, &row.repeat(64), false).unwrap();
-		let draw = |x: f32, tiled: bool| {
+		let draw = |x: f32, tiled: bool, viewport: bool| {
 			let mut model = crate::scene::build::ModelBuilder::new("Plate");
 			model.part(&crate::scene::build::PartSpec { cframe: Affine3A::from_translation(Vec3::X * x), size: Vec3::splat(0.25), cast_shadow: false, ..Default::default() });
 			let mut scene = crate::scene::extract::extract(&model.into_document());
 			scene.environment = crate::scene::Environment { brightness: 0.0, ambient: Vec3::splat(0.7), environment_diffuse_scale: 0.0, environment_specular_scale: 0.0, global_shadows: false, ..Default::default() };
-			let tiling = tiled.then_some(crate::scene::Tiling { studs_per_tile_u: 0.125, studs_per_tile_v: 0.25, offset_studs_u: 0.03125, offset_studs_v: 0.0 });
+			if viewport {
+				scene.in_viewport_frame(crate::scene::environment::ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Z, sky: None });
+			}
+			let tiling = tiled.then_some(crate::scene::Tiling { studs_per_tile_u: 0.125, studs_per_tile_v: 0.25, offset_studs_u: 0.0078125, offset_studs_v: 0.0 });
 			Arc::make_mut(&mut scene.parts[0]).decals.push(crate::scene::Decal {
 				surface: Default::default(),
 				face: 2,
@@ -12533,14 +12549,27 @@ mod decal_uv_tests {
 				uv_scale: [1.0; 2],
 			});
 			let view = ViewRequest { width: 256, height: 256, camera: CameraSpec::CFrame { components: [x, 0.0, 0.375, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 90.0, near: Some(0.1) }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
-			let (images, _) = renderer.render(&scene, &[view]).unwrap();
-			(72..184).map(|i| images[0].rgba[(128 * 256 + i) * 4]).collect::<Vec<_>>()
+			let (images, stats) = renderer.render(&scene, &[view]).unwrap();
+			assert!(!stats.missing.iter().any(|reason| reason.contains("stripes.png")), "{:?}", stats.missing);
+			let row = &images[0].rgba[(128 * 256 + 72) * 4..(128 * 256 + 184) * 4];
+			// Check the known colors at stripe centers independently of translation. The tiled
+			// samples start at column 79, on stripe 2 with the offset and stripe 1 without it.
+			let (first, stride, expected) = if tiled { (7, 8, "rbbrrbrbrbbrrb") } else { (0, 16, "rbrbbrr") };
+			for (i, color) in expected.bytes().enumerate() {
+				let at = 4 * (first + i * stride);
+				let (red, blue) = (row[at], row[at + 2]);
+				assert!(red.abs_diff(blue) > 60 && (red > blue) == (color == b'r'), "x {x}, tiled {tiled}, viewport {viewport}, sample {i}: {red} {blue}");
+			}
+			row.to_vec()
 		};
-		for tiled in [false, true] {
-			let near = draw(0.0, tiled);
-			let far = draw(65536.0, tiled);
-			assert!(near.iter().max().unwrap() - near.iter().min().unwrap() > 100, "missing stripes");
-			assert!(near.iter().zip(&far).all(|(a, b)| a.abs_diff(*b) <= 3), "tiled {tiled}, near {near:?}, far {far:?}");
+		for (tiled, viewport) in [(false, false), (true, false), (true, true)] {
+			let near = draw(0.0, tiled, viewport);
+			let far = draw(65536.0, tiled, viewport);
+			let red = near.iter().step_by(4);
+			assert!(red.clone().max().unwrap() - red.min().unwrap() > 100, "missing stripes");
+			for (i, (a, b)) in near.iter().zip(&far).enumerate() {
+				assert!(a.abs_diff(*b) <= 3, "tiled {tiled}, viewport {viewport}, column {}, channel {}: {a} vs {b}", 72 + i / 4, i % 4);
+			}
 		}
 	}
 
