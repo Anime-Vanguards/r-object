@@ -1942,6 +1942,23 @@ const UV_BOX: u32 = 3;
 const UV_TERRAIN: u32 = 4;
 const UV_DECAL_LOCAL: u32 = 5;
 
+fn decal_projection_box(local: &Affine3A, (min, max): (Vec3, Vec3)) -> (Affine3A, Vec3) {
+	// Adding a SpecialMesh's Offset to both corners can round away part of its width
+	// and lose the exact match in decal_uv_mode. Measure centered meshes before translation.
+	let (center, size) = if min == -max {
+		// Scale the half-extents first. The unscaled width can overflow even for a finite box.
+		let half = Vec3::from(local.matrix3.abs() * glam::Vec3A::from(max));
+		(Vec3::from(local.translation), half * 2.0)
+	} else {
+		// A union can be recentered from large object coordinates. Keep the corner
+		// transforms here so the midpoint is taken after recentering.
+		let (low, high) = transformed_bounds(local, (min, max));
+		((low + high) * 0.5, high - low)
+	};
+	let size = size.max(Vec3::splat(1e-4));
+	(Affine3A::from_translation(center) * Affine3A::from_scale(size), size)
+}
+
 fn decal_uv_mode(flags: u32, local: &Affine3A, box_local: &Affine3A) -> u32 {
 	// Compare before the part's CFrame. A recentered mesh can have large object coordinates
 	// even when its projected face is near the world origin.
@@ -7466,9 +7483,7 @@ impl Renderer {
 			let is_head_mesh = matches!(part.geometry, Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. }) && !Arc::ptr_eq(&mesh, &self.primitives[&Primitive::Cylinder]);
 			// decals project onto the box of what is drawn (a SpecialMesh head's mesh, not the part's
 			// 2-stud box), normalised to -0.5..0.5
-			let (box_min, box_max) = transformed_bounds(&local, mesh.bounds);
-			let box_size = (box_max - box_min).max(Vec3::splat(1e-4));
-			let box_local = Affine3A::from_translation((box_min + box_max) * 0.5) * Affine3A::from_scale(box_size);
+			let (box_local, box_size) = decal_projection_box(&local, mesh.bounds);
 			out.local = local;
 			out.box_local = box_local;
 			out.mesh_bounds = mesh.bounds;
@@ -12481,6 +12496,121 @@ mod decal_uv_tests {
 	use crate::render::fixture_state::FixtureState;
 
 	#[test]
+	fn centered_primitive_bounds_keep_their_scale_at_either_offset() {
+		for bounds in [
+			geometry::block().bounds,
+			geometry::wedge().bounds,
+			geometry::corner_wedge().bounds,
+			geometry::prism().bounds,
+			geometry::pyramid().bounds,
+			geometry::parallel_ramp().bounds,
+			geometry::sphere(6).bounds,
+			geometry::cylinder(6).bounds,
+		] {
+			for sign in [-1.0, 1.0] {
+				let offset = Vec3::new(0.2, -0.1, 0.3) * sign;
+				let size = Vec3::new(0.25, 0.75, 0.75);
+				let local = Affine3A::from_translation(offset) * Affine3A::from_scale(size);
+				let (projection, extent) = decal_projection_box(&local, bounds);
+				assert_eq!(extent, size);
+				assert_eq!(projection, local);
+				assert_eq!(decal_uv_mode(TEX_DECAL | TEX_DECAL_TILED, &local, &projection), UV_DECAL_LOCAL);
+			}
+		}
+	}
+
+	#[test]
+	fn a_flattened_special_mesh_still_uses_the_minimum_projection_thickness() {
+		let scale = thin_mesh_scale(Vec3::new(0.25, 0.0, 0.5));
+		let local = Affine3A::from_translation(Vec3::new(0.2, -0.1, 0.0)) * Affine3A::from_scale(scale);
+		let (projection, size) = decal_projection_box(&local, geometry::wedge().bounds);
+		assert_eq!(size, Vec3::new(0.25, 1e-4, 0.5));
+		assert_eq!(decal_uv_mode(TEX_DECAL, &local, &projection), UV_MESH);
+	}
+
+	#[test]
+	fn a_bind_box_must_still_match_on_every_axis() {
+		let flags = TEX_DECAL | TEX_DECAL_TILED | TEX_DECAL_CENTERED | TEX_DECAL_DOMINANT | TEX_DECAL_BIND;
+		let local = Affine3A::from_scale(Vec3::new(0.25, 2.0, 0.5));
+		for (half, size, mode) in [
+			(Vec3::splat(0.5), Vec3::new(0.25, 2.0, 0.5), UV_DECAL_LOCAL),
+			(Vec3::new(2.0, 0.5, 0.25), Vec3::new(1.0, 2.0, 0.25), UV_MESH),
+			// The object-space width overflows, but its scaled width is representable.
+			(Vec3::new(f32::MAX, 0.5, 0.5), Vec3::new(f32::MAX * 0.5, 2.0, 0.5), UV_MESH),
+			(Vec3::new(0.5, 0.0, 0.5), Vec3::new(0.25, 1e-4, 0.5), UV_MESH),
+		] {
+			let (projection, extent) = decal_projection_box(&local, (-half, half));
+			assert_eq!(extent, size);
+			assert_eq!(decal_uv_mode(flags, &local, &projection), mode);
+		}
+	}
+
+	#[test]
+	fn live_tile_edits_preserve_the_other_faces_of_an_offset_block() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::extract::{extract, kept::KeptWalk};
+		use crate::scene::playback::Changes;
+		use rbx_dom_weak::{InstanceBuilder, ustr};
+		use rbx_dom_weak::types::{Content, Enum, Variant, Vector2, Vector3};
+
+		let mut model = ModelBuilder::new("Panel");
+		let part = model.part(&PartSpec { size: Vec3::new(0.5, 0.75, 1.0), ..Default::default() });
+		let mesh = model.child(part, InstanceBuilder::new("BlockMesh")
+			.with_property("Scale", Vector3::new(-0.5, 1.0, 2.0))
+			.with_property("Offset", Vector3::new(0.2, -0.1, 0.0)));
+		let image = |class: &'static str, face| InstanceBuilder::new(class)
+			.with_property("TextureContent", Content::from_uri("rbxassetid://1"))
+			.with_property("Face", Enum::from_u32(face));
+		model.child(part, image("Texture", 2).with_property("OffsetStudsU", -0.25f32));
+		model.child(part, image("Decal", 0).with_property("UVOffset", Vector2::new(0.25, -0.5)));
+		model.child(part, InstanceBuilder::new("Texture").with_property("TextureContent", Content::none()));
+		let front = model.child(part, image("Texture", 5).with_property("StudsPerTileU", 0.125f32));
+		let mut doc = model.into_document();
+		let mut walk = KeptWalk::new(&doc, false);
+		let initial = extract(&doc);
+		assert_eq!(walk.scene().parts, initial.parts);
+		let mut expected = initial.parts[0].decals.clone();
+		assert_eq!(expected.iter().map(|d| d.face).collect::<Vec<_>>(), [2, 0, 5]);
+		assert_eq!(expected[0].tiling.unwrap().offset_studs_u, -0.25);
+		assert_eq!(expected[1].uv_offset, [0.25, -0.5]);
+		let bounds = geometry::block().bounds;
+		for (target, property, value, full) in [
+			(front, "OffsetStudsV", Variant::Float32(-0.0625), false),
+			(front, "StudsPerTileU", Variant::Float32(0.25), false),
+			(mesh, "Scale", Variant::Vector3(Vector3::new(1.0, -0.5, 2.0)), true),
+			(mesh, "Offset", Variant::Vector3(Vector3::new(-0.2, 0.1, 0.0)), true),
+			(front, "Face", Variant::Enum(Enum::from_u32(3)), true),
+			(front, "OffsetStudsV", Variant::Float32(0.125), false),
+		] {
+			match (property, &value) {
+				("OffsetStudsV", Variant::Float32(v)) => expected[2].tiling.as_mut().unwrap().offset_studs_v = *v,
+				("StudsPerTileU", Variant::Float32(v)) => expected[2].tiling.as_mut().unwrap().studs_per_tile_u = *v,
+				("Face", _) => expected[2].face = 3,
+				_ => {}
+			}
+			let mut changes = Changes::default();
+			doc.dom.get_by_ref_mut(target).unwrap().properties.insert(ustr(property), value);
+			changes.props.push((target, ustr(property)));
+			walk.update_seen(&doc, &changes, None);
+			let scene = walk.scene();
+			assert_eq!(scene.parts, extract(&doc).parts, "{property}");
+			let part = &scene.parts[0];
+			assert_eq!(part.decals, expected, "{property}");
+			let edits = &scene.live_edits.0.as_ref().unwrap().parts;
+			assert_eq!(edits.len(), 1, "{property}");
+			let (index, edit) = edits[0];
+			assert_eq!((index, edit.full, edit.tiling), (0, full, !full), "{property}");
+			let Geometry::Special { scale, offset, .. } = &part.geometry else { panic!("expected a block mesh") };
+			let local = Affine3A::from_translation(*offset) * Affine3A::from_scale(thin_mesh_scale(part.size * scale.abs()));
+			let (projection, _) = decal_projection_box(&local, bounds);
+			assert_eq!(projection, local, "{property}");
+			walk.update_seen(&doc, &Changes::default(), None);
+			assert!(walk.scene().live_edits.0.as_ref().unwrap().parts.is_empty());
+			assert_eq!(walk.scene().parts[0].decals, expected);
+		}
+	}
+
+	#[test]
 	fn decal_normal_signs_require_perpendicular_box_axes() {
 		let turn = Affine3A::from_rotation_y(0.7) * Affine3A::from_rotation_x(0.4);
 		for scale in [Vec3::ONE, Vec3::new(-1.0, 2.0, 30.0), Vec3::new(0.5, 2.0, 1.0)] {
@@ -12515,8 +12645,9 @@ mod decal_uv_tests {
 		// that the world-space varying keeps, so projecting them after interpolation is unsafe.
 		let center = Vec3::X * 65536.0;
 		let local = scale * Affine3A::from_translation(-center);
-		let bounds = transformed_bounds(&local, (center - Vec3::splat(0.5), center + Vec3::splat(0.5)));
-		assert_eq!(bounds, (Vec3::new(-0.125, -1.0, -0.25), Vec3::new(0.125, 1.0, 0.25)));
+		let bounds = (center - Vec3::splat(0.5), center + Vec3::splat(0.5));
+		assert_eq!(transformed_bounds(&local, bounds), (Vec3::new(-0.125, -1.0, -0.25), Vec3::new(0.125, 1.0, 0.25)));
+		assert_eq!(decal_projection_box(&local, bounds), (scale, Vec3::new(0.25, 2.0, 0.5)));
 		assert_eq!(decal_uv_mode(TEX_DECAL | TEX_DECAL_DOMINANT, &local, &scale), UV_MESH);
 		let projected = TEX_DECAL | TEX_DECAL_DOMINANT | TEX_DECAL_TILED;
 		// Unit bounds work for centered MeshPart tiles and corner-anchored union tiles.
@@ -12531,6 +12662,62 @@ mod decal_uv_tests {
 		assert_eq!(decal_uv_mode(TEX_DECAL, &skewed, &scale), UV_MESH);
 		let rotated = scale * Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_2);
 		assert_eq!(decal_uv_mode(TEX_DECAL, &rotated, &scale), UV_MESH);
+	}
+
+	#[test]
+	fn an_offset_wedge_keeps_its_face_coordinates_during_playback() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::extract::{RootReuse, extract, extract_reusing, mesh_type};
+		use crate::scene::playback::Playback;
+		use super::live_gpu::{PartDiff, classify_part_diff};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Content, Enum, Vector2, Vector3};
+
+		let mut model = ModelBuilder::new("Panel");
+		let part = model.part(&PartSpec { size: Vec3::ONE, ..Default::default() });
+		model.child(part, InstanceBuilder::new("SpecialMesh")
+			.with_property("MeshType", Enum::from_u32(mesh_type::WEDGE))
+			.with_property("Scale", Vector3::new(0.5, 1.0, 2.0))
+			.with_property("Offset", Vector3::new(0.2, -0.1, 0.0)));
+		let image = |class: &'static str| InstanceBuilder::new(class).with_property("TextureContent", Content::from_uri("rbxassetid://1")).with_property("Face", Enum::from_u32(2));
+		model.child(part, image("Decal").with_name("Mark").with_property("UVOffset", Vector2::new(0.0, 0.0)));
+		model.child(part, image("Texture").with_name("Tiles").with_property("StudsPerTileU", 1.0f32).with_property("StudsPerTileV", 2.0f32));
+		let mut document = model.into_document();
+		let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+			{"at": 1, "target": "Panel.Part", "set": {"Size": [0.5, 0.75, 1]}},
+			{"at": 2, "target": "Panel.Part", "set": {"CFrame": [65536, 0, 0, 1, 0, 0, 0, 0, -1, 0, 1, 0]}},
+			{"at": 2, "target": "Panel.Part.Tiles", "set": {"StudsPerTileU": 0.125, "StudsPerTileV": 0.25, "OffsetStudsU": 0.03125, "OffsetStudsV": -0.0625}},
+			{"at": 3, "target": "Panel.Part.Tiles", "set": {"OffsetStudsU": -0.125}},
+			{"at": 4, "target": "Panel.Part.Mark", "set": {"UVOffset": [0.25, -0.5]}}
+		]})).unwrap();
+		let bounds = geometry::wedge().bounds;
+		let mut resolved = playback.resolve(&document).unwrap();
+		let mut reuse = RootReuse::new(&document, &resolved.touched());
+		assert_eq!(reuse.count(), 1);
+		let mut last = extract(&document);
+		let tiles = |cframe| PartDiff::Fast { cframe, tiling: true, transparency: false };
+		for (time, diff) in [(0.0, PartDiff::Same), (1.25, PartDiff::Full), (2.25, tiles(true)), (3.25, tiles(false)), (3.5, PartDiff::Same), (4.25, PartDiff::Full), (0.0, PartDiff::Full)] {
+			assert!(resolved.at(time));
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let scene = extract_reusing(&document, &mut reuse, &undo);
+			assert_eq!(scene.parts, extract(&document).parts, "at {time}");
+			let part = &scene.parts[0];
+			assert!(classify_part_diff(&last.parts[0], part) == diff, "at {time}");
+			let Geometry::Special { offset, scale, .. } = &part.geometry else { panic!("expected a wedge") };
+			let local = Affine3A::from_translation(*offset) * Affine3A::from_scale(part.size * *scale);
+			let (projection, size) = decal_projection_box(&local, bounds);
+			assert_eq!(Vec3::from(part.cframe.translation).x, if time < 2.0 { 0.0 } else { 65536.0 });
+			assert_eq!(size, if time < 1.0 { Vec3::new(0.5, 1.0, 2.0) } else { Vec3::new(0.25, 0.75, 2.0) });
+			for flags in [TEX_DECAL, TEX_DECAL | TEX_DECAL_TILED] {
+				assert_eq!(decal_uv_mode(flags, &local, &projection), UV_DECAL_LOCAL);
+			}
+			assert_eq!(part.decals[0].uv_offset, if time < 4.0 { [0.0; 2] } else { [0.25, -0.5] });
+			let t = part.decals[1].tiling.unwrap();
+			let expected = if time < 2.0 { [1.0, 2.0, 0.0, 0.0] } else { [0.125, 0.25, if time < 3.0 { 0.03125 } else { -0.125 }, -0.0625] };
+			assert_eq!([t.studs_per_tile_u, t.studs_per_tile_v, t.offset_studs_u, t.offset_studs_v], expected);
+			undo.restore(&mut document);
+			last = scene;
+		}
 	}
 
 	// A quarter-stud face spans 128 pixels. Both ends are represented exactly at either
