@@ -7760,17 +7760,15 @@ impl Renderer {
 			let part_texture = !forcefield && part.surface_appearance.is_none() && flags & TEX_COLOR != 0 && flags & (TEX_MATERIAL | TEX_ALPHA_OVERLAY | TEX_ALPHA_TRANSPARENCY | TEX_ALPHA_TINTMASK) == 0;
 			// In Studio Edit 0.751, both parts-neon rigs keep the skin and eyes of their Plastic
 			// counterparts while their limbs glow. Only switch after the face has loaded.
-			let (texture_material, params) = if face.is_some() && part.material == materials::NEON {
+			// A Neon MeshPart with a texture of its own does not glow either: it is lit, and shines, as a Plastic one with that
+			// texture, a texture that cannot be loaded included (issue 72, recorded with our own automation tool, studio-automation
+			// ro-issues-1223/neon: in the dark it is black, and under a flat light it reads as SmoothPlastic with the image; under the
+			// sun a ball's highlight is wider than SmoothPlastic's, 162 / 155 / 127 beside it where SmoothPlastic shows 154 / 147 / 115
+			// and Plastic 164 / 158 / 131).
+			let own_texture_neon =
+				(part_texture || black) && params.shading == materials::SHADING_NEON && part.class == "MeshPart" && matches!(part.geometry, Geometry::MeshPart { .. });
+			let (texture_material, params) = if own_texture_neon || (face.is_some() && part.material == materials::NEON) {
 				(materials::PLASTIC, materials::params(materials::PLASTIC))
-			} else if part_texture
-				&& params.shading == materials::SHADING_NEON
-				&& part.class == "MeshPart"
-				&& matches!(part.geometry, Geometry::MeshPart { .. })
-			{
-				// A MeshPart's own texture takes the lighting and shine of textured SmoothPlastic
-				// in place of Neon. Decide after missing and pending maps have lost TEX_COLOR.
-				const SMOOTH_PLASTIC: u32 = 272;
-				(SMOOTH_PLASTIC, materials::params(SMOOTH_PLASTIC))
 			} else {
 				(part.material, params)
 			};

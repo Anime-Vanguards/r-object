@@ -63,6 +63,8 @@ In a `ViewportFrame`'s world there is no allowance either, for parts alone as fo
 - Unlit by sun or ambient light, but still affected by `Lighting.ExposureCompensation`.
 - Emissive radiance is `25.75 * c⁴` per channel (`c` in `0..1`), clamped at `7.84` before blending like all surfaces. Saturated colors shift toward white/yellow as channels clip (e.g., bright orange looks yellow).
 - Feeds into the bloom pass ([rendering.md](rendering.md#post-effects-and-bloom)).
+- A `Neon` `MeshPart` with a texture of its own (`TextureID` / `TextureContent`) does not glow: it is lit and shines as `Plastic` with that texture, also when the texture cannot be loaded.
+  - *Verification:* Measured in a Roblox 0.751 client on textured quads and balls beside `SmoothPlastic` ones, in the dark, under a flat `Ambient` and under the sun, at `Transparency` 0, 0.3 and 0.7.
 
 ## Glass
 
