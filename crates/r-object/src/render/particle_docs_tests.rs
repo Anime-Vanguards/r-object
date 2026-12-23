@@ -1017,7 +1017,6 @@ fn particle_audit(clear: bool) -> Playback {
 /// Studio 0.751.0.7511587, studio-automation 3d-draw/audit-particles/2026-12-18-144153-0c6a17, three takes alike.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: after Clear the floor at [1440, 1022] reads [32.0, 41.9, 61.0], Studio [35.0, 44.0, 63.5]"]
 fn clear_removes_the_burst_in_the_recorded_picture() {
 	static CLEARED: Shot = Shot::installed("audit-particles", [0.0, 44.386, 52.898], [0.0; 3], 50.0).with_playback(|| particle_audit(true));
 	let points = [

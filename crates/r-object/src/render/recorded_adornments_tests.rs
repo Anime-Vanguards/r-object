@@ -224,7 +224,6 @@ fn adornments_conehandleadornment_alwaysontop_false() {
 /// Decides "ConeHandleAdornment, AlwaysOnTop true". Points: it over the block, lower; it over the block, middle; the block's
 /// front, upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 2 of 4 differ: [1315, 707]: [129.0, 81.8, 72.0], Studio [126.8125, 81.375, 72.0]; [1317, 737]: [133.3, 81.9, 71.0], Studio [129.75, 80.125, 69.8125]"]
 fn adornments_conehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1315, 663], [255.0, 242.0, 2.0]),
@@ -249,7 +248,6 @@ fn adornments_cylinderhandleadornment_alwaysontop_false() {
 /// Decides "CylinderHandleAdornment, AlwaysOnTop true". Points: its top end; its side over the block; the block's front,
 /// upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1809, 737]: [91.5, 72.7, 70.9], Studio [89.125, 72.125, 70.5625]"]
 fn adornments_cylinderhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1812, 647], [255.0, 244.0, 0.0]),
@@ -274,7 +272,6 @@ fn adornments_spherehandleadornment_alwaysontop_false() {
 /// Decides "SphereHandleAdornment, AlwaysOnTop true". Points: its cap over the top; its cap before the front; the block's top
 /// corner; the block's front corner. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [801, 923]: [190.4, 94.7, 56.6], Studio [196.3125, 97.75, 55.25]"]
 fn adornments_spherehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([740, 820], [255.0, 244.0, 1.0]),
@@ -299,7 +296,6 @@ fn adornments_pyramidhandleadornment_alwaysontop_false() {
 /// Decides "PyramidHandleAdornment, AlwaysOnTop true". Points: it over the block, lower; it over the block, middle; the
 /// block's front, upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 2 of 4 differ: [1300, 875]: [124.5, 80.2, 72.0], Studio [121.1875, 79.9375, 72.0]; [1302, 905]: [79.8, 71.0, 71.0], Studio [77.5, 69.875, 70.125]"]
 fn adornments_pyramidhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1299, 826], [255.0, 243.0, 1.0]),

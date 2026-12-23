@@ -40,7 +40,6 @@ fn part_shapes_trusspart_style_bridgestylesupports() {
 /// automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4. Needs Roblox's default sky from an install.
 /// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
-#[ignore = "known failing: 1 of its 4 points differ, most front left post: 4.4 too bright"]
 fn part_shapes_trusspart_style_nosupports() {
 	PART_SHAPES.shows(&[
 		([2339, 882], [117.5625, 153.75, 177.0]),

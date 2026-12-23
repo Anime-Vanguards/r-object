@@ -129,7 +129,6 @@ fn decals_textures_decal_transparency_0_5() {
 /// automation/3d-surface/audit-decals-textures/2026-12-19-074202-390a00. Needs Roblox's default sky from an install.
 /// Not measured: the recording lacks measured client frame times and needs an independent replacement.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most square 4: 2.4 too dark; a Decal on Plastic shines at 0.62 since 2026-12-20 (2.0 off at 0.6), the width of Studio's glint but not yet its shape at this angle"]
 fn decals_textures_decal_zindex_over_a_second_decal() {
 	DECALS_TEXTURES.shows(&[
 		([1078, 676], [231.8125, 238.0, 242.0]),

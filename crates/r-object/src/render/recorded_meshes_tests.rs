@@ -220,7 +220,6 @@ fn special_mesh_datamodelmesh_offset_0_1_0() {
 /// Decides "DataModelMesh.VertexColor (1, 0, 0)". Points: upper part; left; right; lower part. Recording:
 /// 3d-surface/audit-special-mesh/2026-12-18-203639-ed8836. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 4 points differ, most left: 2.6 too bright"]
 fn special_mesh_datamodelmesh_vertexcolor_1_0_0() {
 	SPECIAL_MESH.shows(&[
 		([807, 890], [188.375, 200.0, 211.5]),

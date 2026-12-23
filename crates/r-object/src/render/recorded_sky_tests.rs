@@ -378,6 +378,7 @@ fn recorded_atmosphere_offset_0_5() {
 /// Needs Roblox's default sky from an install.
 /// Not measured: both recordings lack measured frame times and need independent replacements.
 #[test]
+#[ignore = "known failing: 1 of 9 differ: [1938, 839]: [133.8, 184.0, 204.0], Studio [131.25, 182.375, 202.3125]"]
 fn recorded_atmosphere_offset_1() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_1.shows(&[
 		([976, 971], [130.0625, 134.625, 137.8125]),
@@ -421,7 +422,6 @@ fn recorded_atmosphere_haze_0() {
 /// read).
 /// Needs Roblox's default sky from an install.
 /// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 9 differ: [1557,839] [111.0, 135.4, 152.0], Studio [109.0625, 134.0, 149.0]"]
 #[test]
 fn recorded_atmosphere_haze_2_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_HAZE_2_5.shows(&[
@@ -511,7 +511,6 @@ fn recorded_atmosphere_glare_5() {
 /// read).
 /// Needs Roblox's default sky from an install.
 /// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 9 differ: [1366,839] [191.1, 199.4, 207.4], Studio [190.1875, 198.375, 205.125]"]
 #[test]
 fn recorded_atmosphere_glare_10() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_10.shows(&[

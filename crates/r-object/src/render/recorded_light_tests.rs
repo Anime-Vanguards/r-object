@@ -299,7 +299,6 @@ fn recorded_point_light_of_brightness_4() {
 /// PointLight.Color (255, 200, 120) at PointLight.Brightness 2. Points: right under the light, and 4, 8 and 11 studs out.
 /// Recording: 3d-light/point-light-variants/2026-12-16-175910-be90ef (repeat 1).
 #[test]
-#[ignore = "known failing: right under the light it draws (249.2, 238.5, 181.0) where Studio has (250.1, 240.2, 185.2)"]
 fn recorded_warm_point_light() {
 	let points = [([0.0, -18.0], [250.0625, 240.1875, 185.25]), ([4.0, -18.0], [231.9375, 206.5, 125.3125]), ([8.0, -18.0], [205.75, 169.5, 87.0]), ([11.0, -18.0], [187.4375, 147.6875, 70.3125])];
 	assert_recorded(&VARIANTS, &points);
