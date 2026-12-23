@@ -91,7 +91,10 @@ const BLOOM_TENTS: [f32; 4] = [3.44, 4.00, 4.11, 4.20];
 /// 0.002, 2.9 x at 0.008, 3.35 x at 0.03, 3.4 x from 0.07, where r-object's threshold of 0 gave 3.55 x).
 /// Below x 0.001 the client still glows 0.6-1.1 x, which this leaves out (bloom-shape retro-threshold0:
 /// fog-lit black at EV -2 reads 1 of 255 in Studio and the client, 2 in r-object before, 0 now).
-const BLOOM_EFFECT_THRESHOLD_OFFSET: f32 = 0.001;
+/// Refitted from 0.001 on the same tiles once the downsamples kept a uniform area's value (bloom.wgsl fs_down):
+/// at EV -2 the client's grays 16 and 32 show 2.1 and 12.8 of 255, r-object's 2.0 and 13.8 at 0.001, 2.0 and 13.0
+/// from 0.0013 to 0.0015, and 1.4 and 12.9 at 0.0016.
+const BLOOM_EFFECT_THRESHOLD_OFFSET: f32 = 0.0014;
 
 /// The built-in glow's three strengths by graphics quality level (crate::quality::Quality::glow: levels 1-5, 6-11,
 /// 12 and up), each [threshold, amplitude, the downsamples' brightness weighting, how much of it reads the
