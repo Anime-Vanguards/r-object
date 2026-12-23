@@ -562,3 +562,59 @@ fn a_surface_light_lights_the_rim_round_its_face_as_recorded() {
 	assert!(dark.is_empty(), "not lit as the face is: {dark:?}");
 }
 
+/// A black SmoothPlastic ball in a closed black box, 96 x 48 x 96 studs inside, with no light but what it reflects, 16 times as bright.
+/// (The recording has five more balls beside it, of materials with textures, which no reflection shows.)
+fn ball_indoors() -> Scene {
+	let mut model = ModelBuilder::new("Recorded");
+	let walls: [([f32; 3], [f32; 3]); 6] = [
+		([112.0, 8.0, 112.0], [0.0, -4.0, 0.0]),
+		([112.0, 8.0, 112.0], [0.0, 52.0, 0.0]),
+		([8.0, 48.0, 112.0], [-52.0, 24.0, 0.0]),
+		([8.0, 48.0, 112.0], [52.0, 24.0, 0.0]),
+		([96.0, 48.0, 8.0], [0.0, 24.0, -52.0]),
+		([96.0, 48.0, 8.0], [0.0, 24.0, 52.0]),
+	];
+	for (size, at) in walls {
+		model.part(&PartSpec { cframe: Affine3A::from_translation(at.into()), size: size.into(), color: [0; 3], ..Default::default() });
+	}
+	model.part(&PartSpec { shape: Some(0), cframe: Affine3A::from_translation(Vec3::new(11.5, 29.75, 0.0)), size: Vec3::splat(11.0), color: [0; 3], ..Default::default() });
+	let black = || Variant::from(Color3::new(0.0, 0.0, 0.0));
+	let properties = [
+		("ClockTime", Variant::from(0.0f32)),
+		("GeographicLatitude", 0.0f32.into()),
+		("Brightness", 0.0f32.into()),
+		("Ambient", black()),
+		("OutdoorAmbient", black()),
+		("EnvironmentDiffuseScale", 0.0f32.into()),
+		("EnvironmentSpecularScale", 1.0f32.into()),
+		("ExposureCompensation", 4.0f32.into()),
+		("GlobalShadows", true.into()),
+		("ShadowSoftness", 0.2f32.into()),
+	];
+	let root = model.dom.root_ref();
+	model.child(root, lighting(&properties, vec![]));
+	crate::scene::extract::extract(&model.into_document())
+}
+
+static BALL_INDOORS: Recorded = Recorded::new(Vec3::new(0.0, 24.0, 44.0), Vec3::new(0.0, 24.0, 0.0), 50.0, ball_indoors);
+
+/// What a closed-off place shows in a black SmoothPlastic ball: a room of its own by the direction mirrored
+/// (mesh.wgsl `closed_room`), where one grey drew every point of the ball alike. Points: three rows of three, 0.45 of the
+/// radius apart. Recording: 3d-light/lane-indoor-reflection-materials/2026-12-23-121907-cdf2d4 (studio-automation).
+#[test]
+fn a_smooth_plastic_ball_indoors_mirrors_a_room_as_recorded() {
+	assert_recorded_at(
+		&BALL_INDOORS,
+		&[
+			([9.02, 32.22, 4.24], [31.4375, 31.125, 29.1875]),
+			([11.5, 32.22, 4.91], [33.6875, 33.1875, 31.0625]),
+			([13.98, 32.22, 4.24], [38.9375, 37.375, 33.625]),
+			([9.02, 29.75, 4.91], [23.5, 22.5, 20.9375]),
+			([11.5, 29.75, 5.5], [28.875, 28.0, 26.0]),
+			([13.98, 29.75, 4.91], [22.0, 21.0, 19.0]),
+			([9.02, 27.28, 4.24], [13.8125, 12.25, 11.0]),
+			([11.5, 27.28, 4.91], [14.875, 14.0, 12.0]),
+			([13.98, 27.28, 4.24], [22.5, 21.0625, 19.5]),
+		],
+	);
+}

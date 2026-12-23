@@ -118,8 +118,8 @@ fn sun_back_share(n_dot_l: f32) -> f32 {
 const LIGHT_GRID_SKY_CLOSED: vec3<f32> = vec3<f32>(0.104, 0.100, 0.092);
 // the same by where a surface faces, +X, -X, +Y, -Y, +Z and -Z, blended by its normal's squares: white walls, floor, ceiling
 // and a ball in a closed box read these at noon and at midnight alike, the ball within 0.6 % (rms; studio-automation
-// recordings of Studio 0.751, 3d-light/lane-night-faces-closed-*). A joint and what a surface reflects indoors keep the one
-// grey above (not measured by face)
+// recordings of Studio 0.751, 3d-light/lane-night-faces-closed-*). A joint keeps the one grey above (not measured by face); what a
+// surface reflects indoors is mesh.wgsl's `closed_room`
 const LIGHT_GRID_SKY_CLOSED_XPOS: vec3<f32> = vec3<f32>(0.0851, 0.0769, 0.0729);
 const LIGHT_GRID_SKY_CLOSED_XNEG: vec3<f32> = vec3<f32>(0.0757, 0.0700, 0.0643);
 const LIGHT_GRID_SKY_CLOSED_YPOS: vec3<f32> = vec3<f32>(0.1069, 0.1034, 0.0948);

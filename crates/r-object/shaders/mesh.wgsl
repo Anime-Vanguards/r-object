@@ -49,10 +49,42 @@ var<private> glass_reflected: vec3<f32>;
 var<private> glass_mirror: vec3<f32>;
 
 // what of the open sky's specular the grid's share takes from 0 (lg-terms: 0.13 under a roof; Studio's own reading
-// under the roof changed between capture sessions, lg-sky), and the sky a surface reflects where the grid is closed
-// (the light-grid fixture's "sky": the engine's is the closed grid's grey, LIGHT_GRID_SKY_CLOSED's colour)
+// under the roof changed between capture sessions, lg-sky)
 const LIGHT_GRID_SPECULAR_FLOOR: f32 = 0.12;
-const LIGHT_GRID_SPECULAR_CLOSED: vec3<f32> = LIGHT_GRID_SKY_CLOSED * 1.4;
+
+// What a surface reflects where the grid is closed: a room of its own, whatever the sky, with a bright patch overhead, two at eye
+// height towards +Z and two wide ones towards -Z over a dark floor, blurred by the surface's roughness as the sky is.
+// Fitted on the black Glass, Ice, SmoothPlastic, Plastic and Rubber balls and the white Metal one of a studio-automation recording in a
+// closed black box (Studio 0.751, 3d-light/lane-indoor-reflection-materials), one room for all six, and checked on another of
+// bigger balls elsewhere in the box (lane-indoor-reflection-night-ev4): the light within 5 % rms on the SmoothPlastic
+// balls and 7 % on the Metal one. SmoothPlastic and Plastic took the blur of their own roughness as it is. Averaged over the half
+// a face looks into, the room is 0.78 to 0.95 of the grey the face takes as diffuse light (LIGHT_GRID_SKY_CLOSED_XPOS and on). A metal shows
+// CLOSED_ROOM_METAL of it, blurred CLOSED_ROOM_METAL_BLUR levels more.
+const CLOSED_ROOM_METAL: f32 = 0.6;
+const CLOSED_ROOM_METAL_BLUR: f32 = 0.66;
+
+// A round patch of light, its mean cosine about `towards` `narrow`, as seen in the direction `r` once a blur of the mean cosine
+// `spread` has widened it (the two multiply): a von Mises-Fisher lobe, 1 on average over all directions
+fn closed_room_patch(r: vec3<f32>, spread: f32, towards: vec3<f32>, narrow: f32) -> f32 {
+	let cosine = narrow * spread;
+	let sharpness = cosine * (3.0 - cosine * cosine) / (1.0 - cosine * cosine);
+	return 2.0 * sharpness / (1.0 - exp(-2.0 * sharpness)) * exp(sharpness * (dot(r, towards) - 1.0));
+}
+
+fn closed_room(r: vec3<f32>, sky_lod: f32, metalness: f32) -> vec3<f32> {
+	let lod = sky_lod + CLOSED_ROOM_METAL_BLUR * metalness;
+	// the mean cosine of the blur down to that level of the sky's chain (render::environment::prefilter_specular), 1 at level 0 to
+	// 0.36 at 5, within 0.009
+	let spread = 0.9849 + lod * (0.0357 + lod * (-0.0325 + lod * (-0.0060 + lod * 0.0012)));
+	var room = vec3<f32>(0.0385, 0.0346, 0.0277) + vec3<f32>(0.0106, 0.0107, 0.0081) * (spread * r.y);
+	room += vec3<f32>(0.0076, 0.0079, 0.0079) * closed_room_patch(r, spread, vec3<f32>(-0.0591, 0.9680, 0.2441), 0.919);
+	room += vec3<f32>(0.0040, 0.0039, 0.0040) * closed_room_patch(r, spread, vec3<f32>(0.4848, 0.1862, 0.8546), 0.970);
+	room += vec3<f32>(0.0029, 0.0027, 0.0028) * closed_room_patch(r, spread, vec3<f32>(-0.4548, 0.0372, 0.8898), 0.976);
+	room += vec3<f32>(0.0142, 0.0141, 0.0138) * closed_room_patch(r, spread, vec3<f32>(0.4479, 0.1491, -0.8816), 0.744);
+	room += vec3<f32>(0.0086, 0.0088, 0.0086) * closed_room_patch(r, spread, vec3<f32>(-0.3642, 0.1181, -0.9238), 0.872);
+	room += vec3<f32>(0.0016, 0.0015, 0.0016) * closed_room_patch(r, spread, vec3<f32>(0.7823, -0.2971, 0.5475), 0.881);
+	return room * mix(1.0, CLOSED_ROOM_METAL, metalness);
+}
 // LightingStyle Soft's ambient occlusion acts on all the light a surface shows, the sun's, the sky's reflection and Neon's glow with the ambient and
 // sky light, where Realistic's takes the last two alone; and the more light there is, the less of it goes, channel by channel: of a light L
 // where Realistic leaves the plain light `seen`, Soft leaves L seen^(1 - SOFT_OCCLUSION_LIGHT L^SOFT_OCCLUSION_POWER). Nearly all of the
@@ -1487,11 +1519,11 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	// dielectric head-on at 0.034) in the sky's colour (frame.sky_specular_colour, for fits); the
 	// closed grid leaves 0.12 of it (lg-terms)
 	var specular = (prefiltered * frame.sky_specular_colour.rgb + MIRROR_GLOW) * sky_fresnel * sky_specular * sky_reach;
-	// where the grid is closed the sky the surface reflects is the closed grid's grey, as its diffuse light is (the
-	// light-grid fixture's "sky" in the engine, 0.747: under a roof a white floor reflects (1.01, 1, 0.92) times
-	// 1.4 LIGHT_GRID_SKY_CLOSED in green, the same in two sessions; r-object kept 0.12 of the blue sky): linear in v from the
-	// open sky's share above (nothing changes where the grid is open)
-	specular += (LIGHT_GRID_SPECULAR_CLOSED - LIGHT_GRID_SPECULAR_FLOOR * prefiltered * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_specular * (1.0 - sky_open));
+	// where the grid is closed the surface reflects a room of its own (`closed_room`) in place of the closed grid's share of the
+	// sky: linear in v from the open sky's share above (nothing changes where the grid is open)
+	if (sky_open < 1.0) {
+		specular += (closed_room(r, lod, surface.metalness) - LIGHT_GRID_SPECULAR_FLOOR * prefiltered * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_specular * (1.0 - sky_open));
+	}
 	// none of it below the high-quality shading (in a branch: the high-quality arithmetic as it is)
 	if (sky_drawn < 1.0) {
 		specular *= sky_drawn;
@@ -1739,7 +1771,9 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let r = reflect(-v, n);
 	let pref = textureSampleLevel(environment_map, linear_sampler, r, lod).rgb;
 	var spec = pref * frame.sky_specular_colour.rgb * sky_fresnel * sky_spec * sky_reach;
-	spec += (LIGHT_GRID_SPECULAR_CLOSED - LIGHT_GRID_SPECULAR_FLOOR * pref * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_spec * (1.0 - sky_open));
+	if (sky_open < 1.0) {
+		spec += (closed_room(r, lod, eff_metal) - LIGHT_GRID_SPECULAR_FLOOR * pref * frame.sky_specular_colour.rgb) * (sky_fresnel * sky_spec * (1.0 - sky_open));
+	}
 	color += spec + base * instance.params.w;
 	if (soft && soft_seen < 1.0) {
 		color *= mix(vec3<f32>(1.0), soft_occlusion(soft_seen, color), frame.outdoor_ambient.w);
