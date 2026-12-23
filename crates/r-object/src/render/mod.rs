@@ -7245,6 +7245,7 @@ impl Renderer {
 			main: None,
 			drawn: mesh.as_ref().ok().map(|((mesh, local, _), _)| transformed_bounds(local, mesh.drawn)),
 			organic: material.flags & TEX_ORGANIC != 0,
+			plain: !material.varied && matches!(part.material, materials::PLASTIC | materials::SMOOTH_PLASTIC),
 			material_missing,
 			missing: Vec::new(),
 			local: Affine3A::IDENTITY,
@@ -15313,7 +15314,8 @@ mod coplanar_tests {
 
 	/// Where two opaque faces share a plane, the part in the world cell further along +X shows, whichever was made first;
 	/// within one cell the part made last (prepared::draw_order: a Roblox client's choice in the board's coplanar order-*
-	/// pairs, the panels at -1 and +1 either side of the cell edge at 0, those at +5 and +7 and at -21 and -19 inside one).
+	/// pairs, the panels at -1 and +1 either side of the cell edge at 0, those at +5 and +7 and at -21 and -19 inside one);
+	/// a part of any other material over a SmoothPlastic or Plastic one wherever they stand.
 	#[test]
 	fn coplanar_faces_show_the_part_in_the_cell_further_along_x_or_the_one_made_last() {
 		let state = FixtureState::new("coplanar");
@@ -15358,6 +15360,17 @@ mod coplanar_tests {
 		// in one place: the later
 		assert!(shows_blue(middle(&[red(0.0, 0.4), blue(0.0, 0.4)])));
 		assert!(!shows_blue(middle(&[blue(0.0, 0.4), red(0.0, 0.4)])));
+		// another material over SmoothPlastic and Plastic, made first or last, in one place, inside one cell and from either side of
+		// the cell edge (Studio 0.752.400, prepared::draw_order)
+		for (under, over) in [(272, 288), (256, 288), (272, 1088), (256, 848)] {
+			for (red_x, blue_x) in [(0.0, 0.0), (5.0, 7.0), (7.0, 5.0), (-1.0, 1.0), (1.0, -1.0)] {
+				for blue_first in [false, true] {
+					let (r, b) = (crate::scene::build::PartSpec { material: under, ..red(red_x, 0.4) }, crate::scene::build::PartSpec { material: over, ..blue(blue_x, 0.4) });
+					let pixel = middle(&if blue_first { [b, r] } else { [r, b] });
+					assert!(shows_blue(pixel), "material {under} at x {red_x}, {over} at x {blue_x}, {over} made first {blue_first}: {pixel:?}");
+				}
+			}
+		}
 		drop(renderer);
 	}
 }
