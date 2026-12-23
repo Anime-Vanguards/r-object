@@ -3214,7 +3214,12 @@ mod tests {
 		ray_stream(Live::new().with_mode(super::Mode::Kept).with_history_fast(fast))
 	}
 
-	fn ray_stream(mut live: Live) -> Live {
+	/// A beam at 1 texture length a second, drawn first at 1/8 s: the stream begins there, so its texture has not moved yet.
+	fn ray_stream(live: Live) -> Live {
+		ray_stream_of(live, br#"{"frames":[0.125]}"#, 0.0)
+	}
+
+	fn ray_stream_of(mut live: Live, playback: &[u8], offset: f32) -> Live {
 		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
 		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
 			end("Start", 0.0),
@@ -3223,9 +3228,19 @@ mod tests {
 				.with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")),
 		])]);
 		let refs = [("Attachment0", "Start"), ("Attachment1", "End")].map(|(property, name)| ("World.Ray".to_string(), property.to_string(), format!("World.{name}")));
-		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback: br#"{"frames":[0,0.125]}"#, camera: b"[]" }).unwrap();
-		assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback, camera: b"[]" }).unwrap();
+		assert_eq!(live.frame().unwrap().beams[0].texture_offset, offset);
 		live
+	}
+
+	/// Roblox moves the texture from the moment the beam is made (simulator recordings, Roblox Studio 0.751: a speed set
+	/// after k steps finds it moved by k - 1 sixtieths of a second), so a stream's first step counts like any later one.
+	#[test]
+	fn a_beam_scrolls_from_the_first_frame_of_its_stream() {
+		for mode in [super::Mode::Kept, super::Mode::Anew] {
+			let mut live = ray_stream_of(Live::new().with_mode(mode), br#"{"frames":[0,0.125]}"#, 0.125);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.25]}"#), Some(0.25));
+		}
 	}
 
 	fn ray_phase(live: &mut Live, playback: &[u8]) -> Option<f32> {
@@ -3719,7 +3734,7 @@ mod tests {
 			ray.inline_refs = vec![(ustr("Attachment0"), 1), (ustr("Attachment1"), 2)];
 			let mut frame = TypedDeltaFrame {
 				instances: vec![instance(0, "Folder", "World"), instance(1, "Attachment", "Start"), end, ray],
-				frames: vec![0.0, 0.125], time: 0.125, ..Default::default()
+				frames: vec![0.125], time: 0.125, ..Default::default()
 			};
 			live.push_typed_reuse(&mut frame).unwrap();
 			assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
