@@ -546,7 +546,8 @@ fn fog_takes_a_particle_by_its_corners_and_a_beam_by_its_pixels() {
 		if class == "Beam" {
 			shown = shown.with_property("Transparency", NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 0.0, 0.0)] }).with_property("FaceCamera", true).with_property("Width0", 4.0f32).with_property("Width1", 4.0f32);
 		}
-		let shown = model.child(holder, shown);
+		// (in a part a particle starts anywhere inside it, in an Attachment at its middle)
+		let shown = model.child(if class == "Beam" { holder } else { ends[0] }, shown);
 		if class == "Beam" {
 			model.set(shown, "Attachment0", ends[0]);
 			model.set(shown, "Attachment1", ends[1]);

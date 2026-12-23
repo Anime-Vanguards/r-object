@@ -916,7 +916,9 @@ mod tests {
 			beam.attachment0.translation = start.into();
 			beam.attachment1 = beam.attachment0;
 			let cached = build_cached_beam_curve(&beam, 20);
-			assert_eq!(cached.rows[10].tangent, Vec3::NEG_X);
+			// the curve goes out along X and back; the rows nearest its turn are left out (ROW_GAP), those that stay keep the axis
+			assert_eq!(row_tangent([start, start + 3.0 * Vec3::X, start + 3.0 * Vec3::X, start], 10, 20), Vec3::NEG_X);
+			assert!(cached.rows.len() > 10 && cached.rows.iter().all(|row| row.tangent.abs().distance(Vec3::X) < 1e-6));
 		}
 	}
 
@@ -927,7 +929,8 @@ mod tests {
 		let eye = Vec3::new(0.0, 6.0, 18.0);
 		let mut vertices = Vec::new();
 		triangles(&beam, eye, Vec3::Z, &mut vertices);
-		assert_eq!(vertices.len(), beam.segments as usize * 6);
+		// two of the 20 segments' rows lie nearer than ROW_GAP to the row before the turn
+		assert_eq!(vertices.len(), (beam.segments as usize - 2) * 6);
 		let start = Vec3::from(beam.attachment0.translation);
 		let expected = (eye - start).cross(Vec3::X).normalize();
 		for quad in vertices.chunks_exact(6) {
@@ -945,7 +948,8 @@ mod tests {
 		let beam = curved_beam();
 		let mut out = Vec::new();
 		triangles(&beam, Vec3::new(0.0, 6.0, 18.0), Vec3::Z, &mut out);
-		assert_eq!(out.len(), 20 * 6);
+		// one of the 20 segments' rows lies nearer than ROW_GAP to the row before the turn
+		assert_eq!(out.len(), 19 * 6);
 		let position = |vertex: &BeamVertex| Vec3::from(vertex.position);
 		let middles: Vec<f32> = out.chunks(6).map(|quad| (position(&quad[0]) + position(&quad[1])).x * 0.5).collect();
 		// the curve does turn back before its end
