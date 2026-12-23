@@ -2252,10 +2252,11 @@ fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(s
 		let (width, height, _) = image.level_size(level);
 		width <= SKY_LIGHT_TEXELS && height <= SKY_LIGHT_TEXELS
 	});
+	let light_scale = own_sky::light_scale(&fetched);
 	let light = match mip {
 		Some(mip) if mip > 0 => {
 			let (width, height, _) = image.level_size(mip);
-			let pixels = image.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0)).collect();
+			let pixels = image.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0) * light_scale).collect();
 			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(pixels) }
 		}
 		_ => {
@@ -2273,7 +2274,7 @@ fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(s
 						}
 					}
 					let count = ((x1 - x0.min(image.width - 1)) * (y1 - y0.min(image.height - 1))).max(1) as f32;
-					pixels.push(sum / count);
+					pixels.push(sum / count * light_scale);
 				}
 			}
 			environment::SkyFace { width: side, height: side, pixels: environment::SkyPixels::Radiance(pixels) }

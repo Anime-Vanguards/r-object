@@ -769,6 +769,16 @@ mod tests {
 		drop(renderer);
 	}
 
+	/// On a machine with Roblox installed, check the same Studio measurements under the stand-in sky too.
+	#[test]
+	fn the_near_blur_under_the_stand_in_sky() {
+		let state = FixtureState::new("dof-near-no-install");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(state.path().join("no-install")), ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		near_board_outline(&renderer);
+		near_board_width(&renderer);
+	}
+
 	/// Grey boards before a wall in focus 40 studs off, InFocusRadius 5: the light across their top edge as Studio 0.752 shows it (the
 	/// same scene in a view 1063 x 1189: 1275 pixels a unit of tangent, the edge 0.37 of the way down the second row of four).
 	#[test]
@@ -776,6 +786,10 @@ mod tests {
 		let state = FixtureState::new("dof-near");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		near_board_outline(&renderer);
+	}
+
+	fn near_board_outline(renderer: &Renderer) {
 		let (width, height, pixels) = (320usize, 1189usize, 1275.0f32);
 		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 10.0], fov: 2.0 * (height as f32 / 2.0 / pixels).atan().to_degrees() }, ..Default::default() };
 		// the share of the board's light in the rows from the edge up (and the first two within), with a board along the bottom border or none
@@ -866,6 +880,10 @@ mod tests {
 		let state = FixtureState::new("dof-near-height");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		near_board_width(&renderer);
+	}
+
+	fn near_board_width(renderer: &Renderer) {
 		// (NearIntensity, the view's height, its first column and the step to the next)
 		let studio: [(f32, usize, [usize; 2], &[f32]); 4] = [
 			(0.2, 1189, [31, 1], &[0.98, 0.91, 0.86, 0.73, 0.63, 0.53, 0.40, 0.26, 0.16, 0.05, 0.0]),
