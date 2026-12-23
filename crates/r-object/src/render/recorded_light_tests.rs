@@ -46,6 +46,11 @@ fn floor(at: Vec3, size: Vec3) -> PartSpec {
 
 /// `parts` at midnight without sun, moon or ambient light, and `lights` over them.
 fn night(parts: &[PartSpec], lights: &[Light]) -> Scene {
+	night_with(parts, lights, &[])
+}
+
+/// [`night`] with `properties` of Lighting besides.
+fn night_with(parts: &[PartSpec], lights: &[Light], properties: &[(&'static str, Variant)]) -> Scene {
 	let mut model = ModelBuilder::new("Recorded");
 	for part in parts {
 		model.part(part);
@@ -65,8 +70,9 @@ fn night(parts: &[PartSpec], lights: &[Light]) -> Scene {
 		model.child(holder, source);
 	}
 	let root = model.dom.root_ref();
-	let properties = [("ClockTime", Variant::from(0.0f32)), ("GeographicLatitude", 0.0f32.into()), ("GlobalShadows", true.into()), ("ShadowSoftness", 0.2f32.into())];
-	model.child(root, lighting(&properties, vec![]));
+	let mut all = vec![("ClockTime", Variant::from(0.0f32)), ("GeographicLatitude", 0.0f32.into()), ("GlobalShadows", true.into()), ("ShadowSoftness", 0.2f32.into())];
+	all.extend(properties.iter().cloned());
+	model.child(root, lighting(&all, vec![]));
 	crate::scene::extract::extract(&model.into_document())
 }
 
@@ -491,6 +497,48 @@ fn the_box_and_ball_change_lit_sides_at_dusk() {
 		}
 	}
 }
+
+/// A small red ball at the edge of a spot light's cone, 48 pixels of it where two of its facets meet: the light there is what the
+/// facets' covered parts take, not what each takes at the pixel's middle (mesh.wgsl `covered_position`), which is 4 to 6 of 255 more.
+/// The scene board's lights/spot-shadows-False (our own automation tool, both takes the same): red, column, row.
+#[test]
+fn a_facet_takes_a_spot_light_where_it_covers_the_pixel_as_recorded() {
+	let grey = [163; 3];
+	let parts = [
+		PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(64.0, 1.0, 64.0), color: [204; 3], ..Default::default() },
+		PartSpec { cframe: Affine3A::from_translation(Vec3::new(1.5, 1.5, -1.0)), size: Vec3::new(1.0, 3.0, 1.0), color: grey, ..Default::default() },
+		PartSpec { shape: Some(0), cframe: Affine3A::from_translation(Vec3::new(-2.0, 0.75, 1.0)), size: Vec3::splat(1.5), color: [230, 77, 51], ..Default::default() },
+		PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, -4.0)), size: Vec3::new(8.0, 4.0, 0.5), color: [128, 153, 230], ..Default::default() },
+	];
+	let light = Light { class: "SpotLight", at: Vec3::new(0.0, 5.0, 2.0), brightness: 3.0, range: 14.0, color: WHITE, shadows: false, angle: Some(60.0) };
+	// (at the cone's edge the recording's faint light from round about is up to 5 of 255)
+	let around: [(&str, Variant); 5] = [
+		("Ambient", Color3::new(0.02, 0.02, 0.02).into()),
+		("OutdoorAmbient", Color3::new(0.05, 0.05, 0.06).into()),
+		("Brightness", 0.0f32.into()),
+		("EnvironmentDiffuseScale", 1.0f32.into()),
+		("EnvironmentSpecularScale", 1.0f32.into()),
+	];
+	let scene = night_with(&parts, &[light], &around);
+	let camera = CameraSpec::LookAt { eye: [7.0, 6.0, 9.0], target: [0.0, 1.0, 0.0], fov: 55.0 };
+	let view = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let _one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	let recorded: [(usize, usize, u8); 48] = [
+		(264, 167, 27), (268, 167, 25), (260, 168, 34), (261, 168, 37), (264, 168, 45), (268, 168, 48), (269, 168, 42), (272, 168, 25),
+		(262, 169, 62), (265, 169, 68), (266, 169, 68), (269, 169, 62), (271, 169, 48), (273, 169, 36), (275, 169, 16), (267, 170, 82),
+		(269, 170, 78), (273, 170, 56), (256, 171, 54), (257, 171, 61), (262, 171, 103), (263, 171, 104), (264, 171, 106), (267, 171, 101),
+		(271, 171, 86), (252, 172, 29), (256, 172, 67), (260, 172, 108), (263, 172, 124), (266, 172, 119), (251, 173, 30), (256, 173, 80),
+		(271, 173, 114), (278, 173, 34), (254, 174, 72), (256, 174, 92), (261, 174, 144), (274, 174, 102), (276, 174, 80), (254, 175, 80),
+		(251, 176, 56), (277, 176, 85), (250, 177, 54), (252, 177, 77), (255, 177, 106), (249, 179, 52), (253, 179, 97), (250, 181, 71),
+	];
+	let off: Vec<f32> = recorded.iter().map(|&(x, y, red)| pixels[y * 640 + x][0] - f32::from(red)).collect();
+	let mean = off.iter().sum::<f32>() / off.len() as f32;
+	let most = off.iter().fold(0.0f32, |most, off| most.max(off.abs()));
+	assert!(mean.abs() < 1.0 && most <= 2.0, "red is {mean} of 255 off on average and {most} at most: {off:?}");
+}
+
 /// The rim of a plate under its own SurfaceLight on top: where a side of the plate covers most of a pixel, its first 0.01 studs
 /// are lit as whole as the face is, and the pixel reads the face's own level. The scene board's lights/surface-face-Top
 /// (our own automation tool, both takes the same): column and row, 227 to 231 of 255 each, where r-object had left them dark.
