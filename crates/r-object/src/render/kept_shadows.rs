@@ -376,7 +376,9 @@ fn light_bits(light: &ShadowLight) -> [u32; 12] {
 
 fn cascade_bits(cascade: &SunCascade, sun: Vec3, whole: bool) -> Vec<u32> {
 	let mut bits = vec![cascade.index as u32, cascade.texels, u32::from(whole)];
-	bits.extend([cascade.center.x, cascade.center.y, cascade.center.z, cascade.radius, cascade.far, cascade.reach, cascade.sigma, cascade.half, sun.x, sun.y, sun.z].map(f32::to_bits));
+	bits.extend([cascade.center.x, cascade.center.y, cascade.center.z, cascade.radius, cascade.far, cascade.reach, cascade.half, sun.x, sun.y, sun.z].map(f32::to_bits));
+	bits.extend(cascade.weights.map(f32::to_bits));
+	bits.push(cascade.taps);
 	bits.extend(cascade.view_proj.to_cols_array().map(f32::to_bits));
 	bits
 }
@@ -1454,7 +1456,7 @@ impl super::Renderer {
 						})
 						.create_view(&Default::default())
 				});
-				let uniform = super::SunBlurUniform { params: [near, far, reach, layer as f32], depth: [0.0; 4], region: [size as f32, 0.0, 0.0, 0.0], place: [0.0; 4] };
+				let uniform = super::SunBlurUniform { params: [near, far, reach, layer as f32], depth: [0.0; 4], region: [size as f32, 0.0, 0.0, 0.0], place: [0.0; 4], weights: [[0.0; 4]; 4] };
 				let uniform_buffer = lease.buffer("surface shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 				let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 					label: Some("surface shadow rows"),

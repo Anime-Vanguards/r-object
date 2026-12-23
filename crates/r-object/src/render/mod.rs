@@ -723,6 +723,7 @@ struct SunBlurUniform {
 	depth: [f32; 4],
 	region: [f32; 4],
 	place: [f32; 4],
+	weights: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -987,7 +988,7 @@ pub(crate) struct SunShadowQuality {
 /// fourth's 400 studs is assumed: moving it changed little against the engine). Texels: 39 edges of
 /// shadow-cascades, -cascade-map, -cascade-down and -softness over 3 cascades and fields of view 30-70
 /// (rms 4 %). Filter: shadow-softness (0.5, 0.75 and 1 alike in the finest cascade, 0 and 0.05 alike in
-/// a coarse one), with SUN_MSAA_VARIANCE and bilinear sampling's 1/6 on top (the first cascade's: SUN_FIRST_SQUARE);
+/// a coarse one), with SUN_MSAA_VARIANCE and bilinear sampling's 1/6 on top (the first cascade has its own: SUN_FIRST_BLUR);
 /// the edge profiles alone fit 8 % narrower under a darkening of 0.17, the images (shadow-gap, -contact,
 /// -softness, -cascades, -edge, -steps, R15's sun alone) prefer this with SUN_DARKEN. Reach: the Roblox
 /// client (0.747, quality 21, fixtures/sun-shadows.luau "plates") shadows the floor under 6-stud plates
@@ -1005,38 +1006,27 @@ pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
 /// beyond the first two spheres, rounded here to 2,000. In a separate view of the third, the last was at 1,992.
 const SUN_CASTER_REACH: f32 = 2_000.0;
 const SUN_MSAA_VARIANCE: f32 = 0.091;
-/// The moments' warp over a cascade's depth (-1..1 across its sphere) and their least variance (of
-/// the warped depth squared): an occluder Δ studs in front of a receiver lets 1 / (1 + (Δ / L)²)
-/// through, L = √variance · radius / warp, 0.45 studs in the cascade round the camera (shadow-gap:
-/// plates 0.3, 0.6 and 1.2 studs in front of boards turned 45-75° from the sun leave 0.56-0.68,
-/// 0.11-0.14 and 0 of the light, whatever the turn; with SUN_DARKEN this draws 0.62, 0.20 and 0, where
-/// the earlier 0.37 studs drew 0.49, 0.07 and 0). A weak warp: where the filter mixes depths
-/// (wider filters over the plates' narrow bands) Studio lets more through than a strong one does.
-/// The variance is 1.5 times shadow-gap's 0.000356: on the scene board's recordings (see SUN_DARKEN),
-/// with SUN_DARKEN's 0.20, over 100 of its floor and shadow-edge scenes, 1.5 and 2 times it draw 2.9 and
-/// 3.0 % fewer pixels past the board's floor than before, 1 time 1.9 % fewer and half of it 0.2 % more;
-/// over all 715 of them, 1.5 times draws 2.8 % fewer, 1 time 1.7 %.
+/// The moments' warp over a cascade's depth (-1..1 across its sphere). A weak one: where the filter mixes depths (wider
+/// filters over shadow-gap's plates' narrow bands) Studio lets more through than a strong one does.
 const SUN_WARP: f32 = 1.0;
-const SUN_LEAST_VARIANCE: f32 = 0.000534;
-/// L in the cascades past the first, in studs: this much, and this much more per stud of the cascade's radius
+/// How far behind an occluder light still leaks: Δ studs behind it a receiver takes 1 / (1 + (Δ / L)²) before SUN_DARKEN's cut,
+/// L = √(the moments' least variance) · radius / warp being this many studs, and this many more per stud of the cascade's radius
 /// (SunCascade::least_variance). The recordings of twelve see-through plates 0.09 to 20 studs in front of a floor, seen
 /// along the sunlight (studio-automation obj-board/side/shadow-leak, Studio 0.751, quality 21, ClockTime 14.5), give L 0.56
 /// studs at a radius of 45, 1.29 at 130, and 3.8 and 4.8 in the last cascade at fields of view 20 and 50; the line is at
 /// most 1.8 % off them with the last cascade ending at 548 studs. Here it ends at the assumed 400 (SUN_SHADOWS), so the
-/// plates 420 studs out lie past it and the line is held to the second and third cascades' plates only. SUN_LEAST_VARIANCE's growth with the radius
-/// alone, drawn there before and capped at 3.6 studs, was up to 2.3 times as long. The first cascade keeps SUN_LEAST_VARIANCE:
-/// at ClockTime 14.5 its plates give 0.37 studs, but a block's foot at ClockTime 10 and the scene board's scenes with the
-/// sun high take SUN_LEAST_VARIANCE's 0.45, and what moves it is not measured.
+/// plates 420 studs out lie past it and the line is held to the second and third cascades' plates only. The first
+/// cascade's plates give 0.37 studs, the line 0.39 at its radius of 19.6: with it 66 scenes of thin and see-through casters draw
+/// 71,658 pixels past the scene board's floor, with the 0.45 studs drawn there before and all else alike 122,305.
 const SUN_LEAK: (f32, f32) = (0.228, 0.00823);
-/// The first cascade's square against its sphere, and its blur's width in studs against SUN_SHADOWS' filter. The
-/// client's texels there are 5/48 of a stud at fields of view up to 50 and grow with the sphere past it: 1.360544 of 1/512
-/// of the sphere's diameter (a ten-thousandth less moves a whole edge of a recorded plate by a texel), one depth sample
-/// each, the map's axis by SUN_AXIS_TURN and its texels' lines through the world's origin. Read from the shadows of
-/// plates 2 and 6 studs over a floor under sunlight alone (studio-automation obj-board/side/shadow-grid and shadow-probe,
-/// Studio 0.751, quality 21) by drawing the map at every turn, size, offset and sample count; the same search gives
-/// r-object's own map back from its pictures. Not measured: the other cascades' texels, which keep their spheres'
-/// squares.
-const SUN_FIRST_SQUARE: (f32, f32) = (1.360544, 1.045);
+/// The first cascade's square against its sphere. The client's texels there are 5/48 of a stud at fields of view up to 50
+/// and grow with the sphere past it: 1.360544 of 1/512 of the sphere's diameter (a ten-thousandth less moves a whole edge
+/// of a recorded plate by a texel), one depth sample each, the map's axis by SUN_AXIS_TURN and its texels' lines through the
+/// world's origin. Read from the shadows of plates 2 and 6 studs over a floor under sunlight alone (studio-automation
+/// obj-board/side/shadow-grid and shadow-probe, Studio 0.751, quality 21) by drawing the map at every turn, size, offset and
+/// sample count; the same search gives r-object's own map back from its pictures. Not measured: the other cascades' texels,
+/// which keep their spheres' squares.
+const SUN_FIRST_SQUARE: f32 = 1.360544;
 /// The sun's maps lie along the world's Z with the sun's direction higher than this (its Y), along the world's Y with it
 /// lower. The scene board's recordings (Studio 0.751) at 172 suns other than the default, each drawn both ways: at all
 /// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.
@@ -1049,7 +1039,8 @@ const SUN_AXIS_TURN: f32 = 0.7;
 /// 0.206 once each scene's lit floor level is regressed out). Over 715 board scenes whose misses lie mostly on
 /// the floor and shadow edges (Studio Edit takes of 230 of them match the recordings within 2/255 on 97.9 % of
 /// the pixels where r-object differs), 0.20 draws 1.7 % fewer pixels past the board's floor than 0.22,
-/// and 2.8 % fewer with SUN_LEAST_VARIANCE's leak; the 150 matching scenes held as a guard still match.
+/// and 2.8 % fewer with a leak of 0.45 studs in the first cascade (SUN_LEAK's 0.39 now); the 150 matching scenes held as a guard still match. With the first
+/// cascade's blur as SUN_FIRST_BLUR has it, the penumbras of fifteen scenes put the cut at 0.199.
 const SUN_DARKEN: f32 = 0.20;
 
 /// `R_OBJECT_TUNE_SUN_SHADOWS` replaces quality 21's splits, texels, filter and the darkening, for fits:
@@ -1078,9 +1069,29 @@ fn tuned_sun_shadows() -> &'static (SunShadowQuality, f32) {
 	})
 }
 
-/// Up to this ShadowSoftness the blur's sigma goes as √(softness / texel), which shadow-softness fitted on Studio's
-/// edges at 0-1; past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
+/// Up to this ShadowSoftness the blur's sigma past the first cascade goes as √(softness / texel), which shadow-softness
+/// fitted on Studio's edges at 0-1; past it the width grows as softness^SUN_SOFTNESS_POWER ([`SunCascade::blur`]).
 const SUN_SOFTNESS_ROOT: f32 = 0.2;
+/// The first cascade's blur ([`SunCascade::first_kernel`]), 3-texel averages one after another: its variance in texels² with a
+/// hard light, what ShadowSoftness 1 adds in texels² and in studs², and the most it reaches (from a softness of 0.64 at
+/// 5/48 of a stud). Measured on the scene board's recordings (Studio 0.751, quality 21) by drawing the client's map
+/// (SUN_FIRST_SQUARE) and fitting the blur to the penumbra it leaves on the floor, together with SUN_DARKEN and the shader's
+/// SUN_FIRST_BIAS. At ShadowSoftness 0.2 the fields of view 50 (fifteen scenes), 55 (six), 60 and 70 (one each) take 3.8, 3.3,
+/// 3.0 and 2.5, with texels of 0.104, 0.115, 0.127 and 0.154 studs; at 55, ShadowSoftness 0, 0.03, 0.06, 0.61 and 1 take 0.3, 0.9,
+/// 1.3, 9.7 and 11.5. Not measured: the other cascades' blur, which keeps SUN_SHADOWS' filter.
+const SUN_FIRST_BLUR: [f32; 4] = [1.0 / 3.0, 5.1, 0.131, 11.3];
+/// A blur's weights under this share of its middle one are left out.
+const SUN_LEAST_WEIGHT: f32 = 0.002;
+
+/// `R_OBJECT_TUNE_SUN_FIRST` replaces SUN_FIRST_BLUR, for fits: its four numbers with commas between them.
+fn tuned_sun_first() -> [f32; 4] {
+	static TUNED: std::sync::OnceLock<[f32; 4]> = std::sync::OnceLock::new();
+	*TUNED.get_or_init(|| {
+		let Ok(text) = std::env::var("R_OBJECT_TUNE_SUN_FIRST") else { return SUN_FIRST_BLUR };
+		let numbers: Vec<f32> = text.split(',').filter_map(|number| number.trim().parse().ok()).collect();
+		numbers.try_into().unwrap_or_else(|_| panic!("R_OBJECT_TUNE_SUN_FIRST: hard light,texels,studs,most"))
+	})
+}
 /// How the blur widens with ShadowSoftness past SUN_SOFTNESS_ROOT: sigma ∝ softness^this. Measured on Studio's edges
 /// (`r-object studio calibrate shadow-softness`, Studio 0.750.0.7502041, EditQualityLevel 21: 24 edges at each of 0.3,
 /// 0.5, 0.75 and 1, pillars 20, 58 and 110 studs from the camera): the √ law drew them wider than Studio. Studio's
@@ -1105,8 +1116,9 @@ struct SunCascade {
 	/// The depth pass's far plane and its eye's distance from the centre, towards the sun
 	far: f32,
 	reach: f32,
-	/// The blur's Gaussian sigma in texels
-	sigma: f32,
+	/// The blur's weights at a texel and at each one beside it on a side ([`SunCascade::kernel`]), and how many of those there are
+	weights: [f32; 16],
+	taps: u32,
 	/// Half the side of the square its map covers (studs)
 	half: f32,
 }
@@ -1129,12 +1141,38 @@ impl SunCascade {
 		sigma.clamp(least, most)
 	}
 
-	/// The moments' least variance in it (of the warped depth squared): SUN_LEAST_VARIANCE in the first cascade, past it
-	/// what makes the leak length √variance · radius / warp SUN_LEAK's.
-	fn least_variance(&self) -> f32 {
-		if self.index == 0 {
-			return SUN_LEAST_VARIANCE;
+	/// The first cascade's blur: a row of 3-texel averages, one after another, the last one weaker. `texel` in studs.
+	fn first_kernel(texel: f32, softness: f32) -> ([f32; 16], u32) {
+		let [hard, texels, studs, most] = tuned_sun_first();
+		// (one average of 3 texels has a variance of 2/3)
+		let passes = 1.5 * (hard + softness.max(0.0) * (texels + studs / (texel * texel))).min(most);
+		let mut kernel = vec![1.0_f32];
+		let mut left = passes;
+		while left > 1.0e-3 {
+			let side = left.min(1.0) / 3.0;
+			let mut wider = vec![0.0_f32; kernel.len() + 2];
+			for (index, weight) in kernel.iter().enumerate() {
+				wider[index] += weight * side;
+				wider[index + 1] += weight * (1.0 - 2.0 * side);
+				wider[index + 2] += weight * side;
+			}
+			kernel = wider;
+			left -= 1.0;
 		}
+		let middle = kernel.len() / 2;
+		Self::kernel(|offset| kernel.get(middle + offset).copied().unwrap_or(0.0))
+	}
+
+	/// A blur's weights by the distance from its middle (texels), up to the last one that shows.
+	fn kernel(weight: impl Fn(usize) -> f32) -> ([f32; 16], u32) {
+		let weights: [f32; 16] = std::array::from_fn(weight);
+		let taps = weights.iter().rposition(|weight| *weight >= SUN_LEAST_WEIGHT * weights[0]).unwrap_or(0);
+		(weights, taps as u32)
+	}
+
+	/// The moments' least variance in it (of the warped depth squared): what makes the leak length √variance · radius / warp
+	/// SUN_LEAK's.
+	fn least_variance(&self) -> f32 {
 		let leak = SUN_LEAK.0 + SUN_LEAK.1 * self.radius;
 		(SUN_WARP * leak / self.radius).powi(2)
 	}
@@ -1395,7 +1433,7 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 			continue;
 		}
 		let texels = quality.texels[index];
-		let (square, wider) = if index == 0 { SUN_FIRST_SQUARE } else { (1.0, 1.0) };
+		let square = if index == 0 { SUN_FIRST_SQUARE } else { 1.0 };
 		let half = radius * square;
 		let texel = 2.0 * half / texels as f32;
 		// the depth pass's square moves over the scene a whole texel at a time (centred on the sphere's
@@ -1406,8 +1444,13 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 		let axes = Mat4::look_at_rh(Vec3::ZERO, -sun, up);
 		let across = axes.transform_vector3(center);
 		let snapped = axes.inverse().transform_vector3(Vec3::new((across.x / texel).round() * texel, (across.y / texel).round() * texel, across.z));
-		// (the filter's law holds for texels of the sphere's diameter)
-		let filter = SunCascade::blur(texel / square, softness, quality);
+		let (weights, taps) = if index == 0 {
+			SunCascade::first_kernel(texel, softness)
+		} else {
+			let sigma = (SunCascade::blur(texel, softness, quality).powi(2) + SUN_MSAA_VARIANCE).sqrt();
+			let reach = (3.0 * sigma).ceil() as usize;
+			SunCascade::kernel(|offset| if offset <= reach { (-0.5 * (offset as f32 / sigma).powi(2)).exp() } else { 0.0 })
+		};
 		// A corner of the scene a billion studs away used to put the eye there too. At that depth f32 loses the
 		// separation between the floor and a block on it, even when the distant part casts no shadow.
 		let reach = radius + SUN_CASTER_REACH;
@@ -1422,7 +1465,8 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 			view_proj: projection * view,
 			far: far_plane,
 			reach,
-			sigma: if index == 0 { filter * wider / square } else { (filter * filter + SUN_MSAA_VARIANCE).sqrt() },
+			weights,
+			taps,
 			half,
 		});
 	}
@@ -8359,6 +8403,7 @@ impl Renderer {
 						depth: [0.0; 4],
 						region: [size as f32, 0.0, 0.0, 0.0],
 						place: [0.0; 4],
+						weights: [[0.0; 4]; 4],
 					};
 					let uniform_buffer = lease.buffer("surface shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 					let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8600,6 +8645,7 @@ impl Renderer {
 						depth: [sigma(light), 0.0, 0.0, 0.0],
 						region: [size as f32, moment_size as f32, 0.0, 0.0],
 						place: [0.0; 4],
+						weights: [[0.0; 4]; 4],
 					};
 					let uniform_buffer = lease.buffer("point shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 					let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8744,14 +8790,13 @@ impl Renderer {
 		};
 		// each cascade's texels the blurs draw, side by side in the atlas: those round what its depth pass
 		// draws (the casters whose sphere reaches its square, SunCascade::reaches, within the pass's clip volume)
-		let taps = |cascade: &SunCascade| (3.0 * cascade.sigma).ceil();
 		let mut places: Vec<SunPlace> = Vec::with_capacity(cascades.len());
 		let mut column = 0;
 		for (cascade, list) in cascades.iter().zip(&casters) {
 			let place = if whole {
 				SunPlace::whole(cascade.texels)
 			} else {
-				SunPlace::of(sun_caster_texels(cascade, list.iter().map(|&index| &draws[index as usize])), taps(cascade) as u32, cascade.texels)
+				SunPlace::of(sun_caster_texels(cascade, list.iter().map(|&index| &draws[index as usize])), cascade.taps, cascade.texels)
 			};
 			places.push(SunPlace { column, ..place });
 			column += place.size()[0];
@@ -8761,7 +8806,7 @@ impl Renderer {
 		let side = cascades.iter().map(|cascade| cascade.texels).max().unwrap_or(1);
 		// (the rows a cascade blurs: its place's and the taps above and below)
 		let row_count = |(place, cascade): (&SunPlace, &SunCascade)| {
-			let (first, last) = place.rows(taps(cascade) as u32, cascade.texels);
+			let (first, last) = place.rows(cascade.taps, cascade.texels);
 			last - first + 1
 		};
 		let rows_size = (step(places.iter().map(|place| place.size()[0]).max().unwrap_or(1)).min(side), step(places.iter().zip(cascades).map(row_count).max().unwrap_or(1)).min(side));
@@ -8796,7 +8841,7 @@ impl Renderer {
 			}
 			let side = cascade.texels as f32;
 			let [place_width, place_height] = place.size();
-			let (first_row, last_row) = place.rows(taps(cascade) as u32, cascade.texels);
+			let (first_row, last_row) = place.rows(cascade.taps, cascade.texels);
 			let mut frame = self.frame_uniform(None, 1, 1, 1);
 			frame.shadow_view_proj = cascade.view_proj.to_cols_array_2d();
 			let frame_buffer = lease.buffer("sun depth frame", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&frame));
@@ -8804,10 +8849,11 @@ impl Renderer {
 			// (the row target's first texel holds the place's first column and the first row blurred; the atlas
 			// holds the place's first texel at its column and row 0)
 			let blur = SunBlurUniform {
-				params: [cascade.sigma, taps(cascade), SUN_WARP, 0.0],
+				params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
 				depth: [cascade.far, cascade.reach, cascade.radius, 0.0],
 				region: [cascade.texels as f32, 0.0, place.low[0] as f32, first_row as f32],
 				place: [place.low[0] as f32 - place.column as f32, place.low[1] as f32, 0.0, 0.0],
+				weights: bytemuck::cast(cascade.weights),
 			};
 			let blur_buffer = lease.buffer("sun blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&blur));
 			let moments_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8933,7 +8979,6 @@ impl Renderer {
 			return Ok(found);
 		}
 		let keep = prepared.immutable && kept.is_none() && self.shadows.repeated(prepared.casters(), &key);
-		let taps = |cascade: &SunCascade| (3.0 * cascade.sigma).ceil();
 		let mut places: Vec<SunPlace> = Vec::with_capacity(cascades.len());
 		let mut column = 0;
 		for cascade in cascades {
@@ -8960,7 +9005,7 @@ impl Renderer {
 						}
 					}
 				};
-				SunPlace::of(covered, taps(cascade) as u32, cascade.texels)
+				SunPlace::of(covered, cascade.taps, cascade.texels)
 			};
 			places.push(SunPlace { column, ..place });
 			column += place.size()[0];
@@ -9017,7 +9062,6 @@ impl Renderer {
 		};
 		let atlas = atlas_texture.create_view(&Default::default());
 		let sun = prepared.sun_direction;
-		let taps = |cascade: &SunCascade| (3.0 * cascade.sigma).ceil();
 		let stride_bytes = synced.bucket_stride as u64 * indirect::INDIRECT_INDEXED_STRIDE;
 		let caster_draws = &prepared.casters().draws;
 
@@ -9049,7 +9093,7 @@ impl Renderer {
 			let s = cascade.texels;
 			max_side = max_side.max(s);
 			let [place_width, place_height] = place.size();
-			let (first_row, last_row) = place.rows(taps(cascade) as u32, s);
+			let (first_row, last_row) = place.rows(cascade.taps, s);
 			let row_height = last_row - first_row + 1;
 			let rx = cur_rx;
 			cur_rx += place_width;
@@ -9118,10 +9162,11 @@ impl Renderer {
 				let frame_buffer = indirect_scene.write_sun_frame_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&frame));
 				frame_groups.push(self.frame_bind_group(prepared, &frame_buffer, &no_lights, self.plain_frame_views()));
 				let blur = SunBlurUniform {
-					params: [cascade.sigma, taps(cascade), SUN_WARP, 0.0],
+					params: [0.0, cascade.taps as f32, SUN_WARP, 0.0],
 					depth: [cascade.far, cascade.reach, cascade.radius, 0.0],
 					region: [cascade.texels as f32, 0.0, (dc.low0 as i32 - dc.rx as i32) as f32, dc.first_row as f32],
 					place: [(dc.low0 as i32 - dc.column as i32) as f32, dc.low1 as f32, k as f32, 0.0],
+					weights: bytemuck::cast(cascade.weights),
 				};
 				let blur_buffer = indirect_scene.write_sun_blur_uniform(&self.gpu, dc.index, bytemuck::bytes_of(&blur));
 				moments_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {

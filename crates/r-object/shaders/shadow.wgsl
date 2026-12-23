@@ -29,8 +29,8 @@ fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, uv: vec2<f32>) -> vec4<f32
 }
 
 // Chebyshev's bound on the lit share of a receiver at warped depth `depth` behind the moments (mean,
-// mean square); the variance is at least `least` of the depth squared (Studio's leak near occluders,
-// shadow-gap; the cascade's own: render::SunCascade::least_variance)
+// mean square); the variance is at least `least` of the depth squared (Studio's leak near occluders; the cascade's own:
+// render::SunCascade::least_variance)
 fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 	if (depth <= moments.x) {
 		return 1.0;
@@ -45,6 +45,12 @@ fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 // studs thick: summed difference of the fronts' means 117.1 with no sun there, 19.4 with all of it, 8.5 so); fronts not fitted: 55.2,
 // 11.7, 4.1 (1 stud thick) and 73.4, 27.9, 16.3 (Brick)
 const SUN_TURNED_FALLOFF: f32 = 2.0;
+
+// How much nearer the sun a surface is taken in the first cascade, in studs. It lets a little more light through close under a
+// caster than far from one, as the client does: with it, one blur and one cut fit the penumbras 1.5 to 7.5 studs behind blocks
+// on the scene board (fifteen scenes, Studio 0.751: their mean error by shade is 0.17 % of the sun's light with it, 0.22 %
+// without; fitted 0.011 to 0.015). The other cascades' leak is measured without it (render::SUN_LEAK).
+const SUN_FIRST_BIAS: f32 = 0.012;
 
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	if (frame.sun_direction.w < 0.5) {
@@ -72,7 +78,8 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
 	let moments = sun_moments_at(region, frame.shadow_rects[cascade], uv);
 	// the receiver's depth as the moments warp it: -1 at the sphere's sunward side, +1 at the far one
-	let z = clamp(-dot(world_position - sphere.xyz, frame.sun_direction.xyz) / sphere.w, -1.0, 1.0);
+	let bias = select(0.0, SUN_FIRST_BIAS, cascade == 0);
+	let z = clamp((-dot(world_position - sphere.xyz, frame.sun_direction.xyz) - bias) / sphere.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;
 	let lit = min(chebyshev(moments.xy, exp(exponent * z), region.w), chebyshev(moments.zw, -exp(-exponent * z), region.w));
 	let turned = clamp(1.0 + SUN_TURNED_FALLOFF * dot(normal, frame.sun_direction.xyz), 0.0, 1.0);

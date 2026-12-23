@@ -888,7 +888,8 @@ fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
 		view_proj: projection * light_view,
 		far: 8.0,
 		reach: 4.0,
-		sigma: 0.0,
+		weights: [0.0; 16],
+		taps: 0,
 		half: 4.0,
 	};
 	assert!(draw.in_frustum(&super::culling::Frustum::new(cascade.view_proj)));
