@@ -4738,7 +4738,8 @@ impl Resolved<'_> {
 		// Rate's scan has passed it) the Rate spawns before it
 		let per_burst = emitter.emit_count.unwrap_or(1) as u64;
 		let mut bursts_before = Vec::with_capacity(timeline.emits.len() + 1);
-		bursts_before.push(0u64);
+		let (ordinal, particles) = self.live.as_ref().and_then(|live| live.prior.get(&referent)).copied().unwrap_or_default();
+		bursts_before.push(particles * per_burst);
 		for emitted in &timeline.emits {
 			bursts_before.push(bursts_before[bursts_before.len() - 1] + emitted.count as u64 * per_burst);
 		}
@@ -4757,7 +4758,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			for index in 0..count * emitter.emit_count.unwrap_or(1) {
 				burst_births.push((births.len(), burst));
-				births.push(Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((burst as u64) << 20) + index as u64, index: bursts_before[burst] + index as u64, size, follow: follow_of(at) });
+				births.push(Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: bursts_before[burst] + index as u64, size, follow: follow_of(at) });
 				if keeping {
 					birth_frames.push(at);
 					if let Some(p) = poses {

@@ -57,6 +57,8 @@ pub(super) struct Extra {
 	pub(super) new_channels: bool,
 	/// What the last frame's live particles read of the past ([`Needs`])
 	pub(super) needs: parking_lot::Mutex<Needs>,
+	/// Burst ordinals and particle counts before the last compacted clear.
+	pub(super) prior: HashMap<Ref, (u64, u64)>,
 }
 
 /// How far back the last frame's live particles read ([`Resolved::live_particles`]): an emitter worked out again reads its
@@ -592,6 +594,15 @@ enum Pending {
 	Resolve,
 }
 
+/// Move the old timeline lists only while rebuilding. Cleared calls still
+/// determine both burst ordinals and particle indices.
+pub(crate) struct LiveScans {
+	scans: super::Scans,
+	through: Option<f32>,
+	prior: HashMap<Ref, (u64, u64)>,
+	calls: Vec<(Ref, Vec<Burst>, Vec<f32>)>,
+}
+
 /// A recording's resolution a live scene extends take by take (module docs).
 pub(crate) struct LiveState {
 	resolved: Resolved<'static>,
@@ -619,6 +630,8 @@ pub(crate) struct LiveState {
 	last_parent: f32,
 	/// Latest first, so the next frame takes its writes from the end.
 	pending: Vec<(f32, Pending)>,
+	/// Frame through which the timelines own calls removed from the recording.
+	calls_through: Option<f32>,
 	/// Each parented instance's parent at the latest frame (by its index in [`Resolved::parents`])
 	targets: Vec<Ref>,
 	/// The instances under each parent that are not its in the file, by their index in [`Resolved::parents`]
@@ -684,6 +697,7 @@ impl LiveState {
 			place_refs: Vec::new(),
 			new_channels: false,
 			needs: Default::default(),
+			prior: Default::default(),
 		}));
 		let alias_of = resolved.channels.iter().enumerate().filter_map(|(index, channel)| channel.alias.map(|alias| ((channel.referent, alias), index))).collect();
 		let mut state = Self {
@@ -702,6 +716,7 @@ impl LiveState {
 			last_action: f32::NEG_INFINITY,
 			last_parent: f32::NEG_INFINITY,
 			pending: Vec::new(),
+			calls_through: None,
 			targets: Vec::new(),
 			moved_in: HashMap::new(),
 			mover_index: HashMap::new(),
@@ -833,9 +848,73 @@ impl LiveState {
 		self.resolved.into_scans()
 	}
 
-	/// Takes up what an earlier resolution's history kept ([`Resolved::resume`]).
-	pub(crate) fn resume(&mut self, kept: super::Scans) {
-		self.resolved.resume(kept);
+	/// A kept scene also needs the calls a sweep removed from its actions.
+	pub(crate) fn into_live_scans(mut self, file: &Document) -> LiveScans {
+		let mut calls = Vec::new();
+		let mut prior = self.resolved.live.as_mut().map(|live| std::mem::take(&mut live.prior)).unwrap_or_default();
+		let mut removed = HashMap::new();
+		if let Some(through) = self.calls_through {
+			let r = &mut self.resolved;
+			for (&id, timeline) in &mut r.timelines {
+				let moved = r.out_of_world.get_mut(&id);
+				let direct = moved.is_none();
+				let raw = moved.map_or(timeline, |(raw, _)| raw);
+				if (raw.emits.is_empty() && raw.clears.is_empty()) || file.dom.get_by_ref(id).is_none_or(|instance| instance.class != "ParticleEmitter") {
+					continue;
+				}
+				raw.emits.truncate(raw.emits.partition_point(|burst| burst.at <= through));
+				raw.clears.truncate(raw.clears.partition_point(|&at| at <= through));
+				// A clear removes earlier births. A burst cancelled on its
+				// frame still takes an ordinal, but contributes zero particles.
+				// Reparenting can defer calls, so preserve raw order there.
+				if direct && let Some(&clear) = raw.clears.last() {
+					let n = raw.emits.partition_point(|burst| burst.at < clear);
+					let n = n + raw.emits[n..].iter().take_while(|burst| burst.at == clear && burst.count == 0).count();
+					if n != 0 {
+						let (ordinal, particles) = prior.entry(id).or_default();
+						*ordinal += n as u64;
+						*particles += raw.emits[..n].iter().map(|burst| u64::from(burst.count)).sum::<u64>();
+						raw.emits = raw.emits.split_off(n);
+						removed.insert(id, n);
+					}
+					raw.clears = vec![clear];
+				}
+				if !raw.emits.is_empty() || !raw.clears.is_empty() {
+					calls.push((id, std::mem::take(&mut raw.emits), std::mem::take(&mut raw.clears)));
+				}
+			}
+		}
+		let through = self.calls_through;
+		let mut scans = self.into_scans();
+		for (&(id, _, _), scan) in &mut scans.scans {
+			if let Some(&n) = removed.get(&id) {
+				scan.burst_rates = scan.burst_rates.split_off(n.min(scan.burst_rates.len()));
+			}
+		}
+		LiveScans { scans, through, prior, calls }
+	}
+
+	/// Splice by frame, never by count. A retained mixed action may have
+	/// replayed some of the prefix. World spans are applied to raw calls once.
+	pub(crate) fn resume(&mut self, kept: LiveScans) {
+		let r = &mut self.resolved;
+		r.resume(kept.scans);
+		let Some(through) = kept.through else { return };
+		self.calls_through = Some(through);
+		if let Some(live) = r.live.as_mut() {
+			live.prior = kept.prior;
+		}
+		for (id, mut emits, mut clears) in kept.calls {
+			let Some(timeline) = r.timelines.get_mut(&id) else { continue };
+			let raw = r.out_of_world.get_mut(&id).map_or(&mut *timeline, |(raw, _)| raw);
+			emits.extend(raw.emits.iter().filter(|burst| burst.at > through).copied());
+			clears.extend(raw.clears.iter().copied().filter(|&at| at > through));
+			raw.emits = emits;
+			raw.clears = clears;
+			if let Some((raw, spans)) = r.out_of_world.get(&id) {
+				*timeline = raw.clone().in_world(spans).sorted(-r.playback.prewarm);
+			}
+		}
 	}
 
 	/// Whether it cannot be extended at all (each frame is resolved anew from the whole recording, which then keeps it all).
@@ -854,19 +933,48 @@ impl LiveState {
 	}
 
 	/// A sweep can run between push and grow. Only the drawn grid can be checkpointed.
-	pub(crate) fn begin_sweep(&mut self, document: &Document, cut: f32) -> f32 {
+	pub(crate) fn begin_sweep(&mut self, document: &Document, playback: &Playback, cut: f32) -> f32 {
+		// A correction between push and grow can still revise an earlier
+		// step. Keep that whole frame out of every checkpoint in this sweep.
+		let cut = playback.actions[self.actions.min(playback.actions.len())..].iter()
+			.fold(cut, |cut, action| cut.min(self.action_frame(action.at)));
 		let r = &mut self.resolved;
-		if !r.fast && let Some(live) = r.live.as_mut() {
-			// Slow history has no per-mount Needs. Preserve the earliest uncleared
-			// burst and the half-frame before it sampled for velocity.
-			live.needs.get_mut().all = r.timelines.iter().filter_map(|(&id, timeline)| {
+		if !r.fast && r.live.is_some() {
+			let mut needs = Needs::default();
+			let mut retain = |id, frame: f32| {
+				let oldest = frame - 1.0 / 120.0;
+				for at in std::iter::once(id).chain(r.birth_chain(document, id, frame)) {
+					// Moving parent chains and model pivots can involve other
+					// supports between births. Keep the conservative floor there.
+					if r.changing_mount(at) || document.dom.get_by_ref(at).is_some_and(|instance| props::is_a(instance, "Model") && !props::is_a(instance, "WorldRoot")) {
+						needs.all = Some(needs.all.map_or(oldest, |old| old.min(oldest)));
+					}
+					let first = needs.refs.entry(at).or_insert(oldest);
+					*first = first.min(oldest);
+					if let Some(track) = r.birth_track(at) {
+						let first = needs.tracks.entry(track).or_insert(oldest);
+						*first = first.min(oldest);
+					}
+				}
+			};
+			for (&id, timeline) in &r.timelines {
 				if timeline.emits.is_empty() || document.dom.get_by_ref(id).is_none_or(|instance| instance.class != "ParticleEmitter") {
-					return None;
+					continue;
 				}
 				let clear = timeline.last_clear(r.time).unwrap_or(f32::NEG_INFINITY);
 				let first = timeline.emits.partition_point(|burst| burst.at < clear);
-				timeline.emits.get(first).filter(|burst| burst.at <= r.time).map(|burst| burst.at - 1.0 / 120.0)
-			}).reduce(f32::min);
+				if let Some(burst) = timeline.emits[first..].iter().take_while(|burst| burst.at <= r.time + 1e-6).find(|burst| burst.count != 0) {
+					retain(id, burst.at);
+				}
+			}
+			for (&(id, _, _), scan) in r.scans.lock().iter() {
+				if scan.time == r.time && let Some(birth) = scan.live.front() {
+					retain(id, birth.frame);
+				}
+			}
+			if let Some(live) = r.live.as_mut() {
+				*live.needs.get_mut() = needs;
+			}
 		}
 		cut.min(r.time)
 	}
@@ -880,27 +988,59 @@ impl LiveState {
 
 	/// A delayed event may require replay. Preserve burst order (even a cleared
 	/// burst contributes to stream indices) and the poses read by live births.
-	pub(crate) fn particle_history(&self, playback: &Playback) -> impl Fn(&Action) -> bool + use<> {
+	pub(crate) fn particle_history<'a>(&'a self, document: &Document, overlay: Option<&FileOverlay>) -> impl Fn(&Action) -> bool + use<'a> {
 		let r = &self.resolved;
-		let end = playback.frames.as_ref().and_then(|frames| frames.last()).copied().unwrap_or(0.0);
-		let pending = !self.pending.is_empty() || playback.actions[self.actions.min(playback.actions.len())..].iter().any(|action| action.at - 1e-5 > end);
-		let oldest = r.live.as_ref().and_then(|live| {
-			let needs = live.needs.lock();
-			needs.refs.values().copied().chain(needs.all).reduce(f32::min)
-		});
+		let needs = r.live.as_ref().map(|live| live.needs.lock());
+		// Subtree actions resolve on the file, including with a single applied document.
+		let mut scopes = HashMap::new();
+		if let Some(needs) = &needs {
+			for (&id, &floor) in &needs.refs {
+				let mut at = id;
+				while at.is_some() {
+					let held = scopes.entry(at).or_insert(f32::INFINITY);
+					if *held <= floor {
+						break;
+					}
+					*held = floor;
+					at = match overlay {
+						Some(overlay) if overlay.in_applied => overlay.file_parent(document, at),
+						_ => document.dom.get_by_ref(at).map_or(Ref::none(), |instance| instance.parent()),
+					};
+				}
+			}
+		}
+		let oldest = needs.as_ref().and_then(|needs| needs.refs.values().copied().chain(needs.all).reduce(f32::min));
 		let last = oldest.and_then(|at| self.last_frame_before(at)).unwrap_or(f32::NEG_INFINITY);
 		move |action: &Action| {
 			let call = action.emit.is_some() || action.clear;
-			if call && pending {
+			let targets = || self.paths.found.get(&action.target);
+			if call && !self.pending.is_empty() && targets().is_some_and(|ids| ids.iter().any(|id| {
+				// Keep the previous group while its next burst is queued.
+				// Older groups are already represented by the timeline.
+				let Some(timeline) = r.timelines.get(id) else { return false };
+				if timeline.emits.last().is_none_or(|burst| burst.at <= r.time) {
+					return false;
+				}
+				let end = timeline.clears.partition_point(|&at| at <= r.time);
+				end < 2 || self.action_frame(action.at) >= timeline.clears[end - 2]
+			})) {
 				return true;
 			}
 			if oldest.is_none() || action.at - 1e-5 <= last {
 				return false;
 			}
-			// A sweep can still checkpoint beam speed and offsets. Keep an entire
-			// mixed action if it also supplies a birth pose, clock or initial value.
-			call || action.parent.is_some() || action.enabled.is_some() || action.time_scale.is_some()
-				|| action.set.keys().any(|name| birth_property(name))
+			if action.parent.is_some() {
+				return true;
+			}
+			let effect = call || action.enabled.is_some() || action.time_scale.is_some();
+			if !effect && !action.set.keys().any(|name| birth_property(name)) {
+				return false;
+			}
+			targets().is_none_or(|ids| ids.iter().any(|&id| {
+				let scope = if effect || action.class.is_some() { scopes.get(&id).copied().unwrap_or(f32::INFINITY) } else { f32::INFINITY };
+				let floor = needs.as_ref().map_or(scope, |needs| needs.floor(scope, None, Some(id)));
+				floor < f32::INFINITY && self.last_frame_before(floor).is_none_or(|at| action.at - 1e-5 > at)
+			}))
 		}
 	}
 
@@ -1046,7 +1186,10 @@ impl LiveState {
 
 	/// The playback's actions were kept as `kept` says (by their index before; [`crate::scene::live::Live::forget_before`]): the
 	/// actions it took in and those that reach under their targets are counted and named as they are now.
-	pub(crate) fn forgot_actions(&mut self, kept: &[bool]) {
+	pub(crate) fn forgot_actions(&mut self, kept: &[bool], calls: Option<f32>) {
+		if let Some(at) = calls {
+			self.calls_through = Some(self.calls_through.map_or(at, |old| old.max(at)));
+		}
 		let mut now = Vec::with_capacity(kept.len());
 		let mut next = 0usize;
 		for &keep in kept {
@@ -1197,6 +1340,12 @@ impl LiveState {
 		}
 		{
 			let r = &mut self.resolved;
+			// With no recorded frame, time zero was provisional. Even an
+			// action at zero must move onto the first positive frame.
+			if r.grid.is_empty() && self.actions != 0 && !frames.is_empty() {
+				grown.anew = Some("first frame after actions on an empty grid");
+				return Ok(grown);
+			}
 			// A rewind can leave later frames on the sorted grid but outside the drawn prefix.
 			// Resolve once more to bring those frames back before taking new incremental steps.
 			let mut previous = r.grid.last().copied().unwrap_or(0.0).max(0.0);

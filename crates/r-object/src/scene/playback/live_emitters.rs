@@ -632,6 +632,7 @@ impl Resolved<'_> {
 		// the bursts come since (those gone stay, as working its history out again keeps them: they take room under the
 		// cap on births)
 		let emits = &timeline.emits;
+		let ordinal = live.prior.get(&referent).map_or(0, |&(ordinal, _)| ordinal);
 		let mut new_bursts = false;
 		while worked.burst_next < emits.len() && emits[worked.burst_next].at <= time + 1e-6 {
 			let burst = worked.burst_next;
@@ -646,7 +647,7 @@ impl Resolved<'_> {
 			let size = size_at(at);
 			for index in 0..count * emitter.emit_count.unwrap_or(1) {
 				let index_in = worked.bursts;
-				births.insert(index_in, Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((burst as u64) << 20) + index as u64, index: worked.bursts_before[burst] + index as u64, size, follow: None });
+				births.insert(index_in, Birth { born: pt, spawned, cframe, velocity, stream: (1 << 40) + ((ordinal + burst as u64) << 20) + index as u64, index: worked.bursts_before[burst] + index as u64, size, follow: None });
 				frames.insert(index_in, at);
 				if let Some(p) = birth_poses {
 					poses.insert(index_in, p);
@@ -700,7 +701,7 @@ impl Resolved<'_> {
 			// a burst's place comes after the Rate spawns before it, all so far where the scan has not passed it
 			if ring > 0 && (new_bursts || scan.stream != worked.stream) {
 				for birth in births.range_mut(..ring) {
-					let burst = ((birth.stream - (1 << 40)) >> 20) as usize;
+					let burst = (((birth.stream - (1 << 40)) >> 20) - ordinal) as usize;
 					let index = birth.stream & ((1 << 20) - 1);
 					birth.index = worked.bursts_before[burst] + index + scan.burst_rates.get(burst).copied().unwrap_or(scan.stream);
 				}

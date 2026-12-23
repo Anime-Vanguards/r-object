@@ -711,7 +711,7 @@ impl Live {
 			}
 			None => {
 				self.ensure_file();
-				let scans = self.kept.take().map(|(state, _, _)| state.into_scans());
+				let scans = self.kept.take().map(|(state, _, _)| state.into_live_scans(&self.document));
 				self.remade += u64::from(scans.is_some());
 				let (mut state, kept_doc) = if self.single_doc {
 					let (state, overlay) = LiveState::new_in_place(&self.playback, &mut self.document, time, !self.screen, self.history_fast)?;
@@ -862,7 +862,7 @@ impl Live {
 		if state.unsupported() {
 			return forgot;
 		}
-		let cut = state.begin_sweep(&self.document, cut);
+		let cut = state.begin_sweep(&self.document, &self.playback, cut);
 		let motions = self.playback.motion.len();
 		for _ in 0..motions.div_ceil(FORGET_SWEEP) {
 			let index = self.forgetting.motion % motions;
@@ -908,7 +908,7 @@ impl Live {
 		if state.unsupported() {
 			return forgot;
 		}
-		let cut = state.begin_sweep(&self.document, cut);
+		let cut = state.begin_sweep(&self.document, &self.playback, cut);
 		for index in 0..self.playback.motion.len() {
 			let Some(taken) = state.keys_taken(index) else { continue };
 			let keys = &mut self.playback.motion[index].keys;
@@ -965,7 +965,11 @@ impl Live {
 				}
 			}
 		}
-		let needed = state.particle_history(&self.playback);
+		let overlay = match doc {
+			KeptDoc::Single(overlay) => Some(&*overlay),
+			KeptDoc::Dual(_) => None,
+		};
+		let needed = state.particle_history(&self.document, overlay);
 		let mut kept = vec![true; self.playback.actions.len()];
 		let mut forgotten = 0;
 		for i in (0..before).rev() {
@@ -994,6 +998,7 @@ impl Live {
 				forgotten += 1;
 			}
 		}
+		drop(needed);
 		drop(latest);
 		drop(relative);
 		drop(order);
@@ -1004,11 +1009,8 @@ impl Live {
 		if forgotten == 0 {
 			return 0;
 		}
-		let overlay = match doc {
-			KeptDoc::Single(overlay) => Some(&*overlay),
-			KeptDoc::Dual(_) => None,
-		};
 		let dropped = actions.iter().zip(&kept).filter_map(|(action, &keep)| (!keep).then_some(action));
+		let calls = dropped.clone().any(|action| action.emit.is_some() || action.clear).then_some(last);
 		if !state.checkpoint_beams(&self.document, overlay, dropped, cut) {
 			return 0;
 		}
@@ -1020,7 +1022,7 @@ impl Live {
 		if eager {
 			self.playback.actions.shrink_to_fit();
 		}
-		state.forgot_actions(&kept);
+		state.forgot_actions(&kept, calls);
 		forgotten
 	}
 
@@ -3228,6 +3230,197 @@ mod tests {
 	fn ray_phase(live: &mut Live, playback: &[u8]) -> Option<f32> {
 		live.push(LiveFrame { playback, ..Default::default() }).unwrap();
 		live.frame().unwrap().beams.first().map(|beam| beam.texture_offset)
+	}
+
+	fn captioned_arm() -> Vec<u8> {
+		let caption = InstanceBuilder::new("TextLabel").with_name("Caption").with_property("Text", "start");
+		let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_child(caption);
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", 0.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0));
+		model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("Size", Vector3::new(4.0, 4.0, 1.0))
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_children([board, dust])])
+	}
+
+	fn check_caption(scene: &Scene, text: &str) {
+		let gui = scene.guis.iter().find(|gui| gui.path.ends_with("Board")).unwrap();
+		let dom = &gui.dom.as_ref().unwrap().dom;
+		let label = dom.descendants().find(|instance| instance.name == "Caption").unwrap();
+		assert_eq!(label.properties.get(&rbx_dom_weak::ustr("Text")), Some(&rbx_dom_weak::types::Variant::String(text.to_owned())));
+	}
+
+	#[test]
+	fn an_empty_grid_retimes_the_initial_emit_to_the_first_recorded_pose() {
+		let bytes = captioned_arm();
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+			let playback = br#"{"frames":[],"actions":[{"at":0,"target":"Arm.Dust","emit":1}]}"#;
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			live.push(LiveFrame::default()).unwrap();
+			assert_eq!(live.forget_before_all(1.0).actions, 0);
+			check_caption(live.frame().unwrap(), "start");
+			let playback = br#"{"frames":[0.25],"actions":[
+				{"at":0.25,"target":"Arm","set":{"CFrame":[4,0,0,1,0,0,0,1,0,0,0,1]}},
+				{"at":0.25,"target":"Arm.Board.Caption","set":{"Text":"first"}}
+			]}"#;
+			live.push(LiveFrame { playback, ..Default::default() }).unwrap();
+			assert_eq!(live.forget_before_all(0.25).actions, 0);
+			let frame = live.frame().unwrap();
+			check_caption(frame, "first");
+			let births = frame.particles[0].births.as_ref().unwrap();
+			assert_eq!(births.len(), 1);
+			assert_eq!((births[0].index, births[0].born, births[0].cframe.translation.x), (0, 0.25, 4.0));
+			check_caption(&before, "start");
+			assert_eq!(before.particles[0].births.as_ref().unwrap()[0].born, 0.0);
+		}
+	}
+
+	#[test]
+	fn a_drained_queue_keeps_burst_indices_across_a_later_caption_and_beam_revision() {
+		let bytes = captioned_arm();
+		let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+			{"at":0.25,"target":"Arm.Dust","emit":2},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.25},
+			{"at":0.375,"target":"Arm.Dust","emit":3},
+			{"at":0.375,"target":"Arm.Dust","clear":true},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"old"}},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"cleared"}},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":0}}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for eager in [true, false] {
+				let mut live = ray_stream(Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let before = live.scene().unwrap();
+				check_caption(&before, "cleared");
+				assert_eq!(before.beams[0].texture_offset, 0.75);
+				assert!(before.particles[0].births.as_ref().unwrap().is_empty());
+				let dropped = if eager {
+					live.forget_before_all(0.5).actions
+				} else {
+					(0..super::FORGET_SWEEP).map(|_| live.forget_before(0.5).actions).sum()
+				};
+				assert_eq!(dropped, 6);
+				let next = br#"{"actions":[
+					{"at":0.625,"target":"Arm.Dust","emit":1},
+					{"at":0.625,"target":"Arm.Board.Caption","set":{"Text":"queued"}},
+					{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":3}}
+				]}"#;
+				assert_eq!(ray_phase(&mut live, next), Some(0.75));
+				check_caption(live.frame().unwrap(), "cleared");
+				let due = br#"{"frames":[0.625],"actions":[
+					{"at":0.625,"target":"Arm.Board.Caption","set":{"Text":"now"}},
+					{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":1}},
+					{"at":0.625,"target":"Arm","set":{"CFrame":[5,0,0,1,0,0,0,1,0,0,0,1]}}
+				]}"#;
+				live.push(LiveFrame { playback: due, ..Default::default() }).unwrap();
+				assert_eq!(live.forget_before_all(0.625).actions, 0);
+				let scene = live.frame().unwrap();
+				check_caption(scene, "now");
+				assert_eq!(scene.beams[0].texture_offset, 0.875);
+				let births = scene.particles[0].births.as_ref().unwrap();
+				assert_eq!(births.len(), 1);
+				assert_eq!((births[0].index, births[0].stream, births[0].cframe.translation.x), (2, (1 << 40) + (2 << 20), 5.0));
+				check_caption(&before, "cleared");
+			}
+		}
+	}
+
+	#[test]
+	fn an_old_burst_does_not_pin_an_unrelated_parts_poses() {
+		let bytes = captioned_arm();
+		let pad = model(vec![InstanceBuilder::new("Part").with_name("Pad")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))]);
+		let playback = br#"{"frames":[0,0.125,0.25,0.375,0.5],"actions":[
+			{"at":0,"target":"Arm.Dust","emit":1},
+			{"at":0.125,"target":"Pad","set":{"CFrame":[1,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.25,"target":"Pad","set":{"CFrame":[2,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.375,"target":"Pad","set":{"CFrame":[3,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], ..Default::default() }).unwrap();
+			live.push(LiveFrame { scene: Some(&pad), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			assert_eq!(live.frame().unwrap().particles[0].births.as_ref().unwrap().len(), 1);
+			let swept = live.forget_before_all(0.5);
+			assert_eq!((swept.actions, swept.states), (2, 2));
+			assert_eq!(live.playback.actions.len(), 2);
+			assert_eq!(live.forget_before_all(0.5).actions, 0);
+		}
+	}
+
+	#[test]
+	fn a_sweep_before_a_queued_emit_keeps_the_first_rate_pose() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 80.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0)))]);
+		let playback = br#"{"frames":[0,0.015625,0.03125,0.046875],"actions":[
+			{"at":0.015625,"target":"Arm","set":{"CFrame":[1,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.03125,"target":"Arm","set":{"CFrame":[2,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.0625,"target":"Arm.Dust","emit":1}
+		]}"#;
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>();
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			assert_eq!(births(live.frame().unwrap()), [(0, 1.0), (1, 2.0), (2, 2.0)]);
+			let swept = live.forget_before_all(0.046875);
+			assert_eq!((swept.states, swept.actions), (0, 0));
+			live.push(LiveFrame { playback: br#"{"frames":[0.0625]}"#, ..Default::default() }).unwrap();
+			// Rate adds 1.25 per step. At exactly five it has crossed four whole counts.
+			assert_eq!(births(live.frame().unwrap()), [(3, 2.0), (0, 1.0), (1, 2.0), (2, 2.0), (4, 2.0)]);
+		}
+	}
+
+	#[test]
+	fn an_unapplied_correction_excludes_its_whole_frame_from_the_beam_checkpoint() {
+		let bytes = captioned_arm();
+		let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+			{"at":0.25,"target":"World.Ray","textureOffset":0.125},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.875},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.5},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.25},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"old"}},
+			{"at":0.375,"target":"Arm.Dust","emit":3},
+			{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":0}}
+		]}"#;
+		let revision = br#"{"frames":[0.625],"actions":[
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":1}},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"revised"}},
+			{"at":0.375,"target":"Arm.Dust","clear":true},
+			{"at":0.375,"target":"Arm.Dust","emit":1}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for eager in [true, false] {
+				let mut live = ray_stream(Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let earlier = live.scene().unwrap();
+				assert_eq!(earlier.beams[0].texture_offset, 0.0);
+				live.push(LiveFrame { playback: revision, ..Default::default() }).unwrap();
+				// Four disposable offsets also meet the sliced sweep's admission threshold.
+				let dropped = if eager {
+					live.forget_before_all(0.5).actions
+				} else {
+					(0..super::FORGET_SWEEP).map(|_| live.forget_before(0.5).actions).sum()
+				};
+				assert_eq!(dropped, 4);
+				let scene = live.frame().unwrap();
+				assert_eq!(scene.beams[0].texture_offset, 0.875);
+				check_caption(scene, "revised");
+				let births = scene.particles[0].births.as_ref().unwrap();
+				assert_eq!(births.len(), 1);
+				assert_eq!((births[0].index, births[0].stream), (0, (1 << 40) + (1 << 20)));
+				check_caption(&earlier, "old");
+				assert_eq!(earlier.particles[0].births.as_ref().unwrap().len(), 3);
+			}
+		}
 	}
 
 	#[test]
