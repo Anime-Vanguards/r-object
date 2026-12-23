@@ -69,7 +69,7 @@ const GUI_RADIANCE: f32 = 1.935;
 // (fixtures/world-guis.luau in a Roblox client: frames facing the sun, under flat ambient, the sky and beside
 // local lights; Studio's gui-light: a white frame facing a Brightness-1 sun reads 0.98, under Ambient 0.5 0.482
 // where a part reads 0.495), no specular
-const GUI_LIT_SCALE: f32 = 0.98;
+const GUI_LIT_SCALE: f32 = EVEN_LIT_SCALE;
 // The GUI's image at this pixel as a Roblox client draws a GUI's content in the world: as geometry rasterised with the
 // scene's 4x MSAA (fixtures/world-guis.luau "sampling": a canvas of one-pixel lines seen 1 to 16 times smaller than its
 // image shows each pixel at 0, 1, 2, 3 or 4 quarters of the line's colour, in √x, each line whole or missed, where mips
@@ -180,18 +180,6 @@ fn gui_local_lights(world_position: vec3<f32>, n: vec3<f32>, pixel: vec2<f32>) -
 	return sum * (1.0 - far) + voxels * (select(VOXEL_LIGHT_SURFACES, VOXEL_LIGHT_SURFACES_SOFT, soft_style()) * select(far, 1.0, lights_from_voxels()));
 }
 
-// The sky's light on a GUI: the same whichever way it faces, the mean of the ambient cube's six colours (common.wgsl
-// `sky_light`; fixtures/world-guis.luau "sky": frames and billboards facing each axis read 0.98 of the mean of what a
-// white part facing each axis reads, under the default sky and skies white in one image only, where the sky's
-// average radiance fell 1-3.6 % short in green and blue)
-fn gui_sky_light() -> vec3<f32> {
-	var sum = vec3<f32>(0.0);
-	for (var axis = 0; axis < 6; axis++) {
-		sum += frame.sky_cube[axis].xyz;
-	}
-	return sum / 6.0;
-}
-
 fn gui_light(input: GuiOutput) -> vec3<f32> {
 	let n = normalize(input.normal);
 	let n_dot_l = dot(n, frame.sun_direction.xyz);
@@ -214,7 +202,7 @@ fn gui_light(input: GuiOutput) -> vec3<f32> {
 	// beside them keeps 0.61 and 0.68 / 0.64 / 0.63)
 	let light_grid_sky_sample = light_grid_sky(input.world_position, n);
 	let flat_ambient = flat_ambient_light(light_grid_sky_sample);
-	let sky = light_grid_sky_light(n, gui_sky_light(), light_grid_sky_sample.x) * frame.environment.x;
+	let sky = light_grid_sky_light(n, even_sky_light(frame), light_grid_sky_sample.x) * frame.environment.x;
 	return (sun + flat_ambient + sky + gui_local_lights(input.world_position, n, input.clip.xy)) * GUI_LIT_SCALE;
 }
 

@@ -1,4 +1,4 @@
-//! Sky-derived lighting: the skybox cube, its irradiance (9 SH coefficients), a prefiltered
+//! Sky-derived lighting: the skybox cube, its light along six axes, a prefiltered
 //! specular cube, the split-sum BRDF lookup table, and the sun's direction and colour.
 //!
 //! Cube faces are filled through [`cube_direction`] — the texel → direction table every graphics
@@ -260,34 +260,6 @@ impl CubeImage {
 		CubeImage { size, faces: faces.try_into().unwrap_or_else(|_| unreachable!()) }
 	}
 
-	/// Projects radiance onto 9 real SH coefficients (bands 0-2), basis order
-	/// Y00, Y1-1 (y), Y10 (z), Y11 (x), Y2-2 (xy), Y2-1 (yz), Y20, Y21 (xz), Y22 (x²-y²).
-	pub fn sh9(&self) -> [Vec3; 9] {
-		let mut coefficients = [Vec3::ZERO; 9];
-		let mut weight_sum = 0.0;
-		let size = self.size;
-		for face in 0..6 {
-			for y in 0..size {
-				for x in 0..size {
-					let s = (x as f32 + 0.5) / size as f32;
-					let t = (y as f32 + 0.5) / size as f32;
-					let (sc, tc) = (2.0 * s - 1.0, 2.0 * t - 1.0);
-					// solid angle of the texel
-					let weight = 4.0 / ((1.0 + sc * sc + tc * tc).powf(1.5) * (size * size) as f32);
-					let direction = cube_direction(face, s, t);
-					let color = self.faces[face][(y * size + x) as usize];
-					let basis = sh_basis(direction);
-					for index in 0..9 {
-						coefficients[index] += color * basis[index] * weight;
-					}
-					weight_sum += weight;
-				}
-			}
-		}
-		let normalize = 4.0 * std::f32::consts::PI / weight_sum;
-		coefficients.map(|value| value * normalize)
-	}
-
 	/// The sky light along the six axes, +X, -X, +Y, -Y, +Z, -Z: the clamped-cosine average of the
 	/// cube's texels (by solid angle) around each axis, what a surface of albedo 1 facing that way
 	/// reflects (irradiance / π; a uniform sky gives its radiance). Studio's sky light is this ambient
@@ -317,20 +289,6 @@ impl CubeImage {
 		}
 		std::array::from_fn(|index| light[index] / weights[index])
 	}
-}
-
-fn sh_basis(d: Vec3) -> [f32; 9] {
-	[
-		0.282095,
-		0.488603 * d.y,
-		0.488603 * d.z,
-		0.488603 * d.x,
-		1.092548 * d.x * d.y,
-		1.092548 * d.y * d.z,
-		0.315392 * (3.0 * d.z * d.z - 1.0),
-		1.092548 * d.x * d.z,
-		0.546274 * (d.x * d.x - d.y * d.y),
-	]
 }
 
 fn hammersley(index: u32, count: u32) -> Vec2 {

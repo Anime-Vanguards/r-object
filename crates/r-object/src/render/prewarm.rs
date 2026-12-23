@@ -271,7 +271,6 @@ pub(super) struct PrewarmedEnvironment {
 	pub rotation: glam::Mat3,
 	pub tint: Option<(Vec3, Vec3)>,
 	pub atmosphere: Option<environment::AtmosphereParams>,
-	pub sh: [Vec3; 9],
 	pub cube: [Vec3; 6],
 	pub haze: Option<[Vec3; 6]>,
 }
@@ -803,7 +802,6 @@ fn repack_environment(e: PrewarmedEnvironment) -> PrewarmedEnvironment {
 		rotation: e.rotation,
 		tint: e.tint,
 		atmosphere: e.atmosphere,
-		sh: e.sh,
 		cube: e.cube,
 		haze: e.haze,
 	}
@@ -991,7 +989,6 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			Some(h) => environment::atmosphere_cube(drawn, h),
 			None => drawn.clone(),
 		});
-		let skybox = upright_tinted.as_deref().unwrap_or(cube_ref);
 		let drawn_final = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
 
 		let sky_halves = PrewarmedHalves::from_raw(super::cube_to_halves(drawn_final, None), compress);
@@ -1002,10 +999,6 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			let (s, lvls) = super::build_specular_chain(f, haze_sky, 6);
 			(s, lvls.into_iter().map(|(sz, v)| (sz, PrewarmedHalves::from_raw(v, compress))).collect())
 		});
-		let mut small = skybox.clone();
-		while small.size > 32 {
-			small = small.downsample();
-		}
 		Some(PrewarmedEnvironment {
 			sky_size: drawn_final.size,
 			sky_halves,
@@ -1016,7 +1009,6 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			rotation: environment::sky_rotation(sky.skybox_orientation),
 			tint,
 			atmosphere: drawn_params,
-			sh: small.sh9(),
 			cube: ambient,
 			haze: haze.map(|(h, _)| h),
 		})

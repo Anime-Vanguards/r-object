@@ -14,8 +14,6 @@ struct Frame {
 	ambient: vec4<f32>,
 	// linear rgb Lighting.OutdoorAmbient
 	outdoor_ambient: vec4<f32>,
-	// sky irradiance, 9 SH coefficients (rgb in xyz)
-	sky_sh: array<vec4<f32>, 9>,
 	// sky light (irradiance / π, scaled as Studio lights) facing +X, -X, +Y, -Y, +Z, -Z (rgb in xyz)
 	sky_cube: array<vec4<f32>, 6>,
 	// x EnvironmentDiffuseScale, y EnvironmentSpecularScale, z exposure multiplier, w specular cube max mip
@@ -557,26 +555,24 @@ fn sky_light(frame: Frame, n: vec3<f32>) -> vec3<f32> {
 	return (n2.x * x + n2.y * y + n2.z * z) / max(n2.x + n2.y + n2.z, 1e-8);
 }
 
-fn sh_irradiance(frame: Frame, n: vec3<f32>) -> vec3<f32> {
-	// Ramamoorthi & Hanrahan's irradiance from 9 radiance SH coefficients
-	let c1 = 0.429043;
-	let c2 = 0.511664;
-	let c3 = 0.743125;
-	let c4 = 0.886227;
-	let c5 = 0.247708;
-	let L00 = frame.sky_sh[0].xyz;
-	let L1m1 = frame.sky_sh[1].xyz;
-	let L10 = frame.sky_sh[2].xyz;
-	let L11 = frame.sky_sh[3].xyz;
-	let L2m2 = frame.sky_sh[4].xyz;
-	let L2m1 = frame.sky_sh[5].xyz;
-	let L20 = frame.sky_sh[6].xyz;
-	let L21 = frame.sky_sh[7].xyz;
-	let L22 = frame.sky_sh[8].xyz;
-	let x = n.x;
-	let y = n.y;
-	let z = n.z;
-	return c1 * L22 * (x * x - y * y) + c3 * L20 * z * z + c4 * L00 - c5 * L20
-		+ 2.0 * c1 * (L2m2 * x * y + L21 * x * z + L2m1 * y * z)
-		+ 2.0 * c2 * (L11 * x + L1m1 * y + L10 * z);
+// The sky's light on what is lit the same whichever way it faces: the mean of the ambient cube's six colours (fixtures/world-guis.luau
+// "sky": world GUIs facing each axis read 0.98 of the mean of what a white part facing each axis reads, under the default sky and
+// skies white in one image only, where the sky's average radiance fell 1-3.6 % short in green and blue)
+fn even_sky_light(frame: Frame) -> vec3<f32> {
+	var sum = vec3<f32>(0.0);
+	for (var axis = 0; axis < 6; axis++) {
+		sum += frame.sky_cube[axis].xyz;
+	}
+	return sum / 6.0;
+}
+
+// World GUIs, particles, beams and trails take this much of what lights a white part (gui.wgsl GUI_LIT_SCALE)
+const EVEN_LIT_SCALE: f32 = 0.98;
+
+// What lights a particle, a beam or a trail in the open, by its LightInfluence, before the local lights: the sun at full strength
+// whichever way it faces (beam-color: lit-sun), the flat ambient and the sky's light (even_sky_light), as they light a world GUI.
+// On nine board scenes of lit particles, day and night, none of which chose this rule, that leaves 0.27 levels of 255 on average
+// where the sky by the particle's side towards the camera and parts of 1 and 0.983 left 0.90; a lit beam at 19:30 is within 0.03.
+fn even_light(frame: Frame) -> vec3<f32> {
+	return (frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) + even_sky_light(frame) * frame.environment.x) * EVEN_LIT_SCALE;
 }

@@ -655,7 +655,6 @@ struct FrameUniform {
 	sun_color: [f32; 4],
 	ambient: [f32; 4],
 	outdoor_ambient: [f32; 4],
-	sky_sh: [[f32; 4]; 9],
 	sky_cube: [[f32; 4]; 6],
 	environment: [f32; 4],
 	shadow: [f32; 4],
@@ -2198,7 +2197,6 @@ pub struct EnvironmentMaps {
 	/// shows dimmer than the sky they fade into ([`CubeImage::mirrored`])
 	faded: wgpu::TextureView,
 	specular_levels: u32,
-	sh: [Vec3; 9],
 	cube: [Vec3; 6],
 	/// What the haze drawn adds to the reflected one's, per cube face (frame `haze_light`; the
 	/// specular chain's alpha holds the haze's share, blurred level by level as the colour)
@@ -2444,7 +2442,6 @@ struct EnvironmentUpload<'a> {
 	specular_levels: &'a [SpecularLevel],
 	faded_chain: Option<(u32, &'a [SpecularLevel])>,
 	images: Option<SkyImages>,
-	sh: [Vec3; 9],
 	cube_light: [Vec3; 6],
 	haze: Option<[Vec3; 6]>,
 }
@@ -6034,7 +6031,7 @@ impl Renderer {
 							while light.size > SKY_LIGHT_TEXELS {
 								light = light.downsample();
 							}
-							self.upload_environment(&fallback, &fallback, None, None, &fallback, SkyLight { cube: light.ambient_cube(), haze: None })
+							self.upload_environment(&fallback, &fallback, None, None, SkyLight { cube: light.ambient_cube(), haze: None })
 						}))
 					})
 				})
@@ -6098,9 +6095,8 @@ impl Renderer {
 			Some(hazed) => environment::atmosphere_cube(drawn, hazed),
 			None => drawn.clone(),
 		});
-		let skybox = upright.as_deref().unwrap_or(cube);
 		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
-		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, skybox, SkyLight { cube: ambient, haze })
+		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, SkyLight { cube: ambient, haze })
 	}
 
 	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws.
@@ -6232,22 +6228,17 @@ impl Renderer {
 
 	/// Uploads the sky shown (the skybox, or the skybox through the Atmosphere) and the specular chain
 	/// of the sky `reflected` (the one shown but for the haze's light at night); `images` are the
-	/// skybox's own images the sky pass draws instead when there are, `skybox` (the skybox itself)
-	/// gives the irradiance particles, beams and GUIs read, `light` is the sky light: its ambient cube and
+	/// skybox's own images the sky pass draws instead when there are, `light` is the sky light: its ambient cube and
 	/// its `haze`, what the shown haze adds to the reflected one's ([`environment::AtmosphereSky::light_over`])
 	/// with the reflected Atmosphere, whose haze share the chain's alpha holds, blurred as its colour;
 	/// `faded`, when it differs from `reflected` (the skybox unturned, or not dimmed as a mirror's), gets a chain of its own that
 	/// distant surfaces fade into.
-	fn upload_environment(&self, cube: &CubeImage, reflected: &CubeImage, faded: Option<&CubeImage>, images: Option<SkyImages>, skybox: &CubeImage, light: SkyLight) -> EnvironmentMaps {
+	fn upload_environment(&self, cube: &CubeImage, reflected: &CubeImage, faded: Option<&CubeImage>, images: Option<SkyImages>, light: SkyLight) -> EnvironmentMaps {
 		let sky_halves = cube_to_halves(cube, None);
 		let levels = 6;
 		let haze_sky = light.haze.as_ref().map(|(_, hazed)| hazed);
 		let (chain_size, specular_levels) = build_specular_chain(reflected, haze_sky, levels);
 		let faded_chain = faded.map(|faded| build_specular_chain(faded, haze_sky, levels));
-		let mut small = skybox.clone();
-		while small.size > 32 {
-			small = small.downsample();
-		}
 		self.upload_environment_halves(EnvironmentUpload {
 			sky_size: cube.size,
 			sky_halves: &sky_halves,
@@ -6255,7 +6246,6 @@ impl Renderer {
 			specular_levels: &specular_levels,
 			faded_chain: faded_chain.as_ref().map(|(s, l)| (*s, l.as_slice())),
 			images,
-			sh: small.sh9(),
 			cube_light: light.cube,
 			haze: light.haze.map(|(haze, _)| haze),
 		})
@@ -6283,14 +6273,13 @@ impl Renderer {
 			specular_levels: &specular_levels,
 			faded_chain: faded.as_ref().map(|(s, l)| (*s, l.as_slice())),
 			images,
-			sh: pre.sh,
 			cube_light: pre.cube,
 			haze: pre.haze,
 		})
 	}
 
 	fn upload_environment_halves(&self, data: EnvironmentUpload<'_>) -> EnvironmentMaps {
-		let EnvironmentUpload { sky_size, sky_halves, chain_size, specular_levels, faded_chain, images, sh, cube_light, haze } = data;
+		let EnvironmentUpload { sky_size, sky_halves, chain_size, specular_levels, faded_chain, images, cube_light, haze } = data;
 		let device = &self.gpu.device;
 		let sky_texture = self.gpu.create_texture_with_data(
 			&wgpu::TextureDescriptor {
@@ -6339,7 +6328,6 @@ impl Renderer {
 			faded: faded_texture.as_ref().map_or_else(|| specular.clone(), cube_view),
 			specular,
 			specular_levels: specular_levels.len() as u32,
-			sh,
 			cube: cube_light,
 			haze,
 			bytes: (sky_size * sky_size * 6 * 8) as u64 + chain_bytes + image_bytes,
@@ -9749,9 +9737,6 @@ impl Renderer {
 		let floor = environment.viewport.as_ref().map_or(0.0, |_| environment::viewport_floor());
 		frame.ambient = Vec4::from((ambient, floor)).into();
 		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
-		for (index, coefficient) in prepared.environment.sh.iter().enumerate() {
-			frame.sky_sh[index] = [coefficient.x, coefficient.y, coefficient.z, 0.0];
-		}
 		// the sky light: Studio lights with the sky 4.4 % brighter than it shows it (sky-kernel: an
 		// all-white sky gives 2.02 · albedo against the sky's 1.935)
 		// deep in the night it lights a side face redder than its picture gives (environment::night_sky_side; the cube's faces

@@ -150,9 +150,8 @@ pub struct ParticleVertex {
 	pub uv: [f32; 4],
 	/// sRGB Color and opacity (1 - Transparency).
 	pub color: [f32; 4],
-	/// Towards the camera, for LightInfluence (xyz), and the depth over which the particle fades
-	/// in front of what is behind it (w, studs: soft particles).
-	pub normal: [f32; 4],
+	/// The depth over which the particle fades in front of what is behind it (studs: soft particles).
+	pub soft_depth: f32,
 	/// x emission (Brightness · PARTICLE_RADIANCE), y LightInfluence, z LightEmission, w the blend
 	/// towards the next flipbook frame.
 	pub params: [f32; 4],
@@ -166,7 +165,7 @@ pub struct ParticleVertex {
 }
 
 impl ParticleVertex {
-	const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32];
+	const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32, 4 => Float32x4, 5 => Float32x4, 6 => Float32];
 
 	fn layout() -> wgpu::VertexBufferLayout<'static> {
 		wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<ParticleVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &Self::ATTRIBUTES }
@@ -2539,8 +2538,7 @@ impl super::Renderer {
 						any_lit = true;
 					}
 
-					let normal = (camera.eye - center).normalize_or(camera_back);
-					let norm4 = [normal.x, normal.y, normal.z, if is_flat { FLAT_SOFT_DEPTH } else { size * SOFT_DEPTH }];
+					let soft_depth = if is_flat { FLAT_SOFT_DEPTH } else { size * SOFT_DEPTH };
 					let (frame, next, blend) = particle.frames;
 					cross_fades |= blend != 0.0;
 					let (a, b) = (cell(frame, grid), cell(next, grid));
@@ -2552,7 +2550,7 @@ impl super::Renderer {
 							position: position.into(),
 							uv: [a[0] + (a[2] - a[0]) * u, a[1] + (a[3] - a[1]) * v, b[0] + (b[2] - b[0]) * u, b[1] + (b[3] - b[1]) * v],
 							color,
-							normal: norm4,
+							soft_depth,
 							params,
 							extra,
 							z_offset,
@@ -2999,7 +2997,6 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 		let (sin, cos) = particle.rotation.to_radians().sin_cos();
 		// Keep the upright axes for the layers.
 		let (corners, dimensions) = quad_corners(center, (right, up), size, squash_stretch(particle.squash), (sin, cos), emitter.spin_texture);
-		let normal = (camera.eye - center).normalize_or(camera_back);
 		let (frame, next, blend) = particle.frames;
 		let (a, b) = (cell(frame, grid), cell(next, grid));
 		let corner = |position: Vec3, u: f32, v: f32| ParticleVertex {
@@ -3010,7 +3007,7 @@ pub(super) fn quads_at(emitter: &ParticleEmitter, particles: &[Particle], camera
 			},
 			color: [particle.color.x, particle.color.y, particle.color.z, particle.opacity * fade],
 			// its Size before ZOffset's scaling (particle-soft zoffset-gap0.5 fades like gap0.5)
-			normal: [normal.x, normal.y, normal.z, if matches!(emitter.orientation, 2 | 3) { FLAT_SOFT_DEPTH } else { particle.size * SOFT_DEPTH }],
+			soft_depth: if matches!(emitter.orientation, 2 | 3) { FLAT_SOFT_DEPTH } else { particle.size * SOFT_DEPTH },
 			params: [params3[0], params3[1], params3[2], blend],
 			extra: [emitter.cap, emitter.white_share, emitter.alpha_ramp.1, emitter.alpha_ramp.0],
 			z_offset,
@@ -4150,7 +4147,7 @@ mod tests {
 			let mut vertices = Vec::new();
 			quads(&emitter, &simulate(&emitter), &camera, 1.0, None, &mut vertices);
 			assert!(!vertices.is_empty(), "orientation {orientation} drew nothing");
-			vertices[0].normal[3]
+			vertices[0].soft_depth
 		};
 		// camera-facing quads fade in over their Size in front of what is behind them
 		assert_eq!(fade_depth(0), 4.0 * SOFT_DEPTH);

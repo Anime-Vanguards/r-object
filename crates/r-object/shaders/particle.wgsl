@@ -23,8 +23,8 @@ struct ParticleInput {
 	// this corner in the current flipbook frame (xy) and the next (zw)
 	@location(1) uv: vec4<f32>,
 	@location(2) color: vec4<f32>,
-	// towards the camera (xyz) and the depth the particle fades over (w)
-	@location(3) normal: vec4<f32>,
+	// the depth the particle fades over
+	@location(3) soft_depth: f32,
 	@location(4) params: vec4<f32>,
 	// x the most light emitted per channel, y the share by which the texel's colour is mixed towards
 	// white (Fire's sparks), z and w the width and threshold of the texel alpha that shows (z 0: the
@@ -50,11 +50,11 @@ struct ParticleOutput {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uv: vec4<f32>,
 	@location(1) color: vec4<f32>,
-	@location(2) normal: vec4<f32>,
+	@location(2) @interpolate(flat) soft_depth: f32,
 	@location(3) @interpolate(flat) params: vec4<f32>,
 	@location(4) world_position: vec3<f32>,
 	@location(5) @interpolate(flat) extra: vec4<f32>,
-	// the light that is the same over the whole particle (`particle_lit`)
+	// the light that is the same over the whole particle (common.wgsl `even_light`)
 	@location(6) @interpolate(flat) lit: vec3<f32>,
 }
 
@@ -63,7 +63,7 @@ struct LayeredOutput {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uv: vec4<f32>,
 	@location(1) color: vec4<f32>,
-	@location(2) normal: vec4<f32>,
+	@location(2) @interpolate(flat) soft_depth: f32,
 	@location(3) @interpolate(flat) params: vec4<f32>,
 	@location(4) world_position: vec3<f32>,
 	@location(5) @interpolate(flat) extra: vec4<f32>,
@@ -76,7 +76,7 @@ struct LayeredOutput {
 }
 
 fn plain_output(input: LayeredOutput) -> ParticleOutput {
-	return ParticleOutput(input.clip, input.uv, input.color, input.normal, input.params, input.world_position, input.extra, input.lit);
+	return ParticleOutput(input.clip, input.uv, input.color, input.soft_depth, input.params, input.world_position, input.extra, input.lit);
 }
 
 @vertex
@@ -101,11 +101,12 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	}
 	output.uv = input.uv;
 	output.color = input.color;
-	output.normal = input.normal;
+	output.soft_depth = input.soft_depth;
 	output.params = input.params;
 	output.world_position = input.position;
 	output.extra = input.extra;
-	output.lit = particle_lit(input.normal.xyz);
+	// (per vertex, not per pixel: an aura at 1650 px: its particles 2.67 -> 2.25 ms a view)
+	output.lit = even_light(frame);
 	return output;
 }
 
@@ -113,19 +114,7 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 @vertex
 fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutput {
 	let plain = particle_vertex(input);
-	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.normal, plain.params, plain.world_position, plain.extra, plain.lit, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer);
-}
-
-// Particles take the sun at full strength, flat ambient at 1.947 times the squared colour, and the
-// sky's irradiance by the particle's normal. The ambient factor converts the parts' 1.98 scale
-// (Roblox 0.748, quality 21: white particles at Ambient or OutdoorAmbient 0.6 and 0.8 read 158 and 199).
-// The sky's light is the same at the four corners:
-// per vertex, not per pixel (an aura at 1650 px: its particles 2.67 -> 2.25 ms a view). The
-// corners' own normal, where a pixel's interpolated one could differ in its last bit: of 94 match-map
-// views 3 had a pixel 1 / 255 off, the light-particle and particle calibrations none
-fn particle_lit(normal: vec3<f32>) -> vec3<f32> {
-	let n = normalize(normal);
-	return frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) * (1.947 / 1.98) + max(sh_irradiance(frame, n), vec3<f32>(0.0)) / PI * frame.environment.x;
+	return LayeredOutput(plain.clip, plain.uv, plain.color, plain.soft_depth, plain.params, plain.world_position, plain.extra, plain.lit, layers.layer_uv, layers.local, layers.warp_base, layers.warp_detail, layers.layer);
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and
@@ -210,10 +199,10 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	// AlphaMode Transparency shows in the samples it leaves open, faded by how far behind it is
 	// (particle-sa-coverage: 0.5, 1 and 2 studs behind a quad covering 2-3 of the 4 samples, the panel
 	// 2.5, 2 and 1 behind them, it shows 0.18, 0.48 and 2.2 times as much as faded by the panel)
-	let soft = saturate(abs(gap) / max(input.normal.w, 1e-4));
+	let soft = saturate(abs(gap) / max(input.soft_depth, 1e-4));
 	let alpha = saturate(input.color.a * particle_coverage(input, texel)) * soft;
 	let opacity = saturate(input.color.a) * soft;
-	// lit like beams (`particle_lit`), and by the local lights' voxels read 6 studs towards the camera
+	// lit like beams (common.wgsl `even_light`), and by the local lights' voxels read 6 studs towards the camera
 	// (light-particle-field)
 	var lit = input.lit;
 	let read_at = input.world_position + normalize(frame.camera_position.xyz - input.world_position) * 6.0;

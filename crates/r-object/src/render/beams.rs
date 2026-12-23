@@ -31,14 +31,12 @@ pub struct BeamVertex {
 	pub uvq: [f32; 3],
 	/// sRGB Color and opacity (1 - Transparency) here
 	pub color: [f32; 4],
-	/// the ribbon's normal, for LightInfluence
-	pub normal: [f32; 3],
 	/// x emission (Brightness · BEAM_RADIANCE), y LightInfluence, z LightEmission, w unused
 	pub params: [f32; 4],
 }
 
 impl BeamVertex {
-	const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3, 4 => Float32x4];
+	const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4];
 
 	fn layout() -> wgpu::VertexBufferLayout<'static> {
 		wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<BeamVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &Self::ATTRIBUTES }
@@ -375,7 +373,6 @@ impl super::Renderer {
 					let mut camera_side = face_camera_side(beam, camera.eye, curve.y0);
 					for row in &curve.rows {
 						let side = camera_side(row.point, row.tangent);
-						let normal = row.tangent.cross(side).normalize_or(Vec3::Y);
 						let half = side * row.half_width;
 						let pos_a = (row.point + half) + z_shift;
 						let pos_b = (row.point - half) + z_shift;
@@ -402,9 +399,8 @@ impl super::Renderer {
 						}
 						let uq = (row.u_base - tex_off) * row.q;
 						let q = row.q;
-						let n: [f32; 3] = normal.into();
-						vertices.push(BeamVertex { position: pos_a.into(), uvq: [uq, 0.0, q], color: row.color, normal: n, params });
-						vertices.push(BeamVertex { position: pos_b.into(), uvq: [uq, q, q], color: row.color, normal: n, params });
+						vertices.push(BeamVertex { position: pos_a.into(), uvq: [uq, 0.0, q], color: row.color, params });
+						vertices.push(BeamVertex { position: pos_b.into(), uvq: [uq, q, q], color: row.color, params });
 					}
 					(scr, beh)
 				};
@@ -521,12 +517,11 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 		let f = if length > 1e-6 { along[index] / length } else { t };
 		let tangent = row_tangent(ctrl, index, segments);
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
-		let (pos_a_base, pos_b_base, normal) = if beam.face_camera {
-			(Vec3::ZERO, Vec3::ZERO, Vec3::Y)
+		let (pos_a_base, pos_b_base) = if beam.face_camera {
+			(Vec3::ZERO, Vec3::ZERO)
 		} else {
 			let side = twist(rotation0, rotation1, f);
-			let normal = tangent.cross(side).normalize_or(Vec3::Y);
-			(point + side * half_width, point - side * half_width, normal)
+			(point + side * half_width, point - side * half_width)
 		};
 		let u_base = match beam.texture_mode {
 			0 => f * beam.texture_length,
@@ -538,9 +533,8 @@ fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::Cac
 		let col = [color.x, color.y, color.z, opacity];
 		if !beam.face_camera {
 			let uq = u_base * q;
-			let n: [f32; 3] = normal.into();
-			base_verts.push(BeamVertex { position: pos_a_base.into(), uvq: [uq, 0.0, q], color: col, normal: n, params });
-			base_verts.push(BeamVertex { position: pos_b_base.into(), uvq: [uq, q, q], color: col, normal: n, params });
+			base_verts.push(BeamVertex { position: pos_a_base.into(), uvq: [uq, 0.0, q], color: col, params });
+			base_verts.push(BeamVertex { position: pos_b_base.into(), uvq: [uq, q, q], color: col, params });
 			lit_min = lit_min.min(pos_a_base).min(pos_b_base);
 			lit_max = lit_max.max(pos_a_base).max(pos_b_base);
 		}
@@ -733,7 +727,6 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		// Without FaceCamera the width follows the attachments' slerped Y axes (beam-shape: pitch, twist).
 		let side = if beam.face_camera { camera_side(point, tangent) } else { twist(rotation0, rotation1, f) };
 		let half_width = (beam.width0 + (beam.width1 - beam.width0) * f).max(0.0) * 0.5;
-		let normal = tangent.cross(side).normalize_or(Vec3::Y);
 		// ZOffset moves the whole beam towards the camera along its view axis, so it also grows on
 		// screen (beam-order: zoffset-oblique, 3 studs at 42 studs is 7.5 % larger)
 		let toward = |position: Vec3| position + back * beam.z_offset;
@@ -748,7 +741,7 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 		let color = resampled(&colors, f, |a, b, w| a.lerp(b, w));
 		let opacity = 1.0 - resampled(&transparencies, f, |a, b, w| a + (b - a) * w).clamp(0.0, 1.0);
 		let q = (half_width * 2.0).max(max_width * 1e-3).max(1e-6);
-		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], normal: normal.into(), params };
+		let vertex = |position: Vec3, v: f32| BeamVertex { position: toward(position).into(), uvq: [u * q, v * q, q], color: [color.x, color.y, color.z, opacity], params };
 		rows.push((vertex(point + side * half_width, 0.0), vertex(point - side * half_width, 1.0)));
 	}
 	for pair in rows.windows(2) {
@@ -850,7 +843,6 @@ mod tests {
 					let pos = row.point + dir * (sign * row.half_width) + back * beam.z_offset;
 					assert_eq!(Vec3::from(vertex.position), pos);
 					assert_eq!(vertex.uvq, [(row.u_base - offset) * row.q, v, row.q]);
-					assert_eq!(Vec3::from(vertex.normal), row.tangent.cross(dir).normalize_or(Vec3::Y));
 				}
 			}
 		}

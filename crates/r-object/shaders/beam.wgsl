@@ -17,17 +17,15 @@ struct BeamInput {
 	// (u along, v across) · q and q
 	@location(1) uvq: vec3<f32>,
 	@location(2) color: vec4<f32>,
-	@location(3) normal: vec3<f32>,
-	@location(4) params: vec4<f32>,
+	@location(3) params: vec4<f32>,
 }
 
 struct BeamOutput {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uvq: vec3<f32>,
 	@location(1) color: vec4<f32>,
-	@location(2) normal: vec3<f32>,
-	@location(3) @interpolate(flat) params: vec4<f32>,
-	@location(4) world_position: vec3<f32>,
+	@location(2) @interpolate(flat) params: vec4<f32>,
+	@location(3) world_position: vec3<f32>,
 }
 
 @vertex
@@ -36,7 +34,6 @@ fn vs_beam(input: BeamInput) -> BeamOutput {
 	output.clip = frame.view_proj * vec4<f32>(input.position, 1.0);
 	output.uvq = input.uvq;
 	output.color = input.color;
-	output.normal = input.normal;
 	output.params = input.params;
 	output.world_position = input.position;
 	return output;
@@ -52,12 +49,7 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 	// colours decode with a square, like part colours and decal textures
 	let albedo = input.color.rgb * input.color.rgb * texel.rgb * texel.rgb;
 	let alpha = saturate(input.color.a * texel.a);
-	// lit: the sun at full strength whichever way the ribbon faces, 0.96 of the parts' flat ambient
-	// and the sky's irradiance (beam-color: lit-sun shows Brightness 2 for any facing; beam-brightness:
-	// LightInfluence 1 under Ambient 0.5 reads 0.476, parts 0.495)
-	let n = normalize(input.normal);
-	let sky = (max(sh_irradiance(frame, n), vec3<f32>(0.0)) + max(sh_irradiance(frame, -n), vec3<f32>(0.0))) * 0.5;
-	var lit = frame.sun_color.rgb / PI + max(frame.ambient.rgb, frame.outdoor_ambient.rgb) * 0.96 + sky / PI * frame.environment.x;
+	var lit = even_light(frame);
 	// and the local lights' voxels where the ribbon is (light-particle-field beams)
 	if (input.params.y > 0.0 && camera_distance(frame, input.world_position) < VOXEL_LIGHT_REACH) {
 		lit += voxel_lights(input.world_position) * VOXEL_LIGHT_PARTICLES;

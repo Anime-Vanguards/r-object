@@ -486,6 +486,52 @@ fn a_beam_or_trail_without_its_image_is_solid() {
 	}
 }
 
+/// Particles, beams and trails lit by the world take the sky's light from all sides alike, whichever way they face, as a world GUI does
+/// (common.wgsl `even_light`): under a sky white in one image of six they read the same whichever of the six it is.
+#[test]
+fn particles_beams_and_trails_take_the_skys_light_from_every_side_alike() {
+	let studio = Studio::new("even-sky");
+	let image = |name: &str, level: u8| String::from(studio.flat(name, [level, level, level, 255]).as_str());
+	let (white, black) = (image("white", 255), image("black", 0));
+	let blank = ContentId::from(white.as_str());
+	for class in ["ParticleEmitter", "Beam", "Trail"] {
+		let seen: Vec<i32> = (0..6)
+			.map(|side| {
+				let mut model = ModelBuilder::new("Docs");
+				let holder = model.part(&PartSpec { name: "Holder".into(), transparency: 1.0, cast_shadow: false, ..Default::default() });
+				let ends: Vec<Ref> = [-1.5f32, 1.5].iter().map(|&x| model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", cframe(Affine3A::from_translation(if class == "Beam" { Vec3::X * x } else { Vec3::Y * x }))))).collect();
+				let mut strip = InstanceBuilder::new(class).with_property("LightInfluence", 1.0f32).with_property("Texture", blank.clone());
+				if class != "ParticleEmitter" {
+					strip = strip.with_property("Transparency", NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 0.0, 0.0), NumberSequenceKeypoint::new(1.0, 0.0, 0.0)] }).with_property("FaceCamera", class == "Beam");
+				}
+				if class == "Beam" {
+					strip = strip.with_property("Width0", 2.0f32).with_property("Width1", 2.0f32);
+				}
+				let strip = model.child(holder, strip);
+				if class != "ParticleEmitter" {
+					model.set(strip, "Attachment0", ends[0]);
+					model.set(strip, "Attachment1", ends[1]);
+				}
+				let mut scene = lit(model, |environment| {
+					environment.environment_diffuse_scale = 1.0;
+					let skybox = std::array::from_fn(|index| if index == side { white.clone() } else { black.clone() });
+					environment.sky = Some(crate::scene::environment::Sky { skybox, celestial_bodies_shown: false, star_count: 0, ..Default::default() });
+				});
+				for trail in &mut scene.trails {
+					let point = |time: f32, x: f32, starts_strip: bool| crate::scene::trails::TrailPoint { time, position0: Vec3::new(x, 1.5, 0.0), position1: Vec3::new(x, -1.5, 0.0), starts_strip };
+					(trail.points, trail.time) = (vec![point(0.0, -1.5, true), point(0.1, 1.5, false)], 0.1);
+				}
+				for emitter in &mut scene.particles {
+					(emitter.bursts, emitter.rate, emitter.speed, emitter.size_keys) = (vec![(0.5, 1)], 0.0, (0.0, 0.0), vec![(0.0, 2.0, 0.0), (1.0, 2.0, 0.0)]);
+				}
+				studio.picture(&scene, 0.0)[(48 * SIDE + 48) * 4] as i32
+			})
+			.collect();
+		let (least, most) = (seen.iter().min().unwrap(), seen.iter().max().unwrap());
+		assert!(*least > 60 && most - least <= 1, "{class}: {seen:?}");
+	}
+}
+
 /// The red picture of a part 6 studs wide standing in front of one adornment of a small part behind it.
 fn behind_a_wall(studio: &Studio, builder: InstanceBuilder) -> Vec<u8> {
 	let mut model = ModelBuilder::new("Docs");
