@@ -183,6 +183,14 @@ def job_of(cmd, record):
 	return job, script
 
 
+def stopped(folder):
+	"""Why the scene of a recording can't match, None if it can: its script stopped with an error (board.py counts such a scene as differing,
+	whatever its picture shows)."""
+	lines = json.loads((folder / "events.json").read_text(encoding="utf-8")).get("output") or []
+	first = next((line.get("message") for line in lines if line.get("kind") == "error"), None)
+	return None if first is None else f"r-object's script stopped before the scene was finished: {first}"
+
+
 def scene_job(c):
 	"""(A scene's render job, why its script could not be recorded or None). The recording is kept under what it was made from: what the
 	board gives r-object, and the engine that runs the script."""
@@ -192,8 +200,10 @@ def scene_job(c):
 	given = json.dumps([job["views"], job.get("playbackOverlay"), script, env.get("R_OBJECT_R_ENGINE"), hashlib.sha256(b"\0".join(texts)).hexdigest()])
 	folder = HOME / "scenes" / f"{c.get('draw_key', c['key'])}-{hashlib.sha256(given.encode()).hexdigest()[:10]}"
 	job = job_of(cmd, folder)[0]
-	if not script or (folder / "recorded").exists():
+	if not script:
 		return job, None
+	if (folder / "recorded").exists():
+		return job, stopped(folder)
 	folder.mkdir(parents=True, exist_ok=True)
 	engine = Path(env["R_OBJECT_R_ENGINE"]) / "target" / "release" / ("r-engine.exe" if os.name == "nt" else "r-engine")
 	line = [str(engine), "record", "--harness", str(Path(cmd[2]).resolve()), "--out", str(folder), f"--seconds={script['seconds']!r}",
@@ -202,7 +212,7 @@ def scene_job(c):
 		p = subprocess.run(line, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
 		if p.returncode in (0, 1) and (folder / "playback.json").exists():
 			(folder / "recorded").write_text(given, encoding="utf-8")
-			return job, None
+			return job, stopped(folder)
 	return job, f"r-engine ({p.returncode}): {p.stderr.strip()[-300:]}"
 
 
@@ -705,7 +715,7 @@ def cmd_prepare(a):
 		start = time.monotonic()
 
 	jobs, errors, flats = {}, {}, {}
-	wanted = list(cases.values()) + [board.flat_case(c) for c in cases.values() if board.has_maps(c) and not c.get("place_file")]
+	wanted = list(cases.values()) + [board.flat_case(c) for c in cases.values() if board.needs_flat(c)]
 	with futures.ThreadPoolExecutor(THREADS) as pool:
 		for c, (job, error) in zip(wanted, pool.map(scene_job, wanted)):
 			k = c.get("draw_key", c["key"])

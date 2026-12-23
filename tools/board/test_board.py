@@ -721,6 +721,29 @@ class Loop(unittest.TestCase):
 		self.assertEqual(int(past.sum()), row["past"])
 		return row, theirs
 
+	def test_a_scene_whose_script_stopped_is_an_error_as_on_the_board(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder:
+			home = Path(folder)
+			(home / "scripts").mkdir()
+			script = home / "scripts" / "s.luau"
+			script.write_text("", encoding="utf-8")
+			job = {"views": []}
+			with mock.patch.object(loop, "HOME", home), mock.patch.object(loop, "command", lambda *_: ([None, None, str(script)], {"R_OBJECT_R_ENGINE": "."})), \
+					mock.patch.object(loop, "job_of", lambda *_: (job, {"seconds": 1.0, "mode": "edit"})):
+				def record(line, **_):
+					out = Path(line[line.index("--out") + 1])
+					(out / "playback.json").write_text("{}")
+					(out / "events.json").write_text(json.dumps({"output": [{"kind": "print", "message": "a"}, *said]}))
+					return mock.Mock(returncode=1, stderr="")
+				with mock.patch.object(loop.subprocess, "run", side_effect=record) as run:
+					said = [{"kind": "error", "message": "main:3: no such part"}]
+					for _ in range(2):  # (recorded, then found recorded)
+						self.assertEqual(loop.scene_job({"key": "k"}), (job, "r-object's script stopped before the scene was finished: main:3: no such part"))
+					said = []
+					self.assertEqual(loop.scene_job({"key": "other"}), (job, None))
+				self.assertEqual(run.call_count, 2)
+
 	def test_verdicts_and_pixels_are_the_boards(self):
 		import numpy as np
 		rng = np.random.default_rng(1)
