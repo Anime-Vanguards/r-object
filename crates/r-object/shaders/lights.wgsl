@@ -69,7 +69,7 @@ fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 }
 
 // A light's shadow (a Roblox client, 0.748, quality 21, fixtures/local-lights.luau "extent" and
-// "parts", notes/render.md "Local lights"; a SurfaceLight's: render::SURFACE_SHADOW_BLUR): a variance shadow map of the
+// "parts", notes/render.md "Local lights"; a SurfaceLight's: render::surface_shadow_blur): a variance shadow map of the
 // negatively warped depth, w = -e^(-c z), z the planar depth along the face's axis over the light's Range (the longest of the
 // shadowed lights at its very position, render::shared_graze_ranges; a SurfaceLight's from its point behind the face; what the
 // map leaves empty reads 1), its moments blurred with a Gaussian of the light's (render::point_shadow_blur, shadow_blur.wgsl

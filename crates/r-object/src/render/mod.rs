@@ -3600,7 +3600,7 @@ const LIGHT_SHADOW_ACROSS: f32 = 1.191_753_6;
 /// counts rounded to whole texels along the face's two axes, a texel as wide as it is 1 stud from the light ([`light_shadow_matrices_at`]).
 /// So all but 2 of the 105 rows of edges in the first fall on the right texel; with the texels 0.03 % wider or narrower a third of them do not. A
 /// SpotLight's one face of up to 120° sees exactly its Angle, with the same texels and rounding (lane-spot-shadow-texels-160, Angles 30, 60,
-/// 90 and 120), and so does a SurfaceLight's from its point behind the face ([`SURFACE_SHADOW_BLUR`]).
+/// 90 and 120), and so does a SurfaceLight's from its point behind the face ([`surface_shadow_blur`]).
 const POINT_SHADOW_ACROSS: f32 = 1.053_780_1;
 
 /// The texels a side of a light's map, by the light's size on the picture ([`light_shadow_side`])
@@ -3897,7 +3897,7 @@ fn light_data(light: &crate::scene::Light) -> LightData {
 		let angle = if light.angle > 120.0 { 90.0 } else { light.angle.max(10.0) };
 		apex = right[3].max(up[3]) / (angle * 0.5).to_radians().tan();
 		// up to 120 degrees what it lights lies in that frustum: one face aimed down it, exactly as wide
-		// (SURFACE_SHADOW_BLUR), keeps Studio's crisp narrow shadows (light-surface-apex-small: Angle 0-60), where six
+		// (surface_shadow_blur), keeps Studio's crisp narrow shadows (light-surface-apex-small: Angle 0-60), where six
 		// 100-degree faces from an apex hundreds of studs back blurred them away (a cutscene's Angle-0 rim light, 489
 		// studs back: 1.1-stud texels)
 		if light.angle <= 120.0 {
@@ -3952,12 +3952,12 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 		face: light.shadow[2],
 		range: light.extra[1].max(light.color[3] + light.shadow[2]),
 		side: POINT_SHADOW_SIDES[0],
-		blur: if light.position[3] > 1.5 { SURFACE_SHADOW_BLUR } else { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) },
+		blur: if light.position[3] > 1.5 { surface_shadow_blur(POINT_SHADOW_SIDES[0]) } else { point_shadow_blur(light.position[3] > 0.5, light.direction[3]) },
 		across: if aim > 0.0 { aim } else { POINT_SHADOW_ACROSS },
 	}
 }
 
-/// The texels a side of a PointLight's or SpotLight's shadow map by the light's size on the picture: 128 up to a quarter, 256 up to a
+/// The texels a side of a local light's shadow map by the light's size on the picture: 128 up to a quarter, 256 up to a
 /// half, 384 from there on.
 ///
 /// The size is half the diagonal of the box round the lit volume over √3, so a PointLight's is its Range, against the half height the view
@@ -3971,7 +3971,8 @@ fn shadow_light(light: &LightData) -> ShadowLight {
 /// Range making the size, or of one lamp alone, gave the same: neither the distance, the Range nor the other lamps count. SpotLights
 /// (lane-spot-size-*, lane-spot-angle-*, lane-spot-large-*, Angles 30, 60, 90 and 120, 26 lights along their walls) step at the same two
 /// sizes, which no other measure of them gives: by the Range alone Angle 30 has no step yet at 0.5 and by the sphere round the cone Angle
-/// 120 steps too late.
+/// 120 steps too late. SurfaceLights step as SpotLights of their Angle, by the Range from the face and its distance (3d-light/lane-surface-shadow-small
+/// and -narrow, 18 lights).
 fn light_shadow_side(spot: bool, range: f32, cos_half: f32, distance: f32, fov: f32) -> u32 {
 	let [most, middle, least] = POINT_SHADOW_SIDES;
 	let cos_half = cos_half.clamp(0.0, 1.0);
@@ -4010,14 +4011,17 @@ fn point_shadow_blur(spot: bool, cos_half: f32) -> f32 {
 	WIDE[index] + (WIDE[index + 1] - WIDE[index]) * (at - index as f32).min(1.0)
 }
 
-/// How much wider than a PointLight's the Gaussian of a SurfaceLight's shadow is ([`ShadowLight::sigma`]): 0.55 texels of its 384.
+/// How much wider than a PointLight's the Gaussian of a SurfaceLight's shadow is ([`ShadowLight::sigma`]), on a map of `side` texels: 0.6 of its
+/// texels, whatever the map.
 ///
 /// Its map is a SpotLight's from its point behind the face, over exactly its Angle, that point rounded to whole texels as a
 /// SpotLight's place is ([`POINT_SHADOW_ACROSS`]), the depth over its Range from there, with the same warp, bleeding and least variance.
-/// Worked out so for the floors and blocks of four of the scene board's lamps (studio-automation, Studio 0.751;
-/// lights/surface-shadows-True, -fuzz-30 and -fuzz-35, pairs/single-light-night-surface: Angles 90 to 113), the share of the light round
-/// the shadows' edges comes out within 0.011 to 0.032 rms, with 256 or 512 texels 0.05 to 0.1, with twice or half that Gaussian 0.04 to 0.08.
-const SURFACE_SHADOW_BLUR: f32 = 0.2;
+/// Measured on 24 lamps before a wall (studio-automation, Studio 0.751; 3d-light/lane-surface-shadow-narrow, -wide and -small: Angles 0 to
+/// 180, faces of 1 to 4 studs), whose shadows' edges come out within 0.1 to 0.3 of 255 on average: 384, 256 and 128 texels by the SpotLight's
+/// rule ([`light_shadow_side`]) from the face's place, and 0.6 texels at each size (0.55 to 0.65 within a tenth of the least misfit).
+fn surface_shadow_blur(side: u32) -> f32 {
+	0.6 / (side as f32 / 50.0).sqrt()
+}
 
 /// What a shadowed light's own shadow darkens (lights.wgsl `point_light_shadow`) goes by the longest Range of the
 /// shadowed lights at its very position (light-graze-pairs: a shadowed PointLight of Range 25 darkens
@@ -9399,9 +9403,10 @@ impl Renderer {
 			light.shadow[0] = (shadow_lights.len() * 6) as f32;
 			// from behind a SurfaceLight's face (light_data)
 			let mut sl = shadow_light(light);
-			// (a SurfaceLight's keeps the most: not measured for one small on the picture)
-			if light.position[3] < 1.5 {
-				sl.side = light_shadow_side(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(sl.origin), camera.fov);
+			// (by the light's own place, a SurfaceLight's by its face's)
+			sl.side = light_shadow_side(light.position[3] > 0.5, light.color[3], light.direction[3], camera.distance(Vec3::new(light.position[0], light.position[1], light.position[2])), camera.fov);
+			if light.position[3] > 1.5 {
+				sl.blur = surface_shadow_blur(sl.side);
 			}
 			// render_light_shadow_maps' moments, a layer a face in this order
 			light.extra[3] = moment_layer as f32;

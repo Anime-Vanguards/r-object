@@ -141,6 +141,38 @@ fn a_spot_light_s_shadow_map_grows_in_steps_by_the_box_round_its_cone() {
 	}
 }
 
+/// A SurfaceLight's shadow map grows in the same steps as a SpotLight's of its Angle and Range at its face's place (studio-automation
+/// 3d-light/lane-surface-shadow-small and -narrow, a field of view of 20: Angle, Range, distance, the map found from its shadows' edges), and its
+/// Gaussian is 0.6 of the map's texels at each size.
+#[test]
+fn a_surface_light_s_shadow_map_grows_in_the_spot_light_s_steps() {
+	let measured = [
+		(90.0f32, 12.06f32, 228.2f32, 128u32),
+		(90.0f32, 20.7f32, 218.3f32, 256u32),
+		(60.0f32, 15.46f32, 221.0f32, 128u32),
+		(60.0f32, 26.37f32, 221.4f32, 256u32),
+		(90.0f32, 12.06f32, 228.0f32, 128u32),
+		(90.0f32, 20.7f32, 217.9f32, 256u32),
+		(110.0f32, 10.72f32, 223.8f32, 128u32),
+		(30.0f32, 36.03f32, 217.7f32, 256u32),
+		(0.0f32, 15.0f32, 42.4f32, 384u32),
+		(20.0f32, 15.0f32, 41.2f32, 384u32),
+		(45.0f32, 14.0f32, 41.7f32, 384u32),
+		(70.0f32, 14.0f32, 42.1f32, 384u32),
+		(0.0f32, 12.0f32, 43.3f32, 256u32),
+		(0.0f32, 18.0f32, 41.2f32, 384u32),
+		(20.0f32, 12.0f32, 40.9f32, 384u32),
+		(45.0f32, 14.0f32, 41.6f32, 384u32),
+		(30.0f32, 15.0f32, 41.5f32, 384u32),
+		(60.0f32, 14.0f32, 44.4f32, 384u32),
+	];
+	for (angle, range, distance, expected) in measured {
+		let side = light_shadow_side(true, range, (angle * 0.5).to_radians().cos(), distance, 20.0);
+		assert_eq!(side, expected, "Angle {angle}, Range {range}, {distance} studs off");
+		assert!((surface_shadow_blur(side) * (side as f32 / 50.0).sqrt() - 0.6).abs() < 1e-4);
+	}
+}
+
 /// A lamp facing down over an otherwise dark floor. The cone tests isolate its light in a close view.
 fn cone_floor(kind: LightKind, angle: f32, height: f32) -> Scene {
 	let floor = PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(24.0, 1.0, 24.0), color: [204; 3], material: 272, ..Default::default() };
