@@ -28,6 +28,7 @@ use crate::scene::load::Document;
 use crate::scene::playback::{Action, Playback};
 use crate::scene::{Scene, props};
 
+mod base_materials;
 mod newer_materials;
 
 /// A picture's side in pixels.
