@@ -123,6 +123,109 @@ fn a_live_terrain_is_drawn_as_a_file_of_its_cells() {
 	assert_eq!((live.differed(), live.documents_differed()), (0, 0));
 }
 
+/// Serialized takes carry the whole Terrain. A paste adds a distant region, replacing its material leaves
+/// the first region alone, and pasting empty cells or clearing removes geometry even without an Air chunk.
+#[test]
+fn serialized_terrain_edits_replace_the_previous_snapshot() {
+	use super::LiveFrame;
+	use crate::studio::mcp::base64_encode;
+
+	let mut source = Voxels::default();
+	fill(&mut source, IVec3::splat(2), IVec3::splat(4), full(ROCK));
+	let mut pasted = source.clone();
+	fill(&mut pasted, IVec3::new(34, 2, 2), IVec3::new(36, 4, 4), full(ROCK));
+	let mut replaced = pasted.clone();
+	fill(&mut replaced, IVec3::new(34, 2, 2), IVec3::new(36, 4, 4), full(GRASS));
+	let empty = Voxels::default();
+	let file = super::tests::model(vec![root_terrain(0.0).with_property(VOXELS, Variant::BinaryString(source.encode().into()))]);
+	for single in [true, false] {
+		let mut typed = live(Mode::Kept).with_single_doc(single);
+		let mut sent = &empty;
+		let mut live = live(Mode::Check).with_single_doc(single);
+		let mut original = None;
+		for (frame, cells) in [&source, &pasted, &replaced, &source, &empty, &pasted].into_iter().enumerate() {
+			let mut delta = take(frame as u32);
+			let time = delta.time as f32;
+			if frame == 0 {
+				delta.file_roots.push(root_terrain(0.0));
+			}
+			delta.terrain = Some(changed(sent, cells));
+			typed.push_typed(delta).unwrap();
+			sent = cells;
+
+			let mut entries = serde_json::json!({"frames": [time]});
+			if frame != 0 {
+				entries["actions"] = serde_json::json!([{"at": time, "target": "Terrain", "set": {"RVoxels": base64_encode(&cells.encode())}}]);
+			}
+			let playback = serde_json::to_vec(&entries).unwrap();
+			let mut next = LiveFrame { playback: &playback, ..Default::default() };
+			let parents = [String::new()];
+			if frame == 0 {
+				next.scene = Some(&file);
+				next.parents = &parents;
+			}
+			live.push(next).unwrap();
+			let drawn = live.frame().unwrap();
+			let parts = terrain_parts(&drawn.parts);
+			assert_eq!(parts, of_a_file(cells, 0.0, time), "frame {frame}, single {single}");
+			assert_eq!(parts, terrain_parts(&typed.frame().unwrap().parts), "typed frame {frame}, single {single}");
+			assert_eq!(parts.len(), [1, 2, 3, 1, 0, 2][frame]);
+			assert_eq!(parts.iter().any(|part| part.path.ends_with("#grass")), frame == 2);
+			if frame == 0 {
+				original = Some(drawn.parts[0].clone());
+			} else if frame < 4 {
+				assert!(Arc::ptr_eq(&drawn.parts[0], original.as_ref().unwrap()), "unchanged source on frame {frame}");
+			}
+		}
+		assert_eq!((live.differed(), live.documents_differed()), (0, 0));
+	}
+}
+
+/// A damaged recording leaves its other parts visible. No older surface survives a failed read,
+/// including a repeated draw and a later frame that changes only the other part.
+#[test]
+fn broken_snapshot_clears_the_surface_until_a_valid_update() {
+	use super::LiveFrame;
+	use crate::studio::mcp::base64_encode;
+
+	let mut cells = Voxels::default();
+	fill(&mut cells, IVec3::new(-2, 1, 1), IVec3::new(1, 3, 3), full(ROCK));
+	fill(&mut cells, IVec3::new(2, 1, 1), IVec3::new(4, 3, 3), full(terrain::WATER_SLOT));
+	let valid = cells.encode();
+	let file = super::tests::model(vec![
+		root_terrain(0.0).with_property(VOXELS, Variant::BinaryString(valid.clone().into())),
+		InstanceBuilder::new("Part").with_name("Marker").with_property("Anchored", true),
+	]);
+	for single in [true, false] {
+		let mut live = live(Mode::Check).with_single_doc(single);
+		let parents = [String::new(), String::new()];
+		live.push(LiveFrame { scene: Some(&file), parents: &parents, playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+		assert_eq!(terrain_parts(&live.frame().unwrap().parts), of_a_file(&cells, 0.0, 0.0));
+		for time in 1..=4 {
+			let mut action = match time {
+				1 => serde_json::json!({"target": "Terrain", "set": {"RVoxels": base64_encode(&valid[..8])}}),
+				2 => serde_json::json!({"target": "Marker", "set": {"Transparency": 0.5}}),
+				3 => serde_json::json!({"target": "Terrain", "set": {"RVoxels": base64_encode(&Voxels::default().encode())}}),
+				_ => serde_json::json!({"target": "Terrain", "set": {"RVoxels": base64_encode(&valid)}}),
+			};
+			action["at"] = time.into();
+			let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": [action]})).unwrap();
+			live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+			for _ in 0..2 {
+				let scene = live.frame().unwrap();
+				assert_eq!(scene.parts.iter().filter(|p| p.class == "Part").count(), 1);
+				assert_eq!(scene.warnings.iter().filter(|w| w.contains("terrain voxels end early")).count(), usize::from(time < 3));
+				if time == 4 {
+					assert_eq!(terrain_parts(&scene.parts), of_a_file(&cells, 0.0, 4.0));
+				} else {
+					assert!(terrain_parts(&scene.parts).is_empty());
+				}
+			}
+		}
+		assert_eq!((live.differed(), live.documents_differed()), (0, 0));
+	}
+}
+
 /// Changing only a slot's base changes the material even when the cells and tint stay the same. Clearing it and
 /// bringing it back as Grass must also remove and restore the decoration.
 #[test]
@@ -261,4 +364,58 @@ fn a_winds_change_reaches_the_particles() {
 	assert!(!live.is_still_since_draw());
 	assert_eq!(wind(&mut live), [Vec3::new(0.0, 0.0, -7.0)]);
 	assert_eq!((live.differed(), live.documents_differed()), (0, 0));
+}
+
+/// A later MaterialService changes the custom slot without a voxel edit. A duplicate snapshot and
+/// a rebuild for Clouds must each leave exactly one copy of the ground, grass and water.
+#[test]
+fn recorded_mixture_follows_the_material_service() {
+	use super::LiveFrame;
+	use crate::studio::mcp::base64_encode;
+	use rbx_dom_weak::types::Enum;
+
+	let mut cells = Voxels::default();
+	cells.slots.push(SlotEntry { slot: 40, base: 896, color: [90, 110, 150], cleared: false, variant: "Stone".into() });
+	for (x, slot) in [(1, 40), (6, GRASS), (11, terrain::WATER_SLOT)] {
+		fill(&mut cells, IVec3::new(x, 2, 2), IVec3::new(x + 2, 4, 4), full(slot));
+	}
+	let bytes = cells.encode();
+	let model = super::tests::model(vec![root_terrain(0.0).with_property(VOXELS, Variant::BinaryString(bytes.clone().into()))]);
+	let archive = r_object_archive::Builder::model(model.clone()).build().unwrap();
+	let variant = InstanceBuilder::new("MaterialVariant").with_name("Stone").with_property("BaseMaterial", Enum::from_u32(896));
+	let service = super::tests::model(vec![InstanceBuilder::new("MaterialService").with_name("MaterialService").with_child(variant)]);
+	let parents = [String::new()];
+	for file in [&model, &archive] {
+		for mode in [Mode::Check, Mode::Anew] {
+			let mut live = live(mode);
+			for time in 0..=4 {
+				let scene = match time {
+					0 => Some(file.as_slice()),
+					1 => Some(service.as_slice()),
+					_ => None,
+				};
+				let actions = match time {
+					2 => serde_json::json!([{"at": time, "target": "Terrain", "set": {"RVoxels": base64_encode(&bytes)}}]),
+					3 => serde_json::json!([{"at": time, "target": "Workspace.Terrain.Clouds", "set": {"Cover": 0.4}}]),
+					4 => serde_json::json!([{"at": time, "target": "Terrain", "set": {"RVoxels": base64_encode(&Voxels::default().encode())}}]),
+					_ => serde_json::json!([]),
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene, parents: &parents, playback: &playback, ..Default::default() }).unwrap();
+				let drawn = live.frame().unwrap();
+				let parts = terrain_parts(&drawn.parts);
+				if time == 4 {
+					assert!(parts.is_empty());
+					assert!(drawn.materials.variant(896, "Stone").is_some());
+					continue;
+				}
+				assert_eq!(parts.len(), 4);
+				assert_eq!(parts.iter().filter(|p| p.path.ends_with("#grass")).count(), 1);
+				assert_eq!(parts.iter().filter(|p| p.path.ends_with("#water")).count(), 1);
+				let ground = parts.iter().find(|p| p.material == 896).unwrap();
+				assert_eq!(ground.material_variant, if time == 0 { "" } else { "Stone" });
+			}
+			assert_eq!((live.differed(), live.documents_differed()), (0, 0));
+		}
+	}
 }

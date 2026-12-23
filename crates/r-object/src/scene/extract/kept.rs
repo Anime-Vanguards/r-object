@@ -253,6 +253,8 @@ pub(crate) struct KeptWalk {
 	part_uids: Vec<u64>,
 	/// The terrain's parts at the end of `scene.parts` ([`KeptWalk::set_terrain`])
 	terrain_parts: usize,
+	/// Where a terrain warning goes after a walk, before the clothing and GUI warnings.
+	terrain_warning_at: Option<usize>,
 	/// The wind the emitters were walked with
 	wind: glam::Vec3,
 	frame_edits: Vec<(usize, LivePartEdit)>,
@@ -321,6 +323,7 @@ impl KeptWalk {
 			generation: 0,
 			part_uids: Vec::new(),
 			terrain_parts: 0,
+			terrain_warning_at: None,
 			wind: super::super::particles::global_wind(document),
 			frame_edits: Vec::new(),
 			frame_edit_index: FastMap::default(),
@@ -455,6 +458,13 @@ impl KeptWalk {
 
 	pub(crate) fn scene_mut(&mut self) -> &mut Scene {
 		&mut self.scene
+	}
+
+	/// A still frame keeps its warnings. Only a walk that rebuilt the list needs this one again.
+	pub(crate) fn warn_terrain(&mut self, warning: &str) {
+		if let Some(at) = self.terrain_warning_at.take() {
+			self.scene.warnings.insert(at, warning.to_owned());
+		}
 	}
 
 	/// Puts the terrain's parts ([`super::super::terrain::LiveTerrain::parts`]) at the end of the scene's, in place of the ones of the
@@ -2535,6 +2545,7 @@ impl KeptWalk {
 			let kept = &mut self.lineage;
 			scene.lineage = named.into_iter().map(|(path, referent)| (path, kept.entry(referent).or_insert_with(|| document.lineage(referent)).clone())).collect();
 		}
+		self.terrain_warning_at = Some(scene.warnings.len());
 		// the layered clothing items, in one line (noted)
 		if !self.unfitted.is_empty() {
 			let mut items: Vec<(usize, &Vec<String>)> = self.unfitted.iter().filter_map(|(referent, items)| self.ids.get(referent).map(|&id| (self.at[id as usize] as usize, items))).collect();

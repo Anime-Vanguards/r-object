@@ -11,6 +11,7 @@ use rbx_dom_weak::types::Ref;
 
 use super::super::load::Document;
 use super::super::particles::{global_wind, recorded_wind};
+use super::super::playback::Changes;
 use super::super::{Materials, Part};
 use super::{CHUNK, Cell, ChunkMesh, Look, Voxels, dresses, grass_part, mesh_chunk, phases, solid_parts, water_part};
 
@@ -35,6 +36,9 @@ struct Made {
 
 #[derive(Default)]
 pub(crate) struct LiveTerrain {
+	/// A serialized take carries full snapshots on its root Terrain. Typed takes send deltas separately.
+	snapshot: Option<Ref>,
+	snapshot_warning: Option<String>,
 	voxels: Voxels,
 	chunks: BTreeMap<Key, Chunk>,
 	/// The chunks whose surfaces a changed cell may have changed
@@ -52,7 +56,44 @@ impl LiveTerrain {
 	/// Takes a take's chunks ([`Voxels::encode`]'s form) in place of its own, an all-Air one for a chunk that emptied, and its slot
 	/// entries in place of all of its own.
 	pub(crate) fn merge(&mut self, bytes: &[u8]) -> Result<(), String> {
-		let changed = Voxels::decode(bytes)?;
+		self.apply(Voxels::decode(bytes)?);
+		Ok(())
+	}
+
+	/// Remember the root of a serialized recording at graft time, before its playback actions are applied.
+	pub(crate) fn graft(&mut self, document: &Document, tops: &[Ref]) {
+		let dom = &document.dom;
+		self.snapshot = self.snapshot.or_else(|| {
+			tops.iter().copied().find(|&top| dom.get_by_ref(top).is_some_and(|instance| instance.class == "Terrain" && instance.parent() == dom.root_ref()))
+		});
+	}
+
+	/// Read the applied value, including when a frame is resolved again. Omitted chunks in a full snapshot
+	/// have emptied, whereas a typed take omits the chunks that stayed the same.
+	pub(crate) fn sync_snapshot(&mut self, document: &Document, changes: &Changes, rebuilt: bool) -> Option<&str> {
+		let root = self.snapshot?;
+		if !rebuilt && !changes.came.contains(&root) && !changes.props.iter().any(|&(target, name)| target == root && name.as_str() == super::VOXELS) {
+			return self.snapshot_warning.as_deref();
+		}
+		let bytes = document.dom.get_by_ref(root).and_then(super::recorded_bytes);
+		self.snapshot_warning = None;
+		let snapshot = match bytes.as_deref().map(Voxels::decode).transpose() {
+			Ok(voxels) => voxels.unwrap_or_default(),
+			Err(error) => {
+				self.snapshot_warning = Some(super::decode_warning(&document.path_of(root), &error));
+				Voxels::default()
+			}
+		};
+		let gone: Vec<_> = self.voxels.chunks.keys().filter(|key| !snapshot.chunks.contains_key(*key)).copied().collect();
+		for key in gone {
+			self.mark(key, &[Cell::default(); super::CHUNK_CELLS]);
+			self.voxels.chunks.remove(&key);
+		}
+		self.apply(snapshot);
+		self.snapshot_warning.as_deref()
+	}
+
+	fn apply(&mut self, changed: Voxels) {
 		self.slots_changed |= self.voxels.slots != changed.slots;
 		self.voxels.slots = changed.slots;
 		for (key, cells) in changed.chunks {
@@ -63,7 +104,6 @@ impl LiveTerrain {
 				self.voxels.chunks.insert(key, cells);
 			}
 		}
-		Ok(())
 	}
 
 	/// Marks the chunks drawn from the cells of `key` that `cells` changes: a chunk is meshed from its cells and one more on every

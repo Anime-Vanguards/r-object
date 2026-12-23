@@ -153,7 +153,7 @@ pub struct Live {
 	history_fast: bool,
 	/// Where [`Live::forget_before`] goes on from
 	forgetting: Forgetting,
-	/// The voxels typed takes brought ([`super::typed_delta::TypedDeltaFrame::terrain`]) and what draws them
+	/// The terrain drawn from typed chunk changes or the recording's full snapshots
 	terrain: super::terrain::LiveTerrain,
 }
 
@@ -323,6 +323,7 @@ impl Live {
 				self.ensure_file();
 				let tops: Vec<Ref> = fragment.dom.root().children().to_vec();
 				self.document.graft(fragment, &parents)?;
+				self.terrain.graft(&self.document, &tops);
 				self.grafted.extend(tops);
 				self.grafts += 1;
 				self.dirty_since_draw = true;
@@ -740,6 +741,9 @@ impl Live {
 			KeptDoc::Dual(applied) => &*applied,
 			KeptDoc::Single(_) => &self.document,
 		};
+		if let Some(warning) = self.terrain.sync_snapshot(applied, &changes, reason.is_some()) {
+			walk.warn_terrain(warning);
+		}
 		walk.set_terrain(self.terrain.parts(applied, &walk.scene().materials, time));
 		let history = state.resolved().apply_history_timed(applied, walk.scene_mut());
 		let history_at = started.elapsed();
@@ -810,8 +814,11 @@ impl Live {
 		}
 		// (checked, the whole walk: a RootReuse walks a stretch where the file has it, not where a parent action puts it)
 		let mut scene = if compare.is_some() { super::extract::extract(document) } else { super::extract::extract_reusing(document, &mut reuse.as_mut().expect("made above").2, &undo) };
-		let drawn = terrain.parts(document, &scene.materials, time);
-		scene.parts.extend_from_slice(drawn);
+		// Extraction already draws a serialized snapshot. Only typed takes bring their voxels separately.
+		if scene.terrain.is_none() {
+			let drawn = terrain.parts(document, &scene.materials, time);
+			scene.parts.extend_from_slice(drawn);
+		}
 		let extracted_at = started.elapsed();
 		resolved.apply_history(document, &mut scene);
 		let history_at = started.elapsed();
@@ -1165,7 +1172,7 @@ mod tests {
 	use crate::scene::{Playback, Scene, load};
 
 	/// An rbxm of `roots` (built under a model's root, in order).
-	fn model(roots: Vec<InstanceBuilder>) -> Vec<u8> {
+	pub(super) fn model(roots: Vec<InstanceBuilder>) -> Vec<u8> {
 		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 		let root = dom.root_ref();
 		let refs: Vec<_> = roots.into_iter().map(|builder| dom.insert(root, builder)).collect();

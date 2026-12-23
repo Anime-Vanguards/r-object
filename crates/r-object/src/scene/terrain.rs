@@ -457,24 +457,32 @@ fn hash_of(value: impl Hash) -> u64 {
 	hasher.finish()
 }
 
+/// A recording starts with binary voxels. A playback action can set them as base64 text.
+fn recorded_bytes(instance: &Instance) -> Option<Vec<u8>> {
+	let bytes = props::binary(instance, VOXELS)?;
+	Some(if bytes.starts_with(MAGIC) { bytes } else { unbase64(&bytes).unwrap_or(bytes) })
+}
+
+fn decode_warning(path: &str, error: &str) -> String {
+	format!("{path}: {error}: the terrain is not drawn")
+}
+
 /// Adds the terrain's parts to a scene being extracted (solid surfaces now, water and grass for the scene's time)
 pub(crate) fn add(document: &Document, scene: &mut Scene) {
 	scene.terrain = None;
 	let Some(referent) = find(document) else { return };
 	let Some(instance) = document.dom.get_by_ref(referent) else { return };
 	let path = document.path_of(referent);
-	let Some(bytes) = props::binary(instance, VOXELS) else {
+	let Some(bytes) = recorded_bytes(instance) else {
 		if props::binary(instance, SMOOTH_GRID).is_some() {
 			scene.warnings.push(format!("{path}: its voxels are saved in SmoothGrid, a format whose layout is not documented: the terrain is not drawn"));
 		}
 		return;
 	};
-	// A playback action sets the voxels as base64 text
-	let bytes = if bytes.starts_with(MAGIC) { bytes } else { unbase64(&bytes).unwrap_or(bytes) };
 	let voxels = match Voxels::decode(&bytes) {
 		Ok(voxels) => voxels,
 		Err(error) => {
-			scene.warnings.push(format!("{path}: {error}: the terrain is not drawn"));
+			scene.warnings.push(decode_warning(&path, &error));
 			return;
 		}
 	};
