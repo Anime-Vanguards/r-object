@@ -44,7 +44,7 @@ pub(super) struct PreparedPart {
 	pub drawn: Option<(Vec3, Vec3)>,
 	/// Its material tiles with the Organic noise
 	pub organic: bool,
-	/// It shows built-in SmoothPlastic or Plastic, and so lies under every other material in one plane ([`draw_order`])
+	/// It shows built-in SmoothPlastic or Plastic, and so lies under every other material in one plane while it is opaque ([`draw_order`])
 	pub plain: bool,
 	/// What its material resolution could not load (replayed on clip-local reuse)
 	pub material_missing: Vec<String>,
@@ -935,7 +935,7 @@ impl Layout {
 }
 
 /// The order parts' draws go down in, and so which of two opaque faces in one plane shows where they overlap: the later
-/// draw, as the depth test keeps the later of equal depths. Parts of SmoothPlastic and Plastic go down before all others,
+/// draw, as the depth test keeps the later of equal depths. Opaque parts of SmoothPlastic and Plastic go down before all others,
 /// wherever they stand and whichever was made first: Studio 0.752.400 showed the other material over them in every
 /// pair tried in four sessions (22 materials over each in three of them), made first and last, and in one of the sessions from
 /// either side of the cell edge at X 0 too (the scene board's coplanar/twin-neon-plastic, Neon made first and SmoothPlastic after it, shows the
@@ -945,18 +945,24 @@ impl Layout {
 /// along +X after those before them (the scene board's coplanar group, two sessions each: panels at X -1 and +1, either side
 /// of the cell edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21
 /// and -19, each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
-/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides.
+/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides. See-through parts keep their
+/// places among each other whatever their material: what blends is sorted by distance and size, and ties go by these places.
 pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
 	let mut order: Vec<((bool, i64), usize)> = parts.iter().enumerate().map(|(index, part)| (draw_group(part), index)).collect();
 	order.sort_unstable();
 	order.into_iter().map(|(_, index)| index).collect()
 }
 
-/// What decides a part's place in [`draw_order`] before the order the parts were made in: whether another material than
-/// SmoothPlastic and Plastic shows on it, then its cell along X.
+/// Whether a part goes down before all others in [`draw_order`]: an opaque one of SmoothPlastic or Plastic.
+pub(super) fn lies_under(part: &PreparedPart) -> bool {
+	part.plain && part.main.and_then(|(_, main)| part.draws.get(main)).is_some_and(|draw| !draw.transparent)
+}
+
+/// What decides a part's place in [`draw_order`] before the order the parts were made in: whether it lies under the others, then its
+/// cell along X.
 fn draw_group(part: &PreparedPart) -> (bool, i64) {
 	let cell = part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite());
-	(!part.plain, cell.map_or(i64::MIN, |x| x.floor() as i64))
+	(!lies_under(part), cell.map_or(i64::MIN, |x| x.floor() as i64))
 }
 
 /// A part's draw placed after the instances and draws before its part.

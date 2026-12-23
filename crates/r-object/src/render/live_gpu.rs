@@ -2275,7 +2275,10 @@ impl Renderer {
 				if !layout_changed {
 					let old_part = &parts[pos];
 					let same_counts = new_part.instances.len() == old_part.instances.len() && new_part.draws.len() == old_part.draws.len();
-					if !same_counts {
+					// (nor may it keep its slots when it comes to lie under the others or over them: one that became Neon shows over
+					// SmoothPlastic. One that only moves into another cell keeps them: laying a live scene out anew at every such step
+					// would draw its kept shadows again too)
+					if !same_counts || prepared::lies_under(&new_part) != prepared::lies_under(old_part) {
 						layout_changed = true;
 					}
 				}
@@ -2360,7 +2363,7 @@ impl Renderer {
 		cache.has_flags = has_flags_now;
 		let parts_at = Instant::now();
 
-		// 3. If part count or any draw/instance count changed, rebuild flat layout cleanly.
+		// 3. If part count, any draw/instance count or which parts lie under the others changed, rebuild flat layout cleanly.
 		if layout_changed {
 			let laid = prepared::Layout::of(&parts);
 			cache.instances = laid.instances;
@@ -2981,6 +2984,39 @@ mod tests {
 				assert_eq!(diff_pixels, 0, "live={scene_live} frame {frame}: LiveGpuCache diverged by {diff_pixels} pixels vs fresh render");
 			}
 		}
+	}
+
+	/// Two panels in one place, both SmoothPlastic, in a kept live view: whichever of the two takes another material (prepared::draw_order),
+	/// turns see-through or goes back, the frame is the one a fresh render draws, though no draw or instance is added or removed.
+	#[test]
+	fn a_live_part_that_takes_another_material_takes_its_place_in_the_draw_order() {
+		use super::super::{Background, CameraSpec, ClipKept, Renderer, ViewRequest};
+		let state = FixtureState::new("live-gpu-order");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut model = crate::scene::build::ModelBuilder::new("Panels");
+		for (name, color) in [("A", [230, 40, 25]), ("B", [25, 75, 240])] {
+			model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -0.2)), size: Vec3::new(4.0, 4.0, 0.4), color, material: 272, cast_shadow: false, ..Default::default() });
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		(scene.live, scene.play) = (true, true);
+		let views = [ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0; 3], fov: 30.0 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() }];
+		let kept = ClipKept::live();
+		// (the part changed, its material and Transparency, and whether A, the red one, then shows)
+		let steps = [(0, 272, 0.0, false), (0, 288, 0.0, true), (0, 272, 0.0, false), (0, 1088, 0.0, true), (1, 288, 0.0, false), (1, 272, 0.0, true), (0, 272, 0.0, false), (1, 272, 0.5, false), (1, 272, 0.0, false)];
+		for (step, (part, material, transparency, red)) in steps.into_iter().enumerate() {
+			let changed = Arc::make_mut(&mut scene.parts[part]);
+			(changed.material, changed.transparency) = (material, transparency);
+			let (live, _) = renderer.render_kept(&scene, &views, &kept).expect("a live frame");
+			let (fresh, _) = renderer.render_kept(&scene, &views, &ClipKept::new()).expect("a fresh frame");
+			let pixel = |image: &[u8]| -> [u8; 3] { image[(32 * 64 + 32) * 4..][..3].try_into().unwrap() };
+			assert_eq!(live[0].rgba, fresh[0].rgba, "step {step}: the middle {:?} live, {:?} fresh", pixel(&live[0].rgba), pixel(&fresh[0].rgba));
+			if transparency == 0.0 {
+				let shown = pixel(&live[0].rgba);
+				assert_eq!(shown[0] > shown[2], red, "step {step}: {shown:?}");
+			}
+		}
+		assert!(kept.live_cache.lock().is_some(), "the live cache stays seeded");
 	}
 
 	/// A kept view whose parts move every frame keeps its GPU-driven draws' caches at what the scene draws: a part prepared

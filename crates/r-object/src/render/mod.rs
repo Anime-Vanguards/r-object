@@ -15371,6 +15371,12 @@ mod coplanar_tests {
 				}
 			}
 		}
+		// half-transparent, the two keep the order of panes of one material: of a file's, the later over the earlier
+		for [red_material, blue_material] in [[1088, 272], [272, 1088], [288, 256], [272, 272]] {
+			let (r, b) = (crate::scene::build::PartSpec { material: red_material, transparency: 0.5, ..red(0.0, 0.4) }, crate::scene::build::PartSpec { material: blue_material, transparency: 0.5, ..blue(0.0, 0.4) });
+			let (blue_later, red_later) = (middle(&[r.clone(), b.clone()]), middle(&[b, r]));
+			assert!(blue_later[2] > red_later[2] + 20 && red_later[0] > blue_later[0] + 20, "see-through, red of material {red_material}, blue of {blue_material}: {blue_later:?} with the blue made later, {red_later:?} with the red");
+		}
 		drop(renderer);
 	}
 }
