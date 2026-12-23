@@ -469,6 +469,8 @@ struct WindowUniform {
 	corner: [f32; 4],
 	/// An image's coordinates at its rect's corners (scene::guis::ImagePlace::uv), or a shape's [`ShapeEdges`] in uv down.
 	image: [f32; 4],
+	/// The TextStroke of the letters this quad shows (scene::guis::Gui::text_stroke), opacity 0 without one.
+	text_stroke: [f32; 4],
 }
 
 /// The GUI pipelines: in the scene (per MSAA sample count) and over the finished image, each made the
@@ -3271,9 +3273,15 @@ impl Renderer {
 				})
 			};
 			let shown = worlds.get(&index);
+			let text_stroke = scene.guis.get(draw.gui).and_then(|gui| gui.text_stroke);
 			let window = shown.and_then(|worlds| worlds.window.as_ref()).map(|window| {
 				let uniform = WindowUniform { rect: place.rect(window.rect), tint: window.tint, corner: place.corner(window.corner), ..Default::default() };
 				world_group("gui window", &uniform, &window.view, window.share_view.as_ref(), &self.guis.window_sampler)
+			});
+			// (a GUI with a stroke of its own to draw holds letters alone, no window)
+			let window = window.or_else(|| {
+				let uniform = WindowUniform { text_stroke: text_stroke?, ..Default::default() };
+				Some(world_group("gui letters", &uniform, &self.guis.blank, None, &self.guis.window_sampler))
 			});
 			// each framed ViewportFrame's picture with what draws over it, in the order the GUI draws them
 			let mut layers = Vec::new();
@@ -3329,6 +3337,7 @@ impl Renderer {
 						*slot = [*time, *value, 0.0, 0.0];
 					}
 				}
+				uniform.text_stroke = text_stroke.unwrap_or_default();
 				if let (Some(edges), ViewportKind::Shape(shape)) = (edges, &viewport.kind) {
 					// (in the quad's uv down, a GUI pixel being `unit` of it)
 					let unit = place.rect([0.0, 0.0, 1.0, 1.0 / draw.key.canvas()[1]]);
@@ -3914,6 +3923,7 @@ mod tests {
 			solid: None,
 			scale_invariant: false,
 			text: None,
+			text_stroke: None,
 		};
 		let guis: Vec<Gui> = (0..9).map(|index| gui(&format!("Gui{index}"))).collect();
 		let content = Arc::new(Vec::new());
@@ -3971,6 +3981,7 @@ mod tests {
 			solid: None,
 			scale_invariant: false,
 			text: None,
+			text_stroke: None,
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
 		let request = ViewRequest { width: 1280, height: 720, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -20.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() };
@@ -4027,6 +4038,7 @@ mod tests {
 			solid: None,
 			scale_invariant: false,
 			text: None,
+			text_stroke: None,
 		};
 		// (744 GUI pixels tall: 1440 device pixels are 1.93 a GUI pixel, 112 of them the top bar's in play)
 		for (width, height, inset, whole, half) in [(2560, 1440, false, (1323, 744), (661, 744)), (2560, 1440, true, (1323, 686), (661, 686)), (5120, 1440, false, (2048, 576), (1323, 744))] {
@@ -4799,6 +4811,7 @@ mod tests {
 			solid: None,
 			scale_invariant: false,
 			text: None,
+			text_stroke: None,
 		};
 		let scene = Scene { guis: vec![gui], ..Default::default() };
 		let request = ViewRequest { width: 1644, height: 1116, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
@@ -4842,6 +4855,7 @@ mod tests {
 			solid: None,
 			scale_invariant: false,
 			text: None,
+			text_stroke: None,
 		};
 		let request = ViewRequest { width: 1572, height: 862, supersample: 2, camera: CameraSpec::LookAt { eye: [2040.0, 2050.0, 2000.0], target: [2048.0; 3], fov: 70.0 }, ..Default::default() };
 		let camera = request.camera.place(None, request.width, request.height);

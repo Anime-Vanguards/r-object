@@ -32,6 +32,8 @@ struct GuiWindow {
 	// an image's coordinates at the rect's corners (mode.x 2); a shape's edges in uv down (mode.x 3): a device pixel, how far its
 	// stroke reaches, that stroke's outer corners' radius, and how much further the box it is drawn in goes
 	image: vec4<f32>,
+	// the TextStroke of the letters the image holds (colour, opacity in w: 0 without one)
+	text_stroke: vec4<f32>,
 }
 @group(2) @binding(0) var window_texture: texture_2d<f32>;
 @group(2) @binding(1) var window_sampler: sampler;
@@ -392,8 +394,21 @@ fn gui_covered(input: GuiOutput, count: u32) -> GuiCovered {
 // A client filters a letter's texture once, at the pixel's centre, where a frame is geometry. `texel` is the image read
 // as geometry, `whole` when it is opaque under every sample. On an opaque panel (params.w 1) the samples stay at the
 // panel's edge, including where the filter reaches its clear margin; letters on nothing (2) have no such edge.
+// Their TextStroke is four more copies of them, a texel off along both axes and in its own colour, each filtered on its own and laid
+// over the ones before, the letters on top (0.751 client, scene board world-text textstroke-red-on-dark: 2.4 of 255 rms off in red,
+// where the copies laid over each other before the filter were 4.0 off).
 fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
 	let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
+	if (gui_window.text_stroke.w > 0.0) {
+		let step = 1.0 / vec2<f32>(textureDimensions(gui_texture, 0));
+		let copies = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0));
+		var clear = 1.0 - centre.a;
+		for (var i = 0u; i < 4u; i++) {
+			clear *= 1.0 - gui_window.text_stroke.w * textureSampleLevel(gui_texture, gui_sampler, input.uv + copies[i] * step, 0.0).a;
+		}
+		let stroke = 1.0 - centre.a - clear;
+		return vec4<f32>(centre.rgb + gui_window.text_stroke.rgb * stroke, centre.a + stroke);
+	}
 	return select(texel, centre, input.params.w > 1.5 || (input.params.w > 0.5 && whole && centre.a == 1.0));
 }
 

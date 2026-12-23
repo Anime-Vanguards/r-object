@@ -135,6 +135,9 @@ pub struct Gui {
 	pub scale_invariant: bool,
 	/// Whether a SurfaceGui shows text and nothing else with an edge inside its canvas, and on what.
 	pub text: Option<TextPanel>,
+	/// The TextStroke of a GUI's letters (its colour, and its opacity in w) when the image holds them without it: a Roblox client
+	/// draws it as four copies of the letters, each read from their texture on its own (gui.wgsl `gui_letters`).
+	pub text_stroke: Option<[f32; 4]>,
 }
 
 /// What a SurfaceGui that shows only text shows it on ([`text_panel`]). A Roblox client reads a letter's texture
@@ -1057,6 +1060,7 @@ pub fn name_tag(document: &Document, referent: Ref, instance: &Instance, warning
 		solid: None,
 		scale_invariant: false,
 		text: None,
+		text_stroke: None,
 	})
 }
 
@@ -1084,6 +1088,7 @@ pub fn chrome(chrome: super::chrome::Chrome) -> Gui {
 		solid: None,
 		scale_invariant: false,
 		text: None,
+		text_stroke: None,
 	}
 }
 
@@ -1931,7 +1936,7 @@ struct GuiContent {
 /// draws a ViewportFrame's background alone (render::guis draws the world), and a world that moves
 /// would otherwise make a new image (a new r-interface call) every frame. Each frame of `drawn` (the frames whose worlds
 /// render::guis draws, in [`Gui::viewports`]' order) is numbered so in [`VIEWPORT_ATTRIBUTE`], for r-interface to say where it
-/// laid it out; the backgrounds of `shapes` are left out too ([`shape_out`]). When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
+/// laid it out; the backgrounds of `shapes` are left out too ([`shape_out`]), and with `strokes_apart` the letters' TextStroke ([`text_stroke`]). When `direct_dom_only` is true, skips `rbx_binary::to_writer` LZ4 serialization and hashes the pruned
 /// [`WeakDom`] directly.
 #[allow(clippy::too_many_arguments)]
 fn content(
@@ -1939,6 +1944,7 @@ fn content(
 	referent: Ref,
 	drawn: &[Ref],
 	shapes: &[Ref],
+	strokes_apart: bool,
 	allow_solid_fill: bool,
 	allow_scale_invariant: bool,
 	allow_text: bool,
@@ -1960,6 +1966,9 @@ fn content(
 	}
 	for &shape in shapes.iter().filter_map(|shape| doc_map.get(shape)) {
 		shape_out(&mut dom, shape);
+	}
+	if strokes_apart {
+		text_strokes_out(&mut dom, clone);
 	}
 	let (solid, scale_invariant) = analyze_gui_2d(&dom, clone, allow_solid_fill, allow_scale_invariant);
 	let text = allow_text.then(|| text_panel(&dom, clone)).flatten();
@@ -2156,6 +2165,36 @@ fn shape_out(dom: &mut WeakDom, referent: Ref) {
 	}
 }
 
+/// The one TextStroke round every letter of a GUI (its colour, and its opacity in w); `None` where some have none or another, or are
+/// not opaque: those r-interface draws with the letters.
+fn text_stroke(dom: &WeakDom, gui: Ref, global: bool) -> Option<[f32; 4]> {
+	let mut found = None;
+	for label in draw_order(dom, gui, global).into_iter().filter_map(|referent| dom.get_by_ref(referent)).filter(|instance| instance.class == "TextLabel") {
+		if matches!(props::get(label, "Text"), Some(Variant::String(text)) if text.is_empty()) {
+			continue;
+		}
+		let opacity = 1.0 - props::f32(label, "TextStrokeTransparency", 1.0).clamp(0.0, 1.0);
+		let color = props::color(label, "TextStrokeColor3", Vec3::ZERO);
+		let stroke = [color.x, color.y, color.z, opacity];
+		if opacity <= 0.0 || props::f32(label, "TextTransparency", 0.0) > 0.0 || found.is_some_and(|found| found != stroke) {
+			return None;
+		}
+		found = Some(stroke);
+	}
+	found
+}
+
+/// Takes the TextStroke from the letters of a GUI, which is drawn apart ([`text_stroke`]).
+fn text_strokes_out(dom: &mut WeakDom, gui: Ref) {
+	let mut stack = vec![gui];
+	while let Some(instance) = stack.pop().and_then(|referent| dom.get_by_ref_mut(referent)) {
+		if instance.class == "TextLabel" {
+			instance.properties.insert(rbx_dom_weak::ustr("TextStrokeTransparency"), Variant::Float32(1.0));
+		}
+		stack.extend_from_slice(instance.children());
+	}
+}
+
 /// Whether `stroke` is a UIStroke round its parent's background, not round a TextLabel's letters.
 fn is_border(dom: &WeakDom, stroke: &Instance) -> bool {
 	let letters = dom.get_by_ref(stroke.parent()).is_some_and(|parent| parent.class == "TextLabel");
@@ -2286,7 +2325,7 @@ fn clear_own(dom: &mut WeakDom, referent: Ref) {
 /// after the frame. The images of `pictures` and the backgrounds of `shapes` are drawn apart from the content ([`pictures`]) and
 /// left out of it; over a background lies its own object's text too. With it, whether it is text alone.
 #[allow(clippy::type_complexity)]
-fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
+fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], shapes: &[Ref], strokes_apart: bool, global: bool) -> Option<Result<(Vec<u8>, Vec<PathBuf>, bool), rbx_binary::EncodeError>> {
 	let (mut dom, clone) = subtree(document, gui);
 	// an object's copy, found by its child indices from the GUI
 	let copy_of = |dom: &WeakDom, object: Ref| {
@@ -2317,6 +2356,9 @@ fn over_content(document: &Document, gui: Ref, frame: Ref, pictures: &[Ref], sha
 	}
 	for &referent in &order[..under] {
 		clear_own(&mut dom, referent);
+	}
+	if strokes_apart {
+		text_strokes_out(&mut dom, clone);
 	}
 	let text = text_panel(&dom, clone) == Some(TextPanel::Clear);
 	Some(encode(dom, clone).map(|(bytes, files)| (bytes, files, text)))
@@ -2415,7 +2457,7 @@ fn viewports(document: &Document, gui: Ref, windows: bool, global: bool, skeleto
 				frames.drawn.push(child);
 				continue;
 			};
-			let (over, over_local_files) = match over_content(document, gui, child, &[], &[], global) {
+			let (over, over_local_files) = match over_content(document, gui, child, &[], &[], false, global) {
 				Some(Ok((bytes, local_files, _))) => (Some((Arc::new(bytes.clone()), fnv1a(&bytes))), local_files),
 				Some(Err(error)) => {
 					warnings.push(format!("{}: could not serialise what draws over its ViewportFrame (drawn under its world): {error}", document.path_of(child)));
@@ -2448,7 +2490,10 @@ const PICTURES: usize = 64;
 /// The images of a SurfaceGui without ViewportFrames that are drawn from their own textures ([`Pictured`]) and its backgrounds that
 /// are drawn as shapes ([`Shaped`]), in the order the GUI draws them. r-interface keeps the ones whose shape is not a rect of the
 /// canvas or not theirs alone: 9-slices, and what a CanvasGroup, a ScrollingFrame, a clipping or a turned object holds.
-fn pictures(document: &Document, gui: Ref, global: bool, warnings: &mut Vec<String>) -> Vec<Viewport> {
+/// With `back_apart` the background of the whole canvas under letters is a shape as well. A client caps the light of each thing it
+/// draws before it blends it: a panel holding both caps their mix, and the edges of letters brighter than that glow too much. With
+/// `strokes_apart` what lies over them is without its TextStroke ([`text_stroke`]).
+fn pictures(document: &Document, gui: Ref, global: bool, back_apart: bool, strokes_apart: bool, warnings: &mut Vec<String>) -> Vec<Viewport> {
 	static NO_WORLD: std::sync::LazyLock<Arc<Scene>> = std::sync::LazyLock::new(|| Arc::new(Scene::default()));
 	let order = draw_order(&document.dom, gui, global);
 	let class = |referent: &Ref| document.dom.get_by_ref(*referent).map_or("", |instance| instance.class.as_str());
@@ -2480,7 +2525,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, warnings: &mut Vec<Stri
 					rotation: props::f32(item, "Rotation", 0.0),
 					frame: child,
 				});
-			} else if let Some((shape, tint)) = shaped(document, item, letters && !(own.len() == 1 && is_back(item))) {
+			} else if let Some((shape, tint)) = shaped(document, item, letters && (back_apart || !(own.len() == 1 && is_back(item)))) {
 				found.push(Viewport {
 					placement: own.clone(),
 					tint,
@@ -2519,7 +2564,7 @@ fn pictures(document: &Document, gui: Ref, global: bool, warnings: &mut Vec<Stri
 		if after(picture.frame) == 0 {
 			continue;
 		}
-		let (content, files, text) = match over_content(document, gui, picture.frame, &images, &shapes, global) {
+		let (content, files, text) = match over_content(document, gui, picture.frame, &images, &shapes, strokes_apart, global) {
 			Some(Ok((bytes, files, text))) => {
 				let hash = fnv1a(&bytes);
 				((Arc::new(bytes), hash), files, text)
@@ -3096,18 +3141,32 @@ fn read_inner(
 	// through the frame's own camera (a portal arm drawn over the screen by a camera that follows the
 	// player's)
 	let (mut viewports, frames) = viewports(document, referent, matches!(kind, GuiKind::Surface(_)), z_index_behavior == 0, skeletons, warnings);
-	if frames.reached.is_empty() && matches!(kind, GuiKind::Surface(_)) {
-		viewports = pictures(document, referent, z_index_behavior == 0, warnings);
-	}
-	// (the frames whose worlds or images are drawn, numbered in the content as in `viewports`)
-	let drawn: Vec<Ref> = viewports.iter().map(|viewport| viewport.frame).collect();
-	let shapes: Vec<Ref> = viewports.iter().filter(|viewport| matches!(viewport.kind, ViewportKind::Shape(_))).map(|viewport| viewport.frame).collect();
+	let panel = frames.reached.is_empty() && matches!(kind, GuiKind::Surface(_));
 	let worlds = (keep && worlds_kept() && !frames.reached.is_empty()).then(|| GuiWorlds::new(document, referent, frames));
-	let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
-	let allow_text = !viewports.iter().any(Viewport::has_world) && matches!(kind, GuiKind::Surface(_));
-	let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
-	let GuiContent { bytes: content, base_hash: base_content_hash, dom, mut local_files, solid, scale_invariant, text, patch } =
-		match content(document, referent, &drawn, &shapes, allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, keep && direct_world) {
+	let brightness = props::f32(instance, "Brightness", 1.0).max(0.0);
+	let mut text_stroke = panel.then(|| text_stroke(&document.dom, referent, z_index_behavior == 0)).flatten();
+	let read = loop {
+		if panel {
+			viewports = pictures(document, referent, z_index_behavior == 0, text_stroke.is_some() || brightness > 1.0, text_stroke.is_some(), warnings);
+		}
+		// (the frames whose worlds or images are drawn, numbered in the content as in `viewports`)
+		let drawn: Vec<Ref> = viewports.iter().map(|viewport| viewport.frame).collect();
+		let shapes: Vec<Ref> = viewports.iter().filter(|viewport| matches!(viewport.kind, ViewportKind::Shape(_))).map(|viewport| viewport.frame).collect();
+		let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
+		let allow_text = !viewports.iter().any(Viewport::has_world) && matches!(kind, GuiKind::Surface(_));
+		let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
+		// (a patch would write a changed TextStroke into the image's own content)
+		let build_patch = keep && direct_world && text_stroke.is_none();
+		let read = content(document, referent, &drawn, &shapes, text_stroke.is_some(), allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, build_patch);
+		// a stroke is drawn apart where every image of the GUI holds letters and nothing else
+		let letters = |content: &GuiContent| content.text == Some(TextPanel::Clear) && viewports.iter().all(|viewport| viewport.over().is_none() || viewport.over_text());
+		if text_stroke.is_some() && !read.as_ref().is_ok_and(letters) {
+			text_stroke = None;
+			continue;
+		}
+		break read;
+	};
+	let GuiContent { bytes: content, base_hash: base_content_hash, dom, mut local_files, solid, scale_invariant, text, patch } = match read {
 		Ok(result) => result,
 		Err(error) => {
 			warnings.push(format!("{path}: could not serialise the GUI (not drawn): {error}"));
@@ -3136,7 +3195,7 @@ fn read_inner(
 			content: Arc::new(content),
 			dom,
 			light_influence: props::f32(instance, "LightInfluence", 0.0).clamp(0.0, 1.0),
-			brightness: props::f32(instance, "Brightness", 1.0).max(0.0),
+			brightness,
 			always_on_top: props::bool(instance, "AlwaysOnTop", false),
 			max_distance: props::f32(instance, "MaxDistance", 0.0),
 			clips,
@@ -3144,6 +3203,7 @@ fn read_inner(
 			solid,
 			scale_invariant,
 			text,
+			text_stroke,
 		},
 		patch,
 		worlds,
@@ -3336,6 +3396,31 @@ mod tests {
 		assert!(one(frame(), vec![corner(), stroke()]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("LineJoinMode", Enum::from_u32(2))]).is_none());
 		assert!(one(frame(), vec![stroke().with_property("Enabled", false)]).is_none());
+	}
+
+	#[test]
+	fn a_text_stroke_and_a_bright_panel_are_drawn_apart_from_the_letters() {
+		let read = |brightness: f32, labels: Vec<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("Sign");
+			let part = model.part(&PartSpec::default());
+			let gui = model.child(part, InstanceBuilder::new("SurfaceGui").with_property("Brightness", brightness));
+			let whole = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+			let back = model.child(gui, InstanceBuilder::new("Frame").with_property("Size", whole).with_property("BorderSizePixel", 0i32));
+			for label in labels {
+				model.child(back, label.with_property("BackgroundTransparency", 1.0f32));
+			}
+			let scene = extract(model);
+			(scene.guis[0].text_stroke, scene.guis[0].text, scene.guis[0].viewports.len())
+		};
+		let label = || InstanceBuilder::new("TextLabel");
+		let red = || label().with_property("TextStrokeTransparency", 0.5f32).with_property("TextStrokeColor3", rbx_dom_weak::types::Color3::new(1.0, 0.0, 0.0));
+		assert_eq!(read(1.0, vec![label()]), (None, Some(TextPanel::Solid), 0));
+		assert_eq!(read(5.0, vec![label()]), (None, Some(TextPanel::Clear), 1));
+		assert_eq!(read(1.0, vec![red(), red()]), (Some([1.0, 0.0, 0.0, 0.5]), Some(TextPanel::Clear), 1));
+		// (what r-interface keeps: letters with two strokes, or seen through)
+		assert_eq!(read(1.0, vec![red(), label()]), (None, Some(TextPanel::Solid), 0));
+		assert_eq!(read(1.0, vec![red().with_property("TextTransparency", 0.5f32)]), (None, Some(TextPanel::Solid), 0));
+		assert_eq!(read(1.0, vec![red(), InstanceBuilder::new("TextButton")]).0, None);
 	}
 
 	#[test]
