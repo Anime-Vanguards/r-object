@@ -282,6 +282,13 @@ changed while the frame was drawn. The commits and changed files in it are the c
 used those programs: nothing checks that the programs were built from them. The whole view and the script go once the frame is there; a case that fails keeps its script. To let pictures of an older run go, list them in its
 `thinned.json` (`{"gone": ["<group>/<key>.png"]}`): `score` then refuses the run instead of counting them as misses.
 
+With `BOARD_FRAME_POOL=<folder>` (off when unset or `0`) a frame that is byte for byte the same as one of an earlier run is
+one file with it: a hard link to `<folder>/<first two>/<sha256>.png`, on the same drive as the
+runs. `board.py` makes that folder with a rule that nobody writes into its files, so a program that opens a run's frame for
+writing is refused. Replacing or deleting a frame works as before and changes no other run. Its file time is the time the
+frame was first drawn; `<key>.given.json` has the time of this drawing. A frame that can't be shared stays a file of its own. Deleting a run frees a shared frame only when
+no other run and no pool file has it.
+
 Draw the scenes with two builds and compare the folders (`r-object diff`) to see what a change does to them. `render`
 waits while an exclusive session of the session queue runs, before it starts and between cases, for at most 20 minutes a
 session; `BOARD_WAIT_EXCLUSIVE=0` draws at once.

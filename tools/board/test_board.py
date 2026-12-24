@@ -5,6 +5,9 @@ import io
 import json
 import math
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -749,6 +752,212 @@ class Kept(unittest.TestCase):
 			(run / "shapes/a-flat.png").write_bytes(b"a picture")
 			with self.assertRaisesRegex(RuntimeError, "scoring"):
 				board.cmd_score(args)
+
+
+class Shared(Kept):
+	"""Runs whose frames are one file with the same frame of earlier runs (BOARD_FRAME_POOL). Everything a run keeps without sharing it keeps with it:
+	the tests of Kept run here too."""
+
+	def setUp(self):
+		super().setUp()
+		self.pool = self.root / "pool"
+		for patch in (mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": str(self.pool)}), mock.patch.object(board, "SHARING_FAILED", set())):
+			patch.start()
+			self.addCleanup(patch.stop)
+
+	def draw(self, cmd, **kw):
+		return self.real_run(cmd, **kw) if cmd[0] == "icacls" else super().draw(cmd, **kw)
+
+	def render(self, run, key="a", **context):
+		self.assertIsNone(board.render_case(self.case(key, **context), "unused", board.run_dir(run))[1])
+		return board.run_dir(run) / f"shapes/{key}.png"
+
+	def pooled(self):
+		return sorted(p for p in self.pool.rglob("*") if p.is_file())
+
+	def assert_whole(self, *files):
+		"""Every file of the pool is what its name says and takes no writing, nothing half made is left, and `files` are as they were."""
+		for p in self.pooled():
+			self.assertRegex(p.name, r"^[0-9a-f]{64}\.png$")
+			self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), p.stem)
+			self.assertTrue(board.takes_no_writing(p))
+		for path, was in files:
+			self.assertEqual(path.read_bytes(), was)
+			self.assertTrue(board.takes_no_writing(path))
+		for run in board.RUNS.glob("*"):
+			self.assertEqual([p.name for p in run.rglob("*.png.*")], [])
+
+	def test_the_same_frame_of_two_runs_is_one_file(self):
+		with mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": "0"}):
+			own = self.render("own")
+		one, two, other = self.render("one"), self.render("two"), self.render("two", "b")
+		self.colour = "blue"
+		blue = self.render("one", "c")
+		self.assertTrue(one.samefile(two) and one.samefile(other))
+		self.assertEqual([p.samefile(one) for p in (own, blue)], [False, False])
+		self.assertEqual(own.read_bytes(), one.read_bytes())
+		self.assertEqual(len(self.pooled()), 2)
+		self.assertFalse((one.with_suffix(".given.json")).samefile(two.with_suffix(".given.json")))
+		self.assert_whole((one, own.read_bytes()), (two, own.read_bytes()))
+
+	def test_sharing_is_off_unless_a_folder_is_named(self):
+		for named, pool in ((None, None), ("", None), ("0", None), ("off", None), ("y", Path("y"))):
+			with self.subTest(named=named), mock.patch.dict(os.environ):
+				os.environ.pop("BOARD_FRAME_POOL")
+				if named is not None:
+					os.environ["BOARD_FRAME_POOL"] = named
+				self.assertEqual(board.frame_pool(), pool)
+
+	def test_a_program_that_writes_into_a_shared_frame_is_refused(self):
+		from PIL import Image
+		one, two = self.render("one"), self.render("two")
+		was, (held,) = one.read_bytes(), self.pooled()
+		(self.root / "x").write_bytes(b"something else")
+		tries = [lambda: open(one, "r+b"), lambda: open(one, "wb"), lambda: open(one, "ab"), lambda: os.truncate(one, 1), lambda: one.write_text("x"),
+			lambda: shutil.copyfile(self.root / "x", one), lambda: Image.new("RGB", (4, 4)).save(one), lambda: open(held, "wb")]
+		if os.name == "nt":
+			tries.append(lambda: self.real_run(["cmd", "/c", f'echo x> "{one}"'], capture_output=True, check=True))
+		for n, write in enumerate(tries):
+			with self.subTest(n), self.assertRaises((PermissionError, subprocess.CalledProcessError)):
+				write()
+			self.assert_whole((one, was), (two, was), (held, was))
+
+	def test_a_frame_drawn_anew_or_deleted_changes_no_other_run(self):
+		one, two = self.render("one", marker=1), self.render("two", marker=1)
+		was, (held,) = one.read_bytes(), self.pooled()
+		self.colour = "blue"
+		self.assertEqual(self.render("two", marker=2), two)
+		new = two.read_bytes()
+		self.assertNotEqual(new, was)
+		self.assertTrue(one.samefile(held))
+		self.assert_whole((one, was), (held, was), (two, new))
+		# (a program that puts its own file there, or takes the frame away)
+		(self.root / "x").write_bytes(b"something else")
+		os.replace(self.root / "x", two)
+		self.assert_whole((one, was), (held, was))
+		self.assertEqual(two.read_bytes(), b"something else")
+		self.render("three", marker=1)
+		shutil.rmtree(board.run_dir("three"))
+		self.assert_whole((one, was), (held, was))
+
+	def test_writers_of_the_same_frame_at_once_end_with_one_file(self):
+		own = self.root / "own.png"
+		with mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": "0"}):
+			shutil.copyfile(self.render("own"), own)
+		frames = [self.root / f"many/{n}.png" for n in range(24)]
+		frames[0].parent.mkdir()
+		for f in frames:
+			shutil.copyfile(own, f)
+		# (three programs of eight threads: the pool isn't there yet, and each starts when all are ready)
+		code = ("import sys, threading, time, pathlib; sys.path.insert(0, sys.argv[1]); import board\n"
+			"go = pathlib.Path(sys.argv[2]); files = [pathlib.Path(f) for f in sys.argv[3:]]; got = {}\n"
+			"def share(f):\n\twhile not go.exists(): pass\n\tgot[f] = board.share_frame(f)\n"
+			"threads = [threading.Thread(target=share, args=(f,)) for f in files]; [t.start() for t in threads]\n"
+			"print('ready', flush=True); [t.join() for t in threads]; print(all(got.values()), len(got))\n")
+		running = [subprocess.Popen([sys.executable, "-c", code, str(Path(board.__file__).parent), str(self.root / "go"), *map(str, frames[n::3])],
+			stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for n in range(3)]
+		for p in running:
+			self.assertEqual(p.stdout.readline().strip(), "ready")
+		(self.root / "go").touch()
+		self.assertEqual([p.communicate(timeout=60)[0].strip() for p in running], ["True 8"] * 3)
+		(held,) = self.pooled()
+		self.assertTrue(all(f.samefile(held) for f in frames))
+		self.assertEqual(sorted(p.name for p in frames[0].parent.iterdir()), sorted(f.name for f in frames))
+		self.assert_whole(*((f, own.read_bytes()) for f in frames))
+		self.assertEqual([p.name for p in self.root.glob(".pool-*")], [])
+
+	def test_what_cannot_be_shared_stays_a_file_of_its_own(self):
+		one = self.render("one")
+		was, (held,) = one.read_bytes(), self.pooled()
+		for name, broken in (("link", mock.patch.object(board.os, "link", side_effect=OSError(17, "another drive"))),
+				("writable", mock.patch.object(board, "takes_no_writing", return_value=False))):
+			with self.subTest(name), broken, mock.patch("sys.stderr"):
+				alone = self.render(name)
+				self.assertFalse(alone.samefile(held))
+				self.assertEqual(alone.read_bytes(), was)
+			self.assert_whole((one, was), (held, was))
+		# a file in the pool that isn't what its name says: it is left as it is, and no run gets it
+		os.unlink(held)
+		held.write_bytes(b"damaged")
+		with mock.patch("sys.stderr"):
+			alone = self.render("damaged")
+		self.assertEqual((alone.read_bytes(), alone.samefile(held), held.read_bytes(), one.read_bytes()), (was, False, b"damaged", was))
+
+	def test_a_new_frame_that_cannot_be_shared_leaves_nothing_in_the_pool(self):
+		drive = board.drive_of
+		tries = {"another drive": mock.patch.object(board, "drive_of", side_effect=lambda p: 1 if p == self.pool else drive(p)),
+			"no links": mock.patch.object(board.os, "link", side_effect=OSError(1, "no links on this drive"))}
+		if os.name == "nt":
+			tries["writable"] = mock.patch.object(board, "drive_of", drive)
+		for name, broken in tries.items():
+			if name == "writable":
+				shutil.rmtree(self.pool)
+				self.pool.mkdir()  # (made by hand, without the rule)
+			else:
+				board.make_pool(self.pool)
+			with self.subTest(name), broken, mock.patch("sys.stderr"):
+				frame = self.render(name)
+				self.assertEqual(self.pooled(), [])
+				self.assertEqual(os.stat(frame).st_nlink, 1)
+				self.assertEqual([p.name for p in frame.parent.glob("*.png*")], ["a.png"])
+				self.assertTrue(frame.with_suffix(".given.json").exists())
+				frame.write_bytes(b"its own")
+		self.assertEqual(drive(self.root / "not/there/yet"), os.stat(self.root).st_dev)
+
+	def test_a_leftover_of_the_same_name_is_not_touched(self):
+		own = mock.Mock(hex="0" * 32)
+		with mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": "0"}):
+			name = hashlib.sha256(self.render("own").read_bytes()).hexdigest()
+		for stale in (board.run_dir("one") / f"shapes/a.png.{own.hex}", self.pool / name[:2] / f"{name}.{own.hex}"):
+			board.make_pool(self.pool)
+			with self.subTest(stale.name[:5]), mock.patch.object(board.uuid, "uuid4", return_value=own), mock.patch("sys.stderr"):
+				stale.parent.mkdir(parents=True, exist_ok=True)
+				stale.write_bytes(b"of another program")
+				frame = self.render("one")
+				self.assertEqual(stale.read_bytes(), b"of another program")
+				self.assertEqual((hashlib.sha256(frame.read_bytes()).hexdigest(), os.stat(frame).st_nlink), (name, 1))
+				self.assertTrue(frame.with_suffix(".given.json").exists())
+				self.assertEqual([p for p in self.pooled() if p != stale], [])
+				stale.unlink()
+
+	def test_a_failure_while_clearing_up_does_not_fail_the_frame(self):
+		replace, unlink = Path.replace, Path.unlink
+
+		def busy(real):
+			def call(path, *a, **kw):
+				if re.search(r"\.png\.[0-9a-f]{32}$", path.name):
+					raise PermissionError(13, "in use")
+				return real(path, *a, **kw)
+			return call
+		for name in ("new", "known"):  # (a frame the pool hasn't got yet, and one it has)
+			if name == "known":
+				self.render("before")
+			with self.subTest(name), mock.patch.object(Path, "replace", busy(replace)), mock.patch.object(Path, "unlink", busy(unlink)), \
+					mock.patch("sys.stderr") as said:
+				frame = self.render(name)
+				self.assertIn("is left behind", "".join(c.args[0] for c in said.write.call_args_list))
+			with self.subTest(name):
+				(held,) = self.pooled()
+				self.assertEqual((os.stat(frame).st_nlink, frame.samefile(held)), (1, False))
+				self.assertEqual(hashlib.sha256(frame.read_bytes()).hexdigest(), held.stem)
+				self.assertTrue(board.read_given(frame.with_suffix(".given.json"))["script"])
+				for left in frame.parent.glob("*.png.*"):
+					left.unlink()
+				self.assertTrue(self.render(name, again=1).samefile(held))
+				self.assert_whole((frame, held.read_bytes()))
+
+	@unittest.skipUnless(os.name == "nt", "a limit of Windows' file system")
+	def test_a_frame_with_all_the_names_a_file_can_have_stays_whole(self):
+		one = self.render("one")
+		(held,), many = self.pooled(), self.root / "many"
+		many.mkdir()
+		for n in range(1024 - os.stat(held).st_nlink):
+			os.link(held, many / str(n))
+		with mock.patch("sys.stderr"):
+			alone = self.render("one-more")
+		self.assertFalse(alone.samefile(held))
+		self.assertEqual(alone.read_bytes(), one.read_bytes())
+		self.assert_whole((one, one.read_bytes()))
 
 
 class Score(unittest.TestCase):

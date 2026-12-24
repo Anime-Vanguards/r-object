@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import zlib
 from contextlib import ExitStack
 from pathlib import Path
@@ -354,6 +355,7 @@ def needs_flat(c):
 
 
 DRAWING = {}  # frame -> the lock of whoever draws it (render_case)
+SHARING_FAILED = set()  # (pool, reason) already told (tell_once)
 
 
 def write_new(path, text):
@@ -366,6 +368,126 @@ def write_new(path, text):
 def pack(text):
 	"""A long text as <name>.given.json keeps it: deflated (read_given opens it again)."""
 	return {"deflate": base64.b85encode(zlib.compress(text.encode(), 9)).decode()}
+
+
+# --- frames that are there already ---
+
+def frame_pool():
+	"""The folder of frames several runs share, or None: off, unless whoever starts the drawing names one in BOARD_FRAME_POOL. (Not a setting of
+	the machine: what draws frames to throw them away, such as loop.py, would leave them all in it.)"""
+	named = os.environ.get("BOARD_FRAME_POOL", "")
+	return None if named.lower() in ("", "0", "off", "none") else Path(named)
+
+
+def make_pool(pool):
+	"""Makes the folder with a rule its files get as they are made: nobody writes into them. Unlike the read-only mark the rule leaves the names
+	alone, so a run can still replace or delete its own frame, and no other run's changes. The rule is there before the folder has its name."""
+	if pool.is_dir():
+		return
+	pool.parent.mkdir(parents=True, exist_ok=True)
+	new = Path(tempfile.mkdtemp(prefix=f".{pool.name}-", dir=pool.parent))
+	try:
+		if os.name == "nt":
+			# (everyone; for files only, in every folder below: no writing of data, no adding to it)
+			subprocess.run(["icacls", str(new), "/deny", "*S-1-1-0:(OI)(IO)(WD,AD)"], capture_output=True, check=True, timeout=60)
+		new.rename(pool)
+	except OSError:
+		if not pool.is_dir():
+			raise
+	finally:
+		if new.is_dir():
+			new.rmdir()
+
+
+def takes_no_writing(path):
+	"""Whether a file of the pool refuses to be written into, asked of the file itself."""
+	try:
+		os.close(os.open(path, os.O_WRONLY))
+	except PermissionError:
+		return True
+	return False
+
+
+def drive_of(path):
+	"""The drive a path really is on: a run's folder may be a junction to another one. (The nearest folder there is, for one still to be made.)"""
+	return next(p for p in (path, *path.parents) if p.exists()).stat().st_dev
+
+
+def tell_once(pool, kind, text):
+	"""Says why frames are not shared, once for each kind of reason and not for every frame."""
+	if (pool, kind) not in SHARING_FAILED:
+		SHARING_FAILED.add((pool, kind))
+		print(f"board: {text}", file=sys.stderr, flush=True)
+
+
+def fit_to_share(pool, path, data):
+	"""Whether a file of the pool has exactly these bytes and can't be written into."""
+	if path.read_bytes() != data:
+		tell_once(pool, path, f"{path} is not the frame its name says: frames like it stay files of their own")
+	elif not takes_no_writing(path):
+		tell_once(pool, "writable", f"files in {pool} can be written into: frames stay files of their own")
+	else:
+		return True
+	return False
+
+
+def share_frame(png):
+	"""Makes a frame just drawn one file with the same frame of earlier runs: `png` becomes a name (a hard link) of the pool's file that has the
+	same bytes, all of them compared, and a frame the pool hasn't got is added to it. Returns whether it is shared. When anything is in the way
+	(no pool, another drive, a file that isn't what its name says or that could be written into, no room for another name) the run keeps its own
+	file, and a frame that can't be linked is not added to the pool. `png` is replaced in one step and has the same bytes before and after.
+	Nothing that goes wrong here fails the frame."""
+	pool = frame_pool()
+	if not pool:
+		return False
+	mine = []  # the files this call has made and not yet given their name: only these are cleared up
+	try:
+		if drive_of(pool) != drive_of(png):
+			raise OSError(f"it is on another drive than {png.parent.resolve()}")
+		make_pool(pool)
+		data, own = png.read_bytes(), uuid.uuid4().hex
+		name = hashlib.sha256(data).hexdigest()
+		held, link = pool / name[:2] / f"{name}.png", png.with_name(f"{png.name}.{own}")
+		if not held.exists():
+			held.parent.mkdir(exist_ok=True)
+			made = held.with_name(f"{name}.{own}")
+			with open(made, "xb") as f:
+				mine.append(made)
+				f.write(data)
+			if os.name != "nt":
+				made.chmod(0o444)
+			if not fit_to_share(pool, made, data):
+				return False
+			# (the run's link before the pool's name: a frame that can't be linked never gets into the pool)
+			os.link(made, link)
+			mine.append(link)
+			try:
+				# (fails when another run was first, never writes over: os.rename on Windows, a link elsewhere)
+				if os.name == "nt":
+					made.rename(held)
+					mine.remove(made)
+				else:
+					os.link(made, held)
+			except FileExistsError:
+				link.unlink()
+				mine.remove(link)
+		if link not in mine:
+			if not fit_to_share(pool, held, data):
+				return False
+			os.link(held, link)
+			mine.append(link)
+		link.replace(png)
+		mine.remove(link)
+		return True
+	except (OSError, subprocess.SubprocessError) as err:
+		tell_once(pool, (type(err), getattr(err, "errno", None)), f"frames are not shared through {pool}: {err!r}")
+		return False
+	finally:
+		for left in mine:
+			try:
+				left.unlink()
+			except OSError as err:
+				print(f"board: {left} is left behind: {err!r}", file=sys.stderr, flush=True)
 
 
 def read_given(path):
@@ -483,6 +605,7 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 			else:
 				x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
 				original.convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
+		share_frame(png)
 		drawn_with = note_drawn_with(d.parent, programs, r_object, env)
 		given.write_text(json.dumps({**now, "script": pack(text), **({"place": pack(place)} if place else {}), "drawn_with": drawn_with}), encoding="utf-8")
 		script.unlink()
