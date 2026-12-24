@@ -85,9 +85,6 @@ pub const SUN_WARP: f32 = 5.54;
 /// (the client's "pancaking"), and what lies past the far side is drawn as nothing.
 #[doc(hidden)]
 pub const SUN_DEPTH_AHEAD: f32 = 32.0;
-/// The third and fourth map's depth goes this much further than the sphere's far side (of its radius).
-#[doc(hidden)]
-pub const SUN_DEPTH_ROOM: f32 = 1.0 / 15.0;
 /// How wide the blur of a shadow's edge is at ShadowSoftness 0, and how much each unit adds (studs). The first map's sphere, which just holds the camera,
 /// goes half of it back past the camera.
 #[doc(hidden)]
@@ -197,22 +194,17 @@ impl SunCascade {
 		(weights, reach as u32)
 	}
 
-	/// How far past its sphere's middle its map holds depth, away from the sun (studs).
-	fn deep(&self) -> f32 {
-		if self.index < 2 { self.radius } else { self.radius * (1.0 + SUN_DEPTH_ROOM) }
-	}
-
 	/// How many studs along the sun a depth of 1 is in its map.
 	#[doc(hidden)]
 	pub fn span(&self) -> f32 {
-		self.deep() + SUN_DEPTH_AHEAD
+		self.radius + SUN_DEPTH_AHEAD
 	}
 
-	/// The step, in texels, by which the client places a map `texels` wide, along each of its axes and along the sun: 96, 128 and 256 texels for its
-	/// second, third and fourth map (1,024, 1,280 and 2,560 wide). A map stays where it is while the camera moves by less.
+	/// The step (studs) by which the client places a map after the first, along each of its axes and along the sun: a quarter of its sphere's
+	/// radius, which is 96, 128 and 256 texels of its second, third and fourth map. A map stays where it is while the camera moves by less.
 	#[doc(hidden)]
-	pub fn step(texels: u32) -> f32 {
-		(texels / 320 * 32) as f32
+	pub fn step(radius: f32) -> f32 {
+		0.25 * radius
 	}
 
 	/// The texels of the square `view_proj` covers that a surface can read: those round every point the shader looks up in it
@@ -245,7 +237,7 @@ impl SunCascade {
 		let radius = radius * 2.0;
 		let offset = center - self.center;
 		let along = offset.dot(sun);
-		along >= -(self.deep() + radius) && (offset - sun * along).length() <= self.half * std::f32::consts::SQRT_2 + radius
+		along >= -(self.radius + radius) && (offset - sun * along).length() <= self.half * std::f32::consts::SQRT_2 + radius
 	}
 }
 
