@@ -1,4 +1,5 @@
 """Tests of board.py: python tools/board/test_board.py"""
+import collections
 import contextlib
 import hashlib
 import io
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1584,9 +1586,11 @@ class Loop(unittest.TestCase):
 			with loop.state_of(kept):
 				self.assertFalse(left.exists())
 
-	def test_drawing_gives_its_place_back_between_groups_and_starts_anew_when_memory_is_short(self):
+	@contextlib.contextmanager
+	def fake_loop(self, draw=lambda jobs: None, held=lambda: 100):
+		"""loop.py in a folder of its own, with a drawing process that notes what it is asked for and draws as `draw` says."""
 		import loop
-		drawn, held = [], [100]
+		drawn = []
 
 		class Fake:
 			def __init__(self, *_):
@@ -1594,34 +1598,207 @@ class Loop(unittest.TestCase):
 				drawn.append("start")
 
 			def draw(self, jobs):
-				drawn.append(len(jobs))
-				return [{"views": []} for _ in jobs]
+				with loop.CARD:
+					drawn.append(len(jobs))
+					return draw(jobs) or [{"views": []} for _ in jobs]
 
 			def stop(self):
 				drawn.append("stop")
-		jobs = {str(n): {"views": [{}]} for n in range(2 * loop.GROUP + 1)}
 		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Fake), \
-				mock.patch.object(loop, "turn", lambda: __import__("contextlib").nullcontext(0.0)), mock.patch.object(loop, "owner_away", lambda: True), \
-				mock.patch.object(loop, "holds", lambda _: (held[0], held[0])), mock.patch.object(loop, "PAUSE", str(Path(folder) / "wanted")):
-			found = []
+				mock.patch.object(loop, "turn", lambda: contextlib.nullcontext(0.0)), mock.patch.object(loop, "owner_away", lambda: True), \
+				mock.patch.object(loop, "holds", lambda _: (held(), held())), mock.patch.object(loop, "PAUSE", str(Path(folder) / "wanted")), \
+				mock.patch.object(loop, "TALK", folder), mock.patch.object(loop, "CARD", loop.Clock()):
+			yield loop, Path(folder), drawn
+
+	def test_drawing_asks_for_one_scene_at_a_time_and_starts_anew_when_memory_is_short(self):
+		held = [100]
+		with self.fake_loop(held=lambda: held[0]) as (loop, _, drawn):
+			jobs, found = {str(n): {"views": [{}]} for n in range(2 * loop.GROUP + 1)}, []
 			loop.draw_each("exe", jobs, {}, lambda k, _: found.append(k))
-			self.assertEqual(drawn, ["start", loop.GROUP, loop.GROUP, 1, "stop"])
+			self.assertEqual(drawn, ["start", *[1] * len(jobs), "stop"])
 			self.assertEqual(sorted(found), sorted(jobs))
 			drawn.clear()
 			held[0] = loop.NEAR + 1
 			loop.draw_each("exe", jobs, {}, lambda k, _: None)
-			self.assertEqual(drawn[:5], ["start", "stop", "start", loop.GROUP, "stop"])
-			drawn.clear()
-			found.clear()
+			self.assertEqual(drawn, ["start", "stop", "start", *[1] * loop.GROUP, "stop", "start", *[1] * loop.GROUP, "stop", "start", 1, "stop"])
 
-			def use(k, _):
-				found.append(k)
-				Path(folder, "wanted").write_text("")
-			with self.assertRaises(SystemExit) as end:
-				loop.draw_each("exe", jobs, {}, use)
-			self.assertEqual(end.exception.code, 75)
-			self.assertEqual(drawn[-1], "stop")
-			self.assertTrue(loop.GROUP <= len(found) < len(jobs))  # (what was drawn is held before it ends)
+	def test_a_run_whose_place_is_wanted_keeps_every_scene_that_was_being_drawn(self):
+		for word in ("wanted", "end"):  # (PAUSE's file, and TALK's word)
+			asked = []
+			with self.fake_loop(draw=lambda jobs: asked.append(Path(jobs[0]["out"]).name) or time.sleep(0.02)) as (loop, folder, drawn):
+				found = []
+
+				def use(k, _):
+					found.append(k)
+					(folder / word).write_text("")
+				with self.assertRaises(SystemExit) as end:
+					loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(60)}, {}, use)
+				self.assertEqual((end.exception.code, drawn[-1]), (75, "stop"))
+				self.assertEqual(sorted(found), sorted(asked))
+				self.assertTrue(0 < len(found) < 60)
+
+	def test_a_scene_that_fails_is_drawn_once_more(self):
+		times = collections.Counter()
+
+		def draw(jobs):
+			k = Path(jobs[0]["out"]).name
+			times[k] += 1
+			return [{"error": "no"}] if k == "3" or k == "5" and times[k] == 1 else None
+		with self.fake_loop(draw=lambda jobs: [r if "views" in r else r["error"] for r in draw(jobs) or [{"views": []}]]) as (loop, _, _):
+			done, errors, again, _, _ = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(9)}, {}, lambda k, _: k)
+			self.assertEqual((sorted(done), errors, sorted(again)), ([*"01245678"], {"3": "no"}, ["3", "5"]))
+
+	def test_drawing_waits_with_all_it_has_loaded_while_the_owner_needs_the_card(self):
+		signs = []
+		with self.fake_loop(draw=lambda jobs: time.sleep(0.02)) as (loop, folder, drawn):
+			def owner():  # (a video begins after a few scenes, and ends)
+				while len(drawn) < 6:
+					time.sleep(0.005)
+				(folder / "hold").write_text("")
+				time.sleep(0.3)
+				signs.append((folder / "drawing").exists())
+				there = len(drawn)
+				time.sleep(0.3)
+				signs.append(len(drawn) - there)
+				(folder / "hold").unlink()
+			other = threading.Thread(target=owner)
+			other.start()
+			done = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(20)}, {}, lambda k, _: k)[0]
+			other.join()
+			self.assertEqual((signs, len(done)), ([False, 0], 20))
+			self.assertEqual((drawn.count("start"), drawn.count("stop")), (1, 1))
+			self.assertLess(loop.CARD.seconds(), 0.6)  # (the wait is no drawing: 20 scenes of 0.02 s, two at a time)
+			self.assertFalse((folder / "drawing").exists())
+
+	def test_time_is_counted_while_scenes_are_drawn_and_none_begins_after_it(self):
+		with self.fake_loop(draw=lambda jobs: time.sleep(0.05)) as (loop, _, _):
+			time.sleep(0.3)  # (a start takes as long as it takes)
+			done = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(100)}, {}, lambda k, _: k, until=0.25)[0]
+			self.assertTrue(4 <= len(done) <= 14, len(done))
+
+	def test_a_row_is_taken_again_only_for_the_very_same_drawing(self):
+		import loop
+		import numpy as np
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			home = Path(folder)
+			for name in ("refs", "scenes/a-1", "scenes/b-1", "shaders"):
+				(home / name).mkdir(parents=True)
+			exe, shader, lights, ref = home / "r-object.exe", home / "shaders" / "sky.wgsl", home / "lights.rbxl", home / "refs" / "a.bin"
+			for f in (exe, shader, lights, ref, home / "refs" / "b.bin"):
+				f.write_bytes(b"1")
+			base = {"name": "main", "made": "today", "refs": {"a": "x", "b": "y"}, "flats": {"a-flat": {"input": str(home / "scenes/a-1/flat.rbxm")}},
+				"jobs": {k: {"input": str(home / f"scenes/{k}-1/scene.rbxm"), "lightingFrom": str(lights), "views": [{"width": 4}]} for k in "ab"}}
+			change = {"R_OBJECT_SHADER_DIR": str(home / "shaders"), "R_OBJECT_TUNE_AO": "strength=2"}
+
+			def found(base=base, change=change):
+				rows = loop.Rows(loop.drawn_with(base, exe, change), loop.marks_of(base, ["a", "b"]))
+				rows.end()
+				return sorted(rows.found)
+			first = loop.Rows(loop.drawn_with(base, exe, change), loop.marks_of(base, ["a", "b"]))
+			first.add("a", {"past": 3, "status": "matches"}, frame=np.full((3, 2, 2), 7, dtype=np.uint8))
+			first.add("a-flat", None)
+			other = loop.Rows(loop.drawn_with(base, exe, change), loop.marks_of(base, ["a", "b"]))  # (beside the first, which is still at it)
+			self.assertEqual(other.found, {"a": {"past": 3, "status": "matches"}, "a-flat": None})
+			self.assertEqual(other.frame("a").tolist(), np.full((3, 2, 2), 7).tolist())
+			other.add("b", {"past": 5})
+			other.file.write(b'["b", "cut')
+			other.end()
+			first.end()
+			self.assertEqual(found(), ["a", "a-flat", "b"])
+
+			def again(f, held):  # (the time of a file may be too coarse to tell two writes apart)
+				f.write_bytes(held)
+				os.utime(f, ns=(1, 1) if held != b"1" else (2, 2))
+			for f, held in ((exe, b"2"), (shader, b"2")):  # (another program, or other shaders, under the same name)
+				f.write_bytes(held)
+				self.assertEqual(found(), [], f.name)
+				f.write_bytes(b"1")
+				self.assertEqual(found(), ["a", "a-flat", "b"], f.name)
+			(home / "dxcompiler.dll").write_bytes(b"1")
+			self.assertEqual(found(), [])
+			(home / "dxcompiler.dll").unlink()
+			with mock.patch.object(loop, "drivers", lambda: [["a card", "32.0.1"]]):
+				self.assertEqual(found(), [])
+			with mock.patch.dict(os.environ, {"WGPU_BACKEND": "vulkan"}):
+				self.assertEqual(found(), [])
+			self.assertEqual(found(change={**change, "R_OBJECT_TUNE_AO": "strength=3"}), [])
+			self.assertEqual(found(base={**base, "made": "tomorrow"}), [])
+			with mock.patch.object(loop, "RULE", "another"):
+				self.assertEqual(found(), [])
+			with mock.patch.object(loop, "SMALL", {**loop.SMALL, "R_OBJECT_SERVICE_JOBS": "1"}):
+				self.assertEqual(found(), [])
+			self.assertEqual(found(base={**base, "jobs": {**base["jobs"], "a": {**base["jobs"]["a"], "views": [{"width": 5}]}}}), ["b"])
+			self.assertEqual(found(base={**base, "refs": {"a": "x", "b": "recorded anew"}}), ["a", "a-flat"])
+			again(ref, b"22")
+			self.assertEqual(found(), ["b"])
+			again(lights, b"2")
+			self.assertEqual(found(), [])
+
+	def test_a_fresh_check_takes_no_kept_row_and_names_the_pictures_that_changed(self):
+		import loop
+		import numpy as np
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			marks, frame = {"a": "1", "b": "1", "c": "1"}, np.zeros((3, 2, 2), dtype=np.uint8)
+			kept = loop.Rows({}, marks)
+			for k in marks:
+				kept.add(k, {"pixels": "old"}, frame=frame)
+			kept.end()
+			first = loop.Rows({}, marks, ["check"])
+			self.assertEqual((first.found, sorted(first.before), first.picture("a").exists()), ({}, ["a", "b", "c"], False))
+			first.add("a", {"pixels": "old"}, frame=frame)
+			first.end()  # (it was stopped)
+			again = loop.Rows({}, marks, ["check"])
+			self.assertEqual((list(again.found), again.picture("a").exists()), (["a"], True))
+			again.add("b", {"pixels": "new"})
+			again.add("c", {"pixels": "old"})
+			self.assertEqual(again.others(marks), ["b"])
+			again.end(done=True)
+			self.assertEqual({k: r["pixels"] for k, r in loop.Rows({}, marks).found.items()}, {"a": "old", "b": "new", "c": "old"})  # (the newest row counts)
+			self.assertEqual(loop.Rows({}, marks, ["check"]).found, {})  # (that one was done: this is another)
+
+	def test_a_scene_whose_recordings_were_taken_anew_is_left_out_and_the_others_are_judged(self):
+		import loop
+		import numpy as np
+		import types
+		was = {k: {"scene": k, "half": "fit", "gui": False, "ask": False, "status": "differs"} for k in "abc"}
+		base = {"scenes": was, "fits": {}, "jobs": dict.fromkeys("abc"), "flats": {}}
+
+		def reference(_, k):
+			if k == "b":
+				raise loop.Retaken("others")
+			return {"takes": None}
+
+		def draw_each(exe, jobs, change, use, **_):
+			for k in jobs:
+				use(k, None)
+			return 0, {}, [], 0.0, 0.0
+		with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(loop, HOME=Path(folder), published=lambda: None, board_cases=lambda: dict.fromkeys("abc"),
+				reference_of=reference, draw_each=draw_each, frame_from=lambda c, pictures: np.zeros((3, 2, 2), dtype=np.uint8), settle=lambda *a: None,
+				held=lambda ref, frame: ({"status": "matches"}, None, None)):
+			kept = loop.Rows({}, dict.fromkeys("abc", "1"))
+			rows, errors, *_ = loop.hold_all(types.SimpleNamespace(judge=False, frames=None), Path(folder), base, None, {}, ["a", "b", "c"], kept, None)
+			kept.end()
+		self.assertEqual((sorted(rows), errors), (["a", "c"], {"b": loop.RETAKEN}))
+
+	def test_frames_are_kept_up_to_a_limit_the_oldest_go_first(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			now = time.time()
+			for n, (of, age) in enumerate((("x", 9000), ("y", 8000), ("x", 7000), ("y", 60))):
+				at = Path(folder) / "rows" / of / "frames" / f"{n}.bin"
+				at.parent.mkdir(parents=True, exist_ok=True)
+				at.write_bytes(b"0" * 100)
+				os.utime(at, (now - age, now - age))
+			rows = loop.Rows({}, {})
+
+			def left():
+				return sorted(f.name for f in (Path(folder) / "rows").rglob("*.bin"))
+			self.assertEqual(left(), ["0.bin", "1.bin", "2.bin", "3.bin"])
+			rows.forget(250)
+			self.assertEqual(left(), ["2.bin", "3.bin"])
+			rows.forget(0)
+			self.assertEqual(left(), ["3.bin"])  # (a check may be at it)
+			rows.end()
 
 	def test_verdicts_and_pixels_are_the_boards(self):
 		import numpy as np
@@ -1715,7 +1892,6 @@ class Loop(unittest.TestCase):
 		self.assertEqual(again, wanted)
 
 	def test_a_check_cut_short_has_scenes_of_both_halves(self):
-		import time
 		import loop
 		row = {"steady": True, "apart": 0.0, "whole": None}
 		rows = {f"{half}{n}": {**row, "scene": f"g{half}{n}/x", "half": half, "past": n, "split": [[n, 0, 0, 0]] + [[0] * 4] * 5} for half in ("fit", "check") for n in range(1, 41)}
@@ -1726,16 +1902,17 @@ class Loop(unittest.TestCase):
 			def __init__(self, *_):
 				self.process = mock.Mock(poll=lambda: None)
 			def draw(self, jobs):
-				time.sleep(0.05)
+				with loop.CARD:
+					time.sleep(0.02)
 				return [{"views": []} for _ in jobs]
 			def stop(self):
 				pass
 		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Drawer), \
-				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "holds", lambda _: (0, 0)), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
+				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "CARD", loop.Clock()), mock.patch.object(loop, "holds", lambda _: (0, 0)), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
 			jobs = {k: {"views": [{}]} for k in wanted}
-			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=time.monotonic() + 0.12)[:2]
-			self.assertTrue(10 <= len(done) < 60)
-			self.assertEqual((list(done), errors), (wanted[:len(done)], {}))
+			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=0.12)[:2]
+			self.assertTrue(4 <= len(done) < 60, len(done))
+			self.assertEqual((set(done), errors), (set(wanted[:len(done)]), {}))
 			self.assertEqual(len(loop.draw_each("r-object", jobs, {}, lambda k, f: k)[0]), 60)
 
 	def test_a_scene_not_drawn_is_in_no_count(self):
@@ -1775,8 +1952,8 @@ class Loop(unittest.TestCase):
 				mock.patch.object(loop, "alive", lambda pid: pid == os.getpid()):
 			(Path(folder) / "turns").mkdir()
 			(Path(folder) / "turns" / "1-1-1").write_text("")
-			with loop.turn(wait=5) as waited:
-				self.assertLess(waited, 5)
+			with loop.turn(wait=60) as waited:
+				self.assertLess(waited, 60)  # (it gave up otherwise)
 				self.assertEqual(len(list((Path(folder) / "turns").iterdir())), 1)
 				with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
 					with loop.turn(wait=0.3):

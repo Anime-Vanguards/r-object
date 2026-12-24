@@ -49,14 +49,16 @@ import stars  # noqa: E402
 # threads in every process that loads it (with 32 logical processors), and nothing here multiplies matrices.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 THREADS, PROCESSES = min(4, os.cpu_count() or 1), min(8, os.cpu_count() or 1)
-# Scenes in one request to the drawing process: the next group is drawn while this one is held to the rule
-GROUP = 48
-SECONDS = float(os.environ.get("BOARD_LOOP_SECONDS", 0))  # after so long a check begins no more scenes (0: it draws them all)
+GROUP = 48  # after so many scenes the memory of the drawing process is looked at again
+SECONDS = float(os.environ.get("BOARD_LOOP_SECONDS", 0))  # after so long with scenes on the graphics card a check begins no more (0: it draws them all)
 # Baselines kept: the newest, and every one of the last day, so that work begun on one can end on it (--base)
 KEEP = 3
-# Whoever started a run and wants its place names a file here. Once it is there the run ends (exit code 75) before its next group of scenes;
-# started again, it goes on where it was.
+# Whoever started a run and wants its place names a file here. Once it is there the run ends (exit code 75) before its next scene; started
+# again, it goes on where it was.
 PAUSE = os.environ.get("BOARD_LOOP_PAUSE")
+# A folder where a run and whoever started it talk, by files that are there or not. The run's: `speaks` once it has begun, and `drawing` while
+# r-object has a scene to draw. For it: `hold`, begin no scene and wait, with all that is loaded, until the file is gone; `end`, the same as PAUSE.
+TALK = os.environ.get("BOARD_LOOP_TALK")
 
 
 # --- the board as the published score reads it ----------------------------------------------------------------------
@@ -255,6 +257,59 @@ def alive(pid):
 	return code.value == 259
 
 
+def sign(name, there):
+	"""One of this run's own files in TALK, there or gone."""
+	if TALK:
+		with contextlib.suppress(OSError):
+			(Path(TALK) / name).touch() if there else (Path(TALK) / name).unlink()
+
+
+class Clock:
+	"""How long this run has had scenes on the graphics card: not its start, not its waits, not its sums. `with CARD` is around each request."""
+
+	def __init__(self):
+		self.lock, self.asked, self.since, self.spent = threading.Lock(), 0, 0.0, 0.0
+
+	def __enter__(self):
+		with self.lock:
+			self.asked += 1
+			if self.asked == 1:
+				self.since = time.monotonic()
+				sign("drawing", True)
+
+	def __exit__(self, *_):
+		with self.lock:
+			self.asked -= 1
+			if not self.asked:
+				self.spent += time.monotonic() - self.since
+				sign("drawing", False)
+
+	def seconds(self):
+		with self.lock:
+			return self.spent + (time.monotonic() - self.since if self.asked else 0.0)
+
+
+CARD = Clock()
+
+
+def may_begin(running):
+	"""Whether the next scene may begin. Not while the owner needs the graphics card: the scenes that are being drawn (`running`) end first, and
+	once there are none this waits, with r-object and all it has loaded, until the card is free. Ends the run when its place is wanted."""
+	said = False
+	while True:
+		if PAUSE and os.path.exists(PAUSE) or TALK and os.path.exists(os.path.join(TALK, "end")):
+			board.log("loop: its place is wanted; what it has found is kept")
+			raise SystemExit(75)
+		if owner_away() and not (TALK and os.path.exists(os.path.join(TALK, "hold"))):
+			return True
+		if running:
+			return False
+		if not said:
+			board.log("loop: waiting: the owner needs the graphics card")
+			said = True
+		time.sleep(0.2)
+
+
 @contextlib.contextmanager
 def turn(wait=3600):
 	"""The graphics card for one check at a time, first come first served, and only while the PC may draw (owner_away). Yields the seconds
@@ -332,13 +387,18 @@ def state(folder):
 		STATE[0] = before
 
 
+def sweep(folder):
+	"""Deletes the folders in `folder` whose names begin with the id of a process that is gone."""
+	for old in folder.glob("*-*"):
+		if old.name.split("-")[0].isdigit() and old.is_dir() and not alive(int(old.name.split("-")[0])):
+			shutil.rmtree(old, ignore_errors=True)
+
+
 @contextlib.contextmanager
 def state_of(kept):
 	"""A state folder of this run's own, with what the baseline's held at its end. r-object draws with the GUIs and textures it finds there, and a
 	kept GUI may differ by a step from the same one drawn anew (gui/fuzz-27), so what a check finds must not depend on who ran before."""
-	for old in (HOME / "states").glob("*"):
-		if not alive(int(old.name.split("-")[0])):
-			shutil.rmtree(old, ignore_errors=True)
+	sweep(HOME / "states")
 	mine = HOME / "states" / f"{os.getpid()}-{time.time_ns()}-{next(SERIAL):020d}"
 	for root, folders, files in os.walk(kept):
 		folders[:] = [f for f in folders if f not in ("services", "work")]
@@ -406,7 +466,8 @@ class Drawer:
 	def draw(self, jobs):
 		"""Each job's result, or its error as text. An r-object that dies is the error of every job it was given."""
 		try:
-			return [r if "views" in r else str(r.get("error") or r) for r in self.ask("/batch", {"jobs": jobs})["results"]]
+			with CARD:
+				return [r if "views" in r else str(r.get("error") or r) for r in self.ask("/batch", {"jobs": jobs})["results"]]
 		except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
 			return [f"the drawing process failed ({error}): {self.said()[-400:]}"] * len(jobs)
 
@@ -430,56 +491,65 @@ class Drawer:
 
 
 def draw_each(r_object, jobs, change, use, gui=False, ids=False, until=None):
-	"""Draws `jobs` ({key: job}) with one process and gives each scene's pictures to `use`(key, their folder), on threads beside the
-	drawing. A scene that fails is drawn once more; after `until` (time.monotonic) no more are begun, and none once the place is wanted (PAUSE). Returns (what `use` made, the errors, the scenes drawn twice, the seconds waited
-	for the graphics card, the seconds drawing)."""
+	"""Draws `jobs` ({key: job}) with one process, as many at a time as it draws side by side, and gives each scene's pictures to `use`(key, their
+	folder) as soon as they are there, on threads beside the drawing. A scene that fails is drawn once more. None is begun after `until` seconds
+	of drawing (CARD), while the owner needs the card, or once the place is wanted; those that are being drawn then are finished and given to
+	`use`. Returns (what `use` made, the errors, the scenes drawn twice, the seconds waited for the graphics card, the seconds drawing)."""
 	(HOME / "pictures").mkdir(parents=True, exist_ok=True)
+	sweep(HOME / "pictures")
 	done, errors, again = {}, {}, []
 	if not jobs:
 		return done, errors, again, 0.0, 0.0
-	with tempfile.TemporaryDirectory(dir=HOME / "pictures", ignore_cleanup_errors=True) as pictures, futures.ThreadPoolExecutor(THREADS) as pool:
+	most, running, failed = int(SMALL["R_OBJECT_SERVICE_JOBS"]), {}, []
+	with tempfile.TemporaryDirectory(dir=HOME / "pictures", prefix=f"{os.getpid()}-", ignore_cleanup_errors=True) as pictures, \
+			futures.ThreadPoolExecutor(THREADS) as pool, futures.ThreadPoolExecutor(most) as asking:
 		def one(k):
 			folder = Path(pictures) / k
 			made = use(k, folder)
 			shutil.rmtree(folder, ignore_errors=True)
 			return made
 
+		def take(some):
+			for f in some:
+				k, result = running.pop(f), f.result()[0]
+				if isinstance(result, str):
+					failed.append(k)
+					errors[k] = result
+				else:
+					errors.pop(k, None)
+					done[k] = pool.submit(one, k)
+
 		with turn() as waited:
-			start = time.monotonic()
+			before = CARD.seconds()
+			may_begin(False)
 			drawer = Drawer(r_object, change, gui)
 			try:
 				left = list(jobs)
 				for attempt in range(2):
-					failed = []
-					for i in range(0, len(left), GROUP):
-						while not owner_away():
-							time.sleep(1)
-						if until is not None and time.monotonic() > until:
+					given = 0
+					while left or running:
+						late = until is not None and CARD.seconds() > until
+						if left and not running and not late and (given in (0, GROUP) or drawer.process.poll() is not None):
+							given = 0
+							if drawer.process.poll() is not None or holds(drawer.process)[0] > NEAR:
+								drawer.stop()
+								drawer = Drawer(r_object, change, gui)
+						while left and not late and given < GROUP and len(running) < most and drawer.process.poll() is None and may_begin(running):
+							k, given = left.pop(0), given + 1
+							job = {**jobs[k], "out": str(Path(pictures) / k), "views": [{**jobs[k]["views"][0], "ids": ids}]}
+							running[asking.submit(drawer.draw, [job])] = k
+						if running:
+							take(futures.wait(running, return_when=futures.FIRST_COMPLETED)[0])
+						elif late:
 							break
-						if PAUSE and os.path.exists(PAUSE):
-							board.log("loop: its place is wanted; what it has found is kept")
-							raise SystemExit(75)
-						if holds(drawer.process)[0] > NEAR:
-							drawer.stop()
-							drawer = Drawer(r_object, change, gui)
-						keys = left[i:i + GROUP]
-						asked = [{**jobs[k], "out": str(Path(pictures) / k), "views": [{**jobs[k]["views"][0], "ids": ids}]} for k in keys]
-						for k, result in zip(keys, drawer.draw(asked)):
-							if isinstance(result, str):
-								failed.append(k)
-								errors[k] = result
-							else:
-								errors.pop(k, None)
-								done[k] = pool.submit(one, k)
-						if drawer.process.poll() is not None:
-							drawer.stop()
-							drawer = Drawer(r_object, change, gui)
 					if not attempt:
-						again = failed
-					left = failed
+						again = list(failed)
+					left = list(failed)
+					failed.clear()
 			finally:
+				take(list(running))  # (its place is wanted: what was being drawn is finished and kept)
 				drawer.stop()
-			drew = time.monotonic() - start
+			drew = CARD.seconds() - before
 		return {k: f.result() for k, f in done.items()}, errors, again, waited, drew
 
 
@@ -670,16 +740,23 @@ def write_picture(run, c, frame, name=None):
 	Image.fromarray(frame.transpose(1, 2, 0)).save(png, compress_level=1)
 
 
-def settle(rows, some, frame_of, cases, r_object, change, flats):
+def settle(rows, some, frame_of, cases, r_object, change, flats, kept=None):
 	"""The matches among the scenes `some` that board.score_case refuses for textures their takes may lack (reference's `ask`) are none here
-	either: each is drawn without its textures with the same change, as board.py's loaded check wants (board.loaded_floor)."""
+	either: each is drawn without its textures with the same change, as board.py's loaded check wants (board.loaded_floor). `kept` (Rows) has
+	the answers of those that are drawn already, and gets the others'."""
 	some = {k: rows[k] for k in some if rows[k]["status"] == "matches"}
 
 	def why_not(name, folder):
 		k = name[:-len("-flat")]
 		takes = [t.transpose(1, 2, 0).astype(int) for t in reference_kept(cases[k])["takes"]]
-		return board.loaded_floor(takes, frame_of(k).transpose(1, 2, 0), read_view(cases[k], folder))[1]
-	refused, errors = draw_each(r_object, {f"{k}-flat": flats[f"{k}-flat"] for k in some if f"{k}-flat" in flats}, change, why_not)[:2]
+		why = board.loaded_floor(takes, frame_of(k).transpose(1, 2, 0), read_view(cases[k], folder))[1]
+		if kept:
+			kept.add(name, why)
+		return why
+	names = [f"{k}-flat" for k in some if f"{k}-flat" in flats]
+	refused = {name: kept.found[name] for name in names if kept and name in kept.found}
+	found, errors = draw_each(r_object, {name: flats[name] for name in names if name not in refused}, change, why_not)[:2]
+	refused.update(found)
 	for k, row in some.items():
 		why = refused.get(f"{k}-flat", None if f"{k}-flat" in flats else "its untextured render is not drawn")
 		if board.variants_unverified(cases[k]):
@@ -769,11 +846,15 @@ def mark_of(ref):
 	return hashlib.sha256(str(ref["mark"]).encode()).hexdigest()[:12]
 
 
+class Retaken(SystemExit):
+	"""A scene's recordings are others than the baseline was held to."""
+
+
 def reference_of(base, k):
 	"""A scene's reference as the baseline was held to it. (reference_kept asks the drive about every recording first: seconds in a check.)"""
 	ref = load(HOME / "refs" / f"{k}.bin")
 	if base["refs"][k] != mark_of(ref):
-		raise SystemExit(f"loop: the recordings of {base['scenes'][k]['scene']} are others than the baseline {base['name']} was held to: run `loop.py prepare`")
+		raise Retaken(f"loop: the recordings of {base['scenes'][k]['scene']} are others than the baseline {base['name']} was held to: run `loop.py prepare`")
 	return ref
 
 
@@ -833,6 +914,128 @@ class Kept:
 	def end(self):
 		self.file.close()
 		shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def digest(*parts):
+	return hashlib.sha256(b"\0".join(p if isinstance(p, bytes) else json.dumps(p, sort_keys=True).encode() for p in parts)).hexdigest()
+
+
+def drivers():
+	"""The graphics cards of this PC with their drivers' versions; nothing where the system doesn't say."""
+	if os.name != "nt":
+		return []
+	import winreg
+	found, where = [], r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+	for n in range(32):
+		with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{where}\\{n:04d}") as card:
+			found.append([winreg.QueryValueEx(card, name)[0] for name in ("DriverDesc", "DriverVersion")])
+	return found
+
+
+def drawn_with(base, exe, change):
+	"""All that is the same for every scene of a check: the program and the libraries beside it, its settings and shaders, the graphics driver, this
+	file and the rule, and the baseline whose state r-object starts from. A file or folder counts by what is in it, not by its name. (Of this
+	process's R_OBJECT_ variables Drawer hands none on: what it sets is in SMALL and `change`.)"""
+	def inside(value):
+		path = Path(value)
+		files = [path] if path.is_file() else sorted(f for f in path.rglob("*") if f.is_file()) if path.is_absolute() and path.is_dir() else []
+		return digest(*(part for f in files for part in (f.name.encode(), f.read_bytes()))) if files else value
+	beside = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(Path(exe).parent.glob("*.dll"))}
+	graphics = {name: value for name, value in sorted(os.environ.items()) if name.startswith(("WGPU_", "VK_", "DXC_"))}
+	return {"program": hashlib.sha256(Path(exe).read_bytes()).hexdigest(), "libraries": beside, "drivers": drivers(), "graphics": graphics, "change": {name: inside(value) for name, value in change.items()},
+		"settings": [SMALL, NEAR, GROUP], "loop": digest(Path(__file__).read_bytes()), "rule": RULE, "baseline": [base["name"], base["made"]], "machine": board.MACHINE}
+
+
+def marks_of(base, keys):
+	"""What is each scene's own, by its key, and by `<key>-flat` that of its render without textures: its job, the recording of its script, its takes.
+	The folders are read once: to ask for 8,000 files one by one took 21 s."""
+	there = {name: {e.name: [e.stat().st_size, e.stat().st_mtime_ns] for e in os.scandir(HOME / name)} if (HOME / name).is_dir() else {} for name in ("refs", "scenes")}
+
+	@functools.lru_cache(None)
+	def file(path):
+		s = os.stat(path)
+		return [s.st_size, s.st_mtime_ns]
+
+	def of(job):
+		return [job, there["scenes"].get(Path(job["input"]).parent.name) or file(job["input"]), [file(job[f]) for f in ("materialsFrom", "lightingFrom") if job.get(f)]]
+	marks = {}
+	for k in keys:
+		marks[k] = digest(k, of(base["jobs"][k]), base["refs"][k], there["refs"].get(f"{k}.bin"))[:24]
+		if f"{k}-flat" in base["flats"]:
+			marks[f"{k}-flat"] = digest(marks[k], of(base["flats"][f"{k}-flat"]))[:24]
+	return marks
+
+
+class Rows:
+	"""What checks have found, a line a scene, for every later check that would draw the very same: `run` (drawn_with) and the scene's mark
+	(marks_of) say what it was drawn with and held to, and a row with another mark is not taken. Checks that run at the same time write a file
+	each. A frame that will be asked for again lies beside its row.
+	`fresh` names a check that takes no row but its own: those it drew before it was stopped. What the others say is in `before` then."""
+
+	def __init__(self, run, marks, fresh=None):
+		for old in (HOME / "rows").glob("*"):
+			if time.time() - old.stat().st_mtime > 2 * 86400:
+				shutil.rmtree(old, ignore_errors=True)
+		self.folder = HOME / "rows" / digest(run)[:16]
+		(self.folder / "frames").mkdir(parents=True, exist_ok=True)
+		os.utime(self.folder)
+		sweep(HOME / "judged")
+		self.forget()
+		self.marks, self.found, self.before, self.lock = marks, {}, {}, threading.Lock()
+		self.sign = fresh and self.folder / f"fresh-{digest(fresh, sorted(marks))[:16]}"
+		if fresh and not self.sign.exists():
+			self.sign.write_text(f"{time.time_ns()}-{os.getpid()}", encoding="utf-8")
+			for k in marks:
+				self.picture(k).unlink(missing_ok=True)
+		self.fresh = self.sign.read_text(encoding="utf-8") if fresh else None
+		for path in sorted(self.folder.glob("*.jsonl")):
+			for line in path.read_bytes().splitlines():
+				with contextlib.suppress(ValueError):  # (the line it was stopped in)
+					k, mark, row, of = json.loads(line)
+					if marks.get(k) == mark:
+						(self.found if not fresh or of == self.fresh else self.before)[k] = row
+		self.judged = HOME / "judged" / f"{os.getpid()}-{time.time_ns()}"
+		self.path = self.folder / f"{time.time_ns()}-{os.getpid()}.jsonl"
+		self.file = self.path.open("ab")
+
+	def forget(self, most=5 * 2 ** 30):
+		"""Deletes the oldest frames of all runs while they are over 5 GB together. Those of the last hour stay: a check may be at them. (A row whose
+		frame is gone is drawn again when the frame is asked for.)"""
+		frames = sorted((e.stat().st_mtime, e.stat().st_size, e.path) for of in (HOME / "rows").glob("*/frames") for e in os.scandir(of))
+		over = sum(size for _, size, _ in frames) - most
+		for at, size, path in frames:
+			if over <= 0 or time.time() - at < 3600:
+				break
+			with contextlib.suppress(OSError):
+				os.unlink(path)
+				over -= size
+
+	def picture(self, k):
+		return self.folder / "frames" / f"{k}-{self.marks[k]}.bin"
+
+	def frame(self, k):
+		return load(self.picture(k))["frame"]
+
+	def add(self, k, row, frame=None):
+		if frame is not None:
+			save(self.picture(k), frame=frame)  # (before its row, which says that it is there)
+		line = json.dumps([k, self.marks[k], row, self.fresh])
+		with self.lock:
+			self.found[k] = json.loads(line)[2]
+			self.file.write(line.encode() + b"\n")
+			self.file.flush()
+
+	def others(self, keys):
+		"""The scenes among `keys` whose picture in this fresh check is another than the one that was kept."""
+		return [k for k in keys if k in self.found and k in self.before and self.found[k]["pixels"] != self.before[k]["pixels"]]
+
+	def end(self, done=False):
+		self.file.close()
+		if not self.path.stat().st_size:
+			self.path.unlink()
+		if done and self.sign:
+			self.sign.unlink(missing_ok=True)
+		shutil.rmtree(self.judged, ignore_errors=True)
 
 
 def make_reference(c):
@@ -1164,31 +1367,40 @@ def cmd_check(a):
 	if gone:
 		raise SystemExit(f"loop: this checkout's board builds {gone[0]} otherwise than the baseline's: run `loop.py prepare` with this one")
 	board.log(f"loop: the board is read, {time.monotonic() - start:.1f} s")
-	edited = change.get("R_OBJECT_SHADER_DIR")
-	about = {"base": base["name"], "exe": str(exe), "built": exe.stat().st_mtime_ns, "change": change, "judge": a.judge, "frames": a.frames and str(Path(a.frames).resolve()),
-		"shaders": edited and hashlib.sha256(b"".join(f.name.encode() + f.read_bytes() for f in sorted(Path(edited).glob("*.wgsl")))).hexdigest(), "scenes": wanted}
-	kept, until, again, waited, drew = Kept("check", about), start + SECONDS if SECONDS else None, [], 0.0, 0.0
-	with state_of(folder / "state"), contextlib.closing(kept.file):
-		rows, errors, again, waited, drew, differ = hold_all(a, folder, base, exe, change, wanted, kept, until)
-	kept.end()
+	run, done = drawn_with(base, exe, change), False
+	kept = Rows(run, marks_of(base, wanted), ["judge" if a.judge else "", a.frames or ""] if a.fresh else None)
+	try:
+		with state_of(folder / "state"):
+			rows, errors, again, waited, drew, differ = hold_all(a, folder, base, exe, change, wanted, kept, SECONDS or None)
+		done = all(k in rows for k in wanted)
+	finally:
+		kept.end(done)
 	print(f"against main {base['commit'][:10]} (baseline {base['name']}, made {base['made']}), drawn with {'another build, ' + str(exe) if a.r_object else 'its build'}" + "".join(f"; {t}" for t in said))
 	report(was, rows, errors, again, a.cls, a.term, a.top, a.whole)
 	late = len(wanted) - len(rows) - len(errors)
 	if late:
-		print(f"CUT SHORT after {SECONDS:g} s: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first")
+		print(f"CUT SHORT after {SECONDS:g} s of drawing: {late} of {len(wanted)} scenes were not drawn and are in no count above, the ones with the fewest pixels and the matching ones first. The same command goes on with them")
+	others = kept.others(wanted)
+	if a.fresh:
+		print(f"drawn afresh: {sum(k in kept.before for k in rows)} of these scenes had a kept picture, {len(others)} of them are other pictures now")
+		for k in others:
+			print(f"  ANOTHER PICTURE {sized(rows[k])}; the kept one: {kept.before[k]['past']} px, {kept.before[k]['status']}")
 	if left:
 		print(f"not in this check: {left} matching scenes whose textures the client places anew each time, and the scenes with GUI: --all has them")
 	board.log(f"loop: {len(rows)} scenes in {time.monotonic() - start - waited:.1f} s ({drew:.1f} s drawing), after {waited:.1f} s of waiting for the graphics card; r-object held {MOST[0]} MB at most, {STARTED[0]} processes")
 	if a.json:
-		Path(a.json).write_text(json.dumps({"base": base["name"], "change": change, "exe": str(exe), "errors": errors, "again": again, "scenes": rows}, indent=1), encoding="utf-8")
+		Path(a.json).write_text(json.dumps({"base": base["name"], "change": change, "exe": str(exe), "drawn_with": run, "fresh": a.fresh, "other_pictures": [was[k]["scene"] for k in others], "missing": [was[k]["scene"] for k in wanted if k not in rows], "errors": errors, "again": again, "scenes": rows}, indent=1), encoding="utf-8")
 	if a.judge:
 		print(f"judged by board.score_case too: {len(rows)} scenes, {len(differ)} verdicts or pixel counts differ")
 		for line in differ[:20]:
 			print("  " + line)
 	if differ:
 		sys.exit(5)
-	if errors:
+	if any(e != RETAKEN for e in errors.values()):
 		sys.exit(3)
+
+
+RETAKEN = "its recordings were taken anew since the baseline was made"
 
 
 def hold_all(a, folder, base, exe, change, wanted, kept, until):
@@ -1196,24 +1408,31 @@ def hold_all(a, folder, base, exe, change, wanted, kept, until):
 	seconds drawing, a line for each verdict that board.score_case gives otherwise)."""
 	was, some = base["scenes"], set(wanted)
 	published()
-	cases, pictures_ = {k: c for k, c in board_cases().items() if k in some}, kept.folder / "pictures"
+	cases = {k: c for k, c in board_cases().items() if k in some}
+
+	def looked_at_again(k, row):
+		return bool(a.judge or a.frames or was[k]["ask"] and row["status"] == "matches")
+	for k in [k for k in wanted if k in kept.found and looked_at_again(k, kept.found[k]) and not kept.picture(k).exists()]:
+		del kept.found[k]
+	there = sum(k in kept.found for k in wanted)
+	if there:
+		board.log(f"loop: {there} of {len(wanted)} scenes are drawn already with this program and these settings")
 
 	def use(k, pictures):
-		c, ref = cases[k], reference_of(base, k)
+		c = cases[k]
+		try:
+			ref = reference_of(base, k)
+		except Retaken:
+			errors[k] = RETAKEN
+			return
 		frame, had = frame_from(c, pictures), None
 		if k in base["fits"]:
 			had = load(folder / "frames" / f"{k}.bin")["frame"], base["fits"][k]
 		row, past, _ = pool.submit(hold_again, c, frame, had).result() if had else held(ref, frame)
 		if "split" in was[k]:
 			row["split"], row["darker"] = split(load(folder / "classes" / f"{k}.bin"), past, frame, ref["takes"][0])
-		row.update({f: was[k][f] for f in ("scene", "half", "gui")})
-		if a.judge:
-			write_picture(kept.folder / "judge", c, frame)
-		if was[k]["ask"] and row["status"] == "matches":
-			save(pictures_ / f"{k}.bin", frame=frame)
-		if a.frames:
-			save(Path(a.frames).resolve() / f"{k}.bin", frame=frame)
-		kept.add(k, row)
+		row.update({f: was[k][f] for f in ("scene", "half", "gui")}, pixels=hashlib.sha256(frame.tobytes()).hexdigest()[:16])
+		kept.add(k, row, frame if looked_at_again(k, row) else None)
 	errors, again, waited, drew = {}, [], 0.0, 0.0
 	with pool_of(3) if any(k in base["fits"] for k in wanted) else contextlib.nullcontext() as pool:
 		for gui in (False, True):
@@ -1222,17 +1441,33 @@ def hold_all(a, folder, base, exe, change, wanted, kept, until):
 			again += twice
 			waited, drew = waited + w, drew + d
 	rows = {k: kept.found[k] for k in wanted if k in kept.found}
-	settle(rows, [k for k in rows if was[k]["ask"]], lambda k: load(pictures_ / f"{k}.bin")["frame"], cases, exe, change, base["flats"])
-	return rows, errors, again, waited, drew, judge(rows, kept.folder / "judge", cases, exe, change, base["flats"]) if a.judge else []
+	settle(rows, [k for k in rows if was[k]["ask"]], kept.frame, cases, exe, change, base["flats"], kept)
+	if a.frames:
+		Path(a.frames).mkdir(parents=True, exist_ok=True)
+		for k in rows:
+			shutil.copyfile(kept.picture(k), Path(a.frames) / f"{k}.bin")
+	differ = judge(rows, kept, cases, exe, change, base["flats"]) if a.judge else []
+	for k, row in rows.items() if a.judge or a.frames else ():  # (400 KB each; the matches that settle looks at stay)
+		if not was[k]["ask"] or row["status"] == "differs":
+			kept.picture(k).unlink(missing_ok=True)
+	return rows, errors, again, waited, drew, differ
 
 
-def judge(rows, run, cases, exe, change, flats):
-	"""Holds every verdict given here to board.score_case's on the same frame (written where it looks, in `run`), with the frames without textures
-	it wants drawn beside them. Returns a line for each that differs."""
+def judge(rows, kept, cases, exe, change, flats):
+	"""Holds every verdict given here to board.score_case's on the same frame (written where it looks, in a folder of this run's), with the frames
+	without textures it wants drawn beside them. Returns a line for each that differs."""
+	run, names = kept.judged, [f"{k}-flat" for k in rows if f"{k}-flat" in flats]
+
 	def keep(name, folder):
-		c = cases[name[:-len("-flat")]]
-		write_picture(run, c, planes(read_view(c, folder)), name)
-	draw_each(exe, {f"{k}-flat": flats[f"{k}-flat"] for k in rows if f"{k}-flat" in flats}, change, keep)
+		save(kept.picture(name), frame=planes(read_view(cases[name[:-len("-flat")]], folder)))
+	draw_each(exe, {name: flats[name] for name in names if not kept.picture(name).exists()}, change, keep)
+
+	def write(name):
+		write_picture(run, cases[name[:-len("-flat")] if name.endswith("-flat") else name], kept.frame(name), name)
+	with futures.ThreadPoolExecutor(THREADS) as pool:
+		list(pool.map(write, [*rows, *(name for name in names if kept.picture(name).exists())]))
+	for name in names:
+		kept.picture(name).unlink(missing_ok=True)
 	differ = []
 	with pool_of() as pool:
 		for k, theirs in zip(rows, pool.map(board.score_case, [cases[k] for k in rows], [run] * len(rows), chunksize=4)):
@@ -1432,6 +1667,7 @@ def main():
 	s.add_argument("--judge", action="store_true", help="board.score_case judges every frame as well")
 	s.add_argument("--json", help="write every scene's row here")
 	s.add_argument("--frames", help="keep the frames here")
+	s.add_argument("--fresh", action="store_true", help="take no kept row: draw every scene again, and say which pictures are others than the kept ones")
 	s = sub.add_parser("scenes", help="the scenes with most of a class; without --class, what the baseline says")
 	s.add_argument("--half", choices=("fit", "check"))
 	s.add_argument("--json", action="store_true", help="the whole baseline's rows")
@@ -1452,6 +1688,7 @@ def main():
 	a = p.parse_args()
 	if getattr(a, "whole", None) and a.cls:
 		p.error("--whole goes without --class")
+	sign("speaks", True)
 	{"prepare": cmd_prepare, "check": cmd_check, "scenes": cmd_scenes, "show": cmd_show}[a.cmd](a)
 
 

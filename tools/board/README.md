@@ -355,10 +355,19 @@ picture or the rule has changed (`check` refuses a baseline made with another ru
 (about 1.2 GB), and can be deleted.
 
 A run holds less than 2 GB with everything it starts. r-object draws under a cap of its own (`SMALL` in `loop.py`) and gets a new
-process when it still holds 1.2 GB after a group of scenes; the run says how much it held at most and how many processes there were.
-What a run finds is kept scene by scene in `BOARD_LOOP/going` until it is done: one that was stopped goes on where it was when the same
-command is given again. Whoever starts it can ask for its place back with the file that `BOARD_LOOP_PAUSE` names: once it is there the
-run ends with exit code 75 before its next group of scenes.
+process when it still holds 1.2 GB after 48 scenes; the run says how much it held at most and how many processes there were.
+
+What a check finds is kept scene by scene for two days in `BOARD_LOOP/rows`, by everything that scene's picture and verdict come from: the
+program, its shaders and settings (by what is in the files, not by their names), the baseline, `loop.py` and the rule, the scene's own files and
+its takes. A check that was stopped, at any moment, draws only the scenes that are missing when the same command is given again, and so does
+another check of the same program. A change to any of these draws anew, and so does another graphics driver or library beside the program. A row
+has a hash of its picture (`pixels`), and the `--json` file says what it was drawn with (`drawn_with`) and which scenes are `missing`. A scene
+that was drawn wrongly once would stay so for two days: `check --fresh` takes no kept row, draws every scene again and names those whose picture
+is another than the kept one. What a verdict rests on is drawn with it. `prepare` keeps its own in `BOARD_LOOP/going` until it is done.
+
+Whoever starts a run can ask for its place back with the file that `BOARD_LOOP_PAUSE` names: the run finishes the scenes it is at and ends with
+exit code 75. In the folder that `BOARD_LOOP_TALK` names, `end` does the same, and while `hold` is there no scene begins and the run waits with
+all it has loaded; the run's own files there are `speaks`, and `drawing` while a scene is being drawn. `BOARD_LOOP_SECONDS` counts only that time.
 
 r-object keeps the GUIs and textures it has drawn or fetched in its state folder and draws with them again, and a kept GUI can differ by
 a colour step from the same one drawn anew. So a baseline keeps the state folder it ended with, and every check starts from a copy of it:
