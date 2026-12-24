@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 r-object = { path = "../r-object" }
+r-object-archive = { path = "../r-object-archive" }
 r-object-image = { path = "../r-object-image" }
 r-object-mesh = { path = "../r-object-mesh" }
 anyhow = "1.0.100"
@@ -27,6 +28,9 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "console"] }
 wgpu = { version = "27.0.1", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+rbx_dom_weak = "4.2.0"
 
 # The zstd crate compiles C, which needs a clang for wasm32. This one has the calls r-object, its crates and rbx_binary make,
 # answered by ruzstd, which is Rust alone (MIT).

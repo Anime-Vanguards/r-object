@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use crate::etc::{self, Etc};
 use crate::pixel::{self, Uncompressed};
-use crate::{Container, Image, ImageError, PixelFormat, layout};
+use crate::{Container, Declared, Image, ImageError, PixelFormat, layout};
 
 pub(crate) const IDENTIFIER: [u8; 12] = [0xab, b'K', b'T', b'X', b' ', b'2', b'0', 0xbb, b'\r', b'\n', 0x1a, b'\n'];
 
@@ -175,44 +175,48 @@ fn zlib_level(src: &[u8], expected: usize) -> Result<Vec<u8>, ImageError> {
 	Ok(out)
 }
 
-/// The bytes of level 0 as [`decode`] gives it, by the header.
-pub(crate) fn first_level_bytes(bytes: &[u8]) -> Option<u64> {
-	if bytes.len() < 80 {
-		return None;
-	}
-	let [vk, width, height, depth, layers, faces] = [12, 20, 24, 28, 32, 36].map(|offset| u32_at(bytes, offset));
-	let (across, down) = (u64::from(width), u64::from(height.max(1)));
-	let slice = match vk_format(vk).ok()?.source {
-		Source::Block(format) => across.div_ceil(4) * down.div_ceil(4) * format.block_bytes()? as u64,
-		Source::Raw(_) | Source::Etc(_) => across * down * 4,
-	};
-	Some([depth, layers, faces].into_iter().fold(slice, |bytes, count| bytes.saturating_mul(u64::from(count.max(1)))))
+/// The format and size a file has.
+struct Shape {
+	format: VkFormat,
+	width: u32,
+	height: u32,
+	depth: u32,
+	/// A cube map's faces among them
+	layers: u32,
+	cube: bool,
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
+/// The header's part of [`decode`], refusing what it refuses.
+fn shape(bytes: &[u8]) -> Result<Shape, ImageError> {
 	if bytes.len() < 80 || bytes[0..12] != IDENTIFIER {
 		return Err(corrupt("truncated header"));
 	}
-	let vk = u32_at(bytes, 12);
-	let width = u32_at(bytes, 20);
-	let height = u32_at(bytes, 24).max(1);
-	let pixel_depth = u32_at(bytes, 28);
-	let layer_count = u32_at(bytes, 32);
-	let face_count = u32_at(bytes, 36);
+	let [vk, width, height, pixel_depth, layer_count, face_count] = [12, 20, 24, 28, 32, 36].map(|offset| u32_at(bytes, offset));
+	let format = vk_format(vk)?;
+	if !matches!(face_count, 1 | 6) {
+		return Err(corrupt(format!("{face_count} faces")));
+	}
+	let (height, depth) = (height.max(1), pixel_depth.max(1));
+	let layers = layer_count.max(1).checked_mul(face_count).ok_or_else(|| corrupt("layer count"))?;
+	layout::check_dimensions(Container::Ktx2, width, height, depth, layers)?;
+	Ok(Shape { format, width, height, depth, layers, cube: face_count == 6 })
+}
+
+/// What [`decode`] gives, by the header ([`crate::declared`]).
+pub(crate) fn declared(bytes: &[u8]) -> Option<Declared> {
+	let Shape { format, width, height, depth, layers, .. } = shape(bytes).ok()?;
+	let format = if let Source::Block(format) = format.source { format } else { PixelFormat::Rgba8 };
+	Some(Declared { width, height, depth, layers, bytes: layout::chain_bytes(format, width, height, depth, layers) })
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
+	let Shape { format, width, height, depth, layers, cube } = shape(bytes)?;
 	let level_count = u32_at(bytes, 40);
 	let scheme = u32_at(bytes, 44);
 	let dfd_offset = u32_at(bytes, 48) as u64;
 	let dfd_len = u32_at(bytes, 52) as u64;
 	let kvd_offset = u32_at(bytes, 56) as u64;
 	let kvd_len = u32_at(bytes, 60) as u64;
-
-	let format = vk_format(vk)?;
-	if !matches!(face_count, 1 | 6) {
-		return Err(corrupt(format!("{face_count} faces")));
-	}
-	let depth = pixel_depth.max(1);
-	let layers = layer_count.max(1).checked_mul(face_count).ok_or_else(|| corrupt("layer count"))?;
-	layout::check_dimensions(Container::Ktx2, width, height, depth, layers)?;
 
 	// levelCount 0 means "level 0 only, generate the rest"
 	let levels_in_file = level_count.max(1);
@@ -312,7 +316,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 		srgb,
 		depth,
 		layers,
-		cube: face_count == 6,
+		cube,
 		premultiplied_alpha: dfd.premultiplied,
 		dxt5nm: false,
 		metadata,
@@ -398,17 +402,56 @@ pub(crate) mod tests {
 	#[test]
 	fn a_files_decoded_size_is_read_from_its_header() {
 		let levels = bc1_levels(16, 8, 5);
-		let whole: usize = levels.iter().map(Vec::len).sum();
 		for scheme in [0, 2] {
 			let mut file = build(131, 16, 8, &levels, scheme, true, &[]);
-			let said = crate::decoded_bytes(&file).unwrap();
-			assert!(said >= levels[0].len() as u64 && said as usize <= whole + 16, "{said} for {whole}");
-			// a header alone that claims 65536 x 65536
+			let said = crate::declared(&file).unwrap();
+			// (16 x 8, 8 x 4, 4 x 2, 2 x 1 and 1 x 1 texels of four bytes, the last two no less than a block of eight)
+			assert_eq!((said.width, said.height, said.depth, said.layers, said.bytes), (16, 8, 1, 1, (128 + 32 + 8) * 4 + 8 + 8));
+			// a header alone that claims 32768 x 32768
 			file.truncate(80);
-			file[20..28].copy_from_slice(&[0, 0, 1, 0, 0, 0, 1, 0]);
-			assert!(crate::decoded_bytes(&file).unwrap() > 1 << 31);
+			file[20..28].copy_from_slice(&[0, 128, 0, 0, 0, 128, 0, 0]);
+			assert!(crate::declared(&file).unwrap().bytes > 5 << 30);
 		}
-		assert_eq!(crate::decoded_bytes(b"no image"), None);
+		assert_eq!(crate::declared(b"no image"), None);
+	}
+
+	/// Every shape counts at least what decoding and widening it takes, and no more than its missing levels past that.
+	#[test]
+	fn a_declared_size_is_never_less_than_what_drawing_takes() {
+		for (width, height) in [(1, 1), (3, 5), (16, 8), (17, 9), (256, 1), (1, 300), (64, 64)] {
+			for count in 1..=layout::full_chain_len(width, height, 1) {
+				let file = build(131, width, height, &bc1_levels(width, height, count), 0, true, &[]);
+				let image = crate::decode(&file).unwrap();
+				let held = |image: &Image| image.levels.iter().map(|level| level.len() as u64).sum::<u64>();
+				let (blocks, wide) = (held(&image), held(&crate::to_rgba8(&image)));
+				let said = crate::declared(&file).unwrap().bytes;
+				assert!(said >= blocks.max(wide), "{width} x {height}, {count} levels: {said} for {blocks} and {wide}");
+				assert!(said <= u64::from(width * height) * 4 * 2 + 9 * 8, "{width} x {height}: {said}");
+			}
+		}
+	}
+
+	/// 40 MB of blocks in two levels, 320 MB as RGBA8: what a device draws whose blocks must be whole.
+	#[test]
+	fn blocks_that_widen_and_layers_are_counted() {
+		let mut file = build(131, 16, 8, &bc1_levels(16, 8, 2), 0, true, &[]);
+		let set = |file: &mut Vec<u8>, at: usize, value: u32| file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+		set(&mut file, 20, 8191);
+		set(&mut file, 24, 8192);
+		assert!(crate::declared(&file).unwrap().bytes > (8191 * 8192 + 4095 * 4096) * 4);
+		// a thin array: 8192 x 1 texels, each of 2048 layers with a chain as large as its first level again
+		set(&mut file, 24, 1);
+		set(&mut file, 32, 2048);
+		let thin = crate::declared(&file).unwrap();
+		assert_eq!((thin.width, thin.height, thin.layers), (8192 - 1, 1, 2048));
+		assert!(thin.bytes > 2048 * 8191 * 4 * 2 - (1 << 20), "{}", thin.bytes);
+		// a cube map's faces are layers; so many layers that a header's product is past counting are refused, as decoding does
+		set(&mut file, 32, 0);
+		set(&mut file, 36, 6);
+		assert_eq!(crate::declared(&file).unwrap().layers, 6);
+		set(&mut file, 32, u32::MAX);
+		assert_eq!(crate::declared(&file), None);
+		assert!(crate::decode(&file).is_err());
 	}
 
 	#[test]

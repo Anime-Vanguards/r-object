@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use r_object::r_object_assets::{AssetConfig, Assets, Download, unpacked_within};
+use r_object::r_object_assets::{AssetConfig, Assets, ContentId, Download, unpacked_within};
 use r_object::render::gpu::Gpu;
 use r_object::render::{Background, ClipKept, Prefetched, RenderStats, Renderer, ViewImage, ViewRequest, texture_pack, texture_packs, view_downloads};
 use r_object::scene::{Scene, extract, load};
 
 use crate::orbit::Orbit;
-use crate::weigh::{self, MOST_ASSET, MOST_ASSETS, MOST_MODEL};
+use crate::weigh::{self, MOST_ASSET, MOST_ASSETS};
 
 pub struct Model {
 	gpu: Arc<Gpu>,
@@ -20,7 +20,7 @@ pub struct Model {
 	/// What the renderer keeps of a frame for the next
 	kept: ClipKept,
 	scene: Option<Scene>,
-	/// What this model asked for already, so that an asset nobody has is not asked for for ever
+	/// What this model asked for already ([`one_name`]), so that an asset nobody has is not asked for for ever
 	asked: HashSet<String>,
 	/// The bytes its assets take, decoded
 	brought: u64,
@@ -59,13 +59,12 @@ impl Model {
 	}
 
 	/// Takes the model or place in `bytes` in place of the one before, of which nothing is kept: not its assets, nor which of
-	/// them were missing. One that cannot be read leaves the one before.
+	/// them were missing. One that cannot be read, or is past what a tab can hold ([`weigh`]), leaves the one before.
 	pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
-		let takes = weigh::decoded_bytes(bytes)?;
-		if takes > MOST_MODEL {
-			bail!("the model unpacks to {} MB, of {} at most", takes >> 20, MOST_MODEL >> 20);
-		}
-		let scene = extract::extract(&load::read_bytes(bytes)?);
+		weigh::check_file(bytes)?;
+		let mut document = load::read_bytes(bytes)?;
+		weigh::check_document(&mut document)?;
+		let scene = extract::extract(&document);
 		self.kept = ClipKept::new();
 		(self.ahead, self.waits_at) = (None, None);
 		self.asked.clear();
@@ -82,7 +81,13 @@ impl Model {
 		self.scene.as_ref()
 	}
 
-	/// The assets the model draws with that were not asked for yet, by content URI. A texture pack names more once it is there.
+	/// What of the model is not drawn as it is in Roblox, a line each.
+	pub fn warnings(&self) -> &[String] {
+		self.scene.as_ref().map_or(&[], |scene| &scene.warnings)
+	}
+
+	/// The assets the model draws with that were not asked for yet, by content URI: one of its names where the model has several.
+	/// A texture pack names more once it is there.
 	pub fn wanted(&mut self) -> Vec<String> {
 		let Some(scene) = &self.scene else { return Vec::new() };
 		let mut uris: Vec<String> = view_downloads(scene).into_iter().map(|Download::Asset(uri)| uri).collect();
@@ -95,17 +100,21 @@ impl Model {
 				uris.extend(pack.maps().map(str::to_string));
 			}
 		}
-		uris.retain(|uri| !self.assets.is_provided(uri) && self.asked.insert(uri.clone()));
+		uris.retain(|uri| self.asked.insert(one_name(uri)));
 		uris
 	}
 
-	/// Takes the content of an asset this model asked for, within what one asset and all of a model's may take decoded.
+	/// Takes the content of an asset this model asked for, by any of its names and once, within what one asset and all of a
+	/// model's may take decoded.
 	pub fn provide(&mut self, uri: &str, bytes: Vec<u8>) -> Result<()> {
-		if !self.asked.contains(uri) {
+		if !self.asked.contains(&one_name(uri)) {
 			bail!("{uri}: not an asset this model asked for");
 		}
+		if self.assets.is_provided(uri) {
+			bail!("{uri}: given already");
+		}
 		let bytes = unpacked_within(bytes, uri, MOST_ASSET as usize)?;
-		let takes = weigh::decoded_bytes(&bytes).with_context(|| uri.to_string())?;
+		let takes = weigh::asset_bytes(&bytes).with_context(|| uri.to_string())?;
 		if takes > MOST_ASSET {
 			bail!("{uri}: {} MB decoded, of {} at most", takes >> 20, MOST_ASSET >> 20);
 		}
@@ -162,17 +171,146 @@ impl Model {
 	}
 }
 
+/// The same for every spelling of an asset's URI.
+fn one_name(uri: &str) -> String {
+	ContentId::parse(uri).map_or_else(|_| uri.to_string(), |id| id.canonical())
+}
+
+/// The ID of the asset `uri` names and nothing more of: not of one pinned to a version, nor of a thumbnail, which are other
+/// files than the asset's own.
+pub fn asset_id(uri: &str) -> Option<u64> {
+	match ContentId::parse(uri) {
+		Ok(ContentId::Asset { id, version: None }) => Some(id),
+		_ => None,
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 
-	/// A model on a device and in a folder of its own, with no Roblox install.
-	fn model(name: &str) -> Model {
-		let state = std::env::temp_dir().join(format!("r-object-web-{name}-{}", std::process::id()));
-		let no_install = state.join("no-install");
-		std::fs::create_dir_all(&no_install).unwrap();
-		let config = AssetConfig { studio_content: Some(no_install), ..AssetConfig::new(&state) };
-		Model::new(Arc::new(Gpu::new().expect("a GPU (or the software adapter)")), config).unwrap()
+	/// A model on a device of its own, and in a folder of its own that goes with it.
+	struct TestModel {
+		model: Model,
+		_state: State,
+	}
+
+	impl std::ops::Deref for TestModel {
+		type Target = Model;
+		fn deref(&self) -> &Model {
+			&self.model
+		}
+	}
+
+	impl std::ops::DerefMut for TestModel {
+		fn deref_mut(&mut self) -> &mut Model {
+			&mut self.model
+		}
+	}
+
+	/// A folder this test made, for this user alone: one that was there already is somebody else's and is left alone.
+	struct State(std::path::PathBuf);
+
+	impl State {
+		fn new(name: &str) -> Self {
+			let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+			for attempt in 0..128 {
+				let path = std::env::temp_dir().join(format!("r-object-web-{name}-{}-{time}-{attempt}", std::process::id()));
+				let mut builder = std::fs::DirBuilder::new();
+				builder.recursive(false);
+				#[cfg(unix)]
+				std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+				match builder.create(&path) {
+					Ok(()) => return Self(path),
+					Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+					Err(error) => panic!("{}: {error}", path.display()),
+				}
+			}
+			panic!("no folder of its own for {name}");
+		}
+	}
+
+	impl Drop for State {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
+	/// With no Roblox install.
+	fn model(name: &str) -> TestModel {
+		let state = State::new(name);
+		let no_install = state.0.join("no-install");
+		std::fs::create_dir(&no_install).unwrap();
+		let config = AssetConfig { studio_content: Some(no_install), ..AssetConfig::new(&state.0) };
+		TestModel { model: Model::new(Arc::new(Gpu::new().expect("a GPU (or the software adapter)")), config).unwrap(), _state: state }
+	}
+
+	#[test]
+	fn a_tests_folder_is_new_and_goes_with_it() {
+		let (one, other) = (State::new("folder"), State::new("folder"));
+		assert_ne!(one.0, other.0);
+		let path = one.0.clone();
+		std::fs::write(path.join("a"), b"a").unwrap();
+		drop(one);
+		assert!(!path.exists() && other.0.exists());
+	}
+
+	#[test]
+	fn only_a_plain_asset_has_an_id() {
+		for uri in ["rbxassetid://42", "http://www.roblox.com/asset/?id=42", "42"] {
+			assert_eq!(asset_id(uri), Some(42), "{uri}");
+		}
+		let others = ["rbxassetid://42?version=1", "rbxassetid://42&version=2", "https://www.roblox.com/asset/?id=42&version=2", "rbxthumb://type=Asset&id=42&w=420&h=420", "rbxasset://textures/face.png", "C:/42", ""];
+		for uri in others {
+			assert_eq!(asset_id(uri), None, "{uri}");
+		}
+	}
+
+	/// Two versions of one asset are two files, and neither is the asset's own.
+	#[test]
+	fn two_pinned_versions_are_two_assets() {
+		let mut model = model("pins");
+		let decal = |face: u32, uri: &str| item("Decal", &format!("<Content name=\"Texture\"><url>{uri}</url></Content><token name=\"Face\">{face}</token>"), "");
+		let decals = decal(0, "rbxassetid://42?version=1") + &decal(1, "rbxassetid://42?version=2") + &decal(2, "rbxassetid://42") + &decal(3, "http://www.roblox.com/asset/?id=42");
+		model.load(&file(&item("Part", "", &decals))).unwrap();
+		let wanted = model.wanted();
+		assert_eq!(wanted.len(), 3, "one name for each file: {wanted:?}");
+		assert_eq!(wanted.iter().filter_map(|uri| asset_id(uri)).collect::<Vec<_>>(), [42]);
+		let plain = wanted.iter().find(|uri| asset_id(uri).is_some()).unwrap();
+		model.provide(plain, png(8, [255, 0, 0])).unwrap();
+		assert!(model.assets.is_provided("rbxassetid://42") && model.assets.is_provided("http://www.roblox.com/asset/?id=42"));
+		assert!(!model.assets.is_provided("rbxassetid://42?version=1"));
+		let brought = model.brought;
+		assert!(model.provide("http://www.roblox.com/asset/?id=42", png(8, [0, 255, 0])).is_err(), "given twice");
+		assert_eq!(model.brought, brought);
+	}
+
+	/// What a model may not be is refused as it is loaded, and what is taken out of it is said.
+	#[test]
+	fn a_model_past_a_tab_leaves_the_one_before() {
+		let mut model = model("refused");
+		model.load(&weigh::tests::recording()).unwrap();
+		assert!(model.warnings().iter().any(|warning| warning.contains("recorded terrain is not drawn in a browser")), "{:?}", model.warnings());
+		let named = |length: usize| format!("<string name=\"Name\">{}</string>", "N".repeat(length));
+		let long = file(&item("Model", &named(1 << 20), &item("Part", "", "").repeat(70)));
+		let deep = file(&(0..201).fold(String::new(), |inside, _| item("Model", "", &inside)));
+		for (bytes, why) in [(&b"PK\x03\x04"[..], "Roblox archive"), (&long, "written out in full"), (&deep, "nested more than 200 deep"), (b"<roblox", "")] {
+			let error = model.load(bytes).unwrap_err().to_string();
+			assert!(error.contains(why), "{error}");
+		}
+		assert!(model.warnings().iter().any(|warning| warning.contains("recorded terrain")), "the one before is gone");
+	}
+
+	/// A decal of a packed texture alone: the pack first, and then what it names.
+	#[test]
+	fn a_decals_pack_is_asked_for_and_then_its_maps() {
+		let mut model = model("decal-pack");
+		model.load(&file(&item("Part", "", &item("Decal", &content("TexturePackContent", 60), "")))).unwrap();
+		assert_eq!(ids(&model.wanted()), [60]);
+		let pack = "version 2.00\n<texturepack_version>2</texturepack_version><color>61</color><normal>62</normal>";
+		model.provide("rbxassetid://60", pack.into()).unwrap();
+		assert_eq!(ids(&model.wanted()), [61, 62]);
+		assert!(model.wanted().is_empty());
 	}
 
 	fn item(class: &str, properties: &str, children: &str) -> String {
@@ -291,9 +429,9 @@ mod tests {
 		let blocks: String = (1..=20).map(|id| String::from_utf8(block(id)).unwrap().replace("<roblox version=\"4\">", "").replace("</roblox>", "")).collect();
 		model.load(&file(&blocks)).unwrap();
 		assert_eq!(model.wanted().len(), 20);
-		// a header alone, for 16384 x 16384 texels
+		// a header alone, for 8192 x 8192 texels
 		let mut vast = png(8, [255, 0, 0]);
-		vast[16..24].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
+		vast[16..24].copy_from_slice(&[0, 0, 0x20, 0, 0, 0, 0x20, 0]);
 		let checksum = crc32(&vast[12..29]);
 		vast[29..33].copy_from_slice(&checksum.to_be_bytes());
 		let error = model.provide("rbxassetid://1", vast).unwrap_err().to_string();

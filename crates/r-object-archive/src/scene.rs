@@ -261,6 +261,39 @@ pub(crate) fn read_inst(payload: &[u8]) -> Result<(u32, Class)> {
 	Ok((id, Class { name, count }))
 }
 
+/// See [`super::declared_instances`].
+pub(crate) fn declared_instances(scene: &[u8], max_chunk: usize) -> Result<u64> {
+	let (list, _) = chunks(scene)?;
+	let word = |at: usize| u64::from(u32::from_le_bytes([scene[at], scene[at + 1], scene[at + 2], scene[at + 3]]));
+	// (after the magic and the version: classes, then instances)
+	let header = word(16).max(word(20));
+	let (mut classes, mut scratch) = (0, Vec::new());
+	for chunk in &list {
+		match &chunk.name {
+			b"INST" => classes += read_inst(data(scene, chunk, &mut scratch, max_chunk)?)?.1.count as u64,
+			// a version, a count, and two referents an instance
+			b"PRNT" => {
+				let mut parents = Reader::new(data(scene, chunk, &mut scratch, max_chunk)?);
+				parents.u8("a PRNT chunk")?;
+				let count = parents.u32("a PRNT chunk")? as usize;
+				if count > parents.remaining() / 8 {
+					return Err(invalid(format!("a PRNT chunk claims {count} instances")));
+				}
+			}
+			// a count of pairs of strings, each a length of its own
+			b"META" => {
+				let mut pairs = Reader::new(data(scene, chunk, &mut scratch, max_chunk)?);
+				let count = pairs.u32("a META chunk")? as usize;
+				if count > pairs.remaining() / 8 {
+					return Err(invalid(format!("a META chunk claims {count} values")));
+				}
+			}
+			_ => {}
+		}
+	}
+	Ok(header.max(classes))
+}
+
 /// A reference from a property value to an object of the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reference {
@@ -697,6 +730,31 @@ mod tests {
 		// every value's most significant byte comes first
 		assert_eq!(&bytes[..5], &[0, 0, 1, 255, 0]);
 		assert_eq!(read_interleaved(&bytes, 5), values);
+	}
+
+	/// The counts a parser makes room by are read without believing them.
+	#[test]
+	fn the_instances_a_scene_declares_are_the_most_any_count_says() {
+		let scene = |types: u32, instances: u32, chunks: &[(&[u8; 4], &[u8])]| {
+			let mut bytes = [MAGIC, &[0, 0], &types.to_le_bytes(), &instances.to_le_bytes(), &[0; 8]].concat();
+			for (name, payload) in chunks {
+				write_chunk(&mut bytes, name, payload).unwrap();
+			}
+			write_chunk(&mut bytes, b"END\0", b"</roblox>").unwrap();
+			bytes
+		};
+		let class = |id: u32, claims: u32, holds: usize| [&id.to_le_bytes()[..], &4u32.to_le_bytes(), b"Part", &[0], &claims.to_le_bytes(), &vec![0; holds * 4]].concat();
+		let declared = |bytes: &[u8]| declared_instances(bytes, 1 << 20);
+		let (three, two) = (class(0, 3, 3), class(1, 2, 2));
+		assert_eq!(declared(&scene(2, 1, &[(b"INST", &three), (b"INST", &two)])).unwrap(), 5);
+		assert_eq!(declared(&scene(0, 9, &[(b"INST", &three)])).unwrap(), 9);
+		assert_eq!(declared(&scene(u32::MAX, 0, &[])).unwrap(), u64::from(u32::MAX));
+		let parents = |claims: u32| [&[0][..], &claims.to_le_bytes(), &[0; 16]].concat();
+		assert_eq!(declared(&scene(1, 2, &[(b"PRNT", &parents(2))])).unwrap(), 2);
+		for (name, payload) in [(b"INST", class(0, 4, 3)), (b"PRNT", parents(3)), (b"META", vec![255; 12])] {
+			assert!(matches!(declared(&scene(0, 0, &[(name, &payload)])), Err(Error::Scene(_))), "{name:?}");
+		}
+		assert!(matches!(declared_instances(&scene(1, 9, &[(b"INST", &class(0, 9000, 9000))]), 1 << 10), Err(Error::Limit(_))));
 	}
 
 	#[test]
