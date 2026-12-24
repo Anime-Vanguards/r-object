@@ -142,6 +142,22 @@ pub struct BornWith {
 	/// Studs added to the particle's size, where the size its emitter draws changed since (Smoke.Size: "this property will not change the
 	/// size of existing particles").
 	pub size_add: f32,
+	pub launch: Launch,
+}
+
+/// Where and which way an emitter sends its particles out. One already out keeps to what it was at its birth: in a Roblox 0.751 client
+/// particles out for a second when each of these changes stay and move on as those of an emitter left alone (studio-automation
+/// ro-issues-1223/loose aside-frozen and aside-on, two takes; ShapeStyle is taken to go with them, the discs recorded for it look the same
+/// in both styles).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Launch {
+	pub spread_angle: Vec2,
+	pub emission_direction: u32,
+	pub shape: u32,
+	pub shape_in_out: u32,
+	pub shape_style: u32,
+	pub shape_partial: f32,
+	pub velocity_inheritance: f32,
 }
 
 /// A ParticleEmitter's Detail and Warp layers and AlphaErosion (Studio 0.749's beta "Particle Emitter Detail & Warp
@@ -281,7 +297,25 @@ impl ParticleEmitter {
 	/// What a particle emitted at `at`, by the recording's time, was emitted with.
 	pub fn born_with(&self, at: f32) -> BornWith {
 		let held = self.born_with.as_deref().and_then(|changes| changes[..changes.partition_point(|(from, _)| *from <= at + 1e-6)].last());
-		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0 }, |(_, with)| *with)
+		held.map_or(BornWith { lifetime: self.lifetime, speed: self.speed, rotation: self.rotation, rot_speed: self.rot_speed, size_add: 0.0, launch: self.launch() }, |(_, with)| *with)
+	}
+
+	/// Where and which way it sends its particles out now.
+	pub fn launch(&self) -> Launch {
+		Launch {
+			spread_angle: self.spread_angle,
+			emission_direction: self.emission_direction,
+			shape: self.shape,
+			shape_in_out: self.shape_in_out,
+			shape_style: self.shape_style,
+			shape_partial: self.shape_partial,
+			velocity_inheritance: self.velocity_inheritance,
+		}
+	}
+
+	/// The widest ShapePartial, either way from 0, any of its particles was emitted with.
+	pub fn widest_partial(&self) -> f32 {
+		self.born_with.as_deref().unwrap_or_default().iter().map(|(_, with)| with.launch.shape_partial).chain([self.shape_partial]).fold(0.0, |most, partial| most.max(partial.abs()))
 	}
 
 	/// The most studs per second any of its particles was emitted at, before a script changed its Speed as after.

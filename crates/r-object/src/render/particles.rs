@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 use super::camera::Camera;
 use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 use super::resources::TextureUse;
-use crate::scene::particles::{BornWith, ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
+use crate::scene::particles::{BornWith, Launch, ParticleEmitter, color_at, cylinder_beyond, number_at, number_integral};
 use crate::scene::Scene;
 
 const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -454,10 +454,11 @@ fn sphere_point(partial: f32, direction: u32, half: Vec3, surface: bool, rng: &m
 }
 
 /// Where a particle starts (emitter space) and the direction it leaves in, before the spread.
-fn spawn(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
-	let normal = NORMALS[emitter.emission_direction.min(5) as usize];
+/// `launch` is how the emitter sends it out.
+fn spawn(emitter: &ParticleEmitter, launch: &Launch, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
+	let normal = NORMALS[launch.emission_direction.min(5) as usize];
 	let half = size * 0.5;
-	let sign = match emitter.shape_in_out {
+	let sign = match launch.shape_in_out {
 		1 => -1.0,
 		2 if rng.unit() < 0.5 => -1.0,
 		_ => 1.0,
@@ -468,13 +469,13 @@ fn spawn(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
 	if point {
 		return (Vec3::ZERO, normal * sign);
 	}
-	let surface = emitter.shape_style == 1;
-	match emitter.shape {
+	let surface = launch.shape_style == 1;
+	match launch.shape {
 		// Sphere: a point on the client's polygon ball ([`sphere_point`]), the Volume style's pulled
 		// towards the centre; its particles leave along the radius through it (particle-shape-ellipse
 		// leaving-sphere: a 2 x 1 x 8 part's ball sends them mostly along its 8-stud axis)
 		1 => {
-			let (point, radius) = sphere_point(emitter.shape_partial, emitter.emission_direction, half, surface, rng);
+			let (point, radius) = sphere_point(launch.shape_partial, launch.emission_direction, half, surface, rng);
 			(point * radius, point.normalize_or(normal) * sign)
 		}
 		// Cylinder: along its frame's X axis through the part, round across it, emitting away from the
@@ -486,8 +487,8 @@ fn spawn(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
 		// a 2 x 1 x 8 part's Cylinder at 10 studs a second for 0.5 s spreads 6.49 / 1.98 studs along
 		// its 8 / 1-stud sides in Studio, 6.55 / 1.87 so, 5.47 / 3.77 by the round's own angle)
 		2 => {
-			let [axis, across, other] = SHAPE_FRAMES[emitter.emission_direction.min(5) as usize];
-			let (along, scale) = taper(emitter.shape_partial, surface, rng.unit());
+			let [axis, across, other] = SHAPE_FRAMES[launch.emission_direction.min(5) as usize];
+			let (along, scale) = taper(launch.shape_partial, surface, rng.unit());
 			let along = along * 2.0 - 1.0;
 			let radius = scale.abs() * if surface { 1.0 } else { rng.unit().sqrt() };
 			let angle = rng.unit() * std::f32::consts::TAU;
@@ -501,8 +502,8 @@ fn spawn(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
 		// area (particle-shape-partial: 1 a full disc, 0 and 2 the rim, 0.5 a ring from half the
 		// radius, -0.5 one from the radius out to 1.5 times it)
 		3 => {
-			let [first, across, second] = SHAPE_FRAMES[emitter.emission_direction.min(5) as usize];
-			let inner = (1.0 - emitter.shape_partial).powi(2);
+			let [first, across, second] = SHAPE_FRAMES[launch.emission_direction.min(5) as usize];
+			let inner = (1.0 - launch.shape_partial).powi(2);
 			let radius = (inner + (1.0 - inner) * rng.unit()).sqrt();
 			let angle = rng.unit() * std::f32::consts::TAU;
 			let height = if surface { 1.0 } else { rng.unit() * 2.0 - 1.0 };
@@ -514,7 +515,7 @@ fn spawn(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
 		_ => {
 			let mut point = Vec3::new(rng.unit(), rng.unit(), rng.unit()) * 2.0 - 1.0;
 			if surface {
-				let axis = emitter.emission_direction.min(5) as usize % 3;
+				let axis = launch.emission_direction.min(5) as usize % 3;
 				point[axis] = normal[axis];
 			}
 			(point * half, normal * sign)
@@ -1000,8 +1001,9 @@ fn turned(emitter: &ParticleEmitter, rotation: f32, rot_speed: f32, lifetime: f3
 }
 
 /// The velocity a particle takes over from the part it left; one that moves with the part takes none.
-fn inherited(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> Vec3 {
-	if emitter.locked_to_part || emitter.velocity_inheritance == 0.0 { Vec3::ZERO } else { birth.velocity * emitter.velocity_inheritance }
+pub(super) fn inherited(emitter: &ParticleEmitter, birth: &crate::scene::playback::Birth) -> Vec3 {
+	let share = emitter.born_with(birth.at).launch.velocity_inheritance;
+	if emitter.locked_to_part || share == 0.0 { Vec3::ZERO } else { birth.velocity * share }
 }
 
 /// Birth-time invariant draws and transforms for one living particle (`Birth`), eliminating
@@ -1061,8 +1063,8 @@ impl CachedBirth {
 			};
 		}
 		let speed = rng.range(with.speed);
-		let (local, direction) = spawn(emitter, birth.size, &mut rng);
-		let direction = spread(direction, emitter.spread_angle, &mut rng);
+		let (local, direction) = spawn(emitter, &with.launch, birth.size, &mut rng);
+		let direction = spread(direction, with.launch.spread_angle, &mut rng);
 		let rotation = birth.cframe.matrix3;
 		let start = Vec3::from(birth.cframe.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
 		let init_vel = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited(emitter, birth);
@@ -1446,8 +1448,8 @@ fn particle_with(emitter: &ParticleEmitter, sim: &EmitterSim, sample: SpawnSampl
 		return None;
 	}
 	let speed = rng.range(with.speed);
-	let (local, direction) = spawn(emitter, size, rng);
-	let direction = spread(direction, emitter.spread_angle, rng);
+	let (local, direction) = spawn(emitter, &with.launch, size, rng);
+	let direction = spread(direction, with.launch.spread_angle, rng);
 	let rotation = frame.matrix3;
 	let start = Vec3::from(frame.translation) + Vec3::from(rotation * glam::Vec3A::from(local));
 	let velocity = Vec3::from(rotation * glam::Vec3A::from(direction)).normalize_or_zero() * speed + inherited;
@@ -3201,15 +3203,20 @@ mod tests {
 			let half = side * 0.5;
 			let (mut below, mut above) = (false, false);
 			for _ in 0..200 {
-				let (face, _) = spawn(&surface, size, &mut rng);
+				let (face, _) = spawn(&surface, &surface.launch(), size, &mut rng);
 				assert_eq!(face.y, half, "surface of {side}: {face}");
-				let (inside, _) = spawn(&volume, size, &mut rng);
+				let (inside, _) = spawn(&volume, &volume.launch(), size, &mut rng);
 				assert!(inside.y.abs() <= half, "volume of {side}: {inside}");
 				below |= inside.y < 0.0;
 				above |= inside.y > 0.0;
 			}
 			assert!(below && above, "volume of {side} should span both sides of the centre");
 		}
+	}
+
+	/// [`spawn`] from the emitter as it is.
+	fn leave(emitter: &ParticleEmitter, size: Vec3, rng: &mut Rng) -> (Vec3, Vec3) {
+		spawn(emitter, &emitter.launch(), size, rng)
 	}
 
 	#[test]
@@ -3220,14 +3227,14 @@ mod tests {
 		// a cone (ShapePartial 0) emitting Right runs along the part's Z axis, its tip at +Z
 		let cone = part(2, 0.0, 0);
 		for _ in 0..200 {
-			let (point, _) = spawn(&cone, size, &mut rng);
+			let (point, _) = spawn(&cone, &cone.launch(), size, &mut rng);
 			let radius = glam::Vec2::new(point.x, point.y).length();
 			assert!(radius <= (2.0 - point.z) * 0.5 + 1e-4, "{point}");
 		}
 		// a Disc at ShapePartial -0.5 emitting Top lies across Y, from the radius out to 1.5 times it
 		let ring = part(3, -0.5, 1);
 		for _ in 0..200 {
-			let (point, direction) = spawn(&ring, size, &mut rng);
+			let (point, direction) = spawn(&ring, &ring.launch(), size, &mut rng);
 			let radius = glam::Vec2::new(point.x, point.z).length();
 			assert!((2.0 - 1e-3..=3.0 + 1e-3).contains(&radius), "{point}");
 			assert_eq!(direction, Vec3::Y);
@@ -3259,14 +3266,14 @@ mod tests {
 		assert_eq!(part(1, 5.0, 1).spawn_spill(size), 0.0);
 		let spill = part(2, 5.0, 1).spawn_spill(size);
 		assert!((spill - (20.21f32.hypot(9.736) - size.length() * 0.5)).abs() < 0.05, "{spill}");
-		let reach = (0..2000).map(|_| spawn(&part(2, 5.0, 1), size, &mut rng).0.length()).fold(0.0, f32::max);
+		let reach = (0..2000).map(|_| leave(&part(2, 5.0, 1), size, &mut rng).0.length()).fold(0.0, f32::max);
 		assert!(reach <= size.length() * 0.5 + spill + 1e-3 && reach > size.length() * 0.5 + spill - 1.0, "{reach}");
 		// across a flat part a Cylinder's particles leave along the stretched radius, mostly along its
 		// wide side (a 2 x 1 x 8 part from Top: 92 % of them nearer Z than Y)
 		let flat = part(2, 1.0, 1);
 		let along_wide = (0..400)
 			.filter(|_| {
-				let (_, direction) = spawn(&flat, Vec3::new(2.0, 1.0, 8.0), &mut rng);
+				let (_, direction) = spawn(&flat, &flat.launch(), Vec3::new(2.0, 1.0, 8.0), &mut rng);
 				direction.z.abs() > direction.y.abs()
 			})
 			.count();
@@ -3282,7 +3289,7 @@ mod tests {
 		// emission direction (Front: the part's -Z), leaving along the radius
 		let (mut on_ring, mut nearest) = (0, 1.0f32);
 		for _ in 0..4000 {
-			let (point, direction) = spawn(&ball(1, 1.0, 5), Vec3::splat(2.0), &mut rng);
+			let (point, direction) = leave(&ball(1, 1.0, 5), Vec3::splat(2.0), &mut rng);
 			assert!((0.9725..=1.0 + 1e-5).contains(&point.length()), "{point}");
 			assert!((direction - point.normalize()).length() < 1e-5);
 			on_ring += rings.iter().any(|&ring| (-point.z - ring).abs() < 1e-5) as u32;
@@ -3292,14 +3299,14 @@ mod tests {
 		assert!(nearest < 0.98, "{nearest}");
 		// the Volume style: 1 - (1 - u)³ of the way out, the client's quantiles 0.136 / 0.261 / 0.466 / 0.86 /
 		// 0.988 of the radius at 0.05 / 0.1 / 0.2 / 0.5 / 0.9 (an even ball's 0.37 / 0.46 / 0.58 / 0.79 / 0.97)
-		let mut radii: Vec<f32> = (0..8000).map(|_| spawn(&ball(0, 1.0, 1), Vec3::splat(2.0), &mut rng).0.length()).collect();
+		let mut radii: Vec<f32> = (0..8000).map(|_| leave(&ball(0, 1.0, 1), Vec3::splat(2.0), &mut rng).0.length()).collect();
 		radii.sort_by(f32::total_cmp);
 		for (share, client) in [(0.05, 0.136), (0.1, 0.261), (0.2, 0.466), (0.5, 0.86), (0.9, 0.988)] {
 			let r_object = radii[(share * radii.len() as f32) as usize];
 			assert!((r_object - client).abs() < 0.03, "{share}: {r_object} against {client}");
 		}
 		// ShapePartial 0.5: the upper dome with its rings 6 degrees apart, none on its rim
-		let half: Vec<Vec3> = (0..4000).map(|_| spawn(&ball(1, 0.5, 1), Vec3::splat(2.0), &mut rng).0).collect();
+		let half: Vec<Vec3> = (0..4000).map(|_| leave(&ball(1, 0.5, 1), Vec3::splat(2.0), &mut rng).0).collect();
 		assert!(half.iter().all(|point| point.y > 1e-4), "{:?}", half.iter().map(|point| point.y).fold(1.0, f32::min));
 		let eighth = (48.0f32).to_radians().cos();
 		let on_eighth = half.iter().filter(|point| (point.y - eighth).abs() < 1e-5).count();
@@ -3307,7 +3314,7 @@ mod tests {
 		// a flat part's ball is drawn by its faces' area there: a 40 x 20 x 10 part's crowds its broad
 		// faces (the client: |z| over the radius 0.63 at the median, an even spread's 0.5)
 		let size = Vec3::new(40.0, 20.0, 10.0);
-		let mut across: Vec<f32> = (0..4000).map(|_| (spawn(&ball(1, 1.0, 1), size, &mut rng).0 / (size * 0.5)).normalize().z.abs()).collect();
+		let mut across: Vec<f32> = (0..4000).map(|_| (leave(&ball(1, 1.0, 1), size, &mut rng).0 / (size * 0.5)).normalize().z.abs()).collect();
 		across.sort_by(f32::total_cmp);
 		assert!((0.58..0.68).contains(&across[2000]), "{}", across[2000]);
 	}

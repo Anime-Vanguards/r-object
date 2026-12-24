@@ -4968,8 +4968,8 @@ impl Resolved<'_> {
 		if emitter.mount.is_none() && self.channel(referent, "Lifetime").is_some() { crate::render::particles::LONGEST_LIFE } else { emitter.lifetime.0.max(emitter.lifetime.1) }
 	}
 
-	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation or RotSpeed changed while any still out
-	/// was: these go for "newly emitted particles" only. By the recording's time: the emitter's clock stands still out of the view and at
+	/// What the particles of `emitter` were emitted with, where Lifetime, Speed, Rotation, RotSpeed or what [`Launch`] holds changed while
+	/// any still out was: these go for "newly emitted particles" only. By the recording's time: the emitter's clock stands still out of the view and at
 	/// TimeScale 0, where what it was set to before a particle and after it would share one moment.
 	fn born_with(&self, document: &Document, emitter: &super::particles::ParticleEmitter) -> Option<std::sync::Arc<[(f32, super::particles::BornWith)]>> {
 		let referent = emitter.referent?;
@@ -4978,9 +4978,10 @@ impl Resolved<'_> {
 		if emitter.mount.is_some() && !smoke {
 			return None;
 		}
-		let names = if smoke { ["", "", "", "", "Size"] } else { ["Lifetime", "Speed", "Rotation", "RotSpeed", ""] };
-		let channels = names.map(|name| if name.is_empty() { None } else { self.channel(referent, name) });
-		if channels.iter().all(Option::is_none) {
+		const NAMES: [&str; 11] = ["Lifetime", "Speed", "Rotation", "RotSpeed", "SpreadAngle", "EmissionDirection", "Shape", "ShapeInOut", "ShapeStyle", "ShapePartial", "VelocityInheritance"];
+		let size = if smoke { self.channel(referent, "Size") } else { None };
+		let channels = NAMES.map(|name| if smoke { None } else { self.channel(referent, name) });
+		if size.is_none() && channels.iter().all(Option::is_none) {
 			return None;
 		}
 		// (a burst's births stay when they are gone)
@@ -4988,7 +4989,7 @@ impl Resolved<'_> {
 		let oldest = emitter.births.as_ref()?.iter().filter(out).map(|birth| birth.at).reduce(f32::min)?;
 		// the moments any of them may have changed: a set's own, and each frame of a tween
 		let mut moments = vec![f32::NEG_INFINITY];
-		for channel in channels.iter().flatten() {
+		for channel in channels.iter().flatten().chain(&size) {
 			for (index, (at, state)) in channel.states.iter().enumerate().filter(|(_, (at, _))| *at <= self.time + 1e-6) {
 				moments.push(*at);
 				if matches!(state, ChannelState::Tween { .. }) {
@@ -5002,8 +5003,8 @@ impl Resolved<'_> {
 		}
 		moments.sort_by(f32::total_cmp);
 		moments.dedup();
-		let range = |index: usize, t: f32, now: (f32, f32)| -> (f32, f32) {
-			let Some(channel) = channels[index] else { return now };
+		let pair = |channel: Option<&Channel>, t: f32, now: (f32, f32)| -> (f32, f32) {
+			let Some(channel) = channel else { return now };
 			let value = if t.is_finite() { channel.at(t) } else { None };
 			let number = |value: &serde_json::Value| value.as_f64().map(|value| value as f32);
 			match value.as_ref().or(channel.initial.as_ref()) {
@@ -5012,14 +5013,26 @@ impl Resolved<'_> {
 				None => now,
 			}
 		};
-		let smoke_start = |t: f32| super::legacy::smoke_start(range(4, t, (1.0, 1.0)).0.clamp(0.1, 100.0));
+		let range = |index: usize, t: f32, now: (f32, f32)| pair(channels[index], t, now);
+		let number = |index: usize, t: f32, now: f32| range(index, t, (now, now)).0;
+		let item = |index: usize, t: f32, now: u32| number(index, t, now as f32).max(0.0) as u32;
+		let launch = |t: f32| super::particles::Launch {
+			spread_angle: glam::Vec2::from(range(4, t, emitter.spread_angle.into())),
+			emission_direction: item(5, t, emitter.emission_direction),
+			shape: item(6, t, emitter.shape),
+			shape_in_out: item(7, t, emitter.shape_in_out),
+			shape_style: item(8, t, emitter.shape_style),
+			shape_partial: number(9, t, emitter.shape_partial),
+			velocity_inheritance: number(10, t, emitter.velocity_inheritance),
+		};
+		let smoke_start = |t: f32| super::legacy::smoke_start(pair(size, t, (1.0, 1.0)).0.clamp(0.1, 100.0));
 		let now = smoke_start(self.time);
 		let mut changes: Vec<(f32, super::particles::BornWith)> = Vec::new();
 		// from what the oldest particle out was emitted with on
 		let first = moments.partition_point(|t| *t <= oldest + 1e-6).max(1) - 1;
 		for &t in &moments[first..] {
 			let size_add = if smoke { smoke_start(t) - now } else { 0.0 };
-			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed), size_add };
+			let with = super::particles::BornWith { lifetime: range(0, t, emitter.lifetime), speed: range(1, t, emitter.speed), rotation: range(2, t, emitter.rotation), rot_speed: range(3, t, emitter.rot_speed), size_add, launch: launch(t) };
 			if changes.last().is_none_or(|(_, last)| *last != with) {
 				changes.push((t, with));
 			}
@@ -6987,6 +7000,61 @@ mod tests {
 			}
 		}
 		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// studio-automation ro-issues-1223/loose aside-frozen and aside-on, Roblox 0.751: particles already out when their emitter's
+	/// EmissionDirection, SpreadAngle, Shape, ShapePartial, ShapeInOut or VelocityInheritance changes stay and move on as those of an emitter
+	/// left alone (ShapeStyle is taken to go with them: not measured); those emitted after it go by the new value.
+	#[test]
+	fn particles_out_keep_the_way_they_were_sent_out() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, NumberRange, Vector2};
+		let changes: [(&str, rbx_dom_weak::types::Variant, serde_json::Value); 7] = [
+			("EmissionDirection", Enum::from_u32(1).into(), serde_json::json!(0)),
+			("SpreadAngle", Vector2::new(0.0, 0.0).into(), serde_json::json!([60.0, 60.0])),
+			("Shape", Enum::from_u32(0).into(), serde_json::json!(1)),
+			("ShapeStyle", Enum::from_u32(0).into(), serde_json::json!(1)),
+			("ShapePartial", 1.0f32.into(), serde_json::json!(0.0)),
+			("ShapeInOut", Enum::from_u32(0).into(), serde_json::json!(1)),
+			("VelocityInheritance", 1.0f32.into(), serde_json::json!(0.0)),
+		];
+		for (property, before, after) in changes {
+			let drawn = |changed: Option<f32>| {
+				let mut model = ModelBuilder::new("Fx");
+				let arm = model.part(&PartSpec { name: "Arm".into(), size: Vec3::splat(4.0), ..PartSpec::default() });
+				// (ShapePartial shows on a Disc)
+				let shape = Enum::from_u32(if property == "ShapePartial" { 3 } else { 0 });
+				let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Enabled", false).with_property("Shape", shape);
+				let jet = jet.with_property("Lifetime", NumberRange::new(4.0, 4.0)).with_property("Speed", NumberRange::new(5.0, 5.0)).with_property("SpreadAngle", Vector2::new(0.0, 0.0));
+				model.child(arm, jet.with_property(property, before.clone()));
+				let mut document = model.into_document();
+				let action = |at: f32| Action { at, target: "Fx.Arm.Jet".into(), ..Default::default() };
+				let mut actions = vec![Action { emit: Some(Emit::Count(20)), ..action(0.25) }, Action { emit: Some(Emit::Count(20)), ..action(0.75) }];
+				actions.extend(changed.map(|at| Action { set: [(property.to_string(), after.clone())].into(), ..action(at) }));
+				actions.sort_by(|a, b| a.at.total_cmp(&b.at));
+				// physics carries the part along X while it emits: one moved by its CFrame lends its particles no velocity
+				let place = |at: f32| MotionKey { at, cframe: transform_cframe(&Affine3A::from_translation(Vec3::X * 12.0 * at)).to_vec(), easing: None, direction: None };
+				let motion = vec![Motion { target: "Fx.Arm".into(), keys: vec![place(0.0), place(1.0)], physics_from: Some(0.0), ..Default::default() }];
+				let playback = Playback { time: 1.0, actions, motion, ..Default::default() };
+				let resolved = playback.resolve(&document).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let mut scene = crate::scene::extract::extract(&document);
+				resolved.apply_history(&document, &mut scene);
+				undo.restore(&mut document);
+				let mut out: Vec<(f32, Vec3, Vec3)> = crate::render::particles::simulate(&scene.particles[0]).iter().map(|particle| (particle.age, particle.position, particle.velocity)).collect();
+				out.sort_by(|a, b| b.0.total_cmp(&a.0));
+				assert_eq!(out.len(), 40, "{property}");
+				(out.split_off(20), out)
+			};
+			let same = |a: &[(f32, Vec3, Vec3)], b: &[(f32, Vec3, Vec3)]| a.iter().zip(b).all(|(a, b)| (a.1 - b.1).length() < 1e-3 && (a.2 - b.2).length() < 1e-3);
+			let (kept_after, kept) = drawn(None);
+			let (born_after, _) = drawn(Some(0.0));
+			let (after, out) = drawn(Some(0.5));
+			assert!(same(&out, &kept), "{property}: those out move on as they were");
+			assert!(same(&after, &born_after), "{property}: those emitted after it go by the new value");
+			assert!(!same(&kept_after, &born_after), "{property}: the new value shows");
+		}
 	}
 
 	/// ParticleEmitter.Speed: "changing Speed does not affect active particles and they retain whatever speed they already have", also

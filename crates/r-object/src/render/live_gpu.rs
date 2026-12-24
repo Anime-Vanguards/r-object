@@ -1228,6 +1228,7 @@ fn emitter_strictly_outside_frustums(emitter: &crate::scene::particles::Particle
 	let mut max_pos = Vec3A::splat(f32::NEG_INFINITY);
 	let mut max_size_sq = 0.0f32;
 	let mut max_age = 0.0f32;
+	let mut max_inherited = 0.0f32;
 	let mut last_bm: Option<glam::Mat3A> = None;
 	let mut last_fm: Option<glam::Mat3A> = None;
 	let mut last_origin: Option<Vec3A> = None;
@@ -1240,6 +1241,7 @@ fn emitter_strictly_outside_frustums(emitter: &crate::scene::particles::Particle
 		if age > max_age {
 			max_age = age;
 		}
+		max_inherited = max_inherited.max(super::particles::inherited(emitter, birth).length());
 		let bm = birth.cframe.matrix3;
 		if !last_bm.is_some_and(|prev| mat3a_bits_eq(prev, bm)) {
 			if !bm.is_finite() || !mat3a_near_orthonormal(bm) {
@@ -1278,10 +1280,10 @@ fn emitter_strictly_outside_frustums(emitter: &crate::scene::particles::Particle
 	}
 	let max_half = max_size_sq.sqrt() * 0.5;
 	let max_age = max_age.min(20.0);
-	let max_speed = emitter.fastest();
+	let max_speed = emitter.fastest() + max_inherited;
 	let wind = emitter.wind.length();
 	let accel = emitter.acceleration.length();
-	let shape_scale = (1.0 + emitter.shape_partial.abs()).max(1.5);
+	let shape_scale = (1.0 + emitter.widest_partial()).max(1.5);
 	let quad_pad = max_size * 2.0f32.powf(max_squash) * 2.5 + emitter.z_offset.abs();
 	let dt = max_age.max(1.0 / 60.0);
 	let travel = (max_speed + wind) * dt + 0.5 * accel * max_age * max_age;
@@ -2613,6 +2615,21 @@ mod tests {
 		};
 		assert!(!outside(60.0, 0.0), "it stands in the middle of the view");
 		assert!(outside(0.0, 0.0), "one that never left is outside");
+		// the velocity it takes over from the part it leaves (VelocityInheritance) carries it there as well
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), cframe: Affine3A::from_translation(Vec3::X * -60.0), ..PartSpec::default() });
+		let jet = InstanceBuilder::new("ParticleEmitter").with_property("Rate", 1.0f32).with_property("Lifetime", NumberRange::new(4.0, 4.0));
+		model.child(arm, jet.with_property("Speed", NumberRange::new(0.0, 0.0)).with_property("VelocityInheritance", 1.0f32));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let emitter = &mut scene.particles[0];
+		let (cframe, size) = (emitter.cframe, emitter.size);
+		let birth = |velocity: Vec3| crate::scene::playback::Birth { at: 0.0, born: 0.0, spawned: 0.0, cframe, velocity, stream: 0, index: 0, size, follow: None };
+		let (still, thrown) = (birth(Vec3::ZERO), birth(Vec3::X * 60.0));
+		emitter.clocks = (1.0, 1.0);
+		for (birth, outside) in [(still, true), (thrown, false)] {
+			emitter.births = Some(Arc::new([birth].into()));
+			assert_eq!(emitter_strictly_outside_frustums(emitter, &frustums), outside);
+		}
 	}
 
 	#[test]
