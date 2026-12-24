@@ -351,7 +351,8 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 ///   the soft fringe outside the rim. (Recorded, they also lie up to 0.2 studs apart across the screen, which is not drawn.)
 /// - Two systems of rings (forcefield_vortex_main), 3.3 alive in each: 8 and 7 studs wide, 5 and 4 tall, their texture turning in the
 ///   upright quad; white ones above the middle and pink ones under it (1 : 0.70 : 0.72).
-/// - Warm stars rising 4.25 to 4.75 studs a second out of the middle, seen to 6 studs up, 0.28 studs across.
+/// - Warm stars rising 4.25 to 4.75 studs a second out of the middle, seen to 6 studs up, 0.28 studs across (their sprite read at the
+///   coarser level a graphics card picks: 0.020 off, read whole 0.030).
 ///
 /// Their colours: FORCEFIELD_COLORS.
 fn forcefield_systems() -> Vec<System> {
@@ -387,8 +388,8 @@ fn forcefield_systems() -> Vec<System> {
 		spread: 14.0,
 		size: vec![(0.0, 0.14), (1.0, 0.14)],
 		transparency: vec![(0.0, 0.0), (0.8, 0.0), (1.0, 1.0)],
-		brightness: 3.1,
-		light_emission: 0.87,
+		brightness: 4.966,
+		light_emission: 0.83,
 		linear: false,
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
