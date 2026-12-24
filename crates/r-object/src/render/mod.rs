@@ -1036,7 +1036,8 @@ const SUN_AXIS_TURN: f32 = 0.7;
 /// the floor and shadow edges (Studio Edit takes of 230 of them match the recordings within 2/255 on 97.9 % of
 /// the pixels where r-object differs), 0.20 draws 1.7 % fewer pixels past the board's floor than 0.22,
 /// and 2.8 % fewer with a leak of 0.45 studs in the first cascade (0.39 now); the 150 matching scenes held as a guard still match. With the first
-/// cascade's blur as SUN_BLUR has it, the penumbras of fifteen scenes put the cut at 0.199.
+/// cascade's blur as measured, the penumbras of fifteen scenes put the cut at 0.199, and plates 6 studs over a floor (studio-automation
+/// obj-board/side/shadow-probe) at 0.200 to 0.202.
 const SUN_DARKEN: f32 = 0.20;
 
 /// `R_OBJECT_TUNE_SUN_SHADOWS` replaces quality 21's splits, texels and the darkening, for fits:
@@ -1062,30 +1063,28 @@ fn tuned_sun_shadows() -> &'static (SunShadowQuality<'static>, f32) {
 	})
 }
 
-/// A cascade's blur ([`SunCascade::kernel`]), 3-texel averages one after another: its variance in texels² with a hard light,
-/// what ShadowSoftness 1 adds in texels² and in studs², and the most it reaches (from a softness of 0.64 at 5/48 of a stud).
-/// Measured in the first map on the scene board's recordings (Studio 0.751, quality 21) by drawing the client's map (SUN_SQUARE)
-/// and fitting the blur to the penumbra it leaves on the floor, together with SUN_DARKEN and the shader's SUN_FIRST_BIAS. At
-/// ShadowSoftness 0.2 the fields of view 50 (fifteen scenes), 55 (six), 60 and 70 (one each) take 3.8, 3.3, 3.0 and 2.5, with
-/// texels of 0.104, 0.115, 0.127 and 0.154 studs; at 55, ShadowSoftness 0, 0.03, 0.06, 0.61 and 1 take 0.3, 0.9, 1.3, 9.7 and 11.5.
-/// The poles' shadows in the second and third maps (leaks/cascade-poles-*), drawn with texels 2.4 % larger than now, asked for 1.0 times the
-/// variance this gives them, 3.2 and 1.7 at ShadowSoftness 0.2 and 0.33 at 0; 0.85 and 1.15 times were both further off.
-///
-/// The last two are how much of that variance the map's rows and its columns take. A soft edge on the scene board's floors is
-/// wider or narrower by the way it runs: of 34 scenes (field of view 50, Studio 0.752) the edges across the map's rows want
-/// 1.036 +- 0.004 of it and those across its columns 0.984 +- 0.003, with the map's axes as SUN_AXIS_TURN has them (0.004 +- 0.004
-/// aslant to them; with X up 0.017 +- 0.002, with Y up 0.019 +- 0.004). Not measured at another field of view, softness or map.
-const SUN_BLUR: [f32; 6] = [1.0 / 3.0, 5.1, 0.131, 11.3, 1.036, 0.984];
-/// A blur's weights under this share of its middle one are left out.
-const SUN_LEAST_WEIGHT: f32 = 0.002;
+/// How far a map's blur goes ([`SunCascade::kernel`]): a blur [`SUN_BLUR_WIDTH`] wide has one step a texel, to the nearest whole one and at most this
+/// many. One of n steps has the weights of row 2n of Pascal's triangle (n = 1 is 1 2 1), cut off past SUN_BLUR_REACH; under two steps it is SUN_BLUR_HARD.
+/// Read from poles' shadows in the sun alone, one height of the camera for each of the four maps (studio-automation 3d-light/lane-sun-map-*,
+/// Studio 0.751, quality 21), over texels of 0.104, 0.111, 0.26 and 0.557 studs: with every weight left free, 24 pictures at softnesses from 0 to 1 come
+/// out as n = 2, 3, 4, 5, 6, 7, 8, 10, 14, 16, 17 and 24 to 0.3 % of the light, some of them the same in two or three maps, none between two rows, and n = 12 as
+/// this said it would before it was recorded. In the last map ShadowSoftness 0.2 draws the same picture as 0, to the bit.
+const SUN_BLUR_MOST: f32 = 24.0;
+/// The weights of a blur of fewer than two steps, at a texel and beside it: 4/6 and 1/6, within 0.0005.
+const SUN_BLUR_HARD: [f32; 2] = [4.0, 1.0];
+/// How far a blur of n steps reaches along a map's rows, in its sigmas √(n / 2): to the nearest whole texel and at most so many. Along the columns it
+/// goes as far or, where that is odd, a texel less. The last bits of the client's moments (SUN_WARP) tell these reaches from their neighbours at n = 2, 3, 4,
+/// 5, 7, 8, 10, 12, 16, 17 and 24.
+const SUN_BLUR_REACH: f32 = 2.46;
+const SUN_BLUR_TAPS: usize = 8;
 
-/// `R_OBJECT_TUNE_SUN_BLUR` replaces SUN_BLUR, for fits: its six numbers with commas between them.
-fn tuned_sun_blur() -> [f32; 6] {
-	static TUNED: std::sync::OnceLock<[f32; 6]> = std::sync::OnceLock::new();
+/// `R_OBJECT_TUNE_SUN_BLUR` replaces SUN_BLUR_WIDTH and SUN_BLUR_MOST in the blur, for fits: three numbers with commas between them.
+fn tuned_sun_blur() -> [f32; 3] {
+	static TUNED: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
 	*TUNED.get_or_init(|| {
-		let Ok(text) = std::env::var("R_OBJECT_TUNE_SUN_BLUR") else { return SUN_BLUR };
+		let Ok(text) = std::env::var("R_OBJECT_TUNE_SUN_BLUR") else { return [SUN_BLUR_WIDTH.0, SUN_BLUR_WIDTH.1, SUN_BLUR_MOST] };
 		let numbers: Vec<f32> = text.split(',').filter_map(|number| number.trim().parse().ok()).collect();
-		numbers.try_into().unwrap_or_else(|_| panic!("R_OBJECT_TUNE_SUN_BLUR: hard light,texels,studs,most,rows,columns"))
+		numbers.try_into().unwrap_or_else(|_| panic!("R_OBJECT_TUNE_SUN_BLUR: studs at softness 0,studs more at 1,most steps"))
 	})
 }
 
@@ -1118,35 +1117,24 @@ impl SunCascade {
 	}
 
 	/// The blur's weights by the distance from its middle (texels), along the map's rows and along its columns, and how many texels
-	/// on a side show in either. `texel` in studs.
+	/// on a side the rows' reach. `texel` in studs.
 	fn kernel(texel: f32, softness: f32) -> ([[f32; 16]; 2], u32) {
-		let [hard, texels, studs, most, rows, columns] = tuned_sun_blur();
-		let variance = (hard + softness.max(0.0) * (texels + studs / (texel * texel))).min(most);
-		let weights = [rows, columns].map(|share| SunCascade::averages(variance * share));
-		let taps = |weights: &[f32; 16]| weights.iter().rposition(|weight| *weight >= SUN_LEAST_WEIGHT * weights[0]).unwrap_or(0);
-		(weights, taps(&weights[0]).max(taps(&weights[1])) as u32)
-	}
-
-	/// The weights of a blur of `variance` texels², by the distance from its middle: a row of 3-texel averages, one after another,
-	/// the last one weaker.
-	fn averages(variance: f32) -> [f32; 16] {
-		// (one average of 3 texels has a variance of 2/3)
-		let passes = 1.5 * variance;
-		let mut kernel = vec![1.0_f32];
-		let mut left = passes;
-		while left > 1.0e-3 {
-			let side = left.min(1.0) / 3.0;
-			let mut wider = vec![0.0_f32; kernel.len() + 2];
-			for (index, weight) in kernel.iter().enumerate() {
-				wider[index] += weight * side;
-				wider[index + 1] += weight * (1.0 - 2.0 * side);
-				wider[index + 2] += weight * side;
-			}
-			kernel = wider;
-			left -= 1.0;
+		let [hard, soft, most] = tuned_sun_blur();
+		let steps = ((hard + soft * softness.max(0.0)) / texel + 0.5).floor().min(most);
+		let mut weights = [[0.0; 16]; 2];
+		if steps < 2.0 {
+			weights.iter_mut().for_each(|weights| weights[..2].copy_from_slice(&SUN_BLUR_HARD));
+			return (weights, 1);
 		}
-		let middle = kernel.len() / 2;
-		std::array::from_fn(|offset| kernel.get(middle + offset).copied().unwrap_or(0.0))
+		let reach = ((SUN_BLUR_REACH * (0.5 * steps).sqrt()).round() as usize).min(SUN_BLUR_TAPS);
+		for (weights, reach) in weights.iter_mut().zip([reach, reach / 2 * 2]) {
+			// (row 2n of Pascal's triangle from its middle on, each number from the one before it)
+			weights[0] = 1.0;
+			for offset in 1..=reach {
+				weights[offset] = weights[offset - 1] * (steps - offset as f32 + 1.0) / (steps + offset as f32);
+			}
+		}
+		(weights, reach as u32)
 	}
 
 	/// How far past its sphere's middle its map holds depth, away from the sun (studs).

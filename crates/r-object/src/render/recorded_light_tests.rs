@@ -880,86 +880,155 @@ fn a_smooth_plastic_ball_indoors_mirrors_a_room_as_recorded() {
 	);
 }
 
-/// The shadows of poles 60, 150 and 330 studs under the camera end on the texels of the client's second, third and fourth sun
-/// shadow map (SUN_SHADOWS' splits, SUN_SQUARE), one of the three pole fields for each: with ShadowSoftness 0 an edge lies within
-/// 0.15 of a texel of the recorded one, where maps 1 to 3 % larger put most edges a third of a texel to a whole one off.
-/// (studio-automation 3d-light/lane-sun-map-2-hard, -3-hard and -4-hard: the sun alone, ClockTime 16.5. Each edge is where the
-/// floor half way along the shadow shows half the open floor's level.)
-#[test]
-fn far_shadows_end_on_the_texels_of_the_clients_maps() {
-	// a pole's place (x, z), its size (x, z), and its shadow's two edges across the shadow, from the pole's middle (studs)
-	type Pole = ([f32; 2], [f32; 2], [f32; 2]);
-	const SECOND: [Pole; 8] = [
-		([-21.938, -30.42], [0.629, 0.666], [-0.477, 0.415]),
-		([-21.671, -6.002], [0.607, 1.376], [-0.772, 0.678]),
-		([-21.883, 18.008], [0.587, 1.213], [-0.652, 0.686]),
-		([-6.597, -25.56], [0.634, 0.875], [-0.489, 0.514]),
-		([-7.034, -1.618], [0.429, 0.586], [-0.356, 0.313]),
-		([-7.007, 22.496], [0.639, 0.946], [-0.513, 0.490]),
-		([7.765, -25.586], [0.667, 1.122], [-0.657, 0.569]),
-		([8.118, -1.41], [0.77, 0.602], [-0.404, 0.371]),
-	];
-	const THIRD: [Pole; 8] = [
-		([-56.417, -93.344], [1.088, 1.166], [-0.798, 0.750]),
-		([-56.622, -24.278], [1.744, 1.802], [-1.205, 1.136]),
-		([-58.359, 46.392], [1.807, 3.263], [-1.943, 1.698]),
-		([-17.135, -75.734], [1.275, 2.072], [-1.298, 1.043]),
-		([-19.118, -5.887], [1.097, 3.696], [-1.966, 1.922]),
-		([-18.346, 66.163], [0.988, 2.454], [-1.353, 1.261]),
-		([20.203, -57.567], [1.301, 3.583], [-2.069, 1.819]),
-		([20.629, 14.318], [1.217, 2.44], [-1.455, 1.393]),
-	];
-	const FOURTH: [Pole; 8] = [
-		([-140.386, -195.178], [3.718, 8.79], [-5.066, 4.408]),
-		([-145.01, -39.313], [4.455, 7.452], [-4.519, 3.813]),
-		([-144.706, 117.046], [3.971, 8.163], [-4.686, 4.175]),
-		([-43.41, -167.977], [4.591, 9.056], [-4.976, 5.028]),
-		([-44.163, -10.389], [5.16, 8.49], [-4.946, 4.500]),
-		([-42.26, 142.911], [4.152, 2.423], [-2.083, 1.818]),
-		([50.206, -162.745], [4.619, 4.46], [-2.932, 2.613]),
-		([49.857, -8.444], [4.603, 3.485], [-2.627, 2.333]),
-	];
-	let views = Views::new();
-	let mut off = Vec::new();
-	// (the camera's height, the poles', the floor's side, the map's texel)
-	for (map, height, tall, floor, texel, poles) in [(2, 60.0f32, 5.0f32, 200.0f32, 0.1115f32, &SECOND), (3, 150.0, 13.0, 420.0, 0.2601, &THIRD), (4, 330.0, 32.5, 900.0, 0.5573, &FOURTH)] {
+/// A recorded pole: its place (x, z), its size (x, z), and its shadow's two edges across the shadow, from the pole's middle (studs), at
+/// ShadowSoftness 0.
+type Pole = ([f32; 2], [f32; 2], [f32; 2]);
+
+/// Eight of a field of poles under the sun alone (ClockTime 16.5), seen straight down from so high that their shadows lie in one of the sun's maps.
+struct PoleField {
+	map: usize,
+	/// The camera's height, the poles', the floor's side and the map's texel (studs)
+	height: f32,
+	tall: f32,
+	floor: f32,
+	texel: f32,
+	poles: [Pole; 8],
+}
+
+/// The fields in the client's second, third and fourth map (studio-automation 3d-light/lane-sun-map-2-hard, -3-hard and -4-hard). Each edge is
+/// where the floor half way along the shadow shows half the open floor's level.
+const POLE_FIELDS: [PoleField; 3] = [
+	PoleField {
+		map: 2,
+		height: 60.0,
+		tall: 5.0,
+		floor: 200.0,
+		texel: 0.1115,
+		poles: [
+			([-21.938, -30.42], [0.629, 0.666], [-0.477, 0.415]),
+			([-21.671, -6.002], [0.607, 1.376], [-0.772, 0.678]),
+			([-21.883, 18.008], [0.587, 1.213], [-0.652, 0.686]),
+			([-6.597, -25.56], [0.634, 0.875], [-0.489, 0.514]),
+			([-7.034, -1.618], [0.429, 0.586], [-0.356, 0.313]),
+			([-7.007, 22.496], [0.639, 0.946], [-0.513, 0.490]),
+			([7.765, -25.586], [0.667, 1.122], [-0.657, 0.569]),
+			([8.118, -1.41], [0.77, 0.602], [-0.404, 0.371]),
+		],
+	},
+	PoleField {
+		map: 3,
+		height: 150.0,
+		tall: 13.0,
+		floor: 420.0,
+		texel: 0.2601,
+		poles: [
+			([-56.417, -93.344], [1.088, 1.166], [-0.798, 0.750]),
+			([-56.622, -24.278], [1.744, 1.802], [-1.205, 1.136]),
+			([-58.359, 46.392], [1.807, 3.263], [-1.943, 1.698]),
+			([-17.135, -75.734], [1.275, 2.072], [-1.298, 1.043]),
+			([-19.118, -5.887], [1.097, 3.696], [-1.966, 1.922]),
+			([-18.346, 66.163], [0.988, 2.454], [-1.353, 1.261]),
+			([20.203, -57.567], [1.301, 3.583], [-2.069, 1.819]),
+			([20.629, 14.318], [1.217, 2.44], [-1.455, 1.393]),
+		],
+	},
+	PoleField {
+		map: 4,
+		height: 330.0,
+		tall: 32.5,
+		floor: 900.0,
+		texel: 0.5573,
+		poles: [
+			([-140.386, -195.178], [3.718, 8.79], [-5.066, 4.408]),
+			([-145.01, -39.313], [4.455, 7.452], [-4.519, 3.813]),
+			([-144.706, 117.046], [3.971, 8.163], [-4.686, 4.175]),
+			([-43.41, -167.977], [4.591, 9.056], [-4.976, 5.028]),
+			([-44.163, -10.389], [5.16, 8.49], [-4.946, 4.500]),
+			([-42.26, 142.911], [4.152, 2.423], [-2.083, 1.818]),
+			([50.206, -162.745], [4.619, 4.46], [-2.932, 2.613]),
+			([49.857, -8.444], [4.603, 3.485], [-2.627, 2.333]),
+		],
+	},
+];
+
+impl PoleField {
+	/// The field drawn with a ShadowSoftness: the level across the shadow of a pole, half way along it, so many studs from the pole's middle.
+	fn draw(&self, views: &Views, softness: f32) -> impl Fn(&Pole, f32) -> f32 {
 		let mut model = ModelBuilder::new("Recorded");
-		model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(floor, 1.0, floor), color: [180; 3], material: 272, ..Default::default() });
-		for ([x, z], [deep, wide], _) in *poles {
-			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, tall / 2.0, z)), size: Vec3::new(deep, tall, wide), color: [180; 3], material: 272, ..Default::default() });
+		model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(self.floor, 1.0, self.floor), color: [180; 3], material: 272, ..Default::default() });
+		for ([x, z], [deep, wide], _) in self.poles {
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, self.tall / 2.0, z)), size: Vec3::new(deep, self.tall, wide), color: [180; 3], material: 272, ..Default::default() });
 		}
 		let root = model.dom.root_ref();
-		let sun: [(&str, Variant); 5] = [("Brightness", 3.0f32.into()), ("GeographicLatitude", 38.0f32.into()), ("GlobalShadows", true.into()), ("ClockTime", 16.5f32.into()), ("ShadowSoftness", 0.0f32.into())];
+		let sun: [(&str, Variant); 5] = [("Brightness", 3.0f32.into()), ("GeographicLatitude", 38.0f32.into()), ("GlobalShadows", true.into()), ("ClockTime", 16.5f32.into()), ("ShadowSoftness", softness.into())];
 		model.child(root, lighting(&sun, vec![]));
 		let scene = crate::scene::extract::extract(&model.into_document());
-		let camera = CameraSpec::LookAt { eye: [0.01, height, 0.0], target: [0.0; 3], fov: 50.0 };
+		let camera = CameraSpec::LookAt { eye: [0.01, self.height, 0.0], target: [0.0; 3], fov: 50.0 };
 		let view = ViewRequest { width: 1440, height: 810, camera, quality: Some(21), ..Default::default() };
 		let one = one_at_a_time();
 		let pixels = views.draw(&scene, &view);
 		drop(one);
 		let matrix = view.camera.place(None, view.width, view.height).view_projection(1440.0 / 810.0);
-		// (between the four pixels round the point)
-		let level = |at: Vec2| {
+		// where the shadows of a stud's height end in the recordings
+		let shadow = Vec2::new(2.2436, -0.6198) * self.tall;
+		move |pole, across| {
+			let at = Vec2::from(pole.0) + shadow * 0.5 + shadow.perp().normalize() * across;
 			let clip = matrix * Vec4::new(at.x, 0.0, at.y, 1.0);
 			let (x, y) = ((clip.x / clip.w * 0.5 + 0.5) * 1440.0 - 0.5, (0.5 - clip.y / clip.w * 0.5) * 810.0 - 0.5);
+			// (between the four pixels round the point)
 			let pixel = |x: f32, y: f32| pixels[y as usize * 1440 + x as usize].iter().take(3).sum::<f32>() / 3.0;
 			let row = |y: f32| pixel(x.floor(), y) + (pixel(x.floor() + 1.0, y) - pixel(x.floor(), y)) * x.fract();
 			row(y.floor()) + (row(y.floor() + 1.0) - row(y.floor())) * y.fract()
-		};
-		// where the shadows of a stud's height end in the recordings
-		let shadow = Vec2::new(2.2436, -0.6198) * tall;
-		let across = shadow.perp().normalize();
-		for (pole, _, edges) in *poles {
-			let middle = Vec2::from(pole) + shadow * 0.5;
-			let step = texel / 20.0;
-			let half = level(middle + across * (edges[1] + 4.0 * texel)) * 0.5;
-			for (edge, way) in [(edges[0], -1.0f32), (edges[1], 1.0)] {
+		}
+	}
+}
+
+/// The poles' shadows end on the texels of the client's second, third and fourth sun shadow map (SUN_SHADOWS' splits, SUN_SQUARE): an edge lies
+/// within 0.15 of a texel of the recorded one, where maps 1 to 3 % larger put most edges a third of a texel to a whole one off.
+#[test]
+fn far_shadows_end_on_the_texels_of_the_clients_maps() {
+	let views = Views::new();
+	let mut off = Vec::new();
+	for field in &POLE_FIELDS {
+		let level = field.draw(&views, 0.0);
+		for pole in &field.poles {
+			let step = field.texel / 20.0;
+			let half = level(pole, pole.2[1] + 4.0 * field.texel) * 0.5;
+			for (edge, way) in [(pole.2[0], -1.0f32), (pole.2[1], 1.0)] {
 				// from three texels inside the recorded edge out to three beyond it
-				let found = (-60..60).map(|index| edge + way * step * index as f32).find(|&at| level(middle + across * at) >= half).unwrap_or(f32::NAN);
-				off.push((map, pole, way, (found - edge) / texel));
+				let found = (-60..60).map(|index| edge + way * step * index as f32).find(|&at| level(pole, at) >= half).unwrap_or(f32::NAN);
+				off.push((field.map, pole.0, way, (found - edge) / field.texel));
 			}
 		}
 	}
 	let worst: Vec<_> = off.iter().filter(|edge| edge.3.is_nan() || edge.3.abs() > 0.15).collect();
 	assert!(off.len() == 48 && worst.is_empty(), "edges over 0.15 of a texel off the recorded ones (the map, the pole, which side, texels): {worst:?}; all: {off:.2?}");
+}
+
+/// ShadowSoftness widens the edges in the second to fourth map as recorded, the fourth's only past 0.2 (SUN_BLUR_MOST): how many texels lie
+/// between 10 and 90 % of the open floor's level, the median of a field's sixteen edges, by ShadowSoftness.
+/// (studio-automation 3d-light/lane-sun-map-2-hard, -s005, -soft and -s050, -3-hard, -soft and -s050, -4-hard, -soft, -s030 and -soft1; the fourth
+/// map's pictures at 0 and 0.2 are the same to the bit.)
+#[test]
+fn shadow_softness_widens_each_maps_edges_as_recorded() {
+	const WIDTHS: [&[(f32, f32)]; 3] =
+		[&[(0.0, 1.375), (0.05, 2.1), (0.2, 3.45), (0.5, 4.975)], &[(0.0, 1.3), (0.2, 2.45), (0.5, 3.45)], &[(0.0, 1.325), (0.2, 1.325), (0.3, 2.15), (1.0, 3.225)]];
+	let views = Views::new();
+	let mut found = Vec::new();
+	for (field, widths) in POLE_FIELDS.iter().zip(WIDTHS) {
+		for &(softness, recorded) in widths {
+			let level = field.draw(&views, softness);
+			let mut texels = Vec::new();
+			for pole in &field.poles {
+				for (edge, way) in [(pole.2[0], -1.0f32), (pole.2[1], 1.0)] {
+					let open = level(pole, edge + way * 6.0 * field.texel);
+					let past = |share: f32| (-60..=120).find(|&index| level(pole, edge + way * field.texel / 20.0 * index as f32) >= share * open).map_or(f32::NAN, |index| index as f32 / 20.0);
+					texels.push(past(0.9) - past(0.1));
+				}
+			}
+			texels.sort_by(f32::total_cmp);
+			found.push((field.map, softness, (texels[7] + texels[8]) * 0.5, recorded));
+		}
+	}
+	assert!(found.iter().all(|&(_, _, ours, recorded)| (ours - recorded).abs() <= 0.15), "edges' widths in texels (the map, ShadowSoftness, ours, the recorded): {found:.2?}");
 }

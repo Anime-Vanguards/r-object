@@ -250,21 +250,24 @@ mod sun_shadow_tests {
 		}
 	}
 
-	/// The sun's blur along the maps' rows and along their columns has the variance [`SUN_BLUR`] gives each, over all its weights.
+	/// The sun's blur as read from the client's shadows (SUN_BLUR_MOST): in the first map ShadowSoftness 0.2 is row 16 of Pascal's triangle, five
+	/// texels along the map's rows and four along its columns; from 1 on it is row 48, and eight texels both ways; and in the last map 0.2 draws as 0 does.
 	#[test]
 	fn the_suns_blur_is_as_wide_along_each_axis_as_measured() {
-		let texel = 5.0 / 48.0;
-		let (weights, taps) = SunCascade::kernel(texel, 0.2);
-		let variance = |weights: &[f32; 16]| {
-			let whole = weights[0] + 2.0 * weights[1..].iter().sum::<f32>();
-			2.0 * weights.iter().enumerate().map(|(offset, weight)| (offset * offset) as f32 * weight).sum::<f32>() / whole
-		};
-		let [hard, texels, studs, _, rows, columns] = SUN_BLUR;
-		let both = hard + 0.2 * (texels + studs / (texel * texel));
-		for (weights, share) in weights.iter().zip([rows, columns]) {
-			assert!((variance(weights) - both * share).abs() < 1e-3, "{} texels squared, {} expected", variance(weights), both * share);
-			assert!(weights[taps as usize + 1] < SUN_LEAST_WEIGHT * weights[0]);
+		let (first, last) = (5.0 / 48.0, 0.5573);
+		let (weights, taps) = SunCascade::kernel(first, 0.2);
+		let row = [12870.0, 11440.0, 8008.0, 4368.0, 1820.0, 560.0f32];
+		assert_eq!(taps, 5);
+		for (weights, reach) in weights.iter().zip([5, 4]) {
+			for (offset, weight) in weights.iter().enumerate() {
+				let expected = if offset <= reach { row[offset] / row[0] } else { 0.0 };
+				assert!((weight / weights[0] - expected).abs() < 1e-5, "{offset} texels out: {weight}, {expected} expected");
+			}
 		}
+		let reach = |softness: f32| SunCascade::kernel(first, softness).0.map(|weights| weights.iter().rposition(|weight| *weight > 0.0).unwrap());
+		assert_eq!((reach(0.0), reach(0.05), reach(1.0)), ([1, 1], [3, 2], [8, 8]));
+		assert_eq!(SunCascade::kernel(first, 1.0), SunCascade::kernel(first, 4.0));
+		assert_eq!(SunCascade::kernel(last, 0.2), SunCascade::kernel(last, 0.0));
 	}
 
 	/// The sun's maps lie side by side in one texture, so four full ones have to fit in the widest the device takes: where that is 4,096

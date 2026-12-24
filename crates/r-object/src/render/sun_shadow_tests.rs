@@ -203,7 +203,7 @@ fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
 	assert!(near, "the holes' and the squares' shares of the open floor's level: {found:.3?}, in the client {CHECKERBOARDS:.3?}");
 }
 
-/// A map's blur widens with ShadowSoftness and stops at SUN_BLUR's most, as the client's edges do: the 10-90 % width
+/// A map's blur widens with ShadowSoftness and stops at SUN_BLUR_MOST's steps, as the client's edges do: the 10-90 % width
 /// of the edge of a 20-stud plate's shadow, the plate 3 studs up, seen straight down from 40 studs, is 0.45, 0.60, 0.825 and
 /// 0.85 studs at ShadowSoftness 0.1, 0.2, 0.4 and 0.8 in the client (views edge-soft-*).
 #[test]
