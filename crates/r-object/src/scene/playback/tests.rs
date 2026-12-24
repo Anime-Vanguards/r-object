@@ -3150,32 +3150,37 @@
 		assert_eq!(left(vec![off()]), 33, "off alone: the frame it is switched off in still emits");
 	}
 
-	/// Rate emitters switched on in a frame of a 60-frames-a-second grid and frozen (TimeScale 0) 24
-	/// frames later: the ages in frames of what each draws, as a Roblox client drew them on the sim's
-	/// exact frame clock (fixtures/playback-timing.luau "rate", two sessions alike). A particle comes once
-	/// the count is past a whole one, not on reaching it, the freezing frame still spawning. Switched on at
-	/// 0.2 s and a minute and a half in, where f32 frame times are microseconds off their grid.
+	/// Rate emitters switched on at once, on the frames a Roblox client drew (recording live-1 of 2026-12-24, shot
+	/// rate-24-1: studio-automation, Studio 0.751 at its normal pace): in which frame each particle came. The particles
+	/// rise at one speed, so a picture gives every one's age, and the ages of all give the frames' times. Rate 12's
+	/// fifth came in the last frame there, 0.9 of a frame before it was due; r-object's comes in the next. On an even grid
+	/// the same particles come whether the emitters are switched on at 0.2 s or a minute and a half in, where f32
+	/// frame times are microseconds off their grid.
 	#[test]
 	fn rate_emitters_emit_once_their_count_passes_a_whole_particle() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::InstanceBuilder;
 		use rbx_dom_weak::types::NumberRange;
-		let client: Vec<(f32, Vec<u32>)> = vec![
+		// the frames' times since the emitters were switched on, in 60ths of a second
+		const FRAMES: [f32; 25] =
+			[0.0, 0.88, 1.14, 2.06, 3.08, 4.12, 5.11, 6.1, 7.04, 8.03, 9.04, 10.1, 11.05, 12.08, 13.13, 14.07, 15.06, 16.13, 17.09, 18.05, 19.07, 21.19, 22.13, 23.09, 24.07];
+		// (Rate, the frames of FRAMES its particles came in)
+		let client: Vec<(f32, Vec<usize>)> = vec![
 			(1.0, vec![]),
 			(2.0, vec![]),
-			(3.0, vec![2]),
-			(4.0, vec![7]),
-			(5.0, vec![10]),
-			(6.0, vec![2, 12]),
-			(7.0, vec![5, 14]),
-			(10.0, vec![4, 10, 16]),
-			(12.0, vec![2, 7, 12, 17]),
-			(13.0, vec![0, 4, 9, 13, 18]),
-			(15.0, vec![2, 6, 10, 14, 18]),
-			(16.0, vec![0, 4, 7, 11, 15, 19]),
-			(20.0, vec![1, 4, 7, 10, 13, 16, 19]),
-			(30.0, (0..=20).step_by(2).collect()),
-			(60.0, (0..=21).collect()),
+			(3.0, vec![21]),
+			(4.0, vec![16]),
+			(5.0, vec![13, 24]),
+			(6.0, vec![11, 21]),
+			(7.0, vec![10, 19]),
+			(10.0, vec![7, 13, 19, 24]),
+			(12.0, vec![6, 11, 16, 21]),
+			(13.0, vec![6, 11, 15, 20, 23]),
+			(15.0, vec![5, 9, 13, 17, 21, 24]),
+			(16.0, vec![5, 9, 13, 16, 20, 23]),
+			(20.0, vec![4, 7, 10, 13, 16, 19, 22, 24]),
+			(30.0, vec![3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 22, 24]),
+			(60.0, (2..=24).collect()),
 		];
 		let mut model = ModelBuilder::new("Fx");
 		let part = model.part(&PartSpec { name: "Part".into(), ..PartSpec::default() });
@@ -3190,21 +3195,33 @@
 			);
 		}
 		let mut document = model.into_document();
-		for on in [12u32, 5700] {
-			let frame = |index: u32| index as f32 / 60.0;
-			let mut actions: Vec<Action> = client.iter().map(|(rate, _)| Action { at: frame(on), target: format!("Fx.Part.R{rate}"), enabled: Some(true), ..Default::default() }).collect();
-			actions.push(Action { at: frame(on + 24), target: "Fx.Part".into(), time_scale: Some(0.0), class: Some("ParticleEmitter".into()), ..Default::default() });
-			let playback = Playback { time: frame(on + 30), actions, ..Default::default() };
+		// the ages of what each emitter drew at the last of `frames`, switched on at the one numbered `on`
+		let mut ages = |frames: Option<Vec<f32>>, on: f32, last: f32| -> Vec<Vec<f32>> {
+			let actions = client.iter().map(|(rate, _)| Action { at: on, target: format!("Fx.Part.R{rate}"), enabled: Some(true), ..Default::default() }).collect();
+			let playback = Playback { time: last, actions, frames, ..Default::default() };
 			let resolved = playback.resolve(&document).unwrap();
 			let scene = drawn_scene(&resolved, &mut document);
-			for (rate, ages) in &client {
+			let of = |rate: f32| {
 				let emitter = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!(".R{rate}"))).unwrap();
-				let mut drawn: Vec<u32> = emitter.births.as_ref().unwrap().iter().map(|birth| (emitter.age(birth) * 60.0).round() as u32).collect();
-				drawn.sort_unstable();
-				drawn.dedup();
-				assert_eq!(&drawn, ages, "Rate {rate} switched on at frame {on}");
-			}
+				let mut ages: Vec<f32> = emitter.births.as_ref().unwrap().iter().map(|birth| emitter.age(birth) * 60.0).collect();
+				ages.sort_by(|a, b| b.total_cmp(a));
+				// (two in one frame lie on each other in a picture)
+				ages.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+				ages
+			};
+			client.iter().map(|&(rate, _)| of(rate)).collect()
+		};
+		let before = 12usize;
+		let frames: Vec<f32> = (0..before).map(|index| index as f32).chain(FRAMES.iter().map(|time| before as f32 + time)).map(|time| time / 60.0).collect();
+		let last = *frames.last().unwrap();
+		for ((rate, came), drawn) in client.iter().zip(ages(Some(frames), before as f32 / 60.0, last)) {
+			let want: Vec<f32> = came.iter().map(|&frame| FRAMES[24] - FRAMES[frame]).collect();
+			assert!(drawn.len() == want.len() && drawn.iter().zip(&want).all(|(drawn, want)| (drawn - want).abs() < 0.02), "Rate {rate}: {drawn:?}, not {want:?}");
 		}
+		let even = |ages: Vec<Vec<f32>>| -> Vec<Vec<u32>> { ages.into_iter().map(|ages| ages.into_iter().map(|age| age.round() as u32).collect()).collect() };
+		let grid = |on: u32| (None, on as f32 / 60.0, (on + 24) as f32 / 60.0);
+		let (early, late) = (grid(12), grid(5700));
+		assert_eq!(even(ages(early.0, early.1, early.2)), even(ages(late.0, late.1, late.2)), "switched on early and late");
 	}
 
 	/// What a Roblox client runs of emitters parented out of the world and back (fixtures/playback-timing.luau

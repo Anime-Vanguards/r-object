@@ -41,11 +41,11 @@ const FRAME_SLACK: f32 = 1e-4;
 /// One unit in the last decimal place of a recorded event or key time.
 const KEY_SLACK: f32 = 1e-5;
 
-/// How far a Rate emitter's count must pass a whole particle before it emits one. A Roblox client
-/// emits a particle once its count is past a whole one, not on reaching it: on the sim's exact
-/// 60-frames-a-second clock Rate 60 emits from the second frame after it is switched on and Rate 30
-/// every second frame from the third, Rate 15 waits from the eighth to the ninth (fixtures/
-/// playback-timing.luau "rate", Rates 1-60 switched on and parented in, two sessions alike).
+/// How far a Rate emitter's count must pass a whole particle before it emits one. A client's frames are
+/// never exactly 1/60 s apart, and of 134 particles due on a frame 75 came in it and 59 in the next
+/// (recording live-1 of 2026-12-24: Rates 1 to 60 switched on and read off by the height each particle had
+/// risen to), so no recording tells which side a count exactly on a whole particle falls. r-object takes the
+/// next frame.
 const RATE_WHOLE: f64 = 1e-9;
 
 /// A frame's step of particle time `step` (its wall step `wall`) as Rate emission counts it: the part
@@ -1845,10 +1845,10 @@ impl Timeline {
 	}
 
 	/// An Explosion goes off each time it enters the world, as when it is first parented there, and once
-	/// for what went off with it in a frame (a Roblox client, 0.747 on its exact frame clock: Explosions
-	/// parented out 6 frames after going off were gone in the next capture, and back in 14 and 54 frames
-	/// later went off again, as one first parented in then did; `fixtures/playback-timing.luau`
-	/// "parentout3"). Out of the world it is gone ([`Timeline::in_world`]).
+	/// for what went off with it in a frame. Recording live-1 of 2026-12-24 (studio-automation, Studio 0.751 at its
+	/// normal pace, eight Explosions a picture): taken out 6 or 40 frames after going off they show nothing while
+	/// they are out, and put back 10, 14 or 54 frames later all eight look 4, 12 and 24 frames on as new ones do.
+	/// Out of the world it is gone ([`Timeline::in_world`]).
 	fn goes_off_entering(mut self, spans: &[(f32, bool)]) -> Self {
 		for pair in spans.windows(2) {
 			if !pair[0].1 && pair[1].1 && !self.emits.iter().any(|burst| (burst.at - pair[1].0).abs() < 1e-5) {
