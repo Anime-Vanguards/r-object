@@ -321,8 +321,11 @@ fn a_material_variant_shades_alike_on_every_base_material() {
 
 /// A MaterialVariant with a map a client never loads (a local `rbxasset://` file) draws without its maps at half its
 /// colour: a Roblox client 0.747 draws such a variant's cube in its colour times 0.50 (white, red, blue and grey parts,
-/// a local ColorMap or NormalMap alike). Before, r-object drew the local map over the part's whole colour. Not measured: its
-/// views in a place holding the variant are not recorded yet.
+/// a local ColorMap or NormalMap alike). Before, r-object drew the local map over the part's whole colour. The client's view of this
+/// cube with such a variant is at most 1 of 255 from its view with a variant without maps at half the colour, and 97 from that at
+/// the whole colour; a grey cube agrees too (views local-map, half-colour and whole-colour, local-map-grey and half-grey, in a place
+/// file that holds the variants, since a script at identity 2 can't make one; automation/rules/variant-halves, 2026-12-24, two takes
+/// the same at every pixel).
 #[test]
 fn a_material_variant_with_a_local_map_draws_at_half_its_colour() {
 	let rules = Rules::new("variant-local");
