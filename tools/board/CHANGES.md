@@ -2,6 +2,30 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: drawn again on r-object ded576b0
+
+658 match, 2,829 differ, 470 not measured → 757 match, 2,739 differ, 461 not measured. The share goes from 16.63 % to 19.13 % (757 of 3,957).
+Every scene is drawn with r-object ded576b0 (was 45d763ea). The recordings, the rules and the limits are the same.
+
+- **104 scenes start matching:** 23 in color, 12 lights, 10 tricks, 8 sky, 7 post, 5 cross, 4 each in glass, surfaces and coplanar, 3 each in particles, edges,
+  grazing and banding, 2 each in shadows, world-text, characters, crowds and pairs, and one each in shapes, sorting, sun, quality and leaks. In color it is
+  Marble, Foil, Ice and Glass with a Reflectance, in tricks very bright lamps, and in sky larger moons.
+- **Closer on average.** Over the 3,485 scenes scored both times, the pixels past the floor fall from 3.62 % to 3.25 % on average. 185 scenes are better by a
+  point or more. Four are worse: effects/smoke-on-attachment (41.0 to 48.0 %), camera/far-y-1000000 (15.5 to 20.9), effects/smoke-opacity-0.5 (38.6 to 43.9)
+  and characters/fuzz-25 (5.3 to 7.8).
+- **5 scenes stop matching:**
+
+| Scene | Wrong pixels in the worst tile, of those allowed | What moved it |
+|---|---|---|
+| banding/fuzz-03 | 47 of 16, in 15 of its 60 tiles | how the sun's light passes through the light grid; each pixel is off by at most 2 levels of 255 |
+| decals/fuzz-02, decals/fuzz-19 | 23 of 16, in one tile | the edge of the sun's shadow on the floor, from the new sizes and blur of the shadow maps; the picture as a whole is closer (4.65 to 4.55 %, 5.15 to 4.99 %) |
+| color/fuzz-32 | 17 of 16, in one tile | the same (1.29 to 1.11 %) |
+| composite/room-outside-night | 397 of 388.3, in one tile | the edges of the room under its lamp, from the lamps' new shadow maps |
+
+  The last four were traced by drawing them with the builds before and after, and by where the pixels changed; they aren't traced to one commit.
+- **Nine that weren't measured differ now:** eight effects scenes and sky/clouds-0.6-0.7-clock-17.8. r-object used to fit wherever their recordings agree with
+  each other, and no longer does. In effects/forcefield-shield-visible and avatars/R15-acc-back-plate it is the other way round.
+
 ## 2026-12-24: 249 more scenes that waited for proven textures are scored
 
 648 match, 2,590 differ, 719 not measured → 658 match, 2,829 differ, 470 not measured. The share goes from 16.38 % to 16.63 % (658 of 3,957).
