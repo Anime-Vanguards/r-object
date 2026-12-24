@@ -1229,7 +1229,7 @@
 		let (a, b) = (simulate(stars), simulate(cores));
 		assert!(!a.is_empty() && a.len() == b.len());
 		for (star, core) in a.iter().zip(&b) {
-			assert!(star.position.distance(core.position) < 1e-5 && star.rotation == core.rotation && (core.size - 0.318 * star.size).abs() < 1e-5);
+			assert!(star.position.distance(core.position) < 1e-5 && star.rotation == core.rotation && (core.size - crate::scene::legacy::SPARKLES_CORE * star.size).abs() < 1e-5);
 		}
 	}
 

@@ -248,6 +248,11 @@ fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
 	((0.0894 * heat + 0.0069 * size * size) / FIRE_SPEED, (0.28 * heat + 0.008 * size * size) / FIRE_RISE)
 }
 
+/// How large a Sparkles star's white core is beside the star (measured with the stars, `sparkles_systems`; it only happens to lie near 1/π).
+#[allow(clippy::approx_constant)]
+#[doc(hidden)]
+pub const SPARKLES_CORE: f32 = 0.318;
+
 /// Sparkles' systems: stars in SparkleColor, and a small white core over each that doesn't take the colour (the same particles:
 /// `System::stream`). Read off recordings live3-1 and live4-1 of 2026-12-24 (studio-automation, Studio 0.751 at its normal pace): 15
 /// Sparkles a picture with one star each, 0.08 to 1.33 s old, white, red and blue before black, white and black before gray, so that
@@ -293,7 +298,7 @@ fn sparkles_systems() -> Vec<System> {
 	let cores = System {
 		name: "cores",
 		stream: Some("stars"),
-		size: stars.size.iter().map(|&(time, size)| (time, size * 0.318)).collect(),
+		size: stars.size.iter().map(|&(time, size)| (time, size * SPARKLES_CORE)).collect(),
 		transparency: vec![(0.0, 0.9), (0.1, 0.71), (0.2, 0.66), (0.3, 0.67), (0.4, 0.39), (0.5, 0.0), (0.6, 0.21), (0.7, 0.44), (0.8, 0.62), (0.9, 0.9), (1.0, 1.0)],
 		brightness: 0.368,
 		light_emission: 1.0,
