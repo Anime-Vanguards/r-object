@@ -612,15 +612,17 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 }
 
 // A measured-rule module's group. Its tests count only when its header names a Studio recording through the public API
-// (studio-harness) or our own automation tool's (studio-automation); in a module without one no test is measured, so a missing
-// recording can never raise the row's share. In a recorded module a test ignored as known to differ differs, and one whose comment
+// (studio-public-api, or studio-harness) or our own automation tool's (studio-automation); in a module without one no test is
+// measured, so a missing recording can never raise the row's share. In a recorded module a test ignored as known to differ differs, and one whose comment
 // says "Not measured (<reason>)" (Roblox behaviour no accepted source can show today, say) isn't measured, in the total all the same: it
 // still runs as a regression guard. Checks of r-object's own internals are no parity case and live in other modules
 // (render/internal_tests.rs).
 export function measuredGroup(module, name, path, source, results) {
 	const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
-	if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness|studio-automation/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
-	const recorded = /studio-harness|studio-automation/.test(header);
+	const recorded = /studio-public-api|studio-harness|studio-automation/.test(header);
+	if (!recorded && !/Roblox (\d+\.\d+) client|a Roblox client/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against (studio-public-api <capture file>, say)`);
+	// (such a test compares nothing without an install and passes all the same, and only a documented module's are run on a PC with one)
+	if (recorded && /\bShot::installed/.test(source)) throw new Error(`collect: ${path} makes scenes with Shot::installed, so its marker is doc-tests, not measured-rules (README.md, "Cases that need Roblox installed")`);
 	const prefix = `render::${module}::`;
 	const parsed = sourceTests(source);
 	const ignored = new Map(parsed.filter((t) => t.ignore).map((t) => [t.fn, t.ignore]));

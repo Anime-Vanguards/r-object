@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, knownToDiffer, marker, markerReason, measuredGroup, measuredModules, ownArtNote, markShared, notRendered, quoted, readLogs, registered, union } from './collect.mjs';
+import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, knownToDiffer, marker, markerReason, measuredGroup, measuredModules, needsInstall, ownArtNote, markShared, notRendered, quoted, readLogs, registered, sourceTests, union } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -257,6 +257,24 @@ test('a test that is not measured still covers its documented case exactly once,
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test('every test module of this checkout is one the page can count', () => {
+	const read = (file) => readFileSync(new URL(`../../crates/r-object/src/${file}`, import.meta.url), 'utf8');
+	for (const [, file] of docTests()) for (const t of sourceTests(read(file))) needsInstall(t, read(file));
+	for (const [module, name] of measuredModules()) {
+		const source = read(`render/${module}.rs`);
+		measuredGroup(module, name, `render/${module}.rs`, source, new Map(sourceTests(source).map((t) => [`render::${module}::${t.fn}`, t.ignore ? 'ignored' : 'ok'])));
+	}
+});
+
+test('a measured rule recorded through the public API counts, and one that needs an install is refused', () => {
+	const source = '//! Against an unmodified Studio (studio-public-api my-capture).\nstatic A: Shot = Shot::new("a");\n\n/// A rule.\n#[test]\nfn a_rule() {\n\tA.shows(&[]);\n}\n';
+	const results = new Map([['render::m_tests::a_rule', 'ok']]);
+	const { automated, group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source, results);
+	assert.deepEqual([automated, group.total, group.match], [false, 1, 1]);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('Shot::new(', 'Shot::installed_at('), results), /its marker is doc-tests/);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('(studio-public-api my-capture)', ''), results), /does not say at its top/);
 });
 
 test('a test module named only by the marker at the top of its file counts on the page', () => {

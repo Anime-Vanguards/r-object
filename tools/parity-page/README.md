@@ -46,7 +46,8 @@ for the tests. When the published data has another format than the code reads, i
   `studio-automation` for recordings maintainers made with our own automation tool, which the page names as such); otherwise it
   isn't measured.
 - **Rendering rules:** the tests of the measured-rule modules. A module's tests count only when its header names a Studio recording
-  (studio-harness, or studio-automation for our own automation tool's); otherwise none of them is measured. Comparisons with r-object's
+  (studio-public-api or studio-harness, or studio-automation for our own automation tool's); otherwise none of them is measured. A module
+  with a scene made by `Shot::installed` is a documented one (below), and the collect refuses it here. Comparisons with r-object's
   own earlier output are regression tests and never count.
 
 ## What a test says about its case
