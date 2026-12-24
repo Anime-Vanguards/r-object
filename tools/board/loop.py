@@ -281,26 +281,26 @@ def sign(name, there):
 class Clock:
 	"""How long this run has had scenes on the graphics card: not its start, not its waits, not its sums. `with CARD` is around each request."""
 
-	def __init__(self):
-		self.lock, self.asked, self.since, self.spent = threading.Lock(), 0, 0.0, 0.0
+	def __init__(self, now=time.monotonic):
+		self.now, self.lock, self.asked, self.since, self.spent = now, threading.Lock(), 0, 0.0, 0.0
 
 	def __enter__(self):
 		with self.lock:
 			self.asked += 1
 			if self.asked == 1:
-				self.since = time.monotonic()
+				self.since = self.now()
 				sign("drawing", True)
 
 	def __exit__(self, *_):
 		with self.lock:
 			self.asked -= 1
 			if not self.asked:
-				self.spent += time.monotonic() - self.since
+				self.spent += self.now() - self.since
 				sign("drawing", False)
 
 	def seconds(self):
 		with self.lock:
-			return self.spent + (time.monotonic() - self.since if self.asked else 0.0)
+			return self.spent + (self.now() - self.since if self.asked else 0.0)
 
 
 CARD = Clock()

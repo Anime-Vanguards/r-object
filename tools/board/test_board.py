@@ -1671,10 +1671,16 @@ class Loop(unittest.TestCase):
 			self.assertFalse((folder / "drawing").exists())
 
 	def test_time_is_counted_while_scenes_are_drawn_and_none_begins_after_it(self):
-		with self.fake_loop(draw=lambda jobs: time.sleep(0.05)) as (loop, _, _):
-			time.sleep(0.3)  # (a start takes as long as it takes)
-			done = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(100)}, {}, lambda k, _: k, until=0.25)[0]
-			self.assertTrue(4 <= len(done) <= 14, len(done))
+		time_, lock = [0.0], threading.Lock()  # (a clock of its own: a busy PC draws fewer scenes in a second)
+
+		def draw(_):
+			with lock:
+				time_[0] += 1 / 16
+		with self.fake_loop(draw=draw) as (loop, _, _), mock.patch.object(loop, "CARD", loop.Clock(lambda: time_[0])):
+			time_[0] += 0.5  # (a start takes as long as it takes)
+			done, _, _, _, drew = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(100)}, {}, lambda k, _: k, until=0.25)
+			self.assertEqual(drew, len(done) / 16)
+			self.assertTrue(5 <= len(done) <= 4 + int(loop.SMALL["R_OBJECT_SERVICE_JOBS"]), len(done))  # (four fill the time, a fifth begins on it, and those beside it)
 
 	def test_a_row_is_taken_again_only_for_the_very_same_drawing(self):
 		import loop
