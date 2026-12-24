@@ -586,6 +586,16 @@ fn emitter_box(emitter: &crate::scene::particles::ParticleEmitter) -> (Vec3, Vec
 	(middle - reach, middle + reach)
 }
 
+/// The box Roblox culls a Beam by, in the world: its two ends, grown every way by half the largest of Width0, Width1, CurveSize0
+/// and CurveSize1 (client 0.751: where 25 beams left the view, each to four sides, to a twentieth of a stud).
+/// Where the curve really runs, a curve that bends the other way (a CurveSize below 0), Segments, FaceCamera and ZOffset change
+/// nothing.
+fn beam_box(beam: &crate::scene::beams::Beam) -> (Vec3, Vec3) {
+	let (a, b) = (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation));
+	let reach = Vec3::splat(beam.width0.max(beam.width1).max(beam.curve_size0).max(beam.curve_size1).max(0.0) * 0.5);
+	(a.min(b) - reach, a.max(b) + reach)
+}
+
 /// What a beam or trail shades from a view, in viewports, as its ribbon's triangles land on screen.
 fn ribbon_fill(vertices: &[crate::render::beams::BeamVertex], camera: &Camera, aspect: f32) -> f64 {
 	let view = camera.view_projection(aspect);
@@ -1364,11 +1374,7 @@ impl Analysis {
 		// (one of no length at all draws nothing, one of 0.001 studs does: client 0.751)
 		for beam in scene.beams.iter().filter(|beam| beam_length(beam) > 0.0) {
 			let (a, b) = (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation));
-			// Roblox's box around a beam: its ends, widened by half its width and half its CurveSize
-			// either way (m15: one 10 studs behind the camera drawn from width 21 or CurveSize 22 on,
-			// 20 behind from 41 and 44)
-			let reach = (beam.width0.abs().max(beam.width1.abs()) + beam.curve_size0.abs().max(beam.curve_size1.abs())) * 0.5;
-			let bounds = (a.min(b) - Vec3::splat(reach), a.max(b) + Vec3::splat(reach));
+			let bounds = beam_box(beam);
 			let invisible = beam.transparency.iter().all(|(_, value, envelope)| value - envelope.abs() >= 1.0) || (beam.width0 == 0.0 && beam.width1 == 0.0);
 			items.push(effect(Kind::Beam, Pass::Transparent, 1, beam.segments.max(1) * 2, ItemBase { bounds, center: (a + b) * 0.5, path: beam.path.clone() }, invisible, f32::INFINITY, false));
 			beam_items.insert(items.len() - 1, beam.clone());
@@ -3054,6 +3060,37 @@ mod tests {
 			model.child(holder, beam);
 			let view = view(&analyze(model).0);
 			assert_eq!(view.passes.get(&Pass::Transparent).copied().unwrap_or_default().draws, drawn, "CurveSize {curve}");
+		}
+	}
+
+	/// Where a beam left the view, camera moved to its right, left and down at 200 studs from it: the far edge of its box on that
+	/// side, past the view's (client 0.751, beam_bounds).
+	#[test]
+	fn a_beam_leaves_the_view_by_its_widest_width_or_curve() {
+		let along = Vec3::new(20.0, 0.0, 0.0);
+		let cases: [(&str, Vec3, [f32; 4], [f32; 3]); 9] = [
+			("1 wide", along, [1.0, 1.0, 0.0, 0.0], [21.13, 1.09, 0.87]),
+			("6 wide", along, [6.0, 6.0, 0.0, 0.0], [26.76, 6.72, 5.09]),
+			("2 and 10 wide", along, [2.0, 10.0, 0.0, 0.0], [31.2, 11.23, 8.52]),
+			("no width", along, [0.0; 4], [20.03, -0.02, 0.01]),
+			("CurveSize0 8", along, [1.0, 1.0, 8.0, 0.0], [28.98, 9.01, 6.8]),
+			("both CurveSizes -8", along, [1.0, 1.0, -8.0, -8.0], [21.13, 1.09, 0.87]),
+			("both CurveSizes 20, 6 wide", along, [6.0, 6.0, 20.0, 20.0], [42.44, 22.48, 17.02]),
+			("slanted, 6 wide", Vec3::new(20.0, 10.0, 0.0), [6.0, 6.0, 0.0, 0.0], [26.76, 6.72, 5.09]),
+			("toward the eye, 6 wide", Vec3::new(0.0, 0.0, 20.0), [6.0, 6.0, 0.0, 0.0], [6.72, 6.72, 5.09]),
+		];
+		let (up, right) = (35f32.to_radians().tan(), 35f32.to_radians().tan() * 1920.0 / 1080.0);
+		for (name, to, [width0, width1, curve0, curve1], edges) in cases {
+			let mut model = ModelBuilder::new("Beam");
+			let holder = model.part(&PartSpec { size: Vec3::splat(0.05), ..Default::default() });
+			let a = model.child(holder, InstanceBuilder::new("Attachment"));
+			let b = model.child(holder, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(to))));
+			let beam = InstanceBuilder::new("Beam").with_property("Attachment0", a).with_property("Attachment1", b);
+			model.child(holder, beam.with_property("Width0", width0).with_property("Width1", width1).with_property("CurveSize0", curve0).with_property("CurveSize1", curve1));
+			let (low, high) = beam_box(&crate::scene::extract::extract(&model.into_document()).beams[0]);
+			// (the view widens with the depth of the box's far side)
+			let found = [high.x - right * low.z, -low.x - right * low.z, -low.y - up * low.z];
+			assert!(found.iter().zip(edges).all(|(found, edge)| (found - edge).abs() < 0.05), "{name}: {found:?}, the client's {edges:?}");
 		}
 	}
 
