@@ -888,7 +888,7 @@ fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
 		view_proj: projection * light_view,
 		far: 8.0,
 		reach: 4.0,
-		weights: [0.0; 16],
+		weights: [[0.0; 16]; 2],
 		taps: 0,
 		half: 4.0,
 		read: [[0; 2], [127; 2]],

@@ -250,6 +250,23 @@ mod sun_shadow_tests {
 		}
 	}
 
+	/// The sun's blur along the maps' rows and along their columns has the variance [`SUN_BLUR`] gives each, over all its weights.
+	#[test]
+	fn the_suns_blur_is_as_wide_along_each_axis_as_measured() {
+		let texel = 5.0 / 48.0;
+		let (weights, taps) = SunCascade::kernel(texel, 0.2);
+		let variance = |weights: &[f32; 16]| {
+			let whole = weights[0] + 2.0 * weights[1..].iter().sum::<f32>();
+			2.0 * weights.iter().enumerate().map(|(offset, weight)| (offset * offset) as f32 * weight).sum::<f32>() / whole
+		};
+		let [hard, texels, studs, _, rows, columns] = SUN_BLUR;
+		let both = hard + 0.2 * (texels + studs / (texel * texel));
+		for (weights, share) in weights.iter().zip([rows, columns]) {
+			assert!((variance(weights) - both * share).abs() < 1e-3, "{} texels squared, {} expected", variance(weights), both * share);
+			assert!(weights[taps as usize + 1] < SUN_LEAST_WEIGHT * weights[0]);
+		}
+	}
+
 	/// Even a part in the sun's column cannot stretch its depth range past where a shadow reaches the floor.
 	/// Check the matrices themselves so a scene that happens to round to the same colours still exercises the fit.
 	#[test]

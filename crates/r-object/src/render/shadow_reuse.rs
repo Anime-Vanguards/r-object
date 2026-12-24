@@ -196,15 +196,15 @@ mod tests {
 
 	#[test]
 	fn sun_maps_follow_projection_culling_and_blur_inputs() {
-		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, texels: 128, view_proj: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [1.0; 16], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
+		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, texels: 128, view_proj: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [[1.0; 16]; 2], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
 		let key = sun_key(&cascades, Vec3::Y);
 		assert_ne!(key, sun_key(&cascades, Vec3::X));
 		cascades[0].center.x += 1.0;
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
 		cascades[0].center.x -= 1.0;
-		cascades[0].weights[1] = 0.5;
+		cascades[0].weights[1][1] = 0.5;
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
-		cascades[0].weights[1] = 1.0;
+		cascades[0].weights[1][1] = 1.0;
 		cascades[0].view_proj = Mat4::from_translation(Vec3::Z);
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
 		cascades[0].view_proj = Mat4::IDENTITY;

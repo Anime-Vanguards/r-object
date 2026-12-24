@@ -723,7 +723,7 @@ struct SunBlurUniform {
 	depth: [f32; 4],
 	region: [f32; 4],
 	place: [f32; 4],
-	weights: [[f32; 4]; 4],
+	weights: [[[f32; 4]; 4]; 2],
 }
 
 #[repr(C)]
@@ -1068,17 +1068,22 @@ fn tuned_sun_shadows() -> &'static (SunShadowQuality, f32) {
 /// texels of 0.104, 0.115, 0.127 and 0.154 studs; at 55, ShadowSoftness 0, 0.03, 0.06, 0.61 and 1 take 0.3, 0.9, 1.3, 9.7 and 11.5.
 /// The poles' shadows in the second and third maps (leaks/cascade-poles-*), drawn with texels 2.4 % larger than now, asked for 1.0 times the
 /// variance this gives them, 3.2 and 1.7 at ShadowSoftness 0.2 and 0.33 at 0; 0.85 and 1.15 times were both further off.
-const SUN_BLUR: [f32; 4] = [1.0 / 3.0, 5.1, 0.131, 11.3];
+///
+/// The last two are how much of that variance the map's rows and its columns take. A soft edge on the scene board's floors is
+/// wider or narrower by the way it runs: of 34 scenes (field of view 50, Studio 0.752) the edges across the map's rows want
+/// 1.036 +- 0.004 of it and those across its columns 0.984 +- 0.003, with the map's axes as SUN_AXIS_TURN has them (0.004 +- 0.004
+/// aslant to them; with X up 0.017 +- 0.002, with Y up 0.019 +- 0.004). Not measured at another field of view, softness or map.
+const SUN_BLUR: [f32; 6] = [1.0 / 3.0, 5.1, 0.131, 11.3, 1.036, 0.984];
 /// A blur's weights under this share of its middle one are left out.
 const SUN_LEAST_WEIGHT: f32 = 0.002;
 
-/// `R_OBJECT_TUNE_SUN_BLUR` replaces SUN_BLUR, for fits: its four numbers with commas between them.
-fn tuned_sun_blur() -> [f32; 4] {
-	static TUNED: std::sync::OnceLock<[f32; 4]> = std::sync::OnceLock::new();
+/// `R_OBJECT_TUNE_SUN_BLUR` replaces SUN_BLUR, for fits: its six numbers with commas between them.
+fn tuned_sun_blur() -> [f32; 6] {
+	static TUNED: std::sync::OnceLock<[f32; 6]> = std::sync::OnceLock::new();
 	*TUNED.get_or_init(|| {
 		let Ok(text) = std::env::var("R_OBJECT_TUNE_SUN_BLUR") else { return SUN_BLUR };
 		let numbers: Vec<f32> = text.split(',').filter_map(|number| number.trim().parse().ok()).collect();
-		numbers.try_into().unwrap_or_else(|_| panic!("R_OBJECT_TUNE_SUN_BLUR: hard light,texels,studs,most"))
+		numbers.try_into().unwrap_or_else(|_| panic!("R_OBJECT_TUNE_SUN_BLUR: hard light,texels,studs,most,rows,columns"))
 	})
 }
 
@@ -1094,8 +1099,9 @@ struct SunCascade {
 	/// The depth pass's far plane and its eye's distance from the centre, towards the sun
 	far: f32,
 	reach: f32,
-	/// The blur's weights at a texel and at each one beside it on a side ([`SunCascade::kernel`]), and how many of those there are
-	weights: [f32; 16],
+	/// The blur's weights at a texel and at each one beside it on a side ([`SunCascade::kernel`]), along the rows and along the
+	/// columns, and how many of those there are
+	weights: [[f32; 16]; 2],
 	taps: u32,
 	/// Half the side of the square its map covers (studs)
 	half: f32,
@@ -1109,12 +1115,21 @@ impl SunCascade {
 		2.0 * self.half / self.texels as f32
 	}
 
-	/// The blur's weights by the distance from its middle (texels), and how many texels on a side show: a row of 3-texel averages,
-	/// one after another, the last one weaker. `texel` in studs.
-	fn kernel(texel: f32, softness: f32) -> ([f32; 16], u32) {
-		let [hard, texels, studs, most] = tuned_sun_blur();
+	/// The blur's weights by the distance from its middle (texels), along the map's rows and along its columns, and how many texels
+	/// on a side show in either. `texel` in studs.
+	fn kernel(texel: f32, softness: f32) -> ([[f32; 16]; 2], u32) {
+		let [hard, texels, studs, most, rows, columns] = tuned_sun_blur();
+		let variance = (hard + softness.max(0.0) * (texels + studs / (texel * texel))).min(most);
+		let weights = [rows, columns].map(|share| SunCascade::averages(variance * share));
+		let taps = |weights: &[f32; 16]| weights.iter().rposition(|weight| *weight >= SUN_LEAST_WEIGHT * weights[0]).unwrap_or(0);
+		(weights, taps(&weights[0]).max(taps(&weights[1])) as u32)
+	}
+
+	/// The weights of a blur of `variance` texels², by the distance from its middle: a row of 3-texel averages, one after another,
+	/// the last one weaker.
+	fn averages(variance: f32) -> [f32; 16] {
 		// (one average of 3 texels has a variance of 2/3)
-		let passes = 1.5 * (hard + softness.max(0.0) * (texels + studs / (texel * texel))).min(most);
+		let passes = 1.5 * variance;
 		let mut kernel = vec![1.0_f32];
 		let mut left = passes;
 		while left > 1.0e-3 {
@@ -1129,9 +1144,7 @@ impl SunCascade {
 			left -= 1.0;
 		}
 		let middle = kernel.len() / 2;
-		let weights: [f32; 16] = std::array::from_fn(|offset| kernel.get(middle + offset).copied().unwrap_or(0.0));
-		let taps = weights.iter().rposition(|weight| *weight >= SUN_LEAST_WEIGHT * weights[0]).unwrap_or(0);
-		(weights, taps as u32)
+		std::array::from_fn(|offset| kernel.get(middle + offset).copied().unwrap_or(0.0))
 	}
 
 	/// The moments' least variance in it (of the warped depth squared): what makes the leak length √variance · radius / warp
@@ -8524,7 +8537,7 @@ impl Renderer {
 						depth: [light.sigma(), 0.0, 0.0, 0.0],
 						region: [size as f32, moment_size as f32, 0.0, 0.0],
 						place: [0.0; 4],
-						weights: [[0.0; 4]; 4],
+						weights: [[[0.0; 4]; 4]; 2],
 					};
 					let uniform_buffer = lease.buffer("point shadow blur", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniform));
 					let rows_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

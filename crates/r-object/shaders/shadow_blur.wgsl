@@ -15,8 +15,8 @@ struct SunBlur {
 	// xy the square's texel the atlas's first texel would hold (a cascade's texels are drawn from its
 	// place in the atlas on), zw unused
 	place: vec4<f32>,
-	// the blur's weights by the distance from its middle (texels)
-	weights: array<vec4<f32>, 4>,
+	// the blur's weights by the distance from its middle (texels): four along the rows, then four along the columns
+	weights: array<vec4<f32>, 8>,
 }
 
 @group(0) @binding(0) var<uniform> blur: SunBlur;
@@ -37,9 +37,10 @@ fn warped_moments(depth: f32) -> vec4<f32> {
 	return vec4<f32>(positive, positive * positive, negative, negative * negative);
 }
 
-fn blur_weight(offset: i32) -> f32 {
+// `axis` 0 along the rows, 1 along the columns
+fn blur_weight(offset: i32, axis: i32) -> f32 {
 	let distance = abs(offset);
-	return blur.weights[distance >> 2u][distance & 3];
+	return blur.weights[4 * axis + (distance >> 2u)][distance & 3];
 }
 
 @fragment
@@ -50,7 +51,7 @@ fn fs_sun_moments(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	var weights = 0.0;
 	for (var offset = -taps; offset <= taps; offset++) {
-		let weight = blur_weight(offset);
+		let weight = blur_weight(offset, 0);
 		let depth = textureLoad(sun_depth, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), 0);
 		sum += weight * warped_moments(depth);
 		weights += weight;
@@ -67,7 +68,7 @@ fn fs_sun_moments_array(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	var weights = 0.0;
 	for (var offset = -taps; offset <= taps; offset++) {
-		let weight = blur_weight(offset);
+		let weight = blur_weight(offset, 0);
 		let depth = textureLoad(light_depth_array, vec2<i32>(clamp(texel.x + offset, 0, last), texel.y), layer, 0);
 		sum += weight * warped_moments(depth);
 		weights += weight;
@@ -85,7 +86,7 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	var sum = vec4<f32>(0.0);
 	var weights = 0.0;
 	for (var offset = -taps; offset <= taps; offset++) {
-		let weight = blur_weight(offset);
+		let weight = blur_weight(offset, 1);
 		sum += weight * textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + offset, 0, last)) - rows, 0);
 		weights += weight;
 	}
