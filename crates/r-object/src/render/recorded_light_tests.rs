@@ -1143,13 +1143,19 @@ fn levels_off(parts: &[(Vec3, Vec3)], softness: f32, camera: CameraSpec, pixels:
 	(off, sorted)
 }
 
+/// [`levels_off`] of the hard shadow edges of four thin blocks, seen from `height` studs above the floor.
+fn close_up_levels_off(height: f32, fov: f32, pixels: &[(usize, usize, f32)]) -> (Vec<f32>, Vec<f32>) {
+	const BLOCKS: [(f32, f32, f32); 4] = [(0.5, 0.35, 0.5), (0.3, 1.0, 0.4), (0.0, 1.62, 0.5), (-0.4, 2.2, 0.35)];
+	let parts = BLOCKS.map(|(x, z, side)| (Vec3::new(x, 1.0, z), Vec3::new(side, 2.0, side)));
+	levels_off(&parts, 0.0, CameraSpec::LookAt { eye: [1.46, height, 1.0], target: [1.45, 0.0, 1.0], fov }, pixels)
+}
+
 /// The client's sun shadow map keeps its depth in 16 bits (shadow_blur.wgsl `warped_moments`). On a hard edge seen from close above, where one texel of the map is
 /// 100 pixels and more, a step of that depth (0.0016 studs) shows as whole levels: (x, y, level) are 48 of the 2880 x 1620 pixels of studio-automation
 /// 3d-light/lane-grain-a, drawn at random from those the 16 bits move by 3 to 20 levels, 40 or brighter and none within 60 pixels of another. In a calculation of the
 /// map with them half are within 0.4 levels and two thirds within 0.5; with an exact depth half are 5.9 off or more and a third 10. The rest hang on one last bit.
 #[test]
 fn a_hard_shadow_edge_has_the_steps_of_the_clients_16_bit_depth() {
-	const BLOCKS: [(f32, f32, f32); 4] = [(0.5, 0.35, 0.5), (0.3, 1.0, 0.4), (0.0, 1.62, 0.5), (-0.4, 2.2, 0.35)];
 	const PIXELS: [(usize, usize, f32); 48] = [
 		(3, 12, 41.0), (2019, 18, 82.0), (1983, 84, 45.0), (2145, 84, 86.0), (27, 99, 42.0), (2073, 111, 99.0), (2199, 138, 66.0), (39, 180, 49.0),
 		(2076, 186, 76.0), (2148, 198, 104.0), (2037, 258, 42.0), (2184, 264, 97.0), (66, 288, 49.0), (2121, 312, 92.0), (2181, 327, 106.0), (2277, 336, 49.0),
@@ -1158,7 +1164,29 @@ fn a_hard_shadow_edge_has_the_steps_of_the_clients_16_bit_depth() {
 		(2343, 663, 53.0), (2247, 678, 95.0), (2172, 708, 47.0), (2181, 777, 40.0), (2277, 777, 97.0), (2229, 816, 61.0), (2283, 885, 83.0), (2280, 993, 64.0),
 		(2343, 1020, 95.0), (2274, 1080, 41.0), (2304, 1155, 49.0), (2358, 1224, 72.0), (2403, 1341, 76.0), (2412, 1461, 57.0), (2406, 1533, 41.0), (2595, 1593, 64.0),
 	];
-	let parts = BLOCKS.map(|(x, z, side)| (Vec3::new(x, 1.0, z), Vec3::new(side, 2.0, side)));
-	let (off, sorted) = levels_off(&parts, 0.0, CameraSpec::LookAt { eye: [1.46, 1.2, 1.0], target: [1.45, 0.0, 1.0], fov: 50.0 }, &PIXELS);
+	let (off, sorted) = close_up_levels_off(1.2, 50.0, &PIXELS);
 	assert!(sorted[23] <= 1.0 && sorted[31] <= 1.5, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}
+
+/// The client reads the rows of its sun shadow map on a grid of 15/4096 of a row (shadow.wgsl `sun_row`), a little finer than the 256 steps its filter takes between two
+/// rows, so the light goes on to the next step up to a step later than by the filter alone, and that shows as whole levels. (x, y, level) are 24 of the 2880 x 1620 pixels of each of
+/// studio-automation 3d-light/lane-grain-c and lane-grain-d, drawn at random from those the grid moves by 3 to 20 levels, 40 or brighter and none within 60 pixels
+/// of another. In a calculation of the map with the grid half are within 0.4 levels in both and two thirds within 0.5; without it half are 5.2 and 3.6 off or more.
+/// It takes the sun where `Lighting:GetSunDirection()` has it: 0.003 degrees off is most of a step here.
+#[test]
+fn a_hard_shadow_edge_is_read_on_the_clients_grid_of_rows() {
+	const NARROW: [(usize, usize, f32); 24] = [
+		(18, 108, 90.0), (2172, 171, 61.0), (2088, 201, 95.0), (2121, 252, 94.0), (6, 261, 125.0), (2019, 318, 42.0), (2193, 357, 63.0), (2061, 375, 46.0),
+		(2145, 444, 84.0), (117, 516, 101.0), (2175, 528, 92.0), (2286, 543, 48.0), (2181, 621, 78.0), (2310, 636, 45.0), (2274, 735, 86.0), (2217, 855, 66.0),
+		(2370, 903, 49.0), (2301, 942, 99.0), (174, 951, 127.0), (2283, 1020, 77.0), (2376, 1428, 64.0), (2391, 1563, 45.0), (2496, 1566, 91.0), (2556, 1617, 64.0),
+	];
+	const WIDE: [(usize, usize, f32); 24] = [
+		(3, 162, 43.0), (12, 318, 59.0), (66, 474, 50.0), (0, 492, 93.0), (105, 546, 44.0), (63, 612, 75.0), (27, 672, 104.0), (78, 729, 86.0),
+		(120, 780, 74.0), (57, 801, 108.0), (84, 861, 101.0), (162, 894, 66.0), (144, 1038, 97.0), (66, 1041, 125.0), (243, 1152, 58.0), (132, 1194, 119.0),
+		(222, 1224, 82.0), (189, 1335, 111.0), (297, 1440, 71.0), (165, 1515, 127.0), (225, 1527, 115.0), (288, 1545, 90.0), (366, 1602, 56.0), (135, 1614, 131.0),
+	];
+	for (height, fov, pixels) in [(1.6, 40.0, &NARROW), (0.8, 70.0, &WIDE)] {
+		let (off, sorted) = close_up_levels_off(height, fov, pixels);
+		assert!(sorted[11] <= 1.0 && sorted[15] <= 1.5, "levels off the recorded ones from {height} studs, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+	}
 }

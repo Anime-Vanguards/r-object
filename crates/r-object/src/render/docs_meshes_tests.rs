@@ -876,6 +876,7 @@ fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
 		holds: 4.0,
 		texels: 128,
 		view_proj: projection * light_view,
+		lookup: glam::Mat4::IDENTITY,
 		far: 8.0,
 		reach: 4.0,
 		weights: [[0.0; 16]; 2],

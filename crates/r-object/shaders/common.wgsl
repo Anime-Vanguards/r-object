@@ -36,7 +36,7 @@ struct Frame {
 	light_grid: vec4<f32>,
 	// xyz 1 / its size in studs, w OutdoorAmbient's factor where the sky is open
 	light_grid_scale: vec4<f32>,
-	// the sun's shadow cascades (shadow.wgsl): each one's depth pass view-projection, its sphere (xyz
+	// the sun's shadow cascades (shadow.wgsl): where a point reads each one's map (render::SunCascade::lookup), its sphere (xyz
 	// centre, w radius, 0 unused) and its square in the moment atlas (x column, y side, in texels), z how
 	// far towards the sun from the sphere's centre the depth its moments hold is 0 and w how much further
 	// away from the sun it is 1 (render::SUN_DEPTH_AHEAD, SunCascade::span)

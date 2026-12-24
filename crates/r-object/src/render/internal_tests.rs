@@ -180,6 +180,7 @@ fn parts_share_the_box_of_their_cell() {
 mod sun_shadow_tests {
 	use super::*;
 	use glam::DVec3;
+	use crate::render::in_draw::{SUN_ROWS, SUN_ROW_FIRST};
 
 	/// A malformed Lighting can still turn on the sun maps at dusk through EnvironmentDiffuseScale alone.
 	#[test]
@@ -399,6 +400,40 @@ mod sun_shadow_tests {
 					let off = clip * 0.5 * f64::from(cascade.texels) - axis.dot(point) / texel;
 					let steps = (off - off.round()) * 256.0;
 					assert!(steps.abs() <= 0.05, "hour {hour}, map {}: {steps:.3} steps off", cascade.index);
+				}
+			}
+		}
+	}
+
+	/// The client reads its four maps' rows in one texture of 7,680 (SUN_ROW_FIRST), at places worked out in 32 bits. A point's place there is that of the
+	/// middle row of its map, a whole number, less the point's rows, over 7,680: the first of the two rounded once and the sum once more, which is what a
+	/// recorded edge shows (SUN_ROWS). Maps of another size are read at the filter's own 256 steps a row.
+	#[test]
+	fn a_point_is_read_on_the_clients_row_of_each_sun_map() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		let sun = environment::sun_direction(16.5, 38.0);
+		let up = sun.as_dvec3().cross(DVec3::Y.cross(sun.as_dvec3()).normalize()).normalize();
+		let camera = CameraSpec::LookAt { eye: [1.46, 1.2, 1.0], target: [1.45, 0.0, 1.0], fov: 50.0 }.place(None, 640, 360);
+		let smaller = SunShadowQuality { texels: &[256, 512, 512, 1024], ..SUN_SHADOWS };
+		for quality in [&SUN_SHADOWS, &smaller] {
+			let cascades = sun_cascades(&camera, 640.0 / 360.0, sun, [floor].into_iter(), 0.2, quality);
+			assert_eq!(cascades.len(), 4);
+			for (cascade, (first, rows)) in cascades.iter().zip(SUN_ROW_FIRST) {
+				let texel = 2.0 * f64::from(cascade.half) / f64::from(cascade.texels);
+				let middle = (up.dot(cascade.center.as_dvec3()) / texel).round();
+				for point in [Vec3::new(1.4, 0.0, 1.0), Vec3::new(-3.0, 0.0, 6.5)] {
+					let at = cascade.lookup * point.extend(1.0);
+					let down = middle - up.dot(point.as_dvec3()) / texel;
+					if cascade.texels == SUN_SHADOWS.texels[cascade.index] {
+						assert_eq!(cascade.lookup.w_axis.y, ((first + 0.5 * rows + middle) / SUN_ROWS) as f32, "map {}", cascade.index);
+						let cells = (f64::from(at.y) - (first + 0.5 * rows + down) / SUN_ROWS) * 2f64.powi(21);
+						assert!(cells.abs() <= 0.15, "map {}: {cells:.3} cells off", cascade.index);
+						assert_eq!([f64::from(at.z), f64::from(at.w)], [first - 0.5 * (f64::from(cascade.texels) - rows), 15.0], "map {}", cascade.index);
+					} else {
+						let step = (at.y * 2_097_152.0).floor() * at.w / 16.0;
+						let exact = (0.5 * f64::from(cascade.texels) + down) * 256.0;
+						assert!((f64::from(step) - exact).abs() <= 0.6 && at.w == 16.0 && at.z == 0.0, "map {}: step {step} for {exact:.2}", cascade.index);
+					}
 				}
 			}
 		}

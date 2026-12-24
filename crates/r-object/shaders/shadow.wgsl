@@ -19,20 +19,28 @@ fn filtered_moments(m00: vec4<f32>, m10: vec4<f32>, m01: vec4<f32>, m11: vec4<f3
 	return select(near, round(moments * 16777216.0) / 16777216.0, abs(moments) < vec4<f32>(6.103515625e-5));
 }
 
-// A cascade's blurred moments at `uv` (0..1 over its square), bilinear between its texels: those the
+// Which row of a cascade's map a point is read at, in 1/256 of a row from the first row's middle. `lookup`: render::SunCascade::lookup of the point. A card takes a
+// place 0 to 1 down a texture down to 1 / 2^21 of it and then goes to the nearest of its filter's 256 steps between two rows, a tie to the higher row; in the client's
+// texture of 7,680 rows the first is 15/4096 of a row. In whole numbers, where one place in sixteen lies halfway between two steps and fractions would fall either way.
+fn sun_row(lookup: vec4<f32>) -> i32 {
+	let place = i32(floor(lookup.y * 2097152.0)) * i32(lookup.w) - i32(lookup.z) * 4096;
+	return (place - 2048 + 8) >> 4u;
+}
+
+// A cascade's blurred moments at a point (`lookup`: render::SunCascade::lookup of it), bilinear between its texels: those the
 // atlas holds (`rect`, frame.shadow_rects), the others as the nearest of them
-fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-	let side = region.y;
-	let position = uv * side - 0.5;
-	let base = floor(position);
+fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, lookup: vec4<f32>) -> vec4<f32> {
+	let x = (lookup.x + 1.0) * 0.5 * region.y - 0.5;
+	let row = sun_row(lookup);
+	let base = vec2<i32>(i32(floor(x)), row >> 8u);
 	let low = vec2<i32>(rect.xy);
 	let high = vec2<i32>(rect.zw);
 	let column = i32(region.x);
-	let x0 = clamp(i32(base.x), low.x, high.x) + column;
-	let x1 = clamp(i32(base.x) + 1, low.x, high.x) + column;
-	let y0 = clamp(i32(base.y), low.y, high.y) - low.y;
-	let y1 = clamp(i32(base.y) + 1, low.y, high.y) - low.y;
-	return filtered_moments(textureLoad(sun_moments, vec2<i32>(x0, y0), 0), textureLoad(sun_moments, vec2<i32>(x1, y0), 0), textureLoad(sun_moments, vec2<i32>(x0, y1), 0), textureLoad(sun_moments, vec2<i32>(x1, y1), 0), position - base);
+	let x0 = clamp(base.x, low.x, high.x) + column;
+	let x1 = clamp(base.x + 1, low.x, high.x) + column;
+	let y0 = clamp(base.y, low.y, high.y) - low.y;
+	let y1 = clamp(base.y + 1, low.y, high.y) - low.y;
+	return filtered_moments(textureLoad(sun_moments, vec2<i32>(x0, y0), 0), textureLoad(sun_moments, vec2<i32>(x1, y0), 0), textureLoad(sun_moments, vec2<i32>(x0, y1), 0), textureLoad(sun_moments, vec2<i32>(x1, y1), 0), vec2<f32>(x - floor(x), f32(row & 255) / 256.0));
 }
 
 // Chebyshev's bound on the lit share of a receiver at warped depth `depth` behind the moments (mean,
@@ -82,9 +90,7 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 		return 1.0;
 	}
 	let sphere = frame.shadow_spheres[cascade];
-	let clip = frame.shadow_cascades[cascade] * vec4<f32>(world_position, 1.0);
-	let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-	let moments = sun_moments_at(region, frame.shadow_rects[cascade], uv);
+	let moments = sun_moments_at(region, frame.shadow_rects[cascade], frame.shadow_cascades[cascade] * vec4<f32>(world_position, 1.0));
 	// the receiver's depth as the moments hold it
 	let z = clamp((region.z - dot(world_position - sphere.xyz, frame.sun_direction.xyz)) / region.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;

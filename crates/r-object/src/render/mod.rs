@@ -549,7 +549,7 @@ pub struct FrameUniform {
 	/// xyz 1 / its size in studs, w OutdoorAmbient's factor where the sky is open
 	#[doc(hidden)]
 	pub light_grid_scale: [f32; 4],
-	/// The sun's shadow cascades: each one's depth pass view-projection, sphere (centre, radius; 0
+	/// The sun's shadow cascades: where a point reads each one's map ([`SunCascade::lookup`]), its sphere (centre, radius; 0
 	/// unused) and square in the moment atlas (column, side in texels)
 	#[doc(hidden)]
 	pub shadow_cascades: [[[f32; 4]; 4]; 4],
@@ -1114,7 +1114,8 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 		let far_plane = reach + radius;
 		let view = DMat4::look_at_rh(snapped + sun.as_dvec3() * f64::from(reach), snapped, up.as_dvec3());
 		let square = f64::from(half);
-		let view_proj = (DMat4::orthographic_rh(-square, square, -square, square, 0.0, f64::from(far_plane)) * view).as_mat4();
+		let placed = DMat4::orthographic_rh(-square, square, -square, square, 0.0, f64::from(far_plane)) * view;
+		let (view_proj, lookup) = (placed.as_mat4(), SunCascade::lookup(&placed, index, texels));
 		// (an orthographic view's eye stands far behind it: its sphere alone)
 		let balls = [(center, holds), (camera.eye, quality.reach)];
 		let read = SunCascade::read_texels(&view_proj, half, texels, &balls[..if camera.pull > 0.0 { 1 } else { 2 }]);
@@ -1125,6 +1126,7 @@ pub fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Ite
 			holds,
 			texels,
 			view_proj,
+			lookup,
 			far: far_plane,
 			reach,
 			weights,
@@ -8114,7 +8116,7 @@ impl Renderer {
 		let reach = sun_reach(&quality, environment).unwrap_or(crate::quality::SunReach { full: 0.0, gone: 0.0 });
 		if let Some((_, places)) = &sun_atlas {
 			for (cascade, place) in sun_cascades.iter().zip(places) {
-				frame.shadow_cascades[cascade.index] = cascade.view_proj.to_cols_array_2d();
+				frame.shadow_cascades[cascade.index] = cascade.lookup.to_cols_array_2d();
 				frame.shadow_spheres[cascade.index] = [cascade.center.x, cascade.center.y, cascade.center.z, cascade.holds];
 				// (the atlas column of the square's texel x: x plus the place's column less its first)
 				frame.shadow_regions[cascade.index] = [place.column as f32 - place.low[0] as f32, cascade.texels as f32, SUN_DEPTH_AHEAD, cascade.span()];

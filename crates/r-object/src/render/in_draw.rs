@@ -5,13 +5,14 @@ use anyhow::Context;
 use anyhow::Result;
 use bytemuck::Pod;
 use bytemuck::Zeroable;
-use glam::Affine3A;
+use glam::{Affine3A, DMat4};
 use glam::Mat4;
 use glam::Vec3;
 use glam::Vec4;
 use parking_lot::Mutex;
 use std::ops::Range;
 use std::sync::Arc;
+use crate::render::in_scene::SUN_SHADOWS;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -146,6 +147,9 @@ pub struct SunCascade {
 	/// World → the depth pass's clip space (the sphere's square, extended towards the sun)
 	#[doc(hidden)]
 	pub view_proj: Mat4,
+	/// World → where the shader reads the map ([`SunCascade::lookup`])
+	#[doc(hidden)]
+	pub lookup: Mat4,
 	/// The depth pass's far plane and its eye's distance from the centre, towards the sun
 	#[doc(hidden)]
 	pub far: f32,
@@ -164,6 +168,14 @@ pub struct SunCascade {
 	#[doc(hidden)]
 	pub read: [[u32; 2]; 2],
 }
+
+/// The client's four sun shadow maps stand under each other in one texture of this many rows, and SUN_ROW_FIRST has each one's first row there and how many it has.
+/// Read from where a shadow's edge goes from one level to the next (notes/render.md "Shadows"): the rows are read at places on a grid of 15/4096 of a row,
+/// that is 7,680 rows read at places of 21 bits, and the grid's lines lie where this order puts them in all four maps, to 0.01 of a step.
+#[doc(hidden)]
+pub const SUN_ROWS: f64 = 7680.0;
+#[doc(hidden)]
+pub const SUN_ROW_FIRST: [(f64, f64); 4] = [(3840.0, 384.0), (3072.0, 768.0), (2048.0, 1024.0), (0.0, 2048.0)];
 
 impl SunCascade {
 	/// Its texel's side in studs.
@@ -198,6 +210,26 @@ impl SunCascade {
 	#[doc(hidden)]
 	pub fn span(&self) -> f32 {
 		self.radius + SUN_DEPTH_AHEAD
+	}
+
+	/// World → where a point reads map `index` (shadow.wgsl `sun_row`): x across the square, -1 to 1, as the depth pass has it; y the row, as the client's own place
+	/// 0 to 1 down a texture of SUN_ROWS rows with its four maps under each other; z the row there that the first of our map's rows falls on, and w how many
+	/// 1/4096ths of a row a step of 1 / 2^21 down the texture is, which a card takes a place down to. The client works that place out in 32 bits, and what
+	/// the rounding of its sum leaves shows in a shadow's grain, so `view_proj` (64 bits) is rounded only here, one number for one of the client's.
+	/// A map of another size has no recording: it is read as one alone in 8,192 rows, where those steps are the filter's own 256 a row, to the nearest.
+	#[doc(hidden)]
+	pub fn lookup(view_proj: &DMat4, index: usize, texels: u32) -> Mat4 {
+		let row = |row: usize| view_proj.row(row);
+		let side = f64::from(texels);
+		let (rows, first, place) = match SUN_ROW_FIRST.get(index).zip(SUN_SHADOWS.texels.get(index)) {
+			Some((&(first, client), &full)) if full == texels => {
+				let first = first - (f64::from(texels) - client) * 0.5;
+				(SUN_ROWS, first, first)
+			}
+			_ => (8192.0, 0.0, 1.0 / 512.0),
+		};
+		let down = row(1) * (-0.5 * side / rows) + glam::DVec4::W * ((place + 0.5 * side) / rows);
+		DMat4::from_cols(row(0), down, glam::DVec4::W * first, glam::DVec4::W * (rows / 512.0)).transpose().as_mat4()
 	}
 
 	/// The step (studs) by which the client places a map after the first, along each of its axes and along the sun: a quarter of its sphere's
