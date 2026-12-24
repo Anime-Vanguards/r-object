@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use r_object::r_object_assets::{AssetConfig, ContentId};
+use r_object::r_object_assets::AssetConfig;
 use r_object::render::gpu::{Gpu, GpuAdapter};
 use r_object::render::{RenderStats, Renderer, ViewRequest};
 use r_object::scene::Scene;
@@ -11,9 +11,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::blit::Blit;
 use crate::model::Model;
+use crate::orbit::drawn_size;
 
-/// The texture side a browser has to offer; no view is asked for past it
-const MAX_SIDE: u32 = 8192;
 /// The textures a surface's pipeline binds: 17 of the frame's and 5 of its material's (render::pipelines). WebGPU promises 16;
 /// what a browser gives beyond that is the GPU's
 const TEXTURES: u32 = 22;
@@ -53,13 +52,15 @@ pub struct Viewer {
 
 #[wasm_bindgen]
 impl Viewer {
-	/// A viewer that draws on `canvas`, on the GPU the browser gives.
+	/// A viewer that draws on `canvas`, on the GPU the browser gives. A canvas past what is drawn at ([`Viewer::resize`]) is made
+	/// smaller.
 	pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<Viewer, JsValue> {
 		Self::open(canvas).await.map_err(thrown)
 	}
 
 	/// Shows the model or place in `bytes` (`.rbxm`, `.rbxmx`, `.rbxl`, `.rbxlx`), framed whole. Its assets are asked for next
-	/// ([`Viewer::wanted`]); the model before and its assets are let go of.
+	/// ([`Viewer::wanted`]); the model before and its assets are let go of. Throws for a file it cannot read and for one that takes
+	/// too much memory once it is unpacked (docs/web.md), and then still has the model before.
 	pub fn load(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
 		let quality = self.model.quality;
 		self.model.load(bytes).map_err(thrown)?;
@@ -68,9 +69,16 @@ impl Viewer {
 		Ok(())
 	}
 
-	/// The assets the model draws with that the page has not been asked for yet, by content URI. The page fetches what it can,
-	/// gives each ([`Viewer::provide`]) and asks again: a texture pack names more. Empty once there is nothing more to ask for.
-	/// A model loaded again asks for everything again.
+	/// What of the model is not drawn as it is in Roblox, a line each: recorded terrain, which is left out here, and what
+	/// r-object warns of anywhere.
+	#[wasm_bindgen(getter)]
+	pub fn warnings(&self) -> Vec<String> {
+		self.model.warnings().to_vec()
+	}
+
+	/// The assets the model draws with that the page has not been asked for yet, by content URI: an asset once, whatever the
+	/// model calls it by. The page fetches what it can, gives each ([`Viewer::provide`]) and asks again: a texture pack names
+	/// more. Empty once there is nothing more to ask for. A model loaded again asks for everything again.
 	pub fn wanted(&mut self) -> Vec<String> {
 		self.model.wanted()
 	}
@@ -81,10 +89,10 @@ impl Viewer {
 		self.model.provide(uri, bytes).map_err(thrown)
 	}
 
-	/// The size to draw at, in the canvas's own pixels.
+	/// The size to draw at, in the canvas's own pixels. One with a side past 8192 or what the GPU has, or with more pixels than
+	/// 4096 x 4096, is made smaller in its own shape.
 	pub fn resize(&mut self, width: u32, height: u32) {
-		let side = self.gpu.device.limits().max_texture_dimension_2d.min(MAX_SIDE);
-		let size = (width.clamp(1, side), height.clamp(1, side));
+		let size = drawn_size(width, height, self.gpu.device.limits().max_texture_dimension_2d);
 		if size != self.size {
 			self.size = size;
 			self.configure();
@@ -111,8 +119,9 @@ impl Viewer {
 		self.model.orbit.pan(right, up);
 	}
 
-	/// Settles once the browser has compiled what the model draws with, which it starts as the viewer is made and goes on with
-	/// as a model is loaded. A frame drawn before that waits for all of it.
+	/// Resolves once the browser is through with compiling ahead what the model draws with, which it starts as the viewer is made
+	/// and goes on with as a model is loaded. It is a best effort: it resolves too where something did not compile or was not
+	/// foreseen (a quality level chosen since), and a frame that needs that then waits for it, as one drawn before does.
 	#[wasm_bindgen(getter)]
 	pub fn ready(&self) -> js_sys::Promise {
 		self.ready.clone()
@@ -143,7 +152,7 @@ impl Viewer {
 
 impl Viewer {
 	async fn open(canvas: web_sys::HtmlCanvasElement) -> Result<Viewer> {
-		let size = (canvas.width().max(1), canvas.height().max(1));
+		let (width, height) = (canvas.width(), canvas.height());
 		let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::BROWSER_WEBGPU, ..Default::default() });
 		let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).context("the canvas gives no WebGPU surface")?;
 		let adapter = instance
@@ -161,6 +170,7 @@ impl Viewer {
 		let model = Model::new(gpu.clone(), AssetConfig::new("/r-object"))?;
 		let blit = Blit::new(&gpu.device, surface_format);
 		let common = compiled_ahead(&model.renderer, None, None);
+		let size = drawn_size(width, height, gpu.device.limits().max_texture_dimension_2d);
 		let viewer = Viewer { gpu, model, surface, surface_format, size, blit, shown: None, stats: RenderStats::default(), ready: common.clone(), common };
 		viewer.configure();
 		Ok(viewer)
@@ -203,11 +213,9 @@ fn compiled_ahead(renderer: &Renderer, scene: Option<&Scene>, quality: Option<u3
 	side_by_side(&mut || renderer.make_pipelines_apart(scene, &view))
 }
 
-/// Whether a URI names something a page has to fetch: not a file of a Roblox install, nor a local one.
+/// The ID of the asset a URI names, for a page that has a file per asset. None for what such a file is not: an asset pinned to
+/// a version (`rbxassetid://42?version=1`), a thumbnail (`rbxthumb://`), a file of a Roblox install or a local one.
 #[wasm_bindgen]
 pub fn asset_id(uri: &str) -> Option<String> {
-	match ContentId::parse(uri) {
-		Ok(ContentId::Asset { id, .. }) => Some(id.to_string()),
-		_ => None,
-	}
+	crate::model::asset_id(uri).map(|id| id.to_string())
 }

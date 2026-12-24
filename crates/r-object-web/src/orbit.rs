@@ -7,6 +7,17 @@ const FOV: f32 = 40.0;
 /// Straight up and down leave no side to call up
 const STEEPEST: f32 = 89.0;
 
+/// The most pixels a view is drawn with: a 5K screen has 14.7 million, and each takes some 100 bytes on the GPU.
+const MOST_PIXELS: f64 = 4096.0 * 4096.0;
+
+/// The size to draw a view of `width` x `height` at: itself, or one of its shape that no side of is past `side` (what the GPU
+/// has, 8192 at most) and that has MOST_PIXELS at most.
+pub fn drawn_size(width: u32, height: u32, side: u32) -> (u32, u32) {
+	let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+	let shrink = (f64::from(side.min(crate::weigh::MOST_SIDE)) / width.max(height)).min((MOST_PIXELS / (width * height)).sqrt()).min(1.0);
+	(((width * shrink) as u32).max(1), ((height * shrink) as u32).max(1))
+}
+
 pub struct Orbit {
 	yaw: f32,
 	pitch: f32,
@@ -65,6 +76,24 @@ mod tests {
 		let mut orbit = Orbit::default();
 		orbit.frame(Some((Vec3::new(1.0, 0.0, 1.0), Vec3::new(5.0, 4.0, 5.0))), 800, 600);
 		orbit
+	}
+
+	#[test]
+	fn a_view_is_drawn_no_larger_than_a_tab_can_have_it() {
+		assert_eq!(drawn_size(1280, 720, 16384), (1280, 720));
+		assert_eq!(drawn_size(5120, 2880, 8192), (5120, 2880));
+		assert_eq!(drawn_size(0, 0, 8192), (1, 1));
+		// a scale of 20 on a page of 1280 x 720, the shape kept
+		let (width, height) = drawn_size(25600, 14400, 16384);
+		assert_eq!((width, height), (5461, 3072));
+		assert_eq!(drawn_size(8192, 8192, 16384), (4096, 4096));
+		assert_eq!(drawn_size(16384, 100, 16384), (8192, 50));
+		assert_eq!(drawn_size(4000, 100, 2048), (2048, 51), "the GPU's own limit");
+		assert_eq!(drawn_size(u32::MAX, 1, 8192), (8192, 1));
+		for size in [(u32::MAX, u32::MAX), (1, u32::MAX), (9000, 7000)] {
+			let (width, height) = drawn_size(size.0, size.1, 8192);
+			assert!(width <= 8192 && height <= 8192 && u64::from(width) * u64::from(height) <= 1 << 24, "{size:?}: {width} x {height}");
+		}
 	}
 
 	#[test]

@@ -1,7 +1,7 @@
 // The demo page's loading, with a server and a viewer of its own: node --test crates/r-object-web/tests/page.test.mjs
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { LIMITS, Loader, inside } from "../www/page.js";
+import { CANVAS, LIMITS, Loader, canvasSize, inside } from "../www/page.js";
 
 const MB = 1 << 20;
 const FOLDERS = { models: "https://demo.example/r/models/", assets: "https://demo.example/r/assets/" };
@@ -104,7 +104,7 @@ test("the page's own URI for an asset is never an address", async () => {
 	const strange = ["https://evil.example/7", "rbxasset://textures/face.png", "file:///C:/x", "../7"];
 	const bytes = new TextEncoder().encode(JSON.stringify({ name: "strange", wants: strange }));
 	const missing = await loader.openFile({ name: "strange", size: 1, arrayBuffer: async () => bytes.buffer });
-	assert.deepEqual([...missing], strange.map((uri) => [uri, "not an asset ID"]));
+	assert.deepEqual([...missing], strange.map((uri) => [uri, "not an asset by its ID alone"]));
 	assert.deepEqual(seen.urls, []);
 });
 
@@ -184,6 +184,71 @@ test("all of a model's assets together stay within theirs", async () => {
 	assert.ok(viewer.log.length - 1 <= 3);
 	// and the next model starts afresh
 	assert.equal((await loader.openFile(file("next", [1, 2]))).size, 0);
+});
+
+test("files past their own limit count towards the model's", async () => {
+	const bodies = [];
+	const seen = serve(() => { const body = long(1000); bodies.push(body); return body.response; });
+	const { loader } = start({ asset: 1 * MB, assets: 10 * MB, together: 1 });
+	const missing = await loader.openFile(file("greedy", Array.from({ length: 50 }, (_, i) => i + 1)));
+	assert.equal(missing.size, 50);
+	// (two pieces of each are read before it is known to be past its limit)
+	assert.equal(bodies.reduce((sum, body) => sum + body.taken, 0), 11);
+	assert.equal(seen.urls.length, 6);
+});
+
+test("a run of files that are not there, or are empty, ends", async () => {
+	for (const answer of [() => null, () => new Uint8Array(0)]) {
+		const seen = serve(answer);
+		const { viewer, loader } = start({ requests: 40 });
+		viewer.provide = () => { throw new Error("empty"); };
+		// (a pack's maps are of the same model, and its files count with the others)
+		const wants = Array.from({ length: 1000 }, (_, i) => i + 1);
+		const missing = await loader.openFile(file("bare", wants));
+		assert.equal(seen.urls.length, 40);
+		assert.equal(missing.size, 1000);
+		assert.match(missing.get(asset(1000)), /past the 40 files/);
+		assert.ok(loader.whole, "the model is shown without them");
+	}
+});
+
+test("a texture pack's maps count with what the model names itself", async () => {
+	const seen = serve(() => new Uint8Array([1]));
+	const { loader } = start({ requests: 5 });
+	const maps = Array.from({ length: 10 }, (_, i) => asset(100 + i));
+	const bytes = model("packed", [1, 2, 3], { [asset(3)]: maps });
+	const missing = await loader.openFile({ name: "packed", size: 1, arrayBuffer: async () => bytes.buffer });
+	assert.deepEqual(seen.urls.slice(3), [`${FOLDERS.assets}100`, `${FOLDERS.assets}101`]);
+	assert.deepEqual([...missing.keys()], maps.slice(2));
+});
+
+test("one file is fetched once, whatever the model calls it, and its names are counted", async () => {
+	const seen = serve((path) => path.endsWith("/8") ? null : new Uint8Array([1]));
+	const viewer = new FakeViewer();
+	const id = (uri) => uri.match(/(\d+)$/)?.[1];
+	const loader = new Loader(viewer, id, FOLDERS, { ...LIMITS, references: 100 });
+	const wants = Array.from({ length: 200 }, (_, i) => `name${i}/${i % 2 ? 7 : 8}`);
+	const bytes = new TextEncoder().encode(JSON.stringify({ name: "aliases", wants, packs: { "name1/7": ["map/7", "map/8"] } }));
+	const missing = await loader.openFile({ name: "aliases", size: 1, arrayBuffer: async () => bytes.buffer });
+	assert.deepEqual(seen.urls.sort(), [`${FOLDERS.assets}7`, `${FOLDERS.assets}8`]);
+	assert.deepEqual(viewer.log, ["load aliases", "aliases gets name1/7"], "given by one of its names, which stands for all");
+	assert.equal(missing.get("name0/8"), "not found");
+	assert.equal(missing.get("name98/8"), "not found");
+	assert.ok(!missing.has("name99/7"));
+	assert.match(missing.get("name101/7"), /past the 100 assets a model may name/);
+	assert.match(missing.get("map/7"), /past the 100 assets/, "a pack's maps are counted with them");
+});
+
+test("a canvas stays within what a GPU draws, whatever the address asks for", () => {
+	assert.deepEqual(canvasSize(1280, 720, null, 1.5), [1920, 1080]);
+	assert.deepEqual(canvasSize(1280, 720, "0.5", 2), [640, 360]);
+	for (const wrong of ["", "0", "-3", "NaN", "Infinity", "-Infinity", "1e999", "wide"]) assert.deepEqual(canvasSize(1280, 720, wrong, 1), [1280, 720], wrong);
+	for (const asked of ["8", "20", "1e308"]) assert.deepEqual(canvasSize(1280, 720, asked, 1), [5461, 3072], asked);
+	assert.deepEqual(canvasSize(0, 0, "1", 1), [1, 1]);
+	for (const [width, height] of [[9000, 10], [10, 90_000], [100_000, 100_000]]) {
+		const [across, down] = canvasSize(width, height, "4", 1);
+		assert.ok(across >= 1 && down >= 1 && Math.max(across, down) <= CANVAS.side && across * down <= CANVAS.pixels, `${across} x ${down}`);
+	}
 });
 
 test("a model file past the limit is not read", async () => {

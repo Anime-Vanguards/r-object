@@ -9,10 +9,25 @@ export const LIMITS = {
 	model: 256 * MB,
 	asset: 64 * MB,
 	assets: 512 * MB,
+	/** names of assets a model may have, a texture pack's maps with them, and files it may ask for, there or not */
+	references: 20_000,
+	requests: 5_000,
 	/** requests at once, and the milliseconds one may take */
 	together: 6,
 	wait: 60_000,
 };
+
+/** What a canvas has at most: canvas pixels per CSS pixel, pixels a side, and pixels. The viewer goes by the GPU's own as well. */
+export const CANVAS = { scale: 8, side: 8192, pixels: 4096 * 4096 };
+
+/** The canvas size for `width` x `height` CSS pixels, at the scale `asked` for in an address where that is one, or `screen`. */
+export function canvasSize(width, height, asked, screen, most = CANVAS) {
+	const wished = Number(asked);
+	const scale = Math.min(Number.isFinite(wished) && wished > 0 ? wished : screen, most.scale);
+	const [across, down] = [Math.max(1, width * scale), Math.max(1, height * scale)];
+	const shrink = Math.min(most.side / Math.max(across, down), Math.sqrt(most.pixels / (across * down)));
+	return [across, down].map((length) => shrink < 1 ? Math.max(1, Math.floor(length * shrink)) : Math.round(length));
+}
 
 /** The address of `name` in `folder` (a URL that ends in "/"). Throws for a name that is anything but a path further down. */
 export function inside(folder, name) {
@@ -46,9 +61,10 @@ async function download(url, { signal, wait, most, count = () => {} }) {
 	try {
 		if (Number(response.headers.get("content-length")) > most) throw past();
 		for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
+			// (all of a model's assets first: one past its own limit has come as far as it has)
+			count(piece.value.length);
 			length += piece.value.length;
 			if (length > most) throw past();
-			count(piece.value.length);
 			pieces.push(piece.value);
 		}
 	} catch (error) {
@@ -129,17 +145,16 @@ export class Loader {
 	}
 
 	async #bring(assets, signal) {
-		const { asset: most, assets: mostTogether, together, wait } = this.#limits;
+		const { asset: most, assets: mostTogether, references, requests, together, wait } = this.#limits;
 		const missing = new Map();
-		let brought = 0;
+		// by asset ID, a promise of why it is missing, if it is: a file is asked for once, whatever it is called by
+		const files = new Map();
+		let brought = 0, named = 0;
 		const count = (bytes) => {
 			brought += bytes;
 			if (brought > mostTogether) throw new TooLarge(`past the ${mostTogether / MB} MB of a model's assets`);
 		};
-		const one = async (uri) => {
-			const id = this.#assetId(uri);
-			if (!/^\d+$/.test(id ?? "")) return "not an asset ID";
-			if (brought > mostTogether) return "past what a model's assets may take";
+		const fetched = async (id, uri) => {
 			let bytes;
 			try {
 				bytes = await download(inside(assets, id), { signal, wait, most, count });
@@ -154,6 +169,17 @@ export class Loader {
 			} catch (error) {
 				return error.message;
 			}
+		};
+		const one = (uri) => {
+			if (++named > references) return `past the ${references} assets a model may name`;
+			const id = this.#assetId(uri);
+			if (!/^\d+$/.test(id ?? "")) return "not an asset by its ID alone";
+			if (!files.has(id)) {
+				if (brought > mostTogether) return "past what a model's assets may take";
+				if (files.size >= requests) return `past the ${requests} files a model may ask for`;
+				files.set(id, fetched(id, uri));
+			}
+			return files.get(id);
 		};
 		// a texture pack names more once it is there
 		for (let wanted = this.#viewer.wanted(); wanted.length; wanted = this.#viewer.wanted()) {

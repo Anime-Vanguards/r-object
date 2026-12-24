@@ -13,7 +13,7 @@
 <div id="bar"><input id="file" type="file" accept=".rbxm,.rbxmx,.rbxl,.rbxlx" aria-label="Model file"><div id="words" role="status">Starting</div></div>
 <script type="module">
 	import init, { Viewer, asset_id } from "./pkg/r_object_web.js";
-	import { Loader } from "./page.js";
+	import { Loader, canvasSize } from "./page.js";
 
 	// ?model=<file in models/>, ?assets=<folder in assets/ with a file per asset id>, ?quality=<1-21>, ?spin,
 	// ?scale=<canvas pixels per CSS pixel>
@@ -22,10 +22,7 @@
 	const words = document.getElementById("words");
 	const say = (text) => { words.textContent = text; };
 
-	const size = () => {
-		const scale = Number(asked.get("scale")) || devicePixelRatio;
-		return [Math.max(1, Math.round(canvas.clientWidth * scale)), Math.max(1, Math.round(canvas.clientHeight * scale))];
-	};
+	const size = () => canvasSize(canvas.clientWidth, canvas.clientHeight, asked.get("scale"), devicePixelRatio);
 
 	async function main() {
 		if (!navigator.gpu) throw new Error("This browser has no WebGPU");
@@ -47,6 +44,11 @@
 				if (missing.size) {
 					note = `\n${missing.size} assets missing`;
 					console.warn("missing assets", Object.fromEntries(missing));
+				}
+				const { warnings } = viewer;
+				if (warnings.length) {
+					note += `\n${warnings.length} warnings, in the console`;
+					console.warn("warnings", warnings);
 				}
 			} catch (error) {
 				note = `\n${error.message}`;
