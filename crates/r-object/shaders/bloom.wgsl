@@ -85,6 +85,14 @@ fn brightness(color: vec3<f32>, share: f32) -> f32 {
 // how far from its centre the outer samples of a texel lie (fs_down), in the finer level's texels
 const DOWN_REACH: f32 = 1.4375;
 
+// What the first level divides a texel's excess over the threshold by is its peak and this, a thousandth of a light unit
+// (render/bloom.rs LIGHT_UNIT), so of a faint area under a Threshold of 0 less glows: half at a light of 0.0019. One value fits
+// everything recorded at a Threshold of 0 (simulator recordings, Roblox Studio 0.751): 250 gray tiles at an exposure of -2 in a
+// picture of 1644 x 1116 are drawn within 0.26 of a level of 255 (rms; 0.34 at 0.0016, 0.33 at 0.0023, 1.31 without it and
+// 0.34 at best with a threshold a little higher instead), six faint sheets in one of 644 x 404 to the level from 0.0016 to
+// 0.0023, and four bright bars there. At a Threshold of 1 and up it changes nothing that shows.
+const GLOW_SOFTENING: f32 = 0.0019375;
+
 @fragment
 fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	let texel = 1.0 / vec2<f32>(textureDimensions(input));
@@ -111,10 +119,10 @@ fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (first) {
 		// the brightest channel's excess over the threshold, the colour's ratios kept (an orange source's
 		// halo keeps the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold
-		// glows (render/bloom.rs LIGHT_UNIT)
+		// glows (render/bloom.rs LIGHT_UNIT), and what is faint glows less than its excess (GLOW_SOFTENING)
 		let peak = brightness(color, bloom.source.w - 1.0);
 		let excess = max(peak - bloom.source.y, 0.0);
-		color = select(vec3<f32>(0.0), color * (excess / peak), peak > 1e-5);
+		color *= excess / (peak + GLOW_SOFTENING);
 	}
 	return stored(color);
 }

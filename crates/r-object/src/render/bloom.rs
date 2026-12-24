@@ -20,14 +20,10 @@ use crate::scene::Environment;
 use crate::scene::environment::PostEffect;
 
 /// What a white surface that shines at Brightness 1 shows, in tone-curve input units, and what the bloom counts in: a BloomEffect's
-/// Threshold is so many of these (13 Thresholds from 0 to 4; [`BLOOM_THRESHOLD_OFFSET`] comes on top), the built-in glow's is 2 and the scene target
+/// Threshold is so many of these (13 Thresholds from 0 to 4), the built-in glow's is 2 and the scene target
 /// holds at most 4 ([`BLOOM_CAP`]). 1.935 fits as well, 1.930 and 1.945 worse.
 const LIGHT_UNIT: f32 = 1.9375;
 pub(super) const BLOOM_THRESHOLD: f32 = 2.0 * LIGHT_UNIT;
-/// What a BloomEffect's threshold lies above its Threshold: six faint sheets (Brightness 0.0005 to 0.008, at an exposure of 0 and -2,
-/// the fog's light on them) under a Threshold of 0 show every level the client's do from 0.0005 to 0.0007, four bright bars from
-/// 0.0002 to 0.0006. Without it faint sheets are up to a level too bright.
-const BLOOM_THRESHOLD_OFFSET: f32 = 0.0005;
 const BLOOM_CAP: f32 = 4.0 * LIGHT_UNIT;
 /// Size x √(width x height) of the picture, in pixels, over this is 2 to the number of levels a bloom keeps ([`bloom_levels`]).
 /// The 44 views whose number of levels isn't whole are drawn best at 2510 to 2515, seven older recordings of 2880 x 1620 at 2515 to 2523.
@@ -154,7 +150,7 @@ pub(super) fn bloom_parameters(environment: &Environment, quality: &Quality, wid
 	}
 	match combined {
 		Some((intensity, size, threshold)) => Bloom {
-			threshold: LIGHT_UNIT * threshold + BLOOM_THRESHOLD_OFFSET,
+			threshold: LIGHT_UNIT * threshold,
 			levels: bloom_levels(size, extent, intensity),
 			..built_in
 		},
@@ -194,9 +190,7 @@ mod tests {
 	fn the_built_in_glow_is_a_bloom_effect_at_its_defaults() {
 		let built_in = bloom_of(Vec::new());
 		let effect = bloom_of(vec![PostEffect::Bloom { intensity: 1.0, size: 24.0, threshold: 2.0 }]);
-		assert_eq!(built_in.levels, effect.levels);
-		assert!((effect.threshold / built_in.threshold - 1.0).abs() < 0.005, "{} against {}", effect.threshold, built_in.threshold);
-		assert_eq!(Bloom { threshold: built_in.threshold, ..effect }, built_in);
+		assert_eq!(effect, built_in);
 		let at = |level: u32| bloom_parameters(&Environment::default(), &Quality::new(level, false, true), SIZE.0, SIZE.1);
 		assert!((at(6).levels[0] / built_in.levels[0] - 0.8).abs() < 1e-5, "levels 6-11 keep 0.8 of it");
 		assert_eq!(at(12).levels, built_in.levels);
