@@ -11930,8 +11930,9 @@ impl Renderer {
 				material.albedo = materials::color_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
-				// tinted all over.
-				if textures.tint_mask {
+				// tinted all over, and so is a terrain without the 2022 materials, whose tint gives the whole map its colour
+				// (scene::terrain::old_materials).
+				if textures.tint_mask && (materials.use_2022 || part.class != "Terrain") {
 					material.flags |= TEX_ALPHA_TINTMASK;
 				}
 				material.normal_strength = textures.normal_strength;
@@ -11978,6 +11979,8 @@ impl Renderer {
 		// (a MeshPart solid modelling made, drawn as a union: its face colours tint its Color, as below; the parts/solid-modeling
 		// page: "If the result is a MeshPart ... it will be mixed (multiplied) with the face colors")
 		let tinted_faces = matches!(part.geometry, Geometry::Union { use_part_color: false, .. }) && (part.class == "MeshPart" || part.class == "NegateOperation");
+		// (a terrain's tint can be more than its vertices' bytes hold: its part's colour is the rest, scene::terrain::Dress)
+		let tinted_faces = tinted_faces || (part.class == "Terrain" && part.color != Vec3::ONE);
 		if matches!(part.geometry, Geometry::Union { use_part_color: false, .. } | Geometry::Collision { .. }) && !tinted_faces {
 			material.flags |= TEX_VERTEX_COLOR;
 		}

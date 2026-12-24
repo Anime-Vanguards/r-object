@@ -41,13 +41,13 @@ fn custom(variant: &str, base: u32, color: [u8; 3]) -> Voxels {
 	voxels
 }
 
-/// A place of `voxels` whose MaterialService has `properties` and holds `variants`, lit by `light` alone.
+/// A place with the 2022 materials, of `voxels`, whose MaterialService has `properties` and holds `variants`, lit by `light` alone.
 fn place(voxels: &Voxels, terrain: &[(&str, Variant)], properties: &[(&str, Variant)], variants: Vec<InstanceBuilder>, light: impl FnOnce(&mut Environment)) -> Scene {
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 	let root = dom.root_ref();
 	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
 	dom.insert(workspace, terrain.iter().fold(InstanceBuilder::new("Terrain").with_property(VOXELS, Variant::BinaryString(voxels.encode().into())), |terrain, (name, value)| terrain.with_property(*name, value.clone())));
-	let service = dom.insert(root, properties.iter().fold(InstanceBuilder::new("MaterialService"), |service, (name, value)| service.with_property(*name, value.clone())));
+	let service = dom.insert(root, properties.iter().fold(InstanceBuilder::new("MaterialService").with_property("Use2022Materials", true), |service, (name, value)| service.with_property(*name, value.clone())));
 	for variant in variants {
 		dom.insert(service, variant);
 	}

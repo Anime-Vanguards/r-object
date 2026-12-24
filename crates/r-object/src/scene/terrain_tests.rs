@@ -36,7 +36,7 @@ fn water() -> Cell {
 	Cell { slot: AIR_SLOT, solid: 0, liquid: 255 }
 }
 
-/// A place whose Workspace.Terrain holds `voxels` and `properties`
+/// A place with the 2022 materials whose Workspace.Terrain holds `voxels` and `properties`
 fn place(voxels: &Voxels, properties: Vec<(&str, Variant)>, wind: Vec3) -> Document {
 	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
 	let root = dom.root_ref();
@@ -46,6 +46,7 @@ fn place(voxels: &Voxels, properties: Vec<(&str, Variant)>, wind: Vec3) -> Docum
 		terrain = terrain.with_property(name, value);
 	}
 	dom.insert(workspace, terrain);
+	dom.insert(root, InstanceBuilder::new("MaterialService").with_property("Use2022Materials", true));
 	Document::new(dom)
 }
 

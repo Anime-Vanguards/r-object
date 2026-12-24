@@ -42,6 +42,11 @@ Cell `(x, y, z)` spans `4x` to `4x + 4` studs on each axis; cells past ±32000 (
   a configured slot, even when its variant is missing. Other default slots use MaterialColors. The maps are the 2022 ones
   from the Materials guide regardless of MaterialService.Use2022Materials. They tile every 8 studs, projected along the
   axis the surface faces most (own until measured). Water keeps its own look.
+- In a place without the 2022 materials (`MaterialService.Use2022Materials` off, or not saved) Studio's terrain has textures of
+  its own, which Roblox publishes no asset ids for. r-object draws the 2022 maps' pattern in the mean colour Studio shows
+  (`scene/terrain/old_materials.rs`, measured in Studio 0.751). There a colour does not multiply the texture: it moves it from
+  the material's default colour by hue, saturation and value, the last two at most doubled. Any grey makes the material grey,
+  and red Grass is pink. A slot with a MaterialVariant is not changed.
 - A slot whose MaterialVariant is in the place (the one it names, else its base material's override) is drawn with the variant's
   maps, StudsPerTile and MaterialPattern in the slot's tint. A TerrainDetail in the variant replaces them on its face: Top, Side
   or Bottom. Each quad of the surface is the side of one cell, and its triangles take that cell's slot (Terrain: "the material of
