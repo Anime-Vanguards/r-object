@@ -2069,6 +2069,8 @@ class Loop(unittest.TestCase):
 		self.assertEqual(loop.word_of([5], 10), "can't tell")
 		self.assertEqual(loop.word_of([0] * 20, 100), "nothing moved")
 		self.assertEqual(loop.word_of([], 0), "nothing moved")
+		self.assertEqual([loop.word_of(steps, 90, 1000) for steps in ([5] * 20, [0] * 20)], ["can't tell"] * 2)  # hardly any of the class in these scenes
+		self.assertEqual(loop.word_of([5] * 20, 100, 1000), "worse")
 		flat = {"split": [[0, 50, 0, 0]] + [[0] * 4] * 5, "darker": [[0] * 4] * 6}
 		row = {"status": "differs", "past": 50, "steps": 2, "tile": [30, 16.0], "mean": [0.1, 2.0], "crowded": 1, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "whole": None, **flat}
 		was = {k: {**row, "scene": f"shapes/{k}", "half": half} for k, half in (("a", "fit"), ("b", "check"), ("c", "fit"))}
@@ -2089,6 +2091,11 @@ class Loop(unittest.TestCase):
 			loop.report(was, {**was, "c": now["c"] | {"split": [[0, 900, 0, 0]] + [[0] * 4] * 5}}, {}, [], None, None, 5, None, ({"a", "b"}, {"b", "c"}, "Glass"))
 		self.assertRegex(out.getvalue(), r"that set Glass +fit half, 1 scenes")
 		self.assertIn("the change shows in 0 of 2 scenes spread over the board and in 1 of 2 that set Glass", out.getvalue())
+		for named, word in ((set(), "can't tell"), ({"a", "b"}, "better")):  # (the board's sun shadow is in c, which the even sample lacks; scenes that set the name speak for themselves)
+			out = io.StringIO()
+			with contextlib.redirect_stdout(out):
+				loop.report({**was, "c": was["c"] | {"split": [[0, 9000, 0, 0]] + [[0] * 4] * 5}}, now, {}, [], None, None, 5, None, ({"a", "b"}, named, "Glass"))
+			self.assertIn(f"FIRST ANSWER: sun shadow: {word}, AO: nothing moved, ", out.getvalue())
 
 	def test_a_scene_not_drawn_is_in_no_count(self):
 		import loop

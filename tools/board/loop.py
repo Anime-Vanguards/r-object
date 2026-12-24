@@ -1330,6 +1330,7 @@ def chosen(rows, count, weights, group=None):
 # matching ones that set what the changed code names, wherever they stand: a change of ForceField loses scenes that match to the last pixel
 SMALL_CHECK = 100, 100, 30
 LEAST = 0.001  # a class that moves by a smaller share than this has not moved
+THIN = 0.1  # an even sample with less than this part of its fair share of a class says nothing about the class (fixed 2026-12-24, before 10812e84c was held to it)
 FEW = 10  # a change that shows in fewer scenes of the sample than this is one for other scenes
 
 
@@ -1609,10 +1610,13 @@ def moved_text(before, now):
 	return f"{before:>9d} -> {now:<9d}" + (f"{(now - before) / before * 100:+6.1f}%" if before else " " * 7)
 
 
-def word_of(steps, before):
+def word_of(steps, before, fair=0):
 	"""What a sample of scenes says of a class, from each scene's step in pixels and the pixels before: "better", "worse", "nothing moved", or
-	"can't tell" when the steps come to less than LEAST of the pixels or to less than their own standard error."""
+	"can't tell" when the steps come to less than LEAST of the pixels or to less than their own standard error. `fair`: the pixels that so many scenes
+	would hold if they held as many as the board's do; with less than THIN of them they can't tell either, even if nothing moved."""
 	count, sum_ = len(steps), sum(steps)
+	if before < THIN * fair:
+		return "can't tell"
 	if not any(steps):
 		return "nothing moved"
 	if count < 2 or abs(sum_) < LEAST * before:
@@ -1637,6 +1641,13 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 	def match(row):
 		return row["status"] == "matches"
 
+	every = [k for k, r in was.items() if "split" in r and steady(r) and r["whole"] == group]
+
+	def said(some, weight):
+		"""The word of a sample's scenes. (Only the even ones speak for the board, and must hold enough of the class for that.)"""
+		fair = total(every, was, weight) * len(some) / len(every) if some is still and every else 0
+		return word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight), fair)
+
 	def table(title, some):
 		sides = [[k for k in some if was[k]["half"] == side] for side in ("fit", "check")]
 		print(f"{title:26s}  {'fit half, ' + str(len(sides[0])) + ' scenes':31s}  check half, {len(sides[1])} scenes")
@@ -1646,7 +1657,7 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 			mine = bool(cls and name and name.lower() == cls.lower())
 			for title, weight in [(name or "all classes", weigher(name)), *(places + terms if mine else [])]:
 				cells = [moved_text(total(side, was, weight), total(side, rows, weight)) for side in sides]
-				word = word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight)) if sample else ""
+				word = said(some, weight) if sample else ""
 				print(f"{'>' if mine and title.strip() == (term or name) else ' '} {title:24s}  {cells[0]:31s}  {cells[1]:31s}  {word}".rstrip())
 
 	classed = [k for k, r in rows.items() if "split" in r]
@@ -1658,7 +1669,7 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 		for some in both[1:]:
 			table(f"that set {sample[2]}", some)
 		def answer(weight):
-			return first_answer(*(word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight)) for some in both))
+			return first_answer(*(said(some, weight) for some in both))
 		shown = [sum(rows[k]["split"] != was[k]["split"] for k in some) for some in both]
 		print("FIRST ANSWER: " + ", ".join(f"{name}: {answer(w)}" for name, w in [*((name or "all classes", weigher(name)) for name in [*classes.CLASSES, None]), *([(f"{cls} ({term})", weigher(cls, term))] if term else [])]))
 		print(f"  the change shows in {shown[0]} of {len(still)} scenes spread over the board" + "".join(f" and in {n} of {len(some)} that set {sample[2]}" for n, some in zip(shown[1:], both[1:])) + "; --all has the last word")
