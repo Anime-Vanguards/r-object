@@ -1967,6 +1967,29 @@ fn same(a: &[Particle], b: &[Particle]) -> bool {
 	!a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.position == b.position && a.size == b.size && a.opacity == b.opacity && a.color == b.color)
 }
 
+/// An Explosion's smoke draws over its fireball, though it is the larger of the two and emitters at one place draw the smaller over the
+/// larger (recording expl-1 of 2026-12-24, studio-automation, Studio 0.751: the black smoke takes the fireball's light from 9 frames on).
+#[test]
+fn an_explosions_smoke_covers_its_fireball() {
+	let studio = Studio::new("explosion-order");
+	let white = studio.flat("white", [255; 4]);
+	let mut scene = lit(held(Affine3A::IDENTITY, Some(Vec3::ONE), InstanceBuilder::new("Explosion")), dark);
+	// one still square of each at the picture's middle
+	scene.particles.retain(|emitter| emitter.path.ends_with("#fireball") || emitter.path.ends_with("#smoke"));
+	for (emitter, (size, color)) in scene.particles.iter_mut().zip([(1.0f32, Vec3::ONE), (2.0, Vec3::ZERO)]) {
+		(emitter.bursts, emitter.enabled, emitter.emit_count) = (vec![(0.5, 1)], false, None);
+		(emitter.size, emitter.speed, emitter.lifetime) = (Vec3::ZERO, (0.0, 0.0), (1.0, 1.0));
+		emitter.size_keys = vec![(0.0, size, 0.0), (1.0, size, 0.0)];
+		emitter.transparency = vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)];
+		(emitter.color, emitter.brightness, emitter.light_emission) = (vec![(0.0, color)], 1.0, 0.0);
+		emitter.texture = Some(white.as_str().to_string());
+	}
+	let middle = |scene: &Scene| rgb(&studio.picture(scene, 0.5), 48, 48)[0];
+	assert!(middle(&scene) <= 1, "the smoke hides the fireball");
+	scene.particles.truncate(1);
+	assert!(middle(&scene) > 200, "the fireball alone");
+}
+
 /// Explosion.BlastRadius: "The size of the Explosion's visual effect is the same regardless of BlastRadius (even if BlastRadius is 0).",
 /// and "This property accepts any value between 0 and 100."
 #[test]
