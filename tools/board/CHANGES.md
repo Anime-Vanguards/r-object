@@ -2,6 +2,26 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: 249 more scenes that waited for proven textures are scored
+
+648 match, 2,590 differ, 719 not measured → 658 match, 2,829 differ, 470 not measured. The share goes from 16.38 % to 16.63 % (658 of 3,957).
+It is the same r-object (45d763ea), and the rules and limits are the same. 10 of the 249 match and 239 differ. No other scene moves.
+
+- **By group:** tricks 82 (6 match), ambient 76, not-emulated 23, technology 18, cross 16 (3), sorting 9, avatars 9, pairs 6, material-variants 5,
+  lighting-style 3, color 1 and edges 1 (1).
+- **The ten that match:** tricks/caster-hidden-decal-bottom, caster-hidden-texture-bottom, caster-hidden-texture-t-0.9, spot-brightness--5-night,
+  decal-plate-t-1-from-front and decal-plate-t-1-from-back, cross/neon-inside-glass-ball, neon-behind-glass-bloom and particle-in-front-of-glass, and
+  edges/zoo-333x187.
+- **How far the others are.** 94 of the 249 miss on 1 % of the pixels or less. The furthest are the terrain scenes of not-emulated (54 to 79 %) and
+  ambient/ColorShift_Top-1-0-0 and -0.2-0.4-1 (60 %).
+- **What was missing.** Their older recordings don't show that the textures were loaded. All 249 have two new takes from separate sessions: 131 from the
+  recorder, and 118 from Studio's Edit mode, which has Plastic's textures. In 13 scenes the older take did lack a texture: ambient/fuzz-28 to -39 and
+  not-emulated/terrain-Cobblestone. 65 scenes had been asked for a Plastic texture they don't draw, as the recorder had counted an empty Terrain as a
+  Plastic part.
+- **Still not measured:** not-emulated/water-deep, water-shallow-over-rock and water-from-below have new takes too, but the water moves, so the takes differ
+  from each other on most pixels.
+- **Drawn again.** 244 pictures on the same r-object, at the size of their new recordings.
+
 ## 2026-12-24: drawn again on r-object 45d763ea
 
 488 match, 2,758 differ, 711 not measured → 648 match, 2,590 differ, 719 not measured. The share goes from 12.33 % to 16.38 % (648 of 3,957).
