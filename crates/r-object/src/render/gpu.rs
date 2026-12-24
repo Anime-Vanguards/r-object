@@ -1280,7 +1280,7 @@ impl Gpu {
 		self.features.contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
 	}
 
-	/// Whether `POINT_MOMENTS_FORMAT` (`Rgba32Float`) can be bound as a write-only storage texture for
+	/// Whether `POINT_MOMENTS_FORMAT` (`Rgba16Float`) can be bound as a write-only storage texture for
 	/// the fused point-shadow moments compute pass. Software adapters (such as Windows WARP) JIT-compile
 	/// and run the barriered shared-memory compute kernel far slower than the render-pass blur, so they
 	/// keep the render-pass fallback.

@@ -70,7 +70,7 @@ fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 
 // A light's shadow (a Roblox client, 0.748, quality 21, fixtures/local-lights.luau "extent" and
 // "parts", notes/render.md "Local lights"; a SurfaceLight's: render::shadow_width): a variance shadow map of the
-// negatively warped depth, w = -e^(-c z), z the planar depth along the face's axis over the light's Range (the longest of the
+// negatively warped depth, w = -e^(-c d), d the planar depth along the face's axis over the light's Range, from -1 at the light to 1 (the longest Range of the
 // shadowed lights at its very position, render::shared_graze_ranges; a SurfaceLight's from its point behind the face; what the
 // map leaves empty reads 1), its moments blurred as the sun's are, as wide as the light's kind has it (render::shadow_width, shadow_blur.wgsl
 // `fs_point_shadow_rows`), read bilinearly:
@@ -86,41 +86,41 @@ fn light_shadow(light: Light, world_position: vec3<f32>) -> f32 {
 // under a Range 120 light, a strip 10 studs wide) or after a gap the blur spans, it keeps its light, and what lies
 // beyond adds nothing. Where the blur holds two casters one behind the other (a pillar before a wall), w alone gives the
 // floor behind both light: the near one's w is so far from the rest that the variance covers the point. The same bound
-// over v = e^(c (z - 1)), which the far caster rules, does not, and the point takes the lesser of the two, as exponential
+// over v = e^(c d), which the far caster rules, does not, and the point takes the lesser of the two, as exponential
 // variance shadow maps do (Lauritzen and McCool, "Layered Variance Shadow Maps", 2008; the sun's do here: shadow_blur.wgsl).
 // Behind one caster both give the lit share alike, so no edge moves (the scene board's lights and leaks groups, Studio
-// 0.751: over the pixels it changes, 5.6 levels off without v, 4.2, 3.3, 3.2 and 3.4 with a v of c 5, 15, 22 and 30: the
+// 0.751: over the pixels it changes, 5.6 levels off without v, 4.2, 3.3, 3.2 and 3.4 with a v of c 2.5, 7.5, 11 and 15: the
 // same c for both). The warp is fitted to those floors under a Gaussian and that bleeding (light-graze-more,
 // Range 8-60, 0.25-4 studs up, light-graze and light-graze-kinds' SpotLights along a floor: rms of r-object less
-// Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 10.6, and
+// Studio 0.020, 0.016 and 0.030 of the light against 0.022, 0.017 and 0.032 with the box). The warp itself, 5.3, and
 // a PointLight's blur by its size on the picture (render::light_shadow_side) are fitted together to our own automation tool's
-// recordings (studio-automation, Studio 0.751): floors the scene board's lamps graze and 3d-light/lane-lamp-size-*. It was 15 while
+// recordings (studio-automation, Studio 0.751): floors the scene board's lamps graze and 3d-light/lane-lamp-size-*. It was 7.5 while
 // every lamp had the blur of one seen large: lamps far from the camera, as point-light-variants and local-lights see theirs, seemed to
 // ask for a steeper warp than those near it.
 // point_shadow_moments.wgsl and shadow_blur.wgsl warp the map by the same constant.
-const POINT_SHADOW_WARP: f32 = 10.6;
+const POINT_SHADOW_WARP: f32 = 5.3;
 const POINT_SHADOW_BLEED: f32 = 0.2;
-// The variance's floor, as this share of the Range in depth: behind a board 0.02 studs thick the light is gone
-const POINT_SHADOW_FLOOR: f32 = 0.0045;
+// The variance's floor, in that depth: behind a board 0.02 studs thick the light is gone
+const POINT_SHADOW_FLOOR: f32 = 0.009;
 
 fn point_light_shadow(light: Light, world_position: vec3<f32>, planar: f32, face: u32) -> f32 {
 	let clip = light_shadow_matrices[u32(light.shadow.x) + face] * vec4<f32>(world_position, 1.0);
 	let ndc = clip.xy / clip.w;
 	let z = min(planar / max(light.extra.y, 1e-3), 1.0);
-	let t = -exp(-POINT_SHADOW_WARP * z);
+	let depth = 2.0 * z - 1.0;
 	// (the moments' texels are the depth map's, `shadow.w` a side)
 	let size = vec2<f32>(textureDimensions(light_point_moments).xy);
 	let at = vec2<f32>(ndc.x, -ndc.y) * 0.5 * light.shadow.w + 0.5 * size - 0.5;
 	let first = floor(at);
-	let part = at - first;
 	let last = size - 1.0;
 	let layer = i32(light.extra.w) + i32(face);
 	let m00 = textureLoad(light_point_moments, vec2<i32>(clamp(first, vec2<f32>(0.0), last)), layer, 0);
 	let m10 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(1.0, 0.0), vec2<f32>(0.0), last)), layer, 0);
 	let m01 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(0.0, 1.0), vec2<f32>(0.0), last)), layer, 0);
 	let m11 = textureLoad(light_point_moments, vec2<i32>(clamp(first + vec2<f32>(1.0, 1.0), vec2<f32>(0.0), last)), layer, 0);
-	let moments = mix(mix(m00, m10, part.x), mix(m01, m11, part.x), part.y);
-	let v = exp(POINT_SHADOW_WARP * (z - 1.0));
+	let moments = filtered_moments(m00, m10, m01, m11, at - first);
+	let t = -exp(-POINT_SHADOW_WARP * depth);
+	let v = exp(POINT_SHADOW_WARP * depth);
 	let p = min(point_shadow_bound(t, moments.xy, POINT_SHADOW_WARP * -t * POINT_SHADOW_FLOOR), point_shadow_bound(v, moments.zw, POINT_SHADOW_WARP * v * POINT_SHADOW_FLOOR));
 	return saturate((p - POINT_SHADOW_BLEED) / (1.0 - POINT_SHADOW_BLEED));
 }

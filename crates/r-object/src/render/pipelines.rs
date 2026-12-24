@@ -13,7 +13,7 @@ pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float
 /// its shadows' edges (render::SUN_WARP)
 pub const SUN_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Point and spot lights' shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`): E[w], E[w²]
-pub const POINT_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+pub const POINT_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub(super) const COMMON: &str = include_str!("../../shaders/common.wgsl");
@@ -429,7 +429,7 @@ pub struct Pipelines {
 	/// unavailable (`fs_point_shadow_rows`, `fs_point_shadow_cols`, `fs_point_shadow_empty`)
 	point_shadow_blur: OnceLock<[wgpu::RenderPipeline; 3]>,
 	/// Fused compute passes for the local lights' shadow moments (`cs_point_shadow_moments`,
-	/// `cs_point_shadow_empty`), made the first time one casts on an adapter supporting `Rgba32Float` storage
+	/// `cs_point_shadow_empty`), made the first time one casts on an adapter supporting `Rgba16Float` storage
 	point_shadow_moments: OnceLock<PointMomentsPipelines>,
 	/// A live view's kept local-light faces: their depth put back from the static casters' and cleared
 	/// under a scissor (render::kept_shadows)
@@ -1868,5 +1868,19 @@ mod tests {
 		let warp = |source: &str| source.lines().find_map(|line| line.strip_prefix("const POINT_SHADOW_WARP: f32 = ")).map(|value| value.trim_end_matches(';').to_string());
 		let (moments, compute, lookup) = (warp(SHADOW_BLUR), warp(POINT_SHADOW_MOMENTS), warp(LIGHTS));
 		assert!(moments.is_some() && moments == lookup && compute == lookup, "shadow_blur.wgsl warps by {moments:?}, point_shadow_moments.wgsl by {compute:?}, lights.wgsl by {lookup:?}");
+	}
+
+	/// The compute pass and the two fragment passes blur and store a light's moments by the same functions.
+	#[test]
+	fn point_shadow_passes_share_their_blur() {
+		for name in ["point_shadow_reach", "point_shadow_weight", "stored_moments", "column_pair"] {
+			let body = |source: &str| {
+				let source = source.replace('\r', "");
+				let from = source.find(&format!("fn {name}(")).expect(name);
+				source[from..from + source[from..].find("\n}\n").expect(name)].to_string()
+			};
+			let without_comments = |text: String| text.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+			assert_eq!(without_comments(body(SHADOW_BLUR)), without_comments(body(POINT_SHADOW_MOMENTS)), "{name}");
+		}
 	}
 }

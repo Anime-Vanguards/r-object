@@ -8434,10 +8434,10 @@ impl Renderer {
 	}
 
 	/// The lights' shadow moments (lights.wgsl `point_light_shadow`): a layer for each of their faces
-	/// ([`point_moment_layers`]), a texel for each of the middle [`point_shadow_side`] of the depth faces' (14 MB for six
+	/// ([`point_moment_layers`]), a texel for each of the middle [`point_shadow_side`] of the depth faces' (7 MB for six
 	/// while there are 16 lights at most), each light's blurred by its steps ([`ShadowLight::steps`]). Runs in one fused
 	/// shared-memory compute pass over all faces in parallel (`point_shadow_moments.wgsl`) when the adapter supports
-	/// `Rgba32Float` storage textures and every blur reaches at most POINT_SHADOW_MAX_REACH texels each way, falling back
+	/// `Rgba16Float` storage textures and every blur reaches at most POINT_SHADOW_MAX_REACH texels each way, falling back
 	/// to two fragment passes per face (shadow_blur.wgsl `fs_point_shadow_rows`, `fs_point_shadow_cols`,
 	/// `fs_point_shadow_empty`).
 	#[allow(clippy::too_many_arguments)]
