@@ -269,23 +269,21 @@ struct Sheet {
 }
 
 /// Per-layer precomputed state for [`Sheet`] so every `(x, z)` voxel in one `y` layer reuses the vertical
-/// bounds, top-fill multipliers (sky and sun), and shifted slice starts.
+/// bounds and shifted slice starts.
 #[derive(Clone, Copy)]
 struct SheetLayer {
 	from: [f32; 2],
 	delta: [f32; 2],
 	len: f32,
 	height: f32,
-	fill_sky: f32,
-	fill_sun: f32,
+	fill: f32,
 	leaning: bool,
 	slice: f32,
 	starts: [[f32; 2]; LEAN_SLICES],
 	/// Conservative horizontal AABB `[min_x, max_x, min_z, max_z]` of the middle line across this layer.
 	bounds: [f32; 4],
-	/// Upper bound on `sky_share` and `sun_share` in this layer (with a tiny safety margin).
-	max_sky: f32,
-	max_sun: f32,
+	/// Upper bound on its share in this layer (with a tiny safety margin).
+	most: f32,
 }
 
 impl Sheet {
@@ -294,16 +292,14 @@ impl Sheet {
 		Self { bottom, top, from, to, len, lean, middle }
 	}
 
-	/// Precomputes the sheet's state in the layer `[corner_y, corner_y + VOXEL]`, for the sky's share `sky_top` and
-	/// optionally the sun's `sun_top`; `None` when the sheet does not overlap the layer.
-	fn layer(self, corner_y: f32, sky_top: f32, sun_top: Option<f32>) -> Option<SheetLayer> {
+	/// Precomputes the sheet's state in the layer `[corner_y, corner_y + VOXEL]`, `top` of whose side it fills; `None` when the
+	/// sheet does not overlap the layer.
+	fn layer(self, corner_y: f32, top: f32) -> Option<SheetLayer> {
 		let (low, high) = (self.bottom.max(corner_y), self.top.min(corner_y + VOXEL));
 		let height = (high - low).clamp(0.0, VOXEL) / VOXEL;
 		if height <= 0.0 {
 			return None;
 		}
-		let fill_sky = sky_top;
-		let fill_sun = sun_top.unwrap_or(sky_top);
 		let delta = [self.to[0] - self.from[0], self.to[1] - self.from[1]];
 		let leaning = self.lean != [0.0; 2];
 		let slice = (high - low) / LEAN_SLICES as f32;
@@ -334,9 +330,7 @@ impl Sheet {
 			[min_x - pad, max_x + pad, min_z - pad, max_z + pad]
 		};
 		let max_side = if leaning { LEAN_SLICES as f32 * slice / VOXEL } else { height };
-		let max_sky = fill_sky * max_side + 1e-5;
-		let max_sun = fill_sun * max_side + 1e-5;
-		Some(SheetLayer { from: self.from, delta, len: self.len, height, fill_sky, fill_sun, leaning, slice, starts, bounds, max_sky, max_sun })
+		Some(SheetLayer { from: self.from, delta, len: self.len, height, fill: top, leaning, slice, starts, bounds, most: top * max_side + 1e-5 })
 	}
 }
 
@@ -409,23 +403,22 @@ impl SheetLayer {
 		if t1 <= t0 { 0.0 } else { ((t1 - t0) * self.len / VOXEL).min(1.0) }
 	}
 
-	/// Returns `(sky_share, sun_share)` for the voxel at `(corner_x, corner_z)` in this layer,
-	/// bit-identical to [`Filler::sheet_share`] for `sky_top` and `sun_top`.
+	/// Its share of the voxel at `(corner_x, corner_z)` in this layer, bit-identical to [`Filler::sheet_share`].
 	#[inline]
-	fn shares(&self, corner_x: f32, corner_z: f32) -> (f32, f32) {
+	fn share(&self, corner_x: f32, corner_z: f32) -> f32 {
 		if corner_x + VOXEL < self.bounds[0] || corner_x > self.bounds[1] || corner_z + VOXEL < self.bounds[2] || corner_z > self.bounds[3] {
-			return (0.0, 0.0);
+			return 0.0;
 		}
 		if !self.leaning {
 			let along = self.clip(self.from, corner_x, corner_z);
-			return (self.fill_sky * along * self.height, self.fill_sun * along * self.height);
+			return self.fill * along * self.height;
 		}
 		let mut sum = 0.0f32;
 		for &start in &self.starts {
 			sum += self.clip(start, corner_x, corner_z);
 		}
 		let side = sum * self.slice / VOXEL;
-		(self.fill_sky * side, self.fill_sun * side)
+		self.fill * side
 	}
 }
 
@@ -926,34 +919,41 @@ impl Filler {
 	/// SpecialMesh, whose fill the floor below shows in 32nds. 284 of 290 openings read as this gives them, the other six the 32nd
 	/// above where it gives half of one more.
 	fn shape_share(&self, shape: Shape, corner: Vec3A) -> f32 {
+		(self.shape_seen(shape, corner, 1, SHEET) * HULL_STEPS + SHAPE_SHORT).floor() / HULL_STEPS
+	}
+
+	/// [`Filler::shape_share`] seen along the world's `axis`, not in steps: the area seen from there, or `beside` of the area seen from
+	/// the side where that is more.
+	fn shape_seen(&self, shape: Shape, corner: Vec3A, axis: usize, beside: f32) -> f32 {
 		let at = self.inverse * (corner + Vec3A::splat(VOXEL * 0.5) - self.center);
 		let size = self.size.max(Vec3::splat(1e-3));
 		// how much of a length `long` lies in the voxel, whose middle is `under` studs inside its end
 		let lies = |under: f32, long: f32| ((VOXEL * 0.5 + under) / long.min(VOXEL)).clamp(0.0, 1.0);
 		let along = |axis: usize| lies(size[axis] * 0.5 - at[axis].abs(), size[axis]);
 		let round = |away: f32, across: f32| lies(across * 0.5 - away, across);
-		// how far each of its axes points up, and each side up to a voxel's length
-		let (up, side) = (self.inverse.y_axis.abs(), size.min(Vec3::splat(VOXEL)));
+		// how far each of its axes points along the one it is seen along, and each side up to a voxel's length
+		let (up, side) = (self.inverse.col(axis).abs(), size.min(Vec3::splat(VOXEL)));
 		let footprint = |top: f32| {
 			let standing = if up.x >= up.y && up.x >= up.z { 0 } else if up.y >= up.z { 1 } else { 2 };
-			let beside = side[standing] * side[(standing + 1) % 3].max(side[(standing + 2) % 3]) * up[standing];
-			(top.max(SHEET * beside) / (VOXEL * VOXEL)).min(1.0)
+			let flank = side[standing] * side[(standing + 1) % 3].max(side[(standing + 2) % 3]) * up[standing];
+			(top.max(beside * flank) / (VOXEL * VOXEL)).min(1.0)
 		};
-		// (round across two of its axes: the same area seen from above however it is rolled)
-		let cylinder = |axis: usize| {
-			let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+		// (round across two of its axes: the same area however it is rolled)
+		let cylinder = |standing: usize| {
+			let (a, b) = ((standing + 1) % 3, (standing + 2) % 3);
 			let across = size[a].min(size[b]);
 			let wide = across.min(VOXEL);
-			footprint(wide * (wide * up[axis] + side[axis] * up[a].hypot(up[b]))) * along(axis) * round(at[a].hypot(at[b]), across).powi(2)
+			footprint(wide * (wide * up[standing] + side[standing] * up[a].hypot(up[b]))) * along(standing) * round(at[a].hypot(at[b]), across).powi(2)
 		};
-		let share = match shape {
+		match shape {
 			Shape::Ball | Shape::Ellipsoid => {
 				// (an ellipsoid as the ball that reaches as far as it does towards the voxel's middle)
 				let half = if matches!(shape, Shape::Ball) { Vec3A::splat(size.min_element() * 0.5) } else { Vec3A::from(size * 0.5) };
 				let away = at.length();
 				let across = if away > 1e-3 { 2.0 * away / (at / half).length() } else { 2.0 * half.min_element() };
 				let wide = |row: Vec3A| (2.0 * (row * half).length()).min(VOXEL);
-				wide(self.inverse.x_axis) * wide(self.inverse.z_axis) / (VOXEL * VOXEL) * round(away, across).powi(3)
+				let (a, b) = [(1, 2), (0, 2), (0, 1)][axis];
+				wide(self.inverse.col(a)) * wide(self.inverse.col(b)) / (VOXEL * VOXEL) * round(away, across).powi(3)
 			}
 			Shape::Cylinder => cylinder(0),
 			Shape::Upright => cylinder(1),
@@ -974,8 +974,7 @@ impl Filler {
 				}
 				footprint(side.y * side.z * up.x + side.x * side.z * up.y + side.x * side.y * up.z) * least.iter().product::<f32>()
 			}
-		};
-		(share * HULL_STEPS + SHAPE_SHORT).floor() / HULL_STEPS
+		}
 	}
 
 	/// What it fills of the voxel at `corner` where that adds to what others fill of it: the pieces of a collision shape together, or
@@ -1196,7 +1195,7 @@ impl Filler {
 	}
 
 	/// What an upright sheet takes of the voxel at `corner`: the share of the voxel's side its middle line and height cover,
-	/// `top` of it (SHEET for the sky's light, the whole share for the sun's: [`SUN_SHEET`]). Of the sky's light that is a fixed
+	/// `top` of it ([`SHEET`]; the sun's light takes covers of its own: [`SunCover`]). Of the sky's light that is a fixed
 	/// amount of the open sky's, as of any part ([`pass`]): a sheet lets 0.30 of the open sky by, and nothing where
 	/// 0.70 of it or less comes in.
 	///
@@ -1259,11 +1258,10 @@ impl Filler {
 	}
 }
 
-/// The grid's fitted constants: `R_OBJECT_TUNE_GRID="sheet=0.6,sunsheet=0.9,chunk=64,chunkwidth=128"` overrides
+/// The grid's fitted constants: `R_OBJECT_TUNE_GRID="sheet=0.6,chunk=64,chunkwidth=128"` overrides
 /// them (the fits' renders).
 struct Tune {
 	sheet: f32,
-	sun_sheet: f32,
 	/// [`CHUNK_HEIGHT`]
 	chunk: f32,
 	/// [`CHUNK_WIDTH`]
@@ -1276,7 +1274,7 @@ const LEAN_SLICES: usize = 8;
 fn tune() -> &'static Tune {
 	static TUNE: std::sync::OnceLock<Tune> = std::sync::OnceLock::new();
 	TUNE.get_or_init(|| {
-		let mut tune = Tune { sheet: SHEET, sun_sheet: SUN_SHEET, chunk: CHUNK_HEIGHT, chunk_width: CHUNK_WIDTH };
+		let mut tune = Tune { sheet: SHEET, chunk: CHUNK_HEIGHT, chunk_width: CHUNK_WIDTH };
 		for pair in std::env::var("R_OBJECT_TUNE_GRID").unwrap_or_default().split(',') {
 			let Some((key, value)) = pair.split_once('=') else {
 				continue;
@@ -1286,7 +1284,6 @@ fn tune() -> &'static Tune {
 			};
 			match key.trim() {
 				"sheet" => tune.sheet = value,
-				"sunsheet" => tune.sun_sheet = value,
 				"chunk" => tune.chunk = value,
 				"chunkwidth" => tune.chunk_width = value,
 				_ => {}
@@ -1395,6 +1392,13 @@ fn under_slope(shape: Shape, u: Vec3A) -> bool {
 }
 
 impl LocalFiller {
+	fn new(filler: Filler, slope: Option<Shape>, hash: u64) -> Self {
+		let (lo, hi) = (filler.center - filler.extent, filler.center + filler.extent);
+		let turned = filler.inverse.abs();
+		let voxel_proj = (turned.x_axis + turned.y_axis + turned.z_axis) * (VOXEL * 0.5);
+		LocalFiller { filler, lo, hi, voxel_proj, slope, hash }
+	}
+
 	/// Per axis, the share of the voxel from `at` (its least corner) the part covers across it ([`LocalFiller`]), opaque;
 	/// None where it does not reach into the voxel.
 	fn share(&self, at: Vec3A) -> Option<[f32; 3]> {
@@ -1620,11 +1624,7 @@ impl LocalFillers {
 					_ => None,
 				};
 				slope.map(|shape| shape as u8).hash(&mut hasher);
-				let lo = filler.center - filler.extent;
-				let hi = filler.center + filler.extent;
-				let abs_inv = filler.inverse.abs();
-				let voxel_proj = (abs_inv.x_axis + abs_inv.y_axis + abs_inv.z_axis) * (VOXEL * 0.5);
-				LocalFiller { filler, lo, hi, voxel_proj, slope, hash: hasher.finish() }
+				LocalFiller::new(filler, slope, hasher.finish())
 			})
 			.collect();
 		let grid = LocalGrid::build(&fillers);
@@ -1752,29 +1752,18 @@ struct Detail {
 	filled: Vec<Vec<(u32, f32)>>,
 	transmission: Vec<f32>,
 	entering: Vec<u8>,
-	/// The sun the state's `sun` was propagated from and whether its transmissions were its own ([`sun_differs`])
-	sun_from: Option<(Vec3, bool)>,
+	/// The sun the state's `sun` was propagated from
+	sun_from: Option<Vec3>,
 	/// What lets the sun's light be propagated again only where it can change ([`propagate_sun_again`])
 	sun: Option<SunDetail>,
 }
 
-/// Each voxel's sun light (as the transmissions' layout) and, where upright sheets make them differ from the sky's
-/// ([`sun_differs`]), the transmissions the sun passed through and the sheets' own voxel lists.
+/// What the sun's light was propagated with: each voxel's light (as the transmissions' layout), what each voxel lets through of this
+/// sun's, and what covers it.
 struct SunDetail {
 	light: Vec<f32>,
-	own: Option<SunOwn>,
-}
-
-struct SunOwn {
 	transmission: Vec<f32>,
-	/// A sheet's voxels for the sun ([`SUN_SHEET`]), none for the other fillers (theirs are the sky's)
-	sheets: Vec<Option<Vec<(u32, f32)>>>,
-}
-
-impl SunOwn {
-	fn bytes(&self) -> usize {
-		self.transmission.len() * 4 + self.sheets.iter().map(|sheet| sheet.as_ref().map_or(0, |voxels| voxels.len() * 8) + 24).sum::<usize>()
-	}
+	cover: SunCover,
 }
 
 /// Which of a grid's voxels may hold other values than the grid it was updated from ([`GridState::change`]).
@@ -1884,9 +1873,8 @@ impl GridState {
 		if let Some(reference) = &expected.sun {
 			let actual = detail.sun.as_ref().unwrap();
 			assert!(same_bits(&actual.light, &reference.light), "sun light differs");
-			if let Some(own) = &reference.own {
-				assert!(same_bits(&actual.own.as_ref().unwrap().transmission, &own.transmission), "sun transmission differs");
-			}
+			assert!(same_bits(&actual.transmission, &reference.transmission), "sun transmission differs");
+			assert!(actual.cover.sides == reference.cover.sides, "sun cover differs");
 		}
 	}
 
@@ -1918,7 +1906,7 @@ impl GridState {
 
 	pub fn bytes(&self) -> u64 {
 		let detail = self.detail.as_ref().map_or(0, |detail| {
-			let sun = detail.sun.as_ref().map_or(0, |sun| sun.light.len() * 4 + sun.own.as_ref().map_or(0, SunOwn::bytes));
+			let sun = detail.sun.as_ref().map_or(0, |sun| (sun.light.len() + sun.transmission.len()) * 4 + sun.cover.bytes());
 			detail.keys.len() + detail.ranges.len() * 16 + detail.filled.iter().map(|voxels| voxels.len() * 8 + 24).sum::<usize>() + detail.transmission.len() * 4 + detail.entering.len() + sun
 		});
 		(self.values.len() + self.sun.as_ref().map_or(0, Vec::len) + detail) as u64
@@ -2089,9 +2077,9 @@ struct Blocks {
 const BLOCK: usize = 4;
 
 impl Blocks {
-	fn new<V: AsRef<[(u32, f32)]>>(fillers: &[Filler], filled: &[V], min: Vec3, dims: [usize; 3]) -> Self {
+	fn new<T>(fillers: &[Filler], filled: &[Vec<T>], min: Vec3, dims: [usize; 3]) -> Self {
 		let blocks = dims.map(|voxels| voxels.div_ceil(BLOCK));
-		let reaches: Vec<Option<([usize; 3], [usize; 3])>> = fillers.iter().zip(filled).map(|(filler, filled)| if filled.as_ref().is_empty() { None } else { reach(filler, min, dims) }).collect();
+		let reaches: Vec<Option<([usize; 3], [usize; 3])>> = fillers.iter().zip(filled).map(|(filler, filled)| if filled.is_empty() { None } else { reach(filler, min, dims) }).collect();
 		let each = |first: [usize; 3], last: [usize; 3], visit: &mut dyn FnMut(usize)| {
 			for y in first[1] / BLOCK..=last[1] / BLOCK {
 				for z in first[2] / BLOCK..=last[2] / BLOCK {
@@ -2133,8 +2121,8 @@ impl Blocks {
 	}
 }
 
-/// Cached per-cell coverage of one partial voxel of a leaning sheet so `combine` and the sun's delta combine
-/// never recompute [`Slant::cells`] or [`Filler::sheet_share`].
+/// Cached per-cell coverage of one partial voxel of a leaning sheet so [`combine_full`]
+/// never recomputes [`Slant::cells`] or [`Filler::sheet_share`].
 #[derive(Clone, Copy)]
 enum CachedCells {
 	/// The footprint, and the side share, which is the larger
@@ -2145,16 +2133,9 @@ enum CachedCells {
 /// What the single per-filler pass in [`full`] produces.
 struct FillerBuild {
 	sky: Vec<(u32, f32)>,
-	/// Present only when `keep` is true, `sun_top` is active, and `filler.sheet.is_some()`.
-	sun: Option<Vec<(u32, f32)>>,
 	/// Cached cells for partial sky voxels (`share < 1.0 - 1e-6`) of leaning sheets, in lockstep with
 	/// the partial entries of `sky`. Empty for non-leaning fillers.
 	sky_cache: Vec<CachedCells>,
-	/// Voxels where this sheet's sun cells or sun share differ from its sky cells/share:
-	/// `(voxel, uniform sun sheet share, sun share)`, sorted ascending by `voxel`.
-	sun_changed: Vec<(u32, f32, f32)>,
-	/// Whether any voxel's sun share differs bit-for-bit from its sky share (matches `sun_own`'s `!same`).
-	sun_share_changed: bool,
 }
 
 /// Converts a world-space `[min_x, max_x, min_z, max_z]` box into an inclusive voxel range clamped to
@@ -2186,45 +2167,14 @@ fn uniform_share(value: f32) -> f32 {
 	[value; CELLS * CELLS].iter().sum::<f32>() / (CELLS * CELLS) as f32
 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn record_sun(
-	sun_vec: &mut Option<Vec<(u32, f32)>>,
-	sun_changed: &mut Vec<(u32, f32, f32)>,
-	sun_share_changed: &mut bool,
-	voxel: u32,
-	geom_share: f32,
-	sky_share: f32,
-	sky_sheet: f32,
-	sun_sheet: f32,
-	sky_uniform: bool,
-) {
-	let sun_share = if sun_sheet > sky_share { uniform_share(sun_sheet) } else { sky_share };
-	if let Some(sun_vec) = sun_vec.as_mut() {
-		sun_vec.push((voxel, sun_share));
-	}
-	let share_differs = sun_share.to_bits() != sky_share.to_bits();
-	if share_differs {
-		*sun_share_changed = true;
-	}
-	if (sun_sheet > geom_share && (!sky_uniform || sun_sheet.to_bits() != sky_sheet.to_bits())) || share_differs {
-		sun_changed.push((voxel, sun_sheet, sun_share));
-	}
-}
-
-/// Computes a filler's sky voxels (and, when `sun_top` is `Some` with `sun_top >= sky_top > 0`, its sun
-/// deltas and cached cells for shared-voxel combining) in one pass.
-fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_top: Option<f32>, keep_sun: bool) -> FillerBuild {
+/// Computes a filler's sky voxels, and its cached cells for shared-voxel combining, in one pass.
+fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32) -> FillerBuild {
 	let [nx, _, nz] = dims;
-	let want_sun = sun_top.is_some() && filler.sheet.is_some();
 	let is_slant = matches!(filler.fill, Fill::Box) && filler.slant.is_some();
 	let mut sky = if is_slant { Vec::with_capacity(16) } else { Vec::new() };
-	let mut sun = (want_sun && keep_sun).then(|| if is_slant { Vec::with_capacity(16) } else { Vec::new() });
 	let mut sky_cache = if is_slant { Vec::with_capacity(16) } else { Vec::new() };
-	let mut sun_changed = Vec::new();
-	let mut sun_share_changed = false;
 	let Some((first, last)) = reach(filler, min, dims) else {
-		return FillerBuild { sky, sun, sky_cache, sun_changed, sun_share_changed };
+		return FillerBuild { sky, sky_cache };
 	};
 	match filler.fill {
 		Fill::Box if filler.slant.is_some() => {
@@ -2233,7 +2183,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 			for y in first[1]..=last[1] {
 				let corner_y = min.y + y as f32 * VOXEL;
 				let slant_layer = slant.layer(corner_y);
-				let sheet_layer = sheet.layer(corner_y, sky_top, sun_top);
+				let sheet_layer = sheet.layer(corner_y, sky_top);
 				if slant_layer.is_none() && sheet_layer.is_none() {
 					continue;
 				}
@@ -2252,7 +2202,7 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 				let Some((x0, x1, z0, z1)) = layer_xz_range(bounds, min, first, last) else {
 					continue;
 				};
-				let sheet_cap = sheet_layer.map_or(0.0, |sh| if want_sun { sh.max_sky.max(sh.max_sun) } else { sh.max_sky });
+				let sheet_cap = sheet_layer.map_or(0.0, |sh| sh.most);
 				let y_off = nz * y;
 				for z in z0..=z1 {
 					let corner_z = min.z + z as f32 * VOXEL;
@@ -2262,9 +2212,9 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 						let voxel = (x + row_off) as u32;
 						let slant_hit = slant_layer.and_then(|sl| slant.cells_in_layer(sl, corner_x, corner_z));
 						let geom_share = slant_hit.map_or(0.0, |(_, share)| share);
-						let (sky_sheet, sun_sheet) = match sheet_layer {
-							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.shares(corner_x, corner_z),
-							_ => (0.0, 0.0),
+						let sky_sheet = match sheet_layer {
+							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.share(corner_x, corner_z),
+							_ => 0.0,
 						};
 						let sky_uniform = sky_sheet > geom_share;
 						let sky_share = if sky_uniform { uniform_share(sky_sheet) } else { geom_share };
@@ -2272,9 +2222,6 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 							sky.push((voxel, sky_share));
 							if sky_share < 1.0 - 1e-6 {
 								sky_cache.push(if sky_uniform { CachedCells::Side(slant_hit.map_or([0.0; CELLS * CELLS], |(cells, _)| cells), sky_sheet) } else { CachedCells::Cells(slant_hit.unwrap().0) });
-							}
-							if want_sun {
-								record_sun(&mut sun, &mut sun_changed, &mut sun_share_changed, voxel, geom_share, sky_share, sky_sheet, sun_sheet, sky_uniform);
 							}
 						}
 					}
@@ -2288,11 +2235,11 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 			for y in first[1]..=last[1] {
 				let corner_y = min.y + y as f32 * VOXEL;
 				let inside = hi.y.min(corner_y + VOXEL) - lo.y.max(corner_y);
-				let sheet_layer = filler.sheet.and_then(|s| s.layer(corner_y, sky_top, sun_top));
+				let sheet_layer = filler.sheet.and_then(|s| s.layer(corner_y, sky_top));
 				if inside <= 1e-3 && sheet_layer.is_none() {
 					continue;
 				}
-				let sheet_cap = sheet_layer.map_or(0.0, |sh| if want_sun { sh.max_sky.max(sh.max_sun) } else { sh.max_sky });
+				let sheet_cap = sheet_layer.map_or(0.0, |sh| sh.most);
 				let deep = if inside > 1e-3 { filler.deep(inside, hi.y - lo.y) } else { 0.0 };
 				let y_off = nz * y;
 				for z in first[2]..=last[2] {
@@ -2326,17 +2273,14 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 						} else {
 							0.0
 						};
-						let (sky_sheet, sun_sheet) = match sheet_layer {
-							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.shares(corner_x, corner_z),
-							_ => (0.0, 0.0),
+						let sky_sheet = match sheet_layer {
+							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.share(corner_x, corner_z),
+							_ => 0.0,
 						};
 						let sky_uniform = sky_sheet > geom_share;
 						let sky_share = if sky_uniform { uniform_share(sky_sheet) } else { geom_share };
 						if sky_share > 0.0 {
 							sky.push((voxel, sky_share));
-							if want_sun {
-								record_sun(&mut sun, &mut sun_changed, &mut sun_share_changed, voxel, geom_share, sky_share, sky_sheet, sun_sheet, sky_uniform);
-							}
 						}
 					}
 				}
@@ -2351,8 +2295,8 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 			let obb_ok = center_max < 1e5;
 			for y in first[1]..=last[1] {
 				let corner_y = min.y + y as f32 * VOXEL;
-				let sheet_layer = filler.sheet.and_then(|s| s.layer(corner_y, sky_top, sun_top));
-				let sheet_cap = sheet_layer.map_or(0.0, |sh| if want_sun { sh.max_sky.max(sh.max_sun) } else { sh.max_sky });
+				let sheet_layer = filler.sheet.and_then(|s| s.layer(corner_y, sky_top));
+				let sheet_cap = sheet_layer.map_or(0.0, |sh| sh.most);
 				let y_off = nz * y;
 				for z in first[2]..=last[2] {
 					let corner_z = min.z + z as f32 * VOXEL;
@@ -2376,9 +2320,9 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 							let c = filler.turned_box_cells(at, up);
 							(c.iter().sum::<f32>() / (CELLS * CELLS) as f32, Some(c))
 						};
-						let (sky_sheet, sun_sheet) = match sheet_layer {
-							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.shares(corner_x, corner_z),
-							_ => (0.0, 0.0),
+						let sky_sheet = match sheet_layer {
+							Some(sh) if !(sheet_cap.is_finite() && geom_share >= sheet_cap) => sh.share(corner_x, corner_z),
+							_ => 0.0,
 						};
 						let sky_uniform = sky_sheet > geom_share;
 						let sky_share = if sky_uniform { uniform_share(sky_sheet) } else { geom_share };
@@ -2386,9 +2330,6 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 							sky.push((voxel, sky_share));
 							if sky_share < 1.0 - 1e-6 {
 								sky_cache.push(if sky_uniform { CachedCells::Side(box_cells.unwrap_or([0.0; CELLS * CELLS]), sky_sheet) } else { CachedCells::Cells(box_cells.unwrap()) });
-							}
-							if want_sun {
-								record_sun(&mut sun, &mut sun_changed, &mut sun_share_changed, voxel, geom_share, sky_share, sky_sheet, sun_sheet, sky_uniform);
 							}
 						}
 					}
@@ -2446,13 +2387,13 @@ fn build_filler(filler: &Filler, min: Vec3, dims: [usize; 3], sky_top: f32, sun_
 			}
 		}
 	}
-	FillerBuild { sky, sun, sky_cache, sun_changed, sun_share_changed }
+	FillerBuild { sky, sky_cache }
 }
 
 /// The voxels a filler covers (index x + nx (z + nz y), ascending) and the share of each, an upright sheet `top` of
 /// its share in the voxel its top edge stands in ([`Filler::sheet_share`]).
 fn voxels(filler: &Filler, min: Vec3, dims: [usize; 3], top: f32) -> Vec<(u32, f32)> {
-	build_filler(filler, min, dims, top, None, false).sky
+	build_filler(filler, min, dims, top).sky
 }
 
 /// Several parts covering a voxel in part, combined per cell: what it lets through of the `left` that others covering it whole leave.
@@ -2527,16 +2468,6 @@ fn partial_cover_cached(voxel: usize, left: f32, group: &[(u32, u32, f32, u32)],
 	cover.through(left)
 }
 
-fn partial_cover_sun(voxel: usize, left: f32, group: &[(u32, u32, f32, u32)], fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), sun_top: f32) -> f32 {
-	let mut cover = Cover::OPEN;
-	for &(_, number, share, cache_idx) in group {
-		if !fillers[number as usize].closes(share) {
-			apply_partial_sun_entry(&mut cover, voxel, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
-		}
-	}
-	cover.through(left)
-}
-
 /// A kept grid's propagated values and what made them, for a grid of its size built anew ([`full`]).
 struct Propagated {
 	values: Vec<u8>,
@@ -2549,63 +2480,35 @@ struct Propagated {
 fn full(fillers: &[Filler], (keys, ranges): (Vec<u8>, Vec<std::ops::Range<usize>>), (min, dims, sky_layers): (Vec3, [usize; 3], usize), keep: bool, sun: Option<Vec3>, earlier: Option<Propagated>) -> GridState {
 	let [nx, ny, nz] = dims;
 	let top = tune().sheet;
-	let sun_top = tune().sun_sheet;
-	let differs = sun_differs(fillers);
-	// Fast single-pass sun-sheet derivation holds whenever `0 < top <= sun_top` (the normal 0.70 / 1.0).
-	let combined_sun = sun.is_some() && differs && top > 0.0 && sun_top >= top;
 	let builds: Vec<FillerBuild> = if fillers.len() >= 128 {
-		fillers.par_iter().with_min_len(64).map(|filler| build_filler(filler, min, dims, top, combined_sun.then_some(sun_top), keep)).collect()
+		fillers.par_iter().with_min_len(64).map(|filler| build_filler(filler, min, dims, top)).collect()
 	} else {
-		fillers.iter().map(|filler| build_filler(filler, min, dims, top, combined_sun.then_some(sun_top), keep)).collect()
+		fillers.iter().map(|filler| build_filler(filler, min, dims, top)).collect()
 	};
-	let (transmission, sun_transmission) = combine_full(fillers, &builds, (min, dims), top, combined_sun.then_some(sun_top));
+	let transmission = combine_full(fillers, &builds, (min, dims), top);
+	let cover = sun.map(|_| SunCover::new(fillers, min, dims));
 	// the visibility and the sun's light are the propagation of the transmissions alone: a grid of this size whose
 	// transmissions are these, bit for bit, propagated them already (a clip's grid moving with its fillers over open voxels)
-	let sun_from = sun.map(|sun| (sun, differs));
 	if keep
 		&& let Some(Propagated { values, sun: kept_sun, detail, floors }) = earlier
 		&& floors == chunk_floors(min, dims, sky_layers)
-		&& !differs
-		&& detail.sun_from == sun_from
-		&& (sun.is_none() || (kept_sun.is_some() && detail.sun.as_ref().is_some_and(|kept| kept.own.is_none())))
+		&& detail.sun_from == sun
+		&& cover.as_ref().is_none_or(|cover| kept_sun.is_some() && detail.sun.as_ref().is_some_and(|kept| kept.cover.sides == cover.sides))
 		&& same_bits(&detail.transmission, &transmission)
 	{
 		let filled: Vec<Vec<(u32, f32)>> = builds.into_iter().map(|b| b.sky).collect();
-		let detail = Detail { keys, ranges, filled, transmission, entering: detail.entering, sun_from, sun: detail.sun };
+		let sun_detail = detail.sun.zip(cover).map(|(kept, cover)| SunDetail { cover, ..kept });
+		let detail = Detail { keys, ranges, filled, transmission, entering: detail.entering, sun_from: sun, sun: sun_detail };
 		return GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: kept_sun, change: Change::NONE, fillers: fillers.len(), detail: Some(detail) };
 	}
 	let mut entering = keep.then(|| vec![0u8; nx * ny * nz]);
 	let values = propagate(&transmission, dims, &chunk_floors(min, dims, sky_layers), entering.as_deref_mut());
-	let (sun_values, sun_detail, filled) = match sun {
-		Some(sun) if combined_sun => {
-			let through = sun_transmission.as_deref().unwrap_or(transmission.as_slice());
-			let mut light = keep.then(|| vec![0.0f32; through.len()]);
-			let values = propagate_sun(through, dims, sun, light.as_deref_mut());
-			let (filled, own) = if keep {
-				let mut filled = Vec::with_capacity(builds.len());
-				let mut sheets = Vec::with_capacity(builds.len());
-				for b in builds {
-					filled.push(b.sky);
-					sheets.push(b.sun);
-				}
-				let own_tx = sun_transmission.unwrap_or_else(|| transmission.clone());
-				(Some(filled), Some(SunOwn { transmission: own_tx, sheets }))
-			} else {
-				(None, None)
-			};
-			(Some(values), light.map(|light| SunDetail { light, own }), filled)
-		}
-		Some(sun) => {
-			let filled: Vec<Vec<(u32, f32)>> = builds.into_iter().map(|b| b.sky).collect();
-			let (values, detail) = sun_anew(fillers, &filled, &transmission, (min, dims), sun, keep);
-			(Some(values), detail, keep.then_some(filled))
-		}
-		None => {
-			let filled = keep.then(|| builds.into_iter().map(|b| b.sky).collect());
-			(None, None, filled)
-		}
-	};
-	let detail = filled.zip(entering).map(|(filled, entering)| Detail { keys, ranges, filled, transmission, entering, sun_from, sun: sun_detail });
+	let (sun_values, sun_detail) = sun.zip(cover).map_or((None, None), |(sun, cover)| {
+		let (values, detail) = sun_anew(cover, dims, sun, keep);
+		(Some(values), detail)
+	});
+	let filled = keep.then(|| builds.into_iter().map(|build| build.sky).collect());
+	let detail = filled.zip(entering).map(|(filled, entering)| Detail { keys, ranges, filled, transmission, entering, sun_from: sun, sun: sun_detail });
 	GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: Change::Anew, fillers: fillers.len(), detail }
 }
 
@@ -2620,45 +2523,13 @@ fn apply_partial_entry(cover: &mut Cover, voxel: usize, number: usize, cache_idx
 	}
 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn apply_partial_sun_entry(cover: &mut Cover, voxel: usize, number: usize, cache_idx: u32, fillers: &[Filler], builds: &[FillerBuild], min: Vec3, dims: [usize; 3], sun_top: f32) {
-	let filler = &fillers[number];
-	let build = &builds[number];
-	if let Ok(pos) = build.sun_changed.binary_search_by_key(&(voxel as u32), |&(vox, _, _)| vox) {
-		// (its side share for the sun, over the footprint it has for the sky)
-		let footprint = match build.sky_cache.get(cache_idx as usize) {
-			Some(CachedCells::Side(footprint, _) | CachedCells::Cells(footprint)) => *footprint,
-			None => filler.footprint(corner(voxel, min, dims)),
-		};
-		cover.add(&footprint, build.sun_changed[pos].1, filler.opacity);
-	} else if cache_idx != u32::MAX {
-		apply_cached(cover, filler.opacity, &build.sky_cache[cache_idx as usize]);
-	} else {
-		cover.part(filler, corner(voxel, min, dims), sun_top);
-	}
-}
-
 /// Grids up to this many voxels combine partial voxels directly in O(N) without sorting.
 const DIRECT_COMBINE_MAX: usize = 524_288;
 
-/// Combines all fillers into sky transmissions, and when `sun_top` is `Some` and at least one sheet's
-/// sun share differs from its sky share, derives sun transmissions by recomputing only those dirty voxels.
-fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), sky_top: f32, sun_top: Option<f32>) -> (Vec<f32>, Option<Vec<f32>>) {
+/// Combines all fillers into the sky's transmissions.
+fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, [usize; 3]), sky_top: f32) -> Vec<f32> {
 	let [nx, ny, nz] = dims;
 	let count = nx * ny * nz;
-	let any_sun_change = sun_top.is_some() && builds.iter().any(|b| b.sun_share_changed);
-	let mut sun_dirty = if any_sun_change {
-		let mut bits = vec![0u64; count.div_ceil(64)];
-		for b in builds {
-			for &(voxel, _, _) in &b.sun_changed {
-				bits[voxel as usize >> 6] |= 1u64 << (voxel & 63);
-			}
-		}
-		bits
-	} else {
-		Vec::new()
-	};
 	let mut transmission = vec![1.0f32; count];
 	if count <= DIRECT_COMBINE_MAX {
 		// Direct O(N) accumulation in ascending filler order (bit-identical to sorting by `(voxel, number)`).
@@ -2666,13 +2537,10 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 		let mut slot = vec![u32::MAX; count];
 		let mut singles: Vec<(u32, u32, f32, u32)> = Vec::new();
 		let mut multis: Vec<(u32, Cover)> = Vec::new();
-		let mut sun_dirty_entries: Vec<(u32, u32, f32, u32)> = Vec::new();
 		for (number, build) in builds.iter().enumerate() {
 			let filler = &fillers[number];
 			let has_cache = !build.sky_cache.is_empty();
 			let mut cache_cursor = 0u32;
-			let mut sun_cursor = 0usize;
-			let sun_changed = build.sun_changed.as_slice();
 			for &(voxel, share) in &build.sky {
 				let is_full = filler.closes(share);
 				let cache_idx = if !is_full && has_cache {
@@ -2702,16 +2570,8 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 						apply_partial_entry(&mut multis[(s & !MULTI_BIT) as usize].1, v, number, cache_idx, fillers, builds, min, dims, sky_top);
 					}
 				}
-				if any_sun_change && (sun_dirty[v >> 6] & (1u64 << (voxel & 63))) != 0 {
-					while sun_cursor < sun_changed.len() && sun_changed[sun_cursor].0 < voxel {
-						sun_cursor += 1;
-					}
-					let sun_share = if sun_cursor < sun_changed.len() && sun_changed[sun_cursor].0 == voxel { sun_changed[sun_cursor].2 } else { share };
-					sun_dirty_entries.push((voxel, number as u32, sun_share, cache_idx));
-				}
 			}
 		}
-		drop(std::mem::take(&mut sun_dirty));
 		for &(voxel, number, share, _) in &singles {
 			if voxel != u32::MAX {
 				transmission[voxel as usize] = fillers[number as usize].alone(share, transmission[voxel as usize]);
@@ -2720,59 +2580,13 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 		for (voxel, cover) in &multis {
 			transmission[*voxel as usize] = cover.through(transmission[*voxel as usize]);
 		}
-		let sun_tx = if let Some(sun_top) = sun_top.filter(|_| any_sun_change) {
-			let mut sun_tx = transmission.clone();
-			for &(voxel, _, _, _) in &sun_dirty_entries {
-				let v = voxel as usize;
-				sun_tx[v] = 1.0;
-				slot[v] = u32::MAX;
-			}
-			singles.clear();
-			multis.clear();
-			for &(voxel, number, sun_share, cache_idx) in &sun_dirty_entries {
-				let v = voxel as usize;
-				if fillers[number as usize].closes(sun_share) {
-					sun_tx[v] *= 1.0 - fillers[number as usize].opacity;
-				} else {
-					let s = slot[v];
-					if s == u32::MAX {
-						slot[v] = singles.len() as u32;
-						singles.push((voxel, number, sun_share, cache_idx));
-					} else if s < MULTI_BIT {
-						let (_, n0, _, c0) = singles[s as usize];
-						singles[s as usize].0 = u32::MAX;
-						let mut cover = Cover::OPEN;
-						apply_partial_sun_entry(&mut cover, v, n0 as usize, c0, fillers, builds, min, dims, sun_top);
-						apply_partial_sun_entry(&mut cover, v, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
-						slot[v] = MULTI_BIT | (multis.len() as u32);
-						multis.push((voxel, cover));
-					} else {
-						apply_partial_sun_entry(&mut multis[(s & !MULTI_BIT) as usize].1, v, number as usize, cache_idx, fillers, builds, min, dims, sun_top);
-					}
-				}
-			}
-			for &(voxel, number, share, _) in &singles {
-				if voxel != u32::MAX {
-					sun_tx[voxel as usize] = fillers[number as usize].alone(share, sun_tx[voxel as usize]);
-				}
-			}
-			for (voxel, cover) in &multis {
-				sun_tx[*voxel as usize] = cover.through(sun_tx[*voxel as usize]);
-			}
-			Some(sun_tx)
-		} else {
-			None
-		};
-		return (transmission, sun_tx);
+		return transmission;
 	}
 	let mut partial: Vec<(u32, u32, f32, u32)> = Vec::new();
-	let mut sun_dirty_entries: Vec<(u32, u32, f32, u32)> = Vec::new();
 	for (number, build) in builds.iter().enumerate() {
 		let filler = &fillers[number];
 		let has_cache = !build.sky_cache.is_empty();
 		let mut cache_cursor = 0u32;
-		let mut sun_cursor = 0usize;
-		let sun_changed = build.sun_changed.as_slice();
 		for &(voxel, share) in &build.sky {
 			let is_full = filler.closes(share);
 			let cache_idx = if !is_full && has_cache {
@@ -2787,16 +2601,8 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 			} else {
 				partial.push((voxel, number as u32, share, cache_idx));
 			}
-			if any_sun_change && (sun_dirty[voxel as usize >> 6] & (1u64 << (voxel & 63))) != 0 {
-				while sun_cursor < sun_changed.len() && sun_changed[sun_cursor].0 < voxel {
-					sun_cursor += 1;
-				}
-				let sun_share = if sun_cursor < sun_changed.len() && sun_changed[sun_cursor].0 == voxel { sun_changed[sun_cursor].2 } else { share };
-				sun_dirty_entries.push((voxel, number as u32, sun_share, cache_idx));
-			}
 		}
 	}
-	drop(std::mem::take(&mut sun_dirty));
 	if partial.len() >= 4096 {
 		partial.par_sort_unstable_by_key(|&(voxel, number, _, _)| (voxel, number));
 	} else {
@@ -2839,149 +2645,166 @@ fn combine_full(fillers: &[Filler], builds: &[FillerBuild], (min, dims): (Vec3, 
 			transmission[voxel] = partial_cover_cached(voxel, transmission[voxel], group, fillers, builds, (min, dims), sky_top);
 		}
 	}
-	let sun_tx = if let Some(sun_top) = sun_top.filter(|_| any_sun_change) {
-		let mut sun_tx = transmission.clone();
-		if sun_dirty_entries.len() >= 4096 {
-			sun_dirty_entries.par_sort_unstable_by_key(|&(voxel, number, _, _)| (voxel, number));
-		} else {
-			sun_dirty_entries.sort_unstable_by_key(|&(voxel, number, _, _)| (voxel, number));
+	transmission
+}
+
+/// What a part covers of a voxel for the sun, seen along X, Y and Z: the share of the voxel's side, in whole 255ths.
+type Sides = [u8; 3];
+
+/// What covers the grid's voxels for the sun.
+///
+/// The sky's light falls, and takes what a part covers of a voxel as one number; the sun's takes what it covers **towards the sun**.
+/// Along each axis a part counts by the share of the voxel's side it covers, times how much of its depth along that axis lies in the
+/// voxel, times 1 - Transparency, in whole 255ths (a box as the older lamps' voxels see it: [`LocalFiller`]); the parts in a voxel add up,
+/// each axis to 255 at most. The voxel then takes each axis's cover times the sun's component along it off the light, whichever side
+/// that passes on through ([`SunCover::through`]).
+///
+/// Measured with our own automation tool (studio-automation ro-surf-1223/suncover, Roblox 0.751, LightingStyle Soft without
+/// PrioritizeLightingQuality): 45 pieces in a voxel each, 16 studs over a floor, whose light gives each voxel's. Under a sun overhead a wall
+/// half a stud thick takes 31 of 255 whether it is 1, 2, 3 or 4 studs tall, half a roof 127, the two together 157, two half roofs one over
+/// the other everything, a room's corner 93. Under two slanted suns the roof's edge with a wall under it, crossed walls, walls side by side
+/// or across a voxel's border, windows, blocks. The floor under all 45 within 1.6, 2.1 and 3.1 of 255 (rms) under the three suns, where
+/// one share per voxel (a sheet's whole side) was 14, 21 and 105 off; without a number fitted. On 72 walls and plates it was not made with
+/// (ro-issues-1223/parts, two times of day) 1.9 levels, from 2.6 (rms), and on MeshParts and blocks under a slanted sun
+/// (ro-issues-1223/unions3 sun-far) 1.0 to 5.9, from 1.9 to 13.1.
+struct SunCover {
+	/// Each filler's voxels, ascending ([`sun_voxels`]).
+	filled: Vec<Vec<(u32, Sides)>>,
+	/// Each voxel's covers by all of them together.
+	sides: Vec<Sides>,
+}
+
+/// `sides` with one part's more.
+#[inline]
+fn covered(sides: Sides, more: Sides) -> Sides {
+	std::array::from_fn(|axis| sides[axis].saturating_add(more[axis]))
+}
+
+impl SunCover {
+	fn new(fillers: &[Filler], min: Vec3, dims: [usize; 3]) -> Self {
+		let filled: Vec<Vec<(u32, Sides)>> = fillers.par_iter().with_min_len(64).map(|filler| sun_voxels(filler, min, dims)).collect();
+		let mut sides = vec![[0u8; 3]; dims.iter().product()];
+		for &(voxel, more) in filled.iter().flatten() {
+			let sides = &mut sides[voxel as usize];
+			*sides = covered(*sides, more);
 		}
-		let mut dirty_groups: Vec<(usize, usize)> = Vec::new();
-		let mut pos = 0usize;
-		while pos < sun_dirty_entries.len() {
-			let voxel = sun_dirty_entries[pos].0;
-			let mut end = pos + 1;
-			while end < sun_dirty_entries.len() && sun_dirty_entries[end].0 == voxel {
-				end += 1;
+		SunCover { filled, sides }
+	}
+
+	/// What a voxel covered by some [`Sides`] lets through of the light of `sun`: 1 less each axis's cover times the sun's component
+	/// along it, each product cut to a whole 255th.
+	fn through(sun: Vec3) -> impl Fn(Sides) -> f32 {
+		let takes = sun.abs().to_array().map(|part| -> [u16; 256] { std::array::from_fn(|side| (part * side as f32 + 1e-3) as u16) });
+		move |sides| {
+			let taken: u16 = takes.iter().zip(sides).map(|(takes, side)| takes[usize::from(side)]).sum();
+			1.0 - f32::from(taken.min(255)) / 255.0
+		}
+	}
+
+	/// The covers again after the `changed` fillers changed, `gone` the voxels that fillers no longer there covered: the voxels whose
+	/// covers differ.
+	fn update(&mut self, fillers: &[Filler], changed: &[usize], gone: Vec<u32>, (min, dims): (Vec3, [usize; 3]), live: bool) -> Vec<u32> {
+		let build = |&number: &usize| sun_voxels(&fillers[number], min, dims);
+		let fresh: Vec<Vec<(u32, Sides)>> = if live && changed.len() <= SERIAL_EDITS { changed.iter().map(build).collect() } else { changed.par_iter().map(build).collect() };
+		let mut voxels = gone;
+		for (&number, fresh) in changed.iter().zip(fresh) {
+			let old = std::mem::replace(&mut self.filled[number], fresh);
+			voxels.extend(old.iter().chain(&self.filled[number]).map(|&(voxel, _)| voxel));
+		}
+		voxels.sort_unstable();
+		voxels.dedup();
+		let filled = &self.filled;
+		let together = |voxel: u32, near: &[u32]| {
+			near.iter().fold([0u8; 3], |sides, &number| {
+				let voxels = &filled[number as usize];
+				voxels.binary_search_by_key(&voxel, |&(voxel, _)| voxel).map_or(sides, |at| covered(sides, voxels[at].1))
+			})
+		};
+		let fresh: Vec<Sides> = if voxels.len() < 64 {
+			let all: Vec<u32> = (0..fillers.len() as u32).collect();
+			if live && fillers.len() <= SERIAL_FILLERS {
+				voxels.iter().map(|&voxel| together(voxel, &all)).collect()
+			} else {
+				voxels.par_iter().map(|&voxel| together(voxel, &all)).collect()
 			}
-			dirty_groups.push((pos, end));
-			pos = end;
-		}
-		let eval_dirty = |group: &[(u32, u32, f32, u32)]| -> (usize, f32) {
-			let voxel = group[0].0 as usize;
-			let mut t = 1.0f32;
-			let mut partial_count = 0usize;
-			let mut last_partial = (0usize, 0.0f32);
-			for &(_, number, share, _) in group {
-				if fillers[number as usize].closes(share) {
-					t *= 1.0 - fillers[number as usize].opacity;
-				} else {
-					partial_count += 1;
-					last_partial = (number as usize, share);
+		} else {
+			let blocks = Blocks::new(fillers, filled, min, dims);
+			voxels.par_iter().map(|&voxel| together(voxel, blocks.near(voxel))).collect()
+		};
+		let mut fresh = fresh.into_iter();
+		voxels.retain(|&voxel| {
+			let (old, fresh) = (&mut self.sides[voxel as usize], fresh.next().unwrap());
+			std::mem::replace(old, fresh) != fresh
+		});
+		voxels
+	}
+
+	fn bytes(&self) -> usize {
+		self.sides.len() * 3 + self.filled.iter().map(|voxels| voxels.len() * 8 + 24).sum::<usize>()
+	}
+}
+
+/// The voxels a filler covers for the sun, ascending, and what it covers of each ([`SunCover`]). A box as the older lamps' voxels see it
+/// ([`LocalFiller::box_share`]); a ball, cylinder or wedge by the area it shows along each axis times how deep the voxel lies in it, as the
+/// sky's takes that from above ([`Filler::shape_seen`]; not told apart from its sky's share by the one ball recorded under the sun); the
+/// pieces of a collision shape by their share of the voxel along every axis.
+fn sun_voxels(filler: &Filler, min: Vec3, dims: [usize; 3]) -> Vec<(u32, Sides)> {
+	// (a share that is a whole 255th but for its sum's rounding is that one)
+	let whole = |share: f32| (share * filler.opacity * 255.0 + 0.01) as u8;
+	if matches!(filler.fill, Fill::Hulls) {
+		let sides = |(voxel, share): (u32, f32)| (voxel, [(hull_steps(share * filler.opacity) * 255.0 + 0.01) as u8; 3]);
+		return voxels(filler, min, dims, SHEET).into_iter().map(sides).filter(|&(_, sides)| sides != [0; 3]).collect();
+	}
+	let Some((first, last)) = reach(filler, min, dims) else {
+		return Vec::new();
+	};
+	let boxed = matches!(filler.fill, Fill::Box).then(|| LocalFiller::new(filler.clone(), None, 0));
+	let [nx, _, nz] = dims;
+	let layer = |y: usize| {
+		let mut layer = Vec::new();
+		for z in first[2]..=last[2] {
+			for x in first[0]..=last[0] {
+				let voxel = x + nx * (z + nz * y);
+				let at = corner(voxel, min, dims);
+				let share = match (&boxed, filler.fill) {
+					(Some(boxed), _) => boxed.box_share(at).unwrap_or_default(),
+					(None, Fill::Shape(shape)) => std::array::from_fn(|axis| filler.shape_seen(shape, at, axis, 0.0)),
+					(None, Fill::Box | Fill::Hulls) => unreachable!(),
+				};
+				let sides = share.map(whole);
+				if sides != [0; 3] {
+					layer.push((voxel as u32, sides));
 				}
 			}
-			if partial_count == 1 {
-				t = fillers[last_partial.0].alone(last_partial.1, t);
-			} else if partial_count > 1 {
-				t = partial_cover_sun(voxel, t, group, fillers, builds, (min, dims), sun_top);
-			}
-			(voxel, t)
-		};
-		if dirty_groups.len() >= 512 {
-			let updated: Vec<(usize, f32)> = dirty_groups.par_iter().with_min_len(128).map(|&(s, e)| eval_dirty(&sun_dirty_entries[s..e])).collect();
-			for (voxel, t) in updated {
-				sun_tx[voxel] = t;
-			}
-		} else {
-			for (s, e) in dirty_groups {
-				let (voxel, t) = eval_dirty(&sun_dirty_entries[s..e]);
-				sun_tx[voxel] = t;
-			}
 		}
-		Some(sun_tx)
-	} else {
-		None
+		layer
 	};
-	(transmission, sun_tx)
+	// (one part over many voxels is a frame's whole wait: its layers side by side)
+	let voxels: usize = (0..3).map(|axis| last[axis] + 1 - first[axis]).product();
+	if voxels >= LAYERS_APART {
+		(first[1]..last[1] + 1).into_par_iter().map(layer).collect::<Vec<_>>().concat()
+	} else {
+		(first[1]..=last[1]).flat_map(layer).collect()
+	}
 }
 
 /// The sun's light through the grid built anew ([`propagate_sun`]) and, with `keep`, what propagates it again
 /// only where it changes ([`SunDetail`]).
-fn sun_anew(fillers: &[Filler], filled: &[Vec<(u32, f32)>], transmission: &[f32], (min, dims): (Vec3, [usize; 3]), sun: Vec3, keep: bool) -> (Vec<u8>, Option<SunDetail>) {
-	let own = sun_differs(fillers).then(|| sun_own(fillers, filled, transmission, (min, dims)));
-	let through = own.as_ref().map_or(transmission, |own| own.transmission.as_slice());
-	let mut light = keep.then(|| vec![0.0f32; through.len()]);
-	let values = propagate_sun(through, dims, sun, light.as_deref_mut());
-	(values, light.map(|light| SunDetail { light, own }))
-}
-
-/// Every voxel's transmission (1 open; index x + nx (z + nz y), layer-major for the propagation) from the voxels each
-/// filler covers: a filler covering a voxel's whole cross-section multiplies its transmission alone; the voxels fillers
-/// cover in part are combined per cell once every filler is known ([`partial_cover`]).
-fn combine<V: AsRef<[(u32, f32)]>>(fillers: &[Filler], filled: &[V], (min, dims): (Vec3, [usize; 3]), top: f32) -> Vec<f32> {
-	let [nx, ny, nz] = dims;
-	let mut transmission = vec![1.0f32; nx * ny * nz];
-	let mut partial: Vec<(u32, u32, f32)> = Vec::new();
-	for (number, voxels) in filled.iter().enumerate() {
-		let filler = &fillers[number];
-		for &(voxel, share) in voxels.as_ref() {
-			if filler.closes(share) {
-				transmission[voxel as usize] *= 1.0 - filler.opacity;
-			} else {
-				partial.push((voxel, number as u32, share));
-			}
-		}
-	}
-	partial.par_sort_unstable_by_key(|&(voxel, number, _)| (voxel, number));
-	for group in partial.chunk_by(|a, b| a.0 == b.0) {
-		let voxel = group[0].0 as usize;
-		if let [(_, number, share)] = group {
-			transmission[voxel] = fillers[*number as usize].alone(*share, transmission[voxel]);
-			continue;
-		}
-		transmission[voxel] = partial_cover(voxel, transmission[voxel], group.iter().map(|&(_, number, _)| number as usize), fillers, min, dims, top);
-	}
-	transmission
-}
-
-/// Whether the transmissions the sun's light passes through differ from the sky's: an upright sheet fills the voxel its
-/// top edge stands in by the whole share it covers for the sun ([`SUN_SHEET`]).
-fn sun_differs(fillers: &[Filler]) -> bool {
-	tune().sun_sheet != tune().sheet && fillers.iter().any(|filler| filler.sheet.is_some())
-}
-
-/// The transmissions the sun's light passes through where they differ from the sky's ([`sun_differs`]): the sheets'
-/// voxels taken again for the sun ([`sun_voxels`]), the other fillers' as the sky's (`filled`); the sky's transmissions
-/// (`sky`) themselves where no sheet's share changes.
-fn sun_own(fillers: &[Filler], filled: &[Vec<(u32, f32)>], sky: &[f32], (min, dims): (Vec3, [usize; 3])) -> SunOwn {
-	let top = tune().sun_sheet;
-	let sheets: Vec<Option<Vec<(u32, f32)>>> = fillers.par_iter().zip(filled).map(|(filler, sky)| filler.sheet.is_some().then(|| sun_voxels(filler, sky, min, dims))).collect();
-	// (the same shares make the same cells for each voxel, so the same transmissions)
-	let same = sheets.iter().zip(filled).all(|(sheet, sky)| sheet.as_ref().is_none_or(|sheet| sheet.len() == sky.len() && sheet.iter().zip(sky).all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits())));
-	let transmission = if same { sky.to_vec() } else { combine(fillers, &sun_lists(&sheets, filled), (min, dims), top) };
-	SunOwn { transmission, sheets }
-}
-
-/// A sheet's voxels for the sun from its voxels for the sky (`sky`, [`voxels`] with the sky's top share): the sun's share of
-/// the voxel the top stands in is never below the sky's, so a voxel takes the side's share for the sun where that passes
-/// the sky's (spread over the cells as [`Filler::cells`] spreads it) and keeps the sky's elsewhere, its cells not taken
-/// again; as [`voxels`] with the sun's top share.
-fn sun_voxels(filler: &Filler, sky: &[(u32, f32)], min: Vec3, dims: [usize; 3]) -> Vec<(u32, f32)> {
-	let top = tune().sun_sheet;
-	let sky_top = tune().sheet;
-	if top < sky_top {
-		return voxels(filler, min, dims, top);
-	}
-	sky.iter()
-		.map(|&(voxel, share)| {
-			let side = filler.sheet_share(corner(voxel as usize, min, dims), top);
-			(voxel, if side > share { uniform_share(side) } else { share })
-		})
-		.collect()
-}
-
-/// Each filler's voxels for the sun: a sheet's own, the others' the sky's.
-fn sun_lists<'a>(sheets: &'a [Option<Vec<(u32, f32)>>], filled: &'a [Vec<(u32, f32)>]) -> Vec<&'a [(u32, f32)]> {
-	sheets.iter().zip(filled).map(|(sheet, filled)| sheet.as_deref().unwrap_or(filled)).collect()
+fn sun_anew(cover: SunCover, dims: [usize; 3], sun: Vec3, keep: bool) -> (Vec<u8>, Option<SunDetail>) {
+	let through = SunCover::through(sun);
+	let transmission: Vec<f32> = cover.sides.iter().map(|&sides| through(sides)).collect();
+	let mut light = keep.then(|| vec![0.0f32; transmission.len()]);
+	let values = propagate_sun(&transmission, dims, sun, light.as_deref_mut());
+	(values, light.map(|light| SunDetail { light, transmission, cover }))
 }
 
 /// The transmission [`full`] gives one voxel: the parts covering all of it in their order, then
 /// those covering some of it together. `near` names the fillers that can cover it, ascending ([`Blocks::near`]).
-fn voxel_transmission<V: AsRef<[(u32, f32)]>>(voxel: u32, near: &[u32], fillers: &[Filler], filled: &[V], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
+fn voxel_transmission(voxel: u32, near: &[u32], fillers: &[Filler], filled: &[Vec<(u32, f32)>], min: Vec3, dims: [usize; 3], top: f32) -> f32 {
 	let mut transmission = 1.0f32;
 	let mut partial: Vec<(usize, f32)> = Vec::new();
 	for number in near.iter().map(|number| *number as usize) {
-		let voxels = filled[number].as_ref();
+		let voxels = &filled[number];
 		let (Some(first), Some(last)) = (voxels.first(), voxels.last()) else {
 			continue;
 		};
@@ -3193,6 +3016,8 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 	let [nx, _, nz] = dims;
 	let live = patches.is_some();
 	let mut affected = Vec::new();
+	// (the sun's voxels of fillers no longer there)
+	let mut gone = Vec::new();
 	if ranges.len() != detail.ranges.len() {
 		// Align the common suffix after an insertion or deletion. Removed
 		// coverage must be revisited even when no new part replaces it.
@@ -3205,9 +3030,9 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 		for list in detail.filled.splice(old.clone(), std::iter::repeat_with(Vec::new).take(inserted)) {
 			affected.extend(list.into_iter().map(|(voxel, _)| voxel));
 		}
-		if let Some(own) = detail.sun.as_mut().and_then(|sun| sun.own.as_mut()) {
-			for list in own.sheets.splice(old.clone(), std::iter::repeat_n(None, inserted)).flatten() {
-				affected.extend(list.into_iter().map(|(voxel, _)| voxel));
+		if let Some(sun) = detail.sun.as_mut() {
+			for list in sun.cover.filled.splice(old.clone(), std::iter::repeat_with(Vec::new).take(inserted)) {
+				gone.extend(list.into_iter().map(|(voxel, _)| voxel));
 			}
 		}
 		detail.ranges.splice(old, std::iter::repeat_n(0..0, inserted));
@@ -3266,80 +3091,44 @@ fn update(fillers: &[Filler], (keys, ranges): (&[u8], &[std::ops::Range<usize>])
 	}
 	// the sun's light: the kept one where nothing it passes through changed under the same sun, else propagated again
 	// where it can change, else anew
-	let sun_from = sun.map(|sun| (sun, sun_differs(fillers)));
-	let same = sun_from.is_some() && detail.sun_from == sun_from && kept_sun.is_some();
-	let mut sun_detail = detail.sun.take().filter(|_| same);
-	// (the sun's own transmissions where sheets make them differ: those the changed fillers covered or cover now for the sun)
-	let through = match sun_detail.as_mut().map(|kept| kept.own.as_mut()) {
-		_ if !same => None,
-		Some(Some(own)) => Some(own_again(fillers, &changed, &affected, own, &detail.filled, (min, dims), live)),
-		_ if sun_from.is_some_and(|(_, differs)| differs) => None,
-		_ => Some(through),
-	};
-	let sun_values = match (sun, through, kept_sun) {
-		(None, _, kept) => {
+	let kept_sun = kept_sun.filter(|_| sun.is_none() || detail.sun_from == sun);
+	let (sun_values, sun_detail) = match (sun, kept_sun, detail.sun.take()) {
+		(None, kept, _) => {
 			if kept.is_some() {
 				change.whole(dims);
 			}
-			None
+			(None, None)
 		}
-		(Some(_), Some(through), Some(kept)) if through.is_empty() => Some(kept),
-		(Some(sun), Some(through), Some(mut kept)) if sun_detail.is_some() => {
-			let SunDetail { light, own } = sun_detail.as_mut().unwrap();
-			let transmission = own.as_ref().map_or(detail.transmission.as_slice(), |own| own.transmission.as_slice());
-			propagate_sun_again(transmission, &through, light, &mut kept, dims, sun, &mut change);
-			Some(kept)
+		(Some(sun), Some(mut values), Some(mut kept)) => {
+			let through = SunCover::through(sun);
+			let mut moved = kept.cover.update(fillers, &changed, gone, (min, dims), live);
+			moved.retain(|&voxel| {
+				let (old, fresh) = (&mut kept.transmission[voxel as usize], through(kept.cover.sides[voxel as usize]));
+				std::mem::replace(old, fresh).to_bits() != fresh.to_bits()
+			});
+			if !moved.is_empty() {
+				propagate_sun_again(&kept.transmission, &moved, &mut kept.light, &mut values, dims, sun, &mut change);
+			}
+			(Some(values), Some(kept))
 		}
-		(Some(sun), _, _) => {
-			let (values, kept) = sun_anew(fillers, &detail.filled, &detail.transmission, (min, dims), sun, keep);
-			sun_detail = kept;
+		// (what propagates it again let go of ([`GridState::forget_sun`]), and nothing moved)
+		(Some(_), Some(values), None) if affected.is_empty() && changed.is_empty() => (Some(values), None),
+		(Some(sun), _, kept) => {
+			let cover = kept.map_or_else(
+				|| SunCover::new(fillers, min, dims),
+				|SunDetail { mut cover, .. }| {
+					cover.update(fillers, &changed, gone, (min, dims), live);
+					cover
+				},
+			);
 			change.whole(dims);
-			Some(values)
+			let (values, detail) = sun_anew(cover, dims, sun, keep);
+			(Some(values), detail)
 		}
 	};
-	detail.sun_from = sun_from;
+	detail.sun_from = sun;
 	detail.sun = sun_detail;
 	Some(GridState { origin: min, dims, sky_layers, sun_apart: false, values, sun: sun_values, change: change.overall, fillers: fillers.len(), detail: keep.then_some(detail) })
-}
-
-/// The sun's own transmissions again ([`SunOwn`]) where the `changed` fillers covered or cover now (`affected`, their
-/// sky voxels; a sheet's own for the sun), `filled` already the sky's new lists: the voxels whose transmission changed.
-fn own_again(fillers: &[Filler], changed: &[usize], affected: &[u32], own: &mut SunOwn, filled: &[Vec<(u32, f32)>], (min, dims): (Vec3, [usize; 3]), live: bool) -> Vec<u32> {
-	let top = tune().sun_sheet;
-	let build = |&number: &usize| fillers[number].sheet.is_some().then(|| sun_voxels(&fillers[number], &filled[number], min, dims));
-	let fresh: Vec<Option<Vec<(u32, f32)>>> = if live && changed.len() <= SERIAL_EDITS {
-		changed.iter().map(build).collect()
-	} else {
-		changed.par_iter().map(build).collect()
-	};
-	let mut voxels: Vec<u32> = changed.iter().zip(&fresh).flat_map(|(&number, sheet)| own.sheets[number].iter().chain(sheet).flatten().map(|&(voxel, _)| voxel)).chain(affected.iter().copied()).collect();
-	voxels.sort_unstable();
-	voxels.dedup();
-	for (&number, sheet) in changed.iter().zip(fresh) {
-		own.sheets[number] = sheet;
-	}
-	let lists = sun_lists(&own.sheets, filled);
-	let transmissions: Vec<f32> = if voxels.len() < 64 {
-		let all: Vec<u32> = (0..fillers.len() as u32).collect();
-		let combine = |&voxel: &u32| voxel_transmission(voxel, &all, fillers, &lists, min, dims, top);
-		if live && fillers.len() <= SERIAL_FILLERS {
-			voxels.iter().map(combine).collect()
-		} else {
-			voxels.par_iter().map(combine).collect()
-		}
-	} else {
-		let blocks = Blocks::new(fillers, &lists, min, dims);
-		voxels.par_iter().map(|&voxel| voxel_transmission(voxel, blocks.near(voxel), fillers, &lists, min, dims, top)).collect()
-	};
-	let mut through = Vec::new();
-	for (&voxel, transmission) in voxels.iter().zip(transmissions) {
-		let old = &mut own.transmission[voxel as usize];
-		if old.to_bits() != transmission.to_bits() {
-			*old = transmission;
-			through.push(voxel);
-		}
-	}
-	through
 }
 
 /// The height of a Roblox client's grid chunks (studs): their floors are the world heights that are a multiple of it
@@ -3564,10 +3353,6 @@ fn sun_shares(sun: Vec3) -> Vec3 {
 	let share = |along: f64, a: f64, b: f64| along * far * (1.0 - far * ((a + b) / 2.0 - far * a * b / 3.0));
 	glam::DVec3::new(share(d.x, d.y, d.z), share(d.y, d.z, d.x), share(d.z, d.x, d.y)).as_vec3()
 }
-
-/// What an upright sheet fills of a voxel for the sun's light: the whole share of the voxel's side it covers (the open sky's
-/// light passes a third of it there: [`SHEET`]).
-const SUN_SHEET: f32 = 1.0;
 
 /// What leaves a voxel of the sun's light `entering` it, a share of the open sun's: [`pass`] in fractions, as the sun's light was
 /// recorded (studio-automation ro-issues-1223/unions3); the cover itself isn't cut to whole steps here.
@@ -4602,20 +4387,75 @@ pub(super) mod tests {
 		assert!(behind(1.0) < behind(5.0) && behind(5.0) < behind(7.0));
 	}
 
-	/// The sun's light under a roof over whole voxels, under four slanted suns (studio-automation ro-surf-1223/suncover, Roblox 0.751, in
-	/// 255ths): in the middle what comes from above alone, in the voxels under its edge towards the sun along Z what comes through that
-	/// side too ([`sun_shares`]).
+	/// What a voxel takes off a sun overhead ([`SunCover`]): pieces in one voxel each, 16 studs over a floor, whose light 6 studs up is the
+	/// voxel's (studio-automation ro-surf-1223/suncover, Roblox 0.751, in 255ths, each read within 3): what a part covers seen from above,
+	/// whatever its height, the parts added up.
+	#[test]
+	fn a_voxel_takes_off_an_overhead_sun_what_its_parts_cover_from_above() {
+		/// A piece's lowest and highest corner
+		type Piece = ([f32; 3], [f32; 3]);
+		let wall = |x: f32, height: f32, thick: f32| ([x - thick / 2.0, 0.0, -8.0], [x + thick / 2.0, height, 8.0]);
+		let roof = |from: f32, to: f32, y: f32| ([from, y, -8.0], [to, y + 0.5, 8.0]);
+		let across = ([0.0, 0.0, 1.75], [4.0, 4.0, 2.25]);
+		let corner = [([0.0, 2.0, 0.0], [2.0, 2.5, 2.0]), ([1.75, 0.0, 0.0], [2.25, 2.0, 2.0]), ([0.0, 0.0, 1.75], [2.0, 2.0, 2.25])];
+		let recorded: [(&str, Vec<Piece>, f32); 14] = [
+			("a wall 1 tall", vec![wall(2.0, 1.0, 0.5)], 30.9),
+			("2 tall", vec![wall(2.0, 2.0, 0.5)], 30.4),
+			("4 tall", vec![wall(2.0, 4.0, 0.5)], 31.4),
+			("0.2 thick", vec![wall(2.0, 4.0, 0.2)], 11.7),
+			("2 thick", vec![wall(2.0, 4.0, 2.0)], 126.8),
+			("on the voxels' border", vec![wall(0.0, 4.0, 0.5)], 14.8),
+			("two walls", vec![wall(1.0, 4.0, 0.5), wall(3.0, 4.0, 0.5)], 61.2),
+			("crossed walls", vec![wall(2.0, 4.0, 0.5), across], 61.6),
+			("half a roof", vec![roof(0.0, 2.0, 2.0)], 126.4),
+			("and a wall at its edge", vec![roof(0.0, 2.0, 2.0), wall(2.0, 2.0, 0.5)], 157.1),
+			("and a wall under it", vec![roof(0.0, 2.0, 2.0), wall(1.0, 2.0, 0.5)], 156.9),
+			("two half roofs, one over the other", vec![roof(0.0, 2.0, 1.0), roof(0.0, 2.0, 3.0)], 252.6),
+			("a room's corner", corner.to_vec(), 92.6),
+			("a block 1 tall", vec![([0.0, 0.0, -8.0], [4.0, 1.0, 8.0])], 253.8),
+		];
+		for (name, pieces, taken) in recorded {
+			let mut parts = vec![Arc::new(block(Vec3::new(-32.0, -1.0, -32.0), Vec3::new(32.0, 0.0, 32.0)))];
+			parts.extend(pieces.into_iter().map(|(low, high)| Arc::new(block(Vec3::from(low) + Vec3::Y * 16.0, Vec3::from(high) + Vec3::Y * 16.0))));
+			let mut scene = Scene { parts, ..Default::default() };
+			(scene.environment.clock_time, scene.environment.geographic_latitude) = (12.0, 23.5);
+			let got = 255.0 * (1.0 - sun_read(&build(&scene).unwrap(), Vec3::new(2.0, 6.0, 2.0)));
+			assert!((got - taken).abs() < 3.0, "{name}: takes {got} of 255, {taken} in the recording");
+		}
+	}
+
+	/// The sun's light under a roof half a stud thick over whole voxels, under four slanted suns (studio-automation ro-surf-1223/suncover,
+	/// Roblox 0.751, in 255ths): in the middle what comes from above alone, in the voxels under its edge towards the sun what comes through
+	/// one side too ([`sun_shares`]), and in the next what the roof's voxel lets by sideways, which is less the higher the sun stands
+	/// ([`SunCover`]): one share per voxel closed it to every sun.
 	#[test]
 	fn a_roofs_edge_lets_a_slanted_sun_by_as_recorded() {
 		let mut scene = Scene { parts: vec![Arc::new(block(Vec3::new(-64.0, -1.0, -64.0), Vec3::new(64.0, 0.0, 64.0))), Arc::new(block(Vec3::new(-24.0, 6.0, -24.0), Vec3::new(24.0, 6.5, 24.0)))], ..Default::default() };
-		for (clock, latitude, recorded) in [(15.5, 38.0, [88.2, 118.5]), (16.2, 38.0, [60.4, 90.1]), (13.2, 48.0, [166.5, 221.6]), (14.6, 50.0, [115.4, 176.4])] {
+		// ClockTime, latitude; the middle, the first and the second voxel from the edge along X, the first along Z
+		for (clock, latitude, recorded) in [(15.5, 38.0, [88.2, 231.2, 115.5, 118.5]), (16.2, 38.0, [60.4, 236.3, 118.8, 90.1]), (13.2, 48.0, [166.5, 201.6, 166.9, 221.6]), (14.6, 50.0, [115.4, 197.0, 115.5, 176.4])] {
 			(scene.environment.clock_time, scene.environment.geographic_latitude) = (clock, latitude);
 			let grid = build(&scene).unwrap();
-			for (z, recorded) in [2.0, 22.0].into_iter().zip(recorded) {
-				let light = 255.0 * sun_read(&grid, Vec3::new(2.0, 6.0, z));
-				assert!((light - recorded).abs() < 3.0, "{clock} o'clock, z {z}: {light} of 255, {recorded} in the recording");
+			let light = |x: f32, z: f32| 255.0 * sun_read(&grid, Vec3::new(x, 6.0, z));
+			for (light, recorded) in [light(2.0, 2.0), light(-22.0, 2.0), light(-18.0, 2.0), light(2.0, 22.0)].into_iter().zip(recorded) {
+				assert!((light - recorded).abs() < 3.0, "{clock} o'clock: {light} of 255, {recorded} in the recording");
 			}
 		}
+	}
+
+	/// What each side of a voxel is covered by: a wall across two voxels covers each by half its thickness' share, two walls in one voxel no
+	/// more than its whole side, a half-transparent block half.
+	#[test]
+	fn the_covers_of_a_voxels_sides_stop_at_the_whole_side() {
+		let sides = |parts: &[Part]| {
+			let fillers: Vec<Filler> = parts.iter().map(|part| Filler::new(part, Fill::Box)).collect();
+			SunCover::new(&fillers, Vec3::ZERO, [2, 1, 1]).sides
+		};
+		let wall = |x: f32| block(Vec3::new(x - 0.25, 0.0, 0.0), Vec3::new(x + 0.25, 4.0, 4.0));
+		assert_eq!(sides(&[wall(4.0)]), [[127, 15, 15], [127, 15, 15]]);
+		assert_eq!(sides(&[wall(1.0), wall(3.0)]), [[255, 62, 62], [0; 3]]);
+		let mut glass = block(Vec3::ZERO, Vec3::new(4.0, 2.0, 4.0));
+		glass.transparency = 0.5;
+		assert_eq!(sides(&[glass]), [[63, 127, 63], [0; 3]]);
 	}
 
 	/// The light entering a layer, a voxel at a time, from the entering light and the transmission of the one above it.
@@ -4998,9 +4838,9 @@ pub(super) mod tests {
 			assert!(kept_detail.filled == whole_detail.filled, "step {step}: the kept voxel lists differ");
 			let (kept_sun, whole_sun) = (kept_detail.sun.as_ref().unwrap(), whole_detail.sun.as_ref().unwrap());
 			assert!(kept_sun.light.iter().map(|value| value.to_bits()).eq(whole_sun.light.iter().map(|value| value.to_bits())), "step {step}: the kept sun light differs");
-			let (kept_own, whole_own) = (kept_sun.own.as_ref().expect("sheets: the sun's own transmissions"), whole_sun.own.as_ref().unwrap());
-			assert!(kept_own.transmission.iter().map(|value| value.to_bits()).eq(whole_own.transmission.iter().map(|value| value.to_bits())), "step {step}: the sun's kept transmissions differ");
-			assert!(kept_own.sheets == whole_own.sheets, "step {step}: the sheets' kept voxel lists for the sun differ");
+			assert!(kept_sun.transmission.iter().map(|value| value.to_bits()).eq(whole_sun.transmission.iter().map(|value| value.to_bits())), "step {step}: the sun's kept transmissions differ");
+			assert!(kept_sun.cover.sides == whole_sun.cover.sides, "step {step}: the sun's kept covers differ");
+			assert!(kept_sun.cover.filled == whole_sun.cover.filled, "step {step}: the kept voxel lists for the sun differ");
 		}
 		let updates = UPDATES.load(std::sync::atomic::Ordering::Relaxed) - before;
 		assert!(kept >= 40 && updates >= 30, "{kept} steps had a grid to update, {updates} updates ran");
@@ -5617,7 +5457,7 @@ pub(super) mod tests {
 	}
 
 	/// The single-pass filler builder, hoisted `SheetLayer`/`SlantLayer`, separable `Slant::cells_in_layer`,
-	/// cached `combine_full` and delta sun transmission must match the plain reference bit-for-bit across
+	/// cached `combine_full` and the sun's covers must match the plain reference bit-for-bit across
 	/// leaning planks/slabs, upright sheets, turned and aligned blocks, transparent overlaps, `keep` updates,
 	/// and extreme coordinates (`2^24`, `1e11`, tiny sizes, NaN/Inf parts).
 	#[test]
@@ -5803,45 +5643,37 @@ pub(super) mod tests {
 			let fillers: Vec<Filler> = scene.parts.iter().filter_map(|p| fill(p).map(|f| Filler::new(p, f))).collect();
 			let Place { origin: min, dims, .. } = place_in(&scene, None, true).unwrap();
 			let top = tune().sheet;
-			let sun_top = tune().sun_sheet;
 
-			// Reference sky & sun transmissions
+			// Reference sky transmissions, and the sun's covers with every part asked about every voxel
 			let ref_sky_lists: Vec<Vec<(u32, f32)>> = fillers.iter().map(|f| ref_voxels(f, min, dims, top)).collect();
 			let ref_sky_tx = ref_combine(&fillers, &ref_sky_lists, (min, dims), top);
-			let ref_sun_sheets: Vec<Option<Vec<(u32, f32)>>> = fillers
-				.iter()
-				.zip(&ref_sky_lists)
-				.map(|(f, sky)| {
-					f.sheet.is_some().then(|| {
-						sky.iter()
-							.map(|&(voxel, share)| {
-								let side = f.sheet_share(corner(voxel as usize, min, dims), sun_top);
-								(voxel, if side > share { [side; CELLS * CELLS].iter().sum::<f32>() / (CELLS * CELLS) as f32 } else { share })
-							})
-							.collect()
-					})
+			// (where a stud is a float's last digits a turned box's rounding passes its reach: there the voxels it reaches alone)
+			let local: Vec<_> = fillers.iter().map(|f| (LocalFiller::new(f.clone(), None, 0), reach(f, min, dims))).collect();
+			let near = origin.abs().max_element() < 1e5;
+			let reached = |span: &Option<([usize; 3], [usize; 3])>, voxel: usize| {
+				let at = [voxel % dims[0], voxel / dims[0] / dims[2], voxel / dims[0] % dims[2]];
+				span.is_some_and(|(first, last)| (0..3).all(|axis| (first[axis]..=last[axis]).contains(&at[axis])))
+			};
+			let ref_sides: Vec<Sides> = (0..dims.iter().product())
+				.map(|voxel| {
+					let shares = local.iter().filter(|(_, span)| near || reached(span, voxel)).filter_map(|(f, _)| Some(f.box_share(corner(voxel, min, dims))?.map(|share| (share * f.filler.opacity * 255.0 + 0.01).floor())));
+					shares.fold([0.0f32; 3], |sum, share| std::array::from_fn(|axis| (sum[axis] + share[axis]).min(255.0))).map(|side| side as u8)
 				})
 				.collect();
-			let ref_same = ref_sun_sheets.iter().zip(&ref_sky_lists).all(|(s, sky)| s.as_ref().is_none_or(|s| s.len() == sky.len() && s.iter().zip(sky).all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits())));
-			let ref_sun_tx = if ref_same { ref_sky_tx.clone() } else { ref_combine(&fillers, &sun_lists(&ref_sun_sheets, &ref_sky_lists), (min, dims), sun_top) };
+			let cover = SunCover::new(&fillers, min, dims);
+			assert!(cover.sides == ref_sides, "origin {origin}: {} voxels' covers for the sun differ", cover.sides.iter().zip(&ref_sides).filter(|(a, b)| a != b).count());
+			let ref_sun_tx: Vec<f32> = ref_sides.iter().map(|&sides| SunCover::through(sun_dir)(sides)).collect();
 
 			// Fast path: build_filler + combine_full
-			for keep_sun in [false, true] {
-				let builds: Vec<FillerBuild> = fillers.iter().map(|f| build_filler(f, min, dims, top, Some(sun_top), keep_sun)).collect();
-				for (idx, (b, r)) in builds.iter().zip(&ref_sky_lists).enumerate() {
-					assert_eq!(b.sky.len(), r.len(), "origin {origin} keep_sun={keep_sun} filler {idx} sky len mismatch");
-					for (&(av, as_), &(bv, bs)) in b.sky.iter().zip(r) {
-						assert_eq!((av, as_.to_bits()), (bv, bs.to_bits()), "origin {origin} keep_sun={keep_sun} filler {idx} voxel {av}/{bv}: fast={as_} ref={bs}");
-					}
+			let builds: Vec<FillerBuild> = fillers.iter().map(|f| build_filler(f, min, dims, top)).collect();
+			for (idx, (b, r)) in builds.iter().zip(&ref_sky_lists).enumerate() {
+				assert_eq!(b.sky.len(), r.len(), "origin {origin} filler {idx} sky len mismatch");
+				for (&(av, as_), &(bv, bs)) in b.sky.iter().zip(r) {
+					assert_eq!((av, as_.to_bits()), (bv, bs.to_bits()), "origin {origin} filler {idx} voxel {av}/{bv}: fast={as_} ref={bs}");
 				}
-				let (fast_sky_tx, fast_sun_tx) = combine_full(&fillers, &builds, (min, dims), top, Some(sun_top));
-				for (i, (a, b)) in fast_sky_tx.iter().zip(&ref_sky_tx).enumerate() {
-					assert_eq!(a.to_bits(), b.to_bits(), "origin {origin} keep_sun={keep_sun} sky tx voxel {i}: fast={a} ref={b}");
-				}
-				let fast_sun_slice = fast_sun_tx.as_deref().unwrap_or(&fast_sky_tx);
-				for (i, (a, b)) in fast_sun_slice.iter().zip(&ref_sun_tx).enumerate() {
-					assert_eq!(a.to_bits(), b.to_bits(), "origin {origin} keep_sun={keep_sun} sun tx voxel {i}: fast={a} ref={b}");
-				}
+			}
+			for (i, (a, b)) in combine_full(&fillers, &builds, (min, dims), top).iter().zip(&ref_sky_tx).enumerate() {
+				assert_eq!(a.to_bits(), b.to_bits(), "origin {origin} sky tx voxel {i}: fast={a} ref={b}");
 			}
 
 			// Full build_from (both keep=false and keep=true + incremental update)
