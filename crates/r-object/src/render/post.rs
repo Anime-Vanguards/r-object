@@ -433,7 +433,6 @@ pub fn has_near_layer(focus: [f32; 4]) -> bool {
 	focus[3] > 0.0 && focus[0] > focus[1]
 }
 
-/// Render targets and passes of the post effects, encoded in order.
 /// What a BlurEffect finds on the scene. Roblox adds the bloom (of the scene the depth of field has blurred) and the sun's rays to the
 /// scene first, stores that as its scene target holds light, at most `cap`, and blurs what is stored; the share of the sharp picture a
 /// Size under 12 keeps ([`BLUR_WHOLE_SIZE`]) is the sum before it is capped. Read off a bright bar's profile under BlurEffects of Size 6,
@@ -450,6 +449,7 @@ pub struct Lit<'v> {
 	pub cap: f32,
 }
 
+/// Render targets and passes of the post effects, encoded in order.
 pub struct PostPasses<'a> {
 	/// Made by the first effect a view draws ([`Lazy`])
 	pipelines: &'a Lazy<PostPipelines>,

@@ -278,13 +278,20 @@ fn blooms_size_is_how_far_it_reaches() {
 	assert!(radii[0] < radii[1] && radii[1] < radii[2], "{radii:?}");
 }
 
-/// The row through the middle of a 644 x 404 picture of a SurfaceGui 16 pixels wide, white at Brightness 3, on black, its pixels
-/// 320 to 336, with `effects` in the Lighting.
+/// The light behind the recorded bars, in tone-curve input units: what the fog puts over a black sheet 143 studs away. It shows as 1 of
+/// 255; six faint sheets recorded before it, with and without a bloom, are drawn to the level with 0.00195 to 0.00215 of it. A
+/// BlurEffect blurs √light, where even this counts: on black the bar blurred without a glow would be up to 9 levels darker beside it.
+const BEHIND_THE_BAR: f32 = 0.0021;
+
+/// The row through the middle of a 644 x 404 picture of a SurfaceGui 16 pixels wide, white at Brightness 3, its pixels 320 to 336,
+/// before the light that lies behind the recorded one, with `effects` in the Lighting.
 fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32> {
 	super::plain_frames::draw();
 	// 8 pixels a stud
 	let away = 404.0 / 16.0 / 20f32.to_radians().tan();
-	let request = ViewRequest { width: 644, height: 404, background: Background::Color([0.0; 3]), bloom: true, ..view(Vec3::new(0.0, 0.0, -away), Vec3::ZERO) };
+	// a background's colour is squared to light
+	let behind = Background::Color([BEHIND_THE_BAR.sqrt(); 3]);
+	let request = ViewRequest { width: 644, height: 404, background: behind, bloom: true, ..view(Vec3::new(0.0, 0.0, -away), Vec3::ZERO) };
 	let mut model = ModelBuilder::new("Docs");
 	let bar = model.part(&board("Bar", Vec3::new(-0.75, 0.0, 0.5), Vec3::new(2.0, 60.0, 1.0), [0; 3]));
 	let sheet = InstanceBuilder::new("Frame")
