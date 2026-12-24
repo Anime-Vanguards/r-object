@@ -740,7 +740,7 @@ pub struct ReadAhead {
 
 /// How long a read-ahead holds what no draw has asked for: the first minutes of a visit, where what the place's last
 /// window drew is drawn again.
-const HOLD_FOR: Duration = if cfg!(test) { Duration::from_millis(1500) } else { Duration::from_secs(120) };
+const HOLD_FOR: Duration = Duration::from_secs(120);
 
 /// How often it looks for what a draw has asked for.
 const HOLD_LOOK: Duration = Duration::from_millis(500);
@@ -772,6 +772,12 @@ fn gpu_pressed(vram: Option<&super::gpu::Vram>) -> bool {
 	vram.is_some_and(|vram| ahead_by_vram() && vram.budget > 0 && vram.usage > vram.budget / 100 * PRESSED_PERCENT)
 }
 
+/// Whether a read-ahead that began `began` ago still holds what no draw has asked for: until [`HOLD_FOR`], and not on a
+/// GPU past [`PRESSED_PERCENT`] of its budget (the cache drops then what no draw holds).
+fn holds(began: Duration, vram: Option<&super::gpu::Vram>) -> bool {
+	began < HOLD_FOR && !gpu_pressed(vram)
+}
+
 #[derive(Default)]
 struct Held {
 	textures: Vec<Arc<GpuTexture>>,
@@ -792,6 +798,18 @@ impl Renderer {
 	/// is the window's to download), holds what it loaded while it lives, and stops once what it holds weighs
 	/// `most_bytes` or an eighth of the GPU's budget ([`read_ahead_cap`]).
 	pub fn read_ahead(&self, lines: Vec<String>, threads: usize, most_bytes: u64) -> ReadAhead {
+		self.read_ahead_while(lines, threads, most_bytes, holds)
+	}
+
+	/// [`Self::read_ahead`], holding what no draw has asked for while `holds` says so of the time since it began and of
+	/// the GPU's memory.
+	fn read_ahead_while(
+		&self,
+		lines: Vec<String>,
+		threads: usize,
+		most_bytes: u64,
+		holds: impl Fn(Duration, Option<&super::gpu::Vram>) -> bool + Send + 'static,
+	) -> ReadAhead {
 		let keys: Arc<Vec<Key>> = Arc::new(lines.iter().filter_map(|line| parse_load_line(line)).collect());
 		let ahead = ReadAhead { stop: Arc::default(), loaded: Arc::default(), absent: Arc::default(), capped: Arc::default(), _held: Arc::default(), asked: Arc::default(), never_asked: Arc::default() };
 		{
@@ -800,8 +818,7 @@ impl Renderer {
 			let gpu = self.gpu.clone();
 			let _ = std::thread::Builder::new().name("r-object-ahead-hold".into()).spawn(move || {
 				let began = Instant::now();
-				// (a GPU past PRESSED_PERCENT of its budget ends the hold now: the cache drops what no draw holds)
-				while !stop.load(Ordering::Acquire) && began.elapsed() < HOLD_FOR && !gpu_pressed(gpu.vram().as_ref()) {
+				while !stop.load(Ordering::Acquire) && holds(began.elapsed(), gpu.vram().as_ref()) {
 					std::thread::sleep(HOLD_LOOK);
 					let mut held = held.lock();
 					let before = held.textures.len() + held.meshes.len();
@@ -862,8 +879,17 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
 	use crate::render::fixture_state::{FixtureState, file_uri};
+	/// What no draw has asked for is held for the first minutes and not a moment longer.
+	#[test]
+	fn a_read_ahead_holds_for_the_first_minutes_of_a_visit() {
+		assert!(holds(Duration::ZERO, None));
+		assert!(holds(HOLD_FOR - Duration::from_nanos(1), None));
+		assert!(!holds(HOLD_FOR, None));
+	}
+
 	/// What was read ahead is held until a draw asks for it (the draw holds it then), and what no draw asked for is let go
-	/// at [`HOLD_FOR`] (1.5 s in tests): the cache does not drop the one, and nothing stays pinned past the first minutes.
+	/// once the hold ends: the cache does not drop the one, and nothing stays pinned past the first minutes. The test ends
+	/// the hold: at a time of its own, a busy machine or a GPU other programs had filled ended it before the draw asked.
 	#[test]
 	fn read_ahead_holds_what_no_draw_has_asked_for_and_lets_go_once_one_has() {
 		let state = FixtureState::new("read-ahead-hold");
@@ -875,7 +901,9 @@ mod tests {
 		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) };
 		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
 		let lines = ["asked", "unasked"].map(|name| format!("image Color rbxasset://textures/{name}.png")).to_vec();
-		let ahead = renderer.read_ahead(lines, 1, u64::MAX);
+		let over = Arc::new(AtomicBool::new(false));
+		let ends = over.clone();
+		let ahead = renderer.read_ahead_while(lines, 1, u64::MAX, move |_, _| !ends.load(Ordering::Acquire));
 		let until = |done: &dyn Fn() -> bool| {
 			let deadline = Instant::now() + Duration::from_secs(10);
 			while !done() && Instant::now() < deadline {
@@ -888,7 +916,8 @@ mod tests {
 		let drawn = renderer.textures.ready(&key).expect("read ahead").expect("loaded");
 		until(&|| ahead.asked.load(Ordering::Acquire) == 1);
 		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 0));
-		// the other, asked for by none, is let go at HOLD_FOR
+		// the other, asked for by none, is let go when the hold ends
+		over.store(true, Ordering::Release);
 		until(&|| ahead.never_asked.load(Ordering::Acquire) == 1);
 		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 1));
 		drop(drawn);
