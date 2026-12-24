@@ -770,11 +770,10 @@ fn recorded_lighting_globalshadows_false() {
 
 /// Decides "Lighting.PrioritizeLightingQuality false". Lighting.PrioritizeLightingQuality: which scales down first as the
 /// quality level falls; at the top level nothing should. Points: open floor, left; open floor, front; open floor, behind;
-/// middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-prioritizelightingquality-lighting-prioritizelightingquality-false/2026-12-18-143213-0192cf
-/// and 2026-12-18-160508-3ae821 (studio-automation, take 1 read).
-/// Not measured (no-recording): a game's script can't set this property, so both recordings show it true.
+/// middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-prioritizelightingquality-lighting-prioritizelightingquality-false/2026-12-24-085503-196726
+/// and 2026-12-24-092623-eeacd6 (studio-automation), the first read. A game's script can't set this property:
+/// the place that was recorded holds it.
 #[test]
 fn recorded_lighting_prioritizelightingquality_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", false.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -785,17 +784,17 @@ fn recorded_lighting_prioritizelightingquality_false() {
 		([-4.5, 0.0, 3.0], [70.4375, 70.0, 72.0]),
 		([0.5, 4.0, 0.3], [175.625, 174.5625, 177.0]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
-		([5.0, 0.2, 8.0], [56.0, 56.0, 56.0]),
+		([5.0, 0.2, 8.0], [56.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 30.0, 30.0]),
 	]);
 }
 
-/// Decides "Lighting.LightingStyle Soft". Lighting.LightingStyle: the style of the lighting. Points: open floor, left; open
-/// floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red
-/// tile.
-/// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-18-143213-5e3930 and
-/// 2026-12-18-160541-576c7a (studio-automation, take 1 read).
-/// Not measured (no-recording): a game's script can't set this property, so both recordings show the Realistic style.
+/// Decides "Lighting.LightingStyle Soft". Lighting.LightingStyle: the style of the lighting. Points: open floor, left;
+/// open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile;
+/// red tile. Recording:
+/// automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-24-084651-1f3741 and
+/// 2026-12-24-085234-80f5e1 (studio-automation), the first read. A game's script can't set this property:
+/// the place that was recorded holds it.
 #[test]
 fn recorded_lighting_lightingstyle_soft() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(1).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -806,7 +805,7 @@ fn recorded_lighting_lightingstyle_soft() {
 		([-4.5, 0.0, 3.0], [70.4375, 70.0, 72.0]),
 		([0.5, 4.0, 0.3], [175.625, 174.5625, 177.0]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
-		([5.0, 0.2, 8.0], [56.0, 56.0, 56.0]),
+		([5.0, 0.2, 8.0], [56.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 30.0, 30.0]),
 	]);
 }
