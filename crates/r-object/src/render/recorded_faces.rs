@@ -9,8 +9,10 @@
 //!   points along and across, and what is left after averaging runs of 2, 4, 8 and 16 points along and across. Large features
 //!   survive averaging, fine grain does not, and a pattern with a direction differs between the two.
 //!
-//! A case matches when every measure of every face is within 2 of the average of Studio's five takes, and the texture's also
-//! within 35 % of it. It counts only where each of Studio's takes passes too and where the rule refuses, for that very block,
+//! A case matches when every measure of every face, the average over five starts of the texture (Shot::judged_over_starts), is
+//! within 2 of the average of Studio's five takes, and the texture's also within 35 % of it. One start alone is no match for that
+//! average: over 16 starts of the 16 stud Granite and Wood blocks r-object's own average is Studio's within 1 level, averages of
+//! five pass in 97 and 92 % of 2,000 draws, and single starts in 50 and 31 %. It counts only where each of Studio's takes passes too and where the rule refuses, for that very block,
 //! every other material of its scene, a flat face, noise, the lit face without a texture and the texture at 1.5 and 2 times
 //! its size. The rule and its points were fixed before the first recording it judges (fixtures/recorded/faces.json holds the
 //! averages, as the program that judged the recordings wrote them).
@@ -195,10 +197,12 @@ pub(super) fn shows_faces(shot: &'static Shot, case: &str) {
 	let block = blocks().get(case).unwrap_or_else(|| panic!("no recorded faces of {case}"));
 	assert_eq!(block.faces.len(), block.measures.len());
 	let eye = DVec3::from(block.camera.eye);
-	shot.judged(|picture| {
+	shot.judged_over_starts(|pictures| {
 		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: block.faces.len() * MEASURES };
 		for (face, studio) in block.faces.iter().zip(&block.measures) {
-			let ours = measures(&read(picture, &block.camera, &points(face, block.centre.into(), block.size.into(), eye)));
+			let points = points(face, block.centre.into(), block.size.into(), eye);
+			let takes: Vec<Vec<Color>> = pictures.iter().map(|picture| measures(&read(picture, &block.camera, &points))).collect();
+			let ours: Vec<Color> = (0..MEASURES).map(|index| [0, 1, 2].map(|channel| takes.iter().map(|take| take[index][channel]).sum::<f64>() / takes.len() as f64)).collect();
 			let (far, worst) = misses(&ours, studio);
 			verdict.worst = verdict.worst.max(worst as f32);
 			verdict.misses.extend(far.into_iter().map(|miss| format!("{face}: {miss}")));

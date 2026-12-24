@@ -59,7 +59,12 @@ pub(super) struct Shot {
 	gui_scale: Option<f32>,
 	playback: Option<fn() -> Playback>,
 	picture: Place,
+	/// The scene again with every part's texture at another of the places Studio may start it ([`Shot::judged_over_starts`]).
+	starts: [Place; STARTS - 1],
 }
+
+/// The starts a texture is judged at that Studio places anew on every part it makes: as many as the recordings have takes.
+pub(super) const STARTS: usize = 5;
 
 /// Where a scene is seen from.
 enum View {
@@ -206,12 +211,12 @@ fn left_out(missing: &[String], here: impl Fn(&str) -> bool) -> Result<String, S
 impl Shot {
 	/// A scene lit by a sky of its own, or none: it reads no install, so every machine draws it alike, and it is always compared.
 	pub(super) const fn new(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: false, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// A scene lit by Roblox's default sky: compared where an install has it.
 	pub(super) const fn installed(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// A scene lit by Roblox's default sky whose client drew its GUIs at `gui_scale` device pixels a GUI pixel (a recording
@@ -228,13 +233,13 @@ impl Shot {
 
 	/// A scene lit by Roblox's default sky and seen through the Camera its script left.
 	pub(super) const fn installed_through_its_camera(scene: &'static str) -> Self {
-		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new() }
+		Self { scene, camera: View::ItsOwn, installed: true, size: VIEW, quality: None, gui_scale: None, playback: None, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// A scene lit by Roblox's default sky, recorded at another view size (`size`, pixels) and graphics quality level: what a
 	/// view draws (the parts' size cull) follows both, so it is drawn at the recording's.
 	pub(super) const fn installed_at(scene: &'static str, eye: [f32; 3], target: [f32; 3], fov: f32, size: (u32, u32), quality: u32) -> Self {
-		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, picture: Place::new() }
+		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, picture: Place::new(), starts: [const { Place::new() }; STARTS - 1] }
 	}
 
 	/// Recorded at another view size (`size`, pixels) and graphics quality level.
@@ -251,8 +256,19 @@ impl Shot {
 	}
 
 	fn picture(&'static self) -> Picture {
-		self.picture.picture(|| {
-			let (scene, request) = read(self.scene, &self.camera, self.playback);
+		self.picture_at(0)
+	}
+
+	/// The scene with its textures at one of [`STARTS`] starts, the first the one it is drawn with everywhere else.
+	fn picture_at(&'static self, start: usize) -> Picture {
+		let place = if start == 0 { &self.picture } else { &self.starts[start - 1] };
+		place.picture(|| {
+			let (mut scene, request) = read(self.scene, &self.camera, self.playback);
+			for part in &mut scene.parts {
+				// (materials::texture_start draws from six bits of the seed for each axis)
+				let seed = part.seed.rotate_right(6 * start as u32);
+				std::sync::Arc::make_mut(part).seed = seed;
+			}
 			let request = ViewRequest { width: self.size.0, height: self.size.1, quality: self.quality, gui_scale: self.gui_scale, ..request };
 			let renderer = bench(self.installed).renderer.lock().unwrap_or_else(PoisonError::into_inner);
 			let one = one_at_a_time();
@@ -287,23 +303,36 @@ impl Shot {
 	/// install this machine lacks or its maps could not be fetched.
 	#[track_caller]
 	pub(super) fn judged(&'static self, judge: impl FnOnce(&Picture) -> Verdict) {
+		self.judged_at(1, |pictures| judge(&pictures[0]));
+	}
+
+	/// [`Shot::judged`] over [`STARTS`] pictures, each with the textures at another start: what Studio's average of as many takes is held
+	/// against. One start alone lies as far from that average as one of its takes may.
+	#[track_caller]
+	pub(super) fn judged_over_starts(&'static self, judge: impl FnOnce(&[Picture]) -> Verdict) {
+		self.judged_at(STARTS, judge);
+	}
+
+	#[track_caller]
+	fn judged_at(&'static self, starts: usize, judge: impl FnOnce(&[Picture]) -> Verdict) {
 		let at = Location::caller();
+		let pictures = || (0..starts).map(|start| self.picture_at(start)).collect::<Vec<_>>();
 		if self.installed && !bench(true).sky {
 			assert!(std::env::var_os("R_OBJECT_REQUIRE_INSTALL").is_none_or(|value| value != "1"), "{} needs Roblox's default sky, and no install here has it", self.scene);
 			// (drawn all the same: a crash fails here too)
-			let of = judge(&self.picture()).of;
+			let of = judge(&pictures()).of;
 			say(&format!("{}:{} {}: compared 0 of {of}: it needs Roblox's default sky from an install, and this machine has none", at.file(), at.line(), self.scene));
 			return;
 		}
-		let picture = self.picture();
-		if !picture.missing().is_empty() {
+		let pictures = pictures();
+		if let Some(picture) = pictures.iter().find(|picture| !picture.missing().is_empty()) {
 			let offline = bench(self.installed).assets.with_offline(true);
 			let why = left_out(picture.missing(), |file| offline.fetch(file).is_ok()).unwrap_or_else(|wrong| panic!("{} compared nothing: {wrong}", self.scene));
 			assert!(std::env::var_os("R_OBJECT_TEST_LOG_DIR").is_none(), "{} maps {why}", picture.missing().len());
-			say(&format!("{}:{} {}: compared 0 of {}: {} maps {why}", at.file(), at.line(), self.scene, judge(&picture).of, picture.missing().len()));
+			say(&format!("{}:{} {}: compared 0 of {}: {} maps {why}", at.file(), at.line(), self.scene, judge(&pictures).of, picture.missing().len()));
 			return;
 		}
-		let verdict = judge(&picture);
+		let verdict = judge(&pictures);
 		assert!(verdict.of > 0, "{}: nothing to compare", self.scene);
 		say(&format!("{}:{} {}: compared {} of {}", at.file(), at.line(), self.scene, verdict.of, verdict.of));
 		if self.installed {
