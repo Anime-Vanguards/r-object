@@ -220,6 +220,8 @@ mod post_tests;
 #[cfg(test)]
 mod quality_tests;
 #[cfg(test)]
+mod scene_step_tests;
+#[cfg(test)]
 mod tone_tests;
 #[cfg(test)]
 mod internal_tests;
@@ -759,6 +761,18 @@ struct InstanceData {
 /// (service::changes_output); a desktop with it draws what the phone does.
 pub(crate) fn mobile_fast_from_env() -> bool {
 	cfg!(target_os = "android") || std::env::var("R_OBJECT_MOBILE_FAST").is_ok_and(|value| value == "1")
+}
+
+/// How high a step of a Roblox client's scene target is, in √light after the exposure: it holds 1023 of them up to 2.784. Its surfaces
+/// get up to half a step of fixed noise either way (mesh.wgsl `grain`), about a third of a level of 255 on a dark surface and an eighth
+/// on a bright one: enough to choose the level of a pixel near the middle between two. Recorded the same in windows of 644 x 404 at
+/// quality 8, 1000 x 620 at 21 and 1600 x 900; a phone's window and quality 3 are not recorded yet.
+const SCENE_STEP: f32 = 2.784 / 1023.0;
+
+/// Whether surfaces get the noise of a Roblox client's scene target ([`SCENE_STEP`]): `R_OBJECT_SCENE_STEPS=0` leaves it out. The tests
+/// leave it out too, as they compare exact values; the noise's own ask for it ([`Renderer::with_scene_steps`]).
+fn scene_steps_from_env() -> bool {
+	!cfg!(test) && !std::env::var("R_OBJECT_SCENE_STEPS").is_ok_and(|value| value == "0")
 }
 
 /// The texture flags `fs_opaque_simple` draws as `fs_opaque` does: maps, a material's tiling, vertex colours, how its
@@ -2717,6 +2731,8 @@ pub struct Renderer {
 	sky_blocks: bool,
 	/// Draws with the lean mobile shaders where they cover a view ([`mobile_fast_from_env`]), on the legacy path
 	mobile_fast: bool,
+	/// Gives surfaces the noise of a Roblox client's scene target ([`scene_steps_from_env`])
+	scene_steps: bool,
 }
 
 struct CachedCostMesh {
@@ -4528,6 +4544,7 @@ impl Renderer {
 			assets,
 			stream: None,
 			mobile_fast: mobile_fast_from_env(),
+			scene_steps: scene_steps_from_env(),
 			inner: Arc::new(RendererInner {
 				pipelines,
 				defaults,
@@ -4738,13 +4755,19 @@ impl Renderer {
 	/// A view of this renderer sharing the GPU device, pipelines and every GPU cache, using `assets`
 	/// for asset lookups (e.g. an offline handle on one shared render service).
 	pub fn with_assets(&self, assets: r_object_assets::Assets) -> Self {
-		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None, sky_blocks: self.sky_blocks, mobile_fast: self.mobile_fast }
+		Self { gpu: self.gpu.clone(), assets, inner: self.inner.clone(), stream: None, sky_blocks: self.sky_blocks, mobile_fast: self.mobile_fast, scene_steps: self.scene_steps }
 	}
 
 	/// This renderer drawing with the lean mobile shaders or without them, whatever `R_OBJECT_MOBILE_FAST` says: its
 	/// pipelines and caches shared.
 	pub fn with_mobile_fast(&self, mobile_fast: bool) -> Self {
-		Self { gpu: self.gpu.clone(), assets: self.assets.clone(), inner: self.inner.clone(), stream: self.stream.clone(), sky_blocks: self.sky_blocks, mobile_fast }
+		Self { gpu: self.gpu.clone(), assets: self.assets.clone(), inner: self.inner.clone(), stream: self.stream.clone(), sky_blocks: self.sky_blocks, mobile_fast, scene_steps: self.scene_steps }
+	}
+
+	/// This renderer giving surfaces the noise of a Roblox client's scene target or not, whatever `R_OBJECT_SCENE_STEPS` says: its
+	/// pipelines and caches shared.
+	pub fn with_scene_steps(&self, scene_steps: bool) -> Self {
+		Self { gpu: self.gpu.clone(), assets: self.assets.clone(), inner: self.inner.clone(), stream: self.stream.clone(), sky_blocks: self.sky_blocks, mobile_fast: self.mobile_fast, scene_steps }
 	}
 
 	/// A texture a view handed out ([`ViewRequest::texture`]) that its holder is done with: a later
@@ -9757,7 +9780,11 @@ impl Renderer {
 		// studs away read 6.6 / 13 / 25 of 255 without an Atmosphere); its colour shows like a sky texel,
 		// 1.935 · FogColor² (fog). The sky is not fogged.
 		let fog = linear(environment.fog_color) * SKY_RADIANCE;
-		frame.fog_color = [fog.x, fog.y, fog.z, 0.0];
+		// (r-object's scene target holds √light before the exposure. No client draws a transparent background or a supersampled picture, a
+		// ViewportFrame's world is not measured, and linear_scale asks for the light itself: all without)
+		let steps = self.scene_steps && matches!(request.background, Background::Sky | Background::Color(_)) && environment.viewport.is_none() && supersample == 1 && request.linear_scale.is_none();
+		let step = if steps { SCENE_STEP / frame.environment[2].max(1e-6).sqrt() } else { 0.0 };
+		frame.fog_color = [fog.x, fog.y, fog.z, step];
 		frame.fog = [environment.fog_start, environment.fog_end.min(FOG_END_LIMIT), if environment.viewport.is_some() { 0.0 } else { 1.0 }, camera.pull];
 		// an Atmosphere with Density replaces the fog; one of Density 0 leaves it (fog: FogEnd 100 with an
 		// Atmosphere of Density 0 fogs as without one, with Density 0.5 not at all)

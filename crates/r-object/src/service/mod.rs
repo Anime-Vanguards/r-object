@@ -170,7 +170,7 @@ fn id_of(build: &str, _offline: bool, environment: impl Iterator<Item = (String,
 /// things, how long a service lasts, what it logs) leave a service shareable; a job's own go with the job
 /// ([`crate::CALLER_SETTINGS`], `R_OBJECT_PARTICLE_SALT`).
 fn changes_output(name: &str) -> bool {
-	const NAMES: [&str; 12] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MOBILE_FAST", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_SCENE_REUSE", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264"];
+	const NAMES: [&str; 13] = ["R_OBJECT_BACKEND", "R_OBJECT_CALIBRATE_SOURCE", "R_OBJECT_CLIP_GEOMETRY", "R_OBJECT_FRAME_REUSE", "R_OBJECT_GPU_ROOM_PERCENT", "R_OBJECT_MAIN_DEPTH", "R_OBJECT_MOBILE_FAST", "R_OBJECT_ORGANIC_OFFSETS", "R_OBJECT_RESIDENCY", "R_OBJECT_SCENE_REUSE", "R_OBJECT_SCENE_STEPS", "R_OBJECT_VIDEO_ENCODER", "R_OBJECT_VIDEO_X264"];
 	NAMES.contains(&name) || name == R_INTERFACE_PROGRAM || (name != "R_OBJECT_NO_SERVICE" && ["R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_AO_", "R_OBJECT_COST_"].iter().any(|prefix| name.starts_with(prefix)))
 }
 

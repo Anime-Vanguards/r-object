@@ -1646,6 +1646,25 @@ fn fade(input: VertexOutput, surface: vec4<f32>) -> vec4<f32> {
 	return vec4<f32>(min(shown, vec3<f32>(EXPOSED_CAP / frame.environment.z)), shaded.a);
 }
 
+// The fixed noise a Roblox client gives a surface, up to half a step of its scene target either way in √light (render::SCENE_STEP):
+// interleaved gradient noise (Jorge Jimenez's talk on the post processing of Call of Duty: Advanced Warfare, SIGGRAPH 2014) at the
+// pixel's centre in the window, the same in all three channels and in every picture. Parts have it in every material but Glass and
+// ForceField, Neon too, and so do Decals and Textures; a see-through one has its own share of it. Terrain and its water, particles,
+// beams, GUIs and the sky have none.
+fn grain(input: VertexOutput) -> f32 {
+	let instance = instances[input.instance];
+	let shading = instance.flags.x;
+	if (!(shading == SHADING_STANDARD || shading == SHADING_NEON || shading == SHADING_JOINT) || instance.flags.w == UV_TERRAIN) {
+		return 0.0;
+	}
+	return (fract(52.9829189 * fract(dot(input.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) * frame.fog_color.w;
+}
+
+// What a surface writes: its √light with the noise
+fn grained(root: vec3<f32>, input: VertexOutput) -> vec3<f32> {
+	return max(root + grain(input), vec3<f32>(0.0));
+}
+
 // The scene target holds √x (Roblox blends in its gamma-2 space: a transparent surface over a
 // background gives (a·√src + (1-a)·√dst)², neon-transparency); the resolve squares it back.
 // In a ViewportFrame a MeshPart's FileMesh vertex alpha is the image's, premultiplied (render::guis
@@ -1657,8 +1676,8 @@ fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
 	let surface = shade_surface(input, front_facing, true, false);
 	let shaded = fade(input, vec4<f32>(settled_glass(input, surface.rgb), surface.a));
 	let alpha = select(1.0, input.color.a, (instances[input.instance].flags.y & TEX_VERTEX_ALPHA) != 0u);
-	let color = glass_left_sky(input, shaded.rgb);
-	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))) * alpha, alpha);
+	let root = sqrt(max(glass_left_sky(input, shaded.rgb), vec3<f32>(0.0)));
+	return vec4<f32>(grained(root, input) * alpha, alpha);
 }
 
 // fs_opaque for the mobile path (render::mobile_fast_from_env; Mali-G71 spills registers on the full shader): the
@@ -1690,7 +1709,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 			c = linear_fog(frame, input.world_position, c, 0.0);
 		}
 		c = min(c, vec3<f32>(EXPOSED_CAP / frame.environment.z));
-		return vec4<f32>(sqrt(max(c, vec3<f32>(0.0))), 1.0);
+		return vec4<f32>(grained(sqrt(max(c, vec3<f32>(0.0))), input), 1.0);
 	}
 	var roughness = clamp(instance.params.x, 0.0, 1.0);
 	var metalness = instance.params.y;
@@ -1805,7 +1824,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		color = linear_fog(frame, input.world_position, color, 0.0);
 	}
 	color = min(color, vec3<f32>(EXPOSED_CAP / frame.environment.z));
-	return vec4<f32>(sqrt(max(color, vec3<f32>(0.0))), 1.0);
+	return vec4<f32>(grained(sqrt(max(color, vec3<f32>(0.0))), input), 1.0);
 }
 
 // A Glass MeshPart in the world at Transparency 0 under a FileMesh vertex alpha a is Glass of Transparency 1 - a drawn with
@@ -1843,7 +1862,7 @@ fn fs_decal(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 	// flat through contacts where their parts darken, fixtures/oblique-textures.luau)
 	let shaded = shade(input, front_facing, false, true);
 	let alpha = saturate(shaded.a);
-	return vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))) * alpha, alpha);
+	return vec4<f32>(grained(sqrt(max(shaded.rgb, vec3<f32>(0.0))), input) * alpha, alpha);
 }
 
 @fragment
@@ -1856,7 +1875,7 @@ fn fs_on_top(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
 fn fs_transparent(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let shaded = shade(input, front_facing, false, false);
 	// premultiplied alpha, in √x
-	return vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))) * shaded.a, shaded.a);
+	return vec4<f32>(grained(sqrt(max(shaded.rgb, vec3<f32>(0.0))), input) * shaded.a, shaded.a);
 }
 
 struct BallOutline {
@@ -2148,7 +2167,7 @@ fn fs_coverage(input: VertexOutput, @builtin(front_facing) front_facing: bool) -
 		discard;
 	}
 	var output: CoverageOutput;
-	output.color = vec4<f32>(sqrt(max(shaded.rgb, vec3<f32>(0.0))), 1.0);
+	output.color = vec4<f32>(grained(sqrt(max(shaded.rgb, vec3<f32>(0.0))), input), 1.0);
 	output.mask = (1u << samples) - 1u;
 	return output;
 }

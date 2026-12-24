@@ -22,7 +22,7 @@ struct Frame {
 	// sun and where they end, from the camera (mesh.wgsl sun_shade; both 0 at a graphics quality without the
 	// maps), y the moments' warp exponent, w the darkening of what the bound lets through
 	shadow: vec4<f32>,
-	// xyz fog colour (linear), w unused
+	// xyz fog colour (linear), w how far apart the ends of the surface noise lie in √light, before the exposure (mesh.wgsl `grain`; 0 without)
 	fog_color: vec4<f32>,
 	// x fog start, y fog end, z fog enabled, w how far behind where the camera stands its eye is (an orthographic one; `camera_distance`)
 	fog: vec4<f32>,
