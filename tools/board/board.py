@@ -371,6 +371,7 @@ def pack(text):
 def read_given(path):
 	"""What r-object was given for a frame, its script and place as text (a run drawn before 24 December 2026 has them as text)."""
 	given = json.loads(path.read_text(encoding="utf-8"))
+	given.pop("drawn_with", None)
 	for name in ("script", "place"):
 		if isinstance(given.get(name), dict):
 			given[name] = zlib.decompress(base64.b85decode(given[name]["deflate"])).decode()
@@ -452,6 +453,7 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 	if place:
 		materials.write_text(place, encoding="utf-8")
 		cmd += ["--materials-from", str(materials)]
+	programs = programs_now(r_object, env)
 	p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
 	printed.write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
 	try:
@@ -481,7 +483,8 @@ def draw_case(c, r_object, d, extra, extra_env, folder):
 			else:
 				x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
 				original.convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
-		given.write_text(json.dumps({**now, "script": pack(text), **({"place": pack(place)} if place else {})}), encoding="utf-8")
+		drawn_with = note_drawn_with(d.parent, programs, r_object, env)
+		given.write_text(json.dumps({**now, "script": pack(text), **({"place": pack(place)} if place else {}), "drawn_with": drawn_with}), encoding="utf-8")
 		script.unlink()
 		materials.unlink(missing_ok=True)
 		return c, None
@@ -734,20 +737,76 @@ class ExclusiveGate:
 			self.looked = self.clock()
 
 
-def note_drawn_with(run, r_object, scenes):
-	"""Adds to <run>/drawn-with.jsonl what `scenes` scenes are drawn with, for whoever draws one of them again: r-object, the engine that runs
-	the scripts, the settings and this checkout."""
-	def program(path):
-		path = Path(shutil.which(str(path)) or path).resolve()
-		return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None}
-	engine = os.environ.get("R_OBJECT_R_ENGINE") or MACHINE.get("rEngine")
-	commit = subprocess.run(["git", "-C", str(HERE), "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"], capture_output=True, text=True).stdout.strip()
-	line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "scenes": scenes, "r_object": program(r_object), "board": commit,
-		"r_engine": program(Path(engine) / "target" / "release" / ("r-engine.exe" if os.name == "nt" else "r-engine")) if engine else None,
-		"env": {k: v for k, v in sorted(os.environ.items()) if k.startswith(("R_OBJECT_", "R_INTERFACE_", "R_ENGINE_", "BOARD_"))}}
-	run.mkdir(parents=True, exist_ok=True)
-	file = run / "drawn-with.jsonl"
-	write_new(file, (file.read_text(encoding="utf-8") if file.exists() else "") + json.dumps(line) + "\n")
+DRAWN_WITH, NOTING = {}, threading.Lock()
+# The settings of r-object, r-engine and r-interface that a note keeps with their values: which programs and files they draw from, and
+# what changes the drawing. Of any other one that is set, the note keeps the name alone.
+NOTED = ("R_OBJECT_R_ENGINE", "R_OBJECT_R_INTERFACE", "R_INTERFACE_BIN", "R_INTERFACE_HOME", "R_OBJECT_ROBLOX_CONTENT",
+	"R_INTERFACE_ROBLOX_CONTENT", "R_OBJECT_SHADER_DIR", "R_OBJECT_SHADER_DIR_UNCHECKED", "R_OBJECT_STATE_DIR", "R_OBJECT_STORE",
+	"R_OBJECT_BACKEND", "R_OBJECT_VULKAN_ADAPTER", "R_OBJECT_MOBILE_FAST", "R_OBJECT_MAIN_DEPTH")
+NOTED_KINDS = ("R_OBJECT_TUNE_", "R_OBJECT_NO_", "R_OBJECT_COST_", "R_OBJECT_AO_")
+# What says that a checkout is the one of a project: a file and the name in it
+PROJECTS = {"board": ("crates/r-object/Cargo.toml", "r-object"), "r_object": ("crates/r-object/Cargo.toml", "r-object"),
+	"r_engine": ("Cargo.toml", "r-engine"), "r_interface": ("native/Cargo.toml", "r-interface")}
+
+
+def programs_now(r_object, env):
+	"""(name, path, (time, size)) of the three programs that draw a frame, as they are now; r-object knows its own build by the same two.
+	None if one of them can't be looked at: the frame then has no note."""
+	try:
+		engine = env.get("R_OBJECT_R_ENGINE") or MACHINE.get("rEngine")
+		paths = {"r_object": Path(shutil.which(str(r_object)) or r_object).resolve(),
+			"r_engine": Path(engine).resolve() / "target" / "release" / ("r-engine.exe" if os.name == "nt" else "r-engine") if engine else None,
+			"r_interface": Path(env["R_INTERFACE_BIN"]).resolve() if env.get("R_INTERFACE_BIN") else None}
+		return tuple((name, str(path), (path.stat().st_mtime_ns, path.stat().st_size)) for name, path in paths.items() if path)
+	except (OSError, ValueError, RuntimeError):
+		return None
+
+
+def checkout_of(name, folder):
+	"""The checkout of project `name` that `folder` lies in: its commit, and the files changed there and not committed (`changed` is None when
+	Git couldn't say). None if it lies in none: a checkout of something else above it isn't looked into."""
+	def git(*args):
+		p = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, timeout=60)
+		return p.stdout.decode(errors="replace").strip() if p.returncode == 0 else None
+	top = git("rev-parse", "--show-toplevel")
+	file, project = PROJECTS[name]
+	if not top or not (Path(top) / file).is_file() or f'name = "{project}"' not in (Path(top) / file).read_text(encoding="utf-8"):
+		return None
+	changed = git("diff", "--name-only", "--no-ext-diff", "HEAD")
+	files = None if changed is None else changed.splitlines()
+	return {"project": name, "checkout": top, "commit": git("rev-parse", "HEAD"), "changed": files and files[:50],
+		**({"changed_more": len(files) - 50} if files and len(files) > 50 else {})}
+
+
+def note_drawn_with(run, programs, r_object, env):
+	"""Says in <run>/drawn-with/<id>.json what drew a frame and returns the id, which the frame's given.json names: r-object, r-engine and
+	r-interface with their hashes, and their settings. `programs` is programs_now from before the frame was drawn: when one of the three has
+	changed since, up to the end of the note, or anything can't be read, the id is None, and the frame stands all the same. The checkouts in it
+	are as they were when the run first used these programs. That the programs were built from them is not checked."""
+	try:
+		if not programs or programs_now(r_object, env) != programs:
+			return None
+		settings = {k: v for k, v in sorted(env.items()) if k in NOTED or k.startswith(NOTED_KINDS)}
+		others = sorted(k for k in env if k.startswith(("R_OBJECT_", "R_INTERFACE_", "R_ENGINE_")) and k not in settings)
+		key = (str(run), programs, json.dumps([settings, others]))
+		with NOTING:
+			if key not in DRAWN_WITH:
+				note = {name: {"path": path, "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()} for name, path, _ in programs}
+				note.update(settings=settings, other_settings_set=others)
+				at = {"board": HERE, **{name: Path(path).parent for name, path, _ in programs}}
+				note["checkouts_when_first_used"] = [c for c in (checkout_of(name, folder) for name, folder in at.items()) if c]
+				if programs_now(r_object, env) != programs:
+					return None
+				name = hashlib.sha256(json.dumps(note, sort_keys=True).encode()).hexdigest()[:16]
+				file = run / "drawn-with" / f"{name}.json"
+				if not file.exists():
+					file.parent.mkdir(parents=True, exist_ok=True)
+					write_new(file, json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **note}, indent=1))
+				DRAWN_WITH[key] = name
+		return DRAWN_WITH[key] if programs_now(r_object, env) == programs else None
+	except Exception as err:  # noqa: BLE001 - a note that can't be made costs no frame
+		print(f"board: what draws the frames of {run} could not be noted: {err!r}", file=sys.stderr, flush=True)
+		return None
 
 
 def cmd_render(a):
@@ -758,7 +817,6 @@ def cmd_render(a):
 	cases = all_cases(a.groups, a.per_group)
 	if a.limit:
 		cases = cases[: a.limit]
-	note_drawn_with(out, a.r_object, len(cases))
 	fails = {}
 	t0 = time.time()
 	with futures.ThreadPoolExecutor(max_workers=a.parallel) as pool:
@@ -776,6 +834,7 @@ def cmd_render(a):
 			if err:
 				fails[f"{c['group']}/{c['name']}"] = err
 				log(f"board: {c['group']}/{c['name']}: {err}")
+	out.mkdir(parents=True, exist_ok=True)
 	write_new(out / "render-failures.json", json.dumps(fails, indent=1))
 	log(f"board: rendered {len(cases)} cases in {time.time() - t0:.0f} s, {len(fails)} failed")
 

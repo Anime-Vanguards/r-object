@@ -478,13 +478,14 @@ def night_sky(seed, stars=120, height=None, wide=False, where=lambda y, x: True)
 
 
 class Kept(unittest.TestCase):
-	"""What a run keeps on the drive (render_case, drawn-with.jsonl, thinned.json)."""
+	"""What a run keeps on the drive (render_case, drawn-with, thinned.json)."""
 
 	def setUp(self):
 		tmp = tempfile.TemporaryDirectory()
 		self.addCleanup(tmp.cleanup)
 		self.root = Path(tmp.name)
-		self.drawn, self.commands, self.colour, self.fails = 0, [], "red", None
+		self.drawn, self.commands, self.colour, self.fails, self.real_run = 0, [], "red", None, board.subprocess.run
+		board.DRAWN_WITH.clear()
 		for patch in (mock.patch.object(board, "RUNS", self.root / "runs"), mock.patch.object(board, "CLIENT", None),
 				mock.patch.object(board.subprocess, "run", side_effect=self.draw)):
 			patch.start()
@@ -494,7 +495,7 @@ class Kept(unittest.TestCase):
 		"""r-object: its picture and the rest of what it writes, in the folder it is told."""
 		from PIL import Image
 		if cmd[0] == "git":
-			return mock.Mock(returncode=0, stdout="0123abc\n", stderr="")
+			return mock.Mock(returncode=128, stdout=b"", stderr=b"")
 		self.drawn += 1
 		self.commands.append(cmd)
 		self.assertIn("local CONTEXT = ", Path(cmd[2]).read_text(encoding="utf-8"))
@@ -513,7 +514,7 @@ class Kept(unittest.TestCase):
 			"camera": {"eye": [0, 0, 1], "target": [0, 0, 0], "fov": 50}}
 
 	def files(self, folder):
-		return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+		return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if "drawn-with" not in p.relative_to(folder).parts)
 
 	def with_place(self):
 		return mock.patch.object(board, "r_object_side", side_effect=lambda c: (c["context"], "<roblox>a place</roblox>"))
@@ -600,36 +601,136 @@ class Kept(unittest.TestCase):
 		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "ExclusiveGate"), mock.patch.object(board, "all_cases", return_value=[]):
 			board.cmd_render(args)
 			(one / "render-failures.json").write_text('{"a failure": "of the first run"}', encoding="utf-8")
-			was = {f: (one / f).read_bytes() for f in ("drawn-with.jsonl", "render-failures.json")}
+			was = {f: (one / f).read_bytes() for f in ("render-failures.json",)}
 			two.mkdir(parents=True)
 			for name in was:
 				os.link(one / name, two / name)
 			args.run = "two"
 			board.cmd_render(args)
 		self.assertEqual({f: (one / f).read_bytes() for f in was}, was)
-		self.assertEqual(len((two / "drawn-with.jsonl").read_text(encoding="utf-8").splitlines()), 2)
 		self.assertEqual((two / "render-failures.json").read_text(encoding="utf-8"), "{}")
-		self.assertEqual(self.files(two), ["drawn-with.jsonl", "render-failures.json"])
+		self.assertEqual(self.files(two), ["render-failures.json"])
 
-	def test_a_run_says_what_drew_it(self):
-		exe = self.root / "r-object.exe"
-		exe.write_bytes(b"r-object")
-		engine = self.root / "engine/target/release" / ("r-engine.exe" if os.name == "nt" else "r-engine")
-		engine.parent.mkdir(parents=True)
-		engine.write_bytes(b"r-engine")
-		args = mock.Mock(run="one", groups=None, per_group=0, limit=0, parallel=1, r_object=str(exe))
-		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "ExclusiveGate"), \
-				mock.patch.object(board, "all_cases", return_value=[self.case("a")]), mock.patch.object(board, "needs_flat", return_value=False), \
-				mock.patch.dict(os.environ, {"R_OBJECT_SHADER_DIR": "shaders", "R_OBJECT_R_ENGINE": str(self.root / "engine"), "UNRELATED": "x"}):
-			board.cmd_render(args)
-			board.cmd_render(args)
-		lines = [json.loads(line) for line in (board.run_dir("one") / "drawn-with.jsonl").read_text(encoding="utf-8").splitlines()]
-		self.assertEqual(len(lines), 2)
-		self.assertEqual((lines[0]["board"], lines[0]["scenes"]), ("0123abc", 1))
-		for name, path in (("r_object", exe), ("r_engine", engine)):
-			self.assertEqual(lines[0][name], {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-		self.assertEqual(lines[0]["env"]["R_OBJECT_SHADER_DIR"], "shaders")
-		self.assertNotIn("UNRELATED", lines[0]["env"])
+	def programs(self):
+		"""The three programs in checkouts of their own, and what names them: (paths by name, environment, machine.json)."""
+		paths = {"r_object": self.root / "r-object.exe", "r_interface": self.root / "gui/target/r-interface.exe",
+			"r_engine": self.root / "engine/target/release" / ("r-engine.exe" if os.name == "nt" else "r-engine")}
+		for name, path in paths.items():
+			path.parent.mkdir(parents=True, exist_ok=True)
+			path.write_bytes(name.encode())
+		return paths, {"R_OBJECT_R_ENGINE": str(self.root / "engine")}, {"rInterface": str(self.root / "gui"), "rInterfaceBin": str(paths["r_interface"])}
+
+	def note_of(self, run, key):
+		"""The id a frame's given.json names and the note it stands for, or (None, None)."""
+		name = json.loads((run / f"shapes/{key}.given.json").read_text(encoding="utf-8"))["drawn_with"]
+		return name, name and json.loads((run / f"drawn-with/{name}.json").read_text(encoding="utf-8"))
+
+	def test_a_frame_says_which_build_drew_it(self):
+		run, (paths, env, machine) = board.run_dir("one"), self.programs()
+		exe = paths["r_object"]
+
+		def drawn(key, gui=False, **context):
+			self.assertIsNone(board.render_case({**self.case(key, **context), "gui": gui}, str(exe), run)[1])
+			return self.note_of(run, key)
+		env.update(R_OBJECT_SHADER_DIR="shaders", R_OBJECT_TUNE_AO="radius=1", R_OBJECT_MARKER="a value of someone else's", UNRELATED="x")
+		with mock.patch.dict(os.environ, env), mock.patch.dict(board.MACHINE, machine):
+			first, note = drawn("a", marker=1)
+			for name in ("r_object", "r_engine"):
+				self.assertEqual(note[name], {"path": str(paths[name].resolve()), "sha256": hashlib.sha256(name.encode()).hexdigest()})
+			self.assertNotIn("r_interface", note)
+			self.assertEqual((note["settings"]["R_OBJECT_SHADER_DIR"], note["settings"]["R_OBJECT_TUNE_AO"]), ("shaders", "radius=1"))
+			# of a setting that isn't known to matter the name is kept, not the value; of what isn't r-object's nothing
+			self.assertIn("R_OBJECT_MARKER", note["other_settings_set"])
+			self.assertNotIn("someone else", json.dumps(note))
+			self.assertNotIn("UNRELATED", json.dumps(note))
+			self.assertEqual(drawn("gui", gui=True)[1]["r_interface"], {"path": str(paths["r_interface"].resolve()), "sha256": hashlib.sha256(b"r_interface").hexdigest()})
+			# another build at the same path: the frame it draws names it, the one kept from before still names the first
+			exe.write_bytes(b"the next build")
+			self.assertEqual(drawn("a", marker=1)[0], first)
+			second, note = drawn("b")
+			self.assertNotEqual(second, first)
+			self.assertEqual(note["r_object"]["sha256"], hashlib.sha256(b"the next build").hexdigest())
+			self.assertEqual(drawn("c")[0], second)
+			self.assertEqual(drawn("a", marker=2)[0], second)
+
+	def test_a_frame_names_no_build_when_a_program_changed_before_its_note_was_done(self):
+		run, (paths, env, machine) = board.run_dir("one"), self.programs()
+		draw, n = self.draw, 0
+
+		def drawn(key):
+			self.assertIsNone(board.render_case({**self.case(key), "gui": True}, str(paths["r_object"]), run)[1])
+			self.assertTrue((run / f"shapes/{key}.png").exists())
+			return self.note_of(run, key)[0]
+		with mock.patch.dict(os.environ, env), mock.patch.dict(board.MACHINE, machine):
+			for name, path in paths.items():
+				for known in (False, True):  # (whether an earlier frame made the note of these programs already)
+					with self.subTest(program=name, known=known):
+						n += 1
+						path.write_bytes(f"{name} {n}".encode())
+						if known:
+							self.assertIsNotNone(drawn(f"{name}-first"))
+						notes = self.files_of_notes(run)
+						# while r-object draws
+						with mock.patch.object(board.subprocess, "run", side_effect=lambda cmd, **kw: (path.write_bytes(f"{name} {n}, swapped".encode()), draw(cmd, **kw))[1]):
+							self.assertIsNone(drawn(f"{name}-{n}"))
+						self.assertEqual(self.files_of_notes(run), notes)
+				# between the frame and the end of its note
+				with self.subTest(program=name, while_noting=True), mock.patch.object(board, "checkout_of", side_effect=lambda *_: path.write_bytes(f"{name}, swapped late".encode()) and None):
+					notes = self.files_of_notes(run)
+					self.assertIsNone(drawn(f"{name}-late"))
+					self.assertEqual(self.files_of_notes(run), notes)
+			# after a note that was there already was looked up
+			self.assertIsNotNone(drawn("known"))
+			now = board.programs_now(str(paths["r_object"]), {**env, "R_INTERFACE_BIN": machine["rInterfaceBin"]})
+			with mock.patch.object(board, "programs_now", side_effect=[now, now, now[:2]]):
+				self.assertIsNone(drawn("known-late"))
+
+	def files_of_notes(self, run):
+		return {p.name: p.read_bytes() for p in run.glob("drawn-with/*")}
+
+	def test_a_note_that_cannot_be_made_costs_no_frame(self):
+		run, (paths, env, machine) = board.run_dir("one"), self.programs()
+		with mock.patch.dict(os.environ, env), mock.patch.dict(board.MACHINE, machine), mock.patch("sys.stderr"):
+			for key, broken in (("a", mock.patch.object(board, "write_new", side_effect=OSError("no room"))),
+					("b", mock.patch.object(board, "checkout_of", side_effect=board.subprocess.TimeoutExpired("git", 60))),
+					("c", mock.patch.object(board.Path, "stat", side_effect=PermissionError("held")))):
+				if key == "c":  # (the look at the programs alone: the rest of a drawing looks at files too)
+					look = board.programs_now
+					broken = mock.patch.object(board, "programs_now", side_effect=lambda *a, _broken=broken: self.within(_broken, look, *a))
+				with self.subTest(key=key), broken:
+					self.assertIsNone(board.render_case(self.case(key), str(paths["r_object"]), run)[1])
+				self.assertTrue((run / f"shapes/{key}.png").exists())
+				self.assertIsNone(self.note_of(run, key)[0])
+			self.assertEqual(list(run.glob("drawn-with/*")), [])
+			self.assertIsNone(board.render_case(self.case("d"), str(self.root / "no such program"), run)[1])
+			self.assertIsNone(self.note_of(run, "d")[0])
+
+	def within(self, patch, call, *args):
+		with patch:
+			return call(*args)
+
+	def test_a_note_looks_only_into_the_checkouts_of_its_programs(self):
+		def git(folder, *a):
+			return self.real_run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, check=True).stdout.decode().strip()
+		ours, other = self.root / "ours", self.root / "other"
+		for repo, marker in ((ours, "crates/r-object/Cargo.toml"), (other, "somebody.txt")):
+			(repo / marker).parent.mkdir(parents=True)
+			(repo / "target/release").mkdir(parents=True)
+			(repo / marker).write_text('[package]\nname = "r-object"\n')
+			git(self.root, "init", "-q", str(repo))
+			git(repo, "add", ".")
+			git(repo, "commit", "-qm", "first")
+			(repo / marker).write_text('[package]\nname = "r-object"\nedition = "2024"\n')
+			(repo / "new.rs").write_text("")
+		with mock.patch.object(board.subprocess, "run", side_effect=self.real_run):
+			got = board.checkout_of("r_object", ours / "target/release")
+			self.assertEqual((Path(got.pop("checkout")).resolve(), got), (ours.resolve(),
+				{"project": "r_object", "commit": git(ours, "rev-parse", "HEAD"), "changed": ["crates/r-object/Cargo.toml"]}))
+			for name, folder in (("r_object", other / "target/release"), ("r_engine", ours), ("r_object", self.root)):
+				self.assertIsNone(board.checkout_of(name, folder))
+		failing = lambda cmd, **kw: mock.Mock(returncode=129, stdout=b"half", stderr=b"") if "diff" in cmd else self.real_run(cmd, **kw)
+		with mock.patch.object(board.subprocess, "run", side_effect=failing):
+			self.assertIsNone(board.checkout_of("r_object", ours)["changed"])
 
 	def test_a_run_whose_pictures_were_let_go_is_not_scored(self):
 		run, case = board.run_dir("one"), self.case("a")

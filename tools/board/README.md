@@ -276,9 +276,10 @@ arguments and stops if they are missing or disagree. A client in `--refs-from` m
 containing its scene-key folders instead of `BOARD_CACHE/refs/<id>`. This path stays out of `board.json`.
 
 A run keeps each scene's frame (`<key>.png`), what r-object was given (`<key>.given.json`, its script and place deflated;
-`board.read_given` opens them) and its log, and `drawn-with.jsonl` says which r-object,
-engine and settings drew it (a script that draws with `render_case` calls `note_drawn_with`). The whole view and the
-script go once the frame is there; a case that fails keeps its script. To let pictures of an older run go, list them in its
+`board.read_given` opens them) and its log. `drawn_with` in `<key>.given.json` names the file in the run's `drawn-with`
+that says which r-object, engine, r-interface (paths and hashes) and settings drew that frame; it is null when one of them
+changed while the frame was drawn. The commits and changed files in it are the checkouts as they were when the run first
+used those programs: nothing checks that the programs were built from them. The whole view and the script go once the frame is there; a case that fails keeps its script. To let pictures of an older run go, list them in its
 `thinned.json` (`{"gone": ["<group>/<key>.png"]}`): `score` then refuses the run instead of counting them as misses.
 
 Draw the scenes with two builds and compare the folders (`r-object diff`) to see what a change does to them. `render`
