@@ -82,7 +82,7 @@ pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 pub const TEXTURE_ALBEDO: f32 = 0.977;
 /// The same of a material's or SurfaceAppearance's colour map (shaders/common.wgsl MAP_ALBEDO_SCALE).
 #[cfg(test)]
-pub const MAP_ALBEDO: f32 = 0.971;
+pub const MAP_ALBEDO: f32 = 0.974;
 
 /// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the place has the 2022
 /// materials: (roughness, reflectance at normal incidence), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). Not simply
