@@ -202,7 +202,7 @@ fn gui_light(input: GuiOutput) -> vec3<f32> {
 	// beside them keeps 0.61 and 0.68 / 0.64 / 0.63)
 	let light_grid_sky_sample = light_grid_sky(input.world_position, n);
 	let flat_ambient = flat_ambient_light(light_grid_sky_sample);
-	let sky = light_grid_sky_light(n, even_sky_light(frame), light_grid_sky_sample.x) * frame.environment.x;
+	let sky = light_grid_sky_light(n, even_sky_light(frame), light_grid_sky_sample) * frame.environment.x;
 	return (sun + flat_ambient + sky + gui_local_lights(input.world_position, n, input.clip.xy)) * GUI_LIT_SCALE;
 }
 

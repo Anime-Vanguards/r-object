@@ -1464,7 +1464,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// the same from every side: the mean of the six directions
 		sky_seen = even_sky_light(frame);
 	}
-	let sky_irradiance = light_grid_sky_light(n, sky_seen, sky_open);
+	let sky_irradiance = light_grid_sky_light(n, sky_seen, light_grid_sky_sample);
 	// the share of the sky specular this shading draws: none below the high-quality shading
 	let sky_drawn = select(1.0, high, shading_term(1u));
 	var sky_loss = select(sky_drawn, 1.0, shading_term(4u));
@@ -1830,7 +1830,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let brdf = textureSampleLevel(brdf_lut, linear_sampler, vec2<f32>((lod + SKY_FRESNEL_LOD_OFFSET) / frame.environment.w, n_dot_v), 0.0).rg;
 	let sky_fresnel = mix(sky_fresnel_by_angle(n_dot_v), 1.0, eff_metal)
 		* (f0 * brdf.x + brdf.y) / max(brdf.x + brdf.y, 1e-4);
-	let sky_irr = light_grid_sky_light(n, sky_light(frame, n), sky_open);
+	let sky_irr = light_grid_sky_light(n, sky_light(frame, n), lg);
 	let sky_kd = (1.0 - eff_metal) * (vec3<f32>(1.0) - sky_spec * sky_fresnel);
 	color += sky_kd * base * sky_irr * (frame.environment.x * occ);
 

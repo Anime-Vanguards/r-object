@@ -386,3 +386,48 @@ fn recorded_a_custom_square_skys_seam_is_a_step() {
 		([1456, 1100], [24.0, 26.0, 29.0]),
 	]);
 }
+
+/// The light grid reads 252 of 255 in the open, so the closed grid's grey keeps 3 of 255 of the sky's light on a surface far from
+/// anything: seen alone under a black sky, and in the light of an all-white sky, 1.0385 of what the sky shows. A white floor
+/// 200 studs wide and a white box of 20 studs 40 up in a Roblox client (studio-automation ro-sky-1224/takeD and takeE).
+#[test]
+fn an_open_field_keeps_three_steps_of_the_closed_grid() {
+	let sky = SkyTest::new();
+	let mut model = crate::scene::build::ModelBuilder::new("Open");
+	for (name, at, size) in [("Floor", Vec3::ZERO, Vec3::new(200.0, 1.0, 200.0)), ("Box", Vec3::new(0.0, 40.0, 0.0), Vec3::splat(20.0))] {
+		model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, color: [255; 3], material: 272, ..Default::default() });
+	}
+	let scene = crate::scene::extract::extract(&model.into_document());
+	// the light on the surface at `target`, of a sky of one `grey`
+	let light = |grey: u8, diffuse: f32, eye: [f32; 3], target: [f32; 3], full: f32| {
+		let mut scene = scene.clone();
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.brightness, environment.exposure_compensation) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+		(environment.environment_diffuse_scale, environment.environment_specular_scale, environment.global_shadows, environment.clock_time) = (diffuse, 0.0, true, 12.0);
+		environment.sky = night(sky.solid_at(&format!("textures/grey-{grey}.png"), 8, 8, grey), 0, 12.0).environment.sky;
+		// (eight pictures a little brighter each: a byte's step is 0.8 % of the light)
+		let views: Vec<_> = (0..8).map(|i| ViewRequest { width: 4, height: 4, camera: CameraSpec::LookAt { eye, target, fov: 2.0 }, background: Background::Sky, bloom: false, linear_scale: Some((1.0 - 0.01 * i as f32) / full), ..Default::default() }).collect();
+		let (images, _) = sky.renderer.render(&scene, &views).unwrap();
+		let mut sum = [0.0f32; 3];
+		for (image, view) in images.iter().zip(&views) {
+			for pixel in image.rgba.chunks_exact(4) {
+				for channel in 0..3 {
+					sum[channel] += (pixel[channel] as f32 / 255.0).powi(2) / view.linear_scale.expect("a scale") / (images.len() * 16) as f32;
+				}
+			}
+		}
+		sum
+	};
+	for (face, eye, target, recorded) in [
+		("the floor", [-60.0, 30.0, -60.0], [-80.0, 0.5, -80.0], [0.001252, 0.001208, 0.001117]),
+		("+X", [40.0, 47.0, 0.5], [10.0, 47.0, 0.5], [0.001005, 0.000900, 0.000854]),
+		("+Z", [0.5, 47.0, 40.0], [0.5, 47.0, 10.0], [0.000999, 0.000882, 0.000832]),
+	] {
+		let (all, none) = (light(0, 1.0, eye, target, 0.005), light(0, 0.0, eye, target, 0.005));
+		for channel in 0..3 {
+			assert!((all[channel] - none[channel] - recorded[channel]).abs() < 0.00006, "{face} under a black sky: {all:?} less {none:?}, recorded {recorded:?}");
+		}
+		let white = light(255, 1.0, eye, target, 2.2)[1] / SKY_RADIANCE;
+		assert!((white - 1.0385).abs() < 0.003, "{face} under a white sky: {white} of the sky's own");
+	}
+}

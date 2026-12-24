@@ -146,10 +146,15 @@ fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
 	return (n2.x * x + n2.y * y + n2.z * z) / max(n2.x + n2.y + n2.z, 1e-8);
 }
 
-// The sky's light on a surface facing `n` where the grid sees `open` of it, `seen` in the open: towards the closed grid's grey
-// linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
-fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, open: f32) -> vec3<f32> {
-	return mix(light_grid_sky_closed(n), seen, open);
+// What the grid reads in the open, for the sky's light: 252 of 255. Under a black sky, a white floor and the sides of a white box
+// far from anything still take 0.0117 of the closed grid's grey, the same in each channel (studio-automation ro-sky-1224/takeD)
+const LIGHT_GRID_SKY_OPEN: f32 = 252.0 / 255.0;
+
+// The sky's light on a surface facing `n`, `seen` past the grid, where the grid sees `sky` (`light_grid_sky`): towards the closed
+// grid's grey linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
+fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, sky: vec2<f32>) -> vec3<f32> {
+	// (`sky.y` is 1 where no grid is read: without GlobalShadows and past the client's box)
+	return mix(light_grid_sky_closed(n), seen, sky.x * select(1.0, LIGHT_GRID_SKY_OPEN, sky.y < 1.0));
 }
 // how far along the normal a surface reads the grid (lg-height, lg-walls: 6 studs)
 const LIGHT_GRID_OFFSET: f32 = 6.0;
