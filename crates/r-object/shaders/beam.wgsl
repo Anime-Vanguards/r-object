@@ -71,5 +71,5 @@ fn fs_beam(input: BeamOutput) -> @location(0) vec4<f32> {
 	// fog fades what a beam or trail shows and covers alike (common.wgsl fog_kept)
 	let shown = alpha * fog_kept(frame, input.world_position);
 	// the background keeps 1 - min(1, opacity · (1 - LightEmission)), as particles show
-	return vec4<f32>(sqrt(max(radiance, vec3<f32>(0.0))) * shown, saturate(shown * (1.0 - input.params.z)));
+	return vec4<f32>(target_steps(frame, sqrt(max(radiance, vec3<f32>(0.0))) * shown), saturate(shown * (1.0 - input.params.z)));
 }

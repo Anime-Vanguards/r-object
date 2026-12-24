@@ -269,18 +269,7 @@ fn particle_shade(input: ParticleOutput, texel: vec4<f32>) -> vec4<f32> {
 	// the background keeps 1 - min(1, opacity · (1 - LightEmission)): negative LightEmission makes a
 	// particle more opaque, never darker than its own colour (particle-basic: negative-half is 129
 	// over black and white)
-	return vec4<f32>(target_steps(sqrt(max(light.radiance, vec3<f32>(0.0))) * alpha), saturate(alpha * (1.0 - input.params.z)));
-}
-
-// What one particle adds lands in whole steps in Studio (particle-quantize: stacks of 50 faint additive squares add
-// their light in multiples of √7.74 / 1023, each particle's rounded to the nearest, at Brightness 0.25-4 alike; in a
-// Roblox client the same stacks at -2, +1 and +2 EV step as finely as the exposed light). r-object's target is float and
-// unexposed: the particle's own light is rounded so.
-const TARGET_STEP: f32 = 2.7821 / 1023.0;
-
-fn target_steps(light: vec3<f32>) -> vec3<f32> {
-	let step = TARGET_STEP / sqrt(frame.environment.z);
-	return round(light / step) * step;
+	return vec4<f32>(target_steps(frame, sqrt(max(light.radiance, vec3<f32>(0.0))) * alpha), saturate(alpha * (1.0 - input.params.z)));
 }
 
 // Legacy effects (notes/render.md "Legacy effects") blend in linear light: premultiplied radiance over

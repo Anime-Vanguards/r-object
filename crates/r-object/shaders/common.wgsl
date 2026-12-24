@@ -624,3 +624,15 @@ fn even_sky_light(frame: Frame) -> vec3<f32> {
 
 // World GUIs, particles, beams and trails take this much of what lights a white part (gui.wgsl GUI_LIT_SCALE)
 const EVEN_LIT_SCALE: f32 = 0.98;
+
+// What one particle, beam or trail adds lands in whole steps in Studio (particle-quantize: stacks of 50 faint additive squares add
+// their light in multiples of √7.74 / 1023, each one's rounded to the nearest, at Brightness 0.25-4 alike; in a Roblox client the same
+// stacks at -2, +1 and +2 EV step as finely as the exposed light. studio-automation beamstep: 340 of 341 stacks of 50 beams show the
+// level of the same stack of particles beside them within one, at -2, 0 and +2 EV). r-object's target is float and unexposed: each
+// one's own light is rounded so.
+const TARGET_STEP: f32 = 2.7821 / 1023.0;
+
+fn target_steps(frame: Frame, light: vec3<f32>) -> vec3<f32> {
+	let step = TARGET_STEP / sqrt(frame.environment.z);
+	return round(light / step) * step;
+}
