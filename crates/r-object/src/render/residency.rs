@@ -3,7 +3,7 @@
 //! every surface each view draws (mesh.wgsl `fs_residency`), rasterised as the view's passes that read
 //! material maps rasterise them: the main pass's size and samples and, for the parts that write depth
 //! by their texels' alpha, the scene depth's single sample and the ambient occlusion's prepass. Each
-//! fragment records, per map, the finest whole level `studio_mips` picks there; the map then goes up
+//! fragment records, per map, the finest whole level the map is read at there; the map then goes up
 //! from [`MARGIN`] levels finer than the finest any fragment picked (Vulkan lets the GPU's
 //! anisotropic footprint, its axes measured roughly and their ratio rounded up, sample up to 1.5
 //! levels finer than the LOD the gradients give). A texture held from level b samples as the full

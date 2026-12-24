@@ -54,6 +54,16 @@ fn mat_sample_grad(_inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2
 	}
 }
 
+fn mat_sample_bias(_inst: u32, slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+	switch (slot) {
+		case 0u: { return textureSampleBias(color_map, material_sampler, uv, bias); }
+		case 1u: { return textureSampleBias(normal_map, material_sampler, uv, bias); }
+		case 2u: { return textureSampleBias(metalness_map, material_sampler, uv, bias); }
+		case 3u: { return textureSampleBias(roughness_map, material_sampler, uv, bias); }
+		default: { return textureSampleBias(emissive_map, material_sampler, uv, bias); }
+	}
+}
+
 fn mat_sample_own(_inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	return textureSampleGrad(color_map, own_sampler, uv, dx, dy);
 }

@@ -483,41 +483,49 @@ fn sampled_lod(size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, isotropic: bool) -
 	return log2(max(long / min(long / short, ANISOTROPY), 1e-8));
 }
 
-// Mip filtering as Studio's renders show it: the two levels around the LOD, the upper weighted
-// 2 (f - 0.25) clamped to 0..1 for the LOD's fraction f (a narrowed trilinear blend). material-zoom
-// (slabs straight down from 6 to 96 studs) against r-object's own levels: Studio shows level 0.60-0.71 at
-// LOD 0.56, 0.96-1.07 at 1.06, 0.97-1.09 at 1.25 (material-swatches), 1.52-1.71 at 1.56 and
-// 2.50-2.82 at 2.56 (Brick, Carpet, CeramicTiles, RoofShingles, WoodPlanks, ClayRoofTiles), with no
-// LOD bias. The GPU's own blend here sits a quarter level higher (0.12 of the upper level at f =
-// 0.06, all of it from 0.5 on), which the colour maps' former -0.5 bias half made up for; so each
-// level is read at its whole LOD (gradients scaled to it, anisotropic filtering kept) and mixed by
-// hand.
-fn studio_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
-	return mixed_mips(inst, slot, uv, dx, dy, false);
+// A client reads the textures on its parts with the graphics card's own filtering, trilinear and anisotropic, a quarter of a level
+// finer than the level the card would pick. Six textured floors and cubes of the scene board seen at a slant (studio-automation
+// sim-53d9d2c, grazing/texture-floor-*, texture-cube-*) differ from it in 107 pixels so, in 8,164, 995, 1,024 and 7,131 at a bias of
+// -0.20, -0.23, -0.27 and -0.30, and in 14,000 with the two levels round the LOD mixed by hand, as they were. The sky's images,
+// particles and beams are read without it (each far off with it); a MeshPart's own texture (`own_texture`) wasn't measured.
+const LEVEL_BIAS: f32 = -0.25;
+
+// A material map at a `uv` that runs on smoothly over the surface: the card takes the footprint itself.
+fn smooth_mips(inst: u32, slot: u32, uv: vec2<f32>) -> vec4<f32> {
+	return mat_sample_bias(inst, slot, uv, LEVEL_BIAS);
 }
 
-// The two levels round the LOD, the upper weighted by its fraction where `linear` (Instance.specular.z), else as `studio_mips` weights it.
-fn mixed_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linear: bool) -> vec4<f32> {
-	let size = mat_size(inst, slot);
-	let lod = sampled_lod(size, dx, dy, false);
+// What a footprint (`dx`, `dy`) is shortened by where a read has to be told it (WGSL's textureSampleGrad takes no bias): by
+// LEVEL_BIAS, less as its LOD nears level 0, which the bias can't go below. On the same six scenes it leaves 2,919 pixels, most of
+// them between levels 0 and 0.25.
+fn footprint_scale(size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+	return exp2(-clamp(sampled_lod(size, dx, dy, false), 0.0, -LEVEL_BIAS));
+}
+
+// A material map at a `uv` that jumps (Organic shifts, Wang cells, pixelated and shadow reads), with the footprint of the one that
+// doesn't.
+fn studio_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+	let scale = footprint_scale(mat_size(inst, slot), dx, dy);
+	return mat_sample_grad(inst, slot, uv, dx * scale, dy * scale);
+}
+
+// The two levels round the LOD, the upper weighted by its fraction (Instance.specular.z): each read at its whole LOD (gradients
+// scaled to it, anisotropic filtering kept) and mixed by hand.
+fn linear_mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+	let lod = sampled_lod(mat_size(inst, slot), dx, dy, false);
 	if (lod <= 0.0) {
 		return mat_sample_grad(inst, slot, uv, dx, dy);
 	}
 	let level = floor(lod);
 	let scale = exp2(level - lod);
 	let lower = mat_sample_grad(inst, slot, uv, dx * scale, dy * scale);
-	let weight = select(saturate((lod - level - 0.25) * 2.0), lod - level, linear);
-	// the upper level weighs nothing in the first quarter of a level: not read
-	if (weight == 0.0) {
-		return lower;
-	}
 	let upper = mat_sample_grad(inst, slot, uv, dx * scale * 2.0, dy * scale * 2.0);
-	return mix(lower, upper, weight);
+	return mix(lower, upper, lod - level);
 }
 
 // A MeshPart's or SpecialMesh's own texture (TEX_ISOTROPIC) at `uv`: the sampler's own trilinear read, without
 // anisotropy (fixtures/oblique-textures.luau as SpecialMeshes: 91.6 % of a client's pixels within 2 of 255 so,
-// 69 % with `studio_mips`' levels and weights). Its colour map alone, so the other maps' reads carry none of it.
+// 69 % with the levels and weights material maps took then). Its colour map alone, so the other maps' reads carry none of it.
 fn own_texture(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	return mat_sample_own(inst, uv, dx, dy);
 }
@@ -555,25 +563,36 @@ fn material_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wa
 	return mixed_texel(inst, slot, uv, layers, wang, false);
 }
 
-// `material_texel`, its levels mixed linearly where `linear` (`mixed_mips`).
+// One read of `mixed_texel`.
+fn mips(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, linear: bool) -> vec4<f32> {
+	if (linear) {
+		return linear_mips(inst, slot, uv, dx, dy);
+	}
+	return studio_mips(inst, slot, uv, dx, dy);
+}
+
+// `material_texel`, its levels mixed linearly where `linear` (`linear_mips`).
 fn mixed_texel(inst: u32, slot: u32, uv: vec2<f32>, layers: OrganicLayers, wang: bool, linear: bool) -> vec4<f32> {
 	if (!layers.on) {
+		if (!wang && !linear && (instances[inst].flags.y & TEX_PIXELATED) == 0u) {
+			return smooth_mips(inst, slot, uv);
+		}
 		// the Wang index is read only for a Wang-tiled material
 		var at = uv;
 		if (wang) {
 			at = wang_uv(uv);
 		}
-		return mixed_mips(inst, slot, at, layers.dx, layers.dy, linear);
+		return mips(inst, slot, at, layers.dx, layers.dy, linear);
 	}
-	let a = mixed_mips(inst, slot, layers.a, layers.dx, layers.dy, linear);
-	let b = mixed_mips(inst, slot, layers.b, layers.dx, layers.dy, linear);
+	let a = mips(inst, slot, layers.a, layers.dx, layers.dy, linear);
+	let b = mips(inst, slot, layers.b, layers.dx, layers.dy, linear);
 	return mix(a, b, layers.fade);
 }
 
 // A detail normal map's slopes at `uv` (render::materials::DetailNormal): layer `layer` of `detail_maps`, the two levels
-// round the LOD mixed linearly by its fraction. A client reads them so, not as `studio_mips` mixes a material map's:
+// round the LOD mixed linearly by its fraction. A client reads them so, not as it reads a material map (`smooth_mips`):
 // fitted against Plastic's grain from 1.5 to 12 studs, the strength it takes is 0.41-0.50 so, and 0.37-0.74 through
-// studio_mips' narrowed mix (at 9 and 12 studs, LOD 3.2 and 3.6, where level 4 is all but flat; 0.37-4.3 through the
+// a material map's narrower blend (at 9 and 12 studs, LOD 3.2 and 3.6, where level 4 is all but flat; 0.37-4.3 through the
 // GPU's own mix). Plastic's grain (layer 0, the install's file) without anisotropy, at the longer footprint's LOD, as a
 // MeshPart's own texture (`own_texture`); the packs' with it, as material maps: a slab 45 degrees off at 8 studs,
 // client / r-object in the finest band, Plastic 0.82-0.84 with anisotropy and 0.97-0.99 without, Slate 1.01 and 1.16,
@@ -1030,11 +1049,6 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let uv = coordinates.uv;
 	let organic = coordinates.organic;
 	let wang = coordinates.wang;
-	// where a decal leaves its part's surface out, before any map is read there (the reads take
-	// explicit gradients, so the fragments left as helpers keep their quads' derivatives)
-	if (is_decal && decal_left_out(input, instance, coordinates)) {
-		discard;
-	}
 	// A face overlay samples the colour slot without giving the skin a textured sun highlight.
 	let has_colour_map = (flags & (TEX_COLOR | TEX_ALPHA_OVERLAY)) != 0u;
 	var raw_texel = vec4<f32>(1.0);
@@ -1053,7 +1067,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let far = select(0.0, instance.texture.x, (flags & TEX_MATERIAL) != 0u);
 	let view_depth = (frame.view_proj * vec4<f32>(input.world_position, 1.0)).w;
 	if (far > 0.0 && (flags & TEX_COLOR) != 0u) {
-		let far_texel = studio_mips(input.instance, MAT_COLOR, uv * far, organic.dx * far, organic.dy * far);
+		let far_texel = smooth_mips(input.instance, MAT_COLOR, uv * far);
 		// the alpha too, which masks where the part's colour tints the map: the near tile's kept under the far one's colours drew
 		// pre-2022 CorrodedMetal twice as contrasty as Studio from 108 studs on, and 2022 Cobblestone up to 1.38 times (Studio
 		// 0.751.0.7511587, far-tiles/far-corrodedmetal-off-wide*, far-cobblestone-on-wide*; 1.00-1.04 and 1.02-1.11 so)
@@ -1076,7 +1090,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		// Foil's normal map blends into its far tiling (a negative instance.texture.x) linearly with view depth, as the
 		// colour maps above (render::materials FOIL_FAR: crumples 4 x as large past a few hundred studs)
 		if (far < 0.0) {
-			let far_normal = studio_mips(input.instance, MAT_NORMAL, uv * -far, organic.dx * -far, organic.dy * -far);
+			let far_normal = smooth_mips(input.instance, MAT_NORMAL, uv * -far);
 			normal_sample = mix(normal_sample, far_normal, saturate(view_depth * instance.texture.y));
 		}
 	}
@@ -1100,11 +1114,14 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	let surface_tiles = surface_studs * 0.5;
 	let surface_uv = vec2<f32>(fract(surface_tiles.x), (f32(max(surface_group, 1u) - 1u) * 4.0 + 1.0 + fract(surface_tiles.y)) / SURFACE_ATLAS_TILES);
 	let surface_scale = vec2<f32>(1.0, 1.0 / SURFACE_ATLAS_TILES);
-	let surface_dx = dpdx(surface_tiles) * surface_scale;
-	let surface_dy = dpdy(surface_tiles) * surface_scale;
+	var surface_dx = dpdx(surface_tiles) * surface_scale;
+	var surface_dy = dpdy(surface_tiles) * surface_scale;
 	var surface_albedo_texel = 1.0;
 	var surface_normal_texel = vec4<f32>(0.5);
 	if (surface_group != 0u) {
+		let scale = footprint_scale(vec2<f32>(textureDimensions(surface_albedo)), surface_dx, surface_dy);
+		surface_dx *= scale;
+		surface_dy *= scale;
 		surface_albedo_texel = mat_sample_surface_albedo(input.instance, surface_uv, surface_dx, surface_dy);
 		surface_normal_texel = mat_sample_surface_normal(input.instance, surface_uv, surface_dx, surface_dy);
 	}
@@ -1120,6 +1137,11 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 	var emissive_sample = vec4<f32>(0.0);
 	if ((flags & TEX_EMISSIVE) != 0u) {
 		emissive_sample = material_texel(input.instance, MAT_EMISSIVE, uv, organic, wang);
+	}
+	// where a decal leaves its part's surface out, after the maps are read: the card takes a read's footprint from the fragments
+	// beside it, so none of them may be gone before
+	if (is_decal && decal_left_out(input, instance, coordinates)) {
+		discard;
 	}
 	var emissive_texel = emissive_sample.rgb;
 	if ((flags & TEX_EMISSIVE_RED) != 0u) {
@@ -2230,8 +2252,8 @@ fn fs_ao_prepass_coverage(input: VertexOutput, @builtin(front_facing) front_faci
 }
 
 // Texture residency (render::residency): before a view draws, its surfaces drawn once more as its
-// passes rasterise them, each fragment keeping per material map the finest whole level studio_mips
-// picks there (its LOD's floor, 0 at or below 0), as 32 minus it, the most of all fragments (0: no
+// passes rasterise them, each fragment keeping per material map the finest whole level smooth_mips and
+// studio_mips read there (the floor of its LOD with LEVEL_BIAS, 0 at or below 0), as 32 minus it, the most of all fragments (0: no
 // fragment samples the map), at the map's slot in this buffer (MaterialInfo.ids; 0: a map always held
 // whole)
 @group(2) @binding(0) var<storage, read_write> residency: array<atomic<u32>>;
@@ -2240,7 +2262,7 @@ fn record_level(slot: u32, size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, isotro
 	if (slot == 0u) {
 		return;
 	}
-	let lod = sampled_lod(size, dx, dy, isotropic);
+	let lod = sampled_lod(size, dx, dy, isotropic) + select(LEVEL_BIAS, 0.0, isotropic);
 	// level 0 too where the LOD is no number
 	let level = select(0u, u32(min(floor(lod), 31.0)), lod > 0.0);
 	let code = 32u - level;

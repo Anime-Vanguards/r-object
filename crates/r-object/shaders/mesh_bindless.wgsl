@@ -62,6 +62,16 @@ fn mat_sample_grad(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<
 	return textureSampleGrad(bindless_textures[idx], sampler_repeat, uv, dx, dy);
 }
 
+// The card's own read with its level moved by `bias`. The map is one instance's, so one for a whole triangle.
+fn mat_sample_bias(inst: u32, slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+	let mat = bindless_materials[instance_materials[inst]];
+	let idx = mat_tex_idx(mat, slot);
+	if (mat.tex1.y != 0u) {
+		return textureSampleBias(bindless_textures[idx], sampler_clamped, uv, bias);
+	}
+	return textureSampleBias(bindless_textures[idx], sampler_repeat, uv, bias);
+}
+
 fn mat_sample_own(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	let mat = bindless_materials[instance_materials[inst]];
 	let idx = mat.tex0.x;
