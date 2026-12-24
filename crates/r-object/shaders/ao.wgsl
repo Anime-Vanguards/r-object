@@ -191,8 +191,13 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	return vec4<f32>(nearest_step(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
 }
 
+// The studs between two inverse view depths over the farther depth squared
+fn apart(a: f32, b: f32) -> f32 {
+	return abs(b - a) * min(a, b) / max(a, b);
+}
+
 // Whether the blur goes on from a pixel to the next one, `a` and `b` their inverse view depths, `before` and `after` those of
-// the pixels on either side of the two: where the depths are within `extra.x`, or where the depth runs on the same way beside
+// the pixels on either side of the two: where they are `across.w` `apart` or less, or where the depth runs on the same way beside
 // the step. So it stops at a step in depth, but not where a face seen almost edge-on or a round one turns away.
 fn joined(before: f32, a: f32, b: f32, after: f32) -> bool {
 	if (a <= 0.0 || b <= 0.0) {
@@ -201,12 +206,12 @@ fn joined(before: f32, a: f32, b: f32, after: f32) -> bool {
 	let step = b - a;
 	let size = abs(step);
 	let on = max((a - before) * sign(step), (after - b) * sign(step));
-	return size <= ao.extra.x || on >= size / (ao.across.y + size / ao.across.z);
+	return apart(a, b) <= ao.across.w || on >= size / (ao.across.y + size / ao.across.z);
 }
 
-// Of two small steps in a row (`extra.x`) both together have to be one: a floor seen at a low angle is blurred over fewer rows
+// Of two small steps in a row (`across.w`) both together have to be within `extra.x`: a floor seen at a low angle is blurred over fewer rows
 fn within(a: f32, b: f32, c: f32) -> bool {
-	return max(abs(b - a), abs(c - b)) > ao.extra.x || abs(c - a) <= ao.extra.x;
+	return max(apart(a, b), apart(b, c)) > ao.across.w || abs(c - a) <= ao.extra.x;
 }
 
 // How many pixels the blur goes from `pixel` along `step`, up to 2: x against it, y with it
