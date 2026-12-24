@@ -720,6 +720,8 @@ fn character_of(document: &Document, part: rbx_dom_weak::types::Ref) -> Option<r
 enum GuiTexture {
 	Plain,
 	Image(String),
+	/// A background or image with rounded corners: only one of the same size and radius shares its draw.
+	Rounded(String),
 	/// Text of any font: the glyphs share one atlas.
 	Glyphs,
 	/// A UIStroke, or a CanvasGroup's draw: it joins no other.
@@ -733,16 +735,17 @@ enum GuiTexture {
 /// triangles, a frame and a label two, three images of one picture one and of three pictures three, two triangles
 /// a glyph and none a space, two fonts one draw). A shown background's border is four quads more. Text with a
 /// TextStrokeTransparency draws each glyph five times; a UIStroke is a draw of its own, the glyphs again on text and
-/// eight quads on a frame. A CanvasGroup draws its content and one quad more.
+/// four or eight quads on a frame ([`gui_strokes`]). An object turned off the canvas's axes draws five quads for each of
+/// its own ([`softened`]). A CanvasGroup draws its content and one quad more.
 fn gui_runs(document: &Document, root: rbx_dom_weak::types::Ref) -> Vec<u32> {
-	texture_runs(ordered_quads(document, root, false).into_iter().map(|quad| (0, quad))).into_iter().map(|(_, count)| count).collect()
+	texture_runs(ordered_quads(document, root, false, 0.0).into_iter().map(|quad| (0, quad))).into_iter().map(|(_, count)| count).collect()
 }
 
-/// A GUI's shown quads in the order they draw.
-fn ordered_quads(document: &Document, root: rbx_dom_weak::types::Ref, screen: bool) -> Vec<(i32, GuiTexture, u32)> {
+/// The shown quads of a GUI, or of a CanvasGroup turned by `turned` degrees, in the order they draw.
+fn ordered_quads(document: &Document, root: rbx_dom_weak::types::Ref, screen: bool, turned: f32) -> Vec<(i32, GuiTexture, u32)> {
 	let global = document.dom.get_by_ref(root).is_some_and(|gui| props::enum_value(gui, "ZIndexBehavior", 1) == 0);
 	let mut quads = Vec::new();
-	gui_quads(document, root, global, screen, &mut quads);
+	gui_quads(document, root, global, screen, turned, &mut quads);
 	if global {
 		quads.sort_by_key(|&(z, _, _)| z);
 	}
@@ -769,8 +772,9 @@ fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, u32))>) ->
 
 /// The shown quads under `referent`, each with its ZIndex: siblings in ZIndex order (Sibling behaviour), or the tree's
 /// order for the caller to sort (Global). A screen GUI's draws also end round a gradient's object and a clipping
-/// frame's content, and a text's contextual UIStroke joins its glyphs (Studio 0.751, one case at a time).
-fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, screen: bool, quads: &mut Vec<(i32, GuiTexture, u32)>) {
+/// frame's content, and a text's contextual UIStroke joins its glyphs (Studio 0.751, one case at a time). `turned`: how far
+/// the parents turn them, in degrees.
+fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, screen: bool, turned: f32, quads: &mut Vec<(i32, GuiTexture, u32)>) {
 	let Some(instance) = document.dom.get_by_ref(referent) else { return };
 	let mut children: Vec<_> = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).collect();
 	if !global {
@@ -781,40 +785,47 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 	for object in children {
 		let class = object.class.as_str();
 		if !props::class_is_a(class, "GuiObject") {
-			gui_quads(document, object.referent(), global, screen, quads);
+			gui_quads(document, object.referent(), global, screen, turned, quads);
 			continue;
 		}
 		if !props::bool(object, "Visible", true) {
 			continue;
 		}
 		let z = props::i32(object, "ZIndex", 1);
+		let turned = turned + props::f32(object, "Rotation", 0.0);
 		if class == "CanvasGroup" {
 			if props::f32(object, "GroupTransparency", 0.0) < 1.0 {
-				let content = texture_runs(ordered_quads(document, object.referent(), screen).into_iter().map(|quad| (0, quad)));
+				let content = texture_runs(ordered_quads(document, object.referent(), screen, turned).into_iter().map(|quad| (0, quad)));
 				for (_, quad_count) in content {
 					quads.push((z, GuiTexture::Own(quads.len()), quad_count));
 				}
-				quads.push((z, GuiTexture::Own(quads.len()), 1));
+				quads.push((z, GuiTexture::Own(quads.len()), if corner(document, object).is_none() && softened(turned) { 5 } else { 1 }));
 				gui_strokes(document, object, false, 0, screen, z, quads);
 			}
 			continue;
 		}
-		let gradient = screen
-			&& object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| child.class == "UIGradient" && props::bool(child, "Enabled", true));
+		let shaded = object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| child.class == "UIGradient" && props::bool(child, "Enabled", true));
+		let corner = corner(document, object);
+		let edges = if shaded || corner.is_some() || !softened(turned) { 1 } else { 5 };
+		let drawn = |texture: GuiTexture| match &corner {
+			Some(corner) => GuiTexture::Rounded(format!("{texture:?} {corner}")),
+			None => texture,
+		};
+		let gradient = screen && shaded;
 		if gradient {
 			quads.push((z, GuiTexture::Break, 0));
 		}
 		let roomless = !laid_out && takes_no_room(document, object);
 		if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
 			let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
-			quads.push((z, GuiTexture::Plain, 1 + border));
+			quads.push((z, drawn(GuiTexture::Plain), (1 + border) * edges));
 		}
 		if matches!(class, "ImageLabel" | "ImageButton")
 			&& !roomless
 			&& props::f32(object, "ImageTransparency", 0.0) < 1.0
 			&& let Some(image) = props::content(object, &["ImageContent", "Image"])
 		{
-			quads.push((z, GuiTexture::Image(image), 1));
+			quads.push((z, drawn(GuiTexture::Image(image)), edges));
 		}
 		let mut glyphs = 0;
 		if matches!(class, "TextLabel" | "TextButton" | "TextBox") && props::f32(object, "TextTransparency", 0.0) < 1.0 {
@@ -837,11 +848,34 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 		if clips {
 			quads.push((z, GuiTexture::Break, 0));
 		}
-		gui_quads(document, object.referent(), global, screen, quads);
+		gui_quads(document, object.referent(), global, screen, turned, quads);
+		let bars = if roomless { 0 } else { scroll_bars(object) };
+		for piece in (0..bars).flat_map(|_| ["top", "middle", "bottom"]) {
+			quads.push((z, GuiTexture::Image(format!("scroll bar {piece}")), 1));
+		}
 		if clips {
 			quads.push((z, GuiTexture::Break, 0));
 		}
 	}
+}
+
+/// The scroll bars a ScrollingFrame shows, an image each for the top, middle and bottom of one (client 0.751: three draws of a quad a
+/// bar): one for each way it scrolls in which its canvas outgrows its window. A canvas its content sizes, and one that outgrows the
+/// window only at some size of the window's parent, are taken to fit: no layout is worked out here.
+fn scroll_bars(object: &rbx_dom_weak::Instance) -> u32 {
+	if object.class != "ScrollingFrame" || !props::bool(object, "ScrollingEnabled", true) || props::i32(object, "ScrollBarThickness", 12) <= 0 || props::f32(object, "ScrollBarImageTransparency", 0.0) >= 1.0 {
+		return 0;
+	}
+	// Enum.ScrollingDirection: X 1, Y 2, XY 4; Enum.AutomaticSize: X 1, Y 2, XY 3
+	let (direction, automatic) = (props::enum_value(object, "ScrollingDirection", 4), props::enum_value(object, "AutomaticCanvasSize", 0));
+	let canvas = props::udim2(object, "CanvasSize").unwrap_or([0.0, 0.0, 2.0, 0.0]);
+	let window = props::udim2(object, "Size").unwrap_or_default();
+	let outgrows = |axis: usize| {
+		let (scale, offset) = (canvas[axis * 2], canvas[axis * 2 + 1]);
+		let length = (window[axis * 2] == 0.0).then_some(window[axis * 2 + 1]);
+		automatic & (1 << axis) == 0 && (scale > 1.0 || (scale == 1.0 && offset > 0.0) || length.is_some_and(|length| scale * length + offset > length))
+	};
+	(0..2).filter(|&axis| (direction == 4 || direction == 1 << axis) && outgrows(axis)).count() as u32
 }
 
 /// Whether a GUI object takes no room, so its background, border and image draw nothing (an image label parked at size 0 to
@@ -853,8 +887,32 @@ fn takes_no_room(document: &Document, object: &rbx_dom_weak::Instance) -> bool {
 		&& !object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| matches!(child.class.as_str(), "UIFlexItem" | "UISizeConstraint"))
 }
 
-/// A draw for each UIStroke of a GUI object: eight quads round its frame, or on a text object with ApplyStrokeMode
-/// Contextual its glyphs again, which a screen GUI draws once, with the text.
+/// Whether Roblox softens the edges of what is turned so far, in degrees, with four quads more round each of its own (client
+/// 0.751: an image turned 0.1 degrees draws one quad, one turned 0.12, 5, 45, 89.8 or 90.2 five, one at a right angle one).
+fn softened(turned: f32) -> bool {
+	let past = turned.rem_euclid(90.0);
+	past.min(90.0 - past) > 0.11
+}
+
+/// What tells a GUI object with rounded corners from others drawn alike, none for square ones: its Size and its UICorner's
+/// radius (client 0.751: two of one size and radius share a draw, of two sizes or radii not). A shader rounds them, so no
+/// quads soften their edges.
+fn corner(document: &Document, object: &rbx_dom_weak::Instance) -> Option<String> {
+	let corner = object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).find(|child| child.class == "UICorner")?;
+	let radius = match props::get(corner, "CornerRadius") {
+		Some(rbx_dom_weak::types::Variant::UDim(radius)) => [radius.scale, radius.offset as f32],
+		_ => [0.0, 8.0],
+	};
+	(radius != [0.0, 0.0]).then(|| format!("{radius:?} {:?}", props::udim2(object, "Size")))
+}
+
+/// The Thickness past which a UIStroke with round joins draws a square frame's corners apart from its sides (client 0.751:
+/// 1.7 four quads, 1.72 eight).
+const ROUND_JOINS: f32 = 1.71;
+
+/// The quads of each UIStroke of a GUI object: on a text object with ApplyStrokeMode Contextual its glyphs again, which a
+/// screen GUI draws once, with the text; else round its frame, a draw of its own of eight quads, or of four round square
+/// corners while it is thin, and four plain ones round square corners it joins by Bevel or Miter (client 0.751).
 fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object: bool, glyphs: u32, screen: bool, z: i32, quads: &mut Vec<(i32, GuiTexture, u32)>) {
 	let mut stroked = false;
 	for stroke in object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "UIStroke") {
@@ -862,14 +920,19 @@ fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object
 			continue;
 		}
 		let contextual = text_object && props::enum_value(stroke, "ApplyStrokeMode", 0) == 0;
-		let count = if contextual { glyphs } else { 8 };
-		if screen && contextual {
-			if count > 0 && !stroked {
-				stroked = true;
-				quads.push((z, GuiTexture::Glyphs, count));
-			}
-		} else if count > 0 {
-			quads.push((z, GuiTexture::Own(quads.len()), count));
+		if !contextual {
+			let square = corner(document, object).is_none();
+			let (texture, count) = match props::enum_value(stroke, "LineJoinMode", 0) {
+				0 if square && props::f32(stroke, "Thickness", 1.0) < ROUND_JOINS => (GuiTexture::Own(quads.len()), 4),
+				1 | 2 if square => (GuiTexture::Plain, 4),
+				_ => (GuiTexture::Own(quads.len()), 8),
+			};
+			quads.push((z, texture, count));
+		} else if glyphs > 0 && !screen {
+			quads.push((z, GuiTexture::Own(quads.len()), glyphs));
+		} else if glyphs > 0 && !stroked {
+			stroked = true;
+			quads.push((z, GuiTexture::Glyphs, glyphs));
 		}
 	}
 }
@@ -1252,7 +1315,7 @@ impl Analysis {
 		}
 		// the ScreenGuis draw in DisplayOrder as one list: a run of one texture goes on from one into the next
 		screens.sort_by_key(|&(order, ..)| order);
-		let quads = screens.iter().enumerate().flat_map(|(screen, &(_, referent, _))| ordered_quads(document, referent, true).into_iter().map(move |quad| (screen, quad)));
+		let quads = screens.iter().enumerate().flat_map(|(screen, &(_, referent, _))| ordered_quads(document, referent, true, 0.0).into_iter().map(move |quad| (screen, quad)));
 		for (screen, quads) in texture_runs(quads) {
 			let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: screens[screen].2.clone() };
 			items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads * 2, base, false, f32::INFINITY, true));
@@ -2909,7 +2972,7 @@ mod tests {
 		let gui = billboard(&mut model);
 		model.child(gui, label("ab"));
 		model.child(gui, label("cd").with_property("TextStrokeTransparency", 0.0f32));
-		// a UIStroke draws the glyphs again, or eight quads round a frame
+		// a UIStroke draws the glyphs again, or round a frame, thin as this, four quads
 		let gui = billboard(&mut model);
 		let text = model.child(gui, label("ab"));
 		model.child(text, InstanceBuilder::new("UIStroke"));
@@ -2924,7 +2987,7 @@ mod tests {
 		// a cylinder with an inner radius draws nothing
 		model.child(part, InstanceBuilder::new("CylinderHandleAdornment").with_property("InnerRadius", 1.0f32));
 		let view = view(&analyze(model).0);
-		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1 + 1 + 2 + 2 + 3, triangles: 10 + 24 + 8 + 18 + 8 });
+		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1 + 1 + 2 + 2 + 3, triangles: 10 + 24 + 8 + 10 + 8 });
 	}
 
 	#[test]
@@ -3022,6 +3085,47 @@ mod tests {
 			});
 			assert_eq!(apart, Count { draws: 3, triangles: 6 }, "clips {clips}");
 		}
+	}
+
+	/// Client 0.751, one case at a time: the draws and quads of turned and rounded objects and of strokes by their joins.
+	#[test]
+	fn turned_and_rounded_gui_objects_and_strokes_draw_the_quads_roblox_gives_them() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let frame = |side: i32, rotation: f32| {
+			InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", UDim2::new(UDim::new(0.0, side), UDim::new(0.0, side))).with_property("Rotation", rotation)
+		};
+		let image = |rotation: f32| {
+			let label = InstanceBuilder::new("ImageLabel").with_property("Size", UDim2::new(UDim::new(0.0, 60), UDim::new(0.0, 60)));
+			label.with_property("BackgroundTransparency", 1.0f32).with_property("Image", rbx_dom_weak::types::ContentId::from("rbxasset://textures/a.png")).with_property("Rotation", rotation)
+		};
+		let rounded = |object: InstanceBuilder, radius: i32| object.with_child(InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, radius)));
+		let stroked = |object: InstanceBuilder, thickness: f32, join: u32| object.with_child(InstanceBuilder::new("UIStroke").with_property("Thickness", thickness).with_property("LineJoinMode", Enum::from_u32(join)));
+		let shown = |objects: Vec<InstanceBuilder>| {
+			let mut model = ModelBuilder::new("World");
+			let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+			model.child(player_gui, InstanceBuilder::new("ScreenGui").with_children(objects));
+			let count = view(&analyze(model).0).passes.get(&Pass::Ui2d).copied().unwrap_or_default();
+			(count.draws, count.triangles / 2)
+		};
+		assert_eq!([0.1, 0.2, 30.0, 89.8, 90.0, 180.0].map(|turn| shown(vec![image(turn)])), [(1, 1), (1, 5), (1, 5), (1, 5), (1, 1), (1, 1)]);
+		assert_eq!(shown(vec![frame(200, 30.0).with_child(image(0.0)).with_child(image(-30.0))]), (2, 5 + 5 + 1), "turned by their parent, and back");
+		assert_eq!(shown(vec![rounded(frame(60, 30.0), 8)]), (1, 1), "rounded corners");
+		assert_eq!(shown(vec![frame(60, 30.0).with_child(InstanceBuilder::new("UIGradient"))]), (1, 1), "a gradient");
+		assert_eq!([1.0, 3.0].map(|thickness| shown(vec![stroked(frame(60, 0.0), thickness, 0)])), [(2, 1 + 4), (2, 1 + 8)]);
+		assert_eq!([1, 2].map(|join| shown(vec![stroked(frame(60, 0.0), 3.0, join), stroked(frame(60, 0.0), 3.0, join)])), [(1, 10), (1, 10)], "Bevel and Miter");
+		assert_eq!(shown(vec![stroked(rounded(frame(60, 0.0), 8), 1.0, 2)]), (2, 1 + 8), "round corners' stroke");
+		assert_eq!(shown(vec![rounded(frame(60, 0.0), 8), rounded(frame(60, 0.0), 8)]), (1, 2));
+		assert_eq!(shown(vec![rounded(frame(60, 0.0), 8), rounded(frame(60, 0.0), 9), rounded(frame(90, 0.0), 9)]), (3, 3), "other radii and sizes");
+		let scrolling = |canvas: [f32; 2]| {
+			let size = UDim2::new(UDim::new(0.0, 60), UDim::new(0.0, 60));
+			let scale = UDim2::new(UDim::new(canvas[0], 0), UDim::new(canvas[1], 0));
+			InstanceBuilder::new("ScrollingFrame").with_property("BorderSizePixel", 0i32).with_property("Size", size).with_property("CanvasSize", scale)
+		};
+		assert_eq!([[0.0, 2.0], [2.0, 0.0], [2.0, 2.0], [1.0, 1.0]].map(|canvas| shown(vec![scrolling(canvas)])), [(4, 4), (4, 4), (7, 7), (1, 1)], "a bar for each way the canvas outgrows the window");
+		assert_eq!(shown(vec![scrolling([0.0, 2.0]).with_property("ScrollBarThickness", 0i32)]), (1, 1));
+		assert_eq!(shown(vec![scrolling([0.0, 2.0]).with_property("ScrollingEnabled", false)]), (1, 1));
+		assert_eq!(shown(vec![scrolling([2.0, 2.0]).with_property("ScrollingDirection", Enum::from_u32(2))]), (4, 4), "down only");
 	}
 
 	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.
