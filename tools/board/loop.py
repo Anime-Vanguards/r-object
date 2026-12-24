@@ -752,15 +752,15 @@ def write_picture(run, c, frame, name=None):
 	Image.fromarray(frame.transpose(1, 2, 0)).save(png, compress_level=1)
 
 
-def settle(rows, some, frame_of, cases, r_object, change, flats, kept=None):
+def settle(rows, some, frame_of, cases, r_object, change, flats, kept=None, ref_of=None):
 	"""The matches among the scenes `some` that board.score_case refuses for textures their takes may lack (reference's `ask`) are none here
 	either: each is drawn without its textures with the same change, as board.py's loaded check wants (board.loaded_floor). `kept` (Rows) has
-	the answers of those that are drawn already, and gets the others'."""
+	the answers of those that are drawn already, and gets the others'. `ref_of`(k): a scene's reference, where it is not to be the newest one."""
 	some = {k: rows[k] for k in some if rows[k]["status"] == "matches"}
 
 	def why_not(name, folder):
 		k = name[:-len("-flat")]
-		takes = [t.transpose(1, 2, 0).astype(int) for t in reference_kept(cases[k])["takes"]]
+		takes = [t.transpose(1, 2, 0).astype(int) for t in (ref_of(k) if ref_of else reference_kept(cases[k]))["takes"]]
 		why = board.loaded_floor(takes, frame_of(k).transpose(1, 2, 0), read_view(cases[k], folder))[1]
 		if kept:
 			kept.add(name, why)
@@ -841,11 +841,16 @@ def rule_mark():
 RULE = rule_mark()
 
 
+def mark_now(c):
+	"""What a reference made now would be marked with: the rule and the takes the scene has."""
+	return json.dumps([RULE, [[str(t), t.stat().st_size, t.stat().st_mtime_ns] for t in board.takes(c)]])
+
+
 def reference_kept(c):
-	"""A scene's reference from the store, made again when its takes or the rule changed."""
+	"""A scene's reference from the store, made again when its takes or the rule changed. (For `prepare` alone: a check that made one again would
+	take the scene from every later check against its baseline.)"""
 	import numpy as np
-	path = HOME / "refs" / f"{c['key']}.bin"
-	mark = json.dumps([RULE, [[str(t), t.stat().st_size, t.stat().st_mtime_ns] for t in board.takes(c)]])
+	path, mark = HOME / "refs" / f"{c['key']}.bin", mark_now(c)
 	if path.exists():
 		ref = load(path)
 		if str(ref["mark"]) == mark:
@@ -854,8 +859,12 @@ def reference_kept(c):
 	return load(path)
 
 
+def short(mark):
+	return hashlib.sha256(mark.encode()).hexdigest()[:12]
+
+
 def mark_of(ref):
-	return hashlib.sha256(str(ref["mark"]).encode()).hexdigest()[:12]
+	return short(str(ref["mark"]))
 
 
 class Retaken(SystemExit):
@@ -1393,7 +1402,7 @@ def cmd_check(a):
 	kept = Rows(run, marks_of(base, wanted), ["judge" if a.judge else "", a.frames or ""] if a.fresh else None, bool(a.judge or a.frames))
 	try:
 		with state_of(folder / "state"):
-			rows, errors, again, waited, drew, differ = hold_all(a, folder, base, exe, change, wanted, kept, SECONDS or None)
+			rows, errors, again, waited, drew, judged, differ = hold_all(a, folder, base, exe, change, wanted, kept, SECONDS or None)
 		done = all(k in rows for k in wanted)
 	finally:
 		kept.end(done)
@@ -1413,7 +1422,7 @@ def cmd_check(a):
 	if a.json:
 		Path(a.json).write_text(json.dumps({"base": base["name"], "change": change, "exe": str(exe), "drawn_with": run, "fresh": a.fresh, "other_pictures": [was[k]["scene"] for k in others], "missing": [was[k]["scene"] for k in wanted if k not in rows], "errors": errors, "again": again, "scenes": rows}, indent=1), encoding="utf-8")
 	if a.judge:
-		print(f"judged by board.score_case too: {len(rows)} scenes, {len(differ)} verdicts or pixel counts differ")
+		print(f"judged by board.score_case too: {judged} scenes, {len(differ)} verdicts or pixel counts differ" + (f"; {len(rows) - judged} not judged, their recordings are newer than the baseline" if judged < len(rows) else ""))
 		for line in differ[:20]:
 			print("  " + line)
 	if differ:
@@ -1427,7 +1436,7 @@ RETAKEN = "its recordings were taken anew since the baseline was made"
 
 def hold_all(a, folder, base, exe, change, wanted, kept, until):
 	"""Draws the scenes with a change and holds them to the rule. Returns (the rows, the errors, the scenes drawn twice, the seconds waited, the
-	seconds drawing, a line for each verdict that board.score_case gives otherwise)."""
+	seconds drawing, how many scenes board.score_case judged, a line for each verdict it gives otherwise)."""
 	was, some = base["scenes"], set(wanted)
 	published()
 	cases = {k: c for k, c in board_cases().items() if k in some}
@@ -1463,16 +1472,17 @@ def hold_all(a, folder, base, exe, change, wanted, kept, until):
 			again += twice
 			waited, drew = waited + w, drew + d
 	rows = {k: kept.found[k] for k in wanted if k in kept.found}
-	settle(rows, [k for k in rows if was[k]["ask"]], kept.frame, cases, exe, change, base["flats"], kept)
+	settle(rows, [k for k in rows if was[k]["ask"]], kept.frame, cases, exe, change, base["flats"], kept, lambda k: reference_of(base, k))
 	if a.frames:
 		Path(a.frames).mkdir(parents=True, exist_ok=True)
 		for k in rows:
 			shutil.copyfile(kept.picture(k), Path(a.frames) / f"{k}.bin")
-	differ = judge(rows, kept, cases, exe, change, base["flats"]) if a.judge else []
+	same = {k: r for k, r in rows.items() if short(mark_now(cases[k])) == base["refs"][k]} if a.judge else {}  # (board.score_case reads the recordings there are now)
+	differ = judge(same, kept, cases, exe, change, base["flats"]) if a.judge else []
 	for k, row in rows.items() if a.judge or a.frames else ():  # (400 KB each; the matches that settle looks at stay)
 		if not was[k]["ask"] or row["status"] == "differs":
 			kept.own(k).unlink(missing_ok=True)
-	return rows, errors, again, waited, drew, differ
+	return rows, errors, again, waited, drew, len(same), differ
 
 
 def judge(rows, kept, cases, exe, change, flats):

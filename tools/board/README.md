@@ -352,9 +352,10 @@ them, and say what a change did to each group on a line of its own. `check --who
 scenes come first in the table, on two halves of their own.
 
 The rule is `board.py`'s, read out of its functions. `check --judge` has `board.score_case` judge every frame as well and fails on
-any verdict or pixel count that differs, and `test_board.py` compares the two on made-up scenes. Run `prepare` again when main's
-picture or the rule has changed (`check` refuses a baseline made with another rule). Everything it keeps is in `BOARD_LOOP`
-(about 1.2 GB), and can be deleted.
+any verdict or pixel count that differs, and `test_board.py` compares the two on made-up scenes. Run `prepare` again when main's picture or
+the rule has changed (`check` refuses a baseline made with another rule). A new recording of a scene changes nothing for a baseline that is
+there: `check` goes on holding the scene to the recording from before. Once a later `prepare` has taken the new one, older baselines lose
+that scene alone, and `check` names it. Everything it keeps is in `BOARD_LOOP` (about 1.2 GB), and can be deleted.
 
 A run holds less than 2 GB with everything it starts. r-object draws under a cap of its own (`SMALL` in `loop.py`) and gets a new
 process when it still holds 1.2 GB after 48 scenes; the run says how much it held at most and how many processes there were.

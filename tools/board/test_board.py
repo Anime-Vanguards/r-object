@@ -1922,6 +1922,58 @@ class Loop(unittest.TestCase):
 			np.testing.assert_array_equal(back[name], a, name)
 		self.assertEqual((str(back["how"]), bool(back["ask"])), ("windows", True))
 
+	def test_a_new_recording_takes_only_its_own_scene_from_a_check(self):
+		import argparse
+		import numpy as np
+		from PIL import Image
+		import loop
+		keys = ["a" * 24, "b" * 24, "c" * 24]
+		cases = {k: {"group": "shapes", "name": k[0], "key": k, "size": [160, 120], "quality": 21} for k in keys}
+
+		def record(root, k, grey):
+			there = root / "refs" / "made-up" / k
+			there.mkdir(parents=True, exist_ok=True)
+			for n in (1, 2):
+				Image.new("RGB", (160, 120), (grey,) * 3).save(there / f"take-{n}.webp", lossless=True)
+				(there / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+
+		def draw(_, jobs, __, use, **___):
+			made = {}
+			for k in jobs:
+				folder = home / "pictures" / k
+				folder.mkdir(parents=True, exist_ok=True)
+				Image.new("RGB", (160, 120), (90,) * 3).save(folder / "render.png")
+				made[k] = use(k, folder)
+			return made, {}, [], 0.0, 0.0
+
+		def check(judge=False):
+			"""(the greys the match without textures was judged by, the scenes held, those left out, how many were judged)."""
+			seen, kept = [], loop.Rows("made-up", {**base["refs"], f"{keys[1]}-flat": "flat"}, [len(checks)])
+			checks.append(kept)
+			with mock.patch.object(board, "loaded_floor", lambda takes, *_: (seen.append(int(takes[0].max())), None)), mock.patch.object(loop, "judge", lambda rows, *_: []):
+				rows, errors, _, _, _, judged, _ = loop.hold_all(argparse.Namespace(judge=judge, frames=None), home, base, "exe", {}, keys, kept, None)
+			kept.end(True)
+			self.assertEqual({r["status"] for r in rows.values()}, {"matches"})
+			self.assertEqual(set(errors.values()) - {loop.RETAKEN}, set())
+			return seen, list(rows), list(errors), judged
+		checks = []
+		with tempfile.TemporaryDirectory() as folder:
+			home = Path(folder)
+			for k in keys:
+				record(home, k, 90)
+			with mock.patch.object(board, "CACHE", home), mock.patch.object(board, "CLIENT", {"id": "made-up"}), mock.patch.object(loop, "HOME", home / "loop"), \
+					mock.patch.object(loop, "published", lambda: None), mock.patch.object(loop, "board_cases", lambda: cases), mock.patch.object(loop, "draw_each", draw):
+				base = {"name": "base", "refs": {k: loop.mark_of(loop.reference_kept(cases[k])) for k in keys}, "fits": {}, "jobs": dict.fromkeys(keys, {}), "flats": {f"{keys[1]}-flat": {}},
+					"scenes": {k: {"scene": f"shapes/{k[0]}", "half": "fit", "gui": False, "ask": k == keys[1]} for k in keys}}
+				self.assertEqual(check(), ([90], keys, [], 0))
+				record(home, keys[1], 200)
+				for _ in range(2):  # (the first check doesn't take the scene from the second)
+					self.assertEqual(check(judge=True), ([90], keys, [], 2))
+				loop.reference_kept(cases[keys[1]])  # (another main is prepared)
+				self.assertEqual(check(judge=True), ([], [keys[0], keys[2]], [keys[1]], 2))
+				with self.assertRaisesRegex(SystemExit, "the recordings of shapes/b are others than the baseline base was held to"):
+					loop.reference_of(base, keys[1])
+
 	def test_the_kept_cases_are_the_boards(self):
 		import loop
 		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
