@@ -3432,9 +3432,9 @@
 		}
 	}
 
-	/// A ForceField shown after the start fades in, its opacity by smoothstep over 1.9 s, whether it was parented
-	/// in or set Visible; an Explosion goes off each time it enters the world and is gone out of it (a Roblox
-	/// client, `fixtures/playback-timing.luau` "parentout3")
+	/// A ForceField shown after the start comes in, its shield over 1.8 s and its rings within half a second of the first,
+	/// whether it was parented in or set Visible; an Explosion goes off each time it enters the world and is gone out of
+	/// it. Recordings live-1 and live2-1 of 2026-12-24 (studio-automation, Studio 0.751 at its normal pace).
 	#[test]
 	fn forcefields_fade_in_when_shown_and_explosions_go_off_entering_the_world() {
 		use rbx_dom_weak::InstanceBuilder;
@@ -3470,25 +3470,39 @@
 			let resolved = playback.resolve(document).unwrap();
 			drawn_scene(&resolved, document)
 		};
-		// each ForceField's shown share: its systems' opacity against the one shown throughout
-		let opacity = |scene: &Scene, field: &str| -> Option<f32> {
-			let emitters: Vec<_> = scene.particles.iter().filter(|emitter| emitter.path.contains(&format!("{field}#"))).collect();
-			(!emitters.is_empty()).then(|| emitters.iter().map(|emitter| emitter.transparency.iter().map(|key| 1.0 - key.1).fold(0.0f32, f32::max)).fold(0.0f32, f32::max))
-		};
-		let smoothstep = |seconds: f32| {
-			let x = ((seconds + 0.055) / 1.895).clamp(0.0, 1.0);
-			x * x * (3.0 - 2.0 * x)
+		// the opacity of a ForceField's shield, or of its rings
+		let opacity = |scene: &Scene, field: &str, system: &str| -> Option<f32> {
+			let emitter = scene.particles.iter().find(|emitter| emitter.path.ends_with(&format!("{field}#{system}")))?;
+			Some(emitter.transparency.iter().map(|key| 1.0 - key.1).fold(0.0f32, f32::max))
 		};
 		// hidden while out and while not Visible
 		let scene = scene_at(&mut document, 30);
-		assert!(opacity(&scene, "RefField").is_some() && opacity(&scene, "BackField").is_none() && opacity(&scene, "VisField").is_none());
-		for at in [62u32, 80, 110, 150, 200] {
-			let scene = scene_at(&mut document, at);
-			let whole = opacity(&scene, "RefField").unwrap();
-			let shown = smoothstep(frame(at - 50));
+		assert!(opacity(&scene, "RefField", "glow").is_some() && opacity(&scene, "BackField", "glow").is_none() && opacity(&scene, "VisField", "glow").is_none());
+		// (frames after it was shown, the shield's root of light and the rings' light as shares of the other field's)
+		let recorded = [
+			(13u32, 0.033f32, 0.0f32),
+			(21, 0.120, 0.001),
+			(26, 0.181, 0.009),
+			(29, 0.217, 0.030),
+			(32, 0.252, 0.072),
+			(35, 0.296, 0.129),
+			(38, 0.341, 0.243),
+			(41, 0.378, 0.434),
+			(45, 0.434, 0.619),
+			(51, 0.502, 0.944),
+			(57, 0.580, 1.0),
+			(68, 0.699, 1.0),
+			(71, 0.736, 1.0),
+			(87, 0.895, 1.0),
+			(112, 1.0, 1.0),
+		];
+		for (frames, shield, rings) in recorded {
+			let scene = scene_at(&mut document, 50 + frames);
 			for field in ["BackField", "VisField"] {
-				let share = opacity(&scene, field).unwrap_or(0.0) / whole;
-				assert!((share - shown).abs() < 1e-3, "{field} {} frames after it was shown: {share}, the client's {shown}", at - 50);
+				for (system, want, near) in [("glow", shield, 0.036), ("inner", shield, 0.036), ("rings", rings, 0.06), ("pink", rings, 0.06), ("stars", rings, 0.06)] {
+					let share = opacity(&scene, field, system).unwrap_or(0.0) / opacity(&scene, "RefField", system).unwrap();
+					assert!((share - want).abs() < near, "{field}'s {system} {frames} frames after it was shown: {share}, the client's {want}");
+				}
 			}
 		}
 		// the explosions' particles' ages: Once from frame 120, Again from 140 (gone at 130, out)

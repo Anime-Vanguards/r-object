@@ -4228,18 +4228,20 @@ impl Resolved<'_> {
 		let _ = self.apply_history_timed(document, scene);
 	}
 
-	/// The share of its opacity a ForceField shows at `time` when it was shown after the playback's start
-	/// (parented into the world, or set Visible, whichever came last), `None` for anything else: a Roblox
-	/// client fades a ForceField in as a whole, its shield, rings and stars alike, one first parented in,
-	/// one parented out and back and one set Visible again alike (0.747 on its exact frame clock,
-	/// `fixtures/playback-timing.luau` "parentout3": its light 0.006 / 0.067 / 0.218 / 0.484 / 0.753 /
-	/// 0.964 / 1.0 of its twin's 12 / 25 / 40 / 60 / 80 / 100 / 150 frames after, two sessions within
-	/// 0.006). Its systems' opacity times smoothstep((t + 0.055) / 1.895) gives that light through r-object's
-	/// blending and bloom (a shield's light grows as about the 1.4th power of its opacity) within 0.025 at
-	/// 18 moments, 0.013 rms.
-	fn forcefield_onset(&self, document: &Document, referent: Ref, time: f32) -> Option<f32> {
-		const FROM: f32 = -0.055;
-		const SPAN: f32 = 1.895;
+	/// The shares of its opacity a ForceField shows at `time` when it was shown after the playback's start (parented
+	/// into the world, or set Visible, whichever came last), `None` for anything else: its shield's, and its rings' and
+	/// stars'. Recordings live-1 and live2-1 of 2026-12-24 (studio-automation, Studio 0.751 at its normal pace): 26
+	/// pictures of one 7 to 136 frames after it was shown, beside one there all along, every picture's age from its own
+	/// frames. A new one, one taken out and put back and one set Visible again come in alike. The shield's root of light,
+	/// which its opacity adds to, is smoothstep((t + 0.08) / 1.88) of the other's within 0.015 root mean square. The
+	/// rings come in on their own, with next to nothing for 0.45 s and all of it by 0.95 s: their light is
+	/// smoothstep((t - 0.49) / 0.42) of the other's within 0.05. The stars rise out of the rings from then on, and
+	/// r-object lets them in with the rings.
+	fn forcefield_onset(&self, document: &Document, referent: Ref, time: f32) -> Option<(f32, f32)> {
+		let smoothstep = |x: f32| {
+			let x = x.clamp(0.0, 1.0);
+			x * x * (3.0 - 2.0 * x)
+		};
 		if document.dom.get_by_ref(referent).is_none_or(|instance| instance.class != "ForceField") {
 			return None;
 		}
@@ -4264,8 +4266,8 @@ impl Resolved<'_> {
 		if since <= start {
 			return None;
 		}
-		let x = ((time - since - FROM) / SPAN).clamp(0.0, 1.0);
-		Some(x * x * (3.0 - 2.0 * x))
+		let age = time - since;
+		Some((smoothstep((age + 0.08) / 1.88), smoothstep((age - 0.49) / 0.42)))
 	}
 
 	/// Where an emitter's particles start over time: the pose at `t` of the track that moves it times the pose's inverse at
@@ -4599,8 +4601,10 @@ impl Resolved<'_> {
 		};
 		// (only legacy effects' systems have a mount)
 		if emitter.mount.is_some()
-			&& let Some(shown) = self.forcefield_onset(document, referent, time)
+			&& let Some((shield, rings)) = self.forcefield_onset(document, referent, time)
 		{
+			// (the rings and the stars are the systems that blend in linear light)
+			let shown = if emitter.linear { rings } else { shield };
 			for key in &mut emitter.transparency {
 				key.1 = 1.0 - shown * (1.0 - key.1);
 				key.2 *= shown;
