@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DOC_TESTS, FITTED_ON, MODULES, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, knownToDiffer, marker, markerReason, measuredGroup, measuredModules, needsInstall, ownArtNote, markShared, notRendered, quoted, readLogs, registered, sourceTests, union } from './collect.mjs';
+import { DOC_TESTS, FITTED_ON, MODULES, NEEDS_SKY, collect, coverage, coversRule, decides, docTests, drawsOwnArt, facesNote, knownToDiffer, marker, markerReason, markShared, measuredGroup, measuredModules, needsInstall, notRendered, ownArtNote, quoted, readLogs, registered, sourceTests, union } from './collect.mjs';
 
 test('an enum item several properties take is covered only for the property a test names too', () => {
 	const areas = [
@@ -301,12 +301,19 @@ test('every test module of this checkout is one the page can count', () => {
 	}
 });
 
-test('a measured rule recorded through the public API counts, and one that needs an install is refused', () => {
+test('a measured rule recorded through the public API counts, and one that needs an install counts as our own PC found it', () => {
 	const source = '//! Against an unmodified Studio (studio-public-api my-capture).\nstatic A: Shot = Shot::new("a");\n\n/// A rule.\n#[test]\nfn a_rule() {\n\tA.shows(&[]);\n}\n';
 	const results = new Map([['render::m_tests::a_rule', 'ok']]);
 	const { automated, group } = measuredGroup('m_tests', 'M', 'src/m_tests.rs', source, results);
 	assert.deepEqual([automated, group.total, group.match], [false, 1, 1]);
-	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('Shot::new(', 'Shot::installed_at('), results), /its marker is doc-tests/);
+	// the public run compares nothing of a scene that needs an install, so a pass there is no match: only a record of our own PC's run is
+	const sunlit = source.replace('Shot::new(', 'Shot::installed_at(').replace('/// A rule.', `/// A rule. ${NEEDS_SKY}`);
+	const rule = (installed) => measuredGroup('m_tests', 'M', 'src/m_tests.rs', sunlit, results, { installed }).group;
+	const found = (result) => ({ groups: { 'measured-m-tests': { studio: '1', date: '2026-01-01', commit: 'c', cases: { 'a rule': { result, note: 'It differs.' } } } }, stale: [] });
+	assert.deepEqual([rule(null).total, rule(null).match, rule(null).notMeasured.map((c) => c.reason)], [1, 0, ['needs-roblox']]);
+	assert.deepEqual([rule(found('pass')).match, rule(found('pass')).passing[0].installed.date], [1, '2026-01-01']);
+	assert.deepEqual([rule(found('fail')).match, rule(found('fail')).failing.map((c) => c.note)], [0, ['It differs.']]);
+	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', sunlit.replace(NEEDS_SKY, ''), results), /does not say/);
 	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('(studio-public-api my-capture)', ''), results), /does not say at its top/);
 });
 

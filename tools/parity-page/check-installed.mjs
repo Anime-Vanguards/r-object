@@ -16,17 +16,20 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docTests, documentedCategory, readLogs, readScored, sourceTests } from './collect.mjs';
+import { docTests, documentedCategory, measuredGroup, measuredModules, readLogs, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, SCHEMA, installedGroup, installedProblems, loadInstalled, readInstalled } from './installed.mjs';
-import { SOURCES, exportedText, groupId, sourcesOf } from './installed-sources.mjs';
+import { SOURCES, exportedText, groupId, ruleGroupId, sourcesOf } from './installed-sources.mjs';
 import { reasonText } from './states.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = 'crates/r-object/src';
 const HERE = 'tools/parity-page';
 
+// The documented test modules and the measured rules', each by its path in the test names, with its file under the crate's source
+export const testModules = (root = ROOT) => [...docTests(root), ...measuredModules(root).map(([module]) => [`render::${module}`, `render/${module}.rs`])];
+
 // The test modules with a scene that needs an install: their files make one with Shot::installed
-export function modules(root = ROOT, tests = docTests(root)) {
+export function modules(root = ROOT, tests = testModules(root)) {
 	return tests.filter(([, file]) => /\bShot::installed(?:_through_its_camera|_at_gui_scale|_at)?\(/.test(readFileSync(join(root, SRC, file), 'utf8'))).map(([module]) => module);
 }
 
@@ -40,14 +43,18 @@ export function records(results, scored) {
 	// install like the ones that ran)
 	const unrun = (g) => (g.notMeasured ?? []).filter((c) => c.reason === 'needs-roblox').map(({ reason, ...c }) => ({ ...c, needs: NEEDS, not_run: true, note: reasonText('notMeasured', reason) }));
 	const needing = (g) => ({ failing: [...g.failing.filter((c) => c.needs === NEEDS), ...unrun(g)], passing: g.passing.filter((c) => c.needs === NEEDS) });
-	return Object.fromEntries(documented.areas.map((area, at) => [groupId(area.id), needing(category.groups[at])]).filter(([, g]) => g.failing.length + g.passing.length));
+	const rules = measuredModules(ROOT).filter(([module]) => [...results.keys()].some((test) => test.startsWith(`render::${module}::`))).map(([module, name]) => {
+		const path = `${SRC}/render/${module}.rs`;
+		return [ruleGroupId(module), needing(measuredGroup(module, name, path, readFileSync(join(ROOT, path), 'utf8'), results, { scored, installRun: true }).group)];
+	});
+	return Object.fromEntries([...documented.areas.map((area, at) => [groupId(area.id), needing(category.groups[at])]), ...rules].filter(([, g]) => g.failing.length + g.passing.length));
 }
 
 // Every test of the modules that need an install, as passed: what `records` names the cases from before any has run
 export function named(root = ROOT) {
 	const results = new Map();
 	const needing = modules(root);
-	for (const [module, file] of docTests(root).filter(([module]) => needing.includes(module))) {
+	for (const [module, file] of testModules(root).filter(([module]) => needing.includes(module))) {
 		for (const t of sourceTests(readFileSync(join(root, SRC, file), 'utf8'))) results.set(`${module}::${t.fn}`, t.ignore ? 'ignored' : 'ok');
 	}
 	return results;

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collect, docTests, measuredModules, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
+import { collect, docTests, measuredGroup, measuredModules, quoted, quotes, readLogs, sourceTests } from '../parity-page/collect.mjs';
 import { renderSite, renderSummarySvg, validate, validateResults } from '../parity-page/render.mjs';
 import { ALLOWED_SOURCES, boardCategory, caseResults, isClose, percent } from './page.mjs';
 
@@ -333,11 +333,16 @@ test('r-object\'s parity data puts the documented behaviour first, then the scen
 });
 
 test('a rule held to a recording from a source that is not allowed is not measured, whatever its test says: never left out of the total', () => {
+	// (every module of the repository names an accepted recording, so the one that doesn't is made up)
+	const old = "//! Fog against a Roblox 0.747 client's frames.\n\n/// Fog fades.\n#[test]\nfn some_test() {}\n";
+	const read = (source) => measuredGroup('old_fog_tests', 'Fog', 'old_fog_tests.rs', source, new Map([['render::old_fog_tests::some_test', 'ok']])).group;
+	assert.deepEqual([read(old).match, read(old).total, read(old).notMeasured.map((c) => c.reason)], [0, 1, ['old-source']]);
+	assert.deepEqual([read(old.replace('frames.', 'frames (studio-automation).')).match, read(old.replace('frames.', 'frames (studio-automation).')).notMeasured], [1, undefined]);
 	const { data } = collect(allLogs(), { repo: 'o/r-object', commit: '0123456789abcdef0123456789abcdef01234567' });
 	const rules = data.categories.find((c) => c.id === 'rendering');
 	// (each module's one test passes in these logs: it matches where the module names an accepted recording, else it isn't measured)
 	assert.ok(rules.groups.every((g) => g.notApplicable === undefined && g.total === 1 && g.match + (g.notMeasured?.length ?? 0) === 1));
-	assert.ok(rules.groups.some((g) => g.notMeasured) && rules.groups.every((g) => (g.notMeasured ?? []).every((c) => c.reason === 'old-source')));
+	assert.ok(rules.groups.every((g) => (g.notMeasured ?? []).every((c) => c.reason === 'old-source')));
 	assert.deepEqual(validate(data), []);
 });
 

@@ -112,6 +112,8 @@ on that batch's own build and logs, and lands the record with the batch, so a ch
 - A test says what its scene needs twice, and the two must agree or `collect.mjs` stops: its scene is made with `Shot::installed`
   (not `Shot::new`), and its comment says "Needs Roblox's default sky from an install." A scene with a sky of its own is compared
   in the public run like any other test.
+- A measured rule's module may hold such tests too. Its record is the group `measured-<module>`, and a documented area's is
+  `documented-<area>`.
 - `collect.mjs` counts a case from the record only where the public run did not compare it. A test that fails there keeps its failure.
 - A category's "How it's measured" says how many of its cases are from that PC, and the day.
 - A record is out of date once anything a case runs through has changed: the renderer's source and

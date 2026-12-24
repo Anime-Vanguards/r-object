@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { modules, named as unplayed, records, toRun } from './check-installed.mjs';
-import { NEEDS_SKY, docTests, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
+import { modules, named as unplayed, records, testModules, toRun } from './check-installed.mjs';
+import { NEEDS_SKY, installCase, needsInstall, readScored, sourceTests } from './collect.mjs';
 import { INSTALLED_FILE, NEEDS, OUT_OF_DATE, installedGroup, loadInstalled, readInstalled, withInstalled } from './installed.mjs';
 import { SOURCES, groupId, sourcesOf } from './installed-sources.mjs';
 import { reasonText } from './states.mjs';
@@ -64,6 +64,23 @@ test('a scene seen through the Camera its place file holds needs an install like
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test('a scene of many pictures needs an install as the function that makes its shots does', () => {
+	const file = (made) => `const fn smoke_shot(draw: u64) -> Shot {\n\tShot::${made}("smoke", [0.0; 3], [0.0; 3], 50.0).with_draw(draw)\n}\n\nstatic SMOKE: Drawn = Drawn::new(draws!(smoke_shot), &["f"]);\n\n/// Decides "f". ${NEEDS_SKY}\n#[test]\nfn smoke_f() {\n\tSMOKE.shows_cell("f");\n}\n`;
+	const [smoke] = sourceTests(file('installed'));
+	assert.equal(needsInstall(smoke, file('installed')), true);
+	assert.throws(() => needsInstall({ ...smoke, doc: 'Decides "f".' }, file('installed')), /does not say/);
+	assert.throws(() => needsInstall(smoke, file('new')), /reads no scene made with Shot::installed/);
+	assert.throws(() => needsInstall(smoke, file('installed').replace('draws!(smoke_shot)', 'draws!(other_shot)')), /neither Shot::new nor Shot::installed/);
+});
+
+test('a moving scene, read as an average over places, needs an install like any scene lit by the default sky', () => {
+	const file = (made) => `static CLOUDS: Shot = Shot::${made}("clouds", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);\n\n/// Decides "g". ${NEEDS_SKY}\n#[test]\nfn clouds_g() {\n\tCLOUDS.shows_from_places(&PLACES, &[]);\n}\n`;
+	const [clouds] = sourceTests(file('installed'));
+	assert.equal(needsInstall(clouds, file('installed')), true);
+	assert.throws(() => needsInstall({ ...clouds, doc: 'Decides "g".' }, file('installed')), /does not say/);
+	assert.throws(() => needsInstall(clouds, file('new')), /reads no scene made with Shot::installed/);
 });
 
 test('a scene drawn at a GUI scale of its own needs an install like any scene lit by the default sky', () => {
@@ -191,7 +208,7 @@ test('the command runs the groups with no current record, every one, or the one 
 
 test('the command finds a group for every test that needs an install before any has run, so a record out of date is made again', () => {
 	const needing = modules(REPO);
-	const wanted = docTests(REPO).filter(([module]) => needing.includes(module)).flatMap(([, file]) => {
+	const wanted = testModules(REPO).filter(([module]) => needing.includes(module)).flatMap(([, file]) => {
 		const source = readFileSync(join(REPO, 'crates/r-object/src', file), 'utf8');
 		return sourceTests(source).filter((t) => !t.ignore && needsInstall(t, source)).map((t) => t.fn.replaceAll('_', ' '));
 	});
@@ -204,7 +221,7 @@ test('the command finds a group for every test that needs an install before any 
 test("r-object's sources exist, and every test of its recorded scenes says what its scene needs", () => {
 	for (const { path } of SOURCES) assert.ok(existsSync(join(REPO, path)), path);
 	const needing = modules(REPO);
-	for (const [module, file] of docTests(REPO)) {
+	for (const [module, file] of testModules(REPO)) {
 		const source = readFileSync(join(REPO, 'crates/r-object/src', file), 'utf8');
 		const needs = sourceTests(source).filter((t) => needsInstall(t, source));
 		assert.equal(needs.length > 0, needing.includes(module), module);
