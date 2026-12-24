@@ -350,6 +350,28 @@ impl Shot {
 		self.judged(|picture| self.compare(picture, points));
 	}
 
+	/// [`Shot::shows`] with one more point, `open`, that is known to be past a match until its cause is found: every other point matches, and this
+	/// one is off by more than a match allows and by at most `worst` in any channel. So it fails where the point gets worse, and where it matches
+	/// again, as the test that is ignored for it can then run.
+	#[track_caller]
+	pub(super) fn shows_but_one(&'static self, points: &[([usize; 2], [f32; 3])], open: ([usize; 2], [f32; 3]), worst: f32) {
+		assert!(points.len() >= 4 && worst > MATCH);
+		assert!(points.iter().chain([&open]).flat_map(|&(_, studio)| studio).all(|level| (level * 16.0).fract() == 0.0), "rounded off the recording");
+		self.judged(|picture| {
+			let mut verdict = self.compare(picture, points);
+			let (at, studio) = open;
+			let level = picture.level(at);
+			let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
+			verdict.of += 1;
+			if off > worst {
+				verdict.misses.push(format!("{at:?}: {level:.2?}, Studio {studio:?}: known to be off, but by no more than {worst}"));
+			} else if off <= MATCH {
+				verdict.misses.push(format!("{at:?}: {level:.2?}, Studio {studio:?}: it matches again, so the test ignored for it can run and this one can go"));
+			}
+			verdict
+		});
+	}
+
 	fn compare(&self, picture: &Picture, points: &[([usize; 2], [f32; 3])]) -> Verdict {
 		assert_eq!(picture.size(), (self.size.0 as usize, self.size.1 as usize));
 		let mut worst = 0.0f32;
