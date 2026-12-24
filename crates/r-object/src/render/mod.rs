@@ -979,17 +979,20 @@ pub(crate) struct SunShadowQuality {
 	pub reach: f32,
 }
 
-/// Quality 21's sun shadows. Cascades: shadow-cascade-map, shadow-cascade-down (the first three; the
-/// fourth's 400 studs is assumed: moving it changed little against the engine). Texels: 39 edges of
-/// shadow-cascades, -cascade-map, -cascade-down and -softness over 3 cascades and fields of view 30-70,
-/// each map SUN_SQUARE wide (the fourth's taken as the third's). Reach: the Roblox
+/// Quality 21's sun shadows. Splits and texels are read together from where the shadows of poles 60, 150 and 330 studs under
+/// the camera end (studio-automation 3d-light/lane-sun-map-2-hard, -3-hard and -4-hard, Studio 0.751, ShadowSoftness 0, a field of view of
+/// 50): the maps' texels come out at 0.1115, 0.2601 and 0.5573 studs, which are 45, 131.25 and 562.5 studs over 1,024, 1,280 and
+/// 2,560 texels, each map SUN_SQUARE wide; the first's 5/48 of a stud are 20 studs over 512. For the last, 281.25 studs over 1,280
+/// texels would lie alike; that it goes to 562.5 shows in the light it leaks (SUN_LEAK) and in how far from the view's axis it still
+/// shadows. A single picture taken wider (3d-light/lane-sun-map-end, a field of view of 70) has the third map take over from the
+/// second 3 studs further towards the sun than here, on a circle of 53.3 studs for 50.3; not explained. Reach: the Roblox
 /// client (0.747, quality 21, fixtures/sun-shadows.luau "plates") shadows the floor under 6-stud plates
 /// to 587.4 studs from the camera and none from 587.7, the same in every view (fields of view 40-70,
 /// 1600 x 900, 900 x 1600 and 1644 x 1116, the camera 120-600 studs up): a distance from the camera,
 /// not a depth along its axis or a cascade's sphere. r-object's spheres shadowed to 700-1,000 studs.
 pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
-	splits: &[19.6, 45.3, 131.8, 400.0],
-	texels: &[512, 1024, 1280, 1280],
+	splits: &[20.0, 45.0, 131.25, 562.5],
+	texels: &[512, 1024, 1280, 2560],
 	reach: 587.5,
 };
 /// How far beyond a cascade's sphere towards the sun a part can cast into it, in studs. Studio 0.751 at level 21
@@ -1004,23 +1007,20 @@ const SUN_FAR_ROOM: f32 = 1.0;
 const SUN_WARP: f32 = 1.0;
 /// How far behind an occluder light still leaks: Δ studs behind it a receiver takes 1 / (1 + (Δ / L)²) before SUN_DARKEN's cut,
 /// L = √(the moments' least variance) · radius / warp being this many studs, and this many more per stud of the cascade's radius
-/// (SunCascade::least_variance). The recordings of twelve see-through plates 0.09 to 20 studs in front of a floor, seen
-/// along the sunlight (studio-automation obj-board/side/shadow-leak, Studio 0.751, quality 21, ClockTime 14.5), give L 0.56
-/// studs at a radius of 45, 1.29 at 130, and 3.8 and 4.8 in the last cascade at fields of view 20 and 50; the line is at
-/// most 1.8 % off them with the last cascade ending at 548 studs. Here it ends at the assumed 400 (SUN_SHADOWS), so the
-/// plates 420 studs out lie past it and the line is held to the second and third cascades' plates only. The first
-/// cascade's plates give 0.37 studs, the line 0.39 at its radius of 19.6: with it 66 scenes of thin and see-through casters draw
-/// 71,658 pixels past the scene board's floor, with the 0.45 studs drawn there before and all else alike 122,305.
-const SUN_LEAK: (f32, f32) = (0.228, 0.00823);
-/// A cascade's square against its sphere: its texels are 1.360544 of the sphere's diameter over the map's texels wide, one depth
+/// (SunCascade::least_variance). The feet of recorded poles (studio-automation 3d-light/lane-sun-map-2-hard, -3-hard and -4-hard) give
+/// L 0.554, 1.223 and 4.5 studs at the radii of 42.8, 124.8 and 535, and twelve see-through plates in front of a floor, seen along the
+/// sunlight (obj-board/side/shadow-leak), 0.37 at the first cascade's 20: the line is at most 1 % off all four. It was fitted to
+/// these; the same plates in the other cascades, not fitted, draw within 1.5 levels of the recordings on average.
+const SUN_LEAK: (f32, f32) = (0.207, 0.00808);
+/// A cascade's square against its sphere: its texels are 4/3 of the sphere's diameter over the map's texels wide, one depth
 /// sample each, the map's axis by SUN_AXIS_TURN and its texels' lines through the world's origin. The first map's texels are 5/48
 /// of a stud at fields of view up to 50 (a ten-thousandth less moves a whole edge of a recorded plate by a texel): read from the
 /// shadows of plates 2 and 6 studs over a floor under sunlight alone (studio-automation obj-board/side/shadow-grid and
 /// shadow-probe, Studio 0.751, quality 21) by drawing the map at every turn, size, offset and sample count; the same search gives
-/// r-object's own map back from its pictures. The second and third maps' texels, searched the same way from 0.08 to 0.3 and from
-/// 0.17 to 0.75 studs in the shadows of 0.6-stud poles 38 to 210 studs from the camera (leaks/cascade-poles-*), come out at
-/// 0.1186 and 0.2758: this rule says 0.11854 and 0.27588. Not measured: the fourth's.
-const SUN_SQUARE: f32 = 1.360544;
+/// r-object's own map back from its pictures. The other three maps': SUN_SHADOWS. An earlier rule, 1.360544 of spheres at 19.6, 45.3,
+/// 131.8 and an assumed 400 studs, had the first map right and the others' texels 2.4 to 45 % too large: it was fitted to thinner poles' shadows with
+/// the sun taken 0.2 degrees off.
+const SUN_SQUARE: f32 = 4.0 / 3.0;
 /// The sun's maps lie along the world's Z with the sun's direction higher than this (its Y), along the world's Y with it
 /// lower. The scene board's recordings (Studio 0.751) at 172 suns other than the default, each drawn both ways: at all
 /// 100 where one is nearer by half or more, Z from 0.702 up and Y to 0.683; the nearest weaker ones are Y at 0.695, Z at 0.701.
@@ -1066,8 +1066,8 @@ fn tuned_sun_shadows() -> &'static (SunShadowQuality, f32) {
 /// and fitting the blur to the penumbra it leaves on the floor, together with SUN_DARKEN and the shader's SUN_FIRST_BIAS. At
 /// ShadowSoftness 0.2 the fields of view 50 (fifteen scenes), 55 (six), 60 and 70 (one each) take 3.8, 3.3, 3.0 and 2.5, with
 /// texels of 0.104, 0.115, 0.127 and 0.154 studs; at 55, ShadowSoftness 0, 0.03, 0.06, 0.61 and 1 take 0.3, 0.9, 1.3, 9.7 and 11.5.
-/// The poles' shadows in the second and third maps (leaks/cascade-poles-*) want 1.0 times the variance this gives them, 3.2 and
-/// 1.7 at ShadowSoftness 0.2 and 0.33 at 0; 0.85 and 1.15 times are both further off.
+/// The poles' shadows in the second and third maps (leaks/cascade-poles-*), drawn with texels 2.4 % larger than now, asked for 1.0 times the
+/// variance this gives them, 3.2 and 1.7 at ShadowSoftness 0.2 and 0.33 at 0; 0.85 and 1.15 times were both further off.
 const SUN_BLUR: [f32; 4] = [1.0 / 3.0, 5.1, 0.131, 11.3];
 /// A blur's weights under this share of its middle one are left out.
 const SUN_LEAST_WEIGHT: f32 = 0.002;
@@ -4487,9 +4487,9 @@ impl Renderer {
 				shadow_finish_join,
 				two_samples,
 				preparations: prepared::Preparations::new(cache_budget("PREPARED", 256)),
-				// a view's sun atlas is 84 MB (4096 x 1280 moments of four floats): under 128 MB a still
-				// camera's frames draw the sun's shadows once (at 64 MB none was ever kept)
-				shadows: shadow_reuse::Shadows::new(cache_budget("SHADOW", 128)),
+				// a view's sun atlas is at most 138 MB (4224 x 2048 moments of four floats): under 144 MB a still
+				// camera's frames draw the sun's shadows once (with less room than one atlas none is ever kept)
+				shadows: shadow_reuse::Shadows::new(cache_budget("SHADOW", 144)),
 				nv12: std::sync::OnceLock::new(),
 				layers: std::sync::OnceLock::new(),
 				voxel_field: std::sync::OnceLock::new(),
@@ -4905,8 +4905,9 @@ impl Renderer {
 	/// 290, 828 and 2442 MB, a large place at 1080p 354 MB (a larger sun atlas and a light's cube). That is
 	/// per pixel drawn the colour and depth at its samples and two colour and a depth target at one, per
 	/// pixel shown 24 bytes (the image, its bloom), and shadow maps and a quarter-size pass, under 192 MB
-	/// (that place's: a 4096 x 1280 sun atlas, a 1280² light's map, a 512² cube of 48 layers): this gives
-	/// 284, 374, 920 and 2534 MB for them, over each.
+	/// (that place's: a 4096 x 1280 sun atlas, a 1280² light's map, a 512² cube of 48 layers): this gave
+	/// 284, 374, 920 and 2534 MB for them, over each. 128 MB more since the sun's last map has 2,560 texels a side (an atlas up
+	/// to 4224 x 2048, and its depth pass), worked out and not measured.
 	pub fn target_sets(&self, views: &[ViewRequest]) -> Vec<crate::budget::TargetSet> {
 		let (hdr, depth) = (pipelines::HDR_FORMAT.block_copy_size(None).unwrap_or(8) as u64, 4u64);
 		let mut sets: Vec<crate::budget::TargetSet> = Vec::new();
@@ -4919,7 +4920,7 @@ impl Renderer {
 				continue;
 			}
 			let (drawn, shown) = (key.0 as u64 * key.1 as u64, width as u64 * height as u64);
-			let bytes = (192u64 << 20) + drawn * ((hdr + depth) * samples as u64 + 2 * hdr + depth) + shown * 24;
+			let bytes = (320u64 << 20) + drawn * ((hdr + depth) * samples as u64 + 2 * hdr + depth) + shown * 24;
 			let kept = self.reuse.holds_scratch(key.0, key.1, pipelines::HDR_FORMAT, samples);
 			sets.push(crate::budget::TargetSet { key, bytes, kept });
 		}

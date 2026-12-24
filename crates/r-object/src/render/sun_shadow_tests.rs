@@ -84,7 +84,6 @@ fn far_scene(target: Vec3, height: Option<f32>, maps: bool) -> Scene {
 /// let 0.2-0.6 of the light under such plates there and shadowed to the sphere's end. What the 30-stud plate leaves out there
 /// is the light grid's sun alone: [`the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients`].
 #[test]
-#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the display level a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29): the last sun shadow map ends at the assumed 400 studs, short of the plate. For OBJ-SHADOW (sun shadows)"]
 fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 	let sun = Sun::new();
 	let mut wrong = Vec::new();
@@ -319,7 +318,6 @@ fn the_far_maps_let_through_as_much_light_behind_a_plate_as_the_clients() {
 
 /// LEAK_VIEWS' last map (leak-c3, the camera 420 studs from the plates).
 #[test]
-#[ignore = "known failing: the last sun shadow map ends at the assumed 400 studs, so these plates 420 studs out lie past it and only the light grid's sun shades them, 8 of the 12 by 6.8 to 29.2 levels darker than the client's (Studio's last map reaches them). For OBJ-SHADOW (sun shadows)"]
 fn the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients() {
 	leak_plates_match(&LEAK_VIEWS[2..]);
 }

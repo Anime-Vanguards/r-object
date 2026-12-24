@@ -34,7 +34,7 @@ Idle assets remain resident on the GPU up to per-cache budgets (LRU eviction whe
 | Textures | 384 MB | `R_OBJECT_TEXTURE_CACHE_MB` |
 | Meshes | 256 MB | `R_OBJECT_MESH_CACHE_MB` |
 | Prepared parts | 256 MB | `R_OBJECT_PREPARED_CACHE_MB` |
-| Shadow maps | 128 MB | `R_OBJECT_SHADOW_CACHE_MB` |
+| Shadow maps | 144 MB | `R_OBJECT_SHADOW_CACHE_MB` |
 | Skyboxes | 64 MB | `R_OBJECT_SKY_CACHE_MB` |
 | Lighting environments | 64 MB | `R_OBJECT_ENVIRONMENT_CACHE_MB` |
 
