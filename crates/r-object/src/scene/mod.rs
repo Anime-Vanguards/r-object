@@ -633,6 +633,13 @@ pub struct Decal {
 	pub surface: DecalSurface,
 }
 
+impl Decal {
+	/// The texture pack whose maps it draws: one the engine packed, where it names no image or map of its own.
+	pub fn drawn_pack(&self) -> Option<&String> {
+		self.surface.texture_pack.as_ref().filter(|_| self.texture.is_empty() && !self.surface.has_maps())
+	}
+}
+
 /// What a Decal or Texture has besides its image: the maps that make it a PBR surface, and how its image is turned and sampled.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecalSurface {

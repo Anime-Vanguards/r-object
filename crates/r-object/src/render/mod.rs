@@ -7982,8 +7982,8 @@ impl Renderer {
 				// a decal whose maps the engine packed, with no image or map of its own, draws the pack's (Decal.TexturePackContent:
 				// "the engine packs its color, normal, roughness, metalness, and emissive maps into a single texture-pack asset and
 				// references it here")
-				let packed = match &surface.texture_pack {
-					Some(pack) if decal.texture.is_empty() && !surface.has_maps() => match self.texture_pack(pack) {
+				let packed = match decal.drawn_pack() {
+					Some(pack) => match self.texture_pack(pack) {
 						Ok(pack) => Some(pack),
 						Err(error) => {
 							missing.push(format!("{}: {error:#} (its decal is not drawn)", part.path));

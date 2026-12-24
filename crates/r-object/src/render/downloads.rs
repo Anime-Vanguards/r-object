@@ -26,15 +26,22 @@ pub fn downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 }
 
 /// [`downloads`], with what else a view of `scene` under its sky draws with and a render fetches as it comes to it: the sky's
-/// images, the sun's and the moon's, and the maps of the MaterialVariants its parts are made of. For a program that can fetch
-/// nothing during a render (r-object-web).
+/// images, the sun's and the moon's, the maps of the MaterialVariants its parts are made of, and the packs its decals draw. For
+/// a program that can fetch nothing during a render (r-object-web).
 pub fn view_downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 	scene_downloads(scene, true)
 }
 
-/// The texture packs among [`downloads`]: the ones that name more to download once they are there.
+/// The texture packs among [`view_downloads`]: the ones that name more to download once they are there.
 pub fn texture_packs(scene: &Scene) -> std::collections::HashSet<&str> {
-	scene.parts.iter().filter_map(|part| part.surface_appearance.as_ref()?.texture_pack.as_deref()).collect()
+	let of_surfaces = scene.parts.iter().filter_map(|part| part.surface_appearance.as_ref()?.texture_pack.as_ref());
+	of_surfaces.chain(decal_packs(scene)).map(String::as_str).collect()
+}
+
+/// The packs the decals shown draw.
+fn decal_packs(scene: &Scene) -> impl Iterator<Item = &String> {
+	let shown = scene.parts.iter().filter(|part| !part.shadow_only).flat_map(|part| &part.decals).filter(|decal| decal.transparency < 1.0);
+	shown.filter_map(|decal| decal.drawn_pack())
 }
 
 fn scene_downloads(scene: &Scene, view: bool) -> Vec<r_object_assets::Download> {
@@ -108,6 +115,9 @@ fn scene_downloads(scene: &Scene, view: bool) -> Vec<r_object_assets::Download> 
 		image(texture, &mut out);
 	}
 	if view {
+		for pack in decal_packs(scene) {
+			image(pack, &mut out);
+		}
 		let sky = scene.environment.sky.clone().unwrap_or_default();
 		let bodies = [&sky.sun_texture, &sky.moon_texture].into_iter().filter(|_| sky.celestial_bodies_shown);
 		for uri in sky.skybox.iter().chain(bodies) {
@@ -150,5 +160,38 @@ mod tests {
 		assert_eq!(of_sky(&scene), [11, 12, 13, 14, 15, 16, 21, 22].map(|id| format!("rbxassetid://{id}")));
 		scene.environment.sky = Some(Sky { celestial_bodies_shown: false, ..sky });
 		assert_eq!(of_sky(&scene).len(), 6, "neither body is drawn");
+	}
+
+	/// A decal's pack is in both lists where the renderer draws it, and in neither where the decal has an image or a map of its
+	/// own or is not shown. What a native caller fetches ahead stays as it was.
+	#[test]
+	fn a_views_downloads_have_the_packs_its_decals_draw() {
+		use crate::scene::{Decal, DecalSurface};
+		let mut model = ModelBuilder::new("Plate");
+		model.part(&PartSpec { name: "Plate".into(), ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let packed = |id: u32| Decal {
+			face: 0,
+			texture: String::new(),
+			color: glam::Vec3::ONE,
+			transparency: 0.0,
+			z_index: 1,
+			tiling: None,
+			uv_offset: [0.0; 2],
+			uv_scale: [1.0; 2],
+			surface: DecalSurface { texture_pack: Some(format!("rbxassetid://{id}")), ..Default::default() },
+		};
+		let decals = vec![
+			packed(1),
+			Decal { texture: "rbxassetid://20".into(), ..packed(2) },
+			Decal { surface: DecalSurface { normal_map: Some("rbxassetid://30".into()), ..packed(3).surface }, ..packed(3) },
+			Decal { transparency: 1.0, ..packed(4) },
+		];
+		std::sync::Arc::make_mut(&mut scene.parts[0]).decals = decals;
+		assert_eq!(texture_packs(&scene), std::collections::HashSet::from(["rbxassetid://1"]));
+		assert_eq!(uris(downloads(&scene)), ["rbxassetid://20", "rbxassetid://30"]);
+		assert_eq!(uris(view_downloads(&scene)), ["rbxassetid://20", "rbxassetid://30", "rbxassetid://1"]);
+		std::sync::Arc::make_mut(&mut scene.parts[0]).shadow_only = true;
+		assert!(texture_packs(&scene).is_empty() && view_downloads(&scene).is_empty());
 	}
 }
