@@ -87,6 +87,8 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 
 **Decals and textures:** a batch per class (`Decal`, `Texture`), image and face, split by the geometry, material and opacity of the part they lie on.
 
+**Name tags** draw as a client shows them: never the local character's own, others' name and health bar by their display distances and `NameOcclusion`.
+
 **Primitive triangle counts:** Block `12`, Wedge / CornerWedge `10`, Cylinder `96`, Ball `432`, SpecialMesh Sphere `432`, Head `846`. MeshParts use the triangle count of their active LOD level.
 
 ## Levels of detail

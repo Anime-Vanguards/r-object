@@ -1508,38 +1508,14 @@ pub(super) fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequ
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "behind near plane".into() });
 					continue;
 				}
-				let distance = camera.eye.distance(tag.head);
-				// (opacity of the name, of the bar alone; whether a part on the camera's line hides the tag)
-				let (name, bar, occludes) = match tag.viewer.as_deref() {
-					// no local player known: the camera stands in for one, a default Humanoid's distances and
-					// NameOcclusion, the bar with the name
-					None => {
-						let name = NameTag::fade(distance, tag.name_distance);
-						let bar = if tag.health.is_some() && NameTag::fade(distance, tag.health_distance) > 0.0 { name } else { 0.0 };
-						(name, bar, matches!(tag.occlusion, crate::scene::guis::Occlusion::All | crate::scene::guis::Occlusion::Subject))
-					}
-					// the client's local character: its own name never shows; the others' distances from its Head
-					// (from the camera without one) to the name's point over theirs, a Viewer's limits its Humanoid's, the bar fading by its own
-					// limit and shown past the name's (fixtures/name-tags.luau "viewer")
-					Some(viewer) => {
-						if tag.model == viewer.model {
-							skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "the local character's own".into() });
-							continue;
-						}
-						let from = viewer.head.unwrap_or(camera.eye).distance(anchor);
-						let (name_limit, health_limit) = if tag.subject { (tag.name_distance, tag.health_distance) } else { (viewer.name_distance, viewer.health_distance) };
-						let bar = if tag.health.is_some() { NameTag::fade(from, health_limit) } else { 0.0 };
-						(NameTag::fade(from, name_limit), bar, viewer.occludes_for(tag.model, tag.occlusion))
+				// (opacity of the name, of the bar alone)
+				let (name, bar) = match tag.shown(camera.eye) {
+					Ok(shown) => shown,
+					Err(reason) => {
+						skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: reason.into() });
+						continue;
 					}
 				};
-				if name <= 0.0 && bar <= 0.0 {
-					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond NameDisplayDistance".into() });
-					continue;
-				}
-				if occludes && tag.hidden(camera.eye) {
-					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "hidden behind a part".into() });
-					continue;
-				}
 				// (by the camera's distance from the point, whatever the local character's)
 				let size = NameTag::size(relative.length());
 				// one image while both show whole; else the name and the bar apart, a fading bar in its two layers

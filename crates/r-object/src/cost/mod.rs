@@ -421,6 +421,8 @@ pub struct Analysis {
 	surface_faces: HashMap<usize, (Vec3, Vec3)>,
 	/// The BillboardGui each billboard item (one a texture run) is of, for the billboards counted once.
 	billboard_guis: HashMap<usize, rbx_dom_weak::types::Ref>,
+	/// The name tags' items (the name's, and apart the health bar's), for what a camera shows of them.
+	name_tags: HashMap<usize, (crate::scene::guis::NameTag, bool)>,
 }
 
 /// An emitter's steady state, and the part following the camera it stands on, if any.
@@ -1029,6 +1031,7 @@ impl Analysis {
 		// of its shape's triangles (v1)
 		let mut billboards: HashMap<rbx_dom_weak::types::Ref, (Vec3, [f32; 4])> = HashMap::new();
 		let mut surfaces: HashMap<rbx_dom_weak::types::Ref, (&crate::scene::guis::SurfaceGui, f32, bool)> = HashMap::new();
+		let mut name_tags = HashMap::new();
 		for gui in &scene.guis {
 			match &gui.kind {
 				crate::scene::guis::GuiKind::Billboard(billboard) => {
@@ -1042,10 +1045,12 @@ impl Analysis {
 					let glyphs = tag.text.chars().filter(|c| !c.is_whitespace()).count() as u32;
 					let bounds = (tag.head - Vec3::ONE, tag.head + Vec3::ONE);
 					let base = ItemBase { bounds, center: tag.head, path: gui.path.clone() };
-					items.push(effect(Kind::NameTag, Pass::Ui, 1, glyphs * 10, base, false, tag.name_distance, false));
+					name_tags.insert(items.len(), (tag.clone(), false));
+					items.push(effect(Kind::NameTag, Pass::Ui, 1, glyphs * 10, base, false, f32::INFINITY, false));
 					if tag.health.is_some() {
 						let base = ItemBase { bounds, center: tag.head, path: gui.path.clone() };
-						items.push(effect(Kind::NameTag, Pass::Ui, 1, 16, base, false, tag.health_distance, false));
+						name_tags.insert(items.len(), (tag.clone(), true));
+						items.push(effect(Kind::NameTag, Pass::Ui, 1, 16, base, false, f32::INFINITY, false));
 					}
 				}
 				_ => {}
@@ -1171,6 +1176,7 @@ impl Analysis {
 			trails: trail_items,
 			surface_faces,
 			billboard_guis,
+			name_tags,
 		}
 	}
 }
@@ -1772,6 +1778,13 @@ impl Analysis {
 			}
 			let distance = item.center.distance(camera.eye);
 			if distance > item.max_distance {
+				culled.distance += 1;
+				continue;
+			}
+			// a name tag shows its name, its bar, both or neither (never the local character's own)
+			if let Some((tag, bar)) = self.name_tags.get(&index)
+				&& !tag.shown(camera.eye).is_ok_and(|(name, health)| (if *bar { health } else { name }) > 0.0)
+			{
 				culled.distance += 1;
 				continue;
 			}
@@ -2606,6 +2619,25 @@ mod tests {
 		model.dom.transfer_within(head, character);
 		let view = view(&analyze(model).0);
 		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 2, triangles: 3 * 10 + 16 });
+	}
+
+	#[test]
+	fn a_recordings_local_character_shows_no_name_tag_of_its_own() {
+		let mut model = ModelBuilder::new("World");
+		let mut rig = |x: f32| {
+			let character = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+			model.child(character, InstanceBuilder::new("Humanoid"));
+			let head = model.part(&PartSpec { name: "Head".into(), cframe: Affine3A::from_translation(Vec3::new(x, 12.0, 16.0)), size: Vec3::ONE, ..Default::default() });
+			model.dom.transfer_within(head, character);
+			character
+		};
+		let local = rig(-4.0);
+		rig(4.0);
+		let root = model.dom.root_ref();
+		let players = model.dom.insert(root, InstanceBuilder::new("Players"));
+		model.dom.insert(players, InstanceBuilder::new("Player").with_property("Character", local));
+		let view = view(&analyze(model).0);
+		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1, triangles: 3 * 10 });
 	}
 
 	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.

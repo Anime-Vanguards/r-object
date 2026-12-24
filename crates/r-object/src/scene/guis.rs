@@ -813,6 +813,38 @@ impl NameTag {
 		parts.iter().position(|&made| made == part).and_then(|at| self.contents.get(size * parts.len() + at))
 	}
 
+	/// Its name's and its health bar's opacity from a camera at `eye`, or why it is not drawn: never the
+	/// local character's own; the others' distances from its Head (from the camera without one) to the
+	/// name's point over theirs, a Viewer's limits its Humanoid's, the bar fading by its own limit and shown
+	/// past the name's (fixtures/name-tags.luau "viewer"). With no local player known, the camera stands
+	/// in for one with a default Humanoid's distances and NameOcclusion, the bar with the name.
+	pub fn shown(&self, eye: Vec3) -> Result<(f32, f32), &'static str> {
+		let (name, bar, occludes) = match self.viewer.as_deref() {
+			None => {
+				let distance = eye.distance(self.head);
+				let name = Self::fade(distance, self.name_distance);
+				let bar = if self.health.is_some() && Self::fade(distance, self.health_distance) > 0.0 { name } else { 0.0 };
+				(name, bar, matches!(self.occlusion, Occlusion::All | Occlusion::Subject))
+			}
+			Some(viewer) => {
+				if self.model == viewer.model {
+					return Err("the local character's own");
+				}
+				let from = viewer.head.unwrap_or(eye).distance(self.head + Vec3::Y * NAME_RISE);
+				let (name_limit, health_limit) = if self.subject { (self.name_distance, self.health_distance) } else { (viewer.name_distance, viewer.health_distance) };
+				let bar = if self.health.is_some() { Self::fade(from, health_limit) } else { 0.0 };
+				(Self::fade(from, name_limit), bar, viewer.occludes_for(self.model, self.occlusion))
+			}
+		};
+		if name <= 0.0 && bar <= 0.0 {
+			return Err("beyond NameDisplayDistance");
+		}
+		if occludes && self.hidden(eye) {
+			return Err("hidden behind a part");
+		}
+		Ok((name, bar))
+	}
+
 	/// Whether a part a ray can hit (not its own model's) stands between `eye` and the head
 	/// (fixtures/name-tags.luau: a board over the line to the head hides the name, one over the name
 	/// alone does not; half transparent it still hides, CanCollide and CanQuery off it does not).
