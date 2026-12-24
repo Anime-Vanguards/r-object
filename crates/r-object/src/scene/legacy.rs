@@ -178,9 +178,8 @@ fn tune(class: &str, mut system: System) -> System {
 	system
 }
 
-/// Fire's systems at Size 5, Heat 9, as a Roblox client draws them (0.747 on its exact frame clock, its
-/// own textures swapped for flat and ring-coded ones so each quad shows whole: notes/render.md "Legacy
-/// effects"): one flame (fire_main.dds) and one spark (fire_sparks_main.dds) a
+/// Fire's systems at Size 5, Heat 9 (notes/render.md "Legacy effects": which of these numbers recording live-1 of
+/// 2026-12-24 confirms): one flame (fire_main.dds) and one spark (fire_sparks_main.dds) a
 /// frame, both blending in the √ space as ParticleEmitters do, the spark after the flame. The flame, of
 /// Color: its texel's stored colour times its alpha gives the light (31.2 (g a)² of Color² at 0 EV for
 /// a white one; the texture's colour is not unpremultiplied), it covers 0.394 a in the √ space
@@ -239,13 +238,14 @@ fn fire_systems() -> Vec<System> {
 const FIRE_SPEED: f32 = 0.0894 * 9.0 + 0.0069 * 25.0;
 const FIRE_RISE: f32 = 0.28 * 9.0 + 0.008 * 25.0;
 
-/// A Fire's speed and rise for its Size and Heat, as shares of the reference's (a Roblox client, single
-/// particles at Size 2, 5 and 10 and Heat 9, 18 and 25: within 5 % of 0.0894 Heat + 0.0069 Size² studs a
-/// second and 0.28 Heat + 0.008 Size² a second²). A negative Heat sends them the other way as fast: "negative values are in the
-/// downward (-Y) direction" (create.roblox.com/docs/reference/engine/classes/Fire#Heat), so Size's share turns with it.
+/// A Fire's speed and rise for its Size and Heat, as shares of the reference's: 0.0894 Heat + 0.0069 Size² studs a
+/// second and 0.28 Heat + 0.008 Size² a second². Heat's share goes down where Heat is negative ("negative values are in the
+/// downward (-Y) direction", create.roblox.com/docs/reference/engine/classes/Fire#Heat), Size's always up: in recording
+/// live-1 of 2026-12-24 (studio-automation, Studio 0.751, 10 or 15 Fires a picture) flames 0.7 to 0.8 s old at Size 2,
+/// 5 and 10 are 1.08, 0.92 and 0.69 studs under the Fire at Heat -9 and 0.02, 0.17 and 0.66 over it at Heat 0. This
+/// gives every flame's height at Heat -9, 0, 9 and 25 within 0.11 studs.
 fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
-	let way = if heat < 0.0 { -1.0 } else { 1.0 };
-	(way * (0.0894 * heat.abs() + 0.0069 * size * size) / FIRE_SPEED, way * (0.28 * heat.abs() + 0.008 * size * size) / FIRE_RISE)
+	((0.0894 * heat + 0.0069 * size * size) / FIRE_SPEED, (0.28 * heat + 0.008 * size * size) / FIRE_RISE)
 }
 
 /// Sparkles' systems (legacy-sparkles-mean): stars thrown outwards from the emitter, mostly across its

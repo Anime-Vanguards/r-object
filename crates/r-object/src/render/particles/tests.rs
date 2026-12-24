@@ -1233,6 +1233,38 @@
 		}
 	}
 
+	/// How far from its Fire a flame is, by Size and Heat, against single flames of recording live-1 of 2026-12-24
+	/// (studio-automation, Studio 0.751; the mean of 10 or 15 Fires, to 0.01 to 0.05 studs). Size's share of the
+	/// speed points up whatever the Heat's.
+	#[test]
+	fn flames_rise_by_size_and_heat_as_recorded() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		// (Size, Heat, the flames' mean age in seconds, studs over the Fire)
+		let recorded = [
+			(2.0f32, -9.0f32, 0.663f32, -1.081f32),
+			(5.0, -9.0, 0.663, -0.916),
+			(10.0, -9.0, 0.805, -0.687),
+			(2.0, 0.0, 0.668, 0.022),
+			(5.0, 0.0, 0.681, 0.169),
+			(10.0, 0.0, 0.699, 0.657),
+			(2.0, 9.0, 0.685, 1.158),
+			(5.0, 9.0, 0.752, 1.512),
+			(10.0, 9.0, 0.763, 2.002),
+			(2.0, 25.0, 0.658, 3.026),
+			(5.0, 25.0, 0.689, 3.446),
+			(10.0, 25.0, 0.679, 3.805),
+		];
+		for (size, heat, age, height) in recorded {
+			let mut model = ModelBuilder::new("Torch");
+			let part = model.part(&PartSpec { name: "Holder".into(), size: Vec3::splat(0.2), ..Default::default() });
+			model.child(part, rbx_dom_weak::InstanceBuilder::new("Fire").with_property("Size", size).with_property("Heat", heat));
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let flame = scene.particles.iter().find(|emitter| emitter.path.ends_with("#flame")).unwrap();
+			let risen = flame.speed.0 * age + flame.acceleration.y * age * age / 2.0;
+			assert!((risen - height).abs() < 0.12, "Size {size}, Heat {heat}: {risen} studs up after {age} s, {height} recorded");
+		}
+	}
+
 	/// A legacy Fire's flames and sparks, as a Roblox client draws them (scene::legacy): a flame's size follows
 	/// its age whatever its life (0.645 Size across at birth less 0.46 Size a second), its sparks leave
 	/// slower and rise faster against a drag; the flame blends in the √ space, the sparks add, their texel's
