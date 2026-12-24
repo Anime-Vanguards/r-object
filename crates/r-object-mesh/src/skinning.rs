@@ -13,6 +13,15 @@ pub(crate) const SUBSET_SIZE: usize = 72;
 const MAX_SUBSET_BONES: usize = 26;
 const NO_BONE: u16 = 0xFFFF;
 
+pub(crate) struct NameLimits {
+	pub(crate) per_name: usize,
+	pub(crate) total: usize,
+}
+
+// Allow labels thousands of bytes long and 256 bytes per bone even for a full u16 rig,
+// while bounding the copies made by repeated or overlapping offsets.
+pub(crate) const NAME_LIMITS: NameLimits = NameLimits { per_name: 4096, total: 16 * 1024 * 1024 };
+
 /// Raw skinning sections of a file.
 pub(crate) struct RawSkinning<'a> {
 	/// `vertex_count * 8` bytes, or empty when the file stores none.
@@ -25,12 +34,17 @@ pub(crate) struct RawSkinning<'a> {
 }
 
 /// Builds [`Skinning`]; `None` when the file has no bones.
-pub(crate) fn build(raw: RawSkinning<'_>, vertex_count: usize) -> Result<Option<Skinning>, MeshError> {
+pub(crate) fn build(
+	raw: RawSkinning<'_>,
+	vertex_count: usize,
+	limits: NameLimits,
+) -> Result<Option<Skinning>, MeshError> {
 	let bone_count = raw.bones.len() / BONE_SIZE;
 	if bone_count == 0 {
 		return Ok(None);
 	}
 
+	let mut remaining = limits.total;
 	let mut bones = Vec::with_capacity(bone_count);
 	for record in raw.bones.chunks_exact(BONE_SIZE) {
 		let name_offset = le_u32(record, 0) as usize;
@@ -41,7 +55,7 @@ pub(crate) fn build(raw: RawSkinning<'_>, vertex_count: usize) -> Result<Option<
 			*values = le_vec3(record, 12 + row * 12);
 		}
 		bones.push(Bone {
-			name: bone_name(raw.names, name_offset)?,
+			name: bone_name(raw.names, name_offset, &limits, &mut remaining)?,
 			parent: (parent != NO_BONE).then_some(parent),
 			lod_parent: (lod_parent != NO_BONE).then_some(lod_parent),
 			culling: le_f32(record, 8),
@@ -146,13 +160,39 @@ fn resolve_vertex(
 }
 
 /// Reads the NUL-terminated (UTF-8) name starting at `offset` in the name table.
-fn bone_name(names: &[u8], offset: usize) -> Result<String, MeshError> {
+fn bone_name(names: &[u8], offset: usize, limits: &NameLimits, remaining: &mut usize) -> Result<String, MeshError> {
 	let Some(tail) = names.get(offset..) else {
 		return Err(MeshError::Invalid(format!(
 			"bone name offset {offset} beyond the {}-byte name table",
 			names.len()
 		)));
 	};
-	let end = tail.iter().position(|&byte| byte == 0).unwrap_or(tail.len());
-	Ok(String::from_utf8_lossy(&tail[..end]).into_owned())
+	let limit = limits.per_name.min(*remaining);
+	let end = tail.iter().take(limit.saturating_add(1)).position(|&byte| byte == 0).unwrap_or(tail.len());
+	let too_long = || {
+		if limit == limits.per_name {
+			MeshError::Invalid(format!("bone name at offset {offset} exceeds {limit} bytes"))
+		} else {
+			MeshError::Invalid(format!("bone names exceed {} bytes", limits.total))
+		}
+	};
+	if end > limit {
+		return Err(too_long());
+	}
+
+	let bytes = &tail[..end];
+	let size = bytes.utf8_chunks().try_fold(0usize, |size, chunk| {
+		let replacement = if chunk.invalid().is_empty() { 0 } else { char::REPLACEMENT_CHARACTER.len_utf8() };
+		size.checked_add(chunk.valid().len())?.checked_add(replacement)
+	});
+	let size = size.filter(|&size| size <= limit).ok_or_else(too_long)?;
+	*remaining -= size;
+	let mut name = String::with_capacity(size);
+	for chunk in bytes.utf8_chunks() {
+		name.push_str(chunk.valid());
+		if !chunk.invalid().is_empty() {
+			name.push(char::REPLACEMENT_CHARACTER);
+		}
+	}
+	Ok(name)
 }
