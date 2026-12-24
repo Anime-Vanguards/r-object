@@ -559,12 +559,20 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 /// Triangles a Decal or Texture on a face of a part draws: a MeshPart uses dominant box-face
 /// assignment (d1: 100 meshes with a Top decal, 39 triangles each of 238; exact for uniformly scaled
 /// MeshParts); Unions and SpecialMesh FileMeshes keep the positive-component rule because the renderer
-/// uses non-dominant rules for them and no Studio count is recorded; plain primitives draw 2.
+/// uses non-dominant rules for them and no Studio count is recorded. A Head SpecialMesh draws its whole
+/// mesh again (846), a ball or sphere mesh one of its six patches (72), a cylinder's end caps 24 and its
+/// side faces 12; blocks, wedges and corner wedges 2 (Studio 0.751 Scene Analysis, one Decal at a time).
 fn decal_triangles(part: &Part, face: u32, meshes: &Meshes) -> u32 {
 	match &part.geometry {
 		Geometry::MeshPart { .. } => meshes.of(&part.geometry).map(|stats| stats.facing[face.min(5) as usize]).unwrap_or(2),
 		Geometry::Union { .. } | Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. } => {
 			meshes.of(&part.geometry).map(|stats| stats.facing_positive[face.min(5) as usize]).unwrap_or(2)
+		}
+		Geometry::Special { mesh_type: mesh_type::HEAD, .. } => 846,
+		Geometry::Ball | Geometry::Special { mesh_type: mesh_type::SPHERE, .. } => 72,
+		// faces are NormalId values: 0 Right and 3 Left are a cylinder's end caps
+		Geometry::Cylinder | Geometry::Special { mesh_type: mesh_type::CYLINDER | mesh_type::CYLINDER_MESH, .. } => {
+			if face == 0 || face == 3 { 24 } else { 12 }
 		}
 		_ => 2,
 	}
@@ -2470,6 +2478,30 @@ mod tests {
 		model.part(&PartSpec { class: "WedgePart", size: Vec3::splat(3.0), ..Default::default() });
 		// Block, Ball, Cylinder, Wedge
 		assert_eq!(opaque(&view(&analyze(model).0)), Count { draws: 4, triangles: 20 * 12 + 10 * 432 + 10 * 96 + 10 });
+	}
+
+	#[test]
+	fn decals_on_balls_cylinders_and_heads_draw_their_shape() {
+		// Studio 0.751 Scene Analysis, one Decal at a time: a block's face 2 triangles, a ball's one of its six
+		// patches, a cylinder's end cap 24 and its side 12, a Head SpecialMesh's its whole mesh, even on an
+		// invisible head.
+		let count = |shape: Option<u32>, head: bool, transparency: f32, face: Option<u32>| {
+			let mut model = ModelBuilder::new("Decal");
+			let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), shape, transparency, ..Default::default() });
+			if head {
+				model.child(part, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type::HEAD)));
+			}
+			if let Some(face) = face {
+				model.child(part, InstanceBuilder::new("Decal").with_property("Texture", "rbxasset://textures/face.png").with_property("Face", Enum::from_u32(face)));
+			}
+			opaque(&view(&analyze(model).0))
+		};
+		// (PartType: 0 ball, 1 block, 2 cylinder; NormalId: 1 top, 3 left, 5 front)
+		for (shape, head, face, triangles) in [(Some(1), false, 5, 2), (Some(0), false, 5, 72), (Some(2), false, 3, 24), (Some(2), false, 1, 12), (None, true, 5, 846)] {
+			let (bare, faced) = (count(shape, head, 0.0, None), count(shape, head, 0.0, Some(face)));
+			assert_eq!((faced.draws - bare.draws, faced.triangles - bare.triangles), (1, triangles), "shape {shape:?} head {head} face {face}");
+		}
+		assert_eq!(count(None, true, 1.0, Some(5)), Count { draws: 1, triangles: 846 });
 	}
 
 	#[test]
