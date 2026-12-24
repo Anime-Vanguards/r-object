@@ -425,7 +425,8 @@ impl NormalChain {
 enum Colour {
 	/// An image file's (`r_object_image::generate_mips_client`)
 	ImageFile,
-	/// A downloaded asset's: a box in linear light, stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
+	/// A downloaded asset's: each level the 1-3-3-1 average of the one before in linear light, as a client's pictures show it
+	/// (notes/materials.md "Sharpness and relief"), stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
 	/// colour up to 2 levels of 255 off)
 	Asset,
 }
@@ -506,7 +507,7 @@ impl super::Renderer {
 		match usage {
 			TextureUse::Color => match colour {
 				Colour::ImageFile => Plan::Client,
-				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc7)),
+				Colour::Asset => Plan::Chain(MipFilter::Triangle, MipSpace::Linear, compressed(PixelFormat::Bc7)),
 			},
 			TextureUse::Normal => Plan::Normal(bc),
 			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),
@@ -640,6 +641,29 @@ mod tests {
 			let red: Vec<f32> = rgba.levels[level].chunks_exact(4).map(|texel| texel[0] as f32).collect();
 			let mean = red.iter().sum::<f32>() / red.len() as f32;
 			assert!((mean - 127.5).abs() < 3.0, "level {level}: red {mean}");
+		}
+		drop(renderer);
+	}
+
+	/// Each smaller level of a downloaded colour map averages four texels of the one before each way, 1-3-3-1, in linear light: one white
+	/// texel on black shows in four texels of the next level, 9, 3, 3 and 1 parts of 64 (a 2 x 2 average gives one texel its 16). That
+	/// is how the 64 x 64 level of a 1024 map a client shows comes out of the map: fitted freely on a slab that repeats it 1,600 times, the
+	/// average falls off as 0.38, 0.30, 0.20, 0.08, 0.02 in steps of four texels from its middle, for 0.37, 0.30, 0.19, 0.10, 0.04 by
+	/// 1-3-3-1 and 0.5, 0.5, 0 by the 2 x 2 average.
+	/// Source: studio-automation sim-84ee404, organic-slab of 2026-12-24 16:32 UTC (reg4)
+	#[test]
+	fn a_downloaded_colour_maps_levels_spread_as_a_clients() {
+		let uri = "rbxassetid://7373737";
+		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| if index == 6 * 16 + 6 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+		let (_state, renderer) = seeded("colour-levels", uri, &rgba);
+		// uncompressed, to read the average itself
+		let image = renderer.texture_image(&raw_key(uri), TextureUse::Color).expect("the upload").into_image();
+		let linear = |x: usize, y: usize| {
+			let stored = image.levels[1][(y * 8 + x) * 4] as f32 / 255.0;
+			if stored <= 0.04045 { stored / 12.92 } else { ((stored + 0.055) / 1.055).powf(2.4) }
+		};
+		for (x, y, parts) in [(3, 3, 9.0), (2, 3, 3.0), (3, 2, 3.0), (2, 2, 1.0), (4, 3, 0.0), (1, 3, 0.0)] {
+			assert!((linear(x, y) * 64.0 - parts).abs() < 0.1, "texel {x}, {y}: {} parts of 64, not {parts}", linear(x, y) * 64.0);
 		}
 		drop(renderer);
 	}
