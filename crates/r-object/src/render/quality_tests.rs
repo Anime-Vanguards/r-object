@@ -179,8 +179,9 @@ fn ambient_occlusion_starts_at_level_20() {
 /// with that block across the cell's edge. Half as lit at EnvironmentDiffuseScale 0.5, not at all at 1 (the sky black:
 /// its own light nothing). In the client (views backs-*): 153 of 255 at level 4, 0 at 21; at 7 153 alone in its cell, 0 with
 /// the block 13 studs from the camera in it, 153 with the block across the cell's edge; at 4 101 at EnvironmentDiffuseScale
-/// 0.5 and 0 at 1. Not measured: its views under Soft with PrioritizeLightingQuality false are not recorded yet (a script at
-/// identity 2 can't set either: they come from a place file).
+/// 0.5 and 0 at 1. Under Soft with PrioritizeLightingQuality false, with the block 13 studs from the camera, 153 at levels 14
+/// and 21, as at level 4 (views backs-near-soft-false-*, in a place file that holds both settings, since a script at identity 2
+/// can set neither; automation/rules/quality-soft-false, 2026-12-21, two takes the same at every pixel).
 #[test]
 fn faces_turned_from_the_sun_take_its_back_light_past_the_level_radius() {
 	let views = Views::new();

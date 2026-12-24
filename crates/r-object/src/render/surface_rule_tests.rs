@@ -280,8 +280,10 @@ fn a_mirror_image_takes_the_ambient_occlusion() {
 
 /// A MaterialVariant shades as its maps make it, not as its base material: a Roblox client 0.747 draws a cube of a
 /// variant on Metal exactly as one on Plastic, Wood, Brick, Concrete or Fabric, maps or none (the scene board's
-/// material-variants, under the sun and the sky). Before, r-object drew the Metal variant as metal. Not measured: its views
-/// in a place holding the variants are not recorded yet (a script at identity 2 can't make a MaterialVariant).
+/// material-variants, under the sun and the sky). Before, r-object drew the Metal variant as metal. The client's
+/// views of this cube with a variant without maps on Plastic, Metal and Wood are the same at every pixel (views variant-*, in a
+/// place file that holds the variants, since a script at identity 2 can't make one; automation/rules/variants, 2026-12-21, two
+/// takes the same at every pixel).
 #[test]
 fn a_material_variant_shades_alike_on_every_base_material() {
 	let rules = Rules::new("variant-base");
