@@ -51,6 +51,17 @@ fn point(at: vec2<f32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
 	return (ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0)) * depth;
 }
 
+// The planes of the depth the occlusion works on (studs): the documented Camera.NearPlaneZ, and the far one
+const NEAR_PLANE: f32 = 0.1;
+const FAR_PLANE: f32 = 100000.0;
+
+// An inverse view depth as the occlusion's passes hold it: the reversed depth between those planes cut to a 16-bit float's 10
+// bits, 0.05 studs apart at 50 studs and 0.35 at 540 (the stripes on the far floor of the scene board's camera/fov-1).
+fn held(inverse: f32) -> f32 {
+	let reversed = NEAR_PLANE * inverse - NEAR_PLANE / FAR_PLANE;
+	return (bitcast<f32>(bitcast<u32>(reversed) & 0xffffe000u) + NEAR_PLANE / FAR_PLANE) / NEAR_PLANE;
+}
+
 // The half-resolution depth and normal: the farthest of a half-resolution pixel's 2 x 2 pixels, with its normal
 struct AoHalf {
 	@location(0) depth: vec4<f32>,
@@ -102,14 +113,17 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 		let depth = view_depth(farthest);
 		let p = point(vec2<f32>(chosen) + 0.5, vec2<f32>(size), depth);
 		let n = cross(along(chosen, vec2<i32>(1, 0), size, p), along(chosen, vec2<i32>(0, -1), size, p));
-		output.depth.x = 1.0 / depth;
+		output.depth.x = held(1.0 / depth);
 		output.normal = vec4<f32>(n / max(length(n), 1e-20), 1.0);
 	}
 	return output;
 }
 
-// Roblox's results show 8-bit steps, cut and not rounded by each pass: a halo too faint for one step still leaves three, out to
-// the disk's edge.
+// Results are held in 8-bit steps: a pixel's own is rounded to the nearest, so the last traces of a halo go.
+fn nearest_step(a: f32) -> f32 {
+	return floor(a * 255.0 + 0.5) / 255.0;
+}
+// What a pixel shows is cut and not rounded.
 fn cut(a: f32) -> f32 {
 	return floor(a * 255.0 + 0.001) / 255.0;
 }
@@ -173,7 +187,7 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		}
 	}
 	let a = max(0.0, 1.0 - ao.up.w * sum / f32(turns * SAMPLES));
-	return vec4<f32>(cut(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
+	return vec4<f32>(nearest_step(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
 }
 
 // The half-resolution results blurred over the 5 x 5 round each, weighted 1 2 2 2 1 each way: along the rows, then the rows'
@@ -222,7 +236,7 @@ fn fs_ao_up(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (surface <= 0.0) {
 		return vec4<f32>(1.0);
 	}
-	let depth = view_depth(surface);
+	let depth = 1.0 / held(1.0 / view_depth(surface));
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
 	let texel = pixel / 2;
 	let side = (pixel & vec2<i32>(1)) * 2 - 1;
