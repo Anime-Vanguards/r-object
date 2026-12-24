@@ -10,12 +10,15 @@
 @group(0) @binding(15) var light_grid: texture_3d<f32>;
 
 // A cascade's blurred moments at `uv` (0..1 over its square), bilinear between its texels: those the
-// atlas holds (`rect`, frame.shadow_rects), the others as the nearest of them
+// atlas holds (`rect`, frame.shadow_rects), the others as the nearest of them. Blended as the client's card does it: how far the point is between two texels
+// goes to the nearest 1/256, the product of the two shares too, and the result to the nearest 16-bit float. (A card's own filter would do it, but
+// cards differ, and this atlas holds only some of a map's texels.)
 fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 	let side = region.y;
 	let position = uv * side - 0.5;
 	let base = floor(position);
-	let f = position - base;
+	let f = floor((position - base) * 256.0 + 0.5) / 256.0;
+	let both = floor(f.x * f.y * 256.0 + 0.5) / 256.0;
 	let low = vec2<i32>(rect.xy);
 	let high = vec2<i32>(rect.zw);
 	let column = i32(region.x);
@@ -23,9 +26,10 @@ fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, uv: vec2<f32>) -> vec4<f32
 	let x1 = clamp(i32(base.x) + 1, low.x, high.x) + column;
 	let y0 = clamp(i32(base.y), low.y, high.y) - low.y;
 	let y1 = clamp(i32(base.y) + 1, low.y, high.y) - low.y;
-	let top = mix(textureLoad(sun_moments, vec2<i32>(x0, y0), 0), textureLoad(sun_moments, vec2<i32>(x1, y0), 0), f.x);
-	let bottom = mix(textureLoad(sun_moments, vec2<i32>(x0, y1), 0), textureLoad(sun_moments, vec2<i32>(x1, y1), 0), f.x);
-	return mix(top, bottom, f.y);
+	let moments = (1.0 - f.x - f.y + both) * textureLoad(sun_moments, vec2<i32>(x0, y0), 0) + (f.x - both) * textureLoad(sun_moments, vec2<i32>(x1, y0), 0)
+		+ (f.y - both) * textureLoad(sun_moments, vec2<i32>(x0, y1), 0) + both * textureLoad(sun_moments, vec2<i32>(x1, y1), 0);
+	let near = bitcast<vec4<f32>>((bitcast<vec4<u32>>(moments) + vec4<u32>(0x1000u)) & vec4<u32>(0xffffe000u));
+	return select(near, round(moments * 16777216.0) / 16777216.0, abs(moments) < vec4<f32>(6.103515625e-5));
 }
 
 // Chebyshev's bound on the lit share of a receiver at warped depth `depth` behind the moments (mean,

@@ -339,7 +339,7 @@ mod sun_shadow_tests {
 		let sun = environment::sun_direction(16.2, 38.0);
 		let (width, height) = atlas(0.0, -sun, sun);
 		assert_eq!((width, height), (4352, 2048));
-		assert!(u64::from(width) * u64::from(height) * 16 <= 144 << 20);
+		assert!(u64::from(width) * u64::from(height) * 8 <= 144 << 20);
 	}
 
 	/// Even a part in the sun's column cannot stretch its depth range past where a shadow reaches the floor.

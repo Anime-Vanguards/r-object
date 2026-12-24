@@ -9,8 +9,9 @@ use super::geometry::Vertex;
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad
-pub const SUN_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// The sun's blurred shadow moments (shadow_blur.wgsl), read with textureLoad. 16-bit floats, as the client's: their last bits are the fine grain in
+/// its shadows' edges (render::SUN_WARP)
+pub const SUN_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Point and spot lights' shadow moments (shadow_blur.wgsl `fs_point_shadow_cols`): E[w], E[w²]
 pub const POINT_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

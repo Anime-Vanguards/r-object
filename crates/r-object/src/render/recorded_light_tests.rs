@@ -1032,3 +1032,48 @@ fn shadow_softness_widens_each_maps_edges_as_recorded() {
 	}
 	assert!(found.iter().all(|&(_, _, ours, recorded)| (ours - recorded).abs() <= 0.15), "edges' widths in texels (the map, ShadowSoftness, ours, the recorded): {found:.2?}");
 }
+
+/// The client keeps the sun's moments in 16-bit floats and cuts off what lies past their last bit (shadow_blur.wgsl `stored_moments`), which leaves a
+/// fine grain in its shadows' edges, a level or a few from texel to texel. r-object draws that grain where the client does: (x, y, level) are 48 of
+/// the 2880 x 1620 pixels of studio-automation 3d-light/lane-sun-map-1-s020, drawn at random from those in these eight poles' shadows that the last bits move
+/// by 2 to 9 levels, 40 or brighter and none within half a stud of another. Two thirds come out within 1.5 levels. Without the cut-off half of them are 2.8 off or
+/// more. The rest are where one last bit, which the depths' own rounding decides, is worth several levels.
+#[test]
+fn shadow_edges_have_the_grain_of_the_clients_16_bit_moments() {
+	const POLES: [([f32; 2], [f32; 2]); 8] = [
+		([-2.941, 0.397], [0.27, 0.687]),
+		([-3.242, -0.755], [0.499, 0.671]),
+		([3.505, -0.667], [0.311, 0.468]),
+		([3.648, 0.648], [0.45, 0.866]),
+		([3.417, -1.746], [0.346, 0.35]),
+		([-3.319, 1.926], [0.521, 0.496]),
+		([3.445, 2.188], [0.463, 0.608]),
+		([-3.279, -2.448], [0.392, 0.316]),
+	];
+	const PIXELS: [(usize, usize, f32); 48] = [
+		(1203, 445, 64.0), (1769, 451, 87.0), (1602, 477, 100.0), (1398, 480, 50.0), (1296, 491, 131.0), (1510, 496, 99.0), (1206, 510, 58.0), (1764, 546, 68.0),
+		(1625, 564, 74.0), (1309, 565, 119.0), (1388, 585, 56.0), (1464, 590, 68.0), (1556, 613, 47.0), (1233, 614, 54.0), (1766, 630, 106.0), (1400, 654, 68.0),
+		(1481, 657, 49.0), (1664, 659, 104.0), (1315, 660, 71.0), (1561, 693, 93.0), (1776, 717, 126.0), (1401, 738, 116.0), (1533, 765, 101.0), (1816, 792, 96.0),
+		(1351, 814, 48.0), (1688, 821, 45.0), (1293, 1235, 136.0), (1421, 1264, 131.0), (1611, 1291, 134.0), (1244, 1300, 124.0), (1440, 1350, 80.0), (1604, 1368, 104.0),
+		(1173, 1386, 41.0), (1532, 1387, 91.0), (1724, 1387, 88.0), (1261, 1388, 103.0), (1347, 1413, 64.0), (1458, 1427, 64.0), (1605, 1445, 46.0), (1713, 1471, 44.0),
+		(1273, 1476, 66.0), (1351, 1490, 103.0), (1168, 1494, 120.0), (1580, 1529, 60.0), (1742, 1534, 41.0), (1491, 1541, 62.0), (1206, 1558, 76.0), (1379, 1588, 99.0),
+	];
+	let mut model = ModelBuilder::new("Recorded");
+	model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::Y * -0.5), size: Vec3::new(80.0, 1.0, 80.0), color: [180; 3], material: 272, ..Default::default() });
+	for ([x, z], [deep, wide]) in POLES {
+		model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, 1.125, z)), size: Vec3::new(deep, 2.25, wide), color: [180; 3], material: 272, ..Default::default() });
+	}
+	let root = model.dom.root_ref();
+	let sun: [(&str, Variant); 5] = [("Brightness", 3.0f32.into()), ("GeographicLatitude", 38.0f32.into()), ("GlobalShadows", true.into()), ("ClockTime", 16.5f32.into()), ("ShadowSoftness", 0.2f32.into())];
+	model.child(root, lighting(&sun, vec![]));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	let view = ViewRequest { width: 2880, height: 1620, camera: CameraSpec::LookAt { eye: [0.01, 14.0, 0.0], target: [0.0; 3], fov: 50.0 }, quality: Some(21), ..Default::default() };
+	let views = Views::new();
+	let one = one_at_a_time();
+	let pixels = views.draw(&scene, &view);
+	drop(one);
+	let off: Vec<f32> = PIXELS.iter().map(|&(x, y, level)| pixels[y * 2880 + x].iter().take(3).sum::<f32>() / 3.0 - level).collect();
+	let mut sorted: Vec<f32> = off.iter().map(|off| off.abs()).collect();
+	sorted.sort_by(f32::total_cmp);
+	assert!(sorted[23] <= 1.2 && sorted[31] <= 1.6, "levels off the recorded ones, sorted: {sorted:.1?}; by pixel: {off:.1?}");
+}

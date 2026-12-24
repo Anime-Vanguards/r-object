@@ -1191,7 +1191,7 @@ impl SunCascade {
 /// these (shadow.wgsl `sun_moments_at` reads that one): no caster is in the blur's taps of them, or of
 /// their rows', so they would hold the blur of an empty depth map, as these texels' outermost do (they are
 /// one texel further from the casters than the taps reach). An object in a cascade 400 studs wide took its
-/// whole 1280 x 1280 texels of 16 bytes, blurred twice: with the other three 84 MB of atlas, 26 MB of rows
+/// whole 1280 x 1280 texels (of 16 bytes then), blurred twice: with the other three 84 MB of atlas, 26 MB of rows
 /// and 4.5 million texels blurred for the few thousand its shadow covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SunPlace {
@@ -4540,9 +4540,9 @@ impl Renderer {
 				shadow_finish_join,
 				two_samples,
 				preparations: prepared::Preparations::new(cache_budget("PREPARED", 256)),
-				// a view's sun atlas is at most 136 MiB (4352 x 2048 moments of four floats): a cascade's sphere covers three quarters
+				// a view's sun atlas is at most 68 MiB (4352 x 2048 moments of four 16-bit floats): a cascade's sphere covers three quarters
 				// of its map's side, so of the four maps' 5,376 columns a surface reads at most 448 + 832 + 1024 + 1984
-				// (SunCascade::read_texels), and 1984 rows. Under 144 MiB a still camera's frames draw the sun's shadows once (with less
+				// (SunCascade::read_texels), and 1984 rows. In 144 MiB a still camera's frames draw the sun's shadows once (with less
 				// room than one atlas none is ever kept)
 				shadows: shadow_reuse::Shadows::new(cache_budget("SHADOW", 144)),
 				nv12: std::sync::OnceLock::new(),
@@ -4963,7 +4963,8 @@ impl Renderer {
 	/// (that place's: a 4096 x 1280 sun atlas, a 1280² light's map, a 512² cube of 48 layers): this gave
 	/// 284, 374, 920 and 2534 MB for them, over each. 192 MB more since the sun's last map has 2,560 texels a side, worked out and
 	/// not measured: the atlas (up to 4352 x 2048), the rows and the depth passes take up to 114 MB more than with 1,280, and up to
-	/// 183 where the GPU culls the casters, whose depth passes are layers of one texture and whose rows lie side by side.
+	/// 183 where the GPU culls the casters, whose depth passes are layers of one texture and whose rows lie side by side. (That was with 16 bytes
+	/// a texel in the atlas and the rows; they have 8 now, and the room is left as it was.)
 	pub fn target_sets(&self, views: &[ViewRequest]) -> Vec<crate::budget::TargetSet> {
 		let (hdr, depth) = (pipelines::HDR_FORMAT.block_copy_size(None).unwrap_or(8) as u64, 4u64);
 		let mut sets: Vec<crate::budget::TargetSet> = Vec::new();

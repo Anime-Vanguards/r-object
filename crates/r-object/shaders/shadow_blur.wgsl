@@ -34,6 +34,27 @@ fn warped_moments(depth: f32) -> vec4<f32> {
 	return vec4<f32>(positive, positive * positive, negative, negative * negative);
 }
 
+// `moments` as a 16-bit float holds them, what lies past its last bit cut off: the client's card stores each of the blur's two passes so, and the
+// grain that leaves in a shadow's edge is in the client's pictures (render::SUN_WARP). Cut here, so that a card that rounds what it stores draws the same.
+// SUN_MOMENTS_SLACK keeps 32-bit rounding in the blur's sums from taking a whole last bit off a value that all its texels share.
+const SUN_MOMENTS_SLACK: f32 = 1.5e-6;
+fn stored_moments(moments: vec4<f32>) -> vec4<f32> {
+	let value = moments * (1.0 + SUN_MOMENTS_SLACK);
+	let cut = bitcast<vec4<f32>>(bitcast<vec4<u32>>(value) & vec4<u32>(0xffffe000u));
+	// (below 2^-14 its steps are 2^-24 each)
+	return select(cut, trunc(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
+}
+
+// Two texels of a column beside each other, `one` of weight `first` and `two`, further from the middle, of `second`: the client's card reads both in one
+// step of its filter, which takes the place between them to the nearest 1/256 and gives the nearest 16-bit float (shadow.wgsl's lookup rounds the same).
+// In a close-up of a shadow's edge (studio-automation 3d-light/lane-grain-b) 5 of 260 stored numbers come out a last bit wrong so, 22 with the texels read one by one.
+fn column_pair(one: vec4<f32>, two: vec4<f32>, first: f32, second: f32) -> vec4<f32> {
+	let part = floor(second / (first + second) * 256.0 + 0.5) / 256.0;
+	let value = one * (1.0 - part) + two * part;
+	let near = bitcast<vec4<f32>>((bitcast<vec4<u32>>(value) + vec4<u32>(0x1000u)) & vec4<u32>(0xffffe000u));
+	return (first + second) * select(near, round(value * 16777216.0) / 16777216.0, abs(value) < vec4<f32>(6.103515625e-5));
+}
+
 // `axis` 0 along the rows, 1 along the columns
 fn blur_weight(offset: i32, axis: i32) -> f32 {
 	let distance = abs(offset);
@@ -53,7 +74,7 @@ fn fs_sun_moments(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		sum += weight * warped_moments(depth);
 		weights += weight;
 	}
-	return sum / weights;
+	return stored_moments(sum / weights);
 }
 
 @fragment
@@ -70,7 +91,7 @@ fn fs_sun_moments_array(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		sum += weight * warped_moments(depth);
 		weights += weight;
 	}
-	return sum / weights;
+	return stored_moments(sum / weights);
 }
 
 @fragment
@@ -80,14 +101,22 @@ fn fs_sun_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let rows = vec2<i32>(blur.region.zw);
 	let last = i32(blur.region.x) - 1;
 	let taps = i32(blur.params.y);
-	var sum = vec4<f32>(0.0);
-	var weights = 0.0;
-	for (var offset = -taps; offset <= taps; offset++) {
-		let weight = blur_weight(offset, 1);
-		sum += weight * textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + offset, 0, last)) - rows, 0);
-		weights += weight;
+	var weights = blur_weight(0, 1);
+	var sum = weights * textureLoad(sun_rows, texel - rows, 0);
+	for (var offset = 1; offset <= taps; offset += 2) {
+		let first = blur_weight(offset, 1);
+		let second = blur_weight(offset + 1, 1);
+		if (first <= 0.0) {
+			break;
+		}
+		for (var side = -1; side <= 1; side += 2) {
+			let one = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + side * offset, 0, last)) - rows, 0);
+			let two = textureLoad(sun_rows, vec2<i32>(texel.x, clamp(texel.y + side * (offset + 1), 0, last)) - rows, 0);
+			sum += column_pair(one, two, first, second);
+		}
+		weights += 2.0 * (first + second);
 	}
-	return sum / weights;
+	return stored_moments(sum / weights);
 }
 
 // The local lights' shadow moments (lights.wgsl `point_light_shadow`): a Roblox client's shadow of a light is a variance shadow map of the negatively warped depth, w = -e^(-c z), z the face's planar
