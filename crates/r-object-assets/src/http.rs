@@ -843,7 +843,8 @@ mod tests {
 				let Ok(mut stream) = stream else { continue };
 				accepts_srv.fetch_add(1, Ordering::SeqCst);
 				std::thread::spawn(move || {
-					let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+					// (no limit on the wait for the next request: on a machine that took longer than one between the
+					// waves, wave 2 had to open new sockets. The client closes them as it goes.)
 					let mut buf = [0u8; 4096];
 					let mut pending = Vec::new();
 					loop {
