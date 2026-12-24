@@ -15841,6 +15841,37 @@ mod coplanar_tests {
 	use super::*;
 	use crate::render::fixture_state::FixtureState;
 
+	/// In audit-materials the underside of a ForceField shows where it touches the floor.
+	/// Look square on at the same contact, against a black wall.
+	#[test]
+	fn a_forcefield_keeps_its_far_face_on_a_depth_tie_only() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let studio = super::documented_tests::Studio::without_an_install("forcefield-tie");
+		let shown = |distance: f32, gap: f32| {
+			let slab = |z: f32, material, shade| PartSpec { cframe: Affine3A::from_translation(Vec3::Z * z), size: Vec3::new(40.0, 40.0, 1.0), material, color: [shade; 3], cast_shadow: false, ..Default::default() };
+			let mut model = ModelBuilder::new("Contact");
+			model.part(&slab(distance + gap + 0.5, 288, 0));
+			model.part(&slab(distance - 0.5, crate::cost::FORCEFIELD, 128));
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, distance], fov: 4.0 };
+			let request = ViewRequest { width: 32, height: 32, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+			let (images, _) = studio.renderer.render(&scene, &[request]).unwrap();
+			images[0].rgba[(16 * 32 + 16) * 4]
+		};
+		// Two floats either side of the common plane stand in for the two triangles rounding apart.
+		let distance = 48.0f32;
+		let shift = 2.0 * (distance.next_up() - distance);
+		let flush = shown(distance, 0.0);
+		assert!(flush > 100, "missing contact glow: {flush}");
+		assert_eq!(shown(distance, -shift), flush);
+		assert_eq!(shown(distance, shift), flush);
+		// A nearer wall hides the far face even at a distance. In front of the near face
+		// even the two steps suffice: nothing should shine through the wall.
+		assert!(shown(distance, -0.0005) < 10);
+		assert!(shown(480.0, -0.00015) < 10);
+		assert_eq!(shown(distance, -1.0 - shift), 0);
+	}
+
 	/// Where two opaque faces share a plane, the part in the world cell further along +X shows, whichever was made first;
 	/// within one cell the part made last (prepared::draw_order: a Roblox client's choice in the board's coplanar order-*
 	/// pairs, the panels at -1 and +1 either side of the cell edge at 0, those at +5 and +7 and at -21 and -19 inside one);

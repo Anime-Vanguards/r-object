@@ -250,7 +250,18 @@ fn vertex_output(input: VertexInput, instance_index: u32) -> VertexOutput {
 
 @vertex
 fn vs_main(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
-	return vertex_output(input, instance_index);
+	var output = vertex_output(input, instance_index);
+	// The underside of a ForceField resting on a floor shows through the field (audit-materials).
+	// It draws after the floor and wins equal depth, but the two triangles can round apart on Metal.
+	// Allow four f32 epsilons of view depth on the far face, at most 0.00003 studs.
+	// Clip w is view depth: take only the normal's share along it so the allowance
+	// vanishes edge on. Reversed Z puts the nearer face at the greater depth.
+	if (instances[instance_index].flags.x == SHADING_FORCEFIELD && dot(output.world_normal, output.world_position - frame.camera_position.xyz) > 0.0) {
+		let tie = min(4.0 / 8388608.0, 0.00003 / max(output.clip.w, 1.0));
+		let facing = (frame.view_proj * vec4<f32>(output.world_normal, 0.0)).w;
+		output.clip.z += output.clip.z * tie * max(facing, 0.0);
+	}
+	return output;
 }
 
 @vertex
