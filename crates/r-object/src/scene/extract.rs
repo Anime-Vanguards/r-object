@@ -1212,38 +1212,62 @@ pub(super) fn material_variant_name(instance: &Instance) -> String {
 	["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default()
 }
 
-/// A part of the world that the scene leaves out, as nothing of it shows ([`undrawn_parts`]).
+/// What the scene leaves out of the world, as nothing of it shows, and Roblox keeps or even draws ([`undrawn`]).
+#[derive(Default)]
 pub(crate) struct Undrawn {
-	pub cframe: Affine3A,
-	pub size: Vec3,
-	/// The part as the scene would hold it, when it holds a Decal or Texture with nothing to show ([`blank_decals`]).
-	pub blank: Option<Arc<Part>>,
+	/// The parts left out, but for those of a Humanoid's model.
+	pub parts: Vec<UndrawnPart>,
+	/// The parts that a Highlight covers, in the scene or left out ([`covered`]).
+	pub highlighted: std::collections::HashSet<Ref>,
 }
 
-/// The parts of the world that are not `drawn` and in no Humanoid's model. Roblox still keeps them among what is near them,
-/// and draws a Decal without an image over their shape (crate::cost).
-pub(crate) fn undrawn_parts(document: &Document, drawn: &std::collections::HashSet<Ref>) -> Vec<Undrawn> {
+/// A part that the scene leaves out ([`Undrawn`]).
+pub(crate) struct UndrawnPart {
+	pub cframe: Affine3A,
+	pub size: Vec3,
+	/// The part as the scene would hold it, when Roblox draws something for it: itself, where a Highlight covers it, or a Decal
+	/// or Texture with nothing to show ([`blank_decals`]).
+	pub part: Option<Arc<Part>>,
+	pub highlighted: bool,
+}
+
+/// The parts of the world that are not `drawn` and in no Humanoid's model, and which of the world's a Highlight covers. Roblox
+/// still keeps the first among what is near them, draws a Decal without an image over their shape, and those under a Highlight
+/// themselves (crate::cost).
+pub(crate) fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> Undrawn {
 	let (mut skeletons, mut characters, mut scratch) = (Skeletons::default(), Characters::default(), Scene::default());
-	let mut undrawn = Vec::new();
+	let (mut left_out, mut highlighted) = (Vec::new(), std::collections::HashSet::new());
 	let mut stack = document.held_roots();
 	while let Some(referent) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else { continue };
 		let class = instance.class.as_str();
-		if props::class_is_a(class, "BasePart")
-			&& class != "Terrain"
-			&& !drawn.contains(&referent)
-			&& let Some(cframe) = props::cframe(instance, "CFrame")
-			&& !characters.holds(document, instance)
-		{
-			let blank = !blank_decals(document, instance).is_empty();
-			let blank = if blank { read_part(document, referent, instance, &mut skeletons, &mut characters, &mut scratch).map(Arc::new) } else { None };
-			undrawn.push(Undrawn { cframe, size: part_size(instance), blank });
+		if class == "Highlight" {
+			highlighted.extend(covered(document, referent));
+		} else if props::class_is_a(class, "BasePart") && class != "Terrain" && !drawn.contains(&referent) {
+			left_out.push((referent, instance));
 		}
 		if !walk_stops(document, referent, class) {
 			stack.extend(instance.children().iter().copied());
 		}
 	}
-	undrawn
+	let mut parts = Vec::new();
+	for (referent, instance) in left_out {
+		let Some(cframe) = props::cframe(instance, "CFrame") else { continue };
+		if characters.holds(document, instance) {
+			continue;
+		}
+		let highlighted = highlighted.contains(&referent);
+		let part = if highlighted || !blank_decals(document, instance).is_empty() { read_part(document, referent, instance, &mut skeletons, &mut characters, &mut scratch) } else { None };
+		parts.push(UndrawnPart { cframe, size: part_size(instance), part: part.map(Arc::new), highlighted });
+	}
+	Undrawn { parts, highlighted }
+}
+
+/// What a Highlight covers, enabled or not: its adornee, a part or a Model, and all under it (over a Folder it covers nothing).
+fn covered(document: &Document, highlight: Ref) -> Vec<Ref> {
+	let adorned = adorned_parts(document, highlight);
+	let adornee = adorned.first().and_then(|&adornee| document.dom.get_by_ref(adornee));
+	if adornee.is_some_and(|adornee| props::is_a(adornee, "BasePart") || props::is_a(adornee, "Model")) { adorned } else { Vec::new() }
 }
 
 /// The Decals and Textures of a part that have no image nor any other map: the face of each, and whether it is a Texture.

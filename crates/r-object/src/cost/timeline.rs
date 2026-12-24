@@ -701,7 +701,7 @@ pub fn run(
 			let camera = spec.place(bounds, preset.width.max(1), preset.height.max(1));
 			let aspect = preset.width.max(1) as f32 / preset.height.max(1) as f32;
 
-			let undrawn = super::undrawn_parts(&scene, document);
+			let undrawn = super::undrawn(&scene, document);
 			let meshes = Meshes::load_cached(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache);
 			let analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, options, &HashMap::new());
 			if frame_idx == 0 {

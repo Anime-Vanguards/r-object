@@ -673,14 +673,14 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 /// What a label says for the image of a Decal or Texture without one.
 const NO_IMAGE: &str = "(no image)";
 
-/// The parts of the world that `scene` leaves out ([`crate::scene::extract::undrawn_parts`]).
-pub(crate) fn undrawn_parts(scene: &Scene, document: &Document) -> Vec<Undrawn> {
-	crate::scene::extract::undrawn_parts(document, &scene.parts.iter().filter_map(|part| part.referent).collect())
+/// What `scene` leaves out of the world, and Roblox keeps or draws ([`crate::scene::extract::undrawn`]).
+pub(crate) fn undrawn(scene: &Scene, document: &Document) -> Undrawn {
+	crate::scene::extract::undrawn(document, &scene.parts.iter().filter_map(|part| part.referent).collect())
 }
 
-/// The parts whose meshes the analysis of a scene needs: its own, and those left out that a Decal without an image draws on.
-pub(crate) fn meshed_parts(scene: &Scene, undrawn: &[Undrawn]) -> Vec<std::sync::Arc<Part>> {
-	scene.parts.iter().chain(undrawn.iter().filter_map(|part| part.blank.as_ref())).cloned().collect()
+/// The parts whose meshes the analysis of a scene needs: its own, and those left out that draw something.
+pub(crate) fn meshed_parts(scene: &Scene, undrawn: &Undrawn) -> Vec<std::sync::Arc<Part>> {
+	scene.parts.iter().chain(undrawn.parts.iter().filter_map(|part| part.part.as_ref())).cloned().collect()
 }
 
 /// Triangles a Decal or Texture on a face of a part draws: a MeshPart uses dominant box-face
@@ -1030,14 +1030,14 @@ impl Analysis {
 	/// [`Analysis::new`], the parts in `merges` (scene index: merge name) counted as one mesh per merge:
 	/// copies of one appearance among them one batch (cost::edits' merge).
 	pub fn new_with(scene: &Scene, document: &Document, assets: &r_object_assets::Assets, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
-		let undrawn = undrawn_parts(scene, document);
+		let undrawn = undrawn(scene, document);
 		let meshes = Meshes::load(&meshed_parts(scene, &undrawn), assets);
 		Self::new_with_meshes(scene, document, undrawn, meshes, options, merges)
 	}
 
-	/// [`Analysis::new_with`] taking the [`undrawn_parts`] and already-loaded [`Meshes`] of the [`meshed_parts`] (reused across
+	/// [`Analysis::new_with`] taking what is [`undrawn`] and already-loaded [`Meshes`] of the [`meshed_parts`] (reused across
 	/// timeline frames).
-	pub(crate) fn new_with_meshes(scene: &Scene, document: &Document, undrawn: Vec<Undrawn>, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
+	pub(crate) fn new_with_meshes(scene: &Scene, document: &Document, undrawn: Undrawn, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
 		let technology = options.technology.unwrap_or(scene.environment.technology);
 		let quality = options.quality();
 		let mut labels = Labels::default();
@@ -1050,14 +1050,15 @@ impl Analysis {
 		let mut cells = Cells::default();
 		// each model or cell's clusters so far: (number of the last, bones in it)
 		let mut cluster_fill: HashMap<Cluster, (u16, u32)> = HashMap::new();
-		let kept_glass: HashSet<usize> = scene.kept_glass.iter().copied().collect();
 		// each part's batch label, for its Highlights
 		let mut part_labels: Vec<Option<u32>> = vec![None; scene.parts.len()];
 		let mut geometry_meshes = HashMap::new();
 
-		for (index, part) in scene.parts.iter().enumerate() {
+		// (and what the scene leaves out, where a Highlight covers it)
+		let highlighted = undrawn.parts.iter().filter(|part| part.highlighted).filter_map(|part| part.part.as_ref());
+		for (index, part) in scene.parts.iter().enumerate().map(|(index, part)| (Some(index), part)).chain(highlighted.map(|part| (None, part))) {
 			// (an adornment's pieces are counted from its instance below, as a client's draws of it)
-			if kept_glass.contains(&index) || crate::scene::adornments::is_piece(part) {
+			if crate::scene::adornments::is_piece(part) {
 				continue;
 			}
 			let (drawn_at, drawn_size) = drawn_block(part, &meshes);
@@ -1077,7 +1078,7 @@ impl Analysis {
 			};
 			let cell = if cluster == Cluster::Static { cells.add(center, bounds) } else { None };
 			let triangles = part_triangles(part, &meshes);
-			let geometry = labels.of(merges.get(&index).map(|name| format!("merged mesh {name}")).unwrap_or_else(|| geometry_label(part)));
+			let geometry = labels.of(index.and_then(|index| merges.get(&index)).map(|name| format!("merged mesh {name}")).unwrap_or_else(|| geometry_label(part)));
 			if let Some(key) = meshes::mesh_key(&part.geometry) {
 				geometry_meshes.entry(geometry).or_insert((key, matches!(part.geometry, Geometry::Union { .. })));
 			}
@@ -1093,7 +1094,10 @@ impl Analysis {
 			};
 			let cull = (cluster == Cluster::Static).then(|| drawn_size.length());
 			let transparent = part.transparency > 0.0;
-			let drawn = part.transparency < 1.0;
+			let seen = part.transparency < 1.0;
+			// an invisible part under a Highlight draws as the see-through ones do, whatever the Highlight shows and even with
+			// Enabled off, but in a Humanoid's model (client 0.751)
+			let drawn = seen || (cluster == Cluster::Static && part.referent.is_some_and(|referent| undrawn.highlighted.contains(&referent)));
 			let has_decals = part.decals.iter().any(|decal| decal.transparency < 1.0);
 			let forcefield = part.material == FORCEFIELD;
 			// a FastCluster holds 72 bones, a part one and each Bone under it one more; the next part
@@ -1123,7 +1127,9 @@ impl Analysis {
 					Cluster::Static => (Pass::Opaque, Some(labels.of(format!("{} · {}{suffix}", labels.names[geometry as usize], labels.names[appearance as usize]))), false),
 				};
 				let _ = has_decals;
-				part_labels[index] = label;
+				if let Some(index) = index {
+					part_labels[index] = label;
+				}
 				// ForceField's two passes are two queue entries of one draw each (a1, t1: a row across the
 				// view two draws, along it two a part); a character's see-through parts are in no queue (client
 				// 0.751: one between others of a run left them one draw)
@@ -1139,7 +1145,7 @@ impl Analysis {
 					cull,
 					bounds,
 					center,
-					part: Some(index),
+					part: index,
 					path: part.path.clone(),
 					geometry: Some(geometry),
 					appearance: Some(appearance),
@@ -1191,11 +1197,11 @@ impl Analysis {
 				// or not at all (m1, m2: one image on blocks and two meshes three draws, on blocks of two
 				// materials two; the part's TextureID splits nothing; m16: on invisible blocks of twenty
 				// materials one)
-				let mut material = if drawn { format!(" {}", material_name(part.material)) } else { String::new() };
-				if let Some(variant) = scene.materials.variant(part.material, &part.material_variant).filter(|_| drawn) {
+				let mut material = if seen { format!(" {}", material_name(part.material)) } else { String::new() };
+				if let Some(variant) = scene.materials.variant(part.material, &part.material_variant).filter(|_| seen) {
 					material.push_str(&format!(" ({})", variant.name));
 				}
-				let state = if !drawn { " invisible" } else if transparent { " transparent" } else { "" };
+				let state = if !seen { " invisible" } else if transparent { " transparent" } else { "" };
 				let label = labels.of(format!("{class} {image} · {} face · on {}{material}{state}", face_name(face), labels.names[geometry as usize]));
 				items.push(Item {
 					kind,
@@ -1209,11 +1215,11 @@ impl Analysis {
 					cull,
 					bounds,
 					center,
-					part: Some(index),
+					part: index,
 					path: part.path.clone(),
 					geometry: None,
 					appearance: None,
-					transparent: transparent && drawn,
+					transparent: transparent && seen,
 					cluster,
 					max_distance: f32::INFINITY,
 					always: false,
@@ -1228,11 +1234,11 @@ impl Analysis {
 		}
 
 		// what the scene leaves out still stands in its cell, and its Decals without an image draw
-		for left_out in &undrawn {
-			let (drawn_at, drawn_size) = left_out.blank.as_ref().map_or((left_out.cframe, left_out.size), |part| drawn_block(part, &meshes));
+		for left_out in undrawn.parts.iter().filter(|part| !part.highlighted || part.part.is_none()) {
+			let (drawn_at, drawn_size) = left_out.part.as_ref().map_or((left_out.cframe, left_out.size), |part| drawn_block(part, &meshes));
 			let (center, bounds) = (Vec3::from(left_out.cframe.translation), world_box(&drawn_at, drawn_size));
 			let cell = cells.add(center, bounds);
-			let Some((part, instance)) = left_out.blank.as_ref().and_then(|part| Some((part, document.dom.get_by_ref(part.referent?)?))) else { continue };
+			let Some((part, instance)) = left_out.part.as_ref().and_then(|part| Some((part, document.dom.get_by_ref(part.referent?)?))) else { continue };
 			for (face, tiled) in blank_decals(document, instance) {
 				let triangles = decal_triangles(part, face, &meshes);
 				if triangles == 0 {
@@ -3646,6 +3652,39 @@ mod tests {
 			opaque(&view(&analyze(model).0))
 		};
 		assert_eq!((drawn(1.0), drawn(0.5)), (Count { draws: 1, triangles: 12 }, Count { draws: 2, triangles: 24 }));
+	}
+
+	/// What client 0.751 drew of the parts of a Model or Folder under a Highlight whose fill and outline are both transparent.
+	#[test]
+	fn a_highlight_makes_the_invisible_parts_it_covers_draw() {
+		let (block, wedge) = (1, 3); // Enum.PartType
+		// (its class and Humanoid, the Highlight's Enabled if there is one, each part's shape, place and transparency)
+		let drawn = |class: &str, humanoid: bool, highlight: Option<bool>, parts: &[(u32, Vec3, f32)]| {
+			let mut model = ModelBuilder::new("World");
+			let holder = model.child(model.model, InstanceBuilder::new(class).with_name("Holder"));
+			if humanoid {
+				model.child(holder, InstanceBuilder::new("Humanoid"));
+			}
+			for &(shape, at, transparency) in parts {
+				let part = model.part(&PartSpec { shape: Some(shape), cframe: Affine3A::from_translation(at + Vec3::new(0.0, 0.0, -30.0)), size: Vec3::splat(2.0), transparency, ..Default::default() });
+				model.dom.transfer_within(part, holder);
+			}
+			if let Some(enabled) = highlight {
+				model.child(holder, InstanceBuilder::new("Highlight").with_property("Enabled", enabled).with_property("FillTransparency", 1f32).with_property("OutlineTransparency", 1f32));
+			}
+			opaque(&view_north(&analyze(model).0))
+		};
+		let row = [(block, Vec3::new(-3.0, 0.0, 0.0), 1.0), (block, Vec3::ZERO, 1.0), (block, Vec3::new(3.0, 0.0, 0.0), 1.0)];
+		let (nothing, row_drawn) = (Count::default(), Count { draws: 1, triangles: 36 });
+		assert_eq!(drawn("Model", false, None, &row), nothing, "without a Highlight");
+		assert_eq!(drawn("Model", false, Some(true), &row), row_drawn, "three in a Model");
+		assert_eq!(drawn("Model", false, Some(false), &row), row_drawn, "a Highlight that is not Enabled");
+		assert_eq!(drawn("Folder", false, Some(true), &row), nothing, "a Folder");
+		assert_eq!(drawn("Model", true, Some(true), &row), nothing, "a Humanoid's model");
+		// they draw among the see-through parts: with those of their shape and material, a draw apart where another lies between
+		let deep = |middle| [(block, Vec3::new(-3.0, 0.0, 0.0), 1.0), (middle, Vec3::new(0.0, 0.0, -5.0), 0.5), (block, Vec3::new(3.0, 0.0, -10.0), 1.0)];
+		assert_eq!(drawn("Model", false, Some(true), &deep(block)), row_drawn, "round a half-transparent block");
+		assert_eq!(drawn("Model", false, Some(true), &deep(wedge)).draws, 3, "round a half-transparent wedge");
 	}
 
 	#[test]
