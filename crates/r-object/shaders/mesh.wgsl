@@ -731,14 +731,12 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 // capped at 1. The squared rim falls to the interior opacity of 0.05 by n·v 0.39. Using the
 // contact curve for it made the sides of ForceField-Cylinder-t0 and ForceField-Block-t0 too
 // bright over the dark stripes and ForceField-floor-grazing too dark over the sky (scene board,
-// Studio 0.751). The contact glow reaches 0.27 studs in view depth from the opaque surface behind
-// (forcefield-depth, -contact; forcefield-neon: a ship model's green quads at Transparency -0.5 and
-// 0.5 parallel to black, gray and green Neon at gaps of 0.03-3 studs, each quad within 0.8 of 255 on
-// average, where 0.3 left them 3.0 off, 14 at 0.1 studs: over bright Neon the glow's colour darkens
-// what shows through). Its mesh's texture shows where `forcefield_band` has come to.
+// Studio 0.751). The contact glow goes the rim's way, squared and down to the same 0.05, and is gone a third of a
+// stud in view depth before the opaque surface behind: so drawn, a grey slab 0.1, 0.2 and 0.28 studs before a black wall reads
+// 72, 11 and 3 of 255, as in both recorded sessions of ff-contact (studio-automation, 2026-12-19). A reach of 0.339 reads 73, 12 and 3.
+// Its mesh's texture shows where `forcefield_band` has come to.
 const FORCEFIELD_ALPHA: f32 = 0.05;
-const FORCEFIELD_CONTACT_REACH: f32 = 0.27;
-const FORCEFIELD_CONTACT_POWER: f32 = 1.7;
+const FORCEFIELD_CONTACT_REACH: f32 = 1.0 / 3.0;
 // The contact glow takes the depth behind this much of a pixel row up (Studio's edit view, blocks 0.005-0.1 studs over a
 // floor from 40 and 65 degrees up: 3d-surface/ff-floor-realistic-40 and -65). At the pixel itself the floor's slope is missed
 // and the glow read 2 to 9 of 255 high, the more the flatter the view; so read, ten faces are within 0.5 rms with the reach
@@ -772,7 +770,7 @@ fn forcefield_band(texel: vec4<f32>) -> f32 {
 fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap: f32, band: f32) -> vec4<f32> {
 	let rim = saturate(1.0 - 2.0 * n_dot_v);
 	let contact = saturate(1.0 - gap / FORCEFIELD_CONTACT_REACH);
-	let glow = mix(FORCEFIELD_ALPHA, 1.0, max(pow(contact, FORCEFIELD_CONTACT_POWER), band));
+	let glow = max(contact * contact, mix(FORCEFIELD_ALPHA, 1.0, band));
 	let alpha = min(opacity * max(rim * rim, glow), 1.0);
 	return vec4<f32>(albedo * radiance, max(alpha, 0.0));
 }

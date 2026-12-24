@@ -365,8 +365,8 @@ fn forcefield_gray(gray: f32, alphas: &[f32]) -> f32 {
 /// Not measured: the white slabs at 0 and 67 degrees against the wall still need matching views.
 /// The distant grey slabs against black read 2, 8 and 75 at the centre at 0, 70 and 80 degrees. Each view repeats
 /// exactly in two fresh client sessions with our automation tool (studio-automation, 2026-12-22, Studio
-/// 0.751.0.7511587, identity 2, level 21). The contact views (ff-contact-*) separately read 72, 11 and 3
-/// of 255 at gaps 0.1, 0.2 and 0.28.
+/// 0.751.0.7511587, identity 2, level 21). The contact views (ff-contact-*, studio-automation, 2026-12-19)
+/// read 72, 11 and 3 of 255 at gaps 0.1, 0.2 and 0.28, alike in two sessions.
 #[test]
 fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	let rules = Rules::new("forcefield");
@@ -397,12 +397,13 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	assert!(straight > 0 && (turned - straight).abs() <= 1, "a white slab shows {turned} at 67 degrees and {straight} straight on");
 	// slabs facing the eye before a black wall on a step of the kept depth (2622 of 131.07 a stud): 1 - 3 gaps, squared
 	let wall = 2622.0 / 131.07;
-	for gap in [0.1f32, 0.2, 0.28] {
+	for (gap, recorded) in [(0.1f32, 72), (0.2, 11), (0.28, 3)] {
 		let mut model = ModelBuilder::new("Contact");
 		model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, wall + 0.5)), size: Vec3::new(40.0, 40.0, 1.0), color: [0; 3], material: 288, cast_shadow: false, ..Default::default() });
 		model.part(&PartSpec { name: "Slab".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, wall - gap - 0.025)), size: Vec3::new(8.0, 8.0, 0.05), color: [128; 3], material: 1584, cast_shadow: false, ..Default::default() });
 		let alphas = [gap + 0.05, gap].map(|gap| (1.0 - 3.0 * gap).max(0.0).powi(2).max(0.05));
 		let (shown, expected) = (at(&rules.flat(model, [0.0; 3], [0.0, 0.0, wall], 50.0), 160, 90), reference(forcefield_gray(128.0, &alphas)));
+		assert!((shown - recorded).abs() <= 1, "a slab {gap} studs before a wall shows {shown}, the client shows {recorded}");
 		assert!((shown - expected).abs() <= 2, "a slab {gap} studs before a wall shows {shown}, {expected} expected");
 	}
 }
