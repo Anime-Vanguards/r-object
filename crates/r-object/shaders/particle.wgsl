@@ -88,7 +88,7 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	var output: ParticleOutput;
 	output.clip = frame.view_proj * vec4<f32>(input.position, 1.0);
 	// ZOffset (a negative one alike, draw-order "zstrip") keeps the corner where it is on screen and gives it the depth of its own depth along the
-	// view less the offset (the reversed projection's near / (w - ZOffset)), so the GPU clips the quad where
+	// view less the offset (what the projection stores for w - ZOffset), so the GPU clips the quad where
 	// that depth reaches the near plane or passes it, between corners as it clips any triangle: a square
 	// facing the camera shows once ZOffset leaves its middle 0.1 studs or more in front of the eye
 	// (particle-zoffset-near: 10 studs off at ZOffset 9.88, not 9.9), and a flat or tilted one only the
@@ -97,7 +97,8 @@ fn particle_vertex(input: ParticleInput) -> ParticleOutput {
 	// short of it to 1.5 past, nothing from 2 past; Size 1.5 ones whole from 2 studs past, nothing at 1)
 	if (input.z_offset != 0.0) {
 		let moved = output.clip.w - input.z_offset;
-		output.clip.z = output.clip.z * output.clip.w / select(moved, -1e-6, abs(moved) < 1e-6);
+		let share = frame.planes.x;
+		output.clip.z = output.clip.w * (frame.camera_position.w / select(moved, -1e-6, abs(moved) < 1e-6) - share) / (1.0 - share);
 	}
 	output.uv = input.uv;
 	output.color = input.color;
@@ -197,7 +198,8 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	// particle-soft-size: 0.25 and 0.5 at 0.5 and 1 for Size 2, 0.40 and 0.82 at 0.1 and 0.2 for 0.25)
 	let behind = textureLoad(scene_depth, vec2<i32>(input.clip.xy), 0);
 	let near = frame.camera_position.w;
-	let gap = near / max(behind, 1e-9) - near / max(input.clip.z, 1e-9);
+	let share = frame.planes.x;
+	let gap = near / max(near_over_distance(behind, share), 1e-9) - near / max(near_over_distance(input.clip.z, share), 1e-9);
 	// by the distance to that surface either side of it: a particle behind a SurfaceAppearance in
 	// AlphaMode Transparency shows in the samples it leaves open, faded by how far behind it is
 	// (particle-sa-coverage: 0.5, 1 and 2 studs behind a quad covering 2-3 of the 4 samples, the panel

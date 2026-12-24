@@ -240,7 +240,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		}
 	}
 	// effects: their quads and ribbons against the opaque depth
-	let view_projection = camera.view_projection(aspect);
+	let view_projection = camera.endless_view_projection(aspect);
 	for &index in drawn_items {
 		let item = &analysis.items[index];
 		let mut triangles: Vec<[Vec3; 3]> = Vec::new();
@@ -299,7 +299,7 @@ mod tests {
 	#[test]
 	fn a_triangle_counts_where_it_lies_in_front() {
 		let camera = Camera { eye: Vec3::new(0.0, 0.0, 10.0), world: glam::Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), fov: 90.0, near: 0.1, pull: 0.0 };
-		let view = camera.view_projection(1.0);
+		let view = camera.endless_view_projection(1.0);
 		let (width, height) = (32u32, 32u32);
 		// an opaque wall at distance 5 over the left half
 		let wall = 0.1 / 5.0;

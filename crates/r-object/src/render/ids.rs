@@ -220,7 +220,7 @@ pub struct Layers {
 	pub height: u32,
 	/// Per pixel, row by row: the frontmost opaque part's index in `Scene::parts` + 1 (0: none, the sky).
 	pub opaque: Vec<u32>,
-	/// Per pixel: that surface's depth as drawn, reversed infinite Z (`near / distance along the view`,
+	/// Per pixel: how near that surface is ([`super::camera::Camera::nearness`], `near / distance along the view`,
 	/// 1 at the near plane; 0 where no opaque part is).
 	pub depth: Vec<f32>,
 	/// Per pixel: fragments of see-through parts and of decals in front of the opaque surface (or of
@@ -356,7 +356,7 @@ fn copy_depth_out(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, lab
 
 /// Encodes which part is in front at every pixel (`part ids`: each drawn part's index + 1, 0 for none)
 /// at `width` x `height`, opaque and transparent parts alike, decals not, and that surface's depth
-/// (reversed infinite Z as [`Layers::depth`]; 0 where the pass drew nothing).
+/// (as the buffer holds it; 0 where the pass drew nothing).
 pub fn encode_part_ids(
 	device: &wgpu::Device,
 	encoder: &mut wgpu::CommandEncoder,

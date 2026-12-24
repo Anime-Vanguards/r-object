@@ -66,6 +66,16 @@ fn default_padding() -> f32 {
 /// at (Studio 0.750: from 6, 11 and 500 studs off its focus alike).
 pub const CLIENT_NEAR: f32 = 0.1;
 
+/// A Roblox client's far plane, studs: nothing past it is drawn (plates 99,950, 99,990 and 99,999 studs off show, those 100,002 to
+/// 110,000 off don't, from the origin and from 50,000 studs behind it alike: studio-automation, sim-84ee40434, two takes), and the depth
+/// of all that is goes from 1 at the near plane to 0 at this one, in 32 bits. How those round decides which of two faces in one plane
+/// shows at each pixel: a plate let flush into a floor
+/// shows in just the pixels the recordings show it in with this far plane and the view-projection multiplied out before it meets the
+/// points, all 41,500 pixels of the scene board's coplanar/plate-flush-top and decal-on-floor-under-flush-plate (studio-automation,
+/// sim-53d9d2c, two takes alike). 47 % and 31 % of them were wrong without a far plane, 78 % and 34 % are with one at 10,000 studs. The
+/// ambient occlusion's depth has the same two planes (ao.wgsl FAR_PLANE, from the stripes on the floor of camera/fov-1).
+pub const CLIENT_FAR: f32 = 100_000.0;
+
 pub fn default_fov() -> f32 {
 	70.0
 }
@@ -134,17 +144,54 @@ impl Camera {
 		if self.pull > 0.0 { view_projection.as_dmat4().inverse().as_mat4() } else { view_projection.inverse() }
 	}
 
-	/// Reversed-Z infinite perspective projection (depth 1 at `near`, 0 at infinity).
+	/// The far plane, studs: a client's ([`CLIENT_FAR`]) for a camera with a client's near plane. An orthographic one's eye is farther
+	/// off than that, and an orbit's near plane is r-object's own and always under a client's (`near_for`), so that it frames a model
+	/// of any size: neither has one.
+	pub fn far(&self) -> Option<f32> {
+		(self.pull == 0.0 && self.near == CLIENT_NEAR).then_some(CLIENT_FAR)
+	}
+
+	/// The near plane over the far one, 0 without a far one: what [`Camera::nearness`] and common.wgsl `near_over_distance` go by.
+	pub fn far_share(&self) -> f32 {
+		self.far().map_or(0.0, |far| self.near / far)
+	}
+
+	/// Reversed-Z perspective projection: depth 1 at `near`, 0 at [`Camera::far`], or at infinity without one.
 	pub fn projection(&self, aspect: f32) -> Mat4 {
-		Mat4::perspective_infinite_reverse_rh(self.fov.to_radians(), aspect, self.near)
+		let mut projection = self.endless_projection(aspect);
+		if let Some(far) = self.far() {
+			projection.z_axis.z = self.near / (far - self.near);
+			projection.w_axis.z = self.near * far / (far - self.near);
+		}
+		projection
 	}
 
 	pub fn view_projection(&self, aspect: f32) -> Mat4 {
 		self.projection(aspect) * self.view()
 	}
 
-	/// The world position drawn at pixel `(x, y)` of a `width` x `height` view whose depth buffer holds
-	/// `depth` there ([`Camera::projection`]'s: `near / distance along the view`), taken at the pixel's
+	/// [`Camera::projection`] without a far plane: its depth is `near / distance along the view` ([`Camera::nearness`]).
+	fn endless_projection(&self, aspect: f32) -> Mat4 {
+		Mat4::perspective_infinite_reverse_rh(self.fov.to_radians(), aspect, self.near)
+	}
+
+	pub fn endless_view_projection(&self, aspect: f32) -> Mat4 {
+		self.endless_projection(aspect) * self.view()
+	}
+
+	/// `near / distance along the view` for each depth of a buffer this camera drew, 0 where nothing was drawn.
+	pub fn nearness(&self, mut depths: Vec<f32>) -> Vec<f32> {
+		let share = self.far_share();
+		if share > 0.0 {
+			for depth in depths.iter_mut().filter(|depth| **depth > 0.0) {
+				*depth = *depth * (1.0 - share) + share;
+			}
+		}
+		depths
+	}
+
+	/// The world position drawn at pixel `(x, y)` of a `width` x `height` view whose [`Camera::nearness`]
+	/// is `depth` there (`near / distance along the view`), taken at the pixel's
 	/// centre as the rasteriser samples it. `None` where nothing was drawn (depth 0).
 	pub fn world_at(&self, (x, y): (u32, u32), (width, height): (u32, u32), depth: f32) -> Option<glam::DVec3> {
 		if !(depth > 0.0 && depth.is_finite()) {
@@ -396,8 +443,11 @@ fn orbit_fit((min, max): (Vec3, Vec3), center: Vec3, direction: Vec3, fov: f32, 
 
 const NEAR_RATE: f32 = 0.002;
 
+/// An orbit's farthest near plane, the last number under a client's: [`Camera::far`] tells the two kinds of camera apart by it.
+const ORBIT_NEAR: f32 = CLIENT_NEAR.next_down();
+
 fn near_for(distance: f32) -> f32 {
-	(distance * NEAR_RATE).clamp(0.01, 0.1)
+	(distance * NEAR_RATE).clamp(0.01, ORBIT_NEAR)
 }
 
 #[cfg(test)]

@@ -1933,16 +1933,22 @@ pub fn quad_corners(center: Vec3, axes: (Vec3, Vec3), size: f32, stretch: f32, t
 	(corners, (width, height))
 }
 
-/// particle_vertex produces z = near * w / (w - ZOffset), substituting a negative divisor
-/// around zero. Reject only beyond a shared homogeneous plane. Opposite signs of the
+/// particle_vertex produces the depth of w - ZOffset along the view, near / (w - ZOffset) less what the
+/// far plane takes off it, substituting a negative divisor around zero. Reject only beyond a shared homogeneous plane. Opposite signs of the
 /// divisor can leave a visible strip between corners which individually all fail.
 #[doc(hidden)]
 pub fn offset_clipped(view: &Mat4, z_offset: f32, corners: &[Vec3; 4]) -> bool {
-	let row = view.row(3);
-	let near = view.w_axis.z;
+	let (depth, row) = (view.row(2), view.row(3));
+	// The depth row is near * W without a far plane. With one (Camera::projection) it is less a share of the w row, and
+	// what is left after that share, over 1 more than it, is near.
+	let along = row.truncate().length_squared();
+	let share = if along > 0.0 { -depth.truncate().dot(row.truncate()) / along } else { 0.0 };
+	let rest = depth + row * share;
+	let near = rest.w / (1.0 + share);
+	let rounding = 8.0 * f32::EPSILON * (depth.abs() + (row * share).abs());
 	// Keep exceptional ranges. Within these bounds the product and division stay normal,
 	// and flushing subnormal inputs to zero is negligible compared with the margin.
-	if view.row(2) != glam::Vec4::W * near || !(1e-6..=1e12).contains(&near) || row.abs().max_element() > 1e12 {
+	if !rest.truncate().abs().cmple(rounding.truncate()).all() || !(1e-6..=1e12).contains(&near) || row.abs().max_element() > 1e12 {
 		return false;
 	}
 	// A signed coordinate needs no arithmetic. In particular w == ZOffset then

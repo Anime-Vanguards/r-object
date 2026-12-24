@@ -83,6 +83,9 @@ pub mod render {
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::fixture_state;
+
+    #[cfg(test)]
+    mod far_plane_tests;
     #[cfg(test)]
     mod gaps_tests;
     pub mod guis {

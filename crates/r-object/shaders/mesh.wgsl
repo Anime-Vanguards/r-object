@@ -119,7 +119,9 @@ struct VertexInput {
 }
 
 struct VertexOutput {
-	@builtin(position) clip: vec4<f32>,
+	// (the same arithmetic in every pipeline: the main pass starts from the occlusion prepass's depth and keeps what isn't behind it, so a corner
+	// placed another way there, as sums a million studs out round, would hide its own surface in grains)
+	@invariant @builtin(position) clip: vec4<f32>,
 	@location(0) world_position: vec3<f32>,
 	@location(1) world_normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
@@ -824,8 +826,8 @@ fn stepped_depth(depth: f32) -> f32 {
 	return select(step * FORCEFIELD_DEPTH_STEP, 1e9, step >= FORCEFIELD_DEPTH_END);
 }
 
-// The view-depth distance (studs) from a fragment to the opaque surface behind it: the projection is
-// reversed-Z infinite, depth = near / view depth (camera_position.w is near; nothing behind reads 0)
+// The view-depth distance (studs) from a fragment to the opaque surface behind it (camera_position.w is near; nothing behind reads 0, the
+// far plane)
 fn depth_gap(position: vec4<f32>) -> f32 {
 	let pixel = vec2<i32>(position.xy);
 	let near = frame.camera_position.w;
@@ -841,7 +843,8 @@ fn depth_gap(position: vec4<f32>) -> f32 {
 	let before = vec2<f32>(textureLoad(scene_depth, max(pixel - vec2<i32>(1, 0), vec2<i32>(0)), 0), textureLoad(scene_depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0)) - middle;
 	let after = middle - vec2<f32>(textureLoad(scene_depth, min(pixel + vec2<i32>(1, 0), last), 0), textureLoad(scene_depth, min(pixel + vec2<i32>(0, 1), last), 0));
 	let slope = select(after, before, abs(before) <= abs(after));
-	return stepped_depth(near / max(middle + dot(FORCEFIELD_DEPTH_PLACE, slope), 1e-9)) - near / max(position.z, 1e-9);
+	let share = frame.planes.x;
+	return stepped_depth(near / max(near_over_distance(middle + dot(FORCEFIELD_DEPTH_PLACE, slope), share), 1e-9)) - near / max(near_over_distance(position.z, share), 1e-9);
 }
 
 // A Decal's Rotation: the UV coordinates turned clockwise about the image's middle, as v goes down
@@ -2126,7 +2129,7 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		uv = own;
 	}
 	if (t < 1.0) {
-		// (depth is near / z, reversed: the sky's is 0)
+		// (the stored depth is reversed: the sky's is 0)
 		// The nearest of the sampled point and its four neighbours: at the smoothed outline of what is close the colour is partly its own where the
 		// depth is already the far wall's, and the whole push there drew its edge a second time as a thin ring outside it
 		let sampled = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
@@ -2136,7 +2139,7 @@ fn fs_glass(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled - vec2<i32>(1, 0), vec2<i32>(0), last), 0));
 		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled + vec2<i32>(0, 1), vec2<i32>(0), last), 0));
 		scene_z = max(scene_z, textureLoad(scene_depth, clamp(sampled - vec2<i32>(0, 1), vec2<i32>(0), last), 0));
-		let gap = max(depth * (input.clip.z / max(scene_z, 1e-7) - 1.0), 0.0);
+		let gap = max(depth * (near_over_distance(input.clip.z, frame.planes.x) / max(near_over_distance(scene_z, frame.planes.x), 1e-7) - 1.0), 0.0);
 		uv = mix(own, uv, saturate(gap / GLASS_REFRACTION_GAP));
 	}
 	let behind = textureSampleLevel(scene_color, linear_sampler, uv, 0.0);
@@ -2232,7 +2235,7 @@ struct AoPrepassOutput {
 
 fn ao_prepass_output(input: VertexOutput) -> AoPrepassOutput {
 	var output: AoPrepassOutput;
-	output.depth = vec4<f32>(input.clip.z, 0.0, 0.0, 0.0);
+	output.depth = vec4<f32>(near_over_distance(input.clip.z, frame.planes.x), 0.0, 0.0, 0.0);
 	// Subtract the eye before interpolation: far from the origin, rounding world
 	// position per pixel can tilt the face enough to occlude a flat surface.
 	let relative = input.light_or_ao_position;

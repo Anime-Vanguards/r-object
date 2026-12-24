@@ -98,6 +98,8 @@ struct Frame {
 	light_box_high: vec4<f32>,
 	// the light ColorShift_Bottom adds to surfaces that face away from the sun or moon
 	color_shift_bottom: vec4<f32>,
+	// x the camera's near plane over its far one, 0 without one (near_over_distance); yzw unused
+	planes: vec4<f32>,
 }
 
 
@@ -457,6 +459,13 @@ fn line_position(frame: Frame, instance: Instance, position: vec3<f32>) -> vec3<
 		diameter = (diameter + 2.0) * frame.line_scale * frame.viewport.y * frame.viewport.z;
 	}
 	return axis + (instance.model * vec4<f32>(position.xy, 0.0, 0.0)).xyz * (pixel * diameter);
+}
+
+// near / distance along the view, from the depth the buffer holds: a client's far plane (render::camera CLIENT_FAR) lies at 0 there, so
+// `far_share`, near / far, is off it (frame.planes.x; 0 for a camera without a far plane). Where nothing was drawn it gives the far
+// plane's: ask for `stored > 0.0` first where that matters.
+fn near_over_distance(stored: f32, far_share: f32) -> f32 {
+	return stored * (1.0 - far_share) + far_share;
 }
 
 // Ids and layers sample geometry at the pixel centre. Only the colour pass fades the line's edge.

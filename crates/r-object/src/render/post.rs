@@ -448,6 +448,7 @@ pub fn far_blur_share(focus: [f32; 4], distance: f32, height: u32) -> f32 {
 #[derive(Clone, Copy, Debug)]
 pub struct FieldView {
 	pub near_plane: f32,
+	pub far_share: f32,
 	pub pull: f32,
 	pub tangents: [f32; 2],
 	pub supersample: u32,
@@ -635,7 +636,7 @@ impl<'a> PostPasses<'a> {
 	#[allow(clippy::too_many_arguments)]
 	fn field(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
 		let focus = [focus[0], focus[1], focus[2], if has_near_layer(focus) { focus[3] } else { 0.0 }];
-		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, 0.0, 0.0], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
+		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, view.far_share, 0.0], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
 		let far = if focus[2] > 0.0 { self.far_level(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let near = if focus[3] > 0.0 { self.near_layer(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let output = self.target(lease, "dof", size, HDR_FORMAT);

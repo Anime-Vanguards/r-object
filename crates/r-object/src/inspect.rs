@@ -207,7 +207,7 @@ pub fn at(rendered: &Rendered, view: &RenderedView, x: u32, y: u32) -> Result<(O
 }
 
 /// Depths of a `<view>.depth.png`: each pixel's 32-bit float, its bytes in red, green, blue and alpha,
-/// low byte first: reversed infinite Z, `near / distance along the view` (0: nothing drawn).
+/// low byte first: `near / distance along the view` (0: nothing drawn).
 pub fn read_depth(path: &Path) -> Result<(u32, u32, Vec<f32>)> {
 	let (width, height, rgba) = output::decode_png(path)?;
 	Ok((width, height, rgba.chunks_exact(4).map(|px| f32::from_le_bytes([px[0], px[1], px[2], px[3]])).collect()))

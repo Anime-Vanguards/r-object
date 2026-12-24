@@ -22,6 +22,8 @@ struct AoParams {
 	// x how fast a result fades with the step in depth it comes across (1 / stud); a step in inverse depth is joined where the
 	// depth runs on beside it by the step / (y + step / z)
 	across: vec4<f32>,
+	// x the camera's near plane over its far one, 0 without one; yzw unused
+	planes: vec4<f32>,
 }
 
 // each pixel's surface depth (the prepass's, the farthest covered sample's with several; 0: none)
@@ -327,7 +329,8 @@ fn fs_ao_resolve(input: FullscreenOutput) -> Resolved {
 		resolved.normal = vec4<f32>(0.0);
 		return resolved;
 	}
-	resolved.depth = vec4<f32>(farthest, 0.0, 0.0, 0.0);
+	// (near / distance, as mesh.wgsl ao_prepass_output gives it and common.wgsl near_over_distance works it out)
+	resolved.depth = vec4<f32>(farthest * (1.0 - ao.planes.x) + ao.planes.x, 0.0, 0.0, 0.0);
 	return resolved;
 }
 

@@ -283,7 +283,7 @@ impl<'a> PendingView<'a> {
 				width,
 				height,
 				opaque: layers.opaque.read(gpu, submission, width)?,
-				depth: layers.depth.read(gpu, submission, width)?,
+				depth: self.image.camera.nearness(layers.depth.read(gpu, submission, width)?),
 				blended: layers.pixels.read(gpu, submission, width)?,
 				part_blended: layers.parts.read(gpu, submission, layers.part_count)?,
 			});
@@ -313,7 +313,7 @@ impl<'a> PendingView<'a> {
 			self.image.ids = Some(ids.read(gpu, submission, self.image.width)?);
 		}
 		if let Some(depth) = &mut self.depth {
-			self.image.depth = Some(depth.read(gpu, submission, self.image.width)?);
+			self.image.depth = Some(self.image.camera.nearness(depth.read(gpu, submission, self.image.width)?));
 		}
 		self.read_layers()?;
 		// The staging buffer was detached from the render's lease until its mapping finished.

@@ -9,7 +9,7 @@ struct PostParams {
 	// depth of field: x FocusDistance, y InFocusRadius, z FarIntensity, w NearIntensity
 	focus: vec4<f32>,
 	// depth of field: x the camera's near plane (reversed-Z depth → view depth), y how far its eye is behind where it stands (an
-	// orthographic one's, render::camera PULL)
+	// orthographic one's, render::camera PULL), z the near plane over the far one (common.wgsl near_over_distance)
 	lens: vec4<f32>,
 	// x the blurred level's texel size in render pixels in fs_post_over; x, y what a texel of fs_post_blur_down covers and z the most √x it takes of one and holds; fs_post_far has
 	// its own
@@ -127,7 +127,8 @@ fn dof_distance(pixel: vec2<i32>) -> f32 {
 		return 1e9;
 	}
 	let place = ((vec2<f32>(pixel) + 0.5) / vec2<f32>(textureDimensions(scene_depth)) * 2.0 - 1.0) * post.view.xy;
-	return select(post.lens.x / depth_value * length(vec3<f32>(place, 1.0)), length(vec3<f32>(place * post.lens.y, 1.0)), post.lens.y > 0.0);
+	let nearness = depth_value * (1.0 - post.lens.z) + post.lens.z;
+	return select(post.lens.x / nearness * length(vec3<f32>(place, 1.0)), length(vec3<f32>(place * post.lens.y, 1.0)), post.lens.y > 0.0);
 }
 
 // How far behind the sharp band a pixel is, 0 at the band's far edge and 1 infinitely far. The far blur goes by the distance from

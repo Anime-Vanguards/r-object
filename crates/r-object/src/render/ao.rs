@@ -163,6 +163,8 @@ pub struct AoUniform {
 	extra: [f32; 4],
 	/// x how fast a result fades with the step in depth it comes across; y ON, z ON_MOST, w STEP
 	across: [f32; 4],
+	/// x the camera's near plane over its far one ([`Camera::far_share`])
+	planes: [f32; 4],
 }
 
 impl AoUniform {
@@ -180,6 +182,7 @@ impl AoUniform {
 			params: [tune.lift * 2.0 * tan / height as f32, tune.reach, tune.spread, tune.turns.unwrap_or(if mobile { 1.0 } else { TURNS })],
 			extra: [tune.edge, tune.own, tune.fade_depth, tune.fade_width],
 			across: [tune.across, tune.on, tune.on_most, tune.step],
+			planes: [camera.far_share(), 0.0, 0.0, 0.0],
 		}
 	}
 }

@@ -421,7 +421,7 @@ pub struct ViewImage {
 	/// none; decals count as their part).
 	pub ids: Option<Vec<u32>>,
 	/// With [`ViewRequest::ids`]: per pixel, the depth of the surface `ids` names, see-through parts
-	/// alike: reversed infinite Z as [`Layers::depth`] (`near / distance along the view`; 0 where the
+	/// alike: as [`Layers::depth`] (`near / distance along the view`; 0 where the
 	/// ids pass drew nothing).
 	pub depth: Option<Vec<f32>>,
 	/// With [`ViewRequest::layers`]: the opaque part and its depth at every pixel and the see-through
@@ -620,6 +620,9 @@ pub struct FrameUniform {
 	/// The light ColorShift_Bottom adds to surfaces that face away from the sun or moon.
 	#[doc(hidden)]
 	pub color_shift_bottom: [f32; 4],
+	/// x the camera's near plane over its far one ([`Camera::far_share`])
+	#[doc(hidden)]
+	pub planes: [f32; 4],
 }
 
 #[repr(C)]
@@ -7728,6 +7731,7 @@ impl Renderer {
 			frame.camera_position = Vec4::from((camera.eye, camera.near)).into();
 			frame.fog[3] = camera.pull;
 			frame.light_cluster_view = Vec4::from((-Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z), 0.0)).into();
+			frame.planes[0] = camera.far_share();
 		}
 		frame.counts = [light_count, 0, 0, 0];
 		frame.viewport = [width as f32, height as f32, 1.0 / width as f32, 1.0 / height as f32];
@@ -8833,7 +8837,7 @@ impl Renderer {
 			(Some(focus), Some(scene_depth)) => {
 				let late: Vec<(f32, &wgpu::TextureView)> = late_layers.iter().map(|(step, _, layer)| (*step as f32 / post::FAR_STEPS as f32, layer)).collect();
 				let up = (camera.fov.to_radians() * 0.5).tan();
-				let view = post::FieldView { near_plane: camera.near, pull: camera.pull, tangents: [up * width as f32 / height as f32, up], supersample };
+				let view = post::FieldView { near_plane: camera.near, far_share: camera.far_share(), pull: camera.pull, tangents: [up * width as f32 / height as f32, up], supersample };
 				let index = dof_passes.depth_of_field(lease, &lit_view, field_depth.as_ref().unwrap_or(scene_depth), field_near_depth.as_ref().unwrap_or(scene_depth), (render_width, render_height), focus, view, &self.defaults.no_bloom, &late);
 				dof_passes.view(index).clone()
 			}
