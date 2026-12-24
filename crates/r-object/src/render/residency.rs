@@ -309,7 +309,7 @@ impl Renderer {
 			return Vec::new();
 		}
 		let sun = prepared.sun_direction;
-		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality, receivers);
+		let cascades = super::view_sun_cascades(camera, aspect, prepared, &scene.environment, quality, receivers, self.gpu.device.limits().max_texture_dimension_2d);
 		let lights: Vec<super::ShadowLight> = prepared.lights.iter().filter(|light| light.shadow[1] > 0.0).map(super::shadow_light).collect();
 		let mut texels = Vec::new();
 		for draw in cutouts {

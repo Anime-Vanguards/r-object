@@ -267,6 +267,30 @@ mod sun_shadow_tests {
 		}
 	}
 
+	/// The sun's maps lie side by side in one texture, so four full ones have to fit in the widest the device takes: where that is 4,096
+	/// texels the fourth is half as fine, from 8,192 on every map keeps its size.
+	#[test]
+	fn four_full_sun_maps_fit_the_widest_texture_a_device_takes() {
+		let camera = CameraSpec::LookAt { eye: [0.0, 14.0, -30.0], target: [0.0; 3], fov: 50.0 }.place(None, 480, 270);
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		let sun = environment::sun_direction(16.2, 38.0);
+		let atlas = |limit: u32| {
+			let texels = sun_texels_within(SUN_SHADOWS.texels, limit);
+			let maps = SunShadowQuality { texels: &texels, ..SUN_SHADOWS };
+			let cascades = sun_cascades(&camera, 480.0 / 270.0, sun, [floor].into_iter(), 0.2, &maps);
+			let mut places: Vec<SunPlace> = cascades.iter().map(|cascade| SunPlace::whole(cascade.texels)).collect();
+			let size = lay_out_sun(&mut places);
+			assert!(places.windows(2).all(|pair| pair[1].column == pair[0].column + pair[0].size()[0]), "{places:?}");
+			(cascades.iter().map(|cascade| cascade.texels).collect::<Vec<_>>(), size)
+		};
+		assert_eq!(atlas(4096), (vec![512, 1024, 1280, 1280], (4096, 1280)));
+		for limit in [8192, 16384] {
+			assert_eq!(atlas(limit), (SUN_SHADOWS.texels.to_vec(), (5376, 2560)));
+		}
+		let (texels, (width, _)) = atlas(2048);
+		assert!(texels.len() == 4 && width <= 2048, "{texels:?} in {width}");
+	}
+
 	/// Even a part in the sun's column cannot stretch its depth range past where a shadow reaches the floor.
 	/// Check the matrices themselves so a scene that happens to round to the same colours still exercises the fit.
 	#[test]

@@ -966,14 +966,14 @@ const MESH_FLAT_EXTENT: f32 = 1e-5;
 /// changes with the level. `SUN_SHADOWS` is quality 21's; a view at a lower level (`ViewRequest::quality`)
 /// draws 21's cascades to its own reach (crate::quality::Quality::sun_shadows: [`view_sun_cascades`]).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SunShadowQuality {
+pub(crate) struct SunShadowQuality<'a> {
 	/// Slices of the view's depth ending at these distances (studs), one cascade each: each covered by
 	/// a sphere centred on the view axis at the slice's far end, through its far corners or its near
 	/// ones (whichever are further); a point takes the first sphere holding it, and has no shadow beyond
 	/// the last
 	pub splits: &'static [f32],
 	/// Texels along a side of each cascade's map, which covers SUN_SQUARE of its sphere's diameter
-	pub texels: &'static [u32],
+	pub texels: &'a [u32],
 	/// How far from the camera a surface takes the sun's shadow maps at all (studs); past it the light
 	/// grid's voxel sun (lightgrid::propagate_sun)
 	pub reach: f32,
@@ -990,7 +990,7 @@ pub(crate) struct SunShadowQuality {
 /// to 587.4 studs from the camera and none from 587.7, the same in every view (fields of view 40-70,
 /// 1600 x 900, 900 x 1600 and 1644 x 1116, the camera 120-600 studs up): a distance from the camera,
 /// not a depth along its axis or a cascade's sphere. r-object's spheres shadowed to 700-1,000 studs.
-pub(crate) const SUN_SHADOWS: SunShadowQuality = SunShadowQuality {
+pub(crate) const SUN_SHADOWS: SunShadowQuality<'static> = SunShadowQuality {
 	splits: &[20.0, 45.0, 131.25, 562.5],
 	texels: &[512, 1024, 1280, 2560],
 	reach: 587.5,
@@ -1039,8 +1039,8 @@ const SUN_DARKEN: f32 = 0.20;
 
 /// `R_OBJECT_TUNE_SUN_SHADOWS` replaces quality 21's splits, texels and the darkening, for fits:
 /// `splits;texels;darken`, each list comma-separated, a part left empty kept as it is.
-fn tuned_sun_shadows() -> &'static (SunShadowQuality, f32) {
-	static TUNED: std::sync::OnceLock<(SunShadowQuality, f32)> = std::sync::OnceLock::new();
+fn tuned_sun_shadows() -> &'static (SunShadowQuality<'static>, f32) {
+	static TUNED: std::sync::OnceLock<(SunShadowQuality<'static>, f32)> = std::sync::OnceLock::new();
 	TUNED.get_or_init(|| {
 		let mut tuned = (SUN_SHADOWS, SUN_DARKEN);
 		let Ok(text) = std::env::var("R_OBJECT_TUNE_SUN_SHADOWS") else { return tuned };
@@ -1272,6 +1272,34 @@ fn sun_caster_texels<'a>(cascade: &SunCascade, casters: impl Iterator<Item = &'a
 /// pair made each frame.
 const SUN_TARGET_STEP: u32 = 128;
 
+/// The sides of the sun's maps on a device whose textures are at most `limit` texels wide. The maps lie side by side in one atlas
+/// ([`lay_out_sun`]), so they have to fit there with every one of them full: the largest (of equals the last) is halved until they do.
+/// SUN_SHADOWS' four take 5,376 texels, so on a device that stops at 4,096 the fourth has 1,280 texels a side in place of 2,560. The
+/// sizes go by the device alone and not by what a frame draws, so that no shadow changes its sharpness as a camera moves.
+fn sun_texels_within(texels: &[u32], limit: u32) -> Vec<u32> {
+	let mut texels = texels.to_vec();
+	while texels.iter().sum::<u32>().next_multiple_of(SUN_TARGET_STEP) > limit {
+		match texels.iter_mut().max_by_key(|side| **side) {
+			Some(side) if *side > 1 => *side /= 2,
+			_ => break,
+		}
+	}
+	texels
+}
+
+/// Lays the cascades' `places` side by side in the atlas; returns its size.
+fn lay_out_sun(places: &mut [SunPlace]) -> (u32, u32) {
+	let (mut column, mut rows) = (0, 0);
+	for place in places {
+		place.column = column;
+		let [width, height] = place.size();
+		column += width;
+		rows = rows.max(height);
+	}
+	let step = |texels: u32| texels.max(1).next_multiple_of(SUN_TARGET_STEP);
+	(step(column), step(rows))
+}
+
 /// Draws every cascade's whole square, for comparing with the squares' drawn texels alone
 /// (`R_OBJECT_SUN_ATLAS=whole`, and the tests).
 fn sun_atlas_whole() -> bool {
@@ -1283,12 +1311,14 @@ static SUN_ATLAS_WHOLE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// A view's sun cascades at its graphics quality (crate::quality): none where the level draws no shadow maps
 /// (or `RObjectNoSunShadowMaps` says so), else 21's (splits, texels and filter below 21 not measured: the client's
 /// edges within the reach read as 21's) less those whose sphere lies wholly past the level's reach, which no
-/// point takes.
-fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality, receivers: impl Iterator<Item = culling::Bounds> + Clone) -> Vec<SunCascade> {
+/// point takes. `limit`: the widest texture the device takes ([`sun_texels_within`]).
+fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environment: &crate::scene::Environment, quality: &crate::quality::Quality, receivers: impl Iterator<Item = culling::Bounds> + Clone, limit: u32) -> Vec<SunCascade> {
 	let (Some(reach), true) = (sun_reach(quality, environment), prepared.sun_shadows) else {
 		return Vec::new();
 	};
-	let maps = SunShadowQuality { reach: reach.gone, ..tuned_sun_shadows().0 };
+	let tuned = tuned_sun_shadows().0;
+	let texels = sun_texels_within(tuned.texels, limit);
+	let maps = SunShadowQuality { reach: reach.gone, texels: &texels, ..tuned };
 	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &maps);
 	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
 	cascades
@@ -8683,18 +8713,16 @@ impl Renderer {
 		// each cascade's texels the blurs draw, side by side in the atlas: those round what its depth pass
 		// draws (the casters whose sphere reaches its square, SunCascade::reaches, within the pass's clip volume)
 		let mut places: Vec<SunPlace> = Vec::with_capacity(cascades.len());
-		let mut column = 0;
 		for (cascade, list) in cascades.iter().zip(&casters) {
 			let place = if whole {
 				SunPlace::whole(cascade.texels)
 			} else {
 				SunPlace::of(sun_caster_texels(cascade, list.iter().map(|&index| &draws[index as usize])), cascade.taps, cascade.texels).within(cascade.read)
 			};
-			places.push(SunPlace { column, ..place });
-			column += place.size()[0];
+			places.push(place);
 		}
+		let (width, height) = lay_out_sun(&mut places);
 		let step = |texels: u32| texels.max(1).next_multiple_of(SUN_TARGET_STEP);
-		let (width, height) = (step(column), step(places.iter().map(|place| place.size()[1]).max().unwrap_or(1)));
 		let side = cascades.iter().map(|cascade| cascade.texels).max().unwrap_or(1);
 		// (the rows a cascade blurs: its place's and the taps above and below)
 		let row_count = |(place, cascade): (&SunPlace, &SunCascade)| {
@@ -8874,7 +8902,6 @@ impl Renderer {
 		}
 		let keep = prepared.immutable && kept.is_none() && self.shadows.repeated(prepared.casters(), &key);
 		let mut places: Vec<SunPlace> = Vec::with_capacity(cascades.len());
-		let mut column = 0;
 		for cascade in cascades {
 			let place = if whole {
 				SunPlace::whole(cascade.texels)
@@ -8901,11 +8928,9 @@ impl Renderer {
 				};
 				SunPlace::of(covered, cascade.taps, cascade.texels).within(cascade.read)
 			};
-			places.push(SunPlace { column, ..place });
-			column += place.size()[0];
+			places.push(place);
 		}
-		let step = |texels: u32| texels.max(1).next_multiple_of(SUN_TARGET_STEP);
-		let (width, height) = (step(column), step(places.iter().map(|place| place.size()[1]).max().unwrap_or(1)));
+		let (width, height) = lay_out_sun(&mut places);
 		let sun = prepared.sun_direction;
 		let using = kept.map(|frame| frame.sun(&self.gpu.device, prepared.casters(), cascades, &places, (width, height), sun, whole, SUN_MOMENTS_FORMAT));
 		let mut cascade_mask = 0u32;
@@ -9536,7 +9561,7 @@ impl Renderer {
 		// Camera framing can discard the floor as an outlier when most parts are parked far away. Every drawn
 		// surface can receive a shadow, including those that do not cast one.
 		let receivers = prepared.draws.iter().map(|draw| draw.drawn_bounds);
-		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality, receivers);
+		let sun_cascades = view_sun_cascades(&camera, width as f32 / height as f32, prepared, environment, &quality, receivers, self.gpu.device.limits().max_texture_dimension_2d);
 		let shadow_start = Instant::now();
 		let sun_atlas = if let Some((synced, mega_vb, mega_ib, _, _, cutout_bindless_bg)) = &gpu_driven {
 			let (cached_sun, sun_plan) = if !sun_cascades.is_empty() && sun_cascades.len() <= 4 {
