@@ -4,6 +4,7 @@
 //! between two flat greys (blur-edgebright-*, blur-edge-*). The recordings of a 2880 x 1620 view are in recorded_post_tests.rs.
 
 use super::fixture_state::FixtureState;
+use super::recorded_scenes::Shot;
 use super::*;
 use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -39,5 +40,33 @@ fn a_blurred_edge_shows_studio_s_levels_in_a_view_1189_pixels_tall() {
 		let (images, _) = renderer.render(&scene, &[view]).expect("a render");
 		let shown = AT.map(|x| images[0].rgba[(594 * 1063 + (531 + x) as usize) * 4] as f32);
 		assert!(shown.iter().zip(levels).all(|(shown, level)| (shown - level).abs() <= 1.01), "Size {size}, {greys:?}: {shown:?}, Studio {levels:?}");
+	}
+}
+
+// six tiles before a wall in flat light under a BlurEffect of Size 56 and a ColorCorrectionEffect (tools/board/places/effects-by-quality.rbxlx,
+// opened as it is) in an unmodified Studio 0.751.0.7511593 on a Mac, Edit mode, a view of 1117 x 619 points at two pixels a point
+// (studio-public-api effects-by-quality, two takes a level, alike to the pixel at every place here), at levels 11 and 12
+static AT_11: Shot = Shot::new("board/effects-by-quality.rbxlx", [0.0, 50.0, 30.0], [0.0, 50.0, 0.0], 50.0).seen_at((2234, 1238), 11);
+static AT_12: Shot = Shot::new("board/effects-by-quality.rbxlx", [0.0, 50.0, 30.0], [0.0, 50.0, 0.0], 50.0).seen_at((2234, 1238), 12);
+
+/// Under level 12 a large blur ends sooner than its Size says (post::BLUR_OWN_REACH_FROM_LEVEL): how each place changes from level 12 to
+/// 11, in the middle of the green tile, 44 and 24 pixels within its left edge, 24 to 60 past it and 36 past its right one. The changes and
+/// not the levels, and to within 3 of 255: on that Mac every reach is a texel longer than r-object's, at both levels.
+#[test]
+fn a_large_blur_ends_sooner_at_level_11_than_at_12() {
+	let recorded: [([usize; 2], [f32; 3], [f32; 3]); 8] = [
+		([1117, 416], [89.0, 158.0, 63.0], [89.0, 158.0, 63.0]),
+		([1026, 416], [88.75, 157.0, 62.5], [87.0, 152.75, 61.0]),
+		([1006, 416], [84.25, 143.5, 58.25], [82.75, 139.5, 56.75]),
+		([958, 416], [53.5, 62.5, 34.0], [55.0, 66.25, 35.0]),
+		([946, 416], [46.5, 45.0, 28.75], [49.0, 51.0, 30.5]),
+		([934, 416], [42.5, 34.5, 25.5], [45.0, 40.75, 27.5]),
+		([922, 416], [42.0, 34.0, 25.0], [43.0, 35.5, 26.0]),
+		([1288, 416], [46.5, 45.0, 28.75], [49.0, 51.0, 30.5]),
+	];
+	let [low, whole] = [&AT_11, &AT_12].map(|shot| recorded.map(|(at, ..)| shot.level(at)));
+	for (((at, studio_low, studio_whole), low), whole) in recorded.into_iter().zip(low).zip(whole) {
+		let [drawn, studio] = [(low, whole), (studio_low, studio_whole)].map(|(low, whole)| Vec3::from(low) - Vec3::from(whole));
+		assert!((drawn - studio).abs().max_element() <= 3.0, "{at:?} changes by {drawn}, in Studio by {studio}");
 	}
 }
