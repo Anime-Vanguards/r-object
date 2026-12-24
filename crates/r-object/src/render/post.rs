@@ -50,20 +50,26 @@ const BLUR_LARGEST_SIZE: f32 = 56.0;
 /// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far`, fs_post_far, fs_post_far_gather). What lies `d` studs from the
 /// camera (the distance, not the view depth) has the size s = (DOF_FAR_SLOPE (d - FocusDistance - InFocusRadius - DOF_FAR_START) / d)^2.
 /// Its light spreads evenly over a disc of radius DOF_FAR_REACH x the view's height x FarIntensity x s, on a level of half the
-/// view's pixels, and then over a small disc of DOF_FAR_SMOOTH of that level's texels, whatever the height; the result shows by the
-/// share s, all of it from 1. Under a FarIntensity of DOF_FAR_FINE_BELOW the level is as large as the view and the second disc as
-/// large as the first.
+/// view's pixels, and a little more whatever the height (DOF_FAR_REST): by how that level is made, by its texels' corners before the disc
+/// and by 1 2 1 after it; the result shows by the share s, all of it from 1. Under a FarIntensity of DOF_FAR_FINE_BELOW the level is
+/// as large as the view, and a second disc as large as the first stands for the rest.
 ///
 /// Measured in Roblox Studio 0.752 at quality level 21, on linear light: grey boards 15 to 350 studs off with an edge and a 4 px line
 /// across each, 3 degrees aslant, in a view 1063 x 1189 at FarIntensity 0.25, 0.5, 0.75 and 1, the band ending 14 and 40 studs off
 /// (the same picture whatever part of that is InFocusRadius). The rule draws them within 0.8 of 255 (root mean square), white dots
 /// show the disc. A line's variance grows as a constant, the small disc's, and FarIntensity squared; at 0.05 to 0.21 as FarIntensity
-/// squared alone, twice the disc's; at 0.22 the constant is there. That the reach goes by the height and the small disc by nothing:
+/// squared alone, twice the disc's; at 0.22 the constant is there. That the reach goes by the height and the constant by nothing:
 /// a board in focus before boards 13 to 200 studs off in views 1063 x 1189, 581 x 1163 and 1037 x 580.
+///
+/// The half-size level's steps are read off white dots, squares and fields of lines a pixel wide, 990 studs off in a view of 644 x 404
+/// (simulator recordings, Roblox Studio 0.751): with none of them fitted, dots of 2 and 4 pixels come out within 1 to 8 thousandths of
+/// their brightest pixel at FarIntensity 0.25, 0.47, 0.6 and 1, where one box and a second disc were up to 200 off.
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
-const DOF_FAR_SMOOTH: f32 = 2.32;
+/// The variance in view pixels squared of all but the disc at half size: 1 for how the level is made (1.25 across, 0.75 down), and in its
+/// texels squared 0.8 for the corners, a sixth for reading the disc's points between texels and a half for 1 2 1.
+const DOF_FAR_REST: f32 = 1.0 + 4.0 * (0.8 + 1.0 / 6.0 + 0.5);
 const DOF_FAR_FINE_BELOW: f32 = 0.215;
 
 /// The near layer (post.wgsl fs_dof_near_*), as read off Studio 0.752 through its public API: grey boards 1.5 to 33 studs off before a
@@ -182,9 +188,11 @@ enum Pass {
 	/// BlurEffect: that boxed down to its level
 	BlurDown,
 	Blur,
-	/// The far blur's level, then a disc over it
+	/// The far blur's level, its texels averaged with their corners' (at half size), a disc over it and the last smoothing (at half size)
 	Far,
+	FarCorners,
 	FarGather,
+	FarSmooth,
 	Dof,
 	/// The depth of field's near layer: the radiance and how near it is on a coarser level, its own blur, the spread by
 	/// NearIntensity and the coarsest level's rows
@@ -212,7 +220,7 @@ pub struct PostPipelines {
 	/// pass of its is made
 	modules: [std::sync::OnceLock<wgpu::ShaderModule>; 2],
 	/// Each [`Pass`]'s pipeline, made the first time an effect draws with it
-	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 16],
+	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 18],
 	sampler: wgpu::Sampler,
 }
 
@@ -279,7 +287,9 @@ impl PostPipelines {
 				Pass::BlurDown => "fs_post_blur_down",
 				Pass::Blur => "fs_post_blur",
 				Pass::Far => "fs_post_far",
+				Pass::FarCorners => "fs_post_far_corners",
 				Pass::FarGather => "fs_post_far_gather",
+				Pass::FarSmooth => "fs_post_far_smooth",
 				Pass::Dof => "fs_post_dof",
 				Pass::NearLevel => "fs_dof_near_level",
 				Pass::NearBlur => "fs_dof_near_blur",
@@ -385,15 +395,15 @@ pub fn blur(effects: &[PostEffect], (width, height): (u32, u32), quality: u32) -
 pub const FAR_STEPS: u32 = 6;
 
 /// How wide the far blur draws what lies `distance` studs from the camera in a view `height` pixels tall (focus: FocusDistance,
-/// InFocusRadius, FarIntensity, NearIntensity): the root mean square of its two discs across a line, by how much of it shows.
+/// InFocusRadius, FarIntensity, NearIntensity): the root mean square across a line of all its steps, by how much of it shows.
 fn far_sigma(focus: [f32; 4], distance: f32, height: f32) -> f32 {
 	let past = DOF_FAR_SLOPE * (1.0 - (focus[0] + focus[1] + DOF_FAR_START) / distance.max(1e-3)).clamp(0.0, 1.0);
 	let size = past * past;
 	let radius = DOF_FAR_REACH * height * focus[2] * size;
-	let smooth = 2.0 * DOF_FAR_SMOOTH;
 	// (a disc's variance across a line is a quarter of its radius squared)
-	let second = if focus[2] < DOF_FAR_FINE_BELOW { radius } else { smooth };
-	0.5 * (size.min(1.0) * (radius * radius + second * second)).sqrt()
+	let disc = 0.25 * radius * radius;
+	let rest = if focus[2] < DOF_FAR_FINE_BELOW { disc } else { DOF_FAR_REST };
+	(size.min(1.0) * (disc + rest)).sqrt()
 }
 
 /// The widest [`far_sigma`] in a view `height` pixels tall.
@@ -581,10 +591,11 @@ impl<'a> PostPasses<'a> {
 		let mut target = self.target(lease, "dof far", level, HDR_FORMAT);
 		self.pass(lease, self.pipelines.pipeline(Pass::Far), color, reduce, filler, filler, depth, target);
 		let reach = DOF_FAR_REACH * level.1 as f32 * intensity;
-		for disc in [[reach, 0.0], if fine { [reach, 0.0] } else { [0.0, DOF_FAR_SMOOTH] }] {
+		let steps: &[Pass] = if fine { &[Pass::FarGather, Pass::FarGather] } else { &[Pass::FarCorners, Pass::FarGather, Pass::FarSmooth] };
+		for &step in steps {
 			let source = self.views[target].clone();
 			target = self.target(lease, "dof far", level, HDR_FORMAT);
-			self.pass(lease, self.pipelines.pipeline(Pass::FarGather), &source, PostUniform { blur: [disc[0], disc[1], 0.0, 0.0], ..Default::default() }, filler, filler, depth, target);
+			self.pass(lease, self.pipelines.pipeline(step), &source, PostUniform { blur: [reach, f32::from(fine), 0.0, 0.0], ..Default::default() }, filler, filler, depth, target);
 		}
 		self.views[target].clone()
 	}

@@ -149,49 +149,90 @@ fn premultiplied_radiance(texel: vec4<f32>) -> vec3<f32> {
 	return straight * straight * texel.a;
 }
 
+// √x of a view pixel (post.texels.w render pixels wide), as light: the scene's own where the two are the same
+fn far_view_root(place: vec2<i32>) -> vec3<f32> {
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	let pixel = i32(post.texels.w);
+	var light = vec3<f32>(0.0);
+	for (var i = 0; i < pixel * pixel; i++) {
+		light += premultiplied_radiance(textureLoad(source, clamp(place * pixel + vec2<i32>(i % pixel, i / pixel), vec2<i32>(0), last), 0));
+	}
+	return sqrt(light / f32(pixel * pixel));
+}
+
 // The far blur's level: the scene's light, and in the alpha dof_far. post.texels: xy a texel's render pixels (the level spans the
 // view, whose size may be odd), z the view pixels a texel stands for (2, or 1: the level is then as large as the view), w the
-// render pixels of a view pixel. The light is the box of those pixels, sharp ones too; the size is read at the four view pixels
-// at the corners of the 3 x 3 round the texel's first
+// render pixels of a view pixel.
+//
+// At half size a texel reads four columns and four rows, and not alike: two columns at a time read between them, which averages √x
+// (a bright line one pixel wide so gives half the light it has), the two pairs and the rows then averaged as light, the rows by
+// 1 3 3 1. At full size the light is the pixel's. Sharp pixels give theirs too; the size is read at the four view pixels at the
+// corners of the 3 x 3 round the texel's first
 @fragment
 fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
-	let last = vec2<i32>(textureDimensions(source)) - 1;
-	let middle = input.clip.xy * post.texels.xy;
-	let half_box = 0.5 * post.texels.z * post.texels.w;
-	let first = vec2<i32>(floor(middle - half_box));
-	let end = vec2<i32>(ceil(middle + half_box));
-	var light = vec4<f32>(0.0);
-	for (var y = first.y; y < end.y; y++) {
-		for (var x = first.x; x < end.x; x++) {
-			let corner = vec2<f32>(vec2<i32>(x, y));
-			let covered = min(corner + 1.0, middle + half_box) - max(corner, middle - half_box);
-			light += vec4<f32>(premultiplied_radiance(textureLoad(source, clamp(vec2<i32>(x, y), vec2<i32>(0), last), 0)), 1.0) * covered.x * covered.y;
-		}
-	}
 	let texel = vec2<i32>(input.clip.xy) * i32(post.texels.z);
 	let pixel = i32(post.texels.w);
-	var size = 0.0;
-	if (post.texels.z > 1.5) {
-		for (var i = 0; i < 4; i++) {
-			let corner = texel + vec2<i32>(2 * (i % 2) - 1, 2 * (i / 2) - 1);
-			size += 0.25 * dof_far(clamp(corner * pixel + pixel / 2, vec2<i32>(0), last));
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	if (post.texels.z < 1.5) {
+		let root = far_view_root(texel);
+		return half_stored(vec4<f32>(root * root, dof_far(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last))));
+	}
+	let middle = input.clip.xy * post.texels.xy / post.texels.w;
+	let first = i32(ceil(middle.y - 2.5));
+	var light = vec4<f32>(0.0);
+	for (var side = -1.0; side < 2.0; side += 2.0) {
+		let across = middle.x + side - 0.5;
+		let column = i32(floor(across));
+		for (var row = first; row < first + 4; row++) {
+			let root = mix(far_view_root(vec2<i32>(column, row)), far_view_root(vec2<i32>(column + 1, row)), across - floor(across));
+			light += vec4<f32>(root * root, 1.0) * max(2.0 - abs(f32(row) + 0.5 - middle.y), 0.0);
 		}
-	} else {
-		size = dof_far(clamp(texel * pixel + pixel / 2, vec2<i32>(0), last));
+	}
+	var size = 0.0;
+	for (var i = 0; i < 4; i++) {
+		let corner = texel + vec2<i32>(2 * (i % 2) - 1, 2 * (i / 2) - 1);
+		size += 0.25 * dof_far(clamp(corner * pixel + pixel / 2, vec2<i32>(0), last));
 	}
 	return half_stored(vec4<f32>(light.rgb / light.a, size));
 }
 
-// The mean of the level over a disc of post.blur.x texels per unit of the texel's own size and post.blur.y more. Each point counts
-// by the size read there, at most the texel's own: what is in focus gives no light to what lies behind it, and what lies behind
-// a surface no more than its own share to it. The points lie on a sunflower's spiral, four at a time, close enough for the second pass to smooth;
-// reading them between texels blurs by a variance of a sixth of a texel already, which comes off the disc's (a quarter of its
-// radius squared)
+// How much of the light at a place reaches a texel whose size is `own`: by the size there, at most the texel's own. What is in focus gives no light
+// to what lies behind it, and what lies behind a surface no more than its own share to it
+fn far_share(there: f32, own: f32) -> f32 {
+	return select(there, min(there, own), own > 0.0);
+}
+
+// The half-size level's texels averaged with their neighbours at the four corners, before the disc. The upper right one is left out where
+// its red is over a light unit (of the scene's light, before the exposure). Roblox does so, whatever it is for: a bright white or red
+// surface loses a quarter of a texel at its left and bottom edges in every channel, a green or blue one nothing
+const DOF_FAR_BRIGHT: f32 = 1.9375;
+
+@fragment
+fn fs_post_far_corners(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	let place = vec2<i32>(input.clip.xy);
+	let own = textureLoad(source, place, 0);
+	var sum = vec4<f32>(own.rgb, 1.0) * own.a;
+	for (var i = 0; i < 4; i++) {
+		let corner = vec2<i32>(2 * (i % 2) - 1, 2 * (i / 2) - 1);
+		let there = textureLoad(source, clamp(place + corner, vec2<i32>(0), last), 0);
+		if (i == 1 && there.r > DOF_FAR_BRIGHT) {
+			continue;
+		}
+		sum += vec4<f32>(there.rgb, 1.0) * far_share(there.a, own.a);
+	}
+	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
+}
+
+// The mean of the level over a disc of post.blur.x texels per unit of the texel's own size. Each point counts by the size read there
+// (far_share). The points lie on a sunflower's spiral, four at a time. Reading them between texels blurs by a variance of up to a sixth of a
+// texel more: Roblox's level of half the view has it (post.blur.y 0), its full one doesn't (1), so there it comes off the disc's (a quarter
+// of its radius squared)
 @fragment
 fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let own = textureLoad(source, vec2<i32>(input.clip.xy), 0);
-	let whole = own.a * post.blur.x + post.blur.y;
-	let radius = sqrt(max(whole * whole - 4.0 / 6.0, 0.0));
+	let whole = own.a * post.blur.x;
+	let radius = sqrt(max(whole * whole - post.blur.y * 4.0 / 6.0, 0.0));
 	if (radius < 0.02) {
 		return own;
 	}
@@ -205,13 +246,28 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		var offset = direction * radius * sqrt(i / rings);
 		for (var turn = 0; turn < 4; turn++) {
 			let there = textureSampleLevel(source, post_sampler, (input.clip.xy + offset) * texel, 0.0);
-			sum += vec4<f32>(there.rgb, 1.0) * select(there.a, min(there.a, own.a), own.a > 0.0);
+			sum += vec4<f32>(there.rgb, 1.0) * far_share(there.a, own.a);
 			offset = vec2<f32>(-offset.y, offset.x);
 		}
 		// on by the golden angle
 		direction = vec2<f32>(-0.7373688 * direction.x - 0.6754903 * direction.y, 0.6754903 * direction.x - 0.7373688 * direction.y);
 	}
 	// (where all of the disc is in focus nothing counts)
+	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
+}
+
+// The half-size level after the disc: each texel averaged with its neighbours by 1 2 1 along the rows and down the columns
+@fragment
+fn fs_post_far_smooth(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	let place = vec2<i32>(input.clip.xy);
+	let own = textureLoad(source, place, 0);
+	var sum = vec4<f32>(0.0);
+	for (var i = 0; i < 9; i++) {
+		let step = vec2<i32>(i % 3 - 1, i / 3 - 1);
+		let there = textureLoad(source, clamp(place + step, vec2<i32>(0), last), 0);
+		sum += vec4<f32>(there.rgb, 1.0) * far_share(there.a, own.a) * f32((2 - abs(step.x)) * (2 - abs(step.y)));
+	}
 	return half_stored(vec4<f32>(select(own.rgb, sum.rgb / max(sum.a, 1e-4), sum.a > 1e-4), own.a));
 }
 

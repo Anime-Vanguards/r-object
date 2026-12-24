@@ -661,6 +661,35 @@ fn the_far_blur_moves_nothing() {
 	}
 }
 
+/// Under the far blur a surface whose red is bright loses light at its left and bottom edges, in every channel, and keeps its right and top
+/// ones; a bright green or blue one stays the same on all sides. Recorded with squares of 44 pixels, one channel bright and two dim: at a light
+/// of 2.8 to 7.7 in red all three channels lose half a pixel of the square's light, in green or blue none loses a hundredth.
+/// Source: studio-automation, simulator recordings of 15 coloured squares, Roblox Studio 0.751
+#[test]
+fn a_bright_red_edge_loses_light_to_the_left_and_below_under_the_far_blur() {
+	let views = Views::new();
+	let wall = board("Wall", Vec3::new(0.0, 0.0, -401.0), Vec3::new(1200.0, 1200.0, 1.0), [40; 3]);
+	let focus = || effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", 0.0f32.into()), ("FarIntensity", 0.47f32.into())]);
+	// what the right half has over the left and the upper over the lower, in levels times pixels of a line across the square, by channel
+	let lost = |color: [u8; 3]| {
+		let square = PartSpec { material: 288, ..board("Square", Vec3::new(0.0, 0.0, -400.0), Vec3::new(40.0, 40.0, 0.04), color) };
+		let drawn = views.draw(&place(&views, &[square, wall.clone()], vec![(Home::Lighting, focus())], &[]), &ViewRequest { width: 404, height: 404, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+		[0, 1, 2].map(|channel| {
+			let at = |x: usize, y: usize| drawn[y * 404 + x][channel];
+			let over = |difference: &dyn Fn(usize, usize) -> f32| (0..202).flat_map(|out| (192..212).map(move |along| (out, along))).map(|(out, along)| difference(out, along)).sum::<f32>() / 20.0;
+			[over(&|out, along| at(403 - out, along) - at(out, along)), over(&|out, along| at(along, out) - at(along, 403 - out))]
+		})
+	};
+	for color in [[255, 255, 255], [255, 90, 90]] {
+		let lost = lost(color);
+		assert!(lost.iter().flatten().all(|&edge| edge > 20.0), "{color:?}: {lost:?}");
+	}
+	for color in [[90, 255, 90], [90, 90, 255], [110, 110, 110]] {
+		let lost = lost(color);
+		assert!(lost.iter().flatten().all(|edge| edge.abs() < 8.0), "{color:?}: {lost:?}");
+	}
+}
+
 /// DepthOfFieldEffect.NearIntensity: "Intensity of the near field blur, between the camera and the FocusDistance point minus InFocusRadius
 /// value."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect
