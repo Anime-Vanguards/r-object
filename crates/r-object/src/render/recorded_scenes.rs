@@ -37,6 +37,10 @@ use crate::scene::playback::Playback;
 /// What the recordings count as a match: each channel within 2 of 255.
 const MATCH: f32 = 2.0;
 
+/// How many pictures a moving scene's levels are the means of, and the seconds from one to the next ([`Shot::shows_on_average`]).
+const MOMENTS: usize = 24;
+const APART: f32 = 0.75;
+
 /// The view Studio drew (a recording's manifest: view).
 pub(super) const VIEW: (u32, u32) = (2880, 1620);
 
@@ -406,6 +410,28 @@ impl Shot {
 	fn compare(&self, picture: &Picture, points: &[([usize; 2], [f32; 3])]) -> Verdict {
 		assert_eq!(picture.size(), (self.size.0 as usize, self.size.1 as usize));
 		compared(points.iter().map(|&(at, studio)| (format!("{at:?}"), picture.level(at), studio)))
+	}
+
+	/// [`Shot::shows`] for a Terrain's water and grass, which move by themselves: a point's level is its mean over [`MOMENTS`] pictures
+	/// [`APART`] seconds apart, in the recordings and here.
+	#[track_caller]
+	pub(super) fn shows_on_average(&self, points: &[([usize; 2], [f32; 3])]) {
+		assert!(points.len() >= 4);
+		self.held(|| {
+			let (mut scene, request) = self.read();
+			let (mut sums, mut missing) = (vec![[0.0f32; 3]; points.len()], Vec::new());
+			for moment in 0..MOMENTS {
+				crate::scene::terrain::advance(&mut scene, moment as f32 * APART);
+				let (rgba, lacking) = self.render(&scene, request.clone(), moment + 1 == MOMENTS);
+				let picture = Picture::of(&rgba, self.size.0);
+				for (sum, &(at, _)) in sums.iter_mut().zip(points) {
+					*sum = std::array::from_fn(|channel| sum[channel] + picture.level(at)[channel]);
+				}
+				missing = lacking;
+			}
+			let means = sums.iter().map(|sum| sum.map(|channel| channel / MOMENTS as f32));
+			(compared(points.iter().zip(means).map(|(&(at, studio), mean)| (format!("{at:?}"), mean, studio))), missing)
+		});
 	}
 
 	/// For Clouds, which stand elsewhere every minute and cover as much of the sky all the same: the mean of each band of rows over the pictures

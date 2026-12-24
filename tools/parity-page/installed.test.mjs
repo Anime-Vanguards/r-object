@@ -75,12 +75,14 @@ test('a scene of many pictures needs an install as the function that makes its s
 	assert.throws(() => needsInstall(smoke, file('installed').replace('draws!(smoke_shot)', 'draws!(other_shot)')), /neither Shot::new nor Shot::installed/);
 });
 
-test('a moving scene, read as an average over places, needs an install like any scene lit by the default sky', () => {
-	const file = (made) => `static CLOUDS: Shot = Shot::${made}("clouds", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);\n\n/// Decides "g". ${NEEDS_SKY}\n#[test]\nfn clouds_g() {\n\tCLOUDS.shows_from_places(&PLACES, &[]);\n}\n`;
-	const [clouds] = sourceTests(file('installed'));
-	assert.equal(needsInstall(clouds, file('installed')), true);
-	assert.throws(() => needsInstall({ ...clouds, doc: 'Decides "g".' }, file('installed')), /does not say/);
-	assert.throws(() => needsInstall(clouds, file('new')), /reads no scene made with Shot::installed/);
+test('a moving scene, read as an average over time or places, needs an install like any scene lit by the default sky', () => {
+	for (const reads of ['shows_on_average(&[])', 'shows_from_places(&PLACES, &[])']) {
+		const file = (made) => `static CLOUDS: Shot = Shot::${made}("clouds", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);\n\n/// Decides "g". ${NEEDS_SKY}\n#[test]\nfn clouds_g() {\n\tCLOUDS.${reads};\n}\n`;
+		const [clouds] = sourceTests(file('installed'));
+		assert.equal(needsInstall(clouds, file('installed')), true);
+		assert.throws(() => needsInstall({ ...clouds, doc: 'Decides "g".' }, file('installed')), /does not say/);
+		assert.throws(() => needsInstall(clouds, file('new')), /reads no scene made with Shot::installed/);
+	}
 });
 
 test('a scene drawn at a GUI scale of its own needs an install like any scene lit by the default sky', () => {
