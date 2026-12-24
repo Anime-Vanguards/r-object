@@ -512,10 +512,20 @@ pub(crate) fn add(document: &Document, scene: &mut Scene) {
 /// Draws the terrain's water and grass as they are at `time` seconds (they move: waves, sway)
 pub fn advance(scene: &mut Scene, time: f32) {
 	let Some(drawn) = scene.terrain.clone() else { return };
-	scene.parts.retain(|part| !(part.class == "Terrain" && (part.path.ends_with(WATER_SUFFIX) || part.path.ends_with(GRASS_SUFFIX))));
+	scene.parts.retain(|part| !moves(part));
 	let (wave_phase, sway_phase) = phases(&drawn.look, time);
 	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| water_part(&drawn.path, drawn.referent, mesh, &drawn.look, wave_phase)).map(Arc::new));
 	scene.parts.extend(drawn.meshed.iter().filter_map(|mesh| grass_part(&drawn.path, drawn.referent, mesh, &drawn.look, sway_phase)).map(Arc::new));
+}
+
+/// Whether the part is terrain water or grass, which [`advance`] makes anew for every moment
+fn moves(part: &Part) -> bool {
+	part.class == "Terrain" && (part.path.ends_with(WATER_SUFFIX) || part.path.ends_with(GRASS_SUFFIX))
+}
+
+/// Whether the scene has parts that are others at another time with no playback changing them: a terrain's water or grass
+pub fn moving(scene: &Scene) -> bool {
+	scene.terrain.is_some() && scene.parts.iter().any(|part| moves(part))
 }
 
 /// Where the water's waves and the grass's sway are in their cycles at `time`
