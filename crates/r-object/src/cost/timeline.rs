@@ -1118,7 +1118,7 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 					"steady-state desktop CPU frame time (t>={:.2}s, {} frames): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
 					looping.steady_state_at, looping.steady_frames, steady.ms.mean, steady.ms.p95, steady.ms.peak, steady.ms.peak_time, steady.ms.peak_frame, steady.gpu_units.mean, steady.gpu_units.peak
 				));
-				lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null)".into());
 			}
 			lines.push(format!(
 				"steady-state counts: draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1166,7 +1166,7 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 					"desktop CPU frame time (climb-only, before steady state): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
 					s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, s.gpu_units.mean, s.gpu_units.peak
 				));
-				lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null)".into());
 			}
 			lines.push(format!(
 				"counts (climb-only, before steady state): draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1192,7 +1192,7 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 				"desktop CPU frame time: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
 				s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, s.gpu_units.mean, s.gpu_units.peak
 			));
-			lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+			lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null)".into());
 		}
 		lines.push(format!(
 			"counts: draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",

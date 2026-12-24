@@ -54,9 +54,29 @@ pub const GPU_TO_FRAME: f64 = 0.874 * 5.65 / 25.3;
 /// reference place's 16 player views on the phone preset average 10.14 units a view, set to the 4.3 ms
 /// of phone GPU the live game loses when a full-screen window hides that place's map (25.3 -> 21.0 ms).
 pub const GPU_MS_PER_UNIT: f64 = 4.3 / 10.14;
-/// Ratio of phone to desktop CPU frame cost per draw, part and triangle (phone / desktop),
-/// scaled from paired main-thread render timings (2.78 x 0.80 = 2.224).
-pub const DESKTOP_CPU_DIVISOR: f64 = 2.224;
+/// What a frame costs a desktop PC's CPU to render, in ms: [`Desktop`], fitted together to Stats.RenderCPUFrameTime over 64 views
+/// of four maps (122 to 5,459 parts, 9 to 386 draws, up to 5,500 particles) in client 0.751 on one desktop PC, its
+/// cores kept quiet, at 1920 x 1080 and quality 21, the middle of 90 frames a view, 2026-12-24 (notes/cost.md "Desktop prices"). The
+/// views read 1.2 to 4.4 ms; the fit misses one by 4.1 % on average, 4.3 % on a map it was not fitted to, and the sum by 0.5 %.
+/// Triangles read nothing.
+pub const DESKTOP: Desktop = Desktop { frame_ms: 1.352, draw_ms: 0.000_23, part_ms: 0.000_146, hidden_ms: 0.000_545, particle_ms: 0.000_09, effect_ms: 0.0079 };
+
+/// A desktop PC's render CPU prices ([`DESKTOP`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Desktop {
+	/// Whatever is drawn.
+	pub frame_ms: f64,
+	/// A draw of parts: what little it adds to its parts is within the fit's noise.
+	pub draw_ms: f64,
+	/// A part in the place, drawn or not.
+	pub part_ms: f64,
+	/// An object in the view that occlusion hides.
+	pub hidden_ms: f64,
+	/// A particle in the view.
+	pub particle_ms: f64,
+	/// A draw of an effect (an emitter, a beam, a trail), whose quads are made anew each frame.
+	pub effect_ms: f64,
+}
 
 /// Pricing profile for one device preset: CPU prices in frame ms and optional GPU ms conversion.
 /// Only the named `desktop` preset uses desktop pricing; `phone` and no-`--preset` (`custom`) runs
@@ -67,6 +87,12 @@ pub struct Profile {
 	pub draw_ms: f64,
 	pub part_ms: f64,
 	pub kilo_triangle_ms: f64,
+	/// What a frame costs before anything is drawn, and more of an object that occlusion hides, a particle and an effect's draw:
+	/// measured on the desktop alone ([`DESKTOP`]), 0 on phones, whose fitted prices hold them.
+	pub frame_ms: f64,
+	pub hidden_ms: f64,
+	pub particle_ms: f64,
+	pub effect_ms: f64,
 	pub gpu_ms_per_unit: Option<f64>,
 	pub gpu_to_frame: Option<f64>,
 }
@@ -76,9 +102,13 @@ impl Profile {
 		if preset.uses_desktop_pricing() {
 			Self {
 				desktop: true,
-				draw_ms: DRAW_MS / DESKTOP_CPU_DIVISOR,
-				part_ms: PART_MS / DESKTOP_CPU_DIVISOR,
-				kilo_triangle_ms: KILO_TRIANGLE_MS / DESKTOP_CPU_DIVISOR,
+				draw_ms: DESKTOP.draw_ms,
+				part_ms: DESKTOP.part_ms,
+				kilo_triangle_ms: 0.0,
+				frame_ms: DESKTOP.frame_ms,
+				hidden_ms: DESKTOP.hidden_ms,
+				particle_ms: DESKTOP.particle_ms,
+				effect_ms: DESKTOP.effect_ms,
 				gpu_ms_per_unit: None,
 				gpu_to_frame: None,
 			}
@@ -88,6 +118,10 @@ impl Profile {
 				draw_ms: DRAW_MS,
 				part_ms: PART_MS,
 				kilo_triangle_ms: KILO_TRIANGLE_MS,
+				frame_ms: 0.0,
+				hidden_ms: 0.0,
+				particle_ms: 0.0,
+				effect_ms: 0.0,
 				gpu_ms_per_unit: Some(GPU_MS_PER_UNIT),
 				gpu_to_frame: Some(GPU_TO_FRAME),
 			}
@@ -230,19 +264,22 @@ pub fn table() -> Vec<Price> {
 }
 
 /// The prices for a specific device preset. Phone and no-`--preset` (`custom`) runs use the
-/// calibrated phone fit and GPU wait anchor; `--preset desktop` scales CPU prices by one reference-PC
-/// main-thread ratio (`1 / DESKTOP_CPU_DIVISOR`, estimated rather than per-term fitted) and refuses
-/// desktop GPU ms (`value: null`, `basis: "uncalibrated"`, work reported in `gpuUnits`).
+/// calibrated phone fit and GPU wait anchor; `--preset desktop` uses CPU prices fitted to one desktop PC's
+/// client ([`DESKTOP`]) and refuses desktop GPU ms (`value: null`, `basis: "uncalibrated"`, work reported in `gpuUnits`).
 pub fn table_for(preset: &Preset) -> Vec<Price> {
 	if !preset.uses_desktop_pricing() {
 		return table();
 	}
 	let profile = Profile::for_preset(preset);
-	let cpu_source = "estimated: one whole-frame main-thread ratio (1/2.224, reference PC vs live phones) applied alike to draw, part and triangle prices; estimates that reference PC, not players' desktops";
+	let cpu_source = "fitted to Stats.RenderCPUFrameTime over 64 views of four maps in client 0.751 on one desktop PC (1920 x 1080, quality 21): 4.1 % off a view on average; other PCs are faster or slower";
 	vec![
-		Price { key: "draw", value: Some(profile.draw_ms), unit: "desktop CPU frame ms per draw call", basis: Basis::Estimated, source: cpu_source },
-		Price { key: "part", value: Some(profile.part_ms), unit: "desktop CPU frame ms per part in the place", basis: Basis::Estimated, source: "the same single reference-PC CPU ratio (estimated)" },
-		Price { key: "kiloTriangle", value: Some(profile.kilo_triangle_ms), unit: "desktop CPU frame ms per 1,000 triangles drawn", basis: Basis::Estimated, source: "the same single reference-PC CPU ratio (estimated)" },
+		Price { key: "frame", value: Some(profile.frame_ms), unit: "desktop CPU render ms a frame, whatever is drawn", basis: Basis::Fitted, source: cpu_source },
+		Price { key: "draw", value: Some(profile.draw_ms), unit: "desktop CPU render ms per draw call", basis: Basis::Fitted, source: "the same fit; within its noise" },
+		Price { key: "part", value: Some(profile.part_ms), unit: "desktop CPU render ms per part in the place", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "hidden", value: Some(profile.hidden_ms), unit: "desktop CPU render ms per object in the view that occlusion hides", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "particle", value: Some(profile.particle_ms), unit: "desktop CPU render ms per particle in the view", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "effect", value: Some(profile.effect_ms), unit: "desktop CPU render ms more per draw of an emitter, beam or trail", basis: Basis::Fitted, source: "the same fit" },
+		Price { key: "kiloTriangle", value: Some(profile.kilo_triangle_ms), unit: "desktop CPU render ms per 1,000 triangles drawn", basis: Basis::Fitted, source: "the same views: none to be read" },
 		Price { key: "gpuToFrame", value: None, unit: "uncalibrated on desktop (GPU work reported in gpuUnits, not ms)", basis: Basis::Uncalibrated, source: "desktop GPU waits are not calibrated; compare gpuUnits directly" },
 		Price { key: "gpuUnit", value: None, unit: "uncalibrated on desktop (1.0 gpuUnit = 1 viewport of opaque Plastic)", basis: Basis::Uncalibrated, source: "desktop GPU ms is not calibrated; compare gpuUnits directly" },
 		Price { key: "weights", value: Some(1.0), unit: "relative per-pixel weights in gpuUnits (textured 1.4, neon 0.8, glass 1.2, sky 0.3, blended 1.6, alpha SurfaceAppearance 2.0, particle 1.3, light 0.25, sun shadow 0.2)", basis: Basis::Estimated, source: "relative shading work, not measured per shader" },
@@ -258,20 +295,20 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 	map.insert("phone".into(), serde_json::json!(preset.phone));
 	map.insert("pricing".into(), serde_json::json!(if desktop { "desktop" } else { "phone" }));
 	map.insert("status".into(), serde_json::json!(if desktop { "partial" } else { "calibrated" }));
-	map.insert("cpuCalibrated".into(), serde_json::json!(!desktop));
+	map.insert("cpuCalibrated".into(), serde_json::json!(true));
 	map.insert("gpuCalibrated".into(), serde_json::json!(!desktop));
 	map.insert("pixelsCounted".into(), serde_json::json!(pixels));
-	map.insert("cpuBasis".into(), serde_json::json!(if desktop { "estimated" } else { "fitted" }));
+	map.insert("cpuBasis".into(), serde_json::json!("fitted"));
 	map.insert("gpuBasis".into(), serde_json::json!(if desktop { "uncalibrated" } else { "anchored" }));
 	map.insert("msIncludesGpu".into(), serde_json::json!(!desktop));
 	map.insert("memoryBasis".into(), serde_json::json!("upper-bound-estimate"));
 	map.insert("memoryCalibrated".into(), serde_json::json!(false));
 	if desktop {
 		map.insert(
-			"cpuEstimate".into(),
+			"cpuFit".into(),
 			serde_json::json!({
-				"reason": "Desktop CPU ms applies one whole-frame main-thread ratio (1/2.224) from one reference PC against live phones to draw, part and triangle terms alike; it is an estimate for that reference PC, not players' desktops.",
-				"settleWith": "Per-term desktop knock-arm measurements (draws, parts, triangles) across target player desktop hardware.",
+				"reason": "Desktop CPU ms is the render CPU time of one desktop PC's client (Stats.RenderCPUFrameTime), fitted to 64 views of four maps: 4.1 % off a view on average, 4.3 % on a map left out of the fit. It is that PC's, not every player's, and leaves scripts and physics out.",
+				"settleWith": "The same views on other players' desktops.",
 			}),
 		);
 		map.insert(
@@ -362,7 +399,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn desktop_preset_uses_scaled_cpu_prices_and_uncalibrated_gpu_while_custom_keeps_phone() {
+	fn desktop_preset_uses_its_own_cpu_prices_and_uncalibrated_gpu_while_custom_keeps_phone() {
 		let phone = Preset::named("phone").unwrap();
 		let custom = Preset::custom(1920, 1080, 21);
 		let desktop = Preset::named("desktop").unwrap();
@@ -372,7 +409,8 @@ mod tests {
 		assert!(!p_prof.desktop && p_prof.gpu_ms_per_unit.is_some() && p_prof.gpu_to_frame.is_some());
 		assert!(!c_prof.desktop && c_prof.draw_ms == p_prof.draw_ms && c_prof.gpu_ms_per_unit == p_prof.gpu_ms_per_unit);
 		assert!(d_prof.desktop && d_prof.gpu_ms_per_unit.is_none() && d_prof.gpu_to_frame.is_none());
-		assert!((d_prof.draw_ms - DRAW_MS / DESKTOP_CPU_DIVISOR).abs() < 1e-12);
+		assert_eq!((d_prof.frame_ms, d_prof.draw_ms, d_prof.effect_ms, d_prof.kilo_triangle_ms), (DESKTOP.frame_ms, DESKTOP.draw_ms, DESKTOP.effect_ms, 0.0));
+		assert_eq!((p_prof.frame_ms, p_prof.hidden_ms, p_prof.particle_ms, p_prof.effect_ms), (0.0, 0.0, 0.0, 0.0));
 		let d_table = table_for(&desktop);
 		assert!(d_table.iter().all(|p| !p.unit.to_ascii_lowercase().contains("phone")));
 		let gpu_unit = d_table.iter().find(|p| p.key == "gpuUnit").unwrap();
@@ -384,7 +422,7 @@ mod tests {
 		let d_fid = fidelity(&desktop, true);
 		assert_eq!((p_fid["cpuCalibrated"].as_bool(), p_fid["gpuCalibrated"].as_bool()), (Some(true), Some(true)));
 		assert_eq!((c_fid["pricing"].as_str(), c_fid["gpuCalibrated"].as_bool()), (Some("phone"), Some(true)));
-		assert_eq!((d_fid["cpuCalibrated"].as_bool(), d_fid["cpuBasis"].as_str(), d_fid["gpuCalibrated"].as_bool()), (Some(false), Some("estimated"), Some(false)));
+		assert_eq!((d_fid["cpuCalibrated"].as_bool(), d_fid["cpuBasis"].as_str(), d_fid["gpuCalibrated"].as_bool()), (Some(true), Some("fitted"), Some(false)));
 		assert!(d_fid["gpuRefusal"]["settleWith"].is_string());
 		let d_unm = unmodeled(&desktop, &Quality::of(21, false));
 		assert!(d_unm.iter().any(|item| item["kind"] == "desktopGpuMs"));

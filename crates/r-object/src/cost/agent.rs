@@ -417,7 +417,7 @@ fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, wo
 		if let Some(worst) = worst {
 			lines.push(format!("worst view: {} {} ({:.2} gpuUnits, {:.0} draws, {:.0}k triangles)", worst.name, ms(worst.total.ms), worst.total.gpu_units, worst.total.draws, worst.total.triangles / 1000.0));
 		}
-		lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224, not players' desktops); desktop GPU ms is uncalibrated (gpuMs = null); findings rank by combined CPU + gpuUnits share".into());
+		lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 64 views (4.1 % off a view on average); desktop GPU ms is uncalibrated (gpuMs = null); findings rank by combined CPU + gpuUnits share".into());
 	}
 	if let Some(memory) = memory {
 		lines.push(memory::summary_line(memory, !desktop));
@@ -1003,8 +1003,8 @@ mod tests {
 
 		// Desktop preset (--preset desktop): estimated CPU, refused gpuMs as null, GPU findings not buried behind CPU
 		assert_eq!(desk_json["fidelity"]["pricing"], "desktop");
-		assert_eq!(desk_json["fidelity"]["cpuCalibrated"], false);
-		assert_eq!(desk_json["fidelity"]["cpuBasis"], "estimated");
+		assert_eq!(desk_json["fidelity"]["cpuCalibrated"], true);
+		assert_eq!(desk_json["fidelity"]["cpuBasis"], "fitted");
 		assert_eq!(desk_json["fidelity"]["gpuCalibrated"], false);
 		assert_eq!(desk_json["fidelity"]["status"], "partial");
 		assert!(desk_json["fidelity"]["gpuRefusal"]["settleWith"].is_string());

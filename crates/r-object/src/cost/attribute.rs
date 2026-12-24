@@ -65,6 +65,14 @@ pub struct Work {
 	pub shadow_triangles: f64,
 	/// Parts in the place.
 	pub parts: f64,
+	/// 1 for the view itself, on what no instance owns: a frame's cost before anything is drawn (`prices::Profile::frame_ms`).
+	pub frames: f64,
+	/// Objects in the view that occlusion hides.
+	pub hidden: f64,
+	/// Particles in the view.
+	pub particles: f64,
+	/// Draws of emitters, beams and trails.
+	pub effects: f64,
 	/// Relative GPU shading/overdraw work in viewport-units (1.0 = one viewport of opaque Plastic).
 	pub gpu_units: f64,
 	pub cpu_ms: f64,
@@ -85,6 +93,10 @@ impl Default for Work {
 			lit_pixels: 0.0,
 			shadow_triangles: 0.0,
 			parts: 0.0,
+			frames: 0.0,
+			hidden: 0.0,
+			particles: 0.0,
+			effects: 0.0,
 			gpu_units: 0.0,
 			cpu_ms: 0.0,
 			gpu_ms: Some(0.0),
@@ -110,6 +122,10 @@ impl Work {
 		self.lit_pixels += other.lit_pixels;
 		self.shadow_triangles += other.shadow_triangles;
 		self.parts += other.parts;
+		self.frames += other.frames;
+		self.hidden += other.hidden;
+		self.particles += other.particles;
+		self.effects += other.effects;
 		self.gpu_units += other.gpu_units;
 		self.cpu_ms += other.cpu_ms;
 		self.gpu_ms = match (self.gpu_ms, other.gpu_ms) {
@@ -129,6 +145,10 @@ impl Work {
 			lit_pixels: self.lit_pixels * by,
 			shadow_triangles: self.shadow_triangles * by,
 			parts: self.parts * by,
+			frames: self.frames * by,
+			hidden: self.hidden * by,
+			particles: self.particles * by,
+			effects: self.effects * by,
 			gpu_units: self.gpu_units * by,
 			cpu_ms: self.cpu_ms * by,
 			gpu_ms: self.gpu_ms.map(|v| v * by),
@@ -154,6 +174,10 @@ impl Work {
 			lit_pixels: r(self.lit_pixels, 0.01),
 			shadow_triangles: r(self.shadow_triangles, 0.01),
 			parts: r(self.parts, 0.01),
+			frames: r(self.frames, 0.01),
+			hidden: r(self.hidden, 0.01),
+			particles: r(self.particles, 0.01),
+			effects: r(self.effects, 0.01),
 			gpu_units: r(self.gpu_units, 1e-4),
 			cpu_ms: r(self.cpu_ms, 1e-4),
 			gpu_ms: self.gpu_ms.map(|v| r(v, 1e-4)),
@@ -168,6 +192,10 @@ impl Work {
 		self.cpu_ms += self.draws * profile.draw_ms
 			+ self.triangles / 1000.0 * profile.kilo_triangle_ms
 			+ self.parts * profile.part_ms
+			+ self.frames * profile.frame_ms
+			+ self.hidden * profile.hidden_ms
+			+ self.particles * profile.particle_ms
+			+ self.effects * profile.effect_ms
 			+ self.shadow_triangles * SHADOW_REDRAW_SHARE / 1000.0 * profile.kilo_triangle_ms;
 		if let (Some(gpu_ms_per_unit), Some(gpu_to_frame)) = (profile.gpu_ms_per_unit, profile.gpu_to_frame) {
 			let gpu_ms = self.gpu_ms.unwrap_or(0.0) + self.gpu_units * gpu_ms_per_unit;
@@ -371,8 +399,21 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		}
 	}
 	for &(index, _, triangles) in &view.drawn {
-		work.entry(owners.of_item(scene, analysis, index as usize)).or_default().triangles += triangles as f64;
+		let entry = work.entry(owners.of_item(scene, analysis, index as usize)).or_default();
+		entry.triangles += triangles as f64;
+		let item = &analysis.items[index as usize];
+		if item.pass == Pass::Transparent {
+			entry.effects += 1.0;
+		}
+		// (two triangles a particle)
+		if item.kind == Kind::Emitter {
+			entry.particles += triangles as f64 / 2.0;
+		}
 	}
+	for &index in &view.hidden {
+		work.entry(owners.of_item(scene, analysis, index as usize)).or_default().hidden += 1.0;
+	}
+	work.entry(Ref::none()).or_default().frames = 1.0;
 	// the shared passes: the particle pass, the sky's faces and the clouds' draws
 	for (pass, count) in &view.passes {
 		let owner = match pass {
