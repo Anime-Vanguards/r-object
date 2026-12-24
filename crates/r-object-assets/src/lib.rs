@@ -623,6 +623,11 @@ impl Assets {
 		ContentId::parse(uri).is_ok_and(|id| self.inner.provided.lock().contains_key(&id.canonical()))
 	}
 
+	/// Bytes of the content [`Assets::provide`] was given and still holds.
+	pub fn provided_bytes(&self) -> usize {
+		self.inner.provided.lock().values().map(|fetched| fetched.bytes.len()).sum()
+	}
+
 	/// Lets go of everything [`Assets::provide`] was given; returns its bytes.
 	pub fn forget_provided(&self) -> usize {
 		std::mem::take(&mut *self.inner.provided.lock()).values().map(|fetched| fetched.bytes.len()).sum()
@@ -1234,6 +1239,28 @@ fn respell(fetched: Arc<Fetched>, uri: &str) -> Arc<Fetched> {
 	}
 }
 
+/// `body` unpacked where it is gzip, as a fetch gives it, or an error where that takes more than `most` bytes: for a program
+/// that is given its assets by somebody else ([`Assets::provide`]).
+pub fn unpacked_within(body: Vec<u8>, uri: &str, most: usize) -> Result<Vec<u8>, AssetError> {
+	use std::io::Read;
+	let refused = |detail: String| AssetError::Network { uri: uri.to_string(), detail };
+	let gzip = |bytes: &[u8]| bytes.starts_with(&[0x1f, 0x8b, 0x08]);
+	let out = if gzip(&body) {
+		let mut out = Vec::new();
+		flate2::read::MultiGzDecoder::new(&body[..]).take(most as u64 + 1).read_to_end(&mut out).map_err(|error| refused(format!("gzip: {error}")))?;
+		out
+	} else {
+		body
+	};
+	if out.len() > most {
+		return Err(refused(format!("more than {} MB", most >> 20)));
+	}
+	if gzip(&out) {
+		return Err(refused("gzip in gzip".into()));
+	}
+	Ok(out)
+}
+
 /// CDN objects are stored gzip-compressed; ureq decodes `Content-Encoding: gzip`, this handles
 /// bodies that arrive compressed without the header.
 fn gunzip_if_needed(body: Vec<u8>, uri: &str) -> Result<Vec<u8>, AssetError> {
@@ -1381,6 +1408,26 @@ mod provided_tests {
 		assert_eq!(assets.fetch("rbxassetid://7").unwrap().bytes, b"unpacked");
 		assert_eq!(assets.forget_provided(), 8);
 		assert!(assets.fetch("rbxassetid://7").is_err());
+	}
+
+	#[test]
+	fn a_small_file_cannot_unpack_past_the_limit() {
+		use std::io::Write;
+		let pack = |bytes: &[u8]| {
+			let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+			packed.write_all(bytes).unwrap();
+			packed.finish().unwrap()
+		};
+		let zeros = pack(&[0; 4 << 20]);
+		assert!(zeros.len() < 10_000);
+		assert_eq!(unpacked_within(zeros.clone(), "rbxassetid://7", 4 << 20).unwrap().len(), 4 << 20);
+		assert!(unpacked_within(zeros.clone(), "rbxassetid://7", (4 << 20) - 1).is_err());
+		// (cut short, which only unpacking all of it would come to)
+		let error = unpacked_within(zeros[..zeros.len() / 2].to_vec(), "rbxassetid://7", 1 << 20).unwrap_err().to_string();
+		assert!(error.contains("more than 1 MB"), "{error}");
+		assert!(unpacked_within(pack(&zeros), "rbxassetid://7", 8 << 20).is_err(), "gzip in gzip would be unpacked again");
+		assert_eq!(unpacked_within(b"plain".to_vec(), "rbxassetid://7", 5).unwrap(), b"plain");
+		assert!(unpacked_within(b"plain".to_vec(), "rbxassetid://7", 4).is_err());
 	}
 
 	#[test]

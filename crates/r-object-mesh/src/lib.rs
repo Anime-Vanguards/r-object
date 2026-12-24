@@ -261,6 +261,17 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh, MeshError> {
 	Ok(mesh)
 }
 
+/// The bytes a FileMesh's vertices and faces take once decoded, where its file is much smaller than them: a Draco stream's
+/// (`COREMESH` v2), by the counts it declares. Any other's are in the file as they are: `Ok(None)`. A stream that does not
+/// say how much it holds is an error.
+pub fn draco_decoded_bytes(bytes: &[u8]) -> Result<Option<u64>, MeshError> {
+	let Ok(chunks) = file_chunks(bytes) else { return Ok(None) };
+	let Some(core) = chunks.iter().find(|chunk| chunk.name == b"COREMESH" && chunk.version == 2) else { return Ok(None) };
+	let (faces, points) = draco::declared(core.data).ok_or_else(|| MeshError::Draco("a stream that does not say its size".into()))?;
+	// (a position, a normal, a texture coordinate, a tangent and a colour a point)
+	Ok(Some(u64::from(faces) * 12 + u64::from(points) * 52))
+}
+
 /// Decodes union / CSG graphics mesh data (`PartOperation.MeshData` or its `AssetId` asset).
 ///
 /// Accepts the `CSGMDL` blob itself (versions 2 and 4, XOR-obfuscated, and 5), an unpublished

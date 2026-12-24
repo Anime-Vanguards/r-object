@@ -208,6 +208,18 @@ pub fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 	}
 }
 
+/// The bytes [`decode`] would take for `bytes`, by the header alone and rounded up: its texels with their levels. `None` where
+/// they are no image this crate reads.
+pub fn decoded_bytes(bytes: &[u8]) -> Option<u64> {
+	let first = match sniff(bytes)? {
+		// (stored as they are or as fewer bytes a texel than RGBA8's four)
+		Container::Dds | Container::RobloxTex => return Some(bytes.len() as u64 * 4),
+		Container::Ktx2 => ktx2::first_level_bytes(bytes)?,
+		container => raster::first_level_bytes(bytes, container)?,
+	};
+	Some(first.saturating_mul(4) / 3)
+}
+
 /// [`decode`] with the file extension (without the dot, any case) as a hint: DDS data from a
 /// `.tex` file reports [`Container::RobloxTex`], and `.tga` files are decoded as TGA even when the
 /// header heuristic of [`sniff`] does not recognise them.

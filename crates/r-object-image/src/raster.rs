@@ -16,6 +16,14 @@ fn image_format(container: Container) -> Option<image::ImageFormat> {
 	})
 }
 
+/// The bytes of the image as [`decode`] reads it, or as the RGBA8 it gives where that is more, by the header.
+pub(crate) fn first_level_bytes(bytes: &[u8], container: Container) -> Option<u64> {
+	use image::ImageDecoder;
+	let decoder = image::ImageReader::with_format(Cursor::new(bytes), image_format(container)?).into_decoder().ok()?;
+	let (width, height) = decoder.dimensions();
+	Some(decoder.total_bytes().max(u64::from(width) * u64::from(height) * 4))
+}
+
 pub(crate) fn decode(bytes: &[u8], container: Container) -> Result<Image, ImageError> {
 	let Some(format) = image_format(container) else {
 		return Err(ImageError::Unrecognised);
@@ -183,6 +191,14 @@ pub(crate) fn looks_like_tga(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_small_file_says_how_much_it_decodes_to() {
+		let mut file = Vec::new();
+		image::DynamicImage::new_luma8(2048, 1024).write_to(&mut std::io::Cursor::new(&mut file), image::ImageFormat::Png).unwrap();
+		assert!(file.len() < 100_000, "{} bytes", file.len());
+		assert_eq!(crate::decoded_bytes(&file), Some(2048 * 1024 * 4 * 4 / 3));
+	}
 
 	/// A PNG of `width` x `height` written by the png crate: `color`, 8 or 16 bits, an optional
 	/// palette and transparency chunk.

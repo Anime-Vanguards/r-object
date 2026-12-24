@@ -175,6 +175,20 @@ fn zlib_level(src: &[u8], expected: usize) -> Result<Vec<u8>, ImageError> {
 	Ok(out)
 }
 
+/// The bytes of level 0 as [`decode`] gives it, by the header.
+pub(crate) fn first_level_bytes(bytes: &[u8]) -> Option<u64> {
+	if bytes.len() < 80 {
+		return None;
+	}
+	let [vk, width, height, depth, layers, faces] = [12, 20, 24, 28, 32, 36].map(|offset| u32_at(bytes, offset));
+	let (across, down) = (u64::from(width), u64::from(height.max(1)));
+	let slice = match vk_format(vk).ok()?.source {
+		Source::Block(format) => across.div_ceil(4) * down.div_ceil(4) * format.block_bytes()? as u64,
+		Source::Raw(_) | Source::Etc(_) => across * down * 4,
+	};
+	Some([depth, layers, faces].into_iter().fold(slice, |bytes, count| bytes.saturating_mul(u64::from(count.max(1)))))
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 	if bytes.len() < 80 || bytes[0..12] != IDENTIFIER {
 		return Err(corrupt("truncated header"));
@@ -382,6 +396,22 @@ pub(crate) mod tests {
 	}
 
 	#[test]
+	fn a_files_decoded_size_is_read_from_its_header() {
+		let levels = bc1_levels(16, 8, 5);
+		let whole: usize = levels.iter().map(Vec::len).sum();
+		for scheme in [0, 2] {
+			let mut file = build(131, 16, 8, &levels, scheme, true, &[]);
+			let said = crate::decoded_bytes(&file).unwrap();
+			assert!(said >= levels[0].len() as u64 && said as usize <= whole + 16, "{said} for {whole}");
+			// a header alone that claims 65536 x 65536
+			file.truncate(80);
+			file[20..28].copy_from_slice(&[0, 0, 1, 0, 0, 0, 1, 0]);
+			assert!(crate::decoded_bytes(&file).unwrap() > 1 << 31);
+		}
+		assert_eq!(crate::decoded_bytes(b"no image"), None);
+	}
+
+	#[test]
 	fn zstd_levels_in_either_order() {
 		let levels = bc1_levels(16, 8, 5);
 		for smallest_first in [false, true] {
@@ -393,6 +423,20 @@ pub(crate) mod tests {
 			assert!(!image.has_alpha);
 			assert_eq!(image.srgb, Some(false), "linear by its DFD");
 			assert_eq!(image.meta("avgAlpha"), Some("255"));
+		}
+	}
+
+	#[test]
+	fn a_zstd_level_of_another_length_than_declared_is_refused() {
+		let levels = bc1_levels(16, 8, 5);
+		let declared = levels[0].len();
+		for bytes in [declared / 2, declared + 8] {
+			let mut changed = levels.clone();
+			changed[0].resize(bytes, 7);
+			let mut file = build(131, 16, 8, &changed, 2, false, &[]);
+			// (level 0's uncompressed length, in the index after the header)
+			file[80 + 16..80 + 24].copy_from_slice(&(declared as u64).to_le_bytes());
+			assert!(matches!(crate::decode(&file), Err(ImageError::Corrupt { .. })), "{bytes} bytes for {declared}");
 		}
 	}
 

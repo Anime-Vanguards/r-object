@@ -154,6 +154,26 @@ fn chunked_versions() {
 	assert_eq!(names, vec![&b"COREMESH"[..], b"LODS", b"SKINNING", b"FACS", b"HSRAVIS", b"FUTURE"]);
 }
 
+/// What a Draco stream decodes to is told by its header; every other file holds its vertices as they are.
+#[test]
+fn a_draco_meshes_decoded_size() {
+	let file = chunked(7, true);
+	let mesh = decode_mesh(&file).unwrap();
+	let expected = mesh.indices.len() as u64 * 4 + mesh.positions.len() as u64 * 52;
+	assert_eq!(r_object_mesh::draco_decoded_bytes(&file).unwrap(), Some(expected));
+	assert_eq!(r_object_mesh::draco_decoded_bytes(&chunked(7, false)).unwrap(), None);
+	assert_eq!(r_object_mesh::draco_decoded_bytes(b"version 2.00\n").unwrap(), None);
+	// Edgebreaker, whose header has the traversal's kind, the vertices (200) and the faces (300); every corner may be a point
+	let mut w = Writer::new();
+	w.raw(b"version 7.00\n");
+	chunk(&mut w, "COREMESH", 2, &[&[16, 0, 0, 0][..], b"DRACO", &[2, 2, 1, 1, 0, 0, 0, 200, 1, 0xac, 2]].concat());
+	assert_eq!(r_object_mesh::draco_decoded_bytes(&w.bytes).unwrap(), Some(300 * 12 + 900 * 52));
+	let mut w = Writer::new();
+	w.raw(b"version 7.00\n");
+	chunk(&mut w, "COREMESH", 2, &[4, 0, 0, 0, b'D', b'R', b'A', b'C']);
+	assert!(r_object_mesh::draco_decoded_bytes(&w.bytes).is_err(), "a stream that does not say its size");
+}
+
 #[test]
 fn chunked_errors() {
 	// Unknown version of a known chunk.
