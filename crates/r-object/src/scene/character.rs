@@ -36,7 +36,7 @@ pub const R15_BODY_PARTS: [&str; 15] = [
 /// Which composited texture of a character a body part samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layout {
-	/// R6: every limb in one 1024 x 512 atlas.
+	/// R6: every limb in one atlas, 768 x 512 pixels (render::composite `R6_WIDE`).
 	R6,
 	R15Torso,
 	R15LeftArm,
