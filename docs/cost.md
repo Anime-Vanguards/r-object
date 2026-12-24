@@ -88,7 +88,7 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 
 **Under a `DepthOfFieldEffect`** with `FarIntensity` above 0 there are two such lists, each batched by itself: one of what is nearer than `sqrt(1280 × (E + 0.5))` studs along the view, one of what reaches past `E` (`FocusDistance + InFocusRadius`). What lies between draws twice, and so does, wherever it stands before the far limit, a thing whose radius is over a third of `E`. The radius is a part's box's, half the way between a beam's ends, the way to an emitter's farthest particle or a trail's farthest point, and nothing for a GUI. Opaque parts, `Glass`, adornments, Highlights, characters and the `Particles` pass draw as without the effect, and `NearIntensity` changes nothing.
 
-**Effects:** only the particles in front of the camera are counted, a `Beam` of `Segments` N draws `max(1, floor(N × clamp((1000 − D) / 800, 0.1, 1)))` of them (`D`: its farther end's distance from the camera), and under an `Atmosphere` there is no `Sky` pass.
+**Effects:** only the particles in front of the camera are counted, a `Beam` of `Segments` N draws `max(1, floor(N × clamp((1000 − D) / 800, 0.1, 1)))` of them (`D`: its farther end's distance from the camera), at most one for every 0.05 studs of its length (none at all draws nothing), and under an `Atmosphere` there is no `Sky` pass.
 
 **Decals and textures:** a batch per class (`Decal`, `Texture`), image and face, split by the geometry, material and opacity of the part they lie on.
 

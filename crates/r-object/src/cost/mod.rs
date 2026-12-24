@@ -157,12 +157,20 @@ fn distance_band(distance: f32) -> usize {
 /// falling to a tenth at 920 studs, at least one (Studio 0.751 Scene Analysis, two triangles a segment: a 40-segment
 /// beam at 150, 200, 450, 600, 750, 825, 900 and 1,000 studs read 80, 78, 54, 38, 24, 16, 8 and 8 triangles, a
 /// 10-segment one at 300, 600 and 900 read 16, 8 and 2, zoom made no difference, and a beam running 600 studs off
-/// to the side took its far end's count).
+/// to the side took its far end's count). And no more than one for every 0.05 studs of it (client 0.751: of 10 segments a
+/// beam 0.05, 0.1, 0.2 and 0.5 studs long drew 1, 2, 4 and 10).
 fn beam_segments(beam: &crate::scene::beams::Beam, eye: Vec3) -> u32 {
 	let far = eye.distance(Vec3::from(beam.attachment0.translation)).max(eye.distance(Vec3::from(beam.attachment1.translation)));
 	let share = ((1000.0 - far) / 800.0).clamp(0.1, 1.0);
-	((beam.segments.max(1) as f32 * share).floor() as u32).max(1)
+	let steps = (beam_length(beam) / 0.05 + 0.01) as u32;
+	((beam.segments.max(1) as f32 * share).floor() as u32).min(steps).max(1)
 }
+
+/// The length of a straight Beam; of a curved one the most it can be.
+fn beam_length(beam: &crate::scene::beams::Beam) -> f32 {
+	(beam.attachment1.translation - beam.attachment0.translation).length() + beam.curve_size0.abs() + beam.curve_size1.abs()
+}
+
 /// Skinned meshes outside a Humanoid's model batch per cube of this many studs (cost-probes k2).
 const SKINNED_CELL: f32 = 128.0;
 /// Bones a FastCluster holds: a part takes one, each Bone under it one more (cost-probes m11, m12).
@@ -1183,7 +1191,8 @@ impl Analysis {
 			items.push(effect(Kind::Emitter, Pass::Transparent, 1, particles.len() as u32 * 2, ItemBase { bounds: (low, high), center, path: emitter.path.clone() }, invisible, f32::INFINITY, false));
 			emitter_items.insert(items.len() - 1, EmitterItem { emitter: emitter.clone(), particles, follow: emitter.follow.filter(|_| emitter.births.is_none()) });
 		}
-		for beam in &scene.beams {
+		// (one of no length at all draws nothing, one of 0.001 studs does: client 0.751)
+		for beam in scene.beams.iter().filter(|beam| beam_length(beam) > 0.0) {
 			let (a, b) = (Vec3::from(beam.attachment0.translation), Vec3::from(beam.attachment1.translation));
 			// Roblox's box around a beam: its ends, widened by half its width and half its CurveSize
 			// either way (m15: one 10 studs behind the camera drawn from width 21 or CurveSize 22 on,
@@ -3169,6 +3178,24 @@ mod tests {
 		};
 		assert_eq!(opaque(&seen_from(Vec3::ZERO, vec![mesh(0.0, false), mesh(4.0, false)], Vec::new())).draws, 1);
 		assert_eq!(opaque(&seen_from(Vec3::ZERO, vec![mesh(0.0, false), mesh(4.0, true)], Vec::new())).draws, 2);
+	}
+
+	#[test]
+	fn a_beam_with_no_length_draws_nothing_and_a_short_one_few_segments() {
+		let beam = |length: f32, curve: f32| {
+			let end = |x: f32| InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::new(x, 0.0, 0.0))));
+			let (from, to) = (end(0.0), end(length));
+			let beam = InstanceBuilder::new("Beam")
+				.with_property("Attachment0", from.referent())
+				.with_property("Attachment1", to.referent())
+				.with_property("Segments", 10i32)
+				.with_property("CurveSize0", curve);
+			let view = seen_from(Vec3::ZERO, vec![block_at(Vec3::ONE, Vec3::new(0.0, 0.0, -20.0), 1.0).with_children([from, to, beam])], Vec::new());
+			let count = view.passes.get(&Pass::Transparent).copied().unwrap_or_default();
+			(count.draws, count.triangles)
+		};
+		assert_eq!([0.0, 0.001, 0.05, 0.1, 0.2, 0.5, 10.0].map(|length| beam(length, 0.0)), [(0, 0), (1, 2), (1, 2), (1, 4), (1, 8), (1, 20), (1, 20)]);
+		assert_eq!(beam(0.0, 2.0), (1, 20), "a loop");
 	}
 
 	#[test]
