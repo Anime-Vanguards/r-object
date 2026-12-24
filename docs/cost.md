@@ -100,7 +100,7 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 
 **Primitive triangle counts:** Block `12`, Wedge / CornerWedge `10`, Cylinder `96`, Ball `432`, SpecialMesh Sphere `432`, Head `846`. MeshParts use the triangle count of their active LOD level.
 
-**Decal triangle counts:** a Decal or Texture adds one draw per batch and these triangles per part: on a block or wedge `2`, a ball or sphere mesh `72` (one of its six patches), a cylinder's end cap `24` and its side `12`, a Head SpecialMesh `846` (its whole mesh), a MeshPart the triangles facing that side of its box.
+**Decal triangle counts:** a Decal or Texture adds one draw per batch and these triangles per part: on a block or wedge `2`, a ball or sphere mesh `72` (one of its six patches), a cylinder's end cap `24` and its side `12`, a Head SpecialMesh `846` and a FileMesh one all of its mesh whatever the face, a MeshPart the triangles facing that side of its box.
 
 ## Levels of detail
 

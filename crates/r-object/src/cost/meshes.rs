@@ -184,7 +184,7 @@ pub(crate) fn stats_of(mesh: &r_object_mesh::Mesh, file_bytes: u64) -> MeshStats
 	// `box_face` for uniformly scaled MeshPart decals), so the six faces partition the mesh (~1x total,
 	// ~1/6 per face on an isotropic mesh) and faces with no matching triangles stay at 0. Setting
 	// `R_OBJECT_COST_FACING_MIN` overrides this with the legacy cosine threshold (`normal.dot(axis) > min`).
-	// `facing_positive` keeps the positive-component rule for Unions and SpecialMesh FileMeshes.
+	// `facing_positive` keeps the positive-component rule for Unions.
 	let facing_min: Option<f32> = std::env::var("R_OBJECT_COST_FACING_MIN").ok().and_then(|value| value.parse().ok());
 	let pos_min = facing_min.unwrap_or(0.0);
 	let positions = indices

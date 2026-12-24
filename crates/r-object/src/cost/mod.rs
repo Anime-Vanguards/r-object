@@ -670,16 +670,16 @@ pub(crate) fn meshed_parts(scene: &Scene, undrawn: &[Undrawn]) -> Vec<std::sync:
 
 /// Triangles a Decal or Texture on a face of a part draws: a MeshPart uses dominant box-face
 /// assignment (d1: 100 meshes with a Top decal, 39 triangles each of 238; exact for uniformly scaled
-/// MeshParts); Unions and SpecialMesh FileMeshes keep the positive-component rule because the renderer
-/// uses non-dominant rules for them and no Studio count is recorded. A Head SpecialMesh draws its whole
-/// mesh again (846), a ball or sphere mesh one of its six patches (72), a cylinder's end caps 24 and its
-/// side faces 12; blocks, wedges and corner wedges 2 (Studio 0.751 Scene Analysis, one Decal at a time).
+/// MeshParts); Unions keep the positive-component rule because the renderer uses a non-dominant rule for
+/// them and no Studio count is recorded. A SpecialMesh's Head (846) or FileMesh draws its whole mesh again
+/// whatever the face, a ball or sphere mesh one of its six patches (72), a cylinder's end caps 24 and its
+/// side faces 12; blocks, wedges and corner wedges 2 (Studio 0.751 Scene Analysis, one Decal at a time;
+/// the FileMesh in client 0.751, on six faces of five meshes, with an image and without).
 fn decal_triangles(part: &Part, face: u32, meshes: &Meshes) -> u32 {
 	match &part.geometry {
 		Geometry::MeshPart { .. } => meshes.of(&part.geometry).map(|stats| stats.facing[face.min(5) as usize]).unwrap_or(2),
-		Geometry::Union { .. } | Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. } => {
-			meshes.of(&part.geometry).map(|stats| stats.facing_positive[face.min(5) as usize]).unwrap_or(2)
-		}
+		Geometry::Union { .. } => meshes.of(&part.geometry).map(|stats| stats.facing_positive[face.min(5) as usize]).unwrap_or(2),
+		Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. } => meshes.of(&part.geometry).and_then(|stats| stats.lods.first().copied()).unwrap_or(2),
 		Geometry::Special { mesh_type: mesh_type::HEAD, .. } => 846,
 		Geometry::Ball | Geometry::Special { mesh_type: mesh_type::SPHERE, .. } => 72,
 		// faces are NormalId values: 0 Right and 3 Left are a cylinder's end caps
@@ -3522,11 +3522,10 @@ mod tests {
 	}
 
 	#[test]
-	fn special_mesh_decals_keep_positive_component_rule_and_many_mesh_decals_warn_uncalibrated() {
+	fn special_mesh_decals_draw_the_whole_mesh_and_many_mesh_decals_warn_uncalibrated() {
 		let temp = std::env::temp_dir().join(format!("r-object-cost-special-decal-test-{}", std::process::id()));
 		let _ = std::fs::create_dir_all(&temp);
-		// Tilted triangle (normal ≈ (+0.577, +0.577, +0.577)): dominant axis assigns only 1 face,
-		// positive-component assigns 3 faces (Right, Top, Back).
+		// Tilted triangle (normal ≈ (+0.577, +0.577, +0.577)): the dominant axis gives it to one face.
 		let tilted_path = temp.join("tilted.mesh");
 		let mut tilted_body = String::from("version 1.01\n1000\n");
 		for _ in 0..1000 {
@@ -3536,8 +3535,7 @@ mod tests {
 		std::fs::write(&tilted_path, &tilted_body).unwrap();
 		let mesh_uri = format!("file://{}", tilted_path.to_string_lossy().replace('\\', "/"));
 
-		// SpecialMesh FileMesh with 6 Textures: keeps positive-component (3 faces x 1000 = 3000 tris)
-		// and does not drop zero-tri faces under the MeshPart-only dominant rule.
+		// a FileMesh with 6 Textures draws the whole mesh for each, whichever way its triangles face (client 0.751)
 		let mut sp_model = ModelBuilder::new("SpecialDecal");
 		let part = sp_model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
 		sp_model.child(
@@ -3551,8 +3549,8 @@ mod tests {
 		}
 		let sp_v = view(&analyze(sp_model).0);
 		let sp_tex: Vec<&Batch> = sp_v.batches.iter().filter(|b| b.kind == Kind::Texture).collect();
-		assert_eq!(sp_tex.iter().map(|b| b.draws).sum::<u64>(), 6, "SpecialMesh must not skip faces via MeshPart dominant rule");
-		assert_eq!(sp_tex.iter().map(|b| b.triangles).sum::<u64>(), 3000, "SpecialMesh keeps positive-component rule (3 faces x 1000)");
+		assert_eq!(sp_tex.iter().map(|b| b.draws).sum::<u64>(), 6, "a FileMesh skips no face");
+		assert_eq!(sp_tex.iter().map(|b| b.triangles).sum::<u64>(), 6000, "each of the six draws the mesh's 1000 triangles");
 
 		// MeshPart with 24 textures (24 * 1000 = 24,000 tris) triggers honest uncalibrated upper-bound warning
 		let mut warn_model = ModelBuilder::new("WarnMeshDecal");
