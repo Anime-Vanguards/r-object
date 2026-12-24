@@ -2,6 +2,39 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: drawn again on r-object 45d763ea
+
+488 match, 2,758 differ, 711 not measured → 648 match, 2,590 differ, 719 not measured. The share goes from 12.33 % to 16.38 % (648 of 3,957).
+Every scene is drawn with r-object 45d763ea (was c446bbfb). The recordings, the rules and the limits are the same.
+
+- **171 scenes start matching:** 35 in lights, 16 glass, 15 banding, 14 color, 11 animated-textures, 9 coplanar, 8 edges, 7 shadows, 7 beams, 6 particles,
+  5 mesh-parts, 5 characters, 4 decals, 4 leaks, 3 post, 3 world-text, 2 each in shapes, neon, effects, pairs and tricks, and one each in
+  materials-legacy, sorting, sky, gui, avatars, quality, grazing, composite and cross.
+- **Closer on average.** Over the 3,232 scenes scored both times, the pixels past the floor fall from 5.27 % to 3.31 % on average. 1,649 scenes are better by
+  a point or more and 35 are worse, 16 of them the room scenes of composite and lighting-style. The worst are composite/room-morning (by 6.3 points),
+  tricks/head-mesh-texture-description (6.1) and grazing/texture-floor-circle-h1 (5.1).
+- **11 scenes stop matching,** each by one to four of its 60 tiles:
+
+| Scene | Wrong pixels in the worst tile, of those allowed | What moved it |
+|---|---|---|
+| sky/default-6.3, sky/sky-object-6.3 | 145 of 70 | surfaces mirror a little less sky at a low angle (16235ceb), for most of it |
+| characters/R15-scale-0.2 | 51 of 16 | the daytime sun is a fraction of a percent brighter (cacd6be5) |
+| characters/R6-scale-0.2 | 32 of 16 | the same |
+| post/fuzz-01 | 25 of 16 | depth of field drawn as in Studio (0073fa21); each pixel is off by at most 2 levels of 255 |
+| post/fuzz-32 | 17 of 16 | the same |
+| edges/bar-grey-on-grey-30deg | 32 of 16 | the new ambient occlusion (74ac69de) |
+| edges/fence-d10 | 30 of 16 | where occlusion starts on a face (3e4c1ae6) |
+| edges/bar-white-on-black-1deg | 19 of 16 | the same |
+| particles/fuzz-16 | 36 of 35.3 | 2,408 pixels moved by 1 level; it came with the 22 changes to light, shadow, occlusion and particles that landed together (7bd26b8e to 3e4c1ae6), not traced further |
+| composite/shop-day | 3,635 of 3,535 | the same 22, not traced further; the recordings themselves differ on 55 % of this picture |
+
+- **Eight more aren't measured.** In 12 scenes that differed, r-object now fits wherever the recordings agree with each other, and the rest of the picture is
+  different in every recording: effects/smoke-opacity-1, smoke-rise--4, fire-in-fog and fuzz-15, explosions/age-6, animated-textures/beam-wrap-speed-1 and
+  beam-grid-texture, mesh-parts/mesh-quad-Wood, mesh-sphere-Wood and mesh-sliver-Wood, and coplanar/order-equal-red-first and -blue-first. In 6 it
+  is the other way round, and they differ now: effects/fire-size1-heat25, fire-color-black, fire-bloom-night, five-fires-row and
+  forcefield-shield-visible, and crowds/fuzz-05. leaks/light-hair-above-floor and point-thin-pole-0.3 are right but for their stars, and their recordings
+  show too few stars to judge.
+
 ## 2026-12-24: the last eight textured scenes that waited for a recording are scored
 
 488 match, 2,750 differ, 719 not measured → 488 match, 2,758 differ, 711 not measured. The share stays 12.33 % (488 of 3,957). All eight differ, and no
