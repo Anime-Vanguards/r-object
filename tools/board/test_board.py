@@ -1272,6 +1272,15 @@ class Loop(unittest.TestCase):
 		self.assertIn("NOT DRAWN, in no count above: shapes/three: no device", said)
 		self.assertIn("drawn twice after a failure: 1 (shapes/three)", said)
 
+	def test_turns_in_one_clock_tick(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), \
+				mock.patch.object(loop.time, "time_ns", return_value=1700000000000000000), mock.patch.object(loop, "owner_away", return_value=True), \
+				mock.patch.object(board, "ExclusiveGate"), loop.turn():
+			with self.assertRaisesRegex(SystemExit, "other checks"), loop.turn(wait=0):
+				pass
+			self.assertEqual(len(list((Path(folder) / "turns").iterdir())), 1)
+
 	def test_checks_take_turns_and_a_dead_one_holds_nobody_up(self):
 		import os
 		import loop

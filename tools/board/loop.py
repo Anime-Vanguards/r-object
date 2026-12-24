@@ -129,6 +129,7 @@ class Stop(Exception):
 	pass
 
 
+SERIAL = itertools.count()  # Several checks can start in one clock tick.
 COMMAND = threading.Lock()  # (command() stands in for board.py's subprocess while it asks)
 
 
@@ -262,7 +263,7 @@ def turn(wait=3600):
 		return
 	line = HOME / "turns"
 	line.mkdir(parents=True, exist_ok=True)
-	mine = line / f"{time.time_ns()}-{os.getpid()}-{threading.get_ident()}"
+	mine = line / f"{time.time_ns()}-{os.getpid()}-{next(SERIAL):020d}"
 	mine.write_text("")
 	since, said = time.monotonic(), ""
 	try:
@@ -337,7 +338,7 @@ def state_of(kept):
 	for old in (HOME / "states").glob("*"):
 		if not alive(int(old.name.split("-")[0])):
 			shutil.rmtree(old, ignore_errors=True)
-	mine = HOME / "states" / f"{os.getpid()}-{time.time_ns()}"
+	mine = HOME / "states" / f"{os.getpid()}-{time.time_ns()}-{next(SERIAL):020d}"
 	for root, folders, files in os.walk(kept):
 		folders[:] = [f for f in folders if f not in ("services", "work")]
 		to = mine / Path(root).relative_to(kept)
@@ -367,7 +368,7 @@ class Drawer:
 		if gui:
 			env.update(R_OBJECT_R_INTERFACE=board.MACHINE["rInterface"], R_INTERFACE_BIN=board.MACHINE["rInterfaceBin"])
 		env.update(change or {})
-		name = f"loop-{os.getpid()}-{time.time_ns()}"
+		name = f"loop-{os.getpid()}-{time.time_ns()}-{next(SERIAL):020d}"
 		self.log, self.record = self.state / f"{name}.log", None
 		STARTED[0] += 1
 		with self.log.open("wb") as log:
