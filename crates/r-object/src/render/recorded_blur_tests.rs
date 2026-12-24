@@ -4,6 +4,7 @@
 //! between two flat greys (blur-edgebright-*, blur-edge-*). The recordings of a 2880 x 1620 view are in recorded_post_tests.rs.
 
 use super::fixture_state::FixtureState;
+use super::recorded_scenes::Shot;
 use super::*;
 use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec};
@@ -42,20 +43,17 @@ fn a_blurred_edge_shows_studio_s_levels_in_a_view_1189_pixels_tall() {
 	}
 }
 
-/// Six tiles before a wall in flat light under a BlurEffect of Size 56 and a ColorCorrectionEffect (tools/board/places/effects-by-quality.rbxlx,
-/// opened as it is) in an unmodified Studio 0.751.0.7511593 on a Mac, Edit mode, a view of 1117 x 619 points at two pixels a point
-/// (studio-public-api effects-by-quality, two takes a level, alike to the pixel at every place here).
-const fn tiles(quality: u32) -> super::recorded_scenes::Shot {
-	super::recorded_scenes::Shot::new("board/effects-by-quality.rbxlx", [0.0, 50.0, 30.0], [0.0, 50.0, 0.0], 50.0).seen_at((2234, 1238), quality)
-}
+// six tiles before a wall in flat light under a BlurEffect of Size 56 and a ColorCorrectionEffect (tools/board/places/effects-by-quality.rbxlx,
+// opened as it is) in an unmodified Studio 0.751.0.7511593 on a Mac, Edit mode, a view of 1117 x 619 points at two pixels a point
+// (studio-public-api effects-by-quality, two takes a level, alike to the pixel at every place here), at levels 11 and 12
+static AT_11: Shot = Shot::new("board/effects-by-quality.rbxlx", [0.0, 50.0, 30.0], [0.0, 50.0, 0.0], 50.0).seen_at((2234, 1238), 11);
+static AT_12: Shot = Shot::new("board/effects-by-quality.rbxlx", [0.0, 50.0, 30.0], [0.0, 50.0, 0.0], 50.0).seen_at((2234, 1238), 12);
 
 /// Under level 12 a large blur ends sooner than its Size says (post::BLUR_OWN_REACH_FROM_LEVEL): how each place changes from level 12 to
 /// 11, in the middle of the green tile, 44 and 24 pixels within its left edge, 24 to 60 past it and 36 past its right one. The changes and
 /// not the levels, and to within 3 of 255: on that Mac every reach is a texel longer than r-object's, at both levels.
 #[test]
 fn a_large_blur_ends_sooner_at_level_11_than_at_12() {
-	static AT_11: super::recorded_scenes::Shot = tiles(11);
-	static AT_12: super::recorded_scenes::Shot = tiles(12);
 	let recorded: [([usize; 2], [f32; 3], [f32; 3]); 8] = [
 		([1117, 416], [89.0, 158.0, 63.0], [89.0, 158.0, 63.0]),
 		([1026, 416], [88.75, 157.0, 62.5], [87.0, 152.75, 61.0]),

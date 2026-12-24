@@ -589,16 +589,19 @@ fn blur_depends_on_the_quality_level() {
 #[test]
 fn color_correction_is_the_same_at_every_quality_level() {
 	let views = Views::new();
-	let corrected = |level: u32| {
-		let effects = vec![(Home::Lighting, effect("ColorCorrectionEffect", &[("Brightness", 0.1f32.into()), ("Contrast", 0.3f32.into()), ("Saturation", (-0.5f32).into())]))];
+	let shown = |level: u32, corrected: bool| {
+		let effects = if corrected { vec![(Home::Lighting, effect("ColorCorrectionEffect", &[("Brightness", 0.1f32.into()), ("Contrast", (-0.3f32).into()), ("Saturation", (-0.5f32).into())]))] } else { vec![] };
 		let flat: Properties = &[("Brightness", 0.0f32.into()), ("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into())];
 		let picture = views.draw(&place(&views, &boards(), effects, flat), &ViewRequest { quality: Some(level), ..ahead() });
-		// the middle of each board (14 studs wide, 12 to either side, 40 off), and the sky between them
-		[0.215, 0.5, 0.785].map(|across| picture[(SIDE / 2 * SIDE) as usize + (across * SIDE as f32) as usize])
+		// the middle of each board, and the sky between them (the camera looks a little up)
+		[0.274, 0.5, 0.726].map(|across| picture[(SIDE * 5 / 7 * SIDE) as usize + (across * SIDE as f32) as usize])
 	};
-	let highest = corrected(21);
+	let highest = shown(21, true);
+	for (at, (bare, corrected)) in shown(21, false).iter().zip(&highest).enumerate().filter(|(at, _)| *at != 1) {
+		assert!((0..3).any(|channel| (bare[channel] - corrected[channel]).abs() > 5.0), "board {at} without the effect: {bare:?}, with it {corrected:?}");
+	}
 	for level in [1, 6, 11, 12, 16] {
-		let shown = corrected(level);
+		let shown = shown(level, true);
 		assert!(shown.iter().flatten().zip(highest.iter().flatten()).all(|(a, b)| (a - b).abs() <= 1.0), "level {level}: {shown:?}, at 21 {highest:?}");
 	}
 }

@@ -85,18 +85,28 @@ fn a_blur_is_as_wide_as_its_size_and_the_view_s_area_say() {
 	assert_eq!(blur(&[0.0], small), None);
 }
 
-/// Under graphics quality level 12 every Size reaches as far as Size 24 in the same view (post::BLUR_OWN_REACH_FROM_LEVEL), as wide a Gaussian
-/// as above and as much of it showing.
+/// Under graphics quality level 12 a blur reaches as far as from there on, but no further than Size 24 does in the same view
+/// (post::BLUR_OWN_REACH_FROM_LEVEL). The Gaussian is as wide at every level, and as much of it shows. (view, Size, reach below 12, from 12)
 #[test]
 fn a_blur_reaches_no_further_than_size_24_under_quality_level_12() {
 	let blur = |size: f32, view: (u32, u32), quality: u32| super::post::blur(&[PostEffect::Blur { size }], view, quality).expect("a blur");
-	for (view, reach) in [((1608, 1238), 6.0), ((2880, 1620), 10.0)] {
-		for size in [4.0, 24.0, 40.0, 56.0] {
-			let whole = blur(size, view, 21);
-			assert_eq!(blur(size, view, 12), whole, "Size {size} at {view:?}");
-			for quality in [1, 6, 11] {
-				assert_eq!(blur(size, view, quality), super::post::Blur { reach, ..whole }, "Size {size} at {view:?}, level {quality}");
-			}
+	for (view, size, low, reach) in [
+		((1608, 1238), 4.0, 6.0, 6.0),
+		((1608, 1238), 24.0, 6.0, 6.0),
+		((1608, 1238), 40.0, 6.0, 10.0),
+		((1608, 1238), 56.0, 6.0, 14.0),
+		((2234, 1238), 20.0, 6.0, 6.0),
+		((2234, 1238), 24.0, 10.0, 10.0),
+		((2234, 1238), 56.0, 10.0, 14.0),
+		((2880, 1620), 4.0, 6.0, 6.0),
+		((2880, 1620), 24.0, 10.0, 10.0),
+		((2880, 1620), 56.0, 10.0, 14.0),
+	] {
+		let whole = blur(size, view, 21);
+		assert_eq!(whole.reach, reach, "Size {size} at {view:?}");
+		assert_eq!(blur(size, view, 12), whole, "Size {size} at {view:?}");
+		for quality in [1, 6, 11] {
+			assert_eq!(blur(size, view, quality), super::post::Blur { reach: low, ..whole }, "Size {size} at {view:?}, level {quality}");
 		}
 	}
 }
