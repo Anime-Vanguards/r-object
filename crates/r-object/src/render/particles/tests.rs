@@ -1214,7 +1214,7 @@
 	}
 
 	/// Sparkles' white cores draw on their stars' particles: the same births, places and turns, the
-	/// stars in SparkleColor (times the client's warm tint) and the cores white.
+	/// stars in SparkleColor (times their own colours over life) and the cores white.
 	#[test]
 	fn sparkles_cores_share_their_stars_particles() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
@@ -1225,12 +1225,40 @@
 		let find = |name: &str| scene.particles.iter().find(|emitter| emitter.path.ends_with(name)).expect(name);
 		let (stars, cores) = (find("#stars"), find("#cores"));
 		assert_eq!(stars.seed, cores.seed);
-		assert!((stars.color[0].1 - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-6 && cores.color[0].1 == Vec3::ONE);
+		assert!(stars.color.iter().all(|(_, color)| color.x > 0.0 && color.y == 0.0 && color.z == 0.0) && cores.color[0].1 == Vec3::ONE);
 		let (a, b) = (simulate(stars), simulate(cores));
 		assert!(!a.is_empty() && a.len() == b.len());
 		for (star, core) in a.iter().zip(&b) {
-			assert!(star.position.distance(core.position) < 1e-5 && star.rotation == core.rotation && (core.size - 0.35 * star.size).abs() < 1e-5);
+			assert!(star.position.distance(core.position) < 1e-5 && star.rotation == core.rotation && (core.size - 0.367 * star.size).abs() < 1e-5);
 		}
+	}
+
+	/// How Sparkles' stars fly, against the single stars over 0.45 s old of recordings live3-1 and live4-1 of 2026-12-24
+	/// (studio-automation, Studio 0.751), seen from the side: their places over their ages.
+	#[test]
+	fn sparkles_stars_fly_as_recorded() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		let mut model = ModelBuilder::new("Sparkling");
+		for index in 0..40 {
+			let part = model.part(&PartSpec { name: format!("Holder{index}"), size: Vec3::splat(0.05), ..Default::default() });
+			model.child(part, rbx_dom_weak::InstanceBuilder::new("Sparkles"));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let mut places = Vec::new();
+		for stars in scene.particles.iter().filter(|emitter| emitter.path.ends_with("#stars")) {
+			assert_eq!(stars.rate, 30.0);
+			// (a star's size gives its age: it grows evenly)
+			let ages = |size: f32| (size - 0.496) / (1.198 - 0.496) * 1.333;
+			places.extend(simulate(stars).iter().map(|star| (star.position, ages(star.size))).filter(|(_, age)| *age > 0.45).map(|(place, age)| place / age));
+		}
+		let count = places.len() as f32;
+		let mean = |of: &dyn Fn(&Vec3) -> f32| places.iter().map(of).sum::<f32>() / count;
+		let (up, sideways) = (mean(&|place| place.y), mean(&|place| place.x * place.x).sqrt());
+		let about = mean(&|place| (place.y - up) * (place.y - up)).sqrt();
+		assert!(
+			count > 500.0 && (up - 2.17).abs() < 0.3 && (about - 1.73).abs() < 0.2 && (sideways - 3.22).abs() < 0.2,
+			"{count} stars: up {up} +- {about}, sideways {sideways} studs a second"
+		);
 	}
 
 	/// How far from its Fire a flame is, by Size and Heat, against single flames of recording live-1 of 2026-12-24

@@ -1947,10 +1947,14 @@ fn sparkles_emit_part_of_their_light() {
 #[test]
 fn sparkle_color_tints_the_sparkles() {
 	let of = |color: [f32; 3]| effect(InstanceBuilder::new("Sparkles").with_property("SparkleColor", Color3::new(color[0], color[1], color[2])));
-	let (red, blue) = (of([1.0, 0.0, 0.0]), of([0.0, 0.0, 1.0]));
-	let largest = |emitters: &[ParticleEmitter]| simulate(emitters.iter().max_by(|a, b| widest(a).total_cmp(&widest(b))).expect("sparkles"));
-	assert!(largest(&red).iter().all(|particle| particle.color.x > 0.5 && particle.color.y == 0.0 && particle.color.z == 0.0));
-	assert!(largest(&blue).iter().all(|particle| particle.color.z > 0.5 && particle.color.x == 0.0 && particle.color.y == 0.0));
+	let largest = |emitters: Vec<ParticleEmitter>| simulate(emitters.iter().max_by(|a, b| widest(a).total_cmp(&widest(b))).expect("sparkles"));
+	let white = largest(of([1.0; 3]));
+	// each star the white one's colour at its age, times the SparkleColor
+	for tint in [Vec3::X, Vec3::Z] {
+		let tinted = largest(of(tint.to_array()));
+		assert_eq!(tinted.len(), white.len());
+		assert!(tinted.iter().zip(&white).all(|(particle, white)| particle.color == white.color * tint && particle.color.max_element() > 0.0));
+	}
 }
 
 /// An Explosion's particles a tenth of a second after it went off, its Holder moved to `holder`.

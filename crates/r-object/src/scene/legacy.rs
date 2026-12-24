@@ -67,9 +67,9 @@ pub struct System {
 	pub white_share: f32,
 	/// Texels show above this alpha threshold, over this width (width 0: the alpha as is).
 	pub alpha_ramp: (f32, f32),
-	/// Blends in linear light in the legacy effects' layer (the ForceField's rings and stars); else in the
-	/// √ space with the ParticleEmitters (Fire, Smoke, Sparkles, the Explosion and the ForceField's shield: a client's ring-coded flames, legacy-smoke-cover, legacy-sparkles-panel,
-	/// legacy-forcefield-panel).
+	/// Blends in linear light in the legacy effects' layer (the ForceField's rings and stars); else in the √ space with the
+	/// ParticleEmitters: Fire (a client's ring-coded flames), Smoke (legacy-smoke-cover), and, in the recordings of 2026-12-24, Sparkles
+	/// (live4-1), the Explosion (expl-1) and the ForceField's shield (live-1).
 	pub linear: bool,
 	/// The spin turns the texture within the quad, which stays upright.
 	pub spin_texture: bool,
@@ -248,49 +248,57 @@ fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
 	((0.0894 * heat + 0.0069 * size * size) / FIRE_SPEED, (0.28 * heat + 0.008 * size * size) / FIRE_RISE)
 }
 
-/// Sparkles' systems (legacy-sparkles-mean): stars thrown outwards from the emitter, mostly across its
-/// up axis (from above the cloud is round, 2.1 studs of spread; from the front 1.4 tall, centred 1.5
-/// studs up), slowing and rising, adding their light in the √ space as ParticleEmitters do
-/// (legacy-sparkles-panel: over a panel as bright as a daytime sky Studio's add 2.0 to 2.4 times what
-/// linear light would), their opacities the square roots of the linear fit's (a star's light goes as
-/// its opacity squared), SparkleColor's (`sparkle_color`); and a small white core over each star that
-/// does not take the colour (the same particles: `System::stream`). In a Roblox client (Sparkles of
-/// SparkleColor white, (144, 25, 255), red and green 12 studs from the camera and legacy-sparkles-mean's
-/// runs, 24 frames each): red and green ones keep 0.051-0.055 of white Sparkles' light in their other
-/// channels, black ones show the whole field of stars as small white stars (35 a frame above 6 of 255
-/// against white's 50, 5 % of the light, peaks 2 / 3 of white ones').
+/// Sparkles' systems: stars in SparkleColor, and a small white core over each that doesn't take the colour (the same particles:
+/// `System::stream`). Read off recordings live3-1 and live4-1 of 2026-12-24 (studio-automation, Studio 0.751 at its normal pace): 15
+/// Sparkles a picture with one star each, 0.08 to 1.33 s old, white, red and blue before black, white and black before gray, so that
+/// each star's light, cover and core show by themselves.
+/// - 510 stars lie where 4.75 to 5.25 studs a second put them, straight on, from a box 0.25 studs either way, in directions spread
+///   evenly over a little more than the upper half of a sphere (100 degrees; 90 and 110 fit clearly worse).
+/// - A star grows evenly from 0.5 to 1.2 studs either way over its life of 1.33 s, is turned by any angle, and fades in its last third.
+/// - Its light changes with its age, white at first, then faintly red, green and yellow.
+/// - One Sparkles has 30 a second: at that rate steady ones, which nothing else was fitted on, have 0.97 to 1.00 of the recorded light
+///   over black, 0.90 over gray and 1.04 of the darkening by black ones.
 fn sparkles_systems() -> Vec<System> {
-	// 36 a second (a client's frames show 50 stars above 6 of 255 at exposure -3 where 22 gave 30),
-	// faster and rising more than first fitted (legacy-sparkles-mean from the front: the light's spread
-	// 0.80-0.85 of Studio's and its centre 0.4 studs low, now 0.89-0.97 and within 0.13)
 	let stars = System {
-		rate: 36.0,
-		lifetime: (1.0, 1.6),
-		speed: (5.2, 9.2),
-		spread: 30.0,
-		rise: 10.5,
-		drag: 1.5,
-		outwards: true,
-		size: vec![(0.0, 0.6), (0.3, 1.0), (1.0, 0.8)],
-		transparency: vec![(0.0, 0.29), (0.2, 0.0), (0.8, 0.16), (1.0, 1.0)],
-		brightness: 0.43,
-		// in part: black stars darken the plate behind them (studio-automation
-		// 3d-draw/sparkles-partial-light-emission/2026-12-18-144153-25d990, black, gray and white Sparkles before black, gray and
-		// white plates, three takes). What each darkens and brightens its plate by is 1.2 times the takes' own spread off at 0.75,
-		// 1.4 to 1.5 at 0.8 and 0.7, 5.1 at 1, where nothing darkens
-		light_emission: 0.75,
-		rot_speed: (-90.0, 90.0),
+		rate: 30.0,
+		lifetime: (1.333, 1.333),
+		speed: (4.75, 5.25),
+		spread: 100.0,
+		radius: 0.25,
+		size: vec![(0.0, 0.496), (1.0, 1.198)],
+		transparency: vec![(0.0, 0.0), (0.653, 0.0), (1.0, 1.0)],
+		brightness: 2.444,
+		// a star covers 0.40 of what is behind it where its texture is whole
+		light_emission: 0.597,
+		colors: [
+			(0.0, 0.79, 0.79, 0.79),
+			(0.1, 0.836, 0.836, 0.836),
+			(0.2, 0.825, 0.783, 0.799),
+			(0.3, 0.726, 0.606, 0.61),
+			(0.4, 0.477, 0.434, 0.45),
+			(0.5, 0.442, 0.42, 0.422),
+			(0.6, 0.54, 0.568, 0.487),
+			(0.7, 0.696, 0.596, 0.565),
+			(0.8, 0.673, 0.664, 0.616),
+			(0.9, 0.941, 0.918, 1.0),
+			(1.0, 0.941, 0.918, 1.0),
+		]
+		.map(|(time, red, green, blue)| (time, Vec3::new(red, green, blue)))
+		.to_vec(),
 		linear: false,
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
-	let cores = System { name: "cores", stream: Some("stars"), size: stars.size.iter().map(|&(time, size)| (time, size * 0.35)).collect(), brightness: 0.37, ..stars.clone() };
+	let cores = System {
+		name: "cores",
+		stream: Some("stars"),
+		size: stars.size.iter().map(|&(time, size)| (time, size * 0.367)).collect(),
+		transparency: vec![(0.0, 0.89), (0.1, 0.55), (0.2, 0.68), (0.3, 0.65), (0.4, 0.53), (0.5, 0.0), (0.6, 0.34), (0.7, 0.44), (0.8, 0.59), (0.9, 0.88), (1.0, 1.0)],
+		brightness: 0.1015,
+		light_emission: 1.0,
+		colors: Vec::new(),
+		..stars.clone()
+	};
 	vec![stars, cores]
-}
-
-/// The colour (sRGB) Sparkles' stars take from SparkleColor, times a warm tint (white ones read
-/// 1 : 0.90 : 0.84 in a Roblox client, their white cores neutral).
-fn sparkle_color(color: Vec3) -> Vec3 {
-	color * Vec3::new(1.0, 0.947, 0.912)
 }
 
 /// Smoke's puffs at RiseVelocity 1 for `size` and `opacity`: white (Color tints them), lit, blending as ParticleEmitters do
@@ -660,7 +668,7 @@ pub fn read(document: &Document, referent: Ref, instance: &Instance, warnings: &
 				wind: Vec3::ZERO,
 			};
 			// SparkleColor tints the stars; their cores stay white
-			let colors = [sparkle_color(props::color(instance, "SparkleColor", Vec3::new(144.0, 25.0, 255.0) / 255.0)), Vec3::ONE];
+			let colors = [props::color(instance, "SparkleColor", Vec3::new(144.0, 25.0, 255.0) / 255.0), Vec3::ONE];
 			sparkles_systems().into_iter().zip(colors).map(|(system, color)| emitter(document, referent, "sparkles", system, &placement, color)).collect()
 		}
 		"Smoke" => {
