@@ -10,7 +10,7 @@
 		let mut moved = rock.clone();
 		moved.cframe = Affine3A::from_rotation_y(0.4) * Affine3A::from_translation(Vec3::new(198.40268, -3.4036407, 202.14102));
 		moved.size = Vec3::new(2.0, 3.0, 4.0);
-		assert_eq!((part_offset(&moved), part_noise_offset(&moved)), (part_offset(&rock), part_noise_offset(&rock)));
+		assert_eq!((part_offset(&moved), moved.seed), (part_offset(&rock), rock.seed));
 		let mut nudged = rock.clone();
 		nudged.cframe.translation.x = f32::from_bits(nudged.cframe.translation.x.to_bits() + 1);
 		assert_eq!(part_offset(&nudged), part_offset(&rock));

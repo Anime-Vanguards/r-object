@@ -361,8 +361,24 @@ const START_WRAPS: f32 = 20.0;
 /// 3-stud cubes lie within 0.0012 of a tile of it (14 % would by chance), 98 % of 124 at 0.3 studs, and all of 48 of 64 x 1 x 64 floors, which
 /// it was not made from. The whole tiles show in the far tilings alone ("a quarter of the near tiling's offset (+ whole tiles)": [`GRANITE_FAR`]).
 pub fn texture_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	drawn_start(textures, size, seed).map(|start| start.rem_euclid(START_WRAPS))
+}
+
+/// The start with all its whole tiles.
+fn drawn_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
 	let mean = (size[0] + size[1] + size[2]) / 3.0 * textures.start_tiles;
-	[seed, seed >> 16].map(|drawn| (mean * TEXTURE_STARTS[(drawn % 64) as usize]).rem_euclid(START_WRAPS))
+	[seed, seed >> 16].map(|drawn| mean * TEXTURE_STARTS[(drawn % 64) as usize])
+}
+
+/// Where the noise that mixes an Organic material's copies starts on such a part (noise uv): where its texture does, whole tiles and all, at
+/// the noise's own frequency. Roblox draws no second start for it.
+///
+/// Read from the same pictures as [`texture_start`]: the noise's start was searched for by itself on 3-stud cubes of Rock and Basalt, and of
+/// the 44 numbers that both halves of a cube's windows agree on 38 lie within 0.01 of this (3 would by chance), half of them within 0.0002.
+/// On nine cubes of eight other materials this start explains more of the pattern than any of 300 others that the 64 allow.
+pub fn noise_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	let frequency = textures.organic.unwrap_or(0.0);
+	drawn_start(textures, size, seed).map(|start| (start * frequency).rem_euclid(1.0))
 }
 
 /// 2022 Glass barely shows its normal map: the sun-lit swatch's high-pass is 5.0 x Studio's at 1,
@@ -813,6 +829,20 @@ mod tests {
 		for scale in TEXTURES_PRE2022.iter().map(|(_, textures)| *textures).chain(FAR_2022.iter().map(|&(material, _)| built_in_textures(material, true).unwrap())).flat_map(|textures| [textures.far, textures.normal_far]).flatten().map(|far| far.scale) {
 			assert!((START_WRAPS * scale).fract().abs() < 1e-4, "a far tiling of {scale}");
 		}
+	}
+
+	/// An Organic material's noise starts at the texture's start, before that is wrapped, times the noise's frequency.
+	#[test]
+	fn the_noise_starts_where_the_texture_does() {
+		let rock = built_in_textures(896, true).unwrap();
+		let (size, seed) = ([3.0; 3], 63 << 16);
+		assert_eq!(rock.organic, Some(0.045));
+		assert_eq!(noise_start(&rock, size, seed), [(-1.49435f32 * 3.0 * 0.045).rem_euclid(1.0), 1.49125 * 3.0 * 0.045]);
+		// a floor's start lies whole wraps of the texture away, which the noise doesn't repeat over
+		let floor = [64.0, 1.0, 64.0];
+		let (texture, noise) = (texture_start(&rock, floor, seed)[1], noise_start(&rock, floor, seed)[1]);
+		assert!((noise - (1.49125f32 * 43.0 * 0.045).rem_euclid(1.0)).abs() < 1e-5, "{noise}");
+		assert!((noise - (texture * 0.045).rem_euclid(1.0)).abs() > 0.05, "{texture} {noise}");
 	}
 
 	#[test]
