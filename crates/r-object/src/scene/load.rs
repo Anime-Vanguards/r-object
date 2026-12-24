@@ -828,8 +828,8 @@ impl Document {
 	/// The dotted path of an instance from the file's root (services included for places).
 	pub fn path_of(&self, referent: Ref) -> String {
 		let mut path = String::new();
-		for name in self.names_to(referent) {
-			push_segment(&mut path, name);
+		for instance in self.instances_to(referent) {
+			push_segment(&mut path, &instance.name);
 		}
 		path
 	}
@@ -839,22 +839,22 @@ impl Document {
 	/// reading the path back.
 	pub fn lineage(&self, referent: Ref) -> Vec<String> {
 		let mut path = String::new();
-		self.names_to(referent).into_iter().map(|name| push_segment(&mut path, name).clone()).collect()
+		self.instances_to(referent).into_iter().map(|instance| push_segment(&mut path, &instance.name).clone()).collect()
 	}
 
-	/// The names from the file's topmost instance down to `referent`.
-	fn names_to(&self, referent: Ref) -> Vec<&str> {
-		let mut names = Vec::new();
+	/// The instances from the file's topmost instance down to `referent`.
+	pub(super) fn instances_to(&self, referent: Ref) -> Vec<&rbx_dom_weak::Instance> {
+		let mut instances = Vec::new();
 		let mut current = referent;
 		while let Some(instance) = self.dom.get_by_ref(current) {
 			if current == self.dom.root_ref() {
 				break;
 			}
-			names.push(instance.name.as_str());
+			instances.push(instance);
 			current = instance.parent();
 		}
-		names.reverse();
-		names
+		instances.reverse();
+		instances
 	}
 }
 

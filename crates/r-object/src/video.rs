@@ -1909,9 +1909,9 @@ fn follow_playback<'s>(builder: &'s Builder, held: &Mutex<Vec<Kept<'s>>>, job: &
 	let mut parts: Vec<(String, scene::follow::Follow)> = Vec::new();
 	for emitter in &scene.particles {
 		let Some(follow) = emitter.follow else { continue };
-		let Some(part) = scene.lineage.get(&emitter.path).and_then(|lineage| lineage.len().checked_sub(1 + follow.levels as usize).map(|index| &lineage[index])) else { continue };
+		let Some(part) = scene.lineage.get(&emitter.path).and_then(|lineage| lineage.len().checked_sub(1 + follow.levels as usize).map(|index| lineage[index].as_ref())) else { continue };
 		if !parts.iter().any(|(path, _)| path == part) {
-			parts.push((part.clone(), follow));
+			parts.push((part.to_owned(), follow));
 		}
 	}
 	if parts.is_empty() {

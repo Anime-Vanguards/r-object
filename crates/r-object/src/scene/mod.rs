@@ -147,6 +147,9 @@ impl std::fmt::Debug for SceneLiveEdits {
 	}
 }
 
+/// One list per effect instance, with each ancestor's path shared by its descendants.
+pub type Lineage = Arc<[Arc<str>]>;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
 	pub parts: Vec<Arc<Part>>,
@@ -176,7 +179,7 @@ pub struct Scene {
 	/// Each emitter's, beam's and trail's path to the paths of what holds it, the file's topmost
 	/// first and its own last (`Document::lineage`): the lints group by what holds an instance
 	/// without reading its path back (crate::lint).
-	pub lineage: std::collections::HashMap<String, Vec<String>>,
+	pub lineage: std::collections::HashMap<String, Lineage>,
 	/// Drawn again and again with its poses changing (a live preview scrubbing an animation): each
 	/// skinned part keeps one vertex buffer, written over for a new pose, instead of a cached copy per
 	/// pose (allocated and uploaded anew), and its parts' meshes and materials are looked up on the

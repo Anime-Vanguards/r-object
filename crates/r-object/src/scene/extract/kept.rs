@@ -274,7 +274,7 @@ pub(crate) struct KeptWalk {
 	joints: Option<Joints>,
 	/// A ForceField's emitters' Transparency as walked: history fades them in place (Resolved::apply_history)
 	faded: FastMap<Ref, Vec<NumberKeys>>,
-	lineage: FastMap<Ref, Vec<String>>,
+	lineage: super::Lineages,
 	lineage_stale: bool,
 	/// No ScreenGuis, no Roblox GUI (a live scene without its screen: scene::live)
 	without_screen: bool,
@@ -339,7 +339,7 @@ impl KeptWalk {
 			readers: FastMap::default(),
 			joints: None,
 			faded: FastMap::default(),
-			lineage: FastMap::default(),
+			lineage: super::Lineages::default(),
 			lineage_stale: true,
 			without_screen,
 			starter_guis: 0,
@@ -2553,13 +2553,7 @@ impl KeptWalk {
 		}
 		if self.lineage_stale {
 			self.lineage_stale = false;
-			let effects = scene.particles.iter().filter_map(|emitter| emitter.referent.map(|referent| (&emitter.path, referent)));
-			let mut named: std::collections::HashMap<String, Ref> = std::collections::HashMap::new();
-			for (path, referent) in effects.chain(scene.beams.iter().map(|beam| (&beam.path, beam.referent))).chain(scene.trails.iter().map(|trail| (&trail.path, trail.referent))) {
-				named.entry(path.clone()).or_insert(referent);
-			}
-			let kept = &mut self.lineage;
-			scene.lineage = named.into_iter().map(|(path, referent)| (path, kept.entry(referent).or_insert_with(|| document.lineage(referent)).clone())).collect();
+			self.lineage.fill(document, scene);
 		}
 		self.terrain_warning_at = Some(scene.warnings.len());
 		// the layered clothing items, in one line (noted)

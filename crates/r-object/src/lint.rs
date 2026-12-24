@@ -346,13 +346,13 @@ impl EffectRoots {
 
 	/// The effect an instance is in, from its lineage (its path last): the child of its holder it is
 	/// at or under (outside every holder, the second of its lineage, its first two names).
-	pub fn root_of(&self, lineage: &[String]) -> String {
+	pub fn root_of(&self, lineage: &[impl AsRef<str>]) -> String {
 		for holder in &self.holders {
-			if lineage.len() > holder.len() && lineage.starts_with(holder) {
-				return lineage[holder.len()].clone();
+			if lineage.len() > holder.len() && lineage.iter().zip(holder).all(|(step, path)| step.as_ref() == path) {
+				return lineage[holder.len()].as_ref().to_owned();
 			}
 		}
-		lineage.get(1).or(lineage.first()).cloned().unwrap_or_default()
+		lineage.get(1).or(lineage.first()).map(|step| step.as_ref().to_owned()).unwrap_or_default()
 	}
 
 	/// The effect `path` is in, reading the path back (for a path whose lineage is not known).
@@ -387,7 +387,7 @@ pub struct Effects {
 	trails: HashMap<String, Vec<TrailSeen>>,
 	images: HashMap<String, BTreeSet<String>>,
 	/// Each path's lineage as the scenes give it (`Scene::lineage`): what holds it, by the instances.
-	lineage: HashMap<String, Vec<String>>,
+	lineage: HashMap<String, crate::scene::Lineage>,
 }
 
 #[derive(Clone, Default)]
@@ -532,19 +532,12 @@ impl Effects {
 		}
 	}
 
-	/// The lineage of `path`: as the scenes gave it, else read back from the path.
-	fn lineage_of(&self, path: &str) -> Vec<String> {
-		match self.lineage.get(path) {
-			Some(lineage) => lineage.clone(),
-			None => path_lineage(path).unwrap_or_default(),
-		}
-	}
-
-	/// The path of what holds `path` ("" at the top).
+	/// The path of what holds the instance ("" at the top).
 	fn parent_of(&self, path: &str) -> String {
-		let mut lineage = self.lineage_of(path);
-		lineage.pop();
-		lineage.pop().unwrap_or_default()
+		match self.lineage.get(path) {
+			Some(lineage) => lineage.iter().rev().nth(1).map(|step| step.to_string()).unwrap_or_default(),
+			None => path_lineage(path).unwrap_or_default().into_iter().rev().nth(1).unwrap_or_default(),
+		}
 	}
 
 	/// The effect `path` is in.
@@ -1335,6 +1328,35 @@ mod tests {
 		assert_eq!(counts.line().unwrap(), "effects: Sim.Floor (1 emitter, 1 texture), Sim.World.Burst (4 emitters, 3 textures), Sim.World.Ring (0 emitters, 0 textures, 1 beam)");
 	}
 
+	#[test]
+	fn explosion_emitters_share_their_lineage_and_siblings_share_ancestor_paths() {
+		use std::sync::Arc;
+
+		let mut model = ModelBuilder::new("Sim");
+		let mut parent = model.model;
+		for _ in 0..8 {
+			parent = model.child(parent, InstanceBuilder::new("Folder").with_name("Nested"));
+		}
+		for name in ["First", "Second", "Third"] {
+			model.child(parent, InstanceBuilder::new("Explosion").with_name(name));
+		}
+		let document = crate::scene::load::read_bytes(&model.to_rbxm().unwrap()).unwrap();
+		let scene = extract::extract(&document);
+		assert_eq!(scene.lineage.len(), 15);
+		let mut instances = HashMap::new();
+		let mut paths = HashMap::new();
+		for lineage in scene.lineage.values() {
+			let first = instances.entry(lineage.last().unwrap().as_ref()).or_insert(lineage);
+			assert!(Arc::ptr_eq(first, lineage));
+			for path in lineage.iter() {
+				let first = paths.entry(path.as_ref()).or_insert(path);
+				assert!(Arc::ptr_eq(first, path));
+			}
+		}
+		assert_eq!(instances.len(), 3);
+		assert_eq!(paths.len(), 1 + 8 + 3);
+	}
+
 	/// Names a dot, a bracket or an edge space would split (an effect's `Exp4 [5]`, which recordings
 	/// carry) are quoted steps of a path that read back to the same names; forms and effects group by
 	/// the instances holding each emitter, so siblings named alike under other parents stay apart
@@ -1358,7 +1380,7 @@ mod tests {
 		paths.sort();
 		assert_eq!(paths, [r#"Sim.World.Impact.FX03["Dots [40]"]"#, r#"Sim.World.Impact.FX03["Exp4 [5]"]"#, r#"Sim.World.Impact.FX03["Exp9 [24]"]"#, r#"Sim.World.Impact["Main.FX"].Glow"#, r#"Sim.World.Impact["Main.FX"]["Exp4 [5]"]"#, r#"Sim.World["Ring [2]"].Spin"#]);
 		assert_eq!(split_path(r#"Sim.World.Impact["Main.FX"]["Exp4 [5]"]"#).unwrap(), ["Sim", "World", "Impact", "Main.FX", "Exp4 [5]"]);
-		assert_eq!(scene.lineage[r#"Sim.World["Ring [2]"].Spin"#], ["Sim", "Sim.World", r#"Sim.World["Ring [2]"]"#, r#"Sim.World["Ring [2]"].Spin"#]);
+		assert_eq!(scene.lineage[r#"Sim.World["Ring [2]"].Spin"#].iter().map(AsRef::as_ref).collect::<Vec<&str>>(), ["Sim", "Sim.World", r#"Sim.World["Ring [2]"]"#, r#"Sim.World["Ring [2]"].Spin"#]);
 
 		let mut effects = Effects::default();
 		effects.add(&scene);

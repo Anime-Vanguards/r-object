@@ -889,13 +889,44 @@ fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap
 		highlights
 	};
 	scene.highlights = highlights.into_iter().filter_map(|referent| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
-	let effects = scene.particles.iter().filter_map(|emitter| emitter.referent.map(|referent| (&emitter.path, referent)));
-	let mut named = std::collections::HashMap::new();
-	for (path, referent) in effects.chain(scene.beams.iter().map(|beam| (&beam.path, beam.referent))).chain(scene.trails.iter().map(|trail| (&trail.path, trail.referent))) {
-		named.entry(path.clone()).or_insert(referent);
+	Lineages::default().fill(document, scene);
+}
+
+#[derive(Default)]
+struct Lineages {
+	paths: FastMap<Ref, Arc<str>>,
+	instances: FastMap<Ref, super::Lineage>,
+}
+
+impl Lineages {
+	fn remove(&mut self, referent: &Ref) {
+		self.paths.remove(referent);
+		self.instances.remove(referent);
 	}
-	let lineage = |(path, referent): (String, Ref)| (path, document.lineage(referent));
-	scene.lineage = if crate::par::spread(named.len(), 1024) { named.into_par_iter().map(lineage).collect() } else { named.into_iter().map(lineage).collect() };
+
+	fn get(&mut self, document: &Document, referent: Ref) -> super::Lineage {
+		self.instances.entry(referent).or_insert_with(|| {
+			let ancestors = document.instances_to(referent);
+			let mut steps: Vec<Arc<str>> = Vec::with_capacity(ancestors.len());
+			for instance in ancestors {
+				let path = self.paths.entry(instance.referent()).or_insert_with(|| {
+					let mut path = steps.last().map(|parent| parent.to_string()).unwrap_or_default();
+					super::load::push_segment(&mut path, &instance.name);
+					Arc::from(path)
+				});
+				steps.push(path.clone());
+			}
+			steps.into()
+		}).clone()
+	}
+
+	fn fill(&mut self, document: &Document, scene: &mut Scene) {
+		scene.lineage.clear();
+		let effects = scene.particles.iter().filter_map(|emitter| emitter.referent.map(|referent| (&emitter.path, referent)));
+		for (path, referent) in effects.chain(scene.beams.iter().map(|beam| (&beam.path, beam.referent))).chain(scene.trails.iter().map(|trail| (&trail.path, trail.referent))) {
+			scene.lineage.entry(path.clone()).or_insert_with(|| self.get(document, referent));
+		}
+	}
 }
 
 /// Whether the world's walk goes no further into `referent`: a GUI holds no world geometry. Parts and emitters under a
