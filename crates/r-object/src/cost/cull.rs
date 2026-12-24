@@ -17,6 +17,9 @@ use crate::render::camera::Camera;
 /// Width of the occlusion buffer (its height follows the view's aspect).
 pub const BUFFER_WIDTH: u32 = 256;
 
+/// The cells of the grid Roblox tests boxes on, across and down ([`Culler::measured`]).
+pub const GRID: (u32, u32) = (512, 256);
+
 /// How far outside a triangle (in barycentric weight) a pixel centre still counts as inside it.
 const EDGE: f32 = 1e-5;
 
@@ -65,6 +68,10 @@ pub struct Culler {
 	/// The furthest depth in each tile of TILE x TILE pixels, row by row: made when a box is first tested
 	/// after an occluder was drawn ([`Culler::furthest`]).
 	tiles: std::sync::OnceLock<Vec<f32>>,
+	/// Whether boxes are tested by the cells of [`GRID`], two pixels of the buffer each way ([`Culler::measured`]).
+	cells: bool,
+	/// A view [`BUFFER_WIDTH`] pixels wide in its pixels, which extents are given in ([`Culler::screen_extent`]).
+	extent: (f32, f32),
 	/// Frustum planes (inward normals, w the offset) in world space.
 	planes: [Vec4; 6],
 	pub eye: Vec3,
@@ -384,13 +391,24 @@ unsafe fn write_rows_avx2(
 
 impl Culler {
 	pub fn new(camera: &Camera, aspect: f32) -> Self {
+		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
+		Self::sized(camera, aspect, (BUFFER_WIDTH, height), height, false)
+	}
+
+	/// A culler that hides what client 0.751 does in a 1920 x 1080 view (notes/occlusion.md "The grid"): a grid of 512 x 256
+	/// cells, a cell hiding when the middles of its four quarters are covered, and a box tested by every cell within half a
+	/// cell of its rectangle.
+	pub fn measured(camera: &Camera, aspect: f32) -> Self {
+		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
+		Self::sized(camera, aspect, (GRID.0 * 2, GRID.1 * 2), height, true)
+	}
+
+	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
 		let view = camera.world.inverse();
 		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), 100_000.0);
 		let clip = projection * Mat4::from(view);
 		let rows = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
 		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]].map(|plane| plane / plane.truncate().length().max(1e-12));
-		let width = BUFFER_WIDTH;
-		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
 		Self {
 			view,
 			projection,
@@ -405,6 +423,8 @@ impl Culler {
 			passed_over: Default::default(),
 			reads: None,
 			tiles: std::sync::OnceLock::new(),
+			cells,
+			extent: (BUFFER_WIDTH as f32, extent_height as f32),
 			planes,
 			eye: camera.eye,
 			forward: -Vec3::from(camera.world.matrix3.z_axis),
@@ -662,17 +682,17 @@ impl Culler {
 		self.width.div_ceil(64) as usize
 	}
 
-	/// The pixels of the occlusion buffer a world box covers on screen (its projected rectangle,
-	/// clipped to the buffer), and its rectangle's longer side in pixels; a box reaching the near
-	/// plane covers the whole buffer.
+	/// The pixels a world box covers on screen (its projected rectangle, clipped to the view), and its
+	/// rectangle's longer side in pixels, both as on a view [`BUFFER_WIDTH`] pixels wide; a box reaching
+	/// the near plane covers the whole view.
 	pub fn screen_extent(&self, (min, max): (Vec3, Vec3)) -> (f32, f32) {
+		let (across, down) = (self.extent.0 / self.width as f32, self.extent.1 / self.height as f32);
 		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
 		for corner in 0..8 {
 			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
 			let view_point = self.view.transform_point3(point);
 			if -view_point.z <= self.near {
-				let whole = (self.width * self.height) as f32;
-				return (whole, self.width.max(self.height) as f32);
+				return (self.extent.0 * self.extent.1, self.extent.0.max(self.extent.1));
 			}
 			let (x, y, _) = self.project(view_point);
 			low_x = low_x.min(x);
@@ -680,9 +700,9 @@ impl Culler {
 			high_x = high_x.max(x);
 			high_y = high_y.max(y);
 		}
-		let width = high_x.min(self.width as f32) - low_x.max(0.0);
-		let height = high_y.min(self.height as f32) - low_y.max(0.0);
-		(width.max(0.0) * height.max(0.0), (high_x - low_x).max(high_y - low_y))
+		let width = (high_x.min(self.width as f32) - low_x.max(0.0)) * across;
+		let height = (high_y.min(self.height as f32) - low_y.max(0.0)) * down;
+		(width.max(0.0) * height.max(0.0), ((high_x - low_x) * across).max((high_y - low_y) * down))
 	}
 
 	/// The occluder that hides most of a hidden box: the owner of most pixels in its screen
@@ -744,6 +764,16 @@ impl Culler {
 			low_y = low_y.min(y);
 			high_x = high_x.max(x);
 			high_y = high_y.max(y);
+		}
+		if self.cells {
+			// a cell is two pixels each way
+			let cells = |low: f32, high: f32, size: u32| {
+				let last = (size / 2 - 1) as f32;
+				let (first, end) = ((low * 0.5 - 0.5).floor().clamp(0.0, last), (high * 0.5 + 0.5).floor().clamp(0.0, last));
+				(2 * first as i64, 2 * end as i64 + 1)
+			};
+			let ((x0, x1), (y0, y1)) = (cells(low_x, high_x, self.width), cells(low_y, high_y, self.height));
+			return Some((nearest, (x0, y0), (x1, y1)));
 		}
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
 		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1);
@@ -1170,6 +1200,54 @@ mod tests {
 			}
 		}
 		assert!(shown > 5000 && hidden > 5000 && wide > 5000, "{shown} boxes shown, {hidden} hidden, {wide} wide enough for the tiles");
+	}
+
+	/// A block 60 studs away behind walls at 10, as client 0.751 showed and hid it in a 1920 x 1080 view (pixels from the
+	/// view's left and bottom).
+	#[test]
+	fn boxes_show_past_a_walls_edges_and_through_gaps_where_they_do_in_roblox() {
+		let ty = 35f32.to_radians().tan();
+		let tx = ty * 1920.0 / 1080.0;
+		// a block whose near face covers these pixels of the view at `depth`
+		let block = |(x0, x1): (f32, f32), (y0, y1): (f32, f32), depth: f32, thick: f32| {
+			let (x0, x1, y0, y1) = ((x0 / 960.0 - 1.0) * tx * depth, (x1 / 960.0 - 1.0) * tx * depth, (y0 / 540.0 - 1.0) * ty * depth, (y1 / 540.0 - 1.0) * ty * depth);
+			(Affine3A::from_translation(Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, -depth - thick * 0.5)), Vec3::new(x1 - x0, y1 - y0, thick))
+		};
+		let shows = |walls: &[(Affine3A, Vec3)], (cframe, size): (Affine3A, Vec3)| {
+			let mut culler = Culler::measured(&camera(), 1920.0 / 1080.0);
+			for (wall, size) in walls {
+				culler.occlude_as(&block_triangles(wall, *size), 0);
+			}
+			culler.visible(world_box(&cframe, size))
+		};
+		// a wall's right edge, and how far to the right the block reaches before it shows. (Two more of the recording's 14
+		// edges, 1255.5 and 1259.25, lie a fifth of a pixel past the middle of a quarter that they left open.)
+		for (edge, reach) in [(1248.0, 1246.9), (1249.25, 1246.9), (1250.5, 1246.9), (1251.75, 1250.7), (1253.0, 1250.7), (1254.25, 1250.6), (1256.75, 1254.4), (1258.0, 1254.3), (1260.5, 1258.2), (1261.75, 1258.1), (1263.0, 1262.0), (1264.25, 1262.0)] {
+			let wall = [block((480.0, edge), (270.0, 810.0), 10.0, 0.2)];
+			for (past, expected) in [(-0.5, false), (0.5, true)] {
+				assert_eq!(shows(&wall, block((1056.0, reach + past), (486.0, 594.0), 60.0, 0.05)), expected, "the wall to {edge}, the block to {reach} {past:+}");
+			}
+		}
+		// its top edge (712 of the 14 left out: a tenth of a pixel past the middle of a quarter it left open)
+		for (edge, reach) in [(702.0, 698.2), (703.25, 698.2), (704.5, 702.3), (705.75, 702.4), (707.0, 702.4), (708.25, 706.7), (709.5, 706.6), (710.75, 706.7), (713.25, 710.9), (714.5, 710.8), (715.75, 710.7), (717.0, 715.0), (718.25, 715.1)] {
+			let wall = [block((480.0, 1440.0), (270.0, edge), 10.0, 0.2)];
+			for (past, expected) in [(-0.5, false), (0.5, true)] {
+				assert_eq!(shows(&wall, block((864.0, 1056.0), (594.0, reach + past), 60.0, 0.05)), expected, "the wall up to {edge}, the block to {reach} {past:+}");
+			}
+		}
+		// two walls side by side, `gap` pixels between them from `from` on (the second one's side, 0.2 studs deep, stands in
+		// the first two pixels of it)
+		for (from, gap, expected) in [(1056.0, 0.0, false), (1056.0, 2.0, false), (1056.0, 3.0, true), (1056.0, 4.0, true), (1057.25, 2.0, false), (1057.25, 3.0, false), (1057.25, 4.0, true), (1058.5, 2.0, false), (1058.5, 4.0, true)] {
+			let walls = [block((480.0, from), (270.0, 810.0), 10.0, 0.2), block((from + gap, 1440.0), (270.0, 810.0), 10.0, 0.2)];
+			assert_eq!(shows(&walls, block((864.0, 1248.0), (486.0, 702.0), 60.0, 0.05)), expected, "a gap of {gap} from {from}");
+		}
+		// a block reaching past the view's right side behind a wall that ends just past it
+		for reach in [0.1, 0.5, 6.0] {
+			let wall = [block((480.0, 1920.0 + reach * 960.0), (270.0, 810.0), 10.0, 0.2)];
+			for sliver in [2.0, 16.0, 200.0] {
+				assert!(!shows(&wall, block((1920.0 - sliver, 2112.0), (486.0, 594.0), 60.0, 0.05)), "{sliver} pixels of a block in view, the wall {reach} past it");
+			}
+		}
 	}
 
 	#[test]

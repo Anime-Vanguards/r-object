@@ -2061,7 +2061,7 @@ impl Analysis {
 
 	/// The cost from one camera (`aspect`: the view's width over its height).
 	pub fn view(&self, name: &str, camera: &Camera, aspect: f32, options: &CostOptions) -> ViewCost {
-		let mut culler = Culler::new(camera, aspect);
+		let mut culler = Culler::measured(camera, aspect);
 		// the quality's view distance and size cull (crate::lod)
 		let lod = crate::lod::Lod { quality: self.quality, cull: true };
 		let mut occlusion = OcclusionWork::default();
