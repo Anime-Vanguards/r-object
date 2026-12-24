@@ -749,19 +749,22 @@ fn local_lights(surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: ve
 // Its mesh's texture shows where `forcefield_band` has come to.
 const FORCEFIELD_ALPHA: f32 = 0.05;
 const FORCEFIELD_CONTACT_REACH: f32 = 1.0 / 3.0;
-// The contact glow takes the depth behind this much of a pixel row up (Studio's edit view, blocks 0.005-0.1 studs over a
-// floor from 40 and 65 degrees up: 3d-surface/ff-floor-realistic-40 and -65). At the pixel itself the floor's slope is missed
-// and the glow read 2 to 9 of 255 high, the more the flatter the view; so read, ten faces are within 0.5 rms with the reach
-// and the power as they were. It is always the row above, not the farther side: before slabs leaning back and forward 50
-// degrees (ff-slab-slopes) the glow read 4 to 5 high and 6 to 8 low without it, all within 0.7 with it.
-const FORCEFIELD_DEPTH_ROW: f32 = 0.4;
-// The depth behind, that far up the pixel, is read in steps of 1/65,535 of 500 studs (0.0076 studs), to the nearest, and from
+// The contact glow takes the depth behind at the first of the pixel's four samples: 3/8 of a pixel up and 1/8 to the left of its
+// middle. On 242 rows of faces flush with a floor in four of the scene board's recordings (4 to 14 studs off, 2 to 10 of the
+// steps below a row; Studio 0.751) that height, with FORCEFIELD_DEPTH_POINT, gives the step Studio takes in all but 10, and no
+// other height as many (0.4 of a row, fitted before, with the middle between two steps: all but 51). The rows don't show the 1/8.
+// At the pixel's middle the glow read 2 to 9 of 255 high over a floor, the more the flatter the view
+// (3d-surface/ff-floor-realistic-40 and -65), and before slabs leaning back and forward 50 degrees (ff-slab-slopes) 4 to 5 high
+// and 6 to 8 low.
+const FORCEFIELD_DEPTH_PLACE: vec2<f32> = vec2<f32>(0.125, 0.375);
+// The depth behind, at that place, is read in steps of 1/65,535 of 500 studs (0.0076 studs), to the nearest, and from
 // 499 studs on nothing is. So a ForceField flush with a face stops a few of 255 short of solid, by its distance alone, and one
 // farther off has no contact glow. Studio 0.752.400, black ForceField blocks 0, 0.004 and 0.02 studs before white Neon at 32
 // distances from 4 to 240 studs: the gaps their glow stands for are within 0.0004 studs rms of these steps' (but for 50 studs,
-// half way between two), and 0.0021 from the true ones; flush blocks glow at 498.8 studs and not at 499. Half way between two
-// steps Studio takes the nearer one up to 0.05 of a step past the middle, which is not followed here.
+// half way between two), and 0.0021 from the true ones; flush blocks glow at 498.8 studs and not at 499. Studio takes the nearer
+// step up to 0.05 of a step past the middle (FORCEFIELD_DEPTH_POINT): on those blocks, and on the rows of the flush faces alike.
 const FORCEFIELD_DEPTH_STEP: f32 = 500.0 / 65535.0;
+const FORCEFIELD_DEPTH_POINT: f32 = 0.55;
 // (the step 499 studs fall on, 65,403.93 steps off: in whole steps, so that the rounding of the stored depth, which goes by the near
 // plane, does not decide on which side of the end a surface lies)
 const FORCEFIELD_DEPTH_END: f32 = 65404.0;
@@ -790,7 +793,7 @@ fn forcefield(albedo: vec3<f32>, radiance: f32, opacity: f32, n_dot_v: f32, gap:
 // A distance along the view (studs) as ForceField's contact glow reads it (FORCEFIELD_DEPTH_STEP); past the last it reads, nothing
 // is behind
 fn stepped_depth(depth: f32) -> f32 {
-	let step = round(depth / FORCEFIELD_DEPTH_STEP);
+	let step = floor(depth / FORCEFIELD_DEPTH_STEP + 1.0 - FORCEFIELD_DEPTH_POINT);
 	return select(step * FORCEFIELD_DEPTH_STEP, 1e9, step >= FORCEFIELD_DEPTH_END);
 }
 
@@ -804,11 +807,14 @@ fn depth_gap(position: vec4<f32>) -> f32 {
 	if (frame.fog.w > 0.0) {
 		return select(1e9, 0.0, textureLoad(scene_depth, pixel, 0) > 0.0);
 	}
-	let behind = near / max(textureLoad(scene_depth, pixel, 0), 1e-9);
-	// (held to the glow's reach: at the edge of what is behind, the row above is another surface)
-	let above = near / max(textureLoad(scene_depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0), 1e-9);
-	let slope = clamp(above - behind, -FORCEFIELD_CONTACT_REACH, FORCEFIELD_CONTACT_REACH);
-	return stepped_depth(behind + FORCEFIELD_DEPTH_ROW * slope) - near / max(position.z, 1e-9);
+	// (on a flat surface the stored depth changes evenly over the picture. At its edge one of the pixels to either side shows another
+	// surface: the one whose depth is nearer this one's gives the slope)
+	let middle = textureLoad(scene_depth, pixel, 0);
+	let last = vec2<i32>(textureDimensions(scene_depth)) - vec2<i32>(1);
+	let before = vec2<f32>(textureLoad(scene_depth, max(pixel - vec2<i32>(1, 0), vec2<i32>(0)), 0), textureLoad(scene_depth, max(pixel - vec2<i32>(0, 1), vec2<i32>(0)), 0)) - middle;
+	let after = middle - vec2<f32>(textureLoad(scene_depth, min(pixel + vec2<i32>(1, 0), last), 0), textureLoad(scene_depth, min(pixel + vec2<i32>(0, 1), last), 0));
+	let slope = select(after, before, abs(before) <= abs(after));
+	return stepped_depth(near / max(middle + dot(FORCEFIELD_DEPTH_PLACE, slope), 1e-9)) - near / max(position.z, 1e-9);
 }
 
 // Where a surface reads its material maps (shade_surface; the residency feedback, fs_residency): its

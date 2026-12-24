@@ -49,3 +49,29 @@ fn a_forcefields_contact_glow_reads_the_depth_behind_in_steps_and_ends_at_499_st
 	}
 	drop(renderer);
 }
+
+/// A ForceField flush with a wall glows alike up to the wall's own edges, where the next pixel shows what lies far behind: in the scene
+/// board's coplanar/decal-under-flush-ForceField (Studio 0.751, both takes) the slab's outer rows and columns read as its middle does,
+/// where the depth taken towards the next pixel whatever it showed drew them up to 33 of 255 lighter.
+#[test]
+fn a_flush_forcefield_glows_alike_up_to_the_edges_of_what_it_touches() {
+	let rules = FixtureState::new("forcefield-edges");
+	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(rules.path()) });
+	let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+	let block = |name: &str, z: f32, depth: f32, shade: u8, material: u32| crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, z)), size: Vec3::new(4.0, 4.0, depth), color: [shade; 3], material, cast_shadow: false, ..Default::default() };
+	let mut model = crate::scene::build::ModelBuilder::new("Flush");
+	model.part(&block("Wall", -0.5, 1.0, 255, 288));
+	model.part(&block("Field", 0.1, 0.2, 0, 1584));
+	let scene = crate::scene::extract::extract(&model.into_document());
+	// 4 studs are 30.4 of the 64 pixels across the wall's front: pixels 17 to 46 are covered whole
+	let fov = 2.0 * (4.0f32 / 30.4 * 32.0 / 10.0).atan().to_degrees();
+	let request = ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov }, background: Background::Color([1.0; 3]), bloom: false, ..Default::default() };
+	let (images, _) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
+	let green = |x: usize, y: usize| images[0].rgba[(y * 64 + x) * 4 + 1];
+	let middle = green(32, 32);
+	for (x, y) in [(17, 32), (46, 32), (32, 17), (32, 46), (17, 17), (46, 46)] {
+		assert!(green(x, y).abs_diff(middle) <= 1, "at {x}, {y} the slab shows {}, in its middle {middle}", green(x, y));
+	}
+	assert!(middle < 40, "flush with the wall the slab is nearly solid: {middle}");
+	drop(renderer);
+}
