@@ -345,7 +345,16 @@ shader functions with their comments, and takes the scenes that set a property, 
 scenes set it. `--with ShadowSoftness` names them by hand. Its last lines say of each class "better", "worse", "nothing moved", or
 "can't tell" when the scenes' steps come to less than 0.1% or less than their own standard error; the even sample goes first, the named
 scenes speak where it has nothing to say. They also say in how many scenes the change shows, and warn when that is fewer than ten: a
-change to a few scenes can miss them all. The scenes of `WHOLE` are left out. A landing needs `--all`.
+change to a few scenes can miss them all. The scenes of `WHOLE` are left out.
+
+**A small check that loses no scene is no full pass; a landing needs `--all`.** Held against eight full checks (main 1d5ed31cb, 2026-12-24)
+it saw 96 of the 110 scenes that stopped matching. The 14 it did not see, by the change that lost them:
+
+- AO strength 2.6: `edges/bar-white-on-black-1deg`, `edges/silhouette-ball-d4`, `edges/silhouette-cylinder-cap-d4`, `leaks/leak-light-in-solid`,
+  `leaks/leak-spot-wall-0.05`, `leaks/leak-spot-wall-1`
+- AO without its easing: `leaks/leak-spot-wall-0.05`, `leaks/leak-spot-wall-1`
+- bloom glow 0.85: `particles/fuzz-04`, `particles/texture-1-lightemission`, `particles/texture-4-lightemission`, `sky/straight-up`, `sky/sun-size-60`
+- ForceField radiance 2.5: `materials/ForceField-floor-grazing`
 
 What it prints: the pixels past the floor by class, before and after, on the fit half and on the check half. The half is decided
 by the scene's group and the first word of its name, so near-duplicates are on one side, the same in every run. Fit on the fit half
