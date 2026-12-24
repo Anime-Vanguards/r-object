@@ -2240,12 +2240,19 @@ struct PartMaterial {
 }
 
 /// A stable pseudo-random offset in tiles for a part's Plastic grain, standing in for the random one Studio picks (the
-/// other materials': [`materials::texture_start`]): from its seed, never from where it is now, so that it travels with
+/// other materials': [`built_in_offset`]): from its seed, never from where it is now, so that it travels with
 /// the part as it moves (a moment's position, rounded to its last bit by a lerp between equal keys, drew new cracks on
 /// still CrackedLava rocks frame after frame).
 fn part_offset(part: &Part) -> [f32; 2] {
 	let hash = part.seed;
 	[(hash & 0xffff) as f32 / 65536.0, ((hash >> 16) & 0xffff) as f32 / 65536.0]
+}
+
+/// Where a built-in material's texture starts on a part, in tiles: by its size and seed ([`materials::texture_start`]), but on Terrain by its
+/// seed alone. A terrain is drawn as parts of any size (scene::terrain) that share one seed for each material, and its texture runs on from
+/// one to the next, whatever each of them holds.
+fn built_in_offset(part: &Part, textures: &materials::BuiltInTextures) -> [f32; 2] {
+	if part.class == "Terrain" { part_offset(part) } else { materials::texture_start(textures, part.size, part.seed) }
 }
 
 /// A stable pseudo-random Organic noise offset (noise uv) for a built-in part, standing in for the
@@ -2277,6 +2284,55 @@ mod offset_tests {
 		// another part draws its own
 		let other = Part { seed: crate::scene::part_seed(Vec3::X, Vec3::ONE), ..rock.clone() };
 		assert_ne!(part_offset(&other), part_offset(&rock));
+	}
+
+	/// The ground of two chunks of one Terrain, the second with a hill on it, shows one texture across their border, in every material that
+	/// starts at a place of its own on a part.
+	#[test]
+	fn terrains_texture_runs_on_from_one_chunk_to_the_next() {
+		use crate::scene::terrain::{CHUNK, Cell, SlotEntry, VOXELS, Voxels};
+		use glam::IVec3;
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		const SLOT: u8 = 40;
+		let studio = documented_tests::Studio::without_an_install("terrain-border");
+		let mut compared = 0;
+		// Grass, Slate, Concrete, Brick, Cobblestone, Rock, Sandstone, Basalt, CrackedLava, Limestone, Pavement
+		for base in [1280, 800, 816, 848, 880, 896, 912, 788, 804, 820, 836] {
+			let textures = materials::built_in_textures(base, true).unwrap();
+			if !textures.random_offset {
+				continue;
+			}
+			let mut voxels = Voxels::default();
+			voxels.slots.push(SlotEntry { slot: SLOT, base, color: [255; 3], cleared: false, variant: String::new() });
+			for x in 0..2 * CHUNK {
+				for z in 0..CHUNK {
+					let hill = (CHUNK + 5..CHUNK + 9).contains(&x) && (5..9).contains(&z);
+					for y in 0..if hill { 5 } else { 1 } {
+						voxels.set(IVec3::new(x, y, z), Cell { slot: SLOT, solid: 255, liquid: 0 });
+					}
+				}
+			}
+			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+			dom.insert(workspace, InstanceBuilder::new("Terrain").with_property(VOXELS, rbx_dom_weak::types::Variant::BinaryString(voxels.encode().into())));
+			let scene = crate::scene::extract::extract(&crate::scene::load::Document::new(dom));
+			// where the texture is at the middle of the border, in tiles, by the part of each chunk that holds the ground there
+			let border = Vec3::new(CHUNK as f32 * 4.0, 4.0, CHUNK as f32 * 2.0);
+			let ground: Vec<&Part> = scene.parts.iter().map(|part| &**part).filter(|part| part.class == "Terrain" && part.material == base && part.size.min(Vec3::new(f32::MAX, 0.0, f32::MAX)).element_sum() > 100.0).collect();
+			let [flat, hilly] = ground.iter().fold([None, None], |[flat, hilly], part| if part.cframe.translation.x < border.x { [Some(*part), hilly] } else { [flat, Some(*part)] }).map(|part| part.expect("a chunk on each side of the border"));
+			let at = |part: &Part| {
+				let start = studio.renderer.part_material(part, &scene.materials, &mut Vec::new(), None, None).offset;
+				let studs = border - Vec3::from(part.cframe.translation);
+				[studs.x / textures.studs_per_tile + start[0], studs.z / textures.studs_per_tile + start[1]]
+			};
+			let ([left, right], apart) = ([at(flat), at(hilly)], |a: f32, b: f32| ((a - b) - (a - b).round()).abs());
+			assert!(apart(left[0], right[0]) < 1e-3 && apart(left[1], right[1]) < 1e-3, "material {base}: {left:?} tiles on the flat side, {right:?} on the hill's");
+			// (a part's own start goes by its size, which the hill changes: taken for a chunk's, it leaves a seam here)
+			let [low, high] = [flat, hilly].map(|part| materials::texture_start(&textures, part.size, part.seed));
+			compared += usize::from(apart(low[0], high[0]) > 0.01 || apart(low[1], high[1]) > 0.01);
+		}
+		assert!(compared > 5, "only {compared} materials tell the two starts apart");
 	}
 }
 
@@ -11998,7 +12054,7 @@ impl Renderer {
 			} else if let Some(textures) = materials::built_in_textures(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 				material.studs_per_tile = textures.studs_per_tile;
 				if textures.random_offset {
-					material.offset = materials::texture_start(&textures, part.size, part.seed);
+					material.offset = built_in_offset(part, &textures);
 				}
 				if textures.wang && self.defaults.wang {
 					material.flags |= TEX_WANG;
