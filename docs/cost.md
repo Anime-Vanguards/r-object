@@ -87,7 +87,7 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 
 **Decals and textures:** a batch per class (`Decal`, `Texture`), image and face, split by the geometry, material and opacity of the part they lie on.
 
-**Screen GUIs** (`UI2D`, outside the totals: Studio counts them apart, in `Stats.UI2DDrawcallCount`): each ScreenGui of the player's PlayerGui draws its shown objects in ZIndex order, one draw per run of one texture (plain backgrounds, an image, the text glyphs). An object taking no room (`Size` 0 across or down, without `AutomaticSize`, a `UIFlexItem` or a `UISizeConstraint`, and not in a grid or table layout) draws no background and no image; its text still draws.
+**Screen GUIs** (`UI2D`, outside the totals: Studio counts them apart, in `Stats.UI2DDrawcallCount`): each ScreenGui of the player's PlayerGui draws its shown objects in ZIndex order, one draw per run of one texture (plain backgrounds, an image, the text glyphs). Runs go on from one ScreenGui into the next, in `DisplayOrder`, and end round an object with a `UIGradient` and round a clipping frame's content (a `ScrollingFrame`'s among them). A text's contextual `UIStroke`, and a RichText `<stroke>`, draw its glyphs once more in the same draw. An object taking no room (`Size` 0 across or down, without `AutomaticSize`, a `UIFlexItem` or a `UISizeConstraint`, and not in a grid or table layout) draws no background and no image; its text still draws.
 
 **Name tags** draw as a client shows them: never the local character's own, others' name and health bar by their display distances and `NameOcclusion`.
 

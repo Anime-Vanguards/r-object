@@ -625,6 +625,8 @@ enum GuiTexture {
 	Glyphs,
 	/// A UIStroke, or a CanvasGroup's draw: it joins no other.
 	Own(usize),
+	/// Where a screen GUI's draw ends whatever follows: round a gradient's object and a clipping frame's content.
+	Break,
 }
 
 /// The quads of each draw of a BillboardGui's or SurfaceGui's content, two triangles a quad: its quads in the order
@@ -634,25 +636,42 @@ enum GuiTexture {
 /// TextStrokeTransparency draws each glyph five times; a UIStroke is a draw of its own, the glyphs again on text and
 /// eight quads on a frame. A CanvasGroup draws its content and one quad more.
 fn gui_runs(document: &Document, root: rbx_dom_weak::types::Ref) -> Vec<u32> {
+	texture_runs(ordered_quads(document, root, false).into_iter().map(|quad| (0, quad))).into_iter().map(|(_, count)| count).collect()
+}
+
+/// A GUI's shown quads in the order they draw.
+fn ordered_quads(document: &Document, root: rbx_dom_weak::types::Ref, screen: bool) -> Vec<(i32, GuiTexture, u32)> {
 	let global = document.dom.get_by_ref(root).is_some_and(|gui| props::enum_value(gui, "ZIndexBehavior", 1) == 0);
 	let mut quads = Vec::new();
-	gui_quads(document, root, global, &mut quads);
+	gui_quads(document, root, global, screen, &mut quads);
 	if global {
 		quads.sort_by_key(|&(z, _, _)| z);
 	}
-	let mut runs: Vec<(GuiTexture, u32)> = Vec::new();
-	for (_, texture, count) in quads {
-		match runs.last_mut() {
-			Some((last, total)) if *last == texture => *total += count,
-			_ => runs.push((texture, count)),
+	quads
+}
+
+/// A draw per run of one texture, ended at a `Break`: the root its first quad came under, and its quads.
+fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, u32))>) -> Vec<(usize, u32)> {
+	let mut runs: Vec<(usize, GuiTexture, u32)> = Vec::new();
+	let mut broken = false;
+	for (root, (_, texture, count)) in quads {
+		if texture == GuiTexture::Break {
+			broken = true;
+			continue;
 		}
+		match runs.last_mut() {
+			Some((_, last, total)) if !broken && *last == texture => *total += count,
+			_ => runs.push((root, texture, count)),
+		}
+		broken = false;
 	}
-	runs.into_iter().map(|(_, count)| count).collect()
+	runs.into_iter().map(|(root, _, count)| (root, count)).collect()
 }
 
 /// The shown quads under `referent`, each with its ZIndex: siblings in ZIndex order (Sibling behaviour), or the tree's
-/// order for the caller to sort (Global).
-fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, quads: &mut Vec<(i32, GuiTexture, u32)>) {
+/// order for the caller to sort (Global). A screen GUI's draws also end round a gradient's object and a clipping
+/// frame's content, and a text's contextual UIStroke joins its glyphs (Studio 0.751, one case at a time).
+fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, screen: bool, quads: &mut Vec<(i32, GuiTexture, u32)>) {
 	let Some(instance) = document.dom.get_by_ref(referent) else { return };
 	let mut children: Vec<_> = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).collect();
 	if !global {
@@ -663,7 +682,7 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 	for object in children {
 		let class = object.class.as_str();
 		if !props::class_is_a(class, "GuiObject") {
-			gui_quads(document, object.referent(), global, quads);
+			gui_quads(document, object.referent(), global, screen, quads);
 			continue;
 		}
 		if !props::bool(object, "Visible", true) {
@@ -672,13 +691,19 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 		let z = props::i32(object, "ZIndex", 1);
 		if class == "CanvasGroup" {
 			if props::f32(object, "GroupTransparency", 0.0) < 1.0 {
-				for quad_count in gui_runs(document, object.referent()) {
+				let content = texture_runs(ordered_quads(document, object.referent(), screen).into_iter().map(|quad| (0, quad)));
+				for (_, quad_count) in content {
 					quads.push((z, GuiTexture::Own(quads.len()), quad_count));
 				}
 				quads.push((z, GuiTexture::Own(quads.len()), 1));
-				gui_strokes(document, object, false, 0, z, quads);
+				gui_strokes(document, object, false, 0, screen, z, quads);
 			}
 			continue;
+		}
+		let gradient = screen
+			&& object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| child.class == "UIGradient" && props::bool(child, "Enabled", true));
+		if gradient {
+			quads.push((z, GuiTexture::Break, 0));
 		}
 		let roomless = !laid_out && takes_no_room(document, object);
 		if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
@@ -696,13 +721,27 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 		if matches!(class, "TextLabel" | "TextButton" | "TextBox") && props::f32(object, "TextTransparency", 0.0) < 1.0 {
 			glyphs = visible_glyphs(object);
 			if glyphs > 0 {
-				let copies = if props::f32(object, "TextStrokeTransparency", 1.0) < 1.0 { 5 } else { 1 };
+				let mut copies = if props::f32(object, "TextStrokeTransparency", 1.0) < 1.0 { 5 } else { 1 };
+				// a RichText <stroke> draws its glyphs once more
+				if screen && props::bool(object, "RichText", false) && props::string(object, "Text").is_some_and(|text| text.contains("<stroke")) {
+					copies += 1;
+				}
 				quads.push((z, GuiTexture::Glyphs, glyphs * copies));
 			}
 		}
 		let text_object = matches!(class, "TextLabel" | "TextButton" | "TextBox");
-		gui_strokes(document, object, text_object, glyphs, z, quads);
-		gui_quads(document, object.referent(), global, quads);
+		gui_strokes(document, object, text_object, glyphs, screen, z, quads);
+		if gradient {
+			quads.push((z, GuiTexture::Break, 0));
+		}
+		let clips = screen && props::bool(object, "ClipsDescendants", class == "ScrollingFrame");
+		if clips {
+			quads.push((z, GuiTexture::Break, 0));
+		}
+		gui_quads(document, object.referent(), global, screen, quads);
+		if clips {
+			quads.push((z, GuiTexture::Break, 0));
+		}
 	}
 }
 
@@ -716,14 +755,21 @@ fn takes_no_room(document: &Document, object: &rbx_dom_weak::Instance) -> bool {
 }
 
 /// A draw for each UIStroke of a GUI object: eight quads round its frame, or on a text object with ApplyStrokeMode
-/// Contextual its glyphs again.
-fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object: bool, glyphs: u32, z: i32, quads: &mut Vec<(i32, GuiTexture, u32)>) {
+/// Contextual its glyphs again, which a screen GUI draws once, with the text.
+fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object: bool, glyphs: u32, screen: bool, z: i32, quads: &mut Vec<(i32, GuiTexture, u32)>) {
+	let mut stroked = false;
 	for stroke in object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "UIStroke") {
 		if !props::bool(stroke, "Enabled", true) || props::f32(stroke, "Transparency", 0.0) >= 1.0 || props::f32(stroke, "Thickness", 1.0) <= 0.0 {
 			continue;
 		}
-		let count = if text_object && props::enum_value(stroke, "ApplyStrokeMode", 0) == 0 { glyphs } else { 8 };
-		if count > 0 {
+		let contextual = text_object && props::enum_value(stroke, "ApplyStrokeMode", 0) == 0;
+		let count = if contextual { glyphs } else { 8 };
+		if screen && contextual {
+			if count > 0 && !stroked {
+				stroked = true;
+				quads.push((z, GuiTexture::Glyphs, count));
+			}
+		} else if count > 0 {
 			quads.push((z, GuiTexture::Own(quads.len()), count));
 		}
 	}
@@ -1058,6 +1104,7 @@ impl Analysis {
 		let mut billboards: HashMap<rbx_dom_weak::types::Ref, (Vec3, [f32; 4])> = HashMap::new();
 		let mut surfaces: HashMap<rbx_dom_weak::types::Ref, (&crate::scene::guis::SurfaceGui, f32, bool)> = HashMap::new();
 		let mut name_tags = HashMap::new();
+		let mut screens = Vec::new();
 		for gui in &scene.guis {
 			match &gui.kind {
 				crate::scene::guis::GuiKind::Billboard(billboard) => {
@@ -1066,13 +1113,8 @@ impl Analysis {
 				crate::scene::guis::GuiKind::Surface(surface) => {
 					surfaces.insert(gui.referent, (surface, gui.max_distance, gui.always_on_top));
 				}
-				// a ScreenGui of the player's PlayerGui: its content's texture runs, whatever the camera sees
-				crate::scene::guis::GuiKind::Screen(_) => {
-					for quads in gui_runs(document, gui.referent) {
-						let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: gui.path.clone() };
-						items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads * 2, base, false, f32::INFINITY, true));
-					}
-				}
+				// a ScreenGui of the player's PlayerGui: drawn whatever the camera sees (below)
+				crate::scene::guis::GuiKind::Screen(screen) => screens.push((screen.display_order, gui.referent, gui.path.clone())),
 				// the name (ten triangles a glyph: its stroked text) and, shown, the health bar (h1: one draw of 16)
 				crate::scene::guis::GuiKind::NameTag(tag) => {
 					let glyphs = tag.text.chars().filter(|c| !c.is_whitespace()).count() as u32;
@@ -1088,6 +1130,13 @@ impl Analysis {
 				}
 				_ => {}
 			}
+		}
+		// the ScreenGuis draw in DisplayOrder as one list: a run of one texture goes on from one into the next
+		screens.sort_by_key(|&(order, ..)| order);
+		let quads = screens.iter().enumerate().flat_map(|(screen, &(_, referent, _))| ordered_quads(document, referent, true).into_iter().map(move |quad| (screen, quad)));
+		for (screen, quads) in texture_runs(quads) {
+			let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: screens[screen].2.clone() };
+			items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads * 2, base, false, f32::INFINITY, true));
 		}
 		let mut surface_faces = HashMap::new();
 		let mut billboard_guis = HashMap::new();
@@ -2720,6 +2769,55 @@ mod tests {
 		let shown = view(&analyze(model).0);
 		assert_eq!(shown.passes.get(&Pass::Ui2d).copied(), Some(Count { draws: 2, triangles: 2 + 7 * 2 }));
 		assert_eq!(shown.total, view(&analyze(ModelBuilder::new("World")).0).total);
+	}
+
+	/// Studio 0.751, one case at a time: screen GUIs join runs across ScreenGuis in DisplayOrder, end them round a
+	/// gradient's object and a clipping frame's content, and draw a text's contextual stroke once with its text.
+	#[test]
+	fn screen_guis_share_and_end_their_runs() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let sized = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let frame = move || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", sized(60, 40));
+		let label = move || InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Size", sized(100, 40)).with_property("Text", "Hi there");
+		let shown = |build: &dyn Fn(&mut ModelBuilder, Ref)| {
+			let mut model = ModelBuilder::new("World");
+			let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+			build(&mut model, player_gui);
+			view(&analyze(model).0).passes.get(&Pass::Ui2d).copied().unwrap_or_default()
+		};
+		// two ScreenGuis of frames: one draw
+		let two = shown(&|model: &mut ModelBuilder, player_gui: Ref| {
+			for order in [5, 0] {
+				let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_property("DisplayOrder", order));
+				model.child(gui, frame());
+			}
+		});
+		assert_eq!(two, Count { draws: 1, triangles: 4 });
+		// text with a contextual UIStroke: the glyphs twice in one draw, however many strokes
+		let stroked = shown(&|model: &mut ModelBuilder, player_gui: Ref| {
+			let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui"));
+			let text = model.child(gui, label());
+			model.child(text, InstanceBuilder::new("UIStroke"));
+			model.child(text, InstanceBuilder::new("UIStroke").with_property("Thickness", 4.0f32));
+		});
+		assert_eq!(stroked, Count { draws: 1, triangles: 4 * 7 });
+		// a gradient's frame and a clipping frame's content each draw apart from the frames round them
+		for clips in [false, true] {
+			let apart = shown(&|model: &mut ModelBuilder, player_gui: Ref| {
+				let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui"));
+				model.child(gui, frame());
+				if clips {
+					let window = model.child(gui, frame().with_property("BackgroundTransparency", 1.0f32).with_property("ClipsDescendants", true));
+					model.child(window, frame());
+				} else {
+					let shaded = model.child(gui, frame());
+					model.child(shaded, InstanceBuilder::new("UIGradient"));
+				}
+				model.child(gui, frame());
+			});
+			assert_eq!(apart, Count { draws: 3, triangles: 6 }, "clips {clips}");
+		}
 	}
 
 	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.
