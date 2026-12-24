@@ -47,7 +47,7 @@ const BLUR_WHOLE_SIZE: f32 = 12.0;
 /// The largest Size recorded. What a larger one draws is not measured yet.
 const BLUR_LARGEST_SIZE: f32 = 56.0;
 
-/// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far`, fs_post_far, fs_post_far_gather). What lies `d` studs from the
+/// DepthOfFieldEffect behind its sharp band (post.wgsl `dof_far`, fs_post_far, fs_post_far_ring, fs_post_far_gather). What lies `d` studs from the
 /// camera (the distance, not the view depth) has the size s = (DOF_FAR_SLOPE (d - FocusDistance - InFocusRadius - DOF_FAR_START) / d)^2.
 /// Its light spreads evenly over a disc of radius DOF_FAR_REACH x the view's height x FarIntensity x s, on a level of half the
 /// view's pixels, and a little more whatever the height (DOF_FAR_REST): by how that level is made, by its texels' corners before the disc
@@ -76,6 +76,11 @@ const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
 /// texels squared 0.8 for the corners, a sixth for reading the disc's points between texels and a half for 1 2 1.
 const DOF_FAR_REST: f32 = 1.0 + 4.0 * (0.8 + 1.0 / 6.0 + 0.5);
 const DOF_FAR_FINE_BELOW: f32 = 0.215;
+/// The half-size level's own disc (post.wgsl fs_post_far_ring): the texel and 5, 10, 13 and 17 points at 0.2803, 0.5418, 0.7906 and 1 of its outer
+/// radius, which is this share of the level's height for a size of 1 at FarIntensity 1. Read off dots of 2 and 4 pixels before black in a view drawn
+/// 1438 x 1107 at FarIntensity 0.5 and 1, where every point leaves its own copy of the dot: all four radii are the same at both within 1 percent, and
+/// the picture is 0.28 and 0.37 levels of 255 off, about what rounding leaves.
+const DOF_FAR_RIM: f32 = 0.00607;
 
 /// The near layer (post.wgsl fs_dof_near_*), as read off Studio 0.752 through its public API: grey boards 1.5 to 33 studs off before a
 /// wall in focus, and boards of two greys side by side for the blur alone, at 15 NearIntensities in a view 1063 x 1189. The
@@ -198,6 +203,7 @@ enum Pass {
 	Far,
 	FarFocus,
 	FarCorners,
+	FarRing,
 	FarGather,
 	FarSmooth,
 	Dof,
@@ -227,7 +233,7 @@ pub struct PostPipelines {
 	/// pass of its is made
 	modules: [std::sync::OnceLock<wgpu::ShaderModule>; 2],
 	/// Each [`Pass`]'s pipeline, made the first time an effect draws with it
-	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 19],
+	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; Pass::SunRays as usize + 1],
 	sampler: wgpu::Sampler,
 }
 
@@ -296,6 +302,7 @@ impl PostPipelines {
 				Pass::Far => "fs_post_far",
 				Pass::FarFocus => "fs_post_far_focus",
 				Pass::FarCorners => "fs_post_far_corners",
+				Pass::FarRing => "fs_post_far_ring",
 				Pass::FarGather => "fs_post_far_gather",
 				Pass::FarSmooth => "fs_post_far_smooth",
 				Pass::Dof => "fs_post_dof",
@@ -611,12 +618,12 @@ impl<'a> PostPasses<'a> {
 			self.pass(lease, self.pipelines.pipeline(Pass::FarFocus), color, reduce, filler, filler, depth, values);
 			focus = self.views[values].clone();
 		}
-		let reach = DOF_FAR_REACH * level.1 as f32;
-		let steps: &[Pass] = if fine { &[Pass::FarGather, Pass::FarGather] } else { &[Pass::FarCorners, Pass::FarGather, Pass::FarSmooth] };
+		let (reach, steps): (f32, &[Pass]) =
+			if fine { (DOF_FAR_REACH, &[Pass::FarGather, Pass::FarGather]) } else { (DOF_FAR_RIM, &[Pass::FarCorners, Pass::FarRing, Pass::FarSmooth]) };
 		for &step in steps {
 			let source = self.views[target].clone();
 			target = self.target(lease, "dof far", level, HDR_FORMAT);
-			self.pass(lease, self.pipelines.pipeline(step), &source, PostUniform { blur: [reach * intensity, f32::from(fine), reach, 0.0], ..Default::default() }, &focus, filler, depth, target);
+			self.pass(lease, self.pipelines.pipeline(step), &source, PostUniform { blur: [reach * level.1 as f32 * intensity, intensity, 0.0, 0.0], ..Default::default() }, &focus, filler, depth, target);
 		}
 		self.views[target].clone()
 	}
@@ -1141,6 +1148,93 @@ mod tests {
 			assert!(drawn.iter().all(|share| share.is_finite()), "FarIntensity {far}: {drawn:?}");
 			let off = drawn.iter().zip(studio).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
 			assert!(off < 3.5, "FarIntensity {far}: {off} percent off, drawn {drawn:.1?}");
+		}
+	}
+
+	/// White Neon squares, `side` view pixels wide, before black 1000 studs off: the upper left pixel and the distance of each. The camera has 20
+	/// degrees, the field ends 10 studs off. The green of every pixel.
+	fn upright(renderer: &Renderer, [width, height]: [usize; 2], side: f32, squares: &[([f32; 2], f32)], far: f32, exposure: f32) -> Vec<f32> {
+		let pixel = 10f32.to_radians().tan() / (height as f32 / 2.0);
+		let mut model = ModelBuilder::new("Upright");
+		let mut flat = |name: &str, middle: Vec3, side: f32, grey: u8| {
+			model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(middle - Vec3::Z * 0.025), size: Vec3::new(side, side, 0.05), color: [grey; 3], material: 288, ..Default::default() });
+		};
+		flat("Wall", Vec3::NEG_Z * 1000.0, 800.0, 0);
+		for ([x, y], distance) in squares {
+			let [right, up] = [x + side * 0.5 - width as f32 * 0.5, height as f32 * 0.5 - y - side * 0.5].map(|away| away * pixel * distance);
+			// (a hair smaller, so no pixel beside it is touched)
+			flat("Square", Vec3::new(right, up, -distance), (side - 0.04) * pixel * distance, 255);
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.environment.exposure_compensation = exposure;
+		scene.environment.effects = vec![PostEffect::DepthOfField { far_intensity: far, focus_distance: 5.0, in_focus_radius: 5.0, near_intensity: 0.0 }];
+		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -10.0], fov: 20.0 }, bloom: false, ..Default::default() };
+		let sky = renderer.prepare_environment(&scene);
+		let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+		views.pop().unwrap().finish(&mut stats).unwrap().rgba.as_chunks::<4>().0.iter().map(|pixel| f32::from(pixel[1])).collect()
+	}
+
+	/// The far blur's disc is a texel and four rings of points, not an even one: the thousandths of a small light's own in rings two pixels wide from its
+	/// middle out, as Studio shows them (simulator recordings, Roblox Studio 0.751: four dots of 4 pixels 990 studs off in a view drawn 2157 x 1660).
+	#[test]
+	fn the_far_blurs_disc_is_four_rings_of_points_as_in_studio() {
+		let state = FixtureState::new("dof-rings");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let studio: [(f32, &[f32]); 2] = [
+			(1.0, &[7.7, 21.9, 33.5, 43.9, 55.8, 69.1, 82.2, 94.9, 109.4, 125.4, 130.9, 112.5, 73.1, 32.2, 7.5]),
+			(0.5, &[27.5, 81.4, 133.0, 179.3, 204.3, 186.8, 128.2, 59.5]),
+		];
+		// (the disc's reach goes by the view's height)
+		let [width, height] = [160usize, 1660];
+		let dots = [[78.0, 686.0], [79.0, 782.0], [78.0, 879.0], [79.0, 975.0]];
+		for (far, shares) in studio {
+			let picture = upright(&renderer, [width, height], 4.0, &dots.map(|place| (place, 990.0)), far, 2.0);
+			let wall = light(picture[0]);
+			let mut drawn = vec![0.0; shares.len()];
+			for [x, y] in dots {
+				let mut rings = vec![[0.0f32; 2]; shares.len()];
+				for (index, level) in picture.iter().enumerate() {
+					let away = ((index % width) as f32 - x - 1.5).hypot((index / width) as f32 - y - 1.5);
+					if let Some(ring) = rings.get_mut((away / 2.0) as usize) {
+						*ring = [ring[0] + light(*level) - wall, ring[1] + 1.0];
+					}
+				}
+				let rings: Vec<f32> = rings.iter().enumerate().map(|(ring, [sum, count])| sum / count * (2 * ring + 1) as f32).collect();
+				let whole: f32 = rings.iter().sum();
+				assert!(whole.is_finite() && whole > 0.1, "FarIntensity {far}: a dot shows {whole} of light");
+				drawn.iter_mut().zip(rings).for_each(|(drawn, ring)| *drawn += ring / whole * 250.0);
+			}
+			let off = drawn.iter().zip(shares).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
+			assert!(off < 5.0, "FarIntensity {far}: {off} thousandths off, drawn {drawn:.1?}");
+		}
+	}
+
+	/// The levels in the six pixels above, below, left and right of a square 20 pixels wide, from its edge out.
+	fn round_a_square(renderer: &Renderer, distance: f32, far: f32) -> [[f32; 6]; 4] {
+		let picture = upright(renderer, [100, 404], 20.0, &[([40.0, 192.0], distance)], far, 0.0);
+		// (the mean of the middle eight pixels of a side)
+		let side = |first: [i32; 2], along: [i32; 2], out: [i32; 2]| {
+			std::array::from_fn(|step| (6..14).map(|i| [0, 1].map(|axis| (first[axis] + i * along[axis] + step as i32 * out[axis]) as usize)).map(|[x, y]| picture[y * 100 + x]).sum::<f32>() / 8.0)
+		};
+		[side([40, 191], [1, 0], [0, -1]), side([40, 212], [1, 0], [0, 1]), side([39, 192], [0, 1], [-1, 0]), side([60, 192], [0, 1], [1, 0])]
+	}
+
+	/// How much of a surface's light the points of a disc behind it take goes by how far out of focus it is: left and right of a square 79 studs off,
+	/// before a wall 1000 studs off, as Studio shows it (the same recorder, a view of 644 x 404).
+	#[test]
+	fn a_wide_disc_takes_the_light_of_what_is_nearly_as_far_out_of_focus() {
+		let state = FixtureState::new("dof-count");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let studio = [
+			(1.0, [[233.5, 221.5, 204.4, 180.8, 150.4, 114.4], [237.9, 226.8, 208.4, 180.5, 146.3, 105.6]]),
+			(0.5, [[238.9, 228.9, 210.9, 183.3, 142.5, 92.9], [239.0, 228.0, 208.9, 177.5, 135.9, 86.9]]),
+		];
+		for (far, levels) in studio {
+			let [_, _, left, right] = round_a_square(&renderer, 79.085, far);
+			let off = [left, right].as_flattened().iter().zip(levels.as_flattened()).map(|(drawn, studio)| (drawn - studio).abs()).fold(0.0, f32::max);
+			assert!(off < 7.0, "FarIntensity {far}: {off} levels off, drawn {left:.1?} {right:.1?}");
 		}
 	}
 }
