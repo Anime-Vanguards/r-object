@@ -1714,6 +1714,54 @@
 		check(&scene, 18, 4, 4);
 	}
 
+	/// A letter's soft edge over its black TextStroke mixes with the little light black has, as over a black frame. A Roblox client
+	/// shows a quarter of a white channel over black as 48 of 255 and a half as 130 (scene board gui frame-zindex-sibling,
+	/// frame-uistroke-2 and canvasgroup-transparency); without black's light they are 46 and 129. The scene board's world-text
+	/// textstroke-0 has the same on letters: four of its tiles failed without that light and none does with it.
+	#[test]
+	fn a_black_text_stroke_keeps_its_light_under_a_letters_edge_as_recorded() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, Vector2};
+
+		let state = FixtureState::new("gui-stroke-light");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
+		// the face fills the view from 8 studs away: a texel of the image to a pixel
+		let mut model = ModelBuilder::new("Stroke");
+		let holder = model.part(&PartSpec { size: Vec3::new(16.0, 16.0, 0.5), transparency: 1.0, ..Default::default() });
+		model.child(
+			holder,
+			InstanceBuilder::new("SurfaceGui")
+				.with_property("Face", Enum::from_u32(5))
+				.with_property("CanvasSize", Vector2::new(128.0, 128.0))
+				.with_property("ClipsDescendants", true)
+				.with_property("LightInfluence", 0.0f32),
+		);
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.guis[0].text_stroke = Some([0.0, 0.0, 0.0, 1.0]);
+		// white letters: every other column of texels whole, those between them a quarter on the upper half and half on the lower. The
+		// copies of the whole columns' texels cover the ones between.
+		let rgba: Vec<u8> = (0..128 * 128).map(|at| if at % 2 == 1 { 255 } else if at / 128 < 64 { 64 } else { 128 }).flat_map(|alpha: u8| [255, 255, 255, alpha]).collect();
+		let request = ViewRequest {
+			width: 128,
+			height: 128,
+			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.25], target: [0.0; 3], fov: 90.0 },
+			background: super::super::Background::Color([0.0; 3]),
+			bloom: false,
+			..Default::default()
+		};
+		let key = plan(&scene, &request.camera.place(None, 128, 128), &request)[0].key;
+		let (mut textures, mut warnings, mut skipped) = (HashMap::new(), Vec::new(), HashMap::new());
+		renderer.upload_guis(vec![(key, Arc::new(GuiImage::from_rgba(128, 128, rgba).unwrap()), false)], &mut textures, &mut warnings, &mut skipped);
+		assert!(warnings.is_empty(), "{warnings:?}");
+		let (pending, mut stats) = renderer.submit_views(&scene, std::slice::from_ref(&request), None, None, Some((textures, skipped)), None, None).unwrap();
+		let view = pending.into_iter().next().unwrap().finish(&mut stats).unwrap();
+		let shown = |x: usize, y: usize| view.rgba[(128 * y + x) * 4];
+		assert_eq!([shown(64, 32), shown(64, 96)], [48, 130], "beside whole letters of {}", shown(65, 32));
+	}
+
 	/// What a Roblox client shows of GUIs in the world (fixtures/world-guis.luau; notes/render.md "GUIs"): a SurfaceGui
 	/// facing the sun takes it with GlobalShadows on as without them, a PointLight lights a SurfaceGui beside it, a
 	/// billboard seen against the sun takes 0.41 of it from behind with GlobalShadows on, and a SurfaceGui seen smaller

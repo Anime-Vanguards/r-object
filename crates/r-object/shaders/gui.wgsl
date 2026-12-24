@@ -433,7 +433,8 @@ fn gui_covered(input: GuiOutput, count: u32, quad: u32) -> GuiCovered {
 // panel's edge, including where the filter reaches its clear margin; letters on nothing (2) have no such edge.
 // Their TextStroke is four more copies of them, a texel off along both axes and in its own colour, each filtered on its own and laid
 // over the ones before, the letters on top (0.751 client, scene board world-text textstroke-red-on-dark: 2.4 of 255 rms off in red,
-// where the copies laid over each other before the filter were 4.0 off).
+// where the copies laid over each other before the filter were 4.0 off). Each of them is as dark as `darkest` at most, as a frame is:
+// a letter's soft edge over a black stroke mixes with the light that black has.
 fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
 	let centre = textureSampleLevel(gui_texture, gui_sampler, input.uv, 0.0);
 	if (gui_window.text_stroke.w > 0.0) {
@@ -444,7 +445,8 @@ fn gui_letters(input: GuiOutput, texel: vec4<f32>, whole: bool) -> vec4<f32> {
 			clear *= 1.0 - gui_window.text_stroke.w * textureSampleLevel(gui_texture, gui_sampler, input.uv + copies[i] * step, 0.0).a;
 		}
 		let stroke = 1.0 - centre.a - clear;
-		return vec4<f32>(centre.rgb + gui_window.text_stroke.rgb * stroke, centre.a + stroke);
+		let letter = max(centre.rgb, vec3<f32>(darkest * centre.a));
+		return vec4<f32>(letter + max(gui_window.text_stroke.rgb, vec3<f32>(darkest)) * stroke, centre.a + stroke);
 	}
 	return select(texel, centre, input.params.w > 1.5 || (input.params.w > 0.5 && whole && centre.a == 1.0));
 }
