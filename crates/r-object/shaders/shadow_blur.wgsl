@@ -7,8 +7,8 @@
 struct SunBlur {
 	// x unused, y taps on each side, z the warp exponent c, w unused
 	params: vec4<f32>,
-	// x the depth pass's far plane (studs), y its eye's distance from the cascade's centre, z the
-	// cascade's radius, w unused
+	// x the depth pass's far plane (studs), y how far from its eye the moments' depth is 0 (render::SUN_DEPTH_AHEAD) and z how much
+	// further it is 1 (render::SunCascade::span), w unused
 	depth: vec4<f32>,
 	// x the cascade's side (texels), y unused, zw the square's texel the row target's first texel holds
 	region: vec4<f32>,
@@ -24,14 +24,11 @@ struct SunBlur {
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
-// The warped moments of a depth (0..1 over the depth pass's range): relative to the cascade's
-// sphere, -1 at its sunward side and +1 at the far one; casters in front of the sphere flatten onto
-// its sunward side (Studio's "pancaking"). What lies past the far side keeps its own depth, up to the pass's
-// far plane (render::SUN_FAR_ROOM): held at +1, a wall nearly along the sun's rays drew a dark streak on
-// itself where it leaves the sphere, as the texels past it stood nearer the sun than the wall does. A texel
-// nothing draws to is at +1.
+// The warped moments of a depth (0..1 over the depth pass's range): 1 at the far side of what the map holds, a little past the cascade's
+// sphere or at it, and where nothing is drawn, -1 at the near one 64 studs before the sphere (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
+// (Studio's "pancaking").
 fn warped_moments(depth: f32) -> vec4<f32> {
-	let z = select(max((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0), 1.0, depth >= 1.0);
+	let z = select(clamp((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0, 1.0), 1.0, depth >= 1.0);
 	let positive = exp(blur.params.z * z);
 	let negative = -exp(-blur.params.z * z);
 	return vec4<f32>(positive, positive * positive, negative, negative * negative);

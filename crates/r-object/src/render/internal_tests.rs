@@ -291,21 +291,50 @@ mod sun_shadow_tests {
 		assert!(texels.len() == 4 && width <= 2048, "{texels:?} in {width}");
 	}
 
+	/// The sun's maps stand and hold depth where the client's do: (the camera's height, looking straight down, its field of view and ShadowSoftness; the map,
+	/// its sphere's radius, the studs its depth runs over to either side of 0, and how far towards the sun its sphere's middle lies from the world's origin). Read from the
+	/// last bits of the shadows in studio-automation 3d-light/lane-sun-map-1-s020, -1-s100, -2-hard, -3-hard, -4-hard and lane-sun-map-end (its last two).
+	#[test]
+	fn the_suns_maps_stand_and_hold_depth_as_the_clients() {
+		const MAPS: [([f32; 3], usize, [f32; 3]); 7] = [
+			([14.0, 50.0, 0.2], 0, [20.0, 52.0, -2.0741]),
+			([14.0, 50.0, 1.0], 0, [20.0, 52.0, -1.5682]),
+			([60.0, 50.0, 0.0], 1, [42.8014, 74.8014, 10.7003]),
+			([150.0, 50.0, 0.0], 2, [124.8373, 165.1598, 0.0]),
+			([330.0, 50.0, 0.0], 3, [535.0169, 602.6847, -142.6712]),
+			([85.0, 70.0, 0.0], 1, [64.2705, 96.2705, 16.0676]),
+			([85.0, 70.0, 0.0], 2, [187.4557, 231.9527, 0.0]),
+		];
+		let sun = environment::sun_direction(16.5, 38.0);
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		for ([height, fov, softness], index, [radius, span, along]) in MAPS {
+			let camera = CameraSpec::LookAt { eye: [0.01, height, 0.0], target: [0.0; 3], fov }.place(None, 2880, 1620);
+			let cascades = sun_cascades(&camera, 16.0 / 9.0, sun, [floor].into_iter(), softness, &SUN_SHADOWS);
+			let map = cascades.iter().find(|cascade| cascade.index == index).unwrap();
+			let found = [map.radius, map.span(), map.center.dot(sun)];
+			let near = [2e-4 * radius, 2e-4 * span, 4e-3];
+			assert!(found.iter().zip([radius, span, along]).zip(near).all(|((found, expected), near)| (found - expected).abs() <= near), "map {index} from {height} studs up at a field of view of {fov}: {found:?}, {radius}, {span}, {along} expected");
+		}
+	}
+
 	/// The largest atlas a view can take: what surfaces read of four maps wholly covered by casters is 4352 x 2048 at most, looking along
-	/// the sun's rays near the floor, which the shadow cache's room holds. Across them the reach cuts the last map's rows.
+	/// the sun's rays near the floor, which the shadow cache's room holds. Across them the reach cuts the last map's rows, by more or less
+	/// as the camera moves within that map's step of 256 texels, 115 studs at this field of view: its middle, 562.5 studs ahead, goes to
+	/// 577 studs ahead of an eye at 0 and to 511 ahead of one at 50.
 	#[test]
 	fn the_shadow_caches_room_holds_the_largest_sun_atlas() {
 		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
-		let eye = Vec3::new(0.0, 5.0, 0.0);
-		let atlas = |forward: Vec3, sun: Vec3| {
+		let atlas = |back: f32, forward: Vec3, sun: Vec3| {
+			let eye = Vec3::new(0.0, 5.0, back);
 			let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + forward * 10.0).to_array(), fov: 20.0 }.place(None, 512, 512);
 			let cascades = sun_cascades(&camera, 1.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
 			assert_eq!(cascades.len(), 4);
 			lay_out_sun(&mut cascades.iter().map(|cascade| SunPlace::whole(cascade.texels).within(cascade.read)).collect::<Vec<_>>())
 		};
-		assert_eq!(atlas(Vec3::NEG_Z, Vec3::Y), (4352, 1152));
+		assert_eq!(atlas(0.0, Vec3::NEG_Z, Vec3::Y), (4352, 1024));
+		assert_eq!(atlas(50.0, Vec3::NEG_Z, Vec3::Y), (4352, 1280));
 		let sun = environment::sun_direction(16.2, 38.0);
-		let (width, height) = atlas(-sun, sun);
+		let (width, height) = atlas(0.0, -sun, sun);
 		assert_eq!((width, height), (4352, 2048));
 		assert!(u64::from(width) * u64::from(height) * 16 <= 144 << 20);
 	}

@@ -122,82 +122,85 @@ fn far_level(sun: &Sun, target: Vec3, back: f32, height: Option<f32>) -> (f32, f
 	(Sun::level(&images[0], &view, target, 1), eye.distance(target))
 }
 
-/// The engine (fixtures/sun-shadows.luau "patterns", the cascade 150 studs from the camera): a card 3
-/// studs over the floor cut into squares by its colour map's alpha shadows the floor as the same squares
-/// built from parts do: 1.5-stud squares' holes 134.5 of 153 against 135, 0.75-stud squares a mean of
-/// 84 against 95. r-object read the alpha at the shadow texels' own level, whose blur shrank the holes: 121
-/// against its parts' 132.5, and 65 against 91.5. Not measured: its card of Studio's built-in quad mesh is not recorded yet (an
-/// EditableMesh's card, which casts no shadow, can't stand in).
+/// A card cut into squares by its colour map's alpha shadows a floor as the same squares built from parts do, and both as in the client:
+/// boards of 4 x 4 and 8 x 8 squares on 6 studs, every other one open, 3 studs over the floor under the sun alone, each at three
+/// places on the third map's texels (0.2 studs), seen from 150 studs up. (whether a card, squares a side, then in shares of the open floor's level the
+/// mean of the lighter half of the squares' shadows, which are the holes', and of the darker half), read at the pixel over the middle of each.
+/// Recording: studio-automation 3d-light/lane-sun-checker, Studio 0.751, quality 21, its picture halved to this view's size. The
+/// maps worked out apart from r-object (SUN_WARP) come to within 0.010 of all eight with the card's full-size map cut at SHADOW_CUT_OPACITY;
+/// cut at 0.5 the card of 8 x 8 would be 0.070 and 0.095 too light. So the limit is 0.02 either way.
+const CHECKERBOARDS: [(bool, u32, f32, f32); 4] = [(false, 4, 0.851, 0.023), (false, 8, 0.604, 0.358), (true, 4, 0.859, 0.037), (true, 8, 0.634, 0.394)];
+
 #[test]
 fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
+	const SIDE: f32 = 6.0;
 	let sun = Sun::new();
 	let mesh_path = sun.state.path().join("card.mesh");
 	std::fs::write(&mesh_path, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
 	let mesh = file_uri(&mesh_path);
-	let card = Vec3::new(0.0, 3.0, 0.0);
-	let sky = sun.black_sky();
-	// `count` x `count` squares on a 6-stud card, the opaque ones where (column + row) is even
-	let square = |count: u32, index: u32| card + Vec3::new(((index % count) as f32 + 0.5) * 6.0 / count as f32 - 3.0, 0.0, ((index / count) as f32 + 0.5) * 6.0 / count as f32 - 3.0);
-	let scene = |count: u32, alpha: bool| {
-		let mut model = ModelBuilder::new("Checker");
-		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(200.0, 1.0, 200.0), color: [200; 3], material: 272, ..Default::default() });
-		if alpha {
-			let cframe = Affine3A::from_translation(card) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-			let part = model.part(&PartSpec { class: "MeshPart", name: "Card".into(), cframe, size: Vec3::new(6.0, 6.0, 0.001), material: 272, ..Default::default() });
-			model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
-			model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
-		} else {
-			let side = 6.0 / count as f32;
+	// the middle of a board, and of one of its squares (the opaque ones where column + row is even)
+	let middle = |row: usize, copy: usize| Vec3::new(-45.0 + copy as f32 * 30.0 + (copy + 1) as f32 * 0.043, 3.0, -33.0 + row as f32 * 22.0 + (copy + 1) as f32 * 0.061);
+	let square = |board: Vec3, count: u32, index: u32| board + (Vec3::new((index % count) as f32 + 0.5, 0.0, (index / count) as f32 + 0.5) / count as f32 - Vec3::new(0.5, 0.0, 0.5)) * SIDE;
+	let mut model = ModelBuilder::new("Checker");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(300.0, 1.0, 300.0), color: [200; 3], material: 272, ..Default::default() });
+	for (row, (card, count, ..)) in CHECKERBOARDS.into_iter().enumerate() {
+		for board in (0..3).map(|copy| middle(row, copy)) {
+			if card {
+				let cframe = Affine3A::from_translation(board) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+				let part = model.part(&PartSpec { class: "MeshPart", name: format!("Card{count}"), cframe, size: Vec3::new(SIDE, SIDE, 0.001), material: 272, ..Default::default() });
+				model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
+				model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
+				continue;
+			}
+			let side = SIDE / count as f32;
 			for index in (0..count * count).filter(|index| (index % count + index / count).is_multiple_of(2)) {
-				model.part(&PartSpec { name: "Square".into(), cframe: Affine3A::from_translation(square(count, index)), size: Vec3::new(side, 0.05, side), material: 272, ..Default::default() });
+				model.part(&PartSpec { name: "Square".into(), cframe: Affine3A::from_translation(square(board, count, index)), size: Vec3::new(side, 0.05, side), color: [200; 3], material: 272, ..Default::default() });
 			}
 		}
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		if let Some(part) = scene.parts.iter_mut().find(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })) {
-			let map_path = sun.state.path().join(format!("checker-{count}.png"));
-			let cell = 64 / count;
-			let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [60, 140, 60, if (index % 64 / cell + index / 64 / cell).is_multiple_of(2) { 255 } else { 0 }]).collect();
-			crate::output::write_png(&map_path, 64, 64, &rgba, false).unwrap();
-			Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
-				color_map: Some(file_uri(&map_path)),
-				normal_map: None,
-				metalness_map: None,
-				roughness_map: None,
-				texture_pack: None,
-				alpha_mode: 1,
-				color: Vec3::ONE,
-				emissive_mask: None,
-				emissive_strength: 1.0,
-				emissive_tint: Vec3::ONE,
-			});
-		}
-		let mut scene = Sun::lit(scene);
-		scene.environment.sky = Some(sky.clone());
-		scene
-	};
-	// straight down from 150 studs over the shadow's middle: the third cascade (texels of 0.14 studs)
-	let middle = card - SUN * (card.y / SUN.y);
-	let view = ViewRequest { width: 256, height: 256, camera: CameraSpec::LookAt { eye: [middle.x, 150.0, middle.z - 0.05], target: middle.into(), fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-	// the floor under each square's middle: its shadow's lighter half the holes (whichever way the card's
-	// texture runs), and the mean of all; the open floor beside the shadow
-	let read = |count: u32, alpha: bool| {
-		let (images, stats) = sun.renderer.render(&scene(count, alpha), std::slice::from_ref(&view)).unwrap();
-		assert!(stats.missing.is_empty(), "missing {:?}", stats.missing);
-		let mut levels: Vec<f32> = (0..count * count).map(|index| Sun::level(&images[0], &view, square(count, index) - SUN * (card.y / SUN.y), 1)).collect();
-		levels.sort_by(f32::total_cmp);
-		let half = levels.len() / 2;
-		let holes = levels[half..].iter().sum::<f32>() / half as f32;
-		let mean = levels.iter().sum::<f32>() / levels.len() as f32;
-		(holes, mean, Sun::level(&images[0], &view, middle + Vec3::new(0.0, 0.0, 9.0), 3))
-	};
-	for count in [4, 8] {
-		let (parts_holes, parts_mean, open) = read(count, false);
-		let (alpha_holes, alpha_mean, _) = read(count, true);
-		assert!(open - parts_mean > 0.2 * open, "{count} x {count}: the parts shadow the floor ({parts_mean} under them, {open} open)");
-		let (holes, mean) = ((alpha_holes - parts_holes) / open, (alpha_mean - parts_mean) / open);
-		assert!(holes.abs() < 0.03 && mean.abs() < 0.05, "{count} x {count} squares: the alpha checkerboard's holes {alpha_holes} and mean {alpha_mean} as the parts' {parts_holes} and {parts_mean} ({holes}, {mean} of the open floor apart)");
 	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	for part in scene.parts.iter_mut().filter(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })) {
+		let count: u32 = if part.path.ends_with("Card4") { 4 } else { 8 };
+		let map_path = sun.state.path().join(format!("checker-{count}.png"));
+		let cell = 64 / count;
+		// (the card's texture runs towards -Z)
+		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [60, 140, 60, if (index % 64 / cell + (63 - index / 64) / cell).is_multiple_of(2) { 255 } else { 0 }]).collect();
+		crate::output::write_png(&map_path, 64, 64, &rgba, false).unwrap();
+		Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
+			pixelated: false,
+			color_map: Some(file_uri(&map_path)),
+			normal_map: None,
+			metalness_map: None,
+			roughness_map: None,
+			texture_pack: None,
+			alpha_mode: 1,
+			color: Vec3::ONE,
+			emissive_mask: None,
+			emissive_strength: 1.0,
+			emissive_tint: Vec3::ONE,
+		});
+	}
+	let mut scene = Sun::lit(scene);
+	scene.environment.sky = Some(sun.black_sky());
+	let view = ViewRequest { width: 1440, height: 810, camera: CameraSpec::LookAt { eye: [0.0, 150.0, -0.05], target: [0.0; 3], fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let (images, stats) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+	assert!(stats.missing.is_empty(), "missing {:?}", stats.missing);
+	let shares = |(row, &(_, count, ..)): (usize, &(bool, u32, f32, f32))| {
+		let mut shares = [0.0; 2];
+		for board in (0..3).map(|copy| middle(row, copy)) {
+			let shadow = |at: Vec3| at - SUN * (at.y / SUN.y);
+			let open = Sun::level(&images[0], &view, shadow(board) + Vec3::Z * 9.0, 3);
+			let mut levels: Vec<f32> = (0..count * count).map(|index| Sun::level(&images[0], &view, shadow(square(board, count, index)), 1) / open).collect();
+			levels.sort_by(|a, b| b.total_cmp(a));
+			for (share, half) in shares.iter_mut().zip(levels.chunks(levels.len() / 2)) {
+				*share += half.iter().sum::<f32>() / half.len() as f32 / 3.0;
+			}
+		}
+		shares
+	};
+	let found: Vec<[f32; 2]> = CHECKERBOARDS.iter().enumerate().map(shares).collect();
+	let near = CHECKERBOARDS.iter().zip(&found).all(|(&(_, _, holes, squares), found)| (found[0] - holes).abs() <= 0.02 && (found[1] - squares).abs() <= 0.02);
+	assert!(near, "the holes' and the squares' shares of the open floor's level: {found:.3?}, in the client {CHECKERBOARDS:.3?}");
 }
 
 /// A map's blur widens with ShadowSoftness and stops at SUN_BLUR's most, as the client's edges do: the 10-90 % width
@@ -298,32 +301,40 @@ fn a_low_suns_shadow_edges_lie_where_the_clients_turned_map_puts_them() {
 	assert!(common.abs() <= 8.0 && spread <= 4.3, "{spread:.2} levels off the client's on average beside the {common:.2} they share: {off:.1?}");
 }
 
-/// How much sunlight the client's far shadow maps let through behind a caster (SUN_LEAK), in the second, third and fourth: twelve
-/// black plates at Transparency 0.5, which cast a full shadow, float 0.2 to 5 times `reach` studs in front of a white floor
-/// along the sunlight, and the camera looks along it, so the middle of each shadow shows through its own plate. (the
-/// camera's distance, the plates' side, `reach`, the client's level at each plate by its distance, the mean of 3 x 3
-/// pixels), ClockTime 14.5, the sun alone. Recording: studio-automation obj-board/side/shadow-leak, leak-c1, -c2 and -c3. With the
-/// leak growing with the cascade's radius alone up to 3.6 studs r-object was 22.7 levels off on average and 71.8 at most.
-const LEAK_VIEWS: [(f32, f32, f32, [f32; 12]); 3] = [
-	(62.0, 4.0, 1.0, [107.4, 89.3, 69.7, 48.6, 30.3, 10.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
-	(160.0, 9.0, 2.5, [107.8, 86.1, 63.4, 41.2, 22.4, 2.2, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]),
-	(420.0, 18.0, 4.0, [121.7, 116.8, 109.6, 100.9, 90.9, 77.4, 63.8, 47.2, 29.7, 6.7, 3.4, 3.6]),
+/// How much sunlight the client's shadow maps let through behind a caster (shadow.wgsl SUN_LEAK): twelve black plates at Transparency 0.5,
+/// which cast a full shadow, float 0.2 to 5 times `reach` studs in front of a white floor along the sunlight, and the camera looks along
+/// it, so the middle of each shadow shows through its own plate. (the camera's distance, its field of view, the plates' side, `reach`, the
+/// client's level at each plate by its distance, the mean of 3 x 3 pixels; NAN where the shadow falls beside its plate), ClockTime
+/// 14.5, the sun alone. Recording: studio-automation obj-board/side/shadow-leak, leak-c0, -c0-fov70, -c1, -c2, -c3-fov20 and -c3.
+const LEAK_VIEWS: [(f32, f32, f32, f32, [f32; 12]); 6] = [
+	(20.0, 50.0, 2.4, 0.45, [112.2, 102.4, 90.6, 76.9, 64.0, 47.1, 28.9, 12.0, 1.0, 1.0, 1.0, 1.0]),
+	(16.0, 70.0, 2.4, 0.6, [111.4, 99.2, 84.8, 69.7, 56.7, 39.3, 20.4, 2.9, 1.0, 1.0, 1.0, f32::NAN]),
+	(62.0, 50.0, 4.0, 1.0, [107.4, 89.3, 69.7, 48.6, 30.3, 10.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+	(160.0, 50.0, 9.0, 2.5, [107.8, 86.1, 63.4, 41.2, 22.4, 2.2, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]),
+	(420.0, 20.0, 18.0, 3.5, [121.0, 114.4, 106.1, 96.9, 85.3, 70.2, 54.8, 38.0, 22.7, 3.7, 3.4, 3.4]),
+	(420.0, 50.0, 18.0, 4.0, [121.7, 116.8, 109.6, 100.9, 90.9, 77.4, 63.8, 47.2, 29.7, 6.7, 3.4, 3.6]),
 ];
 
-/// LEAK_VIEWS' second and third maps (leak-c1 and -c2); the last map's: [`the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients`].
+/// LEAK_VIEWS' first map, at two fields of view (leak-c0 and -c0-fov70).
 #[test]
-fn the_far_maps_let_through_as_much_light_behind_a_plate_as_the_clients() {
+fn the_first_map_lets_through_as_much_light_behind_a_plate_as_the_clients() {
 	leak_plates_match(&LEAK_VIEWS[..2]);
 }
 
-/// LEAK_VIEWS' last map (leak-c3, the camera 420 studs from the plates).
+/// LEAK_VIEWS' second and third maps (leak-c1 and -c2).
+#[test]
+fn the_far_maps_let_through_as_much_light_behind_a_plate_as_the_clients() {
+	leak_plates_match(&LEAK_VIEWS[2..4]);
+}
+
+/// LEAK_VIEWS' last map (leak-c3-fov20 and -c3, the camera 420 studs from the plates).
 #[test]
 fn the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients() {
-	leak_plates_match(&LEAK_VIEWS[2..]);
+	leak_plates_match(&LEAK_VIEWS[4..]);
 }
 
 /// Draws `views`' plates (LEAK_VIEWS) and holds them to the client's levels: at most 1.5 off on average, none over 5.
-fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
+fn leak_plates_match(views: &[(f32, f32, f32, f32, [f32; 12])]) {
 	const STEPS: [f32; 12] = [0.2, 0.35, 0.5, 0.65, 0.8, 1.0, 1.2, 1.45, 1.75, 2.2, 3.0, 5.0];
 	// near and far plates side by side
 	const ORDER: [usize; 12] = [0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11];
@@ -333,7 +344,7 @@ fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
 	let flat = Vec3::new(sun.x, 0.0, sun.z).normalize();
 	let across = Vec3::new(flat.z, 0.0, -flat.x);
 	let mut off = Vec::new();
-	for &(distance, side, reach, client) in views {
+	for &(distance, fov, side, reach, client) in views {
 		let mut model = ModelBuilder::new("Leak");
 		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(2000.0, 1.0, 2000.0), color: [255; 3], material: 272, ..Default::default() });
 		let spots: Vec<Vec3> = (0..12).map(|spot| across * ((spot % 4) as f32 - 1.5) * 1.5 * side + flat * ((spot / 4) as f32 - 1.0) * 1.5 * side / sun.y).collect();
@@ -344,11 +355,12 @@ fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
 		}
 		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
 		scene.environment.clock_time = 14.5;
-		let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: (sun * distance).into(), target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: (sun * distance).into(), target: [0.0; 3], fov }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
 		let (images, _) = renderer.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
-		off.extend(spots.iter().zip(ORDER).map(|(&spot, step)| (distance, STEPS[step] * reach, Sun::level(&images[0], &view, spot, 3) - client[step])));
+		off.extend(spots.iter().zip(ORDER).filter(|&(_, step)| !client[step].is_nan()).map(|(&spot, step)| (distance, STEPS[step] * reach, Sun::level(&images[0], &view, spot, 3) - client[step])));
 	}
 	let mean = off.iter().map(|plate| plate.2.abs()).sum::<f32>() / off.len() as f32;
 	let worst: Vec<_> = off.iter().filter(|plate| plate.2.abs() > 5.0).collect();
-	assert!(off.len() == 12 * views.len() && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 5 (camera's distance, plate's distance, levels): {worst:?}");
+	let plates = views.iter().flat_map(|view| view.4).filter(|level| !level.is_nan()).count();
+	assert!(off.len() == plates && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 5 (camera's distance, plate's distance, levels): {worst:?}; all: {off:.2?}");
 }

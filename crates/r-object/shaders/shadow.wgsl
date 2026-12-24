@@ -29,8 +29,7 @@ fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, uv: vec2<f32>) -> vec4<f32
 }
 
 // Chebyshev's bound on the lit share of a receiver at warped depth `depth` behind the moments (mean,
-// mean square); the variance is at least `least` of the depth squared (Studio's leak near occluders; the cascade's own:
-// render::SunCascade::least_variance)
+// mean square); the variance is at least `least` of the depth squared (Studio's leak near occluders: SUN_LEAK)
 fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 	if (depth <= moments.x) {
 		return 1.0;
@@ -46,11 +45,11 @@ fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 // 11.7, 4.1 (1 stud thick) and 73.4, 27.9, 16.3 (Brick)
 const SUN_TURNED_FALLOFF: f32 = 2.0;
 
-// How much nearer the sun a surface is taken in the first cascade, in studs. It lets a little more light through close under a
-// caster than far from one, as the client does: with it, one blur and one cut fit the penumbras 1.5 to 7.5 studs behind blocks
-// on the scene board (fifteen scenes, Studio 0.751: their mean error by shade is 0.17 % of the sun's light with it, 0.22 %
-// without; fitted 0.011 to 0.015). The other cascades' leak is measured without it (render::SUN_LEAK).
-const SUN_FIRST_BIAS: f32 = 0.012;
+// How far behind an occluder light still leaks, of the studs a depth of 1 is in its map (render::SunCascade::span): d studs behind it a receiver takes
+// 1 / (1 + (d / L)^2) before the cut, L being this share of them: 0.39, 0.56, 1.24 and 4.5 studs in the four maps at a field of view of 50. Read from
+// the feet of poles' shadows (the recordings render::SUN_WARP names), with the moments stored as the client stores them. Twelve see-through plates in
+// front of a floor, seen along the sunlight (studio-automation obj-board/side/shadow-leak), were not fitted and agree.
+const SUN_LEAK: f32 = 0.0075;
 
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	if (frame.sun_direction.w < 0.5) {
@@ -70,18 +69,18 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	}
 	let region = frame.shadow_regions[cascade];
 	// nothing further from the camera than the shadows' reach (render::SunShadowQuality::reach)
-	if (camera_distance(frame, world_position) > region.z) {
+	if (camera_distance(frame, world_position) > frame.shadow.z) {
 		return 1.0;
 	}
 	let sphere = frame.shadow_spheres[cascade];
 	let clip = frame.shadow_cascades[cascade] * vec4<f32>(world_position, 1.0);
 	let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
 	let moments = sun_moments_at(region, frame.shadow_rects[cascade], uv);
-	// the receiver's depth as the moments warp it: -1 at the sphere's sunward side, +1 at the far one
-	let bias = select(0.0, SUN_FIRST_BIAS, cascade == 0);
-	let z = clamp((-dot(world_position - sphere.xyz, frame.sun_direction.xyz) - bias) / sphere.w, -1.0, 1.0);
+	// the receiver's depth as the moments hold it
+	let z = clamp((region.z - dot(world_position - sphere.xyz, frame.sun_direction.xyz)) / region.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;
-	let lit = min(chebyshev(moments.xy, exp(exponent * z), region.w), chebyshev(moments.zw, -exp(-exponent * z), region.w));
+	let least = exponent * exponent * SUN_LEAK * SUN_LEAK;
+	let lit = min(chebyshev(moments.xy, exp(exponent * z), least), chebyshev(moments.zw, -exp(-exponent * z), least));
 	let turned = clamp(1.0 + SUN_TURNED_FALLOFF * dot(normal, frame.sun_direction.xyz), 0.0, 1.0);
 	// Studio darkens what the bound lets through (its leak reduction): lit shares up to frame.shadow.w
 	// go black, the rest rescaled

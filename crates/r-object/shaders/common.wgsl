@@ -38,8 +38,8 @@ struct Frame {
 	light_grid_scale: vec4<f32>,
 	// the sun's shadow cascades (shadow.wgsl): each one's depth pass view-projection, its sphere (xyz
 	// centre, w radius, 0 unused) and its square in the moment atlas (x column, y side, in texels), z how
-	// far from the camera a surface takes its shadow, w the moments' least variance (of the warped depth
-	// squared) in it
+	// far towards the sun from the sphere's centre the depth its moments hold is 0 and w how much further
+	// away from the sun it is 1 (render::SUN_DEPTH_AHEAD, SunCascade::span)
 	shadow_cascades: array<mat4x4<f32>, 4>,
 	shadow_spheres: array<vec4<f32>, 4>,
 	shadow_regions: array<vec4<f32>, 4>,
