@@ -1856,6 +1856,26 @@ class Loop(unittest.TestCase):
 		sides = [loop.half(f"group{n}/scene") for n in range(200)]
 		self.assertTrue(70 < sides.count("fit") < 130)
 
+	def test_scenes_that_helped_to_choose_a_rule_are_in_the_fit_half_with_their_near_duplicates(self):
+		import loop
+		scenes = {f"{c['group']}/{c['name']}" for c in board.all_cases()}
+		for name in loop.SEEN:
+			alike = {s for s in scenes if name in (loop.recipe(s), s.partition("/")[0])}
+			self.assertGreater(len(alike), 1, name)
+			self.assertEqual({loop.half(s) for s in alike}, {"fit"}, name)
+
+	def test_a_scene_of_the_check_half_is_shown_only_to_judge(self):
+		import loop
+		from types import SimpleNamespace
+		closed = next(s for s in (f"group{n}/scene" for n in range(200)) if loop.half(s) == "check")
+		base = {"scenes": {"k": {"scene": closed}}, "exe": "none.exe"}
+		asked = dict(base=None, scenes=[closed], r_object=None)
+		with mock.patch.object(loop, "base_kept", lambda name=None: (Path("."), base)), mock.patch.object(loop, "change_of", side_effect=InterruptedError):
+			with self.assertRaisesRegex(SystemExit, "in the check half"):
+				loop.cmd_show(SimpleNamespace(**asked, judge=False))
+			with self.assertRaises(InterruptedError):  # (it goes on to the drawing)
+				loop.cmd_show(SimpleNamespace(**asked, judge=True))
+
 	def test_scenes_wrong_as_a_whole_are_groups_with_two_halves(self):
 		import re
 		import loop

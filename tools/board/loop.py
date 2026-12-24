@@ -101,8 +101,20 @@ def recipe(scene):
 	return group + "/" + re.split(r"[-\d]", name, maxsplit=1)[0]
 
 
+# Recipes of the check half, or whole groups, that helped to choose a rule all the same or were studied for one: they can't check that rule
+# any more, so they count in the fit half for good. What they helped to choose stands beside each.
+SEEN = {
+	"grazing/texture": "how sharp a texture is read at a grazing angle",
+	"surfaces/studs": "where Studs vanish in the distance",
+	"post/dof": "which points of its disc a far blur counts",
+	"world-text": "the grain at the edge of the sun's shadow, studied on one of them; nearly all show the same wall",
+}
+
+
 def half(scene):
 	"""`fit` or `check`, by the recipe: a scene and its near-duplicates are on one side, the same in every run."""
+	if recipe(scene) in SEEN or scene.partition("/")[0] in SEEN:
+		return "fit"
 	name = whole(scene)
 	if name and WHOLE[name][1]:
 		return "fit" if re.fullmatch(WHOLE[name][1], scene) else "check"
@@ -1610,6 +1622,9 @@ def cmd_show(a):
 	unknown = [k for k in keys if k not in base["scenes"]]
 	if unknown:
 		raise SystemExit(f"loop: not in the baseline: {', '.join(unknown)}")
+	closed = [base["scenes"][k]["scene"] for k in keys if half(base["scenes"][k]["scene"]) == "check"]
+	if closed and not a.judge:
+		raise SystemExit(f"loop: in the check half, which nothing is read off or fitted to: {', '.join(closed)} (--judge shows them, to judge a finished change)")
 	exe = Path(a.r_object or base["exe"]).resolve()
 	change, said = change_of(a, exe)
 	published()
@@ -1684,6 +1699,7 @@ def main():
 	s = sub.add_parser("show", help="pictures of scenes: Roblox, r-object, the change, and where they differ")
 	s.add_argument("scenes", nargs="+")
 	s.add_argument("--out", required=True)
+	s.add_argument("--judge", action="store_true", help="a finished change is judged: scenes of the check half may be shown too")
 	for name in ("check", "show"):
 		sub.choices[name].add_argument("--shaders", help="edited shaders: a checkout's crates/r-object/shaders, or a folder made by `r-object shaders`")
 		sub.choices[name].add_argument("--set", action="append", help="R_OBJECT_TUNE_...=value: a constant set at run time")

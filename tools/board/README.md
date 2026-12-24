@@ -339,7 +339,9 @@ scenes with GUI are only in `--all`, which draws every scored scene but those ju
 
 What it prints: the pixels past the floor by class, before and after, on the fit half and on the check half. The half is decided
 by the scene's group and the first word of its name, so near-duplicates are on one side, the same in every run. Fit on the fit half
-only; a change that gains there and not on the check half has the wrong shape. Then the scenes that began or stopped matching, each
+only, which goes for choosing where a rule applies too; a change that gains there and not on the check half has the wrong shape.
+`show` refuses a scene of the check half unless `--judge` says that a finished change is judged. Scenes of it that helped to choose
+a rule all the same are listed in loop.py (`SEEN`) and count in the fit half from then on. Then the scenes that began or stopped matching, each
 with its pixels past the floor and its fullest tile against that tile's limit, and the scenes the change moved most. A scene that
 could not be drawn is drawn once more; one that fails twice is named and is in no count. Scenes that match in the published score
 but not on main are named too, as lost before the change.
