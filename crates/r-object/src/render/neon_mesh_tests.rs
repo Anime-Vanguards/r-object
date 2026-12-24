@@ -170,7 +170,7 @@ fn only_a_neon_meshparts_own_texture_replaces_the_material() {
 		let (prepared, _) = kit.renderer.prepare_part(part, mesh, surface, errors, 0, &context);
 		assert!(prepared.material_missing.is_empty(), "{:?}", prepared.material_missing);
 		if texture == Some(missing.as_str()) {
-			assert!(prepared.missing.iter().any(|reason| reason.contains("drawn black")), "{:?}", prepared.missing);
+			assert!(prepared.missing.iter().any(|reason| reason.contains("drawn grey")), "{:?}", prepared.missing);
 		} else {
 			assert!(prepared.missing.is_empty(), "{:?}", prepared.missing);
 		}
@@ -187,7 +187,12 @@ fn only_a_neon_meshparts_own_texture_replaces_the_material() {
 	let failed = prepare(Kind::MeshPart, materials::NEON, Some(&missing), false);
 	assert_eq!(failed.flags[0], materials::SHADING_STANDARD, "a texture that cannot be loaded stops the glow too");
 	assert_eq!(failed.flags[1] & TEX_COLOR, 0);
-	assert_eq!(failed.color, [0.0, 0.0, 0.0, 1.0]);
+	let grey = (128.0f32 / 255.0).powi(2);
+	assert_eq!(failed.color, [grey, grey, grey, 1.0]);
+	for kind in [Kind::MeshPart, Kind::SpecialMesh] {
+		let failed = prepare(kind, materials::PLASTIC, Some(&missing), false);
+		assert_eq!(failed.color, [grey, grey, grey, 1.0], "as an image all of (128, 128, 128), not the part's Color");
+	}
 	let appearance = prepare(Kind::MeshPart, materials::NEON, Some(&map), true);
 	assert_eq!(appearance.flags[0], materials::SHADING_STANDARD);
 	assert_eq!(appearance.params[0], materials::SA_DEFAULT_ROUGHNESS);

@@ -7635,17 +7635,18 @@ impl Renderer {
 				missing.push(format!("{}: {error:#} (its SurfaceAppearance hides it)", part.path));
 				return (out, stable && !names_local_file(uri));
 			}
-			// a mesh texture Studio cannot load draws black (texture-missing "specialmesh", "meshpart":
-			// missing, refused or no image; filemesh-instance's under the default light, its sheen alone); a
-			// ForceField, whose texture is no colour of its, as one without a texture
-			let mut black = false;
+			// a mesh texture the client cannot load draws as an image all of (128, 128, 128) does, whatever the part's Color (studio-automation
+			// ro-issues-1223/loose missing-*, Roblox 0.751: a file that is not there, one that is no image and an asset that is not there, on a
+			// MeshPart, a FileMesh and a Neon MeshPart, 5, 90 and 900 frames after they are made; an older Studio drew black: texture-missing); a ForceField, whose texture
+			// is no colour of its, as one without a texture
+			let mut grey = false;
 			if let (Some(texture), Some(color)) = (&part.texture, &key.color)
 				&& part.surface_appearance.is_none()
 				&& color == texture
 				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
 			{
-				black = part.forcefield_texture().is_none();
-				missing.push(format!("{}: {error:#} ({})", part.path, if black { "drawn black" } else { "drawn without it" }));
+				grey = part.forcefield_texture().is_none();
+				missing.push(format!("{}: {error:#} ({})", part.path, if grey { "drawn grey" } else { "drawn without it" }));
 				if names_local_file(color) {
 					stable = false;
 				}
@@ -7935,11 +7936,11 @@ impl Renderer {
 			// counterparts while their limbs glow. Only switch after the face has loaded.
 			// A Neon MeshPart with a texture of its own does not glow either: it is lit, and shines, as a Plastic one with that
 			// texture, a texture that cannot be loaded included (issue 72, recorded with our own automation tool, studio-automation
-			// ro-issues-1223/neon: in the dark it is black, and under a flat light it reads as SmoothPlastic with the image; under the
+			// ro-issues-1223/neon and loose: in the dark it is black, and under a flat light it reads as SmoothPlastic with the image; under the
 			// sun a ball's highlight is wider than SmoothPlastic's, 162 / 155 / 127 beside it where SmoothPlastic shows 154 / 147 / 115
 			// and Plastic 164 / 158 / 131).
 			let own_texture_neon =
-				(part_texture || black) && params.shading == materials::SHADING_NEON && part.class == "MeshPart" && matches!(part.geometry, Geometry::MeshPart { .. });
+				(part_texture || grey) && params.shading == materials::SHADING_NEON && part.class == "MeshPart" && matches!(part.geometry, Geometry::MeshPart { .. });
 			let (texture_material, params) = if own_texture_neon || (face.is_some() && part.material == materials::NEON) {
 				(materials::PLASTIC, materials::params(materials::PLASTIC))
 			} else {
@@ -7993,7 +7994,6 @@ impl Renderer {
 				params.emissive
 			};
 			let colour = match (&part.surface_appearance, &part.geometry) {
-				_ if black => Vec3::ZERO,
 				_ if unlit => linear(part.color),
 				(Some(appearance), _) if appearance.alpha_mode != 0 => linear(appearance.color),
 				// a SpecialMesh texture replaces the part colour, tinted by VertexColor decoded like a
@@ -8009,7 +8009,14 @@ impl Renderer {
 			} * box_albedo;
 			// a MeshPart's own texture replaces its colour, its box's too (its vertex colours tint the texture:
 			// mesh.wgsl)
-			let base = if part_texture && part.class == "MeshPart" { Vec3::ONE } else { colour };
+			let base = if grey {
+				// (tinted by a SpecialMesh's VertexColor as an image is)
+				linear(Vec3::splat(128.0 / 255.0)) * if matches!(part.geometry, Geometry::Special { .. }) { linear(part.vertex_color) } else { Vec3::ONE }
+			} else if part_texture && part.class == "MeshPart" {
+				Vec3::ONE
+			} else {
+				colour
+			};
 			// SurfaceAppearance.Color tints the colour map in AlphaMode Overlay too, squared like any
 			// colour (a ship model's SA parts: Studio / r-object radiance 0.66-0.68 at Color 0.82 (0.672), 0.49-0.53
 			// at 0.71 (0.504)); a SpecialMesh's VertexColor an R6 Head's texture (head_overlay)
