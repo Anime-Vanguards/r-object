@@ -16651,7 +16651,7 @@ mod variant_refusal_tests {
 		let online = renderer(state.path(), false);
 		let (material, _) = variant_block(&online.with_assets(online.assets.local_only()));
 		assert_eq!(material.albedo, 1.0);
-		assert_eq!(material.key.color.as_deref(), Some(ID));
+		assert_eq!(material.key.color, Some(texels::material_key(ID)));
 	}
 
 	/// Offline, it keeps its whole colour and its map, even where the store remembers that Roblox said the id does not
@@ -16662,7 +16662,7 @@ mod variant_refusal_tests {
 		remember_not_found(state.path(), ID);
 		let (material, _) = variant_block(&renderer(state.path(), true));
 		assert_eq!(material.albedo, 1.0);
-		assert_eq!(material.key.color.as_deref(), Some(ID));
+		assert_eq!(material.key.color, Some(texels::material_key(ID)));
 	}
 
 	/// Not found and refusals are Roblox's answer for good; offline, a timeout, a rate limit (429) or a server error are
