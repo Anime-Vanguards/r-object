@@ -80,6 +80,29 @@ pub struct ItemLod {
 	pub high_quality: u8,
 }
 
+/// Which of the two lists of see-through things a DepthOfFieldEffect makes Roblox draw a thing in (client 0.751): one
+/// takes what is nearer than where the far blur is whole, the other what reaches past its start, so what lies between draws
+/// twice (notes/cost.md "Under a DepthOfFieldEffect").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FarBlur {
+	/// FocusDistance and InFocusRadius together, as depth along the view.
+	start: f32,
+	whole: f32,
+}
+
+impl FarBlur {
+	fn new(start: f32) -> Self {
+		let start = start.max(0.0);
+		FarBlur { start, whole: (1280.0 * (start + 0.5)).sqrt() }
+	}
+
+	/// Whether a thing whose middle lies `depth` studs along the view and which reaches `radius` studs around it draws in
+	/// the near list and in the far one. One wider than a third of the start's depth is always in the far one.
+	fn lists(&self, depth: f32, radius: f32) -> (bool, bool) {
+		(depth - radius < self.whole, depth + radius > self.start || radius * 3.0 > self.start)
+	}
+}
+
 /// The cells of the world Roblox keeps its parts in ([`crate::lod::GROUP_CELL`]), each with the box round all that stand in
 /// it.
 #[derive(Default)]
@@ -110,13 +133,16 @@ struct Sorted {
 	triangles: u64,
 	/// Left out itself (out of view, hidden or too small), which still parts what sorts on either side of it.
 	left_out: bool,
+	/// Drawn in the near list as well.
+	again: bool,
 }
 
-/// The depth-sorted lists of a view: refracting Glass, and everything else see-through.
+/// The depth-sorted lists of a view: refracting Glass, what draws sharp, and what a far blur takes.
 #[derive(Default)]
 struct Lists {
 	glass: Vec<Sorted>,
-	rest: Vec<Sorted>,
+	near: Vec<Sorted>,
+	far: Vec<Sorted>,
 }
 
 /// Which of the distance bands copies batch apart by ([`DISTANCE_BANDS`]).
@@ -456,6 +482,8 @@ pub struct Analysis {
 	pub clouds: bool,
 	/// Whether Lighting holds an Atmosphere, which takes the sky's place: no Sky pass is counted.
 	pub atmosphere: bool,
+	/// The far blur of a DepthOfFieldEffect. None without one, without FarIntensity, or below the quality that draws it.
+	pub far_blur: Option<FarBlur>,
 	/// The boxes round all parts, invisible ones too, in each cell of the world.
 	cells: Vec<(Vec3, Vec3)>,
 	pub sun: Vec3,
@@ -1327,6 +1355,9 @@ impl Analysis {
 			quality,
 			clouds: environment.clouds.is_some(),
 			atmosphere: environment.atmosphere.is_some(),
+			far_blur: crate::render::post::depth_of_field(&environment.effects)
+				.filter(|focus| focus[2] > 0.0 && crate::quality::Quality::new(quality, false, true).sun_rays_depth_of_field)
+				.map(|focus| FarBlur::new(focus[0] + focus[1])),
 			cells: cells.boxes,
 			sun: crate::render::environment::sun_direction(environment.clock_time, environment.geographic_latitude),
 			moon: crate::render::environment::moon_direction(environment.clock_time, environment.geographic_latitude),
@@ -1854,15 +1885,48 @@ impl Analysis {
 		let depth = culler.depth_of(item.center);
 		let level = item_level(item, camera.eye, camera.fov).0 as u8;
 		let band = if item.cluster == Cluster::Static && item.label.is_some() { distance_band(item.center.distance(camera.eye)) as u8 } else { 0 };
-		let list = if item.glass { &mut lists.glass } else { &mut lists.rest };
+		let (near, far) = match self.far_blur {
+			// (Glass and adornments draw once, blurred or not)
+			Some(blur) if !item.glass && item.kind != Kind::Adornment => blur.lists(depth, self.reach(index, item)),
+			_ => (true, false),
+		};
 		for pass in 0..item.queued {
-			list.push(Sorted {
+			let sorted = |again| Sorted {
 				depth,
 				batch: (item.label.unwrap_or(u32::MAX), level << 4 | band, pass),
 				item: index,
 				triangles: triangles.unwrap_or(0),
 				left_out: triangles.is_none(),
-			});
+				again,
+			};
+			if item.glass {
+				lists.glass.push(sorted(false));
+				continue;
+			}
+			if near {
+				lists.near.push(sorted(false));
+			}
+			if far {
+				lists.far.push(sorted(near));
+			}
+		}
+	}
+
+	/// How far around its middle a see-through thing reaches, as a far blur takes it: a part to its box's corners, a GUI
+	/// nowhere, a beam to its ends, an emitter to its farthest particle and a trail to its farthest point, their widths and
+	/// sizes aside (client 0.751).
+	fn reach(&self, index: usize, item: &Item) -> f32 {
+		match item.kind {
+			Kind::Billboard | Kind::Surface => 0.0,
+			Kind::Beam => self.beams.get(&index).map_or(0.0, |beam| (beam.attachment1.translation - beam.attachment0.translation).length() * 0.5),
+			Kind::Emitter => self.emitters.get(&index).map_or(0.0, |emitter| {
+				let middle = Vec3::from(emitter.emitter.cframe.translation);
+				emitter.particles.iter().map(|particle| particle.position.distance(middle)).fold(0.0, f32::max)
+			}),
+			Kind::Trail => self.trails.get(&index).map_or(0.0, |trail| {
+				trail.points.iter().flat_map(|point| [point.position0, point.position1]).map(|end| end.distance(item.center)).fold(0.0, f32::max)
+			}),
+			_ => (item.bounds.1 - item.bounds.0).length() * 0.5,
 		}
 	}
 
@@ -2131,7 +2195,7 @@ impl Analysis {
 		}
 		visible.fullest = fills;
 		// each list back to front, ties by batch: neighbours of one batch share a draw (m10)
-		for mut list in [lists.glass, lists.rest] {
+		for mut list in [lists.glass, lists.near, lists.far] {
 			list.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.batch.cmp(&b.batch)).then(a.item.cmp(&b.item)));
 			let mut run = None;
 			let mut open = None;
@@ -2163,7 +2227,7 @@ impl Analysis {
 					batches.len() - 1
 				});
 				let entry = &mut batches[batch];
-				if sorted.batch.2 == 0 {
+				if sorted.batch.2 == 0 && !sorted.again {
 					entry.instances += 1;
 				}
 				entry.items.push(sorted.item);
@@ -3036,6 +3100,41 @@ mod tests {
 		let character = InstanceBuilder::new("Model").with_children([InstanceBuilder::new("Humanoid"), wedge_at(ahead(20.0, 27.0), 0.5).with_name("HumanoidRootPart")]);
 		assert_eq!(cards(vec![character]), 1, "a character's see-through part");
 		assert_eq!([cards(vec![billboard_at(ahead(20.0, 27.0), false)]), cards(vec![billboard_at(ahead(20.0, 27.0), true)])], [2, 1], "a billboard, and one on top of everything");
+	}
+
+	#[test]
+	fn a_far_blur_draws_see_through_things_by_where_they_lie_in_it() {
+		// in focus to 30 studs
+		let field = |far: f32| {
+			vec![
+				InstanceBuilder::new("DepthOfFieldEffect")
+					.with_property("FocusDistance", 20.0f32)
+					.with_property("InFocusRadius", 10.0f32)
+					.with_property("FarIntensity", far)
+					.with_property("NearIntensity", 0.75f32),
+			]
+		};
+		let drawn = |size: Vec3, transparency: f32, ahead: f32, far: f32| opaque(&seen_from(Vec3::ZERO, vec![block_at(size, Vec3::new(0.0, 0.0, -ahead), transparency)], field(far)));
+		let (once, twice) = (Count { draws: 1, triangles: 12 }, Count { draws: 2, triangles: 24 });
+		// (client 0.751: a 2-stud block drew twice from 28.27 to 199.31 studs)
+		let cube = Vec3::splat(2.0);
+		assert_eq!([28.2, 28.35, 199.2, 199.45].map(|ahead| drawn(cube, 0.5, ahead, 0.2)), [once, twice, twice, once]);
+		assert_eq!(drawn(cube, 0.5, 60.0, 0.0), once, "no far blur");
+		assert_eq!(drawn(cube, 0.0, 60.0, 0.2), once, "opaque");
+		// one that reaches farther around its middle than a third of the focus draws twice wherever it stands
+		assert_eq!([13.9, 14.2].map(|side| drawn(Vec3::new(side, side, 1.0), 0.5, 5.0, 0.2)), [once, twice]);
+		let glass = block_at(cube, Vec3::new(0.0, 0.0, -60.0), 0.5).with_property("Material", rbx_dom_weak::types::Enum::from_u32(GLASS));
+		assert_eq!(opaque(&seen_from(Vec3::ZERO, vec![glass], field(0.2))), twice, "refracting Glass draws twice as ever");
+		let gui = seen_from(Vec3::ZERO, vec![billboard_at(Vec3::new(0.0, 0.0, -60.0), false)], field(0.2));
+		assert_eq!(gui.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 2, triangles: 4 });
+		// the two lists batch apart: cards in focus and cards where the blur is whole share no draw, and each draws once
+		let cards = |depths: &[f32]| {
+			let parts = depths.iter().flat_map(|&depth| (0..8).map(move |i| block_at(Vec3::new(3.0, 3.0, 0.2), Vec3::new((i as f32 - 4.0) * 0.5, 0.0, -depth - i as f32 * 0.5), 0.5)));
+			opaque(&seen_from(Vec3::ZERO, parts.collect(), field(0.2)))
+		};
+		assert_eq!(cards(&[15.0]), Count { draws: 1, triangles: 96 });
+		assert_eq!(cards(&[15.0, 210.0]), Count { draws: 2, triangles: 192 });
+		assert_eq!(cards(&[15.0, 100.0, 210.0]), Count { draws: 2, triangles: 384 });
 	}
 
 	#[test]

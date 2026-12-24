@@ -327,7 +327,7 @@ pub mod lightgrid;
 pub mod materials;
 pub mod particles;
 mod pipelines;
-mod post;
+pub(crate) mod post;
 mod prepared;
 pub mod prewarm;
 pub use prewarm::{CpuPrewarm, CpuPrewarmStats};
