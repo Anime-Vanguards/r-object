@@ -35,6 +35,7 @@ use super::load::Document;
 use super::{Geometry, Part, Scene, props};
 
 mod live;
+mod old_materials;
 pub(crate) use live::LiveTerrain;
 
 /// The Terrain property r-engine's recorder writes the voxels to (BinaryString, [`Voxels::encode`])
@@ -534,10 +535,10 @@ fn solid_parts(path: &str, referent: Ref, mesh: &ChunkMesh, dresses: &[Option<Dr
 		let Some(dress) = &dresses[usize::from(*slot)] else { continue };
 		let (name, tile) = &dress.faces[*variant];
 		let alike = dress.faces.each_ref().map(|face| face == &dress.faces[*variant]);
-		let key = hash_of((key, slot, variant, alike, dress.tint, tile.to_bits()));
+		let key = hash_of((key, slot, variant, alike, dress.tint, dress.level.to_bits(), tile.to_bits()));
 		parts.extend(part(path, referent, triangles, key, Some(*tile), 0.0, 0.0, true, false).map(|part| {
 			// (one seed for the whole terrain: its chunks' tiles line up)
-			Arc::new(Part { material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
+			Arc::new(Part { color: Vec3::splat(dress.level), material: dress.base, material_variant: name.clone(), seed: u64::from(*slot), ..part })
 		}));
 	}
 	parts
@@ -573,11 +574,13 @@ fn phase(time: f32, hz: f32, steps: f32) -> f32 {
 }
 
 /// A textured material's look on the terrain: its base material, the MaterialVariant (and the studs its tiles are across) that the
-/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), and its tint
+/// faces up, to the sides and down take (Enum.TerrainFace's order; no name: the base material's own maps), and its tint: `tint`
+/// times `level`, which is above 1 where bytes can't hold it ([`old_materials`])
 struct Dress {
 	base: u32,
 	faces: [(String, f32); 3],
 	tint: [u8; 3],
+	level: f32,
 }
 
 /// The name a MaterialVariant's TerrainDetail of a face is kept under among the variants ([`super::Materials`])
@@ -601,7 +604,15 @@ fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Op
 			},
 		};
 		let Some(variant) = materials.variant(base, name) else {
-			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint: look.colors[slot] });
+			let (tint, level) = match defaults.iter().position(|own| *own == Some(base)) {
+				Some(index) if !materials.use_2022 => {
+					let tint = old_materials::tint(index, Look::default_color(index + 2), look.colors[slot]);
+					let level = tint.max_element().max(1.0);
+					((tint / level).to_array().map(byte), level)
+				}
+				_ => (look.colors[slot], 1.0),
+			};
+			*dress = Some(Dress { base, faces: std::array::from_fn(|_| (String::new(), BUILT_IN_TILE)), tint, level });
 			continue;
 		};
 		let face = |face: u32| {
@@ -611,7 +622,7 @@ fn dresses(voxels: &Voxels, look: &Look, materials: &super::Materials) -> Vec<Op
 		};
 		// (a default material in its own colour takes its variant's as it is)
 		let tint = if entry.is_none() && look.colors[slot] == Look::default_color(slot) { [255; 3] } else { look.colors[slot] };
-		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint });
+		*dress = Some(Dress { base, faces: [face(0), face(1), face(2)], tint, level: 1.0 });
 	}
 	dresses
 }

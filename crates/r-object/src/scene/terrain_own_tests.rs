@@ -295,3 +295,37 @@ fn a_recordings_terrain_is_drawn_under_a_playback() {
 	assert!(!solid(&scene).is_empty(), "the run's terrain is drawn: {:?}", scene.warnings);
 	assert_eq!(scene.terrain.as_ref().unwrap().look.wind, Vec3::new(30.0, 0.0, 0.0));
 }
+
+/// Without the 2022 materials a default slot, one a place set again and a custom slot take the tint that gives the 2022 map the
+/// colour Studio shows ([`super::old_materials`]), which can be above 1; a MaterialVariant's slot keeps its own.
+#[test]
+fn a_place_without_the_2022_materials_shifts_its_terrain_colours() {
+	use rbx_dom_weak::types::Enum;
+
+	let mut voxels = Voxels::default();
+	for (x, slot) in [(0, 2), (10, 6), (20, 40), (30, 41)] {
+		fill(&mut voxels, IVec3::new(x, 0, 0), IVec3::new(x + 1, 1, 1), full(slot));
+	}
+	let entry = |slot, base, variant: &str| SlotEntry { slot, base, color: [255, 0, 0], cleared: false, variant: variant.into() };
+	voxels.slots = vec![entry(6, 1296, ""), entry(40, 1280, ""), entry(41, 1280, "Lawn")];
+	let shown = |use_2022: bool| {
+		let mut document = place(&voxels, vec![], Vec3::ZERO);
+		let service = document.material_service.expect("a MaterialService");
+		document.dom.get_by_ref_mut(service).unwrap().properties.insert(rbx_dom_weak::ustr("Use2022Materials"), Variant::Bool(use_2022));
+		document.dom.insert(service, InstanceBuilder::new("MaterialVariant").with_name("Lawn").with_property("BaseMaterial", Enum::from_u32(1280)));
+		let scene = extract(&document);
+		// (each fill is in parts of its own: by where it starts at)
+		[0.0, 40.0, 80.0, 120.0].map(|x| {
+			let part = terrain_parts(&scene, "Terrain").find(|part| (x - 4.0..x + 12.0).contains(&vertices([*part].into_iter())[0].0.x)).expect("the fill");
+			(part.color.x, vertices([part].into_iter())[0].1)
+		})
+	};
+	let modern = shown(true);
+	assert_eq!(modern, [(1.0, [106, 127, 63, 255]), (1.0, [255, 0, 0, 255]), (1.0, [255, 0, 0, 255]), (1.0, [255, 0, 0, 255])]);
+	let old = shown(false);
+	// Grass as it comes: 80, 85, 42 over its 2022 map's 187, 186, 178
+	assert!(near(old[0].1, [109, 116, 60]), "{old:?}");
+	// red Sand and red Grass: the grass's red is more than its map's
+	assert!(old[1].1[1] > 100 && old[2].0 > 1.3 && old[2].1[0] == 255 && old[2].1[2] > old[2].1[1], "{old:?}");
+	assert_eq!(old[3], modern[3], "a variant's slot");
+}
