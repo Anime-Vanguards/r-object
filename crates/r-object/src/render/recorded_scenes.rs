@@ -331,7 +331,7 @@ impl Shot {
 #[test]
 #[ignore = "diagnostic: compare line widths against the recorded sweep"]
 fn line_widths_at_four_distances_and_on_top() {
-	static LINES: Shot = Shot { gui_scale: Some(1.5), ..Shot::new("line-widths", [0.0, 5.0, 0.0], [0.0, 5.0, -10.0], 50.0) };
+	static LINES: Shot = Shot::new("line-widths", [0.0, 5.0, 0.0], [0.0, 5.0, -10.0], 50.0).with_gui_scale(1.5);
 	// At each projected midpoint, read a cross of 4x4 means. All three channels agree in both takes.
 	// First column at 30 studs, Thickness 0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 24.
 	let rows: [([usize; 2], [f32; 17]); 28] = [
