@@ -406,7 +406,7 @@ fn recorded_a_custom_square_skys_seam_is_a_step() {
 }
 
 /// The light grid reads 252 of 255 in the open, so the closed grid's grey keeps 3 of 255 of the sky's light on a surface far from
-/// anything: seen alone under a black sky, and in the light of an all-white sky, 1.0385 of what the sky shows. A white floor
+/// anything: seen alone under a black sky, and in the light of an all-white sky, 1.034 of what the sky shows. A white floor
 /// 200 studs wide and a white box of 20 studs 40 up in a Roblox client (studio-automation ro-sky-1224/takeD and takeE).
 #[test]
 fn an_open_field_keeps_three_steps_of_the_closed_grid() {
@@ -446,7 +446,7 @@ fn an_open_field_keeps_three_steps_of_the_closed_grid() {
 			assert!((all[channel] - none[channel] - recorded[channel]).abs() < 0.00006, "{face} under a black sky: {all:?} less {none:?}, recorded {recorded:?}");
 		}
 		let white = light(255, 1.0, eye, target, 2.2)[1] / SKY_RADIANCE;
-		assert!((white - 1.0385).abs() < 0.003, "{face} under a white sky: {white} of the sky's own");
+		assert!((white - 1.034).abs() < 0.003, "{face} under a white sky: {white} of the sky's own");
 	}
 }
 

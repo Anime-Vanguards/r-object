@@ -325,9 +325,10 @@ pub fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Ve
 	}
 }
 
-/// Radiance of a skybox texel c: SKY_RADIANCE · c² (notes/render.md "Sky"; sky-faces).
+/// Radiance of a skybox texel c: SKY_RADIANCE · c². A white texel is half of what a client's scene target holds in √light
+/// (`SCENE_STEP`), so (2.784 / 2)².
 #[doc(hidden)]
-pub const SKY_RADIANCE: f32 = 1.935;
+pub const SKY_RADIANCE: f32 = 1.9377;
 
 /// The mesh of SpecialMesh MeshType Head (the classic rounded-cylinder head).
 #[doc(hidden)]

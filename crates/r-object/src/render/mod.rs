@@ -1143,7 +1143,7 @@ const ATMOSPHERE_TOP_LEVEL: f32 = 5.0;
 const ATMOSPHERE_OFFSET_POWER: f32 = 1.0;
 
 /// The sky light's radiance over the sky's own (notes/render.md "Sky").
-const SKY_LIGHT_SCALE: f32 = 1.05;
+const SKY_LIGHT_SCALE: f32 = 1.046;
 
 /// How much longer than wide a surface's texture footprint is read (mesh.wgsl ANISOTROPY too): a texture of one
 /// level of grey a mip on Decals tilted 50-78 degrees reads 7.1 of 255 off a client's at 8, 7.6 at 7, 7.5 at 9,
@@ -8071,8 +8071,9 @@ impl Renderer {
 		let floor = environment.viewport.as_ref().map_or(0.0, |_| environment::viewport_floor());
 		frame.ambient = Vec4::from((ambient, floor)).into();
 		frame.outdoor_ambient = Vec4::from((outdoor, environment.ambient_occlusion_share())).into();
-		// the sky light: Roblox lights with the sky 5 % brighter than it shows it (an all-white sky lights a white floor and
-		// box with 1.0385 of the sky's 1.935 through the open grid's 252 of 255: studio-automation ro-sky-1224/takeE)
+		// the sky light: Roblox lights with the sky 4.6 % brighter than it shows it (white skies light a white floor and box with
+		// 1.034 of the sky's 1.9377 through the open grid's 252 of 255, and the default sky fits the same share: studio-automation
+		// ro-sky-1224/takeE, takeF, takeA)
 		for (index, light) in prepared.environment.cube.iter().enumerate() {
 			let light = *light * SKY_LIGHT_SCALE;
 			frame.sky_cube[index] = [light.x, light.y, light.z, 0.0];
