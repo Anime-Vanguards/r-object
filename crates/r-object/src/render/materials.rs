@@ -315,11 +315,12 @@ pub struct BuiltInTextures {
 	/// The normal map's far tiling: Foil's crumples, in both generations, blend into 4 x larger tiles with view depth
 	/// ([`FOIL_FAR`], [`FOIL_PRE2022_FAR`]); no other pack's relief does.
 	pub normal_far: Option<FarTiling>,
-	/// Studio shifts the texture by a random offset per part (material-offsets: a new one each time
-	/// the part is created), so no capture can be matched exactly; r-object derives one from the part.
-	/// The Organic materials too (organic-anchor, organic-reset), and every pre-2022 pack but Brick,
-	/// WoodPlanks and the newer materials': those two start in every side's corner.
+	/// The texture starts at a place of its own on every part ([`texture_start`]), a new one each time Studio makes the part
+	/// (material-offsets); r-object draws it from the part's seed. The Organic materials too (organic-anchor, organic-reset), and every
+	/// pre-2022 pack but Brick, WoodPlanks and the newer materials': those two start in every side's corner.
 	pub random_offset: bool,
+	/// How many of its tiles the start counts for one: 0.65 for pre-2022 Grass, whose start goes by tiles of 20/3 studs.
+	pub start_tiles: f32,
 	/// Studio draws the pack without its colour map (DiamondPlate: its flat-lit swatch is uniform,
 	/// std 0.0, and its sun-lit one is a white albedo's, while the pack's normal map matches), the
 	/// part colour at [`color_level`].
@@ -341,6 +342,33 @@ pub struct BuiltInTextures {
 	pub lobe: (f32, f32),
 }
 
+/// Where a texture that starts at a place of its own on every part starts, for a part whose sides are 1 stud long on average ([`texture_start`]):
+/// tiles, right and down from each side's top left corner.
+const TEXTURE_STARTS: [f32; 64] = [
+	-1.49435, -1.35436, -1.34038, -1.29156, -1.17495, -0.98345, -0.89597, -0.87717,
+	-0.85947, -0.82371, -0.80857, -0.76411, -0.67294, -0.65724, -0.57255, -0.53538,
+	-0.52682, -0.48188, -0.45811, -0.40430, -0.39742, -0.38611, -0.37487, -0.37148,
+	-0.32473, -0.22822, -0.21605, -0.13508, -0.04540, 0.07948, 0.11137, 0.15308,
+	0.20764, 0.37765, 0.38798, 0.44686, 0.54081, 0.57657, 0.59947, 0.61747,
+	0.62136, 0.70373, 0.72201, 0.87748, 0.88493, 0.89272, 0.91522, 0.97633,
+	0.97998, 0.98196, 1.00101, 1.04139, 1.04413, 1.06416, 1.06475, 1.20508,
+	1.24779, 1.24875, 1.34353, 1.38338, 1.40924, 1.44639, 1.46284, 1.49125,
+];
+/// The whole tiles a start keeps: as many as make whole ones of every far tiling too ([`FarTiling::scale`] 0.25, 0.5 and 0.6), which reads
+/// the same start in its own tiles.
+const START_WRAPS: f32 = 20.0;
+
+/// Where `textures` start on a part of this `size`, drawn from its `seed`: tiles right and down from each side's top left corner, the same for
+/// all of its sides. Along each axis it is the mean of the part's three sides, in studs, times one of 64 numbers ([`TEXTURE_STARTS`]), which
+/// Studio draws anew for each axis every time a part is made, each as often as any other.
+///
+/// Read from pictures of our own automation tool (studio-automation sim-53d9d2c, measure-tex, Roblox 0.751): 98 % of 7,062 starts of 2- and
+/// 3-stud cubes lie within 0.0012 of a tile of it (14 % would by chance), 98 % of 124 at 0.3 studs, and all of 48 of 64 x 1 x 64 floors, which
+/// it was not made from. The whole tiles show in the far tilings alone ("a quarter of the near tiling's offset (+ whole tiles)": [`GRANITE_FAR`]).
+pub fn texture_start(textures: &BuiltInTextures, size: glam::Vec3, seed: u64) -> [f32; 2] {
+	let mean = size.element_sum() / 3.0 * textures.start_tiles;
+	[seed, seed >> 16].map(|drawn| (mean * TEXTURE_STARTS[(drawn % 64) as usize]).rem_euclid(START_WRAPS))
+}
 
 /// 2022 Glass barely shows its normal map: the sun-lit swatch's high-pass is 5.0 x Studio's at 1,
 /// 1.10 at 0.1, 1.01 at 0.05 and 0.93 without (its colour map's own contrast); within 2 of 255 22 /
@@ -542,6 +570,7 @@ const fn current(material: u32) -> BuiltInTextures {
 		far: None,
 		normal_far: None,
 		random_offset,
+		start_tiles: 1.0,
 		skip_color: material == 1056,
 		normal_strength: 1.0,
 		normal_falloff: (1.0, 0.0),
@@ -549,9 +578,9 @@ const fn current(material: u32) -> BuiltInTextures {
 	}
 }
 
-/// A pre-2022 material, tiling regularly from a random offset per part.
+/// A pre-2022 material, tiling regularly from a start of its own on every part.
 const fn pre(material: u32, studs_per_tile: f32) -> BuiltInTextures {
-	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
+	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, start_tiles: 1.0, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
 }
 
 /// A pre-2022 material tiled in Wang cells.
@@ -592,7 +621,7 @@ const TEXTURES_PRE2022: [(u32, BuiltInTextures); 18] = [
 	(1056, pre(1056, 5.0)),                         // DiamondPlate
 	(1072, BuiltInTextures { normal_far: Some(FOIL_PRE2022_FAR), ..pre(1072, 10.0) }), // Foil (its relief as stored)
 	(1088, pre(1088, 5.0)),                         // Metal
-	(1280, pre_wang(1280, 400.0 / 39.0)),           // Grass
+	(1280, BuiltInTextures { start_tiles: 0.65, ..pre_wang(1280, 400.0 / 39.0) }), // Grass
 	(1296, pre(1296, 10.0)),                        // Sand
 	(1312, pre(1312, 20.0 / 3.0)),                  // Fabric
 	(1536, pre(1536, 10.0)),                        // Ice (a normal map; white colour)
@@ -790,6 +819,30 @@ mod tests {
 			assert_eq!((leather.organic, leather.random_offset), (Some(0.0), false));
 		}
 		assert_eq!(built_in_textures(2311, true).unwrap().organic, None);
+	}
+
+	/// A texture starts at the mean of the part's sides times one of the 64 recorded numbers along each axis, whatever way round its sides are,
+	/// and where it starts in its own tiles it starts in the far ones' too; every one of the 64 is drawn, about as often as the others.
+	#[test]
+	fn a_texture_starts_where_the_recorded_rule_puts_it() {
+		let start = |material: u32, use_2022: bool, size: glam::Vec3, seed: u64| texture_start(&built_in_textures(material, use_2022).unwrap(), size, seed);
+		// the first and the last of the 64, on a part 2 x 3 x 4: 3 studs on average
+		assert_eq!(start(784, true, glam::Vec3::new(2.0, 3.0, 4.0), 63 << 16), [(-1.49435f32 * 3.0).rem_euclid(20.0), 1.49125 * 3.0]);
+		assert_eq!(start(784, true, glam::Vec3::new(4.0, 2.0, 3.0), 63 << 16), start(784, true, glam::Vec3::new(2.0, 3.0, 4.0), 63 << 16));
+		// pre-2022 Grass counts tiles of 20/3 studs, its own are 400/39
+		let (grass, own) = (start(1280, false, glam::Vec3::splat(3.0), 63 << 16)[1], 400.0 / 39.0);
+		assert!((grass * own - 1.49125 * 3.0 * 20.0 / 3.0).abs() < 1e-4, "{grass}");
+		for scale in TEXTURES_PRE2022.iter().map(|(_, textures)| *textures).chain(FAR_2022.iter().map(|&(material, _)| built_in_textures(material, true).unwrap())).flat_map(|textures| [textures.far, textures.normal_far]).flatten().map(|far| far.scale) {
+			assert!((START_WRAPS * scale).fract().abs() < 1e-4, "a far tiling of {scale}");
+		}
+		let mut drawn = [0u32; 64];
+		for x in 0..6400 {
+			let seed = crate::scene::part_seed(glam::Vec3::new(x as f32 * 1.5, 2.0, (x % 80) as f32), glam::Vec3::new(4.0, 1.0, 2.0));
+			for part in [seed, seed >> 16] {
+				drawn[(part % 64) as usize] += 1;
+			}
+		}
+		assert!(drawn.iter().all(|&count| (120..=280).contains(&count)), "{drawn:?}");
 	}
 
 	#[test]

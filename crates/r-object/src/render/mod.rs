@@ -2239,10 +2239,10 @@ struct PartMaterial {
 	varied: bool,
 }
 
-/// A stable pseudo-random offset in tiles for a part, standing in for the random one Studio picks
-/// for some materials: from its seed, never from where it is now, so that it travels with the part
-/// as it moves (a moment's position, rounded to its last bit by a lerp between equal keys, drew new
-/// cracks on still CrackedLava rocks frame after frame).
+/// A stable pseudo-random offset in tiles for a part's Plastic grain, standing in for the random one Studio picks (the
+/// other materials': [`materials::texture_start`]): from its seed, never from where it is now, so that it travels with
+/// the part as it moves (a moment's position, rounded to its last bit by a lerp between equal keys, drew new cracks on
+/// still CrackedLava rocks frame after frame).
 fn part_offset(part: &Part) -> [f32; 2] {
 	let hash = part.seed;
 	[(hash & 0xffff) as f32 / 65536.0, ((hash >> 16) & 0xffff) as f32 / 65536.0]
@@ -11995,7 +11995,7 @@ impl Renderer {
 			} else if let Some(textures) = materials::built_in_textures(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 				material.studs_per_tile = textures.studs_per_tile;
 				if textures.random_offset {
-					material.offset = part_offset(part);
+					material.offset = materials::texture_start(&textures, part.size, part.seed);
 				}
 				if textures.wang && self.defaults.wang {
 					material.flags |= TEX_WANG;
