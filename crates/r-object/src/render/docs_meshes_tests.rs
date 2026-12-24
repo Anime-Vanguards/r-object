@@ -884,6 +884,7 @@ fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
 		index: 0,
 		center,
 		radius: 4.0,
+		holds: 4.0,
 		texels: 128,
 		view_proj: projection * light_view,
 		far: 8.0,

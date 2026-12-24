@@ -1114,7 +1114,9 @@ struct SunCascade {
 	/// Its place in the view's order (the shader picks the first sphere holding a point)
 	index: usize,
 	center: Vec3,
+	/// Its map covers the sphere of this radius round `center`; a point reads the map within `holds` of it (`sun_cascades`).
 	radius: f32,
+	holds: f32,
 	texels: u32,
 	/// World → the depth pass's clip space (the sphere's square, extended towards the sun)
 	view_proj: Mat4,
@@ -1340,7 +1342,7 @@ fn view_sun_cascades(camera: &Camera, aspect: f32, prepared: &Prepared, environm
 	let texels = sun_texels_within(tuned.texels, limit);
 	let maps = SunShadowQuality { reach: reach.gone, texels: &texels, ..tuned };
 	let mut cascades = sun_cascades(camera, aspect, prepared.sun_direction, receivers, environment.shadow_softness, &maps);
-	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.radius < reach.gone);
+	cascades.retain(|cascade| camera.distance(cascade.center) - cascade.holds < reach.gone);
 	cascades
 }
 
@@ -1473,7 +1475,9 @@ pub(crate) fn view_samples(request: &ViewRequest, two: bool) -> u32 {
 }
 
 /// The sun's cascades at `quality` whose spheres reach a receiver. The first's middle is its radius ahead of the camera (20 studs
-/// up to a field of view of 52), less half the blur's width, so that the sphere holds the camera and the blur round it. The others' lie at their splits, each of their three
+/// up to a field of view of 52), less half the blur's width, so that the sphere holds the camera and the blur round it, and a point reads this map
+/// up to half the blur's width inside the sphere's rim: the second map takes over 0.3 to 0.4 studs inside it at ShadowSoftness 0.2 (0.39 by this rule),
+/// read from the step between the two on the floor of studio-automation board/neon-fuzz-00, -09, -11, -17 and -18. The others' lie at their splits, each of their three
 /// coordinates along the light (its map's two axes and the sun) at the nearest of its steps ([`SunCascade::step`]). The middles were read from the
 /// recordings SUN_WARP names, to 0.0002 studs in the first map and 0.002 in the others. That the shadow of a view takes the first of
 /// these spheres that holds a point was not fitted: the second map gives way to the third on a circle of 53.4 studs, 3.0 studs further
@@ -1495,8 +1499,10 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 		let texel = 2.0 * half / texels as f32;
 		let axes = Mat4::look_at_rh(Vec3::ZERO, -sun, up);
 		let step = SunCascade::step(texels) * texel;
+		let rim = 0.5 * (SUN_BLUR_WIDTH.0 + SUN_BLUR_WIDTH.1 * softness.max(0.0));
+		let holds = if index == 0 { radius - rim } else { radius };
 		let center = if index == 0 {
-			camera.stand() + forward * (radius - 0.5 * (SUN_BLUR_WIDTH.0 + SUN_BLUR_WIDTH.1 * softness.max(0.0)))
+			camera.stand() + forward * holds
 		} else {
 			axes.inverse().transform_vector3((axes.transform_vector3(camera.stand() + forward * far) / step).round() * step)
 		};
@@ -1505,7 +1511,7 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 		let needed = receivers.clone().any(|bounds| {
 			let (at, extent) = bounds.center_extent();
 			let nearest = ((at - center).abs() - extent).max(Vec3::ZERO);
-			nearest.length_squared() <= radius * radius && !cascades.iter().any(|earlier| ((at - earlier.center).abs() + extent).length_squared() < earlier.radius * earlier.radius)
+			nearest.length_squared() <= holds * holds && !cascades.iter().any(|earlier| ((at - earlier.center).abs() + extent).length_squared() < earlier.holds * earlier.holds)
 		});
 		if !needed {
 			continue;
@@ -1527,12 +1533,13 @@ fn sun_cascades(camera: &Camera, aspect: f32, sun: Vec3, receivers: impl Iterato
 		let projection = Mat4::orthographic_rh(-half, half, -half, half, 0.0, far_plane);
 		let view_proj = projection * view;
 		// (an orthographic view's eye stands far behind it: its sphere alone)
-		let balls = [(center, radius), (camera.eye, quality.reach)];
+		let balls = [(center, holds), (camera.eye, quality.reach)];
 		let read = SunCascade::read_texels(&view_proj, half, texels, &balls[..if camera.pull > 0.0 { 1 } else { 2 }]);
 		cascades.push(SunCascade {
 			index,
 			center,
 			radius,
+			holds,
 			texels,
 			view_proj,
 			far: far_plane,
@@ -9737,7 +9744,7 @@ impl Renderer {
 		if let Some((_, places)) = &sun_atlas {
 			for (cascade, place) in sun_cascades.iter().zip(places) {
 				frame.shadow_cascades[cascade.index] = cascade.view_proj.to_cols_array_2d();
-				frame.shadow_spheres[cascade.index] = [cascade.center.x, cascade.center.y, cascade.center.z, cascade.radius];
+				frame.shadow_spheres[cascade.index] = [cascade.center.x, cascade.center.y, cascade.center.z, cascade.holds];
 				// (the atlas column of the square's texel x: x plus the place's column less its first)
 				frame.shadow_regions[cascade.index] = [place.column as f32 - place.low[0] as f32, cascade.texels as f32, SUN_DEPTH_AHEAD, cascade.span()];
 				frame.shadow_rects[cascade.index] = [place.low[0] as f32, place.low[1] as f32, place.high[0] as f32, place.high[1] as f32];

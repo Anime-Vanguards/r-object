@@ -162,7 +162,8 @@ pub(super) fn sun_key(cascades: &[SunCascade], direction: Vec3) -> Vec<u8> {
 	let mut key = vec![1];
 	key.extend_from_slice(bytemuck::cast_slice(&direction.to_array()));
 	for cascade in cascades {
-		let SunCascade { index, center, radius, texels, view_proj, far, reach, weights, taps, half, read } = cascade;
+		// (`holds` only picks the map a point reads)
+		let SunCascade { index, center, radius, holds: _, texels, view_proj, far, reach, weights, taps, half, read } = cascade;
 		key.extend_from_slice(&(*index as u64).to_le_bytes());
 		key.extend_from_slice(&texels.to_le_bytes());
 		key.extend_from_slice(bytemuck::cast_slice(&[center.x, center.y, center.z, *radius, *far, *reach, *half]));
@@ -196,7 +197,7 @@ mod tests {
 
 	#[test]
 	fn sun_maps_follow_projection_culling_and_blur_inputs() {
-		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, texels: 128, view_proj: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [[1.0; 16]; 2], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
+		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, holds: 10.0, texels: 128, view_proj: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [[1.0; 16]; 2], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
 		let key = sun_key(&cascades, Vec3::Y);
 		assert_ne!(key, sun_key(&cascades, Vec3::X));
 		cascades[0].center.x += 1.0;
