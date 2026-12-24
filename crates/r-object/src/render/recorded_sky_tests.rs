@@ -496,12 +496,11 @@ fn recorded_atmosphere_decay_blue() {
 }
 
 /// Decides "Sky.SkyboxOrientation (0, 90, 0)". A Sky in Lighting with its default faces: SunAngularSize, MoonAngularSize,
-/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This scene:
-/// Sky.SkyboxOrientation (0, 90, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees right, +15
-/// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
-/// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-0-90-0/2026-12-18-154832-87675d and
-/// 2026-12-18-162523-ab89d2 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This
+/// scene: Sky.SkyboxOrientation (0, 90, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees
+/// right, +15 up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up
+/// of the view's middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-0-90-0/2026-12-24-070935-39b0fe
+/// and 2026-12-24-073608-c71141 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_skyboxorientation_0_90_0() {
 	SKY_SKYBOXORIENTATION_0_90_0.shows(&[
@@ -513,12 +512,11 @@ fn recorded_sky_skyboxorientation_0_90_0() {
 }
 
 /// Decides "Sky.SkyboxOrientation (45, 0, 0)". A Sky in Lighting with its default faces: SunAngularSize, MoonAngularSize,
-/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This scene:
-/// Sky.SkyboxOrientation (45, 0, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees right, +15
-/// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
-/// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-45-0-0/2026-12-18-154840-b0bbc8 and
-/// 2026-12-18-162515-5e3031 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This
+/// scene: Sky.SkyboxOrientation (45, 0, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees
+/// right, +15 up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up
+/// of the view's middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-45-0-0/2026-12-24-070952-7d5502
+/// and 2026-12-24-073544-0f7882 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_skyboxorientation_45_0_0() {
 	SKY_SKYBOXORIENTATION_45_0_0.shows(&[
