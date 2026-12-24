@@ -814,7 +814,16 @@
 				"ParticleEmitter.Brightness 5",
 				"ParticleEmitter.ZOffset 2",
 				"ParticleEmitter:Clear() after Emit"
-			]
+			],
+			"board": {
+				"ParticleOrientation.FacingCamera": "particles/orientation-FacingCamera",
+				"ParticleOrientation.FacingCameraWorldUp": "particles/orientation-FacingCameraWorldUp",
+				"ParticleOrientation.VelocityParallel": "particles/orientation-VelocityParallel",
+				"ParticleOrientation.VelocityPerpendicular": "particles/orientation-VelocityPerpendicular",
+				"ParticleEmitter.LightInfluence 0": "particles/lightemission-0-lightinfluence-0",
+				"ParticleEmitter.LightInfluence 1": "particles/lightemission-0-lightinfluence-1",
+				"ParticleEmitter.ZOffset 2": "particles/zoffset-2"
+			}
 		},
 		{
 			"probe": "3d-draw/audit-fire-smoke-sparkles",
@@ -835,7 +844,19 @@
 				"Sparkles.SparkleColor red",
 				"ForceField.Visible true",
 				"Explosion.Visible true"
-			]
+			],
+			"board": {
+				"Fire at defaults": "effects/fire-size5-heat9",
+				"Fire.Size 2": "effects/fire-size-2",
+				"Fire.Heat 0": "effects/fire-size5-heat0",
+				"Fire.Heat 25": "effects/fire-size5-heat25",
+				"Fire.Color and SecondaryColor": "effects/fire-colors",
+				"Smoke.Opacity 0.5": "effects/smoke-opacity-0.5",
+				"Smoke.RiseVelocity 0": "effects/smoke-zero-rise",
+				"Smoke.Color red": "effects/smoke-colored",
+				"Sparkles at defaults": "effects/sparkles",
+				"Explosion.Visible true": "explosions/age-9"
+			}
 		},
 		{
 			"probe": "3d-draw/audit-terrain-materials",

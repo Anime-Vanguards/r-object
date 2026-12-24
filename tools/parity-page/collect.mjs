@@ -356,6 +356,27 @@ export function decides(doc, probes) {
 	return named[0];
 }
 
+// The cases of probes.json that a scene of the scene board decides (a probe's `board`: { "<case>": "<group>/<name>" }): scenes that show
+// just what the case names, recorded and scored there, so they are not recorded again. `scenes`: boardCategory's result. Returns the
+// case's entry in the page's form, with `ok`, or with a `reason` where the board has not measured the scene. A scene whose texture Roblox
+// places anew each time (tools/board/README.md "Textures that move") decides a material by the texture's own check, not by the floor round it.
+export function decidedByBoard(name, scene, board, scenes) {
+	const at = scene.indexOf('/'), id = scene.slice(0, at), title = board.groups.find((g) => g.id === id)?.title;
+	const group = scenes.category.groups[board.groups.filter((g) => board.cases.some((c) => c.group === g.id)).findIndex((g) => g.id === id)];
+	const entry = group && [...group.failing, ...group.passing, ...(group.notMeasured ?? [])].find((c) => c.name === scene.slice(at + 1));
+	if (!entry) throw new Error(`collect: "${name}" is decided by the scene ${scene}, which the scene board does not have`);
+	if (entry.reason) return { ...entry, name };
+	const client = board.cases.find((c) => c.group === id && c.name === entry.name).client;
+	const by = (board.otherClients ?? []).find((o) => o.id === client)?.source ?? board.client.source;
+	const { lines, differ } = scenes.results[title][entry.name];
+	const texture = lines.findIndex((line) => line.startsWith("On its textured parts, the material's texture"));
+	if (texture >= 0) {
+		const off = differ.find(([line]) => line === texture);
+		return { by, name, path: entry.path, ok: !off, ...(off?.[1] ? { note: `${off[1]}.` } : {}) };
+	}
+	return { by, name, path: entry.path, ok: differ.length === 0, ...(differ.length ? { match: lines.length - differ.length, total: lines.length } : {}) };
+}
+
 // What r-object draws with art of its own where no Roblox install is read, as these tests' renderers never do (render/own_art.rs):
 // the members of these classes and these enum items. A test that quotes one holds the documented statement (a stud is square, a
 // colour tints a flame) on r-object's own art; Roblox's art for it is not compared there. A Studio recording of the same thing is
@@ -522,14 +543,14 @@ export function notRendered(list, areas) {
 
 // check-installed runs only the modules that need an install and records their raw regression results.
 // The page decides which of those results count towards parity.
-export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, installRun = false, partial = installRun, root = ROOT, tests = docTests(root) } = {}) {
+export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, installRun = false, partial = installRun, root = ROOT, tests = docTests(root), board = null, scenes = null } = {}) {
 	const shownByNone = notRendered(apart, documented.areas);
 	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], notMeasured: [] }]));
 	const { known, covers, isCovered } = coverage(documented.areas);
 	const covered = new Set();
 	const decided = new Set();
 	const rules = markShared(documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id, member: /^[A-Z]\w*[.:]\w+(?:\(\))?(?=: )/.exec(c.name)?.[0] }))));
-	let own = 0, recorded = 0, automation = 0;
+	let own = 0, recorded = 0, automation = 0, onBoard = 0;
 	const all = [];
 	for (const [module, file, fallback] of tests) {
 		const path = `${SRC}/${file}`;
@@ -568,6 +589,20 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 	for (const p of probes.probes) {
 		const area = areas.get(p.page);
 		if (!area) throw new Error(`collect: probe ${p.probe} goes to area ${p.page}, which documented.json does not have`);
+		for (const [c, scene] of Object.entries(p.board ?? {})) {
+			if (!p.cases.includes(c)) throw new Error(`collect: probe ${p.probe} gives "${c}" a scene of the board and does not have that case`);
+			if (decided.has(c)) throw new Error(`collect: "${c}" is decided by a test and by the scene ${scene}: keep one`);
+			if (!scenes) continue;
+			const { by, ...found } = decidedByBoard(c, scene, board, scenes);
+			decided.add(c);
+			if (found.reason) area.notMeasured.push(found);
+			else {
+				area.tests.push(found);
+				recorded++;
+				onBoard++;
+				if (by === 'studio-automation') automation++;
+			}
+		}
 		for (const c of p.cases) if (!decided.has(c)) area.notMeasured.push(notMeasured({ name: `${c} (Studio)`, path: `${HERE}/probes.json` }, 'no-recording'));
 	}
 	let members = 0;
@@ -602,7 +637,8 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		how: [
 			`Roblox's documentation has ${members.toLocaleString('en-US')} properties, enum items, methods and rules that say how the 3D objects r-object draws look.`,
 			"Each test quotes the ones it checks and is a case in their place. It compares r-object's picture with what the documentation says, or with a Roblox Studio recording of the same scene, and matches when the picture agrees.",
-			...(automation ? [automationNote(automation, recorded, 'tests that compare with a recording')] : []),
+			...(onBoard ? [`${onBoard.toLocaleString('en-US')} cases have no test of their own: a scene in the Scenes part shows just what they name, and its result is theirs.`] : []),
+			...(automation ? [automationNote(automation, recorded, 'cases that compare with a recording')] : []),
 			...(faces ? [faces] : []),
 			...(ownArt ? [ownArt] : []),
 			...(onPc ? [`${onPc.toLocaleString('en-US')} cases are lit by Roblox's default sky, which r-object reads from an installed Roblox. We check those on our own PC, which has Roblox Studio.`] : []),
@@ -665,7 +701,7 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 		version,
 		measured,
 		notice: NOTICE,
-		categories: [documentedCategory(results, documented, probes, apart, { scored, installed, root, tests }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
+		categories: [documentedCategory(results, documented, probes, apart, { scored, installed, root, tests, board, scenes }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
 			id: 'rendering',
 			name: 'Rendering rules',
 			match: 'Single rules of how Roblox draws that r-object follows.',

@@ -277,6 +277,36 @@ test('a measured rule recorded through the public API counts, and one that needs
 	assert.throws(() => measuredGroup('m_tests', 'M', 'src/m_tests.rs', source.replace('(studio-public-api my-capture)', ''), results), /does not say at its top/);
 });
 
+test("a documented case a scene of the board shows takes that scene's result, and is measured when the board measures it", () => {
+	const scene = (name, more) => ({ group: 'particles', name, takes: 2, size: [640, 360], status: 'matches', tiles: { crowded: 0, far: 0, count: 60 }, ...more });
+	const board = {
+		client: { source: 'studio-public-api', studio: '0.751.0' },
+		otherClients: [{ id: 'other', source: 'studio-automation' }],
+		groups: [{ id: 'sky', title: 'Sky' }, { id: 'particles', title: 'Particles' }],
+		cases: [scene('faces', { client: 'other' }), scene('ahead', { status: 'differs', tiles: { crowded: 1, far: 0, count: 60, mostPast: [9, 2] } }), scene('fire', { status: 'varies', reason: 'moving content' })],
+	};
+	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
+	const cases = { 'Lamp faces the camera': 'particles/faces', 'Lamp.Offset 2': 'particles/ahead', 'Lamp at defaults': 'particles/fire' };
+	const written = (decided) => writeFileSync(join(root, 'tools/parity-page/probes.json'), JSON.stringify({ probes: [{ probe: '3d-draw/audit-lamps', page: 'lights', cases: [...Object.keys(cases), 'Lamp:Clear()'], board: decided }] }));
+	const lights = (more = {}) => collect(lampLogs, { root, board, tests: [DOC_ROW], modules: [RULE_ROW], ...more }).data.categories.find((c) => c.id === 'documented');
+	try {
+		written(cases);
+		const { groups: [group], how } = lights();
+		assert.deepEqual(group.passing.map((c) => c.name), ['lamp face side', 'Lamp faces the camera']);
+		assert.deepEqual(group.failing.map((c) => [c.name, c.match, c.total, c.path]), [['Lamp.Offset 2', 2, 3, group.passing[1].path]]);
+		assert.deepEqual(group.notMeasured.map((c) => [c.name, c.reason]), [['Lamp at defaults', 'recordings-disagree'], ['Lamp:Clear() (Studio)', 'no-recording'], ['Lamp.Range', 'no-test']]);
+		assert.ok(how.some((line) => /^2 cases have no test of their own: a scene in the Scenes part shows/.test(line)));
+		assert.ok(how.some((line) => /^1 of the 2 cases that compare with a recording here uses a recording made with our own automation tool/.test(line)));
+		assert.deepEqual(lights({ board: null }).groups[0].notMeasured.filter((c) => c.reason === 'no-recording').length, 4);
+		written({ 'Lamp.Offset 2': 'particles/gone' });
+		assert.throws(() => lights(), /decided by the scene particles\/gone, which the scene board does not have/);
+		written({ 'Lamp.Offset 3': 'particles/ahead' });
+		assert.throws(() => lights(), /does not have that case/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('a test module named only by the marker at the top of its file counts on the page', () => {
 	const root = checkout({ docs: DOC_MARK, rules: RULE_MARK });
 	try {
