@@ -4474,7 +4474,7 @@ impl Renderer {
 			}
 		}
 		*untrusted += untrusted_sky.len();
-		let (sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint) = environment_cache_key(scene, &sky_snaps);
+		let (sky_key, key, tint, atmosphere, glare_light, glare_tint) = environment_cache_key(scene, &sky_snaps);
 		if let Some(maps) = self.environments.get(&key) {
 			return maps;
 		}
@@ -4511,7 +4511,7 @@ impl Renderer {
 							}
 						};
 						let stable = base.stable;
-						let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, surface_tint, atmosphere, glare_light, glare_tint, lighting.brightness));
+						let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, atmosphere, glare_light, glare_tint, lighting.brightness));
 						Ok(resources::LoadOutcome { value: maps, keep: stable })
 					})
 				})
@@ -4560,7 +4560,7 @@ impl Renderer {
 
 	/// A Lighting's sky maps from its skybox's base ([`Renderer::environment`]).
 	#[allow(clippy::too_many_arguments)]
-	fn environment_maps(&self, sky: &crate::scene::environment::Sky, base: &SkyBase, tint: Option<(Vec3, Vec3)>, surface_tint: Option<(Vec3, Vec3)>, atmosphere: Option<crate::scene::environment::Atmosphere>, glare_light: (Vec3, Vec3), glare_tint: Vec3, brightness: f32) -> EnvironmentMaps {
+	fn environment_maps(&self, sky: &crate::scene::environment::Sky, base: &SkyBase, tint: Option<(Vec3, Vec3)>, atmosphere: Option<crate::scene::environment::Atmosphere>, glare_light: (Vec3, Vec3), glare_tint: Vec3, brightness: f32) -> EnvironmentMaps {
 		// SkyboxOrientation turns the skybox drawn and reflected, a ViewportFrame's as Lighting's: one rule.
 		// environment/skybox: "Only the skybox surfaces rotate", and a ViewportFrame's Sky "will reflect the
 		// global SkyboxOrientation values"; the one reflection it leaves unturned is an indoor one ("that
@@ -4578,12 +4578,10 @@ impl Renderer {
 			Some(tint) => light.tinted_by_halves(tint).ambient_cube(),
 			None => light.ambient_cube(),
 		};
-		let ambient = ambient_cube(surface_tint);
-		// the sky drawn has a tint of its own (environment::SURFACE_TINT)
+		let ambient = ambient_cube(tint);
 		let drawn_sky = tinted(&base.cube, tint);
-		let cube = tinted(&base.cube, surface_tint);
-		let cube = cube.as_ref();
-		let upright = base.upright.as_ref().map(|(upright, _)| tinted(upright, surface_tint));
+		let cube = drawn_sky.as_ref();
+		let upright = base.upright.as_ref().map(|(upright, _)| tinted(upright, tint));
 		// the sky light stays the skybox's own (atmosphere-light: the sky diffuse is the same with
 		// and without haze); what is drawn and reflected is the sky through the haze
 		let hazed = atmosphere.map(|atmosphere| environment::AtmosphereSky::new(&atmosphere, ambient, glare_light, brightness, glare_tint));

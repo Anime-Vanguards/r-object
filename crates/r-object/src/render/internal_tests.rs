@@ -398,7 +398,7 @@ mod moon_weight_tests {
 		for (clock, whole, none) in RECORDED {
 			for (scale, recorded) in [(1.0, whole), (0.0, none)] {
 				let weight = moon_weight(&lighting(clock, 41.733, scale));
-				assert!((weight - recorded).abs() < 0.0035, "{clock} o'clock at EnvironmentDiffuseScale {scale}: {weight}, recorded {recorded}");
+				assert!((weight - recorded).abs() < 0.003, "{clock} o'clock at EnvironmentDiffuseScale {scale}: {weight}, recorded {recorded}");
 			}
 		}
 	}

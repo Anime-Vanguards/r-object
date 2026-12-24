@@ -492,7 +492,7 @@ const MOON_DIMMED: [(f32, f32); 9] = [
 /// written (ro-sky-1224/takeC, 18 hours at 1 and 0), is within 0.0025 of it everywhere.
 pub fn moon_disc(clock_time: f32, diffuse_scale: f32) -> f32 {
 	let clock = clock_time.rem_euclid(24.0);
-	let tint = tint_rows(&SKY_TINT, clock).0.y;
+	let tint = tint_rows(clock).0.y;
 	let unscaled = table(&MOON_DIMMED, clock);
 	(1.1 - (unscaled + (tint - unscaled) * diffuse_scale.clamp(0.0, 1.0))).min(1.0)
 }
@@ -753,68 +753,32 @@ pub fn glare_light(clock_time: f32, latitude_degrees: f32) -> (Vec3, Vec3) {
 	(sun_direction(clock_time, latitude_degrees), strength.max(night))
 }
 
-/// Studio tints the skybox by the time of day, from a colour above to one below the horizon (sky-time,
-/// sky-night, sky-elements dim: a white skybox per channel; a ball lit by the sky alone follows it):
-/// none from 6.5 to 17.5, orange at dawn and dusk, purple near the horizon early in the night.
-/// (ClockTime, above, below) as display (√) multipliers, linear between, round the clock
-/// ([`tint_at`] blends them). From 17.5 to 19 o'clock
-/// our own automation tool's frames decide it (studio-automation sim-53d9d2c, the scene board's scenes of those hours
-/// that show a plain sky): straight lines through 18.0, 18.333 and 19.0, fitted on 40 scenes and checked on 19 others,
-/// picked by their keys before any was looked at. What is left of the sky's mean error, about 0.2 levels of 255 a
-/// channel, is there at 17.5 too, where nothing is tinted. At 19.0 Studio is still half a level brighter looking up
-/// (sun/clock-19-sky). The night and the dawn are the same
-/// recordings', from 19.0 to 6.5: straight lines through the hours below, fitted to the scenes' plain sky over
-/// r-object's own untinted sky from the same camera. The sky's mean error a channel is 0.27 levels of 255 by night (72
-/// scenes, 21 to 4.1 o'clock), 0.40 in the evening (20, to 21) and 0.39 at dawn (18, from 5). No recording shows
-/// a plain sky between 19.9 and 21 or between 4.1 and 5 o'clock: there the lines are a guess, and the points at 4 and 5
-/// rest on one scene each.
-const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 14] = [
-	(0.0, [0.2, 0.203, 0.202], [0.102, 0.101, 0.102]),
-	(3.0, [0.123, 0.124, 0.124], [0.2, 0.199, 0.199]),
-	(4.0, [0.093, 0.098, 0.098], [0.212, 0.208, 0.275]),
-	(5.0, [0.16, 0.162, 0.194], [0.338, 0.271, 0.295]),
-	(5.5, [0.299, 0.249, 0.106], [0.399, 0.3, 0.298]),
-	(6.0, [0.302, 0.252, 0.108], [0.3, 0.2, 0.297]),
+/// Roblox tints the skybox by the time of day, from a colour above the horizon to one below it ([`tint_at`] blends them): none from
+/// 6:30 to 17:30, orange at dusk and dawn, purple near the horizon early in the night. (ClockTime, above, below) as display (√)
+/// multipliers, straight lines between the rows, round the clock.
+///
+/// Surfaces take the same tint: what lights a face is the sky above the horizon at the square of the one and the sky below it at
+/// the square of the other ([`CubeImage::tinted_by_halves`]). Both are read from one session of our own automation tool (a Roblox
+/// 0.751 client, studio-automation ro-sky-1224/takeA) over a white floor and a white box under the default sky, no sun and no
+/// ambient light, at 63 hours, as shares of the same session's noon. The sky as drawn is within 0.0007 of these rows in 95 % of
+/// 1,770 strips of it (by hour, height, channel and camera; the worst 0.0043, at 17:36), and the light on the floor and on four
+/// sides within 0.0015 of √ light (rms; the worst 0.0067), beside the same small amount at every hour (0.0031 up, 0.0024 sideways:
+/// the default fog and what the light grid closes off the sky). The rows are the hours where the lines bend. No scene of the board
+/// went into them.
+const SKY_TINT: [(f32, [f32; 3], [f32; 3]); 13] = [
+	(0.0, [0.2, 0.2, 0.2], [0.1, 0.1, 0.1]),
+	(3.0, [0.125, 0.125, 0.125], [0.2, 0.2, 0.2]),
+	(4.0, [0.1, 0.1, 0.1], [0.21, 0.21, 0.28]),
+	(5.0, [0.17, 0.17, 0.2], [0.337, 0.27, 0.293]),
+	(5.5, [0.3, 0.25, 0.11], [0.4, 0.3, 0.3]),
+	(6.0, [0.3, 0.25, 0.11], [0.3, 0.2, 0.3]),
 	(6.5, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
 	(17.5, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
 	(18.0, [0.5, 0.3, 0.15], [0.4, 0.3, 0.2]),
 	(18.333, [0.1, 0.1, 0.1], [0.3, 0.2, 0.3]),
-	(19.0, [0.1, 0.1, 0.1], [0.3, 0.2, 0.3]),
-	(20.0, [0.124, 0.129, 0.124], [0.301, 0.201, 0.299]),
-	(21.0, [0.142, 0.147, 0.147], [0.203, 0.199, 0.199]),
-	(24.0, [0.2, 0.203, 0.202], [0.102, 0.101, 0.102]),
-];
-
-/// The tint of the sky as surfaces take it, its light on them and what distant surfaces fade into, by ClockTime. Fitted to
-/// our own automation tool's recordings (studio-automation sim-53d9d2c, the scene board's scenes from 17:30 to 6:30): for
-/// 106 of them, how much sky light an upward face needs for the recording's mean over the tiles it lights, and how much a
-/// side face needs; a side face takes both halves of the sky alike, 0.94, 0.91 and 0.93 (red, green, blue) of the light
-/// above the horizon per unit of the light below it. 52 more were held out, picked by a seeded draw before any was looked
-/// at. The rows at 17:30 to 17:52, 6:15 to 6:30 and midnight are kept as they were; the others were added one at a time,
-/// each only where leaving a clock's scenes out of the fit showed it lowers their miss by 3 % or more, which gave the six at
-/// 18:00, 18:18, 23:00, 4:30, 5:30 and 6:00.
-/// Unsure: blue is too flat from 4:30 to 5:30, too dark around 5:00 (by 2.5 of 255 in atmosphere/fuzz-00 at 5:04, held
-/// out, and 1.9 in particles/fuzz-12 at 5:06): only one fitting scene is near, so no row was added there. The 18:00 row is
-/// pulled up by the scenes at 17:54, as no fitting scene shows lit ground at 18:00 (the technology scenes were left out:
-/// most of their pixels miss for another reason), and sun/clock-18-sky, held out, is 1.7 of 255 too red with it. These
-/// three draw more past the rule than before, and the board's atmosphere scenes 0.8 % more. Below the horizon only side
-/// faces measure the light, as upward faces don't take it.
-const SURFACE_TINT: [(f32, [f32; 3], [f32; 3]); 15] = [
-	(0.0, [0.202, 0.202, 0.202], [0.096, 0.096, 0.096]),
-	(4.5, [0.193, 0.155, 0.139], [0.267, 0.261, 0.272]),
-	(5.5, [0.327, 0.258, 0.143], [0.414, 0.313, 0.294]),
-	(6.0, [0.334, 0.273, 0.137], [0.336, 0.221, 0.302]),
-	(6.25, [0.649, 0.624, 0.549], [0.649, 0.598, 0.647]),
-	(6.375, [0.830, 0.816, 0.774], [0.830, 0.802, 0.829]),
-	(6.5, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
-	(17.5, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
-	(17.625, [0.879, 0.830, 0.786], [0.851, 0.830, 0.802]),
-	(17.75, [0.751, 0.649, 0.571], [0.700, 0.649, 0.598]),
-	(17.875, [0.627, 0.473, 0.358], [0.547, 0.473, 0.398]),
-	(18.0, [0.590, 0.328, 0.190], [0.393, 0.354, 0.212]),
-	(18.3, [0.161, 0.143, 0.125], [0.325, 0.213, 0.304]),
-	(23.0, [0.241, 0.212, 0.205], [0.152, 0.171, 0.200]),
-	(24.0, [0.202, 0.202, 0.202], [0.096, 0.096, 0.096]),
+	(20.0, [0.129, 0.129, 0.129], [0.3, 0.2, 0.3]),
+	(21.0, [0.147, 0.147, 0.147], [0.2, 0.2, 0.2]),
+	(24.0, [0.2, 0.2, 0.2], [0.1, 0.1, 0.1]),
 ];
 
 /// How much of the night's sky, drawn and as light, is the sky's light itself, by ClockTime: all of
@@ -827,30 +791,20 @@ const NIGHT_SKY_SHARE: [(f32, f32); 6] = [(3.25, 1.0), (3.5, 0.9), (4.0, 0.0), (
 /// moon's does (light-night-sky2: the sky's light on a white wall at midnight 0.10-0.18 of itself at
 /// 0.5, the scale and the square together; the sky drawn 1-2 of 255 where it shows 3-9); None by day.
 pub fn sky_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
-	tint_in(&SKY_TINT, clock_time, diffuse_scale)
-}
-
-/// [`sky_tint`] for the sky's light on surfaces and what distant ones fade into ([`SURFACE_TINT`]); what they mirror follows
-/// the sky drawn ([`CubeImage::mirrored`]).
-pub fn surface_tint(clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
-	tint_in(&SURFACE_TINT, clock_time, diffuse_scale)
-}
-
-fn tint_in(rows: &[(f32, [f32; 3], [f32; 3])], clock_time: f32, diffuse_scale: f32) -> Option<(Vec3, Vec3)> {
 	let clock = clock_time.rem_euclid(24.0);
 	if (6.5..=17.5).contains(&clock) {
 		return None;
 	}
 	let share = if (3.25..20.75).contains(&clock) { table(&NIGHT_SKY_SHARE, clock) } else { 1.0 };
 	let scale = (1.0 - share * (1.0 - diffuse_scale.clamp(0.0, 1.0).powi(2))).sqrt();
-	let (above, below) = tint_rows(rows, clock);
+	let (above, below) = tint_rows(clock);
 	Some((above * scale, below * scale))
 }
 
-/// The tint above and below the horizon at an hour from 0 to 24, on straight lines between the rows.
-fn tint_rows(rows: &[(f32, [f32; 3], [f32; 3])], clock: f32) -> (Vec3, Vec3) {
-	let next = rows.iter().position(|row| row.0 >= clock).unwrap_or(rows.len() - 1).max(1);
-	let ((c0, a0, b0), (c1, a1, b1)) = (rows[next - 1], rows[next]);
+/// [`SKY_TINT`] above and below the horizon at an hour from 0 to 24.
+fn tint_rows(clock: f32) -> (Vec3, Vec3) {
+	let next = SKY_TINT.iter().position(|row| row.0 >= clock).unwrap_or(SKY_TINT.len() - 1).max(1);
+	let ((c0, a0, b0), (c1, a1, b1)) = (SKY_TINT[next - 1], SKY_TINT[next]);
 	let t = ((clock - c0) / (c1 - c0)).clamp(0.0, 1.0);
 	(Vec3::from(a0).lerp(Vec3::from(a1), t), Vec3::from(b0).lerp(Vec3::from(b1), t))
 }

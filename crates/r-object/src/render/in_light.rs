@@ -196,9 +196,9 @@ pub struct SkyFaceImages {
 }
 
 #[doc(hidden)]
-pub type EnvCacheKey = (String, String, Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>, Option<crate::scene::environment::Atmosphere>, (Vec3, Vec3), Vec3);
+pub type EnvCacheKey = (String, String, Option<(Vec3, Vec3)>, Option<crate::scene::environment::Atmosphere>, (Vec3, Vec3), Vec3);
 
-/// Computes `(sky_key, env_key, tint, surface_tint, atmosphere, glare_light, glare_tint)` identically for both
+/// Computes `(sky_key, env_key, tint, atmosphere, glare_light, glare_tint)` identically for both
 /// live [`Renderer::environment`] lookups and zero-VRAM [`prewarm::CpuPrewarm`].
 #[doc(hidden)]
 pub fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6]) -> EnvCacheKey {
@@ -215,15 +215,14 @@ pub fn environment_cache_key(scene: &Scene, sky_snaps: &[Option<(std::path::Path
 		format!("{:.4}|{:.4?}|{:.4?}|{:.4}|{glare:?}", atmosphere.haze, atmosphere.color, atmosphere.decay, atmosphere.glare)
 	});
 	let tint = environment::sky_tint(lighting.clock_time, lighting.environment_diffuse_scale);
-	let surface_tint = environment::surface_tint(lighting.clock_time, lighting.environment_diffuse_scale);
-	let tint_key = tint.zip(surface_tint).map(|tints| format!("{tints:.4?}"));
+	let tint_key = tint.map(|tint| format!("{tint:.4?}"));
 	let skybox: [String; 6] = std::array::from_fn(|index| match &sky_snaps[index] {
 		Some((_, snap)) => snap.stamp.stamp_uri(&sky.skybox[index]),
 		None => content_key(&sky.skybox[index]),
 	});
 	let sky_key = format!("{skybox:?}|{:?}", sky.skybox_orientation);
 	let key = format!("{sky_key}|{atmosphere_key:?}|{tint_key:?}");
-	(sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint)
+	(sky_key, key, tint, atmosphere, glare_light, glare_tint)
 }
 
 /// Decodes one skybox image on CPU into radiance, sky-light level, and optional BC1 blocks.
