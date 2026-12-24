@@ -16,9 +16,10 @@ in Materials (2022) and 56 in Materials (pre-2022). No other scene's verdict, re
   the scenes and written down before r-object's pictures were scored. In the other 96 scenes 96.2 % of Roblox's own pictures pass.
 - **It can fail.** 1,246 of 1,265 pictures with a flat, turned, wrongly sized or shifted texture are marked as different. The other 19 are on the
   red balls of Sand and Glacier, whose texture is too faint, so a match doesn't count there.
-- **Results.** All 163 differ. In 150 the pattern doesn't fit Roblox's texture in any of the places Roblox uses. In 61 of those the place is all that is wrong
-  with the pattern: r-object picks it by a rule of its own. In 54 a part is too bright or too dark, and in 139 the picture round the textured parts is
-  off as well. Six would match with the place alone put right: Concrete, Ice, Rock, Sand, Slate and Wood, each with its -night-pointlight.
+- **Results.** All 163 differ. In 150 the pattern doesn't fit Roblox's texture in any of the places Roblox uses. In at least 85 of those the place is all that
+  is wrong with the pattern: r-object picks it by a rule of its own. In 54 a part is too bright or too dark, and in 139 the picture round the textured
+  parts is off as well. Nine would match with the place alone put right: Cobblestone, Concrete, Granite, Ice, Marble, Rock, Sand, Slate and Wood, each with
+  its -night-pointlight.
 - **Night skies.** Stars aren't looked for on textured parts any more, where bright flecks had passed for some. materials-legacy/colored-black and
   materials-legacy/fuzz-05 are daylight scenes and leave the list, which holds 421 scenes now. 19 of the 163 are night scenes and differ there too. The 68 matches are the
   same.
