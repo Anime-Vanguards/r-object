@@ -92,7 +92,7 @@ fn look(eye: Vec3, target: Vec3) -> ViewRequest {
 }
 
 /// A row of parts the lean shader draws (Plastic and SmoothPlastic, 2022 materials, metal, Neon) on a floor, under the sun
-/// and fog, drawn both ways: the lean path's approximations (material maps' mips, the sky's top level, the bloom's 2x2
+/// and fog, drawn both ways: the lean path's approximations (the sky's top level, the bloom's 2x2
 /// taps, the occlusion at one sample) keep 97 % of the pixels within 2 levels and all within 8 (2026-12-20, an RTX 5080): bounded at 95 % and 99.8 %.
 #[test]
 fn the_lean_shaders_draw_close_to_the_full_ones() {
@@ -114,10 +114,11 @@ fn the_lean_shaders_draw_close_to_the_full_ones() {
 	assert!(within_2 >= 0.95 && within_8 >= 0.998, "within 2/255: {within_2:.4}, within 8/255: {within_8:.4}");
 }
 
-/// A block whose MaterialVariant has an opaque ColorMap of grey noise, lit by the sun alone, is as bright both ways. (The lean shader draws a variant's map so; a built-in material's is a TintMask and goes to the full one, so the
-/// row above holds nothing about them.)
+/// A block whose MaterialVariant has an opaque ColorMap of grey noise, lit by the sun alone, draws the same both ways but for
+/// rounding: as bright, its grain as sharp. (The lean shader draws a variant's map so; a built-in material's is a TintMask and
+/// goes to the full one, so the row above holds nothing about them.)
 #[test]
-fn a_variant_in_the_sun_is_as_bright_both_ways() {
+fn a_variant_in_the_sun_draws_the_same_both_ways() {
 	let bench = Bench::new("variant");
 	let uri = "rbxassetid://7070720";
 	let mut seed = 1u32;
@@ -174,6 +175,8 @@ fn a_variant_in_the_sun_is_as_bright_both_ways() {
 	let (full_mean, lean_mean) = (mean(&|pair| pair.0[1]), mean(&|pair| pair.1[1]));
 	assert!(lit.len() > 4000 && full_mean > 80.0, "the block is in the sun: {} pixels, mean {full_mean:.2}", lit.len());
 	assert!((full_mean - lean_mean).abs() < 0.2, "the means: {full_mean:.2} the full way, {lean_mean:.2} the lean");
+	let within_1 = share_within(&full, &lean, 1);
+	assert!(within_1 >= 0.99, "within 1/255: {within_1:.4}");
 }
 
 /// What the lean shader leaves to the full one draws as the full path draws it: studded Plastic (its surface types) and a

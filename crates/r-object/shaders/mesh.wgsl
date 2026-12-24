@@ -1674,8 +1674,8 @@ fn fs_opaque(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
 // fs_opaque for the mobile path (render::mobile_fast_from_env; Mali-G71 spills registers on the full shader): the
 // draws render::is_simple_opaque lets through, in views render::lean_opaque_view lets through (no local lights,
 // Atmosphere or ViewportFrame; every part at the high quality, per pixel). Anything else draws with fs_opaque, so
-// this reads no surface atlas, TintMask or Neon map. Material maps go through mat_sample_grad, an approximation of the
-// measured Studio mip blend fs_opaque applies; render::mobile_tests bounds the difference.
+// this reads no surface atlas, TintMask or Neon map. Material maps are read as fs_opaque reads them (smooth_mips);
+// render::mobile_tests bounds the difference.
 @fragment
 fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	let instance = instances[input.instance];
@@ -1711,10 +1711,8 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 		let mf = material_frame(input, instance);
 		let tiles = mf.studs / max(instance.size.w, 1e-3);
 		let uv = select(input.uv, tiles + instance.tiling.xy, (flags & TEX_MATERIAL) != 0u);
-		let dx = dpdx(uv);
-		let dy = dpdy(uv);
 		if ((flags & TEX_COLOR) != 0u) {
-			let raw = mat_sample_grad(input.instance, MAT_COLOR, uv, dx, dy);
+			let raw = smooth_mips(input.instance, MAT_COLOR, uv);
 			var tex = raw.rgb * raw.rgb * TEXTURE_ALBEDO_SCALE;
 			if ((flags & TEX_SRGB) != 0u) {
 				tex = srgb_to_linear(raw.rgb) * MAP_ALBEDO_SCALE;
@@ -1722,13 +1720,13 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 			base *= tex;
 		}
 		if ((flags & TEX_ROUGHNESS) != 0u) {
-			roughness = clamp(mat_sample_grad(input.instance, MAT_ROUGHNESS, uv, dx, dy).r, 0.0, 1.0);
+			roughness = clamp(smooth_mips(input.instance, MAT_ROUGHNESS, uv).r, 0.0, 1.0);
 		}
 		if ((flags & TEX_METALNESS) != 0u) {
-			metalness = mat_sample_grad(input.instance, MAT_METALNESS, uv, dx, dy).r;
+			metalness = smooth_mips(input.instance, MAT_METALNESS, uv).r;
 		}
 		if ((flags & TEX_NORMAL) != 0u) {
-			let ns = mat_sample_grad(input.instance, MAT_NORMAL, uv, dx, dy);
+			let ns = smooth_mips(input.instance, MAT_NORMAL, uv);
 			var nv = ns.xyz * NORMAL_RANGE - 1.0;
 			if ((flags & (TEX_NORMAL_DXT5NM | TEX_NORMAL_RG)) != 0u) {
 				let xy = select(ns.rg, vec2<f32>(ns.a, ns.g), (flags & TEX_NORMAL_DXT5NM) != 0u) * NORMAL_RANGE - 1.0;
