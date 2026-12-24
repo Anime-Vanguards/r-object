@@ -921,7 +921,13 @@ pub fn cone(sides: u32) -> CpuMesh {
 	builder.finish()
 }
 
-/// Gives vertices without a usable normal the area-weighted normal of their faces.
+/// The way a Roblox client's vertex points where its normal is zero, in the mesh's own axes: along -X, -Y and -Z in equal parts, scaled and turned
+/// with the part as any normal. A recording's triangles (zero_normal_tests; Studio 0.751) are lit so to 2 levels, those of two faces back to back
+/// on the same vertices and those of one face with a normal of zero set by hand; their faces' normals and straight up are up to 142 levels off.
+#[doc(hidden)]
+pub const NO_NORMAL: Vec3 = Vec3::splat(-0.577_350_26);
+
+/// Gives vertices without a normal, where the file brings none or a broken one, the area-weighted normal of their faces.
 fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
 	let broken: Vec<bool> = vertices.iter().map(|vertex| !(Vec3::from(vertex.normal).length_squared() > 1e-8)).collect();
 	if !broken.iter().any(|&broken| broken) {
@@ -940,7 +946,7 @@ fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
 	}
 	for (index, vertex) in vertices.iter_mut().enumerate() {
 		if broken[index] {
-			vertex.normal = sums[index].normalize_or(Vec3::Y).into();
+			vertex.normal = sums[index].normalize_or(NO_NORMAL).into();
 		}
 	}
 }
@@ -994,9 +1000,9 @@ pub fn stored_normal(normal: [f32; 3]) -> [f32; 3] {
 	normal.map(|component| (component * 127.0).round().clamp(-127.0, 127.0) / 127.0)
 }
 
-/// Converts a decoded mesh asset: UVs to a top-left origin (1.x meshes store them bottom-up), zero
-/// normals replaced by the adjacent faces' normal, normals as a client stores them, tangents generated when
-/// the file's are unusable.
+/// Converts a decoded mesh asset: UVs to a top-left origin (1.x meshes store them bottom-up), normals of zero
+/// as a client draws them ([`NO_NORMAL`]) and missing ones from the faces, normals as a client stores them,
+/// tangents generated when the file's are unusable.
 pub fn from_mesh(mesh: &r_object_mesh::Mesh) -> CpuMesh {
 	let count = mesh.vertex_count();
 	let flip_v = mesh.uv_v_flipped();
@@ -1008,7 +1014,10 @@ pub fn from_mesh(mesh: &r_object_mesh::Mesh) -> CpuMesh {
 		}
 		vertices.push(Vertex {
 			position: mesh.positions[index],
-			normal: mesh.normals.get(index).copied().unwrap_or([0.0; 3]),
+			normal: match mesh.normals.get(index) {
+				Some([0.0, 0.0, 0.0]) => NO_NORMAL.to_array(),
+				normal => normal.copied().unwrap_or([0.0; 3]),
+			},
 			uv,
 			tangent: mesh.tangents.get(index).copied().unwrap_or([0.0; 4]),
 			color: mesh.colors.get(index).copied().unwrap_or([255; 4]),

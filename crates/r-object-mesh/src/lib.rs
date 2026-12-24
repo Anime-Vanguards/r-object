@@ -61,7 +61,7 @@ pub struct Mesh {
 	/// Object-space positions, in studs, as the file stores them (version 1.00 halved, see notes).
 	/// Union meshes are centred on the union's origin; scale them by `Size / InitialSize`.
 	pub positions: Vec<[f32; 3]>,
-	/// Unit normals (normalised on decode); zero-length where the file's normal is degenerate.
+	/// Unit normals (normalised on decode); zero-length where the file's normal is degenerate, none in a union's file without any.
 	pub normals: Vec<[f32; 3]>,
 	/// Texture coordinates as stored in the file (no flipping applied). Top-left origin except for
 	/// version 1.x meshes, see [`Mesh::uv_v_flipped`].

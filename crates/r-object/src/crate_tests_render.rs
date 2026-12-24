@@ -251,6 +251,8 @@ pub mod render {
     }
     #[cfg(test)]
     mod texture_alpha_tests;
+    #[cfg(test)]
+    mod zero_normal_tests;
     pub mod texture_files {
         #[cfg(test)]
         pub use r_object_effects::render::texture_files::*;

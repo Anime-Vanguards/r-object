@@ -163,11 +163,7 @@ fn decode_v5(body: &[u8]) -> Result<Mesh, MeshError> {
 
 	let mesh = Mesh {
 		positions: positions.chunks_exact(12).map(|value| le_vec3(value, 0)).collect(),
-		normals: if normal_count == 0 {
-			vec![[0.0; 3]; vertex_count]
-		} else {
-			normals.chunks_exact(6).map(quantized_unit).collect()
-		},
+		normals: normals.chunks_exact(6).map(quantized_unit).collect(),
 		colors: colors.chunks_exact(4).map(|color| [color[0], color[1], color[2], color[3]]).collect(),
 		normal_ids: normal_ids.to_vec(),
 		uvs: uvs.chunks_exact(8).map(|uv| [le_f32(uv, 0), le_f32(uv, 4)]).collect(),

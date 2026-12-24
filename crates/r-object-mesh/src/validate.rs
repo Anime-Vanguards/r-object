@@ -167,7 +167,7 @@ pub fn check(mesh: &Mesh) -> Vec<Issue> {
 	let vertex_count = mesh.positions.len();
 
 	for (name, len, optional) in [
-		("normals", mesh.normals.len(), false),
+		("normals", mesh.normals.len(), true),
 		("uvs", mesh.uvs.len(), true),
 		("tangents", mesh.tangents.len(), true),
 		("colors", mesh.colors.len(), true),

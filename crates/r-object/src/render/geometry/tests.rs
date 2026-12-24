@@ -155,6 +155,22 @@
 		assert_eq!((drawn.vertices[0].normal, drawn.vertices[1].normal), ([76.0 / 127.0, -102.0 / 127.0, 0.0], [0.0, 0.0, -1.0]));
 	}
 
+	/// A vertex the file gives a normal of zero points against all three axes, one the file gives none takes its faces'.
+	#[test]
+	fn a_normal_of_zero_is_not_a_missing_one() {
+		let mut mesh = r_object_mesh::decode_mesh(&crate::render::vertex_colour_tests::quad_mesh([255; 4])).expect("a mesh");
+		// (its front alone: the back lies on the same vertices, and the two cancel)
+		mesh.indices.truncate(6);
+		mesh.lods.clear();
+		let faces = from_mesh(&mesh).vertices[0].normal;
+		mesh.normals.fill([0.0; 3]);
+		let drawn = from_mesh(&mesh);
+		assert!(drawn.vertices.iter().all(|vertex| vertex.normal == stored_normal(NO_NORMAL.to_array())), "{:?}", drawn.vertices[0].normal);
+		mesh.normals.clear();
+		let drawn = from_mesh(&mesh);
+		assert!(drawn.vertices.iter().all(|vertex| Vec3::from(vertex.normal).dot(faces.into()).abs() > 0.99), "{:?}, {faces:?}", drawn.vertices[0].normal);
+	}
+
 	/// Every triangle vertex of a clustered mesh lies inside at least one cluster box ([`CpuMesh::shadow_clusters`]),
 	/// tiny meshes return no clusters, and non-finite vertices fall back to empty.
 	#[test]
