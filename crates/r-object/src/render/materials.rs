@@ -337,7 +337,10 @@ pub struct BuiltInTextures {
 	/// std 0.0, and its sun-lit one is a white albedo's, while the pack's normal map matches), the
 	/// part colour at [`color_level`].
 	pub skip_color: bool,
-	/// How strongly the pack's normal map tilts the surface (1: as stored), from `normal_falloff`'s view depth on.
+	/// How strongly the pack's normal map tilts the surface (1: as stored), from `normal_falloff`'s view depth on. Foil's is as stored in
+	/// both generations: on 40 scenes of the scene board with 2022 Foil, from 5 to 600 studs away (studio-automation sim-53d9d2c, Roblox
+	/// 0.751) every picture comes nearer Roblox's so, and the contrast of its fine detail on blocks and floors is 0.93 to 1.13 of Roblox's, where
+	/// twice the relief, and more up close, a fit on an earlier Studio, gave 1.06 to 1.59, and a red ball too much blue (48 of 255 for 29.5; 31.5 so).
 	pub normal_strength: f32,
 	/// (view depth in studs, power): nearer than that depth the strength grows as (depth / it) to the power (a
 	/// negative one; 0: the same strength at every depth).
@@ -351,15 +354,6 @@ pub struct BuiltInTextures {
 	pub lobe: (f32, f32),
 }
 
-/// Foil's crumples tilt about twice as far as its normal map says, and more up close:
-/// 2.0 from 40 studs of view depth on, nearer (depth / 40)^-0.15 times that (2.66 at 6 studs, 2.40 at 12, 2.16 at
-/// 24). material-zoom's sun-lit slab (straight down from 6 to 96 studs) against Studio's, per band of the high-pass
-/// (1.5-4 / 4-12 px): at a constant 2.0 1.27 / 1.37 at 6 studs, 1.21 / 1.24 at 12, 1.11 / 1.05 at 24, 0.95 / 0.85 at
-/// 48, 0.97 / 1.05 at 96 (rms log 0.157); with the falloff 0.98 / 1.06, 1.04 / 1.06, 1.04 / 0.98, 0.95 / 0.85, 0.97 /
-/// 1.05 (0.063). A falloff past 40 studs flattens 96 (1.20-1.34 x at (12, -0.15)). The swatch (59 studs), surfaces
-/// (40) and metal-diffuse (200) keep 2.0. DiamondPlate's matches at 1 (0.99-1.07 from 6 to 48 studs).
-const FOIL_NORMAL_STRENGTH: f32 = 2.0;
-const FOIL_NORMAL_FALLOFF: (f32, f32) = (40.0, -0.15);
 
 /// 2022 Glass barely shows its normal map: the sun-lit swatch's high-pass is 5.0 x Studio's at 1,
 /// 1.10 at 0.1, 1.01 at 0.05 and 0.93 without (its colour map's own contrast); within 2 of 255 22 /
@@ -379,7 +373,7 @@ const GLASS_PRE2022_NORMAL_STRENGTH: f32 = 0.1;
 /// every 40 (its tile 10), where r-object repeated every 8 and 10 and showed 1.2-21 x less relief in the wider bands of the
 /// high-pass. Fitted on r-object's renders against the client's, every band (finest, 1.5-4, 4-12, 12-40 px) at every depth:
 /// 2022 Foil over 340 studs (rms log of client / r-object 1.16 -> 0.14 over 13 views; 320 / 360 studs 0.16 / 0.15), pre-2022
-/// Foil over 300 (1.01 -> 0.017; 280 / 320 studs 0.041 / 0.049). The near law stays (`FOIL_NORMAL_FALLOFF`); a later
+/// Foil over 300 (1.01 -> 0.017; 280 / 320 studs 0.041 / 0.049). The relief is as stored in both ([`BuiltInTextures::normal_strength`]); a later
 /// start, a finer level for the far tiles or its own strength fitted no better.
 const FOIL_FAR: FarTiling = FarTiling { scale: 0.25, depth: 340.0 };
 const FOIL_PRE2022_FAR: FarTiling = FarTiling { scale: 0.25, depth: 300.0 };
@@ -692,11 +686,11 @@ pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTexture
 				maps: if material == 1072 { [None, textures.maps[1], None, None] } else { textures.maps },
 				tint_mask: material != 1568,
 				normal_strength: match material {
-					1072 => tune_foil_normal().map_or(FOIL_NORMAL_STRENGTH, |(strength, _)| strength),
+					1072 => tune_foil_normal().map_or(1.0, |(strength, _)| strength),
 					1568 => GLASS_NORMAL_STRENGTH,
 					_ => 1.0,
 				},
-				normal_falloff: if material == 1072 { tune_foil_normal().map_or(FOIL_NORMAL_FALLOFF, |(_, falloff)| falloff) } else { (1.0, 0.0) },
+				normal_falloff: if material == 1072 { tune_foil_normal().map_or((1.0, 0.0), |(_, falloff)| falloff) } else { (1.0, 0.0) },
 				lobe: if material == 1072 { foil_lobe() } else { (0.0, 0.0) },
 				normal_far: (material == 1072).then_some(FOIL_FAR),
 				far: FAR_2022.iter().find(|(value, _)| *value == material).map(|&(_, far)| far),
@@ -851,15 +845,12 @@ mod tests {
 		assert_eq!((strength(1568), strength(1072), strength(1056)), (0.1, 1.0, 1.0));
 	}
 
-	/// 2022 Foil's relief grows nearer the camera (material-zoom); pre-2022 Foil's and every other material's keep their
-	/// strength at every depth.
+	/// Foil's relief is its normal map's, as stored and at every depth, in both generations ([`BuiltInTextures::normal_strength`]).
 	#[test]
-	fn foil_relief_grows_up_close() {
-		let falloff = |material, generation| built_in_textures(material, generation).unwrap().normal_falloff;
-		assert_eq!(falloff(1072, true), (40.0, -0.15));
-		assert_eq!(falloff(1072, false).1, 0.0);
-		for material in [1056, 848, 800] {
-			assert_eq!(falloff(material, true).1, 0.0);
+	fn foils_relief_is_as_stored() {
+		for generation in [true, false] {
+			let foil = built_in_textures(1072, generation).unwrap();
+			assert_eq!((foil.normal_strength, foil.normal_falloff.1), (1.0, 0.0));
 		}
 	}
 
