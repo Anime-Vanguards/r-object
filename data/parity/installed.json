@@ -3,14 +3,14 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-camera": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -28,43 +28,43 @@
 				"camera camera fieldofview 20": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 0.688
 					}
 				},
 				"camera camera fieldofview 70": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1
 					}
 				},
 				"camera camera fieldofview 120": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.5
+						"largest_difference": 1
 					}
 				},
 				"camera fieldofviewmode vertical": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 1
 					}
 				},
 				"camera fieldofviewmode diagonal": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1
 					}
 				},
 				"camera fieldofviewmode maxaxis": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1
 					}
 				},
 				"camera a part inside camera nearplanez": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 1
 					}
 				},
 				"a point light far from the cameras focus still lights": {
@@ -75,15 +75,40 @@
 				}
 			}
 		},
-		"documented-lighting": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+		"documented-effects": {
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
+				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
+				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
+				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
+				"fixtures/recorded": "5c9d58fad11fb1a5a3f7359cef9eb107d8ea19fe33e162226ff0bd8531278599",
+				"tools/board/places": "5796feebb1d015f5966822abd6769d3cc5b38d307eb57bfe9e057d474f5683f2",
+				"tools/parity-page/probes.json": "f6c490e2a534dbd69993fb285313434de7dde5b9d1252e20c05f2b080ca4cb57"
+			},
+			"cases": {
+				"fire smoke sparkles forcefield visible true": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1
+					}
+				}
+			}
+		},
+		"documented-lighting": {
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
+			"pins": {},
+			"studio": "0.751.0.7511587",
+			"date": "2026-12-24",
+			"sources": {
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -101,7 +126,7 @@
 				"prioritize lighting quality draws as recorded at levels 1 and 17": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.625
 					}
 				},
 				"recorded lighting fogstart 20": {
@@ -125,26 +150,26 @@
 				"recorded lighting environmentdiffusescale 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1
 					}
 				},
 				"recorded lighting environmentspecularscale 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.125
 					}
 				}
 			}
 		},
 		"documented-materials": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -156,13 +181,13 @@
 				"materials realistic 2022 material plastic lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.875
+						"largest_difference": 0.812
 					}
 				},
 				"materials realistic 2022 material smoothplastic lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1.688
 					}
 				},
 				"materials realistic 2022 material neon lightingstyle realistic 2022 materials": {
@@ -174,13 +199,13 @@
 				"materials realistic 2022 material woodplanks lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.5
+						"largest_difference": 1.438
 					}
 				},
 				"materials realistic 2022 material salt lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.791
+						"largest_difference": 1.124
 					}
 				},
 				"materials realistic 2022 material forcefield lightingstyle realistic 2022 materials": {
@@ -192,37 +217,37 @@
 				"materials realistic 2022 material cardboard lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.625
+						"largest_difference": 0.812
 					}
 				},
 				"materials realistic 2022 material carpet lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1
 					}
 				},
 				"materials realistic 2022 material roofshingles lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 1.188
 					}
 				},
 				"materials realistic 2022 material leather lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.312
+						"largest_difference": 1.5
 					}
 				},
 				"materials realistic 2022 material plaster lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 0.812
 					}
 				},
 				"materials realistic 2022 material rubber lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.25
 					}
 				},
 				"materials realistic pre 2022 material plastic lightingstyle realistic pre 2022 materials": {
@@ -234,7 +259,7 @@
 				"materials realistic pre 2022 material smoothplastic lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1.688
 					}
 				},
 				"materials realistic pre 2022 material neon lightingstyle realistic pre 2022 materials": {
@@ -246,7 +271,7 @@
 				"materials realistic pre 2022 material ice lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.919
+						"largest_difference": 1.186
 					}
 				},
 				"materials realistic pre 2022 material forcefield lightingstyle realistic pre 2022 materials": {
@@ -258,49 +283,49 @@
 				"materials realistic pre 2022 material cardboard lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.625
+						"largest_difference": 0.812
 					}
 				},
 				"materials realistic pre 2022 material carpet lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1.062
 					}
 				},
 				"materials realistic pre 2022 material roofshingles lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 1.188
 					}
 				},
 				"materials realistic pre 2022 material leather lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.312
+						"largest_difference": 1.5
 					}
 				},
 				"materials realistic pre 2022 material plaster lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 0.812
 					}
 				},
 				"materials realistic pre 2022 material rubber lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.25
 					}
 				},
 				"materials soft 2022 material plastic lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.562
+						"largest_difference": 0.812
 					}
 				},
 				"materials soft 2022 material smoothplastic lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.375
 					}
 				},
 				"materials soft 2022 material neon lightingstyle soft 2022 materials": {
@@ -312,61 +337,67 @@
 				"materials soft 2022 material woodplanks lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.5
+						"largest_difference": 1.438
 					}
 				},
 				"materials soft 2022 material salt lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.786
+						"largest_difference": 1.12
+					}
+				},
+				"materials soft 2022 material forcefield lightingstyle soft 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.75
 					}
 				},
 				"materials soft 2022 material cardboard lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.625
+						"largest_difference": 0.688
 					}
 				},
 				"materials soft 2022 material carpet lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 0.938
 					}
 				},
 				"materials soft 2022 material roofshingles lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1.188
 					}
 				},
 				"materials soft 2022 material leather lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1.375
 					}
 				},
 				"materials soft 2022 material plaster lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 0.812
 					}
 				},
 				"materials soft 2022 material rubber lightingstyle soft 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.25
 					}
 				},
 				"materials soft pre 2022 material plastic lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.062
 					}
 				},
 				"materials soft pre 2022 material smoothplastic lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.375
 					}
 				},
 				"materials soft pre 2022 material neon lightingstyle soft pre 2022 materials": {
@@ -378,104 +409,164 @@
 				"materials soft pre 2022 material ice lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.952
+						"largest_difference": 1.219
+					}
+				},
+				"materials soft pre 2022 material forcefield lightingstyle soft pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.75
 					}
 				},
 				"materials soft pre 2022 material cardboard lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.625
+						"largest_difference": 0.688
 					}
 				},
 				"materials soft pre 2022 material carpet lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 0.938
 					}
 				},
 				"materials soft pre 2022 material roofshingles lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1.188
 					}
 				},
 				"materials soft pre 2022 material leather lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1.375
 					}
 				},
 				"materials soft pre 2022 material plaster lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 0.812
 					}
 				},
 				"materials soft pre 2022 material rubber lightingstyle soft pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.25
 					}
 				},
 				"materials realistic 2022 large 5 material wood lightingstyle realistic 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.496
+						"largest_difference": 1.513
+					}
+				},
+				"materials realistic pre 2022 large 2 material granite lightingstyle realistic pre 2022 materials": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.756
 					}
 				},
 				"materials realistic pre 2022 large 4 material slate lightingstyle realistic pre 2022 materials": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.403
+						"largest_difference": 1.575
 					}
 				},
 				"material variants materialvariant on plastic materialpattern organic studspertile 10": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.75
+						"largest_difference": 1.938
+					}
+				},
+				"material variants materialvariant on wood materialpattern organic studspertile 10": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.562
+					}
+				},
+				"material variants materialvariant on slate materialpattern regular studspertile 1": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.5
 					}
 				},
 				"material variants materialvariant on metal materialpattern regular studspertile 10": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.688
+						"largest_difference": 1.438
+					}
+				},
+				"material variants materialvariant on metal materialpattern organic studspertile 10": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"newer materials 2022 cardboard": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"newer materials 2022 carpet": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"newer materials 2022 clayrooftiles": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.938
 					}
 				},
 				"newer materials 2022 plaster": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.812
+						"largest_difference": 1.688
 					}
 				},
 				"newer materials 2022 roofshingles": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.75
+					}
+				},
+				"newer materials pre 2022 cardboard": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 2
+					}
+				},
+				"newer materials pre 2022 clayrooftiles": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.938
 					}
 				},
 				"newer materials pre 2022 plaster": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.875
+						"largest_difference": 1.688
 					}
 				},
 				"newer materials pre 2022 roofshingles": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.75
 					}
 				}
 			}
 		},
 		"documented-meshes": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -487,7 +578,7 @@
 				"empty meshes filemesh without a meshid": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.688
+						"largest_difference": 0.562
 					}
 				},
 				"empty meshes specialmesh of meshtype filemesh without a meshid": {
@@ -499,37 +590,37 @@
 				"empty meshes partoperation renderfidelity set to performance": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 0.688
 					}
 				},
 				"special mesh meshtype head": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 0.812
 					}
 				},
 				"special mesh meshtype torso": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.562
 					}
 				},
 				"special mesh meshtype wedge": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.062
 					}
 				},
 				"special mesh meshtype sphere": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.875
+						"largest_difference": 0.625
 					}
 				},
 				"special mesh meshtype cylinder": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 1.062
 					}
 				},
 				"special mesh meshtype brick": {
@@ -541,25 +632,25 @@
 				"special mesh meshtype prism": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.75
+						"largest_difference": 0.812
 					}
 				},
 				"special mesh meshtype pyramid": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.75
+						"largest_difference": 0.5
 					}
 				},
 				"special mesh meshtype parallelramp": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 1.188
 					}
 				},
 				"special mesh meshtype rightangleramp": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 0.438
 					}
 				},
 				"special mesh meshtype cornerwedge": {
@@ -571,25 +662,31 @@
 				"special mesh datamodelmesh scale 0 5 2 1": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 0.375
 					}
 				},
 				"special mesh datamodelmesh offset 0 1 0": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.75
+					}
+				},
+				"special mesh datamodelmesh vertexcolor 1 0 0": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.625
 					}
 				},
 				"special mesh blockmesh scale 1 0 5 1": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.875
 					}
 				},
 				"special mesh cylindermesh": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.125
+						"largest_difference": 1
 					}
 				},
 				"unions unionoperation usepartcolor false": {
@@ -601,25 +698,25 @@
 				"unions unionoperation usepartcolor true": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.312
 					}
 				},
 				"unions subtract smoothingangle 0": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1
 					}
 				},
 				"unions subtract smoothingangle 45": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.938
 					}
 				},
 				"unions intersectoperation renderfidelity precise": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.812
+						"largest_difference": 1.438
 					}
 				},
 				"unions negateoperation in edit mode": {
@@ -643,14 +740,14 @@
 			}
 		},
 		"documented-parts": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -671,16 +768,22 @@
 						"largest_difference": 1
 					}
 				},
+				"part shapes trusspart style nosupports": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.5
+					}
+				},
 				"part edges basepart size at its 0 001 minimum": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.562
+						"largest_difference": 0.688
 					}
 				},
 				"part edges basepart size 0 05 thin plate": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.75
+						"largest_difference": 1.375
 					}
 				},
 				"part edges coplanar plates of two colours": {
@@ -692,13 +795,13 @@
 				"part edges basepart cframe turned 45 degrees on every axis": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.812
+						"largest_difference": 1.75
 					}
 				},
 				"part edges basepart castshadow false": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.438
 					}
 				},
 				"part edges basepart castshadow true": {
@@ -710,25 +813,25 @@
 				"part edges basepart transparency 1 casts no shadow": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.812
+						"largest_difference": 1.938
 					}
 				},
 				"part edges basepart color outside 0 1 color3 new 2 0 5 minus 1": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.312
+						"largest_difference": 2
 					}
 				},
 				"part shapes parttype block at 4x4x4": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.812
+						"largest_difference": 1
 					}
 				},
 				"part shapes parttype block at 2x6x3": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.625
 					}
 				},
 				"part shapes parttype ball at 4x4x4": {
@@ -740,7 +843,7 @@
 				"part shapes parttype ball at 2x6x3": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 0.812
 					}
 				},
 				"part shapes parttype cylinder at 4x4x4": {
@@ -764,25 +867,25 @@
 				"part shapes parttype cornerwedge at 4x4x4": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.562
 					}
 				},
 				"part shapes parttype cornerwedge at 2x6x3": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.875
 					}
 				},
 				"part shapes wedgepart": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.75
 					}
 				},
 				"part shapes cornerwedgepart": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.688
 					}
 				},
 				"shadow receivers a shadow cast upon a part with castshadow true": {
@@ -800,19 +903,19 @@
 				"surface types surfacetype smooth on the top face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.688
+						"largest_difference": 0.938
 					}
 				},
 				"surface types surfacetype glue on the top face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.875
+						"largest_difference": 0.938
 					}
 				},
 				"surface types surfacetype weld on the top face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.875
+						"largest_difference": 2
 					}
 				},
 				"surface types surfacetype studs on the top face": {
@@ -827,28 +930,22 @@
 						"largest_difference": 1
 					}
 				},
-				"surface types surfacetype universal on the top face": {
-					"result": "pass",
-					"numbers": {
-						"largest_difference": 1.812
-					}
-				},
 				"surface types surfacetype hinge on the top face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 0.438
 					}
 				},
 				"surface types surfacetype motor on the top face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.062
 					}
 				},
 				"surface types surfacetype steppingmotor on the top face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.688
 					}
 				},
 				"surface types surfacetype smoothnooutlines on the top face": {
@@ -860,26 +957,26 @@
 				"transparent overlap two crossing slabs at transparency 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.938
 					}
 				},
 				"transparent overlap a slab through a block at transparency 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 0.875
 					}
 				}
 			}
 		},
 		"documented-sky": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -939,34 +1036,40 @@
 				"recorded low sun on a floor": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.125
+						"largest_difference": 0.875
 					}
 				},
 				"recorded atmosphere density 0 3": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 2
 					}
 				},
 				"recorded atmosphere offset 0": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1.375
 					}
 				},
 				"recorded atmosphere offset 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1.375
 					}
 				},
 				"recorded atmosphere offset 1": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.75
+						"largest_difference": 1.312
 					}
 				},
 				"recorded atmosphere haze 0": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.375
+					}
+				},
+				"recorded atmosphere haze 2 5": {
 					"result": "pass",
 					"numbers": {
 						"largest_difference": 1.062
@@ -975,13 +1078,25 @@
 				"recorded atmosphere haze 10": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 2
+						"largest_difference": 1
+					}
+				},
+				"recorded atmosphere glare 0": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
 					}
 				},
 				"recorded atmosphere glare 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.75
+						"largest_difference": 1.25
+					}
+				},
+				"recorded atmosphere glare 10": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 1.125
 					}
 				},
 				"recorded atmosphere color red": {
@@ -1011,14 +1126,14 @@
 			}
 		},
 		"documented-surfaces": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
@@ -1048,13 +1163,7 @@
 				"decals textures normalid back faceinstance face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
-					}
-				},
-				"decals textures normalid left faceinstance face": {
-					"result": "pass",
-					"numbers": {
-						"largest_difference": 1
+						"largest_difference": 0.312
 					}
 				},
 				"decals textures normalid right faceinstance face": {
@@ -1084,56 +1193,81 @@
 				"decals textures texture studspertileu v 4": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.438
+						"largest_difference": 1.562
 					}
 				},
 				"decals textures texture offsetstudsu 0 5": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.062
+						"largest_difference": 1.938
 					}
 				},
 				"texture offsets texture without an offset 4 studs a tile": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.625
+						"largest_difference": 1.688
 					}
 				},
 				"texture offsets texture offsetstudsu 1 of a 4 stud tile": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.875
+						"largest_difference": 2
 					}
 				},
 				"texture offsets texture offsetstudsv 1 of a 4 stud tile": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 1.25
+						"largest_difference": 2
 					}
 				},
 				"recorded an r6 head whose file mesh is tagged no face": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 1.125
 					}
 				},
 				"recorded no face hides a decal of any name and a texture": {
 					"result": "pass",
 					"numbers": {
-						"largest_difference": 0.938
+						"largest_difference": 1.562
+					}
+				}
+			}
+		},
+		"documented-vfx": {
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
+			"pins": {},
+			"studio": "0.751.0.7511587",
+			"date": "2026-12-24",
+			"sources": {
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
+				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
+				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
+				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
+				"fixtures/recorded": "5c9d58fad11fb1a5a3f7359cef9eb107d8ea19fe33e162226ff0bd8531278599",
+				"tools/board/places": "5796feebb1d015f5966822abd6769d3cc5b38d307eb57bfe9e057d474f5683f2",
+				"tools/parity-page/probes.json": "f6c490e2a534dbd69993fb285313434de7dde5b9d1252e20c05f2b080ca4cb57"
+			},
+			"cases": {
+				"clear removes the burst in the recorded picture": {
+					"result": "pass",
+					"numbers": {
+						"largest_difference": 0.812
 					}
 				}
 			}
 		},
 		"documented-world-gui": {
-			"commit": "091d9f932e7b90ea985e6646ecdb42fa9b6e61a0",
+			"commit": "4d660fc312c7274a8bfab13b8ba4d60ebdd5a005",
 			"pins": {},
 			"studio": "0.751.0.7511587",
-			"date": "2026-12-23",
+			"date": "2026-12-24",
 			"sources": {
-				"crates/r-object/src": "87bec3fd5ffd4e9714aab74cca10c2064af5c7b29bb18d90afffacb46f5bcea0",
-				"crates/r-object/shaders": "fbdffc635160366fa63a48a7bd9588f0711c7ba04b678f3e9cb474a3f496e3a6",
-				"crates/r-object/build.rs": "7d807bf7a3eaca5b93e1997db1b4df21920a73ae58eb2b730e870e50deb94c6b",
+				"crates/r-object/src": "b98ea3d3ce2264d54bb07ff5ae5b95c884c0b63258672fb0c0ab9b0c8cae5982",
+				"crates/r-object/shaders": "501e993fe4a6d30482576e41c7cdfaf373439d59e19e894220826f54f24155ab",
+				"crates/r-object/build.rs": "1bfc2444e50bda0ea2515898d6c85485f80a2b7c58a32d5802c2779d7ec8c6bd",
 				"crates/r-object-assets/src": "902e337786daea623150ad04a2283d62728fe8b9ebbb58beec648b0c458afa4d",
 				"crates/r-object-image/src": "d58fa0b0c6cc50a974fd3f53495a427135065df2352d05dede1e28699e8b53d6",
 				"crates/r-object-mesh/src": "12e42d0812db534cdea2fef507e6a1a0e01154858e97decf74642f86eee9760c",
