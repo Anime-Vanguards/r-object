@@ -222,14 +222,60 @@ fn pushed(bench: &Bench, turn: f32, transparency: f32, distance: f32) -> f32 {
 	(white as f32 - half as f32).abs() / (size / 8) as f32
 }
 
-/// Glass shows what lies 4.5 studs past it on the turned ray, so that a pane drawn equally large moves what is behind it by d / (d + 4.5) of a
-/// share from d studs off: 1.36 times as far from 30 studs as from 8. Before, (30 / 8)^0.35 = 1.59 times.
+/// Glass shows what lies 3.4 studs past it on the turned ray, so that a pane drawn equally large moves what is behind it by d / (d + 3.4) of a
+/// share from d studs off: 1.28 times as far from 30 studs as from 8. Before, (30 / 8)^0.35 = 1.59 times.
 #[test]
 fn glass_pushes_what_is_behind_it_farther_from_afar() {
 	let bench = Bench::new("push-depth");
 	let (near, far) = (pushed(&bench, 30.0, 0.5, 8.0), pushed(&bench, 30.0, 0.5, 30.0));
 	assert!((0.2..0.35).contains(&near), "the pane moves the edge from 8 studs: {near} studs");
-	assert!((1.28..1.44).contains(&(far / near)), "from 30 studs {far} studs against {near} from 8");
+	assert!((1.2..1.36).contains(&(far / near)), "from 30 studs {far} studs against {near} from 8");
+}
+
+/// How far Glass moves what is behind it at each place on two flat panes, in pixels of the middle 640 x 360 of a 644 x 404 view: read off two board
+/// cases (studio-automation, sim-53d9d2c, two takes; windows matched against the scene drawn without the push, medians over bands of 24 px). Across a
+/// pane left of the middle at Transparency 0.6, 11.75 studs off and seen from aside, and down one at Transparency 0.5, 7 studs off, that reaches from
+/// edge to edge of the picture. Before, up to 0.8 px too far on the left of the first and 0.5 px on the second: the push faded by the pixel's own place
+/// on the screen.
+#[test]
+fn glass_pushes_as_recorded_over_a_pane() {
+	let bench = Bench::new("push-map");
+	let (width, height) = (644u32, 404u32);
+	// waves of grey 1.25 studs long at `z` behind the pane, across (`down` false) or down the picture; the push at a place of `line` is how far on the 24
+	// pixels round it show without the push (quality level 15). Places and the field of view are the middle picture's
+	let check = |pane: (Vec3, Vec3), transparency: f32, camera: ([f32; 3], [f32; 3], f32), down: bool, z: f32, line: u32, recorded: &[(usize, f32)]| {
+		let mut model = ModelBuilder::new("Pane");
+		for index in -200i32..=200 {
+			let along = index as f32 * 0.05;
+			let (place, size) = if down { (Vec3::new(0.0, along, z), Vec3::new(60.0, 0.05, 0.2)) } else { (Vec3::new(along, 0.0, z), Vec3::new(0.05, 60.0, 0.2)) };
+			let grey = (128.0 + 100.0 * (along / 1.25 * std::f32::consts::TAU).cos()) as u8;
+			model.part(&PartSpec { name: format!("Wave{index}"), cframe: Affine3A::from_translation(place), size, color: [grey; 3], material: SMOOTH_PLASTIC, cast_shadow: false, ..Default::default() });
+		}
+		model.part(&PartSpec { name: "Pane".into(), cframe: Affine3A::from_translation(pane.0), size: pane.1, color: [255, 255, 255], material: GLASS, transparency, cast_shadow: false, ..Default::default() });
+		let scene = bench.scene(model, false, |env| env.ambient = Vec3::splat(0.7));
+		let fov = 2.0 * ((camera.2 / 2.0).to_radians().tan() * height as f32 / 360.0).atan().to_degrees();
+		let light = |quality: u32| -> Vec<f32> {
+			let image = bench.image(&scene, camera.0, camera.1, fov, width, height, Some(quality));
+			if down { (0..height).map(|y| pixel(&image, width, line + 2, y)[0]).collect() } else { (0..width).map(|x| pixel(&image, width, x, line + 22)[0]).collect() }
+		};
+		let (still, moved) = (light(15), light(21));
+		let off = |at: usize, push: f32| -> f32 {
+			(at - 12..at + 12).map(|place| {
+				let from = place as f32 + push;
+				let (whole, part) = (from.floor() as usize, from.fract());
+				(moved[place] - still[whole] * (1.0 - part) - still[whole + 1] * part).powi(2)
+			}).sum()
+		};
+		for (at, client) in recorded {
+			let place = at + if down { 22 } else { 2 };
+			let push = (-240..=240).map(|step| step as f32 * 0.05).min_by(|a, b| off(place, *a).total_cmp(&off(place, *b))).unwrap();
+			assert!((push - client).abs() < 0.4, "at {at} px the push is {push:.2} px, recorded {client}");
+		}
+	};
+	let across = [(180, 7.1), (204, 6.6), (228, 6.2), (252, 5.5), (276, 5.0), (300, 3.8), (324, 2.7), (348, 1.6)];
+	check((Vec3::new(0.0, 5.0, 10.25), Vec3::new(6.0, 4.0, 0.1)), 0.6, ([3.0, 5.5, 22.0], [0.0, 3.0, 0.0], 40.0), false, 4.0, 130, &across);
+	let down = [(36, 3.8), (60, 3.4), (84, 2.4), (180, -4.1), (204, -6.0), (252, -8.3), (276, -9.2)];
+	check((Vec3::new(0.0, 3.0, 0.0), Vec3::new(2.0, 5.5, 2.0)), 0.5, ([0.0, 3.0, 8.0], [0.0, 2.0, 0.0], 45.0), true, -4.0, 320, &down);
 }
 
 /// Glass clears towards its silhouette: a pane turned 75 degrees moves what is behind it less than one turned 45. Before, more.
