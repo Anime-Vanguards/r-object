@@ -6075,7 +6075,7 @@ impl Renderer {
 			let mut grey = false;
 			if let (Some(texture), Some(color)) = (&part.texture, &key.color)
 				&& part.surface_appearance.is_none()
-				&& color == texture
+				&& *color == texels::image_key(texture)
 				&& let Err(error) = self.load_texture_in(color, TextureUse::Color, context.stand_ins)
 			{
 				grey = part.forcefield_texture().is_none();
@@ -10119,7 +10119,7 @@ impl Renderer {
 		if params.shading == materials::SHADING_FORCEFIELD {
 			// its mesh's texture shows as a band of its values alone (mesh.wgsl `forcefield_band`), in the part's colour
 			if let Some(texture) = part.forcefield_texture() {
-				material.key.color = Some(texture.clone());
+				material.key.color = Some(texels::image_key(texture));
 				material.flags |= TEX_COLOR;
 			}
 			return material;
@@ -10220,11 +10220,11 @@ impl Renderer {
 			material.key.color = Some(key);
 			material.flags |= TEX_COLOR | TEX_ALPHA_OVERLAY;
 		} else if let Some(texture) = &part.texture {
-			material.key.color = Some(texture.to_string());
+			material.key.color = Some(texels::image_key(texture));
 			// a MeshPart's or SpecialMesh's texture replaces its colour, Color showing nowhere (a MeshPart's
 			// vertex colours tint it: TEX_VERTEX_TINT); its alpha is the part's coverage only past
 			// OPAQUE_TRANSPARENCY (TEX_ALPHA_IGNORED, by instance)
-			// TODO(parity): square or sRGB? (no measurable difference on the models tried)
+			// decoded with the square, not sRGB (studio-automation sim-84ee404, maps3 meshtex: notes/materials.md "Sharpness and relief")
 			material.flags |= TEX_COLOR;
 		} else if in_draw::shows_material(part) {
 			// material textures: the part's MaterialVariant (or the base material's override), else

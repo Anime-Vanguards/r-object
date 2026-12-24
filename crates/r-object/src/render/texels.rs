@@ -451,8 +451,8 @@ pub enum Colour {
 	/// average of the one before, as a client's pictures show it (notes/materials.md "Sharpness and relief"). The same image on a
 	/// Texture doesn't show it
 	Material,
-	/// A Texture's downloaded image, and a Decal's by analogy ([`image_key`]): a box on the stored values, as an image file's, packed as
-	/// an asset's
+	/// A Texture's and a mesh's own downloaded image, and a Decal's by analogy ([`image_key`]): a box on the stored values, as an image
+	/// file's, packed as an asset's
 	Image,
 }
 
@@ -472,11 +472,11 @@ pub fn material_key(uri: &str) -> String {
 	if asset { format!("{MATERIAL_PREFIX}{uri}") } else { uri.to_string() }
 }
 
-/// What [`image_key`] puts before a Decal's or Texture's image's URI.
+/// What [`image_key`] puts before a Decal's, Texture's or mesh's image's URI.
 #[doc(hidden)]
 pub const IMAGE_PREFIX: &str = "r-object-image:";
 
-/// The texture key of the image a Decal or Texture names (an asset; other content by its own URI): the image with its smaller levels
+/// The texture key of the image a Decal, a Texture or a mesh's TextureID names (an asset; other content by its own URI): the image with its smaller levels
 /// averaged on the stored values ([`Colour::Image`]).
 #[doc(hidden)]
 pub fn image_key(uri: &str) -> String {

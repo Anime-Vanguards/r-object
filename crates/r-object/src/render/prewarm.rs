@@ -459,7 +459,7 @@ impl CpuPrewarm {
 				}
 			}
 			if let Some(tex) = &part.texture {
-				push_tex(&mut tex_keys, tex.to_string(), TextureUse::Color);
+				push_tex(&mut tex_keys, texels::image_key(tex), TextureUse::Color);
 			}
 			if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
 				for (map, usage) in textures.maps.into_iter().zip([TextureUse::Color, TextureUse::Normal, TextureUse::Scalar, TextureUse::Scalar]) {
