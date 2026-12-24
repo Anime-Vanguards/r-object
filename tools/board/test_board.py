@@ -1756,6 +1756,29 @@ class Loop(unittest.TestCase):
 			self.assertEqual({k: r["pixels"] for k, r in loop.Rows({}, marks).found.items()}, {"a": "old", "b": "new", "c": "old"})  # (the newest row counts)
 			self.assertEqual(loop.Rows({}, marks, ["check"]).found, {})  # (that one was done: this is another)
 
+	def test_two_checks_of_one_program_leave_each_other_their_pictures(self):
+		import loop
+		import numpy as np
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			marks, frame = {"a": "1", "b": "1"}, np.arange(12, dtype=np.uint8).reshape(3, 2, 2)
+			for second in (None, ["check"]):  # (a plain one beside it, then a fresh one)
+				one = loop.Rows({}, marks, deletes=True)
+				one.add("a", {"pixels": "x"}, frame=frame)
+				two = loop.Rows({}, marks, second, deletes=True)
+				two.add("a", {"pixels": "x"}, frame=frame)
+				two.add("b", {"pixels": "y"}, frame=frame)
+				two.own("a").unlink()  # (it has looked at it)
+				self.assertTrue((one.frame("a") == frame).all())
+				two.end(done=True)
+				self.assertTrue((one.frame("a") == frame).all())
+				one.end(done=True)
+				self.assertEqual(sorted(f.name for f in (one.folder / "frames").iterdir()), ["a-1.bin", "b-1.bin"])  # (for later checks)
+				later = loop.Rows({}, marks, deletes=True)
+				self.assertEqual((sorted(later.found), (later.frame("b") == frame).all()), (["a", "b"], True))
+				later.own("b").unlink(missing_ok=True)
+				self.assertTrue(later.picture("b").exists())  # (it deletes none that it did not draw)
+				later.end()
+
 	def test_a_scene_whose_recordings_were_taken_anew_is_left_out_and_the_others_are_judged(self):
 		import loop
 		import numpy as np

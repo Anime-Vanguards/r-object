@@ -969,10 +969,11 @@ def marks_of(base, keys):
 class Rows:
 	"""What checks have found, a line a scene, for every later check that would draw the very same: `run` (drawn_with) and the scene's mark
 	(marks_of) say what it was drawn with and held to, and a row with another mark is not taken. Checks that run at the same time write a file
-	each. A frame that will be asked for again lies beside its row.
+	each. A frame that will be asked for again lies beside its row. A check that `deletes` its frames when it has looked at them has them under
+	names of its own until it ends: another check of the same program may be about to read the kept ones.
 	`fresh` names a check that takes no row but its own: those it drew before it was stopped. What the others say is in `before` then."""
 
-	def __init__(self, run, marks, fresh=None):
+	def __init__(self, run, marks, fresh=None, deletes=False):
 		for old in (HOME / "rows").glob("*"):
 			if time.time() - old.stat().st_mtime > 2 * 86400:
 				shutil.rmtree(old, ignore_errors=True)
@@ -985,8 +986,6 @@ class Rows:
 		self.sign = fresh and self.folder / f"fresh-{digest(fresh, sorted(marks))[:16]}"
 		if fresh and not self.sign.exists():
 			self.sign.write_text(f"{time.time_ns()}-{os.getpid()}", encoding="utf-8")
-			for k in marks:
-				self.picture(k).unlink(missing_ok=True)
 		self.fresh = self.sign.read_text(encoding="utf-8") if fresh else None
 		for path in sorted(self.folder.glob("*.jsonl")):
 			for line in path.read_bytes().splitlines():
@@ -995,8 +994,9 @@ class Rows:
 					if marks.get(k) == mark:
 						(self.found if not fresh or of == self.fresh else self.before)[k] = row
 		self.judged = HOME / "judged" / f"{os.getpid()}-{time.time_ns()}"
-		self.path = self.folder / f"{time.time_ns()}-{os.getpid()}.jsonl"
+		self.path = self.folder / f"{time.time_ns()}-{os.getpid()}-{next(SERIAL):020d}.jsonl"
 		self.file = self.path.open("ab")
+		self.name = f".{self.fresh or self.path.stem}" if fresh or deletes else ""
 
 	def forget(self, most=5 * 2 ** 30):
 		"""Deletes the oldest frames of all runs while they are over 5 GB together. Those of the last hour stay: a check may be at them. (A row whose
@@ -1010,15 +1010,22 @@ class Rows:
 				os.unlink(path)
 				over -= size
 
-	def picture(self, k):
+	def kept(self, k):
 		return self.folder / "frames" / f"{k}-{self.marks[k]}.bin"
+
+	def own(self, k):
+		"""Where this check writes a frame, and the only one it may delete. (A fresh check that goes on finds those it drew before it was stopped.)"""
+		return self.folder / "frames" / f"{k}-{self.marks[k]}{self.name}.bin"
+
+	def picture(self, k):
+		return self.own(k) if self.fresh or self.own(k).exists() else self.kept(k)
 
 	def frame(self, k):
 		return load(self.picture(k))["frame"]
 
 	def add(self, k, row, frame=None):
 		if frame is not None:
-			save(self.picture(k), frame=frame)  # (before its row, which says that it is there)
+			save(self.own(k), frame=frame)  # (before its row, which says that it is there)
 		line = json.dumps([k, self.marks[k], row, self.fresh])
 		with self.lock:
 			self.found[k] = json.loads(line)[2]
@@ -1035,6 +1042,9 @@ class Rows:
 			self.path.unlink()
 		if done and self.sign:
 			self.sign.unlink(missing_ok=True)
+		for k in self.marks if self.name and (done or not self.fresh) else ():
+			with contextlib.suppress(OSError):  # (most have none left; or another check reads the kept one, which is the same picture)
+				os.replace(self.own(k), self.kept(k))
 		shutil.rmtree(self.judged, ignore_errors=True)
 
 
@@ -1368,7 +1378,7 @@ def cmd_check(a):
 		raise SystemExit(f"loop: this checkout's board builds {gone[0]} otherwise than the baseline's: run `loop.py prepare` with this one")
 	board.log(f"loop: the board is read, {time.monotonic() - start:.1f} s")
 	run, done = drawn_with(base, exe, change), False
-	kept = Rows(run, marks_of(base, wanted), ["judge" if a.judge else "", a.frames or ""] if a.fresh else None)
+	kept = Rows(run, marks_of(base, wanted), ["judge" if a.judge else "", a.frames or ""] if a.fresh else None, bool(a.judge or a.frames))
 	try:
 		with state_of(folder / "state"):
 			rows, errors, again, waited, drew, differ = hold_all(a, folder, base, exe, change, wanted, kept, SECONDS or None)
@@ -1449,7 +1459,7 @@ def hold_all(a, folder, base, exe, change, wanted, kept, until):
 	differ = judge(rows, kept, cases, exe, change, base["flats"]) if a.judge else []
 	for k, row in rows.items() if a.judge or a.frames else ():  # (400 KB each; the matches that settle looks at stay)
 		if not was[k]["ask"] or row["status"] == "differs":
-			kept.picture(k).unlink(missing_ok=True)
+			kept.own(k).unlink(missing_ok=True)
 	return rows, errors, again, waited, drew, differ
 
 
@@ -1459,7 +1469,7 @@ def judge(rows, kept, cases, exe, change, flats):
 	run, names = kept.judged, [f"{k}-flat" for k in rows if f"{k}-flat" in flats]
 
 	def keep(name, folder):
-		save(kept.picture(name), frame=planes(read_view(cases[name[:-len("-flat")]], folder)))
+		save(kept.own(name), frame=planes(read_view(cases[name[:-len("-flat")]], folder)))
 	draw_each(exe, {name: flats[name] for name in names if not kept.picture(name).exists()}, change, keep)
 
 	def write(name):
@@ -1467,7 +1477,7 @@ def judge(rows, kept, cases, exe, change, flats):
 	with futures.ThreadPoolExecutor(THREADS) as pool:
 		list(pool.map(write, [*rows, *(name for name in names if kept.picture(name).exists())]))
 	for name in names:
-		kept.picture(name).unlink(missing_ok=True)
+		kept.own(name).unlink(missing_ok=True)
 	differ = []
 	with pool_of() as pool:
 		for k, theirs in zip(rows, pool.map(board.score_case, [cases[k] for k in rows], [run] * len(rows), chunksize=4)):
