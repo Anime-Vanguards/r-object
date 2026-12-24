@@ -2971,9 +2971,9 @@ impl Renderer {
 				ao_keeps,
 				two_samples,
 				preparations: prepared::Preparations::new(cache_budget("PREPARED", 256)),
-				// a view's sun atlas is at most 68 MiB (4352 x 2048 moments of four 16-bit floats): a cascade's sphere covers three quarters
-				// of its map's side, so of the four maps' 5,376 columns a surface reads at most 448 + 832 + 1024 + 1984
-				// (SunCascade::read_texels), and 1984 rows. In 144 MiB a still camera's frames draw the sun's shadows once (with less
+				// a view's sun atlas is at most 68 MiB (4352 x 2048 moments of four 16-bit floats): the first two cascades'
+				// spheres cover three quarters of their maps' sides and the others' the whole, so of the four maps' 4,608 columns a surface
+				// reads at most 448 + 832 + 1024 + 2048 (SunCascade::read_texels), and 2048 rows. In 144 MiB a still camera's frames draw the sun's shadows once (with less
 				// room than one atlas none is ever kept)
 				shadows: shadow_reuse::Shadows::new(cache_budget("SHADOW", 144)),
 				nv12: std::sync::OnceLock::new(),

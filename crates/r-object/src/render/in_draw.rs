@@ -209,7 +209,8 @@ impl SunCascade {
 
 	/// The texels of the square `view_proj` covers that a surface can read: those round every point the shader looks up in it
 	/// (shadow.wgsl `shadow_factor`), which lie in all of `balls` (centre, radius): the cascade's sphere, and what is within the
-	/// shadows' reach of the camera. A quarter of each side's texels lie outside the sphere, and most of the last map's past the reach.
+	/// shadows' reach of the camera. A quarter of each side's texels lie outside the sphere in the first two maps and none in the others
+	/// (SUN_SHADOWS' squares), where the reach takes some away.
 	/// Rounded outwards to whole blocks of READ_STEP, so a camera's small move keeps them.
 	#[doc(hidden)]
 	pub fn read_texels(view_proj: &Mat4, half: f32, texels: u32, balls: &[(Vec3, f32)]) -> [[u32; 2]; 2] {

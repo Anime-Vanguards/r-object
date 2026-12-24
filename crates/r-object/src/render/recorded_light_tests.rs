@@ -1041,7 +1041,7 @@ impl PoleField {
 	}
 }
 
-/// The poles' shadows end on the texels of the client's second, third and fourth sun shadow map (SUN_SHADOWS' splits, SUN_SQUARE): an edge lies
+/// The poles' shadows end on the texels of the client's second, third and fourth sun shadow map (SUN_SHADOWS): an edge lies
 /// within 0.15 of a texel of the recorded one, where maps 1 to 3 % larger put most edges a third of a texel to a whole one off.
 #[test]
 fn far_shadows_end_on_the_texels_of_the_clients_maps() {

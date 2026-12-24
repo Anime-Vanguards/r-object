@@ -24,8 +24,8 @@ struct SunBlur {
 @group(0) @binding(2) var sun_rows: texture_2d<f32>;
 @group(0) @binding(3) var light_depth_array: texture_depth_2d_array;
 
-// The warped moments of a depth (0..1 over the depth pass's range): 1 at the far side of what the map holds, a little past the cascade's
-// sphere or at it, and where nothing is drawn, -1 at the near one 64 studs before the sphere (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
+// The warped moments of a depth (0..1 over the depth pass's range): 1 at the far side of the cascade's sphere
+// and where nothing is drawn, -1 at its near side and 64 studs (render::SUN_DEPTH_AHEAD); casters nearer the sun flatten onto that
 // (Studio's "pancaking").
 fn warped_moments(depth: f32) -> vec4<f32> {
 	let z = select(clamp((depth * blur.depth.x - blur.depth.y) / blur.depth.z, -1.0, 1.0), 1.0, depth >= 1.0);
