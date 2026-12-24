@@ -51,8 +51,9 @@ const SHEET: f32 = 0.70;
 /// down until the light's whole steps round it away ([`mean_of_eight`]), eight to ten voxels out.
 /// With two voxels of them a wall 40 studs high at the edge of a place stood 0.02 to 0.05 more open at its foot than the
 /// same wall further in, and a Roblox client (0.751) draws both alike (studio-automation, 2026-12-20: walls 36 x 40 x 1 by
-/// z = 0, -4 and -64 under OutdoorAmbient alone, 0.098 closed at the foot in each). A wall 300 studs high (shapes/block-huge)
-/// is 0.077 rms off the client's with 16 studs of them, 0.019 with 24, 0.008 with 32 and 0.010 with 48.
+/// z = 0, -4 and -64 under OutdoorAmbient alone, 0.098 closed at the foot in each). A wall 300 studs high
+/// is 0.093 rms off the client's with 16 studs of them, 0.032 with 24, 0.007 with 32 and 0.003 with 40 and with 48
+/// (sim-84ee404, ro-issues-1224/wall back-900).
 const AROUND: [f32; 2] = [16.0, 40.0];
 /// From how many voxels on one round or sloped part's layers are filled side by side ([`build_filler`]).
 const LAYERS_APART: usize = 4096;
@@ -3220,18 +3221,18 @@ fn mean_of_two(a: u8, b: u8) -> u8 {
 }
 
 /// The light entering a voxel from its eight neighbours one layer up, those of the column before along X first and within a
-/// column by Z: their mean as the client takes it, in whole steps of 1/255, neighbour with neighbour, pair with pair and
-/// four with four ([`mean_of_two`]).
+/// column by Z: their mean as the client takes it, in whole steps of 1/255, a half rounded up each time ([`mean_of_two`]):
+/// the corners in pairs along X and those pairs' mean, the sides in pairs round the corner and those pairs' mean, then both.
 ///
-/// So the light far down a high wall stops falling: a wall 300 studs high and 400 wide in the open (the scene board's
-/// shapes/block-huge, studio-automation sim-53d9d2c, Studio 0.752) reads 0.765 of the sky at 110 studs below the ground and 0.849 at
-/// 20 above it, by this mean 0.752 and 0.849, and by the exact one 0.66 and 0.81: 0.0099 rms off over the wall for 0.0644.
-/// Of the thirteen ways to pair three neighbours at the wall, two beside and three before it this one is the closest
-/// (0.0082; the others 0.012 to 0.017), and all are closer than the exact mean.
+/// So the light far down a high wall stops falling: a wall 300 studs high and 400 wide in the open reads 0.749 of the sky 110
+/// studs below its middle and 0.840 20 above it (studio-automation sim-84ee404, Studio 0.751, once the light has settled), by this
+/// mean 0.753 and 0.841, and by the exact one 0.678 and 0.820: 0.003 rms off over the wall for 0.039. And it is as light on each of
+/// its four sides, which neighbour with neighbour in the order they come in is not: on pillars 40 and 64 studs wide and 400 high,
+/// seen from +Z and from +X, this pairing is the closest on all four (1.13 of 255 rms, that one 1.30 and up to 1.4 off at the foot).
 #[inline(always)]
 fn mean_of_eight([a, b, c, d, e, f, g, h]: [u8; 8]) -> u8 {
 	let four = |a, b, c, d| mean_of_two(mean_of_two(a, b), mean_of_two(c, d));
-	mean_of_two(four(a, b, c, d), four(e, f, g, h))
+	mean_of_two(four(a, f, c, h), four(b, d, e, g))
 }
 
 /// The light entering the voxel at column (x, z) of a layer from the one above it, whose voxels pass on `passed` (by column,
@@ -4465,26 +4466,35 @@ pub(super) mod tests {
 		(0..nx * nz).map(|voxel| entering((voxel % nx) as isize, (voxel / nx) as isize)).collect()
 	}
 
-	/// Two neighbours of three, two and three a step apart: each half is rounded up, never the whole.
+	/// The corners are paired with corners and the sides with sides; each half is rounded up, never the whole.
 	#[test]
 	fn the_mean_of_eight_rounds_every_half_up() {
 		assert_eq!(mean_of_eight([OPEN; 8]), OPEN);
 		assert_eq!(mean_of_eight([0; 8]), 0);
 		assert_eq!(mean_of_eight([1, 0, 0, 0, 0, 0, 0, 0]), 1);
 		assert_eq!(mean_of_eight([OPEN, 0, 0, 0, 0, 0, 0, 0]), 32);
-		// (11, 13, 15 and 17 of the pairs, 12 and 16 of the fours)
+		// (corners 13 and 15, 14; sides 12 and 15, 14)
 		assert_eq!(mean_of_eight([10, 11, 12, 13, 14, 15, 16, 17]), 14);
+		// a wall is as light on each of its four sides: three neighbours beside it, two and three further out
+		for [near, own, far] in [[0, 20, 21], [0, 63, 203], [0, 120, 125], [0, 248, 253]] {
+			let along_x = mean_of_eight([near, near, near, own, own, far, far, far]);
+			assert_eq!(along_x, mean_of_eight([far, far, far, own, own, near, near, near]));
+			assert_eq!(along_x, mean_of_eight([near, own, far, near, far, near, own, far]));
+			assert_eq!(along_x, mean_of_eight([far, own, near, far, near, far, own, near]));
+		}
 	}
 
-	/// A wall 300 studs high in the open, its face away from the chunks' sides: the light 6 studs before it as recorded on the
-	/// scene board (shapes/block-huge: [`mean_of_eight`]), read between voxels as the shader does.
+	/// A wall 300 studs high and 400 wide in the open, its face away from the chunks' sides: the light 6 studs before it,
+	/// 40 to 88 studs to each side of its middle, read between voxels as the shader does. Recorded under OutdoorAmbient alone (studio-automation sim-84ee404,
+	/// ro-issues-1224/wall back-900, two takes alike) 900 frames after the wall was made. At 90 frames, as the scene board has it
+	/// (shapes/block-huge), the light still changes, by up to 15 of 255: the heights read there were up to 0.021 too light.
 	#[test]
 	fn a_high_wall_stays_as_light_as_recorded() {
-		let dims = [24, 64, 24];
+		let dims = [100, 64, 24];
 		let [nx, ny, nz] = dims;
 		let transmission: Vec<f32> = (0..nx * ny * nz).map(|voxel| if voxel / nx % nz < 4 { 0.0 } else { 1.0 }).collect();
 		let values = propagate(&transmission, dims, &ChunkFloors::none(ny), None);
-		for (height, recorded) in [(110.0, 0.996), (80.0, 0.942), (50.0, 0.889), (20.0, 0.849), (-20.0, 0.818), (-50.0, 0.796), (-80.0, 0.781), (-110.0, 0.768)] {
+		for (height, recorded) in [(110.0, 0.994), (80.0, 0.937), (50.0, 0.886), (20.0, 0.840), (-20.0, 0.797), (-50.0, 0.781), (-80.0, 0.760), (-110.0, 0.749)] {
 			// (the top voxel is that under y = 128, the second voxel out has its middle 6 studs before the wall)
 			let above = (height + 128.0) / VOXEL - 0.5;
 			let light = |layer: usize| f32::from(values[nx / 2 + nx * (layer + ny * 5)]) / 255.0;
