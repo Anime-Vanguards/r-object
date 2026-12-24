@@ -1229,7 +1229,7 @@
 		let (a, b) = (simulate(stars), simulate(cores));
 		assert!(!a.is_empty() && a.len() == b.len());
 		for (star, core) in a.iter().zip(&b) {
-			assert!(star.position.distance(core.position) < 1e-5 && star.rotation == core.rotation && (core.size - 0.367 * star.size).abs() < 1e-5);
+			assert!(star.position.distance(core.position) < 1e-5 && star.rotation == core.rotation && (core.size - 0.318 * star.size).abs() < 1e-5);
 		}
 	}
 
@@ -1248,7 +1248,7 @@
 		for stars in scene.particles.iter().filter(|emitter| emitter.path.ends_with("#stars")) {
 			assert_eq!(stars.rate, 30.0);
 			// (a star's size gives its age: it grows evenly)
-			let ages = |size: f32| (size - 0.496) / (1.198 - 0.496) * 1.333;
+			let ages = |size: f32| (size - 0.462) / (1.204 - 0.462) * 1.333;
 			places.extend(simulate(stars).iter().map(|star| (star.position, ages(star.size))).filter(|(_, age)| *age > 0.45).map(|(place, age)| place / age));
 		}
 		let count = places.len() as f32;

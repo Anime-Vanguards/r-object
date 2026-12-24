@@ -254,10 +254,12 @@ fn fire_motion(size: f32, heat: f32) -> (f32, f32) {
 /// each star's light, cover and core show by themselves.
 /// - 510 stars lie where 4.75 to 5.25 studs a second put them, straight on, from a box 0.25 studs either way, in directions spread
 ///   evenly over a little more than the upper half of a sphere (100 degrees; 90 and 110 fit clearly worse).
+/// - The sprite is read at the level a graphics card picks for a star's size: read whole, the stars fit as well but come out with a third of
+///   the cores' light and 0.87 of the stars', because this sprite's coarser levels lose light.
 /// - A star grows evenly from 0.5 to 1.2 studs either way over its life of 1.33 s, is turned by any angle, and fades in its last third.
 /// - Its light changes with its age, white at first, then faintly red, green and yellow.
-/// - One Sparkles has 30 a second: at that rate steady ones, which nothing else was fitted on, have 0.97 to 1.00 of the recorded light
-///   over black, 0.90 over gray and 1.04 of the darkening by black ones.
+/// - One Sparkles has 30 a second: at that rate steady ones, which nothing else was fitted on, have 0.98 to 1.01 of the recorded light
+///   over black, 0.89 to 0.92 over gray and 1.07 of the darkening by black ones.
 fn sparkles_systems() -> Vec<System> {
 	let stars = System {
 		rate: 30.0,
@@ -265,23 +267,23 @@ fn sparkles_systems() -> Vec<System> {
 		speed: (4.75, 5.25),
 		spread: 100.0,
 		radius: 0.25,
-		size: vec![(0.0, 0.496), (1.0, 1.198)],
-		transparency: vec![(0.0, 0.0), (0.653, 0.0), (1.0, 1.0)],
-		brightness: 2.444,
-		// a star covers 0.40 of what is behind it where its texture is whole
-		light_emission: 0.597,
+		size: vec![(0.0, 0.462), (1.0, 1.204)],
+		transparency: vec![(0.0, 0.0), (0.614, 0.0), (1.0, 1.0)],
+		brightness: 3.288,
+		// a star covers 0.45 of what is behind it where its texture is whole
+		light_emission: 0.551,
 		colors: [
-			(0.0, 0.79, 0.79, 0.79),
-			(0.1, 0.836, 0.836, 0.836),
-			(0.2, 0.825, 0.783, 0.799),
-			(0.3, 0.726, 0.606, 0.61),
-			(0.4, 0.477, 0.434, 0.45),
-			(0.5, 0.442, 0.42, 0.422),
-			(0.6, 0.54, 0.568, 0.487),
-			(0.7, 0.696, 0.596, 0.565),
-			(0.8, 0.673, 0.664, 0.616),
-			(0.9, 0.941, 0.918, 1.0),
-			(1.0, 0.941, 0.918, 1.0),
+			(0.0, 0.954, 0.954, 0.954),
+			(0.1, 0.929, 0.929, 0.929),
+			(0.2, 0.873, 0.827, 0.844),
+			(0.3, 0.739, 0.617, 0.621),
+			(0.4, 0.457, 0.417, 0.431),
+			(0.5, 0.416, 0.396, 0.397),
+			(0.6, 0.495, 0.519, 0.445),
+			(0.7, 0.703, 0.601, 0.569),
+			(0.8, 0.68, 0.669, 0.62),
+			(0.9, 0.941, 0.917, 1.0),
+			(1.0, 0.941, 0.917, 1.0),
 		]
 		.map(|(time, red, green, blue)| (time, Vec3::new(red, green, blue)))
 		.to_vec(),
@@ -291,9 +293,9 @@ fn sparkles_systems() -> Vec<System> {
 	let cores = System {
 		name: "cores",
 		stream: Some("stars"),
-		size: stars.size.iter().map(|&(time, size)| (time, size * 0.367)).collect(),
-		transparency: vec![(0.0, 0.89), (0.1, 0.55), (0.2, 0.68), (0.3, 0.65), (0.4, 0.53), (0.5, 0.0), (0.6, 0.34), (0.7, 0.44), (0.8, 0.59), (0.9, 0.88), (1.0, 1.0)],
-		brightness: 0.1015,
+		size: stars.size.iter().map(|&(time, size)| (time, size * 0.318)).collect(),
+		transparency: vec![(0.0, 0.9), (0.1, 0.71), (0.2, 0.66), (0.3, 0.67), (0.4, 0.39), (0.5, 0.0), (0.6, 0.21), (0.7, 0.44), (0.8, 0.62), (0.9, 0.9), (1.0, 1.0)],
+		brightness: 0.368,
 		light_emission: 1.0,
 		colors: Vec::new(),
 		..stars.clone()
