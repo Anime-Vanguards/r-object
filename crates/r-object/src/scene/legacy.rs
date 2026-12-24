@@ -67,9 +67,9 @@ pub struct System {
 	pub white_share: f32,
 	/// Texels show above this alpha threshold, over this width (width 0: the alpha as is).
 	pub alpha_ramp: (f32, f32),
-	/// Blends in linear light in the legacy effects' layer (the ForceField's rings and stars); else in the √ space with the
+	/// Blends in linear light in the legacy effects' layer (no effect does now); else in the √ space with the
 	/// ParticleEmitters: Fire (a client's ring-coded flames), Smoke (legacy-smoke-cover), and, in the recordings of 2026-12-24, Sparkles
-	/// (live4-1), the Explosion (expl-1) and the ForceField's shield (live-1).
+	/// (live4-1), the Explosion (expl-1) and the ForceField (live5-1).
 	pub linear: bool,
 	/// The spin turns the texture within the quad, which stays upright.
 	pub spin_texture: bool,
@@ -339,61 +339,70 @@ fn smoke_system(size: f32, opacity: f32) -> System {
 	}
 }
 
-/// The ForceField's systems (legacy-forcefield-mean, Studio's mean over 24 frames of a shield around
-/// an invisible Torso, from the front and above): the shield, forcefield_glow_main's rim-lit blue
-/// disc, its colour its light (the rim's G / B 0.25 is the texture's own; its alpha, under 0.06,
-/// only marks the disc), steady (2 % frame to frame), as two sprites (the mean rim: 0.40 at 3.2 studs
-/// from the centre, none past 4.7; the outer 5.1 studs, the inner 4.4); spinning rings
-/// (forcefield_vortex_main, its light at 0.8 of the quad: flattened 4 : 1, wider than tall from
-/// every side, their light gathering at the ends 2.3 studs out), white above the middle and pink
-/// under it (what the mean adds over the shield: red, green and blue 1 : 0.87 : 1.1 in the upper
-/// half, 1 : 0.48 : 0.47 in the lower); and warm stars rising out of the rings (1 : 0.83 : 0.57).
+/// The ForceField's systems about its middle (`forcefield_mount`), fitted to recording live5-1 of 2026-12-24 (studio-automation, Studio
+/// 0.751 at its normal pace: one shield round an invisible R6 character, 3.3 s after it was put in, 43 pictures from eight sides before
+/// a black wall and a gray one; `notes/render.md` "Legacy effects"). It looks the same from every side at one height, so all of it faces
+/// the camera, and it blends in the root of light, as ParticleEmitters do. The figures are fitted to the mean picture, how many
+/// sprites there are to how much the pictures differ; a still doesn't show how the rings turn and grow in time.
+/// - The shield, forcefield_glow_main as it is, its own faint alpha its cover: the same in every picture within 1 %. It lets 0.84 of
+///   the wall through at the rim, where one disc would let 0.95: 3.6 discs, their light's root 8.05 times their cover. Their sizes give
+///   the soft fringe outside the rim. (Recorded, they also lie up to 0.2 studs apart across the screen, which is not drawn.)
+/// - Two systems of rings (forcefield_vortex_main), 3.3 alive in each: 8 and 7 studs wide, 5 and 4 tall, their texture turning in the
+///   upright quad; white ones above the middle and pink ones under it (1 : 0.70 : 0.72).
+/// - Warm stars rising 4.25 to 4.75 studs a second out of the middle, seen to 6 studs up, 0.28 studs across.
+///
 /// Their colours: FORCEFIELD_COLORS.
 fn forcefield_systems() -> Vec<System> {
-	// its light added in the √ space over the disc its alpha marks (legacy-forcefield-panel: over a
-	// panel as bright as a daytime sky the shield adds 3 times what linear light gives)
-	let glow = |name: &'static str, size: f32, brightness: f32| System {
+	let disc = |name: &'static str, size: f32, opacity: f32| System {
 		rate: 10.0,
 		lifetime: (0.1, 0.1),
 		size: vec![(0.0, size), (1.0, size)],
-		brightness,
-		light_emission: 1.0,
-		alpha_ramp: (0.003, 0.002),
+		transparency: vec![(0.0, 1.0 - opacity), (1.0, 1.0 - opacity)],
+		brightness: 33.5,
 		linear: false,
 		..System::new(name, "rbxasset://textures/particles/forcefield_glow_main.dds")
 	};
-	let rings = |name: &'static str, offset: f32| System {
-		rate: 10.0,
+	let rings = |name: &'static str, offset: f32, spawn: Vec3, size: f32, squash: f32, brightness: f32| System {
+		rate: 2.75,
 		lifetime: (1.0, 1.4),
-		spawn: Vec3::new(0.15, 0.35, 0.15),
+		spawn,
 		offset,
-		size: vec![(0.0, 1.44), (1.0, 1.44)],
-		squash: -1.0,
-		transparency: vec![(0.0, 0.0), (0.6, 0.0), (0.85, 1.0), (1.0, 1.0)],
-		brightness: 0.18,
-		light_emission: 1.0,
+		size: vec![(0.0, 0.6 * size), (1.0, size)],
+		squash,
+		brightness,
+		light_emission: 0.94,
 		rot_speed: (-180.0, 180.0),
 		spin_texture: true,
+		linear: false,
 		..System::new(name, "rbxasset://textures/particles/forcefield_vortex_main.dds")
 	};
 	let stars = System {
-		rate: 8.0,
-		lifetime: (1.5, 2.0),
-		// from inside the rings (over a character, only those above it show)
-		spawn: Vec3::new(0.5, 0.5, 0.5),
-		speed: (1.0, 2.0),
-		spread: 10.0,
-		size: vec![(0.0, 0.2), (1.0, 0.2)],
-		transparency: vec![(0.0, 0.3), (0.7, 0.3), (1.0, 1.0)],
-		brightness: 1.5,
-		light_emission: 1.0,
+		rate: 11.0,
+		lifetime: (1.0, 1.4),
+		spawn: Vec3::new(1.1, 0.5, 1.1),
+		offset: 0.36,
+		speed: (4.25, 4.75),
+		spread: 14.0,
+		size: vec![(0.0, 0.14), (1.0, 0.14)],
+		transparency: vec![(0.0, 0.0), (0.8, 0.0), (1.0, 1.0)],
+		brightness: 3.1,
+		light_emission: 0.87,
+		linear: false,
 		..System::new("stars", "rbxasset://textures/particles/sparkles_main.dds")
 	};
-	vec![glow("glow", 5.1, 0.29), glow("inner", 4.4, 0.12), rings("rings", 0.2), rings("pink", -0.5), stars]
+	vec![
+		disc("fringe", 5.211, 0.583),
+		disc("rim", 5.016, 1.0),
+		disc("glow", 4.827, 1.0),
+		disc("inner", 4.588, 1.0),
+		rings("rings", 0.82, Vec3::new(0.08, 0.66, 0.08), 3.126, -0.298, 0.18),
+		rings("pink", -0.18, Vec3::new(0.15, 0.83, 0.15), 2.495, -0.386, 0.752),
+		stars,
+	]
 }
 
-/// The colours of `forcefield_systems` (sRGB: the square roots of the measured light's ratios).
-const FORCEFIELD_COLORS: [Vec3; 5] = [Vec3::ONE, Vec3::ONE, Vec3::new(0.96, 0.9, 1.0), Vec3::new(1.0, 0.69, 0.68), Vec3::new(1.0, 0.91, 0.75)];
+/// The colours of `forcefield_systems` (sRGB: the ratios of the measured light's roots).
+const FORCEFIELD_COLORS: [Vec3; 7] = [Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::new(0.97, 1.0, 0.97), Vec3::new(1.0, 0.7, 0.72), Vec3::new(1.0, 0.87, 0.88)];
 
 /// An Explosion's systems (whatever its BlastRadius), all sent at once when it goes off, back to front, fitted to recording expl-1 of 2026-12-24
 /// (studio-automation, Studio 0.751 at its normal pace, 139 pictures of eight Explosions each, 2 to 110 frames old, before a black wall and a gray one,
@@ -477,8 +486,8 @@ fn explosion_systems() -> Vec<System> {
 /// The colours of `explosion_systems` (sRGB): the roots of their light's ratios against their textures'.
 const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.72, 0.915, 1.0), Vec3::new(0.97, 0.99, 1.0), Vec3::new(1.0, 0.73, 0.38), Vec3::ONE, Vec3::ONE];
 
-/// Where a ForceField draws: in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and else the Torso, 0.3 studs under
-/// its centre (legacy-forcefield-mean: the shield's centre 0.25 to 0.4 below); anywhere else, a part included, at the world's
+/// Where a ForceField draws: in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and else the Torso, 0.36 studs under
+/// its centre (recording live5-1 of 2026-12-24: the shield's middle from the side; from straight above 0.1 over it on the screen); anywhere else, a part included, at the world's
 /// origin. The part it stands on, or none. The docs say one in a BasePart emits from the part's Position; Studio 0.751 draws its
 /// shield about the origin instead: a ForceField in a 1-stud part at (10, 0.5, 10) shows none about that part and a shield about
 /// the origin, in Edit and from a play test's client (studio-harness 3d-draw/audit-fire-smoke-sparkles/2026-12-18-212120-c6258d,
@@ -492,7 +501,7 @@ fn forcefield_mount(document: &Document, parent: Ref) -> (Vec3, Ref) {
 		children.into_iter().find(|child| child.name == name && props::is_a(child, "BasePart")).map(|torso| torso.referent())
 	});
 	match torso.and_then(|torso| Some((props::cframe(document.dom.get_by_ref(torso)?, "CFrame")?, torso))) {
-		Some((cframe, torso)) => (Vec3::from(cframe.translation) - Vec3::Y * 0.3, torso),
+		Some((cframe, torso)) => (Vec3::from(cframe.translation) - Vec3::Y * 0.36, torso),
 		None => (Vec3::ZERO, Ref::none()),
 	}
 }

@@ -4234,8 +4234,8 @@ impl Resolved<'_> {
 	/// pictures of one 7 to 136 frames after it was shown, beside one there all along, every picture's age from its own
 	/// frames. A new one, one taken out and put back and one set Visible again come in alike. The shield's root of light,
 	/// which its opacity adds to, is smoothstep((t + 0.08) / 1.88) of the other's within 0.015 root mean square. The
-	/// rings come in on their own, with next to nothing for 0.45 s and all of it by 0.95 s: their light is
-	/// smoothstep((t - 0.49) / 0.42) of the other's within 0.05. The stars rise out of the rings from then on, and
+	/// rings come in on their own, with next to nothing for 0.4 s and all of it by 0.95 s: their root of light
+	/// is smoothstep((t - 0.39) / 0.56) of the other's within 0.03. The stars rise out of the rings from then on, and
 	/// r-object lets them in with the rings.
 	fn forcefield_onset(&self, document: &Document, referent: Ref, time: f32) -> Option<(f32, f32)> {
 		let smoothstep = |x: f32| {
@@ -4267,7 +4267,7 @@ impl Resolved<'_> {
 			return None;
 		}
 		let age = time - since;
-		Some((smoothstep((age + 0.08) / 1.88), smoothstep((age - 0.49) / 0.42)))
+		Some((smoothstep((age + 0.08) / 1.88), smoothstep((age - 0.39) / 0.56)))
 	}
 
 	/// Where an emitter's particles start over time: the pose at `t` of the track that moves it times the pose's inverse at
@@ -4603,8 +4603,7 @@ impl Resolved<'_> {
 		if emitter.mount.is_some()
 			&& let Some((shield, rings)) = self.forcefield_onset(document, referent, time)
 		{
-			// (the rings and the stars are the systems that blend in linear light)
-			let shown = if emitter.linear { rings } else { shield };
+			let shown = if super::legacy::is_shield_disc(&emitter.path) { shield } else { rings };
 			for key in &mut emitter.transparency {
 				key.1 = 1.0 - shown * (1.0 - key.1);
 				key.2 *= shown;

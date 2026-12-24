@@ -3495,18 +3495,18 @@
 		// hidden while out and while not Visible
 		let scene = scene_at(&mut document, 30);
 		assert!(opacity(&scene, "RefField", "glow").is_some() && opacity(&scene, "BackField", "glow").is_none() && opacity(&scene, "VisField", "glow").is_none());
-		// (frames after it was shown, the shield's root of light and the rings' light as shares of the other field's)
+		// (frames after it was shown, the shield's and the rings' root of light as shares of the other field's)
 		let recorded = [
-			(13u32, 0.033f32, 0.0f32),
-			(21, 0.120, 0.001),
-			(26, 0.181, 0.009),
-			(29, 0.217, 0.030),
-			(32, 0.252, 0.072),
-			(35, 0.296, 0.129),
-			(38, 0.341, 0.243),
-			(41, 0.378, 0.434),
-			(45, 0.434, 0.619),
-			(51, 0.502, 0.944),
+			(13u32, 0.033f32, 0.001f32),
+			(21, 0.120, 0.007),
+			(26, 0.181, 0.048),
+			(29, 0.217, 0.100),
+			(32, 0.252, 0.180),
+			(35, 0.296, 0.257),
+			(38, 0.341, 0.382),
+			(41, 0.378, 0.539),
+			(45, 0.434, 0.711),
+			(51, 0.502, 0.923),
 			(57, 0.580, 1.0),
 			(68, 0.699, 1.0),
 			(71, 0.736, 1.0),
