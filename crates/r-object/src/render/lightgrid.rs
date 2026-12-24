@@ -4552,7 +4552,9 @@ pub(super) mod tests {
 			roof
 		};
 		let under = |roofs: Vec<Part>| {
-			let mut scene = Scene { parts: roofs.into_iter().map(Arc::new).collect(), ..Default::default() };
+			// the floor takes the grid down past the voxel that is read; without one it ends two voxels under the lowest roof
+			let floor = block(Vec3::new(-32.0, -1.0, -32.0), Vec3::new(32.0, 0.0, 32.0));
+			let mut scene = Scene { parts: roofs.into_iter().chain([floor]).map(Arc::new).collect(), ..Default::default() };
 			(scene.environment.clock_time, scene.environment.geographic_latitude) = (12.0, 23.5);
 			assert!(grid_sun(&scene).unwrap().y > 0.99, "the sun overhead");
 			sun_read(&build(&scene).unwrap(), Vec3::new(2.0, 10.0, 2.0))
