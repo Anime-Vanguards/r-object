@@ -92,6 +92,34 @@ test("packages contain exactly one executable first on every platform", (t) => {
 	}
 });
 
+test("a program that was built for local use isn't packed", (t) => {
+	const root = temporaryFolder(t);
+	writeWorkspace(root);
+	fs.mkdirSync(path.join(root, "licenses"));
+	for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/GPL-3.0.txt", "THIRD_PARTY_LICENSES.txt"]) {
+		fs.writeFileSync(path.join(root, name), name);
+	}
+	const binary = path.join(root, "r-object.exe");
+	const out = path.join(root, "out");
+	const pack = () => packageRelease({ binary, version: "0.1.0", os: "windows", arch: "x86_64", licenses: path.join(root, "THIRD_PARTY_LICENSES.txt"), out, commit: "a".repeat(40) }, root);
+	const program = Buffer.alloc(128);
+	program.write("MZ");
+	program.writeUInt32LE(0x80, 0x3c); // where the PE header starts, right after the reserved words
+
+	const marked = Buffer.from(program);
+	marked.write("a mark", 0x28);
+	fs.writeFileSync(binary, marked);
+	assert.throws(pack, /built for local use/);
+
+	fs.writeFileSync(binary, program);
+	fs.writeFileSync(`${binary}.profile`, "iter\n");
+	assert.throws(pack, /isn't a release build .* says iter/);
+	assert.equal(fs.existsSync(out), false);
+
+	fs.rmSync(`${binary}.profile`);
+	assert.deepEqual(inspect(fs.readFileSync(pack()))[0].bytes, program);
+});
+
 /** Cargo metadata for a build graph: r-object depends on `normal` (which needs `transitive`), `dev` and `build`. */
 function writeMetadata(root) {
 	/** A required dependency a manifest declares, for every target. `kind` is null for a normal one. */

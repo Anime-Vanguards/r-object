@@ -137,6 +137,22 @@ function checkExecutableLayout(entries, exe) {
 	}
 }
 
+/**
+ * Reads the program to pack. Fails for one that was built for local use: a build on another profile than release leaves
+ * `<name>.profile` beside its copy in target/release, and one that wasn't compiled whole says so in the reserved words of its
+ * DOS header, which are zero in a program as the linker writes it.
+ */
+function readProgram(file) {
+	const note = `${file}.profile`;
+	if (fs.existsSync(note)) throw new Error(`${file} isn't a release build (${note} says ${fs.readFileSync(note, "utf8").trim().split(/\s+/).join(" ")}): build it with --release`);
+	const bytes = fs.readFileSync(file);
+	const reserved = bytes.subarray(0x28, 0x3c);
+	if (bytes.toString("latin1", 0, 2) === "MZ" && reserved.some((byte) => byte !== 0)) {
+		throw new Error(`${file} was built for local use (its DOS header has a mark): build it with --release`);
+	}
+	return bytes;
+}
+
 export function packageRelease(options, root = ROOT) {
 	const manifestVersion = version(root, options.tag);
 	if (options.version !== manifestVersion) throw new Error("package version differs from manifests");
@@ -152,7 +168,7 @@ export function packageRelease(options, root = ROOT) {
 
 	const exe = options.os === "windows" ? "r-object.exe" : "r-object";
 	const source = sourceText(info);
-	const entries = [{ name: exe, bytes: fs.readFileSync(options.binary), mode: 0o755 }];
+	const entries = [{ name: exe, bytes: readProgram(options.binary), mode: 0o755 }];
 	for (const [name, file] of SHIPPED_FILES) {
 		entries.push({ name, bytes: fs.readFileSync(path.join(root, file)), mode: 0o644 });
 	}
