@@ -4530,8 +4530,10 @@ impl Renderer {
 				shadow_finish_join,
 				two_samples,
 				preparations: prepared::Preparations::new(cache_budget("PREPARED", 256)),
-				// a view's sun atlas is at most 138 MB (4224 x 2048 moments of four floats): under 144 MB a still
-				// camera's frames draw the sun's shadows once (with less room than one atlas none is ever kept)
+				// a view's sun atlas is at most 136 MiB (4352 x 2048 moments of four floats): a cascade's sphere covers three quarters
+				// of its map's side, so of the four maps' 5,376 columns a surface reads at most 448 + 832 + 1024 + 1984
+				// (SunCascade::read_texels), and 1984 rows. Under 144 MiB a still camera's frames draw the sun's shadows once (with less
+				// room than one atlas none is ever kept)
 				shadows: shadow_reuse::Shadows::new(cache_budget("SHADOW", 144)),
 				nv12: std::sync::OnceLock::new(),
 				layers: std::sync::OnceLock::new(),
@@ -4949,8 +4951,9 @@ impl Renderer {
 	/// per pixel drawn the colour and depth at its samples and two colour and a depth target at one, per
 	/// pixel shown 24 bytes (the image, its bloom), and shadow maps and a quarter-size pass, under 192 MB
 	/// (that place's: a 4096 x 1280 sun atlas, a 1280² light's map, a 512² cube of 48 layers): this gave
-	/// 284, 374, 920 and 2534 MB for them, over each. 128 MB more since the sun's last map has 2,560 texels a side (an atlas up
-	/// to 4224 x 2048, and its depth pass), worked out and not measured.
+	/// 284, 374, 920 and 2534 MB for them, over each. 192 MB more since the sun's last map has 2,560 texels a side, worked out and
+	/// not measured: the atlas (up to 4352 x 2048), the rows and the depth passes take up to 114 MB more than with 1,280, and up to
+	/// 183 where the GPU culls the casters, whose depth passes are layers of one texture and whose rows lie side by side.
 	pub fn target_sets(&self, views: &[ViewRequest]) -> Vec<crate::budget::TargetSet> {
 		let (hdr, depth) = (pipelines::HDR_FORMAT.block_copy_size(None).unwrap_or(8) as u64, 4u64);
 		let mut sets: Vec<crate::budget::TargetSet> = Vec::new();
@@ -4963,7 +4966,7 @@ impl Renderer {
 				continue;
 			}
 			let (drawn, shown) = (key.0 as u64 * key.1 as u64, width as u64 * height as u64);
-			let bytes = (320u64 << 20) + drawn * ((hdr + depth) * samples as u64 + 2 * hdr + depth) + shown * 24;
+			let bytes = (384u64 << 20) + drawn * ((hdr + depth) * samples as u64 + 2 * hdr + depth) + shown * 24;
 			let kept = self.reuse.holds_scratch(key.0, key.1, pipelines::HDR_FORMAT, samples);
 			sets.push(crate::budget::TargetSet { key, bytes, kept });
 		}

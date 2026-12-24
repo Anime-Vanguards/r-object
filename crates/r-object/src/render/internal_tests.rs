@@ -291,6 +291,25 @@ mod sun_shadow_tests {
 		assert!(texels.len() == 4 && width <= 2048, "{texels:?} in {width}");
 	}
 
+	/// The largest atlas a view can take: what surfaces read of four maps wholly covered by casters is 4352 x 2048 at most, looking along
+	/// the sun's rays near the floor, which the shadow cache's room holds. Across them the reach cuts the last map's rows.
+	#[test]
+	fn the_shadow_caches_room_holds_the_largest_sun_atlas() {
+		let floor = culling::Bounds::new((Vec3::new(-2000.0, -2.0, -2000.0), Vec3::new(2000.0, 0.0, 2000.0)), Affine3A::IDENTITY);
+		let eye = Vec3::new(0.0, 5.0, 0.0);
+		let atlas = |forward: Vec3, sun: Vec3| {
+			let camera = CameraSpec::LookAt { eye: eye.to_array(), target: (eye + forward * 10.0).to_array(), fov: 20.0 }.place(None, 512, 512);
+			let cascades = sun_cascades(&camera, 1.0, sun, [floor].into_iter(), 0.2, &SUN_SHADOWS);
+			assert_eq!(cascades.len(), 4);
+			lay_out_sun(&mut cascades.iter().map(|cascade| SunPlace::whole(cascade.texels).within(cascade.read)).collect::<Vec<_>>())
+		};
+		assert_eq!(atlas(Vec3::NEG_Z, Vec3::Y), (4352, 1152));
+		let sun = environment::sun_direction(16.2, 38.0);
+		let (width, height) = atlas(-sun, sun);
+		assert_eq!((width, height), (4352, 2048));
+		assert!(u64::from(width) * u64::from(height) * 16 <= 144 << 20);
+	}
+
 	/// Even a part in the sun's column cannot stretch its depth range past where a shadow reaches the floor.
 	/// Check the matrices themselves so a scene that happens to round to the same colours still exercises the fit.
 	#[test]
