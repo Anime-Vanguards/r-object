@@ -146,6 +146,24 @@ fn the_sun_and_moon_filter_their_images_at_the_projected_size() {
 	]);
 }
 
+/// A skybox's light averages the picture's stored values, as the client's own mip chain does, and squares after: columns of
+/// black and white light a surface with a quarter of the white's light, not half of it. An 8 x 8 image takes the chain, a 6 x 6
+/// one its exact average, and one of 4 x 4 is its own level.
+#[test]
+fn a_skyboxs_light_averages_its_stored_values() {
+	let sky = SkyTest::new();
+	let light = |name: &str, side: u32, value: fn(u32) -> u8| {
+		let texels: Vec<[u8; 3]> = (0..side * side).map(|index| [value(index % side); 3]).collect();
+		let uri = sky.image(name, side, side, &texels);
+		super::decode_sky_face(&sky.renderer.assets, &uri, None).expect("a face").light.texel(0, 0).x / super::SKY_RADIANCE
+	};
+	let columns: fn(u32) -> u8 = |x| if x.is_multiple_of(2) { 0 } else { 255 };
+	for (name, side, value, stored) in [("columns8", 8, columns, 128.0f32), ("columns64", 64, columns, 128.0), ("four", 4, |x| if x == 0 { 200 } else { 0 }, 200.0), ("six", 6, |_| 100, 100.0)] {
+		let found = light(name, side, value);
+		assert!((found - (stored / 255.0).powi(2)).abs() < 1e-4, "{name}: {found}");
+	}
+}
+
 static SKY_IMAGE_NOT_SQUARE: Shot = Shot::installed("doc-sky-image-not-square", [0.0, 50.0, 0.0], [0.0, 50.0, -10.0], 80.0);
 
 /// A client stretches every skybox image over its face, whatever its size, and samples it bilinearly on its stored

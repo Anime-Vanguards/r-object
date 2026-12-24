@@ -73,6 +73,8 @@ pub mod render {
     #[cfg(test)]
     mod decal_uv_tests;
     #[cfg(test)]
+    pub use r_object_light::render::in_light::decode_sky_face;
+    #[cfg(test)]
     mod direct_light_tests;
     #[cfg(test)]
     pub use r_object_test_kit::render::docs_light_tests;

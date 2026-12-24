@@ -241,15 +241,26 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 	let level = image.levels.first().context("sky face without pixels")?;
 	let radiance = |texel: Vec3| linear(texel) * SKY_RADIANCE;
 	let table: Box<[f32; 256]> = Box::new(std::array::from_fn(|value| radiance(Vec3::splat(value as f32 / 255.0)).x));
-	let mip = (0..image.levels.len()).find(|&level| {
-		let (width, height, _) = image.level_size(level);
-		width <= SKY_LIGHT_TEXELS && height <= SKY_LIGHT_TEXELS
-	});
+	let light_level = |image: &r_object_image::Image| {
+		(1..image.levels.len()).find(|&level| {
+			let (width, height, _) = image.level_size(level);
+			width <= SKY_LIGHT_TEXELS && height <= SKY_LIGHT_TEXELS
+		})
+	};
 	let light_scale = own_sky::light_scale(&fetched);
-	let light = match mip {
-		Some(mip) if mip > 0 => {
-			let (width, height, _) = image.level_size(mip);
-			let pixels = image.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0) * light_scale).collect();
+	// the level the light reads: the file's own, or the one of the chain a client makes of an image file, on the stored
+	// values (so a skybox of light and dark areas lights less than its picture's light averages to)
+	let halves = image.width == image.height && image.width > SKY_LIGHT_TEXELS && image.width.is_power_of_two();
+	let made = (halves && light_level(&image).is_none()).then(|| {
+		let mut chain = image.clone();
+		r_object_image::generate_mips_client(&mut chain);
+		chain
+	});
+	let lit = made.as_ref().unwrap_or(&image);
+	let light = match light_level(lit) {
+		Some(mip) => {
+			let (width, height, _) = lit.level_size(mip);
+			let pixels = lit.levels[mip].chunks_exact(4).map(|px| radiance(Vec3::new(px[0] as f32, px[1] as f32, px[2] as f32) / 255.0) * light_scale).collect();
 			environment::SkyFace { width, height, pixels: environment::SkyPixels::Radiance(pixels) }
 		}
 		_ => {
@@ -263,11 +274,12 @@ pub fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option
 					for py in y0.min(image.height - 1)..y1 {
 						for px in x0.min(image.width - 1)..x1 {
 							let at = ((py * image.width + px) * 4) as usize;
-							sum += radiance(Vec3::new(level[at] as f32, level[at + 1] as f32, level[at + 2] as f32) / 255.0);
+							sum += Vec3::new(level[at] as f32, level[at + 1] as f32, level[at + 2] as f32) / 255.0;
 						}
 					}
 					let count = ((x1 - x0.min(image.width - 1)) * (y1 - y0.min(image.height - 1))).max(1) as f32;
-					pixels.push(sum / count * light_scale);
+					// (a side the chain doesn't halve to 4: the same average, exact; our own choice)
+					pixels.push(radiance(sum / count) * light_scale);
 				}
 			}
 			environment::SkyFace { width: side, height: side, pixels: environment::SkyPixels::Radiance(pixels) }
