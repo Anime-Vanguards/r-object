@@ -33,7 +33,7 @@ pub fn file(path: &str) -> Option<Vec<u8>> {
 			"fire_main.dds" => flame,
 			"fire_sparks_main.dds" => spark,
 			"sparkles_main.dds" => star,
-			"smoke_main.dds" => puff,
+			"smoke_main.dds" | "explosion01_smoke_main.dds" => puff,
 			"forcefield_glow_main.dds" => shield,
 			"forcefield_vortex_main.dds" => swirl,
 			"explosion01_core_main.dds" => fireball,
@@ -416,7 +416,7 @@ mod tests {
 	/// Every image decodes as it was made, with its levels, the same every time; what r-object has no art for, it doesn't answer.
 	#[test]
 	fn every_image_is_a_file_that_decodes() {
-		for name in ["particles/fire_main.dds", "particles/fire_sparks_main.dds", "particles/sparkles_main.dds", "particles/smoke_main.dds", "particles/forcefield_glow_main.dds", "particles/forcefield_vortex_main.dds", "particles/explosion01_core_main.dds", "particles/explosion01_shockwave_main.dds", "particles/explosion01_implosion_main.dds", "SurfacesDefault.png", "plastic/diffuse.dds", "plastic/normal.dds", "plastic/normaldetail.dds"] {
+		for name in ["particles/fire_main.dds", "particles/fire_sparks_main.dds", "particles/sparkles_main.dds", "particles/smoke_main.dds", "particles/forcefield_glow_main.dds", "particles/forcefield_vortex_main.dds", "particles/explosion01_core_main.dds", "particles/explosion01_smoke_main.dds", "particles/explosion01_shockwave_main.dds", "particles/explosion01_implosion_main.dds", "SurfacesDefault.png", "plastic/diffuse.dds", "plastic/normal.dds", "plastic/normaldetail.dds"] {
 			let bytes = file(&format!("textures/{name}")).unwrap_or_else(|| panic!("no {name}"));
 			assert_eq!(Some(&bytes), file(&format!("textures/{name}")).as_ref());
 			assert!(r_object_image::decode(&bytes).unwrap_or_else(|error| panic!("{name}: {error}")).levels.len() > 1, "{name}: its levels");

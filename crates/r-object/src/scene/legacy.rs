@@ -47,6 +47,8 @@ pub struct System {
 	pub size_seconds: Option<f32>,
 	/// Transparency over life.
 	pub transparency: Vec<(f32, f32)>,
+	/// Each particle's opacity is drawn within this share of the keys' above or below it.
+	pub opacity_spread: f32,
 	/// Emitted light: Brightness (x = 1.935 · Brightness · colour² · texel²), LightEmission,
 	/// LightInfluence.
 	pub brightness: f32,
@@ -56,7 +58,7 @@ pub struct System {
 	pub rotation: (f32, f32),
 	pub rot_speed: (f32, f32),
 	/// Particles leave outwards, across the emitter's up axis (a ring), instead of along it, or in
-	/// every direction (`sphere`).
+	/// every direction from within a ball of `radius` (`sphere`).
 	pub outwards: bool,
 	pub sphere: bool,
 	/// Colour over life (time 0..1, sRGB), times the effect's colour; none: the effect's colour.
@@ -65,9 +67,8 @@ pub struct System {
 	pub white_share: f32,
 	/// Texels show above this alpha threshold, over this width (width 0: the alpha as is).
 	pub alpha_ramp: (f32, f32),
-	/// Blends in linear light in the legacy effects' layer (the Explosion, the ForceField's rings and
-	/// stars); else in the √ space with the ParticleEmitters (Fire, Smoke, Sparkles and the ForceField's
-	/// shield: a client's ring-coded flames, legacy-smoke-cover, legacy-sparkles-panel,
+	/// Blends in linear light in the legacy effects' layer (the ForceField's rings and stars); else in the
+	/// √ space with the ParticleEmitters (Fire, Smoke, Sparkles, the Explosion and the ForceField's shield: a client's ring-coded flames, legacy-smoke-cover, legacy-sparkles-panel,
 	/// legacy-forcefield-panel).
 	pub linear: bool,
 	/// The spin turns the texture within the quad, which stays upright.
@@ -96,6 +97,7 @@ impl System {
 			squash: 0.0,
 			size_seconds: None,
 			transparency: vec![(0.0, 0.0), (1.0, 0.0)],
+			opacity_spread: 0.0,
 			brightness: 1.0,
 			light_emission: 0.0,
 			light_influence: 0.0,
@@ -385,84 +387,87 @@ fn forcefield_systems() -> Vec<System> {
 /// The colours of `forcefield_systems` (sRGB: the square roots of the measured light's ratios).
 const FORCEFIELD_COLORS: [Vec3; 5] = [Vec3::ONE, Vec3::ONE, Vec3::new(0.96, 0.9, 1.0), Vec3::new(1.0, 0.69, 0.68), Vec3::new(1.0, 0.91, 0.75)];
 
-/// An Explosion's systems (whatever its BlastRadius), all sent at once when it goes off
-/// (legacy-explosion-live: three explosions' frames at 0.02 to 0.6 s at exposure -3, as they play:
-/// frozen with TimeScale 0, Studio draws more than there was, legacy-explosion-ages). A fireball
-/// (explosion01_core_main, its colour straight: the centre 26.6 : 6.9 : 2.0 red, green and blue at
-/// 0.02 s, its edge 3.2 studs out, 4.6 at 0.155 s and fading), a hollow orange shell after it (its
-/// light in a ring 3 to 5 studs out from 0.2 s, peaking 5.7 red, gone by 0.6 s), a bluish halo
-/// (0.54 : 0.84 : 1 at 5 studs, out to 10, gone by 0.15 s), debris thrown out in every direction
-/// (on screen 4, 7 and 11 studs out at 0.067, 0.155 and 0.3 s: 80 to 110 studs a second slowed by
-/// Drag 7.2) and a faint ring rushing out (11 studs at 0.155 s, 14 at 0.2 s).
+/// An Explosion's systems (whatever its BlastRadius), all sent at once when it goes off, back to front, fitted to recording expl-1 of 2026-12-24
+/// (studio-automation, Studio 0.751 at its normal pace, 139 pictures of eight Explosions each, 2 to 110 frames old, before a black wall and a gray one,
+/// at exposure -2 and 0, every picture's age from its own frame's clock; `notes/render.md` "Legacy effects"). They blend in the root of light, as
+/// ParticleEmitters do: so read, the flash and the ring cover nothing and red and blue give one cover. The figures are fitted to the means over all
+/// Explosions of one age of the light and of the cover by distance from the middle; how many sprites there are and how they move is what fits, not known.
+/// - A flash (explosion01_implosion_main) behind the rest, its light 0.52 : 0.84 : 1, 45 studs across and shrinking, there for 6 to 23 frames (24 %
+///   are gone at 10). Its strength differs by 23 % either way from one to the next.
+/// - A ring (explosion01_shockwave_main) rushing out 191 studs a second, fading over 41 frames, its strength 56 % either way.
+/// - 45 sparks thrown out every way, 59 to 97 studs a second under Drag 3.1, shrinking evenly to nothing at 34 frames.
+/// - A fireball (explosion01_core_main), its light 1 : 0.222 : 0.06 at every age: red 5.75 in the middle at 10 frames, 1.2 at 16, 0.46 at 23, 0.085 at 37.
+/// - Smoke over it (explosion01_smoke_main), black: from 10 frames on the fireball is brighter at its edge than in its middle. It lets 0.04 of the wall
+///   through the middle at 19 frames, 0.12 at 37, 0.28 at 51, 0.46 at 61, 0.79 at 76 and all of it at 110.
 fn explosion_systems() -> Vec<System> {
 	let opacity = |keys: &[(f32, f32)]| keys.iter().map(|&(time, value)| (time, 1.0 - value)).collect::<Vec<_>>();
-	// texels under 0.01 alpha drop out (the textures keep 0.001 to 0.004 out to their corners, which at
-	// these brightnesses would show each quad's edge; Studio's show none)
-	let cutoff = (0.01, 0.99);
-	// four overlapping (the centre flat at 0.155 s), drawn over the rest (its dark rim hides the halo)
-	let core = System {
-		count: 4,
-		lifetime: (0.55, 0.55),
-		radius: 0.8,
-		size: vec![(0.0, 5.0), (0.042, 5.3), (0.12, 6.7), (0.18, 7.8), (0.28, 10.0), (0.55, 11.0), (1.0, 12.0)],
-		// the four sprites' cover 1 - (1 - 0.655 o)^4 through the centre's light: 0.97, 0.76, 0.27, 0.12,
-		// 0.034 and 0.007 of the first at 0.067, 0.1, 0.155, 0.2, 0.3 and 0.5 s
-		transparency: opacity(&[(0.0, 1.0), (0.042, 1.0), (0.12, 0.83), (0.18, 0.45), (0.28, 0.113), (0.36, 0.047), (0.45, 0.025), (0.55, 0.013), (0.73, 0.008), (0.91, 0.003), (1.0, 0.0)]),
-		brightness: 21.0,
-		alpha_ramp: cutoff,
-		..System::new("core", "rbxasset://textures/particles/explosion01_core_main.dds")
-	};
-	let shell = System {
+	let flash = System {
 		count: 1,
-		lifetime: (0.65, 0.65),
-		size: vec![(0.0, 6.0), (0.31, 8.5), (0.38, 9.6), (0.46, 10.5), (0.62, 11.2), (0.77, 12.5), (1.0, 13.0)],
-		transparency: opacity(&[(0.0, 0.0), (0.23, 0.3), (0.31, 1.0), (0.38, 0.6), (0.46, 0.65), (0.62, 0.19), (0.77, 0.06), (0.92, 0.02), (1.0, 0.0)]),
-		brightness: 12.9,
+		lifetime: (0.102, 0.375),
+		size: vec![(0.0, 22.475), (0.25, 21.027), (0.5, 18.69), (0.75, 15.837), (1.0, 12.586)],
+		transparency: opacity(&[(0.0, 0.81), (0.95, 0.81), (1.0, 0.0)]),
+		opacity_spread: 0.235,
+		brightness: 4.602,
 		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("shell", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
+		linear: false,
+		..System::new("flash", "rbxasset://textures/particles/explosion01_implosion_main.dds")
 	};
-	let halo = System {
+	let ring = System {
 		count: 1,
-		lifetime: (0.15, 0.15),
-		size: vec![(0.0, 15.0), (1.0, 20.6)],
-		transparency: opacity(&[(0.0, 1.0), (0.45, 0.8), (0.67, 0.4), (1.0, 0.0)]),
-		brightness: 3.75,
+		lifetime: (0.687, 0.687),
+		size: vec![(0.0, 2.258), (0.25, 33.804), (0.5, 62.959), (0.75, 89.903), (1.0, 114.804)],
+		transparency: opacity(&[(0.0, 0.642), (0.025, 0.604), (0.05, 0.577), (0.1, 0.532), (0.2, 0.455), (0.35, 0.354), (0.5, 0.264), (0.75, 0.127), (1.0, 0.0)]),
+		opacity_spread: 0.557,
+		brightness: 2.267,
 		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("halo", "rbxasset://textures/particles/explosion01_implosion_main.dds")
+		linear: false,
+		..System::new("ring", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
 	};
-	let debris = System {
-		count: 40,
-		lifetime: (0.4, 0.5),
-		speed: (80.0, 110.0),
-		drag: 7.2,
+	let sparks = System {
+		count: 45,
+		lifetime: (0.57, 0.57),
+		speed: (59.06, 97.07),
+		drag: 3.06,
+		radius: 0.21,
 		sphere: true,
-		size: vec![(0.0, 0.7), (1.0, 0.7)],
-		transparency: opacity(&[(0.0, 0.0), (0.12, 1.0), (0.5, 0.8), (1.0, 0.0)]),
-		brightness: 1.8,
-		// adding their light (Studio's show bright over the fireball, never dark)
+		size: vec![(0.0, 1.3), (1.0, 0.0)],
+		brightness: 0.253,
 		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("debris", "rbxasset://textures/particles/explosion01_core_main.dds")
+		linear: false,
+		..System::new("sparks", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
-	let wave = System {
-		count: 1,
-		lifetime: (0.25, 0.25),
-		size: vec![(0.0, 10.0), (1.0, 45.0)],
-		transparency: opacity(&[(0.0, 0.0), (0.4, 0.0), (0.6, 1.0), (1.0, 0.0)]),
-		brightness: 0.25,
-		light_emission: 1.0,
-		alpha_ramp: cutoff,
-		..System::new("wave", "rbxasset://textures/particles/explosion01_shockwave_main.dds")
+	let fireball = System {
+		count: 16,
+		lifetime: (1.267, 1.267),
+		speed: (7.451, 26.86),
+		drag: 4.641,
+		radius: 1.819,
+		sphere: true,
+		size: vec![(0.0, 5.358), (0.053, 4.192), (0.092, 4.133), (0.132, 4.641), (0.171, 4.259), (0.25, 5.472), (0.355, 5.962), (0.487, 5.649), (0.671, 7.222), (1.0, 5.295)],
+		transparency: opacity(&[(0.0, 1.0), (0.053, 1.0), (0.092, 1.0), (0.132, 1.0), (0.171, 1.0), (0.25, 0.768), (0.355, 0.447), (0.487, 0.452), (0.671, 0.119), (1.0, 0.0)]),
+		brightness: 38.097,
+		colors: [(0.0, 0.813), (0.039, 0.902), (0.053, 1.0), (0.072, 0.83), (0.092, 0.69), (0.112, 0.634), (0.132, 0.583), (0.151, 0.65), (0.171, 0.726), (0.211, 0.654), (0.25, 0.589), (0.303, 0.542), (0.355, 0.499), (0.421, 0.255), (0.487, 0.13), (0.579, 0.098), (0.671, 0.075), (1.0, 0.009)].map(|(time, light): (f32, f32)| (time, Vec3::new(1.0, 1.008, 0.951) * light)).to_vec(),
+		linear: false,
+		..System::new("fireball", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
-	// in drawing order (the same centre: back to front as listed)
-	vec![halo, wave, debris, shell, core]
+	let smoke = System {
+		count: 11,
+		lifetime: (1.6, 1.6),
+		speed: (2.711, 19.982),
+		drag: 1.357,
+		radius: 1.468,
+		sphere: true,
+		size: vec![(0.0, 1.0), (0.042, 1.459), (0.073, 1.871), (0.104, 2.7), (0.135, 3.598), (0.198, 4.165), (0.281, 4.357), (0.385, 4.343), (0.531, 5.735), (0.792, 8.103), (1.0, 7.035)],
+		transparency: opacity(&[(0.0, 0.0), (0.042, 0.0), (0.073, 0.0), (0.104, 0.125), (0.135, 0.429), (0.198, 0.756), (0.281, 1.0), (0.385, 0.901), (0.531, 0.749), (0.792, 0.183), (1.0, 0.0)]),
+		brightness: 0.0,
+		linear: false,
+		..System::new("smoke", "rbxasset://textures/particles/explosion01_smoke_main.dds")
+	};
+	vec![flash, ring, sparks, fireball, smoke]
 }
 
-/// The colours of `explosion_systems` (sRGB; the debris their texture's own, the fireball a little
-/// redder: its centre's green and blue 0.24 and 0.07 of its red).
-const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.73, 0.92, 1.0), Vec3::new(1.0, 0.95, 0.92), Vec3::ONE, Vec3::new(1.0, 0.47, 0.24), Vec3::new(1.0, 0.92, 0.8)];
+/// The colours of `explosion_systems` (sRGB): the roots of their light's ratios against their textures'.
+const EXPLOSION_COLORS: [Vec3; 5] = [Vec3::new(0.72, 0.915, 1.0), Vec3::new(0.97, 0.99, 1.0), Vec3::new(1.0, 0.73, 0.38), Vec3::ONE, Vec3::ONE];
 
 /// Where a ForceField draws: in a Model, about the UpperTorso of an R15 Humanoid named Humanoid and else the Torso, 0.3 studs under
 /// its centre (legacy-forcefield-mean: the shield's centre 0.25 to 0.4 below); anywhere else, a part included, at the world's
@@ -525,7 +530,7 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 	let system = tune(class, system);
 	let path = format!("{}#{}", document.path_of(referent), system.name);
 	let Placement { frame, mount, scale, speed, rise, enabled, time_scale, faded, wind } = *placement;
-	let mut transparency = keys(&system.transparency);
+	let mut transparency: NumberKeys = system.transparency.iter().map(|&(time, value)| (time, value, (1.0 - value) * system.opacity_spread)).collect();
 	props::fade_keys(&mut transparency, faded);
 	let drag = if wind != Vec3::ZERO && system.drag <= 0.0 { WIND_DRAG } else { system.drag };
 	let up = Vec3::from(frame.matrix3.y_axis).normalize_or(Vec3::Y);
@@ -538,7 +543,9 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 	ParticleEmitter {
 		path,
 		cframe: frame,
-		size: if system.outwards || system.sphere {
+		size: if system.sphere {
+			Vec3::splat((2.0 * system.radius * scale).max(1e-3))
+		} else if system.outwards {
 			Vec3::splat(1e-3)
 		} else if system.spawn != Vec3::ZERO {
 			2.0 * system.spawn * scale
