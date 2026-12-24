@@ -568,6 +568,9 @@ struct RenderArgs {
 	/// beauty shot); SurfaceGuis stay
 	#[arg(long)]
 	no_billboards: bool,
+	/// For tests and boards: where parts' material textures start, a JSON list of {"at": [x, y, z], "start": [0-63, 0-63]}
+	#[arg(long)]
+	texture_starts: Option<String>,
 	/// Also write which part is in front at every pixel: <view>.ids.png (the part's index + 1 in
 	/// red, green and blue, low byte first; 0 for none), parts.json (each part's path, class,
 	/// material, transparency) and <view>.depth.png (that surface's depth, a 32-bit float in red,
@@ -1243,6 +1246,7 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		relative_to: std::env::current_dir().ok(),
 		alone: args.alone.filter(|_| args.ids),
 		no_billboards: args.no_billboards,
+		texture_starts: args.texture_starts.as_deref().map(serde_json::from_str).transpose().context("--texture-starts")?.unwrap_or_default(),
 	};
 	let run_in_process = || -> Result<serde_json::Value> {
 		r_object::work_here();
@@ -2154,6 +2158,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		relative_to: std::env::current_dir().ok(),
 		alone: None,
 		no_billboards: false,
+		texture_starts: Vec::new(),
 	};
 	let run_in_process = || -> Result<serde_json::Value> {
 		let gpu = Arc::new(Gpu::new()?);

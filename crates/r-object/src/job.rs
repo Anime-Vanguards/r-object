@@ -100,6 +100,19 @@ pub struct Job {
 	/// Leave out every BillboardGui, the labels a game floats over its world (`--no-billboards`).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub no_billboards: bool,
+	/// For tests and boards: where these parts' material textures start, which Roblox draws at random (`--texture-starts`).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub texture_starts: Vec<TextureStart>,
+}
+
+/// Where one part's material textures start ([`Job::texture_starts`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextureStart {
+	/// The part's position. Every part within a thousandth of a stud of it starts there.
+	pub at: [f32; 3],
+	/// Which of the 64 starts Roblox draws from (0-63, in order, render::materials), right and down.
+	pub start: [u8; 2],
 }
 
 /// How much of an instance a view shows (`--alone`): its parts' pixels in the view, and drawn with nothing else.
@@ -928,6 +941,32 @@ fn without_billboards(scene: Arc<Scene>) -> Arc<Scene> {
 	Arc::new(scene)
 }
 
+/// `--texture-starts`: the scene with these parts' textures starting where they say, the others where they did. A start that no part
+/// is at is refused: a board would judge a picture without it.
+fn with_texture_starts(scene: Arc<Scene>, starts: &[TextureStart]) -> Result<Arc<Scene>> {
+	if starts.is_empty() {
+		return Ok(scene);
+	}
+	let mut scene = scene.as_ref().clone();
+	for TextureStart { at, start } in starts {
+		if start.iter().any(|&place| place > 63) {
+			bail!("texture starts: {start:?} isn't two of the places 0 to 63");
+		}
+		let mut found = false;
+		for part in &mut scene.parts {
+			if Vec3::from(part.cframe.translation).distance(Vec3::from(*at)) <= 1e-3 {
+				let part = Arc::make_mut(part);
+				part.seed = crate::render::materials::seed_with_start(part.seed, *start);
+				found = true;
+			}
+		}
+		if !found {
+			bail!("texture starts: no part is at {at:?}");
+		}
+	}
+	Ok(Arc::new(scene))
+}
+
 fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option<&crate::budget::GpuGate>) -> Result<JobResult> {
 	let start = Instant::now();
 	let mut timings = Timings::default();
@@ -1097,6 +1136,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 		None => scene,
 	};
 	let scene = if job.no_billboards { without_billboards(scene) } else { scene };
+	let scene = with_texture_starts(scene, &job.texture_starts)?;
 	timings.load_ms = start.elapsed().as_secs_f64() * 1000.0;
 	timings.scene_cached = cached;
 
@@ -1333,6 +1373,37 @@ mod tests {
 	/// A job of no input with every field at its default, for a test to set those it is about.
 	fn default_job() -> Job {
 		serde_json::from_value(serde_json::json!({ "input": "" })).unwrap()
+	}
+
+	/// `--texture-starts` moves the textures of the part it names and of no other, to the start it names, leaves the loaded scene as it was,
+	/// and refuses a start that no part is at or that Roblox doesn't draw.
+	#[test]
+	fn texture_starts_move_the_named_part_alone() {
+		use crate::render::materials::{built_in_textures, noise_start, texture_start};
+		let mut model = crate::scene::build::ModelBuilder::new("Slabs");
+		for (name, x) in [("Left", -4.0), ("Right", 4.0)] {
+			let cframe = glam::Affine3A::from_translation(Vec3::new(x, 1.0, 0.0));
+			model.part(&crate::scene::build::PartSpec { name: name.into(), material: 896, cframe, size: Vec3::splat(3.0), ..Default::default() });
+		}
+		let loaded = Arc::new(scene::extract::extract(&model.into_document()));
+		let named = |at: [f32; 3], start: [u8; 2]| [TextureStart { at, start }];
+		let moved = with_texture_starts(loaded.clone(), &named([4.0, 1.0, 0.0], [63, 30])).unwrap();
+		// (what the renderer draws Rock from: where its texture and its noise start)
+		let rock = built_in_textures(896, true).unwrap();
+		let drawn = |scene: &Scene, x: f32| {
+			let part = scene.parts.iter().find(|part| part.cframe.translation.x == x).unwrap();
+			(texture_start(&rock, part.size.to_array(), part.seed), noise_start(&rock, part.size.to_array(), part.seed))
+		};
+		let (texture, noise) = drawn(&moved, 4.0);
+		assert_eq!(texture, [1.49125 * 3.0, 0.11137 * 3.0]);
+		assert_eq!(noise, texture.map(|start| start * 0.045));
+		assert_eq!(drawn(&moved, -4.0), drawn(&loaded, -4.0));
+		assert_ne!(drawn(&moved, 4.0), drawn(&loaded, 4.0));
+		assert!(Arc::ptr_eq(&with_texture_starts(loaded.clone(), &[]).unwrap(), &loaded));
+		for (at, start, why) in [([4.0, 2.0, 0.0], [0, 0], "no part is at"), ([4.0, 1.0, 0.0], [64, 0], "places 0 to 63")] {
+			let refused = with_texture_starts(loaded.clone(), &named(at, start)).unwrap_err().to_string();
+			assert!(refused.contains(why), "{refused}");
+		}
 	}
 
 	/// `--no-billboards` leaves out a scene's BillboardGuis and keeps its SurfaceGuis.

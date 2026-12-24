@@ -364,6 +364,11 @@ pub fn texture_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [
 	drawn_start(textures, size, seed).map(|start| start.rem_euclid(START_WRAPS))
 }
 
+/// `seed` with the start at the places `start` of [`TEXTURE_STARTS`], right and down ([`crate::job::Job::texture_starts`]).
+pub fn seed_with_start(seed: u64, start: [u8; 2]) -> u64 {
+	(seed & !(63 | (63 << 16))) | u64::from(start[0] % 64) | (u64::from(start[1] % 64) << 16)
+}
+
 /// The start with all its whole tiles.
 fn drawn_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
 	let mean = (size[0] + size[1] + size[2]) / 3.0 * textures.start_tiles;
