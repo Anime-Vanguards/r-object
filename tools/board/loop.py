@@ -229,7 +229,8 @@ def scene_job(c):
 # --- drawing --------------------------------------------------------------------------------------------------------------------
 
 def owner_away():
-	"""Whether the PC may draw: while its owner is away, or where nothing says who is there."""
+	"""Whether the PC may draw: while its owner is away, or at it with no game, no playing video and no stalling desktop, or where nothing says
+	who is there."""
 	return True
 
 
@@ -256,7 +257,7 @@ def alive(pid):
 
 @contextlib.contextmanager
 def turn(wait=3600):
-	"""The graphics card for one check at a time, first come first served, and only while the owner is away. Yields the seconds
+	"""The graphics card for one check at a time, first come first served, and only while the PC may draw (owner_away). Yields the seconds
 	waited. The ticket of a process that is gone counts for nothing. BOARD_LOOP_TURN=held: whoever started this has seen to it."""
 	if os.environ.get("BOARD_LOOP_TURN") == "held":
 		yield 0.0
@@ -276,7 +277,7 @@ def turn(wait=3600):
 					else:
 						with contextlib.suppress(OSError):
 							ticket.unlink()
-			why = "other checks are before this one" if ahead else "" if owner_away() else "the owner is at the PC"
+			why = "other checks are before this one" if ahead else "" if owner_away() else "the owner needs the graphics card"
 			if not why:
 				break
 			if time.monotonic() - since > wait:

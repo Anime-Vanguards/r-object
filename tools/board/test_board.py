@@ -1475,6 +1475,7 @@ class Classes(unittest.TestCase):
 class Loop(unittest.TestCase):
 	"""loop.py holds a frame to the board's rule: what it says is what score_case says."""
 
+
 	def scene(self, takes, frame, material=None):
 		"""(loop's row, score_case's result) of a made-up scene."""
 		import numpy as np
