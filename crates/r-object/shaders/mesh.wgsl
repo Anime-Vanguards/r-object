@@ -1764,7 +1764,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	surface.emissive = vec3<f32>(0.0);
 	surface.f0 = instance.specular.x;
 	surface.specular_f0 = f0;
-	surface.sky_share = select(sky_spec, 0.0, (flags & (TEX_MATERIAL | TEX_COLOR)) == (TEX_MATERIAL | TEX_COLOR));
+	surface.sky_share = sky_spec;
 	surface.diffuse_weight = (1.0 - eff_metal) * (vec3<f32>(1.0) - sky_spec * f0);
 	surface.glossy = 1.0;
 

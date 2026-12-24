@@ -114,6 +114,68 @@ fn the_lean_shaders_draw_close_to_the_full_ones() {
 	assert!(within_2 >= 0.95 && within_8 >= 0.998, "within 2/255: {within_2:.4}, within 8/255: {within_8:.4}");
 }
 
+/// A block whose MaterialVariant has an opaque ColorMap of grey noise, lit by the sun alone, is as bright both ways. (The lean shader draws a variant's map so; a built-in material's is a TintMask and goes to the full one, so the
+/// row above holds nothing about them.)
+#[test]
+fn a_variant_in_the_sun_is_as_bright_both_ways() {
+	let bench = Bench::new("variant");
+	let uri = "rbxassetid://7070720";
+	let mut seed = 1u32;
+	let mut greys: Vec<u8> = (0..256 * 256)
+		.map(|_| {
+			seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+			96 + (seed >> 25) as u8
+		})
+		.collect();
+	let rgba = |greys: &[u8]| greys.iter().flat_map(|&grey| [grey, grey, grey, 255]).collect::<Vec<u8>>();
+	let mut image = r_object_image::Image::from_rgba8(256, 256, rgba(&greys));
+	let mut side = 256;
+	while side > 1 {
+		side /= 2;
+		let texel = |x: usize, y: usize| u32::from(greys[y * side * 2 + x]);
+		greys = (0..side * side)
+			.map(|at| {
+				let (x, y) = (at % side * 2, at / side * 2);
+				((texel(x, y) + texel(x + 1, y) + texel(x, y + 1) + texel(x + 1, y + 1) + 2) / 4) as u8
+			})
+			.collect();
+		image.levels.push(rgba(&greys));
+	}
+	let key = texels::material_key(uri);
+	let map = GpuTexture::upload(&bench.renderer.gpu, &key, &image, TextureUse::Color).unwrap();
+	bench.renderer.textures.insert_cached((key, TextureUse::Color), map);
+	let mut model = ModelBuilder::new("Variant");
+	model.part(&PartSpec { size: Vec3::splat(8.0), color: [255, 255, 255], material: 256, ..Default::default() });
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	Arc::make_mut(&mut scene.parts[0]).material_variant = "Noise".into();
+	scene.materials.variants.push(crate::scene::MaterialVariant {
+		name: "Noise".into(),
+		base_material: 256,
+		color_map: Some(uri.into()),
+		normal_map: None,
+		metalness_map: None,
+		roughness_map: None,
+		emissive_mask: None,
+		texture_pack: None,
+		studs_per_tile: 16.0,
+		pattern: 0,
+		alpha_mode: 3,
+		emissive_strength: 0.0,
+		emissive_tint: Vec3::ONE,
+	});
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+	environment.environment_specular_scale = 1.0;
+	let view = ViewRequest { background: Background::Color([0.0; 3]), bloom: false, ..look(Vec3::new(-7.0, 9.0, -7.5), Vec3::ZERO) };
+	let (full, lean) = bench.both(&scene, &view);
+	assert!(bench.renderer.pipelines.is_made(Key::OpaqueSimple(view_samples(&view, bench.renderer.two_samples), false)), "the lean opaque shader drew");
+	let lit: Vec<_> = full.chunks(4).zip(lean.chunks(4)).filter(|(full, _)| full[1] > 0).collect();
+	let mean = |green: &dyn Fn(&(&[u8], &[u8])) -> u8| lit.iter().map(|pair| f64::from(green(pair))).sum::<f64>() / lit.len() as f64;
+	let (full_mean, lean_mean) = (mean(&|pair| pair.0[1]), mean(&|pair| pair.1[1]));
+	assert!(lit.len() > 4000 && full_mean > 80.0, "the block is in the sun: {} pixels, mean {full_mean:.2}", lit.len());
+	assert!((full_mean - lean_mean).abs() < 0.2, "the means: {full_mean:.2} the full way, {lean_mean:.2} the lean");
+}
+
 /// What the lean shader leaves to the full one draws as the full path draws it: studded Plastic (its surface types) and a
 /// SurfaceAppearance in TintMask, lit where the occlusion adds nothing, come out the same both ways.
 #[test]
