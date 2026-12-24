@@ -263,8 +263,8 @@ pub const SPARKLES_CORE: f32 = 0.318;
 ///   the cores' light and 0.87 of the stars', because this sprite's coarser levels lose light.
 /// - A star grows evenly from 0.5 to 1.2 studs either way over its life of 1.33 s, is turned by any angle, and fades in its last third.
 /// - Its light changes with its age, white at first, then faintly red, green and yellow.
-/// - One Sparkles has 30 a second: at that rate steady ones, which nothing else was fitted on, have 0.98 to 1.01 of the recorded light
-///   over black, 0.89 to 0.92 over gray and 1.07 of the darkening by black ones.
+/// - One Sparkles has 30 a second: at that rate steady ones, which nothing else was fitted on, are drawn with 0.93 to 0.95 of the recorded
+///   light over black, 0.91 to 0.95 over gray and 1.06 of the darkening by black ones.
 fn sparkles_systems() -> Vec<System> {
 	let stars = System {
 		rate: 30.0,
