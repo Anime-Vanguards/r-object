@@ -1,10 +1,37 @@
-//! The sun on faces turned from it, against a recording of an unmodified Studio through its public API (studio-harness, Studio
-//! 0.751.0.7511587) at graphics quality level 21. recorded_scenes.rs draws the scene.
+//! The sun on faces of materials, against recordings at graphics quality level 21: an unmodified Studio's through its public API
+//! (studio-harness, Studio 0.751.0.7511587) and a client's through our own automation tool. recorded_scenes.rs draws the scenes.
 
-use super::recorded_scenes::{Shot, Verdict};
+use super::recorded_scenes::{Picture, Shot, Verdict};
 
-/// How far a front's mean may be from Studio's, per channel, in levels of 255.
+/// How far a face's mean may be from the recording's, per channel, in levels of 255.
 const MATCH: f64 = 2.0;
+
+/// A face as the mean of a rectangle in its middle (x from, y from, x to, y to), beside the recording's.
+type Face = ([usize; 4], [f64; 3]);
+
+/// Holds the mean of every face to the recording's.
+fn means(picture: &Picture, faces: &[Face]) -> Verdict {
+	let mut worst = 0.0f64;
+	let mut misses = Vec::new();
+	for (face, recorded) in faces {
+		let [left, top, right, bottom] = *face;
+		let mut sum = [0u64; 3];
+		for y in top..bottom {
+			for x in left..right {
+				for (sum, level) in sum.iter_mut().zip(picture.at(x, y)) {
+					*sum += u64::from(level);
+				}
+			}
+		}
+		let mean = sum.map(|sum| sum as f64 / ((right - left) * (bottom - top)) as f64);
+		let off = mean.iter().zip(recorded).map(|(mean, recorded)| (mean - recorded).abs()).fold(0.0, f64::max);
+		worst = worst.max(off);
+		if off > MATCH {
+			misses.push(format!("{face:?}: {mean:.1?}, recorded {recorded:?}"));
+		}
+	}
+	Verdict { worst: worst as f32, misses, of: faces.len() }
+}
 
 static SUN_TURNED_FACES: Shot = Shot::installed("sun-turned-faces", [0.0, 13.0, 60.0], [0.0, 13.0, 0.0], 50.0);
 
@@ -14,7 +41,7 @@ static SUN_TURNED_FACES: Shot = Shot::installed("sun-turned-faces", [0.0, 13.0, 
 /// 3d-surface/sun-turned-faces/2026-12-20-050129-b6b54b. Needs Roblox's default sky from an install.
 #[test]
 fn a_face_turned_from_the_sun_takes_it_where_its_normal_map_faces_it() {
-	const FRONTS: [([usize; 4], [f64; 3]); 21] = [
+	const FRONTS: [Face; 21] = [
 		// 0.2 studs thick: -10 (still facing the sun), 2, 4, 8, 12, 18 and 25 degrees
 		([617, 1068, 700, 1159], [81.52, 106.79, 126.32]),
 		([873, 1067, 965, 1160], [72.49, 99.22, 119.88]),
@@ -40,26 +67,22 @@ fn a_face_turned_from_the_sun_takes_it_where_its_normal_map_faces_it() {
 		([1801, 699, 1861, 769], [65.35, 93.58, 115.06]),
 		([2000, 700, 2052, 769], [65.17, 94.03, 115.75]),
 	];
-	SUN_TURNED_FACES.judged(|picture| {
-		let mut worst = 0.0f64;
-		let mut misses = Vec::new();
-		for (front, studio) in FRONTS {
-			let [left, top, right, bottom] = front;
-			let mut sum = [0u64; 3];
-			for y in top..bottom {
-				for x in left..right {
-					for (sum, level) in sum.iter_mut().zip(picture.at(x, y)) {
-						*sum += u64::from(level);
-					}
-				}
-			}
-			let mean = sum.map(|sum| sum as f64 / ((right - left) * (bottom - top)) as f64);
-			let off = mean.iter().zip(studio).map(|(mean, studio)| (mean - studio).abs()).fold(0.0, f64::max);
-			worst = worst.max(off);
-			if off > MATCH {
-				misses.push(format!("{front:?}: {mean:.1?}, Studio {studio:?}"));
-			}
-		}
-		Verdict { worst: worst as f32, misses, of: FRONTS.len() }
-	});
+	SUN_TURNED_FACES.judged(|picture| means(picture, &FRONTS));
+}
+
+static BLACK_BLOCKS: Shot = Shot::new("lane-black-blocks", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
+
+/// What a black block's top shows in the sun alone (Brightness 10, exposure +1, no sky) is the sun's highlight: Rubber reflects as much of
+/// it as any other dielectric. With the four fifths it had, fitted under an older, stronger highlight, its top was 15.3 of 255 too dark.
+/// Recording: automation/3d-surface/lane-mat-black/2026-12-24-140944-36dc68.
+#[test]
+fn black_blocks_show_the_suns_highlight_as_recorded() {
+	const TOPS: [Face; 4] = [
+		// SmoothPlastic, Cardboard, RoofShingles, Rubber
+		([883, 519, 950, 564], [139.48; 3]),
+		([2313, 860, 2381, 938], [95.15; 3]),
+		([1133, 1023, 1246, 1119], [147.45; 3]),
+		([1894, 1023, 1992, 1119], [107.67; 3]),
+	];
+	BLACK_BLOCKS.judged(|picture| means(picture, &TOPS));
 }

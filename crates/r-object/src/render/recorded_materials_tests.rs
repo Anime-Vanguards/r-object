@@ -2012,10 +2012,8 @@ fn newer_materials_2022_roofshingles() {
 
 /// Decides "Rubber (2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front, left;
 /// front, right. Recording: automation/3d-surface/newer-materials-2022/2026-12-20-032258-683b25. Needs Roblox's default sky
-/// from an install. Nine settings of its reflectance at normal incidence (0.032, 0.028, 0.024) and of its roughness map pulled
-/// toward 0.75 (by 0.3, 0.15, 0) were tried: none matches, the best is 2.25 too bright.
+/// from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.9 too bright"]
 fn newer_materials_2022_rubber() {
 	NEWER_MATERIALS_2022.shows(&[
 		([2190, 889], [140.6875, 157.0, 172.5625]),
@@ -2123,10 +2121,8 @@ fn newer_materials_pre_2022_roofshingles() {
 
 /// Decides "Rubber (pre-2022 materials)". Points: top, back left; top, back right; top, front left; top, front right; front,
 /// left; front, right. Recording: automation/3d-surface/newer-materials-pre-2022/2026-12-20-043724-53bdd7. Needs Roblox's
-/// default sky from an install. Nine settings of its reflectance at normal incidence (0.032, 0.028, 0.024) and of its
-/// roughness map pulled toward 0.75 (by 0.3, 0.15, 0) were tried: none matches, the best is 2.25 too bright.
+/// default sky from an install.
 #[test]
-#[ignore = "known failing: 1 of its 6 points differ, most top, front left: 2.9 too bright"]
 fn newer_materials_pre_2022_rubber() {
 	NEWER_MATERIALS_PRE_2022.shows(&[
 		([2190, 889], [140.6875, 157.0, 172.5625]),
