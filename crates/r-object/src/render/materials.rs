@@ -330,8 +330,8 @@ pub struct BuiltInTextures {
 	pub normal_far: Option<FarTiling>,
 	/// Studio shifts the texture by a random offset per part (material-offsets: a new one each time
 	/// the part is created), so no capture can be matched exactly; r-object derives one from the part.
-	/// The Organic materials too (organic-anchor, organic-reset), and every pre-2022 pack but the
-	/// newer materials'.
+	/// The Organic materials too (organic-anchor, organic-reset), and every pre-2022 pack but Brick,
+	/// WoodPlanks and the newer materials': those two start in every side's corner.
 	pub random_offset: bool,
 	/// Studio draws the pack without its colour map (DiamondPlate: its flat-lit swatch is uniform,
 	/// std 0.0, and its sun-lit one is a white albedo's, while the pack's normal map matches), the
@@ -578,6 +578,12 @@ const fn pre_wang(material: u32, studs_per_tile: f32) -> BuiltInTextures {
 	BuiltInTextures { wang: true, ..pre(material, studs_per_tile) }
 }
 
+/// A pre-2022 material in Wang cells that lie on whole quarter tiles of every side, from its corner: Brick and WoodPlanks, whose starts are whole
+/// quarter tiles on every part recorded (studio-automation sim-53d9d2c, measure-tex), where every other pack's differ.
+const fn pre_wang_still(material: u32, studs_per_tile: f32) -> BuiltInTextures {
+	BuiltInTextures { random_offset: false, ..pre_wang(material, studs_per_tile) }
+}
+
 /// A pre-2022 material whose colour map blends to `1 / scale` times larger tiles by `depth` studs.
 const fn pre_far(material: u32, studs_per_tile: f32, scale: f32, depth: f32) -> BuiltInTextures {
 	BuiltInTextures { far: Some(FarTiling { scale, depth }), ..pre(material, studs_per_tile) }
@@ -593,12 +599,12 @@ const CONCRETE_PRE2022_FAR_DEPTH: f32 = 75.0;
 /// [`DETAIL_PRE2022`]; SmoothPlastic, Neon and ForceField have no textures.
 const TEXTURES_PRE2022: [(u32, BuiltInTextures); 18] = [
 	(512, pre(512, 5.0)),                          // Wood
-	(528, pre_wang(528, 8.0)),                     // WoodPlanks
+	(528, pre_wang_still(528, 8.0)),               // WoodPlanks
 	(784, pre_wang(784, 10.0)),                    // Marble
 	(800, pre_far(800, 10.0, 0.25, 72.0)),         // Slate
 	(816, pre_far(816, 20.0 / 3.0, 0.25, CONCRETE_PRE2022_FAR_DEPTH)), // Concrete
 	(832, pre_far(832, 10.0, 0.25, FAR_DEPTH)),    // Granite
-	(848, pre_wang(848, 8.0)),                     // Brick
+	(848, pre_wang_still(848, 8.0)),               // Brick
 	(864, pre(864, 10.0)),                         // Pebble
 	(880, pre_wang(880, 400.0 / 27.0)),            // Cobblestone
 	(1040, pre_far(1040, 10.0, 0.5, FAR_DEPTH)),    // CorrodedMetal
@@ -812,7 +818,7 @@ mod tests {
 		assert_eq!(materials.len(), TEXTURES_PRE2022.len());
 		assert!(TEXTURES_PRE2022.iter().all(|(_, textures)| textures.maps.iter().any(Option::is_some)));
 		let brick = built_in_textures(848, false).unwrap();
-		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, true));
+		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, false));
 		// the newer materials look the same in both generations, and the ones that were terrain's alone
 		for material in [2306, 788, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
 			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
