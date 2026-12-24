@@ -237,7 +237,7 @@ fn fs_post_far_focus(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // units) instead of by its own focus. Roblox does so, whatever it is for: a bright white or red surface loses a quarter of a texel at
 // its left and bottom edges in every channel, a green or blue one nothing
 const DOF_FAR_FOCUS: f32 = 0.05;
-const DOF_FAR_BEHIND: f32 = 0.02;
+const DOF_FAR_BEHIND: f32 = 0.05;
 const DOF_FAR_RED: f32 = 1.9375;
 
 @fragment
@@ -260,11 +260,11 @@ fn fs_post_far_corners(input: FullscreenOutput) -> @location(0) vec4<f32> {
 }
 
 // The mean of the level over a disc of post.blur.x texels per unit of the texel's own size. On a level of half the view (post.blur.y 0) a point counts
-// where the disc it would have at FarIntensity 1 (post.blur.z texels per unit) reaches back to the texel: a floor a little out of focus gives the sky
+// where DOF_FAR_REACH times the disc it would have at FarIntensity 1 (post.blur.z texels per unit) reaches back to the texel, fading over the last texel: a floor a little out of focus gives the sky
 // far behind it only what lies close to its edge, and all of it where its disc is wide enough. On a full one (1) it counts by the size read there, at most the texel's own.
 // The points lie on a sunflower's spiral, four at a time. Reading them between texels blurs by a variance of up to a sixth of a texel more: Roblox's
 // half level has it, its full one doesn't, so there it comes off the disc's (a quarter of its radius squared)
-const DOF_FAR_SOFT: f32 = 0.25;
+const DOF_FAR_REACH: f32 = 1.15;
 
 @fragment
 fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
@@ -285,7 +285,7 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		var offset = direction * radius * sqrt(i / rings);
 		for (var turn = 0; turn < 4; turn++) {
 			let there = textureSampleLevel(source, post_sampler, (input.clip.xy + offset) * texel, 0.0);
-			let reaches = saturate(there.a * post.blur.z - radius * sqrt(i / rings) + DOF_FAR_SOFT);
+			let reaches = saturate(there.a * post.blur.z * DOF_FAR_REACH - radius * sqrt(i / rings));
 			sum += vec4<f32>(there.rgb, 1.0) * select(min(there.a, own.a), reaches, coarse);
 			offset = vec2<f32>(-offset.y, offset.x);
 		}
