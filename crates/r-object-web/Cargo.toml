@@ -10,13 +10,15 @@ publish = false
 
 # A workspace of its own: [patch] and the profile below apply to the browser build alone, never to r-object's
 [workspace]
-members = ["zstd"]
+members = ["zstd", "image-tests"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 r-object = { path = "../r-object" }
+r-object-image = { path = "../r-object-image" }
+r-object-mesh = { path = "../r-object-mesh" }
 anyhow = "1.0.100"
 serde_json = "1.0.145"
 glam = "0.30"

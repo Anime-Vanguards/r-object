@@ -11,8 +11,17 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 
 pub mod bulk {
 	use super::*;
+	use crate::zstd_safe::{WriteBuf, get_frame_content_size};
 	use ruzstd::decoding::FrameDecoder;
 	use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+	/// The most one call decodes to. A page has 4 GB for everything; the largest texture level a browser takes (8192 x 8192
+	/// RGBA8) is this.
+	pub const MOST_OUTPUT: usize = 256 << 20;
+
+	/// The history a frame may ask for whatever its output is: what RFC 8878 (3.1.1.1.2) asks every decoder to support. A frame
+	/// with more content than this may have a window as large as the room for it.
+	pub const MOST_WINDOW: usize = 8 << 20;
 
 	pub fn compress(source: &[u8], _level: i32) -> io::Result<Vec<u8>> {
 		Ok(compress_to_vec(source, CompressionLevel::Fastest))
@@ -23,7 +32,7 @@ pub mod bulk {
 		Decompressor::new()?.decompress(source, capacity)
 	}
 
-	pub fn decompress_to_buffer(source: &[u8], destination: &mut [u8]) -> io::Result<usize> {
+	pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(source: &[u8], destination: &mut C) -> io::Result<usize> {
 		Decompressor::new()?.decompress_to_buffer(source, destination)
 	}
 
@@ -48,28 +57,76 @@ pub mod bulk {
 
 	impl Decompressor<'static> {
 		pub fn new() -> io::Result<Self> {
-			let mut decoder = FrameDecoder::new();
-			// (the real crate's limit where the whole output is at hand: none)
-			decoder.set_max_window_size(u64::MAX);
-			Ok(Self { decoder, lifetime: std::marker::PhantomData })
+			Ok(Self { decoder: FrameDecoder::new(), lifetime: std::marker::PhantomData })
 		}
 	}
 
 	impl Decompressor<'_> {
 		pub fn decompress(&mut self, source: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
-			let mut out = vec![0; capacity];
-			let written = self.decompress_to_buffer(source, &mut out)?;
-			out.truncate(written);
+			// (nothing is allocated for a frame that says itself it does not fit)
+			if let Ok(Some(declared)) = get_frame_content_size(source)
+				&& declared > capacity as u64
+			{
+				return Err(invalid(format!("{declared} bytes of content for {capacity}")));
+			}
+			within_budget(capacity)?;
+			let mut out = Vec::new();
+			out.try_reserve_exact(capacity).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+			self.decompress_to_buffer(source, &mut out)?;
 			Ok(out)
 		}
 
-		pub fn decompress_to_buffer(&mut self, source: &[u8], destination: &mut [u8]) -> io::Result<usize> {
-			self.decoder.decode_all(source, destination).map_err(invalid)
+		/// Writes from the start of `destination`, within the room it has ([`WriteBuf`]), and returns how much.
+		pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(&mut self, source: &[u8], destination: &mut C) -> io::Result<usize> {
+			within_budget(destination.capacity())?;
+			// (looked at before the decoder makes room for the window, for each frame it reads)
+			self.decoder.set_max_window_size(destination.capacity().max(MOST_WINDOW) as u64);
+			let decoder = &mut self.decoder;
+			destination.write(&mut |room| decoder.decode_all(source, room).map_err(invalid))
 		}
+	}
+
+	fn within_budget(bytes: usize) -> io::Result<()> {
+		if bytes > MOST_OUTPUT {
+			return Err(invalid(format!("room for {bytes} bytes asked, of {MOST_OUTPUT} at most")));
+		}
+		Ok(())
 	}
 }
 
 pub mod zstd_safe {
+	/// What is decoded into, as the real crate has it: a slice is written over; a vector is filled up to its capacity whatever it
+	/// held, and is as long as what was written.
+	pub trait WriteBuf {
+		fn capacity(&self) -> usize;
+		/// Has `fill` write to the start of the room there is and say how much it wrote.
+		fn write(&mut self, fill: &mut dyn FnMut(&mut [u8]) -> std::io::Result<usize>) -> std::io::Result<usize>;
+	}
+
+	impl WriteBuf for [u8] {
+		fn capacity(&self) -> usize {
+			self.len()
+		}
+
+		fn write(&mut self, fill: &mut dyn FnMut(&mut [u8]) -> std::io::Result<usize>) -> std::io::Result<usize> {
+			fill(self)
+		}
+	}
+
+	impl WriteBuf for Vec<u8> {
+		fn capacity(&self) -> usize {
+			Vec::capacity(self)
+		}
+
+		fn write(&mut self, fill: &mut dyn FnMut(&mut [u8]) -> std::io::Result<usize>) -> std::io::Result<usize> {
+			// (its capacity is allocated already)
+			self.resize(Vec::capacity(self), 0);
+			let written = fill(self);
+			self.truncate(*written.as_ref().unwrap_or(&0));
+			written
+		}
+	}
+
 	/// The bytes the first frame of `source` takes, by its block headers (RFC 8878, 3.1.1). Not read: `Err`, which callers take
 	/// as not known.
 	pub fn find_frame_compressed_size(source: &[u8]) -> Result<usize, usize> {
@@ -152,6 +209,65 @@ mod tests {
 			assert_eq!(decompressor.decompress_to_buffer(&frame, &mut out).unwrap(), sample.len());
 			assert_eq!(out, sample);
 		}
+	}
+
+	#[test]
+	fn a_vector_is_filled_to_its_capacity_and_is_as_long_as_what_was_written() {
+		let sample = sample();
+		let frame = bulk::compress(&sample, 3).unwrap();
+		let mut decompressor = bulk::Decompressor::new().unwrap();
+		// empty with room, as r-object-image's KTX2 levels are read
+		let mut out = Vec::with_capacity(sample.len());
+		assert_eq!(decompressor.decompress_to_buffer(&frame, &mut out).unwrap(), sample.len());
+		assert_eq!(out, sample);
+		// used before, for something longer
+		let mut out = vec![7; sample.len() + 100];
+		assert_eq!(decompressor.decompress_to_buffer(&frame, &mut out).unwrap(), sample.len());
+		assert_eq!(out, sample);
+		// a slice keeps what is past it
+		let mut out = vec![7; sample.len() + 100];
+		assert_eq!(decompressor.decompress_to_buffer(&frame, &mut out[..]).unwrap(), sample.len());
+		assert!(out[..sample.len()] == sample && out[sample.len()..] == [7; 100]);
+		// no room at all
+		assert!(decompressor.decompress_to_buffer(&frame, &mut Vec::new()).is_err());
+	}
+
+	/// A frame of one raw block with `content`, and a window of 1 KB << `exponent` (RFC 8878 3.1.1.1.2).
+	fn windowed(exponent: u8, content: &[u8]) -> Vec<u8> {
+		let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, exponent << 3];
+		frame.extend_from_slice(&((content.len() as u32) << 3 | 1).to_le_bytes()[..3]);
+		frame.extend_from_slice(content);
+		frame
+	}
+
+	#[test]
+	fn a_window_far_past_the_output_is_refused_also_after_a_good_frame() {
+		// (exponent 13: 8 MB; 14: 16 MB; 31: 2 TB)
+		for exponent in [14, 20, 31] {
+			assert!(bulk::decompress(&windowed(exponent, b"small"), 5).is_err(), "{exponent}");
+		}
+		let mut decompressor = bulk::Decompressor::new().unwrap();
+		let mut out = [0; 5];
+		for _ in 0..2 {
+			assert_eq!(decompressor.decompress_to_buffer(&windowed(13, b"small"), &mut out[..]).unwrap(), 5);
+			assert_eq!(&out, b"small");
+			assert!(decompressor.decompress_to_buffer(&windowed(14, b"other"), &mut out[..]).is_err());
+			// two frames in one source, the second the greedy one
+			assert!(decompressor.decompress_to_buffer(&[windowed(13, b"sm"), windowed(31, b"all")].concat(), &mut out[..]).is_err());
+		}
+		// room for as much content allows the window
+		assert_eq!(decompressor.decompress(&windowed(14, b"small"), 16 << 20).unwrap(), b"small");
+	}
+
+	#[test]
+	fn more_output_than_the_budget_is_refused_before_it_is_allocated() {
+		let frame = bulk::compress(&sample(), 3).unwrap();
+		for capacity in [bulk::MOST_OUTPUT + 1, usize::MAX] {
+			assert_eq!(bulk::decompress(&frame, capacity).unwrap_err().kind(), io::ErrorKind::InvalidData);
+		}
+		// (a header alone that declares 4 GB)
+		let declared = [0x28, 0xb5, 0x2f, 0xfd, 0xa0, 0xff, 0xff, 0xff, 0xff];
+		assert!(bulk::decompress(&declared, 1000).unwrap_err().to_string().contains("4294967295 bytes of content"));
 	}
 
 	#[test]
