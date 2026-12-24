@@ -1432,11 +1432,15 @@ def edited_words(was, now):
 def words_of(a, exe):
 	"""The names in the code that a change changes: around the constants of --set, and in the functions edited in --shaders."""
 	found, names = set(), [text.partition("=")[0] for text in a.set or []]
+	unread = set(names)
 	for f in (board.ROOT / "crates").rglob("*.rs") if names else ():
 		text = f.read_text(encoding="utf-8")
 		for name in names:
 			if name in text:
 				found |= words_near(text, name)
+				unread.discard(name)
+	if unread:
+		print(f"loop: NOTHING READS {', '.join(sorted(unread))} in the sources beside this file: r-object built from them ignores it, and no scene is picked by its name", file=sys.stderr)
 	if a.shaders:
 		folder, edits = shader_folder(a.shaders, exe)
 		for name in edits:
@@ -1695,9 +1699,11 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 	every = [k for k, r in was.items() if "split" in r and steady(r) and r["whole"] == group]
 
 	def said(some, weight):
-		"""The word of a sample's scenes. (Only the even ones speak for the board, and must hold enough of the class for that.)"""
+		"""The word of a sample's scenes. (Only the even ones speak for the board, and must hold enough of the class for that. A change that hardly
+		shows in the sample may move anything elsewhere.)"""
 		fair = total(every, was, weight) * len(some) / len(every) if some is still and every else 0
-		return word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight), fair)
+		word = word_of([weight(rows[k]) - weight(was[k]) for k in some], total(some, was, weight), fair)
+		return "can't tell" if word == "nothing moved" and sum(shown) < FEW else word
 
 	def table(title, some):
 		sides = [[k for k in some if was[k]["half"] == side] for side in ("fit", "check")]
@@ -1714,14 +1720,14 @@ def report(was, rows, errors, again, cls, term, top, group=None, sample=None):
 	classed = [k for k, r in rows.items() if "split" in r]
 	steadily, answers = [k for k in classed if steady(was[k])], None
 	still = [k for k in steadily if was[k]["whole"] == group and (sample is None or k in sample[0])]
+	both = [some for some in (still, [k for k in steadily if sample and k in sample[1]]) if some]
+	shown = [sum(rows[k]["split"] != was[k]["split"] for k in some) for some in both]
 	table(group or "pixels past the floor", still)
 	if sample:
-		both = [some for some in (still, [k for k in steadily if k in sample[1]]) if some]
 		for some in both[1:]:
 			table(f"that set {sample[2]}", some)
 		def answer(weight):
 			return first_answer(*(said(some, weight) for some in both))
-		shown = [sum(rows[k]["split"] != was[k]["split"] for k in some) for some in both]
 		answers = [[name or "all classes", name, None, answer(weigher(name))] for name in [*classes.CLASSES, None]] + ([[f"{cls} ({term})", cls, term, answer(weigher(cls, term))]] if term else [])
 		print("FIRST ANSWER: " + ", ".join(f"{name}: {word}" for name, _, _, word in answers))
 		print(f"  the change shows in {shown[0]} of {len(still)} scenes spread over the board" + "".join(f" and in {n} of {len(some)} that set {sample[2]}" for n, some in zip(shown[1:], both[1:])) + "; --all has the last word")

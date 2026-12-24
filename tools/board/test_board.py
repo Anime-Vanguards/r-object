@@ -2041,6 +2041,7 @@ class Loop(unittest.TestCase):
 		self.assertEqual(guard[:5], loop.even(rows, 100, 5, 0)[1])
 
 	def test_the_changed_code_names_the_scenes_it_acts_on(self):
+		import argparse
 		import loop
 		rust = "/// How the blur widens with ShadowSoftness\nconst POWER: f32 = 0.45;\nfn power() -> Option<f32> {\n\tvar(\"R_OBJECT_TUNE_X\")\n}\n" + "\n" * 20 + "// ForceField\n"
 		self.assertEqual(loop.words_near(rust, "R_OBJECT_TUNE_X"), {"ShadowSoftness", "Option"})
@@ -2055,12 +2056,21 @@ class Loop(unittest.TestCase):
 		cases = {str(n): {"key": "Glass", "name": "Neon", "scene": [["ShadowSoftness", 0.4]] if n < 2 else [["Material", "Glass"]]} for n in range(20)}
 		with mock.patch.object(loop, "board_cases", lambda: cases):
 			self.assertEqual(loop.scenes_that_set(rows, {"ShadowSoftness", "Glass", "Neon"}), {"ShadowSoftness": ["0", "1"]})
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(board, "ROOT", Path(folder)):
+			(Path(folder) / "crates").mkdir()
+			(Path(folder) / "crates" / "a.rs").write_text(rust, encoding="utf-8")
+			for name, words, warned in (("R_OBJECT_TUNE_X", {"ShadowSoftness", "Option"}, False), ("R_OBJECT_TUNE_Y", set(), True)):
+				err = io.StringIO()
+				with contextlib.redirect_stderr(err):
+					self.assertEqual(loop.words_of(argparse.Namespace(set=[f"{name}=1"], shaders=None), "exe"), words)
+				self.assertEqual(f"NOTHING READS {name} " in err.getvalue(), warned)
 		self.assertEqual(loop.first_answer("can't tell", "worse"), "worse")
 		self.assertEqual(loop.first_answer("better", "worse"), "better")
 		self.assertEqual(loop.first_answer("nothing moved", "nothing moved"), "nothing moved")
 		self.assertEqual(loop.first_answer("nothing moved", "can't tell"), "can't tell")
 
 	def test_a_small_check_says_so_when_it_cant_tell(self):
+		import classes
 		import loop
 		self.assertEqual(loop.word_of([-5] * 20, 1000), "better")
 		self.assertEqual(loop.word_of([5] * 20, 1000), "worse")
@@ -2076,7 +2086,17 @@ class Loop(unittest.TestCase):
 		was = {k: {**row, "scene": f"shapes/{k}", "half": half} for k, half in (("a", "fit"), ("b", "check"), ("c", "fit"))}
 		was["c"]["status"] = "matches"
 		now = {**{k: {**was[k], "past": 40, "split": [[0, 40, 0, 0]] + [[0] * 4] * 5} for k in "ab"}, "c": {**was["c"], "status": "differs", "past": 900}}
-		out = io.StringIO()
+		out, few = io.StringIO(), io.StringIO()
+		with contextlib.redirect_stdout(few):  # (it shows in two scenes: what didn't move in them may move in others)
+			answers = loop.report(was, now, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
+			still = loop.report(was, was, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
+		self.assertEqual({name: word for name, _, _, word in answers}, {**dict.fromkeys(classes.CLASSES, "can't tell"), "sun shadow": "better", "all classes": "better"})
+		self.assertEqual({word for *_, word in still}, {"can't tell"})
+		self.assertIn("TOO FEW to go by", few.getvalue())
+		self.assertNotIn("nothing moved", few.getvalue())
+		enough = mock.patch.object(loop, "FEW", 0)
+		enough.start()
+		self.addCleanup(enough.stop)
 		with contextlib.redirect_stdout(out):
 			loop.report(was, now, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
 		said = out.getvalue()
@@ -2085,7 +2105,7 @@ class Loop(unittest.TestCase):
 		self.assertRegex(said, r"(?m)^  all classes +50 -> 40 .*better$")  # (the guard scene is in no sum)
 		self.assertIn("1 lost", said)
 		self.assertRegex(said, r"FIRST ANSWER: sun shadow: better, AO: nothing moved, .*all classes: better\n  the change shows in 2 of 2 scenes")
-		self.assertIn("TOO FEW to go by", said)
+		self.assertNotIn("TOO FEW to go by", said)
 		out = io.StringIO()
 		with contextlib.redirect_stdout(out):
 			loop.report(was, {**was, "c": now["c"] | {"split": [[0, 900, 0, 0]] + [[0] * 4] * 5}}, {}, [], None, None, 5, None, ({"a", "b"}, {"b", "c"}, "Glass"))

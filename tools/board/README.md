@@ -345,8 +345,8 @@ shader functions with their comments, and takes the scenes that set a property, 
 scenes set it. `--with ShadowSoftness` names them by hand. Its last lines say of each class "better", "worse", "nothing moved", or
 "can't tell" when the scenes' steps come to less than 0.1% or less than their own standard error; the even sample goes first, the named
 scenes speak where it has nothing to say. The even sample can't tell either of a class that it hardly holds: less than a tenth of the pixels
-that so many scenes of the board hold of it (`THIN`). On main 1d5ed31cb that is the sky. They also say in how many scenes the change shows, and warn when that is fewer than ten: a
-change to a few scenes can miss them all. The scenes of `WHOLE` are left out.
+that so many scenes of the board hold of it (`THIN`). On main 1d5ed31cb that is the sky. They also say in how many scenes the change shows. When that is fewer
+than ten they warn, and say "can't tell" where they would say "nothing moved": a change to a few scenes can miss them all. The scenes of `WHOLE` are left out.
 
 A small check is written down (`small.jsonl` in `BOARD_LOOP`), and `check --all` of the same change holds it to the whole board. An answer that
 was wrong (the other direction, or "nothing moved" for a class that moved by 0.1% or more) goes into `small-wrong.jsonl` beside it. After two
