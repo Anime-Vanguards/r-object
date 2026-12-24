@@ -189,12 +189,17 @@ pub fn union_level(fidelity: u32, level: usize, levels: usize) -> usize {
 /// client groups parts into for its sun shadows too: render::culling).
 pub const GROUP_CELL: Vec3 = Vec3::new(128.0, 64.0, 128.0);
 
+/// The cell of a part's middle; none for one that is not finite.
+pub fn group_cell(middle: Vec3) -> Option<glam::IVec3> {
+	middle.is_finite().then(|| (middle / GROUP_CELL).floor().as_ivec3())
+}
+
 /// The box each copy's level of detail goes by. Roblox picks one level for all copies of a batch in one cell of the world
 /// ([`GROUP_CELL`]), by the distance to the box round them all (client 0.751: two copies 100 studs apart along the
 /// view dropped their level together, 249.96 studs from the nearer one's face, and each by itself on either side of a
 /// cell's border; notes/cost.md). `copies`: each one's batch, middle and box; one whose middle is not finite stands alone.
 pub fn group_boxes(copies: &[(u32, Vec3, (Vec3, Vec3))]) -> Vec<(Vec3, Vec3)> {
-	let cell = |&(batch, middle, _): &(u32, Vec3, (Vec3, Vec3))| middle.is_finite().then(|| (batch, (middle / GROUP_CELL).floor().as_ivec3()));
+	let cell = |&(batch, middle, _): &(u32, Vec3, (Vec3, Vec3))| group_cell(middle).map(|cell| (batch, cell));
 	let mut groups: std::collections::HashMap<(u32, glam::IVec3), (Vec3, Vec3)> = std::collections::HashMap::new();
 	for copy in copies {
 		if let Some(cell) = cell(copy) {

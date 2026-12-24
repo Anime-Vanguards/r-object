@@ -80,6 +80,45 @@ pub struct ItemLod {
 	pub high_quality: u8,
 }
 
+/// The cells of the world Roblox keeps its parts in ([`crate::lod::GROUP_CELL`]), each with the box round all that stand in
+/// it.
+#[derive(Default)]
+struct Cells {
+	index: HashMap<glam::IVec3, u32>,
+	boxes: Vec<(Vec3, Vec3)>,
+}
+
+impl Cells {
+	/// Adds a part to the cell of its middle (none for one that is not finite).
+	fn add(&mut self, middle: Vec3, (low, high): (Vec3, Vec3)) -> Option<u32> {
+		let index = *self.index.entry(crate::lod::group_cell(middle)?).or_insert_with(|| {
+			self.boxes.push((low, high));
+			self.boxes.len() as u32 - 1
+		});
+		let bounds = &mut self.boxes[index as usize];
+		*bounds = (bounds.0.min(low), bounds.1.max(high));
+		Some(index)
+	}
+}
+
+/// A place in a depth-sorted list of see-through things, where only neighbours of one batch share a draw.
+struct Sorted {
+	depth: f32,
+	/// Its label (`u32::MAX`: always alone), its level of detail and distance band, and the pass of a ForceField part.
+	batch: (u32, u8, u8),
+	item: usize,
+	triangles: u64,
+	/// Left out itself (out of view, hidden or too small), which still parts what sorts on either side of it.
+	left_out: bool,
+}
+
+/// The depth-sorted lists of a view: refracting Glass, and everything else see-through.
+#[derive(Default)]
+struct Lists {
+	glass: Vec<Sorted>,
+	rest: Vec<Sorted>,
+}
+
 /// Which of the distance bands copies batch apart by ([`DISTANCE_BANDS`]).
 fn distance_band(distance: f32) -> usize {
 	DISTANCE_BANDS.iter().filter(|edge| distance >= **edge).count()
@@ -341,8 +380,14 @@ pub struct Item {
 	pub cluster_bounds: Option<(Vec3, Vec3)>,
 	/// Drawn in the depth-sorted queue of transparent things, where only consecutive items of one
 	/// batch share a draw (m10): transparent parts, decals on transparent or invisible parts, every
-	/// emitter, beam and trail; a ForceField part twice (its two passes, each a run of its own).
+	/// emitter, beam and trail, GUIs and adornments not AlwaysOnTop; a ForceField part twice (its two
+	/// passes, each a run of its own). Not a character's see-through parts.
 	pub queued: u8,
+	/// Refracting Glass: sorted among its like in a queue of its own.
+	pub glass: bool,
+	/// The cell of the world it stands in ([`Analysis::cells`]): a queued part or decal that is out of view or hidden still
+	/// parts the runs around it while its cell is in view.
+	pub cell: Option<u32>,
 }
 
 /// A part that hides what is behind it.
@@ -411,6 +456,8 @@ pub struct Analysis {
 	pub clouds: bool,
 	/// Whether Lighting holds an Atmosphere, which takes the sky's place: no Sky pass is counted.
 	pub atmosphere: bool,
+	/// The boxes round all parts, invisible ones too, in each cell of the world.
+	cells: Vec<(Vec3, Vec3)>,
 	pub sun: Vec3,
 	pub moon: Vec3,
 	/// The sun's and moon's angular sizes in degrees (0: not shown).
@@ -829,7 +876,9 @@ fn effect(kind: Kind, pass: Pass, draws: u32, triangles: u32, base: ItemBase, in
 		invisible,
 		cluster_bounds: None,
 		level_bounds: None,
-		queued: if pass == Pass::Transparent { 1 } else { 0 },
+		queued: u8::from(pass == Pass::Transparent || (matches!(kind, Kind::Billboard | Kind::Surface | Kind::Adornment) && !always)),
+		glass: false,
+		cell: None,
 	}
 }
 
@@ -857,6 +906,7 @@ impl Analysis {
 		let mut warnings: Vec<String> = meshes.missing.iter().map(|missing| format!("mesh not loaded (its triangles count 0): {missing}")).collect();
 		let mut characters: Vec<String> = Vec::new();
 		let mut character_index: HashMap<rbx_dom_weak::types::Ref, u32> = HashMap::new();
+		let mut cells = Cells::default();
 		// each model or cell's clusters so far: (number of the last, bones in it)
 		let mut cluster_fill: HashMap<Cluster, (u16, u32)> = HashMap::new();
 		let kept_glass: HashSet<usize> = scene.kept_glass.iter().copied().collect();
@@ -883,6 +933,7 @@ impl Analysis {
 				None if part.skeleton.is_some() => Cluster::Skinned((center / SKINNED_CELL).floor().as_ivec3().to_array(), 0),
 				None => Cluster::Static,
 			};
+			let cell = if cluster == Cluster::Static { cells.add(center, bounds) } else { None };
 			let triangles = part_triangles(part, &meshes);
 			let geometry = labels.of(merges.get(&index).map(|name| format!("merged mesh {name}")).unwrap_or_else(|| geometry_label(part)));
 			if let Some(key) = meshes::mesh_key(&part.geometry) {
@@ -932,8 +983,9 @@ impl Analysis {
 				let _ = has_decals;
 				part_labels[index] = label;
 				// ForceField's two passes are two queue entries of one draw each (a1, t1: a row across the
-				// view two draws, along it two a part)
-				let queued = if forcefield { 2 } else if transparent { 1 } else { 0 };
+				// view two draws, along it two a part); a character's see-through parts are in no queue (client
+				// 0.751: one between others of a run left them one draw)
+				let queued = if forcefield { 2 } else if transparent && cluster == Cluster::Static { 1 } else { 0 };
 				items.push(Item {
 					kind: Kind::Part,
 					pass,
@@ -957,6 +1009,8 @@ impl Analysis {
 					cluster_bounds: None,
 					level_bounds: None,
 					queued,
+					glass: twice && !forcefield,
+					cell,
 				});
 				// occluders: opaque static parts of any material and thickness (a5: Neon and Glass walls and
 				// walls of 0.01 studs hid like any), not a SurfaceAppearance whose alpha cuts holes (m17: an
@@ -1022,6 +1076,8 @@ impl Analysis {
 					cluster_bounds: None,
 					level_bounds: None,
 					queued: if transparent { 1 } else { 0 },
+					glass: false,
+					cell,
 				});
 			}
 		}
@@ -1059,6 +1115,8 @@ impl Analysis {
 					cluster_bounds: None,
 					level_bounds: None,
 					queued: 0,
+					glass: false,
+					cell: None,
 				});
 			}
 		}
@@ -1102,7 +1160,11 @@ impl Analysis {
 				low = low.min(point.position0.min(point.position1));
 				high = high.max(point.position0.max(point.position1));
 			}
-			items.push(effect(Kind::Trail, Pass::Transparent, 1, (trail.points.len() as u32 - 1) * 2, ItemBase { bounds: (low, high), center: (low + high) * 0.5, path: trail.path.clone() }, false, f32::INFINITY, false));
+			// sorted by its newest point (client 0.751: one that ended among see-through sheets split them, one that only ran
+			// through them and ended beyond did not)
+			let newest = &trail.points[trail.points.len() - 1];
+			let center = (newest.position0 + newest.position1) * 0.5;
+			items.push(effect(Kind::Trail, Pass::Transparent, 1, (trail.points.len() as u32 - 1) * 2, ItemBase { bounds: (low, high), center, path: trail.path.clone() }, false, f32::INFINITY, false));
 			trail_items.insert(items.len() - 1, trail.clone());
 		}
 
@@ -1153,6 +1215,14 @@ impl Analysis {
 			let Some(instance) = document.dom.get_by_ref(referent) else { continue };
 			stack.extend(instance.children().iter().copied());
 			let class = instance.class.as_str();
+			// (an invisible part, which the scene leaves out, still stands in its cell)
+			if props::f32(instance, "Transparency", 0.0) >= 1.0
+				&& props::is_a(instance, "BasePart")
+				&& let Some(cframe) = props::cframe(instance, "CFrame")
+				&& character_of(document, referent).is_none()
+			{
+				cells.add(Vec3::from(cframe.translation), world_box(&cframe, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0))));
+			}
 			if matches!(class, "BillboardGui" | "SurfaceGui") && props::bool(instance, "Enabled", true) {
 				let path = document.path_of(referent);
 				if let Some(&(anchor, size)) = billboards.get(&referent) {
@@ -1257,6 +1327,7 @@ impl Analysis {
 			quality,
 			clouds: environment.clouds.is_some(),
 			atmosphere: environment.atmosphere.is_some(),
+			cells: cells.boxes,
 			sun: crate::render::environment::sun_direction(environment.clock_time, environment.geographic_latitude),
 			moon: crate::render::environment::moon_direction(environment.clock_time, environment.geographic_latitude),
 			// a place without a Sky draws Roblox's default one: sun 21 degrees, moon 11
@@ -1777,6 +1848,24 @@ fn sky(camera: &Camera, aspect: f32, sun: Vec3, moon: Vec3, (sun_size, moon_size
 }
 
 impl Analysis {
+	/// Puts a queued item into the lists it draws in from a view, with the triangles it draws there (None: it is left out
+	/// itself and only parts what sorts on either side of it).
+	fn sort_in(&self, lists: &mut Lists, culler: &Culler, camera: &Camera, (index, item): (usize, &Item), triangles: Option<u64>) {
+		let depth = culler.depth_of(item.center);
+		let level = item_level(item, camera.eye, camera.fov).0 as u8;
+		let band = if item.cluster == Cluster::Static && item.label.is_some() { distance_band(item.center.distance(camera.eye)) as u8 } else { 0 };
+		let list = if item.glass { &mut lists.glass } else { &mut lists.rest };
+		for pass in 0..item.queued {
+			list.push(Sorted {
+				depth,
+				batch: (item.label.unwrap_or(u32::MAX), level << 4 | band, pass),
+				item: index,
+				triangles: triangles.unwrap_or(0),
+				left_out: triangles.is_none(),
+			});
+		}
+	}
+
 	/// The cost from one camera (`aspect`: the view's width over its height).
 	pub fn view(&self, name: &str, camera: &Camera, aspect: f32, options: &CostOptions) -> ViewCost {
 		let mut culler = Culler::new(camera, aspect);
@@ -1825,8 +1914,9 @@ impl Analysis {
 		let mut groups: HashMap<(u32, i64, u8, usize), usize> = HashMap::new();
 		let mut batches: Vec<Batch> = Vec::new();
 		let mut particles_pass = 0u64;
-		// the transparent queue: (depth, label (MAX: alone), pass, item, triangles)
-		let mut queue: Vec<(f32, u32, u8, usize, u64)> = Vec::new();
+		// the see-through things in their depth-sorted lists, and which cells of the world bring theirs in
+		let mut lists = Lists::default();
+		let cells_seen: Vec<bool> = self.cells.iter().map(|&bounds| culler.in_frustum(bounds)).collect();
 		let mut characters_seen: HashSet<u32> = HashSet::new();
 		let mut billboards_seen: HashSet<Option<&rbx_dom_weak::types::Ref>> = HashSet::new();
 		let record = options.items || options.attribute;
@@ -1851,6 +1941,9 @@ impl Analysis {
 			let on_screen = item.kind == Kind::ScreenGui;
 			if !on_screen && !culler.in_frustum(item.cluster_bounds.unwrap_or(item.bounds)) {
 				culled.frustum += 1;
+				if item.queued > 0 && item.cell.is_some_and(|cell| cells_seen[cell as usize]) {
+					self.sort_in(&mut lists, &culler, camera, (index, item), None);
+				}
 				continue;
 			}
 			// a SurfaceGui draws from its face's side only
@@ -1891,6 +1984,9 @@ impl Analysis {
 				&& !lod.drawn(camera.eye, camera.fov, item.bounds, item.center, diameter)
 			{
 				culled.quality += 1;
+				if item.queued > 0 {
+					self.sort_in(&mut lists, &culler, camera, (index, item), None);
+				}
 				continue;
 			}
 			let clustered = matches!(item.cluster, Cluster::Character(..) | Cluster::Skinned(..));
@@ -1921,6 +2017,9 @@ impl Analysis {
 					if record {
 						hidden.push(index as u32);
 					}
+					if item.queued > 0 && item.cell.is_some() {
+						self.sort_in(&mut lists, &culler, camera, (index, item), None);
+					}
 					continue;
 				}
 				shown.push((index, triangles));
@@ -1937,10 +2036,7 @@ impl Analysis {
 				None => (u32::MAX, 0, 0, index),
 			};
 			if item.queued > 0 {
-				let depth = culler.depth_of(item.center);
-				for pass in 0..item.queued {
-					queue.push((depth, item.label.unwrap_or(u32::MAX), pass, index, triangles));
-				}
+				self.sort_in(&mut lists, &culler, camera, (index, item), Some(triangles));
 			}
 			let batch = if item.queued > 0 { usize::MAX } else { *groups.entry(key).or_insert_with(|| {
 				batches.push(Batch {
@@ -2034,38 +2130,47 @@ impl Analysis {
 			fills.truncate(FULLEST);
 		}
 		visible.fullest = fills;
-		// the queue back to front, ties by batch: a run of one batch is one draw (m10)
-		queue.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
-		let mut previous: Option<(u32, u8)> = None;
-		for (_, label, pass, index, triangles) in queue {
-			let item = &self.items[index];
-			let continues = label != u32::MAX && previous == Some((label, pass));
-			previous = Some((label, pass));
-			if !continues {
-				batches.push(Batch {
-					label: match item.label {
-						Some(label) => self.labels[label as usize].clone(),
-						None => format!("{:?} {}", item.kind, item.path),
-					},
-					pass: item.pass,
-					kind: item.kind,
-					draws: item.draws as u64,
-					instances: 0,
-					triangles: 0,
-					sorted: true,
-					invisible: item.invisible,
-					examples: Vec::new(),
-					items: Vec::new(),
+		// each list back to front, ties by batch: neighbours of one batch share a draw (m10)
+		for mut list in [lists.glass, lists.rest] {
+			list.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.batch.cmp(&b.batch)).then(a.item.cmp(&b.item)));
+			let mut run = None;
+			let mut open = None;
+			for sorted in list {
+				if sorted.batch.0 == u32::MAX || run != Some(sorted.batch) {
+					run = Some(sorted.batch);
+					open = None;
+				}
+				if sorted.left_out {
+					continue;
+				}
+				let item = &self.items[sorted.item];
+				let batch = *open.get_or_insert_with(|| {
+					batches.push(Batch {
+						label: match item.label {
+							Some(label) => self.labels[label as usize].clone(),
+							None => format!("{:?} {}", item.kind, item.path),
+						},
+						pass: item.pass,
+						kind: item.kind,
+						draws: item.draws as u64,
+						instances: 0,
+						triangles: 0,
+						sorted: true,
+						invisible: item.invisible,
+						examples: Vec::new(),
+						items: Vec::new(),
+					});
+					batches.len() - 1
 				});
-			}
-			let entry = batches.last_mut().expect("a batch");
-			if pass == 0 {
-				entry.instances += 1;
-			}
-			entry.items.push(index);
-			entry.triangles += triangles * item.draws as u64;
-			if entry.examples.len() < 3 && !entry.examples.contains(&item.path) {
-				entry.examples.push(item.path.clone());
+				let entry = &mut batches[batch];
+				if sorted.batch.2 == 0 {
+					entry.instances += 1;
+				}
+				entry.items.push(sorted.item);
+				entry.triangles += sorted.triangles * item.draws as u64;
+				if entry.examples.len() < 3 && !entry.examples.contains(&item.path) {
+					entry.examples.push(item.path.clone());
+				}
 			}
 		}
 		let mut passes: BTreeMap<Pass, Count> = BTreeMap::new();
@@ -2868,6 +2973,69 @@ mod tests {
 			let view = view(&Analysis::new(&scene, &document, &assets, &CostOptions::default()));
 			assert_eq!(view.passes.get(&Pass::Sky).is_some_and(|sky| sky.draws > 0), sky_draws, "atmosphere {atmosphere}");
 		}
+	}
+
+	/// What a camera at `eye` looking along -Z counts of `parts` in a Workspace with `effects` in its Lighting.
+	fn seen_from(eye: Vec3, parts: Vec<InstanceBuilder>, effects: Vec<InstanceBuilder>) -> ViewCost {
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		dom.insert(root, InstanceBuilder::new("Workspace").with_children(parts));
+		// (Unified: Glass draws twice at any quality)
+		dom.insert(root, InstanceBuilder::new("Lighting").with_property("Technology", rbx_dom_weak::types::Enum::from_u32(5)).with_children(effects));
+		let document = crate::scene::load::Document::new(dom);
+		let scene = crate::scene::extract::extract(&document);
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.to_array(), target: (eye - Vec3::Z).to_array(), fov: 70.0 }.place(None, 1920, 1080);
+		Analysis::new(&scene, &document, &assets, &CostOptions::default()).view("test", &camera, 1920.0 / 1080.0, &CostOptions::default())
+	}
+
+	fn block_at(size: Vec3, position: Vec3, transparency: f32) -> InstanceBuilder {
+		InstanceBuilder::new("Part")
+			.with_property("Size", rbx_dom_weak::types::Vector3::new(size.x, size.y, size.z))
+			.with_property("Transparency", transparency)
+			.with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(position)))
+	}
+
+	fn wedge_at(position: Vec3, transparency: f32) -> InstanceBuilder {
+		block_at(Vec3::splat(3.0), position, transparency).with_property("Shape", rbx_dom_weak::types::Enum::from_u32(3))
+	}
+
+	fn billboard_at(position: Vec3, on_top: bool) -> InstanceBuilder {
+		let frame = InstanceBuilder::new("Frame")
+			.with_property("Size", rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0)))
+			.with_property("BorderSizePixel", 0i32);
+		let gui = InstanceBuilder::new("BillboardGui")
+			.with_property("Size", rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(3.0, 0), rbx_dom_weak::types::UDim::new(3.0, 0)))
+			.with_property("AlwaysOnTop", on_top)
+			.with_child(frame);
+		block_at(Vec3::ONE, position, 1.0).with_child(gui)
+	}
+
+	#[test]
+	fn see_through_things_out_of_view_part_a_run_while_their_cell_is_in_view() {
+		// eight cards 20 to 34 studs ahead, in the cell of the world from X 0 to 128 and Z -128 to 0
+		let eye = Vec3::new(64.0, 32.0, 0.0);
+		let cards = |more: Vec<InstanceBuilder>| {
+			let mut parts: Vec<InstanceBuilder> = (0..8).map(|i| block_at(Vec3::new(3.0, 3.0, 0.2), eye + Vec3::new((i as f32 - 4.0) * 2.0, 0.0, -20.0 - 2.0 * i as f32), 0.5)).collect();
+			parts.extend(more);
+			opaque(&seen_from(eye, parts, Vec::new())).draws
+		};
+		let ahead = |side: f32, depth: f32| eye + Vec3::new(side, 0.0, -depth);
+		assert_eq!(cards(vec![]), 1);
+		assert_eq!(cards(vec![wedge_at(ahead(20.0, 27.0), 0.5)]), 3, "one in view among them");
+		assert_eq!(cards(vec![wedge_at(ahead(50.0, 27.0), 0.5)]), 2, "out of view, in their cell");
+		assert_eq!(cards(vec![wedge_at(ahead(70.0, 27.0), 0.5)]), 1, "out of view, alone in the next cell");
+		assert_eq!(cards(vec![wedge_at(ahead(70.0, 27.0), 0.5), block_at(Vec3::ONE, ahead(66.0, 100.0), 1.0)]), 2, "with an invisible part of that cell in view");
+		assert_eq!(cards(vec![wedge_at(ahead(56.0, 40.0), 0.5)]), 1, "out of view, behind them all");
+		let wall = block_at(Vec3::new(24.0, 24.0, 0.5), ahead(20.0, 12.0), 0.0);
+		assert_eq!(cards(vec![wedge_at(ahead(30.0, 27.0), 0.5), wall]), 1 + 2, "hidden behind a wall");
+		// what is not in their list
+		let glass = |side: f32| wedge_at(ahead(side, 27.0), 0.5).with_property("Material", rbx_dom_weak::types::Enum::from_u32(GLASS));
+		assert_eq!([cards(vec![glass(20.0)]), cards(vec![glass(50.0)])], [1 + 2, 1], "refracting Glass");
+		let character = InstanceBuilder::new("Model").with_children([InstanceBuilder::new("Humanoid"), wedge_at(ahead(20.0, 27.0), 0.5).with_name("HumanoidRootPart")]);
+		assert_eq!(cards(vec![character]), 1, "a character's see-through part");
+		assert_eq!([cards(vec![billboard_at(ahead(20.0, 27.0), false)]), cards(vec![billboard_at(ahead(20.0, 27.0), true)])], [2, 1], "a billboard, and one on top of everything");
 	}
 
 	#[test]

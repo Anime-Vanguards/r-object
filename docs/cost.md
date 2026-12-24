@@ -83,7 +83,9 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 - `ForceField` parts, transparent parts with decals, `ParticleEmitter`s, `Beam`s (even when invisible), `Trail`s, and `Humanoid` character clusters and their transparent parts.
 - Each `SelectionBox` submits 12 draw calls.
 
-**Effects:** only the particles in front of the camera are counted, an emitter sorts among the see-through things by where its parent stands, a `Beam` of `Segments` N draws `max(1, floor(N × clamp((1000 − D) / 800, 0.1, 1)))` of them (`D`: its farther end's distance from the camera), and under an `Atmosphere` there is no `Sky` pass.
+**See-through things** draw back to front in one list, by the depth of their middle along the view, and only neighbours of one batch share a draw: transparent parts, decals on them or on invisible parts, emitters, beams, trails, and `BillboardGui`s, `SurfaceGui`s and adornments without `AlwaysOnTop`. An emitter stands where its parent does, a trail at its newest point. A transparent part or decal that is out of view, hidden or too small to draw still separates its neighbours while its 128 x 64 x 128 stud cell of the world is in view (the box around every part in the cell, invisible ones too). `Glass` that draws twice is sorted in a list of its own, and a character's transparent parts are in neither.
+
+**Effects:** only the particles in front of the camera are counted, a `Beam` of `Segments` N draws `max(1, floor(N × clamp((1000 − D) / 800, 0.1, 1)))` of them (`D`: its farther end's distance from the camera), and under an `Atmosphere` there is no `Sky` pass.
 
 **Decals and textures:** a batch per class (`Decal`, `Texture`), image and face, split by the geometry, material and opacity of the part they lie on.
 
