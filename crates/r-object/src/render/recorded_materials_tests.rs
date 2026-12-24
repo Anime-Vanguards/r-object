@@ -1500,46 +1500,6 @@ fn materials_soft_pre_2022_material_rubber_lightingstyle_soft_pre_2022_materials
 
 static MATERIALS_REALISTIC_2022_LARGE_1: Shot = Shot::installed("audit-materials-realistic-2022-large-1", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
 
-/// Decides "Material.Asphalt, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-1/2026-12-18-034530-a51e57. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from noise (top)"]
-fn materials_realistic_2022_large_1_material_asphalt_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_1, "audit-materials-realistic-2022-large-1 | Material.Asphalt, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Basalt, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-1/2026-12-18-034530-a51e57. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_1_material_basalt_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_1, "audit-materials-realistic-2022-large-1 | Material.Basalt, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Cobblestone, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-1/2026-12-18-034530-a51e57. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_1_material_cobblestone_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_1, "audit-materials-realistic-2022-large-1 | Material.Cobblestone, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Concrete, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-1/2026-12-18-034530-a51e57. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_1_material_concrete_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_1, "audit-materials-realistic-2022-large-1 | Material.Concrete, LightingStyle Realistic (2022 materials)");
-}
-
 /// Decides "Material.CorrodedMetal, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean,
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
 /// studs a side, where its own scene's 4 stud block could not decide it. Recording:
@@ -1551,26 +1511,6 @@ fn materials_realistic_2022_large_1_material_corrodedmetal_lightingstyle_realist
 }
 
 static MATERIALS_REALISTIC_2022_LARGE_2: Shot = Shot::installed("audit-materials-realistic-2022-large-2", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
-
-/// Decides "Material.CrackedLava, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-2/2026-12-18-034814-fc77ee. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_2_material_crackedlava_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_2, "audit-materials-realistic-2022-large-2 | Material.CrackedLava, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Glacier, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-2/2026-12-18-034814-fc77ee. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_2_material_glacier_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_2, "audit-materials-realistic-2022-large-2 | Material.Glacier, LightingStyle Realistic (2022 materials)");
-}
 
 /// Decides "Material.Glass, LightingStyle Realistic (2022 materials)". Points: top, back left; top, back right; top, front
 /// left; top, front right; front, left; front, right, on a block 16 studs a side, where its own scene's 4 stud block could not
@@ -1589,131 +1529,7 @@ fn materials_realistic_2022_large_2_material_glass_lightingstyle_realistic_2022_
 	]);
 }
 
-static MATERIALS_REALISTIC_2022_LARGE_3: Shot = Shot::installed("audit-materials-realistic-2022-large-3", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
-
-/// Decides "Material.Granite, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-3/2026-12-18-034936-7904f6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_3_material_granite_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_3, "audit-materials-realistic-2022-large-3 | Material.Granite, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Grass, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-3/2026-12-18-034936-7904f6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_3_material_grass_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_3, "audit-materials-realistic-2022-large-3 | Material.Grass, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Ground, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-3/2026-12-18-034936-7904f6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_3_material_ground_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_3, "audit-materials-realistic-2022-large-3 | Material.Ground, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Ice, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast and
-/// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a side,
-/// where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-3/2026-12-18-034936-7904f6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_3_material_ice_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_3, "audit-materials-realistic-2022-large-3 | Material.Ice, LightingStyle Realistic (2022 materials)");
-}
-
-static MATERIALS_REALISTIC_2022_LARGE_4: Shot = Shot::installed("audit-materials-realistic-2022-large-4", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
-
-/// Decides "Material.Limestone, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-4/2026-12-18-035056-856f1c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from noise (top)"]
-fn materials_realistic_2022_large_4_material_limestone_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_4, "audit-materials-realistic-2022-large-4 | Material.Limestone, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Marble, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-4/2026-12-18-035056-856f1c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_4_material_marble_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_4, "audit-materials-realistic-2022-large-4 | Material.Marble, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Pavement, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-4/2026-12-18-035056-856f1c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_4_material_pavement_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_4, "audit-materials-realistic-2022-large-4 | Material.Pavement, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Pebble, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-4/2026-12-18-035056-856f1c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from noise (top)"]
-fn materials_realistic_2022_large_4_material_pebble_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_4, "audit-materials-realistic-2022-large-4 | Material.Pebble, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Rock, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast and
-/// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a side,
-/// where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-4/2026-12-18-035056-856f1c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_4_material_rock_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_4, "audit-materials-realistic-2022-large-4 | Material.Rock, LightingStyle Realistic (2022 materials)");
-}
-
 static MATERIALS_REALISTIC_2022_LARGE_5: Shot = Shot::installed("audit-materials-realistic-2022-large-5", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
-
-/// Decides "Material.Sand, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast and
-/// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a side,
-/// where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-5/2026-12-18-035219-0755c6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_5_material_sand_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_5, "audit-materials-realistic-2022-large-5 | Material.Sand, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Sandstone, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-5/2026-12-18-035219-0755c6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_5_material_sandstone_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_5, "audit-materials-realistic-2022-large-5 | Material.Sandstone, LightingStyle Realistic (2022 materials)");
-}
-
-/// Decides "Material.Snow, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast and
-/// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a side,
-/// where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-2022-large-5/2026-12-18-035219-0755c6. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_2022_large_5_material_snow_lightingstyle_realistic_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_2022_LARGE_5, "audit-materials-realistic-2022-large-5 | Material.Snow, LightingStyle Realistic (2022 materials)");
-}
 
 /// Decides "Material.Wood, LightingStyle Realistic (2022 materials)". Compares the statistics of its faces (mean, contrast and
 /// texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a side,
@@ -1756,36 +1572,6 @@ fn materials_realistic_pre_2022_large_1_material_brick_lightingstyle_realistic_p
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_1, "audit-materials-realistic-pre-2022-large-1 | Material.Brick, LightingStyle Realistic (pre-2022 materials)");
 }
 
-/// Decides "Material.Cobblestone, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-1/2026-12-18-061935-38a77a. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from noise (top)"]
-fn materials_realistic_pre_2022_large_1_material_cobblestone_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_1, "audit-materials-realistic-pre-2022-large-1 | Material.Cobblestone, LightingStyle Realistic (pre-2022 materials)");
-}
-
-/// Decides "Material.Concrete, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-1/2026-12-18-061935-38a77a. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from noise (top)"]
-fn materials_realistic_pre_2022_large_1_material_concrete_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_1, "audit-materials-realistic-pre-2022-large-1 | Material.Concrete, LightingStyle Realistic (pre-2022 materials)");
-}
-
-/// Decides "Material.CorrodedMetal, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-1/2026-12-18-061935-38a77a. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_pre_2022_large_1_material_corrodedmetal_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_1, "audit-materials-realistic-pre-2022-large-1 | Material.CorrodedMetal, LightingStyle Realistic (pre-2022 materials)");
-}
-
 static MATERIALS_REALISTIC_PRE_2022_LARGE_2: Shot = Shot::installed("audit-materials-realistic-pre-2022-large-2", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
 
 /// Decides "Material.CrackedLava, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
@@ -1796,26 +1582,6 @@ static MATERIALS_REALISTIC_PRE_2022_LARGE_2: Shot = Shot::installed("audit-mater
 #[ignore = "undecided: Studio's own takes differ"]
 fn materials_realistic_pre_2022_large_2_material_crackedlava_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_2, "audit-materials-realistic-pre-2022-large-2 | Material.CrackedLava, LightingStyle Realistic (pre-2022 materials)");
-}
-
-/// Decides "Material.Fabric, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-2/2026-12-18-062121-3d04be. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_pre_2022_large_2_material_fabric_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_2, "audit-materials-realistic-pre-2022-large-2 | Material.Fabric, LightingStyle Realistic (pre-2022 materials)");
-}
-
-/// Decides "Material.Foil, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-2/2026-12-18-062121-3d04be. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_pre_2022_large_2_material_foil_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_2, "audit-materials-realistic-pre-2022-large-2 | Material.Foil, LightingStyle Realistic (pre-2022 materials)");
 }
 
 /// Decides "Material.Glacier, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
@@ -1889,16 +1655,6 @@ fn materials_realistic_pre_2022_large_3_material_pavement_lightingstyle_realisti
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_3, "audit-materials-realistic-pre-2022-large-3 | Material.Pavement, LightingStyle Realistic (pre-2022 materials)");
 }
 
-/// Decides "Material.Pebble, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-3/2026-12-18-062249-ed374d. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_pre_2022_large_3_material_pebble_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_3, "audit-materials-realistic-pre-2022-large-3 | Material.Pebble, LightingStyle Realistic (pre-2022 materials)");
-}
-
 static MATERIALS_REALISTIC_PRE_2022_LARGE_4: Shot = Shot::installed("audit-materials-realistic-pre-2022-large-4", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
 
 /// Decides "Material.Rock, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean, contrast
@@ -1909,16 +1665,6 @@ static MATERIALS_REALISTIC_PRE_2022_LARGE_4: Shot = Shot::installed("audit-mater
 #[ignore = "known failing: Studio draws Rock without the 2022 materials otherwise than with them (its top 104 of 255 in red, against 152 with them, and another grain), where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look"]
 fn materials_realistic_pre_2022_large_4_material_rock_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_4, "audit-materials-realistic-pre-2022-large-4 | Material.Rock, LightingStyle Realistic (pre-2022 materials)");
-}
-
-/// Decides "Material.Sand, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-4/2026-12-18-062424-7320e1. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: Studio's own takes differ"]
-fn materials_realistic_pre_2022_large_4_material_sand_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_4, "audit-materials-realistic-pre-2022-large-4 | Material.Sand, LightingStyle Realistic (pre-2022 materials)");
 }
 
 /// Decides "Material.Sandstone, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
@@ -1948,28 +1694,6 @@ fn materials_realistic_pre_2022_large_4_material_slate_lightingstyle_realistic_p
 #[ignore = "known failing: Studio draws Snow without the 2022 materials otherwise than with them (its top 156 of 255 in red, against 172 with them, and another grain), where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look"]
 fn materials_realistic_pre_2022_large_4_material_snow_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_4, "audit-materials-realistic-pre-2022-large-4 | Material.Snow, LightingStyle Realistic (pre-2022 materials)");
-}
-
-static MATERIALS_REALISTIC_PRE_2022_LARGE_5: Shot = Shot::installed("audit-materials-realistic-pre-2022-large-5", [0.0, 33.29, 39.673], [0.0, 0.0, 0.0], 50.0);
-
-/// Decides "Material.Wood, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean, contrast
-/// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16 studs a
-/// side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-5/2026-12-18-062542-785b7c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from the lit face with noise (top)"]
-fn materials_realistic_pre_2022_large_5_material_wood_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_5, "audit-materials-realistic-pre-2022-large-5 | Material.Wood, LightingStyle Realistic (pre-2022 materials)");
-}
-
-/// Decides "Material.WoodPlanks, LightingStyle Realistic (pre-2022 materials)". Compares the statistics of its faces (mean,
-/// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build, on a block 16
-/// studs a side, where its own scene's 4 stud block could not decide it. Recording:
-/// 3d-surface/audit-materials-realistic-pre-2022-large-5/2026-12-18-062542-785b7c. Needs Roblox's default sky from an install.
-#[test]
-#[ignore = "undecided: can't be told from noise (top)"]
-fn materials_realistic_pre_2022_large_5_material_woodplanks_lightingstyle_realistic_pre_2022_materials() {
-	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_5, "audit-materials-realistic-pre-2022-large-5 | Material.WoodPlanks, LightingStyle Realistic (pre-2022 materials)");
 }
 
 static MATERIAL_VARIANTS: Shot = Shot::installed("audit-material-variants", [0.0, 26.632, 31.739], [0.0, 0.0, 0.0], 50.0);

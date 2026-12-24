@@ -48,7 +48,27 @@
 				"Material.Leather, LightingStyle Realistic (2022 materials)",
 				"Material.Plaster, LightingStyle Realistic (2022 materials)",
 				"Material.Rubber, LightingStyle Realistic (2022 materials)"
-			]
+			],
+			"board": {
+				"Material.Marble, LightingStyle Realistic (2022 materials)": "materials/Marble",
+				"Material.Basalt, LightingStyle Realistic (2022 materials)": "materials/Basalt",
+				"Material.CrackedLava, LightingStyle Realistic (2022 materials)": "materials/CrackedLava",
+				"Material.Concrete, LightingStyle Realistic (2022 materials)": "materials/Concrete",
+				"Material.Limestone, LightingStyle Realistic (2022 materials)": "materials/Limestone",
+				"Material.Granite, LightingStyle Realistic (2022 materials)": "materials/Granite",
+				"Material.Pavement, LightingStyle Realistic (2022 materials)": "materials/Pavement",
+				"Material.Pebble, LightingStyle Realistic (2022 materials)": "materials/Pebble",
+				"Material.Cobblestone, LightingStyle Realistic (2022 materials)": "materials/Cobblestone",
+				"Material.Rock, LightingStyle Realistic (2022 materials)": "materials/Rock",
+				"Material.Sandstone, LightingStyle Realistic (2022 materials)": "materials/Sandstone",
+				"Material.Grass, LightingStyle Realistic (2022 materials)": "materials/Grass",
+				"Material.Sand, LightingStyle Realistic (2022 materials)": "materials/Sand",
+				"Material.Snow, LightingStyle Realistic (2022 materials)": "materials/Snow",
+				"Material.Ground, LightingStyle Realistic (2022 materials)": "materials/Ground",
+				"Material.Asphalt, LightingStyle Realistic (2022 materials)": "materials/Asphalt",
+				"Material.Ice, LightingStyle Realistic (2022 materials)": "materials/Ice",
+				"Material.Glacier, LightingStyle Realistic (2022 materials)": "materials/Glacier"
+			}
 		},
 		{
 			"probe": "3d-surface/audit-materials-realistic-pre-2022*",
@@ -97,7 +117,18 @@
 				"Material.Leather, LightingStyle Realistic (pre-2022 materials)",
 				"Material.Plaster, LightingStyle Realistic (pre-2022 materials)",
 				"Material.Rubber, LightingStyle Realistic (pre-2022 materials)"
-			]
+			],
+			"board": {
+				"Material.Wood, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Wood",
+				"Material.WoodPlanks, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/WoodPlanks",
+				"Material.Concrete, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Concrete",
+				"Material.Pebble, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Pebble",
+				"Material.Cobblestone, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Cobblestone",
+				"Material.CorrodedMetal, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/CorrodedMetal",
+				"Material.Foil, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Foil",
+				"Material.Sand, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Sand",
+				"Material.Fabric, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Fabric"
+			}
 		},
 		{
 			"probe": "3d-surface/audit-materials-soft-2022",
