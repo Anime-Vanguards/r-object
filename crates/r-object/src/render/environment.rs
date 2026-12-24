@@ -257,6 +257,9 @@ impl CubeImage {
 	/// reflects (irradiance / π; a uniform sky gives its radiance). Studio's sky light is this ambient
 	/// cube of the sky box-filtered to 4 x 4 texels a face, blended by the normal's squared
 	/// components (shaders/common.wgsl `sky_light`; notes/render.md "Sky").
+	/// Each texel counts by the cosine at its middle and the exact solid angle of its square ([`solid_angle`]): so a Roblox
+	/// client weighs them, freely fitted to eight pictures as skyboxes on one face and on all six (0.0592 of the light for a
+	/// middle texel of the face straight on, where the middle's own solid angle gives 0.0607; ro-sky-1224 takeC, takeE, takeF).
 	pub fn ambient_cube(&self) -> [Vec3; 6] {
 		let axes = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
 		let mut light = [Vec3::ZERO; 6];
@@ -268,7 +271,7 @@ impl CubeImage {
 					let s = (x as f32 + 0.5) / size as f32;
 					let t = (y as f32 + 0.5) / size as f32;
 					let (sc, tc) = (2.0 * s - 1.0, 2.0 * t - 1.0);
-					let weight = 4.0 / ((1.0 + sc * sc + tc * tc).powf(1.5) * (size * size) as f32);
+					let weight = solid_angle([sc, tc], 1.0 / size as f32);
 					let direction = cube_direction(face, s, t);
 					let color = self.faces[face][(y * size + x) as usize];
 					for (index, axis) in axes.iter().enumerate() {
@@ -291,6 +294,13 @@ pub fn tinted_light(light: [Vec3; 6], (above, below): (Vec3, Vec3)) -> [Vec3; 6]
 	let sideways = (above + below) * 0.5;
 	let [right, left, up, down, back, front] = light;
 	[right * sideways, left * sideways, up * above, down * below, back * sideways, front * sideways]
+}
+
+/// The solid angle of a square on a cube's face one unit away, `half` to each side of `middle`.
+fn solid_angle(middle: [f32; 2], half: f32) -> f32 {
+	let corner = |x: f32, y: f32| (x * y).atan2((x * x + y * y + 1.0).sqrt());
+	let [x, y] = middle;
+	corner(x + half, y + half) - corner(x - half, y + half) - corner(x + half, y - half) + corner(x - half, y - half)
 }
 
 fn hammersley(index: u32, count: u32) -> Vec2 {
@@ -1116,6 +1126,26 @@ mod tests {
 		}
 		assert!((moon_disc(18.0, 0.5) - 0.5 * (moon_disc(18.0, 0.0) + moon_disc(18.0, 1.0))).abs() < 1e-6);
 		assert_eq!(moon_disc(24.0, 1.0), moon_disc(0.0, 1.0));
+	}
+
+	/// What one bright texel in 16 of the upper face lights a floor with: a Roblox client's weights, fitted to its recorded
+	/// light under skyboxes of eight pictures (ro-sky-1224 takeC, takeE, takeF), within 0.0004 of the whole.
+	#[test]
+	fn a_skys_texels_light_by_their_true_solid_angle() {
+		let light = |face: usize, texel: usize| {
+			let mut faces: [Vec<Vec3>; 6] = std::array::from_fn(|_| vec![Vec3::ZERO; 16]);
+			faces[face][texel] = Vec3::ONE;
+			CubeImage { size: 4, faces }.ambient_cube()[2].x
+		};
+		let all = |face: usize| (0..16).map(|texel| light(face, texel)).sum::<f32>();
+		for (texel, recorded) in [(0, 0.0174), (1, 0.0292), (5, 0.0595)] {
+			assert!((light(2, texel) - recorded).abs() < 0.0004, "texel {texel}: {}", light(2, texel));
+		}
+		// (a floor under a sky white in the upper picture alone took 0.5415 of an all-white sky's light, and 0.1146 from each side's)
+		assert!((all(2) - 0.5415).abs() < 0.001 && all(3) == 0.0, "{} from above, {} from below", all(2), all(3));
+		for side in [0, 1, 4, 5] {
+			assert!((all(side) - 0.1146).abs() < 0.001, "face {side}: {}", all(side));
+		}
 	}
 
 	/// The share of the tint from below by the height on the sky's cube, as recorded ([`tint_at`]; ro-sky-1224/takeA, the median of
