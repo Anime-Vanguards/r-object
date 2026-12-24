@@ -49,7 +49,8 @@ fn a_512_pixel_shirt_graphic_loses_the_lines_between_its_pixels() {
 	]);
 }
 
-/// A Shirt's image at about its own size: its lines across the torso and both arms.
+/// A Shirt's image at about its own size: its lines across the torso (the first six points) and across each arm, which has its own
+/// place in the texture (the last four: on a line and between two, for the right arm and for the left).
 #[test]
 fn a_shirts_lines_across_the_torso_and_arms_lie_as_in_studio() {
 	SHIRT_512.shows(&[
@@ -59,6 +60,10 @@ fn a_shirts_lines_across_the_torso_and_arms_lie_as_in_studio() {
 		([400, 644], [76.8125, 113.5, 134.625]),
 		([700, 560], [124.0, 165.0, 185.0]),
 		([700, 900], [123.5, 164.6875, 184.75]),
+		([200, 632], [82.1875, 120.0, 141.0625]),
+		([200, 680], [154.0, 192.75, 209.5625]),
+		([1400, 632], [78.4375, 115.6875, 136.625]),
+		([1400, 680], [124.0, 165.0, 185.0]),
 	]);
 }
 

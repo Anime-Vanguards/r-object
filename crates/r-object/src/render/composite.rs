@@ -89,7 +89,7 @@ pub(super) fn snapshot_layers(uri: &str) -> (String, std::collections::HashMap<S
 	(if stamped { key(&composite) } else { uri.to_string() }, snapshots)
 }
 
-/// A compositing mesh: positions in target pixels (y up), uv in its source image.
+/// A compositing mesh: positions in the sheets' units (y up), uv in its source image.
 struct Sheet {
 	positions: Vec<[f32; 2]>,
 	uvs: Vec<[f32; 2]>,
