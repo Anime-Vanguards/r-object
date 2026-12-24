@@ -2,6 +2,22 @@
 
 Changes to how the scene board is recorded and judged, newest first. Each entry gives the scores before and after.
 
+## 2026-12-24: 181 textured scenes that nobody had recorded are scored
+
+428 match, 2,629 differ, 900 not measured → 488 match, 2,750 differ, 719 not measured. The share goes from 10.82 % to 12.33 % (488 of 3,957).
+It is the same r-object (c446bbfb), and the rules are the same. 59 of the 181 match and 122 differ. No scene that matched before stops matching.
+
+- **What was missing.** 171 had no recording whose log shows the textures loaded. The other 10 (tricks/caster-*) had been asked for proof of a texture they
+  don't draw. All 181 have two new takes with every texture proven.
+- **By group:** composite 56 (15 match), grazing 49 (28), color 44 (6), pairs 11 (0), tricks 10 (7), crowds 3 (2), edges 2 (0), banding 2 (1), and one
+  each in meshes, lighting-style, quality and coplanar (0).
+- **decals/fuzz-12 matches now.** It was scored as differing on older takes and has two new ones with its Metal proven.
+- **A shorter wait.** In the new takes the client waits 300 frames between two pictures instead of 1,800. On 31 scenes recorded both ways, 29 agree to
+  within 1 level in 255 on every pixel. The other two are grazing/far-Fabric-600 and decals/fuzz-12, whose texture lies differently in every session at either wait.
+- **Drawn again.** 108 scenes on the same r-object, at the size of their new recordings.
+- **Recorded but still not measured.** crowds/fuzz-05 and crowds/fuzz-10, whose takes differ on most pixels, and color/Marble-reflectance-0.1, whose takes
+  disagree on how much detail the Marble has and which is recorded again.
+
 ## 2026-12-24: 163 textured scenes that Roblox draws differently every time are scored
 
 428 match, 2,466 differ, 1,063 not measured → 428 match, 2,629 differ, 900 not measured. The share stays 10.82 % (428 of 3,957). 107 of the 163 are
