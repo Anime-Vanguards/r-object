@@ -1,6 +1,6 @@
 //! Image-space post effects (shaders/post.wgsl, sun_rays.wgsl; notes/render.md "Post effects"):
 //! DepthOfFieldEffect blurs the scene's radiance before the bloom, SunRaysEffect adds to it from a quarter of the
-//! resolution, and BlurEffect blurs the sum of all three ([`Lit`]). Every blur runs on a level boxed down
+//! resolution, and BlurEffect blurs all three together ([`Lit`]). Every blur runs on a level boxed down
 //! (DepthOfFieldEffect's until its sigma is at most [`MAX_SIGMA`] texels, BlurEffect's to a quarter of the view) and is read
 //! back bilinearly, so no pass takes many taps a pixel however large the render (long passes can reset the driver).
 
@@ -457,13 +457,17 @@ pub fn has_near_layer(focus: [f32; 4]) -> bool {
 	focus[3] > 0.0 && focus[0] > focus[1]
 }
 
-/// What a BlurEffect finds on the scene. Roblox adds the bloom (of the scene the depth of field has blurred) and the sun's rays to the
-/// scene first, stores that as its scene target holds light, at most `cap`, and blurs what is stored; the share of the sharp picture a
-/// Size under 12 keeps ([`BLUR_WHOLE_SIZE`]) is the sum before it is capped. Read off a bright bar's profile under BlurEffects of Size 6,
+/// What a BlurEffect finds on the scene. Roblox makes the quarter-size picture it blurs of the scene without the bloom (each texel the mean √x
+/// of its 16 pixels), adds the bloom (of the scene the depth of field has blurred) and the sun's rays to that, each read once at the texel's
+/// middle, and stores the sum as its scene target holds light, at most `cap`. The share of the sharp picture a Size under 12 keeps
+/// ([`BLUR_WHOLE_SIZE`]) has the bloom and the rays on every pixel and no cap. Read off a bright bar's profile under BlurEffects of Size 6,
 /// 12, 24 and 56 with the built-in bloom, with a BloomEffect of Intensity 0 and of 4 and with a DepthOfFieldEffect (18 views,
-/// simulator recordings, Roblox Studio 0.751, `studio-automation`): drawn so, it is within 0.7 of a level of 255 (rms); with the bloom laid over the
-/// blurred scene 2 to 12 off, up to 45 beside the bar, and with a bloom of the blurred scene 3 to 23. That the rays go with the
-/// bloom is read off two scenes of the board (post/fuzz-29 and fuzz-02), white at 253 where the sun's glow is blurred.
+/// simulator recordings, Roblox Studio 0.751, `studio-automation`): drawn so, it is within 0.5 of a level of 255 (rms) and at most 1 beside the bar
+/// under the built-in bloom; with the bloom laid over the blurred scene 2 to 12 off, up to 45 beside the bar, and with a bloom of the blurred
+/// scene 3 to 23. The bars' edges lie on the texels' own, where the bloom may as well be on every pixel before the mean (at most 2 off). The
+/// scene board's glowing block, whose edges cross texels, tells the two apart: worked out from Roblox's sharp picture of it, 1215, 1288
+/// and 2255 pixels are more than a level off at Size 12, 24 and 56 with the bloom on every pixel and 25, 1 and none this way.
+/// That the rays go with the bloom is read off two scenes of the board (post/fuzz-29 and fuzz-02), white at 253 where the sun's glow is blurred.
 pub struct Lit<'v> {
 	/// The bloom's first level (exposed light) and its weight
 	pub glow: Option<(&'v wgpu::TextureView, f32)>,
@@ -561,22 +565,24 @@ impl<'a> PostPasses<'a> {
 	/// kind; returns its index.
 	#[allow(clippy::too_many_arguments)]
 	pub fn blur(&mut self, lease: &Lease, color: &wgpu::TextureView, size: (u32, u32), blur: Blur, lit: &Lit, filler: &wgpu::TextureView, depth: &wgpu::TextureView) -> usize {
-		let sum = (lit.glow.is_some() || lit.rays.is_some()).then(|| {
-			let (glow, weight) = lit.glow.unwrap_or((filler, 0.0));
+		let (glow, weight) = lit.glow.unwrap_or((filler, 0.0));
+		let rays = lit.rays.unwrap_or(filler);
+		let on_scene = [weight, lit.exposure, f32::from(lit.rays.is_some()), 0.0];
+		// the sharp picture shows only under a share of 1
+		let sharp = (blur.share < 1.0 && (lit.glow.is_some() || lit.rays.is_some())).then(|| {
 			let target = self.target(lease, "blur scene", size, HDR_FORMAT);
-			let uniform = PostUniform { blur: [weight, lit.exposure, f32::from(lit.rays.is_some()), 0.0], ..Default::default() };
-			self.pass(lease, self.pipelines.pipeline(Pass::Lit), color, uniform, glow, lit.rays.unwrap_or(filler), depth, target);
+			self.pass(lease, self.pipelines.pipeline(Pass::Lit), color, PostUniform { blur: on_scene, ..Default::default() }, glow, rays, depth, target);
 			self.views[target].clone()
 		});
-		let color = sum.as_ref().unwrap_or(color);
 		let most = (lit.cap / lit.exposure).sqrt();
 		let boxed = self.target(lease, "blur level", blur.level, HDR_FORMAT);
-		self.pass(lease, self.pipelines.pipeline(Pass::BlurDown), color, PostUniform { texels: [size.0 as f32 / blur.level.0 as f32, size.1 as f32 / blur.level.1 as f32, most, 0.0], ..Default::default() }, filler, filler, depth, boxed);
+		let texels = [size.0 as f32 / blur.level.0 as f32, size.1 as f32 / blur.level.1 as f32, most, 0.0];
+		self.pass(lease, self.pipelines.pipeline(Pass::BlurDown), color, PostUniform { blur: on_scene, texels, ..Default::default() }, glow, rays, depth, boxed);
 		let boxed = self.views[boxed].clone();
 		let blurred = self.gaussian_passes(lease, &boxed, blur.level, blur.sigma, blur.reach, filler, depth, "blur level");
 		let level = self.views[blurred].clone();
 		let output = self.target(lease, "blurred", size, HDR_FORMAT);
-		self.pass(lease, self.pipelines.pipeline(Pass::BlurOut), color, PostUniform { blur: [blur.share, 0.0, 0.0, 0.0], ..Default::default() }, &level, filler, depth, output);
+		self.pass(lease, self.pipelines.pipeline(Pass::BlurOut), sharp.as_ref().unwrap_or(color), PostUniform { blur: [blur.share, 0.0, 0.0, 0.0], ..Default::default() }, &level, filler, depth, output);
 		output
 	}
 

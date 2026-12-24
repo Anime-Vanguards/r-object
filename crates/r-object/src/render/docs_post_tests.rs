@@ -308,13 +308,17 @@ fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32>
 
 /// Whether the pixels left of the bar's edge and from the edge in are within 2 levels of 255 of the `recorded` ones.
 fn shows_as_recorded(what: &str, row: &[f32], outside: &[f32], inside: &[f32]) {
+	shows_within(2.0, what, row, outside, inside);
+}
+
+fn shows_within(levels: f32, what: &str, row: &[f32], outside: &[f32], inside: &[f32]) {
 	for (by, level) in outside.iter().enumerate() {
 		let got = row[319 - by];
-		assert!((got - level).abs() <= 2.0, "{what}, {} pixels beside the bar: {got} against {level}", by + 1);
+		assert!((got - level).abs() <= levels, "{what}, {} pixels beside the bar: {got} against {level}", by + 1);
 	}
 	for (by, level) in inside.iter().enumerate() {
 		let got = row[320 + by];
-		assert!((got - level).abs() <= 2.0, "{what}, {by} pixels inside the bar: {got} against {level}");
+		assert!((got - level).abs() <= levels, "{what}, {by} pixels inside the bar: {got} against {level}");
 	}
 }
 
@@ -337,7 +341,7 @@ fn a_bars_glow_is_the_one_studio_draws() {
 }
 
 /// A BlurEffect blurs the bloom along with the scene that glows (render::post Lit), and nothing it wholly blurs is brighter than the
-/// scene target holds: 253.
+/// scene target holds: 253. (With the glow on every pixel before the blurred picture is made, 2 levels off beside the bar.)
 /// Source: studio-automation, the recordings render/post.rs Lit names
 #[test]
 fn a_blur_takes_the_glow_along() {
@@ -345,20 +349,23 @@ fn a_blur_takes_the_glow_along() {
 	let blur = |size: f32| effect("BlurEffect", &[("Size", size.into())]);
 	let no_glow = || effect("BloomEffect", &[("Intensity", 0.0f32.into())]);
 	let glowing = across_a_bright_bar(&views, vec![blur(24.0)]);
-	shows_as_recorded(
+	shows_within(
+		1.5,
 		"Size 24",
 		&glowing,
 		&[232.0, 219.0, 202.0, 181.0, 153.0, 117.0, 88.0, 71.0, 53.0, 37.0, 27.0, 22.0, 17.0, 13.0, 10.0, 8.0, 6.0, 5.0, 4.0, 3.0],
 		&[240.0, 246.0, 248.0, 250.0, 251.0, 252.0, 253.0, 253.0],
 	);
-	shows_as_recorded(
+	shows_within(
+		1.5,
 		"Size 24 without a glow",
 		&across_a_bright_bar(&views, vec![blur(24.0), no_glow()]),
 		&[199.0, 168.0, 133.0, 100.0, 65.0, 32.0, 16.0, 11.0, 6.0, 3.0, 2.0, 1.0],
 		&[219.0, 232.0, 239.0, 243.0, 246.0, 248.0, 249.0, 249.0],
 	);
 	// under Size 12 part of the sharp picture shows, brighter than 253
-	shows_as_recorded(
+	shows_within(
+		1.5,
 		"Size 6",
 		&across_a_bright_bar(&views, vec![blur(6.0)]),
 		&[207.0, 161.0, 118.0, 97.0, 77.0, 57.0, 43.0, 34.0, 28.0, 23.0, 18.0, 15.0, 12.0, 10.0, 8.0, 6.0],
