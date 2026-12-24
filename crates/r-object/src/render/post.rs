@@ -63,8 +63,12 @@ const BLUR_LARGEST_SIZE: f32 = 56.0;
 ///
 /// The half-size level's steps are read off white dots, squares and fields of lines a pixel wide, 990 studs off in a view of 644 x 404
 /// (simulator recordings, Roblox Studio 0.751): with none of them fitted, dots of 2 and 4 pixels come out within 1 to 8 thousandths of
-/// their brightest pixel at FarIntensity 0.25, 0.47, 0.6 and 1, where one box and a second disc were up to 200 off. How texels of other
-/// sizes count (the edge of a floor before the sky, a board in focus before a wall) is read off the scene board's worlds and the views above.
+/// their brightest pixel at FarIntensity 0.25, 0.47, 0.6 and 1, where one box and a second disc were up to 200 off.
+///
+/// What nearer and farther texels give each other (post.wgsl fs_post_far_focus, fs_post_far_corners) is read off squares of 45 pixels, each a
+/// little farther out of focus than the last, before a wall far behind them, bright on dim and dim on bright (the same view and recorder). Beside
+/// their edges the rule is 0.2 to 0.8 percent of the step off at FarIntensity 0.25 and 0.5 and 0.4 to 1.5 at 1; squares that start and end on odd
+/// pixels come out within 0.2 to 1.3.
 const DOF_FAR_START: f32 = 0.55;
 const DOF_FAR_SLOPE: f32 = 1.5;
 const DOF_FAR_REACH: f32 = 1.0 / 64.0 / (DOF_FAR_SLOPE * DOF_FAR_SLOPE);
@@ -189,8 +193,10 @@ enum Pass {
 	/// BlurEffect: that boxed down to its level
 	BlurDown,
 	Blur,
-	/// The far blur's level, its texels averaged with their corners' (at half size), a disc over it and the last smoothing (at half size)
+	/// The far blur's level, a disc over it, and at half size how far out of focus its texels are, their mean with their corners
+	/// before the disc and the last smoothing after it
 	Far,
+	FarFocus,
 	FarCorners,
 	FarGather,
 	FarSmooth,
@@ -221,7 +227,7 @@ pub struct PostPipelines {
 	/// pass of its is made
 	modules: [std::sync::OnceLock<wgpu::ShaderModule>; 2],
 	/// Each [`Pass`]'s pipeline, made the first time an effect draws with it
-	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 18],
+	pipelines: [std::sync::OnceLock<wgpu::RenderPipeline>; 19],
 	sampler: wgpu::Sampler,
 }
 
@@ -288,6 +294,7 @@ impl PostPipelines {
 				Pass::BlurDown => "fs_post_blur_down",
 				Pass::Blur => "fs_post_blur",
 				Pass::Far => "fs_post_far",
+				Pass::FarFocus => "fs_post_far_focus",
 				Pass::FarCorners => "fs_post_far_corners",
 				Pass::FarGather => "fs_post_far_gather",
 				Pass::FarSmooth => "fs_post_far_smooth",
@@ -597,12 +604,19 @@ impl<'a> PostPasses<'a> {
 		let reduce = PostUniform { texels: [size.0 as f32 / level.0 as f32, size.1 as f32 / level.1 as f32, cell as f32, supersample], ..field };
 		let mut target = self.target(lease, "dof far", level, HDR_FORMAT);
 		self.pass(lease, self.pipelines.pipeline(Pass::Far), color, reduce, filler, filler, depth, target);
-		let reach = DOF_FAR_REACH * level.1 as f32 * intensity;
+		// the fine level has its texels' sizes in its alpha
+		let mut focus = filler.clone();
+		if !fine {
+			let values = self.target(lease, "dof far", level, HDR_FORMAT);
+			self.pass(lease, self.pipelines.pipeline(Pass::FarFocus), color, reduce, filler, filler, depth, values);
+			focus = self.views[values].clone();
+		}
+		let reach = DOF_FAR_REACH * level.1 as f32;
 		let steps: &[Pass] = if fine { &[Pass::FarGather, Pass::FarGather] } else { &[Pass::FarCorners, Pass::FarGather, Pass::FarSmooth] };
 		for &step in steps {
 			let source = self.views[target].clone();
 			target = self.target(lease, "dof far", level, HDR_FORMAT);
-			self.pass(lease, self.pipelines.pipeline(step), &source, PostUniform { blur: [reach, f32::from(fine), 0.0, 0.0], ..Default::default() }, filler, filler, depth, target);
+			self.pass(lease, self.pipelines.pipeline(step), &source, PostUniform { blur: [reach * intensity, f32::from(fine), reach, 0.0], ..Default::default() }, &focus, filler, depth, target);
 		}
 		self.views[target].clone()
 	}
@@ -970,52 +984,51 @@ mod tests {
 		}
 	}
 
-	/// A board in focus 12 studs off, its edge a little aslant, before a dark backdrop 200 off: a pixel the edge crosses takes
-	/// the far blur of the backdrop, however much of it the board covers (field_depth.wgsl). In Studio 0.752 (a grey board
-	/// of 172 over one of 74, FocusDistance 12, InFocusRadius 2, FarIntensity 1, a view 1189 px tall) a pixel 0.7 covered
-	/// carries 0.27 of the board's light before a backdrop 200 studs off and 0.30 before one 45 off, where the sharp picture's
-	/// pixel carries 0.72.
+	/// The light (before the tone curve, resolve.wgsl) that shows as `level` of 255.
+	fn light(level: f32) -> f32 {
+		let shown = |x: f32| (x * x * (2.86323 - 0.12587 * x) / (x * (1.98625 * x + 2.2946) + 1.0)).sqrt() * 255.0;
+		(0..16).fold([0.0f32, 2.0], |[low, high], _| if shown((low + high) * 0.5) < level { [(low + high) * 0.5, high] } else { [low, (low + high) * 0.5] })[0]
+	}
+
+	/// A Neon board in focus 9 studs off, turned by 0.05 radians, before a wall 1000 studs off: a pixel its edge crosses takes the far blur of the
+	/// wall, however much of it the board covers (field_depth.wgsl). Of the board's light over the wall's, pixels 0.4 to 0.9 covered keep 0.065 where
+	/// the board is the brighter and 0.075 where the wall is, as Studio draws them (simulator recordings, Roblox Studio 0.751: a window of
+	/// 1608 x 1238, drawn 1438 x 1107 and enlarged; in the window the same pixels hold 0.42 and 0.37, their neighbours' light mixed in).
 	#[test]
 	fn a_pixel_an_outline_crosses_blurs_as_what_lies_behind_it() {
 		let state = FixtureState::new("dof-outline");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
-		let mut model = ModelBuilder::new("Outline");
-		model.part(&PartSpec { name: "Backdrop".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 200.5)), size: Vec3::new(600.0, 600.0, 1.0), color: [0, 0, 0], material: 288, ..Default::default() });
-		let aslant = Affine3A::from_rotation_z(0.05) * Affine3A::from_translation(Vec3::new(10.0, 0.0, 12.5));
-		model.part(&PartSpec { name: "Board".into(), cframe: aslant, size: Vec3::new(20.0, 40.0, 1.0), color: [150, 150, 150], cast_shadow: false, ..Default::default() });
-		let document = model.into_document();
-		let (width, height) = (240usize, 360usize);
-		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 10.0], fov: 50.0 }, ..Default::default() };
-		let draw = |effects: Vec<PostEffect>| {
-			let mut scene = crate::scene::extract::extract(&document);
-			scene.environment.effects = effects;
-			let sky = renderer.prepare_environment(&scene);
-			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
-			views.pop().unwrap().finish(&mut stats).unwrap().rgba
-		};
-		let sharp = draw(Vec::new());
-		let field = draw(vec![PostEffect::DepthOfField { far_intensity: 1.0, focus_distance: 12.0, in_focus_radius: 2.0, near_intensity: 0.0 }]);
-		// the board's share of a pixel's light, over the pixels of the middle rows its edge half covers or more
-		let light = |rgba: &[u8], pixel: usize| (rgba[pixel * 4 + 1] as f32).powi(2);
-		let mut shares = Vec::new();
-		for row in height / 6..height * 5 / 6 {
-			let [left, right] = [10, width - 10].map(|x| light(&sharp, row * width + x));
-			let (dark, board) = (left.min(right), left.max(right));
-			for x in [10, width - 10] {
-				let [before, after] = [&sharp, &field].map(|picture| light(picture, row * width + x));
-				assert!((after - before).abs() < 0.05 * (board - dark), "row {row}, away from the edge: {before} without the field, {after} with it");
+		// (enough columns for the edge to cross a few rows, and half of them an odd number as in the recorded view: the blur goes by the height and by pairs of columns)
+		let (width, height) = (402usize, 1107usize);
+		let request = ViewRequest { width: width as u32, height: height as u32, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, 10.0], fov: 20.0 }, bloom: false, ..Default::default() };
+		for (wall, board, studio) in [(51, 115, 0.065), (115, 51, 0.075)] {
+			let mut model = ModelBuilder::new("Outline");
+			model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 1000.025)), size: Vec3::new(500.0, 400.0, 0.05), color: [wall; 3], material: 288, ..Default::default() });
+			let aslant = Affine3A::from_translation(Vec3::new(0.0, -1.19213, 9.025)) * Affine3A::from_rotation_z(0.05);
+			model.part(&PartSpec { name: "Board".into(), cframe: aslant, size: Vec3::new(3.5892, 0.35892, 0.05), color: [board; 3], material: 288, ..Default::default() });
+			let document = model.into_document();
+			let draw = |effects: Vec<PostEffect>| -> Vec<f32> {
+				let mut scene = crate::scene::extract::extract(&document);
+				scene.environment.effects = effects;
+				let sky = renderer.prepare_environment(&scene);
+				let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
+				views.pop().unwrap().finish(&mut stats).unwrap().rgba.as_chunks::<4>().0.iter().map(|pixel| light(f32::from(pixel[1]))).collect()
+			};
+			let sharp = draw(Vec::new());
+			let field = draw(vec![PostEffect::DepthOfField { far_intensity: 1.0, focus_distance: 5.0, in_focus_radius: 5.0, near_intensity: 0.0 }]);
+			// (rows of the wall well above the board's upper edge and of the board well below it)
+			let [far, near] = [820, 950].map(|row| sharp[row * width + width / 2]);
+			let share = |picture: &[f32], pixel: usize| (picture[pixel] - far) / (near - far);
+			for row in [820, 950] {
+				let [before, after] = [&sharp, &field].map(|picture| share(picture, row * width + width / 2));
+				assert!((after - before).abs() < 0.03, "row {row}, away from the edge: {before} without the field, {after} with it");
 			}
-			for x in 10..width - 10 {
-				let [before, after] = [&sharp, &field].map(|picture| (light(picture, row * width + x) - dark) / (board - dark));
-				if (0.4..0.9).contains(&before) {
-					shares.push([before, after]);
-				}
-			}
+			let kept: Vec<f32> = (850 * width..930 * width).filter(|pixel| (0.4..0.9).contains(&share(&sharp, *pixel))).map(|pixel| share(&field, pixel)).collect();
+			assert!(kept.len() > 60, "{} pixels on the edge", kept.len());
+			let mean = kept.iter().sum::<f32>() / kept.len() as f32;
+			assert!((mean - studio).abs() < 0.02, "a wall of {wall}, a board of {board}: the edge's pixels keep {mean} of the board's light, Studio's {studio}");
 		}
-		let mean = |index: usize| shares.iter().map(|share| share[index]).sum::<f32>() / shares.len() as f32;
-		assert!(shares.len() > 30, "{} pixels on the edge", shares.len());
-		assert!((0.1..0.4).contains(&mean(1)), "the edge's pixels keep {} of the board's light, {} without the field", mean(1), mean(0));
 	}
 
 	/// Studio's far blur of a wall 70 studs off (Roblox Studio 0.752, quality level 21, a view 1063 x 1189 turned by 0.05 radians, FocusDistance
@@ -1064,9 +1077,8 @@ mod tests {
 			let sky = renderer.prepare_environment(&scene);
 			let (mut views, mut stats) = renderer.submit_frame(&scene, std::slice::from_ref(&request), sky, None, Default::default(), None, None).unwrap();
 			let rgba = views.pop().unwrap().finish(&mut stats).unwrap().rgba;
-			let shown = |x: f32| (x * x * (2.86323 - 0.12587 * x) / (x * (1.98625 * x + 2.2946) + 1.0)).sqrt() * 255.0;
-			let light: Vec<f32> = (0..=255).map(|value| (0..16).fold([0.0f32, 2.0], |[low, high], _| if shown((low + high) * 0.5) < value as f32 { [(low + high) * 0.5, high] } else { [low, (low + high) * 0.5] })[0]).collect();
-			rgba.as_chunks::<4>().0.iter().map(|pixel| light[pixel[1] as usize]).collect()
+			let lights: Vec<f32> = (0..=255u8).map(|level| light(f32::from(level))).collect();
+			rgba.as_chunks::<4>().0.iter().map(|pixel| lights[pixel[1] as usize]).collect()
 		}
 
 		/// The mean light by whole rows from `rows.start` above the line's middle (`from` 0) or the board's edge (1).
