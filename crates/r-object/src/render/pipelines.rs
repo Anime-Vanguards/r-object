@@ -296,12 +296,11 @@ enum Module {
 	FieldDepth,
 }
 
-/// [`Pipelines::highlight_cutout`]'s, as [`super::ids::IdPipelines`]' `highlight_depth`, `highlight_occluded` and `highlight_on_top`
+/// [`Pipelines::highlight_cutout`]'s, as [`super::ids::IdPipelines`]' `highlight_depth` and `highlight_ids`
 /// draw every other part.
 pub struct HighlightCutout {
 	pub depth: super::ids::CullPair,
-	pub occluded: super::ids::CullPair,
-	pub on_top: super::ids::CullPair,
+	pub ids: super::ids::CullPair,
 }
 
 /// What the effects make their pipelines with (render::post, beams, particles, guis): each the first
@@ -1343,13 +1342,13 @@ impl Pipelines {
 		self.highlight_cutout.get_or_init(|| {
 			let _making = making(&self.made, &"highlight cutout");
 			let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("highlight cutout"), bind_group_layouts: &[&self.frame_layout, &self.material_layout, ids], push_constant_ranges: &[] });
-			let pipeline = |fragment: &str, depth_only: bool, depth_compare: wgpu::CompareFunction, cull_mode: Option<wgpu::Face>| {
+			let pipeline = |fragment: &str, depth_only: bool, cull_mode: Option<wgpu::Face>| {
 				device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 					label: Some("highlight cutout"),
 					layout: Some(&layout),
 					vertex: wgpu::VertexState { module: self.module(Module::Mesh), entry_point: Some("vs_main"), buffers: &[Vertex::layout()], compilation_options: Default::default() },
 					primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
-					depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: depth_only, depth_compare, stencil: Default::default(), bias: Default::default() }),
+					depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::GreaterEqual, stencil: Default::default(), bias: Default::default() }),
 					multisample: Default::default(),
 					fragment: Some(wgpu::FragmentState {
 						module: self.module(Module::Mesh),
@@ -1361,11 +1360,10 @@ impl Pipelines {
 					cache: self.cache.as_ref(),
 				})
 			};
-			let pair = |fragment: &str, depth_only: bool, compare: wgpu::CompareFunction| super::ids::CullPair { single: pipeline(fragment, depth_only, compare, Some(wgpu::Face::Back)), double: pipeline(fragment, depth_only, compare, None) };
+			let pair = |fragment: &str, depth_only: bool| super::ids::CullPair { single: pipeline(fragment, depth_only, Some(wgpu::Face::Back)), double: pipeline(fragment, depth_only, None) };
 			HighlightCutout {
-				depth: pair("fs_highlight_cutout_depth", true, wgpu::CompareFunction::GreaterEqual),
-				occluded: pair("fs_highlight_cutout", false, wgpu::CompareFunction::GreaterEqual),
-				on_top: pair("fs_highlight_cutout", false, wgpu::CompareFunction::Always),
+				depth: pair("fs_highlight_cutout_depth", true),
+				ids: pair("fs_highlight_cutout", false),
 			}
 		})
 	}

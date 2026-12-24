@@ -36,7 +36,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 	let size = vec2<i32>(textureDimensions(image));
 	let base = textureLoad(image, xy, 0);
 	let own = owner(xy.x, xy.y, size);
-	var neighbours = array<u32, 4>(owner(xy.x - 1, xy.y, size), owner(xy.x + 1, xy.y, size), owner(xy.x, xy.y - 1, size), owner(xy.x, xy.y + 1, size));
+	var neighbours = array<u32, 4>(owner(xy.x - 1, xy.y, size), owner(xy.x + 1, xy.y, size), owner(xy.x, xy.y + 1, size), owner(xy.x, xy.y - 1, size));
 	// the outline: the mask's edge pixels and the ones just outside them
 	var outline = 0u;
 	if own != 0u && (neighbours[0] != own || neighbours[1] != own || neighbours[2] != own || neighbours[3] != own) {

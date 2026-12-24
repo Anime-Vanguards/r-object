@@ -32,10 +32,8 @@ pub struct IdPipelines {
 	pub ids_layout: wgpu::BindGroupLayout,
 	/// every opaque part's depth (for Highlights' DepthMode Occluded), no ids
 	pub highlight_depth: CullPair,
-	/// Highlight ids where nothing nearer covers them
-	pub highlight_occluded: CullPair,
-	/// Highlight ids over everything
-	pub highlight_on_top: CullPair,
+	/// Highlight ids and their depth, where nothing nearer that was drawn before covers them
+	pub highlight_ids: CullPair,
 	/// the frontmost part's id
 	pub part_ids: CullPair,
 }
@@ -79,8 +77,7 @@ impl IdPipelines {
 		// reversed depth (cleared to 0, nearer is greater), as the main pass
 		Self {
 			highlight_depth: pair("highlight depth", MASK_FORMAT, true, wgpu::CompareFunction::GreaterEqual, false),
-			highlight_occluded: pair("highlight occluded", MASK_FORMAT, false, wgpu::CompareFunction::GreaterEqual, true),
-			highlight_on_top: pair("highlight on top", MASK_FORMAT, false, wgpu::CompareFunction::Always, true),
+			highlight_ids: pair("highlight ids", MASK_FORMAT, true, wgpu::CompareFunction::GreaterEqual, true),
 			part_ids: pair("part ids", PART_ID_FORMAT, true, wgpu::CompareFunction::GreaterEqual, true),
 			ids_layout,
 		}

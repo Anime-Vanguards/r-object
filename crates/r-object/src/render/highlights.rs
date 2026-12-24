@@ -77,72 +77,66 @@ pub fn encode_mask(
 }
 
 /// Draws the id mask (`width` x `height`, moved by [`MASK_OFFSET`]) into `mask_view` (cleared first; its depth into
-/// `depth_view`).
+/// `depth_view`). Where Highlights lie over each other the nearest surface has the pixel, whatever their DepthMode and their
+/// order in the place, and an Occluded one counts only where it is seen (a Roblox client, the scene board's composite/arena-*:
+/// `recorded_highlight_overlap_tests`). So the AlwaysOnTop ones are drawn against each other alone, then all that are seen over
+/// them: a surface that is seen is nearer than any that is hidden.
 #[allow(clippy::too_many_arguments)]
 fn draw_mask(encoder: &mut wgpu::CommandEncoder, pipelines: &IdPipelines, prepared: &PreparedHighlights, frame_group: &wgpu::BindGroup, draws: &[super::DrawItem], cutouts: &Cutouts, (mask_view, depth_view): (&wgpu::TextureView, &wgpu::TextureView), (width, height): (u32, u32), profile: &super::profile::Profile) {
-	let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-		label: Some("highlight mask"),
-		color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-			view: mask_view,
-			depth_slice: None,
-			resolve_target: None,
-			ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-		})],
-		depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-			view: depth_view,
-			depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
-			stencil_ops: None,
-		}),
-		timestamp_writes: profile.pass("highlight mask"),
-		occlusion_query_set: None,
-	});
-	// (a viewport may reach past its target: only the target's own pixels are drawn)
-	pass.set_viewport(MASK_OFFSET[0], MASK_OFFSET[1], width as f32, height as f32, 0.0, 1.0);
-	pass.set_bind_group(0, frame_group, &[]);
-	pass.set_bind_group(1, &prepared.ids, &[]);
-	let draw = |pass: &mut wgpu::RenderPass, item: &super::DrawItem| {
-		pass.set_vertex_buffer(0, item.mesh.vertex_buffer.slice(..));
-		pass.set_index_buffer(item.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-		pass.draw_indexed(item.indices.clone(), 0, item.instance..item.instance + 1);
-	};
-	// a cut-out, by its own pipelines (their groups: the material, then the ids)
-	let draw_cutout = |pass: &mut wgpu::RenderPass, item: &super::DrawItem, of: fn(&super::pipelines::HighlightCutout) -> &ids::CullPair| {
-		pass.set_pipeline(of(cutouts.pipelines.highlight_cutout(cutouts.device, &pipelines.ids_layout)).get(item.double_sided));
-		pass.set_bind_group(1, &(cutouts.material)(item), &[]);
-		pass.set_bind_group(2, &prepared.ids, &[]);
-		draw(pass, item);
+	let on_top = |highlight: usize| prepared.styles[highlight].depth_mode != 1;
+	let any_occluded = prepared.draws.iter().any(|&(_, highlight)| !on_top(highlight));
+	let any_on_top = prepared.draws.iter().any(|&(_, highlight)| on_top(highlight));
+	let mut load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+	for (label, seen) in [("highlight mask", false), ("highlight mask, seen", true)] {
+		if !(if seen { any_occluded } else { any_on_top }) {
+			continue;
+		}
+		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+			label: Some(label),
+			color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: mask_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+			depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+				view: depth_view,
+				depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+				stencil_ops: None,
+			}),
+			timestamp_writes: profile.pass(label),
+			occlusion_query_set: None,
+		});
+		load = wgpu::LoadOp::Load;
+		// (a viewport may reach past its target: only the target's own pixels are drawn)
+		pass.set_viewport(MASK_OFFSET[0], MASK_OFFSET[1], width as f32, height as f32, 0.0, 1.0);
+		pass.set_bind_group(0, frame_group, &[]);
 		pass.set_bind_group(1, &prepared.ids, &[]);
-	};
-	let occluded = prepared.draws.iter().any(|&(_, highlight)| prepared.styles[highlight].depth_mode == 1);
-	if occluded {
-		// (see-through Glass hides an Occluded Highlight, see-through SmoothPlastic doesn't: an unmodified Studio, a box behind a
-		// pane of each at Transparency 0.5; other Transparencies are not measured)
-		for item in draws.iter().filter(|item| (!item.transparent || (item.glass && !item.highlight_only)) && !item.decal) {
-			pass.set_pipeline(pipelines.highlight_depth.get(item.double_sided));
-			draw(&mut pass, item);
-		}
-		for item in draws.iter().filter(|item| item.cuts_highlight) {
-			draw_cutout(&mut pass, item, |pipelines| &pipelines.depth);
-		}
-		for &(index, highlight) in &prepared.draws {
-			if prepared.styles[highlight].depth_mode == 1 {
-				let item = &draws[index];
-				if item.cuts_highlight {
-					draw_cutout(&mut pass, item, |pipelines| &pipelines.occluded);
-				} else {
-					pass.set_pipeline(pipelines.highlight_occluded.get(item.double_sided));
-					draw(&mut pass, item);
-				}
+		let draw = |pass: &mut wgpu::RenderPass, item: &super::DrawItem| {
+			pass.set_vertex_buffer(0, item.mesh.vertex_buffer.slice(..));
+			pass.set_index_buffer(item.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+			pass.draw_indexed(item.indices.clone(), 0, item.instance..item.instance + 1);
+		};
+		// a cut-out, by its own pipelines (their groups: the material, then the ids)
+		let draw_cutout = |pass: &mut wgpu::RenderPass, item: &super::DrawItem, of: fn(&super::pipelines::HighlightCutout) -> &ids::CullPair| {
+			pass.set_pipeline(of(cutouts.pipelines.highlight_cutout(cutouts.device, &pipelines.ids_layout)).get(item.double_sided));
+			pass.set_bind_group(1, &(cutouts.material)(item), &[]);
+			pass.set_bind_group(2, &prepared.ids, &[]);
+			draw(pass, item);
+			pass.set_bind_group(1, &prepared.ids, &[]);
+		};
+		if seen {
+			// (see-through Glass hides an Occluded Highlight, see-through SmoothPlastic doesn't: an unmodified Studio, a box behind a
+			// pane of each at Transparency 0.5; other Transparencies are not measured)
+			for item in draws.iter().filter(|item| (!item.transparent || (item.glass && !item.highlight_only)) && !item.decal) {
+				pass.set_pipeline(pipelines.highlight_depth.get(item.double_sided));
+				draw(&mut pass, item);
+			}
+			for item in draws.iter().filter(|item| item.cuts_highlight) {
+				draw_cutout(&mut pass, item, |pipelines| &pipelines.depth);
 			}
 		}
-	}
-	for &(index, highlight) in &prepared.draws {
-		if prepared.styles[highlight].depth_mode != 1 {
+		for &(index, _) in prepared.draws.iter().filter(|&&(_, highlight)| seen || on_top(highlight)) {
 			let item = &draws[index];
 			if item.cuts_highlight {
-				draw_cutout(&mut pass, item, |pipelines| &pipelines.on_top);
+				draw_cutout(&mut pass, item, |pipelines| &pipelines.ids);
 			} else {
-				pass.set_pipeline(pipelines.highlight_on_top.get(item.double_sided));
+				pass.set_pipeline(pipelines.highlight_ids.get(item.double_sided));
 				draw(&mut pass, item);
 			}
 		}
@@ -337,7 +331,8 @@ pub fn composite(rgba: &mut [u8], width: u32, height: u32, mask: &[u8], styles: 
 		let y = y as isize;
 		for x in 0..w as isize {
 			let own = at(x, y);
-			let neighbours = [at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1)];
+			// (the one below before the one above, where two Highlights' outlines meet: `recorded_highlight_overlap_tests`)
+			let neighbours = [at(x - 1, y), at(x + 1, y), at(x, y + 1), at(x, y - 1)];
 			// the outline: the mask's edge pixels and the ones just outside them
 			let outline = if own != 0 && neighbours.iter().any(|&other| other != own) {
 				own
