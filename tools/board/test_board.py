@@ -1,10 +1,13 @@
 """Tests of board.py: python tools/board/test_board.py"""
 import contextlib
+import hashlib
 import io
 import json
 import math
+import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -472,6 +475,179 @@ def night_sky(seed, stars=120, height=None, wide=False, where=lambda y, x: True)
 			img[y - 1:y + 2, x - 1:x + 2] = 10 + up * 3 // 4
 		img[y, x] = 10 + up
 	return img
+
+
+class Kept(unittest.TestCase):
+	"""What a run keeps on the drive (render_case, drawn-with.jsonl, thinned.json)."""
+
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name)
+		self.drawn, self.commands, self.colour, self.fails = 0, [], "red", None
+		for patch in (mock.patch.object(board, "RUNS", self.root / "runs"), mock.patch.object(board, "CLIENT", None),
+				mock.patch.object(board.subprocess, "run", side_effect=self.draw)):
+			patch.start()
+			self.addCleanup(patch.stop)
+
+	def draw(self, cmd, **_):
+		"""r-object: its picture and the rest of what it writes, in the folder it is told."""
+		from PIL import Image
+		if cmd[0] == "git":
+			return mock.Mock(returncode=0, stdout="0123abc\n", stderr="")
+		self.drawn += 1
+		self.commands.append(cmd)
+		self.assertIn("local CONTEXT = ", Path(cmd[2]).read_text(encoding="utf-8"))
+		if isinstance(self.fails, Exception):
+			raise self.fails
+		if self.fails:
+			return mock.Mock(returncode=1, stdout=json.dumps({"views": []}), stderr=self.fails)
+		view = Path(cmd[cmd.index("--out") + 1])
+		(view / "record").mkdir(parents=True)
+		(view / "record/scene.rbxm").write_bytes(b"scene")
+		Image.new("RGB", (320, 180), self.colour).save(view / "render.png")
+		return mock.Mock(returncode=0, stdout=json.dumps({"views": [{"file": str(view / "render.png")}]}), stderr="")
+
+	def case(self, key, **context):
+		return {"group": "shapes", "name": key, "key": key, "scene": "world", "size": [320, 180], "quality": 21, "context": context,
+			"camera": {"eye": [0, 0, 1], "target": [0, 0, 0], "fov": 50}}
+
+	def files(self, folder):
+		return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+
+	def with_place(self):
+		return mock.patch.object(board, "r_object_side", side_effect=lambda c: (c["context"], "<roblox>a place</roblox>"))
+
+	def test_a_run_keeps_the_frame_what_was_given_and_the_log(self):
+		run = board.run_dir("one")
+		with self.with_place():
+			for key in ("a", "b"):
+				self.assertEqual(board.render_case(self.case(key, marker=key), "unused", run)[1], None)
+			script = board.r_object_script(self.case("a", marker="a"))
+		self.assertEqual(self.files(run), ["shapes", *(f"shapes/{k}.{end}" for k in "ab" for end in ("given.json", "log", "png"))])
+		given = board.read_given(run / "shapes/a.given.json")
+		self.assertEqual(given["script"], script)
+		self.assertEqual(given["place"], "<roblox>a place</roblox>")
+		self.assertLess((run / "shapes/a.given.json").stat().st_size, len(given["script"]) / 2)
+
+	def test_a_frame_is_drawn_again_only_when_what_is_given_changed(self):
+		run = board.run_dir("one")
+		for marker, drawn in ((1, 1), (1, 1), (2, 2), (2, 2)):
+			board.render_case(self.case("a", marker=marker), "unused", run)
+			self.assertEqual(self.drawn, drawn)
+		# a run from before 24 December 2026 has the texts as they are
+		given = run / "shapes/a.given.json"
+		given.write_text(json.dumps(board.read_given(given)), encoding="utf-8")
+		board.render_case(self.case("a", marker=2), "unused", run)
+		self.assertEqual(self.drawn, 2)
+
+	def test_the_folder_r_object_draws_into_stays_where_it_is_named(self):
+		run = board.run_dir("one")
+		board.render_case(self.case("a"), "unused", run, folder=run / "shapes")
+		self.assertTrue((run / "shapes/a/record/scene.rbxm").is_file())
+
+	def test_what_r_object_draws_from_stays_when_the_drawing_is_caught_or_fails(self):
+		# loop.py (and a lane's script like it) catches the command and draws later, from the files it names
+		run, self.fails = board.run_dir("one"), InterruptedError("caught")
+		with self.with_place():
+			with self.assertRaises(InterruptedError):
+				board.render_case(self.case("a", marker=1), "unused", run)
+			cmd = self.commands[-1]
+			self.assertEqual(Path(cmd[2]).read_text(encoding="utf-8"), board.r_object_script(self.case("a", marker=1)))
+			self.assertEqual(Path(cmd[cmd.index("--materials-from") + 1]).read_text(encoding="utf-8"), "<roblox>a place</roblox>")
+			self.fails = "out of memory"
+			self.assertIn("out of memory", board.render_case(self.case("a", marker=1), "unused", run)[1])
+			self.assertEqual(self.files(run), ["shapes", "shapes/a.log", "shapes/a.luau", "shapes/a.materials.rbxlx"])
+			self.fails = None
+			self.assertIsNone(board.render_case(self.case("a", marker=1), "unused", run)[1])
+		self.assertEqual(self.files(run), ["shapes", "shapes/a.given.json", "shapes/a.log", "shapes/a.png"])
+
+	def test_drawing_again_leaves_a_run_that_shares_the_files_as_it_was(self):
+		one, two = board.run_dir("one"), board.run_dir("two")
+		board.render_case(self.case("a", marker=1), "unused", one)
+		(one / "shapes/a.luau").write_text("an older run's script", encoding="utf-8")
+		was = {p.name: p.read_bytes() for p in (one / "shapes").iterdir()}
+		(two / "shapes").mkdir(parents=True)
+		for name in was:
+			os.link(one / "shapes" / name, two / "shapes" / name)
+		self.colour = "blue"
+		board.render_case(self.case("a", marker=2), "unused", two)
+		self.assertEqual({p.name: p.read_bytes() for p in (one / "shapes").iterdir()}, was)
+		self.assertNotEqual((two / "shapes/a.png").read_bytes(), was["a.png"])
+
+	def test_two_cases_of_one_key_are_drawn_one_after_the_other(self):
+		# (Density-0.3 and Haze-0 of the atmosphere scenes are one scene, so one frame and one script)
+		run, second, results = board.run_dir("one"), [], []
+		draw = self.draw
+
+		def slow(cmd, **kw):
+			done = draw(cmd, **kw)
+			if not second:
+				second.append(threading.Thread(target=lambda: results.append(board.render_case({**self.case("a"), "name": "Haze-0"}, "unused", run))))
+				second[0].start()
+				second[0].join(0.3)
+			return done
+		with mock.patch.object(board.subprocess, "run", side_effect=slow):
+			results.append(board.render_case({**self.case("a"), "name": "Density-0.3"}, "unused", run))
+			second[0].join()
+		self.assertEqual({c["name"]: err for c, err in results}, {"Density-0.3": None, "Haze-0": None})
+		self.assertEqual(self.drawn, 1)
+		self.assertEqual(self.files(run), ["shapes", "shapes/a.given.json", "shapes/a.log", "shapes/a.png"])
+
+	def test_the_notes_of_a_run_that_shares_them_stay_as_they_were(self):
+		args = mock.Mock(run="one", groups=None, per_group=0, limit=0, parallel=1, r_object="unused")
+		one, two = board.run_dir("one"), board.run_dir("two")
+		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "ExclusiveGate"), mock.patch.object(board, "all_cases", return_value=[]):
+			board.cmd_render(args)
+			(one / "render-failures.json").write_text('{"a failure": "of the first run"}', encoding="utf-8")
+			was = {f: (one / f).read_bytes() for f in ("drawn-with.jsonl", "render-failures.json")}
+			two.mkdir(parents=True)
+			for name in was:
+				os.link(one / name, two / name)
+			args.run = "two"
+			board.cmd_render(args)
+		self.assertEqual({f: (one / f).read_bytes() for f in was}, was)
+		self.assertEqual(len((two / "drawn-with.jsonl").read_text(encoding="utf-8").splitlines()), 2)
+		self.assertEqual((two / "render-failures.json").read_text(encoding="utf-8"), "{}")
+		self.assertEqual(self.files(two), ["drawn-with.jsonl", "render-failures.json"])
+
+	def test_a_run_says_what_drew_it(self):
+		exe = self.root / "r-object.exe"
+		exe.write_bytes(b"r-object")
+		engine = self.root / "engine/target/release" / ("r-engine.exe" if os.name == "nt" else "r-engine")
+		engine.parent.mkdir(parents=True)
+		engine.write_bytes(b"r-engine")
+		args = mock.Mock(run="one", groups=None, per_group=0, limit=0, parallel=1, r_object=str(exe))
+		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "ExclusiveGate"), \
+				mock.patch.object(board, "all_cases", return_value=[self.case("a")]), mock.patch.object(board, "needs_flat", return_value=False), \
+				mock.patch.dict(os.environ, {"R_OBJECT_SHADER_DIR": "shaders", "R_OBJECT_R_ENGINE": str(self.root / "engine"), "UNRELATED": "x"}):
+			board.cmd_render(args)
+			board.cmd_render(args)
+		lines = [json.loads(line) for line in (board.run_dir("one") / "drawn-with.jsonl").read_text(encoding="utf-8").splitlines()]
+		self.assertEqual(len(lines), 2)
+		self.assertEqual((lines[0]["board"], lines[0]["scenes"]), ("0123abc", 1))
+		for name, path in (("r_object", exe), ("r_engine", engine)):
+			self.assertEqual(lines[0][name], {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+		self.assertEqual(lines[0]["env"]["R_OBJECT_SHADER_DIR"], "shaders")
+		self.assertNotIn("UNRELATED", lines[0]["env"])
+
+	def test_a_run_whose_pictures_were_let_go_is_not_scored(self):
+		run, case = board.run_dir("one"), self.case("a")
+		board.render_case(case, "unused", run)
+		args = mock.Mock(run="one", client_take=None, write=False, frames=False, **{name: None for name in ("unscored", "notes", "unverified",
+			"texture_pending", "unchecked_notes", "variants_unverified")})
+		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "load_textures"), \
+				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", [case])]), \
+				mock.patch.object(board, "check_render_settings", side_effect=RuntimeError("scoring")):
+			for gone, stops in (([], (RuntimeError, "scoring")), (["shapes/other.png"], (RuntimeError, "scoring")),
+					(["shapes/a-flat.png"], (SystemExit, "let go"))):
+				(run / "thinned.json").write_text(json.dumps({"gone": gone}), encoding="utf-8")
+				with self.assertRaisesRegex(*stops):
+					board.cmd_score(args)
+			# drawn again, its pictures are all there
+			(run / "shapes/a-flat.png").write_bytes(b"a picture")
+			with self.assertRaisesRegex(RuntimeError, "scoring"):
+				board.cmd_score(args)
 
 
 class Score(unittest.TestCase):

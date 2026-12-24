@@ -181,7 +181,9 @@ def main():
 		c, variant = job
 		extra, env = VARIANTS.get(variant, ([], None))
 		runs[variant].mkdir(parents=True, exist_ok=True)
-		return c, variant, board.render_case(c, a.r_object, runs[variant], extra, env)[1]
+		# (load_ids reads the part ids from the folder r-object draws into)
+		folder = runs[variant] / c["group"] if variant == "ids" else None
+		return c, variant, board.render_case(c, a.r_object, runs[variant], extra, env, folder)[1]
 
 	jobs = [(c, v) for c in cases for v in runs]
 	with ThreadPoolExecutor(max_workers=a.parallel) as pool:

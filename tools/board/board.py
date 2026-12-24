@@ -12,6 +12,7 @@ board.json names are there.
 """
 
 import argparse
+import base64
 import concurrent.futures as futures
 import hashlib
 import importlib.util
@@ -25,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -351,14 +353,48 @@ def needs_flat(c):
 	return has_maps(c) and not c.get("place_file")
 
 
-def render_case(c, r_object, out, extra=(), extra_env=None):
+DRAWING = {}  # frame -> the lock of whoever draws it (render_case)
+
+
+def write_new(path, text):
+	"""Writes `path` as a new file: a run may hold another run's files as hard links, and writing into one would change both."""
+	new = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}")
+	new.write_text(text, encoding="utf-8")
+	new.replace(path)
+
+
+def pack(text):
+	"""A long text as <name>.given.json keeps it: deflated (read_given opens it again)."""
+	return {"deflate": base64.b85encode(zlib.compress(text.encode(), 9)).decode()}
+
+
+def read_given(path):
+	"""What r-object was given for a frame, its script and place as text (a run drawn before 24 December 2026 has them as text)."""
+	given = json.loads(path.read_text(encoding="utf-8"))
+	for name in ("script", "place"):
+		if isinstance(given.get(name), dict):
+			given[name] = zlib.decompress(base64.b85decode(given[name]["deflate"])).decode()
+	return given
+
+
+def render_case(c, r_object, out, extra=(), extra_env=None, folder=None):
 	"""Draws case `c` with `r_object` into `out`; `extra` adds command-line options and `extra_env` environment settings
-	(classes.py draws the same view without shadows, without AO and with part ids)."""
+	(classes.py draws the same view without shadows, without AO and with part ids). The run keeps the frame, what r-object was given
+	and its log. The whole view goes with the folder it is drawn into, unless `folder` names one, and the files r-object draws from
+	go once the frame is there: a case that fails keeps them. Cases of one key have one frame, so one is drawn at a time."""
 	d = out / c["group"]
 	d.mkdir(parents=True, exist_ok=True)
+	with DRAWING.setdefault(str(d / c.get("draw_key", c["key"])), threading.Lock()):
+		if folder:
+			return draw_case(c, r_object, d, extra, extra_env, folder)
+		with tempfile.TemporaryDirectory(prefix=".view-", dir=d, ignore_cleanup_errors=True) as own:
+			return draw_case(c, r_object, d, extra, extra_env, Path(own))
+
+
+def draw_case(c, r_object, d, extra, extra_env, folder):
 	name = c.get("draw_key", c["key"])  # (flat_case draws under a name of its own, its takes and settings the case's)
 	png = d / f"{name}.png"
-	script = d / f"{name}.luau"
+	script, materials, printed = d / f"{name}.luau", d / f"{name}.materials.rbxlx", d / f"{name}.log"
 	ctx, place = r_object_side(c)
 	text = r_object_script(c, ctx)
 	size = recorded_view(c) or tuple(c["size"])
@@ -366,7 +402,7 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 		cam = render_camera(c, size)
 	except ValueError as err:
 		return c, str(err)
-	vdir = d / name
+	vdir = folder / name
 	args = ["--camera", json.dumps(cam), "--size", render_size(c, size), "--quality", str(c["quality"])]
 	# A Clouds is never in a recording as an instance: r-engine plays its writes on Workspace.Terrain.Clouds of the place r-object
 	# draws on (its stage), so a case that builds one is drawn on a stage that has one (places/clouds-stage.rbxlx; its Lighting
@@ -404,19 +440,20 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 	if env.get("R_OBJECT_R_ENGINE"):
 		now["r_engine"] = env["R_OBJECT_R_ENGINE"]
 	errors = d / f"{name}.errors.json"
-	if png.exists() and given.exists() and not errors.exists() and json.loads(given.read_text(encoding="utf-8")) == now:
+	if png.exists() and given.exists() and not errors.exists() and read_given(given) == now:
 		return c, None
-	for old in (png, given, errors):
+	# (each is a new file, never written over: a run may hold another run's files as links)
+	for old in (png, given, errors, script, materials, printed):
 		old.unlink(missing_ok=True)
 	script.write_text(text, encoding="utf-8")
 	# (a case whose scene is a place file: r-object draws the file itself, the place as it loads; its key covers the file)
 	source_file = PLACES / c["place_file"] if c.get("place_file") else script
 	cmd = [r_object, "render", str(source_file), *args, "--out", str(vdir), "--json"]
 	if place:
-		(d / f"{name}.materials.rbxlx").write_text(place, encoding="utf-8")
-		cmd += ["--materials-from", str(d / f"{name}.materials.rbxlx")]
+		materials.write_text(place, encoding="utf-8")
+		cmd += ["--materials-from", str(materials)]
 	p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-	(d / f"{name}.log").write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
+	printed.write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
 	try:
 		from PIL import Image
 		res = json.loads(p.stdout.strip().splitlines()[-1])
@@ -444,7 +481,9 @@ def render_case(c, r_object, out, extra=(), extra_env=None):
 			else:
 				x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
 				original.convert("RGB").crop((x, y, x + c["size"][0], y + c["size"][1])).save(png, optimize=False, compress_level=6)
-		given.write_text(json.dumps(now), encoding="utf-8")
+		given.write_text(json.dumps({**now, "script": pack(text), **({"place": pack(place)} if place else {})}), encoding="utf-8")
+		script.unlink()
+		materials.unlink(missing_ok=True)
 		return c, None
 	except Exception as err:  # noqa: BLE001 - r-object's failure is the case's result
 		return c, f"r-object failed ({p.returncode}): {(p.stderr or p.stdout)[-400:]}"
@@ -695,6 +734,22 @@ class ExclusiveGate:
 			self.looked = self.clock()
 
 
+def note_drawn_with(run, r_object, scenes):
+	"""Adds to <run>/drawn-with.jsonl what `scenes` scenes are drawn with, for whoever draws one of them again: r-object, the engine that runs
+	the scripts, the settings and this checkout."""
+	def program(path):
+		path = Path(shutil.which(str(path)) or path).resolve()
+		return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None}
+	engine = os.environ.get("R_OBJECT_R_ENGINE") or MACHINE.get("rEngine")
+	commit = subprocess.run(["git", "-C", str(HERE), "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"], capture_output=True, text=True).stdout.strip()
+	line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "scenes": scenes, "r_object": program(r_object), "board": commit,
+		"r_engine": program(Path(engine) / "target" / "release" / ("r-engine.exe" if os.name == "nt" else "r-engine")) if engine else None,
+		"env": {k: v for k, v in sorted(os.environ.items()) if k.startswith(("R_OBJECT_", "R_INTERFACE_", "R_ENGINE_", "BOARD_"))}}
+	run.mkdir(parents=True, exist_ok=True)
+	file = run / "drawn-with.jsonl"
+	write_new(file, (file.read_text(encoding="utf-8") if file.exists() else "") + json.dumps(line) + "\n")
+
+
 def cmd_render(a):
 	load_recordings(a)
 	gate = ExclusiveGate()
@@ -703,6 +758,7 @@ def cmd_render(a):
 	cases = all_cases(a.groups, a.per_group)
 	if a.limit:
 		cases = cases[: a.limit]
+	note_drawn_with(out, a.r_object, len(cases))
 	fails = {}
 	t0 = time.time()
 	with futures.ThreadPoolExecutor(max_workers=a.parallel) as pool:
@@ -720,7 +776,7 @@ def cmd_render(a):
 			if err:
 				fails[f"{c['group']}/{c['name']}"] = err
 				log(f"board: {c['group']}/{c['name']}: {err}")
-	(out / "render-failures.json").write_text(json.dumps(fails, indent=1))
+	write_new(out / "render-failures.json", json.dumps(fails, indent=1))
 	log(f"board: rendered {len(cases)} cases in {time.time() - t0:.0f} s, {len(fails)} failed")
 
 
@@ -1481,6 +1537,14 @@ UNCHECKED = "not recorded with checked textures"
 SCORE_THREADS = min(8, os.cpu_count() or 1)
 
 
+def thinned(run):
+	"""The pictures an older run no longer has, <group>/<key>.png: they were let go after it was scored, so they are no misses."""
+	try:
+		return json.loads((run / "thinned.json").read_text(encoding="utf-8"))["gone"]
+	except FileNotFoundError:
+		return []
+
+
 def cmd_score(a):
 	# A worker, an image encoder or the client check can still fail after another row finishes.
 	# Stage each file on its destination volume. Nothing live changes until the whole batch is ready.
@@ -1508,6 +1572,9 @@ def score_board(a, stage):
 	others = load_recordings(a)
 	load_textures(a)
 	items = [(title, c) for _, title, cases in groups for c in cases]
+	gone = [f for f in thinned(run) if not (run / f).exists()]
+	if any(f"{c['group']}/{c['key']}{end}.png" in gone for _, c in items for end in ("", "-flat")):
+		raise SystemExit(f"board: {len(gone)} pictures of {run.name} were let go after it was scored ({run / 'thinned.json'}): draw a new run")
 	if a.client_take is None:
 		with futures.ThreadPoolExecutor(max_workers=SCORE_THREADS) as pool:
 			list(pool.map(lambda item: check_render_settings(item[1], run), items))
