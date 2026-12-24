@@ -112,6 +112,9 @@ pub enum Pass {
 	GenericPostProcess,
 	/// Left out of `total`: Roblox caches shadow maps, and its guidance leaves them out of budgets.
 	Shadows,
+	/// The ScreenGuis, left out of `total`: Roblox counts 2D UI apart from the scene (`Stats.UI2DDrawcallCount`).
+	#[serde(rename = "UI2D")]
+	Ui2d,
 }
 
 impl Pass {
@@ -125,6 +128,7 @@ impl Pass {
 			Pass::Cloud => "Cloud",
 			Pass::GenericPostProcess => "GenericPostProcess",
 			Pass::Shadows => "Shadows",
+			Pass::Ui2d => "UI2D",
 		}
 	}
 }
@@ -262,6 +266,7 @@ pub enum Kind {
 	Surface,
 	Adornment,
 	NameTag,
+	ScreenGui,
 }
 
 /// Which clusters a part's draws join.
@@ -645,6 +650,8 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 	if !global {
 		children.sort_by_key(|child| props::i32(child, "ZIndex", 1));
 	}
+	// a grid or table layout sizes its siblings, whatever their own Size
+	let laid_out = children.iter().any(|child| matches!(child.class.as_str(), "UIGridLayout" | "UITableLayout"));
 	for object in children {
 		let class = object.class.as_str();
 		if !props::class_is_a(class, "GuiObject") {
@@ -665,11 +672,13 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 			}
 			continue;
 		}
-		if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 {
+		let roomless = !laid_out && takes_no_room(document, object);
+		if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
 			let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
 			quads.push((z, GuiTexture::Plain, 1 + border));
 		}
 		if matches!(class, "ImageLabel" | "ImageButton")
+			&& !roomless
 			&& props::f32(object, "ImageTransparency", 0.0) < 1.0
 			&& let Some(image) = props::content(object, &["ImageContent", "Image"])
 		{
@@ -687,6 +696,15 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 		gui_strokes(document, object, text_object, glyphs, z, quads);
 		gui_quads(document, object.referent(), global, quads);
 	}
+}
+
+/// Whether a GUI object takes no room, so its background, border and image draw nothing (an image label parked at size 0 to
+/// preload its image): its Size is 0 across or down, with no AutomaticSize and no UIFlexItem or UISizeConstraint to give it room.
+fn takes_no_room(document: &Document, object: &rbx_dom_weak::Instance) -> bool {
+	let Some([x_scale, x_offset, y_scale, y_offset]) = props::udim2(object, "Size") else { return false };
+	((x_scale == 0.0 && x_offset == 0.0) || (y_scale == 0.0 && y_offset == 0.0))
+		&& props::enum_value(object, "AutomaticSize", 0) == 0
+		&& !object.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).any(|child| matches!(child.class.as_str(), "UIFlexItem" | "UISizeConstraint"))
 }
 
 /// A draw for each UIStroke of a GUI object: eight quads round its frame, or on a text object with ApplyStrokeMode
@@ -1039,6 +1057,13 @@ impl Analysis {
 				}
 				crate::scene::guis::GuiKind::Surface(surface) => {
 					surfaces.insert(gui.referent, (surface, gui.max_distance, gui.always_on_top));
+				}
+				// a ScreenGui of the player's PlayerGui: its content's texture runs, whatever the camera sees
+				crate::scene::guis::GuiKind::Screen(_) => {
+					for quads in gui_runs(document, gui.referent) {
+						let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: gui.path.clone() };
+						items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads * 2, base, false, f32::INFINITY, true));
+					}
 				}
 				// the name (ten triangles a glyph: its stroked text) and, shown, the health bar (h1: one draw of 16)
 				crate::scene::guis::GuiKind::NameTag(tag) => {
@@ -1650,6 +1675,7 @@ fn breakdown_kind(analysis: &Analysis, batch: &Batch) -> &'static str {
 		Kind::Beam => "beams",
 		Kind::Trail => "trails",
 		Kind::Billboard | Kind::Surface | Kind::Adornment | Kind::NameTag => "GUIs and adornments",
+		Kind::ScreenGui => "screen GUIs",
 	}
 }
 
@@ -1750,7 +1776,9 @@ impl Analysis {
 				}
 				None => (stored, Vec3::ZERO),
 			};
-			if !culler.in_frustum(item.cluster_bounds.unwrap_or(item.bounds)) {
+			// a ScreenGui draws over the view, not at a place in the world
+			let on_screen = item.kind == Kind::ScreenGui;
+			if !on_screen && !culler.in_frustum(item.cluster_bounds.unwrap_or(item.bounds)) {
 				culled.frustum += 1;
 				continue;
 			}
@@ -1776,7 +1804,7 @@ impl Analysis {
 			if item.kind == Kind::Emitter {
 				particles_pass += in_front.unwrap_or(item.triangles[0] as u64);
 			}
-			let distance = item.center.distance(camera.eye);
+			let distance = if on_screen { 0.0 } else { item.center.distance(camera.eye) };
 			if distance > item.max_distance {
 				culled.distance += 1;
 				continue;
@@ -1927,7 +1955,7 @@ impl Analysis {
 				Kind::Billboard => visible.billboards += u64::from(billboards_seen.insert(self.billboard_guis.get(&index))),
 				Kind::Surface => {}
 				Kind::Adornment => visible.adornments += 1,
-				Kind::NameTag => {}
+				Kind::NameTag | Kind::ScreenGui => {}
 			}
 		}
 		fills.sort_by(|a, b| b.fill.total_cmp(&a.fill).then_with(|| a.path.cmp(&b.path)));
@@ -2003,7 +2031,7 @@ impl Analysis {
 		}
 		let mut total = Count::default();
 		for (pass, count) in &passes {
-			if *pass != Pass::Shadows {
+			if !matches!(pass, Pass::Shadows | Pass::Ui2d) {
 				total.add(count.draws, count.triangles);
 			}
 		}
@@ -2545,8 +2573,10 @@ mod tests {
 		use rbx_dom_weak::types::{UDim, UDim2};
 
 		let size = UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0));
-		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32);
-		let image = |uri: &str| InstanceBuilder::new("ImageLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Image", rbx_dom_weak::types::ContentId::from(uri));
+		// (an object without a Size takes no room and draws no background or image)
+		let full = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", full);
+		let image = |uri: &str| InstanceBuilder::new("ImageLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Size", full).with_property("Image", rbx_dom_weak::types::ContentId::from(uri));
 		let mut model = ModelBuilder::new("Guis");
 		let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
 		// ten frames: one draw of twenty triangles
@@ -2580,14 +2610,16 @@ mod tests {
 		use rbx_dom_weak::types::{UDim, UDim2};
 
 		let size = UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0));
+		// (an object without a Size takes no room and draws no background or image)
+		let full = UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0));
 		let label = |text: &str| InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Text", text);
-		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32);
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", full);
 		let mut model = ModelBuilder::new("Guis");
 		let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0)), size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
 		let billboard = |model: &mut ModelBuilder| model.child(part, InstanceBuilder::new("BillboardGui").with_property("Size", size));
 		// a frame's default border: five quads
 		let gui = billboard(&mut model);
-		model.child(gui, InstanceBuilder::new("Frame"));
+		model.child(gui, InstanceBuilder::new("Frame").with_property("Size", full));
 		// two labels, their glyphs in one draw, stroked text five quads a glyph
 		let gui = billboard(&mut model);
 		model.child(gui, label("ab"));
@@ -2601,7 +2633,7 @@ mod tests {
 		model.child(outlined, InstanceBuilder::new("UIStroke"));
 		// a CanvasGroup: its content, then one quad
 		let gui = billboard(&mut model);
-		let group = model.child(gui, InstanceBuilder::new("CanvasGroup").with_property("BorderSizePixel", 0i32));
+		let group = model.child(gui, InstanceBuilder::new("CanvasGroup").with_property("BorderSizePixel", 0i32).with_property("Size", full));
 		model.child(group, frame());
 		model.child(group, label("ab"));
 		// a cylinder with an inner radius draws nothing
@@ -2638,6 +2670,24 @@ mod tests {
 		model.dom.insert(players, InstanceBuilder::new("Player").with_property("Character", local));
 		let view = view(&analyze(model).0);
 		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1, triangles: 3 * 10 });
+	}
+
+	/// The ScreenGuis of the PlayerGui draw in UI2D, outside the total; an object with no room draws nothing.
+	#[test]
+	fn screen_guis_draw_apart_from_the_scene() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let sized = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let mut model = ModelBuilder::new("World");
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui"));
+		model.child(gui, InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", sized(100, 40)));
+		// parked at size 0 to preload its image
+		model.child(gui, InstanceBuilder::new("ImageLabel").with_property("Size", sized(0, 0)).with_property("Image", rbx_dom_weak::types::ContentId::from("rbxasset://textures/a.png")));
+		model.child(gui, InstanceBuilder::new("TextLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Size", sized(100, 40)).with_property("Text", "Hi there"));
+		let shown = view(&analyze(model).0);
+		assert_eq!(shown.passes.get(&Pass::Ui2d).copied(), Some(Count { draws: 2, triangles: 2 + 7 * 2 }));
+		assert_eq!(shown.total, view(&analyze(ModelBuilder::new("World")).0).total);
 	}
 
 	/// A point `ahead` studs along the test view's look (behind the camera when negative), `aside` studs east.

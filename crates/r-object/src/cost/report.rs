@@ -459,10 +459,13 @@ pub fn lines(report: &CostReport) -> Vec<String> {
 		let passes: Vec<String> = view
 			.passes
 			.iter()
-			.filter(|(pass, _)| **pass != Pass::Shadows)
+			.filter(|(pass, _)| !matches!(**pass, Pass::Shadows | Pass::Ui2d))
 			.map(|(pass, count)| format!("{} {}/{}", pass.name(), count.draws, thousands(count.triangles)))
 			.collect();
-		let shadows = view.passes.get(&Pass::Shadows).map(|count| format!(", character shadows {}/{}", count.draws, thousands(count.triangles))).unwrap_or_default();
+		let mut shadows = view.passes.get(&Pass::Shadows).map(|count| format!(", character shadows {}/{}", count.draws, thousands(count.triangles))).unwrap_or_default();
+		if let Some(count) = view.passes.get(&Pass::Ui2d) {
+			shadows.push_str(&format!(", screen GUIs {}/{}", count.draws, thousands(count.triangles)));
+		}
 		let visible = &view.visible;
 		lines.push(format!(
 			"{}: {} draws, {} triangles ({}{shadows}) | {} parts ({} transparent), {} meshes, {} decals, {} emitters ({} particles{}), {} beams{}, {} trails, {} billboards | culled {} outside the view, {} hidden",

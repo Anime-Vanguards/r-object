@@ -27,7 +27,7 @@ impl Measured {
 	pub fn total(&self) -> Count {
 		let mut total = Count::default();
 		for (pass, count) in &self.passes {
-			if pass != "Shadows" {
+			if pass != "Shadows" && pass != "UI2D" {
 				total.add(count.draws, count.triangles);
 			}
 		}

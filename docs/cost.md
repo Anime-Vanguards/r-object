@@ -42,7 +42,7 @@ r-object cost Map.rbxm --paths 4 --check              # Compare against Studio c
 
 ## Output files
 
-Each run prints a summary covering per-view pass breakdowns (`Opaque`, `Transparent`, `Particles`, `UI`, `Sky`, `Cloud`, `GenericPostProcess`, plus character `Shadows` listed separately outside totals per Roblox guidance), culling stats, draw-call categories, heaviest batches, and ranked optimization gains (weighted at 1 draw call = 20,000 triangles).
+Each run prints a summary covering per-view pass breakdowns (`Opaque`, `Transparent`, `Particles`, `UI`, `Sky`, `Cloud`, `GenericPostProcess`, plus character `Shadows` and the screen GUIs' `UI2D` listed separately outside totals), culling stats, draw-call categories, heaviest batches, and ranked optimization gains (weighted at 1 draw call = 20,000 triangles).
 
 Files written to `--out`:
 - `cost.json`: full per-view passes and batches with instance paths (compact JSON when a grid exceeds 64 views).
@@ -86,6 +86,8 @@ Roblox batches static world geometry so that all copies sharing the same geometr
 **Effects:** only the particles in front of the camera are counted, an emitter sorts among the see-through things by where its parent stands, a `Beam` of `Segments` N draws `max(1, floor(N × clamp((1000 − D) / 800, 0.1, 1)))` of them (`D`: its farther end's distance from the camera), and under an `Atmosphere` there is no `Sky` pass.
 
 **Decals and textures:** a batch per class (`Decal`, `Texture`), image and face, split by the geometry, material and opacity of the part they lie on.
+
+**Screen GUIs** (`UI2D`, outside the totals: Studio counts them apart, in `Stats.UI2DDrawcallCount`): each ScreenGui of the player's PlayerGui draws its shown objects in ZIndex order, one draw per run of one texture (plain backgrounds, an image, the text glyphs). An object taking no room (`Size` 0 across or down, without `AutomaticSize`, a `UIFlexItem` or a `UISizeConstraint`, and not in a grid or table layout) draws no background and no image; its text still draws.
 
 **Name tags** draw as a client shows them: never the local character's own, others' name and health bar by their display distances and `NameOcclusion`.
 
