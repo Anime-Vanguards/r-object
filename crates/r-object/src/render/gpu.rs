@@ -68,6 +68,25 @@ pub struct Gpu {
 	bindless_texture_capacity: u32,
 }
 
+/// Why [`Gpu::upload_room`] has no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoRoom {
+	/// There will be once the GPU has done some
+	Yet,
+	Ever { bytes: u64, budget: u64 },
+}
+
+impl std::fmt::Display for NoRoom {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Yet => write!(f, "waiting for the uploads before it"),
+			Self::Ever { bytes, budget } => write!(f, "{} MB in one upload, past the {} MB a browser is given at once", bytes >> 20, budget >> 20),
+		}
+	}
+}
+
+impl std::error::Error for NoRoom {}
+
 /// The adapter's own memory in use by every program, as Windows counts it (the "GPU Adapter Memory"
 /// counter of the adapter's LUID, what Task Manager shows as dedicated GPU memory: within ~15 ms of an
 /// allocation, and matching nvidia-smi's to 0.2 %), and the size of its largest device-local heap.
@@ -1156,26 +1175,37 @@ impl Gpu {
 		self.tracker.state.lock().done
 	}
 
+	/// The most bytes that may be on their way to the GPU at once where nothing can wait for it to take them, as in a browser;
+	/// `None` elsewhere, where [`Gpu::uploaded`] waits.
+	pub(super) fn upload_budget(&self) -> Option<u64> {
+		self.never_waits().then_some(MAX_IN_FLIGHT_UPLOAD_BYTES)
+	}
+
 	/// Refuses to write `bytes` more where they would take the uploads the GPU has not done yet past
-	/// `MAX_IN_FLIGHT_UPLOAD_BYTES` and nothing can wait for it to do some ([`Gpu::uploaded`] waits elsewhere): what is
-	/// queued goes on its way, and the caller tries again in a later task, once the browser has had a turn to say what is done
-	/// ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good.
-	pub(super) fn upload_room(&self, bytes: u64) -> Result<()> {
+	/// [`Gpu::upload_budget`]: what is queued goes on its way, and the caller tries again in a later task, once the browser has
+	/// had a turn to say what is done ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good.
+	pub(super) fn upload_room(&self, bytes: u64) -> std::result::Result<(), NoRoom> {
 		use std::sync::atomic::Ordering;
-		if !self.never_waits() {
-			return Ok(());
+		let Some(budget) = self.upload_budget() else { return Ok(()) };
+		if bytes > budget {
+			return Err(NoRoom::Ever { bytes, budget });
 		}
-		if bytes > MAX_IN_FLIGHT_UPLOAD_BYTES {
-			anyhow::bail!("{} MB in one upload, past the {} MB a browser is given at once", bytes >> 20, MAX_IN_FLIGHT_UPLOAD_BYTES >> 20);
-		}
-		if self.outstanding_uploads() + bytes <= MAX_IN_FLIGHT_UPLOAD_BYTES {
+		if self.outstanding_uploads() + bytes <= budget {
 			return Ok(());
 		}
 		if self.pending_uploads.load(Ordering::Relaxed) > 0 {
 			self.submit([]);
 		}
 		self.held_back.store(true, Ordering::Relaxed);
-		anyhow::bail!("waiting for the uploads before it")
+		Err(NoRoom::Yet)
+	}
+
+	/// [`Gpu::uploaded`] for a write only the budget of [`Gpu::upload_room`] counts: elsewhere it goes with the next submission,
+	/// as ever.
+	pub(super) fn count_upload(&self, bytes: u64) {
+		if self.never_waits() {
+			self.uploaded(bytes);
+		}
 	}
 
 	/// The bytes written that the GPU is not known to have done, where nothing waits for it ([`Gpu::upload_room`]).
@@ -1192,6 +1222,7 @@ impl Gpu {
 		self.held_back.swap(false, std::sync::atomic::Ordering::Relaxed)
 	}
 
+	/// Whether [`Gpu::take_held_back`] would say so.
 	pub(super) fn held_back(&self) -> bool {
 		self.held_back.load(std::sync::atomic::Ordering::Relaxed)
 	}

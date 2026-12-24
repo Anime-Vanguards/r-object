@@ -176,6 +176,9 @@ fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
 	Some(([width, height, depth], out))
 }
 
+/// More than r-object's own two volumes take with their mips (0.6 MB), which are the ones a browser draws.
+pub(super) const VOLUME_BYTES: u64 = 1 << 20;
+
 /// A volume and its mips as an R8 3D texture.
 fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], levels: &[Vec<u8>]) -> wgpu::TextureView {
 	let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -197,6 +200,7 @@ fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], 
 			wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] },
 		);
 	}
+	gpu.count_upload(levels.iter().map(|level| level.len() as u64).sum());
 	texture.create_view(&Default::default())
 }
 

@@ -462,7 +462,7 @@ impl CpuPrewarm {
 		// 5. Collect unique remote (cache_key, TextureUse) pairs and pre-open + OS-cache their `.tex` files.
 		let mut tex_keys: HashSet<(String, TextureUse)> = HashSet::new();
 		let push_tex = |set: &mut HashSet<(String, TextureUse)>, uri: String, usage: TextureUse| {
-			if !uri.is_empty() && !super::names_local_file(&uri) && texture_files::cacheable(&uri) {
+			if !uri.is_empty() && !super::names_local_file(&uri) && texture_files::cacheable(&uri) && !assets.is_provided(&uri) {
 				set.insert((uri, usage));
 			}
 		};

@@ -39,7 +39,7 @@ pub struct Model {
 impl Model {
 	pub fn new(gpu: Arc<Gpu>, mut config: AssetConfig) -> Result<Self> {
 		config.offline = true;
-		let assets = Assets::new(config);
+		let assets = Assets::with_provided(config);
 		let renderer = Renderer::new(gpu.clone(), assets.clone())?;
 		Ok(Self {
 			gpu,
@@ -132,7 +132,7 @@ impl Model {
 			(self.kept, self.loaded) = (ClipKept::new(), false);
 		}
 		if !self.loaded {
-			let ahead = self.renderer.prefetch(scene);
+			let ahead = self.renderer.prefetch_held(scene);
 			self.loaded = ahead.whole;
 			self.ahead = Some(ahead);
 			if !self.loaded {

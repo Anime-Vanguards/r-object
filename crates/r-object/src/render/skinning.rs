@@ -508,6 +508,7 @@ impl Renderer {
 			let (vertices, drawn) = skin_with_bounds(&source, &matrices, mesh_scale, origin);
 			let skinned = start.elapsed();
 			let bytes: &[u8] = bytemuck::cast_slice(&vertices);
+			self.gpu.upload_room(bytes.len() as u64)?;
 			let (vertex_buffer, guard) = if pooled {
 				let buffer = self.skins.scratch.take(&self.gpu.device, bytes.len() as u64);
 				self.gpu.write_buffer(&buffer, 0, bytes);
@@ -521,6 +522,7 @@ impl Renderer {
 				});
 				(buffer, None)
 			};
+			self.gpu.count_upload(bytes.len() as u64);
 			let totals = &self.skins.totals;
 			totals[0].fetch_add(1, Ordering::Relaxed);
 			totals[1].fetch_add(skinned.as_nanos() as u64, Ordering::Relaxed);
@@ -547,7 +549,7 @@ impl Renderer {
 		};
 		if !stable {
 			self.skins.posed.misses.fetch_add(1, Ordering::Relaxed);
-			return Ok((Some(Arc::new(pose(true)?)), false));
+			return Ok((Some(Arc::new(pose(true).map_err(LoadError::into_inner)?)), false));
 		}
 		if let Some(mesh) = self.skins.posed.get(&key) {
 			return Ok((Some(mesh), true));
@@ -565,7 +567,7 @@ impl Renderer {
 		};
 		let mesh = if first {
 			self.skins.posed.misses.fetch_add(1, Ordering::Relaxed);
-			let mesh = Arc::new(pose(true)?);
+			let mesh = Arc::new(pose(true).map_err(LoadError::into_inner)?);
 			let mut in_flight = self.skins.in_flight.lock();
 			if in_flight.len() >= 256 {
 				in_flight.retain(|_, weak| weak.strong_count() > 0);
@@ -573,7 +575,7 @@ impl Renderer {
 			in_flight.insert(key, Arc::downgrade(&mesh));
 			mesh
 		} else {
-			self.skins.posed.get_or_load(&key, || pose(false))?
+			self.skins.posed.get_or_try(&key, || pose(false))?
 		};
 		Ok((Some(mesh), true))
 	}

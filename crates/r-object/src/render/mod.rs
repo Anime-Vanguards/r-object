@@ -396,7 +396,7 @@ use environment::CubeImage;
 use gpu::Gpu;
 use materials::MaterialParams;
 use pipelines::{DEPTH_FORMAT, HDR_FORMAT, Key, Lazy, OPAQUE_SHARE_FORMAT, OUTPUT_FORMAT, Pipelines, SHADOW_FORMAT, SUN_MOMENTS_FORMAT};
-use resources::{Cache, GpuMesh, GpuTexture, TextureUse, Weighed};
+use resources::{Cache, GpuMesh, GpuTexture, LoadError, TextureUse, Weighed};
 use texels::is_editable_image_uri;
 use texture_pack::TexturePack;
 
@@ -2354,6 +2354,8 @@ mod offset_tests {
 
 /// Lighting derived from a sky, cached per sky.
 pub struct EnvironmentMaps {
+	/// Why the skybox drawn is not the scene's own ([`SkyBase`])
+	instead: Option<Arc<str>>,
 	sky: wgpu::TextureView,
 	/// The skybox's own images, drawn in their detail by the sky pass (else it draws `sky`)
 	images: Option<SkyImages>,
@@ -2491,6 +2493,18 @@ fn decode_sky_face(assets: &r_object_assets::Assets, uri: &str, snap: Option<&(s
 	let below = blocks.is_some().then(|| image.levels.split_off(1));
 	let face = environment::SkyFace { width, height, pixels: environment::SkyPixels::Texels { rgba, radiance: table } };
 	Ok(SkyFaceImages { radiance: face, light, blocks, below, width, height, verified })
+}
+
+/// The first of `levels` of an image `size` a side of at most SKY_IMAGE_TEXELS.
+fn first_sky_level(levels: usize, size: u32) -> usize {
+	(0..levels).find(|&level| (size >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0)
+}
+
+/// The bytes made on the way from six faces of `sizes` to levels of `width` x `height` ([`stretched_texels`],
+/// [`sky_texel_levels`]): every face not of that size at it, and the levels under all six, a third of them.
+fn sky_stretch_bytes(sizes: &[(u32, u32)], width: u32, height: u32) -> u64 {
+	let stretched = sizes.iter().filter(|size| **size != (width, height)).count() as u64;
+	(stretched + 2) * u64::from(width) * u64::from(height) * 4
 }
 
 /// Six skybox faces as RGBA8 levels, [level][face], from the first of at most SKY_IMAGE_TEXELS a side, with that level's size:
@@ -2725,6 +2739,8 @@ pub struct PartsKey(std::sync::OnceLock<Option<Arc<prepared::SceneKey>>>);
 /// the sky's resolution and at the sky light's, and its own images for the sky pass. A clip whose
 /// Lighting changes (the time of day, the Atmosphere) makes its maps again every frame from these.
 struct SkyBase {
+	/// Why it is the default sky's images and not the skybox's own (`Renderer::sky_base`)
+	instead: Option<Arc<str>>,
 	cube: environment::CubeImage,
 	light: environment::CubeImage,
 	/// The same two cubes without SkyboxOrientation's turn, when it turns the skybox: what the sky
@@ -2902,6 +2918,9 @@ pub struct RendererInner {
 	prewarm: prewarm::CpuPrewarm,
 	/// When a live frame the GPU had no room for last let go of what the renderer keeps ([`Renderer::make_room`])
 	room_made: Mutex<Option<Instant>>,
+	/// The gradient sky, held from the start where uploads have a budget: a sky that finds no room is then drawn as it without
+	/// writing anything ([`gpu::Gpu::upload_room`])
+	gradient: std::sync::OnceLock<Arc<EnvironmentMaps>>,
 	/// Every load refused as if the GPU were full ([`Renderer::refuse_room_for_tests`])
 	#[cfg(test)]
 	refuse_room: std::sync::atomic::AtomicBool,
@@ -2995,13 +3014,19 @@ fn gpu_full(error: &anyhow::Error) -> bool {
 	format!("{error:#}").contains(GPU_FULL)
 }
 
-/// What [`Renderer::prefetch`] loaded, which no cache lets go of while this is held.
+/// The bytes [`GpuMesh::upload`] writes of a mesh.
+fn mesh_bytes(mesh: &geometry::CpuMesh) -> u64 {
+	(std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
+}
+
+/// What [`Renderer::prefetch_held`] loaded, which no cache lets go of while this is held.
+#[derive(Default)]
 pub struct Prefetched {
 	/// Whether it went through all the scene draws with, and did not stop for uploads the GPU has yet to do
 	/// (`Gpu::upload_room`)
 	pub whole: bool,
-	_meshes: Vec<Arc<GpuMesh>>,
-	_textures: Vec<Arc<GpuTexture>>,
+	meshes: Vec<Arc<GpuMesh>>,
+	textures: Vec<Arc<GpuTexture>>,
 }
 
 /// What [`Renderer::release_idle`] let go of, in bytes.
@@ -4665,7 +4690,7 @@ impl Renderer {
 		} else {
 			prewarm.textures.get_mut().clear();
 		}
-		Ok(Self {
+		let renderer = Self {
 			sky_blocks: gpu.supports_bc(),
 			gpu,
 			assets,
@@ -4726,10 +4751,15 @@ impl Renderer {
 				indirect_pipelines,
 				prewarm,
 				room_made: Mutex::new(None),
+				gradient: Default::default(),
 				#[cfg(test)]
 				refuse_room: Default::default(),
 			}),
-		})
+		};
+		if renderer.gpu.upload_budget().is_some() {
+			let _ = renderer.gradient.set(renderer.gradient_environment());
+		}
+		Ok(renderer)
 	}
 
 	/// Makes the pipelines a view as `request` draws with, in a set of its own that is dropped again: what any model's view
@@ -5972,8 +6002,8 @@ impl Renderer {
 				}
 			};
 			let cpu = variant.geometry(mesh);
-			if let Err(err) = self.gpu_room((std::mem::size_of_val(cpu.vertices.as_slice()) + std::mem::size_of_val(cpu.indices.as_slice())) as u64) {
-				return Err(LoadError::Uncached(err));
+			if let Err(err) = self.gpu_room(mesh_bytes(&cpu)) {
+				return Err(LoadError::or_no_room(err, LoadError::Uncached));
 			}
 			let mut uploaded = GpuMesh::upload(&self.gpu, uri, &cpu);
 			uploaded.proof = proof;
@@ -6053,8 +6083,8 @@ impl Renderer {
 			};
 			mesh.smooth(smoothing);
 			let cpu = geometry::from_mesh(&mesh);
-			if let Err(err) = self.gpu_room((std::mem::size_of_val(cpu.vertices.as_slice()) + std::mem::size_of_val(cpu.indices.as_slice())) as u64) {
-				return Err(LoadError::Uncached(err));
+			if let Err(err) = self.gpu_room(mesh_bytes(&cpu)) {
+				return Err(LoadError::or_no_room(err, LoadError::Uncached));
 			}
 			let mut uploaded = GpuMesh::upload(&self.gpu, "union", &cpu);
 			uploaded.proof = proof;
@@ -6275,6 +6305,7 @@ impl Renderer {
 		*untrusted += untrusted_sky.len();
 		let (sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint) = environment_cache_key(scene, &sky_snaps);
 		if let Some(maps) = self.environments.get(&key) {
+			missing.extend(maps.instead.as_deref().filter(|_| !optional).map(str::to_string));
 			return maps;
 		}
 		if let Some(stream) = self.sky_stream() {
@@ -6304,17 +6335,23 @@ impl Renderer {
 					Ok(base) => base,
 					Err(error) => {
 						let moved = sky_snaps.iter().any(|snap| snap.as_ref().is_some_and(|(path, s)| !s.still_unchanged(path)));
-						return Err(if moved { resources::LoadError::Uncached(error) } else { resources::LoadError::Cached(error) });
+						return Err(if moved { LoadError::Uncached(error) } else { LoadError::or_no_room(error, LoadError::Cached) });
 					}
 				};
 				let stable = base.stable;
+				// (the sky at half floats and up to two chains of its size, each a third more than it)
+				let cube = u64::from(base.cube.size).pow(2) * 6 * 8;
+				self.gpu.upload_room(cube * 4)?;
 				let maps = inner_pool().install(|| self.environment_maps(&sky, &base, tint, surface_tint, atmosphere, glare_light, glare_tint, lighting.brightness));
 				Ok(resources::LoadOutcome { value: maps, keep: stable, offline_fallback: false })
 			})
 		})
 		.unwrap_or_else(|_| Err(anyhow!("making the sky's maps panicked")));
 		match result {
-			Ok(maps) => maps,
+			Ok(maps) => {
+				missing.extend(maps.instead.as_deref().filter(|_| !optional).map(str::to_string));
+				maps
+			}
 			Err(error) => {
 				if !optional {
 					missing.push(format!("{error:#} (using a gradient sky)"));
@@ -6404,10 +6441,12 @@ impl Renderer {
 			None => drawn.clone(),
 		});
 		let drawn_cube = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
-		self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, SkyLight { cube: ambient, haze })
+		let maps = self.upload_environment(drawn_cube, reflected, faded.as_ref(), images, SkyLight { cube: ambient, haze });
+		EnvironmentMaps { instead: base.instead.clone(), ..maps }
 	}
 
-	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws.
+	/// A skybox's six images decoded: the cubes its maps start from and the images the sky pass draws. Images too large for a
+	/// browser together, whatever each of them is, give way to the default sky's ([`SkyBase::instead`]).
 	fn sky_base(&self, sky: &crate::scene::environment::Sky, snaps: &[Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6]) -> std::result::Result<resources::LoadOutcome<SkyBase>, resources::LoadError> {
 		let faces: Vec<Result<SkyFaceImages>> = sky.skybox.par_iter().enumerate().map(|(index, uri)| self.sky_face(uri, snaps[index].as_ref())).collect();
 		if !faces.iter().all(|face| face.is_ok()) {
@@ -6443,16 +6482,29 @@ impl Renderer {
 		let square = sizes.iter().all(|(width, height)| *width == size && *height == size);
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(|first| first.len());
 		let default_images = sky.skybox == crate::scene::environment::Sky::default().skybox;
+		let budget = self.gpu.upload_budget().filter(|_| !default_images).unwrap_or(u64::MAX);
+		let default_sky = |takes: u64| -> Result<resources::LoadOutcome<SkyBase>, LoadError> {
+			let default = crate::scene::environment::Sky { skybox: crate::scene::environment::Sky::default().skybox, ..sky.clone() };
+			let mut base = self.sky_base(&default, &[const { None }; 6])?;
+			base.value.instead = Some(format!("sky: its six images take {} MB together, of {} at most (using the default sky)", takes >> 20, budget >> 20).into());
+			Ok(base)
+		};
 		let images = if square && self.sky_blocks && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(|face| face.len()) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
+			self.gpu.upload_room(blocks.iter().flat_map(|face| &face[first_sky_level(face.len(), size)..]).map(|level| level.len() as u64).sum())?;
 			let (view, bytes) = self.upload_sky_blocks(&blocks, size);
 			Some((view, bytes, default_images))
 		} else {
 			let width = sizes.iter().map(|(width, _)| *width).max().unwrap_or(1);
 			let height = sizes.iter().map(|(_, height)| *height).max().unwrap_or(1);
+			let takes = sky_stretch_bytes(&sizes, width, height);
+			if takes > budget {
+				return default_sky(takes);
+			}
 			let resampled: Vec<std::borrow::Cow<'_, [u8]>> = faces.iter().map(|face| stretched_texels(face, width, height)).collect();
 			let texels: Vec<&[u8]> = resampled.iter().map(|face| face.as_ref()).collect();
 			let (width, height, levels) = sky_texel_levels(&texels, below, &sizes, width, height);
+			self.gpu.upload_room(levels.iter().flatten().map(|face| face.len() as u64).sum())?;
 			let (view, bytes) = self.upload_sky_rgba_levels(&levels, width, height);
 			Some((view, bytes, default_images))
 		};
@@ -6461,7 +6513,7 @@ impl Renderer {
 		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
 		let cubes = [Some(&cube), Some(&light), upright.as_ref().map(|(cube, _)| cube), upright.as_ref().map(|(_, light)| light)];
 		let bytes = cubes.iter().flatten().map(|cube| cube.faces.iter().map(|face| face.len() as u64 * 12).sum::<u64>()).sum::<u64>() + images.as_ref().map_or(0, |(_, bytes, _)| *bytes);
-		Ok(resources::LoadOutcome { value: SkyBase { cube, light, upright, images, bytes, stable }, keep: stable, offline_fallback: false })
+		Ok(resources::LoadOutcome { value: SkyBase { instead: None, cube, light, upright, images, bytes, stable }, keep: stable, offline_fallback: false })
 	}
 
 	/// A skybox image as radiance, the same at the sky light's resolution, and its texels as stored
@@ -6496,6 +6548,7 @@ impl Renderer {
 			}
 		}
 		let bytes = levels.iter().flatten().map(|face| face.len() as u64).sum();
+		self.gpu.count_upload(bytes);
 		(texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
 	}
 
@@ -6505,7 +6558,7 @@ impl Renderer {
 	fn upload_sky_blocks(&self, images: &[Vec<Vec<u8>>], size: u32) -> (wgpu::TextureView, u64) {
 		let device = &self.gpu.device;
 		let levels = images[0].len();
-		let first = (0..levels).find(|&level| (size >> level) <= SKY_IMAGE_TEXELS).unwrap_or(0);
+		let first = first_sky_level(levels, size);
 		let side = (size >> first).max(1);
 		let texture = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("sky images"),
@@ -6531,6 +6584,7 @@ impl Renderer {
 			}
 		}
 		let bytes = images.iter().flat_map(|face| &face[first..]).map(|level| level.len() as u64).sum();
+		self.gpu.count_upload(bytes);
 		(texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), bytes)
 	}
 
@@ -6630,7 +6684,9 @@ impl Renderer {
 		let image_bytes = images.as_ref().map_or(0, |images| images.bytes);
 		let chain_bytes = (chain_size * chain_size * 6 * 8 * 4 / 3) as u64 * if faded_texture.is_some() { 2 } else { 1 };
 		let specular = cube_view(&specular_texture);
+		self.gpu.count_upload((sky_size * sky_size * 6 * 8) as u64 + chain_bytes);
 		EnvironmentMaps {
+			instead: None,
 			sky: cube_view(&sky_texture),
 			images,
 			faded: faded_texture.as_ref().map_or_else(|| specular.clone(), cube_view),
@@ -6652,8 +6708,9 @@ impl Renderer {
 			Geometry::Truss { style } => {
 				let (drawn, offset, axis, segments) = crate::scene::truss_box(size);
 				let mut fresh_cpu: Option<geometry::CpuMesh> = None;
-				let gpu_mesh = self.meshes.get_or_load(&format!("truss:{style}:{axis}:{segments}"), || {
+				let gpu_mesh = self.meshes.get_or_try(&format!("truss:{style}:{axis}:{segments}"), || {
 					let cpu = geometry::truss(segments, axis, *style);
+					self.gpu.upload_room(mesh_bytes(&cpu))?;
 					let uploaded = GpuMesh::upload(&self.gpu, "truss", &cpu);
 					if self.gpu.supports_gpu_driven() {
 						fresh_cpu = Some(cpu);
@@ -6704,7 +6761,7 @@ impl Renderer {
 			// collision data is centred on the part, in the mesh's unscaled space (scene::collision)
 			Geometry::Collision { mesh, key, initial_size } => {
 				let mut fresh_cpu: Option<geometry::CpuMesh> = None;
-				let gpu_mesh = self.meshes.get_or_load(&format!("collision:{key:016x}"), || {
+				let gpu_mesh = self.meshes.get_or_try(&format!("collision:{key:016x}"), || {
 					let triangles = r_object_mesh::Mesh {
 						positions: mesh.positions.clone(),
 						normals: mesh.normals.clone(),
@@ -6714,6 +6771,7 @@ impl Renderer {
 						..Default::default()
 					};
 					let cpu = geometry::from_mesh(&triangles);
+					self.gpu.upload_room(mesh_bytes(&cpu))?;
 					let uploaded = GpuMesh::upload(&self.gpu, "collision", &cpu);
 					if self.gpu.supports_gpu_driven() {
 						fresh_cpu = Some(cpu);
@@ -6788,20 +6846,37 @@ impl Renderer {
 
 	/// Loads what `scene` draws with into the caches (meshes; material, decal, particle, beam and trail
 	/// textures) without drawing it: for a caller that readies its next scene on another thread while
-	/// this renderer draws the current one. Failures are left for the render to report. In a browser it may stop short
-	/// ([`Prefetched::whole`]): called again in a later task, with what it loaded still held, it goes on from there.
-	pub fn prefetch(&self, scene: &Scene) -> Prefetched {
+	/// this renderer draws the current one. Failures are left for the render to report.
+	pub fn prefetch(&self, scene: &Scene) {
+		self.load_ahead(scene, None);
+	}
+
+	/// [`Renderer::prefetch`] that gives back what it loaded, so that nothing of it is let go of before a frame draws it. Where
+	/// nothing can wait for the GPU, as in a browser, it may stop short ([`Prefetched::whole`]): called again in a later task,
+	/// with what it loaded still held, it goes on from there.
+	pub fn prefetch_held(&self, scene: &Scene) -> Prefetched {
 		self.gpu.take_held_back();
-		let held_back = || self.gpu.held_back();
-		let textures = Mutex::new(Vec::new());
+		let held = Mutex::default();
+		self.load_ahead(scene, Some(&held));
+		Prefetched { whole: !self.gpu.take_held_back(), ..held.into_inner() }
+	}
+
+	/// What `scene` draws with, loaded and let go of to the caches, or put in `held` until an upload finds no room.
+	fn load_ahead(&self, scene: &Scene, held: Option<&Mutex<Prefetched>>) {
+		let stopped = || held.is_some() && self.gpu.held_back();
 		let load = |uri: &str, usage: TextureUse| {
-			if !held_back()
-				&& let Ok(texture) = self.load_texture(uri, usage)
-			{
-				textures.lock().push(texture);
+			if stopped() {
+				return;
+			}
+			if let (Ok(texture), Some(held)) = (self.load_texture(uri, usage), held) {
+				held.lock().textures.push(texture);
 			}
 		};
-		let meshes: Vec<Arc<GpuMesh>> = scene.parts.par_iter().enumerate().filter(|_| !held_back()).filter_map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index))).ok()).map(|(mesh, _, _)| mesh).collect();
+		let meshes: Vec<Result<(Arc<GpuMesh>, Affine3A, bool)>> = scene.parts.par_iter().enumerate().filter(|_| !stopped()).map(|(index, part)| self.part_mesh(part).map(|drawn| self.skinned(part, drawn, scene.live.then_some(index)))).collect();
+		match held {
+			Some(held) => held.lock().meshes.extend(meshes.into_iter().flatten().map(|(mesh, _, _)| mesh)),
+			None => drop(meshes),
+		}
 		let materials: Vec<PartMaterial> = scene.parts.par_iter().map(|part| self.part_material(part, &scene.materials, &mut Vec::new(), None, None)).collect();
 		let keys: Vec<&MaterialKey> = materials.iter().map(|material| &material.key).collect::<std::collections::HashSet<_>>().into_iter().collect();
 		keys.par_iter().for_each(|key| {
@@ -6826,7 +6901,6 @@ impl Renderer {
 		let mut missing = Vec::new();
 		let _ = self.beam_textures(scene, &mut missing);
 		let _ = self.trail_textures(scene, &mut missing);
-		Prefetched { whole: !self.gpu.take_held_back(), _meshes: meshes, _textures: textures.into_inner() }
 	}
 
 	/// The bounds a view's orbit frames for this scene, as [`Renderer::render`] frames them: the
@@ -10306,6 +10380,8 @@ impl Renderer {
 			}
 		}
 		let volume = match environment.clouds.filter(|_| sky_on > 0.5) {
+			// (made by a later frame once there is room)
+			Some(_) if self.clouds.get().is_none() && self.gpu.upload_room(clouds::VOLUME_BYTES).is_err() => None,
 			Some(_) => match self.clouds.get_or_init(|| clouds::load(&self.gpu, &self.assets)) {
 				Ok(volume) => Some(volume),
 				Err(error) => {
@@ -15041,35 +15117,233 @@ mod camera_reuse_tests {
 		renderer
 	}
 
+	/// The uploads that may be on their way where nothing can wait for the GPU (gpu::MAX_IN_FLIGHT_UPLOAD_BYTES).
+	const BUDGET: u64 = 256 << 20;
+
+	/// [`renderer_on`] whose assets the test supplies.
+	fn supplied_renderer(gpu: Arc<Gpu>, state: &std::path::Path) -> Renderer {
+		let no_install = state.join("no-roblox-install");
+		std::fs::create_dir_all(&no_install).unwrap();
+		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(no_install), ..r_object_assets::AssetConfig::new(state) };
+		Renderer::new(gpu, r_object_assets::Assets::with_provided(config)).expect("a renderer")
+	}
+
+	/// A block with a decal, and its image of 1024 x 1024 texels of noise supplied to `renderer`.
+	fn card(renderer: &Renderer) -> Scene {
+		let mut model = ModelBuilder::new("Card");
+		let card = model.part(&PartSpec { name: "Card".into(), size: Vec3::splat(4.0), ..Default::default() });
+		model.child(card, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri("rbxassetid://7")));
+		let texels: Vec<u8> = (0..1024 * 1024 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+		renderer.assets.provide("rbxassetid://7", crate::output::encode_png(1024, 1024, &texels, true).unwrap()).unwrap();
+		crate::scene::extract::extract(&model.into_document())
+	}
+
+	/// A plain part of `size` drawn as `geometry`.
+	fn shaped(size: Vec3, geometry: Geometry) -> Part {
+		let mut model = ModelBuilder::new("Part");
+		model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+		let plain = crate::scene::extract::extract(&model.into_document()).parts.remove(0);
+		Part { size, geometry, ..Arc::unwrap_or_clone(plain) }
+	}
+
+	/// A native caller's prefetch gives nothing back and leaves all it loaded to the caches, which may let go of it at once;
+	/// the viewer's holds it until it is dropped.
+	#[test]
+	fn only_the_prefetch_that_says_so_holds_what_it_loaded() {
+		let state = FixtureState::new("prefetch-holds");
+		let renderer = supplied_renderer(crate::render::test_gpu(), state.path());
+		let scene = card(&renderer);
+		let native: fn(&Renderer, &Scene) = Renderer::prefetch;
+		native(&renderer, &scene);
+		let loaded = renderer.textures.bytes();
+		assert!(loaded >= 1 << 20, "{loaded} bytes of textures");
+		assert_eq!(renderer.textures.idle_bytes(), loaded, "held after the call");
+		let held = renderer.prefetch_held(&scene);
+		assert!(held.whole);
+		assert_eq!((renderer.textures.idle_bytes(), renderer.textures.bytes()), (0, loaded));
+		drop(held);
+		assert_eq!(renderer.textures.idle_bytes(), loaded);
+	}
+
+	/// What a scene has made for it, and not only what it loads, waits for room as well: a truss of a new length, a solid's
+	/// collision shape, the sky's images and its maps, and the detail maps. Nothing of it is written past the budget, and
+	/// nothing is remembered as failed.
+	#[test]
+	fn what_the_renderer_makes_itself_waits_for_room_too() {
+		let state = FixtureState::new("upload-made");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let face = crate::output::encode_png(64, 64, &[90, 120, 200, 255].repeat(64 * 64), true).unwrap();
+		let mut scene = Scene::default();
+		let mut sky = crate::scene::environment::Sky::default();
+		for (index, uri) in sky.skybox.iter_mut().enumerate() {
+			*uri = format!("rbxassetid://{}", 50 + index);
+		}
+		scene.environment.sky = Some(sky);
+		let truss = shaped(Vec3::new(2.0, 14.0, 2.0), Geometry::Truss { style: 0 });
+		let cube = geometry::block();
+		let shape = crate::scene::collision::Triangles { positions: cube.vertices.iter().map(|vertex| vertex.position).collect(), normals: vec![[0.0, 1.0, 0.0]; cube.vertices.len()], colors: Vec::new(), indices: cube.indices.clone(), hulls: 1 };
+		let collision = shaped(Vec3::ONE, Geometry::Collision { mesh: Arc::new(shape), key: 9, initial_size: Vec3::ONE });
+		for uri in scene.environment.sky.as_ref().unwrap().skybox.iter() {
+			renderer.assets.provide(uri, face.clone()).unwrap();
+		}
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - 64);
+		let full = gpu.outstanding_uploads();
+		let refused = |what: &str| {
+			assert!(gpu.take_held_back(), "{what} was not held back");
+			assert_eq!(gpu.outstanding_uploads(), full, "{what} was written");
+		};
+		for part in [&truss, &collision] {
+			assert!(renderer.part_mesh(part).is_err());
+			refused("a mesh");
+		}
+		let sky_of = |scene: &Scene| {
+			let mut missing = Vec::new();
+			(renderer.environment(scene, &mut missing, &mut 0), missing)
+		};
+		assert!(sky_of(&scene).0.images.is_none(), "the gradient meanwhile");
+		refused("the sky");
+		assert!(renderer.draw_detail_maps(&mut Vec::new()).is_none());
+		refused("the detail maps");
+		// room for the sky's images, 131 KB, and not for its maps, 786 KB
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		assert_eq!(gpu.outstanding_uploads(), 0);
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - (512 << 10));
+		assert!(sky_of(&scene).0.images.is_none());
+		assert!(gpu.take_held_back(), "the sky's maps were not held back");
+		assert!((BUDGET - (512 << 10) + 1..=BUDGET).contains(&gpu.outstanding_uploads()), "its images alone: {}", gpu.outstanding_uploads());
+		// and room for all of it
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		for part in [&truss, &collision] {
+			renderer.part_mesh(part).unwrap();
+		}
+		let (maps, missing) = sky_of(&scene);
+		assert!(maps.images.is_some() && missing.is_empty(), "{missing:?}");
+		assert!(renderer.draw_detail_maps(&mut Vec::new()).is_some());
+		assert!(!gpu.take_held_back());
+	}
+
+	/// A GPU without block compression is given a compressed image's texels, eight times its bytes: they are what has to have
+	/// room, not the blocks.
+	#[test]
+	fn an_image_the_gpu_takes_as_texels_counts_as_them() {
+		let state = FixtureState::new("upload-no-bc");
+		let mut gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+		let gpu = Arc::new(gpu);
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let scene = card(&renderer);
+		renderer.assets.forget_provided();
+		// BC1, 1024 x 1024 with its levels: 0.7 MB, and 5.6 MB as RGBA8
+		let mut dds = vec![0u8; 128];
+		for (at, value) in [(0, u32::from_le_bytes(*b"DDS ")), (4, 124), (8, 0x0002_1007), (12, 1024), (16, 1024), (28, 11), (76, 32), (80, 4), (84, u32::from_le_bytes(*b"DXT1")), (108, 0x0040_1008)] {
+			dds[at..at + 4].copy_from_slice(&value.to_le_bytes());
+		}
+		dds.extend((0..11).flat_map(|level| [0x5a, 0xc3, 0x21, 0x08, 0x1b, 0x1b, 0x1b, 0x1b].repeat(((1024usize >> level).div_ceil(4)).pow(2))));
+		renderer.assets.provide("rbxassetid://7", dds).unwrap();
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - (2 << 20));
+		assert!(!renderer.prefetch_held(&scene).whole);
+		assert!(gpu.outstanding_uploads() <= BUDGET, "{} bytes outstanding", gpu.outstanding_uploads());
+		gpu.untold_for_tests(false);
+		gpu.wait_for(gpu.submit([])).unwrap();
+		let held = renderer.prefetch_held(&scene);
+		assert!(held.whole);
+		assert_eq!(held.textures.iter().map(|texture| texture.bytes()).sum::<u64>(), (0..11).map(|level| (1024u64 >> level).pow(2) * 4).sum::<u64>());
+	}
+
+	/// Trusses of 2, 4 … 512 studs in one turn: a mesh each, all of them within the budget.
+	#[test]
+	fn a_truss_of_every_length_stays_within_the_budget() {
+		let state = FixtureState::new("upload-trusses");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let truss = |segments: u32| shaped(Vec3::new(2.0, segments as f32 * 2.0, 2.0), Geometry::Truss { style: 0 });
+		let scene = Scene { parts: (1..=256).map(|segments| Arc::new(truss(segments))).collect(), ..Default::default() };
+		gpu.untold_for_tests(true);
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - (8 << 20));
+		// (on one thread, as in a browser: several would each find the same room)
+		let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+		let mut held = one.install(|| renderer.prefetch_held(&scene));
+		assert!(!held.whole && held.meshes.len() > 1 && held.meshes.len() < 256, "{} meshes in the first turn", held.meshes.len());
+		assert!(gpu.outstanding_uploads() <= BUDGET);
+		gpu.untold_for_tests(false);
+		for turn in 0.. {
+			assert!(turn < 100, "it never gets to the end");
+			gpu.wait_for(gpu.submit([])).unwrap();
+			held = one.install(|| renderer.prefetch_held(&scene));
+			assert!(gpu.outstanding_uploads() <= BUDGET);
+			if held.whole {
+				break;
+			}
+		}
+		assert_eq!(held.meshes.len(), 256);
+	}
+
+	/// Six small images can be six vast ones once stretched to one size: 8192 x 1 and 1 x 8192 to 8192 x 8192 each. A browser
+	/// draws the default sky then, and every frame says so; elsewhere the sky is the scene's as ever.
+	#[test]
+	fn a_sky_too_large_for_a_browser_gives_way_to_the_default_one() {
+		let sizes = [(8192, 1), (1, 8192), (1, 1), (1, 1), (1, 1), (1, 1)];
+		assert_eq!(sky_stretch_bytes(&sizes, 8192, 8192), 8 * 8192 * 8192 * 4);
+		assert_eq!(sky_stretch_bytes(&[(4096, 4096); 6], 4096, 4096), 2 * 4096 * 4096 * 4, "images of one size are not stretched");
+		let state = FixtureState::new("sky-vast");
+		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
+		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu, state.path());
+		let mut sky = crate::scene::environment::Sky::default();
+		let mut give = |sizes: &[(u32, u32)], from: usize| {
+			for (index, (width, height)) in sizes.iter().enumerate() {
+				sky.skybox[index] = format!("rbxassetid://{}", from + index);
+				let image = crate::output::encode_png(*width, *height, &[250, 20, 20, 255].repeat((width * height) as usize), true).unwrap();
+				renderer.assets.provide(&sky.skybox[index], image).unwrap();
+			}
+			let mut scene = Scene::default();
+			scene.environment.sky = Some(sky.clone());
+			scene
+		};
+		let sky_of = |scene: &Scene| {
+			let mut missing = Vec::new();
+			let maps = renderer.environment(scene, &mut missing, &mut 0);
+			(maps.cube, maps.images.is_some(), missing)
+		};
+		let (default, ..) = sky_of(&Scene::default());
+		let vast = give(&sizes, 60);
+		for frame in 0..2 {
+			let (cube, images, missing) = sky_of(&vast);
+			assert!(images && cube == default, "frame {frame}: not the default sky: {images} {cube:?} {default:?} {missing:?}");
+			assert!(matches!(&missing[..], [reason] if reason.contains("2048 MB") && reason.contains("using the default sky")), "frame {frame}: {missing:?}");
+		}
+		let (cube, images, missing) = sky_of(&give(&[(64, 1), (1, 64), (1, 1), (1, 1), (1, 1), (1, 1)], 80));
+		assert!(images && missing.is_empty() && cube != default, "{missing:?}");
+	}
+
 	/// Where nothing can wait for the GPU, as in a browser, a texture that would take the uploads it has yet to do past the
 	/// budget is not written, and is not remembered as one that failed: once the GPU has done some, the same call loads it.
 	#[test]
 	fn a_scene_past_the_upload_budget_is_loaded_in_turns() {
 		let state = FixtureState::new("upload-turns");
-		// (no folder to keep made textures in, as in a browser)
-		let folder = texture_files::directory_for(state.path());
-		std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
-		std::fs::write(&folder, b"a file").unwrap();
 		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		let renderer = renderer_on(gpu.clone(), state.path());
-		let mut model = ModelBuilder::new("Card");
-		let card = model.part(&PartSpec { name: "Card".into(), size: Vec3::splat(4.0), ..Default::default() });
-		model.child(card, rbx_dom_weak::InstanceBuilder::new("Decal").with_property("TextureContent", Content::from_uri("rbxassetid://7")));
-		let scene = crate::scene::extract::extract(&model.into_document());
-		let texels: Vec<u8> = (0..1024 * 1024 * 4u32).map(|byte| (byte.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-		renderer.assets.provide("rbxassetid://7", crate::output::encode_png(1024, 1024, &texels, true).unwrap()).unwrap();
 		gpu.never_wait_for_tests();
+		let renderer = supplied_renderer(gpu.clone(), state.path());
+		let scene = card(&renderer);
 		gpu.untold_for_tests(true);
 		// (all of the budget but 128 KB, which the block's mesh fits in and no 1024 x 1024 texture)
-		const BUDGET: u64 = 256 << 20;
-		gpu.uploaded(BUDGET - (128 << 10));
+		gpu.uploaded(BUDGET - gpu.outstanding_uploads() - (128 << 10));
 		for turn in ["first", "second"] {
-			assert!(!renderer.prefetch(&scene).whole, "the {turn} turn wrote past what the GPU has yet to do");
+			assert!(!renderer.prefetch_held(&scene).whole, "the {turn} turn wrote past what the GPU has yet to do");
 			assert!(gpu.outstanding_uploads() <= BUDGET, "{} bytes outstanding", gpu.outstanding_uploads());
 		}
 		gpu.untold_for_tests(false);
 		gpu.wait_for(gpu.submit([])).unwrap();
-		let rest = renderer.prefetch(&scene);
+		let rest = renderer.prefetch_held(&scene);
 		assert!(rest.whole, "the rest goes up once there is room");
 		let (_, stats) = renderer.render_kept(&scene, &[view([7.0, 6.0, -14.0])], &ClipKept::new()).unwrap();
 		assert!(!stats.missing.iter().any(|reason| reason.contains("rbxassetid://7")), "{:?}", stats.missing);

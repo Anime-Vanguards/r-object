@@ -298,6 +298,11 @@ impl GpuTexture {
 		super::texels::uploadable(image, gpu.supports_bc())
 	}
 
+	/// The bytes [`GpuTexture::upload`] writes of `image`, known before anything is expanded.
+	pub(super) fn upload_bytes(gpu: &Gpu, image: &r_object_image::Image) -> u64 {
+		super::texels::uploaded_bytes(image, gpu.supports_bc())
+	}
+
 	pub fn upload(gpu: &Gpu, label: &str, image: &r_object_image::Image, usage: TextureUse) -> Result<Self> {
 		use r_object_image::PixelFormat;
 		let image = &*Self::uploadable(gpu, image);
@@ -501,6 +506,32 @@ pub enum LoadError {
 	Uncached(anyhow::Error),
 }
 
+impl LoadError {
+	pub(super) fn into_inner(self) -> anyhow::Error {
+		match self {
+			LoadError::Cached(error) | LoadError::Uncached(error) => error,
+		}
+	}
+
+	/// `error`, which goes by `other` unless it is of an upload that had no room ([`super::gpu::NoRoom`]).
+	pub(super) fn or_no_room(error: anyhow::Error, other: fn(anyhow::Error) -> LoadError) -> LoadError {
+		match error.downcast::<super::gpu::NoRoom>() {
+			Ok(error) => error.into(),
+			Err(error) => other(error),
+		}
+	}
+}
+
+/// Room for the uploads before it is there in a moment; for one past their whole budget it never is.
+impl From<super::gpu::NoRoom> for LoadError {
+	fn from(error: super::gpu::NoRoom) -> Self {
+		match error {
+			super::gpu::NoRoom::Yet => LoadError::Uncached(error.into()),
+			super::gpu::NoRoom::Ever { .. } => LoadError::Cached(error.into()),
+		}
+	}
+}
+
 enum CellState<V> {
 	Cached(Arc<V>),
 	/// Leader returned an uncached value (moving local file or offline fallback); waiters retry.
@@ -623,6 +654,11 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	/// same key share one load; a failure is remembered for [`FAILURE_TTL`], then retried.
 	pub fn get_or_load(&self, key: &K, load: impl FnOnce() -> Result<V>) -> Result<Arc<V>> {
 		self.get_or_load_for(key, false, load)
+	}
+
+	/// [`Cache::get_or_load`] for a `load` that says of a failure whether to keep it.
+	pub(super) fn get_or_try(&self, key: &K, load: impl FnOnce() -> std::result::Result<V, LoadError>) -> Result<Arc<V>> {
+		self.load_checked(key, false, || load().map(|value| LoadOutcome { value, keep: true, offline_fallback: false }))
 	}
 
 	/// Like [`Cache::get_or_load`], isolating misses when `offline_view` is `true` (an offline view
