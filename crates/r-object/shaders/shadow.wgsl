@@ -77,7 +77,9 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	}
 	let region = frame.shadow_regions[cascade];
 	// nothing further from the camera than the shadows' reach (render::SunShadowQuality::reach)
-	if (camera_distance(frame, world_position) > frame.shadow.z) {
+	// (`camera_distance`, but with frame.fog.w on the other side: frame.shadow.z is never below 0, so the answer is the same. Windows' software renderer runs out of
+	// stack on a `max(…, 0)` compared with a uniform here, in every scene, whatever the stack's size: tests/software_renderer.rs)
+	if (length(world_position - frame.camera_position.xyz) > frame.shadow.z + frame.fog.w) {
 		return 1.0;
 	}
 	let sphere = frame.shadow_spheres[cascade];
