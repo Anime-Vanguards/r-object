@@ -367,7 +367,7 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 	}
 }
 
-/// One poll of the poller's; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
+/// One poll during rendering or shutdown; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
 /// device's lost callback, [`Tracker::lose`], has run): the poller ends there instead of with that panic.
 fn poll_quietly(device: &wgpu::Device, tracker: &Tracker, poll_type: wgpu::PollType) -> bool {
 	if tracker.is_lost() {
@@ -1407,10 +1407,11 @@ impl Gpu {
 		if let Some(poller) = self.poller.get_mut().take() {
 			let _ = poller.join();
 		}
+		// The poller can stop with work in flight, including submissions made directly on
+		// the queue. Drain it on every backend before wgpu's short queue-drop timeout
+		// can fire on a slow adapter. A lost device has nothing left to wait for.
+		poll_quietly(&self.device, &self.tracker, wgpu::PollType::wait_indefinitely());
 		if let Some(timeline) = &self.tracker.timeline {
-			if !self.tracker.is_lost() {
-				let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
-			}
 			// SAFETY: no batch left to signal it (the queue is idle) and no wait on it (the poller ended)
 			unsafe { timeline.device.destroy_semaphore(timeline.semaphore, None) };
 		}
@@ -1824,6 +1825,20 @@ mod lost_tests {
 	use std::time::{Duration, Instant};
 
 	use super::Gpu;
+
+	#[test]
+	fn dropping_the_device_finishes_direct_queue_submissions() {
+		let gpu = Gpu::new().expect("a GPU");
+		// Keep the queue alive so its own destructor cannot run the callback for us.
+		let queue = gpu.queue.clone();
+		let (sent, received) = std::sync::mpsc::channel();
+		queue.submit([gpu.device.create_command_encoder(&Default::default()).finish()]);
+		queue.on_submitted_work_done(move || {
+			let _ = sent.send(());
+		});
+		drop(gpu);
+		received.try_recv().expect("the last submission finished before the device closed");
+	}
 
 	/// A lost device (here destroyed) tells its hooks once, and lets its waiters go at once: what is waited for after it
 	/// is never done. The GPU calls made after it fail without a panic (wgpu's default handler panics on each).
