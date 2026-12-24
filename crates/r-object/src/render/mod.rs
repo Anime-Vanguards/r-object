@@ -2519,7 +2519,7 @@ struct SkyImages {
 	/// The default sky's own images (Sky::default's six sky512 files), blocks or texels alike: a cube's seamless filtering
 	/// blends them where two meet (sky.wgsl `skybox`). A custom sky's images, square or not, are each sampled on their own,
 	/// edges clamped: Studio draws a custom sky of six square 256 x 256 images with a step at its seams
-	/// (lane-sky-seam-custom-square).
+	/// (lane-sky-seam-custom-square), softened only by the pixel's own four samples (sky.wgsl `skybox`).
 	seamless: bool,
 }
 

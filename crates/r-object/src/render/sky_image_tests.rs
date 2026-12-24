@@ -198,6 +198,30 @@ fn the_default_sky_extends_the_blend_only_where_a_sample_crosses() {
 	assert!((31..=41).contains(&left) && right == 0, "shares across the seam: {left}, {right}");
 }
 
+/// A custom sky's faces are drawn apart, four samples a pixel: a pixel on their seam shows each face by the samples it
+/// covers, averaged as √ radiance. Beside a black face the scene board's sky/fuzz-11 shows such pixels at 0.26, 0.50 and
+/// 0.75 of the other face's value. The seam runs between the two middle columns; moved by 0.15, 0.4 and 0.7 pixel it leaves
+/// one, two and three of the left pixel's samples on the dark face.
+#[test]
+fn a_custom_skys_seam_pixels_show_each_face_by_its_samples() {
+	let sky = SkyTest::new();
+	let mut scene = night(String::new(), 0, 12.0);
+	for index in 0..6 {
+		scene.environment.sky.as_mut().expect("a sky").skybox[index] = sky.solid_at(&format!("textures/custom-{index}.png"), 256, 256, if index == 2 { 255 } else { 0 });
+	}
+	let middle = |offset: f32, msaa: u32| {
+		let shift = offset * 1.5 / 64.0;
+		let pixels = sky.shown_with_samples(&scene, [1.0 + shift, 0.0, -1.0 + shift], 2.0 * 0.75f32.atan().to_degrees(), 64, msaa);
+		[255 - pixels[32 * 64 + 31][0], pixels[32 * 64 + 32][0]]
+	};
+	assert_eq!(middle(0.0, 4), [0, 0]);
+	for (offset, share) in [(0.15, 64u8), (0.4, 128), (0.7, 191)] {
+		let [left, right] = middle(offset, 4);
+		assert!(left.abs_diff(share) <= 1 && right == 0, "the seam moved by {offset} pixel: {left}, {right}, expected {share}, 0");
+	}
+	assert_eq!(middle(0.4, 1), [0, 0], "one sample a pixel leaves a step");
+}
+
 /// Roblox's default sky draws the same from its BC blocks and, as on a GPU without BC compression, from texels: within 3 of
 /// 255 at every pixel of a view across a seam, 0.5 on average (what a GPU may decode BC1 apart from this CPU). The view
 /// shrinks the images, so it reads their smaller levels, which both forms take from the file: with levels of its own making the

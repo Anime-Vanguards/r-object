@@ -465,13 +465,29 @@ fn skybox(direction: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
 	let du = roblox_sky_on(turned + rotation * ddx, at.z) - at.xy;
 	let dv = roblox_sky_on(turned + rotation * ddy, at.z) - at.xy;
 	var texel = textureSampleGrad(sky_images, sky_sampler, at.xy, i32(at.z), du, dv).rgb;
-	// Only the default sky blends across faces. A custom sky keeps its edges, even on square
-	// images (lane-sky-seam-custom-square). When minifying, the coarser level's half texel spans
+	// Only the default sky's images blend across faces. A custom sky's keep their edges, even square
+	// ones (lane-sky-seam-custom-square). When minifying, the coarser level's half texel spans
 	// at most one footprint. Check the actual levels only in that narrow strip.
 	let size = f32(textureDimensions(sky_images).x);
 	let border = min(at.xy, vec2<f32>(1.0) - at.xy);
 	let edge = min(border.x, border.y);
 	let span2 = max(dot(du, du), dot(dv, dv));
+	// A custom sky's faces are drawn apart, four samples a pixel (STAR_SAMPLES): a pixel on a seam shows each face by the
+	// samples it covers, averaged in √ radiance, each face's picture taken at the pixel's middle. Our own recording of a sky
+	// with another picture on every face (studio-automation, the scene board's sky/fuzz-11) shows such pixels at 0.26, 0.50
+	// and 0.75 of the bright face beside a black one.
+	if (sky.images.w < 0.5 && sky.images.y == 4.0 && edge * edge < span2) {
+		var seen = vec3<f32>(0.0);
+		for (var sample = 0u; sample < 4u; sample++) {
+			let offset = STAR_SAMPLES[sample];
+			let image = roblox_sky(turned + rotation * (ddx * offset.x + ddy * offset.y)).z;
+			let on = roblox_sky_on(turned, image);
+			let along = roblox_sky_on(turned + rotation * ddx, image) - on;
+			let down = roblox_sky_on(turned + rotation * ddy, image) - on;
+			seen += 0.25 * textureSampleGrad(sky_images, sky_sampler, on, i32(image), along, down).rgb;
+		}
+		texel = seen;
+	}
 	if (sky.images.w > 0.5 && (edge * size < 0.5 || edge * edge < span2)) {
 		let lod = min(0.5 * log2(max(1.0, span2 * size * size)), f32(textureNumLevels(sky_images) - 1u));
 		let coarse = ceil(lod);
