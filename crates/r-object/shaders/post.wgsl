@@ -178,7 +178,7 @@ fn fs_post_far(input: FullscreenOutput) -> @location(0) vec4<f32> {
 
 // The mean of the level over a disc of post.blur.x texels per unit of the texel's own size and post.blur.y more. Each point counts
 // by the size read there, at most the texel's own: what is in focus gives no light to what lies behind it, and what lies behind
-// a surface no more than its own share to it. The points lie on a sunflower's spiral, close enough for the second pass to smooth;
+// a surface no more than its own share to it. The points lie on a sunflower's spiral, four at a time, close enough for the second pass to smooth;
 // reading them between texels blurs by a variance of a sixth of a texel already, which comes off the disc's (a quarter of its
 // radius squared)
 @fragment
@@ -189,13 +189,19 @@ fn fs_post_far_gather(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (radius < 0.02) {
 		return own;
 	}
-	let taps = min(16.0 + radius * radius, 256.0);
+	// four samples a quarter turn apart at every radius: their middle is the texel's own, so the disc moves nothing, and they
+	// spread as an even disc does in every direction
+	let rings = min(ceil(4.0 + 0.25 * radius * radius), 64.0);
 	let texel = 1.0 / vec2<f32>(textureDimensions(source));
 	var direction = vec2<f32>(1.0, 0.0);
 	var sum = vec4<f32>(0.0);
-	for (var i = 0.5; i < taps; i += 1.0) {
-		let there = textureSampleLevel(source, post_sampler, (input.clip.xy + direction * radius * sqrt(i / taps)) * texel, 0.0);
-		sum += vec4<f32>(there.rgb, 1.0) * select(there.a, min(there.a, own.a), own.a > 0.0);
+	for (var i = 0.5; i < rings; i += 1.0) {
+		var offset = direction * radius * sqrt(i / rings);
+		for (var turn = 0; turn < 4; turn++) {
+			let there = textureSampleLevel(source, post_sampler, (input.clip.xy + offset) * texel, 0.0);
+			sum += vec4<f32>(there.rgb, 1.0) * select(there.a, min(there.a, own.a), own.a > 0.0);
+			offset = vec2<f32>(-offset.y, offset.x);
+		}
 		// on by the golden angle
 		direction = vec2<f32>(-0.7373688 * direction.x - 0.6754903 * direction.y, 0.6754903 * direction.x - 0.7373688 * direction.y);
 	}

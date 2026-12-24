@@ -625,6 +625,21 @@ fn far_intensity_blurs_past_the_focus() {
 	assert!(defocus(&views, 180, 60.0, 0.0, 1.0) <= 1.0, "nor in it");
 }
 
+/// The far blur spreads what it blurs evenly to all sides: a white square in the picture's middle looks the same with the picture turned
+/// upside down. Its points once lay up to 0.18 pixels off the middle, which moved the blurred sun by as much.
+#[test]
+fn the_far_blur_moves_nothing() {
+	let views = Views::new();
+	let square = board("Square", Vec3::new(0.0, 0.0, -400.0), Vec3::new(40.0, 40.0, 0.04), [255; 3]);
+	let wall = board("Wall", Vec3::new(0.0, 0.0, -401.0), Vec3::new(1200.0, 1200.0, 1.0), [40; 3]);
+	for intensity in [0.1f32, 0.38, 0.47, 0.75, 1.0] {
+		let focus = effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", 0.0f32.into()), ("FarIntensity", intensity.into())]);
+		let drawn = views.draw(&place(&views, &[square.clone(), wall.clone()], vec![(Home::Lighting, focus)], &[]), &ViewRequest { width: 404, height: 404, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+		let most = drawn.iter().zip(drawn.iter().rev()).map(|(here, there)| (here[1] - there[1]).abs()).fold(0.0, f32::max);
+		assert!(most <= 1.0, "FarIntensity {intensity}: {most} levels between one side and the other");
+	}
+}
+
 /// DepthOfFieldEffect.NearIntensity: "Intensity of the near field blur, between the camera and the FocusDistance point minus InFocusRadius
 /// value."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/DepthOfFieldEffect
