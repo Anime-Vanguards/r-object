@@ -569,19 +569,38 @@ fn sun_rays_depend_on_the_quality_level() {
 /// classes/BlurEffect: "Also, it may render differently on low-end devices and/or depending on your Studio settings (see the Quality Level
 /// settings in Rendering → Performance)."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/BlurEffect
+/// Under level 12 Studio ends a large Size's blur sooner (post::BLUR_OWN_REACH_FROM_LEVEL), so past an edge the picture is as without one.
 #[test]
-#[ignore = "known failing: r-object draws a BlurEffect alike at every quality level; what Studio does at a low one needs a recording"]
 fn blur_depends_on_the_quality_level() {
-	changes_with_the_quality_level("BlurEffect");
+	let views = Views::new();
+	let [low, high] = [1, 21].map(|level| {
+		let request = ViewRequest { width: 1280, height: 720, quality: Some(level), ..ahead() };
+		let [bare, shown] = [vec![], vec![(Home::Lighting, effect("BlurEffect", &[("Size", 56.0f32.into())]))]].map(|effects| views.draw(&place(&views, &boards(), effects, &[]), &request));
+		bare.iter().zip(&shown).filter(|(bare, shown)| (0..3).any(|channel| (bare[channel] - shown[channel]).abs() > 2.0)).count()
+	});
+	assert!(low > 1000 && low * 5 < high * 4, "pixels a BlurEffect changes: {low} at level 1, {high} at 21");
 }
 
 /// classes/ColorCorrectionEffect: "Also, it may render differently depending on your Studio settings (see Editor Quality Level in
 /// Rendering)."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+/// Studio 0.751.0.7511593 draws it alike at all levels: tiles in flat light under one, with and without a BlurEffect, are at most 1 of 255 apart
+/// between levels 1, 11, 16 and 21 (studio-public-api effects-by-quality; recorded_blur_tests.rs holds levels of it).
 #[test]
-#[ignore = "known failing: r-object draws a ColorCorrectionEffect alike at every quality level; what Studio does at a low one needs a recording"]
-fn color_correction_depends_on_the_quality_level() {
-	changes_with_the_quality_level("ColorCorrectionEffect");
+fn color_correction_is_the_same_at_every_quality_level() {
+	let views = Views::new();
+	let corrected = |level: u32| {
+		let effects = vec![(Home::Lighting, effect("ColorCorrectionEffect", &[("Brightness", 0.1f32.into()), ("Contrast", 0.3f32.into()), ("Saturation", (-0.5f32).into())]))];
+		let flat: Properties = &[("Brightness", 0.0f32.into()), ("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into())];
+		let picture = views.draw(&place(&views, &boards(), effects, flat), &ViewRequest { quality: Some(level), ..ahead() });
+		// the middle of each board (14 studs wide, 12 to either side, 40 off), and the sky between them
+		[0.215, 0.5, 0.785].map(|across| picture[(SIDE / 2 * SIDE) as usize + (across * SIDE as f32) as usize])
+	};
+	let highest = corrected(21);
+	for level in [1, 6, 11, 12, 16] {
+		let shown = corrected(level);
+		assert!(shown.iter().flatten().zip(highest.iter().flatten()).all(|(a, b)| (a - b).abs() <= 1.0), "level {level}: {shown:?}, at 21 {highest:?}");
+	}
 }
 
 /// environment/post-processing-effects: "Depending on your Studio settings, some effects may not appear. To increase your rendering quality

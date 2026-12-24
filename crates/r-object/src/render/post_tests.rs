@@ -55,7 +55,7 @@ fn sum(image: &[f32], rows: std::ops::Range<usize>, columns: std::ops::Range<usi
 /// (post::BLUR_WHOLE_VIEW); the largest of two Sizes counts, and Size 0 is no blur.
 #[test]
 fn a_blur_is_as_wide_as_its_size_and_the_view_s_area_say() {
-	let blur = |sizes: &[f32], view: (u32, u32)| super::post::blur(&sizes.iter().map(|&size| PostEffect::Blur { size }).collect::<Vec<_>>(), view);
+	let blur = |sizes: &[f32], view: (u32, u32)| super::post::blur(&sizes.iter().map(|&size| PostEffect::Blur { size }).collect::<Vec<_>>(), view, 21);
 	let near = |view: (u32, u32), size: f32, sigma: f32, reach: f32, share: f32| {
 		let drawn = blur(&[size], view).expect("a blur");
 		assert!((drawn.sigma - sigma).abs() < 0.021 && drawn.reach == reach && (drawn.share - share).abs() < 1e-3, "Size {size} at {view:?}: {drawn:?}");
@@ -83,6 +83,22 @@ fn a_blur_is_as_wide_as_its_size_and_the_view_s_area_say() {
 	assert_eq!(one, super::post::Blur { share: 1.0 / 12.0, ..eight });
 	assert_eq!(blur(&[8.0, 24.0], small), blur(&[24.0], small));
 	assert_eq!(blur(&[0.0], small), None);
+}
+
+/// Under graphics quality level 12 every Size reaches as far as Size 24 in the same view (post::BLUR_OWN_REACH_FROM_LEVEL), as wide a Gaussian
+/// as above and as much of it showing.
+#[test]
+fn a_blur_reaches_no_further_than_size_24_under_quality_level_12() {
+	let blur = |size: f32, view: (u32, u32), quality: u32| super::post::blur(&[PostEffect::Blur { size }], view, quality).expect("a blur");
+	for (view, reach) in [((1608, 1238), 6.0), ((2880, 1620), 10.0)] {
+		for size in [4.0, 24.0, 40.0, 56.0] {
+			let whole = blur(size, view, 21);
+			assert_eq!(blur(size, view, 12), whole, "Size {size} at {view:?}");
+			for quality in [1, 6, 11] {
+				assert_eq!(blur(size, view, quality), super::post::Blur { reach, ..whole }, "Size {size} at {view:?}, level {quality}");
+			}
+		}
+	}
 }
 
 /// In those recordings a white line 4 px wide keeps 0.605 of its shown light at Size 24 (view blur-24), and 3 px past a

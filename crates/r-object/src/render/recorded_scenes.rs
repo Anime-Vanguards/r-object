@@ -237,6 +237,13 @@ impl Shot {
 		Self { scene, camera: View::LookAt { eye, target, fov }, installed: true, size, quality: Some(quality), gui_scale: None, playback: None, picture: Place::new() }
 	}
 
+	/// Recorded at another view size (`size`, pixels) and graphics quality level.
+	pub(super) const fn seen_at(mut self, size: (u32, u32), quality: u32) -> Self {
+		self.size = size;
+		self.quality = Some(quality);
+		self
+	}
+
 	/// Replay calls the place cannot store, such as a burst followed by Clear.
 	pub(super) const fn with_playback(mut self, playback: fn() -> Playback) -> Self {
 		self.playback = Some(playback);
@@ -258,6 +265,12 @@ impl Shot {
 			}
 			(images.remove(0).rgba, self.size.0, missing)
 		})
+	}
+
+	/// The level at a point of a scene that needs no install: the mean of 4x4 pixels, as [`Shot::shows`] reads it.
+	pub(super) fn level(&'static self, at: [usize; 2]) -> [f32; 3] {
+		assert!(!self.installed, "{} needs an install", self.scene);
+		self.picture().level(at)
 	}
 
 	/// A negative control must fail the same comparison at one or more of the recorded points.
