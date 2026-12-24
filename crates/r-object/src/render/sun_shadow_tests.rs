@@ -104,12 +104,48 @@ fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 /// The engine (views far-far-*, as above): 670 studs out, beyond the sun shadow maps' reach, the light grid's sun alone
 /// leaves the band beside a plate 30 studs up 0.545 of the open floor's level (96 of 176).
 #[test]
-#[ignore = "known failing: 671 studs out, beyond the sun shadow maps' reach, the light grid's sun leaves the band beside a plate 30 studs up 0.457 of the open floor's level (80 of 175), where the client leaves 0.545 (96 of 176). For OBJ-RULES (the voxel sun)"]
 fn the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients() {
 	let sun = Sun::new();
 	let far = Vec3::new(0.0, 0.0, 300.0);
 	let ((open, distance), (deep, _)) = (far_level(&sun, far, 640.0, None), far_level(&sun, far, 640.0, Some(30.0)));
 	assert!((deep / open - 0.545).abs() < 0.03, "{distance:.0} studs out: open {open}, beside the plate 30 studs up {} of it; the client 0.545", deep / open);
+}
+
+/// Roblox Studio (0.751.0.7511593 on macOS, graphics quality level 21; studio-public-api voxel-sun/*, two takes that agree):
+/// how much of the light grid's sun the floor 670 studs out keeps under and beside a 60 x 0.4 x 60 plate 30 or 60 studs up,
+/// with the sun in five directions. When r-object weighted a voxel's neighbours by the sun's components to the power 1.5 and didn't
+/// round the light up to 1/255, it left 4 where the client leaves 45 under a noon sun, and 116.6 for 132.9 under a low one.
+#[test]
+fn the_light_grids_sun_shades_the_far_floor_as_the_clients_from_every_side() {
+	let sun = Sun::new();
+	let mut wrong = Vec::new();
+	// ClockTime, GeographicLatitude, the plate's height, and the client's level at each (x, z) on the floor
+	let views: [(f32, f32, f32, [[f32; 3]; 3]); 5] = [
+		(12.0, 38.0, 60.0, [[6.0, 310.0, 44.9], [24.0, 300.0, 44.9], [30.0, 260.0, 224.0]]),
+		(17.0, 38.0, 60.0, [[90.0, 330.0, 132.9], [84.0, 310.0, 128.5], [90.0, 290.0, 130.5]]),
+		(15.0, 60.0, 30.0, [[0.0, 300.0, 42.5], [30.0, 300.0, 166.7], [36.0, 280.0, 180.0]]),
+		(9.5, 10.0, 60.0, [[6.0, 290.0, 58.9], [-30.0, 300.0, 196.8], [-48.0, 310.0, 211.0]]),
+		(16.2, 23.5, 60.0, [[18.0, 280.0, 144.7], [12.0, 300.0, 148.0], [36.0, 290.0, 139.0]]),
+	];
+	for (clock, latitude, height, points) in views {
+		let (hour, tilt) = ((clock - 12.0) / 24.0 * std::f32::consts::TAU, (latitude - 23.5_f32).to_radians());
+		let towards = Vec3::new(-hour.sin() * tilt.cos(), hour.cos() * tilt.cos(), tilt.sin());
+		let mut model = ModelBuilder::new("Far");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(2000.0, 1.0, 2000.0), color: [255; 3], material: 272, ..Default::default() });
+		let middle = Vec3::new(0.0, 0.2, 300.0) + towards * (height / towards.y);
+		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(middle), size: Vec3::new(60.0, 0.4, 60.0), color: [40; 3], material: 272, ..Default::default() });
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		(scene.environment.clock_time, scene.environment.geographic_latitude) = (clock, latitude);
+		let view = ViewRequest { width: 804, height: 619, camera: CameraSpec::LookAt { eye: [0.0, 200.0, -340.0], target: [0.0, 0.0, 300.0], fov: 15.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		for [x, z, client] in points {
+			let level = Sun::level(&images[0], &view, Vec3::new(x, 0.0, z), 3);
+			if (level - client).abs() > 3.0 {
+				wrong.push(format!("ClockTime {clock}, latitude {latitude}, at ({x}, {z}): {level:.1}; the client {client}"));
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The floor's level at `target` from a camera `back` studs behind it and 200 up (a field of view of 70) with a plate
