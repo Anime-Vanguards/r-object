@@ -270,7 +270,7 @@ const LEFT_LIMB: [[f32; 4]; 6] = [[308.0, 355.0, 64.0, 128.0], [440.0, 355.0, 64
 /// The template's size in pixels.
 const TEMPLATE: Vec2 = Vec2::new(585.0, 559.0);
 
-/// The texture an R6 body's colours and clothing are drawn into (render::composite), in pixels.
+/// The texture an R6 body's colours and clothing are drawn into (render::composite), in the sheets' units.
 const R6_ATLAS: Vec2 = Vec2::new(1024.0, 512.0);
 
 /// An R6 limb's faces in the template.
@@ -314,8 +314,8 @@ fn r6_limb(limb: usize) -> Mesh {
 	builder.finish()
 }
 
-/// A sheet that places a limb's colour, a template or a T-shirt in an R6 body's texture: rectangles whose positions are its pixels,
-/// y up, and whose uv is where in the image they read. `name` is the file's between "Composit" and ".mesh".
+/// A sheet that places a limb's colour, a template or a T-shirt in an R6 body's texture: rectangles whose positions are in units of
+/// [`R6_ATLAS`], y up, and whose uv is where in the image they read. `name` is the file's between "Composit" and ".mesh".
 fn r6_sheet(name: &str) -> Option<Mesh> {
 	let whole = [0.0, 0.0, TEMPLATE.x, TEMPLATE.y];
 	let limbs = |limbs: &[usize]| limbs.iter().flat_map(|&limb| atlas_faces(limb).into_iter().zip(template_faces(limb))).collect::<Vec<_>>();
