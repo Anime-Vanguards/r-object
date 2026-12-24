@@ -12,11 +12,7 @@ static AUDIT_SKY_SKY_SUNANGULARSIZE_21: Shot = Shot::installed("audit-sky-sky-su
 static AUDIT_SKY_SKY_SUNANGULARSIZE_60: Shot = Shot::installed("audit-sky-sky-sunangularsize-60", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_MOONANGULARSIZE_5: Shot = Shot::installed("audit-sky-sky-moonangularsize-5", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_MOONANGULARSIZE_11: Shot = Shot::installed("audit-sky-sky-moonangularsize-11", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_MOONANGULARSIZE_40: Shot = Shot::installed("audit-sky-sky-moonangularsize-40", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_STARCOUNT_0: Shot = Shot::installed("audit-sky-sky-starcount-0", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_STARCOUNT_3000: Shot = Shot::installed("audit-sky-sky-starcount-3000", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_STARCOUNT_5000: Shot = Shot::installed("audit-sky-sky-starcount-5000", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE: Shot = Shot::installed("audit-sky-sky-celestialbodiesshown-false", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
+static AUDIT_SKY_SKY_MOONANGULARSIZE_40: Shot = Shot::installed("audit-sky-sky-moonangularsize-40", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);static AUDIT_SKY_SKY_STARCOUNT_3000: Shot = Shot::installed("audit-sky-sky-starcount-3000", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);static AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE: Shot = Shot::installed("audit-sky-sky-celestialbodiesshown-false", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_3: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0-3", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_6: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0-6", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
@@ -35,10 +31,6 @@ static AUDIT_ATMOSPHERE_ATMOSPHERE_DECAY_BLUE: Shot = Shot::installed("audit-atm
 
 static SKY_SKYBOXORIENTATION_0_90_0: Shot = Shot::installed("audit-sky-sky-skyboxorientation-0-90-0", [0.0, 3.0, 30.0], [0.0, 8.0, 0.0], 70.0);
 static SKY_SKYBOXORIENTATION_45_0_0: Shot = Shot::installed("audit-sky-sky-skyboxorientation-45-0-0", [0.0, 3.0, 30.0], [0.0, 8.0, 0.0], 70.0);
-
-static CLOUDS_COVER_0_3: Shot = Shot::installed("audit-clouds-clouds-cover-0-3", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);
-static CLOUDS_COVER_1: Shot = Shot::installed("audit-clouds-clouds-cover-1", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);
-
 /// Decides "Sky.SunAngularSize 5". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5, +0); 5
 /// degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0, +6.5).
@@ -137,57 +129,6 @@ fn recorded_sky_moonangularsize_40() {
 		([1686, 810], [117.0, 117.0, 117.0]),
 		([1440, 1056], [181.1875, 181.1875, 181.1875]),
 		([2191, 810], [0.0, 0.0, 0.0]),
-	]);
-}
-
-/// Decides "Sky.StarCount 0". Sky.StarCount: the number of stars shown. Points: middle; 13.4164 degrees from the middle
-/// (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the middle (+5, +11); 23.3238 degrees from the
-/// middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-starcount-0/2026-12-18-154849-ceffcd (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured (recording-unclear): its points lie on black sky, so they read the same however many stars are shown.
-#[test]
-fn recorded_sky_starcount_0() {
-	AUDIT_SKY_SKY_STARCOUNT_0.shows(&[
-		([1440, 810], [0.0, 0.0, 0.0]),
-		([1194, 688], [0.0, 0.0, 0.0]),
-		([1728, 973], [0.0, 0.0, 0.0]),
-		([1541, 585], [0.0, 0.0, 0.0]),
-		([1019, 1056], [0.0, 0.0, 0.0]),
-	]);
-}
-
-/// Decides "Sky.StarCount 3000". Sky.StarCount: the number of stars shown. Points: middle; 13.4164 degrees from the middle
-/// (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the middle (+5, +11); 23.3238 degrees from the
-/// middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-starcount-3000/2026-12-18-154857-801a07 (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured (recording-unclear): its points lie on black sky, so they read the same however many stars are shown.
-#[test]
-fn recorded_sky_starcount_3000() {
-	AUDIT_SKY_SKY_STARCOUNT_3000.shows(&[
-		([1440, 810], [0.0, 0.0, 0.0]),
-		([1194, 688], [0.0, 0.0, 0.0]),
-		([1728, 973], [0.0, 0.0, 0.0]),
-		([1541, 585], [0.0, 0.0, 0.0]),
-		([1019, 1056], [0.0, 0.0, 0.0]),
-	]);
-}
-
-/// Decides "Sky.StarCount 5000". Sky.StarCount: the number of stars shown. Points: middle; 13.4164 degrees from the middle
-/// (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the middle (+5, +11); 23.3238 degrees from the
-/// middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-starcount-5000/2026-12-18-154905-e0521b (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured (recording-unclear): its points lie on black sky, so they read the same however many stars are shown.
-#[test]
-fn recorded_sky_starcount_5000() {
-	AUDIT_SKY_SKY_STARCOUNT_5000.shows(&[
-		([1440, 810], [0.0, 0.0, 0.0]),
-		([1194, 688], [0.0, 0.0, 0.0]),
-		([1728, 973], [0.0, 0.0, 0.0]),
-		([1541, 585], [0.0, 0.0, 0.0]),
-		([1019, 1056], [0.0, 0.0, 0.0]),
 	]);
 }
 
@@ -585,45 +526,5 @@ fn recorded_sky_skyboxorientation_45_0_0() {
 		([1019, 500], [144.8125, 201.5, 217.0]),
 		([1907, 606], [100.0, 191.0, 217.0]),
 		([901, 709], [104.0, 190.0625, 215.0]),
-	]);
-}
-
-/// Decides "Clouds.Cover 0.3". Clouds under Workspace.Terrain: Cover 0.3, 0.6 and 1; Density 0.2 and 1; Color red; camera
-/// looking up at 30 degrees at ClockTime 14. This scene: Clouds.Cover 0.3. Points: sky +0 degrees right, +0 up of the
-/// view's middle; sky -25 degrees right, +10 up of the view's middle; sky +25 degrees right, +8 up of the view's middle;
-/// sky -12 degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees
-/// right, +18 up of the view's middle. Recording:
-/// automation/3d-light/audit-clouds-clouds-cover-0-3/2026-12-18-161039-3905f0 and 2026-12-18-165208-be3e2f
-/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 6 differ: [901,606] [85.0, 168.0, 203.0], Studio [121.625, 183.625, 209.6875]"]
-#[test]
-fn recorded_clouds_cover_0_3() {
-	CLOUDS_COVER_0_3.shows(&[
-		([1440, 810], [90.25, 176.5625, 209.0]),
-		([901, 606], [121.625, 183.625, 209.6875]),
-		([1979, 647], [89.0, 173.0, 206.75]),
-		([1194, 1056], [96.0, 189.0, 212.0]),
-		([1750, 1098], [121.0625, 191.5, 211.4375]),
-		([1440, 434], [88.6875, 163.4375, 200.75]),
-	]);
-}
-
-/// Decides "Clouds.Cover 1". Clouds under Workspace.Terrain: Cover 0.3, 0.6 and 1; Density 0.2 and 1; Color red; camera
-/// looking up at 30 degrees at ClockTime 14. This scene: Clouds.Cover 1. Points: sky +0 degrees right, +0 up of the view's
-/// middle; sky -25 degrees right, +10 up of the view's middle; sky +25 degrees right, +8 up of the view's middle; sky -12
-/// degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees right,
-/// +18 up of the view's middle. Recording: automation/3d-light/audit-clouds-clouds-cover-1/2026-12-18-161055-e9811c and
-/// 2026-12-18-165152-7a168d (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[test]
-fn recorded_clouds_cover_1() {
-	CLOUDS_COVER_1.shows(&[
-		([1440, 810], [156.0, 171.0, 194.0]),
-		([901, 606], [156.0, 171.0, 193.0]),
-		([1979, 647], [156.0, 171.0, 194.0]),
-		([1194, 1056], [156.0, 173.0, 195.0]),
-		([1750, 1098], [156.0, 173.0, 195.0]),
-		([1440, 434], [156.0, 167.5, 192.0]),
 	]);
 }

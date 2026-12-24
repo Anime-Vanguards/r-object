@@ -663,6 +663,11 @@
 				"Sky.SkyboxOrientation (0, 90, 0)",
 				"Sky.SkyboxOrientation (45, 0, 0)"
 			],
+			"board": {
+				"Sky.StarCount 0": "sky/stars-0",
+				"Sky.StarCount 3000": "sky/stars-3000",
+				"Sky.StarCount 5000": "sky/stars-5000"
+			},
 			"scenes": 12
 		},
 		{
@@ -698,6 +703,11 @@
 				"Clouds.Density 1",
 				"Clouds.Color red"
 			],
+			"board": {
+				"Clouds.Cover 0.3": "sky/clouds-0.3-0.5-clock-12",
+				"Clouds.Cover 1": "sky/clouds-1-1-clock-12",
+				"Clouds.Density 1": "sky/clouds-1-1-clock-12"
+			},
 			"scenes": 6
 		},
 		{
