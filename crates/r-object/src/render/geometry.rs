@@ -381,6 +381,14 @@ impl Builder {
 		generate_tangents(&mut self.mesh.vertices, &self.mesh.indices);
 		self.mesh.finish()
 	}
+
+	/// [`Self::finish`] with the normals as a client stores them ([`stored_normal`]).
+	fn finish_round(mut self) -> CpuMesh {
+		for vertex in &mut self.mesh.vertices {
+			vertex.normal = stored_normal(vertex.normal);
+		}
+		self.finish()
+	}
 }
 
 /// Material texture faces of the primitives: the unit-space edges along which u and v grow across
@@ -577,7 +585,7 @@ pub fn sphere(subdivisions: u32) -> CpuMesh {
 			}
 		}
 	}
-	builder.finish()
+	builder.finish_round()
 }
 
 /// The ring of Roblox's cylinders: a square with `per_side` segments per side, pushed onto the
@@ -820,7 +828,7 @@ pub fn cylinder(per_side: u32) -> CpuMesh {
 			vertex.color[3] = code;
 		}
 	}
-	builder.finish()
+	builder.finish_round()
 }
 
 /// A unit cylinder along X (diameter 1, length 1) on a regular 24-sided ring with a corner every 15 degrees from +Y,
@@ -962,7 +970,9 @@ pub fn generate_tangents(vertices: &mut [Vertex], indices: &[u32]) {
 
 /// A vertex normal as a Roblox client's vertex buffers hold it: signed bytes, 127 to 1, each component to the
 /// nearest (0.747: 1,440 quads of one mesh with normals of their own under the sun alone, its scene target's
-/// light 0.0006 of the light's cosine off these, 0.0020 off the file's).
+/// light 0.0006 of the light's cosine off these, 0.0020 off the file's). A Ball's and a Cylinder's go the same way, in the
+/// part's own axes: on the scene board (Studio 0.752) the sun's highlight lies off the one exact normals give by 1.06 (a ball)
+/// and 0.97 (a turned cylinder) times what this rounding makes of it, and rounded in the world's axes the turned one's doesn't fit.
 fn stored_normal(normal: [f32; 3]) -> [f32; 3] {
 	normal.map(|component| (component * 127.0).round().clamp(-127.0, 127.0) / 127.0)
 }
@@ -1130,6 +1140,20 @@ mod tests {
 		crossed.vertices.extend([Vec3::new(-0.4, -0.1, 0.0), Vec3::new(0.4, -0.1, 0.0), Vec3::new(0.0, 0.3, 0.0)].map(|position| Vertex { position: position.into(), ..vertex }));
 		crossed.indices.extend([first, first + 1, first + 2]);
 		assert_eq!(crossed.hollow().1, 0.0);
+	}
+
+	/// A Ball's and a Cylinder's normals are signed bytes too, a flat end's stays exact.
+	#[test]
+	fn a_ball_s_and_a_cylinder_s_normals_are_stored_in_signed_bytes() {
+		for (name, mesh) in [("ball", sphere(6)), ("cylinder", cylinder(6))] {
+			for vertex in &mesh.vertices {
+				assert_eq!(vertex.normal, stored_normal(vertex.normal), "{name}");
+				assert!((Vec3::from(vertex.normal).length() - 1.0).abs() < 0.008, "{name}: {:?}", vertex.normal);
+			}
+		}
+		// (the ring's first corner past the square's own, (1, -2/3) made a unit long: 0.83205 and -0.5547)
+		assert!(cylinder(6).vertices.iter().any(|vertex| vertex.normal == [0.0, 106.0 / 127.0, -70.0 / 127.0]));
+		assert!(cylinder(6).vertices.iter().filter(|vertex| vertex.normal == [1.0, 0.0, 0.0]).count() > 24);
 	}
 
 	/// A mesh's normals are drawn as a client's vertex buffers hold them: signed bytes of 127.
