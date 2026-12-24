@@ -35,6 +35,8 @@ Core modules: `crates/r-object/src/scene/` (loading and extraction), `crates/r-o
 
 **See-through parts at one place:** Where two see-through parts are at the same distance from the camera and the same size, the one made first draws over the one made later, whichever way each is turned and from either side. Measured with two crossed half-transparent panes on one centre: a Studio 0.751 recording, and our own automation tool's recordings of the same scene made in the other order, with the panes' turns swapped, and seen from the left and the right (two takes each, from separate sessions, alike). A larger part at the same distance still draws before a smaller one.
 
+**See-through `FileMesh`es:** A see-through `SpecialMesh` of `MeshType` `FileMesh`, and a `Decal` on one, sorts by the middle of the box round its mesh, where the part's `CFrame` and the mesh's `Offset` and `Scale` draw it, however far its part is, and `DepthOfField` blurs it by the distance of that point. A `MeshPart` sorts by its `Position`, and the other `MeshType`s by the part's position moved by `Offset`. Opaque `FileMesh`es in one plane still go by their parts' cells, not their meshes' (see Coplanar faces). Measured in Studio 0.751 (two sessions, graphics quality level 21) with red `FileMesh`es drawn 40 and 154 studs from their parts among blue blocks: each draws over a block 0.05 studs behind the middle of its box and under one 0.05 studs before it. With all that is more than 22 studs out blurred, one drawn 20 studs out stays sharp with its part 80 studs behind it, and one drawn 80 studs out blurs with its part beside the camera.
+
 ## Color and tone-mapping pipeline
 
 Shared rules in `shaders/common.wgsl`:
