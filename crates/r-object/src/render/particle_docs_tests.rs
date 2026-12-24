@@ -1844,9 +1844,14 @@ fn smoke_at_an_opacity_of_1_still_lets_light_through() {
 	let mut scene = lit(held(Affine3A::IDENTITY, None, InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32).with_property("RiseVelocity", 0.0f32).with_property("Color", Color3::new(0.0, 0.0, 0.0))), dark);
 	(scene.particles[0].bursts, scene.particles[0].enabled) = (vec![(2.0, 1)], false);
 	assert!(simulate(&scene.particles[0])[0].opacity > 0.99, "the puff itself is opaque");
-	let reds: Vec<u8> = studio.picture(&scene, 1.0).iter().step_by(4).copied().collect();
-	let (least, most) = (reds.iter().min().expect("pixels"), reds.iter().max().expect("pixels"));
-	assert!(*least > 5 && *least < 160 && *most > 200, "from {least} to {most}");
+	let reds = |scene: &Scene| -> Vec<u8> { studio.picture(scene, 1.0).iter().step_by(4).copied().collect() };
+	let drawn = reds(&scene);
+	scene.particles.clear();
+	let wall = reds(&scene)[0];
+	// the share of the wall's level that the puff takes, where it takes the most
+	let hidden = 1.0 - f32::from(*drawn.iter().min().expect("pixels")) / f32::from(wall);
+	assert!((0.2..0.35).contains(&hidden), "{hidden} of the wall's {wall} hidden");
+	assert_eq!(drawn.iter().max(), Some(&wall), "nothing is brighter than the wall, which shows beside the puff");
 }
 
 /// Smoke.RiseVelocity: "determines how fast the smoke particles move during their lifetime. [...] Negative values will cause particles to emit in the
