@@ -587,12 +587,13 @@ const SUN_STRENGTH: [(f32, [f32; 3]); 31] = [
 	(18.7, [0.020, 0.020, 0.020]),
 	(18.75, [0.020, 0.020, 0.020]),
 ];
-/// The sun's light by day on a white surface facing it, over Brightness: [`SUN_STRENGTH`] counts in it. Measured on the open sunlit
-/// SmoothPlastic floors of 299 scenes of the scene board (Studio 0.751, quality 21; floors in full shadow need none of it, and with
-/// it the median scene is within 0.0002 of Studio's light in every colour); 131 scenes from 6.6 to 17.5 o'clock ask for the same
-/// share of their sun's light at every hour, and the hinge and motor pins of surfaces/*-front-close, which show the sun alone, for
-/// 1.0065 and 1.0047 in red and green.
-const SUN_BY_DAY: Vec3 = Vec3::new(1.0075, 1.004, 1.0025);
+/// The sun's light by day on a white surface facing it, over Brightness: [`SUN_STRENGTH`] counts in it. The same in all three
+/// channels. Measured on the open floors of the scene board under about 50 lighting setups, in the steps of the client's scene
+/// target (`SCENE_STEP`): the floor's light against the sun's height gives 1.0033 ± 0.0003 in red, 1.0034 ± 0.0004 in green and
+/// 1.0043 ± 0.0007 in blue. Drawn with it, 641 readings of white and grey floors and boxes at 14 hours from 6.7 to 17.4 o'clock,
+/// under the sun alone and under the board's light, are 0.04 % under the recorded ones in the middle (sd 0.2 %), the channels
+/// within 0.02 % of each other (our own automation tool, studio-automation ro-sky-1224/takeL).
+const SUN_BY_DAY: Vec3 = Vec3::splat(1.0033);
 /// The hours whose sun [`SUN_STRENGTH`] gives; [`SUN_BY_DAY`] counts in them alone.
 const SUN_HOURS: std::ops::Range<f32> = 5.25..18.75;
 /// What [`direct_light`] raises the sun by at a ClockTime ([`SUN_BY_DAY`], or 1 outside its hours). Terrain Clouds are lit
@@ -1399,6 +1400,16 @@ mod tests {
 			assert!((a + b - 1.0).abs() < 0.01 && (b - rise).abs() < 0.01, "smooth, n·v {n_dot_v}: {a} {b}");
 			let [rough_a, rough_b] = split_sum_over(&ggx_halves(1.0, 4096), 1.0, n_dot_v);
 			assert!(rough_a > 0.0 && rough_b >= 0.0 && rough_a + rough_b < a + b, "rough, n·v {n_dot_v}: {rough_a} {rough_b}");
+		}
+	}
+
+	/// Between the hours round sunrise and sunset the sun is grey and equally strong (studio-automation ro-sky-1224/takeL).
+	#[test]
+	fn the_sun_by_day_is_grey() {
+		for step in 0..=18 {
+			let clock = 8.0 + step as f32 * 0.5;
+			let light = direct_light(clock, 41.7333, 1.0);
+			assert!((light.strength - Vec3::splat(1.0033)).abs().max_element() < 1e-4, "{clock} o'clock: {light:?}");
 		}
 	}
 
