@@ -367,11 +367,13 @@ fn forcefield_gray(gray: f32, alphas: &[f32]) -> f32 {
 	gray * covered * (materials::FORCEFIELD_RADIANCE / (AMBIENT_SCALE * 0.25)).sqrt()
 }
 
-/// Not measured: the white slabs at 0 and 67 degrees against the wall still need matching views.
 /// The distant grey slabs against black read 2, 8 and 75 at the centre at 0, 70 and 80 degrees. Each view repeats
 /// exactly in two fresh client sessions with our automation tool (studio-automation, 2026-12-22, Studio
 /// 0.751.0.7511587, identity 2, level 21). The contact views (ff-contact-*, studio-automation, 2026-12-19)
 /// read 72, 11 and 3 of 255 at gaps 0.1, 0.2 and 0.28, alike in two sessions.
+/// The white slabs before the black wall read 11 at 0 and at 67 degrees
+/// (automation/3d-surface/doc-forcefield-white-0/2026-12-24-064436-c3efc8 and 2026-12-24-080758-0efb08,
+/// doc-forcefield-white-67/2026-12-24-064450-86705e and 2026-12-24-080746-5e1365, the same at every pixel in both).
 #[test]
 fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	let rules = Rules::new("forcefield");
@@ -400,6 +402,7 @@ fn a_forcefield_is_as_opaque_as_its_rim_and_its_contact_squared() {
 	};
 	let (turned, straight) = (white_slab(67.0), white_slab(0.0));
 	assert!(straight > 0 && (turned - straight).abs() <= 1, "a white slab shows {turned} at 67 degrees and {straight} straight on");
+	assert!([turned, straight].iter().all(|shown| (shown - 11).abs() <= 2), "a white slab shows {turned} at 67 degrees and {straight} straight on, the client 11 at both");
 	// slabs facing the eye before a black wall on a step of the kept depth (2622 of 131.07 a stud): 1 - 3 gaps, squared
 	let wall = 2622.0 / 131.07;
 	for (gap, recorded) in [(0.1f32, 72), (0.2, 11), (0.28, 3)] {

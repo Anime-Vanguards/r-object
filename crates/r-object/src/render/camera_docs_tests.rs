@@ -282,6 +282,21 @@ fn ortho_mode(mode: u32, pixels: impl Fn(f32, f32) -> f32) {
 	}
 }
 
+/// Camera.ViewStretch: "Stretches the axis of the view not pinned by the current FieldOfViewMode or OrthographicMode."; "This lets you
+/// stretch the other axis so that pixels are not square, by a ratio of up to 2:1.": r-object leaves the property alone (docs/render.md).
+/// Not measured (not-recordable): Roblox puts ViewStretch back to 1 as soon as a script sets it, so no picture shows a stretched view.
+/// (2, 0.5 and 1.5, set by a script, read back 1 and the three pictures aren't stretched: studio-harness
+/// 3d-draw/doc-camera-viewstretch-vertical-2/2026-12-24-080722-92a5fe, -vertical-0-5/2026-12-24-080853-f5f6bf and
+/// -maxaxis-1-5/2026-12-24-080938-2f835f, and our own automation tool's of the same scenes, two takes each.)
+#[test]
+fn a_view_stretch_a_script_sets_does_nothing() {
+	let studio = Studio::without_an_install("camera-view-stretch-set");
+	for (mode, stretch) in [(0u32, 2.0f32), (0, 0.5), (2, 1.5)] {
+		let [wide, tall] = square(&studio, span(60.0) * 0.4, &[("FieldOfViewMode", Enum::from_u32(mode).into()), ("ViewStretch", stretch.into())], 400, 200).across();
+		assert!(close(wide, tall), "mode {mode}, ViewStretch {stretch}: {wide} x {tall}");
+	}
+}
+
 /// Camera.ViewStretch: "Normally, the other axis automatically adjusts itself to keep pixels square.": a square stays square in every mode
 /// and viewport. (What its values stretch by the docs leave open.)
 #[test]
