@@ -887,14 +887,20 @@ pub fn star_light(clock_time: f32, latitude: f32, diffuse_scale: f32) -> (f32, b
 	(STAR_DIFFUSE + (1.0 - STAR_DIFFUSE) * diffuse_scale.clamp(0.0, 1.0), sun_direction(clock_time, latitude).y >= STAR_NIGHT)
 }
 
-/// The radiance tint along `direction`: the display tints above and below the horizon blend linearly
-/// on the sky's cube, by saturate(0.75 (1 - y / max(|x|, |z|))): all "above" from the side faces' top
-/// edge, all "below" a third of the way down them (sky-elements dim: the share in √ space follows
-/// the cube's coordinate within 0.015 sd, against 0.03 for the elevation's sine or tangent).
+/// How much of the tint from below the horizon the sky has a third of the way up the cube's sides ([`tint_at`]).
+const SKY_THIRD: f32 = 0.471;
+
+/// The radiance tint along `direction`: the display tints above and below the horizon are blended by the height on the sky's
+/// cube, y / max(|x|, |z|), on straight lines between its thirds: all "below" from -1/3 down, [`SKY_THIRD`] of it at 1/3, all
+/// "above" from the side faces' top edge, 1. Recorded with our own automation tool (a Roblox 0.751 client, studio-automation
+/// ro-sky-1224/takeA) at eight hours with two cameras: free, the three values come out at 0.9996, 0.4709 and 0.0001, the middle
+/// one at 0.469 to 0.473 whatever the hour, the channel or the place across the face, and the pixels within 0.0054 of the lines
+/// (rms). By the elevation's sine or tangent they scatter four times as much.
 pub fn tint_at((above, below): (Vec3, Vec3), direction: Vec3) -> Vec3 {
 	let side = direction.x.abs().max(direction.z.abs());
 	let blend = if side > 0.0 {
-		(0.75 * (1.0 - direction.y / side)).clamp(0.0, 1.0)
+		let height = (direction.y / side).clamp(-1.0 / 3.0, 1.0);
+		if height > 1.0 / 3.0 { SKY_THIRD * 1.5 * (1.0 - height) } else { 1.0 - (1.0 - SKY_THIRD) * 1.5 * (height + 1.0 / 3.0) }
 	} else if direction.y > 0.0 {
 		0.0
 	} else {
@@ -1171,6 +1177,19 @@ mod tests {
 		}
 		assert!((moon_disc(18.0, 0.5) - 0.5 * (moon_disc(18.0, 0.0) + moon_disc(18.0, 1.0))).abs() < 1e-6);
 		assert_eq!(moon_disc(24.0, 1.0), moon_disc(0.0, 1.0));
+	}
+
+	/// The share of the tint from below by the height on the sky's cube, as recorded ([`tint_at`]; ro-sky-1224/takeA, the median of
+	/// eight hours in strips 0.02 high).
+	#[test]
+	fn the_skys_tint_blends_between_the_cubes_thirds() {
+		let share = |height: f32| tint_at((Vec3::ZERO, Vec3::ONE), Vec3::new(1.0, height, 0.4)).x.sqrt();
+		for (height, recorded) in [(-0.25f32, 0.933f32), (-0.15, 0.854), (-0.05, 0.774), (0.05, 0.695), (0.15, 0.616), (0.25, 0.537), (0.35, 0.459), (0.45, 0.388), (0.55, 0.318), (0.65, 0.247), (0.75, 0.176), (0.85, 0.106), (0.95, 0.040)] {
+			assert!((share(height) - recorded).abs() < 0.006, "at {height}: {}, recorded {recorded}", share(height));
+		}
+		assert!((share(1.0 / 3.0 - 1e-4) - share(1.0 / 3.0 + 1e-4)).abs() < 1e-3, "one line runs into the other");
+		assert_eq!([share(-0.5), share(1.0), share(3.0)], [1.0, 0.0, 0.0]);
+		assert_eq!([Vec3::Y, Vec3::NEG_Y].map(|up| tint_at((Vec3::ZERO, Vec3::ONE), up).x), [0.0, 1.0]);
 	}
 
 	/// Where the sky is drawn at T of its daytime light a surface mirrors T squared of it, per channel and at the height it

@@ -391,12 +391,16 @@ fn roblox_sky_on(direction: vec3<f32>, image: f32) -> vec2<f32> {
 	return at * 0.5 + 0.5;
 }
 
+// How much of the tint from below the horizon the sky has a third of the way up the cube's sides (render::environment::SKY_THIRD)
+const SKY_THIRD: f32 = 0.471;
+
 // The time of day's radiance tint along `direction` (render::environment::tint_at)
 fn tint_at(direction: vec3<f32>) -> vec3<f32> {
 	let side = max(abs(direction.x), abs(direction.z));
 	var blend = select(1.0, 0.0, direction.y > 0.0);
 	if (side > 0.0) {
-		blend = saturate(0.75 * (1.0 - direction.y / side));
+		let height = direction.y / side;
+		blend = select(mix(1.0, SKY_THIRD, saturate(1.5 * height + 0.5)), SKY_THIRD * 1.5 * (1.0 - min(height, 1.0)), height > 1.0 / 3.0);
 	}
 	let shown = mix(sky.tint_above.rgb, sky.tint_below.rgb, blend);
 	return shown * shown;
