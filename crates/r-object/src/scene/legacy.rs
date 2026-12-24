@@ -410,7 +410,9 @@ const FORCEFIELD_COLORS: [Vec3; 7] = [Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::ONE
 /// (studio-automation, Studio 0.751 at its normal pace, 139 pictures of eight Explosions each, 2 to 110 frames old, before a black wall and a gray one,
 /// at exposure -2 and 0, every picture's age from its own frame's clock; `notes/render.md` "Legacy effects"). They blend in the root of light, as
 /// ParticleEmitters do: so read, the flash and the ring cover nothing and red and blue give one cover. The figures are fitted to the means over all
-/// Explosions of one age of the light and of the cover by distance from the middle; how many sprites there are and how they move is what fits, not known.
+/// Explosions of one age of the light and of the cover by distance from the middle, and to how even one Explosion is all round: with 16 and 11
+/// sprites in the fireball and the smoke one Explosion is three times as uneven as recorded (at 18 frames its light differs by 0.34 and 0.47 of the
+/// mean round circles of 1.5 to 3.5 and 4 to 6 studs, recorded 0.07 and 0.15), with 64 and 55 by 0.09 and 0.16. How the sprites move is what fits, not known.
 /// - A flash (explosion01_implosion_main) behind the rest, its light 0.52 : 0.84 : 1, 45 studs across and shrinking, there for 6 to 23 frames (24 %
 ///   are gone at 10). Its strength differs by 23 % either way from one to the next.
 /// - A ring (explosion01_shockwave_main) rushing out 191 studs a second, fading over 41 frames, its strength 56 % either way.
@@ -456,28 +458,28 @@ fn explosion_systems() -> Vec<System> {
 		..System::new("sparks", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
 	let fireball = System {
-		count: 16,
+		count: 64,
 		lifetime: (1.267, 1.267),
-		speed: (7.451, 26.86),
-		drag: 4.641,
-		radius: 1.819,
+		speed: (9.361, 27.124),
+		drag: 4.317,
+		radius: 1.074,
 		sphere: true,
-		size: vec![(0.0, 5.358), (0.053, 4.192), (0.092, 4.133), (0.132, 4.641), (0.171, 4.259), (0.25, 5.472), (0.355, 5.962), (0.487, 5.649), (0.671, 7.222), (1.0, 5.295)],
-		transparency: opacity(&[(0.0, 1.0), (0.053, 1.0), (0.092, 1.0), (0.132, 1.0), (0.171, 1.0), (0.25, 0.768), (0.355, 0.447), (0.487, 0.452), (0.671, 0.119), (1.0, 0.0)]),
-		brightness: 38.097,
-		colors: [(0.0, 0.813), (0.039, 0.902), (0.053, 1.0), (0.072, 0.83), (0.092, 0.69), (0.112, 0.634), (0.132, 0.583), (0.151, 0.65), (0.171, 0.726), (0.211, 0.654), (0.25, 0.589), (0.303, 0.542), (0.355, 0.499), (0.421, 0.255), (0.487, 0.13), (0.579, 0.098), (0.671, 0.075), (1.0, 0.009)].map(|(time, light): (f32, f32)| (time, Vec3::new(1.0, 1.008, 0.951) * light)).to_vec(),
+		size: vec![(0.0, 5.734), (0.053, 4.504), (0.092, 4.397), (0.132, 5.686), (0.171, 4.829), (0.25, 6.501), (0.355, 7.156), (0.487, 6.944), (0.671, 6.164), (1.0, 4.785)],
+		transparency: opacity(&[(0.0, 0.584), (0.053, 0.584), (0.092, 0.584), (0.132, 0.203), (0.171, 0.275), (0.25, 0.144), (0.355, 0.091), (0.487, 0.098), (0.671, 0.026), (1.0, 0.0)]),
+		brightness: 38.694,
+		colors: [(0.0, 0.833), (0.039, 0.912), (0.053, 1.0), (0.072, 0.817), (0.092, 0.667), (0.112, 0.615), (0.132, 0.567), (0.151, 0.618), (0.171, 0.673), (0.211, 0.625), (0.25, 0.581), (0.303, 0.495), (0.355, 0.421), (0.421, 0.196), (0.487, 0.091), (0.579, 0.11), (0.671, 0.132), (1.0, 0.01)].map(|(time, light): (f32, f32)| (time, Vec3::new(1.0, 1.021, 0.955) * light)).to_vec(),
 		linear: false,
 		..System::new("fireball", "rbxasset://textures/particles/explosion01_core_main.dds")
 	};
 	let smoke = System {
-		count: 11,
+		count: 55,
 		lifetime: (1.6, 1.6),
-		speed: (2.711, 19.982),
-		drag: 1.357,
-		radius: 1.468,
+		speed: (3.139, 16.543),
+		drag: 0.102,
+		radius: 0.0,
 		sphere: true,
-		size: vec![(0.0, 1.0), (0.042, 1.459), (0.073, 1.871), (0.104, 2.7), (0.135, 3.598), (0.198, 4.165), (0.281, 4.357), (0.385, 4.343), (0.531, 5.735), (0.792, 8.103), (1.0, 7.035)],
-		transparency: opacity(&[(0.0, 0.0), (0.042, 0.0), (0.073, 0.0), (0.104, 0.125), (0.135, 0.429), (0.198, 0.756), (0.281, 1.0), (0.385, 0.901), (0.531, 0.749), (0.792, 0.183), (1.0, 0.0)]),
+		size: vec![(0.0, 1.0), (0.042, 1.465), (0.073, 1.921), (0.104, 3.023), (0.135, 4.543), (0.198, 5.378), (0.281, 5.189), (0.385, 4.563), (0.531, 3.493), (0.792, 4.939), (1.0, 7.035)],
+		transparency: opacity(&[(0.0, 0.0), (0.042, 0.0), (0.073, 0.0), (0.104, 0.021), (0.135, 0.048), (0.198, 0.09), (0.281, 0.12), (0.385, 0.098), (0.531, 0.478), (0.792, 0.126), (1.0, 0.0)]),
 		brightness: 0.0,
 		linear: false,
 		..System::new("smoke", "rbxasset://textures/particles/explosion01_smoke_main.dds")
