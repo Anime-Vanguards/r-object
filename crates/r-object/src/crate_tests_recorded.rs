@@ -108,6 +108,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_far_tile_tests;
     #[cfg(test)]
+    mod recorded_image_levels_tests;
+    #[cfg(test)]
     mod recorded_finish_tests;
     #[cfg(test)]
     mod recorded_forcefield_depth_tests;
