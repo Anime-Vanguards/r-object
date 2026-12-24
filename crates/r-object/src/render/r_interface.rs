@@ -253,7 +253,7 @@ fn note_unbuilt(root: &Path) {
 /// Returns `Err` when `R_OBJECT_R_INTERFACE` is explicitly set to a path that is neither, instead of
 /// silently falling through to another installation.
 pub fn locate_from(folder: Option<&Path>) -> std::result::Result<Option<Installation>, String> {
-	if let Some(drawer) = IN_PROCESS.get() {
+	if let Some(drawer) = in_process() {
 		return Ok(Some(Installation::checkout(PathBuf::from(drawer.name()))));
 	}
 	locate_with_diagnosed(std::env::var_os("R_OBJECT_R_INTERFACE"), std::env::var_os("R_INTERFACE_HOME"), crate::output::checkout_dir(), std::env::var_os("PATH"), folder)
@@ -366,7 +366,7 @@ pub(crate) fn world_guis_through_disk() -> bool {
 /// ([`InProcess::render_model_texture`]): none of them is then read from or kept in the disk cache. Not under
 /// `R_OBJECT_WORLD_GUI_DISK=1` or `R_OBJECT_LIVE_GUI_GPU=0`.
 pub(crate) fn drawn_in_memory() -> bool {
-	IN_PROCESS.get().is_some() && gui_textures_on_gpu() && !world_guis_through_disk()
+	in_process().is_some() && gui_textures_on_gpu() && !world_guis_through_disk()
 }
 
 /// Whether an in-process r-interface's GUIs stay on the GPU ([`InProcess::render_texture`]): unless `R_OBJECT_LIVE_GUI_GPU=0`, which
@@ -377,6 +377,41 @@ fn gui_textures_on_gpu() -> bool {
 }
 
 static IN_PROCESS: std::sync::OnceLock<Arc<dyn InProcess>> = std::sync::OnceLock::new();
+
+/// What draws this process's GUIs in place of the r-interface a call names, once [`draw_in_process`] has set it.
+fn in_process() -> Option<&'static Arc<dyn InProcess>> {
+	#[cfg(test)]
+	if ASKS_R_INTERFACE.get() {
+		return None;
+	}
+	IN_PROCESS.get()
+}
+
+#[cfg(test)]
+thread_local! {
+	/// Whether this thread's calls go to the r-interface they name whatever else is set ([`AsksRInterface`])
+	static ASKS_R_INTERFACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, its thread's calls go to the r-interface they name, also after another test of this process has had its GUIs
+/// drawn in process: that lasts as long as the process, so without this the order of the tests would decide.
+#[cfg(test)]
+struct AsksRInterface;
+
+#[cfg(test)]
+impl AsksRInterface {
+	fn new() -> Self {
+		ASKS_R_INTERFACE.set(true);
+		Self
+	}
+}
+
+#[cfg(test)]
+impl Drop for AsksRInterface {
+	fn drop(&mut self) {
+		ASKS_R_INTERFACE.set(false);
+	}
+}
 
 /// Whether this process's GUIs are drawn in process ([`draw_in_process`]): a test's stand-in for r-interface.
 #[cfg(test)]
@@ -410,7 +445,7 @@ fn native_manifest(r_interface: &Path) -> Option<serde_json::Value> {
 /// R_INTERFACE_STATE_DIR or its checkout's `.cache`), so images cached on disk follow r-interface's updates; "unbuilt"
 /// before its first build. A program's is [`program_revision`].
 pub fn revision(r_interface: &Installation) -> String {
-	if let Some(drawer) = IN_PROCESS.get() {
+	if let Some(drawer) = in_process() {
 		return drawer.revision();
 	}
 	if r_interface.is_program() {
@@ -1211,7 +1246,7 @@ fn render_atlas_in_memory_with<T>(
 	if world_guis_through_disk() || !gui_textures_on_gpu() || requests.iter().any(|request| !request.local_snaps.is_empty()) {
 		return None;
 	}
-	let drawer = IN_PROCESS.get()?;
+	let drawer = in_process()?;
 	let started = Instant::now();
 	let (logical_width, logical_height) = (width as f64 / scale as f64, height as f64 / scale as f64);
 	let empty = match empty_project() {
@@ -2084,7 +2119,7 @@ mod direct {
 	/// Renders via r-interface's running service (discovering an already-running one on first call without
 	/// spawning Node), falling back to a single serialized Node invocation to start or replace it.
 	pub(super) fn render_or_node(r_interface: &Installation, atlas: &Atlas) -> Result<Drawn> {
-		if let Some(drawer) = super::IN_PROCESS.get() {
+		if let Some(drawer) = super::in_process() {
 			if atlas.sequence().is_some() {
 				bail!("{} draws no sequences", drawer.name());
 			}
@@ -2257,7 +2292,7 @@ mod direct {
 	/// [`render_or_node`] by an in-process r-interface that leaves what it drew on the GPU ([`super::InProcess::render_texture`]): the
 	/// summary and the atlas texture; None without such a drawer.
 	pub(super) fn render_on_gpu(r_interface: &Path, atlas: &Atlas) -> Option<Result<(serde_json::Value, std::sync::Arc<wgpu::Texture>)>> {
-		let drawer = super::IN_PROCESS.get()?;
+		let drawer = super::in_process()?;
 		if atlas.sequence().is_some() {
 			return None;
 		}
@@ -2602,6 +2637,7 @@ console.log(JSON.stringify({ status: "ok", missingImages: [], missingFonts, scri
 			eprintln!("skipped: no Node");
 			return;
 		}
+		let _asks = AsksRInterface::new();
 		let fixture = FixtureState::new("r-interface-missing-fonts");
 		let root = fixture.path();
 		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
