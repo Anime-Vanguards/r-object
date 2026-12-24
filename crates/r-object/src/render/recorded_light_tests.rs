@@ -765,6 +765,63 @@ fn a_surface_light_lights_the_rim_round_its_face_as_recorded() {
 	assert!(dark.is_empty(), "not lit as the face is: {dark:?}");
 }
 
+/// A plate 0.4 studs thick with a SurfaceLight on the face that looks `ahead` from `at`, `size` studs wide and high, on the plane z = 0.
+struct OwnFace {
+	at: [f32; 2],
+	ahead: [f32; 3],
+	size: [f32; 2],
+	grey: u8,
+	brightness: f32,
+	/// The face's middle in Studio at EnvironmentSpecularScale 0 and 1.
+	shows: [[f32; 3]; 2],
+}
+
+/// Seen 10 degrees from straight ahead but for the second (0), the third (20) and the last (25).
+const OWN_FACES: [OwnFace; 7] = [
+	OwnFace { at: [-12.5, 0.5], ahead: [0.469419, -0.018777, 0.882776], size: [6.0, 4.0], grey: 180, brightness: 0.5, shows: [[151.0; 3], [99.875; 3]] },
+	OwnFace { at: [-2.7, -0.8], ahead: [0.166196, 0.049243, 0.984863], size: [0.3, 0.3], grey: 180, brightness: 0.5, shows: [[171.0; 3], [104.5; 3]] },
+	OwnFace { at: [-2.7, 1.8], ahead: [-0.123491, 0.082327, 0.988925], size: [0.3, 0.3], grey: 180, brightness: 0.5, shows: [[141.0; 3], [108.0; 3]] },
+	OwnFace { at: [6.0, 0.5], ahead: [-0.18368, -0.015307, 0.982867], size: [3.0, 3.0], grey: 0, brightness: 4.0, shows: [[194.1875; 3]; 2] },
+	OwnFace { at: [-13.0, -6.3], ahead: [0.477915, 0.231605, 0.847323], size: [3.0, 3.0], grey: 255, brightness: 0.5, shows: [[193.0; 3], [132.3125; 3]] },
+	OwnFace { at: [-6.5, -6.3], ahead: [0.239687, 0.232312, 0.942646], size: [3.0, 3.0], grey: 180, brightness: 2.0, shows: [[234.0; 3], [201.0; 3]] },
+	OwnFace { at: [13.0, -6.3], ahead: [-0.26428, 0.128074, 0.955904], size: [3.0, 3.0], grey: 180, brightness: 0.5, shows: [[138.0; 3], [112.0; 3]] },
+];
+
+fn own_faces(specular_scale: f32) -> Scene {
+	let mut model = ModelBuilder::new("Recorded");
+	for &OwnFace { at: [x, y], ahead, size: [width, height], grey, brightness, .. } in &OWN_FACES {
+		let ahead = Vec3::from(ahead).normalize();
+		let right = ahead.cross(Vec3::Y).normalize();
+		// (a part's Front looks along its -Z)
+		let axes = glam::Mat3::from_cols(right, right.cross(ahead), -ahead);
+		let cframe = Affine3A::from_mat3_translation(axes, Vec3::new(x, y, 0.0) - ahead * 0.2);
+		let plate = model.part(&PartSpec { cframe, size: Vec3::new(width, height, 0.4), color: [grey; 3], cast_shadow: false, ..Default::default() });
+		// Enum.NormalId.Front
+		let light = InstanceBuilder::new("SurfaceLight").with_property("Range", 6.0f32).with_property("Brightness", brightness).with_property("Angle", 60.0f32).with_property("Face", Enum::from_u32(5));
+		model.child(plate, light);
+	}
+	let black = Variant::from(Color3::new(0.0, 0.0, 0.0));
+	let night: [(&str, Variant); 6] = [("ClockTime", 0.0f32.into()), ("Brightness", 0.0f32.into()), ("Ambient", black.clone()), ("OutdoorAmbient", black), ("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", specular_scale.into())];
+	let root = model.dom.root_ref();
+	model.child(root, lighting(&night, vec![]));
+	crate::scene::extract::extract(&model.into_document())
+}
+
+/// A SurfaceLight lights its own face from straight behind: with a highlight that the angle of view alone sets, on a black plate as on a
+/// white one, and at EnvironmentSpecularScale 1 with a diffuse part that loses that much more to Fresnel the more squarely the face is
+/// seen (mesh.wgsl `behind_lobe`). With no highlight there the first would show 131 of 255 at scale 0, the one
+/// before the last 224 and the black one 0.
+#[test]
+fn a_surface_light_shines_on_its_own_face_as_recorded() {
+	const EYE: Vec3 = Vec3::new(0.0, 0.0, 16.0);
+	static SCALE_0: Recorded = Recorded::new(EYE, Vec3::ZERO, 64.0, || own_faces(0.0));
+	static SCALE_1: Recorded = Recorded::new(EYE, Vec3::ZERO, 64.0, || own_faces(1.0));
+	for (recorded, scale) in [(&SCALE_0, 0), (&SCALE_1, 1)] {
+		let points: Vec<_> = OWN_FACES.iter().map(|face| ([face.at[0], face.at[1], 0.0], face.shows[scale])).collect();
+		assert_recorded_at(recorded, &points);
+	}
+}
+
 /// The shadow edges of a block under a SurfaceLight lie where a map of 384 texels over the light's own cone puts them, seen from
 /// the cone's apex behind the face, that place rounded to whole texels, and are as wide as recorded (mod.rs `ShadowLight`). The
 /// scene board's pairs/single-light-night-surface (our own automation tool, sim-53d9d2c, both takes the same): column, row and green level of

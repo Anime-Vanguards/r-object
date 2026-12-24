@@ -152,6 +152,15 @@ fn highlight_lobe(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, roughness: f32) -> f
 	return HIGHLIGHT_STRENGTH * distribution_ggx(n_dot_h, r * r) * 0.25 / mix(HIGHLIGHT_MASK, 1.0, 0.5 * (n_dot_l + n_dot_v));
 }
 
+// The highlight on a SurfaceLight's own face, which its light reaches from straight behind (lights.wgsl `LightShare.behind`): as strong
+// from everywhere, masked by v·h, the sine of half the angle of view (studio-automation 3d-light/lane-own-faces and -s1: black, grey
+// and white plates of 0.3 to 6 studs under Brightness 0.5 to 4, seen 0 to 29 degrees from straight ahead, at EnvironmentSpecularScale
+// 0 and 1). On SmoothPlastic; how it goes with the roughness was not recorded
+const BEHIND_HIGHLIGHT: f32 = 0.2;
+fn behind_lobe(v_dot_h: f32) -> f32 {
+	return BEHIND_HIGHLIGHT / PI * 0.25 / mix(HIGHLIGHT_MASK, 1.0, v_dot_h);
+}
+
 // Schlick's rise, (1 - v·h)⁵
 fn schlick_rise(v_dot_h: f32) -> f32 {
 	let m = 1.0 - v_dot_h;
@@ -600,7 +609,8 @@ fn specular_fade(world_position: vec3<f32>) -> vec2<f32> {
 // With `bare` the same light on the surface with a black albedo comes beside it (`glint`: no diffuse, a
 // metal's share rising from black; what Part.Reflectance and Glass keep on top of their mirror image,
 // shade_surface).
-// `own_lobe` is the sun on a surface drawn from textures or on Glass, whose highlight is the surface's own lobe (`direct_lobe`).
+// `own_lobe` is the sun on a surface drawn from textures or on Glass, whose highlight is the surface's own lobe (`direct_lobe`),
+// `behind` a SurfaceLight on its own face (`behind_lobe`).
 struct Lit {
 	light: vec3<f32>,
 	glint: vec3<f32>,
@@ -608,7 +618,7 @@ struct Lit {
 	blackout: vec3<f32>,
 }
 
-fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, own_lobe: bool) -> Lit {
+fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, wrap: f32, bare: bool, own_lobe: bool, behind: bool) -> Lit {
 	var lit: Lit;
 	lit.light = vec3<f32>(0.0);
 	lit.glint = vec3<f32>(0.0);
@@ -629,7 +639,9 @@ fn direct_light(surface: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radi
 		return lit;
 	}
 	var lobe = 0.0;
-	if (own_lobe) {
+	if (behind) {
+		lobe = behind_lobe(v_dot_h) * n_dot_l;
+	} else if (own_lobe) {
 		lobe = direct_lobe(max(dot(n, h), 0.0), n_dot_l, max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
 	} else {
 		lobe = highlight_lobe(max(dot(n, h), 0.0), max(dot(n, l), 0.0), max(dot(n, v), 1e-4), surface.roughness) * n_dot_l;
@@ -652,7 +664,7 @@ const GLASS_SUN_WIDEN: f32 = 0.02;
 fn local_light(index: u32, surface: Surface, world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, geometric_normal: vec3<f32>, far: f32, distant: f32, read_at: vec3<f32>, bare: bool, sum: ptr<function, Lit>, voxels: ptr<function, vec3<f32>>) {
 	let share = local_light_share(index, world_position, geometric_normal, far, distant, read_at);
 	*voxels += share.voxels;
-	let lit = direct_light(surface, n, v, share.l, share.radiance, share.wrap, bare, false);
+	let lit = direct_light(surface, n, v, share.l, share.radiance, share.wrap, bare, false, share.behind);
 	(*sum).light += lit.light;
 	(*sum).glint += lit.glint;
 	(*sum).blackout = max((*sum).blackout, share.blackout);
@@ -1366,7 +1378,7 @@ fn shade_surface(input: VertexOutput, front_facing: bool, occluded: bool, is_dec
 		sun_surface.roughness = sqrt(min(sun_surface.roughness * sun_surface.roughness + GLASS_SUN_WIDEN, 1.0));
 		own_lobe = true;
 	}
-	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, own_lobe);
+	let sun = direct_light(sun_surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, bare, own_lobe, false);
 	var color = sun.light;
 	if (lowest && shading_term(32u)) {
 		// the lowest shading: diffuse light, and its glint lit by vertex, shaded here
@@ -1735,7 +1747,7 @@ fn fs_opaque_simple(input: VertexOutput, @builtin(front_facing) front_facing: bo
 	let shadow = sun_shade(input.world_position, gn) * cloud_sun(input.world_position);
 	// shade's sun: a part with no textures takes the one highlight law (`highlight_lobe`), a textured one its own lobe
 	let own_lobe = (flags & (TEX_COLOR | TEX_NORMAL | TEX_METALNESS | TEX_ROUGHNESS | TEX_MATERIAL)) != 0u;
-	var color = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, own_lobe).light;
+	var color = direct_light(surface, n, v, frame.sun_direction.xyz, frame.sun_color.rgb * shadow, 0.0, false, own_lobe, false).light;
 	let away = -dot(n, frame.sun_direction.xyz);
 	if (away > 0.0) {
 		color += surface.diffuse_weight * base / PI * away * frame.color_shift_bottom.rgb;

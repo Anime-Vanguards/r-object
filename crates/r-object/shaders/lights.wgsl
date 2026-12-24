@@ -40,11 +40,6 @@ fn light_cone(cos_angle: f32, cos_half: f32) -> f32 {
 // face 4.85 studs up fits a depth of 4.86 (lights/surface-angle-90, Studio 0.751); the same inset fits a 3-stud plate 2.8
 // studs up, its lit rim and a side 0.5 studs ahead of its face (lights/surface-face-Top, -Bottom, -Right).
 const SURFACE_LIGHT_INSET: f32 = 0.01;
-// Kept from 0 in the square of a light's distance where its direction is made of length 1: a SurfaceLight's own face, 0.01
-// studs from it, takes a direction 3 % short, everything else one of length 1. With it the face loses as much to Fresnel as
-// in a Roblox client at n·v 0.25 to 0.93 (lights/surface-face-Right, -Back and lighting-style/night-Future-*: within 1 of 255, blue
-// up to 2; 5 too dark at length 1).
-const LIGHT_DIRECTION_FLOOR: f32 = 7e-6;
 
 // The share of a shadowed light reaching `world_position`: a warped variance shadow map's (point_light_shadow), its face the one
 // aimed down the light (a SpotLight's or SurfaceLight's of Angle up to 120, render::light_data) or the one of six by the major axis
@@ -181,10 +176,12 @@ struct LightShare {
 	wrap: f32,
 	// the channels this light blacks out at the point (`Light.blackout`): where it reaches a surface facing it
 	blackout: vec3<f32>,
+	// a SurfaceLight's own face, lit from straight behind
+	behind: bool,
 }
 
 fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: vec3<f32>, far: f32, distant: f32, read_at: vec3<f32>) -> LightShare {
-	var share = LightShare(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+	var share = LightShare(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0), false);
 	let light = lights[index];
 	if (lights_from_voxels()) {
 		// LightingStyle Soft, a level lighting none per pixel: the voxels alone, near and far; a light
@@ -219,8 +216,8 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 		source += light.up.xyz * clamp(across.y, -light.up.w, light.up.w);
 		// from just behind the face, so the face takes its own light, as in a Roblox client (0.747, the scene board's
 		// lights/surface-face-*: a grey plate's face 226 to 231 of 255 under its own light of Brightness 3), whatever the Angle and
-		// Shadows, and so do the first 0.01 studs of the sides round it. The light comes from behind there: no highlight, and a
-		// diffuse part that loses more to Fresnel the more squarely the face is seen (notes/render.md "Local lights")
+		// Shadows, and so do the first 0.01 studs of the sides round it. The light comes straight from behind there, for its highlight
+		// (mesh.wgsl `behind_lobe`) and for what its diffuse part loses to Fresnel (notes/render.md "Local lights")
 		inset = light.direction.xyz * SURFACE_LIGHT_INSET;
 		source -= inset;
 		let ahead = dot(offset, light.direction.xyz) + SURFACE_LIGHT_INSET;
@@ -265,7 +262,8 @@ fn local_light_share(index: u32, world_position: vec3<f32>, geometric_normal: ve
 	if (strength > 0.0 && dot(geometric_normal, l) + wrap > 0.0) {
 		share.blackout = light.blackout.xyz;
 	}
-	share.l = to_light / sqrt(distance * distance + LIGHT_DIRECTION_FLOOR);
+	share.l = l;
+	share.behind = own_face;
 	share.radiance = light.color.xyz * strength;
 	share.wrap = wrap;
 	return share;

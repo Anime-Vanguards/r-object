@@ -14020,8 +14020,7 @@ mod lighting_style_tests {
 	/// lights/surface-face-Top: a grey plate's face 231 under its own light, 3 in r-object before): at night a plate whose top
 	/// face carries the light, the same plate lit straight down by a like face a stud above it, and a black plate there, which shows the
 	/// highlight alone, each read within 2 of 255 of studio-automation 3d-light/lane-surface-own-face (0.751: 167.5, 168.0 and 9.0, the
-	/// camera 12 studs up, 16 back and 9, -9 and 0 studs beside the plate). Its unlit side stays dark. (Roblox's own-lit face shows some
-	/// highlight, r-object's none: 166.)
+	/// camera 12 studs up, 16 back and 9, -9 and 0 studs beside the plate). Its unlit side stays dark.
 	#[test]
 	fn a_surface_light_lights_its_own_face() {
 		let state = FixtureState::new("surface-own-face");
